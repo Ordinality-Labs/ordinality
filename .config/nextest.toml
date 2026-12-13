@@ -1,0 +1,41 @@
+# cargo-nextest configuration for Ordinality.
+# Preserves all existing validation coverage while adding timing reports,
+# slow-test warnings, and hang protection calibrated to cross-platform test runs.
+
+[store]
+dir = "target/nextest"
+
+[profile.default]
+status-level = "pass"
+final-status-level = "slow"
+# Warn after 30s; terminate a hung standard test after 5m (10 x 30s).
+slow-timeout = { period = "30s", terminate-after = 10, grace-period = "10s" }
+leak-timeout = "500ms"
+
+[profile.default.junit]
+path = "junit.xml"
+store-success-output = false
+store-failure-output = true
+
+# Property tests in pqvcs-cli spawn hundreds of `ord` and `git` subprocesses,
+# which legitimately take several minutes on Windows. Warn every 60s and allow
+# up to 20m before terminating so valid Windows checks are never cut short.
+[[profile.default.overrides]]
+filter = 'package(pqvcs-cli) & test(/prop_/)'
+slow-timeout = { period = "60s", terminate-after = 20, grace-period = "10s" }
+
+[profile.ci]
+status-level = "retry"
+final-status-level = "slow"
+fail-fast = false
+slow-timeout = { period = "30s", terminate-after = 10, grace-period = "10s" }
+leak-timeout = "500ms"
+
+[[profile.ci.overrides]]
+filter = 'package(pqvcs-cli) & test(/prop_/)'
+slow-timeout = { period = "60s", terminate-after = 20, grace-period = "10s" }
+
+[profile.ci.junit]
+path = "junit.xml"
+store-success-output = false
+store-failure-output = true
