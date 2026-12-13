@@ -1,0 +1,6 @@
+# Applications mentioned by the user:
+
+[@Obsidian](plugin://computer-use@openai-bundled?app=md.obsidian)
+
+## My request:
+Use [@Obsidian](plugin://obsidian@openai-curated-remote) to create a standalone **Ordinality Foundry** vault outside the repo. Build a home dashboard and a **Pre-M4 Fix Board** with views for Ready, Blocked, Needs My Decision, and Verified. Make templates for a fix, a decision, a benchmark, and an agent handoff. For each fix, capture the issue or PR, why it matters, dependencies, baseline, and what proves it’s fixed. Seed the board from the existing audit bundle and Pre-M4 notes. Link back to the exact GitHub revision, issue, or Drive artifact and flag anything that isn’t verified. Add a short `START-HERE.md` so any agent can pick up the next item directly from the Markdown. Keep all changes inside the vault; GitHub stays the source of truth for code and binding specs, and Drive keeps the raw logs and ZIPs.
