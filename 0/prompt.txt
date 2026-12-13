@@ -1,0 +1,5 @@
+<environment_context>
+  <current_date>2026-12-12</current_date>
+  <timezone>America/Chicago</timezone>
+  <filesystem><workspace_roots><root>C:\Users\dwhit\Desktop\ordinality</root><root>C:\Users\dwhit\.codex\visualizations\2026\12\12\01a26b11-ec0b-75f2-ab4e-9ac7124fb336</root></workspace_roots><permission_profile type="disabled"><file_system type="unrestricted" /></permission_profile></filesystem>
+</environment_context>
