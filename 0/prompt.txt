@@ -1,0 +1,26 @@
+Repository: Ordinality-Labs/ordinality (default branch: master, merge queue enabled)
+
+Goal: Enqueue the three green post-optimization PRs (#421, #418, #417) into the GitHub merge queue, then promote #419 once #417 merges.
+
+Steps:
+1. Verify current status and checks for PRs #421, #418, and #417:
+   - #421 (po/windows-fault-test-parity — PO-01)
+   - #418 (devin/po02-durability-rollback — PO-02)
+   - #417 (devin/po06a-queue-pagination-deadlines — PO-06A)
+2. For each of #421, #418, and #417 that is open, non-draft, and has green required checks, enqueue it into the merge queue using:
+   `gh pr merge <num> --repo Ordinality-Labs/ordinality`
+   (Do NOT pass `--merge`, `--squash`, `--rebase`, or `--auto`; master's merge queue controls the strategy.)
+3. Monitor the merge queue until #421, #418, and #417 finish merging (or report if any PR is evicted).
+4. Once #417 has merged into `master`:
+   - Retarget PR #419 (`devin/po06b-repair-ack-reconciliation` — PO-06B) from `devin/po06a-queue-pagination-deadlines` to `master`:
+     `gh pr edit 419 --base master --repo Ordinality-Labs/ordinality`
+   - Mark #419 ready for review:
+     `gh pr ready 419 --repo Ordinality-Labs/ordinality`
+   - Wait for required checks on #419 to pass, then enqueue #419 with `gh pr merge 419 --repo Ordinality-Labs/ordinality`.
+5. Guardrails:
+   - Do not bypass branch protection or force-push unless resolving a trivial conflict you explicitly report first.
+   - If any PR fails a merge-queue check or hits a conflict, stop on that PR and report the exact error and failing run URL.
+
+Report back with:
+- Final state of #421, #418, #417, and #419 (merged / queued / blocked + run URLs if any failed)
+- Final `origin/master` SHA
