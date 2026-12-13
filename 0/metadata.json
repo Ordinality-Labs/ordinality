@@ -1,0 +1,30 @@
+{
+  "cli_version": "0.13.6",
+  "checkpoint_id": "01M9MCFQ4GPGW1GBYK2XF7H5PH",
+  "session_id": "01a268c7-38a1-7821-b0ac-34d41c2193bf",
+  "strategy": "import",
+  "created_at": "2026-12-12T05:44:18.32Z",
+  "commit_sha": "07e57d528dd447252ec9e34053ddd0ea04e3e095",
+  "checkpoints_count": 1,
+  "files_touched": null,
+  "agent": "Codex",
+  "model": "",
+  "checkpoint_transcript_start": 7,
+  "transcript_lines_at_start": 7,
+  "compact_transcript_start": 0,
+  "redaction": {
+    "replacements": 7153,
+    "layers": {
+      "betterleaks": 2,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 7419,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "kind": "imported"
+}
