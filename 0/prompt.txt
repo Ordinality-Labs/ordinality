@@ -1,0 +1,1 @@
+can you give me the prompts, the  order of the prompts, possible concurrencies for any ordered work, and also which models you'd recommend? and if they have to be ran on my laptop, the omarchy desktop, or windows/ubuntu's 128GB RAM 512GB disk devin cloud sessions using SWE-2.1 free?
