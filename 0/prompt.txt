@@ -1,0 +1,29 @@
+You are working in \`Ordinality-Labs/ordinality\` on Windows on a new branch \`perf/windows-linker-and-cache\` cut from \`origin/master\`.\
+\
+\## Linker Portability Rule (CRITICAL)\
+Do \*\*NOT\*\* hardcode \`[target.x86_64-pc-windows-msvc] linker = "lld-link"\` in \`.cargo/config.toml\` (PR #409 moved Linux \`mold\` to dynamic auto-detection so machines without the fast linker still build cleanly). Instead, auto-detect \`lld-link\` dynamically inside \`scripts/check.ps1\` (and any Windows check wrapper).\
+\
+\## Goal\
+Minimize Windows build, link, and check latency on the Windows laptop (\`scripts/check.ps1\` and \`scripts/windows-check.sh\`) without breaking Windows machines that do not have LLVM or \`sccache\` installed.\
+\
+\## Tasks\
+1\. \*\*Local Windows host tooling (on this machine)\*\*:\
+&#x20;  \- Verify whether \`lld-link\` (LLVM), \`sccache\`, and \`cargo-nextest\` are installed on PATH; install any that are missing (e.g., via \`winget install LLVM.LLVM\` / \`cargo\` / prebuilt binaries) and confirm \`lld-link --version\`, \`sccache --version\`, and \`cargo nextest --version\`.\
+&#x20;  \- Ensure \`sccache\` is configured with a local disk cache directory and verify \`sccache --show-stats\` works cleanly on Windows.\
+2\. \*\*Dynamic \`lld-link\` auto-detection in \`scripts/check.ps1\`\*\*:\
+&#x20;  \- If \`$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER\` is unset and \`Get-Command lld-link -ErrorAction SilentlyContinue\` succeeds, set \`$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = "lld-link"\`.\
+&#x20;  \- If \`lld-link\` is not installed, fall back cleanly to the default MSVC \`link.exe\` without failing.\
+3\. \*\*Keep \`sccache\` + incremental settings clean in \`scripts/check.ps1\`\*\*:\
+&#x20;  \- Ensure \`CARGO_INCREMENTAL = "0"\` is set whenever \`RUSTC_WRAPPER\` points to \`sccache\` (so \`sccache\` does not bypass caching).\
+&#x20;  \- Ensure \`scripts/check.ps1\` starts/uses \`sccache\` cleanly (and only stops a server it started) without breaking when \`sccache\` is absent.\
+4\. \*\*Update \`scripts/windows-check.sh\` & Windows docs (if needed)\*\*:\
+&#x20;  \- Keep \`scripts/windows-check.sh\` and \`scripts/check.ps1\` in step, and document the optional \`LLVM\` (\`lld-link\`) + \`sccache\` setup for Windows contributors.\
+&#x20;  \- Do \*\*not\*\* touch \`Cargo.toml\`, \`.github/workflows/check.yml\`, \`.github/workflows/onramp.yml\`, or \`crates/\` unless strictly required for a Windows-specific build fix.\
+\
+\## Verification\
+1\. Run \`pwsh -NoProfile -File scripts/check.ps1\` (or \`powershell -NoProfile -File scripts/check.ps1\`) twice:\
+&#x20;  \- First run (cold/warming \`sccache\` + \`lld-link\`): record total wall time and \`sccache --show-stats\`.\
+&#x20;  \- Second run (warm \`sccache\` + \`lld-link\`): record total wall time and \`sccache --show-stats\`.\
+2\. Run the Windows-applicable automation tests if Python is available:\
+&#x20;  \`python -m unittest discover -s scripts/automation/tests -t scripts/automation\`\
+3\. Commit cleanly, push \`perf/windows-linker-and-cache\`, and open a PR against \`master\` including the before/after cold and warm Windows timings and \`sccache\` hit-rate stats.
