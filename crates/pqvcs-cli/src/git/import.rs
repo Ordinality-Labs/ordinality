@@ -1,0 +1,2525 @@
+//! Importing Git commits and managed refs before the working-copy snapshot.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::io::Write as _;
+
+use pqvcs_kernel::chunk::{store_file, ChunkerParams};
+use pqvcs_kernel::clock::{Clock, SystemClock};
+use pqvcs_kernel::encoding::{Canonical, DomainTag, Encoder};
+use pqvcs_kernel::git::{
+    git_object_id, parse_commit_body, ForeignEntry, GitCommitRecord, GitId, GitLink, GitObjectType,
+    GitSyncRecord, HeadState, ObjectFormat, Origin,
+};
+use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::history::{
+    check_entry_name, fold, Change, ChangeId, EntryKind, Tree, TreeEntry, View,
+};
+use pqvcs_kernel::record::op_type;
+use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::KernelError;
+
+use super::attributes::Attributes;
+use super::binary::Git;
+use super::config::{self, GitConfig};
+use super::convert::{self, AttributeScratch, Smudged};
+use super::drift::{
+    base_for_parked_branch, base_for_ref, branch_for_ref, parked_message, ref_for_branch, Parked,
+    ParkedNumbering,
+};
+use super::mapping::Mapping;
+use super::objects::{parse_tree, CatFile};
+use super::refs::{self, GitState};
+use crate::display::escape;
+use crate::keys::Signer;
+use crate::ops::{record, OpIndex};
+use crate::repo::Repo;
+use crate::wc::state::{Entry, PathState, WcState};
+use crate::CliError;
+
+const IMPORT_LIMIT: usize = 10_000;
+const IMPORT_LIMIT_ENV: &str = "ORD_TEST_IMPORT_LIMIT";
+
+fn print_warning(message: &str) {
+    eprintln!("ord: warning: {message}");
+}
+
+fn fast_files_state(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Option<GitState> {
+    let git_dir = repo.root().join(".git");
+    if !git_dir.is_dir() {
+        return None;
+    }
+    let config = std::fs::read(git_dir.join("config")).ok()?;
+    let lower = config.to_ascii_lowercase();
+    if lower
+        .windows(b"refstorage".len())
+        .any(|w| w == b"refstorage")
+        && lower.windows(b"reftable".len()).any(|w| w == b"reftable")
+    {
+        return None;
+    }
+    refs::read_files_state_fast(&git_dir, format).ok().flatten()
+}
+
+fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> Result<T, CliError> {
+    Ok(T::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
+}
+
+fn store<T: Canonical>(repo: &Repo, object: &T) -> Result<ObjectId, CliError> {
+    Ok(repo.store().put(&object.encode()?)?)
+}
+
+fn store_blob(store: &dyn ObjectStore, data: &[u8]) -> Result<ObjectId, CliError> {
+    let mut e = Encoder::new(DomainTag::BLOB);
+    e.bytes(data);
+    Ok(store.put(&e.finish()?)?)
+}
+
+fn join(path: &[u8], name: &[u8]) -> Vec<u8> {
+    let mut out = path.to_vec();
+    if !out.is_empty() {
+        out.push(b'/');
+    }
+    out.extend_from_slice(name);
+    out
+}
+
+fn head_commit(head: &HeadState, refs: &BTreeMap<Vec<u8>, GitId>) -> Option<GitId> {
+    match head {
+        HeadState::Attached(name) => refs.get(name).cloned(),
+        HeadState::Detached(id) => Some(id.clone()),
+        HeadState::Unborn(_) => None,
+    }
+}
+
+fn sync_refs(sync: &GitSyncRecord) -> BTreeMap<Vec<u8>, GitId> {
+    sync.refs().iter().cloned().collect()
+}
+
+fn same_state(state: &GitState, sync: &GitSyncRecord) -> bool {
+    state.head == sync.head
+        && state.refs.len() == sync.refs().len()
+        && state
+            .refs
+            .iter()
+            .zip(sync.refs())
+            .all(|((name, id), (sync_name, sync_id))| name == sync_name && id == sync_id)
+}
+
+fn import_limit() -> usize {
+    std::env::var(IMPORT_LIMIT_ENV)
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(IMPORT_LIMIT)
+}
+
+fn read_commit(reader: &mut CatFile, id: &GitId) -> Result<Vec<u8>, CliError> {
+    match reader.read(id)? {
+        Some((GitObjectType::Commit, body)) => {
+            if git_object_id(id.format(), GitObjectType::Commit, &body) == *id {
+                Ok(body)
+            } else {
+                Err(CliError::GitData(
+                    "Git commit body does not hash to its object ID",
+                ))
+            }
+        }
+        Some(_) => Err(CliError::GitData("Git ref does not name a commit")),
+        None => Err(CliError::GitData("Git commit is missing")),
+    }
+}
+
+/// The tree of a commit only when the commit and every tree below it are
+/// still present. Missing objects return `None`; malformed objects and type
+/// mismatches remain import errors.
+fn available_commit_tree(reader: &mut CatFile, commit: &GitId) -> Result<Option<GitId>, CliError> {
+    fn trees_present(
+        reader: &mut CatFile,
+        format: ObjectFormat,
+        tree: &GitId,
+    ) -> Result<bool, CliError> {
+        let Some((kind, body)) = reader.read(tree)? else {
+            return Ok(false);
+        };
+        if kind != GitObjectType::Tree {
+            return Err(CliError::GitData(
+                "unexpected Git object type during import",
+            ));
+        }
+        for entry in parse_tree(format, &body)? {
+            if entry.mode == 0o040000 && !trees_present(reader, format, &entry.id)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    let Some((kind, body)) = reader.read(commit)? else {
+        return Ok(None);
+    };
+    if kind != GitObjectType::Commit {
+        return Err(CliError::GitData("Git ref does not name a commit"));
+    }
+    if git_object_id(commit.format(), GitObjectType::Commit, &body) != *commit {
+        return Err(CliError::GitData(
+            "Git commit body does not hash to its object ID",
+        ));
+    }
+    let tree = parse_commit_body(commit.format(), &body)
+        .map_err(KernelError::from)?
+        .tree;
+    if !trees_present(reader, commit.format(), &tree)? {
+        return Ok(None);
+    }
+    Ok(Some(tree))
+}
+
+/// The commits Git's shallow file declares as history boundaries: Git treats
+/// them as roots although their bodies still name the omitted parents.
+fn shallow_commits(git: &Git, format: ObjectFormat) -> Result<HashSet<GitId>, CliError> {
+    let path = git.git_dir().join("shallow");
+    let text = match std::fs::read(&path) {
+        Ok(text) => text,
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(HashSet::new()),
+        Err(source) => return Err(CliError::Io { path, source }),
+    };
+    text.split(|&byte| byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let bytes =
+                hex::decode(line).map_err(|_| CliError::GitData("malformed Git shallow file"))?;
+            GitId::new(format, &bytes).map_err(|_| CliError::GitData("malformed Git shallow file"))
+        })
+        .collect()
+}
+
+/// The parents import follows: none for a declared shallow commit.
+fn effective_parents<'a>(
+    id: &GitId,
+    parents: &'a [GitId],
+    shallow: &HashSet<GitId>,
+) -> &'a [GitId] {
+    if shallow.contains(id) {
+        &[]
+    } else {
+        parents
+    }
+}
+
+fn reachable_from_sync(
+    reader: &mut CatFile,
+    mapping: &Mapping,
+    shallow: &HashSet<GitId>,
+    sync: Option<&GitSyncRecord>,
+) -> Result<HashSet<GitId>, CliError> {
+    let mut reachable = HashSet::new();
+    let Some(sync) = sync else {
+        return Ok(reachable);
+    };
+    let refs = sync_refs(sync);
+    let mut work: Vec<GitId> = head_commit(&sync.head, &refs).into_iter().collect();
+    work.extend(sync.refs().iter().map(|(_, id)| id.clone()));
+    while let Some(id) = work.pop() {
+        if mapping.revision_for_git(&id).is_some() || !reachable.insert(id.clone()) {
+            continue;
+        }
+        let body = match reader.read(&id)? {
+            Some((GitObjectType::Commit, body)) => body,
+            Some(_) | None => continue,
+        };
+        let parsed = parse_commit_body(id.format(), &body).map_err(KernelError::from)?;
+        work.extend_from_slice(effective_parents(&id, &parsed.parents, shallow));
+    }
+    Ok(reachable)
+}
+
+enum Visit {
+    Enter(GitId),
+    Finish(GitId),
+}
+
+struct Walk {
+    order: Vec<GitId>,
+    bodies: HashMap<GitId, Vec<u8>>,
+}
+
+/// Walks parents-first from `roots`. Every root is required: it is visited
+/// even when reached first as another root's ancestor, and it never counts
+/// against the limit, which only bounds the optional unmapped ancestors.
+fn walk_commits(
+    reader: &mut CatFile,
+    mapping: &Mapping,
+    sync_reachable: &HashSet<GitId>,
+    shallow: &HashSet<GitId>,
+    roots: &[GitId],
+    tips_only: bool,
+) -> Result<Walk, CliError> {
+    let required: HashSet<&GitId> = roots.iter().collect();
+    let optional_limit = import_limit().saturating_sub(required.len());
+    let mut optional = 0_usize;
+    let mut order = Vec::new();
+    let mut bodies = HashMap::new();
+    let mut active = HashSet::new();
+    let mut done = HashSet::new();
+    let mut boundary = HashSet::new();
+    let mut work: Vec<Visit> = roots
+        .iter()
+        .rev()
+        .map(|id| Visit::Enter(id.clone()))
+        .collect();
+    while let Some(visit) = work.pop() {
+        match visit {
+            Visit::Enter(id) => {
+                let root = required.contains(&id);
+                if mapping.revision_for_git(&id).is_some()
+                    || (!root && sync_reachable.contains(&id))
+                    || done.contains(&id)
+                    || active.contains(&id)
+                    || boundary.contains(&id)
+                {
+                    continue;
+                }
+                if !root {
+                    if tips_only || optional >= optional_limit {
+                        boundary.insert(id);
+                        continue;
+                    }
+                    optional = optional.saturating_add(1);
+                }
+                let body = read_commit(reader, &id)?;
+                let parsed = parse_commit_body(id.format(), &body).map_err(KernelError::from)?;
+                let parents = effective_parents(&id, &parsed.parents, shallow).to_vec();
+                active.insert(id.clone());
+                bodies.insert(id.clone(), body);
+                work.push(Visit::Finish(id));
+                for parent in parents.iter().rev() {
+                    work.push(Visit::Enter(parent.clone()));
+                }
+            }
+            Visit::Finish(id) => {
+                active.remove(&id);
+                if done.insert(id.clone()) {
+                    order.push(id);
+                }
+            }
+        }
+    }
+    Ok(Walk { order, bodies })
+}
+
+fn object(reader: &mut CatFile, id: &GitId, expected: GitObjectType) -> Result<Vec<u8>, CliError> {
+    match reader.read(id)? {
+        Some((kind, body)) if kind == expected => Ok(body),
+        Some(_) => Err(CliError::GitData(
+            "unexpected Git object type during import",
+        )),
+        None => Err(CliError::GitData("Git object is missing during import")),
+    }
+}
+
+fn sor_alias(name: &[u8]) -> bool {
+    let end = name
+        .iter()
+        .rposition(|&b| b != b' ' && b != b'.')
+        .map_or(0, |p| p.saturating_add(1));
+    let trimmed = name.get(..end).unwrap_or_default();
+    let folded = match std::str::from_utf8(trimmed) {
+        Ok(s) => fold(s).into_bytes(),
+        Err(_) => trimmed.to_ascii_uppercase(),
+    };
+    folded == b".SOR"
+        || folded
+            .strip_prefix(b"SOR~")
+            .is_some_and(|digits| !digits.is_empty() && digits.iter().all(u8::is_ascii_digit))
+}
+
+fn sor_alias_in_path(path: &[u8]) -> bool {
+    path.split(|&b| b == b'/').any(sor_alias)
+}
+
+fn foreign_warning(path: &[u8], commit: &GitId) -> Option<String> {
+    sor_alias_in_path(path).then(|| {
+        format!(
+            "imported commit {} leaves Git path {} inside .sor as a foreign entry",
+            hex::encode(commit.bytes()),
+            escape(path)
+        )
+    })
+}
+
+struct Conversion<'a> {
+    repo: &'a Repo,
+    git: &'a Git,
+    cfg: &'a GitConfig,
+    attrs: &'a Attributes,
+    reader: &'a mut CatFile,
+    /// The first parent's foreign entries, carried into reused directories.
+    inherited: &'a [ForeignEntry],
+    scratch: AttributeScratch,
+    foreign: Vec<ForeignEntry>,
+    warnings: Vec<String>,
+}
+
+impl Conversion<'_> {
+    fn foreign(&mut self, path: Vec<u8>, mode: u64, id: GitId, commit: &GitId) {
+        if let Some(warning) = foreign_warning(&path, commit) {
+            self.warnings.push(warning);
+        }
+        self.foreign.push(ForeignEntry {
+            path,
+            mode: u32::try_from(mode).unwrap_or(u32::MAX),
+            id,
+        });
+    }
+
+    /// Keeps the first parent's foreign entries below the unchanged
+    /// directory `dir`: equal Git tree IDs mean equal contents.
+    fn carry_foreign(&mut self, dir: &[u8], commit: &GitId) {
+        let prefix = join(dir, b"");
+        let inherited = self.inherited;
+        for entry in inherited
+            .iter()
+            .filter(|entry| entry.path.starts_with(&prefix))
+        {
+            self.foreign(
+                entry.path.clone(),
+                u64::from(entry.mode),
+                entry.id.clone(),
+                commit,
+            );
+        }
+    }
+
+    fn convert_file(
+        &mut self,
+        path: &[u8],
+        entry: &super::objects::GitTreeEntry,
+    ) -> Result<ObjectId, CliError> {
+        let blob = object(self.reader, &entry.id, GitObjectType::Blob)?;
+        let attrs = self.attrs.for_path(path)?;
+        let bytes = match convert::smudge(&attrs, self.cfg, &blob)? {
+            Smudged::Bytes(bytes) => bytes,
+            Smudged::AskGit => convert::smudge_with_attributes(
+                self.git,
+                &mut self.scratch,
+                self.attrs,
+                path,
+                &entry.id,
+            )?,
+        };
+        Ok(store_file(
+            self.repo.store(),
+            self.repo.config().hash,
+            &bytes,
+            &ChunkerParams::default(),
+        )?)
+    }
+
+    fn directory(
+        &mut self,
+        tree_id: &GitId,
+        prefix: &[u8],
+        parent_git: Option<&GitId>,
+        parent_sor: Option<&ObjectId>,
+        commit: &GitId,
+    ) -> Result<ObjectId, CliError> {
+        let body = object(self.reader, tree_id, GitObjectType::Tree)?;
+        let entries = parse_tree(self.cfg.object_format, &body)?;
+        let parent_git_body = parent_git
+            .map(|id| object(self.reader, id, GitObjectType::Tree))
+            .transpose()?;
+        let parent_git_entries = parent_git_body
+            .as_deref()
+            .map(|body| parse_tree(self.cfg.object_format, body))
+            .transpose()?
+            .unwrap_or_default();
+        let parent_sor_tree = parent_sor
+            .map(|id| load::<Tree>(self.repo, id))
+            .transpose()?
+            .unwrap_or_default();
+        let mut converted = Vec::new();
+        for entry in entries {
+            let path = join(prefix, &entry.name);
+            let valid = check_entry_name(&entry.name).is_ok();
+            let supported = matches!(
+                entry.mode,
+                0o040000 | 0o100644 | 0o100664 | 0o100755 | 0o120000 | 0o160000
+            );
+            if !valid || !supported {
+                self.foreign(path, entry.mode, entry.id, commit);
+                continue;
+            }
+            let parent_entry = parent_git_entries
+                .iter()
+                .find(|parent| parent.name == entry.name);
+            let parent_sor_entry = parent_sor_tree.get(&entry.name);
+            if parent_entry.is_some_and(|parent| parent.mode == entry.mode && parent.id == entry.id)
+            {
+                if let Some(parent_sor_entry) = parent_sor_entry {
+                    if entry.mode == 0o040000 {
+                        self.carry_foreign(&path, commit);
+                    }
+                    converted.push(parent_sor_entry.clone());
+                    continue;
+                }
+            }
+            let child_parent_git = parent_entry
+                .filter(|parent| parent.mode == 0o040000)
+                .map(|parent| &parent.id);
+            let child_parent_sor = parent_sor_entry
+                .filter(|entry| entry.kind == EntryKind::Directory)
+                .map(|entry| entry.target.clone());
+            let converted_entry = match entry.mode {
+                0o040000 => {
+                    let target = self.directory(
+                        &entry.id,
+                        &path,
+                        child_parent_git,
+                        child_parent_sor.as_ref(),
+                        commit,
+                    )?;
+                    TreeEntry {
+                        name: entry.name.clone(),
+                        kind: EntryKind::Directory,
+                        target,
+                    }
+                }
+                0o100644 | 0o100664 | 0o100755 => {
+                    let kind = if entry.mode == 0o100755 {
+                        EntryKind::Executable
+                    } else {
+                        EntryKind::File
+                    };
+                    TreeEntry {
+                        name: entry.name.clone(),
+                        kind,
+                        target: self.convert_file(&path, &entry)?,
+                    }
+                }
+                0o120000 => {
+                    let blob = object(self.reader, &entry.id, GitObjectType::Blob)?;
+                    TreeEntry {
+                        name: entry.name.clone(),
+                        kind: EntryKind::Symlink,
+                        target: store_blob(self.repo.store(), &blob)?,
+                    }
+                }
+                0o160000 => {
+                    let link = GitLink {
+                        id: entry.id.clone(),
+                    };
+                    TreeEntry {
+                        name: entry.name.clone(),
+                        kind: EntryKind::Submodule,
+                        target: store(self.repo, &link)?,
+                    }
+                }
+                _ => return Err(CliError::GitData("unsupported mode in Git tree")),
+            };
+            converted.push(converted_entry);
+        }
+        converted.sort_by(|a, b| a.name.cmp(&b.name));
+        let tree = Tree::new(converted)?;
+        store(self.repo, &tree)
+    }
+}
+
+#[derive(Default)]
+struct GitTreeShape {
+    leaves: BTreeMap<Vec<u8>, (u64, GitId)>,
+    /// Directories whose representable Git entries are all foreign or absent.
+    /// Conversion still puts such a directory in the ord Tree, so the checkout
+    /// overlay has to carry it even though no leaf path names it.
+    empty_dirs: BTreeSet<Vec<u8>>,
+}
+
+fn flatten_git_tree(
+    reader: &mut CatFile,
+    format: ObjectFormat,
+    tree: &GitId,
+    prefix: &[u8],
+    representable_path: bool,
+    out: &mut GitTreeShape,
+) -> Result<(), CliError> {
+    let body = object(reader, tree, GitObjectType::Tree)?;
+    let mut representable = false;
+    for entry in parse_tree(format, &body)? {
+        let path = join(prefix, &entry.name);
+        let supported = matches!(
+            entry.mode,
+            0o040000 | 0o100644 | 0o100664 | 0o100755 | 0o120000 | 0o160000
+        );
+        if check_entry_name(&entry.name).is_ok() && supported {
+            representable = true;
+        }
+        if entry.mode == 0o040000 {
+            flatten_git_tree(
+                reader,
+                format,
+                &entry.id,
+                &path,
+                representable_path && check_entry_name(&entry.name).is_ok(),
+                out,
+            )?;
+        } else {
+            out.leaves.insert(path, (entry.mode, entry.id));
+        }
+    }
+    if !representable && representable_path && !prefix.is_empty() {
+        out.empty_dirs.insert(prefix.to_vec());
+    }
+    Ok(())
+}
+
+/// The entries a checkout overlay can hold flat: leaves plus empty-directory
+/// markers. Non-empty directories are implied by the paths below them.
+fn checkout_entries(repo: &Repo, tree: &ObjectId) -> Result<BTreeMap<Vec<u8>, Entry>, CliError> {
+    let root: Tree = load(repo, tree)?;
+    let mut out = BTreeMap::new();
+    crate::wc::tree::flatten(
+        repo.store(),
+        &root,
+        &mut out,
+        None,
+        crate::wc::tree::EmptyDirs::Keep,
+    )?;
+    Ok(out)
+}
+
+/// Whether `path` or a structural neighbor already has an entry in `entries`.
+fn entry_blocks_path(entries: &BTreeMap<Vec<u8>, Entry>, path: &[u8]) -> bool {
+    if entries.contains_key(path) {
+        return true;
+    }
+    let mut prefix = path.to_vec();
+    prefix.push(b'/');
+    if entries
+        .range(prefix.clone()..)
+        .next()
+        .is_some_and(|(candidate, _)| candidate.starts_with(&prefix))
+    {
+        return true;
+    }
+    path.iter().enumerate().any(|(index, byte)| {
+        *byte == b'/'
+            && path
+                .get(..index)
+                .is_some_and(|ancestor| entries.contains_key(ancestor))
+    })
+}
+
+fn conflicts_with_target(path: &[u8], target_paths: &BTreeSet<Vec<u8>>) -> bool {
+    let mut prefix = path.to_vec();
+    prefix.push(b'/');
+    if target_paths
+        .range(prefix.clone()..)
+        .next()
+        .is_some_and(|candidate| candidate.starts_with(&prefix))
+    {
+        return true;
+    }
+    path.iter().enumerate().any(|(index, byte)| {
+        *byte == b'/'
+            && path
+                .get(..index)
+                .is_some_and(|ancestor| target_paths.contains(ancestor))
+    })
+}
+
+struct CheckoutMove<'a> {
+    old_commit: Option<&'a GitId>,
+    new_commit: &'a GitId,
+    old_working_tree: &'a ObjectId,
+    fallback_tree: &'a ObjectId,
+}
+
+/// Builds the exact tree a Git checkout from `old_commit` to `new_commit`
+/// leaves behind. Passing the old Git tree and working-copy tree to the
+/// converter makes entries Git did not touch reuse the bytes they already had;
+/// only entries whose raw Git object or mode changed are converted afresh.
+/// Reusing either the whole target Revision or a whole fresh-checkout
+/// conversion is wrong when conversion changes bytes at the Git boundary,
+/// because checkout rewrites only changed entries.
+fn checkout_tree_for_move(
+    repo: &Repo,
+    git: &Git,
+    cfg: &GitConfig,
+    reader: &mut CatFile,
+    empty_tree: &ObjectId,
+    checkout: CheckoutMove<'_>,
+) -> Result<ObjectId, CliError> {
+    let old_git_tree = match checkout.old_commit {
+        None => None,
+        Some(commit) => {
+            let Some(tree) = available_commit_tree(reader, commit)? else {
+                // Exact reconstruction needs the displaced tip's raw Git tree.
+                // Git may have pruned it before ord first saw the move. Keep
+                // the pre-overlay behavior for that degraded case rather than
+                // blocking every later sync; the following snapshot reconciles
+                // any line-ending differences it can observe.
+                return Ok(checkout.fallback_tree.clone());
+            };
+            Some(tree)
+        }
+    };
+    let body = object(reader, checkout.new_commit, GitObjectType::Commit)?;
+    let parsed =
+        parse_commit_body(checkout.new_commit.format(), &body).map_err(KernelError::from)?;
+    let probe = attribute_probe_tree(repo, reader, cfg.object_format, &parsed.tree)?;
+    let attr_tree = probe.unwrap_or_else(|| empty_tree.clone());
+    let attrs = Attributes::from_tree(repo, &attr_tree, cfg)?;
+    let mut conversion = Conversion {
+        repo,
+        git,
+        cfg,
+        attrs: &attrs,
+        reader,
+        inherited: &[],
+        scratch: AttributeScratch::new(repo, cfg),
+        foreign: Vec::new(),
+        warnings: Vec::new(),
+    };
+    let converted = conversion.directory(
+        &parsed.tree,
+        b"",
+        old_git_tree.as_ref(),
+        Some(checkout.old_working_tree),
+        checkout.new_commit,
+    )?;
+    for warning in &conversion.warnings {
+        print_warning(warning);
+    }
+
+    let converted_flat = checkout_entries(repo, &converted)?;
+    let old_working_flat = checkout_entries(repo, checkout.old_working_tree)?;
+    let mut hybrid = old_working_flat.clone();
+    let mut old_shape = GitTreeShape::default();
+    if let Some(tree) = old_git_tree.as_ref() {
+        flatten_git_tree(reader, cfg.object_format, tree, b"", true, &mut old_shape)?;
+    }
+    let mut new_shape = GitTreeShape::default();
+    flatten_git_tree(
+        reader,
+        cfg.object_format,
+        &parsed.tree,
+        b"",
+        true,
+        &mut new_shape,
+    )?;
+
+    let mut paths = BTreeSet::new();
+    paths.extend(old_shape.leaves.keys().cloned());
+    paths.extend(new_shape.leaves.keys().cloned());
+    let mut updated_target_paths = BTreeSet::new();
+    for path in paths {
+        if old_shape.leaves.get(&path) == new_shape.leaves.get(&path) {
+            continue;
+        }
+        if new_shape.leaves.contains_key(&path) {
+            updated_target_paths.insert(path.clone());
+        }
+        if let Some(entry) = converted_flat.get(&path) {
+            hybrid.insert(path.clone(), entry.clone());
+        } else {
+            hybrid.remove(&path);
+        }
+    }
+
+    let local_only: Vec<Vec<u8>> = old_working_flat
+        .into_keys()
+        .filter(|path| !old_shape.leaves.contains_key(path) && !new_shape.leaves.contains_key(path))
+        .collect();
+    for path in local_only {
+        if conflicts_with_target(&path, &updated_target_paths) {
+            hybrid.remove(&path);
+        }
+    }
+
+    // Empty directories are target-state markers: they arise only where a Git
+    // tree directory has no representable ord entries (for example because
+    // every entry below it is foreign). Replace the old set with the target's
+    // set, but do not represent one as empty when local entries below it mean
+    // the checkout left it non-empty.
+    hybrid.retain(|_, entry| entry.kind != EntryKind::Directory);
+    for path in &new_shape.empty_dirs {
+        if entry_blocks_path(&hybrid, path) {
+            continue;
+        }
+        hybrid.insert(
+            path.clone(),
+            Entry {
+                kind: EntryKind::Directory,
+                target: empty_tree.clone(),
+            },
+        );
+    }
+
+    let entries: Vec<(&[u8], &Entry)> = hybrid
+        .iter()
+        .map(|(path, entry)| (path.as_slice(), entry))
+        .collect();
+    crate::wc::scan::build_tree(repo.store(), &entries)
+}
+
+/// Stores the incoming commit's `.gitattributes` files in a Tree of their
+/// directories, raw as Git stores them. This is only a probe for attribute
+/// rules: ordinary blobs are neither read nor smudged here; the real
+/// conversion below converts them under the incoming rules.
+fn attribute_probe_tree(
+    repo: &Repo,
+    reader: &mut CatFile,
+    format: ObjectFormat,
+    tree_id: &GitId,
+) -> Result<Option<ObjectId>, CliError> {
+    let body = object(reader, tree_id, GitObjectType::Tree)?;
+    let entries = parse_tree(format, &body)?;
+    let mut converted = Vec::new();
+    for entry in entries {
+        if check_entry_name(&entry.name).is_err() {
+            continue;
+        }
+        match entry.mode {
+            0o040000 => {
+                if let Some(target) = attribute_probe_tree(repo, reader, format, &entry.id)? {
+                    converted.push(TreeEntry {
+                        name: entry.name,
+                        kind: EntryKind::Directory,
+                        target,
+                    });
+                }
+            }
+            0o100644 | 0o100664 | 0o100755 if entry.name == b".gitattributes" => {
+                let blob = object(reader, &entry.id, GitObjectType::Blob)?;
+                let target = store_file(
+                    repo.store(),
+                    repo.config().hash,
+                    &blob,
+                    &ChunkerParams::default(),
+                )?;
+                converted.push(TreeEntry {
+                    name: entry.name,
+                    kind: if entry.mode == 0o100755 {
+                        EntryKind::Executable
+                    } else {
+                        EntryKind::File
+                    },
+                    target,
+                });
+            }
+            _ => {}
+        }
+    }
+    if converted.is_empty() {
+        return Ok(None);
+    }
+    converted.sort_by(|a, b| a.name.cmp(&b.name));
+    let tree = Tree::new(converted)?;
+    Ok(Some(store(repo, &tree)?))
+}
+
+fn flatten_tree(
+    repo: &Repo,
+    tree: &ObjectId,
+    prefix: &[u8],
+    out: &mut BTreeMap<Vec<u8>, Entry>,
+) -> Result<(), CliError> {
+    let tree: Tree = load(repo, tree)?;
+    for entry in tree.entries() {
+        let path = join(prefix, &entry.name);
+        out.insert(
+            path.clone(),
+            Entry {
+                kind: entry.kind,
+                target: entry.target.clone(),
+            },
+        );
+        if entry.kind == EntryKind::Directory {
+            flatten_tree(repo, &entry.target, &path, out)?;
+        }
+    }
+    Ok(())
+}
+
+fn latest_revisions(repo: &Repo, idx: &OpIndex) -> Result<HashMap<ChangeId, ObjectId>, CliError> {
+    let mut latest = HashMap::new();
+    for revision in idx.revisions() {
+        let change: Change = load(repo, revision)?;
+        latest.insert(change.id, revision.clone());
+    }
+    Ok(latest)
+}
+
+fn state_values(state: &GitState) -> Vec<GitId> {
+    let mut values: Vec<GitId> = state.refs.values().cloned().collect();
+    if let Some(head) = head_commit(&state.head, &state.refs) {
+        values.push(head);
+    }
+    values.sort();
+    values.dedup();
+    values
+}
+
+fn changed_values(state: &GitState, sync: Option<&GitSyncRecord>) -> Vec<GitId> {
+    let Some(sync) = sync else {
+        return state_values(state);
+    };
+    let old_refs = sync_refs(sync);
+    let mut names: HashSet<&[u8]> = state.refs.keys().map(Vec::as_slice).collect();
+    names.extend(old_refs.keys().map(Vec::as_slice));
+    let mut values = Vec::new();
+    for name in names {
+        if state.refs.get(name) != old_refs.get(name) {
+            if let Some(id) = state.refs.get(name) {
+                values.push(id.clone());
+            }
+        }
+    }
+    let old_head = head_commit(&sync.head, &old_refs);
+    let new_head = head_commit(&state.head, &state.refs);
+    if state.head != sync.head || new_head != old_head {
+        values.extend(new_head);
+    }
+    values.sort();
+    values.dedup();
+    values
+}
+
+fn revision_for_git(
+    mapping: &Mapping,
+    imported: &HashMap<GitId, ObjectId>,
+    git: &GitId,
+) -> Option<ObjectId> {
+    mapping
+        .revision_for_git(git)
+        .or_else(|| imported.get(git))
+        .cloned()
+}
+
+/// Whether `target` is `start` itself or one of its first-class Revision
+/// ancestors. Predecessor links are snapshot history inside one Change, not
+/// commit ancestry, so they are not followed here.
+fn revision_reaches(repo: &Repo, start: &ObjectId, target: &ObjectId) -> Result<bool, CliError> {
+    let mut seen = HashSet::new();
+    let mut work = vec![start.clone()];
+    while let Some(id) = work.pop() {
+        if id == *target {
+            return Ok(true);
+        }
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let change: Change = load(repo, &id)?;
+        work.extend(change.parents);
+    }
+    Ok(false)
+}
+
+fn parked_numbering(
+    repo: &Repo,
+    idx: &OpIndex,
+    state: &GitState,
+    sync: Option<&GitSyncRecord>,
+    view: &View,
+) -> Result<ParkedNumbering, CliError> {
+    let mut numbering = ParkedNumbering::default();
+    for (branch, _) in view.branches() {
+        numbering.observe_branch(branch);
+    }
+    for name in state.refs.keys() {
+        numbering.observe_ref(name);
+    }
+    if let Some(sync) = sync {
+        for (name, _) in sync.refs() {
+            numbering.observe_ref(name);
+        }
+    }
+    let mut seen = HashSet::new();
+    for op in idx.ops() {
+        for view_id in op.input_view.iter().chain(std::iter::once(&op.output_view)) {
+            if !seen.insert(view_id.clone()) {
+                continue;
+            }
+            let historical: View = load(repo, view_id)?;
+            for (branch, _) in historical.branches() {
+                numbering.observe_branch(branch);
+            }
+        }
+    }
+    Ok(numbering)
+}
+
+type RefPlan = (BTreeMap<Vec<u8>, ObjectId>, Vec<Parked>);
+
+fn update_refs(
+    repo: &Repo,
+    mapping: &Mapping,
+    imported: &HashMap<GitId, ObjectId>,
+    state: &GitState,
+    sync: Option<&GitSyncRecord>,
+    view: &View,
+    numbering: &mut ParkedNumbering,
+) -> Result<RefPlan, CliError> {
+    let old_refs = sync.map(sync_refs).unwrap_or_default();
+    let mut branches: BTreeMap<Vec<u8>, ObjectId> = view.branches().iter().cloned().collect();
+    let mut parked = Vec::new();
+    let mut names: BTreeSet<Vec<u8>> = state.refs.keys().cloned().collect();
+    names.extend(old_refs.keys().cloned());
+    names.extend(
+        view.branches()
+            .iter()
+            .map(|(branch, _)| ref_for_branch(branch)),
+    );
+    let mut drift = Vec::new();
+    // First apply every ordinary move and deletion. Parking decisions are
+    // made only against this final branch map: a parked ref deleted in the
+    // same Git state must not protect a displaced commit merely because ref
+    // iteration used to visit it before its deletion.
+    for name in names {
+        let Some(branch) = branch_for_ref(&name) else {
+            continue;
+        };
+        let g = state.refs.get(&name);
+        let s = old_refs.get(&name);
+        if g == s {
+            continue;
+        }
+        let c = branches.get(&branch).cloned();
+        let c_matches_git = match (c.as_ref(), g) {
+            (None, None) => true,
+            (Some(revision), Some(git)) => mapping.git_for_revision(revision) == Some(git),
+            _ => false,
+        };
+        if c_matches_git {
+            continue;
+        }
+        let c_unchanged = match (c.as_ref(), s) {
+            (None, None) => true,
+            (Some(revision), Some(old)) => mapping.git_for_revision(revision) == Some(old),
+            _ => false,
+        };
+        if c_unchanged {
+            match g {
+                Some(git) => {
+                    let revision = revision_for_git(mapping, imported, git)
+                        .ok_or(CliError::GitData("imported Git ref has no Revision"))?;
+                    branches.insert(branch, revision);
+                }
+                None => {
+                    branches.remove(&branch);
+                }
+            }
+            continue;
+        }
+
+        if let Some(git) = g {
+            drift.push((name, branch, git.clone(), c));
+        }
+    }
+
+    for (name, _branch, git, c) in drift {
+        // Drift: the Repository's branch stays put. A Git-side commit that is
+        // not already part of that branch's Revision ancestry gets a new
+        // Parked_Branch, so the losing Git value remains named and reachable.
+        let git_revision = revision_for_git(mapping, imported, &git)
+            .ok_or(CliError::GitData("imported Git ref has no Revision"))?;
+        let reachable = match &c {
+            Some(repository_revision) => {
+                revision_reaches(repo, repository_revision, &git_revision)?
+            }
+            None => false,
+        };
+        if reachable {
+            continue;
+        }
+        let Some(base) = base_for_ref(&name) else {
+            continue;
+        };
+        let mut already_parked = false;
+        for (existing, revision) in &branches {
+            if base_for_parked_branch(existing) == Some(base.as_slice())
+                && revision_reaches(repo, revision, &git_revision)?
+            {
+                already_parked = true;
+                break;
+            }
+        }
+        if already_parked {
+            continue;
+        }
+        let name = numbering.allocate(&base);
+        branches.insert(name.branch.clone(), git_revision.clone());
+        parked.push(Parked {
+            branch: name.branch,
+            git_ref: name.git_ref,
+            revision: git_revision,
+        });
+    }
+    Ok((branches, parked))
+}
+
+fn filter_wc_state(repo: &Repo, tree: &ObjectId) -> Result<(), CliError> {
+    let mut flat = BTreeMap::new();
+    flatten_tree(repo, tree, b"", &mut flat)?;
+    let mut state = WcState::load(repo)?;
+    state.records.retain(|path, record| {
+        let keep_special = match &record.state {
+            PathState::Unmaterialized { .. }
+            | PathState::Pending { .. }
+            | PathState::ConflictWritten { .. } => flat.get(path) == record.state.entry().as_ref(),
+            PathState::Normal(_) | PathState::SymlinkAsFile { .. } => true,
+        };
+        keep_special
+    });
+    state.save(repo)
+}
+
+struct Prepared {
+    view: View,
+    commits: Vec<ObjectId>,
+    revisions: Vec<ObjectId>,
+    parked: Vec<Parked>,
+}
+
+fn prepare_import(
+    repo: &Repo,
+    idx: &OpIndex,
+    mapping: &Mapping,
+    git: &Git,
+    cfg: &GitConfig,
+    state: &GitState,
+    sync_override: Option<&GitSyncRecord>,
+) -> Result<Prepared, CliError> {
+    let sync = sync_override.or_else(|| mapping.sync_point());
+    let view_id = idx.current_view().ok_or(KernelError::InvalidParams(
+        "Git import needs a current view",
+    ))?;
+    let old_view: View = load(repo, view_id)?;
+    let old_working: Change = load(repo, &old_view.working_copy)?;
+    let tips_only = sync.is_none();
+    let values = changed_values(state, sync);
+    let roots: Vec<GitId> = values
+        .into_iter()
+        .filter(|id| mapping.revision_for_git(id).is_none())
+        .collect();
+    let shallow = shallow_commits(git, cfg.object_format)?;
+    let mut reader = CatFile::start_without_replacements(git)?;
+    let sync_reachable = reachable_from_sync(&mut reader, mapping, &shallow, sync)?;
+    let walk = walk_commits(
+        &mut reader,
+        mapping,
+        &sync_reachable,
+        &shallow,
+        &roots,
+        tips_only,
+    )?;
+
+    let empty_tree = store(repo, &Tree::empty())?;
+    let mut imported: HashMap<GitId, ObjectId> = HashMap::new();
+    let mut imported_foreign: HashMap<GitId, Vec<ForeignEntry>> = HashMap::new();
+    let mut latest = latest_revisions(repo, idx)?;
+    let mut commits = Vec::new();
+    let mut revisions = Vec::new();
+    let mut used_working_change = false;
+    let wc_first_git = old_working
+        .parents
+        .first()
+        .and_then(|revision| mapping.git_for_revision(revision));
+
+    for git_id in &walk.order {
+        let body = walk
+            .bodies
+            .get(git_id)
+            .ok_or(CliError::GitData("walked commit body missing"))?;
+        let parsed = parse_commit_body(git_id.format(), body).map_err(KernelError::from)?;
+        let git_parents = effective_parents(git_id, &parsed.parents, &shallow);
+        let mut parents = Vec::new();
+        for parent in git_parents {
+            if let Some(revision) = mapping
+                .revision_for_git(parent)
+                .or_else(|| imported.get(parent))
+            {
+                parents.push(revision.clone());
+            }
+        }
+
+        let first_parent_git = git_parents.first().cloned();
+        let first_parent_revision = first_parent_git
+            .as_ref()
+            .and_then(|parent| {
+                mapping
+                    .revision_for_git(parent)
+                    .or_else(|| imported.get(parent))
+            })
+            .cloned();
+        let (parent_tree, parent_git_tree) = first_parent_revision
+            .as_ref()
+            .map(
+                |revision| -> Result<(Option<ObjectId>, Option<GitId>), CliError> {
+                    let change: Change = load(repo, revision)?;
+                    let body = if let Some(parent) = first_parent_git.as_ref() {
+                        if let Some(body) = walk.bodies.get(parent) {
+                            body.clone()
+                        } else if let Some(record_id) = mapping.commit_record(parent) {
+                            let record: GitCommitRecord = load(repo, record_id)?;
+                            record.body
+                        } else {
+                            Vec::new()
+                        }
+                    } else {
+                        Vec::new()
+                    };
+                    let tree = if body.is_empty() {
+                        None
+                    } else {
+                        Some(
+                            parse_commit_body(git_id.format(), &body)
+                                .map_err(KernelError::from)?
+                                .tree,
+                        )
+                    };
+                    Ok((Some(change.tree), tree))
+                },
+            )
+            .transpose()?
+            .unwrap_or((None, None));
+        let inherited = match (&first_parent_git, &parent_git_tree) {
+            (Some(parent), Some(_)) => {
+                if let Some(foreign) = imported_foreign.get(parent) {
+                    foreign.clone()
+                } else if let Some(record_id) = mapping.commit_record(parent) {
+                    load::<GitCommitRecord>(repo, record_id)?
+                        .foreign_entries()
+                        .to_vec()
+                } else {
+                    Vec::new()
+                }
+            }
+            _ => Vec::new(),
+        };
+        let attrs_tree = attribute_probe_tree(repo, &mut reader, cfg.object_format, &parsed.tree)?
+            .unwrap_or_else(|| empty_tree.clone());
+        let attrs = Attributes::from_tree(repo, &attrs_tree, cfg)?;
+        let mut conversion = Conversion {
+            repo,
+            git,
+            cfg,
+            attrs: &attrs,
+            reader: &mut reader,
+            inherited: &inherited,
+            scratch: AttributeScratch::new(repo, cfg),
+            foreign: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let tree = conversion.directory(
+            &parsed.tree,
+            b"",
+            parent_git_tree.as_ref(),
+            parent_tree.as_ref(),
+            git_id,
+        )?;
+        for warning in &conversion.warnings {
+            print_warning(warning);
+        }
+
+        let takes_working_id = parsed.sor_change.is_none()
+            && wc_first_git.is_some()
+            && git_parents.first() == wc_first_git
+            && !used_working_change;
+        let change_id = if let Some(id) = parsed.sor_change {
+            id
+        } else if takes_working_id {
+            old_working.id
+        } else {
+            ChangeId::random()?
+        };
+        if change_id == old_working.id {
+            used_working_change = true;
+        }
+        let predecessor = latest.get(&change_id).cloned();
+        let time = parsed
+            .committer_time
+            .and_then(|seconds| seconds.checked_mul(1_000))
+            .unwrap_or(0);
+        let change = Change {
+            id: change_id,
+            parents,
+            predecessors: predecessor.into_iter().collect(),
+            tree,
+            description: parsed.message.to_vec(),
+            time,
+        };
+        let revision = store(repo, &change)?;
+        let record = GitCommitRecord::new(
+            git_id.clone(),
+            body.clone(),
+            revision.clone(),
+            Origin::Observed,
+            conversion.foreign,
+        )?;
+        let record_id = store(repo, &record)?;
+        imported_foreign.insert(git_id.clone(), record.foreign_entries().to_vec());
+        latest.insert(change_id, revision.clone());
+        imported.insert(git_id.clone(), revision.clone());
+        commits.push(record_id);
+        revisions.push(revision);
+    }
+
+    let mut numbering = parked_numbering(repo, idx, state, sync, &old_view)?;
+    let (mut branches, mut parked) = update_refs(
+        repo,
+        mapping,
+        &imported,
+        state,
+        sync,
+        &old_view,
+        &mut numbering,
+    )?;
+    let mut working_copy = old_view.working_copy.clone();
+    let old_refs = sync.map(sync_refs).unwrap_or_default();
+    let old_head = sync.and_then(|sync| head_commit(&sync.head, &old_refs));
+    let new_head = head_commit(&state.head, &state.refs);
+    let repo_head_changed = if sync.is_none() && idx.ops().len() > 1 {
+        true
+    } else {
+        match (old_working.parents.first(), old_head.as_ref()) {
+            (None, None) => false,
+            (Some(parent), Some(old)) => mapping.git_for_revision(parent) != Some(old),
+            _ => true,
+        }
+    };
+    let git_head_changed = sync.is_none_or(|sync| state.head != sync.head) || new_head != old_head;
+    let wc_parent_head_matches = wc_first_git == new_head.as_ref();
+    if git_head_changed && !repo_head_changed && !wc_parent_head_matches {
+        if let Some(head_git) = &new_head {
+            let parent = mapping
+                .revision_for_git(head_git)
+                .or_else(|| imported.get(head_git))
+                .ok_or(CliError::GitData("imported HEAD has no Revision"))?;
+            let parent_change: Change = load(repo, parent)?;
+            let tree = checkout_tree_for_move(
+                repo,
+                git,
+                cfg,
+                &mut reader,
+                &empty_tree,
+                CheckoutMove {
+                    old_commit: old_head.as_ref(),
+                    new_commit: head_git,
+                    old_working_tree: &old_working.tree,
+                    fallback_tree: &parent_change.tree,
+                },
+            )?;
+            let revision = store(
+                repo,
+                &Change {
+                    id: ChangeId::random()?,
+                    parents: vec![parent.clone()],
+                    predecessors: Vec::new(),
+                    tree: tree.clone(),
+                    description: Vec::new(),
+                    time: SystemClock.now(),
+                },
+            )?;
+            working_copy = revision;
+            filter_wc_state(repo, &tree)?;
+        }
+    } else if git_head_changed && repo_head_changed {
+        if let Some(head_git) = &new_head {
+            let head_revision = revision_for_git(mapping, &imported, head_git)
+                .ok_or(CliError::GitData("imported HEAD has no Revision"))?;
+            let mut branch_reaches = false;
+            for branch_revision in branches.values() {
+                if revision_reaches(repo, branch_revision, &head_revision)? {
+                    branch_reaches = true;
+                    break;
+                }
+            }
+            if !branch_reaches {
+                let name = numbering.allocate(b"HEAD");
+                branches.insert(name.branch.clone(), head_revision.clone());
+                parked.push(Parked {
+                    branch: name.branch,
+                    git_ref: name.git_ref,
+                    revision: head_revision,
+                });
+            }
+        }
+    }
+
+    let view = View::new(
+        working_copy,
+        branches.into_iter().collect::<Vec<(Vec<u8>, ObjectId)>>(),
+    )?;
+    Ok(Prepared {
+        view,
+        commits,
+        revisions,
+        parked,
+    })
+}
+
+fn print_parked(repo: &Repo, parked: &Parked) -> Result<(), CliError> {
+    let change: Change = load(repo, &parked.revision)?;
+    let rendered = change.id.render();
+    let prefix: String = rendered.chars().take(8).collect();
+    let message = parked_message(
+        &parked.branch,
+        &parked.git_ref,
+        &change.description,
+        &prefix,
+    );
+    let _ = writeln!(std::io::stderr(), "{message}");
+    Ok(())
+}
+
+fn copy_state(state: &GitState) -> GitState {
+    GitState {
+        head: state.head.clone(),
+        refs: state.refs.clone(),
+    }
+}
+
+fn import_impl(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+    baseline: Option<&GitSyncRecord>,
+    publish: Option<&GitSyncRecord>,
+) -> Result<Option<GitState>, CliError> {
+    if !super::colocate::is_colocated(repo) {
+        return Ok(None);
+    }
+    let mapping = super::mapping::load(repo, idx)?;
+    let effective_sync = baseline.or_else(|| mapping.sync_point());
+    if baseline.is_none() {
+        if let Some(sync) = effective_sync {
+            if let Some(bridge) = super::colocate::read_config(repo)? {
+                if let Some(state) = fast_files_state(repo, bridge.object_format) {
+                    if same_state(&state, sync) {
+                        return Ok(Some(state));
+                    }
+                }
+            }
+        }
+    }
+    let git = match Git::find(repo.root()) {
+        Ok(git) => git,
+        Err(unavailable) => {
+            print_warning(&format!(
+                "Git bridge is off for this command ({}); install or repair Git 2.34 or newer, then run 'ord git sync'",
+                unavailable.0
+            ));
+            return Ok(None);
+        }
+    };
+    let cfg = match config::read(&git, repo) {
+        Ok(cfg) => cfg,
+        Err(CliError::GitOwnershipRefused(message)) => {
+            print_warning(&format!(
+                "Git bridge is off for this command: Git refused the repository ({}); review safe.directory, then run 'ord git sync'",
+                escape(message.trim().as_bytes())
+            ));
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
+    let state = refs::read_state(git.git_dir(), &cfg, &git)?;
+    if effective_sync.is_some_and(|sync| same_state(&state, sync)) {
+        return Ok(Some(state));
+    }
+    if effective_sync.is_none()
+        && state.refs.is_empty()
+        && matches!(state.head, HeadState::Unborn(_))
+    {
+        return Ok(Some(state));
+    }
+    let observed = copy_state(&state);
+    let prepared = prepare_import(repo, idx, &mapping, &git, &cfg, &state, baseline)?;
+    let (sync_head, sync_refs) = if let Some(publish) = publish {
+        (publish.head.clone(), publish.refs().to_vec())
+    } else {
+        (
+            state.head.clone(),
+            state
+                .refs
+                .iter()
+                .map(|(name, id)| (name.clone(), id.clone()))
+                .collect(),
+        )
+    };
+    let sync = GitSyncRecord::new(
+        cfg.object_format,
+        sync_head,
+        sync_refs,
+        prepared.commits,
+        prepared.revisions,
+    )?;
+    let sync_id = store(repo, &sync)?;
+    record(
+        repo,
+        idx,
+        signer,
+        op_type::GIT_IMPORT,
+        &prepared.view,
+        std::slice::from_ref(&sync_id),
+        None,
+    )?;
+    for parked in &prepared.parked {
+        print_parked(repo, parked)?;
+    }
+    Ok(Some(observed))
+}
+
+/// Imports Git-side changes using the command's signer.
+pub fn import(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<(), CliError> {
+    import_impl(repo, idx, signer, None, None)?;
+    Ok(())
+}
+
+/// Imports against a transient recovery baseline. The recorded Sync_Point is
+/// still the state read from Git; the baseline only decides which values are
+/// Git-side changes for the drift rule.
+pub(crate) fn import_with_baseline(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+    baseline: Option<&GitSyncRecord>,
+) -> Result<(), CliError> {
+    import_impl(repo, idx, signer, baseline, None)?;
+    Ok(())
+}
+
+/// Imports one export-retry observation. `baseline` is the transient state
+/// reconciled by the previous attempt, while `publish` is the last completed
+/// Sync_Point. The operation retains the imported commits and View changes but
+/// publishes only `publish`'s refs and `HEAD`; the successful export is what
+/// advances the visible Sync_Point state.
+pub(crate) fn import_transient(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+    baseline: Option<&GitSyncRecord>,
+    publish: Option<&GitSyncRecord>,
+) -> Result<Option<GitState>, CliError> {
+    import_impl(repo, idx, signer, baseline, publish)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::io::Write;
+    use std::process::Command;
+
+    use pqvcs_kernel::encoding::Canonical;
+    use pqvcs_kernel::git::{GitCommitRecord, GitLink, GitSyncRecord};
+    use pqvcs_kernel::history::{Change, EntryKind, View};
+
+    use super::*;
+    use crate::git::binary::test_support::{
+        fake_git, isolate_git_env, lock_env, real_git, EnvGuard,
+    };
+    use crate::ops::test_support::{fixture, init};
+    use crate::wc::state::{WcRecord, WcState};
+
+    fn git(root: &std::path::Path, args: &[&str]) -> Vec<u8> {
+        let out = real_git(root, args);
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        out.stdout
+    }
+
+    fn git_stdin(root: &std::path::Path, args: &[&str], input: &[u8]) -> Vec<u8> {
+        let mut child = Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.as_mut().unwrap().write_all(input).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        out.stdout
+    }
+
+    fn root(f: &crate::ops::test_support::Fixture) -> std::path::PathBuf {
+        f._dir.0.clone()
+    }
+
+    fn init_git(f: &crate::ops::test_support::Fixture) {
+        let root = root(f);
+        git(&root, &["init", "-q"]);
+        git(&root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+    }
+
+    fn commit_empty(f: &crate::ops::test_support::Fixture, message: &str) -> String {
+        let root = root(f);
+        git(
+            &root,
+            &[
+                "-c",
+                "maintenance.auto=false",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                message,
+            ],
+        );
+        text(&git(&root, &["rev-parse", "HEAD"]))
+    }
+
+    fn text(bytes: &[u8]) -> String {
+        std::str::from_utf8(bytes).unwrap().trim().to_string()
+    }
+
+    fn import_now(f: &mut crate::ops::test_support::Fixture) {
+        import(&f.repo, &mut f.idx, &f.device).unwrap();
+    }
+
+    fn latest_sync(f: &crate::ops::test_support::Fixture) -> GitSyncRecord {
+        let id = f.idx.git_syncs().last().unwrap();
+        GitSyncRecord::decode(&f.repo.store().get(id).unwrap()).unwrap()
+    }
+
+    fn object<T: Canonical>(f: &crate::ops::test_support::Fixture, id: &ObjectId) -> T {
+        T::decode(&f.repo.store().get(id).unwrap()).unwrap()
+    }
+
+    fn current_view(f: &crate::ops::test_support::Fixture) -> View {
+        object(f, f.idx.current_view().unwrap())
+    }
+
+    fn change(f: &crate::ops::test_support::Fixture, id: &ObjectId) -> Change {
+        object(f, id)
+    }
+
+    fn flat(f: &crate::ops::test_support::Fixture, tree: &ObjectId) -> BTreeMap<Vec<u8>, Entry> {
+        let mut out = BTreeMap::new();
+        flatten_tree(&f.repo, tree, b"", &mut out).unwrap();
+        out
+    }
+
+    fn start_repo(name: &str) -> (crate::ops::test_support::Fixture, EnvGuard) {
+        let _ = name;
+        let mut f = fixture();
+        let mut env = EnvGuard::new();
+        isolate_git_env(&mut env, &f._dir.0);
+        env.remove("ORD_GIT");
+        init(&mut f);
+        init_git(&f);
+        (f, env)
+    }
+
+    fn save_repo_side(f: &mut crate::ops::test_support::Fixture, tag: u8) -> ObjectId {
+        let parent = branch_revision(f, b"main");
+        let tree = store(&f.repo, &Tree::empty()).unwrap();
+        let tip = store(
+            &f.repo,
+            &Change {
+                id: ChangeId([tag; 16]),
+                parents: vec![parent],
+                predecessors: Vec::new(),
+                tree: tree.clone(),
+                description: format!("ord side {tag}\n").into_bytes(),
+                time: 1,
+            },
+        )
+        .unwrap();
+        let wc = store(
+            &f.repo,
+            &Change {
+                id: ChangeId([tag.wrapping_add(80); 16]),
+                parents: vec![tip.clone()],
+                predecessors: Vec::new(),
+                tree,
+                description: b"working copy\n".to_vec(),
+                time: 1,
+            },
+        )
+        .unwrap();
+        let view = View::new(wc, vec![(b"main".to_vec(), tip.clone())]).unwrap();
+        record(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            op_type::SAVE,
+            &view,
+            &[tip.clone(), view.working_copy.clone()],
+            None,
+        )
+        .unwrap();
+        tip
+    }
+
+    fn save_repo_side_preserving_branches(
+        f: &mut crate::ops::test_support::Fixture,
+        tag: u8,
+    ) -> ObjectId {
+        let parent = branch_revision(f, b"main");
+        let mut branches: Vec<(Vec<u8>, ObjectId)> = current_view(f)
+            .branches()
+            .iter()
+            .map(|(name, revision)| (name.clone(), revision.clone()))
+            .collect();
+        let tree = store(&f.repo, &Tree::empty()).unwrap();
+        let tip = store(
+            &f.repo,
+            &Change {
+                id: ChangeId([tag.wrapping_add(40); 16]),
+                parents: vec![parent],
+                predecessors: Vec::new(),
+                tree: tree.clone(),
+                description: format!(
+                    "ord side {tag}
+"
+                )
+                .into_bytes(),
+                time: 1,
+            },
+        )
+        .unwrap();
+        let wc = store(
+            &f.repo,
+            &Change {
+                id: ChangeId([tag.wrapping_add(120); 16]),
+                parents: vec![tip.clone()],
+                predecessors: Vec::new(),
+                tree,
+                description: b"working copy
+"
+                .to_vec(),
+                time: 1,
+            },
+        )
+        .unwrap();
+        for (name, revision) in &mut branches {
+            if name == b"main" {
+                *revision = tip.clone();
+            }
+        }
+        let view = View::new(wc, branches).unwrap();
+        record(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            op_type::SAVE,
+            &view,
+            &[tip.clone(), view.working_copy.clone()],
+            None,
+        )
+        .unwrap();
+        tip
+    }
+
+    #[test]
+    fn import_limit_stops_at_boundary_commits() {
+        let _lock = lock_env();
+        let (mut f, mut env) = start_repo("limit");
+        commit_empty(&f, "base");
+        super::super::colocate::colocate(&f.repo).unwrap();
+        import_now(&mut f);
+        for message in ["c1", "c2", "c3", "c4"] {
+            commit_empty(&f, message);
+        }
+        env.set(IMPORT_LIMIT_ENV, "2");
+        import_now(&mut f);
+
+        let sync = latest_sync(&f);
+        assert_eq!(sync.commits.len(), 2);
+        let records: Vec<GitCommitRecord> = sync.commits.iter().map(|id| object(&f, id)).collect();
+        assert_eq!(
+            hex::encode(records[0].id.bytes()),
+            text(&git(&root(&f), &["rev-parse", "HEAD~1"]))
+        );
+        assert_eq!(
+            hex::encode(records[1].id.bytes()),
+            text(&git(&root(&f), &["rev-parse", "HEAD"]))
+        );
+        let older = change(&f, &records[0].revision);
+        let newer = change(&f, &records[1].revision);
+        assert!(
+            older.parents.is_empty(),
+            "commit beyond the limit is a boundary"
+        );
+        assert_eq!(newer.parents, vec![records[0].revision.clone()]);
+    }
+
+    fn commit_tree(f: &crate::ops::test_support::Fixture, parent: &str, message: &str) -> String {
+        let root = root(f);
+        let tree = text(&git(&root, &["rev-parse", &format!("{parent}^{{tree}}")]));
+        text(&git(
+            &root,
+            &["commit-tree", &tree, "-p", parent, "-m", message],
+        ))
+    }
+
+    fn branch_revision(f: &crate::ops::test_support::Fixture, branch: &[u8]) -> ObjectId {
+        current_view(f)
+            .branches()
+            .iter()
+            .find(|(name, _)| name == branch)
+            .map(|(_, revision)| revision.clone())
+            .unwrap()
+    }
+
+    fn mapped_git(f: &crate::ops::test_support::Fixture, revision: &ObjectId) -> String {
+        let mapping = super::super::mapping::load(&f.repo, &f.idx).unwrap();
+        hex::encode(mapping.git_for_revision(revision).unwrap().bytes())
+    }
+
+    #[test]
+    fn colocation_imports_a_tip_at_another_tips_parent() {
+        let _lock = lock_env();
+        let (mut f, _env) = start_repo("tip-at-parent");
+        let root = root(&f);
+        let parent = commit_empty(&f, "parent");
+        // The walk visits roots in sorted order; make the child sort first so
+        // it reaches `release`'s tip as an ancestor before `release` itself.
+        let child = (0..)
+            .map(|n| commit_tree(&f, &parent, &format!("child {n}")))
+            .find(|child| *child < parent)
+            .unwrap();
+        git(&root, &["update-ref", "refs/heads/main", &child]);
+        git(&root, &["update-ref", "refs/heads/release", &parent]);
+        super::super::colocate::colocate(&f.repo).unwrap();
+        import_now(&mut f);
+
+        let main = branch_revision(&f, b"main");
+        let release = branch_revision(&f, b"release");
+        assert_eq!(mapped_git(&f, &main), child);
+        assert_eq!(mapped_git(&f, &release), parent);
+        assert_eq!(change(&f, &main).parents, vec![release]);
+    }
+
+    #[test]
+    fn changed_tips_are_imported_before_ancestors_use_the_limit() {
+        let _lock = lock_env();
+        let (mut f, mut env) = start_repo("tips-before-ancestors");
+        let root = root(&f);
+        let base = commit_empty(&f, "base");
+        super::super::colocate::colocate(&f.repo).unwrap();
+        import_now(&mut f);
+        let mut main = base.clone();
+        let mut topic = base;
+        for n in 0..3 {
+            main = commit_tree(&f, &main, &format!("main {n}"));
+            topic = commit_tree(&f, &topic, &format!("topic {n}"));
+        }
+        git(&root, &["update-ref", "refs/heads/main", &main]);
+        git(&root, &["update-ref", "refs/heads/topic", &topic]);
+        env.set(IMPORT_LIMIT_ENV, "3");
+        import_now(&mut f);
+
+        assert_eq!(latest_sync(&f).commits.len(), 3);
+        assert_eq!(mapped_git(&f, &branch_revision(&f, b"main")), main);
+        assert_eq!(mapped_git(&f, &branch_revision(&f, b"topic")), topic);
+    }
+
+    #[test]
+    fn shallow_fetch_imports_up_to_the_declared_boundary() {
+        let _lock = lock_env();
+        let (mut f, _env) = start_repo("shallow");
+        let root = root(&f);
+        let source = root.join("source");
+        fs::create_dir(&source).unwrap();
+        git(&source, &["init", "-q", "-b", "main"]);
+        let commit = |message: &str| {
+            git(
+                &source,
+                &[
+                    "-c",
+                    "maintenance.auto=false",
+                    "commit",
+                    "--allow-empty",
+                    "-qm",
+                    message,
+                ],
+            );
+            text(&git(&source, &["rev-parse", "HEAD"]))
+        };
+        commit("s1");
+        let first = commit("s2");
+        let url = format!("file://{}", source.display());
+        git(&root, &["fetch", "-q", "--depth=1", &url, "main"]);
+        git(&root, &["update-ref", "refs/heads/main", &first]);
+        super::super::colocate::colocate(&f.repo).unwrap();
+        import_now(&mut f);
+
+        commit("s3");
+        let tip = commit("s4");
+        git(&root, &["fetch", "-q", "--depth=1", &url, "main"]);
+        git(&root, &["update-ref", "refs/heads/main", &tip]);
+        import_now(&mut f);
+
+        let sync = latest_sync(&f);
+        assert_eq!(sync.commits.len(), 1);
+        let record: GitCommitRecord = object(&f, &sync.commits[0]);
+        assert_eq!(hex::encode(record.id.bytes()), tip);
+        let parsed = parse_commit_body(record.id.format(), &record.body).unwrap();
+        assert_eq!(parsed.parents.len(), 1, "the raw body keeps its parent");
+        assert!(change(&f, &record.revision).parents.is_empty());
+    }
+
+    #[test]
+    fn missing_parent_outside_a_shallow_boundary_still_fails() {
+        let _lock = lock_env();
+        let (mut f, _env) = start_repo("missing-parent");
+        let root = root(&f);
+        commit_empty(&f, "base");
+        super::super::colocate::colocate(&f.repo).unwrap();
+        import_now(&mut f);
+        let tree = text(&git(&root, &["rev-parse", "HEAD^{tree}"]));
+        let body = format!(
+            "tree {tree}\nparent {}\nauthor A <a@example> 100 +0000\ncommitter C <c@example> 100 +0000\n\norphan\n",
+            "1".repeat(40)
+        );
+        let commit = text(&git_stdin(
+            &root,
+            &[
+                "hash-object",
+                "-t",
+                "commit",
+                "-w",
+                "--stdin",
+                "--literally",
+            ],
+            body.as_bytes(),
+        ));
+        git(&root, &["update-ref", "refs/heads/main", &commit]);
+        let error = import(&f.repo, &mut f.idx, &f.device).unwrap_err();
+        assert!(
+            matches!(error, CliError::GitData("Git commit is missing")),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn replacement_refs_do_not_change_imported_commit_bodies() {
+        let _lock = lock_env();
+        let (mut f, _env) = start_repo("replace");
+        let root = root(&f);
+        fs::write(root.join(".gitattributes"), b"version.txt ident\n").unwrap();
+        fs::write(root.join("version.txt"), b"$Id$\n").unwrap();
+        git(&root, &["add", ".gitattributes", "version.txt"]);
+        let original = commit_empty(&f, "original");
+        let original_blob = text(&git(&root, &["rev-parse", "HEAD:version.txt"]));
+        let tree = text(&git(&root, &["rev-parse", "HEAD^{tree}"]));
+        let replacement = text(&git(&root, &["commit-tree", &tree, "-m", "replacement"]));
+        assert_ne!(original, replacement);
+        git(&root, &["replace", &original, &replacement]);
+        let replacement_blob = text(&git_stdin(
+            &root,
+            &["hash-object", "-w", "--stdin"],
+            b"replacement blob\n",
+        ));
+        git(&root, &["replace", &original_blob, &replacement_blob]);
+        let displayed = git(&root, &["cat-file", "commit", &original]);
+        assert!(
+            String::from_utf8_lossy(&displayed).contains("replacement"),
+            "test setup did not make Git display the replacement"
+        );
+
+        super::super::colocate::colocate(&f.repo).unwrap();
+        import_now(&mut f);
+
+        let sync = latest_sync(&f);
+        assert_eq!(sync.commits.len(), 1);
+        let record: GitCommitRecord = object(&f, &sync.commits[0]);
+        assert_eq!(hex::encode(record.id.bytes()), original);
+        assert_eq!(
+            pqvcs_kernel::git::git_object_id(
+                record.id.format(),
+                GitObjectType::Commit,
+                &record.body,
+            ),
+            record.id
+        );
+        let body = String::from_utf8_lossy(&record.body);
+        assert!(body.contains("original"), "{body}");
+        assert!(!body.contains("replacement"), "{body}");
+        let imported = change(&f, &record.revision);
+        let flat = flat(&f, &imported.tree);
+        let version =
+            pqvcs_kernel::chunk::read_file(f.repo.store(), &flat[b"version.txt".as_slice()].target)
+                .unwrap();
+        assert_eq!(version, format!("$Id: {original_blob} $\n").into_bytes());
+    }
+
+    #[test]
+    fn removed_required_filter_does_not_block_the_childs_import() {
+        let _lock = lock_env();
+        let (mut f, _env) = start_repo("obsolete-filter");
+        let root = root(&f);
+        fs::write(root.join(".gitattributes"), b"secret filter=reject\n").unwrap();
+        fs::write(root.join("secret"), b"ciphertext\n").unwrap();
+        git(&root, &["config", "filter.reject.clean", "cat"]);
+        git(&root, &["config", "filter.reject.smudge", "cat"]);
+        git(&root, &["config", "filter.reject.required", "true"]);
+        git(&root, &["add", ".gitattributes", "secret"]);
+        commit_empty(&f, "parent with required filter");
+        super::super::colocate::colocate(&f.repo).unwrap();
+        import_now(&mut f);
+
+        fs::write(root.join(".gitattributes"), b"").unwrap();
+        fs::write(root.join("secret"), b"plaintext\n").unwrap();
+        git(&root, &["add", ".gitattributes", "secret"]);
+        commit_empty(&f, "child removes the filter");
+        git(&root, &["config", "filter.reject.smudge", "false"]);
+
+        import_now(&mut f);
+        let record: GitCommitRecord = object(&f, latest_sync(&f).commits.last().unwrap());
+        let imported = change(&f, &record.revision);
+        let flat = flat(&f, &imported.tree);
+        let secret =
+            pqvcs_kernel::chunk::read_file(f.repo.store(), &flat[b"secret".as_slice()].target)
+                .unwrap();
+        assert_eq!(secret, b"plaintext\n");
+    }
+
+    #[test]
+    fn head_move_keeps_foreign_only_directories_in_the_working_copy_tree() {
+        let _lock = lock_env();
+        let (mut f, _env) = start_repo("head-move-foreign-dir");
+        let root = root(&f);
+        commit_empty(&f, "base");
+        super::super::colocate::colocate(&f.repo).unwrap();
+        import_now(&mut f);
+
+        let blob = text(&git_stdin(
+            &root,
+            &["hash-object", "-w", "--stdin"],
+            b"foreign bytes\n",
+        ));
+        git(
+            &root,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("100644,{blob},docs/sor~1/data"),
+            ],
+        );
+        commit_empty(&f, "foreign-only directory");
+        git(&root, &["reset", "-q", "--hard", "HEAD"]);
+        import_now(&mut f);
+
+        let view = current_view(&f);
+        let working = change(&f, &view.working_copy);
+        let working_flat = flat(&f, &working.tree);
+        let docs = working_flat
+            .get(b"docs".as_slice())
+            .expect("foreign-only docs directory");
+        assert_eq!(docs.kind, EntryKind::Directory);
+        let docs_tree: Tree = object(&f, &docs.target);
+        assert!(docs_tree.entries().is_empty());
+        let scan = crate::wc::scan::scan_revision(&f.repo, &f.idx, &[]).unwrap();
+        assert!(
+            scan.changed.is_none(),
+            "foreign-only directory marker must not be shadowed by an empty snapshot"
+        );
+
+        fs::write(root.join(".gitignore"), b"/docs\n").unwrap();
+        fs::remove_dir_all(root.join("docs")).unwrap();
+        fs::write(root.join("docs"), b"ignored replacement\n").unwrap();
+        let scan = crate::wc::scan::scan_revision(&f.repo, &f.idx, &[]).unwrap();
+        let (_, revision) = scan
+            .changed
+            .expect("the ignore rule itself is a working-copy change");
+        let scanned = change(&f, &revision);
+        let scanned_flat = flat(&f, &scanned.tree);
+        assert_eq!(
+            scanned_flat[b"docs".as_slice()].kind,
+            EntryKind::Directory,
+            "an ignored file replacing the marker must not become tracked"
+        );
+    }
+
+    #[test]
+    fn pruned_displaced_tip_does_not_block_the_head_move_import() {
+        let _lock = lock_env();
+        let (mut f, _env) = start_repo("head-move-pruned-tip");
+        let root = root(&f);
+        fs::write(root.join("note.txt"), b"first\n").unwrap();
+        git(&root, &["add", "note.txt"]);
+        let first = commit_empty(&f, "first");
+        super::super::colocate::colocate(&f.repo).unwrap();
+        import_now(&mut f);
+        fs::write(root.join("note.txt"), b"second\n").unwrap();
+        git(&root, &["add", "note.txt"]);
+        let second = commit_empty(&f, "second");
+        import_now(&mut f);
+
+        git(&root, &["reset", "-q", "--hard", &first]);
+        git(
+            &root,
+            &["-c", "gc.reflogExpireUnreachable=now", "gc", "--prune=now"],
+        );
+        let missing = real_git(&root, &["cat-file", "-e", &second]);
+        assert!(!missing.status.success(), "git gc did not prune {second}");
+
+        import_now(&mut f);
+        let main = branch_revision(&f, b"main");
+        let target = change(&f, &main);
+        let view = current_view(&f);
+        let working = change(&f, &view.working_copy);
+        assert_eq!(working.tree, target.tree);
+    }
+
+    #[test]
+    fn conversion_modes_submodules_foreign_entries_and_sor_warning() {
+        let _lock = lock_env();
+        let (mut f, _env) = start_repo("conversion");
+        let root = root(&f);
+        let base = commit_empty(&f, "base");
+        fs::write(root.join("exec"), b"#!/bin/sh\n").unwrap();
+        git(&root, &["add", "exec"]);
+        git(&root, &["update-index", "--chmod=+x", "exec"]);
+        let blob = text(&git_stdin(
+            &root,
+            &["hash-object", "-w", "--stdin"],
+            b"content",
+        ));
+        let link_blob = text(&git_stdin(
+            &root,
+            &["hash-object", "-w", "--stdin"],
+            b"target",
+        ));
+        let attrs_blob = text(&git_stdin(
+            &root,
+            &["hash-object", "-w", "--stdin"],
+            b"crlf.txt text eol=crlf\n",
+        ));
+        let lf_blob = text(&git_stdin(
+            &root,
+            &["hash-object", "-w", "--stdin"],
+            b"a\nb\n",
+        ));
+        for (mode, oid, path) in [
+            ("100644", blob.as_str(), "file"),
+            ("100644", attrs_blob.as_str(), ".gitattributes"),
+            ("100644", lf_blob.as_str(), "crlf.txt"),
+            ("100644", blob.as_str(), ".sor/in"),
+            ("120000", link_blob.as_str(), "link"),
+            ("160000", base.as_str(), "sub"),
+        ] {
+            git(
+                &root,
+                &[
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    &format!("{mode},{oid},{path}"),
+                ],
+            );
+        }
+        commit_empty(&f, "tip");
+        super::super::colocate::colocate(&f.repo).unwrap();
+        import_now(&mut f);
+
+        let sync = latest_sync(&f);
+        assert_eq!(sync.commits.len(), 1);
+        let record: GitCommitRecord = object(&f, &sync.commits[0]);
+        assert_eq!(record.origin, Origin::Observed);
+        let imported = change(&f, &record.revision);
+        let flat = flat(&f, &imported.tree);
+        assert_eq!(flat[b"file".as_slice()].kind, EntryKind::File);
+        assert_eq!(flat[b"exec".as_slice()].kind, EntryKind::Executable);
+        assert_eq!(flat[b"link".as_slice()].kind, EntryKind::Symlink);
+        assert_eq!(flat[b"sub".as_slice()].kind, EntryKind::Submodule);
+        assert_eq!(
+            pqvcs_kernel::chunk::read_file(f.repo.store(), &flat[b"crlf.txt".as_slice()].target)
+                .unwrap(),
+            b"a\r\nb\r\n"
+        );
+        let link: GitLink = object(&f, &flat[b"sub".as_slice()].target);
+        assert_eq!(hex::encode(link.id.bytes()), base);
+        assert!(!flat.contains_key(b".sor/in".as_slice()));
+        assert_eq!(record.foreign_entries().len(), 1);
+        assert_eq!(record.foreign_entries()[0].path, b".sor");
+        let warning = foreign_warning(b".sor", &record.id).unwrap();
+        assert!(warning.contains(".sor"));
+        assert!(warning.contains(&hex::encode(record.id.bytes())));
+    }
+
+    #[test]
+    fn reused_directories_keep_the_parents_foreign_entries() {
+        let _lock = lock_env();
+        let (mut f, _env) = start_repo("foreign-reuse");
+        let root = root(&f);
+        let readme = text(&git_stdin(
+            &root,
+            &["hash-object", "-w", "--stdin"],
+            b"readme",
+        ));
+        let data = text(&git_stdin(
+            &root,
+            &["hash-object", "-w", "--stdin"],
+            b"data",
+        ));
+        for (oid, path) in [
+            (readme.as_str(), "docs/readme"),
+            (data.as_str(), "docs/sor~1/data"),
+        ] {
+            git(
+                &root,
+                &[
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    &format!("100644,{oid},{path}"),
+                ],
+            );
+        }
+        commit_empty(&f, "base");
+        super::super::colocate::colocate(&f.repo).unwrap();
+        import_now(&mut f);
+        let base: GitCommitRecord = object(&f, &latest_sync(&f).commits[0]);
+        let docs_alias: Vec<Vec<u8>> = base
+            .foreign_entries()
+            .iter()
+            .map(|entry| entry.path.clone())
+            .collect();
+        assert_eq!(docs_alias, vec![b"docs/sor~1".to_vec()]);
+
+        fs::write(root.join("top"), b"top").unwrap();
+        git(&root, &["add", "top"]);
+        commit_empty(&f, "root file only");
+        fs::write(root.join("other"), b"other").unwrap();
+        git(&root, &["add", "other"]);
+        commit_empty(&f, "another root file");
+        import_now(&mut f);
+        let sync = latest_sync(&f);
+        assert_eq!(sync.commits.len(), 2);
+        for id in &sync.commits {
+            let record: GitCommitRecord = object(&f, id);
+            assert_eq!(record.foreign_entries(), base.foreign_entries());
+        }
+
+        git(&root, &["rm", "-q", "--cached", "-r", "docs/sor~1"]);
+        commit_empty(&f, "remove the alias");
+        import_now(&mut f);
+        let record: GitCommitRecord = object(&f, latest_sync(&f).commits.last().unwrap());
+        assert!(record.foreign_entries().is_empty());
+    }
+
+    #[test]
+    fn delegated_smudge_uses_the_imported_commits_attributes() {
+        let _lock = lock_env();
+        let (mut f, _env) = start_repo("smudge-attributes");
+        let root = root(&f);
+        fs::write(root.join("version.txt"), b"$Id$\n").unwrap();
+        git(&root, &["add", "version.txt"]);
+        commit_empty(&f, "main");
+        let version = text(&git(&root, &["rev-parse", "HEAD:version.txt"]));
+        let attrs = text(&git_stdin(
+            &root,
+            &["hash-object", "-w", "--stdin"],
+            b"version.txt ident\n",
+        ));
+        let listing =
+            format!("100644 blob {attrs}\t.gitattributes\n100644 blob {version}\tversion.txt\n");
+        let tree = text(&git_stdin(&root, &["mktree"], listing.as_bytes()));
+        let release = text(&git(&root, &["commit-tree", &tree, "-m", "release"]));
+        git(&root, &["update-ref", "refs/heads/release", &release]);
+        super::super::colocate::colocate(&f.repo).unwrap();
+        import_now(&mut f);
+
+        let file = |branch: &[u8]| {
+            let revision = current_view(&f)
+                .branches()
+                .iter()
+                .find(|(name, _)| name == branch)
+                .map(|(_, revision)| revision.clone())
+                .unwrap();
+            let tree = flat(&f, &change(&f, &revision).tree);
+            pqvcs_kernel::chunk::read_file(f.repo.store(), &tree[b"version.txt".as_slice()].target)
+                .unwrap()
+        };
+        assert_eq!(file(b"main"), b"$Id$\n");
+        assert_eq!(file(b"release"), format!("$Id: {version} $\n").into_bytes());
+        assert!(!f.repo.dir().join("git").join("attributes").exists());
+    }
+
+    #[test]
+    fn change_id_comes_from_the_working_copy_then_a_valid_header_wins() {
+        let _lock = lock_env();
+        let (mut f, _env) = start_repo("change-id");
+        commit_empty(&f, "base");
+        super::super::colocate::colocate(&f.repo).unwrap();
+        import_now(&mut f);
+        let wc_id = change(&f, &current_view(&f).working_copy).id;
+
+        commit_empty(&f, "child");
+        import_now(&mut f);
+        let sync = latest_sync(&f);
+        let record: GitCommitRecord = object(&f, sync.commits.last().unwrap());
+        assert_eq!(change(&f, &record.revision).id, wc_id);
+
+        let root = root(&f);
+        let tree = text(&git(&root, &["rev-parse", "HEAD^{tree}"]));
+        let parent = text(&git(&root, &["rev-parse", "HEAD"]));
+        let body = format!(
+            "tree {tree}\nparent {parent}\nauthor A <a@example> 100 +0000\ncommitter C <c@example> 100 +0000\nsor-change {}\n\nheader wins\n",
+            "z".repeat(32)
+        );
+        let commit = text(&git_stdin(
+            &root,
+            &["hash-object", "-t", "commit", "-w", "--stdin"],
+            body.as_bytes(),
+        ));
+        git(&root, &["update-ref", "refs/heads/main", &commit]);
+        import_now(&mut f);
+        let sync = latest_sync(&f);
+        let record: GitCommitRecord = object(&f, sync.commits.last().unwrap());
+        assert_eq!(change(&f, &record.revision).id, ChangeId([0; 16]));
+        assert_eq!(change(&f, &record.revision).time, 100_000);
+    }
+
+    #[test]
+    fn wc_state_special_records_survive_only_entries_the_new_tree_shares() {
+        let _lock = lock_env();
+        let (mut f, _env) = start_repo("wc-state");
+        let root = root(&f);
+        fs::write(root.join("same"), b"same").unwrap();
+        fs::write(root.join("changed"), b"before").unwrap();
+        git(&root, &["add", "same", "changed"]);
+        commit_empty(&f, "base");
+        super::super::colocate::colocate(&f.repo).unwrap();
+        import_now(&mut f);
+        let working = change(&f, &current_view(&f).working_copy);
+        let parent = change(&f, &working.parents[0]);
+        let before = flat(&f, &parent.tree);
+        let mut state = WcState::new(1);
+        for path in [b"same".as_slice(), b"changed".as_slice()] {
+            state.records.insert(
+                path.to_vec(),
+                WcRecord {
+                    state: PathState::Unmaterialized {
+                        entry: before[path].clone(),
+                        reason: b"test".to_vec(),
+                    },
+                    size: 1,
+                    mtime_ns: 1,
+                },
+            );
+        }
+        state.save(&f.repo).unwrap();
+
+        fs::write(root.join("changed"), b"after").unwrap();
+        git(&root, &["add", "changed"]);
+        commit_empty(&f, "move head");
+        import_now(&mut f);
+        let state = WcState::load(&f.repo).unwrap();
+        assert!(state.records.contains_key(b"same".as_slice()));
+        assert!(!state.records.contains_key(b"changed".as_slice()));
+    }
+
+    #[test]
+    fn equal_observed_state_records_nothing_and_does_not_start_git() {
+        let _lock = lock_env();
+        let (mut f, mut env) = start_repo("no-process");
+        commit_empty(&f, "base");
+        super::super::colocate::colocate(&f.repo).unwrap();
+        import_now(&mut f);
+        let operations = f.idx.ops().len();
+        let marker = root(&f).join("git-started");
+        let unix = format!(
+            "#!/bin/sh\necho started >> '{}'\nexit 1\n",
+            marker.display()
+        );
+        let windows = format!(
+            "@echo off\r\necho started>>\"{}\"\r\nexit /b 1\r\n",
+            marker.display()
+        );
+        let fake = fake_git(&root(&f), "git-no-start", &unix, &windows);
+        env.set("ORD_GIT", &fake);
+        import_now(&mut f);
+        assert_eq!(f.idx.ops().len(), operations);
+        assert!(
+            !marker.exists(),
+            "import started Git although nothing changed"
+        );
+    }
+    #[test]
+    fn drift_parks_the_git_side_and_export_names_it() {
+        let _lock = lock_env();
+        let (mut f, _env) = start_repo("drift-parks");
+        let root = root(&f);
+        commit_empty(&f, "base");
+        super::super::colocate::colocate(&f.repo).unwrap();
+        import_now(&mut f);
+        let git_side = commit_empty(&f, "git side");
+        let sor_side = save_repo_side(&mut f, 41);
+
+        import_now(&mut f);
+
+        let view = current_view(&f);
+        assert_eq!(
+            view.branches()
+                .iter()
+                .find(|(name, _)| name == b"main")
+                .map(|(_, revision)| revision),
+            Some(&sor_side)
+        );
+        let parked_revision = branch_revision(&f, b"parked:main:1");
+        assert_eq!(mapped_git(&f, &parked_revision), git_side);
+        assert!(
+            view.branches()
+                .iter()
+                .all(|(name, _)| name != b"parked:HEAD:1"),
+            "the parked branch reaches the Git-side HEAD commit"
+        );
+
+        let mapping = super::super::mapping::load(&f.repo, &f.idx).unwrap();
+        super::super::sync::export(&f.repo, &mut f.idx, &f.device, &mapping).unwrap();
+        assert_eq!(
+            text(&git(&root, &["rev-parse", "refs/sor/parked/main/1"])),
+            git_side
+        );
+        assert_eq!(
+            mapped_git(&f, &branch_revision(&f, b"main")),
+            text(&git(&root, &["rev-parse", "refs/heads/main"]))
+        );
+    }
+
+    #[test]
+    fn deleting_the_only_park_does_not_hide_drift_to_its_commit() {
+        let _lock = lock_env();
+        let (mut f, _env) = start_repo("deleted-park-drift");
+        let root = root(&f);
+        commit_empty(&f, "base");
+        super::super::colocate::colocate(&f.repo).unwrap();
+        import_now(&mut f);
+        let git_side = commit_empty(&f, "git side");
+        save_repo_side(&mut f, 51);
+        import_now(&mut f);
+        // Use enough equivalent parks that the old unordered iteration is
+        // overwhelmingly likely to leave at least one of them after `main`.
+        // A single park makes the old failure depend entirely on HashSet's
+        // randomized iteration order.
+        for n in 2..=64 {
+            git(
+                &root,
+                &[
+                    "update-ref",
+                    &format!("refs/sor/parked/main/{n}"),
+                    &git_side,
+                ],
+            );
+        }
+        import_now(&mut f);
+        let mapping = super::super::mapping::load(&f.repo, &f.idx).unwrap();
+        super::super::sync::export(&f.repo, &mut f.idx, &f.device, &mapping).unwrap();
+        assert_eq!(
+            text(&git(&root, &["rev-parse", "refs/sor/parked/main/1"])),
+            git_side
+        );
+
+        save_repo_side_preserving_branches(&mut f, 52);
+        git(&root, &["update-ref", "refs/heads/main", &git_side]);
+        for n in 1..=64 {
+            git(
+                &root,
+                &["update-ref", "-d", &format!("refs/sor/parked/main/{n}")],
+            );
+        }
+        import_now(&mut f);
+
+        let view = current_view(&f);
+        for n in 1..=16 {
+            let branch = format!("parked:main:{n}").into_bytes();
+            assert!(
+                view.branches().iter().all(|(name, _)| name != &branch),
+                "the deleted parked ref's branch is still removed"
+            );
+        }
+        let parked_revision = branch_revision(&f, b"parked:main:65");
+        assert_eq!(
+            mapped_git(&f, &parked_revision),
+            git_side,
+            "the displaced Git commit gets a fresh park after its only old park is deleted"
+        );
+    }
+
+    #[test]
+    fn deleting_a_parked_ref_removes_only_its_branch() {
+        let _lock = lock_env();
+        let (mut f, _env) = start_repo("delete-parked");
+        let root = root(&f);
+        commit_empty(&f, "base");
+        super::super::colocate::colocate(&f.repo).unwrap();
+        import_now(&mut f);
+        commit_empty(&f, "git side");
+        save_repo_side(&mut f, 42);
+        import_now(&mut f);
+        let parked_revision = branch_revision(&f, b"parked:main:1");
+        let mapping = super::super::mapping::load(&f.repo, &f.idx).unwrap();
+        super::super::sync::export(&f.repo, &mut f.idx, &f.device, &mapping).unwrap();
+
+        git(&root, &["update-ref", "-d", "refs/sor/parked/main/1"]);
+        import_now(&mut f);
+
+        assert!(current_view(&f)
+            .branches()
+            .iter()
+            .all(|(name, _)| name != b"parked:main:1"));
+        let _: Change = object(&f, &parked_revision);
+    }
+
+    #[test]
+    fn detached_head_drift_parks_a_commit_no_branch_reaches() {
+        let _lock = lock_env();
+        let (mut f, _env) = start_repo("head-drift");
+        let root = root(&f);
+        let base = commit_empty(&f, "base");
+        super::super::colocate::colocate(&f.repo).unwrap();
+        import_now(&mut f);
+        save_repo_side(&mut f, 43);
+        let detached = commit_tree(&f, &base, "detached git side");
+        git(&root, &["checkout", "-q", "--detach", &detached]);
+
+        import_now(&mut f);
+
+        let parked_revision = branch_revision(&f, b"parked:HEAD:1");
+        assert_eq!(mapped_git(&f, &parked_revision), detached);
+    }
+
+    #[test]
+    fn revision_reachability_follows_only_first_class_parents() {
+        let f = fixture();
+        let parent_change = Change {
+            id: ChangeId([90; 16]),
+            parents: Vec::new(),
+            predecessors: Vec::new(),
+            tree: store(&f.repo, &Tree::empty()).unwrap(),
+            description: b"parent".to_vec(),
+            time: 0,
+        };
+        let parent = store(&f.repo, &parent_change).unwrap();
+        let child = store(
+            &f.repo,
+            &Change {
+                id: ChangeId([91; 16]),
+                parents: vec![parent.clone()],
+                predecessors: Vec::new(),
+                tree: parent_change.tree.clone(),
+                description: b"child".to_vec(),
+                time: 0,
+            },
+        )
+        .unwrap();
+        let unrelated = store(
+            &f.repo,
+            &Change {
+                id: ChangeId([92; 16]),
+                parents: Vec::new(),
+                predecessors: vec![parent.clone()],
+                tree: parent_change.tree,
+                description: b"predecessor is not ancestry".to_vec(),
+                time: 0,
+            },
+        )
+        .unwrap();
+        assert!(revision_reaches(&f.repo, &child, &parent).unwrap());
+        assert!(!revision_reaches(&f.repo, &unrelated, &parent).unwrap());
+        assert!(revision_reaches(&f.repo, &parent, &parent).unwrap());
+    }
+}

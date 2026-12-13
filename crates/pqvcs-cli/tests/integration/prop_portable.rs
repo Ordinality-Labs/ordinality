@@ -1,0 +1,275 @@
+//! Property 9: Portability rules match the reference predicate.
+//!
+//! Requirements 10.1, 10.2, 10.9.
+
+#[path = "../reference/windows_names.rs"]
+mod windows_names;
+
+use std::path::{Path, PathBuf};
+
+use pqvcs_cli::wc::portable::{
+    case_clashes, fold, portability_warnings, windows_name_problem, Problem,
+};
+use proptest::prelude::*;
+use windows_names::{clash_losers, warning, windows_problem, Why};
+
+fn why(p: Problem) -> Why {
+    match p {
+        Problem::CaseClash => Why::CaseClash,
+        Problem::ReservedName => Why::ReservedName,
+        Problem::BadCharacter => Why::BadCharacter,
+        Problem::TrailingDotOrSpace => Why::TrailingDotOrSpace,
+        Problem::NotUtf8 => Why::NotUtf8,
+        Problem::ComponentTooLong => Why::ComponentTooLong,
+        Problem::PathTooLong => Why::PathTooLong,
+        Problem::ShortNameAlias => panic!("needs the disk; never returned by the pure rules"),
+    }
+}
+
+/// Pieces that build interesting names: letters in both cases, characters
+/// whose uppercase is one, two or no other character, Windows' special
+/// characters, device names, and bytes that are not UTF-8.
+const PIECES: &[&[u8]] = &[
+    b"a",
+    b"B",
+    b"c",
+    b"README",
+    b"readme",
+    b"Readme",
+    b".",
+    b".",
+    b" ",
+    b":",
+    b"\"",
+    b"*",
+    b"|",
+    b"\x07",
+    b"\x1f",
+    b"nul",
+    b"NUL",
+    b"Con",
+    b"prn",
+    b"AUX",
+    b"com",
+    b"LPT",
+    b"1",
+    b"0",
+    b"9",
+    b"10",
+    "¹".as_bytes(),
+    "²".as_bytes(),
+    "³".as_bytes(),
+    "é".as_bytes(),
+    "É".as_bytes(),
+    "ſ".as_bytes(),
+    "ß".as_bytes(),
+    "ı".as_bytes(),
+    "i".as_bytes(),
+    "\u{212a}".as_bytes(),
+    "k".as_bytes(),
+    "\u{1F600}".as_bytes(),
+    b"\xff",
+    b"\xc3",
+    b".txt",
+    b"x",
+];
+
+fn piece() -> impl Strategy<Value = &'static [u8]> {
+    prop::sample::select(PIECES.to_vec())
+}
+
+/// A name near the 255-unit limit, plain or made of two-unit characters.
+fn long_name() -> impl Strategy<Value = Vec<u8>> {
+    (
+        any::<bool>(),
+        250usize..=260,
+        prop::bool::weighted(1.0 / 3.0),
+    )
+        .prop_map(|(ascii, units, extra)| {
+            let unit: &[u8] = if ascii { b"a" } else { "\u{1F600}".as_bytes() };
+            let width = if ascii { 1 } else { 2 };
+            let mut n = unit.repeat(units / width);
+            if extra {
+                n.push(b'b');
+            }
+            n
+        })
+}
+
+fn name() -> impl Strategy<Value = Vec<u8>> {
+    prop_oneof![
+        1 => long_name(),
+        9 => prop::collection::vec(piece(), 0..5).prop_map(|pieces| {
+            let mut n = Vec::new();
+            for piece in pieces {
+                n.extend_from_slice(piece);
+            }
+            n
+        }),
+    ]
+}
+
+fn portable_config() -> ProptestConfig {
+    ProptestConfig::with_cases(crate::common::cases(256))
+}
+
+proptest! {
+    #![proptest_config(portable_config())]
+
+    // Feature: m2-local-daily-driver, Property 9: Portability rules match the reference predicate
+    #[test]
+    fn windows_name_problem_matches_the_reference(names in prop::collection::vec(name(), 40)) {
+        for n in names {
+            prop_assert_eq!(
+                windows_name_problem(&n).map(why),
+                windows_problem(&n),
+                "name {:?}",
+                n
+            );
+        }
+    }
+}
+
+#[test]
+fn windows_name_examples() {
+    let cases: &[(&str, Option<Why>)] = &[
+        ("nul.txt", Some(Why::ReservedName)),
+        ("COM¹", Some(Why::ReservedName)),
+        ("LPT0", Some(Why::ReservedName)),
+        ("aux", Some(Why::ReservedName)),
+        ("a.", Some(Why::TrailingDotOrSpace)),
+        ("a ", Some(Why::TrailingDotOrSpace)),
+        ("a:b", Some(Why::BadCharacter)),
+        ("README", None),
+        ("com10", None),
+    ];
+    for (n, want) in cases {
+        assert_eq!(windows_problem(n.as_bytes()), *want, "{n}");
+        assert_eq!(windows_name_problem(n.as_bytes()).map(why), *want, "{n}");
+    }
+    let long = "a".repeat(256);
+    assert_eq!(
+        windows_name_problem(long.as_bytes()).map(why),
+        Some(Why::ComponentTooLong)
+    );
+    assert_eq!(
+        windows_problem(long.as_bytes()),
+        Some(Why::ComponentTooLong)
+    );
+}
+
+proptest! {
+    #![proptest_config(portable_config())]
+
+    // Feature: m2-local-daily-driver, Property 9: Portability rules match the reference predicate
+    #[test]
+    fn case_clashes_keep_the_first_of_each_group(names in prop::collection::vec(name(), 0..11)) {
+        let refs: Vec<&[u8]> = names.iter().map(Vec::as_slice).collect();
+        let got = case_clashes(&refs);
+        prop_assert_eq!(got.clone(), clash_losers(&refs), "names {:?}", names);
+        // Written out: whatever is not a loser is the first, in byte order,
+        // of its group, and no two survivors fold to the same name.
+        let survivors: Vec<&[u8]> = (0..refs.len())
+            .filter(|i| !got.contains(i))
+            .map(|i| refs[i])
+            .collect();
+        for (i, a) in survivors.iter().enumerate() {
+            for b in &survivors[i + 1..] {
+                if let (Ok(x), Ok(y)) = (std::str::from_utf8(a), std::str::from_utf8(b)) {
+                    prop_assert_ne!(fold(x), fold(y));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn case_clash_examples() {
+    let names: [&[u8]; 3] = [b"README", b"readme", b"other"];
+    assert_eq!(case_clashes(&names), vec![1]);
+    let names: [&[u8]; 2] = [b"readme", b"README"];
+    assert_eq!(case_clashes(&names), vec![0]);
+}
+
+const POOL: &[&str] = &[
+    "a", "A", "b", "docs", "Docs", "DOCS", "readme", "README", "nul", "Nul.txt", "ok.c", "OK.C",
+    "x.", "é", "É", "ſ", "S", "ß", "a:b", "com¹",
+];
+
+fn path() -> impl Strategy<Value = Vec<u8>> {
+    prop::collection::vec(prop::sample::select(POOL.to_vec()), 1..5)
+        .prop_map(|parts| parts.join("/").into_bytes())
+}
+
+fn long_path() -> impl Strategy<Value = Vec<u8>> {
+    let long = vec![
+        "d".repeat(129),
+        "D".repeat(129),
+        "f".repeat(130),
+        "e".repeat(131),
+    ];
+    (
+        prop::sample::select(long.clone()),
+        prop::sample::select(long),
+    )
+        .prop_map(|(first, second)| format!("{first}/{second}").into_bytes())
+}
+
+fn root() -> impl Strategy<Value = PathBuf> {
+    prop_oneof![
+        2 => (0usize..=40).prop_map(|len| PathBuf::from(format!("/{}", "r".repeat(len)))),
+        2 => (180usize..=240).prop_map(|len| PathBuf::from(format!("/{}", "r".repeat(len)))),
+        1 => (80usize..=120).prop_map(|len| PathBuf::from(format!("/{}", "\u{1F600}".repeat(len)))),
+    ]
+}
+
+/// One portability input: a repository root, one to eight ordinary paths, and
+/// half the time one to three paths around the 260-unit joined-path limit.
+fn warning_case() -> impl Strategy<Value = (PathBuf, Vec<Vec<u8>>)> {
+    (
+        root(),
+        prop::collection::vec(path(), 1..9),
+        prop::bool::weighted(0.5),
+        prop::collection::vec(long_path(), 1..4),
+    )
+        .prop_map(|(root, mut paths, add_long, long_paths)| {
+            if add_long {
+                paths.extend(long_paths);
+            }
+            (root, paths)
+        })
+}
+
+proptest! {
+    #![proptest_config(portable_config())]
+
+    // Feature: m2-local-daily-driver, Property 9: Portability rules match the reference predicate
+    #[test]
+    fn portability_warnings_match_the_reference(case in warning_case()) {
+        let (root, paths) = case;
+        let want: Vec<(Vec<u8>, Why)> = paths
+            .iter()
+            .filter_map(|p| warning(&root, p, &paths).map(|w| (p.clone(), w)))
+            .collect();
+        let got: Vec<(Vec<u8>, Why)> = portability_warnings(&root, &paths)
+            .into_iter()
+            .map(|(p, problem)| (p, why(problem)))
+            .collect();
+        prop_assert_eq!(got, want, "root {:?}, paths {:?}", root, paths);
+    }
+}
+
+#[test]
+fn path_length_boundary() {
+    // `/r` is two units and the join separator is one, so the tree path is
+    // three units shorter than the joined-path total being tested.
+    let root = Path::new("/r");
+    let at = |total: usize| {
+        let tree_len = total - 3;
+        vec![format!("{}/{}", "a".repeat(100), "b".repeat(tree_len - 101)).into_bytes()]
+    };
+    assert!(portability_warnings(root, &at(260)).is_empty());
+    let got = portability_warnings(root, &at(261));
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].1, Problem::PathTooLong);
+}

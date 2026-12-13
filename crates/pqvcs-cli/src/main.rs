@@ -1,0 +1,111 @@
+//! The `ord` binary: parses arguments and maps each command's result to an
+//! exit status: 0 success, 1 any failed operation, 2 usage errors, which
+//! `clap` reports itself (Requirement 18.1).
+
+// No panics on input data (Requirements 1.2, 18.2). Tests may unwrap and index.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::panic,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
+#![forbid(unsafe_code)]
+
+use std::process::ExitCode;
+
+use clap::{Parser, Subcommand};
+use pqvcs_cli::commands::agent::{self, AgentArgs};
+use pqvcs_cli::commands::git::{self, GitCommand};
+use pqvcs_cli::commands::init::{self, InitArgs};
+use pqvcs_cli::commands::log::{self, LogArgs};
+use pqvcs_cli::commands::restore::{self, RestoreArgs};
+use pqvcs_cli::commands::save::{self, SaveArgs};
+use pqvcs_cli::commands::undo::{self, UndoArgs};
+use pqvcs_cli::commands::verify::VerifyArgs;
+use pqvcs_cli::commands::version::{self, VersionArgs};
+use pqvcs_cli::commands::who::{self, WhoArgs};
+use pqvcs_cli::commands::{status, undo_run, verify};
+use pqvcs_cli::CliError;
+
+/// Signed, undoable version control for one computer. Every change is
+/// recorded as a signed operation, and `ord undo` takes it back.
+#[derive(Debug, Parser)]
+#[command(name = "ord", arg_required_else_help = true)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Create a repository in the current directory.
+    Init(InitArgs),
+    /// Show what changed in the working copy.
+    Status,
+    /// Describe the current change and start a new one.
+    Save(SaveArgs),
+    /// Take files back from another revision.
+    Restore(RestoreArgs),
+    /// Take back the last step, files included.
+    Undo(UndoArgs),
+    /// List revisions or operations.
+    Log(LogArgs),
+    /// Show this computer's key, or who changed a path.
+    Who(WhoArgs),
+    /// Check the whole repository offline.
+    Verify(VerifyArgs),
+    /// Identify this Ordinality binary.
+    Version(VersionArgs),
+    /// Run a command (a coding agent) under its own key.
+    Agent(AgentArgs),
+    /// Set up or sync a colocated Git repository.
+    #[command(subcommand)]
+    Git(GitCommand),
+}
+
+fn run(command: &Command) -> Result<(), CliError> {
+    match command {
+        Command::Init(a) => init::init(a),
+        Command::Status => status::status(),
+        Command::Save(a) => save::save(a),
+        Command::Restore(a) => restore::restore(a),
+        Command::Undo(a) if a.run.is_some() => undo_run::undo_run(a),
+        Command::Undo(a) => undo::undo(a),
+        Command::Log(a) => log::log(a),
+        Command::Who(a) => who::who(a),
+        Command::Verify(a) => verify::verify(a),
+        Command::Version(a) => version::version(a),
+        Command::Agent(a) => agent::agent(a),
+        Command::Git(command) => git::git(command),
+    }
+}
+
+fn json_command(command: &Command) -> Option<&'static str> {
+    match command {
+        Command::Version(args) if args.json => Some("version"),
+        Command::Verify(args) if args.json => Some("verify"),
+        Command::Git(GitCommand::Mapping(args)) if args.json => Some("git mapping"),
+        _ => None,
+    }
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match run(&cli.command) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            if let Some(command) = json_command(&cli.command) {
+                eprintln!("{}", pqvcs_cli::json::error(command, &e).trim_end());
+            } else {
+                eprintln!("ord: {e}");
+            }
+            ExitCode::FAILURE
+        }
+    }
+}

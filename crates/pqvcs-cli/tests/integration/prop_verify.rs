@@ -1,0 +1,450 @@
+//! Property 14: Operation histories verify and pinpoint tampering.
+//!
+//! Requirements 5.1, 5.3, 5.5, 5.7, 5.8, 16.1, 16.2, 16.4, 16.5, 16.6.
+//!
+//! Each case generates a history of Device-signed commands (snapshot, save,
+//! restore, undo, redo and rescue, after init) through the library, checks
+//! that it verifies and that its links hold by an independent reading of the
+//! log, then applies one tampering of each class to a copy of the
+//! repository and checks where `ord verify` fails. The expected position
+//! comes from this file's own reference walk, never from `verify.rs`.
+//!
+//! The generator uses one signer. With more than one signer, removing or
+//! swapping Operations that keep the View unchanged (run start, run end,
+//! rescue) by different keys is not detectable by the seven checks, and
+//! neither is removing the last Operation; agent Operations are Property 16.
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+
+use pqvcs_cli::commands::verify::Summary;
+use pqvcs_cli::keys::signer_path;
+use pqvcs_cli::CliError;
+use pqvcs_kernel::crypto::{KeyPair, Profile};
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+use pqvcs_kernel::history::{Change, Conflict, Tree, View};
+use pqvcs_kernel::object::FileManifest;
+use pqvcs_kernel::record::{
+    op_type, LocalOperationRecord, PublicKeyFile, SignedRecord, StoredRecord,
+};
+use pqvcs_kernel::store::{FsStore, ObjectStore};
+
+use crate::cli_verify::fixture::{copy_dir, frames, verify_at, write_frames, Hist, Item};
+use crate::common::TestDir;
+use proptest::prelude::*;
+use proptest::sample::Index;
+
+const CASES: u32 = 100;
+
+/// Every object reachable from `roots` that isn't in `seen` yet, added to it.
+/// Panics if one is missing or doesn't hash to its ID. An independent walk:
+/// it decodes by trying each kind, not by `check_object`.
+fn reach(store: &FsStore, roots: &[ObjectId], seen: &mut HashSet<ObjectId>) -> Vec<ObjectId> {
+    let mut new = Vec::new();
+    let mut stack: Vec<ObjectId> = roots.to_vec();
+    while let Some(id) = stack.pop() {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let bytes = store
+            .get(&id)
+            .unwrap_or_else(|e| panic!("{} not stored: {e}", id.render()));
+        new.push(id);
+        if let Ok(v) = View::decode(&bytes) {
+            stack.push(v.working_copy.clone());
+            stack.extend(v.branches().iter().map(|(_, r)| r.clone()));
+        } else if let Ok(c) = Change::decode(&bytes) {
+            stack.extend(c.parents);
+            stack.extend(c.predecessors);
+            stack.push(c.tree);
+        } else if let Ok(t) = Tree::decode(&bytes) {
+            stack.extend(t.entries().iter().map(|e| e.target.clone()));
+        } else if let Ok(c) = Conflict::decode(&bytes) {
+            stack.extend(
+                [c.base, c.current, c.other]
+                    .into_iter()
+                    .filter_map(|s| s.target),
+            );
+        } else if let Ok(m) = FileManifest::decode(&bytes) {
+            stack.extend(m.chunks.into_iter().map(|(id, _)| id));
+        }
+    }
+    new
+}
+
+fn content() -> impl Strategy<Value = Vec<u8>> {
+    prop::collection::vec(b'a'..=b'd', 0..=12)
+}
+
+/// One Tree item of a random kind.
+fn item() -> impl Strategy<Value = Item> {
+    prop_oneof![
+        6 => content().prop_map(Item::File),
+        1 => prop::collection::vec(content(), 1..=3).prop_map(Item::Large),
+        1 => (content(), content())
+            .prop_map(|(x, y)| Item::Dir(vec![(b"x".to_vec(), x), (b"y".to_vec(), y)])),
+        1 => (content(), content()).prop_map(|(a, b)| Item::Conflict(a, b)),
+        1 => content().prop_map(Item::Unknown),
+    ]
+}
+
+/// A random Tree: each of six names present or not, each a random kind of item.
+fn items() -> impl Strategy<Value = Vec<(Vec<u8>, Item)>> {
+    const NAMES: [&str; 6] = ["a", "b.txt", "dir", "big", "k", "sealed"];
+    prop::collection::vec(prop::option::of(item()), NAMES.len()).prop_map(|slots| {
+        NAMES
+            .iter()
+            .zip(slots)
+            .filter_map(|(name, slot)| slot.map(|i| (name.as_bytes().to_vec(), i)))
+            .collect()
+    })
+}
+
+/// One command after init.
+#[derive(Debug, Clone)]
+enum Cmd {
+    Snapshot(Vec<(Vec<u8>, Item)>),
+    Save(Vec<u8>),
+    Restore(Vec<(Vec<u8>, Item)>),
+    /// A plain undo, or this snapshot when there is nothing to undo.
+    Undo(Vec<(Vec<u8>, Item)>),
+    /// A redo of an earlier undo, or this rescue when there is none.
+    Redo(Index, Vec<u8>),
+    Rescue(Vec<u8>),
+}
+
+fn cmd() -> impl Strategy<Value = Cmd> {
+    prop_oneof![
+        2 => items().prop_map(Cmd::Snapshot),
+        1 => content().prop_map(Cmd::Save),
+        1 => items().prop_map(Cmd::Restore),
+        1 => items().prop_map(Cmd::Undo),
+        1 => (any::<Index>(), content()).prop_map(|(i, c)| Cmd::Redo(i, c)),
+        1 => content().prop_map(Cmd::Rescue),
+    ]
+}
+
+/// Records one command; init is already there.
+fn command(h: &mut Hist, c: &Cmd, undos: &mut Vec<ObjectId>) {
+    match c {
+        Cmd::Snapshot(it) => {
+            h.snapshot(it);
+        }
+        Cmd::Save(msg) => {
+            h.save(msg);
+        }
+        Cmd::Restore(it) => {
+            h.snapshot_as(None, op_type::RESTORE, it);
+        }
+        Cmd::Undo(it) => match h.undo() {
+            Some(u) => undos.push(u),
+            None => {
+                h.snapshot(it);
+            }
+        },
+        Cmd::Redo(i, _) if !undos.is_empty() => {
+            let target = i.get(undos).clone();
+            let u = h.undo_op(&target);
+            undos.push(u);
+        }
+        Cmd::Redo(_, c) | Cmd::Rescue(c) => {
+            h.rescue(c);
+        }
+    }
+}
+
+/// Which Operation, byte, bit or object each tampering hits.
+#[derive(Debug, Clone)]
+struct Picks {
+    flip_op: Index,
+    flip_byte: Index,
+    flip_bit: u8,
+    swap_i: Index,
+    swap_j: Index,
+    remove: Index,
+    signer_how: u8,
+    signer_at: Index,
+    signer_bit: u8,
+    object: Index,
+    object_remove: bool,
+    object_byte: Index,
+    object_bit: u8,
+    resign: Index,
+}
+
+fn picks() -> impl Strategy<Value = Picks> {
+    (
+        (any::<Index>(), any::<Index>(), 0..8u8),
+        (any::<Index>(), any::<Index>(), any::<Index>()),
+        (0..4u8, any::<Index>(), 0..8u8),
+        (any::<Index>(), any::<bool>(), any::<Index>(), 0..8u8),
+        any::<Index>(),
+    )
+        .prop_map(
+            |(
+                (flip_op, flip_byte, flip_bit),
+                (swap_i, swap_j, remove),
+                (signer_how, signer_at, signer_bit),
+                (object, object_remove, object_byte, object_bit),
+                resign,
+            )| Picks {
+                flip_op,
+                flip_byte,
+                flip_bit,
+                swap_i,
+                swap_j,
+                remove,
+                signer_how,
+                signer_at,
+                signer_bit,
+                object,
+                object_remove,
+                object_byte,
+                object_bit,
+                resign,
+            },
+        )
+}
+
+/// A whole case: the hash, the profile, the commands and the tamperings.
+#[derive(Debug, Clone)]
+struct Case {
+    hash: HashAlgorithm,
+    profile: Profile,
+    cmds: Vec<Cmd>,
+    picks: Picks,
+}
+
+fn case() -> impl Strategy<Value = Case> {
+    (
+        prop::sample::select(HashAlgorithm::ALL.to_vec()),
+        prop::bool::weighted(0.25),
+        prop::collection::vec(cmd(), 1..=8),
+        picks(),
+    )
+        .prop_map(|(hash, strict, cmds, picks)| Case {
+            hash,
+            profile: if strict {
+                Profile::Strict
+            } else {
+                Profile::Default
+            },
+            cmds,
+            picks,
+        })
+}
+fn failure(r: Result<Summary, CliError>, what: &str) -> u64 {
+    match r {
+        Err(CliError::Verify { position, .. }) => position,
+        other => panic!("{what}: expected a verify failure, got {other:?}"),
+    }
+}
+
+/// A copy of the repository at `root` in `dir/<name>`.
+fn copy(root: &Path, dir: &Path, name: &str) -> std::path::PathBuf {
+    let to = dir.join(name);
+    copy_dir(root, &to);
+    to
+}
+
+fn decode(body: &[u8]) -> (SignedRecord<LocalOperationRecord>, LocalOperationRecord) {
+    let signed = StoredRecord::decode(body)
+        .unwrap()
+        .to_signed::<LocalOperationRecord>()
+        .unwrap();
+    let rec = signed.decode_record().unwrap();
+    (signed, rec)
+}
+
+fn run_case(case: &Case) {
+    let (hash, profile, p) = (case.hash, case.profile, &case.picks);
+    let dir = TestDir::new("prop-verify");
+    let root = dir.path().join("repo");
+    std::fs::create_dir(&root).unwrap();
+    let mut h = Hist::new(&root, hash, profile);
+
+    // Generate, checking after each Operation that everything it references
+    // is stored.
+    let mut undos = Vec::new();
+    let mut seen = HashSet::new();
+    let mut first_reach: HashMap<ObjectId, usize> = HashMap::new();
+    h.init();
+    let n_commands = case.cmds.len();
+    for k in 0..=n_commands {
+        if k > 0 {
+            command(&mut h, &case.cmds[k - 1], &mut undos);
+        }
+        let op = h.idx().ops().last().unwrap().clone();
+        let mut roots = vec![op.output_view.clone()];
+        roots.extend(op.created.iter().cloned());
+        for id in reach(h.repo().store(), &roots, &mut seen) {
+            first_reach.insert(id, op.position);
+        }
+    }
+    let n = h.idx().ops().len();
+    assert_eq!(n, n_commands + 1);
+
+    let s = h
+        .verify()
+        .unwrap_or_else(|e| panic!("clean history fails: {e}"));
+    assert_eq!(s.operations as usize, n);
+    assert_eq!(s.signers.len(), 1);
+    assert_eq!(s.objects as usize, seen.len());
+    let device_id = h.device.key().key_id();
+    assert_eq!(s.signers[0].key_id, device_id);
+    h.close();
+
+    // The links, read independently from the log: first output to next
+    // first input, and each record's previous hash is its predecessor's
+    // payload hash (the zero hash first), never covering the signature.
+    let oplog = h.sor().join("oplog");
+    let bodies = frames(&oplog);
+    assert_eq!(bodies.len(), n);
+    let decoded: Vec<_> = bodies.iter().map(|b| decode(b)).collect();
+    for (k, (_, rec)) in decoded.iter().enumerate() {
+        match k.checked_sub(1).map(|p| &decoded[p]) {
+            None => {
+                assert_eq!(rec.operation_type, op_type::INIT);
+                assert!(rec.inputs.is_empty());
+                assert_eq!(rec.previous, hash.zero());
+            }
+            Some((prev_signed, prev)) => {
+                assert_eq!(rec.inputs.first(), prev.outputs.first(), "op {k}");
+                assert_eq!(rec.previous, hash.digest(&prev_signed.payload), "op {k}");
+            }
+        }
+    }
+
+    // 1. One changed byte in one Operation's payload.
+    {
+        let k = p.flip_op.index(n);
+        let mut b = bodies.clone();
+        let mut stored = StoredRecord::decode(&b[k]).unwrap();
+        let i = p.flip_byte.index(stored.payload.len());
+        stored.payload[i] ^= 1 << p.flip_bit;
+        b[k] = stored.encode().unwrap();
+        let to = copy(&root, dir.path(), "flip");
+        write_frames(&to.join(".sor/oplog"), &b);
+        assert_eq!(
+            failure(verify_at(&to), "payload byte"),
+            k as u64,
+            "byte {i} of op {k}"
+        );
+    }
+
+    // 2. Two Operations swapped.
+    if n >= 2 {
+        let i = p.swap_i.index(n - 1);
+        let j = i + 1 + p.swap_j.index(n - 1 - i);
+        let mut b = bodies.clone();
+        b.swap(i, j);
+        let to = copy(&root, dir.path(), "swap");
+        write_frames(&to.join(".sor/oplog"), &b);
+        assert_eq!(
+            failure(verify_at(&to), "swap"),
+            i as u64,
+            "swap {i} and {j}"
+        );
+    }
+
+    // 3. An Operation removed (not the last: nothing comes after it to notice).
+    if n >= 2 {
+        let k = p.remove.index(n - 1);
+        let mut b = bodies.clone();
+        b.remove(k);
+        let to = copy(&root, dir.path(), "remove");
+        write_frames(&to.join(".sor/oplog"), &b);
+        assert_eq!(
+            failure(verify_at(&to), "removed op"),
+            k as u64,
+            "removed {k}"
+        );
+    }
+
+    // 4. The signer file changed: another key, cut short, one byte flipped,
+    // or removed. Its first Operation is init.
+    {
+        let to = copy(&root, dir.path(), "signer");
+        let repo = pqvcs_cli::repo::Repo::open(&to, pqvcs_cli::repo::LockMode::Read).unwrap();
+        let path = signer_path(&repo, &device_id);
+        drop(repo);
+        let good = std::fs::read(&path).unwrap();
+        let how = p.signer_how;
+        match how {
+            0 => {
+                let other = KeyPair::generate(profile).unwrap();
+                let file = PublicKeyFile {
+                    key: other.public().clone(),
+                };
+                std::fs::write(&path, file.encode().unwrap()).unwrap();
+            }
+            1 => std::fs::write(&path, &good[..p.signer_at.index(good.len())]).unwrap(),
+            2 => {
+                let mut bad = good.clone();
+                let i = p.signer_at.index(bad.len());
+                bad[i] ^= 1 << p.signer_bit;
+                std::fs::write(&path, bad).unwrap();
+            }
+            _ => std::fs::remove_file(&path).unwrap(),
+        }
+        assert_eq!(
+            failure(verify_at(&to), "signer file"),
+            0,
+            "signer change {how}"
+        );
+    }
+
+    // 5. A reachable object changed or removed: fails at the first
+    // Operation that reaches it.
+    {
+        let mut ids: Vec<&ObjectId> = first_reach.keys().collect();
+        ids.sort_by_key(|id| id.render());
+        let id = (*p.object.get(&ids)).clone();
+        let expected = first_reach[&id] as u64;
+        let to = copy(&root, dir.path(), "object");
+        let store = FsStore::new(to.join(".sor"), hash);
+        let path = store.object_path(&id);
+        if p.object_remove {
+            std::fs::remove_file(&path).unwrap();
+        } else {
+            let mut bytes = std::fs::read(&path).unwrap();
+            let i = p.object_byte.index(bytes.len());
+            bytes[i] ^= 1 << p.object_bit;
+            std::fs::write(&path, bytes).unwrap();
+        }
+        assert_eq!(
+            failure(verify_at(&to), "object"),
+            expected,
+            "object {}",
+            id.render()
+        );
+    }
+
+    // 6. Another valid signature on the same payload still passes (E1).
+    {
+        let k = p.resign.index(n);
+        let (signed, rec) = &decoded[k];
+        let again = SignedRecord::sign(rec, h.device.key(), profile).unwrap();
+        assert_eq!(again.payload, signed.payload);
+        let mut b = bodies.clone();
+        b[k] = StoredRecord::from_signed(&again).encode().unwrap();
+        let to = copy(&root, dir.path(), "resign");
+        write_frames(&to.join(".sor/oplog"), &b);
+        let s = verify_at(&to).unwrap_or_else(|e| panic!("re-signed op {k} fails: {e}"));
+        assert_eq!(s.operations as usize, n);
+    }
+
+    // The untouched original still verifies.
+    verify_at(&root).unwrap();
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(crate::common::cases(CASES)))]
+
+    // Feature: m2-local-daily-driver, Property 14: Operation histories verify and pinpoint tampering
+    #[test]
+    fn prop_operation_histories_verify_and_pinpoint_tampering(c in case()) {
+        run_case(&c);
+    }
+}

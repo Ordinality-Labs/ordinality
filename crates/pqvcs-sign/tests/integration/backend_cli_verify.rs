@@ -1,0 +1,327 @@
+//! `pqvcs-sign verify` and `inspect` (Requirements 9, 10). Task 5.4.
+
+use crate::common;
+
+use std::path::PathBuf;
+use std::process::Output;
+
+use common::Tool;
+use pqvcs_kernel::crypto::{KeyPair, Profile};
+use pqvcs_kernel::hash::HashAlgorithm;
+
+fn stdout(out: &Output) -> String {
+    String::from_utf8(out.stdout.clone()).unwrap()
+}
+
+fn stderr(out: &Output) -> String {
+    String::from_utf8(out.stderr.clone()).unwrap()
+}
+
+/// A signed artifact in a fresh environment.
+struct Signed {
+    tool: Tool,
+    key_id: String,
+    artifact: PathBuf,
+}
+
+/// Signs `name` holding `bytes` with a new key of `profile`, with `flags`.
+fn signed(profile: Profile, name: &str, bytes: &[u8], flags: &[&str]) -> Signed {
+    let tool = Tool::new("verify");
+    let (pair, secret) = KeyPair::generate_exportable(profile).unwrap();
+    let artifact = tool.dir().join(name);
+    std::fs::write(&artifact, bytes).unwrap();
+    let out = tool
+        .command(["sign"])
+        .args(flags)
+        .arg("--")
+        .arg(name)
+        .env("PQVCS_SIGNING_KEY", secret.to_text().unwrap().as_str())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    Signed {
+        tool,
+        key_id: hex::encode(pair.key_id().as_bytes()),
+        artifact,
+    }
+}
+
+impl Signed {
+    fn verify(&self, file: &str, extra: &[&str]) -> Output {
+        self.tool
+            .command(["verify", file, "--key", &self.key_id])
+            .args(extra)
+            .output()
+            .unwrap()
+    }
+}
+
+fn other_key_id() -> String {
+    let pair = KeyPair::generate(Profile::Strict).unwrap();
+    hex::encode(pair.key_id().as_bytes())
+}
+
+/// Asserts a failed verification with `reason` in its one line.
+fn assert_not_verified(out: &Output, reason: &str) {
+    assert_eq!(out.status.code(), Some(1), "{}", stdout(out));
+    let err = stderr(out);
+    assert!(err.starts_with("NOT VERIFIED: "), "{err}");
+    assert!(err.contains(reason), "{err}");
+    assert_eq!(err.lines().count(), 1, "{err}");
+    assert!(!stdout(out).contains("verified"));
+}
+
+#[test]
+fn success_prints_digest_key_profile_statement_and_labelled_claims() {
+    let s = signed(
+        Profile::Default,
+        "app.tar.gz",
+        b"bytes",
+        &["--repo", "https://github.com/o/n", "--tag", "v1\x1b[2J"],
+    );
+    let out = s.verify("app.tar.gz", &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let text = stdout(&out);
+    let digest = format!(
+        "sha384:{}",
+        hex::encode(HashAlgorithm::Sha384.digest(b"bytes"))
+    );
+    let alg = if cfg!(feature = "mldsa-context") {
+        "id-MLDSA87-ECDSA-P384-SHA512"
+    } else {
+        "pqvcs-interim-MLDSA87-ECDSA-P384-SHA512"
+    };
+    let expected_head = format!(
+        "verified app.tar.gz\n  digest     {digest}\n  key        {}\n  profile    default ({alg})\n  \
+         statement  sha384:",
+        s.key_id
+    );
+    assert!(text.starts_with(&expected_head), "{text}");
+    assert!(text.contains("\nclaims made by the signer (not checked by anyone):\n"));
+    assert!(text.contains("\n  name       \"app.tar.gz\"\n"));
+    assert!(text.contains("\n  repository \"https://github.com/o/n\"\n"));
+    assert!(text.contains("\n  revision   (none)\n"));
+    // Control bytes from the file are escaped (Requirement 10.3).
+    assert!(text.contains("\n  tag        \"v1\\x1b[2J\"\n"), "{text}");
+    assert!(!text.contains('\x1b'));
+    assert!(text.contains(" (UTC)\n"));
+    assert!(text.ends_with("Pin the digest and the key, not the .pqsig file.\n"));
+    assert!(stderr(&out).is_empty());
+}
+
+#[test]
+fn key_ids_are_accepted_in_either_case_and_more_than_once() {
+    let s = signed(Profile::Strict, "a", b"a", &[]);
+    let upper = s.key_id.to_uppercase();
+    let out = s
+        .tool
+        .command(["verify", "a", "--key", &other_key_id(), "--key", &upper])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(stdout(&out).contains(&format!("  key        {}\n", s.key_id)));
+}
+
+#[test]
+fn usage_errors_exit_with_status_2() {
+    let s = signed(Profile::Strict, "a", b"a", &[]);
+    let short = &s.key_id[..95];
+    let not_hex = format!("{}g", &s.key_id[..95]);
+    for args in [
+        &["verify", "a"][..],
+        &["verify", "a", "--key", short][..],
+        &["verify", "a", "--key", &not_hex][..],
+        &["verify", "a", "--key", &s.key_id, "--digest", "sha384:00"][..],
+        &["verify", "a", "--key", &s.key_id, "--digest", "md5:00"][..],
+        &["verify", "a", "--key", &s.key_id, "--profile", "weak"][..],
+    ] {
+        let out = s.tool.run(args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+    }
+}
+
+#[test]
+fn key_not_pinned_names_the_claimed_key_and_warns() {
+    let s = signed(Profile::Strict, "a", b"a", &[]);
+    let out = s
+        .tool
+        .command(["verify", "a", "--key", &other_key_id()])
+        .output()
+        .unwrap();
+    assert_not_verified(
+        &out,
+        &format!(
+            "key not pinned: this file claims to be signed by key {}, which you did not pin. \
+             Pin only a Key_ID the project publishes, never one read from a signature file.",
+            s.key_id
+        ),
+    );
+}
+
+#[test]
+fn a_changed_or_resized_file_is_rejected() {
+    let s = signed(Profile::Default, "a", b"hello", &[]);
+    std::fs::write(&s.artifact, b"hellO").unwrap();
+    assert_not_verified(&s.verify("a", &[]), "digest mismatch");
+    std::fs::write(&s.artifact, b"hello!").unwrap();
+    assert_not_verified(&s.verify("a", &[]), "length mismatch");
+    std::fs::write(&s.artifact, b"").unwrap();
+    assert_not_verified(&s.verify("a", &[]), "length mismatch");
+}
+
+#[test]
+fn a_missing_signature_file_is_rejected() {
+    let s = signed(Profile::Strict, "a", b"a", &[]);
+    std::fs::remove_file(s.tool.dir().join("a.pqsig")).unwrap();
+    let out = s.verify("a", &[]);
+    assert_not_verified(&out, "a.pqsig");
+}
+
+#[test]
+fn sig_names_another_signature_file() {
+    let s = signed(Profile::Strict, "a", b"a", &[]);
+    std::fs::rename(s.tool.dir().join("a.pqsig"), s.tool.dir().join("elsewhere")).unwrap();
+    let out = s.verify("a", &["--sig", "elsewhere"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+}
+
+#[test]
+fn a_renamed_file_is_rejected_unless_name_is_given() {
+    let s = signed(Profile::Strict, "app-1.0.zip", b"old release", &[]);
+    let dir = s.tool.dir();
+    std::fs::rename(dir.join("app-1.0.zip"), dir.join("app-2.0.zip")).unwrap();
+    std::fs::rename(dir.join("app-1.0.zip.pqsig"), dir.join("app-2.0.zip.pqsig")).unwrap();
+    assert_not_verified(&s.verify("app-2.0.zip", &[]), "name mismatch");
+    let out = s.verify("app-2.0.zip", &["--name", "app-1.0.zip"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+}
+
+#[test]
+fn tag_must_match_when_given() {
+    let s = signed(Profile::Strict, "a", b"a", &["--tag", "v1.0"]);
+    assert_eq!(s.verify("a", &["--tag", "v1.0"]).status.code(), Some(0));
+    assert_not_verified(&s.verify("a", &["--tag", "v2.0"]), "tag mismatch");
+    let untagged = signed(Profile::Strict, "b", b"b", &[]);
+    assert_not_verified(&untagged.verify("b", &["--tag", "v1.0"]), "tag mismatch");
+}
+
+#[test]
+fn digest_pins_work_across_hash_algorithms() {
+    let bytes = b"pinned bytes";
+    let s = signed(Profile::Strict, "a", bytes, &["--hash", "sha512"]);
+    let sha384 = format!(
+        "sha384:{}",
+        hex::encode(HashAlgorithm::Sha384.digest(bytes))
+    );
+    let sha512 = format!(
+        "sha512:{}",
+        hex::encode(HashAlgorithm::Sha512.digest(bytes))
+    );
+    for pin in [&sha384, &sha512] {
+        let out = s.verify("a", &["--digest", pin]);
+        assert_eq!(out.status.code(), Some(0), "{pin}: {}", stderr(&out));
+    }
+    let wrong = format!(
+        "sha384:{}",
+        hex::encode(HashAlgorithm::Sha384.digest(b"other"))
+    );
+    assert_not_verified(&s.verify("a", &["--digest", &wrong]), "digest not pinned");
+}
+
+#[test]
+fn the_other_profile_is_rejected() {
+    let s = signed(Profile::Default, "a", b"a", &[]);
+    assert_not_verified(&s.verify("a", &["--profile", "strict"]), "profile mismatch");
+    assert_eq!(
+        s.verify("a", &["--profile", "default"]).status.code(),
+        Some(0)
+    );
+    let strict = signed(Profile::Strict, "b", b"b", &[]);
+    assert_not_verified(
+        &strict.verify("b", &["--profile", "default"]),
+        "profile mismatch",
+    );
+}
+
+#[test]
+fn a_changed_signature_is_rejected() {
+    let s = signed(Profile::Strict, "a", b"a", &[]);
+    let sig = s.tool.dir().join("a.pqsig");
+    let mut bytes = std::fs::read(&sig).unwrap();
+    // The signature bytes are the file's last field.
+    *bytes.last_mut().unwrap() ^= 0x01;
+    std::fs::write(&sig, &bytes).unwrap();
+    assert_not_verified(&s.verify("a", &[]), "bad signature");
+}
+
+#[test]
+fn malformed_and_oversized_signature_files_are_rejected() {
+    let s = signed(Profile::Strict, "a", b"a", &[]);
+    let sig = s.tool.dir().join("a.pqsig");
+    let good = std::fs::read(&sig).unwrap();
+    std::fs::write(&sig, &good[..good.len() - 1]).unwrap();
+    assert_not_verified(&s.verify("a", &[]), "malformed signature file");
+    std::fs::write(&sig, b"\x1b[2Jnot a signature").unwrap();
+    let out = s.verify("a", &[]);
+    assert_not_verified(&out, "malformed signature file");
+    assert!(!stderr(&out).contains('\x1b'));
+    std::fs::write(&sig, vec![0u8; 64 * 1024 + 1]).unwrap();
+    assert_not_verified(&s.verify("a", &[]), "larger than 64 KiB");
+}
+
+#[test]
+fn a_directory_is_not_verified() {
+    let s = signed(Profile::Strict, "a", b"a", &[]);
+    std::fs::create_dir(s.tool.dir().join("d")).unwrap();
+    std::fs::copy(s.tool.dir().join("a.pqsig"), s.tool.dir().join("d.pqsig")).unwrap();
+    assert_not_verified(&s.verify("d", &[]), "not a regular file");
+}
+
+#[test]
+fn inspect_shows_the_file_without_trusting_it() {
+    let s = signed(
+        Profile::Strict,
+        "a",
+        b"abc",
+        &["--revision", "deadbeef", "--run", "r\n1"],
+    );
+    let out = s.tool.run(["inspect", "a.pqsig"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(text.starts_with("not verified: this only shows what the file says\n"));
+    assert!(text.contains("\n  profile    strict (ML-DSA-87)\n"));
+    assert!(text.contains(&format!("\n  key        {}\n", s.key_id)));
+    let digest = format!(
+        "sha384:{}",
+        hex::encode(HashAlgorithm::Sha384.digest(b"abc"))
+    );
+    assert!(text.contains(&format!("\n  digest     {digest}\n")));
+    assert!(text.contains("\n  length     3\n"));
+    assert!(text.contains("\n  statement  sha384:"));
+    assert!(text.contains("\n  revision   \"deadbeef\"\n"));
+    assert!(text.contains("\n  run        \"r\\x0a1\"\n"), "{text}");
+    assert!(text.contains("not the one above"));
+
+    // The statement ID matches what verify reports.
+    let verified = stdout(&s.verify("a", &[]));
+    let line = |t: &str| {
+        t.lines()
+            .find(|l| l.trim_start().starts_with("statement"))
+            .unwrap()
+            .trim()
+            .to_owned()
+    };
+    assert_eq!(line(&text), line(&verified));
+}
+
+#[test]
+fn inspect_reports_a_malformed_file() {
+    let tool = Tool::new("inspect-bad");
+    std::fs::write(tool.dir().join("x.pqsig"), b"junk").unwrap();
+    let out = tool.run(["inspect", "x.pqsig"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("malformed signature file"));
+    let out = tool.run(["inspect", "missing.pqsig"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("missing.pqsig"));
+}

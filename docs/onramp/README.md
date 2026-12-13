@@ -1,0 +1,138 @@
+# Signing release files with pqvcs-sign
+
+`pqvcs-sign` signs release files and CI artifacts with post-quantum signatures, and checks them. Each signed file gets a small `.pqsig` file next to it. Someone who downloads the file checks it against the key ID the project publishes. There is no server and no account.
+
+Two signature profiles are available:
+
+| Profile | Signature | When to use it |
+| --- | --- | --- |
+| `default` | Composite ML-DSA-87 + ECDSA P-384 ([RFC 10073](https://www.rfc-editor.org/rfc/rfc10073)), `id-MLDSA87-ECDSA-P384-SHA512` | Most projects. It stays secure if either algorithm is broken. |
+| `strict` | ML-DSA-87 only | Projects that want a post-quantum algorithm only. |
+
+The byte formats are in [format.md](format.md). The GitHub Action is described in [actions/sign/README.md](../../actions/sign/README.md).
+
+## Install
+
+Today, from this repository: `cargo install --locked --path crates/pqvcs-sign`.
+
+Release binaries for Linux and Windows are not published yet.
+
+## Day one in GitHub Actions
+
+1. On your own computer, with [GitHub CLI](https://cli.github.com) signed in, run:
+
+   ```
+   pqvcs-sign setup-ci --repo owner/name
+   ```
+
+   This creates a CI signing key and saves it as the Actions secret `PQVCS_SIGNING_KEY` of that repository. The key goes to `gh` on standard input only. It is never shown on screen or written to disk. The command prints the key's Key_ID and a line for your README. If the secret already exists, it stops and changes nothing (see "Changing keys").
+
+   Without `gh`, run `pqvcs-sign setup-ci --repo owner/name --print-secret` and paste the printed line into the repository's secret settings yourself. The line is a private key: don't save it anywhere else.
+
+2. Put the printed line in your README or `SECURITY.md`, for example:
+
+   > Release files are signed by key `<Key_ID>`. Check one with: `pqvcs-sign verify <file> --key <Key_ID>`
+
+3. Add the Action after the step that builds your release files:
+
+   ```yaml
+   on:
+     release:
+       types: [published]
+   permissions:
+     contents: write          # needed to attach the .pqsig files
+   jobs:
+     sign:
+       runs-on: ubuntu-latest
+       steps:
+         - uses: actions/checkout@<full commit SHA>
+         - run: make dist
+         - uses: Ordinality-Labs/ordinality/actions/sign@<full commit SHA>
+           with:
+             files: dist/*
+             key: ${{ secrets.PQVCS_SIGNING_KEY }}
+   ```
+
+   Every release then gets `<file>.pqsig` next to each file.
+
+The `uses: Ordinality-Labs/ordinality/actions/sign@…` line works for other repositories only once this repository is public, which hasn't happened yet. Until then the Action can be used only inside this repository.
+
+**Immutable releases.** If your repository has GitHub's immutable releases turned on, assets can't be added after a release is published. Sign in the workflow that uploads assets to the draft release, before you publish it.
+
+## Day one on a laptop
+
+```
+pqvcs-sign sign dist/app-1.0.tar.gz --tag v1.0
+```
+
+The first run creates a laptop key for you and prints its Key_ID once, with a note to publish it. Later runs use the same key. The tool writes `dist/app-1.0.tar.gz.pqsig`, prints the file's digest and the Key_ID, and prints the command that attaches the signature to the release:
+
+```
+gh release upload -- v1.0 dist/app-1.0.tar.gz.pqsig
+```
+
+Run that command, or upload the file by hand.
+
+`pqvcs-sign key` shows the Key_ID and profile the tool would sign with.
+
+**Where the laptop key lives.** In `$XDG_DATA_HOME/pqvcs-sign/signing-key`, or `~/.local/share/pqvcs-sign/signing-key` when `XDG_DATA_HOME` is unset, on Linux and macOS. In `%LOCALAPPDATA%\pqvcs-sign\signing-key` on Windows. Set `PQVCS_SIGN_KEY_DIR` to use another directory.
+
+- On Linux and macOS the directory is created with mode 0700 and the file with mode 0600. The tool refuses to use the key if either is readable or writable by anyone else, or is owned by a different user than your home directory.
+- On Windows the file inherits the access rules of `%LOCALAPPDATA%` (normally you, SYSTEM and Administrators). The tool sets no access rules of its own there.
+- The tool never replaces, renames or deletes the key file. If it is damaged, the tool says so and stops. If no release was ever signed with that key, delete the file and run again; otherwise restore it from a backup.
+- A key's profile is fixed when the key is created. To sign with the other profile, make a key file with `pqvcs-sign keygen --out <file> --profile strict` and pass it with `--key-file <file>`.
+
+## Day one in other CI systems
+
+GitLab, Jenkins, a plain shell step: make a key once with `pqvcs-sign keygen --out ci-key`, store the file's one line in your CI system's secret store, delete the file, and pass the secret to the tool in the `PQVCS_SIGNING_KEY` environment variable:
+
+```
+PQVCS_SIGNING_KEY="$SECRET" pqvcs-sign sign -- dist/*
+```
+
+The tool chooses its key in this order: `--key-file`, then `PQVCS_SIGNING_KEY`, then the laptop key. If a source is given but empty or invalid, it stops; it never falls back to the next one. When the `CI` environment variable is set and no key is supplied, the tool refuses to make a laptop key, so a missing secret can't silently ship a release signed by a key nobody pinned.
+
+## Day one for someone downloading
+
+```
+pqvcs-sign verify app-1.0.tar.gz --key <Key_ID>
+```
+
+Use the Key_ID the project publishes, never one you read from a `.pqsig` file. `pqvcs-sign inspect app-1.0.tar.gz.pqsig` shows what a signature file says, including the Key_ID it claims, without checking anything.
+
+`verify` succeeds only if the file's bytes are exactly the signed ones, the signature is valid, and it was made by a key you pinned. On failure it prints `NOT VERIFIED:` and the reason, and exits with status 1.
+
+- **Pin the digest and the Key_ID, not the `.pqsig` file.** Anyone can make a different valid `.pqsig` for the same signed statement, so the bytes of a signature file, or their hash, identify nothing. To lock a dependency to exact bytes, also pass the file's digest, as `sha384sum` prints it: `--digest sha384:<hex>`. A SHA-384 pin works even for a file signed with `--hash sha512`.
+- **The file name is checked.** The signed name must equal the file's name. A genuine signature for `app-1.0.zip` therefore doesn't vouch for a file renamed to `app-2.0.zip`. If you renamed a file yourself, pass the signed name with `--name`.
+- **The tag can be checked.** Pass `--tag v1.0` to require the signature to name that release tag. Use it, or the digest pin, to make sure a mirror didn't serve an older release as a newer one.
+- **More than one key.** Pass `--key` once per Key_ID the project publishes. A project that signs in CI and on a laptop publishes two Key_IDs.
+
+## Changing keys
+
+A project changes its key by publishing a second Key_ID next to the first, signing new releases with the new key, and later removing the old Key_ID from its README.
+
+For a CI key, `pqvcs-sign setup-ci --repo owner/name --replace` creates a new key and replaces the secret. Replacing the secret destroys the old key for good, and everyone who pinned the old Key_ID rejects new releases until they pin the new one. Without `--replace`, `setup-ci` refuses to touch an existing secret.
+
+## Default builds and interim builds
+
+Release binaries, and `cargo install` with default features, are **Default_Builds**: default-profile keys and signatures use the RFC 10073 algorithm ID `id-MLDSA87-ECDSA-P384-SHA512`. `pqvcs-sign --version` says `default build`.
+
+Building from source with `--no-default-features` gives an **Interim_Build**, which lacks the ML-DSA context-string support RFC 10073 needs. Its default-profile keys and signatures use the interim ID `pqvcs-interim-MLDSA87-ECDSA-P384-SHA512`. Default_Builds verify interim signatures. An Interim_Build can't load RFC-bound keys or verify RFC 10073 signatures, and says "unsupported in this build" instead of reporting a bad signature. Interim keys and RFC keys are different keys with different Key_IDs: moving from one to the other means a new key and a new published Key_ID.
+
+## What a signature proves, and what it doesn't
+
+A successful `verify` means: the holder of the pinned key signed a statement that names exactly this file's digest, length and name. These limits apply:
+
+- **No log yet, so no time and no completeness.** Until the planned M4 server log exists, there is no witnessed log. A signature proves which key signed, but not when it signed, and not that the key holder signed nothing else under the same name or tag.
+- **Signatures never expire.** An old release's file and its genuine signature still verify. The name check stops a renamed file; pinning the digest, or passing `--tag`, stops an old release being served as a new one.
+- **Claims are only claims.** The signing time, repository, revision, tag and CI run in a signature are written by the signer. Neither GitHub nor anyone else checks them. `verify` prints them under "claims made by the signer".
+- **Software keys.** The CI key is a software key in a CI secret, and the laptop key is a local file. Both are weaker than a hardware security module. Anyone who can run the repository's workflows with access to its secrets can sign. The tool clears its own copies of key bytes from memory; copies held by the operating system, the CI system or the cryptography library are outside its control.
+- **No revocation, no recovery.** A stolen key keeps producing valid signatures until users stop pinning its Key_ID. A lost key can't be recovered; the project must publish a new Key_ID.
+- **File bytes only.** A signature says nothing about how a file was built (it is not build provenance), and nothing about the repository's Git history.
+- **Compliance.** The default profile is not treated as CNSA 2.0 compliant. The strict profile (ML-DSA-87 alone) is out of line with BSI and ANSSI guidance, which asks for hybrid signatures. No FIPS-validated build is offered. None of this is a certification.
+- **Tested runners.** The Action is tested on Linux runners only.
+- **Windows key file.** On Windows the laptop key file inherits the access rules of `%LOCALAPPDATA%`; the tool sets none of its own.
+
+## Planned: recording signatures in the M4 log
+
+This part is planned and not built yet. The signed statement inside each `.pqsig` file uses the same signed-record rules as the rest of Ordinality, so the M4 server log will be able to record existing signature files as they are, without signing again. Once recorded, the log will show when a statement was logged and whether the key holder signed anything else under the same name or tag. The signing time inside the statement stays a claim.

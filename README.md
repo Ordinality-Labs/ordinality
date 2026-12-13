@@ -1,0 +1,276 @@
+# Ordinality
+
+**Early developer preview.** Ordinality is under active development. This is a
+source-only preview for developers who want to build, inspect, and evaluate the
+implementation. It is not a numbered release, not a production-readiness claim,
+and not a compatibility promise.
+
+Ordinality is a local-first version-control system with a signed, append-only
+operation history. Its trust kernel writes canonical objects and operations,
+signs state transitions, and verifies the resulting history offline. The
+current default signature profile combines ML-DSA-87 with ECDSA P-384 using the
+RFC 10073 composite algorithm identifier; a strict ML-DSA-87-only profile is
+also implemented. These are implementation facts, not cryptographic
+certification or compliance claims.
+
+Ordinality is also a Git-compatible working environment. A repository can keep
+Ordinality's signed history in `.sor` next to an ordinary Git repository in
+`.git`. The bridge imports Git-side commits and exports saved Ordinality
+revisions as ordinary Git commits, so existing Git tools, IDEs, hooks, and
+local workflows can inspect the same working copy. There is no daemon and no
+server component in this preview.
+
+> The names `.sor`, `refs/sor/`, `sor-change`, and `pqvcs-*` are intentionally
+> preserved format and compatibility identifiers from before the Ordinality
+> rename. They are wire- or fixture-reserved names, not leftover branding.
+
+## Implemented in this preview
+
+- `ord`: local repository initialization, status, save, restore, undo,
+  undo-by-run, agent-scoped attribution, history inspection, signer inspection,
+  verification, version identification, and stable JSON output for selected
+  commands.
+- Git colocation: `ord git colocate`, import/export synchronization, drift
+  handling, parked revisions, Git commit-to-Revision mapping, and verification
+  of the signed bridge records.
+- `pqvcs-sign`: generation and use of software signing keys, artifact signing,
+  signature inspection, pinned-key verification, CI secret setup, and a
+  source-available composite GitHub Action under `actions/sign`.
+- `pqvcs-kernel`: canonical encodings, object IDs, chunking, signed records,
+  operation logs, Merkle proofs, signature verification, and byte-exact golden
+  vectors.
+- `pqvcs-bench`: a benchmark harness used during kernel development.
+
+## Important limitations
+
+- There is no server, network sync, multi-user landing service, or numbered
+  release in this preview.
+- The file formats are drafts and are not frozen; do not rely on forward or
+  backward compatibility yet.
+- Git author and committer identities are unverified claims inside Git commit
+  bytes. Ordinality verification covers the signed Ordinality operations and
+  the Git bridge mapping; it does not authenticate arbitrary Git metadata.
+- Agent attribution is cooperative within the local user account. Device keys
+  are software keys protected by filesystem permissions and disk encryption,
+  not hardware-backed keys.
+- `pqvcs-sign` signatures do not yet have a witnessed transparency log, trusted
+  timestamp, revocation mechanism, or completeness proof.
+- The default composite profile is not represented as CNSA 2.0 compliant, and
+  no FIPS-validated build or cryptographic certification is offered.
+- macOS is not a supported platform for the local CLI in this preview. Linux
+  and Windows-specific behavior is implemented, but this remains preview
+  software.
+- No binaries, release tags, packages, Marketplace listings, or production
+  migration path are published as part of this source snapshot.
+
+## Build from source
+
+Prerequisites:
+
+- A Rust toolchain managed by [rustup](https://rustup.rs/). The repository
+  pins Rust 1.100.1 in `rust-toolchain.toml` and rustup uses that pin.
+- Git 2.34 or newer for Git colocation.
+- On Linux, Bash for the validation scripts.
+- On native Windows, Visual Studio 2022 Build Tools with the **Desktop
+  development with C++** workload, including the MSVC x64 compiler and linker,
+  plus PowerShell 7 (`pwsh`) for `scripts/check.ps1`.
+- `cargo-deny` for the complete validation script. `cargo-nextest` is used
+  when installed; the scripts fall back to `cargo test` when it is absent.
+
+Build the two command-line tools:
+
+```console
+rustup toolchain install
+cargo build --locked --release -p pqvcs-cli -p pqvcs-sign
+```
+
+The binaries are then:
+
+```text
+target/release/ord              # Linux
+target/release/pqvcs-sign       # Linux
+target\release\ord.exe          # Windows
+target\release\pqvcs-sign.exe   # Windows
+```
+
+`ord` is a short name that may already be used by unrelated software. Invoke
+the freshly built binary by path, or use the collision-aware installer on a
+POSIX system. The installer never overwrites or shadows an unrelated `ord`; it
+can install only the explicit `ordinality` invocation name:
+
+```console
+scripts/install-ord.sh --alias-only
+ordinality version --json
+```
+
+`scripts/install-ord.sh` is POSIX-only. On native Windows, evaluate or install
+the tools by invoking `target\release\ord.exe` and
+`target\release\pqvcs-sign.exe` directly, or by copying those executables into
+a directory on your `PATH`. If an unrelated `ord` already resolves first on
+`PATH`, do not replace it; use the exact binary path instead.
+
+Run the complete local validation suite on Linux with:
+
+```console
+cargo install --locked cargo-deny --version 0.22.3      # once, if not already installed
+cargo install --locked cargo-nextest --version 0.9.152   # optional but recommended
+scripts/check.sh
+```
+
+On Windows, run:
+
+```powershell
+pwsh scripts/check.ps1
+```
+
+Add `-Quick` to the Windows command for a shorter validation loop.
+
+## Disposable-repository quickstart
+
+### Linux shell
+
+The following Linux shell session uses a temporary directory, a temporary
+Ordinality device key, and a disposable signing key. It does not write to your
+normal Ordinality or signing key stores.
+
+```bash
+# Build first, from the repository root.
+cargo build --locked --release -p pqvcs-cli -p pqvcs-sign
+
+ORD="$PWD/target/release/ord"
+PQSIGN="$PWD/target/release/pqvcs-sign"
+DEMO="$(mktemp -d)"
+export PQVCS_KEY_DIR="$DEMO/ord-keys"
+
+mkdir "$DEMO/repo"
+cd "$DEMO/repo"
+git init -q -b main
+git config user.name "Preview Tester"
+git config user.email "preview@example.invalid"
+
+printf 'first draft\n' > notes.txt
+"$ORD" init
+"$ORD" status
+"$ORD" save -m "first signed change"
+"$ORD" verify
+
+# The saved revision is visible as an ordinary Git commit.
+git log --oneline -1
+
+# A Git-side edit is imported into the signed history on the next sync.
+printf 'edited through git\n' >> notes.txt
+git add notes.txt
+git commit -q -m "git-side edit"
+"$ORD" git sync
+"$ORD" git mapping --json
+
+# Sign and verify a release-like file with a disposable key.
+printf 'release bytes\n' > artifact.txt
+"$PQSIGN" keygen --out preview-key > keygen.out
+KEY_ID="$(awk '/^Created CI signing key/ { print $5 }' keygen.out)"
+"$PQSIGN" sign --key-file preview-key --tag v0.0-preview artifact.txt
+"$PQSIGN" verify artifact.txt --key "$KEY_ID" --tag v0.0-preview
+
+# Dispose of the repository and every disposable key created above.
+cd /
+rm -rf "$DEMO"
+```
+
+### Native Windows PowerShell
+
+The following PowerShell 7 (`pwsh`) session uses a temporary directory and a
+temporary Ordinality device key. It exercises `ord.exe` both standalone
+(`--no-git`) and colocated with Git, then verifies the signed history. It does
+not write to your normal Ordinality key store.
+
+```powershell
+# Build first, from the repository root.
+cargo build --locked --release -p pqvcs-cli -p pqvcs-sign
+
+$RepoRoot = (Get-Location).Path
+$Ord = Join-Path $RepoRoot 'target\release\ord.exe'
+$PqSign = Join-Path $RepoRoot 'target\release\pqvcs-sign.exe'
+$Demo = Join-Path $env:TEMP ("ord-preview-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $Demo | Out-Null
+$env:PQVCS_KEY_DIR = Join-Path $Demo 'ord-keys'
+
+# Standalone evaluation without the Git bridge.
+$Standalone = Join-Path $Demo 'standalone'
+New-Item -ItemType Directory -Path $Standalone | Out-Null
+Set-Location $Standalone
+& $Ord init --no-git
+Set-Content notes.txt "standalone draft`n"
+& $Ord status
+& $Ord save -m 'standalone signed change'
+& $Ord verify
+
+# Colocated evaluation beside a real Git repository.
+$Repo = Join-Path $Demo 'repo'
+New-Item -ItemType Directory -Path $Repo | Out-Null
+Set-Location $Repo
+git init -q -b main
+git config user.name 'Preview Tester'
+git config user.email 'preview@example.invalid'
+& $Ord init
+Set-Content notes.txt "first draft`n"
+& $Ord status
+& $Ord save -m 'first signed change'
+& $Ord verify
+git log --oneline -1
+
+# Sign and verify a release-like file with a disposable key.
+Set-Content artifact.txt "release bytes`n"
+$KeygenOutput = & $PqSign keygen --out preview-key
+$KeygenLine = $KeygenOutput | Where-Object { $_ -like 'Created CI signing key *' } | Select-Object -First 1
+$KeyId = ($KeygenLine -split '\s+')[4]
+& $PqSign sign --key-file preview-key --tag v0.0-preview artifact.txt
+& $PqSign verify artifact.txt --key $KeyId --tag v0.0-preview
+
+# Dispose of the repository and every disposable key created above.
+Set-Location $env:TEMP
+Remove-Item -Recurse -Force $Demo
+Remove-Item Env:PQVCS_KEY_DIR
+```
+
+For installation-independent evaluation, prefer invoking binaries by their
+full build paths as shown. If another `ord` exists on `PATH`, do not replace
+it; use `ordinality` or the exact binary path. On native Windows, copying the
+executables into a `PATH` directory is the simple install path; the POSIX
+installer script does not apply.
+
+## Technical documentation
+
+- [Local CLI user guide](docs/m2/README.md)
+- [Git colocation user guide](docs/m3/README.md)
+- [Signing CLI user guide](docs/onramp/README.md)
+- [Core file-format specification](docs/format-spec/README.md)
+- [Local history formats](docs/m2/format.md)
+- [Git bridge formats](docs/m3/format.md)
+- [Signing artifact and key formats](docs/onramp/format.md)
+- [GitHub Action source and usage](actions/sign/README.md)
+
+The golden test vectors under `crates/pqvcs-kernel/vectors/` are part of the
+format evidence. Private keys appearing in those vectors or fixtures are
+published test keys only; never use them for real signatures.
+
+## Repository layout
+
+- `crates/pqvcs-kernel`: trust kernel and golden format vectors
+- `crates/pqvcs-keystore`: software key-file storage rules
+- `crates/pqvcs-cli`: the `ord` local CLI and Git bridge
+- `crates/pqvcs-sign`: the signing CLI
+- `crates/pqvcs-bench`: benchmark harness
+- `docs`: public user and format documentation
+- `actions/sign`: source-available composite GitHub Action
+- `scripts`: build, validation, installation, and notice-maintenance scripts
+
+## License and security reports
+
+Ordinality is licensed under the Apache License, Version 2.0; see
+[LICENSE](LICENSE). Third-party package notices are in [NOTICE](NOTICE).
+
+Report vulnerabilities privately through the instructions in
+[SECURITY.md](SECURITY.md). Do not open public issues, discussions, or pull
+requests for vulnerability reports.
+
+Project repository: <https://github.com/danielrwhitaker/ordinality>

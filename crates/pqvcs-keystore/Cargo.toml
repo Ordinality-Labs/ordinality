@@ -1,0 +1,33 @@
+[package]
+name = "pqvcs-keystore"
+description = "Key files: the on-ramp's key-store rules, shared by pqvcs-sign and the ord CLI"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+# Default_Build: composite keys use the RFC 10073 algorithm ID.
+# --no-default-features gives the Interim_Build (interim algorithm ID).
+default = ["mldsa-context"]
+mldsa-context = ["pqvcs-kernel/mldsa-context"]
+# Test hooks for this crate's own tests (KeyStore::without_hard_links).
+# Never turn it on in a build that ships.
+test-hooks = []
+
+[dependencies]
+# A path dependency, not the workspace entry: that one keeps the kernel's
+# default features on for pqvcs-bench, and this crate must be able to turn
+# mldsa-context off.
+pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
+thiserror.workspace = true
+zeroize.workspace = true
+
+# The no-replace rename for volumes without hard links (issue #30). Where it
+# is missing, the key store refuses to create a key there.
+[target.'cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))'.dependencies]
+rustix.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+# This crate again with its test hooks on, for the integration tests.
+pqvcs-keystore = { path = ".", default-features = false, features = ["test-hooks"] }

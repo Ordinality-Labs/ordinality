@@ -1,0 +1,91 @@
+# cargo-deny configuration (Requirement 5.6).
+#
+# The kernel may use only aws-lc-rs / aws-lc-sys for hashing, key generation,
+# signing and verification. Every other crypto implementation is banned here.
+# cargo-deny matches crate names exactly, so the `pqcrypto*` and `oqs*` families
+# from the design are listed crate by crate; add new members when they appear.
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+
+[licenses]
+version = 2
+confidence-threshold = 0.9
+allow = [
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+]
+
+[licenses.private]
+# Workspace crates are `publish = false` and carry no license field yet.
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Path dependencies between unpublished workspace crates are not wildcards in practice.
+allow-wildcard-paths = true
+deny = [
+    # Named in design.md (Testing Strategy).
+    { name = "ring" },
+    { name = "sha2" },
+    { name = "p384" },
+    { name = "ecdsa" },
+    { name = "ed25519-dalek" },
+    { name = "ml-dsa" },
+    { name = "pqcrypto" },
+    { name = "pqcrypto-traits" },
+    { name = "pqcrypto-internals" },
+    { name = "pqcrypto-dilithium" },
+    { name = "pqcrypto-mldsa" },
+    { name = "pqcrypto-falcon" },
+    { name = "pqcrypto-sphincsplus" },
+    { name = "pqcrypto-kyber" },
+    { name = "pqcrypto-mlkem" },
+    { name = "pqcrypto-hqc" },
+    { name = "pqcrypto-classicmceliece" },
+    { name = "pqcrypto-ntru" },
+    { name = "pqcrypto-ntruprime" },
+    { name = "pqcrypto-saber" },
+    { name = "pqcrypto-frodo" },
+    { name = "pqcrypto-rainbow" },
+    { name = "pqcrypto-newhope" },
+    { name = "pqcrypto-qtesla" },
+    { name = "oqs" },
+    { name = "oqs-sys" },
+    # Additional implementations of the same primitives, banned for the same reason.
+    { name = "sha3" },
+    { name = "p256" },
+    { name = "p521" },
+    { name = "k256" },
+    { name = "ed25519" },
+    { name = "curve25519-dalek" },
+    { name = "x25519-dalek" },
+    { name = "rsa" },
+    { name = "openssl" },
+    { name = "openssl-sys" },
+    { name = "boring" },
+    { name = "boring-sys" },
+    { name = "botan" },
+    { name = "botan-sys" },
+    { name = "slh-dsa" },
+    { name = "ml-kem" },
+    { name = "fips204" },
+    { name = "fips203" },
+    { name = "fips205" },
+    { name = "dilithium" },
+    { name = "crystals-dilithium" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

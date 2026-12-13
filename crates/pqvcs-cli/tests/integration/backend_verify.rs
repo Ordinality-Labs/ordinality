@@ -1,0 +1,594 @@
+//! Signature-dependent `ord verify` regression tests.
+
+use std::fs;
+
+use pqvcs_cli::commands::verify::Summary;
+use pqvcs_cli::keys::{ensure_signer_file, signer_path, Signer};
+use pqvcs_cli::CliError;
+use pqvcs_kernel::clock::{Clock, SystemClock};
+use pqvcs_kernel::crypto::{KeyPair, Profile};
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::git::{
+    git_object_id, GitCommitRecord, GitId, GitObjectType, GitSyncRecord, HeadState, ObjectFormat,
+    Origin,
+};
+use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+use pqvcs_kernel::history::{Change, ChangeId};
+use pqvcs_kernel::log::OpLogFile;
+use pqvcs_kernel::record::{op_type, LocalOperationRecord, SignedRecord, StoredRecord};
+use pqvcs_kernel::store::ObjectStore;
+
+use crate::cli_verify::fixture::{frames, write_frames, Hist, Item};
+use crate::common::{Sor, TestDir};
+
+const FORMAT: ObjectFormat = ObjectFormat::Sha1;
+
+fn history(name: &str) -> (Sor, Hist) {
+    let sor = Sor::new(name);
+    let mut h = Hist::new(&sor.work(), HashAlgorithm::Sha384, Profile::Default);
+    h.init();
+    (sor, h)
+}
+
+fn revision(h: &Hist, tag: u8, parents: &[ObjectId]) -> ObjectId {
+    h.put(&Change {
+        id: ChangeId([tag; 16]),
+        parents: parents.to_vec(),
+        predecessors: vec![],
+        tree: h.tree(&[]),
+        description: format!("revision {tag}").into_bytes(),
+        time: 0,
+    })
+}
+
+fn commit_body(parents: &[GitId], message: &str) -> Vec<u8> {
+    let tree = git_object_id(FORMAT, GitObjectType::Tree, b"");
+    let mut body = format!("tree {}\n", hex::encode(tree.bytes()));
+    for parent in parents {
+        body.push_str(&format!("parent {}\n", hex::encode(parent.bytes())));
+    }
+    body.push_str(
+        "author Test <test@example.invalid> 0 +0000\n\
+         committer Test <test@example.invalid> 0 +0000\n\n",
+    );
+    body.push_str(message);
+    body.push('\n');
+    body.into_bytes()
+}
+
+fn store_commit_record(h: &Hist, git: GitId, body: Vec<u8>, revision: &ObjectId) -> ObjectId {
+    let record =
+        GitCommitRecord::new(git, body, revision.clone(), Origin::Observed, vec![]).unwrap();
+    h.put(&record)
+}
+
+fn store_commit(
+    h: &Hist,
+    revision: &ObjectId,
+    parents: &[GitId],
+    message: &str,
+) -> (GitId, ObjectId) {
+    let body = commit_body(parents, message);
+    let git = git_object_id(FORMAT, GitObjectType::Commit, &body);
+    let record = store_commit_record(h, git.clone(), body, revision);
+    (git, record)
+}
+
+fn import(h: &mut Hist, commits: &[ObjectId], revisions: &[ObjectId]) {
+    let sync = GitSyncRecord::new(
+        FORMAT,
+        HeadState::Unborn(b"refs/heads/main".to_vec()),
+        vec![],
+        commits.to_vec(),
+        revisions.to_vec(),
+    )
+    .unwrap();
+    h.git_sync(op_type::GIT_IMPORT, &sync);
+}
+
+fn bridge_verify_failure(h: &Hist) -> (u64, String) {
+    match h.verify() {
+        Err(CliError::Verify { position, reason }) => (position, reason),
+        other => panic!("expected a verify failure, got {other:?}"),
+    }
+}
+
+fn put_raw_object(h: &Hist, bytes: &[u8]) -> ObjectId {
+    let id = ObjectId::of_encoded(h.alg(), bytes);
+    let path = h.repo().store().object_path(&id);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, bytes).unwrap();
+    id
+}
+
+#[test]
+fn an_unreadable_signer_entry_does_not_hide_operation_signature_failures() {
+    let sor = Sor::new("verify-unreadable-signer");
+    let mut h = Hist::new(&sor.work(), HashAlgorithm::Sha384, Profile::Default);
+    h.init();
+    h.snapshot(&[(b"a.txt".to_vec(), Item::File(b"one".to_vec()))]);
+    h.close();
+
+    let name = hex::encode([0u8; 48]);
+    fs::create_dir(h.sor().join("signers").join(&name)).unwrap();
+    let out = sor.run(["verify"]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains(&format!(
+            "verification failed at operation 2: signer file {name} can't be read:"
+        )),
+        "{stderr}"
+    );
+
+    let oplog = h.sor().join("oplog");
+    let mut bodies = frames(&oplog);
+    let mut stored = StoredRecord::decode(&bodies[1]).unwrap();
+    let n = stored.payload.len();
+    stored.payload[n - 1] ^= 1;
+    bodies[1] = stored.encode().unwrap();
+    write_frames(&oplog, &bodies);
+
+    let out = sor.run(["verify"]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains("verification failed at operation 1: the signature doesn't verify"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn an_unreadable_delegator_signer_file_is_reported_as_unreadable_not_missing() {
+    let sor = Sor::new("verify-unreadable-delegator");
+    let mut h = Hist::new(&sor.work(), HashAlgorithm::Sha384, Profile::Default);
+    h.init();
+    h.snapshot(&[(b"a.txt".to_vec(), Item::File(b"one".to_vec()))]);
+    // A second device key that signs only the run's Delegation.
+    let delegator = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
+    ensure_signer_file(h.repo(), delegator.key().public()).unwrap();
+    let path = signer_path(h.repo(), &delegator.key().key_id());
+    let device = std::mem::replace(&mut h.device, delegator);
+    let agent = h.agent([9; 16], 8);
+    h.device = device;
+    h.run_start(&agent);
+    h.close();
+    assert!(sor.run(["verify"]).status.success());
+
+    let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+    let run = "09".repeat(16);
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    let out = sor.run(["verify"]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains(&format!(
+            "verification failed at operation 2: the delegation of agent run {run} is from a key whose signer file {name} can't be read:"
+        )),
+        "{stderr}"
+    );
+
+    fs::remove_dir(&path).unwrap();
+    let out = sor.run(["verify"]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains(&format!(
+            "verification failed at operation 2: the delegation of agent run {run} is from a key with no signer file"
+        )),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn verify_accepts_git_parents_mapped_earlier_in_the_same_operation() {
+    let (_sor, mut h) = history("verify-git-parent-chain");
+    let base_rev = revision(&h, 1, &[]);
+    let (base_git, base_record) = store_commit(&h, &base_rev, &[], "base");
+    let child_rev = revision(&h, 2, std::slice::from_ref(&base_rev));
+    let (_child_git, child_record) = store_commit(&h, &child_rev, &[base_git], "child");
+
+    import(&mut h, &[base_record, child_record], &[base_rev, child_rev]);
+
+    h.verify().unwrap();
+}
+
+#[test]
+fn verify_rejects_a_git_commit_record_with_a_wrong_body() {
+    let (_sor, mut h) = history("verify-git-wrong-body");
+    let rev = revision(&h, 1, &[]);
+    let good_body = commit_body(&[], "good");
+    let git = git_object_id(FORMAT, GitObjectType::Commit, &good_body);
+    let mut wrong_body = good_body;
+    wrong_body.extend_from_slice(b"tampered\n");
+    let record = store_commit_record(&h, git, wrong_body, &rev);
+
+    import(&mut h, &[record], &[rev]);
+
+    let (position, reason) = bridge_verify_failure(&h);
+    assert_eq!(position, 1);
+    assert!(
+        reason.contains("Git_ID that doesn't match its body"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn verify_rejects_a_git_commit_record_with_a_wrong_git_id() {
+    let (_sor, mut h) = history("verify-git-wrong-id");
+    let rev = revision(&h, 1, &[]);
+    let body = commit_body(&[], "good");
+    let git = git_object_id(FORMAT, GitObjectType::Commit, &body);
+    let mut wrong = git.bytes().to_vec();
+    wrong[0] ^= 1;
+    let wrong = GitId::new(FORMAT, &wrong).unwrap();
+    let record = store_commit_record(&h, wrong, body, &rev);
+
+    import(&mut h, &[record], &[rev]);
+
+    let (position, reason) = bridge_verify_failure(&h);
+    assert_eq!(position, 1);
+    assert!(
+        reason.contains("Git_ID that doesn't match its body"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn verify_rejects_a_git_commit_record_whose_body_does_not_parse() {
+    let (_sor, mut h) = history("verify-git-malformed-body");
+    let rev = revision(&h, 1, &[]);
+    let body = b"tree not-hex\nauthor Test <test@example.invalid> 0 +0000\ncommitter Test <test@example.invalid> 0 +0000\n\nbad\n".to_vec();
+    let git = git_object_id(FORMAT, GitObjectType::Commit, &body);
+    let record = store_commit_record(&h, git, body, &rev);
+
+    import(&mut h, &[record], &[rev]);
+
+    let (position, reason) = bridge_verify_failure(&h);
+    assert_eq!(position, 1);
+    assert!(
+        reason.contains("commit body that doesn't parse"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn verify_rejects_git_parents_that_do_not_match_the_revisions_parents() {
+    let (_sor, mut h) = history("verify-git-parent-mismatch");
+    let base_rev = revision(&h, 1, &[]);
+    let (base_git, base_record) = store_commit(&h, &base_rev, &[], "base");
+    import(&mut h, &[base_record], &[base_rev]);
+
+    let child_rev = revision(&h, 2, &[]);
+    let (_child_git, child_record) = store_commit(&h, &child_rev, &[base_git], "child");
+    import(&mut h, &[child_record], &[child_rev]);
+
+    let (position, reason) = bridge_verify_failure(&h);
+    assert_eq!(position, 2);
+    assert!(
+        reason.contains("aren't the revision's parents in order"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn verify_rejects_one_git_id_mapped_to_two_revisions() {
+    let (_sor, mut h) = history("verify-git-duplicate-id");
+    let first_rev = revision(&h, 1, &[]);
+    let body = commit_body(&[], "shared");
+    let git = git_object_id(FORMAT, GitObjectType::Commit, &body);
+    let first = store_commit_record(&h, git.clone(), body.clone(), &first_rev);
+    import(&mut h, &[first], &[first_rev]);
+
+    let second_rev = revision(&h, 2, &[]);
+    let second = store_commit_record(&h, git, body, &second_rev);
+    import(&mut h, &[second], &[second_rev]);
+
+    let (position, reason) = bridge_verify_failure(&h);
+    assert_eq!(position, 2);
+    assert!(
+        reason.contains("maps its Git_ID to two revisions"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn verify_rejects_an_undecodable_git_commit_record_at_the_operation_naming_it() {
+    let (_sor, mut h) = history("verify-git-undecodable-record");
+    let rev = revision(&h, 1, &[]);
+    let (_git, good_record) = store_commit(&h, &rev, &[], "good");
+    let good = h.repo().store().get(&good_record).unwrap();
+    let bad = put_raw_object(&h, &good[..good.len() - 1]);
+
+    import(&mut h, &[bad], &[rev]);
+
+    let (position, reason) = bridge_verify_failure(&h);
+    assert_eq!(position, 1);
+    assert!(reason.contains("doesn't decode"), "{reason}");
+}
+
+#[test]
+fn verify_rejects_mapped_git_parents_in_the_wrong_order() {
+    let (_sor, mut h) = history("verify-git-parent-order");
+    let first_rev = revision(&h, 1, &[]);
+    let (first_git, first_record) = store_commit(&h, &first_rev, &[], "first");
+    let second_rev = revision(&h, 2, &[]);
+    let (second_git, second_record) = store_commit(&h, &second_rev, &[], "second");
+    import(
+        &mut h,
+        &[first_record, second_record],
+        &[first_rev.clone(), second_rev.clone()],
+    );
+
+    let child_rev = revision(&h, 3, &[first_rev, second_rev]);
+    let (_child_git, child_record) =
+        store_commit(&h, &child_rev, &[second_git, first_git], "child");
+    import(&mut h, &[child_record], &[child_rev]);
+
+    let (position, reason) = bridge_verify_failure(&h);
+    assert_eq!(position, 2);
+    assert!(
+        reason.contains("aren't the revision's parents in order"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn verify_ignores_boundary_git_parents_the_mapping_does_not_hold() {
+    let (_sor, mut h) = history("verify-git-boundary-parent");
+    let boundary = GitId::new(FORMAT, &vec![9; FORMAT.digest_len()]).unwrap();
+    let rev = revision(&h, 1, &[]);
+    let (_git, record) = store_commit(&h, &rev, &[boundary], "boundary child");
+
+    import(&mut h, &[record], &[rev]);
+
+    h.verify().unwrap();
+}
+
+#[test]
+fn verify_rejects_a_git_commit_record_reached_outside_a_sync_record() {
+    let (_sor, mut h) = history("verify-git-record-in-tree");
+    let rev = revision(&h, 1, &[]);
+    let good_body = commit_body(&[], "good");
+    let git = git_object_id(FORMAT, GitObjectType::Commit, &good_body);
+    let mut wrong_body = good_body;
+    wrong_body.extend_from_slice(b"tampered\n");
+    let record = store_commit_record(&h, git, wrong_body, &rev);
+
+    h.snapshot(&[(b"record".to_vec(), Item::Target(record))]);
+
+    let (position, reason) = bridge_verify_failure(&h);
+    assert_eq!(position, 1);
+    assert!(
+        reason.contains("Git_ID that doesn't match its body"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn verify_rejects_a_sync_record_that_lists_a_child_before_its_parent() {
+    let (_sor, mut h) = history("verify-git-child-first");
+    let base_rev = revision(&h, 1, &[]);
+    let (base_git, base_record) = store_commit(&h, &base_rev, &[], "base");
+    let child_rev = revision(&h, 2, &[]);
+    let (_child_git, child_record) = store_commit(&h, &child_rev, &[base_git], "child");
+
+    import(&mut h, &[child_record, base_record], &[child_rev, base_rev]);
+
+    let (position, reason) = bridge_verify_failure(&h);
+    assert_eq!(position, 1);
+    assert!(
+        reason.contains("lists a child before its parent"),
+        "{reason}"
+    );
+}
+
+fn two_operation_history(root: &std::path::Path) -> Hist {
+    let mut h = Hist::new(root, HashAlgorithm::Sha384, Profile::Default);
+    h.init();
+    h.snapshot(&[(b"a.txt".to_vec(), Item::File(b"one".to_vec()))]);
+    h
+}
+
+fn valid_sync() -> GitSyncRecord {
+    GitSyncRecord::new(
+        ObjectFormat::Sha1,
+        HeadState::Unborn(b"refs/heads/main".to_vec()),
+        vec![],
+        vec![],
+        vec![],
+    )
+    .unwrap()
+}
+
+fn forged_operation(
+    h: &Hist,
+    operation_type: u64,
+    inputs: Vec<ObjectId>,
+    outputs: Vec<ObjectId>,
+) -> LocalOperationRecord {
+    let signer = h.device.key().key_id();
+    LocalOperationRecord {
+        operation_type,
+        repository: h.repo().config().repository.to_vec(),
+        signer,
+        delegation: None,
+        agent_run: None,
+        previous: h.idx().head(&signer).unwrap().to_vec(),
+        inputs,
+        outputs,
+        client_time: 0,
+    }
+}
+
+fn append_detached(h: &mut Hist, rec: &LocalOperationRecord) {
+    h.idx = None;
+    let signed = SignedRecord::sign(rec, h.device.key(), h.profile).unwrap();
+    let (mut log, _) = OpLogFile::open(h.sor().join("oplog")).unwrap();
+    log.append(&StoredRecord::from_signed(&signed)).unwrap();
+    drop(log);
+    h.close();
+}
+
+fn verify_failure(r: Result<Summary, CliError>) -> (u64, String) {
+    match r {
+        Err(CliError::Verify { position, reason }) => (position, reason),
+        other => panic!("expected a verify failure, got {other:?}"),
+    }
+}
+
+fn put_raw(h: &Hist, bytes: &[u8]) -> ObjectId {
+    let id = ObjectId::of_encoded(h.alg(), bytes);
+    let path = h.repo().store().object_path(&id);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, bytes).unwrap();
+    id
+}
+
+#[test]
+fn a_git_export_with_the_wrong_number_of_outputs_fails_at_the_operation() {
+    let dir = TestDir::new("verify-git-export-output-count");
+    let mut h = two_operation_history(dir.path());
+    let view = h.idx().current_view().unwrap().clone();
+    let rec = forged_operation(&h, op_type::GIT_EXPORT, vec![view.clone()], vec![view]);
+    append_detached(&mut h, &rec);
+    let (position, reason) = verify_failure(h.verify());
+    assert_eq!(position, 2);
+    assert!(reason.contains("wrong number of outputs"), "{reason}");
+}
+
+#[test]
+fn a_git_export_whose_view_changes_fails_at_the_operation() {
+    let dir = TestDir::new("verify-git-export-view-change");
+    let mut h = two_operation_history(dir.path());
+    let input = h.idx().current_view().unwrap().clone();
+    let first_view = h.idx().ops()[0].output_view.clone();
+    let sync = h.put(&valid_sync());
+    let rec = forged_operation(&h, op_type::GIT_EXPORT, vec![input], vec![first_view, sync]);
+    append_detached(&mut h, &rec);
+    let (position, reason) = verify_failure(h.verify());
+    assert_eq!(position, 2);
+    assert!(reason.contains("must keep the view unchanged"), "{reason}");
+}
+
+#[test]
+fn a_second_init_is_rejected_at_the_operation() {
+    let dir = TestDir::new("verify-second-init");
+    let mut h = two_operation_history(dir.path());
+    let view = h.idx().current_view().unwrap().clone();
+    let rec = forged_operation(&h, op_type::INIT, vec![], vec![view.clone(), view]);
+    append_detached(&mut h, &rec);
+    let (position, reason) = verify_failure(h.verify());
+    assert_eq!(position, 2);
+    assert!(
+        reason.contains("init must be the first operation, and only the first"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn operations_with_the_wrong_number_of_inputs_are_rejected_at_the_operation() {
+    for (operation_type, inputs, outputs, name) in [
+        (op_type::SNAPSHOT, 0, 2, "snapshot-without-input"),
+        (op_type::SNAPSHOT, 2, 2, "snapshot-with-two-inputs"),
+        (op_type::UNDO, 1, 1, "undo-with-one-input"),
+    ] {
+        let dir = TestDir::new(&format!("verify-{name}"));
+        let mut h = two_operation_history(dir.path());
+        let view = h.idx().current_view().unwrap().clone();
+        let rec = forged_operation(
+            &h,
+            operation_type,
+            vec![view.clone(); inputs],
+            vec![view; outputs],
+        );
+        append_detached(&mut h, &rec);
+        let (position, reason) = verify_failure(h.verify());
+        assert_eq!(position, 2, "{name}");
+        assert!(
+            reason.contains("wrong number of inputs"),
+            "{name}: {reason}"
+        );
+    }
+}
+
+#[test]
+fn a_run_start_signed_by_a_device_key_is_rejected_at_the_operation() {
+    let dir = TestDir::new("verify-device-run-start");
+    let mut h = two_operation_history(dir.path());
+    let view = h.idx().current_view().unwrap().clone();
+    let rec = forged_operation(&h, op_type::RUN_START, vec![view.clone()], vec![view]);
+    append_detached(&mut h, &rec);
+    let (position, reason) = verify_failure(h.verify());
+    assert_eq!(position, 2);
+    assert!(
+        reason.contains("can't be signed by this kind of key"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn a_run_closed_signed_by_an_agent_key_is_rejected_at_the_operation() {
+    let dir = TestDir::new("verify-agent-run-closed");
+    let mut h = two_operation_history(dir.path());
+    let agent = h.agent([7; 16], 8);
+    let view = h.idx().current_view().unwrap().clone();
+    let mut rec = forged_operation(
+        &h,
+        op_type::RUN_CLOSED,
+        vec![view.clone(), view.clone()],
+        vec![view],
+    );
+    let Signer::Agent {
+        delegation_id, run, ..
+    } = &agent
+    else {
+        panic!("fixture agent is not an agent signer")
+    };
+    rec.signer = agent.key().key_id();
+    rec.delegation = Some(delegation_id.clone());
+    rec.agent_run = Some(run.to_vec());
+    rec.previous = h.alg().zero();
+    rec.client_time = SystemClock.now();
+    h.append_raw(Some(&agent), &rec);
+
+    let (position, reason) = verify_failure(h.verify());
+    assert_eq!(position, 2);
+    assert!(
+        reason.contains("can't be signed by this kind of key"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn an_unknown_operation_type_is_rejected_at_the_operation() {
+    let dir = TestDir::new("verify-unknown-operation-type");
+    let mut h = two_operation_history(dir.path());
+    let view = h.idx().current_view().unwrap().clone();
+    let rec = forged_operation(&h, 13, vec![view.clone()], vec![view]);
+    append_detached(&mut h, &rec);
+    let (position, reason) = verify_failure(h.verify());
+    assert_eq!(position, 2);
+    assert!(reason.contains("unknown operation type 13"), "{reason}");
+}
+
+fn undecodable_git_sync_fails(operation_type: u64, name: &str) {
+    let dir = TestDir::new(&format!("verify-{name}-undecodable-sync"));
+    let mut h = two_operation_history(dir.path());
+    let view = h.idx().current_view().unwrap().clone();
+    let mut bytes = valid_sync().encode().unwrap();
+    bytes.pop();
+    let sync = put_raw(&h, &bytes);
+    let rec = forged_operation(&h, operation_type, vec![view.clone()], vec![view, sync]);
+    append_detached(&mut h, &rec);
+    let (position, reason) = verify_failure(h.verify());
+    assert_eq!(position, 2);
+    assert!(reason.contains("doesn't decode"), "{reason}");
+}
+
+#[test]
+fn git_sync_operations_whose_sync_record_does_not_decode_fail_at_the_operation() {
+    undecodable_git_sync_fails(op_type::GIT_IMPORT, "git-import");
+    undecodable_git_sync_fails(op_type::GIT_EXPORT, "git-export");
+}

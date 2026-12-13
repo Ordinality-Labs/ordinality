@@ -1,0 +1,17 @@
+# Golden vectors for Blob (pqvcs/blob/v1). Part of the open file-format spec.
+# Fields after the domain tag: content (bytes).
+# Format: `key = lowercasehex`; each case starts with tcId. `encoding` is the
+# canonical bytes; `sha384` and `sha512` are the Object_ID digests of `encoding`
+# (rendered as `sha384:<hex>` and `sha512:<hex>`).
+
+tcId = empty
+content = 
+encoding = 70717663732f626c6f622f76310000000000
+sha384 = 4f0f7d601107c048b9c13e6664805c92c1cacfd661706dcac615b3236a805b41d8b5ce144dcc657058f1ca4595fa8744
+sha512 = d75d5cdf36278c239e5f58a4d281598a5fc5396d609683555c4af703f27567605389bee6446445c30d6b1e6df945fd994fd3157b3c8155f206067fd81c8b3445
+
+tcId = hello
+content = 68656c6c6f
+encoding = 70717663732f626c6f622f7631000000000568656c6c6f
+sha384 = baa4c2349c6376702a406f49c4eeb8c8496fb788b407b60ffb978c0d796405dee97bef8b63b68636ff1c8a7ab0835592
+sha512 = 3f575b28e78b66a7768bb50328d793bc3e8aaa1d6dbbb15a1662e6e4127c60036de2dec4971bbeaed48ef1561b7b16f47ef024dddce8c8cac40eeb094088ba84

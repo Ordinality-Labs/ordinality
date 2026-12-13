@@ -1,0 +1,40 @@
+# Golden vectors for Change objects (pqvcs/change/v1), one Revision each. Part of the open
+# file-format spec. Fields after the domain tag: Change_ID (exactly 16 bytes), parents
+# (list<Object_ID>), predecessors (list<Object_ID>), tree (Object_ID), description (bytes),
+# time (u64, ms since the Unix epoch). change_id_text is the Change_ID's text form: one letter per
+# hex digit, 0 as z down to f as k.
+# Format: `key = lowercasehex`; each case starts with tcId. Text fields are their ASCII bytes.
+# Integers are 8-byte big-endian. Repeated keys are list items in order. An Object_ID is two keys,
+# <name>_alg (the algorithm name) and <name>_digest (the raw digest); both are empty when it is absent.
+# `encoding` is the canonical bytes; `sha384` and `sha512` are its Object_ID digests.
+# Expected bytes come from the reference encoder in tests/reference/history.rs, not from production code.
+
+tcId = root
+# The first Revision of a repository's first Change: no parents, no predecessors, the empty Tree.
+change_id = 000102030405060708090a0b0c0d0e0f
+change_id_text = 7a7a7a797a787a777a767a757a747a737a727a717a707a6f7a6e7a6d7a6c7a6b
+tree_alg = 736861333834
+tree_digest = fd36e28dc44bc1c5e2a2b2704b5b973f10c736142b8f871a0911538cfba6687d6e8a4b6601f8bc8b42b62ee86f9cb619
+description =
+time = 000001a249f01300
+encoding = 70717663732f6368616e67652f76310000000010000102030405060708090a0b0c0d0e0f00000000000000000000000673686133383400000030fd36e28dc44bc1c5e2a2b2704b5b973f10c736142b8f871a0911538cfba6687d6e8a4b6601f8bc8b42b62ee86f9cb61900000000000001a249f01300
+sha384 = 8330620bf1e6421898173f8fd8b3c097756655e81de8c8b42157f0e817216687773f6721a63804915f7213f8961f74da
+sha512 = ec0241f783d0934bbb9746dcaf23ba82808db9d7ba98cba4da25bab0e7e146d36e94b4e7e7a9480f4c7193cb50df82153804856e38e9a5d770f0c7f81acf449c
+
+tcId = with-parent
+# A described Revision whose parent is root and whose predecessor is an earlier Revision of
+# the same Change (the same Change_ID, parent root, the empty Tree, no description, time T + 500).
+# Its Tree is tree.txt's every-kind case.
+change_id = f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff
+change_id_text = 6b7a6b796b786b776b766b756b746b736b726b716b706b6f6b6e6b6d6b6c6b6b
+parent_alg = 736861333834
+parent_digest = 8330620bf1e6421898173f8fd8b3c097756655e81de8c8b42157f0e817216687773f6721a63804915f7213f8961f74da
+predecessor_alg = 736861333834
+predecessor_digest = 40475683b4d52567a29efbb343a61d941cd11081ee31f7794fb47f1a5608f1250bbac7da4f4fb70856e93afeabb5387f
+tree_alg = 736861333834
+tree_digest = e817737724e1d3029234640c3997694f5173f3da69fc9ef8ca62cdfd04e9ee9f44c81d152d896a7e0f603d77acc83122
+description = 41646420646f63730a
+time = 000001a249f016e8
+encoding = 70717663732f6368616e67652f76310000000010f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff0000000100000006736861333834000000308330620bf1e6421898173f8fd8b3c097756655e81de8c8b42157f0e817216687773f6721a63804915f7213f8961f74da00000001000000067368613338340000003040475683b4d52567a29efbb343a61d941cd11081ee31f7794fb47f1a5608f1250bbac7da4f4fb70856e93afeabb5387f0000000673686133383400000030e817737724e1d3029234640c3997694f5173f3da69fc9ef8ca62cdfd04e9ee9f44c81d152d896a7e0f603d77acc831220000000941646420646f63730a000001a249f016e8
+sha384 = 3e9ac162ab2e7214fd34647f0e6455a1e3d31babc24950a64714ab4839c731d0f6a2b58c6efc1947b6f8006ab3e7409c
+sha512 = e3f55b84f8d421fdfb08cae0c0c661780bce88c2240613801cb4753ff39ee2d68a5f57cfcbc5a013160c75caef0463474de864d6ea98c3968e78e77575c03b57

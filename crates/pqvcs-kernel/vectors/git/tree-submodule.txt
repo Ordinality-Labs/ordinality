@@ -1,0 +1,19 @@
+# Golden vector for a Tree (pqvcs/tree/v1) with a submodule entry. Part of the open file-format spec.
+# Entry_Kind 6 is submodule; its target is the Object_ID of links.txt's sha1 Git_Link. The Tree's own
+# encoding rules are M2's: entries are a list of (name bytes, kind u64, target Object_ID), strictly
+# ascending by name.
+# Format: `key = lowercasehex`; each case starts with tcId. Text fields are their ASCII bytes.
+# Integers are 8-byte big-endian. Repeated keys are list items in order. An Object_ID is two keys,
+# <name>_alg (the algorithm name) and <name>_digest (the raw digest); both are empty when it is absent.
+# `encoding` is the canonical bytes; `sha384` and `sha512` are its Object_ID digests.
+# Expected bytes come from the reference encoder in tests/reference/git.rs, not from production code.
+
+tcId = submodule
+# One submodule entry, module, pointing at the sha1 Git_Link.
+entry_name = 6d6f64756c65
+entry_kind = 0000000000000006
+entry_alg = 736861333834
+entry_digest = 3779a75d2f1c1e9282f11b094dd487a17a6e104c3652fe8f36a78c7cf68574287384775fb34b4434a8c42db7a91351d7
+encoding = 70717663732f747265652f76310000000001000000066d6f64756c65000000000000000600000006736861333834000000303779a75d2f1c1e9282f11b094dd487a17a6e104c3652fe8f36a78c7cf68574287384775fb34b4434a8c42db7a91351d7
+sha384 = 2cbf95e10e48d1ca488ab8dbb47601887940fb8f5f4065e964a1900047f863b28c9cd9e9bc6826de9c5f4f47f3cf36e0
+sha512 = d5e077ac863cb9d3fab17ff2dbaf272a37e093b2c7672c3f63aa588a9817870db262f43140e05769445974879e5eff19e5159fcf8c7d9df3746ce809307f6bb9

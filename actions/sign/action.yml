@@ -1,0 +1,100 @@
+# Sign release files and CI artifacts with pqvcs-sign (signing on-ramp,
+# Requirement 12). Builds the tool from this repository's own source, signs
+# every matching file, verifies every signature against the key's own Key_ID,
+# and attaches the .pqsig files to the release when asked to.
+#
+# Security rules this file keeps (design.md, "GitHub Action"):
+# - every input reaches the scripts through env:, never through an
+#   expression inside run: text (GitHub's guidance against script injection);
+# - the key is in the environment of the key check and of run.sh only, never
+#   of the build; run.sh hands it only to `pqvcs-sign sign` and `pqvcs-sign key`;
+# - every action is pinned to a full commit SHA;
+# - no actions/cache: a poisoned or stale cache entry (Cargo sources are compiled
+#   into the very binary that receives the signing key) is worse than the minutes
+#   a clean download costs, so every build starts from crates.io and the lockfile.
+name: pqvcs-sign
+description: Sign files with post-quantum signatures (ML-DSA-87 + ECDSA P-384, or ML-DSA-87) and attach the .pqsig files to a release.
+
+inputs:
+  files:
+    description: Glob patterns of the files to sign, one per line, relative to the workspace. `**` is allowed.
+    required: true
+  key:
+    description: The signing key's Secret_Key_Text, normally secrets.PQVCS_SIGNING_KEY (made by `pqvcs-sign setup-ci`).
+    required: true
+  hash:
+    description: The artifact digest's hash, sha384 or sha512.
+    default: sha384
+  tag:
+    description: The release tag. Empty means the run's own release or pushed tag.
+    default: ""
+  upload:
+    description: "auto: attach on a release event or a tag push, otherwise keep the files; release: always attach; none: never attach."
+    default: auto
+  overwrite:
+    description: true lets an upload replace release assets of the same name.
+    default: "false"
+  dry-run:
+    description: true signs and verifies, prints the upload command, and runs no gh command.
+    default: "false"
+  output-dir:
+    description: Where to write the .pqsig files. Empty means next to each file.
+    default: ""
+  token:
+    description: The token gh uses to attach files to the release.
+    default: ${{ github.token }}
+
+outputs:
+  key-id:
+    description: The signing Key_ID.
+    value: ${{ steps.sign.outputs.key-id }}
+  signatures:
+    description: The .pqsig paths, one per line.
+    value: ${{ steps.sign.outputs.signatures }}
+  digests:
+    description: One line per file, "<Artifact_Digest>  <path>".
+    value: ${{ steps.sign.outputs.digests }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check the signing key
+      shell: bash
+      env:
+        INPUT_KEY: ${{ inputs.key }}
+      run: |
+        if [ -z "$INPUT_KEY" ]; then
+          echo "::error::the key input is empty: run \`pqvcs-sign setup-ci --repo <owner/name>\` and pass secrets.PQVCS_SIGNING_KEY"
+          exit 1
+        fi
+
+    - name: Build pqvcs-sign
+      id: build
+      shell: bash
+      run: |
+        # rust-toolchain.toml in the action's checkout picks the pinned compiler.
+        cd "$GITHUB_ACTION_PATH/../.."
+        rustup show active-toolchain >/dev/null 2>&1 || rustup toolchain install
+        target="$RUNNER_TEMP/pqvcs-sign-target"
+        # No signing key in the build's environment, even if the caller put
+        # one in the job environment.
+        env -u PQVCS_SIGNING_KEY -u INPUT_KEY \
+          cargo build --release --locked -p pqvcs-sign --target-dir "$target"
+        echo "bin=$target/release/pqvcs-sign" >> "$GITHUB_OUTPUT"
+
+    - name: Sign, verify and attach
+      id: sign
+      shell: bash
+      env:
+        INPUT_KEY: ${{ inputs.key }}
+        INPUT_FILES: ${{ inputs.files }}
+        INPUT_HASH: ${{ inputs.hash }}
+        INPUT_TAG: ${{ inputs.tag }}
+        INPUT_UPLOAD: ${{ inputs.upload }}
+        INPUT_OVERWRITE: ${{ inputs.overwrite }}
+        INPUT_DRY_RUN: ${{ inputs.dry-run }}
+        INPUT_OUTPUT_DIR: ${{ inputs.output-dir }}
+        RELEASE_TAG: ${{ github.event.release.tag_name }}
+        GH_TOKEN: ${{ inputs.token }}
+        PQVCS_SIGN_BIN: ${{ steps.build.outputs.bin }}
+      run: '"$GITHUB_ACTION_PATH/run.sh"'

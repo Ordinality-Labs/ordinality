@@ -1,0 +1,352 @@
+﻿# Runs every static check and test for the workspace. Exits non-zero on the
+# first failure. Usage (from anywhere):  pwsh scripts/check.ps1 [-Features <list>] [-Quick]
+#
+#   -Features   extra Cargo features for pqvcs-kernel (for example "mldsa-context")
+#   -Quick      skip the no-default-features test runs (they still compile and
+#               lint). The interim backend is platform-independent and Linux
+#               runs those tests on every check; checkpoint tasks use the full run.
+#               Also runs at most 16 cases per property test (PROPTEST_CASES),
+#               since Linux CI runs the full counts on every PR.
+
+param(
+    [string]$Features = "",
+    [switch]$Quick
+)
+
+$ErrorActionPreference = "Stop"
+Set-Location (Join-Path $PSScriptRoot "..")
+
+# Keep check-specific environment changes local to this run.
+$originalPath = $env:PATH
+$originalCases = $env:PROPTEST_CASES
+$originalLinker = $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER
+$hadWrapper = Test-Path Env:RUSTC_WRAPPER
+$originalWrapper = $env:RUSTC_WRAPPER
+$hadBuildWrapper = Test-Path Env:CARGO_BUILD_RUSTC_WRAPPER
+$originalBuildWrapper = $env:CARGO_BUILD_RUSTC_WRAPPER
+$originalIncremental = $env:CARGO_INCREMENTAL
+$startedSccache = $false
+
+function Read-CargoConfigRustcWrapper([string]$ConfigPath) {
+    try {
+        $lines = [IO.File]::ReadAllLines($ConfigPath)
+    } catch {
+        return @{ State = "unknown"; Value = $null }
+    }
+
+    $section = ""
+    $hasInclude = $false
+    $found = $false
+    $foundValue = $null
+
+    foreach ($rawLine in $lines) {
+        $line = $rawLine.Trim()
+        if ($line -eq "" -or $line.StartsWith("#")) { continue }
+
+        if ($line -match '^\[\[') {
+            $section = "__array__"
+            continue
+        }
+        if ($line -match '^\[\s*([^\[\]]+?)\s*\]\s*(?:#.*)?$') {
+            $section = $Matches[1].Trim()
+            continue
+        }
+
+        if ($section -eq "" -and $line -match '^(?:include|"include"|''include'')\s*=') {
+            $hasInclude = $true
+            continue
+        }
+
+        if ($section -eq "" -and $line -match '^(?:build|"build"|''build'')\s*=') {
+            return @{ State = "unknown"; Value = $null }
+        }
+
+        $rhs = $null
+        if (($section -eq "build" -or $section -eq '"build"' -or $section -eq "'build'") -and
+            $line -match '^(?:rustc-wrapper|"rustc-wrapper"|''rustc-wrapper'')\s*=\s*(.+)$') {
+            $rhs = $Matches[1].Trim()
+        } elseif ($section -eq "" -and
+            $line -match '^(?:build|"build"|''build'')\s*\.\s*(?:rustc-wrapper|"rustc-wrapper"|''rustc-wrapper'')\s*=\s*(.+)$') {
+            $rhs = $Matches[1].Trim()
+        }
+
+        if ($null -ne $rhs) {
+            if ($rhs -match '^"""' -or $rhs -match "^'''") {
+                return @{ State = "unknown"; Value = $null }
+            }
+            if ($rhs -match '^"((?:[^"\\]|\\.)*)"\s*(?:#.*)?$') {
+                $foundValue = [regex]::Replace($Matches[1], '\\(["\\trn])', {
+                    param($m)
+                    switch ($m.Groups[1].Value) {
+                        '\' { '\' }
+                        '"' { '"' }
+                        't' { "`t" }
+                        'r' { "`r" }
+                        'n' { "`n" }
+                    }
+                })
+                $found = $true
+            } elseif ($rhs -match "^'([^']*)'\s*(?:#.*)?$") {
+                $foundValue = $Matches[1]
+                $found = $true
+            } else {
+                return @{ State = "unknown"; Value = $null }
+            }
+        }
+    }
+
+    if ($found) { return @{ State = "set"; Value = $foundValue } }
+    if ($hasInclude) { return @{ State = "unknown"; Value = $null } }
+    return @{ State = "none"; Value = $null }
+}
+
+function Get-CargoConfiguredRustcWrapper {
+    $dirs = New-Object System.Collections.Generic.List[string]
+    $seen = New-Object System.Collections.Generic.HashSet[string]([StringComparer]::OrdinalIgnoreCase)
+
+    $dir = (Get-Location).Path
+    while ($dir) {
+        $cargoDir = Join-Path $dir ".cargo"
+        $fullCargoDir = [IO.Path]::GetFullPath($cargoDir).TrimEnd('\', '/')
+        if ($seen.Add($fullCargoDir)) { $dirs.Add($cargoDir) }
+        $parent = Split-Path -Parent $dir
+        if (-not $parent -or $parent -eq $dir) { break }
+        $dir = $parent
+    }
+
+    $cargoHome = if ($env:CARGO_HOME) {
+        $env:CARGO_HOME
+    } elseif ($env:USERPROFILE) {
+        Join-Path $env:USERPROFILE ".cargo"
+    } else {
+        Join-Path $HOME ".cargo"
+    }
+    if ($cargoHome) {
+        if (-not [IO.Path]::IsPathRooted($cargoHome)) {
+            $cargoHome = Join-Path (Get-Location).Path $cargoHome
+        }
+        $fullCargoHome = [IO.Path]::GetFullPath($cargoHome).TrimEnd('\', '/')
+        if ($seen.Add($fullCargoHome)) { $dirs.Add($cargoHome) }
+    }
+
+    foreach ($cargoDir in $dirs) {
+        $configFile = $null
+        $legacyPath = Join-Path $cargoDir "config"
+        $tomlPath = Join-Path $cargoDir "config.toml"
+        # Cargo prefers extensionless `config` over `config.toml` when both exist.
+        if (Test-Path -LiteralPath $legacyPath -PathType Leaf) {
+            $configFile = $legacyPath
+        } elseif (Test-Path -LiteralPath $tomlPath -PathType Leaf) {
+            $configFile = $tomlPath
+        }
+        if ($null -eq $configFile) { continue }
+
+        $result = Read-CargoConfigRustcWrapper $configFile
+        if ($result.State -ne "none") {
+            # Cargo resolves relative config paths against the parent of .cargo / CARGO_HOME.
+            $baseDir = Split-Path -Parent $cargoDir
+            if (-not $baseDir) { $baseDir = $cargoDir }
+            $result["BaseDir"] = $baseDir
+            return $result
+        }
+    }
+
+    return @{ State = "none"; Value = $null; BaseDir = $null }
+}
+
+try {
+    if ($Quick -and -not $env:PROPTEST_CASES) { $env:PROPTEST_CASES = "16" }
+    if ($env:CI -and $null -eq $originalIncremental) { $env:CARGO_INCREMENTAL = "0" }
+
+    # Put Git's real binary first on PATH. The Git\cmd launcher starts a second
+    # process for every call, and the tests start tens of thousands of Git
+    # processes; skipping it measured 27% faster on the Windows laptop.
+    if (Get-Command git -ErrorAction SilentlyContinue) {
+        $gitBin = Join-Path (Split-Path (Split-Path (git --exec-path))) "bin"
+        if (Test-Path (Join-Path $gitBin "git.exe")) { $env:PATH = "$gitBin;$env:PATH" }
+    }
+
+    if (-not $originalLinker -and (Get-Command lld-link -CommandType Application -ErrorAction SilentlyContinue)) {
+        $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = "lld-link"
+        Write-Host "==> using lld-link" -ForegroundColor Cyan
+    }
+
+    # ord-check: detects-rustc-wrapper (scripts/windows-check.sh keeps the SSH
+    # account's wrapper only for check scripts that carry this marker).
+    # Preserve a caller-selected wrapper or explicit empty opt-out (env or Cargo config).
+    # Otherwise use sccache from PATH when available.
+    $wrapperSource = "path"
+    $wrapper = $null
+    $wrapperBaseDir = $null
+    $skipAutoSccache = $false
+    $cargoWrapperArgs = @()
+    $denyMetadata = $null
+
+    if ($hadWrapper) {
+        if ([string]::IsNullOrEmpty($originalWrapper)) {
+            $skipAutoSccache = $true
+        } else {
+            $wrapperSource = "env"
+            $wrapper = $originalWrapper
+        }
+    } elseif ($hadBuildWrapper) {
+        if ([string]::IsNullOrEmpty($originalBuildWrapper)) {
+            $skipAutoSccache = $true
+        } else {
+            $wrapperSource = "env"
+            $wrapper = $originalBuildWrapper
+        }
+    } else {
+        $configWrapper = Get-CargoConfiguredRustcWrapper
+        if ($configWrapper.State -eq "set") {
+            if ([string]::IsNullOrEmpty($configWrapper.Value)) {
+                $skipAutoSccache = $true
+            } else {
+                $wrapperSource = "config"
+                $wrapper = $configWrapper.Value
+                $wrapperBaseDir = $configWrapper.BaseDir
+            }
+        } elseif ($configWrapper.State -eq "unknown") {
+            $skipAutoSccache = $true
+        }
+    }
+
+    if (-not $skipAutoSccache) {
+        $sccacheCommand = $wrapper
+        if (-not $sccacheCommand) { $sccacheCommand = "sccache" }
+        if ($wrapperSource -eq "config" -and $wrapperBaseDir -and
+            ($sccacheCommand.Contains("/") -or $sccacheCommand.Contains("\")) -and
+            -not [IO.Path]::IsPathRooted($sccacheCommand)) {
+            $sccacheCommand = [IO.Path]::GetFullPath((Join-Path $wrapperBaseDir $sccacheCommand))
+        }
+        if ([IO.Path]::GetFileNameWithoutExtension($sccacheCommand) -eq "sccache") {
+            $sccache = @(Get-Command $sccacheCommand -CommandType Application -ErrorAction SilentlyContinue)[0]
+            $sccacheExe = $null
+            if ($sccache) {
+                $sccacheExe = $sccache.Source
+                $item = Get-Item -LiteralPath $sccacheExe -ErrorAction SilentlyContinue
+                if ($item.ResolvedTarget) { $sccacheExe = $item.ResolvedTarget }
+                elseif ($item.Target) { $sccacheExe = @($item.Target)[0] }
+            }
+            $sccacheReady = $false
+            if ($sccacheExe) {
+                try {
+                    $startup = & {
+                        $PSNativeCommandUseErrorActionPreference = $false
+                        & $sccacheExe --start-server 2>&1
+                    }
+                    $startedSccache = $LASTEXITCODE -eq 0
+                } catch {
+                    # Windows PowerShell can throw on stderr, and SSH can refuse to launch a resolved exe.
+                    $startup = $_.ToString()
+                }
+                $sccacheReady = $startedSccache
+                if (-not $startedSccache -and ($startup -match 'Address in use')) {
+                    try {
+                        # A server may already be listening. Check that it speaks sccache.
+                        & $sccacheExe --show-stats *> $null
+                        $sccacheReady = $LASTEXITCODE -eq 0
+                    } catch {
+                        $sccacheReady = $false
+                    }
+                }
+            }
+            if ($sccacheReady) {
+                $env:RUSTC_WRAPPER = $sccacheExe
+                Write-Host "==> using sccache" -ForegroundColor Cyan
+            } elseif ($sccache -or $wrapper) {
+                Write-Warning "sccache is unavailable. Running checks without a compiler cache."
+                if ($wrapperSource -ne "path") {
+                    $env:RUSTC_WRAPPER = ""
+                    $env:CARGO_BUILD_RUSTC_WRAPPER = ""
+                }
+                if ($wrapperSource -eq "config") {
+                    # PowerShell < 7.5 drops empty env vars, so also pass a Cargo
+                    # --config override to disable build.rustc-wrapper from config files.
+                    $cargoWrapperArgs = @("--config", "build.rustc-wrapper=''")
+                }
+            }
+        }
+    }
+
+    $featureArgs = @()
+    if ($Features -ne "") { $featureArgs = @("--features", "pqvcs-kernel/$Features") }
+    $nextestProfileArgs = @()
+    if ($env:CI) { $nextestProfileArgs = @("--profile", "ci") }
+
+    function Step([string]$name, [scriptblock]$cmd) {
+        Write-Host "==> $name" -ForegroundColor Cyan
+        & $cmd
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "FAILED: $name" -ForegroundColor Red
+            exit $LASTEXITCODE
+        }
+    }
+
+    Step "cargo fmt --check" { cargo fmt --all -- --check }
+    Step "cargo clippy" { cargo clippy @cargoWrapperArgs --workspace --all-targets @featureArgs -- -D warnings }
+    Step "cargo clippy (fault injection)" { cargo clippy @cargoWrapperArgs -p pqvcs-cli --all-targets --features fault-injection -- -D warnings }
+    # Check all four interim-backend packages in one invocation to unify dependencies.
+    $interim = @("-p", "pqvcs-kernel", "-p", "pqvcs-sign", "-p", "pqvcs-cli", "-p", "pqvcs-keystore", "--no-default-features")
+    Step "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs @interim --all-targets -- -D warnings }
+    # The interim build reruns only the tests whose behavior depends on the active
+    # signature build (issue #20, .kiro/steering/rust-kernel.md): those under a
+    # module named `backend_tests` (unit tests) or `backend_*` (modules of
+    # tests/integration/main.rs). Both runners match `backend_` anywhere in the
+    # test's path.
+    $hasNextest = [bool](Get-Command cargo-nextest -ErrorAction SilentlyContinue)
+    if ($hasNextest) {
+        Step "cargo nextest run" { cargo nextest run @nextestProfileArgs @cargoWrapperArgs --workspace @featureArgs }
+        Step "cargo test --doc" { cargo test @cargoWrapperArgs --doc --workspace @featureArgs }
+    } else {
+        Write-Host "==> cargo-nextest not found; falling back to cargo test" -ForegroundColor Yellow
+        Step "cargo test" { cargo test @cargoWrapperArgs --workspace @featureArgs }
+    }
+    if ($Quick) {
+        Write-Host "==> skipping the no-default-features and checkout crash-safety test runs (-Quick)" -ForegroundColor Yellow
+    } elseif ($hasNextest) {
+        Step "cargo nextest run (no default features, backend_ tests)" { cargo nextest run @nextestProfileArgs @cargoWrapperArgs @interim -E 'test(backend_)' }
+        Step "cargo nextest run (checkout, bridge and export fault injection)" { cargo nextest run @nextestProfileArgs @cargoWrapperArgs -p pqvcs-cli --features fault-injection -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env) | test(fault::process)' }
+    } else {
+        Step "cargo test (no default features, backend_ tests)" { cargo test @cargoWrapperArgs @interim backend_ }
+        Step "cargo test (checkout crash safety)" { cargo test @cargoWrapperArgs -p pqvcs-cli --features fault-injection --test integration prop_checkout_safety }
+        Step "cargo test (bridge crash safety)" { cargo test @cargoWrapperArgs -p pqvcs-cli --features fault-injection --test integration backend_prop_git_crash }
+        Step "cargo test (export fault injection)" { cargo test @cargoWrapperArgs -p pqvcs-cli --features fault-injection --test integration export_fault_env }
+        Step "cargo test (export fault points)" { cargo test @cargoWrapperArgs -p pqvcs-cli --features fault-injection --lib fault::process }
+    }
+    if ($cargoWrapperArgs.Count -gt 0) {
+        # cargo-deny runs its own `cargo metadata`, which would still use the
+        # unavailable config wrapper (PowerShell < 7.5 drops the empty env vars).
+        # Generate the metadata with the --config override and hand it over.
+        # --all-features matches [graph] all-features = true in deny.toml.
+        $denyMetadata = Join-Path ([IO.Path]::GetTempPath()) ("ord-check-deny-metadata-{0}.json" -f [guid]::NewGuid())
+        Step "cargo metadata (for cargo deny)" {
+            $metadata = cargo metadata @cargoWrapperArgs --format-version 1 --all-features
+            [IO.File]::WriteAllText($denyMetadata, ($metadata -join "`n"), (New-Object Text.UTF8Encoding $false))
+        }
+        Step "cargo deny check" { cargo deny --metadata-path $denyMetadata check }
+    } else {
+        Step "cargo deny check" { cargo deny check }
+    }
+
+    Write-Host "All checks passed." -ForegroundColor Green
+    exit 0
+} finally {
+    if ($startedSccache) {
+        try {
+            & $sccacheExe --stop-server *> $null
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warning "Could not stop the sccache server started by this check."
+            }
+        } catch {
+            Write-Warning "Could not stop the sccache server started by this check."
+        }
+    }
+    if ($denyMetadata) { Remove-Item -LiteralPath $denyMetadata -ErrorAction SilentlyContinue }
+    $env:PATH = $originalPath
+    $env:PROPTEST_CASES = $originalCases
+    $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = $originalLinker
+    if ($hadWrapper) { $env:RUSTC_WRAPPER = $originalWrapper } else { Remove-Item Env:RUSTC_WRAPPER -ErrorAction SilentlyContinue }
+    if ($hadBuildWrapper) { $env:CARGO_BUILD_RUSTC_WRAPPER = $originalBuildWrapper } else { Remove-Item Env:CARGO_BUILD_RUSTC_WRAPPER -ErrorAction SilentlyContinue }
+    $env:CARGO_INCREMENTAL = $originalIncremental
+}

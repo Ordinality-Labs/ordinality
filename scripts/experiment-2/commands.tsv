@@ -1,0 +1,189 @@
+command	category	setup	scenario	expected	guide
+add	change	-	printf "added\n" > added.txt; git add added.txt	0	#git-status-and-git-add
+am	change	prepare_mail_patch	git am -q change.mbox	0	-
+annotate	inspect	-	git annotate -- README.md	0	-
+apply	change	prepare_patch	git apply --check change.patch; git apply change.patch	0	-
+archimport	service	-	git_help	0	-
+archive	remote	-	git archive --format=tar -o archive.tar HEAD; test -s archive.tar	0	-
+backfill	maintain	-	backfill_help="$(git backfill -h 2>&1 || true)"; case "$backfill_help" in *--min-batch-size*) backfill_batch_opt=--min-batch-size=1 ;; *) backfill_batch_opt=--batch-size=1 ;; esac; git backfill "$backfill_batch_opt" --no-sparse	0	-
+bisect	change	-	git bisect start; git bisect bad HEAD; git bisect good HEAD~1; git bisect reset	0	-
+blame	inspect	-	git blame -- README.md	0	-
+branch	change	-	git branch matrix-topic HEAD; git branch --list "matrix-*"	0	-
+bugreport	helper	-	git_help	0	-
+bundle	remote	-	git bundle create repo.bundle --all; git bundle verify repo.bundle	0	-
+cat-file	inspect	-	git cat-file -p HEAD	0	-
+check-attr	inspect	-	git check-attr text -- sample.crlf	0	-
+check-ignore	inspect	-	printf "ignored\n" > ignored.tmp; git check-ignore -v ignored.tmp	0	-
+check-mailmap	inspect	-	git check-mailmap "Experiment Two <experiment-two@example.invalid>"	0	-
+check-ref-format	inspect	-	git check-ref-format refs/heads/valid	0	-
+checkout	change	prepare_topic	git checkout -q topic	0	-
+checkout--worker	helper	-	git_help	0	-
+checkout-index	change	prepare_staged	git ls-files -z | xargs -0 rm -f --; git checkout-index -f -a	0	-
+cherry	inspect	prepare_diverged	git cherry main topic	0	-
+cherry-pick	change	prepare_topic	git cherry-pick topic	0	-
+citool	service	-	test -x "$(git --exec-path)/git-citool"	0	-
+clean	change	-	printf "junk\n" > junk.txt; printf "ignored\n" > ignored.tmp; git clean -fdx; if [ "$EXPERIMENT_SIDE" = colocated ]; then test -d .sor; fi	0	#git-clean-and-the-ord-repository
+clone	remote	-	git clone -q "$EXPERIMENT_REMOTE" clone-out; git -C clone-out log --oneline -1	0	-
+column	inspect	-	printf "one\ntwo\nthree\n" | git column --mode=column	0	-
+commit	change	-	printf "matrix commit\n" >> README.md; git add README.md; git commit -q -m "matrix commit"	0	-
+commit-graph	maintain	-	git commit-graph write --reachable; git commit-graph verify	0	-
+commit-tree	change	-	tree=$(git write-tree); git commit-tree "$tree" -m "matrix commit-tree"	0	-
+config	setup	-	git config --local experiment.matrix yes; git config --local --get experiment.matrix	0	-
+count-objects	inspect	-	git count-objects -v	0	-
+credential	setup	-	printf "protocol=file\nhost=example.invalid\n\n" | git credential reject	0	-
+credential-cache	helper	-	git_help	0	-
+credential-cache--daemon	helper	-	git_help	0	-
+credential-libsecret	helper	-	git_help	0	-
+credential-store	helper	-	git_help	0	-
+credential-wincred	helper	-	git_help	0	-
+cvsexportcommit	service	-	git_help	0	-
+cvsimport	service	-	git_help	0	-
+cvsserver	service	-	git_help	0	-
+daemon	service	-	git_help	0	-
+describe	inspect	prepare_tag	git describe --tags	0	-
+diagnose	maintain	-	git_help	0	-
+diff	inspect	prepare_untracked	git diff -- README.md	0	-
+diff-files	inspect	prepare_untracked	git diff-files -- README.md	0	-
+diff-index	inspect	prepare_untracked	git diff-index HEAD -- README.md	0	-
+diff-pairs	inspect	-	git diff-tree -r -z HEAD~1 HEAD | git diff-pairs -z -p > pairs.out; grep -q "^+gamma" pairs.out	0	-
+diff-tree	inspect	-	git diff-tree -r HEAD	0	-
+difftool	helper	-	git_help	0	-
+difftool--helper	helper	-	git_help	0	-
+fast-export	inspect	-	git fast-export --all	0	-
+fast-import	change	-	printf 'blob\nmark :1\ndata 9\nimported\n\ncommit refs/heads/imported\ncommitter Experiment Two <experiment-two@example.invalid> 1700000000 +0000\ndata 14\nmatrix import\n\nfrom refs/heads/main\nM 100644 :1 imported.txt\n\n' | git fast-import --quiet; git cat-file -e imported:imported.txt	0	-
+fetch	remote	-	git fetch origin	0	-
+fetch-pack	remote	-	git fetch-pack "$EXPERIMENT_REMOTE" HEAD	0	-
+filter-branch	change	-	git filter-branch -f --env-filter true HEAD | sed -E "s/\([0-9]+ seconds passed, remaining [0-9]+ predicted\)//g"	0	-
+fmt-merge-msg	inspect	prepare_topic	git fetch -q . topic; git fmt-merge-msg < .git/FETCH_HEAD > merge-msg.txt; grep -q "topic" merge-msg.txt	0	-
+for-each-ref	inspect	-	git for-each-ref --format="%(refname) %(objectname)" refs/heads	0	-
+for-each-repo	inspect	-	git for-each-repo --config=maintenance.repo config --list	0	-
+format-patch	inspect	-	git format-patch -1 --stdout HEAD	0	-
+format-rev	inspect	-	printf "HEAD\n" | git format-rev --stdin-mode=revs --format=%H	0	-
+fsck	inspect	-	git fsck --strict	0	-
+fsck-objects	inspect	-	git fsck-objects --strict	0	-
+fsmonitor--daemon	helper	-	git_help	0	-
+gc	maintain	prepare_sor_undo	git gc --prune=now	0	#git-gc-after-ord-undo
+get-tar-commit-id	remote	-	git archive --format=tar -o head.tar HEAD; git get-tar-commit-id < head.tar	0	-
+grep	inspect	-	git grep -n alpha HEAD -- src/app.txt	0	-
+gui	service	-	test -x "$(git --exec-path)/git-gui"	0	-
+gui--askpass	helper	-	test -x "$(git --exec-path)/git-gui--askpass"	0	-
+gui--askyesno	helper	-	test -x "$(git --exec-path)/git-gui--askyesno"	0	-
+gui.tcl	helper	-	test -x "$(git --exec-path)/git-gui.tcl"	0	-
+hash-object	change	-	printf "hash me\n" | git hash-object -w --stdin	0	-
+help	inspect	-	git help -a	0	-
+history	change	-	git history reword --dry-run HEAD	0	-
+hook	change	-	mkdir -p .git/hooks; printf '#!/bin/sh\nexit 0\n' > .git/hooks/pre-commit; chmod +x .git/hooks/pre-commit; git hook run pre-commit	0	-
+http-backend	service	-	git_help	0	-
+http-fetch	service	-	git_help	0	-
+http-push	service	-	git_help	0	-
+imap-send	service	-	git_help	0	-
+index-pack	maintain	-	blob=$(foreign_blob_pack foreign.pack); git index-pack --stdin < foreign.pack; git cat-file -e "$blob"	0	-
+init	setup	-	git init -q --template= nested-init; git -C nested-init rev-parse --is-inside-work-tree	0	-
+init-db	setup	-	git init-db -q --template= nested-init-db; git -C nested-init-db rev-parse --is-inside-work-tree	0	-
+instaweb	service	-	git_help	0	-
+interpret-trailers	inspect	-	printf "subject\n" | git interpret-trailers --trailer "X-Test: yes"	0	-
+last-modified	inspect	-	git last-modified README.md	0	-
+log	inspect	-	git log --oneline --all	0	-
+ls-files	inspect	prepare_staged	git ls-files --stage	0	-
+ls-remote	remote	-	git ls-remote "$EXPERIMENT_REMOTE"	0	-
+ls-tree	inspect	-	git ls-tree -r HEAD	0	-
+mailinfo	inspect	-	printf "From experiment@example.invalid Mon Sep 17 00:00:00 2001\nSubject: sample\n\nbody\n" | git mailinfo msg patch	0	-
+mailsplit	inspect	-	printf "From experiment@example.invalid Mon Sep 17 00:00:00 2001\nSubject: sample\n\nbody\n" > mbox; git mailsplit -o. mbox	0	-
+maintenance	maintain	-	git maintenance run --task=loose-objects	0	-
+merge	change	prepare_diverged	git merge --no-edit topic	0	-
+merge-base	inspect	prepare_diverged	git merge-base main topic	0	-
+merge-file	change	-	printf "base\n" > base.txt; printf "ours\n" > ours.txt; printf "theirs\n" > theirs.txt; git merge-file -p ours.txt base.txt theirs.txt	1	-
+merge-index	helper	-	git_help	0	-
+merge-octopus	helper	-	git_help	0	-
+merge-one-file	helper	-	git_help	0	-
+merge-ours	helper	-	git_help	0	-
+merge-recursive	helper	-	git_help	0	-
+merge-recursive-ours	helper	-	git_help	0	-
+merge-recursive-theirs	helper	-	git_help	0	-
+merge-resolve	helper	-	git_help	0	-
+merge-subtree	helper	-	git_help	0	-
+merge-tree	change	prepare_diverged	git merge-tree --write-tree main topic	0	-
+mergetool	helper	-	git_help	0	-
+mktag	change	-	printf "object %s\ntype commit\ntag matrix-mktag\ntagger Experiment Two <experiment-two@example.invalid> 1700000000 +0000\n\nmatrix tag\n" "$(git rev-parse HEAD)" | git mktag	0	-
+mktree	change	-	tree=$(git ls-tree HEAD | git mktree); test "$tree" = "$(git rev-parse "HEAD^{tree}")"	0	-
+multi-pack-index	maintain	prepare_pack	git multi-pack-index write; git multi-pack-index verify	0	-
+mv	change	-	git mv README.md README-moved.txt	0	-
+name-rev	inspect	-	git name-rev HEAD	0	-
+notes	change	-	git notes add -m "matrix note" HEAD; git notes show HEAD	0	-
+p4	service	-	git_p4_clone_help	0	-
+pack-objects	maintain	-	git rev-parse HEAD | git pack-objects --revs --stdout > objects.pack; git index-pack -o objects.idx objects.pack; git verify-pack objects.idx	0	-
+pack-redundant	maintain	prepare_pack	git pack-redundant --i-still-use-this --all	0	-
+pack-refs	maintain	-	git pack-refs --all	0	-
+patch-id	inspect	-	git diff HEAD~1 HEAD | git patch-id	0	-
+pickaxe	inspect	-	git pickaxe -- README.md	0	-
+prune	maintain	-	git prune	0	-
+prune-packed	maintain	prepare_pack	git prune-packed -n	0	-
+pull	remote	-	git pull --no-rebase --no-edit origin main	0	-
+push	remote	-	printf "push commit\n" > push.txt; git add push.txt; git commit -q -m "push commit"; git push -q origin main	0	-
+quiltimport	service	-	git_help	0	-
+range-diff	inspect	-	git range-diff HEAD~1..HEAD HEAD~1..HEAD	0	-
+read-tree	change	-	git read-tree HEAD	0	-
+rebase	change	prepare_topic	git rebase topic	0	-
+receive-pack	remote	-	git_help	0	-
+reflog	inspect	-	git reflog --oneline -5	0	-
+refs	maintain	-	git refs verify --strict	0	-
+remote	remote	-	git remote -v	0	-
+remote-ext	helper	-	git_help	0	-
+remote-fd	helper	-	git_help	0	-
+remote-ftp	helper	-	git_remote_capabilities ftp://example.invalid/repo.git	0	-
+remote-ftps	helper	-	git_remote_capabilities ftps://example.invalid/repo.git	0	-
+remote-http	helper	-	git_remote_capabilities http://example.invalid/repo.git	0	-
+remote-https	helper	-	git_remote_capabilities https://example.invalid/repo.git	0	-
+repack	maintain	-	git repack -a -d	0	-
+replace	change	-	git replace -l	0	-
+replay	change	-	replay_print_opt=; if git replay --onto HEAD --ref-action=print HEAD~1..HEAD >/dev/null 2>&1; then replay_print_opt=--ref-action=print; fi; git replay --onto HEAD $replay_print_opt HEAD~1..HEAD	0	-
+repo	inspect	-	git repo info --keys	0	-
+request-pull	remote	-	git request-pull HEAD "$EXPERIMENT_REMOTE" main	0	-
+rerere	inspect	-	git rerere status	0	-
+reset	change	prepare_staged	git reset --hard -q HEAD	0	-
+restore	change	prepare_untracked	git restore README.md	0	-
+rev-list	inspect	-	git rev-list --oneline --all	0	-
+rev-parse	inspect	-	git rev-parse HEAD	0	-
+revert	change	-	git revert --no-edit HEAD	0	-
+rm	change	-	git rm -q docs/notes.txt	0	-
+send-email	service	-	git send-email --dump-aliases	0	-
+send-pack	remote	-	git send-pack "$EXPERIMENT_REMOTE" main:refs/heads/matrix-send-pack	0	-
+sh-i18n--envsubst	helper	-	git_help	0	-
+shell	service	-	printf 0000 | git shell -c "git-upload-pack '.'"	0	-
+shortlog	inspect	-	git shortlog -sn HEAD	0	-
+show	inspect	-	git show --stat --oneline HEAD	0	-
+show-branch	inspect	-	git show-branch --all	0	-
+show-index	inspect	prepare_pack	set -- .git/objects/pack/pack-*.idx; git show-index < "$1"	0	-
+show-ref	inspect	-	git show-ref --heads	0	-
+sparse-checkout	change	-	git sparse-checkout set src; git sparse-checkout list	0	-
+stage	change	-	printf "stage alias\n" > stage.txt; git stage stage.txt	0	-
+stash	change	prepare_untracked	git stash push -q -m matrix; git stash pop -q	0	-
+status	inspect	prepare_untracked	git status --short --untracked-files=all	0	#git-status-and-git-add
+stripspace	inspect	-	printf "text  \n\n" | git stripspace	0	-
+submodule	change	-	git submodule status	0	-
+submodule--helper	helper	-	git_help	0	-
+subtree	helper	-	git_help	0	-
+survey	inspect	-	git_help	0	-
+svn	service	-	git_help	0	-
+switch	change	prepare_topic	git switch -q topic	0	-
+symbolic-ref	inspect	-	git symbolic-ref HEAD	0	-
+tag	change	-	git tag matrix-tag HEAD; git tag -l "matrix-*"	0	-
+unpack-file	maintain	-	file=$(git unpack-file HEAD:README.md); git cat-file blob HEAD:README.md | cmp - "$file"; rm -f "$file"	0	-
+unpack-objects	maintain	-	blob=$(foreign_blob_pack foreign.pack); git unpack-objects -q < foreign.pack; git cat-file -e "$blob"	0	-
+update	helper	-	git_help	0	-
+update-index	change	-	printf "index add\n" > index-add.txt; git update-index --add index-add.txt	0	-
+update-ref	change	-	git update-ref refs/heads/matrix-ref HEAD; git rev-parse matrix-ref	0	-
+update-server-info	maintain	-	git update-server-info	0	-
+upload-archive	helper	-	git_help	0	-
+upload-archive--writer	helper	-	git_help	0	-
+upload-pack	helper	-	git_help	0	-
+url-parse	inspect	-	git url-parse -c scheme file:///tmp/repository	0	-
+var	inspect	-	git var GIT_AUTHOR_IDENT	0	-
+verify-commit	inspect	-	git verify-commit HEAD	1	-
+verify-pack	inspect	prepare_pack	git verify-pack .git/objects/pack/*.pack	0	-
+verify-tag	inspect	prepare_tag	git cat-file -e "v1^{tag}"; git verify-tag v1	1	-
+version	inspect	-	git version	0	-
+web--browse	service	-	git_help	0	-
+whatchanged	inspect	-	whatchanged_opt=; if git whatchanged --i-still-use-this -1 HEAD >/dev/null 2>&1; then whatchanged_opt=--i-still-use-this; fi; git whatchanged $whatchanged_opt -1 HEAD	0	-
+worktree	setup	-	git worktree add "$PWD-wt" HEAD; git worktree list; if [ "$EXPERIMENT_SIDE" = colocated ]; then test ! -e "$PWD-wt/.sor"; fi	0	#git-worktree-add
+write-tree	change	-	git write-tree	0	-

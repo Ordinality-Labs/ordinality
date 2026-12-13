@@ -1,0 +1,338 @@
+# M3 colocated Git user guide
+
+M3 lets one project have both a `ord` repository and a real Git repository at the same root:
+
+```text
+project/
+  .git/
+  .sor/
+  <your files>
+```
+
+`ord` remains the signed history. Git remains the repository your IDE, hooks, CI checkout and local `git` commands already understand. The bridge synchronizes the two when you run `ord`; there is no daemon, watcher or server.
+
+## Start colocation
+
+In a project that already has Git, run:
+
+```console
+ord init
+```
+
+This creates `.sor`, uses the existing `.git`, imports the commits at `HEAD` and the local branch tips, and snapshots the working files. Only those tip commits are imported at first; their older parents stay in Git as boundary commits. Later Git work is imported as it becomes reachable.
+
+In a folder with no `.git`, the same command creates one with Git's `git init` when Git is usable.
+
+To keep Git out of a new repository, run:
+
+```console
+ord init --no-git
+```
+
+To add Git to an existing `ord` repository, run this at its root:
+
+```console
+ord git colocate
+```
+
+To synchronize once without doing other work, run:
+
+```console
+ord git sync
+```
+
+Colocation writes the `/.sor/` line in `.git/info/exclude`, writes `.sor/git/config`, and creates an empty bare repository at `.sor/.git`. That marker protects `.sor` from a normal `git clean -fdx`. Except for that exclude line and the files Git itself writes during `git init`, the bridge does not change Git configuration or hooks. The bridge's own plumbing does not run hooks; a user's `git commit` still runs its normal Git hooks.
+
+For ordinary `ord` commands, if Git is missing or older than 2.34, the bridge turns off for that command and the command continues without Git. `ord git colocate` requires a usable Git; install Git 2.34 or newer, or set `ORD_GIT` to the full path of a suitable `git`, then retry.
+
+Colocation refuses a `.git` file, a bare repository, or a repository with `core.worktree` set; it names the reason and does not change `.git`. Use the main non-bare working repository instead. For a linked worktree, use its main repository for `ord`.
+
+If Git refuses the repository because of ownership, run `git status` and follow Git's `safe.directory` instructions for that exact path, then run `ord git sync` again.
+
+## What Export does
+
+Every writing `ord` command imports Git-side work first, snapshots the working copy, does its own work, and exports saved history back to Git. For example:
+
+```console
+printf "notes\n" > notes.txt
+ord save -m "add notes"
+git log -1
+git status --short
+```
+
+After `ord save`, Export writes an ordinary Git commit for the saved revision, moves the current branch or `main`, points `HEAD` at the right place, and resets Git's index when `HEAD` moved. `git log` shows the saved change. Unsaved working-copy edits are not committed; they remain working-tree changes for Git.
+
+Before the index is reset, staged content that is neither the old `HEAD` nor the working copy is stored in a rescue revision. The output shows `rescued <n> files into <Change_ID prefix>`; use `ord restore --from <Change_ID prefix> <path>` to get a rescued path back. An empty initial index on an unborn branch is Git's starting state, not staged content, and does not create a rescue.
+
+The exported commit has Git's configured author and committer when they exist. Otherwise it uses a `ord` identity derived from the signing key. It records the change time in UTC and carries the change ID in a `sor-change` header. The commit message is the change description.
+
+`ord` manages only local branch refs, its parked refs, and `HEAD`. It does not manage tags, remote-tracking refs, notes, the stash, or other refs. A `git push`, `git fetch` or `git pull` is still Git's own operation; `ord` does not contact a remote.
+
+If a Git command used by Export fails, `ord` reports the Git command, exit status and error output. The sync point is not advanced, so the next command retries. Wait for any other Git process to finish, then run:
+
+```console
+ord git sync
+```
+
+If the failure happened after the `ord` operation was recorded, do not undo just to retry; the recorded work is still in history. Run `ord git sync`.
+
+## What Import does
+
+Git-side work is picked up by the next `ord` command. For example:
+
+```console
+printf "more\n" >> notes.txt
+git add notes.txt
+git commit -m "edit notes"
+ord status
+```
+
+The `ord status` command first imports the Git commit as a git-observed revision in a signed git import operation. The exact commit bytes are kept. Git author and committer names are shown as unverified claims; the signature that matters for `ord` history is the signature on the import operation. A Git commit made directly from the current working-copy change reuses that change's ID, so it means what `ord save` means.
+
+This also applies to local branch changes made by commands such as `git commit`, `git merge`, `git rebase`, `git reset` and `git checkout`. When Git moves `HEAD` to another commit and `ord` did not move it, the working-copy change is re-parented to that commit. Files are not rewritten during that step; the following snapshot records what is actually on disk.
+
+A commit made inside a `ord agent` run is imported under that run's agent key, so `ord undo --run` can cover it.
+
+After an import, normal commands still apply:
+
+```console
+ord log
+ord verify
+```
+
+`ord verify` checks the signed repository and bridge records without reading `.git`. If verification fails, stop using that checkout for new work and keep the `.sor` directory intact for investigation or recovery.
+
+## Drift and parked commits
+
+Drift means Git and `ord` both changed the same branch since the last sync. The rule is:
+
+- if only Git moved the ref, Git wins, even backwards;
+- if only `ord` moved it, `ord` wins;
+- if both moved it, `ord` wins and the Git-side commit is parked.
+
+A parked commit is kept on a `ord` branch named like `parked:main:1` and a Git ref named like `refs/sor/parked/main/1`. Nothing is deleted. When this happens, the command prints the parked branch, the Git ref, the commit's first message line, and the recovery commands.
+
+Use the printed revision with `ord restore` when you want its files in the working copy:
+
+```console
+ord restore --from <revision>
+```
+
+Or use Git to cherry-pick the parked commit onto the current Git branch:
+
+```console
+git cherry-pick refs/sor/parked/<branch>/<n>
+```
+
+Then run:
+
+```console
+ord git sync
+```
+
+If the cherry-pick conflicts, finish it with `git cherry-pick --continue` or abandon it with `git cherry-pick --abort`, then run `ord git sync`.
+
+If a ref update fails because another Git process changed the ref at the same time, `ord` retries the import and transaction up to three times. If Git is still busy, no ref or sync point is changed. Wait for the other Git command to finish and run `ord git sync`.
+
+## Line endings
+
+`ord` always signs and stores the bytes exactly as they are on disk. Conversion happens only at the Git boundary:
+
+- Export writes the blob bytes that `git add` would store.
+- Import records the file bytes that `git checkout` would write.
+
+This lets `core.autocrlf=true`, `.gitattributes`, `core.eol` and Git's other text settings work for Git without changing what `ord` signed. Paths using a Git filter, `ident` or `working-tree-encoding` are converted by Git itself.
+
+A file whose only `ord` change disappears after Git's clean conversion is shown by `ord status` as:
+
+```text
+line endings only (Git sees no change)
+```
+
+If `git status` and `ord status` disagree, compare both outputs before editing. Check the path's `.gitattributes` and Git's `core.autocrlf` setting. To accept the bytes on disk, run `ord save -m <message>`. To return paths to the parent revision, run `ord restore <path>`.
+
+## Submodules
+
+Use Git's own submodule commands, for example:
+
+```console
+git submodule add <repository> <path>
+git submodule update --init
+ord git sync
+```
+
+Import records the submodule commit as a submodule entry pointing at a Git link object. Snapshot keeps that entry even when the submodule directory is empty or uninitialized. Checkout never writes, replaces or removes files inside the submodule path; Git owns that directory.
+
+If a submodule is not initialized, initialize or update it with `git submodule update --init <path>`. If `ord status` shows an unexpected submodule state, run `git submodule status` first, repair it with Git, then run `ord git sync`.
+
+## Sparse checkouts
+
+Use Git's sparse checkout commands, for example:
+
+```console
+git sparse-checkout init --cone
+git sparse-checkout set <directory>
+ord git sync
+```
+
+Paths Git marks skip-worktree stay unchanged in `ord` snapshots. They are not recorded as deleted merely because Git did not materialize them. `ord status` lists them as outside Git's sparse checkout.
+
+To bring a path back, change the sparse-checkout set with Git, for example:
+
+```console
+git sparse-checkout set <directory>
+ord git sync
+```
+
+If a file you need is absent, do not recreate it by hand unless you intend to change it. First check whether it is excluded by sparse checkout with `git sparse-checkout list`.
+
+## Git operations in progress
+
+A merge, cherry-pick, revert, rebase, `git am` or bisect is "in progress" while Git has not finished it. During one, `ord` can still export other objects and branch refs other than the branch `HEAD` is attached to; it leaves that branch, `HEAD` and the Git index alone. `ord status` names the operation.
+
+`ord restore`, `ord undo` and `ord undo --run` refuse to run without `--force`, because rewriting the index or files could destroy Git's operation state. Prefer finishing or aborting the Git operation first:
+
+```console
+git merge --continue
+```
+
+or:
+
+```console
+git merge --abort
+```
+
+For a rebase, use:
+
+```console
+git rebase --continue
+```
+
+or:
+
+```console
+git rebase --abort
+```
+
+Then run:
+
+```console
+ord git sync
+```
+
+Use `--force` only when you deliberately want `ord` to proceed while that Git operation exists.
+
+## What Git can write into .sor
+
+`git checkout` can write a `.sor/` path if a hostile or malformed Git commit contains one. `ord` cannot prevent Git from writing working-tree bytes there, but it never records `.sor` paths from Git into a normal tree. They are kept only as foreign entries attached to the commit record, and the import prints a warning naming the commit and path.
+
+Do not check out untrusted commits in a colocated repository. If you see this warning, run:
+
+```console
+ord verify
+```
+
+`verify` does not depend on `.git`; it checks the signed repository and bridge records. If it fails, stop using that checkout for new work and restore `.sor` from a known-good copy. If it passes and the warning came only from an imported foreign entry, remove the untrusted working-tree state with Git or move to a clean checkout, then run `ord git sync`.
+
+## Documented differences
+
+Experiment 2 marks these rows as documented differences. The headings are the anchors named by `scripts/experiment-2/commands.tsv`.
+
+### git clean and the .sor repository
+
+The Marker_Repo is the empty bare repository at `.sor/.git`. Together with the `/.sor/` line in `.git/info/exclude`, it makes ordinary cleans leave the `ord` repository in place:
+
+```console
+git clean -fdx
+git clean -fdX
+```
+
+Those commands remove untracked and ignored working files as Git normally does, but `.sor` remains. The Experiment 2 scenario checks that behavior.
+
+Double force is different:
+
+```console
+git clean -ffdx
+```
+
+Git treats `.sor` as a nested repository and removes it, including the signed history. Do not run that command in a colocated working copy unless you intend to delete the `ord` repository. If you did run it, stop writing in that checkout and restore `.sor` from a backup or another copy; Git cannot recreate it.
+
+If `git clean -fdx` ever removes or damages `.sor`, do not run more write commands. Keep the remaining files, restore `.sor` from backup, then run `ord verify` before using the copy again.
+
+### git status and git add
+
+`git status` and `git add` do not see `.sor` because colocation adds this line to `.git/info/exclude`:
+
+```text
+/.sor/
+```
+
+Therefore `git add .` does not stage the signed repository, and `git status --short --untracked-files=all` does not list it. This differs from a plain Git repository only because the colocated repository contains the extra `.sor` directory.
+
+The same line makes `.sor` an ignored directory, so `git status --ignored` lists it as `!! .sor/`. JetBrains IDEs run that form and show `.sor` among ignored files. Experiment 2's IDE replay accepts this one entry as the documented difference and nothing else.
+
+If `.sor` appears in `git status`, inspect `.git/info/exclude` and make sure the `/.sor/` line appears exactly once. Then run:
+
+```console
+git status --short --untracked-files=all
+ord git sync
+```
+
+Do not commit `.sor` into Git.
+
+### git gc after ord undo
+
+`ord` never deletes Git objects and never runs `git gc`, `git prune` or `git repack`. You can still run those Git commands yourself. After `ord undo`, an undone exported commit can be unreferenced in Git, so this can prune it:
+
+```console
+git gc --prune=now
+```
+
+The signed `ord` history still has the revision and the commit record. The next export writes any missing object again instead of treating it as lost. Run:
+
+```console
+ord git sync
+git fsck --strict
+```
+
+If `ord git sync` reports that a needed object is missing and leaves a ref unchanged, do not run more cleanup commands. Run `ord verify` to check the signed repository, keep the checkout intact, and repair or replace `.git` from a known-good copy before continuing.
+
+### git worktree add
+
+A linked worktree made with Git is a plain Git worktree, not another colocated `ord` working copy:
+
+```console
+git worktree add <path> HEAD
+```
+
+The new worktree has a `.git` file rather than a `.git` directory, has no `.sor`, and is not bridged. `ord` colocation refuses that layout. Use the main repository working copy for `ord` commands.
+
+If you no longer need the linked worktree, remove it with Git:
+
+```console
+git worktree remove <path>
+```
+
+Then run this in the main working copy:
+
+```console
+ord git sync
+```
+
+## Checking the result
+
+For normal daily use, these three commands show both sides and check the signed records:
+
+```console
+git status --short
+ord status
+ord verify
+```
+
+`git fsck --strict` can check Git's object database when you need it:
+
+```console
+git fsck --strict
+```
+
+A clean result does not mean Git authors or committers were verified. They remain unverified claims inside imported commit bytes; `ord verify` verifies the signed operations and the commit-to-revision mapping.

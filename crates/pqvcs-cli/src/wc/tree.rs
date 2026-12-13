@@ -1,0 +1,212 @@
+use std::collections::BTreeMap;
+
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::history::{EntryKind, Tree};
+use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::{DecodeError, KernelError};
+
+use crate::error::CliError;
+use crate::wc::state::Entry;
+
+const MAX_ENTRIES: usize = 1_000_000;
+const MAX_PATH_BYTES: usize = 128 << 20;
+const MAX_DEPTH: usize = 256;
+
+#[derive(Debug)]
+pub(crate) struct TreeBudget {
+    entries: usize,
+    path_bytes: usize,
+}
+
+impl Default for TreeBudget {
+    fn default() -> Self {
+        Self {
+            entries: MAX_ENTRIES,
+            path_bytes: MAX_PATH_BYTES,
+        }
+    }
+}
+
+impl TreeBudget {
+    pub(crate) fn enter(&mut self, tree: &Tree, prefix: &[u8]) -> Result<(), CliError> {
+        let exceeded = |field| KernelError::from(DecodeError::InvalidValue { field });
+        if !prefix.is_empty() && prefix.split(|&b| b == b'/').count() >= MAX_DEPTH {
+            return Err(exceeded("working-copy tree depth limit").into());
+        }
+        self.entries = self
+            .entries
+            .checked_sub(tree.entries().len())
+            .ok_or_else(|| exceeded("working-copy tree entry limit"))?;
+        let prefix_len = prefix.len().saturating_add(usize::from(!prefix.is_empty()));
+        for entry in tree.entries() {
+            self.path_bytes = self
+                .path_bytes
+                .checked_sub(prefix_len.saturating_add(entry.name.len()))
+                .ok_or_else(|| exceeded("working-copy tree path byte limit"))?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum EmptyDirs {
+    Omit,
+    Keep,
+}
+
+/// The Tree's entries by path, directories expanded. Submodules and directory
+/// entries that do not target a Tree stay single entries and can be marked opaque.
+pub(crate) fn flatten(
+    store: &dyn ObjectStore,
+    tree: &Tree,
+    out: &mut BTreeMap<Vec<u8>, Entry>,
+    opaque: Option<&mut Vec<Vec<u8>>>,
+    empty_dirs: EmptyDirs,
+) -> Result<(), CliError> {
+    flatten_at(
+        store,
+        tree,
+        b"",
+        Some(out),
+        opaque,
+        empty_dirs,
+        &mut TreeBudget::default(),
+    )
+}
+
+pub(super) fn validate(store: &dyn ObjectStore, root: &Tree) -> Result<(), CliError> {
+    flatten_at(
+        store,
+        root,
+        b"",
+        None,
+        None,
+        EmptyDirs::Omit,
+        &mut TreeBudget::default(),
+    )
+}
+
+fn flatten_at(
+    store: &dyn ObjectStore,
+    tree: &Tree,
+    prefix: &[u8],
+    mut out: Option<&mut BTreeMap<Vec<u8>, Entry>>,
+    mut opaque: Option<&mut Vec<Vec<u8>>>,
+    empty_dirs: EmptyDirs,
+    budget: &mut TreeBudget,
+) -> Result<(), CliError> {
+    budget.enter(tree, prefix)?;
+    for entry in tree.entries() {
+        let path = join(prefix, &entry.name);
+        if entry.kind == EntryKind::Directory {
+            if let Ok(sub) = Tree::decode(&store.get(&entry.target)?) {
+                if !matches!(empty_dirs, EmptyDirs::Keep) || !sub.entries().is_empty() {
+                    flatten_at(
+                        store,
+                        &sub,
+                        &path,
+                        out.as_deref_mut(),
+                        opaque.as_deref_mut(),
+                        empty_dirs,
+                        budget,
+                    )?;
+                    continue;
+                }
+            }
+        }
+        if matches!(entry.kind, EntryKind::Directory | EntryKind::Submodule) {
+            if let Some(opaque) = opaque.as_deref_mut() {
+                opaque.push(path.clone());
+            }
+        }
+        if let Some(out) = out.as_deref_mut() {
+            out.insert(
+                path,
+                Entry {
+                    kind: entry.kind,
+                    target: entry.target.clone(),
+                },
+            );
+        }
+    }
+    Ok(())
+}
+
+/// `prefix/name`, or `name` at the root.
+pub(crate) fn join(prefix: &[u8], name: &[u8]) -> Vec<u8> {
+    let mut p = Vec::with_capacity(prefix.len().saturating_add(name.len()).saturating_add(1));
+    if !prefix.is_empty() {
+        p.extend_from_slice(prefix);
+        p.push(b'/');
+    }
+    p.extend_from_slice(name);
+    p
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pqvcs_kernel::hash::HashAlgorithm;
+    use pqvcs_kernel::history::TreeEntry;
+    use pqvcs_kernel::store::MemoryStore;
+
+    #[test]
+    fn flatten_counts_reused_subtree_at_each_path() {
+        let store = MemoryStore::new(HashAlgorithm::Sha384);
+        let leaf = Tree::new(vec![TreeEntry {
+            name: b"leaf".to_vec(),
+            kind: EntryKind::File,
+            target: pqvcs_kernel::hash::ObjectId::of_encoded(HashAlgorithm::Sha384, b"leaf"),
+        }])
+        .unwrap();
+        let child = store.put(&leaf.encode().unwrap()).unwrap();
+        let root = Tree::new(
+            [b"a", b"b", b"c"]
+                .into_iter()
+                .map(|name| TreeEntry {
+                    name: name.to_vec(),
+                    kind: EntryKind::Directory,
+                    target: child.clone(),
+                })
+                .collect(),
+        )
+        .unwrap();
+        let mut budget = TreeBudget {
+            entries: 5,
+            ..TreeBudget::default()
+        };
+        let mut flat = BTreeMap::new();
+        assert!(matches!(
+            flatten_at(
+                &store,
+                &root,
+                b"",
+                Some(&mut flat),
+                None,
+                EmptyDirs::Omit,
+                &mut budget
+            ),
+            Err(CliError::Kernel(KernelError::Decode(
+                DecodeError::InvalidValue {
+                    field: "working-copy tree entry limit",
+                }
+            )))
+        ));
+        assert_eq!(flat.len(), 2);
+    }
+
+    #[test]
+    fn tree_budget_rejects_excessive_depth_and_path_bytes() {
+        let tree = Tree::new(Vec::new()).unwrap();
+        let mut budget = TreeBudget::default();
+        assert!(budget.enter(&tree, &b"a/".repeat(MAX_DEPTH)).is_err());
+        let tree = Tree::new(vec![TreeEntry {
+            name: b"leaf".to_vec(),
+            kind: EntryKind::File,
+            target: pqvcs_kernel::hash::ObjectId::of_encoded(HashAlgorithm::Sha384, b"leaf"),
+        }])
+        .unwrap();
+        budget.path_bytes = 5;
+        assert!(budget.enter(&tree, b"ab").is_err());
+    }
+}

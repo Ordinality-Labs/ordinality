@@ -1,0 +1,1663 @@
+//! Planning Git exports and constructing their objects.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fs;
+
+use pqvcs_kernel::crypto::KeyId;
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::git::{
+    git_object_id, parse_commit_body, ForeignEntry, GitCommitRecord, GitId, GitLink, GitObjectType,
+    HeadState, Origin,
+};
+use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::history::{Change, Conflict, EntryKind, Tree, TreeEntry, View};
+use pqvcs_kernel::record::op_type;
+use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::KernelError;
+
+use super::attributes::Attributes;
+use super::binary::Git;
+use super::config::{self, GitConfig};
+use super::convert::{self, AttributeScratch, Cleaned};
+use super::drift::branch_for_ref;
+use super::mapping::Mapping;
+use super::objects::{
+    commit_body, parse_tree, read_blob_source, tree_body, CatFile, GitTreeEntry, LooseWriter,
+    NewCommit,
+};
+use super::refs::{self, GitState, RefUpdate};
+use crate::display::escape;
+use crate::keys::Signer;
+use crate::ops::OpIndex;
+use crate::repo::Repo;
+use crate::wc::conflict;
+use crate::CliError;
+
+/// A Git commit and its stored record, ready to be named by the sync step.
+#[derive(Debug)]
+pub struct ExportedCommit {
+    /// The commit's Git object ID.
+    pub git: GitId,
+    /// The Object_ID of the Git_Commit_Record.
+    pub record: ObjectId,
+    /// The exported Revision.
+    pub revision: ObjectId,
+}
+
+/// The outcome of an export to Git.
+#[derive(Debug)]
+pub struct ExportReport {
+    /// Git state at the start of planning, for compare-and-swap ref updates.
+    pub observed: GitState,
+    /// Changed branch and parked refs, before Git-side drift filtering.
+    pub updates: Vec<RefUpdate>,
+    /// The target HEAD, or `None` to leave HEAD alone.
+    pub head: Option<HeadState>,
+    /// The commit `HEAD` is intended to resolve to, or `None` when unborn or
+    /// unexportable. Used to verify that a post-filter attached branch holds
+    /// the intended commit before attaching `HEAD`.
+    pub head_commit: Option<GitId>,
+    /// Commits written or rebuilt, parents first, with their stored records.
+    pub commits: Vec<ExportedCommit>,
+    /// Targets that could not be exported, with the missing dependency.
+    pub warnings: Vec<String>,
+}
+
+/// Plans ref targets and writes saved Revisions and their records (steps 1 and 2).
+/// Steps 3 to 6 are in `sync.rs`; this function changes no refs, index or Operations.
+pub fn export(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+    mapping: &Mapping,
+    git: &Git,
+) -> Result<ExportReport, CliError> {
+    let cfg = config::read(git, repo)?;
+    export_with_config(repo, idx, signer, mapping, git, &cfg)
+}
+
+/// Plans an export with the configuration already read by the sync boundary.
+/// Keeping the read there ensures a refused ownership check turns the bridge
+/// off before any export object is written, never after the command's own
+/// Operation was recorded.
+pub(crate) fn export_with_config(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+    mapping: &Mapping,
+    git: &Git,
+    cfg: &GitConfig,
+) -> Result<ExportReport, CliError> {
+    let observed = refs::read_state(git.git_dir(), cfg, git)?;
+    let mut report = ExportReport {
+        observed,
+        updates: Vec::new(),
+        head: None,
+        head_commit: None,
+        commits: Vec::new(),
+        warnings: Vec::new(),
+    };
+    let Some(view_id) = idx.current_view() else {
+        return Ok(report);
+    };
+    let view: View = load(repo, view_id)?;
+    let wc: Change = load(repo, &view.working_copy)?;
+    let mut exporter = Exporter {
+        objects: Objects {
+            repo,
+            git,
+            cfg,
+            writer: LooseWriter::new(git.git_dir().join("objects"), cfg.object_format),
+            reader: None,
+        },
+        idx,
+        signer,
+        mapping,
+        resolved: HashMap::new(),
+        written: HashMap::new(),
+        commits: Vec::new(),
+    };
+    for revision in wc
+        .parents
+        .iter()
+        .chain(view.branches().iter().map(|(_, id)| id))
+    {
+        exporter.resolve(revision, &view.working_copy)?;
+    }
+    plan_refs(
+        repo,
+        idx,
+        mapping,
+        &view,
+        wc.parents.first(),
+        &exporter.resolved,
+        &mut report,
+    )?;
+    for revision in wc.parents.iter().skip(1) {
+        if let Err(reason) = planned(&exporter.resolved, revision)? {
+            report.warnings.push(format!(
+                "could not export working-copy parent {}: {reason}; restore the missing objects, then run 'ord git sync'",
+                hex::encode(revision.digest())
+            ));
+        }
+    }
+    exporter.objects.writer.flush()?;
+    report.commits = exporter.commits;
+    Ok(report)
+}
+
+fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> Result<T, CliError> {
+    Ok(T::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
+}
+
+fn store(repo: &Repo, object: &impl Canonical) -> Result<ObjectId, CliError> {
+    Ok(repo.store().put(&object.encode()?)?)
+}
+
+enum BuildError {
+    Cli(CliError),
+    Missing(String),
+}
+
+impl From<CliError> for BuildError {
+    fn from(error: CliError) -> Self {
+        match error {
+            CliError::Kernel(KernelError::NotFound(id)) => Self::Missing(format!(
+                "ord object {} is missing",
+                hex::encode(id.digest())
+            )),
+            other => Self::Cli(other),
+        }
+    }
+}
+
+type BuildResult<T> = Result<T, BuildError>;
+type Resolved = HashMap<ObjectId, Result<GitId, String>>;
+
+enum Visit {
+    Enter(ObjectId),
+    Finish(ObjectId, Change),
+}
+
+struct Exporter<'a> {
+    objects: Objects<'a>,
+    idx: &'a OpIndex,
+    signer: &'a Signer,
+    mapping: &'a Mapping,
+    resolved: Resolved,
+    written: HashMap<GitId, usize>,
+    commits: Vec<ExportedCommit>,
+}
+
+impl Exporter<'_> {
+    fn resolve(&mut self, root: &ObjectId, wc: &ObjectId) -> Result<(), CliError> {
+        let mut work = vec![Visit::Enter(root.clone())];
+        let mut active = HashSet::new();
+        while let Some(visit) = work.pop() {
+            match visit {
+                Visit::Enter(id) => {
+                    if self.resolved.contains_key(&id) {
+                        continue;
+                    }
+                    if &id == wc {
+                        self.resolved
+                            .insert(id, Err("it names the working-copy change".to_owned()));
+                        continue;
+                    }
+                    if let Some(git) = self.mapping.git_for_revision(&id) {
+                        if loose_object_exists(self.objects.git, git)
+                            || self.objects.read(git, GitObjectType::Commit)?.is_some()
+                        {
+                            self.resolved.insert(id, Ok(git.clone()));
+                            continue;
+                        }
+                    }
+                    let change = load::<Change>(self.objects.repo, &id).map_err(BuildError::from);
+                    let Some(change) = self.remember_missing(&id, change)? else {
+                        continue;
+                    };
+                    if !active.insert(id.clone()) {
+                        return Err(CliError::GitData("cycle in Revision parents"));
+                    }
+                    let parents: Vec<_> = change
+                        .parents
+                        .iter()
+                        .rev()
+                        .cloned()
+                        .map(Visit::Enter)
+                        .collect();
+                    work.push(Visit::Finish(id, change));
+                    work.extend(parents);
+                }
+                Visit::Finish(id, change) => {
+                    active.remove(&id);
+                    let built = self.write_revision(&id, change);
+                    if let Some(git) = self.remember_missing(&id, built)? {
+                        self.resolved.insert(id, Ok(git));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn remember_missing<T>(
+        &mut self,
+        revision: &ObjectId,
+        result: BuildResult<T>,
+    ) -> Result<Option<T>, CliError> {
+        match result {
+            Ok(value) => Ok(Some(value)),
+            Err(BuildError::Missing(reason)) => {
+                self.resolved.insert(revision.clone(), Err(reason));
+                Ok(None)
+            }
+            Err(BuildError::Cli(error)) => Err(error),
+        }
+    }
+
+    fn written_commit(&self, git: &GitId) -> Option<&ExportedCommit> {
+        self.written
+            .get(git)
+            .and_then(|index| self.commits.get(*index))
+    }
+
+    fn record_for(&self, git: &GitId) -> Result<GitCommitRecord, CliError> {
+        let record = self
+            .written_commit(git)
+            .map(|written| &written.record)
+            .or_else(|| self.mapping.commit_record(git))
+            .ok_or(CliError::GitData("mapped commit has no Git_Commit_Record"))?;
+        load(self.objects.repo, record)
+    }
+
+    fn write_revision(&mut self, revision: &ObjectId, change: Change) -> BuildResult<GitId> {
+        let parents = change
+            .parents
+            .iter()
+            .map(|id| {
+                planned(&self.resolved, id)?
+                    .as_ref()
+                    .map_err(|reason| BuildError::Missing(reason.clone()))
+                    .cloned()
+            })
+            .collect::<BuildResult<Vec<_>>>()?;
+        let old = self
+            .mapping
+            .git_for_revision(revision)
+            .map(|git| self.record_for(git))
+            .transpose()?;
+        let first = parents
+            .first()
+            .map(|git| self.record_for(git))
+            .transpose()?;
+        let parent = change
+            .parents
+            .first()
+            .zip(first.as_ref())
+            .map(|(id, record)| {
+                let change: Change = load(self.objects.repo, id)?;
+                let parsed = parse_commit_body(record.id.format(), &record.body)
+                    .map_err(KernelError::from)?;
+                Ok::<_, CliError>(ParentDir {
+                    sor: Some(change.tree),
+                    git: parsed.tree,
+                })
+            })
+            .transpose()?;
+        let inherited: &[ForeignEntry] =
+            first.as_ref().map_or(&[], GitCommitRecord::foreign_entries);
+        let foreign = old
+            .as_ref()
+            .map_or(inherited, GitCommitRecord::foreign_entries);
+        let attrs = Attributes::from_tree(self.objects.repo, &change.tree, self.objects.cfg)?;
+        let mut scratch = AttributeScratch::new(self.objects.repo, self.objects.cfg);
+        let mut trees = TreeBuilder {
+            objects: &mut self.objects,
+            attrs: &attrs,
+            scratch: &mut scratch,
+            inherited,
+            kept: Vec::new(),
+        };
+        let tree = trees.directory(b"", Some(&change.tree), parent, foreign)?;
+        let kept = trees.kept;
+        let body = if let Some(old) = old {
+            self.rebuild_body(old, &tree, &change.parents, &parents)?
+        } else {
+            let key = self
+                .idx
+                .creator(revision)
+                .map_or_else(|| self.signer.key().key_id(), |op| op.signer);
+            let (name, email) = identity(self.objects.cfg, key);
+            commit_body(&NewCommit {
+                tree,
+                parents,
+                name,
+                email,
+                time_ms: change.time,
+                change_id: change.id,
+                message: change.description,
+            })?
+        };
+        let git = git_object_id(self.objects.cfg.object_format, GitObjectType::Commit, &body);
+        let existing = self
+            .written_commit(&git)
+            .map(|written| &written.revision)
+            .or_else(|| self.mapping.revision_for_git(&git));
+        if existing.is_some_and(|id| id != revision) {
+            return Err(CliError::GitData("exported commit would map to two Revisions").into());
+        }
+        self.objects.writer.write(GitObjectType::Commit, &body)?;
+        let record =
+            GitCommitRecord::new(git.clone(), body, revision.clone(), Origin::Exported, kept)
+                .map_err(CliError::from)?;
+        let record = store(self.objects.repo, &record)?;
+        self.written.insert(git.clone(), self.commits.len());
+        self.commits.push(ExportedCommit {
+            git: git.clone(),
+            record,
+            revision: revision.clone(),
+        });
+        Ok(git)
+    }
+
+    fn rebuild_body(
+        &mut self,
+        old: GitCommitRecord,
+        tree: &GitId,
+        revisions: &[ObjectId],
+        parents: &[GitId],
+    ) -> BuildResult<Vec<u8>> {
+        let parsed = parse_commit_body(old.id.format(), &old.body)
+            .map_err(KernelError::from)
+            .map_err(CliError::from)?;
+        let mut keep_exact = &parsed.tree == tree;
+        for parent in &parsed.parents {
+            let mapped = self
+                .mapping
+                .revision_for_git(parent)
+                .is_some_and(|id| revisions.contains(id));
+            if (keep_exact || !mapped)
+                && self.objects.read(parent, GitObjectType::Commit)?.is_none()
+            {
+                if !mapped {
+                    return Err(BuildError::Missing(format!(
+                        "boundary commit {} is missing from Git",
+                        git_hex(parent)
+                    )));
+                }
+                keep_exact = false;
+            }
+        }
+        if keep_exact {
+            return Ok(old.body);
+        }
+        Ok(replace_tree_and_parents(&old.body, tree, parents))
+    }
+}
+
+fn replace_tree_and_parents(body: &[u8], tree: &GitId, parents: &[GitId]) -> Vec<u8> {
+    let lines = body.split_inclusive(|&byte| byte == b'\n').skip(1);
+    let mut out = format!("tree {}\n", git_hex(tree)).into_bytes();
+    for parent in parents {
+        out.extend_from_slice(format!("parent {}\n", git_hex(parent)).as_bytes());
+    }
+    for line in lines.skip_while(|line| line.starts_with(b"parent ")) {
+        out.extend_from_slice(line);
+    }
+    out
+}
+
+fn git_hex(id: &GitId) -> String {
+    hex::encode(id.bytes())
+}
+
+/// Whether the object is present as a loose object file, without starting
+/// `git cat-file`. Packed objects return false here and are read through Git.
+fn loose_object_exists(git: &Git, id: &GitId) -> bool {
+    let hex = git_hex(id);
+    let Some((shard, name)) = hex.split_at_checked(2) else {
+        return false;
+    };
+    fs::metadata(git.git_dir().join("objects").join(shard).join(name)).is_ok()
+}
+
+fn identity(cfg: &GitConfig, key: KeyId) -> (Vec<u8>, Vec<u8>) {
+    let prefix: String = hex::encode(key.as_bytes()).chars().take(12).collect();
+    let name = cfg
+        .name
+        .clone()
+        .unwrap_or_else(|| format!("ord {prefix}").into_bytes());
+    let email = cfg
+        .email
+        .clone()
+        .unwrap_or_else(|| format!("{prefix}@ord.invalid").into_bytes());
+    (name, email)
+}
+
+struct Objects<'a> {
+    repo: &'a Repo,
+    git: &'a Git,
+    cfg: &'a GitConfig,
+    writer: LooseWriter,
+    reader: Option<CatFile>,
+}
+
+impl Objects<'_> {
+    fn read(&mut self, id: &GitId, expected: GitObjectType) -> Result<Option<Vec<u8>>, CliError> {
+        if id.format() != self.cfg.object_format {
+            return Err(CliError::GitData(
+                "object ID does not match Git's object format",
+            ));
+        }
+        let reader = match &mut self.reader {
+            Some(reader) => reader,
+            slot => slot.insert(CatFile::start(self.git)?),
+        };
+        match reader.read(id)? {
+            Some((kind, body)) if kind == expected => Ok(Some(body)),
+            Some(_) => Err(CliError::GitData(
+                "unexpected Git object type during export",
+            )),
+            None => Ok(None),
+        }
+    }
+
+    fn require_foreign(&mut self, entry: &ForeignEntry) -> BuildResult<()> {
+        let mut work = vec![(u64::from(entry.mode), entry.id.clone())];
+        let mut visited = HashSet::new();
+        while let Some((mode, id)) = work.pop() {
+            let kind = match mode & 0o170000 {
+                0o160000 => continue,
+                0o040000 => GitObjectType::Tree,
+                _ => GitObjectType::Blob,
+            };
+            if !visited.insert((kind, id.clone())) {
+                continue;
+            }
+            let Some(body) = self.read(&id, kind)? else {
+                return Err(BuildError::Missing(format!(
+                    "Git object {} for foreign entry {} is missing",
+                    git_hex(&id),
+                    escape(&entry.path)
+                )));
+            };
+            if kind == GitObjectType::Tree {
+                work.extend(
+                    parse_tree(self.cfg.object_format, &body)?
+                        .into_iter()
+                        .map(|entry| (entry.mode, entry.id)),
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+struct ParentDir {
+    sor: Option<ObjectId>,
+    git: GitId,
+}
+
+struct TreeBuilder<'a, 'repo> {
+    objects: &'a mut Objects<'repo>,
+    attrs: &'a Attributes,
+    scratch: &'a mut AttributeScratch,
+    inherited: &'a [ForeignEntry],
+    kept: Vec<ForeignEntry>,
+}
+
+impl TreeBuilder<'_, '_> {
+    fn directory(
+        &mut self,
+        path: &[u8],
+        sor: Option<&ObjectId>,
+        parent: Option<ParentDir>,
+        foreign: &[ForeignEntry],
+    ) -> BuildResult<GitId> {
+        let prefix = join(path, b"");
+        let parent_git = if let Some(parent) = &parent {
+            if let Some(body) = self.objects.read(&parent.git, GitObjectType::Tree)? {
+                if sor == parent.sor.as_ref() && foreign == below(self.inherited, &prefix) {
+                    for entry in foreign {
+                        self.objects.require_foreign(entry)?;
+                    }
+                    self.kept.extend_from_slice(foreign);
+                    return Ok(parent.git.clone());
+                }
+                parse_tree(self.objects.cfg.object_format, &body)?
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+        let parent_git: BTreeMap<_, _> = parent_git
+            .iter()
+            .map(|entry| (entry.name.as_slice(), entry))
+            .collect();
+        let parent_sor = parent
+            .and_then(|parent| parent.sor)
+            .map(|id| load::<Tree>(self.objects.repo, &id))
+            .transpose()?
+            .unwrap_or_default();
+        let tree = sor
+            .map(|id| load::<Tree>(self.objects.repo, id))
+            .transpose()?
+            .unwrap_or_default();
+        let mut entries = Vec::new();
+        for entry in tree.entries() {
+            let child_path = join(path, &entry.name);
+            let had = parent_git.get(entry.name.as_slice()).copied();
+            let id = if entry.kind == EntryKind::Directory {
+                let child_prefix = join(&child_path, b"");
+                self.directory(
+                    &child_path,
+                    Some(&entry.target),
+                    parent_dir(parent_sor.get(&entry.name), had),
+                    below(foreign, &child_prefix),
+                )?
+            } else if let Some(id) = self.leaf(&child_path, entry, had)? {
+                id
+            } else {
+                continue;
+            };
+            entries.push(GitTreeEntry {
+                mode: mode(entry.kind),
+                name: entry.name.clone(),
+                id,
+            });
+        }
+
+        let mut rest = foreign;
+        while let Some(entry) = rest.first() {
+            let relative = entry
+                .path
+                .strip_prefix(prefix.as_slice())
+                .ok_or(CliError::GitData("foreign entry path"))?;
+            let mut parts = relative.splitn(2, |&byte| byte == b'/');
+            let name = parts
+                .next()
+                .filter(|name| !name.is_empty())
+                .ok_or(CliError::GitData("empty foreign entry path component"))?;
+            let child_path = join(path, name);
+            let (width, entry_mode, id) = if parts.next().is_none() {
+                let id = if tree.get(name).is_some() {
+                    None
+                } else {
+                    self.objects.require_foreign(entry)?;
+                    self.kept.push(entry.clone());
+                    Some(entry.id.clone())
+                };
+                (1, u64::from(entry.mode), id)
+            } else {
+                let child_prefix = join(&child_path, b"");
+                let group = below(rest, &child_prefix);
+                let id = if tree.get(name).is_some() {
+                    None
+                } else {
+                    let had = parent_git.get(name).copied();
+                    Some(self.directory(
+                        &child_path,
+                        None,
+                        parent_dir(parent_sor.get(name), had),
+                        group,
+                    )?)
+                };
+                (group.len(), mode(EntryKind::Directory), id)
+            };
+            rest = rest
+                .get(width..)
+                .ok_or(CliError::GitData("foreign entry range"))?;
+            if let Some(id) = id {
+                entries.push(GitTreeEntry {
+                    mode: entry_mode,
+                    name: name.to_vec(),
+                    id,
+                });
+            }
+        }
+        Ok(self
+            .objects
+            .writer
+            .write(GitObjectType::Tree, &tree_body(&entries)?)?)
+    }
+
+    fn leaf(
+        &mut self,
+        path: &[u8],
+        entry: &TreeEntry,
+        parent: Option<&GitTreeEntry>,
+    ) -> BuildResult<Option<GitId>> {
+        let store = self.objects.repo.store();
+        let body = match entry.kind {
+            EntryKind::File | EntryKind::Executable => {
+                let bytes = read_blob_source(store, &entry.target)?;
+                let attrs = self.attrs.for_path(path)?;
+                let parent_blob = match parent {
+                    Some(had)
+                        if convert::needs_parent(&attrs, self.objects.cfg, &bytes)
+                            && matches!(had.mode & 0o170000, 0o100000 | 0o120000) =>
+                    {
+                        self.objects.read(&had.id, GitObjectType::Blob)?
+                    }
+                    _ => None,
+                };
+                match convert::clean(&attrs, self.objects.cfg, &bytes, parent_blob.as_deref())? {
+                    Cleaned::Bytes(bytes) => bytes,
+                    Cleaned::AskGit => {
+                        let id = convert::clean_with_git(
+                            self.objects.git,
+                            self.scratch,
+                            self.attrs,
+                            self.objects.cfg.object_format,
+                            path,
+                            &bytes,
+                        )?;
+                        return Ok(Some(id));
+                    }
+                }
+            }
+            EntryKind::Symlink => read_blob_source(store, &entry.target)?,
+            EntryKind::Conflict => {
+                let conflict = load::<Conflict>(self.objects.repo, &entry.target)?;
+                let Some(bytes) = conflict::render(store, &conflict)? else {
+                    return Ok(None);
+                };
+                bytes
+            }
+            EntryKind::Submodule => {
+                let link = load::<GitLink>(self.objects.repo, &entry.target)?;
+                if link.id.format() != self.objects.cfg.object_format {
+                    return Err(
+                        CliError::GitData("submodule object format does not match Git").into(),
+                    );
+                }
+                return Ok(Some(link.id));
+            }
+            EntryKind::Directory => return Err(CliError::GitData("expected a tree leaf").into()),
+        };
+        Ok(Some(self.objects.writer.write(GitObjectType::Blob, &body)?))
+    }
+}
+
+fn parent_dir(sor: Option<&TreeEntry>, git: Option<&GitTreeEntry>) -> Option<ParentDir> {
+    let git = git.filter(|entry| entry.mode & 0o170000 == mode(EntryKind::Directory))?;
+    Some(ParentDir {
+        sor: sor
+            .filter(|entry| entry.kind == EntryKind::Directory)
+            .map(|entry| entry.target.clone()),
+        git: git.id.clone(),
+    })
+}
+
+fn below<'a>(foreign: &'a [ForeignEntry], prefix: &[u8]) -> &'a [ForeignEntry] {
+    let start = foreign.partition_point(|entry| entry.path.as_slice() < prefix);
+    let tail = foreign.get(start..).unwrap_or_default();
+    let len = tail.partition_point(|entry| entry.path.starts_with(prefix));
+    tail.get(..len).unwrap_or_default()
+}
+
+fn join(path: &[u8], name: &[u8]) -> Vec<u8> {
+    let mut out = path.to_vec();
+    if !out.is_empty() {
+        out.push(b'/');
+    }
+    out.extend_from_slice(name);
+    out
+}
+
+fn mode(kind: EntryKind) -> u64 {
+    match kind {
+        EntryKind::File | EntryKind::Conflict => 0o100644,
+        EntryKind::Executable => 0o100755,
+        EntryKind::Symlink => 0o120000,
+        EntryKind::Directory => 0o040000,
+        EntryKind::Submodule => 0o160000,
+    }
+}
+
+const MAIN_REF: &[u8] = b"refs/heads/main";
+
+fn ref_name(branch: &[u8]) -> Vec<u8> {
+    if let Some(parked) = branch.strip_prefix(b"parked:") {
+        let mut parts = parked.rsplitn(2, |&byte| byte == b':');
+        if let (Some(number), Some(name)) = (parts.next(), parts.next()) {
+            if !name.is_empty() && !number.is_empty() && number.iter().all(u8::is_ascii_digit) {
+                return [b"refs/sor/parked/", name, b"/", number].concat();
+            }
+        }
+    }
+    [b"refs/heads/", branch].concat()
+}
+
+fn planned<'a>(
+    resolved: &'a Resolved,
+    id: &ObjectId,
+) -> Result<&'a Result<GitId, String>, CliError> {
+    resolved
+        .get(id)
+        .ok_or(CliError::GitData("Revision was not planned for export"))
+}
+
+fn view_has_ref_branch(view: &View, name: &[u8]) -> bool {
+    branch_for_ref(name).is_some_and(|branch| view.branch(&branch).is_some())
+}
+
+/// Finds observed refs whose absence from the View is a Repository-side
+/// deletion. A sync boundary normally ends the search, but a ref still present
+/// in the Sync_Point was never physically deleted; for those refs the search
+/// crosses git sync Operations until it finds either the Repository operation
+/// that removed the branch or the operation that created this incarnation.
+fn repository_deletion_intent(
+    repo: &Repo,
+    idx: &OpIndex,
+    mapping: &Mapping,
+    candidates: &BTreeSet<Vec<u8>>,
+) -> Result<BTreeSet<Vec<u8>>, CliError> {
+    if candidates.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let sync_refs: BTreeSet<Vec<u8>> = mapping
+        .sync_point()
+        .map(|sync| sync.refs().iter().map(|(name, _)| name.clone()).collect())
+        .unwrap_or_default();
+    let mut undecided = candidates.clone();
+    let mut deletions = BTreeSet::new();
+    for op in idx.ops().iter().rev() {
+        if undecided.is_empty() {
+            break;
+        }
+        if matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT) {
+            undecided.retain(|name| sync_refs.contains(name));
+            if undecided.is_empty() {
+                break;
+            }
+        }
+        let before_has = if let Some(input) = &op.input_view {
+            let before: View = load(repo, input)?;
+            undecided
+                .iter()
+                .map(|name| (name.clone(), view_has_ref_branch(&before, name)))
+                .collect::<BTreeMap<_, _>>()
+        } else {
+            BTreeMap::new()
+        };
+        let after: View = load(repo, &op.output_view)?;
+        let remaining = undecided.iter().cloned().collect::<Vec<_>>();
+        for name in remaining {
+            let before = before_has.get(&name).copied().unwrap_or(false);
+            let after = view_has_ref_branch(&after, &name);
+            if before && !after {
+                if op.op_type == op_type::GIT_IMPORT {
+                    // A Git-side deletion is not Repository-side deletion
+                    // intent. Keep looking through it: if Git later recreated
+                    // the ref, that creation will end the search instead.
+                } else {
+                    deletions.insert(name.clone());
+                    undecided.remove(&name);
+                }
+            } else if !before && after {
+                undecided.remove(&name);
+            }
+        }
+    }
+    Ok(deletions)
+}
+
+fn plan_refs(
+    repo: &Repo,
+    idx: &OpIndex,
+    mapping: &Mapping,
+    view: &View,
+    head_parent: Option<&ObjectId>,
+    resolved: &Resolved,
+    report: &mut ExportReport,
+) -> Result<(), CliError> {
+    let mut branches = BTreeMap::new();
+    for (branch, revision) in view.branches() {
+        let name = ref_name(branch);
+        let target = match planned(resolved, revision)? {
+            Ok(git) => Some(git.clone()),
+            Err(reason) => {
+                warn_unchanged(report, &name, reason);
+                None
+            }
+        };
+        branches.insert(name, target);
+    }
+    let mut candidates: BTreeSet<_> = report
+        .observed
+        .refs
+        .keys()
+        .filter(|name| !branches.contains_key(*name))
+        .cloned()
+        .collect();
+    let mut updates = Vec::new();
+    for (name, target) in &branches {
+        if let Some(git) = target {
+            let old = report.observed.refs.get(name).cloned();
+            if old.as_ref() != Some(git) {
+                updates.push(RefUpdate {
+                    name: name.clone(),
+                    old,
+                    new: Some(git.clone()),
+                });
+            }
+        }
+    }
+    for name in repository_deletion_intent(repo, idx, mapping, &candidates)? {
+        if candidates.remove(&name) {
+            let old = report.observed.refs.get(&name).cloned();
+            updates.push(RefUpdate {
+                name,
+                old,
+                new: None,
+            });
+        }
+    }
+    updates.sort_by(|left, right| left.name.cmp(&right.name));
+    report.updates = updates;
+    let (target, head_commit) = match head_parent {
+        None => (Some(HeadState::Unborn(MAIN_REF.to_vec())), None),
+        Some(revision) => match planned(resolved, revision)? {
+            Ok(git) => (
+                Some(target_head(mapping, &branches, git)),
+                Some(git.clone()),
+            ),
+            Err(reason) => {
+                warn_unchanged(report, b"HEAD", reason);
+                (None, None)
+            }
+        },
+    };
+    report.head_commit = head_commit;
+    report.head = target.filter(|head| *head != report.observed.head);
+    Ok(())
+}
+
+/// Rehydrates missing Git commits named in `commit_records` (parents first)
+/// from their stored `GitCommitRecord`s and Sor `Change`s, verifying each
+/// rebuilt tree and commit ID against the record. Returns warnings for any
+/// commit that could not be rebuilt because an external dependency is missing.
+pub(crate) fn rehydrate_commits(
+    repo: &Repo,
+    git: &Git,
+    cfg: &GitConfig,
+    commit_records: &[ObjectId],
+) -> Result<Vec<String>, CliError> {
+    let mut warnings = Vec::new();
+    if commit_records.is_empty() {
+        return Ok(warnings);
+    }
+    let mut objects = Objects {
+        repo,
+        git,
+        cfg,
+        writer: LooseWriter::new(git.git_dir().join("objects"), cfg.object_format),
+        reader: None,
+    };
+    for record_id in commit_records {
+        let record: GitCommitRecord = load(repo, record_id)?;
+        if objects.read(&record.id, GitObjectType::Commit)?.is_some() {
+            continue;
+        }
+        let parsed =
+            parse_commit_body(record.id.format(), &record.body).map_err(KernelError::from)?;
+        let expected_id = git_object_id(cfg.object_format, GitObjectType::Commit, &record.body);
+        if expected_id != record.id {
+            return Err(CliError::GitData(
+                "planned Git commit record ID does not match its body",
+            ));
+        }
+        let mut missing_parent = None;
+        for parent in &parsed.parents {
+            if objects.read(parent, GitObjectType::Commit)?.is_none() {
+                missing_parent = Some(parent.clone());
+                break;
+            }
+        }
+        if let Some(parent) = missing_parent {
+            warnings.push(format!(
+                "could not rebuild pruned Git commit {}: parent commit {} is missing from Git",
+                git_hex(&record.id),
+                git_hex(&parent)
+            ));
+            continue;
+        }
+        let change: Change = match load(repo, &record.revision) {
+            Ok(change) => change,
+            Err(CliError::Kernel(KernelError::NotFound(id))) => {
+                warnings.push(format!(
+                    "could not rebuild pruned Git commit {}: ord object {} is missing",
+                    git_hex(&record.id),
+                    hex::encode(id.digest())
+                ));
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
+        let attrs = Attributes::from_tree(repo, &change.tree, cfg)?;
+        let mut scratch = AttributeScratch::new(repo, cfg);
+        let built = {
+            let mut trees = TreeBuilder {
+                objects: &mut objects,
+                attrs: &attrs,
+                scratch: &mut scratch,
+                inherited: &[],
+                kept: Vec::new(),
+            };
+            trees.directory(b"", Some(&change.tree), None, record.foreign_entries())
+        };
+        match built {
+            Ok(rebuilt_tree) => {
+                if rebuilt_tree != parsed.tree {
+                    warnings.push(format!(
+                        "could not rebuild pruned Git commit {}: rebuilt tree {} did not match planned tree {}",
+                        git_hex(&record.id),
+                        git_hex(&rebuilt_tree),
+                        git_hex(&parsed.tree)
+                    ));
+                    continue;
+                }
+                objects.writer.write(GitObjectType::Commit, &record.body)?;
+                // Reset cat-file so subsequent parent/target checks see the
+                // newly written loose commit immediately.
+                objects.reader = None;
+            }
+            Err(BuildError::Missing(reason)) => {
+                warnings.push(format!(
+                    "could not rebuild pruned Git commit {}: {reason}",
+                    git_hex(&record.id)
+                ));
+            }
+            Err(BuildError::Cli(err)) => return Err(err),
+        }
+    }
+    objects.writer.flush()?;
+    Ok(warnings)
+}
+
+fn target_head(
+    mapping: &Mapping,
+    branches: &BTreeMap<Vec<u8>, Option<GitId>>,
+    git: &GitId,
+) -> HeadState {
+    let points_to_head = |name: &[u8]| branches.get(name).and_then(Option::as_ref) == Some(git);
+    if let Some(HeadState::Attached(name)) = mapping.sync_point().map(|sync| &sync.head) {
+        if points_to_head(name) {
+            return HeadState::Attached(name.clone());
+        }
+    }
+    if points_to_head(MAIN_REF) {
+        HeadState::Attached(MAIN_REF.to_vec())
+    } else {
+        HeadState::Detached(git.clone())
+    }
+}
+
+fn warn_unchanged(report: &mut ExportReport, name: &[u8], reason: &str) {
+    report.warnings.push(format!(
+        "left {} unchanged: {reason}; restore the missing objects, then run 'ord git sync'",
+        escape(name)
+    ));
+}
+
+#[cfg(test)]
+mod tests {
+    mod export {
+        use std::fs;
+        use std::sync::MutexGuard;
+
+        use pqvcs_kernel::chunk::{store_file, ChunkerParams};
+        use pqvcs_kernel::git::{GitSyncRecord, ObjectFormat};
+        use pqvcs_kernel::history::{ChangeId, ConflictOrigin, ConflictSide};
+
+        use super::super::*;
+        use crate::git::binary::test_support::{isolate_git_env, lock_env, real_git, EnvGuard};
+        use crate::git::mapping;
+        use crate::ops::record;
+        use crate::ops::test_support::{fixture, init, Fixture};
+
+        const FORMAT: ObjectFormat = ObjectFormat::Sha1;
+
+        struct Scratch {
+            fixture: Fixture,
+            git: Git,
+            _env: EnvGuard,
+            _env_lock: MutexGuard<'static, ()>,
+        }
+
+        impl Scratch {
+            fn new() -> Self {
+                let env_lock = lock_env();
+                let mut env = EnvGuard::new();
+                let mut fixture = fixture();
+                let home = fixture.repo.dir().join("test-home");
+                fs::create_dir(&home).unwrap();
+                isolate_git_env(&mut env, &home);
+                env.remove("ORD_GIT");
+                init(&mut fixture);
+                let root = fixture.repo.root();
+                let out = real_git(root, &["init", "--template=", "-qb", "main"]);
+                assert!(out.status.success(), "git init: {out:?}");
+                let git = Git::find(root).unwrap();
+                let scratch = Self {
+                    fixture,
+                    git,
+                    _env: env,
+                    _env_lock: env_lock,
+                };
+                scratch.git(&["config", "user.name", "Export Test"]);
+                scratch.git(&["config", "user.email", "export@ord.invalid"]);
+                scratch.git(&["config", "core.autocrlf", "false"]);
+                scratch.git(&["config", "core.filemode", "false"]);
+                scratch
+            }
+
+            fn git(&self, args: &[&str]) -> Vec<u8> {
+                let out = real_git(self.fixture.repo.root(), args);
+                assert!(out.status.success(), "git {args:?}: {out:?}");
+                out.stdout
+            }
+
+            fn writer(&self) -> LooseWriter {
+                LooseWriter::new(self.git.git_dir().join("objects"), FORMAT)
+            }
+
+            fn remove_object(&self, git: &GitId) {
+                let hex = git_hex(git);
+                let (dir, name) = hex.split_at(2);
+                fs::remove_file(self.git.git_dir().join("objects").join(dir).join(name)).unwrap();
+            }
+
+            fn plan(&mut self) -> ExportReport {
+                let f = &mut self.fixture;
+                let mapping = mapping::load(&f.repo, &f.idx).unwrap();
+                let len = f.idx.ops().len();
+                let report = export(&f.repo, &mut f.idx, &f.device, &mapping, &self.git).unwrap();
+                assert_eq!(
+                    f.idx.ops().len(),
+                    len,
+                    "object export recorded an Operation"
+                );
+                report
+            }
+
+            fn record_sync(&mut self, kind: u64, view: &View, sync: &GitSyncRecord) {
+                let f = &mut self.fixture;
+                let sync = store(&f.repo, sync).unwrap();
+                record(&f.repo, &mut f.idx, &f.device, kind, view, &[sync], None).unwrap();
+            }
+
+            fn revision(&self, tag: u8, tree: &ObjectId, parents: &[ObjectId]) -> ObjectId {
+                store(
+                    &self.fixture.repo,
+                    &Change {
+                        id: ChangeId([tag; 16]),
+                        parents: parents.to_vec(),
+                        predecessors: vec![],
+                        tree: tree.clone(),
+                        description: format!("revision {tag}\n").into_bytes(),
+                        time: 1_700_000_000_987,
+                    },
+                )
+                .unwrap()
+            }
+
+            fn save(&mut self, tip: &ObjectId, branches: &[(&[u8], &ObjectId)]) -> View {
+                let empty = store(&self.fixture.repo, &Tree::empty()).unwrap();
+                let wc = self.revision(99, &empty, std::slice::from_ref(tip));
+                let branches = branches
+                    .iter()
+                    .map(|(name, id)| (name.to_vec(), (*id).clone()))
+                    .collect();
+                let view = View::new(wc.clone(), branches).unwrap();
+                let f = &mut self.fixture;
+                record(
+                    &f.repo,
+                    &mut f.idx,
+                    &f.device,
+                    op_type::SAVE,
+                    &view,
+                    &[tip.clone(), wc],
+                    None,
+                )
+                .unwrap();
+                view
+            }
+
+            fn remember_export(&mut self, view: &View, report: &ExportReport) {
+                let mut refs = Vec::new();
+                for update in &report.updates {
+                    let git = update.new.as_ref().unwrap();
+                    let name = std::str::from_utf8(&update.name).unwrap();
+                    self.git(&["update-ref", name, &git_hex(git)]);
+                    refs.push((update.name.clone(), git.clone()));
+                }
+                let sync = GitSyncRecord::new(
+                    FORMAT,
+                    report.head.clone().unwrap(),
+                    refs,
+                    report
+                        .commits
+                        .iter()
+                        .map(|item| item.record.clone())
+                        .collect(),
+                    vec![],
+                )
+                .unwrap();
+                self.record_sync(op_type::GIT_EXPORT, view, &sync);
+            }
+
+            fn record_of(&self, commit: &ExportedCommit) -> GitCommitRecord {
+                load(&self.fixture.repo, &commit.record).unwrap()
+            }
+
+            fn tree_of(&self, id: &GitId) -> Vec<GitTreeEntry> {
+                let mut reader = CatFile::start(&self.git).unwrap();
+                let (kind, body) = reader.read(id).unwrap().unwrap();
+                assert_eq!(kind, GitObjectType::Tree);
+                parse_tree(FORMAT, &body).unwrap()
+            }
+
+            fn raw(&self, kind: &str, id: &GitId) -> Vec<u8> {
+                self.git(&["cat-file", kind, &git_hex(id)])
+            }
+        }
+
+        fn entry(name: &[u8], kind: EntryKind, target: ObjectId) -> TreeEntry {
+            TreeEntry {
+                name: name.to_vec(),
+                kind,
+                target,
+            }
+        }
+
+        fn blob(repo: &Repo, bytes: &[u8]) -> ObjectId {
+            store_file(
+                repo.store(),
+                repo.config().hash,
+                bytes,
+                &ChunkerParams::default(),
+            )
+            .unwrap()
+        }
+
+        fn tree(repo: &Repo, entries: Vec<TreeEntry>) -> ObjectId {
+            store(repo, &Tree::new(entries).unwrap()).unwrap()
+        }
+
+        fn get<'a>(entries: &'a [GitTreeEntry], name: &[u8]) -> &'a GitTreeEntry {
+            entries.iter().find(|entry| entry.name == name).unwrap()
+        }
+
+        #[test]
+        fn writes_parent_first_with_git_modes_and_reuses_unchanged_directory() {
+            let mut scratch = Scratch::new();
+            let repo = &scratch.fixture.repo;
+            let raw = blob(repo, b"raw\r\n");
+            let subdir = tree(repo, vec![entry(b"raw", EntryKind::File, raw)]);
+            let parent_tree = tree(
+                repo,
+                vec![entry(b"dir", EntryKind::Directory, subdir.clone())],
+            );
+            let parent = scratch.revision(1, &parent_tree, &[]);
+            let second_parent = scratch.revision(2, &parent_tree, &[]);
+            let conflict = store(
+                repo,
+                &Conflict {
+                    origin: ConflictOrigin::UndoRun,
+                    current: ConflictSide::entry(EntryKind::File, blob(repo, b"mine\r\n")),
+                    base: ConflictSide::entry(EntryKind::File, blob(repo, b"base\n")),
+                    other: ConflictSide::absent(),
+                },
+            )
+            .unwrap();
+            let link = GitId::new(FORMAT, &[7; 20]).unwrap();
+            let module = store(repo, &GitLink { id: link.clone() }).unwrap();
+            let tip_tree = tree(
+                repo,
+                vec![
+                    entry(b"dir", EntryKind::Directory, subdir),
+                    entry(b".gitattributes", EntryKind::File, blob(repo, b"* text\n")),
+                    entry(b"regular", EntryKind::File, blob(repo, b"one\r\ntwo\r\n")),
+                    entry(
+                        b"executable",
+                        EntryKind::Executable,
+                        blob(repo, b"#!script\r\n"),
+                    ),
+                    entry(b"link", EntryKind::Symlink, blob(repo, b"regular")),
+                    entry(b"conflicted", EntryKind::Conflict, conflict),
+                    entry(b"module", EntryKind::Submodule, module),
+                ],
+            );
+            let tip = scratch.revision(3, &tip_tree, &[parent.clone(), second_parent.clone()]);
+            scratch.save(&tip, &[(b"main", &tip)]);
+            let report = scratch.plan();
+            assert!(report.warnings.is_empty());
+            assert!(report.observed.refs.is_empty());
+            assert_eq!(report.observed.head, HeadState::Unborn(MAIN_REF.to_vec()));
+            assert_eq!(report.head, Some(HeadState::Attached(MAIN_REF.to_vec())));
+            assert!(!scratch.git.git_dir().join("index").exists());
+            assert_eq!(scratch.git(&["symbolic-ref", "HEAD"]), b"refs/heads/main\n");
+            assert!(scratch.git(&["for-each-ref"]).is_empty());
+            assert_eq!(
+                report
+                    .commits
+                    .iter()
+                    .map(|item| &item.revision)
+                    .collect::<Vec<_>>(),
+                vec![&parent, &second_parent, &tip]
+            );
+            let parent_record = scratch.record_of(&report.commits[0]);
+            let parent_body = parse_commit_body(FORMAT, &parent_record.body).unwrap();
+            let tip_record = scratch.record_of(&report.commits[2]);
+            let body = parse_commit_body(FORMAT, &tip_record.body).unwrap();
+            assert_eq!(tip_record.origin, Origin::Exported);
+            assert_eq!(
+                body.parents,
+                vec![report.commits[0].git.clone(), report.commits[1].git.clone()]
+            );
+            assert_eq!(
+                body.author,
+                b"Export Test <export@ord.invalid> 1700000000 +0000"
+            );
+            assert_eq!(body.committer, body.author);
+            assert_eq!(body.sor_change, Some(ChangeId([3; 16])));
+            assert_eq!(body.message, b"revision 3\n");
+            let expected = [
+                (b"regular".as_slice(), 0o100644, b"one\ntwo\n".as_slice()),
+                (b"executable", 0o100755, b"#!script\n"),
+                (b"link", 0o120000, b"regular"),
+                (b"conflicted", 0o100644, b"<<<<<<< current\nmine\r\n||||||| after agent run\nbase\n=======\n>>>>>>> before agent run\n"),
+            ];
+            let entries = scratch.tree_of(&body.tree);
+            for (name, mode, bytes) in expected {
+                let entry = get(&entries, name);
+                assert_eq!(entry.mode, mode);
+                assert_eq!(scratch.raw("blob", &entry.id), bytes);
+            }
+            let directory = get(&entries, b"dir");
+            assert_eq!(directory.mode, 0o040000);
+            assert_eq!(
+                directory.id,
+                get(&scratch.tree_of(&parent_body.tree), b"dir").id
+            );
+            let nested = scratch.tree_of(&directory.id);
+            assert_eq!(scratch.raw("blob", &get(&nested, b"raw").id), b"raw\r\n");
+            let module = get(&entries, b"module");
+            assert_eq!((module.mode, &module.id), (0o160000, &link));
+            assert_eq!(scratch.raw("commit", &tip_record.id), tip_record.body);
+            let all = scratch.git(&[
+                "cat-file",
+                "--batch-all-objects",
+                "--batch-check=%(objectname)",
+            ]);
+            for id in std::str::from_utf8(&all).unwrap().lines() {
+                scratch.git(&["cat-file", "-p", id]);
+            }
+            scratch.git(&["update-ref", "refs/heads/main", &git_hex(&tip_record.id)]);
+            assert!(scratch.git(&["fsck", "--strict"]).is_empty());
+        }
+
+        #[test]
+        fn restores_a_pruned_commit_then_rewrites_it_when_clean_changes_the_tree() {
+            let mut scratch = Scratch::new();
+            let repo = &scratch.fixture.repo;
+            let root = tree(
+                repo,
+                vec![entry(b"file", EntryKind::File, blob(repo, b"raw\r\n"))],
+            );
+            let tip = scratch.revision(1, &root, &[]);
+            let view = scratch.save(&tip, &[(b"main", &tip)]);
+            let first = scratch.plan();
+            scratch.remember_export(&view, &first);
+            let old = scratch.record_of(&first.commits[0]);
+            let parsed = parse_commit_body(FORMAT, &old.body).unwrap();
+            let empty = scratch.plan();
+            assert!(
+                empty.commits.is_empty() && empty.updates.is_empty() && empty.warnings.is_empty()
+            );
+            assert!(empty.head.is_none());
+
+            scratch.remove_object(&old.id);
+            scratch.remove_object(&get(&scratch.tree_of(&parsed.tree), b"file").id);
+            scratch.remove_object(&parsed.tree);
+            let restored = scratch.plan();
+            assert_eq!(restored.commits.len(), 1);
+            assert_eq!(restored.commits[0].revision, tip);
+            assert_eq!(scratch.record_of(&restored.commits[0]), old);
+            assert_eq!(scratch.raw("commit", &old.id), old.body);
+            assert!(restored.updates.is_empty() && restored.head.is_none());
+            assert!(scratch.git(&["fsck", "--strict"]).is_empty());
+
+            scratch.remove_object(&old.id);
+            scratch.git(&["config", "core.autocrlf", "true"]);
+            scratch.git(&["config", "user.name", "Not the original author"]);
+            let rebuilt = scratch.plan();
+            assert_eq!(rebuilt.commits.len(), 1);
+            let new = scratch.record_of(&rebuilt.commits[0]);
+            assert_ne!(new.id, old.id);
+            let new_body = parse_commit_body(FORMAT, &new.body).unwrap();
+            assert_eq!(new_body.author, parsed.author);
+            assert_eq!(new_body.committer, parsed.committer);
+            assert_eq!(new_body.sor_change, parsed.sor_change);
+            assert_eq!(new_body.message, parsed.message);
+            assert_eq!(
+                scratch.raw("blob", &get(&scratch.tree_of(&new_body.tree), b"file").id),
+                b"raw\n"
+            );
+            assert_eq!(rebuilt.updates[0].old.as_ref(), Some(&old.id));
+            assert_eq!(rebuilt.updates[0].new.as_ref(), Some(&new.id));
+        }
+
+        #[test]
+        fn foreign_entries_survive_until_shadowed_and_missing_ones_block_dependent_refs() {
+            let mut scratch = Scratch::new();
+            let old_wc = init_view(&scratch);
+            let empty = store(&scratch.fixture.repo, &Tree::empty()).unwrap();
+            let parent = scratch.revision(1, &empty, &[]);
+            let writer = scratch.writer();
+            let payload = writer
+                .write(GitObjectType::Blob, b"hidden content\n")
+                .unwrap();
+            let dir = writer
+                .write(
+                    GitObjectType::Tree,
+                    &tree_body(&[GitTreeEntry {
+                        mode: 0o100644,
+                        name: b"keep".to_vec(),
+                        id: payload.clone(),
+                    }])
+                    .unwrap(),
+                )
+                .unwrap();
+            let root = writer
+                .write(
+                    GitObjectType::Tree,
+                    &tree_body(&[GitTreeEntry {
+                        mode: 0o040000,
+                        name: b"foreign".to_vec(),
+                        id: dir.clone(),
+                    }])
+                    .unwrap(),
+                )
+                .unwrap();
+            let foreign = ForeignEntry {
+                path: b"foreign/keep".to_vec(),
+                mode: 0o100644,
+                id: payload.clone(),
+            };
+            observe(
+                &mut scratch,
+                &old_wc,
+                &parent,
+                root,
+                vec![],
+                vec![foreign.clone()],
+            );
+            let tip = scratch.revision(2, &empty, std::slice::from_ref(&parent));
+            let repo = &scratch.fixture.repo;
+            let replacement = tree(
+                repo,
+                vec![entry(
+                    b"foreign",
+                    EntryKind::File,
+                    blob(repo, b"replacement"),
+                )],
+            );
+            let child = scratch.revision(3, &replacement, std::slice::from_ref(&tip));
+            let independent = scratch.revision(4, &empty, &[]);
+            scratch.save(
+                &child,
+                &[(b"main", &child), (b"parked:other/topic:2", &independent)],
+            );
+            let report = scratch.plan();
+            assert_eq!(report.commits.len(), 3);
+            let inherited = scratch.record_of(&report.commits[0]);
+            assert_eq!(inherited.foreign_entries(), std::slice::from_ref(&foreign));
+            let body = parse_commit_body(FORMAT, &inherited.body).unwrap();
+            assert_eq!(get(&scratch.tree_of(&body.tree), b"foreign").id, dir);
+            assert!(scratch
+                .record_of(&report.commits[1])
+                .foreign_entries()
+                .is_empty());
+
+            scratch.remove_object(&payload);
+            let blocked = scratch.plan();
+            assert_eq!(blocked.commits.len(), 1);
+            assert_eq!(blocked.commits[0].revision, independent);
+            assert!(blocked.head.is_none());
+            assert_eq!(blocked.updates.len(), 1);
+            assert_eq!(blocked.updates[0].name, b"refs/sor/parked/other/topic/2");
+            assert!(blocked
+                .warnings
+                .iter()
+                .any(|msg| msg.contains("refs/heads/main") && msg.contains("foreign/keep")));
+        }
+
+        fn init_view(scratch: &Scratch) -> View {
+            let f = &scratch.fixture;
+            load(&f.repo, f.idx.current_view().unwrap()).unwrap()
+        }
+
+        fn observe(
+            scratch: &mut Scratch,
+            view: &View,
+            revision: &ObjectId,
+            tree: GitId,
+            parents: Vec<GitId>,
+            foreign: Vec<ForeignEntry>,
+        ) -> GitId {
+            let body = commit_body(&NewCommit {
+                tree,
+                parents,
+                name: b"Original".to_vec(),
+                email: b"original@ord.invalid".to_vec(),
+                time_ms: 1000,
+                change_id: ChangeId([1; 16]),
+                message: b"observed\n".to_vec(),
+            })
+            .unwrap();
+            let git = scratch
+                .writer()
+                .write(GitObjectType::Commit, &body)
+                .unwrap();
+            let record = GitCommitRecord::new(
+                git.clone(),
+                body,
+                revision.clone(),
+                Origin::Observed,
+                foreign,
+            )
+            .unwrap();
+            let record = store(&scratch.fixture.repo, &record).unwrap();
+            let sync = GitSyncRecord::new(
+                FORMAT,
+                HeadState::Unborn(MAIN_REF.to_vec()),
+                vec![],
+                vec![record],
+                vec![revision.clone()],
+            )
+            .unwrap();
+            scratch.record_sync(op_type::GIT_IMPORT, view, &sync);
+            git
+        }
+
+        #[test]
+        fn missing_boundary_commit_leaves_ref_at_observed_value() {
+            let mut scratch = Scratch::new();
+            let empty = store(&scratch.fixture.repo, &Tree::empty()).unwrap();
+            let revision = scratch.revision(1, &empty, &[]);
+            let root = scratch.writer().write(GitObjectType::Tree, b"").unwrap();
+            let boundary = GitId::new(FORMAT, &[9; 20]).unwrap();
+            let view = init_view(&scratch);
+            let old = observe(
+                &mut scratch,
+                &view,
+                &revision,
+                root,
+                vec![boundary.clone()],
+                vec![],
+            );
+            scratch.save(&revision, &[(b"main", &revision)]);
+            fs::write(
+                scratch.git.git_dir().join("refs/heads/main"),
+                format!("{}\n", git_hex(&old)),
+            )
+            .unwrap();
+            scratch.remove_object(&old);
+            let report = scratch.plan();
+            assert!(
+                report.commits.is_empty() && report.updates.is_empty() && report.head.is_none()
+            );
+            assert_eq!(report.observed.refs.get(MAIN_REF), Some(&old));
+            assert!(report
+                .warnings
+                .iter()
+                .any(|msg| msg.contains("boundary commit") && msg.contains(&git_hex(&boundary))));
+        }
+
+        #[test]
+        fn plans_only_explicit_ref_deletions_and_prefers_the_sync_head() {
+            let mut scratch = Scratch::new();
+            let empty = store(&scratch.fixture.repo, &Tree::empty()).unwrap();
+            let tip = scratch.revision(1, &empty, &[]);
+            let view = scratch.save(&tip, &[(b"main", &tip), (b"topic", &tip), (b"gone", &tip)]);
+            let mut first = scratch.plan();
+            first.head = Some(HeadState::Attached(b"refs/heads/topic".to_vec()));
+            scratch.remember_export(&view, &first);
+            let git = &first.commits[0].git;
+            scratch.git(&["update-ref", "refs/heads/git-only", &git_hex(git)]);
+            scratch.save(&tip, &[(b"main", &tip), (b"topic", &tip)]);
+            let planned = scratch.plan();
+            assert!(planned.commits.is_empty());
+            assert_eq!(
+                planned.head,
+                Some(HeadState::Attached(b"refs/heads/topic".to_vec()))
+            );
+            assert_eq!(planned.updates.len(), 1);
+            assert_eq!(planned.updates[0].name, b"refs/heads/gone");
+            assert_eq!(planned.updates[0].old.as_ref(), Some(git));
+            assert_eq!(planned.updates[0].new, None);
+        }
+
+        #[test]
+        fn catch_up_export_converts_each_revision_under_its_own_attributes() {
+            let mut scratch = Scratch::new();
+            let root = scratch.fixture.repo.root().to_owned();
+            let sor_dir = scratch.fixture.repo.dir().to_owned();
+            let utf16: Vec<u8> = "hi\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
+            // The checkout holds the later save's rules, plus a deeper file that
+            // turns the encoding off, in the work tree and the index.
+            fs::write(root.join(".gitattributes"), b"").unwrap();
+            fs::create_dir(root.join("sub")).unwrap();
+            fs::write(
+                root.join("sub/.gitattributes"),
+                b"*.txt -working-tree-encoding\n",
+            )
+            .unwrap();
+            scratch.git(&["add", ".gitattributes", "sub/.gitattributes"]);
+            fs::create_dir(scratch.git.git_dir().join("info")).unwrap();
+            fs::write(
+                scratch.git.git_dir().join("info/attributes"),
+                b"*.dat working-tree-encoding=UTF-16LE\n",
+            )
+            .unwrap();
+            fs::write(
+                sor_dir.join("global-attributes"),
+                b"*.glob working-tree-encoding=UTF-16LE\n",
+            )
+            .unwrap();
+            let relative = sor_dir
+                .strip_prefix(&root)
+                .unwrap()
+                .join("global-attributes");
+            scratch.git(&["config", "core.attributesFile", relative.to_str().unwrap()]);
+
+            let repo = &scratch.fixture.repo;
+            let encoded = blob(repo, &utf16);
+            let sub = tree(
+                repo,
+                vec![entry(b"b.txt", EntryKind::File, encoded.clone())],
+            );
+            let rules = b"*.txt working-tree-encoding=UTF-16LE\n";
+            let first_tree = tree(
+                repo,
+                vec![
+                    entry(b".gitattributes", EntryKind::File, blob(repo, rules)),
+                    entry(b"a.dat", EntryKind::File, encoded.clone()),
+                    entry(b"a.glob", EntryKind::File, encoded.clone()),
+                    entry(b"notes.txt", EntryKind::File, encoded.clone()),
+                    entry(b"sub", EntryKind::Directory, sub),
+                ],
+            );
+            let second_tree = tree(
+                repo,
+                vec![
+                    entry(b".gitattributes", EntryKind::File, blob(repo, b"")),
+                    entry(b"notes.txt", EntryKind::File, encoded),
+                ],
+            );
+            let first = scratch.revision(1, &first_tree, &[]);
+            let second = scratch.revision(2, &second_tree, std::slice::from_ref(&first));
+            scratch.save(&second, &[(b"main", &second)]);
+            let report = scratch.plan();
+            assert!(report.warnings.is_empty());
+            assert_eq!(report.commits.len(), 2);
+            assert_eq!(report.commits[0].revision, first);
+
+            let tree_of = |commit: &ExportedCommit| {
+                let record = scratch.record_of(commit);
+                let tree = parse_commit_body(FORMAT, &record.body).unwrap().tree;
+                scratch.tree_of(&tree)
+            };
+            let entries = tree_of(&report.commits[0]);
+            for name in [b"notes.txt".as_slice(), b"a.dat", b"a.glob"] {
+                assert_eq!(scratch.raw("blob", &get(&entries, name).id), b"hi\n");
+            }
+            let nested = scratch.tree_of(&get(&entries, b"sub").id);
+            assert_eq!(scratch.raw("blob", &get(&nested, b"b.txt").id), b"hi\n");
+            let entries = tree_of(&report.commits[1]);
+            assert_eq!(scratch.raw("blob", &get(&entries, b"notes.txt").id), utf16);
+            assert!(!sor_dir.join("git/attributes").exists());
+            assert_eq!(
+                scratch.git(&["ls-files"]),
+                b".gitattributes\nsub/.gitattributes\n"
+            );
+        }
+
+        #[test]
+        fn delegated_clean_filters_run_from_the_checkout() {
+            let mut scratch = Scratch::new();
+            let root = scratch.fixture.repo.root().to_owned();
+            fs::create_dir(root.join("tools")).unwrap();
+            fs::write(root.join("tools/upper.sh"), b"tr a-z A-Z\n").unwrap();
+            scratch.git(&["config", "filter.upper.clean", "sh tools/upper.sh"]);
+            scratch.git(&["config", "filter.upper.required", "true"]);
+            scratch.git(&["config", "--add", "filter.off.clean", "sh tools/upper.sh"]);
+            scratch.git(&["config", "--add", "filter.off.clean", ""]);
+            let repo = &scratch.fixture.repo;
+            let rules = blob(repo, b"*.up filter=upper\n*.off filter=off\n");
+            let text = blob(repo, b"hi\n");
+            let root_tree = tree(
+                repo,
+                vec![
+                    entry(b".gitattributes", EntryKind::File, rules),
+                    entry(b"a.off", EntryKind::File, text.clone()),
+                    entry(b"a.up", EntryKind::File, text),
+                ],
+            );
+            let revision = scratch.revision(1, &root_tree, &[]);
+            scratch.save(&revision, &[(b"main", &revision)]);
+            let report = scratch.plan();
+            assert!(report.warnings.is_empty());
+            let record = scratch.record_of(&report.commits[0]);
+            let tree = parse_commit_body(FORMAT, &record.body).unwrap().tree;
+            let entries = scratch.tree_of(&tree);
+            assert_eq!(scratch.raw("blob", &get(&entries, b"a.up").id), b"HI\n");
+            assert_eq!(scratch.raw("blob", &get(&entries, b"a.off").id), b"hi\n");
+        }
+    }
+}

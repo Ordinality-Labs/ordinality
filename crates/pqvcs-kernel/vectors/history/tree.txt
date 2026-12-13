@@ -1,0 +1,53 @@
+# Golden vectors for Tree objects (pqvcs/tree/v1). Part of the open file-format spec.
+# Fields after the domain tag: entries, a list of (name bytes, kind u64, target Object_ID), strictly
+# ascending by name bytes. Kinds: 1 file, 2 executable file, 3 symlink, 4 directory, 5 conflict.
+# Each entry is four keys: entry_name, entry_kind, entry_alg and entry_digest.
+# Format: `key = lowercasehex`; each case starts with tcId. Text fields are their ASCII bytes.
+# Integers are 8-byte big-endian. Repeated keys are list items in order. An Object_ID is two keys,
+# <name>_alg (the algorithm name) and <name>_digest (the raw digest); both are empty when it is absent.
+# `encoding` is the canonical bytes; `sha384` and `sha512` are its Object_ID digests.
+# Expected bytes come from the reference encoder in tests/reference/history.rs, not from production code.
+
+tcId = empty
+# The empty Tree.
+encoding = 70717663732f747265652f76310000000000
+sha384 = fd36e28dc44bc1c5e2a2b2704b5b973f10c736142b8f871a0911538cfba6687d6e8a4b6601f8bc8b42b62ee86f9cb619
+sha512 = 39048a6b9604c64ac80e987d5ce3ebfd0a6cf83ca2377c33e38a1fbde062928ef31d3430025c53431d076bf3671c1398353de41bb9be86a83edddb0967ca9874
+
+tcId = every-kind
+# One entry of every kind. conflicted.txt points at conflict.txt's all-sides case,
+# docs at the empty Tree, link and run.sh at blobs. secret.bin points at an object of a kind this
+# version doesn't define (an illustrative pqvcs/sealed/v1 object): a Tree accepts any target (E11).
+entry_name = 636f6e666c69637465642e747874
+entry_kind = 0000000000000005
+entry_alg = 736861333834
+entry_digest = 899c9f7fe03425c88ad825103595049c20586cca499d8c10bcd9fbbec3671a5cd6098cf23eee6e8249529cc5938b25c6
+entry_name = 646f6373
+entry_kind = 0000000000000004
+entry_alg = 736861333834
+entry_digest = fd36e28dc44bc1c5e2a2b2704b5b973f10c736142b8f871a0911538cfba6687d6e8a4b6601f8bc8b42b62ee86f9cb619
+entry_name = 6c696e6b
+entry_kind = 0000000000000003
+entry_alg = 736861333834
+entry_digest = e2efee5c1a71d25dac43569f57541235a9a5103f1f60f582252c5d3a8ff3f65c8d9eadbe47c0746a57d21f2658a157fa
+entry_name = 72756e2e7368
+entry_kind = 0000000000000002
+entry_alg = 736861333834
+entry_digest = b972e3c112e518805dfd00f6a421046c3f278e9ac311476c12624df9a0b646e5ee558d6da3cbd9636cecb701a390b7ff
+entry_name = 7365637265742e62696e
+entry_kind = 0000000000000001
+entry_alg = 736861333834
+entry_digest = 2ec025173948d6843e233f8fcd858a43801c006a0bff04288e118a9b5ff339343997747cbb45db605483b810839527ad
+encoding = 70717663732f747265652f763100000000050000000e636f6e666c69637465642e74787400000000000000050000000673686133383400000030899c9f7fe03425c88ad825103595049c20586cca499d8c10bcd9fbbec3671a5cd6098cf23eee6e8249529cc5938b25c600000004646f637300000000000000040000000673686133383400000030fd36e28dc44bc1c5e2a2b2704b5b973f10c736142b8f871a0911538cfba6687d6e8a4b6601f8bc8b42b62ee86f9cb619000000046c696e6b00000000000000030000000673686133383400000030e2efee5c1a71d25dac43569f57541235a9a5103f1f60f582252c5d3a8ff3f65c8d9eadbe47c0746a57d21f2658a157fa0000000672756e2e736800000000000000020000000673686133383400000030b972e3c112e518805dfd00f6a421046c3f278e9ac311476c12624df9a0b646e5ee558d6da3cbd9636cecb701a390b7ff0000000a7365637265742e62696e000000000000000100000006736861333834000000302ec025173948d6843e233f8fcd858a43801c006a0bff04288e118a9b5ff339343997747cbb45db605483b810839527ad
+sha384 = e817737724e1d3029234640c3997694f5173f3da69fc9ef8ca62cdfd04e9ee9f44c81d152d896a7e0f603d77acc83122
+sha512 = 27cfc87aa6442d65bdecdc07fe3b2cc8e1361a8df77d2d08f759338cb00a264e6346e5835709437894691c1ac865e7cdb66194ca661a337619710e2ab097d289
+
+tcId = sha512
+# A Tree of a SHA-512 repository: one file pointing at the blob "a".
+entry_name = 61
+entry_kind = 0000000000000001
+entry_alg = 736861353132
+entry_digest = 26cb5e19686a429e6d3b92cb5da46ae1be64b315aab8e8dcb39f51229a9d3ce735ce23faf4c46c43ca7975524c48d460831ad17f9c8ba966a38a74c6a12ff1f2
+encoding = 70717663732f747265652f7631000000000100000001610000000000000001000000067368613531320000004026cb5e19686a429e6d3b92cb5da46ae1be64b315aab8e8dcb39f51229a9d3ce735ce23faf4c46c43ca7975524c48d460831ad17f9c8ba966a38a74c6a12ff1f2
+sha384 = 017c6c9fab01ebef65c6fe718fccc0832bf1623cd98b5579d7351ccf79fc5e77dfe9473edb521aec62f07611127b8a95
+sha512 = 65393ab538cfd618c0d745ef37eb548d3dd1be59fb01978d69c4b6b0072b110660c9f2803638c2ede31195f7f8890f514eb3d76e1559f95839c3a70419c499ef

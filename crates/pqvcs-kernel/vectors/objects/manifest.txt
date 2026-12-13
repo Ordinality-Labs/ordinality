@@ -1,0 +1,42 @@
+# Golden vectors for FileManifest (pqvcs/manifest/v1). Part of the open file-format spec.
+# Fields after the domain tag: chunker ID (bytes), min, avg, max (u64 each), normalization (u64),
+# total length (u64), chunks (list of: Object_ID as two byte strings, algorithm name
+# and digest, then length u64).
+# Format: `key = lowercasehex`; each case starts with tcId. `encoding` is the
+# canonical bytes; `sha384` and `sha512` are the Object_ID digests of `encoding`
+# (rendered as `sha384:<hex>` and `sha512:<hex>`).
+# Integers are written as their 8-byte big-endian encoding. Each chunk is three keys,
+# chunk_alg, chunk_digest and chunk_length, in file order.
+# These cases fix the encoding only. Both decode, but a reader refuses them
+# (Requirement 4.9): their totals are under 1 MiB, so such files are blobs.
+
+tcId = no-chunks
+chunker_id = 666173746364632d32303230
+# min 65536, avg 262144, max 1048576, normalization 1, total length 0
+min = 0000000000010000
+avg = 0000000000040000
+max = 0000000000100000
+normalization = 0000000000000001
+total_length = 0000000000000000
+encoding = 70717663732f6d616e69666573742f7631000000000c666173746364632d323032300000000000010000000000000004000000000000001000000000000000000001000000000000000000000000
+sha384 = ae50632a28bf4b24e4ead6e00c4d5d176fc4fbb7d2565714bdcead866656b239354b09653dc5236a7fac2bdaf8c3f688
+sha512 = 8ba041be2f0ec46e22d790ceb76446ffcb2886099d122456095665c7b348e66bf1e0af15df619c28f73a3abcba1f6463768524b58a1e1418e5abd8ce19fad8f7
+
+tcId = two-chunks
+# The chunks are the SHA-384 Object_IDs of Chunk("hello") and Chunk("world").
+chunker_id = 666173746364632d32303230
+# min 65536, avg 262144, max 1048576, normalization 1, total length 10
+min = 0000000000010000
+avg = 0000000000040000
+max = 0000000000100000
+normalization = 0000000000000001
+total_length = 000000000000000a
+chunk_alg = 736861333834
+chunk_digest = e4f5c6762a2348023af3fc92c84d49ad0f3d1fe2db7074226713070f0958ffff901e8c02fdc02365261c8798bd7edc4b
+chunk_length = 0000000000000005
+chunk_alg = 736861333834
+chunk_digest = 757a7bab5deeca29477cec660e77c2dda19b4937ac676cce40fcf074e53a07a7a9e6ca2e9250dab9214aa6f321f93f5e
+chunk_length = 0000000000000005
+encoding = 70717663732f6d616e69666573742f7631000000000c666173746364632d323032300000000000010000000000000004000000000000001000000000000000000001000000000000000a000000020000000673686133383400000030e4f5c6762a2348023af3fc92c84d49ad0f3d1fe2db7074226713070f0958ffff901e8c02fdc02365261c8798bd7edc4b00000000000000050000000673686133383400000030757a7bab5deeca29477cec660e77c2dda19b4937ac676cce40fcf074e53a07a7a9e6ca2e9250dab9214aa6f321f93f5e0000000000000005
+sha384 = 23cc53007c7620464b9c84b9ca3b282b692d22894b0eead838b1dac21f41c82e47403bda350997bc362e4d248a92ed16
+sha512 = f332b842f8e044f311e1552d63ae24cba6a2439f80637d6379924b9ae7def7ad69685d1716730d0a46a9d91a108ba65c4937208349e13de361aa6b488f85634b

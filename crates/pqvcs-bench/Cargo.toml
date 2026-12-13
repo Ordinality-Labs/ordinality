@@ -1,0 +1,12 @@
+[package]
+name = "pqvcs-bench"
+description = "Experiment 1 benchmark harness for the M1 trust kernel"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+build = "build.rs"
+[dependencies]
+pqvcs-kernel.workspace = true
+aws-lc-rs.workspace = true
+rand_chacha.workspace = true
+clap.workspace = true

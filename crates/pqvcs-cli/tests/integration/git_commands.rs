@@ -1,0 +1,381 @@
+use std::ffi::OsString;
+use std::fs;
+use std::process::{Command, Output};
+
+use pqvcs_cli::keys::device_signer;
+use pqvcs_cli::ops::{record, OpIndex};
+use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::git::{GitId, GitSyncRecord, HeadState, ObjectFormat};
+use pqvcs_kernel::history::View;
+use pqvcs_kernel::record::op_type;
+use pqvcs_kernel::store::ObjectStore;
+use pqvcs_keystore::KeyStore;
+
+use crate::cli_git_colocate::{git_ok, ok, sor_command};
+use crate::common::{binary, Sor};
+use crate::git_common::{init_git, isolate_git};
+
+fn run_sor(sor: &Sor, args: &[&str]) -> Output {
+    sor_command(sor, args).output().unwrap()
+}
+
+fn colocated_with_save(sor: &Sor) {
+    ok(sor_command(sor, &["init"]));
+    fs::write(sor.work().join("note.txt"), b"one\n").unwrap();
+    ok(sor_command(sor, &["save", "-m", "one"]));
+}
+
+fn merge_in_progress(sor: &Sor) {
+    fs::write(
+        sor.work().join(".git/MERGE_HEAD"),
+        b"0123456789012345678901234567890123456789\n",
+    )
+    .unwrap();
+}
+
+fn assert_merge_refusal(out: &Output) {
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("Git merge is in progress"), "{stderr}");
+    assert!(stderr.contains("--force"), "{stderr}");
+}
+
+fn op_count(sor: &Sor) -> usize {
+    let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+    let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
+    idx.ops().len()
+}
+
+#[test]
+fn restore_refuses_during_git_operation_unless_forced() {
+    let sor = Sor::new("git-restore-in-progress");
+    colocated_with_save(&sor);
+    merge_in_progress(&sor);
+    let before = op_count(&sor);
+
+    assert_merge_refusal(&run_sor(&sor, &["restore"]));
+    assert_eq!(op_count(&sor), before);
+
+    let forced = run_sor(&sor, &["restore", "--force"]);
+    assert!(forced.status.success(), "{forced:?}");
+}
+
+#[test]
+fn undo_refuses_during_git_operation_unless_forced() {
+    let sor = Sor::new("git-undo-in-progress");
+    colocated_with_save(&sor);
+    merge_in_progress(&sor);
+    let before = op_count(&sor);
+
+    assert_merge_refusal(&run_sor(&sor, &["undo"]));
+    assert_eq!(op_count(&sor), before);
+
+    let forced = run_sor(&sor, &["undo", "--force"]);
+    assert!(forced.status.success(), "{forced:?}");
+}
+
+#[test]
+fn undo_run_refuses_during_git_operation_unless_forced() {
+    let sor = Sor::new("git-undo-run-in-progress");
+    colocated_with_save(&sor);
+    merge_in_progress(&sor);
+    let before = op_count(&sor);
+
+    assert_merge_refusal(&run_sor(&sor, &["undo", "--run", "abcdef", "--yes"]));
+    assert_eq!(op_count(&sor), before);
+
+    let forced = run_sor(&sor, &["undo", "--run", "abcdef", "--yes", "--force"]);
+    let stderr = String::from_utf8_lossy(&forced.stderr);
+    assert!(!stderr.contains("Git merge is in progress"), "{stderr}");
+    assert!(stderr.contains("unknown agent run"), "{stderr}");
+}
+
+#[test]
+fn undo_in_a_noncolocated_repository_ignores_git_markers() {
+    let sor = Sor::new("git-undo-no-git");
+    init_git(&sor, "false");
+    ok(sor_command(&sor, &["init", "--no-git"]));
+    assert!(!sor.work().join(".sor/git/config").exists());
+    merge_in_progress(&sor);
+
+    let out = run_sor(&sor, &["undo"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains("Git merge is in progress"), "{stderr}");
+    assert!(stderr.contains("nothing to undo"), "{stderr}");
+}
+
+fn git_id(hex_text: &[u8]) -> GitId {
+    let bytes = hex::decode(String::from_utf8_lossy(hex_text).trim()).unwrap();
+    GitId::new(ObjectFormat::Sha1, &bytes).unwrap()
+}
+
+fn add_attached_topic_sync_point(sor: &Sor, first_git: GitId) {
+    let repo = Repo::open(&sor.work(), LockMode::Write).unwrap();
+    let (mut idx, _) = OpIndex::open(&repo).unwrap();
+    let key_store = KeyStore::file(sor.key_dir());
+    let signer = device_signer(&repo, &key_store, &mut Vec::new()).unwrap();
+    let view = View::decode(&repo.store().get(idx.current_view().unwrap()).unwrap()).unwrap();
+    let parent = view.branch(b"main").unwrap().clone();
+    let mut branches = view.branches().to_vec();
+    branches.push((b"topic".to_vec(), parent));
+    let imported = View::new(view.working_copy.clone(), branches).unwrap();
+    let sync = GitSyncRecord::new(
+        ObjectFormat::Sha1,
+        HeadState::Attached(b"refs/heads/topic".to_vec()),
+        vec![
+            (b"refs/heads/main".to_vec(), first_git.clone()),
+            (b"refs/heads/topic".to_vec(), first_git),
+        ],
+        vec![],
+        vec![],
+    )
+    .unwrap();
+    let sync_id = repo.store().put(&sync.encode().unwrap()).unwrap();
+    record(
+        &repo,
+        &mut idx,
+        &signer,
+        op_type::GIT_IMPORT,
+        &imported,
+        &[sync_id],
+        None,
+    )
+    .unwrap();
+}
+
+#[test]
+fn save_moves_the_attached_sync_point_branch_instead_of_main() {
+    let sor = Sor::new("git-save-attached-branch");
+    colocated_with_save(&sor);
+    let first = git_ok(&sor, &["rev-parse", "HEAD"]);
+    git_ok(&sor, &["branch", "topic"]);
+    git_ok(&sor, &["symbolic-ref", "HEAD", "refs/heads/topic"]);
+    add_attached_topic_sync_point(&sor, git_id(&first));
+
+    fs::write(sor.work().join("note.txt"), b"two\n").unwrap();
+    ok(sor_command(&sor, &["save", "-m", "two"]));
+
+    let main = git_ok(&sor, &["rev-parse", "refs/heads/main"]);
+    let topic = git_ok(&sor, &["rev-parse", "refs/heads/topic"]);
+    let head = git_ok(&sor, &["rev-parse", "HEAD"]);
+    let symbolic = git_ok(&sor, &["symbolic-ref", "HEAD"]);
+    assert_eq!(main, first);
+    assert_ne!(topic, first);
+    assert_eq!(head, topic);
+    assert_eq!(symbolic, b"refs/heads/topic\n");
+}
+
+fn agent_command_for_helper(sor: &Sor, helper: &str, exit_code: &str) -> Command {
+    let helper_binary = std::env::current_exe().unwrap();
+    let mut args: Vec<OsString> = ["agent", "--name", "idle", "--hours", "1", "--"]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+    args.push(helper_binary.into_os_string());
+    for arg in [helper, "--exact", "--ignored", "--nocapture"] {
+        args.push(OsString::from(arg));
+    }
+    let mut command = sor.command(args);
+    isolate_git(&mut command, sor);
+    command
+        .env("ORD_AGENT_CHILD_WORK", sor.work())
+        .env("ORD_AGENT_CHILD_EXIT", exit_code);
+    command
+}
+
+fn idle_agent_command(sor: &Sor, exit_code: &str) -> Command {
+    agent_command_for_helper(
+        sor,
+        "git_commands::agent_end_snapshot_child_helper",
+        exit_code,
+    )
+}
+
+#[test]
+#[ignore]
+fn agent_end_snapshot_child_helper() {
+    if let Some(work) = std::env::var_os("ORD_AGENT_CHILD_WORK") {
+        fs::write(
+            std::path::Path::new(&work).join("agent-wc.txt"),
+            b"edited\n",
+        )
+        .unwrap();
+    }
+    if let Ok(code) = std::env::var("ORD_AGENT_CHILD_EXIT") {
+        std::process::exit(code.parse().unwrap());
+    }
+}
+
+#[test]
+fn colocated_agent_run_finalizes_and_preserves_child_status() {
+    let sor = Sor::new("git-agent-finalizes");
+    ok(sor_command(&sor, &["init"]));
+
+    let out = idle_agent_command(&sor, "7").output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(7),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+    let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
+    let start = idx
+        .ops()
+        .iter()
+        .find(|op| op.op_type == op_type::RUN_START)
+        .unwrap();
+    let end = idx.ops().last().unwrap();
+    assert_eq!(end.op_type, op_type::RUN_END);
+    assert_eq!(end.signer, start.signer);
+    assert_eq!(end.run, start.run);
+    assert!(
+        idx.ops().iter().any(|op| {
+            op.op_type == op_type::SNAPSHOT
+                && op.position > start.position
+                && op.position < end.position
+                && op.signer == start.signer
+                && op.run == start.run
+        }),
+        "end snapshot should be recorded under the agent key"
+    );
+    assert!(
+        idx.ops().iter().all(|op| op.op_type != op_type::RUN_CLOSED),
+        "run should end under the agent key, not close as dead"
+    );
+}
+
+#[test]
+#[ignore]
+fn agent_git_commit_child_helper() {
+    let work = std::env::var_os("ORD_AGENT_CHILD_WORK").unwrap();
+    let work = std::path::Path::new(&work);
+    fs::write(work.join("agent-committed.txt"), b"committed\n").unwrap();
+    for args in [
+        &["add", "agent-committed.txt"][..],
+        &["commit", "-q", "-m", "agent commit"][..],
+    ] {
+        let out = Command::new("git")
+            .current_dir(work)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    }
+}
+
+#[test]
+fn colocated_agent_git_commits_are_imported_as_the_agent_key() {
+    let sor = Sor::new("git-agent-import-warning");
+    ok(sor_command(&sor, &["init"]));
+
+    let out = agent_command_for_helper(&sor, "git_commands::agent_git_commit_child_helper", "0")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+
+    let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+    let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
+    let start = idx
+        .ops()
+        .iter()
+        .find(|op| op.op_type == op_type::RUN_START)
+        .unwrap();
+    assert!(
+        idx.ops().iter().any(|op| {
+            op.op_type == op_type::RUN_END
+                && op.position > start.position
+                && op.signer == start.signer
+                && op.run == start.run
+        }),
+        "the agent run should end under the agent key"
+    );
+    let imports: Vec<_> = idx
+        .ops()
+        .iter()
+        .filter(|op| op.op_type == op_type::GIT_IMPORT && op.position > start.position)
+        .collect();
+    assert!(
+        !imports.is_empty(),
+        "a Git commit made during the agent run must be imported before the run ends"
+    );
+    assert!(
+        imports
+            .iter()
+            .all(|op| op.signer == start.signer && op.run == start.run),
+        "imports inside the run must be signed by its agent key: {imports:?}"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !stderr.contains("Git import is unavailable"),
+        "real import must not warn that it was skipped: {stderr}"
+    );
+}
+
+#[test]
+#[ignore]
+fn agent_child_helper() {
+    let work = std::env::var_os("ORD_AGENT_CHILD_WORK").unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(&work)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    };
+    fs::write(std::path::Path::new(&work).join("agent-one.txt"), b"one\n").unwrap();
+    git(&["add", "agent-one.txt"]);
+    git(&["commit", "-q", "-m", "agent one"]);
+    let sync = Command::new(binary())
+        .current_dir(&work)
+        .args(["git", "sync"])
+        .output()
+        .unwrap();
+    assert!(sync.status.success(), "{sync:?}");
+    fs::write(std::path::Path::new(&work).join("agent-two.txt"), b"two\n").unwrap();
+    git(&["add", "agent-two.txt"]);
+    git(&["commit", "-q", "-m", "agent two"]);
+}
+
+#[test]
+fn agent_imports_git_work_inside_and_at_end_as_the_agent_key() {
+    let sor = Sor::new("git-agent-import");
+    ok(sor_command(&sor, &["init"]));
+    let helper = std::env::current_exe().unwrap();
+    let mut args: Vec<OsString> = ["agent", "--name", "git import", "--hours", "1", "--"]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+    args.push(helper.into());
+    args.push(OsString::from("git_commands::agent_child_helper"));
+    args.extend(["--exact", "--ignored", "--nocapture"].map(OsString::from));
+    let mut command = sor.command(args);
+    isolate_git(&mut command, &sor);
+    command.env("ORD_AGENT_CHILD_WORK", sor.work());
+    let out = command.output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+
+    let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+    let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
+    let start = idx
+        .ops()
+        .iter()
+        .find(|op| op.op_type == op_type::RUN_START)
+        .unwrap();
+    let imports: Vec<_> = idx
+        .ops()
+        .iter()
+        .filter(|op| op.op_type == op_type::GIT_IMPORT && op.position > start.position)
+        .collect();
+    assert!(imports.len() >= 2, "{imports:?}");
+    assert!(
+        imports
+            .iter()
+            .all(|op| op.signer == start.signer && op.run == start.run),
+        "{imports:?}"
+    );
+    assert_eq!(git_ok(&sor, &["show", "HEAD:agent-two.txt"]), b"two\n");
+}

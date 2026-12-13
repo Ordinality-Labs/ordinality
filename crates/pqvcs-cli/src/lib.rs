@@ -1,0 +1,35 @@
+//! `pqvcs-cli`: the `ord` command, M2's local daily driver.
+//!
+//! One module per concern, so each later task edits only its own files:
+//! `main.rs` parses the arguments and dispatches to one function per command
+//! in [`commands`]. Every hash, key and signature operation goes through
+//! `pqvcs-kernel` (Requirement 1.7).
+
+// No panics on input data (Requirements 1.2, 18.2). Tests may unwrap and index.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::panic,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
+#![forbid(unsafe_code)]
+#![warn(missing_docs, missing_debug_implementations)]
+
+pub mod commands;
+pub mod display;
+pub mod error;
+pub mod git;
+pub mod json;
+pub mod keys;
+pub mod ops;
+pub mod repo;
+pub mod revset;
+pub mod wc;
+
+pub use error::CliError;

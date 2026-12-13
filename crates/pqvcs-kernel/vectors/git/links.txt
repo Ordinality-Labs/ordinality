@@ -1,0 +1,24 @@
+# Golden vectors for Git_Link objects (pqvcs/gitlink/v1). Part of the open file-format spec.
+# Fields after the domain tag: object format (u64), Git_ID (bytes). The IDs are object-ids.txt's fixed
+# commits of the same object format.
+# Format: `key = lowercasehex`; each case starts with tcId. Text fields are their ASCII bytes.
+# Integers are 8-byte big-endian. Repeated keys are list items in order. An Object_ID is two keys,
+# <name>_alg (the algorithm name) and <name>_digest (the raw digest); both are empty when it is absent.
+# `encoding` is the canonical bytes; `sha384` and `sha512` are its Object_ID digests.
+# Expected bytes come from the reference encoder in tests/reference/git.rs, not from production code.
+
+tcId = sha1
+# A Git_Link in the sha1 object format.
+format = 0000000000000001
+git_id = 3a7d9a73774c724831623954aa6f7b362e859710
+encoding = 70717663732f6769746c696e6b2f7631000000000000000001000000143a7d9a73774c724831623954aa6f7b362e859710
+sha384 = 3779a75d2f1c1e9282f11b094dd487a17a6e104c3652fe8f36a78c7cf68574287384775fb34b4434a8c42db7a91351d7
+sha512 = d957c62f128868151322d7e0792b92fa08167deba032b996958ab2b39cf5a03fb3547ed8285af6c568118e7f0e7d206d86338a664af6c998f1ef7ea81018e35e
+
+tcId = sha256
+# A Git_Link in the sha256 object format.
+format = 0000000000000002
+git_id = 8fad349d2214641b893d2ce5cb37d4b3ec3077f9de96de0198c2f9239ea96ca6
+encoding = 70717663732f6769746c696e6b2f7631000000000000000002000000208fad349d2214641b893d2ce5cb37d4b3ec3077f9de96de0198c2f9239ea96ca6
+sha384 = 953e619f5bc28d2e0a08b43629836591e695af0d73571b754f6017094d7519000642476f8cce0ed38c4c3716ee6a4996
+sha512 = f92508197408f46af300d2bfeca6496cca67dbc8efec35e29ce0cf5f64201b4ee01f8abb1b9f0ff7700dbe9c29441fa0f23fdda507e3e3c442d3258fbe93c918

@@ -1,0 +1,48 @@
+# Golden FastCDC boundary vector (chunker ID fastcdc-2020). Part of the open file-format spec.
+# Chunk boundaries are part of the format: this file pins them for one input, and any
+# change to the chunker or its pinned crate version that moves a boundary fails the test.
+#
+# Input: `length` bytes, the concatenation of SHA-384(seed || u64_be(i)) for i = 0, 1, 2, ...,
+# truncated to `length`. `input_sha384` is SHA-384 of the whole input.
+# Parameters: the defaults, min 65536, avg 262144, max 1048576, normalization 1, gear seed 0.
+# Integers are 8-byte big-endian hex. Each chunk is chunk_offset then chunk_length, in order.
+# `manifest_sha384` is the SHA-384 Object_ID digest of the resulting FileManifest.
+
+tcId = seeded-4mib-default-params
+# seed is the ASCII string "pqvcs/chunking-golden/v1"; length is 4194304
+seed = 70717663732f6368756e6b696e672d676f6c64656e2f7631
+length = 0000000000400000
+input_sha384 = 85cd694c9cfa7c76176bb76586d4da450c8acecce56281c9b8e84f979b3edecc517c765698f433ab5f5499530ee868e8
+min = 0000000000010000
+avg = 0000000000040000
+max = 0000000000100000
+normalization = 0000000000000001
+chunk_offset = 0000000000000000
+chunk_length = 0000000000087012
+chunk_offset = 0000000000087012
+chunk_length = 0000000000069a0f
+chunk_offset = 00000000000f0a21
+chunk_length = 0000000000050fd4
+chunk_offset = 00000000001419f5
+chunk_length = 0000000000029329
+chunk_offset = 000000000016ad1e
+chunk_length = 000000000001373d
+chunk_offset = 000000000017e45b
+chunk_length = 000000000008b108
+chunk_offset = 0000000000209563
+chunk_length = 00000000000208ef
+chunk_offset = 0000000000229e52
+chunk_length = 0000000000042e0d
+chunk_offset = 000000000026cc5f
+chunk_length = 0000000000019650
+chunk_offset = 00000000002862af
+chunk_length = 000000000004bf01
+chunk_offset = 00000000002d21b0
+chunk_length = 0000000000050cf4
+chunk_offset = 0000000000322ea4
+chunk_length = 0000000000043117
+chunk_offset = 0000000000365fbb
+chunk_length = 000000000004277d
+chunk_offset = 00000000003a8738
+chunk_length = 00000000000578c8
+manifest_sha384 = 4307e459ef2aba337eefcfcd1520297c45cde55d4e1e149ef42fa6c481243a670cd802f23e3f195b41d8f717543849c4

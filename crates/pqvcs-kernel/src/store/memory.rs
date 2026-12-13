@@ -1,0 +1,80 @@
+//! In-memory object store.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::{PoisonError, RwLock};
+
+use super::{verified, ObjectStore};
+use crate::error::KernelError;
+use crate::hash::{HashAlgorithm, ObjectId};
+use crate::object::check_object;
+
+/// An object store held in memory. IDs are computed with the store's hash algorithm.
+pub struct MemoryStore {
+    alg: HashAlgorithm,
+    objects: RwLock<HashMap<ObjectId, Vec<u8>>>,
+}
+
+impl MemoryStore {
+    /// An empty store that names objects with `alg`.
+    pub fn new(alg: HashAlgorithm) -> Self {
+        Self {
+            alg,
+            objects: RwLock::new(HashMap::new()),
+        }
+    }
+
+    /// The hash algorithm used for new Object_IDs.
+    pub fn alg(&self) -> HashAlgorithm {
+        self.alg
+    }
+}
+
+impl fmt::Debug for MemoryStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let count = self
+            .objects
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len();
+        f.debug_struct("MemoryStore")
+            .field("alg", &self.alg)
+            .field("objects", &count)
+            .finish()
+    }
+}
+
+// The map is only ever inserted into, and every insert is a whole entry, so a
+// panic in another thread can't leave it half-written. A poisoned lock is
+// therefore still consistent and is used as is.
+impl ObjectStore for MemoryStore {
+    fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+        check_object(encoded)?;
+        let id = ObjectId::of_encoded(self.alg, encoded);
+        self.objects
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(id.clone())
+            .or_insert_with(|| encoded.to_vec());
+        Ok(id)
+    }
+
+    fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+        let bytes = self
+            .objects
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .cloned()
+            .ok_or_else(|| KernelError::NotFound(id.clone()))?;
+        verified(id, bytes)
+    }
+
+    fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+        Ok(self
+            .objects
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(id))
+    }
+}

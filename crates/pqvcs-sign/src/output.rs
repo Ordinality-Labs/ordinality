@@ -1,0 +1,89 @@
+//! Writing to standard output and standard error without panicking
+//! (Requirements 1.5, 16.2).
+//!
+//! `println!` and `eprintln!` panic when the stream is closed, for example
+//! `pqvcs-sign inspect x.pqsig | head -0`. [`outln!`] returns a
+//! [`ToolError::Io`] for `<standard output>` instead, which `main` treats as a
+//! clean exit when it is a broken pipe; [`errln!`] ignores write errors,
+//! because there is nowhere left to report them.
+
+use std::fmt;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use crate::error::ToolError;
+
+/// The path named in errors from writing to standard output.
+pub const STDOUT_PATH: &str = "<standard output>";
+
+/// Writes one line to standard output, or `?`-returns a [`ToolError`].
+#[macro_export]
+macro_rules! outln {
+    ($($arg:tt)*) => {
+        $crate::output::write_out(::std::format_args!($($arg)*))?
+    };
+}
+
+/// Writes one line to standard error, ignoring a closed stream.
+#[macro_export]
+macro_rules! errln {
+    ($($arg:tt)*) => {
+        $crate::output::write_err(::std::format_args!($($arg)*))
+    };
+}
+
+/// One line to standard output.
+pub fn write_out(args: fmt::Arguments<'_>) -> Result<(), ToolError> {
+    let mut out = io::stdout().lock();
+    out.write_fmt(args)
+        .and_then(|()| out.write_all(b"\n"))
+        .map_err(stdout_error)
+}
+
+/// One line to standard error; errors are ignored.
+pub fn write_err(args: fmt::Arguments<'_>) {
+    let mut err = io::stderr().lock();
+    let _ = err.write_fmt(args).and_then(|()| err.write_all(b"\n"));
+}
+
+/// Standard output for a command that works through a batch, such as `sign`.
+/// After the first failed write it prints nothing more and keeps the error,
+/// so a closed pipe never stops the work half-way; [`BatchOut::finish`]
+/// returns that error once the work is done.
+#[derive(Debug, Default)]
+pub struct BatchOut {
+    error: Option<ToolError>,
+}
+
+impl BatchOut {
+    /// One line to standard output, unless an earlier write failed.
+    pub fn line(&mut self, args: fmt::Arguments<'_>) {
+        if self.error.is_none() {
+            self.error = write_out(args).err();
+        }
+    }
+
+    /// The first failed write, if any.
+    pub fn finish(self) -> Result<(), ToolError> {
+        self.error.map_or(Ok(()), Err)
+    }
+}
+
+/// A failed write to standard output as a [`ToolError`].
+pub fn stdout_error(source: io::Error) -> ToolError {
+    ToolError::Io {
+        path: PathBuf::from(STDOUT_PATH),
+        source,
+    }
+}
+
+/// Whether `e` is a write to a standard output whose reader has gone away,
+/// which ends the command cleanly.
+pub fn is_closed_stdout(e: &ToolError) -> bool {
+    matches!(
+        e,
+        ToolError::Io { path, source }
+            if path.as_path() == Path::new(STDOUT_PATH)
+                && source.kind() == io::ErrorKind::BrokenPipe
+    )
+}

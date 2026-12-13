@@ -1,0 +1,6 @@
+[toolchain]
+# Exact pin so every machine (Windows, the Linux desktop, CI) builds and lints with
+# the same compiler. Bump deliberately: update this line, run the checks on both
+# platforms, and commit.
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]

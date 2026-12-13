@@ -1,0 +1,272 @@
+//! Golden vectors for signed record payloads (vectors/records/).
+//!
+//! Each case's inputs are read from the vector file, the payload is built
+//! from them, and its encoding and Entry_IDs must equal the file byte for
+//! byte. The expected bytes were produced outside the kernel. These files are
+//! part of the open format spec: if this test fails, the format changed.
+
+use crate::vector_file;
+
+use pqvcs_kernel::crypto::{KeyId, Profile, SigAlgorithm};
+use pqvcs_kernel::crypto::{PublicKey, Signature};
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+use pqvcs_kernel::record::{
+    previous_operation_hash, ActionRecord, ActionScope, ActionType, ApprovalRecord, ApproverRole,
+    Base, DelegationRecord, DelegationScope, IdentityChange, IdentityRecord, LocalOperationRecord,
+    Payload, Signable, SignedHeader, SignedRecord,
+};
+use vector_file::{be_u64, parse, Case};
+
+fn header(case: &Case) -> SignedHeader {
+    SignedHeader {
+        profile: Profile::from_id(case.one("profile_id")).unwrap(),
+        alg: SigAlgorithm::from_id(case.one("alg_id")).unwrap(),
+        component_key_ids: case
+            .all("header_key_id")
+            .into_iter()
+            .map(|b| KeyId::from_slice(b).unwrap())
+            .collect(),
+    }
+}
+
+fn opt(b: &[u8]) -> Option<Vec<u8>> {
+    (!b.is_empty()).then(|| b.to_vec())
+}
+
+fn object_ids(case: &Case, prefix: &str) -> Vec<ObjectId> {
+    let algs = case.all(&format!("{prefix}_alg"));
+    let digests = case.all(&format!("{prefix}_digest"));
+    assert_eq!(algs.len(), digests.len(), "{}: {prefix}", case.id);
+    algs.iter()
+        .zip(&digests)
+        .filter(|(a, _)| !a.is_empty())
+        .map(|(a, d)| ObjectId::from_digest(HashAlgorithm::from_name(a).unwrap(), d).unwrap())
+        .collect()
+}
+
+fn check<T: Signable + PartialEq + std::fmt::Debug>(case: &Case, payload: Payload<T>) {
+    let enc = payload.encode().unwrap();
+    assert_eq!(
+        hex::encode(&enc),
+        hex::encode(case.one("encoding")),
+        "{}: encoding",
+        case.id
+    );
+    assert_eq!(
+        HashAlgorithm::Sha384.digest(&enc),
+        case.one("sha384"),
+        "{}",
+        case.id
+    );
+    assert_eq!(
+        HashAlgorithm::Sha512.digest(&enc),
+        case.one("sha512"),
+        "{}",
+        case.id
+    );
+    assert_eq!(
+        Payload::<T>::decode(&enc).unwrap(),
+        payload,
+        "{}: decode",
+        case.id
+    );
+}
+
+#[test]
+fn action_vectors() {
+    let cases = parse(include_str!("../../vectors/records/action.txt"));
+    assert_eq!(cases.len(), 2);
+    for case in &cases {
+        let base_id = case.one("base_entry_id");
+        let record = ActionRecord {
+            action_type: ActionType::from_code(case.u64("action_type")).unwrap(),
+            actor: KeyId::from_slice(case.one("actor")).unwrap(),
+            device: case.one("device").to_vec(),
+            delegation: opt(case.one("delegation")),
+            agent_run: opt(case.one("agent_run")),
+            scope: ActionScope {
+                repository: case.one("repository").to_vec(),
+                paths: case.all("path").into_iter().map(<[u8]>::to_vec).collect(),
+            },
+            base: (!base_id.is_empty()).then(|| Base {
+                index: case.u64("base_index"),
+                entry_id: base_id.to_vec(),
+            }),
+            inputs: object_ids(case, "input"),
+            outputs: object_ids(case, "output"),
+            intent: object_ids(case, "intent").pop(),
+            client_time: case.u64("client_time"),
+        };
+        check(
+            case,
+            Payload {
+                header: header(case),
+                record,
+            },
+        );
+    }
+}
+
+/// A Typed_Public_Key from its two vector fields, rebuilt with the binding it names.
+fn typed_key(case: &Case, alg_key: &str, key: &str) -> PublicKey {
+    let alg = SigAlgorithm::from_id(case.one(alg_key)).unwrap();
+    PublicKey::from_encoded(alg, case.one(key)).unwrap()
+}
+
+fn key_id(case: &Case, key: &str) -> KeyId {
+    KeyId::from_slice(case.one(key)).unwrap()
+}
+
+#[test]
+fn identity_vectors() {
+    let cases = parse(include_str!("../../vectors/records/identity.txt"));
+    assert_eq!(cases.len(), 6);
+    let mut kinds = Vec::new();
+    for case in &cases {
+        let typed = || typed_key(case, "public_key_alg", "public_key");
+        let compromise = match case.u64("compromise_flag") {
+            0 => {
+                assert_eq!(case.u64("compromise_time"), 0);
+                None
+            }
+            1 => Some(case.u64("compromise_time")),
+            other => panic!("{}: flag {other}", case.id),
+        };
+        let change = match case.u64("kind") {
+            1 => IdentityChange::FirstDeviceEnrollment {
+                public_key: typed(),
+            },
+            2 => IdentityChange::DeviceAddition {
+                public_key: typed(),
+            },
+            3 => IdentityChange::Rotation {
+                public_key: typed(),
+                retired: key_id(case, "retired"),
+            },
+            4 => IdentityChange::Expiry,
+            5 => IdentityChange::Revocation {
+                suspected_compromise: compromise,
+            },
+            other => panic!("{}: kind {other}", case.id),
+        };
+        kinds.push(change.kind_code());
+        let record = IdentityRecord {
+            account: case.one("account").to_vec(),
+            subject: key_id(case, "subject"),
+            change,
+            client_time: case.u64("client_time"),
+        };
+        check(
+            case,
+            Payload {
+                header: header(case),
+                record,
+            },
+        );
+    }
+    assert_eq!(kinds, [1, 2, 3, 4, 5, 5], "every kind is covered");
+}
+
+#[test]
+fn approval_vectors() {
+    let cases = parse(include_str!("../../vectors/records/approval.txt"));
+    assert_eq!(cases.len(), 2);
+    for case in &cases {
+        let record = ApprovalRecord {
+            approved: case.one("approved").to_vec(),
+            role: ApproverRole::from_code(case.u64("role")).unwrap(),
+            client_time: case.u64("client_time"),
+        };
+        check(
+            case,
+            Payload {
+                header: header(case),
+                record,
+            },
+        );
+    }
+}
+
+#[test]
+fn delegation_vectors() {
+    let cases = parse(include_str!("../../vectors/records/delegation.txt"));
+    assert_eq!(cases.len(), 1);
+    for case in &cases {
+        let mut scopes: Vec<DelegationScope> = Vec::new();
+        for (k, v) in case.fields() {
+            match k.as_str() {
+                "scope" => scopes.push(DelegationScope {
+                    repository: v.clone(),
+                    patterns: vec![],
+                    actions: vec![],
+                }),
+                "pattern" => scopes.last_mut().unwrap().patterns.push(v.clone()),
+                "action" => scopes
+                    .last_mut()
+                    .unwrap()
+                    .actions
+                    .push(ActionType::from_code(be_u64(v)).unwrap()),
+                _ => {}
+            }
+        }
+        let record = DelegationRecord {
+            delegator: key_id(case, "delegator"),
+            agent_public_key: typed_key(case, "agent_public_key_alg", "agent_public_key"),
+            workload: case.one("workload").to_vec(),
+            agent_run: case.one("agent_run").to_vec(),
+            scopes,
+            not_before: case.u64("not_before"),
+            expiry: case.u64("expiry"),
+        };
+        assert_eq!(record.expiry - record.not_before, 604_800_000);
+        check(
+            case,
+            Payload {
+                header: header(case),
+                record,
+            },
+        );
+    }
+}
+
+#[test]
+fn local_operation_vectors() {
+    let cases = parse(include_str!("../../vectors/records/localop.txt"));
+    assert_eq!(cases.len(), 2);
+    for case in &cases {
+        let record = LocalOperationRecord {
+            operation_type: case.u64("operation_type"),
+            repository: case.one("repository").to_vec(),
+            signer: key_id(case, "signer"),
+            delegation: opt(case.one("delegation")),
+            agent_run: opt(case.one("agent_run")),
+            previous: case.one("previous").to_vec(),
+            inputs: object_ids(case, "input"),
+            outputs: object_ids(case, "output"),
+            client_time: case.u64("client_time"),
+        };
+        check(
+            case,
+            Payload {
+                header: header(case),
+                record,
+            },
+        );
+    }
+    // The chain (Requirements 12.2, 12.5): the first operation links to the zero
+    // hash, the second to SHA-384 of the first's payload, whatever its signature.
+    let alg = HashAlgorithm::Sha384;
+    assert_eq!(cases[0].one("previous"), previous_operation_hash(None, alg));
+    for sig in [vec![], vec![1; 4700]] {
+        let first: SignedRecord<LocalOperationRecord> = SignedRecord::from_parts(
+            cases[0].one("encoding").to_vec(),
+            Signature::new(SigAlgorithm::MlDsa87, sig),
+        );
+        assert_eq!(
+            cases[1].one("previous"),
+            previous_operation_hash(Some(&first), alg)
+        );
+    }
+    assert_eq!(cases[1].one("previous"), cases[0].one("sha384"));
+}

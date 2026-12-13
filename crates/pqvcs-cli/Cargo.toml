@@ -1,0 +1,64 @@
+[package]
+name = "pqvcs-cli"
+description = "M2 local daily driver: the ord command (working name until the trademark search)"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+# race_git (below) is a second binary target, so name the one cargo run picks.
+default-run = "ord"
+
+[[bin]]
+# PROPOSED working name until the trademark search (P5). The crate name stays
+# name-neutral, so a rename touches only this line.
+name = "ord"
+path = "src/main.rs"
+
+# Test-only Git shim for the drift property. `required-features` keeps it out
+# of normal builds and installs; the self dev-dependency below enables that
+# feature only while Cargo is building this package's tests.
+[[bin]]
+name = "race_git"
+path = "tests/bin/race_git.rs"
+test = false
+bench = false
+required-features = ["test-utils"]
+
+[features]
+# Default_Build: composite keys and signatures use the RFC 10073 algorithm ID.
+# --no-default-features gives the Interim_Build (interim algorithm ID).
+default = ["mldsa-context"]
+mldsa-context = ["pqvcs-kernel/mldsa-context", "pqvcs-keystore/mldsa-context"]
+# Test-only hooks that stop a Checkout or an export at chosen points
+# (design.md, "Testing Strategy"), including the ORD_TEST_FAULT process faults
+# Experiment 2 uses. Off by default; never in a release build.
+fault-injection = []
+# Enables test-only helper binaries through the self dev-dependency below.
+test-utils = []
+
+[dependencies]
+# A path dependency, not the workspace entry: that one keeps the kernel's
+# default features on for pqvcs-bench, and this crate must be able to turn
+# mldsa-context off.
+pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
+# Device_Key files (M2 Requirement 1.1), with features passed on as above.
+pqvcs-keystore = { path = "../pqvcs-keystore", default-features = false }
+clap.workspace = true
+fs-mac-unicode = "=0.2.1"
+hex.workspace = true
+thiserror.workspace = true
+unicode-normalization = "=0.1.26"
+zeroize.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["process"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-permissions.workspace = true
+winapi.workspace = true
+winsafe.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+# Activates `test-utils` only for test builds without turning the default
+# signature backend back on in `--no-default-features` runs.
+pqvcs-cli = { path = ".", default-features = false, features = ["test-utils"] }

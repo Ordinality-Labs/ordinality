@@ -1,0 +1,48 @@
+//! `--version`: the version, the build kind and the composite algorithm ID
+//! (Requirement 11.5), and the build note printed next to new Key_IDs
+//! (Requirement 11.2). Task 5.5.
+
+use pqvcs_kernel::crypto::{default_composite_algorithm, SigAlgorithm};
+
+use crate::display::escape;
+use crate::error::ToolError;
+
+/// Whether this is a Default_Build, which signs composite keys with the
+/// RFC 10073 algorithm ID. An Interim_Build (`--no-default-features`) uses
+/// the interim ID.
+pub fn is_default_build() -> bool {
+    default_composite_algorithm() == SigAlgorithm::CompositeMlDsa87EcdsaP384
+}
+
+/// The build description `--version` prints in parentheses.
+pub fn build_description() -> String {
+    let alg = escape(default_composite_algorithm().id());
+    if is_default_build() {
+        format!("default build; signs with {alg}")
+    } else {
+        format!("interim build; signs with {alg}; can't verify RFC 10073 signatures")
+    }
+}
+
+/// The note printed next to a newly created Key_ID in an Interim_Build
+/// (Requirement 11.2), or `None` in a Default_Build.
+pub fn interim_key_note(alg: SigAlgorithm) -> Option<String> {
+    (alg == SigAlgorithm::InterimMlDsa87EcdsaP384).then(|| {
+        format!(
+            "Note: this is an interim build, so the key uses {} instead of the RFC 10073 \
+             algorithm ID. Default builds verify its signatures; this build can't verify \
+             RFC 10073 signatures.",
+            escape(alg.id())
+        )
+    })
+}
+
+/// `pqvcs-sign --version`.
+pub fn version() -> Result<(), ToolError> {
+    outln!(
+        "pqvcs-sign {} ({})",
+        env!("CARGO_PKG_VERSION"),
+        build_description()
+    );
+    Ok(())
+}

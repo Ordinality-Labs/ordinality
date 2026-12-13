@@ -1,0 +1,272 @@
+#!/usr/bin/env bash
+# The Sign_Action's main step (signing on-ramp, Requirement 12; design.md,
+# "GitHub Action", step 4). It reads only environment variables, so
+# scripts/onramp-action-test.sh can run it on any Linux machine:
+#
+#   PQVCS_SIGN_BIN     the pqvcs-sign binary
+#   INPUT_KEY          the Secret_Key_Text
+#   INPUT_FILES        glob patterns, one per line, relative to GITHUB_WORKSPACE
+#   INPUT_HASH         sha384 | sha512
+#   INPUT_TAG          release tag, or empty
+#   INPUT_UPLOAD       auto | release | none
+#   INPUT_OVERWRITE    true | false
+#   INPUT_DRY_RUN      true | false
+#   INPUT_OUTPUT_DIR   where .pqsig files go, or empty for next to each file
+#   RELEASE_TAG        github.event.release.tag_name, on a release event
+#   GH_TOKEN           for gh
+#   GITHUB_*           the run context
+#
+# The key is copied to an unexported variable and INPUT_KEY is unset, so no
+# child inherits it. It is passed only to `pqvcs-sign sign` and
+# `pqvcs-sign key`, and every gh call runs with it removed from the
+# environment (Requirement 12.7). The only gh subcommands used are
+# `release view` and `release upload` (Requirement 12.15).
+set -euo pipefail
+
+key="${INPUT_KEY-}"
+unset INPUT_KEY PQVCS_SIGNING_KEY
+
+fail() {
+    echo "::error::$*" >&2
+    exit 1
+}
+
+[ -n "$key" ] || fail "the key input is empty: run \`pqvcs-sign setup-ci --repo <owner/name>\` and pass secrets.PQVCS_SIGNING_KEY"
+bin="${PQVCS_SIGN_BIN:?PQVCS_SIGN_BIN is not set}"
+
+hash="${INPUT_HASH:-sha384}"
+upload="${INPUT_UPLOAD:-auto}"
+overwrite="${INPUT_OVERWRITE:-false}"
+dry_run="${INPUT_DRY_RUN:-false}"
+out_dir="${INPUT_OUTPUT_DIR-}"
+case "$hash" in sha384 | sha512) ;; *) fail "hash must be sha384 or sha512, not '$hash'" ;; esac
+case "$upload" in auto | release | none) ;; *) fail "upload must be auto, release or none, not '$upload'" ;; esac
+case "$overwrite" in true | false) ;; *) fail "overwrite must be true or false, not '$overwrite'" ;; esac
+case "$dry_run" in true | false) ;; *) fail "dry-run must be true or false, not '$dry_run'" ;; esac
+
+# Every gh call: no signing key in its environment.
+run_gh() {
+    env -u PQVCS_SIGNING_KEY -u INPUT_KEY gh "$@"
+}
+
+# The tag (Requirement 12.11): the input, else the release event's tag, else
+# a pushed tag.
+event="${GITHUB_EVENT_NAME-}"
+tag="${INPUT_TAG-}"
+if [ -z "$tag" ] && [ "$event" = release ]; then
+    tag="${RELEASE_TAG-}"
+fi
+if [ -z "$tag" ] && [ "${GITHUB_REF_TYPE-}" = tag ]; then
+    tag="${GITHUB_REF_NAME-}"
+fi
+
+# Whether to attach (Requirements 12.10, 12.12): yes, no, or check (a tag
+# push with upload: auto, where the release may not exist yet).
+case "$upload" in
+none) attach=no ;;
+release)
+    [ -n "$tag" ] || fail "upload is release but no release tag was found: set the tag input, or run on a release event or a tag push"
+    attach=yes
+    ;;
+auto)
+    if [ "$event" = release ] && [ -n "$tag" ]; then
+        attach=yes
+    # Only a real tag push: a manual run on a tag ref keeps the files.
+    elif [ "$event" = push ] && [ "${GITHUB_REF_TYPE-}" = tag ] && [ -n "$tag" ]; then
+        attach=check
+    else
+        attach=no
+    fi
+    ;;
+esac
+
+# Expand the patterns (Requirement 12.6): regular files only, no duplicates,
+# and a failure naming any pattern that matches none.
+cd "${GITHUB_WORKSPACE:-.}"
+shopt -s nullglob globstar
+files=()
+declare -A seen=()
+while IFS= read -r pattern || [ -n "$pattern" ]; do
+    pattern="${pattern#"${pattern%%[![:space:]]*}"}"
+    pattern="${pattern%"${pattern##*[![:space:]]}"}"
+    [ -n "$pattern" ] || continue
+    matched=0
+    # With IFS empty the pattern is globbed but never split at spaces.
+    IFS=
+    # shellcheck disable=SC2206
+    expanded=($pattern)
+    unset IFS
+    for f in "${expanded[@]}"; do
+        if [ -f "$f" ]; then
+            matched=1
+            parent="$(dirname -- "$f")"
+            canonical_parent="$(cd -P -- "$parent" && pwd -P)"
+            dedupe_key="${canonical_parent%/}/$(basename -- "$f")"
+            if [ -z "${seen[$dedupe_key]+x}" ]; then
+                seen[$dedupe_key]=1
+                files+=("$f")
+            fi
+        fi
+    done
+    [ "$matched" = 1 ] || fail "the pattern '$pattern' matches no regular file"
+done <<< "${INPUT_FILES-}"
+[ "${#files[@]}" -gt 0 ] || fail "the files input is empty"
+
+# Sign with the run-context claims (Requirements 12.8, 12.20).
+server="${GITHUB_SERVER_URL:-https://github.com}"
+repo="${GITHUB_REPOSITORY-}"
+args=(sign --hash "$hash")
+if [ -n "$out_dir" ]; then
+    mkdir -p -- "$out_dir"
+    args+=("--out-dir=$out_dir")
+fi
+[ -n "$repo" ] && args+=(--repo "$server/$repo")
+[ -n "${GITHUB_SHA-}" ] && args+=(--revision "$GITHUB_SHA")
+[ -n "$tag" ] && args+=("--tag=$tag")
+if [ -n "$repo" ] && [ -n "${GITHUB_RUN_ID-}" ]; then
+    args+=(--run "$server/$repo/actions/runs/$GITHUB_RUN_ID/attempts/${GITHUB_RUN_ATTEMPT:-1}")
+fi
+sign_out="$(PQVCS_SIGNING_KEY="$key" "$bin" "${args[@]}" -- "${files[@]}")" || fail "signing failed"
+printf '%s\n' "$sign_out"
+key_id="$(PQVCS_SIGNING_KEY="$key" "$bin" key | awk '$1 == "key" { print $2 }')"
+unset key
+[ -n "$key_id" ] || fail "could not read the signing Key_ID"
+
+# Verify every signature against the key's own Key_ID (Requirement 12.9).
+sigs=()
+digests=()
+for f in "${files[@]}"; do
+    if [ -n "$out_dir" ]; then
+        sig="${out_dir%/}/$(basename -- "$f").pqsig"
+    else
+        sig="$f.pqsig"
+    fi
+    # --opt=value, so a value starting with '-' isn't read as an option.
+    verify=("$bin" verify --key "$key_id" "--sig=$sig")
+    [ -n "$tag" ] && verify+=("--tag=$tag")
+    "${verify[@]}" -- "$f" >/dev/null || fail "the signature $sig did not verify"
+    digest="$(printf '%s\n' "$sign_out" | awk -v f="signed $f" '$0 == f { getline; print $2; exit }')"
+    sigs+=("$sig")
+    digests+=("$digest  $f")
+done
+
+# Outputs, with random heredoc delimiters (Requirement 12.14).
+delimiter() { printf 'PQVCS_%s' "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"; }
+if [ -n "${GITHUB_OUTPUT-}" ]; then
+    {
+        echo "key-id=$key_id"
+        d="$(delimiter)"
+        printf 'signatures<<%s\n' "$d"
+        printf '%s\n' "${sigs[@]}"
+        printf '%s\n' "$d"
+        d="$(delimiter)"
+        printf 'digests<<%s\n' "$d"
+        printf '%s\n' "${digests[@]}"
+        printf '%s\n' "$d"
+    } >> "$GITHUB_OUTPUT"
+fi
+echo "signed ${#files[@]} file(s) with key $key_id"
+
+# Attach (Requirements 12.10, 12.13, 12.18, 12.19).
+if [ "$attach" = no ]; then
+    echo "not attaching: the signatures are next to their files or in the output directory"
+    exit 0
+fi
+
+deferred=false
+if [ "$dry_run" = false ] && [ "$attach" = check ]; then
+    if ! run_gh release view --repo "$repo" -- "$tag" >/dev/null 2>&1; then
+        deferred=true
+    fi
+fi
+
+upload_stage=
+keep_upload_stage=false
+cleanup_upload_stage() {
+    if [ -n "$upload_stage" ] && [ "$keep_upload_stage" != true ]; then
+        rm -rf -- "$upload_stage"
+    fi
+}
+trap cleanup_upload_stage EXIT
+
+declare -A direct_asset_names=()
+declare -A stage_signature=()
+declare -A used_asset_names=()
+for i in "${!sigs[@]}"; do
+    sig="${sigs[$i]}"
+    base="$(basename -- "$sig")"
+    case $sig in
+    *#*)
+        stage_signature[$i]=1
+        ;;
+    *)
+        if [ -z "${direct_asset_names[$base]+x}" ]; then
+            direct_asset_names[$base]=1
+            used_asset_names[$base]=1
+            stage_signature[$i]=0
+        else
+            stage_signature[$i]=1
+        fi
+        ;;
+    esac
+done
+
+stage_count=0
+upload_files=()
+asset_names=()
+for i in "${!sigs[@]}"; do
+    sig="${sigs[$i]}"
+    base="$(basename -- "$sig")"
+    if [ "${stage_signature[$i]}" = 0 ]; then
+        upload_files+=("$sig")
+        asset_names+=("$base")
+        continue
+    fi
+    encoded_base="${base//%/%25}"
+    encoded_base="${encoded_base//#/%23}"
+    asset_name="$encoded_base"
+    asset_stem="${encoded_base%.pqsig}"
+    suffix=2
+    while [ -n "${used_asset_names[$asset_name]+x}" ]; do
+        asset_name="${asset_stem}.pqvcs-$suffix.pqsig"
+        suffix=$((suffix + 1))
+    done
+    used_asset_names[$asset_name]=1
+    if [ -z "$upload_stage" ]; then
+        upload_stage="$(mktemp -d "${RUNNER_TEMP:-/tmp}/pqvcs-sign-upload.XXXXXX")" || fail "could not make a temporary upload directory"
+    fi
+    stage_count=$((stage_count + 1))
+    stage_dir="$upload_stage/$stage_count"
+    mkdir -- "$stage_dir" || fail "could not make a temporary upload directory"
+    staged="$stage_dir/$asset_name"
+    cp -- "$sig" "$staged" || fail "could not copy $sig into the temporary upload directory"
+    upload_files+=("$staged#$base")
+    asset_names+=("$asset_name")
+done
+
+declare -A final_asset_names=()
+for asset_name in "${asset_names[@]}"; do
+    if [ -n "${final_asset_names[$asset_name]+x}" ]; then
+        fail "two signatures would upload as the release asset '$asset_name'"
+    fi
+    final_asset_names[$asset_name]=1
+done
+
+upload_cmd=(release upload --repo "$repo")
+[ "$overwrite" = true ] && upload_cmd+=(--clobber)
+upload_cmd+=(-- "$tag" "${upload_files[@]}")
+shown="gh$(printf ' %q' "${upload_cmd[@]}")"
+
+if [ "$dry_run" = true ]; then
+    echo "dry run: would run: $shown"
+    exit 0
+fi
+if [ "$deferred" = true ]; then
+    keep_upload_stage=true
+    echo "::notice::no release for tag $tag yet; signatures are in ${out_dir:-the directories of the signed files}; attach them with: $shown"
+    exit 0
+fi
+if ! gh_err="$(run_gh "${upload_cmd[@]}" 2>&1)"; then
+    fail "could not attach signatures to release $tag: create the release before this step, or use upload: none. gh said: $gh_err"
+fi
+echo "attached ${#sigs[@]} signature(s) to release $tag"

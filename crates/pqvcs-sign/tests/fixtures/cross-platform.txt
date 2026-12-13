@@ -1,0 +1,2 @@
+Successor Ordinal cross-platform fixture.
+Signed once with a throwaway key; verified on Linux and Windows.

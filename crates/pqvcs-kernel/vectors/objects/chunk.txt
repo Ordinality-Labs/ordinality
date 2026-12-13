@@ -1,0 +1,17 @@
+# Golden vectors for Chunk (pqvcs/chunk/v1). Part of the open file-format spec.
+# Fields after the domain tag: content (bytes).
+# Format: `key = lowercasehex`; each case starts with tcId. `encoding` is the
+# canonical bytes; `sha384` and `sha512` are the Object_ID digests of `encoding`
+# (rendered as `sha384:<hex>` and `sha512:<hex>`).
+
+tcId = empty
+content = 
+encoding = 70717663732f6368756e6b2f76310000000000
+sha384 = 2b1b078ad173a5bc58b291f152d18080bd6792c7a534151cc8af66ee306695022a0669aabce251e0aa3fd2d0a28ff5a0
+sha512 = 218bae2176f0726c0e97ef612e740321df599cc23bc05cbba6cea721037484d799c7c9c6bcbd5814c599d8fe0ea920c60fed9e495abe0916d8e0dbcf4a7bc1fe
+
+tcId = hello
+content = 68656c6c6f
+encoding = 70717663732f6368756e6b2f7631000000000568656c6c6f
+sha384 = e4f5c6762a2348023af3fc92c84d49ad0f3d1fe2db7074226713070f0958ffff901e8c02fdc02365261c8798bd7edc4b
+sha512 = 25c389324ecaba493c84c33d11d2372741ddc234255e8ed9ac866e1129b046e9754d982fa0132c508f6361cc2e44b252421d6c664ff7852e8aaf6c55e7a5243c

@@ -1,0 +1,43 @@
+# Golden vectors for Conflict objects (pqvcs/conflict/v1). Part of the open file-format spec.
+# Fields after the domain tag: origin (u64, 1 undo by agent run), then base, current and other,
+# each a kind (u64: 0 absent, 1 file, 2 executable, 3 symlink, 4 directory; never 5) and an
+# Object_ID (one empty byte string when the kind is 0). Side targets are SHA-384 Object_IDs of blobs.
+# Format: `key = lowercasehex`; each case starts with tcId. Text fields are their ASCII bytes.
+# Integers are 8-byte big-endian. Repeated keys are list items in order. An Object_ID is two keys,
+# <name>_alg (the algorithm name) and <name>_digest (the raw digest); both are empty when it is absent.
+# `encoding` is the canonical bytes; `sha384` and `sha512` are its Object_ID digests.
+# Expected bytes come from the reference encoder in tests/reference/history.rs, not from production code.
+
+tcId = all-sides
+# A path the agent run changed (base) that the user changed again (current);
+# other is the entry before the run.
+origin = 0000000000000001
+base_kind = 0000000000000001
+base_alg = 736861333834
+base_digest = a8bd3f70ee5028b1d50baa78f067221f455c5292c5c6b9e1bd1469125e63945d9c76d2f3148b0ec23927b953a43a41bf
+current_kind = 0000000000000002
+current_alg = 736861333834
+current_digest = ab540c8e204afc7c5ecf4fb1dde34b6e7944a9dccdafb6e1f832f5c9a77dac3e7d9641455463e9c8fd42bd084d194516
+other_kind = 0000000000000001
+other_alg = 736861333834
+other_digest = ca74fda67001b67f17bbcf8540a95257efc42d4bb2fce2f8c0a56db74df198b3c0031703c1111d2d54ae07c0334cf5f7
+encoding = 70717663732f636f6e666c6963742f763100000000000000000100000000000000010000000673686133383400000030a8bd3f70ee5028b1d50baa78f067221f455c5292c5c6b9e1bd1469125e63945d9c76d2f3148b0ec23927b953a43a41bf00000000000000020000000673686133383400000030ab540c8e204afc7c5ecf4fb1dde34b6e7944a9dccdafb6e1f832f5c9a77dac3e7d9641455463e9c8fd42bd084d19451600000000000000010000000673686133383400000030ca74fda67001b67f17bbcf8540a95257efc42d4bb2fce2f8c0a56db74df198b3c0031703c1111d2d54ae07c0334cf5f7
+sha384 = 899c9f7fe03425c88ad825103595049c20586cca499d8c10bcd9fbbec3671a5cd6098cf23eee6e8249529cc5938b25c6
+sha512 = 47020d9ea68be118735d6b1e9ebccae53eb6e117226b09866c4eedb8041289148e733032ce2840b62e59992164475186079339815039caad3b7ed28db864b4e5
+
+tcId = absent-side
+# A file the run added and the user then edited: before the run it didn't exist,
+# so the other side is absent (kind 0, absent Object_ID).
+origin = 0000000000000001
+base_kind = 0000000000000001
+base_alg = 736861333834
+base_digest = 51319c1b331fcab7ad2eddb5ab03c1947dfb5a6d2eb3766310a62fb21540d7f491df5c80a31d4a0c4ad2ee5bfad3ccd5
+current_kind = 0000000000000001
+current_alg = 736861333834
+current_digest = 110263da7b966d8b8a382a29ad88c2267b1b90edb80db298d1d87052dae3af59f11d2ed26ebaf9f2116463006f4524e3
+other_kind = 0000000000000000
+other_alg =
+other_digest =
+encoding = 70717663732f636f6e666c6963742f76310000000000000000010000000000000001000000067368613338340000003051319c1b331fcab7ad2eddb5ab03c1947dfb5a6d2eb3766310a62fb21540d7f491df5c80a31d4a0c4ad2ee5bfad3ccd500000000000000010000000673686133383400000030110263da7b966d8b8a382a29ad88c2267b1b90edb80db298d1d87052dae3af59f11d2ed26ebaf9f2116463006f4524e3000000000000000000000000
+sha384 = 1a8cf0141f0ea763a2d0567e93936d464dcdb61fbb58087d857d78fe86a25d6b2eee2c950f0cce03784ad8c9eaa75aae
+sha512 = 4362e8b9a5a38c23821788d59ab248515a254da42a00730412be72e40e77e580dbcddc12f8a653c96c30d7fca7033edf87deca8cca7f88c42a3ce9cb9a88b269

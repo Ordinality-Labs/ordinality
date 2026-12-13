@@ -1,0 +1,29 @@
+[package]
+name = "pqvcs-kernel"
+description = "M1 trust kernel: canonical encoding, object IDs, signatures, action log, Merkle proofs and offline verification"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+# Spike E2 (docs/spike-e2.md): the context-string path verifies the RFC 10073
+# vectors, so it ships enabled and composite signatures use the RFC algorithm ID.
+# Building with --no-default-features falls back to the interim algorithm ID.
+default = ["mldsa-context"]
+# Calls AWS-LC's ML-DSA context-string sign/verify through aws-lc-sys (decision E2).
+mldsa-context = ["dep:aws-lc-sys"]
+
+[dependencies]
+aws-lc-rs.workspace = true
+aws-lc-sys = { workspace = true, optional = true }
+fastcdc.workspace = true
+thiserror.workspace = true
+hex.workspace = true
+crc32c.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

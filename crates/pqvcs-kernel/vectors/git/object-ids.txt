@@ -1,0 +1,70 @@
+# Golden known answers for git_object_id under both object formats. Part of the open file-format spec.
+# Fields: object format (u64), Git object type (ASCII bytes), object body bytes exactly as Git stores
+# them after the object header, and the expected Git_ID. Expected IDs come from Git itself, never from
+# the kernel or the reference model; the `git hash-object` command is written beside each case. For the
+# commit cases, commit-body-<format>.txt means a file containing the hex-decoded body bytes below.
+# Format: `key = lowercasehex`; each case starts with tcId. Integers are 8-byte big-endian.
+
+tcId = sha1-empty-blob
+# A sha1 blob known answer.
+# command: git init -q --object-format=sha1 repo && printf '' | git -C repo hash-object -t blob --stdin
+format = 0000000000000001
+type = 626c6f62
+body =
+id = e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+
+tcId = sha1-hello-blob
+# A sha1 blob known answer.
+# command: git init -q --object-format=sha1 repo && printf 'hello\n' | git -C repo hash-object -t blob --stdin
+format = 0000000000000001
+type = 626c6f62
+body = 68656c6c6f0a
+id = ce013625030ba8dba906f756967f9e9ca394464a
+
+tcId = sha1-empty-tree
+# A sha1 tree known answer.
+# command: git init -q --object-format=sha1 repo && printf '' | git -C repo hash-object -t tree --stdin
+format = 0000000000000001
+type = 74726565
+body =
+id = 4b825dc642cb6eb9a060e54bf8d69288fbee4904
+
+tcId = sha1-fixed-commit
+# A sha1 commit known answer.
+# command: git init -q --object-format=sha1 repo && git -C repo hash-object -t commit commit-body-sha1.txt
+format = 0000000000000001
+type = 636f6d6d6974
+body = 7472656520346238323564633634326362366562396130363065353462663864363932383866626565343930340a617574686f72204120552054686f72203c617574686f72406578616d706c652e636f6d3e2031373030303030303030202b303030300a636f6d6d69747465722043204f204d6974746572203c636f6d6d6974746572406578616d706c652e636f6d3e2031373030303030303030202b303030300a736f722d6368616e6765207a797877767574737271706f6e6d6c6b7a797877767574737271706f6e6d6c6b0a0a4d3320676f6c64656e20636f6d6d69740a
+id = 3a7d9a73774c724831623954aa6f7b362e859710
+
+tcId = sha256-empty-blob
+# A sha256 blob known answer.
+# command: git init -q --object-format=sha256 repo && printf '' | git -C repo hash-object -t blob --stdin
+format = 0000000000000002
+type = 626c6f62
+body =
+id = 473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813
+
+tcId = sha256-hello-blob
+# A sha256 blob known answer.
+# command: git init -q --object-format=sha256 repo && printf 'hello\n' | git -C repo hash-object -t blob --stdin
+format = 0000000000000002
+type = 626c6f62
+body = 68656c6c6f0a
+id = 2cf8d83d9ee29543b34a87727421fdecb7e3f3a183d337639025de576db9ebb4
+
+tcId = sha256-empty-tree
+# A sha256 tree known answer.
+# command: git init -q --object-format=sha256 repo && printf '' | git -C repo hash-object -t tree --stdin
+format = 0000000000000002
+type = 74726565
+body =
+id = 6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321
+
+tcId = sha256-fixed-commit
+# A sha256 commit known answer.
+# command: git init -q --object-format=sha256 repo && git -C repo hash-object -t commit commit-body-sha256.txt
+format = 0000000000000002
+type = 636f6d6d6974
+body = 7472656520366566313962343132323563353336396631633130346434356438643835656661396230353762353362313462346239623933396464373464656363353332310a617574686f72204120552054686f72203c617574686f72406578616d706c652e636f6d3e2031373030303030303030202b303030300a636f6d6d69747465722043204f204d6974746572203c636f6d6d6974746572406578616d706c652e636f6d3e2031373030303030303030202b303030300a736f722d6368616e6765207a797877767574737271706f6e6d6c6b7a797877767574737271706f6e6d6c6b0a0a4d3320676f6c64656e20636f6d6d69740a
+id = 8fad349d2214641b893d2ce5cb37d4b3ec3077f9de96de0198c2f9239ea96ca6

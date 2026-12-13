@@ -1,0 +1,90 @@
+//! FD-17's stable JSON envelope and exit-code contract examples.
+
+use crate::common::Sor;
+
+fn stdout(out: &std::process::Output) -> String {
+    String::from_utf8(out.stdout.clone()).unwrap()
+}
+
+fn stderr(out: &std::process::Output) -> String {
+    String::from_utf8(out.stderr.clone()).unwrap()
+}
+
+#[test]
+fn version_identifies_ordinality_in_text_and_json() {
+    let sor = Sor::new("json-version");
+    let human = sor.run(["version"]);
+    assert_eq!(human.status.code(), Some(0));
+    assert_eq!(stdout(&human), "ord 0.1.0 (Ordinality)\n");
+
+    let json = sor.run(["version", "--json"]);
+    assert_eq!(json.status.code(), Some(0));
+    assert_eq!(
+        stdout(&json),
+        "{\"schema\":\"ordinality.cli.v1\",\"command\":\"version\",\"ok\":true,\"data\":{\"product\":\"Ordinality\",\"binary\":\"ord\",\"version\":\"0.1.0\",\"package\":\"pqvcs-cli\"}}\n"
+    );
+    assert!(json.stderr.is_empty());
+}
+
+#[test]
+fn verify_json_has_the_stable_counts_schema() {
+    let sor = Sor::new("json-verify");
+    let init = sor.run(["init", "--no-git"]);
+    assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+
+    let out = sor.run(["verify", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(
+        text.starts_with(
+            "{\"schema\":\"ordinality.cli.v1\",\"command\":\"verify\",\"ok\":true,\"data\":{"
+        ),
+        "{text}"
+    );
+    for member in [
+        "\"operations\":1",
+        "\"signers\":[{\"key_id\":\"",
+        "\"kind\":\"device\"",
+        "\"objects\":3",
+        "\"unknown_kind_objects\":0",
+        "\"operation_log\":{\"unrecovered_tail_bytes\":0,\"unrecovered_tail_offset\":",
+    ] {
+        assert!(text.contains(member), "missing {member}: {text}");
+    }
+    assert!(text.ends_with("}}\n"), "{text}");
+}
+
+#[test]
+fn git_mapping_json_is_an_empty_entries_list_before_any_bridge_sync() {
+    let sor = Sor::new("json-mapping");
+    let init = sor.run(["init", "--no-git"]);
+    assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+
+    let out = sor.run(["git", "mapping", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        "{\"schema\":\"ordinality.cli.v1\",\"command\":\"git mapping\",\"ok\":true,\"data\":{\"entries\":[]}}\n"
+    );
+}
+
+#[test]
+fn json_runtime_errors_are_enveloped_on_stderr_with_exit_one() {
+    let sor = Sor::new("json-error");
+    let out = sor.run(["verify", "--json"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.stdout, b"");
+    assert_eq!(
+        stderr(&out),
+        "{\"schema\":\"ordinality.cli.v1\",\"command\":\"verify\",\"ok\":false,\"error\":{\"kind\":\"no_repository\",\"message\":\"not in a ord repository (no .sor directory here or above)\"}}\n"
+    );
+}
+
+#[test]
+fn json_and_usage_failures_keep_their_distinct_exit_codes() {
+    let sor = Sor::new("json-exit-codes");
+    let runtime = sor.run(["verify", "--json"]);
+    assert_eq!(runtime.status.code(), Some(1));
+    let usage = sor.run(["verify", "--json", "--no-such-flag"]);
+    assert_eq!(usage.status.code(), Some(2));
+}
