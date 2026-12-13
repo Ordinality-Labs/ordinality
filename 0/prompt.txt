@@ -1,0 +1,1 @@
+just FYI, connection is spotty because I am in the car- if you're seeing latency issues or long durations, it's possible it's cause of my hotspot
