@@ -1,0 +1,7 @@
+<environment_context>
+  <cwd>C:\Users\dwhit\Desktop\ordinality</cwd>
+  <shell>powershell</shell>
+  <current_date>2026-12-12</current_date>
+  <timezone>America/Chicago</timezone>
+  <filesystem><workspace_roots><root>C:\Users\dwhit\Desktop\ordinality</root><root>C:\Users\dwhit\.codex\visualizations\2026\12\12\01a26ad5-3025-7f62-9c08-097f655e2867</root></workspace_roots><permission_profile type="disabled"><file_system type="unrestricted" /></permission_profile></filesystem>
+</environment_context>
