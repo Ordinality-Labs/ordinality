@@ -1,0 +1,1 @@
+Please rewrite each prompt instructions such that SWE-2.1 Max or Swe-2.1 cloud could do any of these tasks depending on where the prompt is supposed to land, unless it's not feasible at all
