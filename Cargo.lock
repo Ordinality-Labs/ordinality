@@ -490,6 +490,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pqvcs-server-core"
+version = "0.1.0"
+dependencies = [
+ "zeroize",
+]
+
+[[package]]
+name = "pqvcs-server-sim"
+version = "0.1.0"
+dependencies = [
+ "pqvcs-server-core",
+]
+
+[[package]]
 name = "pqvcs-sign"
 version = "0.1.0"
 dependencies = [

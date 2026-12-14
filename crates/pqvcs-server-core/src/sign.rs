@@ -1,0 +1,871 @@
+//! Root-signing and log-signing typed interfaces.
+//!
+//! The v2 root interface is shaped around stateful hash-based keys as well as
+//! composite keys: signing is fallible, request-ID idempotent, bounded to one
+//! in-flight operation per root, and explicit about uncertain outcomes. In
+//! particular [`SignFailure::UnknownOutcome`] means the one-time index may have
+//! been consumed. It is terminal evidence for that purpose/digest pair, not a
+//! prompt to retry blindly.
+//!
+//! [`LogSigner`] intentionally has no sign-arbitrary method. It can sign only
+//! the typed checkpoint and land-receipt statements defined here.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use zeroize::Zeroizing;
+
+use crate::config::AuthorityEra;
+use crate::encoding::{canonical_bytes, push_len_prefixed, push_u64};
+pub use crate::error::SignFailure;
+use crate::error::{BackendError, BackendErrorKind, DomainError, RefusalReason};
+use crate::id::{Digest48, LogId, RepoLogId, SignRequestId};
+use crate::time::TimeIntervalMs;
+
+/// Length of the composite root secret encoding: a 32-byte ML-DSA seed plus
+/// the exact 64-byte RFC 5915 P-384 private-key form used by the M1 kernel.
+pub const COMPOSITE_ROOT_SECRET_LEN: usize = 96;
+/// Minimum bytes accepted for a stateful HSS-L1 private key object.
+pub const MIN_HSS_L1_SECRET_LEN: usize = 32;
+/// Maximum bytes accepted for a stateful HSS-L1 private key object.
+pub const MAX_HSS_L1_SECRET_LEN: usize = 1_048_576;
+/// Maximum signature bytes carried in a verified package.
+pub const MAX_SIGNATURE_BYTES: usize = 65_536;
+/// Maximum public/verification key bytes carried in a verified package.
+pub const MAX_VERIFICATION_KEY_BYTES: usize = 65_536;
+/// Default maximum idempotency journal entries per signer wrapper.
+pub const DEFAULT_SIGN_JOURNAL_CAPACITY: usize = 1024;
+
+/// The kind of root key, without carrying secret material.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RootKeyType {
+    /// Composite ML-DSA-87 + ECDSA P-384.
+    Composite,
+    /// One-level HSS/LMS stateful hash-based root key.
+    HssL1,
+}
+
+/// Zeroized composite root secret bytes.
+///
+/// This type intentionally does not implement `Debug`, `Display` or `Clone`.
+/// Its bytes are zeroized on drop. The constructor takes no caller-supplied
+/// validity flag: validity is established by key reconstruction and signer
+/// state, never by a boolean supplied with the bytes.
+#[allow(missing_debug_implementations)]
+pub struct CompositeRootSecret(Zeroizing<[u8; COMPOSITE_ROOT_SECRET_LEN]>);
+
+impl CompositeRootSecret {
+    /// Copies exactly 96 secret bytes into zeroizing storage.
+    pub fn from_slice(bytes: &[u8]) -> Result<Self, DomainError> {
+        if bytes.len() != COMPOSITE_ROOT_SECRET_LEN {
+            return Err(DomainError::refused(RefusalReason::MalformedSecret));
+        }
+        let mut secret = Zeroizing::new([0u8; COMPOSITE_ROOT_SECRET_LEN]);
+        secret.copy_from_slice(bytes);
+        Ok(Self(secret))
+    }
+
+    /// Borrows the secret bytes for a backend boundary. Callers must not copy
+    /// them into non-zeroizing storage.
+    pub fn expose_secret(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+}
+
+/// Zeroized HSS-L1 root secret bytes.
+///
+/// This type intentionally does not implement `Debug`, `Display` or `Clone`.
+/// The wrapper validates only bounded size; interpretation and stateful
+/// validation belong to the strict hardware or software backend selected by
+/// policy.
+#[allow(missing_debug_implementations)]
+pub struct HssL1RootSecret(Zeroizing<Vec<u8>>);
+
+impl HssL1RootSecret {
+    /// Copies bounded HSS-L1 private-key bytes into zeroizing storage.
+    pub fn from_slice(bytes: &[u8]) -> Result<Self, DomainError> {
+        if bytes.len() < MIN_HSS_L1_SECRET_LEN || bytes.len() > MAX_HSS_L1_SECRET_LEN {
+            return Err(DomainError::refused(RefusalReason::MalformedSecret));
+        }
+        let mut secret = Zeroizing::new(Vec::with_capacity(bytes.len()));
+        secret.extend_from_slice(bytes);
+        Ok(Self(secret))
+    }
+
+    /// Borrows the secret bytes for a backend boundary. Callers must not copy
+    /// them into non-zeroizing storage.
+    pub fn expose_secret(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+}
+
+/// Typed root key material. Variants distinguish algorithms at compile time.
+///
+/// There is intentionally no caller-visible validity boolean and no cloning or
+/// formatting implementation for secret material.
+#[allow(missing_debug_implementations)]
+pub enum TypedRootKey {
+    /// Composite ML-DSA-87 + ECDSA P-384 secret material.
+    Composite(CompositeRootSecret),
+    /// One-level HSS/LMS stateful secret material.
+    HssL1(HssL1RootSecret),
+}
+
+impl TypedRootKey {
+    /// The key's public algorithm class.
+    pub const fn key_type(&self) -> RootKeyType {
+        match self {
+            Self::Composite(_) => RootKeyType::Composite,
+            Self::HssL1(_) => RootKeyType::HssL1,
+        }
+    }
+}
+
+/// Domain-separated signing purposes. Root-signing purposes and log-signing
+/// purposes are distinct even though a [`VerifiedPackage`] can carry either.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SignPurpose {
+    /// Root signature over a log-key certificate digest.
+    LogKeyCertificate,
+    /// Root signature over an authority-era transition digest.
+    AuthorityEraTransition,
+    /// Root signature over a root-key revocation digest.
+    RootRevocation,
+    /// Root signature over a witness-configuration digest.
+    WitnessConfiguration,
+    /// Log-key signature over a typed checkpoint statement.
+    Checkpoint,
+    /// Log-key signature over a typed land receipt.
+    LandReceipt,
+}
+
+impl SignPurpose {
+    /// Stable machine-readable identifier used inside boundary encodings.
+    pub fn id(self) -> &'static [u8] {
+        match self {
+            Self::LogKeyCertificate => b"pqvcs-sign-purpose-log-key-cert-v1",
+            Self::AuthorityEraTransition => b"pqvcs-sign-purpose-era-transition-v1",
+            Self::RootRevocation => b"pqvcs-sign-purpose-root-revocation-v1",
+            Self::WitnessConfiguration => b"pqvcs-sign-purpose-witness-config-v1",
+            Self::Checkpoint => b"pqvcs-sign-purpose-checkpoint-v1",
+            Self::LandReceipt => b"pqvcs-sign-purpose-land-receipt-v1",
+        }
+    }
+
+    /// Whether this purpose may be dispatched to a root signer.
+    pub const fn is_root_purpose(self) -> bool {
+        matches!(
+            self,
+            Self::LogKeyCertificate
+                | Self::AuthorityEraTransition
+                | Self::RootRevocation
+                | Self::WitnessConfiguration
+        )
+    }
+
+    /// Whether this purpose belongs to a log signer.
+    pub const fn is_log_purpose(self) -> bool {
+        matches!(self, Self::Checkpoint | Self::LandReceipt)
+    }
+}
+
+/// How many signatures remain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Remaining {
+    /// The scheme has no usage-count limit relevant to this interface.
+    Unlimited,
+    /// Exactly this many signatures remain.
+    Count(u64),
+    /// The backend cannot currently know the count; this is not permission to
+    /// treat the key as unlimited.
+    Unknown,
+}
+
+/// Inputs needed to construct a [`VerifiedPackage`].
+///
+/// Grouping these values keeps the request metadata explicit at adapter
+/// boundaries and avoids positional argument mistakes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedPackageParts {
+    /// Idempotency request ID.
+    pub request_id: SignRequestId,
+    /// Domain-separated purpose.
+    pub purpose: SignPurpose,
+    /// Digest that was signed.
+    pub digest48: Digest48,
+    /// Root-key type.
+    pub key_type: RootKeyType,
+    /// Signature bytes.
+    pub signature: Vec<u8>,
+    /// Public verification-key bytes needed with the signature.
+    pub verification_key: Vec<u8>,
+    /// Stateful one-time index for HSS-L1 signatures.
+    pub one_time_index: Option<u64>,
+    /// Backend-reported signatures remaining after this operation.
+    pub remaining: Remaining,
+}
+
+/// A signature package accepted at the typed boundary.
+///
+/// Construction validates shape and internal request metadata. Cryptographic
+/// verification is the producing adapter's obligation: the type name records
+/// that the adapter must verify the backend signature before returning it.
+/// The core does not implement cryptography and therefore cannot make that
+/// proof itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedPackage {
+    request_id: SignRequestId,
+    purpose: SignPurpose,
+    digest48: Digest48,
+    key_type: RootKeyType,
+    signature: Vec<u8>,
+    verification_key: Vec<u8>,
+    one_time_index: Option<u64>,
+    remaining: Remaining,
+}
+
+impl VerifiedPackage {
+    /// Constructs and shape-validates a package. HSS-L1 packages must carry a
+    /// one-time index; composite packages must not.
+    pub fn new(parts: VerifiedPackageParts) -> Result<Self, DomainError> {
+        if parts.signature.is_empty()
+            || parts.signature.len() > MAX_SIGNATURE_BYTES
+            || parts.verification_key.is_empty()
+            || parts.verification_key.len() > MAX_VERIFICATION_KEY_BYTES
+        {
+            return Err(DomainError::refused(RefusalReason::InvalidSignaturePackage));
+        }
+        let index_shape_valid = match parts.key_type {
+            RootKeyType::Composite => parts.one_time_index.is_none(),
+            RootKeyType::HssL1 => parts.one_time_index.is_some(),
+        };
+        if !index_shape_valid {
+            return Err(DomainError::refused(RefusalReason::InvalidSignaturePackage));
+        }
+        Ok(Self {
+            request_id: parts.request_id,
+            purpose: parts.purpose,
+            digest48: parts.digest48,
+            key_type: parts.key_type,
+            signature: parts.signature,
+            verification_key: parts.verification_key,
+            one_time_index: parts.one_time_index,
+            remaining: parts.remaining,
+        })
+    }
+
+    /// Idempotency request ID.
+    pub const fn request_id(&self) -> SignRequestId {
+        self.request_id
+    }
+
+    /// Domain-separated purpose.
+    pub const fn purpose(&self) -> SignPurpose {
+        self.purpose
+    }
+
+    /// Digest that was signed.
+    pub const fn digest48(&self) -> Digest48 {
+        self.digest48
+    }
+
+    /// Root-key type.
+    pub const fn key_type(&self) -> RootKeyType {
+        self.key_type
+    }
+
+    /// Signature bytes.
+    pub fn signature(&self) -> &[u8] {
+        &self.signature
+    }
+
+    /// Public verification-key bytes needed with the signature.
+    pub fn verification_key(&self) -> &[u8] {
+        &self.verification_key
+    }
+
+    /// Stateful one-time index for HSS-L1 signatures.
+    pub const fn one_time_index(&self) -> Option<u64> {
+        self.one_time_index
+    }
+
+    /// Backend-reported signatures remaining after this operation.
+    pub const fn remaining(&self) -> Remaining {
+        self.remaining
+    }
+
+    /// Whether the package exactly matches the request metadata.
+    pub fn matches_request(
+        &self,
+        request_id: SignRequestId,
+        purpose: SignPurpose,
+        digest48: Digest48,
+    ) -> bool {
+        self.request_id == request_id && self.purpose == purpose && self.digest48 == digest48
+    }
+
+    /// Deterministic boundary encoding used by simulations and adapter tests.
+    pub fn canonical_bytes(&self) -> Result<Vec<u8>, DomainError> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"pqvcs-server-core/verified-package/v1");
+        out.push(0);
+        push_len_prefixed(&mut out, self.request_id.as_bytes())?;
+        push_len_prefixed(&mut out, self.purpose().id())?;
+        push_len_prefixed(&mut out, self.digest48.as_bytes())?;
+        let key_type = match self.key_type {
+            RootKeyType::Composite => b"composite".as_slice(),
+            RootKeyType::HssL1 => b"hss-l1".as_slice(),
+        };
+        push_len_prefixed(&mut out, key_type)?;
+        push_len_prefixed(&mut out, &self.signature)?;
+        push_len_prefixed(&mut out, &self.verification_key)?;
+        push_u64(&mut out, u64::from(self.one_time_index.is_some()));
+        if let Some(index) = self.one_time_index {
+            push_u64(&mut out, index);
+        }
+        let remaining = match self.remaining {
+            Remaining::Unlimited => b"unlimited".as_slice(),
+            Remaining::Count(_) => b"count".as_slice(),
+            Remaining::Unknown => b"unknown".as_slice(),
+        };
+        push_len_prefixed(&mut out, remaining)?;
+        if let Remaining::Count(count) = self.remaining {
+            push_u64(&mut out, count);
+        }
+        Ok(out)
+    }
+}
+
+/// The typed root-signer interface.
+///
+/// Implementations must preserve four behavioral rules:
+///
+/// 1. `(request_id, purpose, digest48)` is the idempotency key. Repeating it
+///    returns the recorded outcome without backend dispatch.
+/// 2. Reusing `request_id` with different purpose or digest bytes is refused
+///    before dispatch.
+/// 3. At most one operation per root is in flight. Taking `&mut self` is part
+///    of that contract; implementations with interior concurrency must still
+///    serialize dispatch.
+/// 4. [`SignFailure::UnknownOutcome`] is never retried blindly. A new request
+///    ID for the same purpose and digest after uncertainty is a policy denial
+///    unless an external, explicit recovery procedure has established what
+///    happened.
+pub trait RootSignerV2 {
+    /// The root-key type.
+    fn key_type(&self) -> RootKeyType;
+
+    /// Current best account of remaining signatures.
+    fn remaining(&self) -> Remaining;
+
+    /// Signs `digest48` for `purpose` under the idempotency rules above.
+    fn sign(
+        &mut self,
+        request_id: SignRequestId,
+        purpose: SignPurpose,
+        digest48: Digest48,
+    ) -> Result<VerifiedPackage, SignFailure>;
+}
+
+/// Backend dispatch interface used by [`IdempotentRootSigner`].
+///
+/// The backend sees a request only after idempotency and policy checks. It
+/// must not be invoked again merely because it reports [`SignFailure::UnknownOutcome`].
+pub trait RootSignerBackend {
+    /// The root-key type.
+    fn key_type(&self) -> RootKeyType;
+
+    /// Current best account of remaining signatures.
+    fn remaining(&self) -> Remaining;
+
+    /// Performs one backend signing dispatch.
+    fn dispatch_sign(
+        &mut self,
+        request_id: SignRequestId,
+        purpose: SignPurpose,
+        digest48: Digest48,
+    ) -> Result<VerifiedPackage, SignFailure>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct RootSignOperation {
+    purpose: SignPurpose,
+    digest48: Digest48,
+}
+
+#[derive(Debug, Clone)]
+struct RootRequestRecord {
+    operation: RootSignOperation,
+    outcome: Result<VerifiedPackage, SignFailure>,
+}
+
+/// Idempotency and uncertainty wrapper implementing [`RootSignerV2`] over one
+/// backend. The journal is bounded and ordered with `BTreeMap`/`BTreeSet`.
+#[derive(Debug)]
+pub struct IdempotentRootSigner<B> {
+    backend: B,
+    journal_capacity: usize,
+    requests: BTreeMap<SignRequestId, RootRequestRecord>,
+    uncertain_operations: BTreeSet<RootSignOperation>,
+    in_flight: bool,
+}
+
+impl<B> IdempotentRootSigner<B> {
+    /// Wraps a backend with a bounded idempotency journal.
+    pub fn new(backend: B, journal_capacity: usize) -> Result<Self, DomainError> {
+        if journal_capacity == 0 {
+            return Err(DomainError::refused(RefusalReason::BoundExceeded));
+        }
+        Ok(Self {
+            backend,
+            journal_capacity,
+            requests: BTreeMap::new(),
+            uncertain_operations: BTreeSet::new(),
+            in_flight: false,
+        })
+    }
+
+    /// Uses the default journal capacity.
+    pub fn with_default_capacity(backend: B) -> Self {
+        Self {
+            backend,
+            journal_capacity: DEFAULT_SIGN_JOURNAL_CAPACITY,
+            requests: BTreeMap::new(),
+            uncertain_operations: BTreeSet::new(),
+            in_flight: false,
+        }
+    }
+
+    /// Number of remembered request outcomes.
+    pub fn journal_len(&self) -> usize {
+        self.requests.len()
+    }
+
+    /// Borrows the backend.
+    pub const fn backend(&self) -> &B {
+        &self.backend
+    }
+
+    /// Mutably borrows the backend for adapter-specific configuration.
+    pub fn backend_mut(&mut self) -> &mut B {
+        &mut self.backend
+    }
+}
+
+impl<B: RootSignerBackend> RootSignerV2 for IdempotentRootSigner<B> {
+    fn key_type(&self) -> RootKeyType {
+        self.backend.key_type()
+    }
+
+    fn remaining(&self) -> Remaining {
+        self.backend.remaining()
+    }
+
+    fn sign(
+        &mut self,
+        request_id: SignRequestId,
+        purpose: SignPurpose,
+        digest48: Digest48,
+    ) -> Result<VerifiedPackage, SignFailure> {
+        if !purpose.is_root_purpose() {
+            return Err(SignFailure::PolicyDenied(
+                RefusalReason::SignArbitraryPayload,
+            ));
+        }
+        let operation = RootSignOperation { purpose, digest48 };
+        if let Some(record) = self.requests.get(&request_id) {
+            if record.operation != operation {
+                return Err(SignFailure::PolicyDenied(
+                    RefusalReason::ConflictingRequestId,
+                ));
+            }
+            return record.outcome.clone();
+        }
+        if self.uncertain_operations.contains(&operation) {
+            return Err(SignFailure::PolicyDenied(
+                RefusalReason::UnknownOutcomeRetry,
+            ));
+        }
+        if self.in_flight {
+            return Err(SignFailure::PolicyDenied(RefusalReason::InFlightConflict));
+        }
+        if self.requests.len() >= self.journal_capacity {
+            return Err(SignFailure::PolicyDenied(RefusalReason::BoundExceeded));
+        }
+
+        self.in_flight = true;
+        let backend_result = self.backend.dispatch_sign(request_id, purpose, digest48);
+        self.in_flight = false;
+
+        let outcome = match backend_result {
+            Ok(package)
+                if !package.matches_request(request_id, purpose, digest48)
+                    || package.key_type() != self.backend.key_type() =>
+            {
+                Err(SignFailure::BackendError(BackendError::new(
+                    BackendErrorKind::ProtocolViolation,
+                )))
+            }
+            Ok(package) => Ok(package),
+            Err(failure) => Err(failure),
+        };
+        if outcome == Err(SignFailure::UnknownOutcome) {
+            self.uncertain_operations.insert(operation);
+        }
+        self.requests.insert(
+            request_id,
+            RootRequestRecord {
+                operation,
+                outcome: outcome.clone(),
+            },
+        );
+        outcome
+    }
+}
+
+/// Typed checkpoint statement that a log signer may sign.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CheckpointStatement {
+    log_id: LogId,
+    tree_size: u64,
+    root_hash: Digest48,
+    authority_era: AuthorityEra,
+    time_interval_ms: Option<TimeIntervalMs>,
+}
+
+impl CheckpointStatement {
+    /// Constructs a checkpoint statement from typed fields.
+    pub const fn new(
+        log_id: LogId,
+        tree_size: u64,
+        root_hash: Digest48,
+        authority_era: AuthorityEra,
+        time_interval_ms: Option<TimeIntervalMs>,
+    ) -> Self {
+        Self {
+            log_id,
+            tree_size,
+            root_hash,
+            authority_era,
+            time_interval_ms,
+        }
+    }
+
+    /// Concrete log ID.
+    pub const fn log_id(&self) -> LogId {
+        self.log_id
+    }
+
+    /// Merkle tree size.
+    pub const fn tree_size(&self) -> u64 {
+        self.tree_size
+    }
+
+    /// Root hash of that tree.
+    pub const fn root_hash(&self) -> Digest48 {
+        self.root_hash
+    }
+
+    /// Authority era.
+    pub const fn authority_era(&self) -> AuthorityEra {
+        self.authority_era
+    }
+
+    /// Signed time interval evidence, when present.
+    pub const fn time_interval_ms(&self) -> Option<TimeIntervalMs> {
+        self.time_interval_ms
+    }
+
+    /// Deterministic domain-separated bytes for adapter tests.
+    pub fn canonical_bytes(&self) -> Result<Vec<u8>, DomainError> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"pqvcs-server-core/checkpoint/v1");
+        out.push(0);
+        push_len_prefixed(&mut out, self.log_id.as_bytes())?;
+        push_u64(&mut out, self.tree_size);
+        push_len_prefixed(&mut out, self.root_hash.as_bytes())?;
+        push_u64(&mut out, self.authority_era.get());
+        push_u64(&mut out, u64::from(self.time_interval_ms.is_some()));
+        if let Some(interval) = self.time_interval_ms {
+            push_u64(&mut out, interval.start_ms());
+            push_u64(&mut out, interval.end_ms());
+        }
+        Ok(out)
+    }
+}
+
+/// Typed land receipt that a log signer may sign.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct LandReceipt {
+    repo_log_id: RepoLogId,
+    log_id: LogId,
+    entry_index: u64,
+    entry_id: Digest48,
+    envelope_hash: Digest48,
+    authority_era: AuthorityEra,
+}
+
+impl LandReceipt {
+    /// Constructs a typed land receipt.
+    pub const fn new(
+        repo_log_id: RepoLogId,
+        log_id: LogId,
+        entry_index: u64,
+        entry_id: Digest48,
+        envelope_hash: Digest48,
+        authority_era: AuthorityEra,
+    ) -> Self {
+        Self {
+            repo_log_id,
+            log_id,
+            entry_index,
+            entry_id,
+            envelope_hash,
+            authority_era,
+        }
+    }
+
+    /// Repository-log identifier.
+    pub const fn repo_log_id(&self) -> RepoLogId {
+        self.repo_log_id
+    }
+
+    /// Concrete log-instance identifier.
+    pub const fn log_id(&self) -> LogId {
+        self.log_id
+    }
+
+    /// Entry index being landed.
+    pub const fn entry_index(&self) -> u64 {
+        self.entry_index
+    }
+
+    /// Entry identifier.
+    pub const fn entry_id(&self) -> Digest48 {
+        self.entry_id
+    }
+
+    /// Envelope hash binding the landed entry into the log chain.
+    pub const fn envelope_hash(&self) -> Digest48 {
+        self.envelope_hash
+    }
+
+    /// Authority era.
+    pub const fn authority_era(&self) -> AuthorityEra {
+        self.authority_era
+    }
+
+    /// Deterministic domain-separated bytes for adapter tests.
+    pub fn canonical_bytes(&self) -> Result<Vec<u8>, DomainError> {
+        canonical_bytes(
+            b"pqvcs-server-core/land-receipt/v1",
+            &[
+                self.repo_log_id.as_bytes(),
+                self.log_id.as_bytes(),
+                &self.entry_index.to_be_bytes(),
+                self.entry_id.as_bytes(),
+                self.envelope_hash.as_bytes(),
+                &self.authority_era.get().to_be_bytes(),
+            ],
+        )
+    }
+}
+
+/// The log-key signing interface. There is deliberately no method accepting
+/// caller-selected arbitrary bytes.
+pub trait LogSigner {
+    /// Signs one typed checkpoint statement idempotently.
+    fn sign_checkpoint(
+        &mut self,
+        request_id: SignRequestId,
+        checkpoint: CheckpointStatement,
+    ) -> Result<VerifiedPackage, SignFailure>;
+
+    /// Signs one typed land receipt idempotently.
+    fn sign_land_receipt(
+        &mut self,
+        request_id: SignRequestId,
+        receipt: LandReceipt,
+    ) -> Result<VerifiedPackage, SignFailure>;
+}
+
+/// Backend dispatch interface used by [`IdempotentLogSigner`].
+pub trait LogSignerBackend {
+    /// Dispatches one checkpoint signature.
+    fn dispatch_checkpoint(
+        &mut self,
+        request_id: SignRequestId,
+        checkpoint: CheckpointStatement,
+    ) -> Result<VerifiedPackage, SignFailure>;
+
+    /// Dispatches one land-receipt signature.
+    fn dispatch_land_receipt(
+        &mut self,
+        request_id: SignRequestId,
+        receipt: LandReceipt,
+    ) -> Result<VerifiedPackage, SignFailure>;
+
+    /// Current best account of remaining signatures.
+    fn remaining(&self) -> Remaining;
+
+    /// Key type used in packages produced by this backend.
+    fn key_type(&self) -> RootKeyType;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum LogSignOperation {
+    Checkpoint(CheckpointStatement),
+    LandReceipt(LandReceipt),
+}
+
+impl LogSignOperation {
+    fn purpose(self) -> SignPurpose {
+        match self {
+            Self::Checkpoint(_) => SignPurpose::Checkpoint,
+            Self::LandReceipt(_) => SignPurpose::LandReceipt,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct LogRequestRecord {
+    operation: LogSignOperation,
+    outcome: Result<VerifiedPackage, SignFailure>,
+}
+
+/// Idempotency and uncertainty wrapper implementing [`LogSigner`].
+#[derive(Debug)]
+pub struct IdempotentLogSigner<B> {
+    backend: B,
+    journal_capacity: usize,
+    requests: BTreeMap<SignRequestId, LogRequestRecord>,
+    uncertain_operations: BTreeSet<LogSignOperation>,
+    in_flight: bool,
+}
+
+impl<B: LogSignerBackend> IdempotentLogSigner<B> {
+    /// Wraps a backend with a bounded idempotency journal.
+    pub fn new(backend: B, journal_capacity: usize) -> Result<Self, DomainError> {
+        if journal_capacity == 0 {
+            return Err(DomainError::refused(RefusalReason::BoundExceeded));
+        }
+        Ok(Self {
+            backend,
+            journal_capacity,
+            requests: BTreeMap::new(),
+            uncertain_operations: BTreeSet::new(),
+            in_flight: false,
+        })
+    }
+
+    /// Uses the default journal capacity.
+    pub fn with_default_capacity(backend: B) -> Self {
+        Self {
+            backend,
+            journal_capacity: DEFAULT_SIGN_JOURNAL_CAPACITY,
+            requests: BTreeMap::new(),
+            uncertain_operations: BTreeSet::new(),
+            in_flight: false,
+        }
+    }
+
+    /// Number of remembered request outcomes.
+    pub fn journal_len(&self) -> usize {
+        self.requests.len()
+    }
+
+    /// Borrows the backend.
+    pub const fn backend(&self) -> &B {
+        &self.backend
+    }
+
+    /// Mutably borrows the backend.
+    pub fn backend_mut(&mut self) -> &mut B {
+        &mut self.backend
+    }
+
+    fn sign_operation(
+        &mut self,
+        request_id: SignRequestId,
+        operation: LogSignOperation,
+        digest48: Digest48,
+        dispatch: impl FnOnce(&mut B, SignRequestId) -> Result<VerifiedPackage, SignFailure>,
+    ) -> Result<VerifiedPackage, SignFailure> {
+        if let Some(record) = self.requests.get(&request_id) {
+            if record.operation != operation {
+                return Err(SignFailure::PolicyDenied(
+                    RefusalReason::ConflictingRequestId,
+                ));
+            }
+            return record.outcome.clone();
+        }
+        if self.uncertain_operations.contains(&operation) {
+            return Err(SignFailure::PolicyDenied(
+                RefusalReason::UnknownOutcomeRetry,
+            ));
+        }
+        if self.in_flight {
+            return Err(SignFailure::PolicyDenied(RefusalReason::InFlightConflict));
+        }
+        if self.requests.len() >= self.journal_capacity {
+            return Err(SignFailure::PolicyDenied(RefusalReason::BoundExceeded));
+        }
+
+        self.in_flight = true;
+        let backend_result = dispatch(&mut self.backend, request_id);
+        self.in_flight = false;
+
+        let outcome = match backend_result {
+            Ok(package)
+                if !package.matches_request(request_id, operation.purpose(), digest48)
+                    || package.key_type() != self.backend.key_type() =>
+            {
+                Err(SignFailure::BackendError(BackendError::new(
+                    BackendErrorKind::ProtocolViolation,
+                )))
+            }
+            Ok(package) => Ok(package),
+            Err(failure) => Err(failure),
+        };
+        if outcome == Err(SignFailure::UnknownOutcome) {
+            self.uncertain_operations.insert(operation);
+        }
+        self.requests.insert(
+            request_id,
+            LogRequestRecord {
+                operation,
+                outcome: outcome.clone(),
+            },
+        );
+        outcome
+    }
+}
+
+impl<B: LogSignerBackend> LogSigner for IdempotentLogSigner<B> {
+    fn sign_checkpoint(
+        &mut self,
+        request_id: SignRequestId,
+        checkpoint: CheckpointStatement,
+    ) -> Result<VerifiedPackage, SignFailure> {
+        let digest48 = checkpoint.root_hash();
+        self.sign_operation(
+            request_id,
+            LogSignOperation::Checkpoint(checkpoint),
+            digest48,
+            |backend, request_id| backend.dispatch_checkpoint(request_id, checkpoint),
+        )
+    }
+
+    fn sign_land_receipt(
+        &mut self,
+        request_id: SignRequestId,
+        receipt: LandReceipt,
+    ) -> Result<VerifiedPackage, SignFailure> {
+        let digest48 = receipt.envelope_hash();
+        self.sign_operation(
+            request_id,
+            LogSignOperation::LandReceipt(receipt),
+            digest48,
+            |backend, request_id| backend.dispatch_land_receipt(request_id, receipt),
+        )
+    }
+}

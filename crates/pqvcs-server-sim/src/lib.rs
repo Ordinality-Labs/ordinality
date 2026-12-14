@@ -1,0 +1,37 @@
+//! `pqvcs-server-sim`: dev-only deterministic adapters for `pqvcs-server-core`.
+//!
+//! The crate is never a normal dependency of production crates. Its signing
+//! bytes are deterministic test artifacts, not cryptographic signatures; the
+//! value of the crate is that it exercises the exact same typed traits,
+//! idempotency rules, storage preconditions and refusal ordering that real
+//! adapters must implement.
+
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::panic,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
+#![forbid(unsafe_code)]
+#![warn(missing_docs, missing_debug_implementations)]
+
+#[cfg(not(debug_assertions))]
+compile_error!("pqvcs-server-sim is dev-only and must never be compiled into a release build");
+
+pub mod boundary;
+pub mod scheduler;
+pub mod signing;
+pub mod storage;
+
+pub use boundary::{
+    AdapterConfiguration, HardwareAttestation, RealAdapterBoundary, RealAdapterPolicy,
+};
+pub use scheduler::SimScheduler;
+pub use signing::{SimLogBackend, SimLogSigner, SimRootBackend, SimRootSignerV2, SimSignScript};
+pub use storage::{SimStorageCounts, SimStorageFs, SimStorageOperation};
