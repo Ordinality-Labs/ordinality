@@ -26,6 +26,7 @@ compile_error!("pqvcs-server-sim is dev-only and must never be compiled into a r
 
 pub mod boundary;
 pub mod scheduler;
+pub mod seams;
 pub mod signing;
 pub mod simfs;
 pub mod storage;
@@ -34,6 +35,9 @@ pub use boundary::{
     AdapterConfiguration, HardwareAttestation, RealAdapterBoundary, RealAdapterPolicy,
 };
 pub use scheduler::SimScheduler;
+pub use seams::{
+    SimClock, SimCoreSeams, SimEntropy, SimSeams, SimSignerSeams, SimTransport, SimTransportRecord,
+};
 pub use signing::{SimLogBackend, SimLogSigner, SimRootBackend, SimRootSignerV2, SimSignScript};
 pub use simfs::{
     CrashMode, CrashPlan, CrashPlanError, CrashPosition, CrashRun, SimFs, SimFsFileState,

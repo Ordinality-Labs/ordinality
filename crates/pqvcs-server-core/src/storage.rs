@@ -7,6 +7,7 @@
 //! them as host paths directly.
 
 use crate::error::{BackendError, BackendErrorKind, DomainError, RefusalReason, StorageFailure};
+use crate::seams::{AdapterKind, SeamAdapter};
 
 /// Maximum number of path segments accepted by [`StoragePath`].
 pub const MAX_STORAGE_SEGMENTS: usize = 16;
@@ -295,6 +296,10 @@ impl<T> BoundedStorageFs<T> {
         }
         Ok(())
     }
+}
+
+impl<T: SeamAdapter> SeamAdapter for BoundedStorageFs<T> {
+    const ADAPTER_KIND: AdapterKind = T::ADAPTER_KIND;
 }
 
 impl<T: StorageFs> StorageFs for BoundedStorageFs<T> {

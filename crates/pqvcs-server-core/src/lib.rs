@@ -33,6 +33,7 @@ pub mod locator;
 pub mod machine;
 pub mod reserved_checkpoint;
 pub mod scheduler;
+pub mod seams;
 pub mod sign;
 pub mod storage;
 pub mod time;
@@ -53,6 +54,11 @@ pub use id::{
 pub use machine::{BoundedEffects, Core, CoreEvent, CoreLimits, Effect, EffectOutcome, LandBegin};
 pub use scheduler::{
     ScheduledTask, ScheduledTaskId, ScheduledTaskKind, Scheduler, SchedulerSeed, SeededScheduler,
+};
+pub use seams::{
+    ensure_adapter_profile, AdapterKind, AdapterPolicyError, AdapterProfile, Clock, ClockError,
+    Entropy, EntropyError, OutboundMessage, SeamAdapter, Seams, SignerSeams, Ticket, Transport,
+    TransportCompletion, TransportError, MAX_OUTBOUND_MESSAGE_BYTES,
 };
 pub use sign::{
     CheckpointStatement, CompositeRootSecret, HssL1RootSecret, IdempotentLogSigner,
