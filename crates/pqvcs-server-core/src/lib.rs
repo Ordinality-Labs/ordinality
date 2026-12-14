@@ -29,6 +29,7 @@ mod encoding;
 pub mod error;
 pub mod id;
 pub mod machine;
+pub mod reserved;
 pub mod scheduler;
 pub mod sign;
 pub mod storage;
@@ -48,6 +49,7 @@ pub use id::{
     SIGN_REQUEST_ID_LEN,
 };
 pub use machine::{BoundedEffects, Core, CoreEvent, CoreLimits, Effect, EffectOutcome, LandBegin};
+pub use reserved::{refuse_reserved, ReservedFamily, ReservedRefusal, ReservedRefusalKind};
 pub use scheduler::{
     ScheduledTask, ScheduledTaskId, ScheduledTaskKind, Scheduler, SchedulerSeed, SeededScheduler,
 };
