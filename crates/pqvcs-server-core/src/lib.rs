@@ -24,6 +24,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs, missing_debug_implementations)]
 
+pub mod action_v2;
 pub mod approval_v2;
 pub mod authority_event;
 pub mod capsule;
@@ -35,6 +36,7 @@ pub mod ci_retries;
 pub mod config;
 pub mod delegation_revocation;
 pub mod delegation_v2;
+pub mod e5_attachment;
 mod encoding;
 pub mod endorsement;
 pub mod envelope_v2;
