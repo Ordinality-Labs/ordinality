@@ -28,6 +28,7 @@ pub mod action_v2;
 pub mod agentrun_boundary;
 pub mod approval_v2;
 pub mod authority_event;
+pub mod bound_time;
 pub mod capsule;
 pub mod cas;
 pub mod check_stmt;
