@@ -60,6 +60,7 @@ pub mod rec_codec;
 pub mod redacted;
 pub mod redaction;
 pub mod release_manifest;
+pub mod repo_binding;
 pub mod reserved;
 pub mod reserved_checkpoint;
 pub mod reserved_hash;
