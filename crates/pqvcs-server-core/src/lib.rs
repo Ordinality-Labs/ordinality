@@ -24,6 +24,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs, missing_debug_implementations)]
 
+pub mod cas;
 pub mod config;
 mod encoding;
 pub mod endorsement;
@@ -38,6 +39,10 @@ pub mod storage;
 pub mod time;
 pub mod verify;
 
+pub use cas::{
+    CasError, CasLimits, CasNonce, CasReference, CasStore, ObjectHasher, CAS_NONCE_LEN,
+    DEFAULT_CAS_MAX_OBJECT_BYTES, DEFAULT_CAS_READ_CHUNK_BYTES,
+};
 pub use config::{
     AuthorityEra, ConfigInsertion, LogConfig, LogConfigBook, LogKind, Profile, ProfileSet,
 };
