@@ -428,7 +428,7 @@ fn proof_items(proof: &[u8]) -> Option<[&[u8]; 4]> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::genesis_container::tests::{fixture, hasher, Fx};
     use crate::wire::testenc as e;
@@ -463,7 +463,7 @@ mod tests {
         f
     }
     /// The pin that matches `f`, built from the container's own fields.
-    fn pin_for(f: &Fx) -> PinFile {
+    pub(crate) fn pin_for(f: &Fx) -> PinFile {
         let c = f.decode().unwrap();
         let g = c.body().unwrap();
         let legacy = c
