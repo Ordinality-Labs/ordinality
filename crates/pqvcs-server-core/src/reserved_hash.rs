@@ -89,7 +89,7 @@ mod tests {
                 good.trim_end_matches("/v1").to_string(),
                 good.chars().take(good.len().saturating_sub(1)).collect(),
             ];
-            mutants.push(good.replacen('h', "H", 1));
+            mutants.push(good.replacen('o', "0", 1));
             for bad in mutants {
                 assert_eq!(
                     ReservedHashFamily::parse(&bad),
