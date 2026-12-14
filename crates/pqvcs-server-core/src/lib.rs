@@ -64,6 +64,7 @@ pub mod machine;
 pub mod metadata_admission;
 pub mod policy;
 pub mod policy_receipt;
+pub mod projected_carrier;
 pub mod rec_codec;
 pub mod recovery_claim;
 pub mod redacted;
