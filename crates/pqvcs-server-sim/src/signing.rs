@@ -7,10 +7,10 @@
 use std::fmt;
 
 use pqvcs_server_core::{
-    BackendError, BackendErrorKind, CheckpointStatement, Digest48, DomainError,
+    AdapterKind, BackendError, BackendErrorKind, CheckpointStatement, Digest48, DomainError,
     IdempotentLogSigner, IdempotentRootSigner, LandReceipt, LogSigner, LogSignerBackend,
-    RefusalReason, Remaining, RootKeyType, RootSignerBackend, RootSignerV2, SignFailure,
-    SignPurpose, SignRequestId, TypedRootKey, VerifiedPackage, VerifiedPackageParts,
+    RefusalReason, Remaining, RootKeyType, RootSignerBackend, RootSignerV2, SeamAdapter,
+    SignFailure, SignPurpose, SignRequestId, TypedRootKey, VerifiedPackage, VerifiedPackageParts,
     MAX_VERIFICATION_KEY_BYTES,
 };
 
@@ -253,6 +253,10 @@ impl SimRootBackend {
     }
 }
 
+impl SeamAdapter for SimRootBackend {
+    const ADAPTER_KIND: AdapterKind = AdapterKind::Simulation;
+}
+
 impl RootSignerBackend for SimRootBackend {
     fn key_type(&self) -> RootKeyType {
         self.key_type
@@ -313,6 +317,10 @@ impl SimRootSignerV2 {
     pub fn journal_len(&self) -> usize {
         self.inner.journal_len()
     }
+}
+
+impl SeamAdapter for SimRootSignerV2 {
+    const ADAPTER_KIND: AdapterKind = AdapterKind::Simulation;
 }
 
 impl RootSignerV2 for SimRootSignerV2 {
@@ -442,6 +450,10 @@ impl SimLogBackend {
     }
 }
 
+impl SeamAdapter for SimLogBackend {
+    const ADAPTER_KIND: AdapterKind = AdapterKind::Simulation;
+}
+
 impl LogSignerBackend for SimLogBackend {
     fn dispatch_checkpoint(
         &mut self,
@@ -525,6 +537,10 @@ impl SimLogSigner {
     pub fn remaining(&self) -> Remaining {
         self.inner.backend().remaining()
     }
+}
+
+impl SeamAdapter for SimLogSigner {
+    const ADAPTER_KIND: AdapterKind = AdapterKind::Simulation;
 }
 
 impl LogSigner for SimLogSigner {

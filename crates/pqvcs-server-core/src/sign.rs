@@ -19,6 +19,7 @@ use crate::encoding::{canonical_bytes, push_len_prefixed, push_u64};
 pub use crate::error::SignFailure;
 use crate::error::{BackendError, BackendErrorKind, DomainError, RefusalReason};
 use crate::id::{Digest48, LogId, RepoLogId, SignRequestId};
+use crate::seams::{AdapterKind, SeamAdapter};
 use crate::time::TimeIntervalMs;
 
 /// Length of the composite root secret encoding: a 32-byte ML-DSA seed plus
@@ -451,6 +452,10 @@ impl<B> IdempotentRootSigner<B> {
     }
 }
 
+impl<B: SeamAdapter> SeamAdapter for IdempotentRootSigner<B> {
+    const ADAPTER_KIND: AdapterKind = B::ADAPTER_KIND;
+}
+
 impl<B: RootSignerBackend> RootSignerV2 for IdempotentRootSigner<B> {
     fn key_type(&self) -> RootKeyType {
         self.backend.key_type()
@@ -838,6 +843,10 @@ impl<B: LogSignerBackend> IdempotentLogSigner<B> {
         );
         outcome
     }
+}
+
+impl<B: SeamAdapter> SeamAdapter for IdempotentLogSigner<B> {
+    const ADAPTER_KIND: AdapterKind = B::ADAPTER_KIND;
 }
 
 impl<B: LogSignerBackend> LogSigner for IdempotentLogSigner<B> {

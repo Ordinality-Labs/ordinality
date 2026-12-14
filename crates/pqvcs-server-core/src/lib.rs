@@ -48,6 +48,7 @@ pub mod reserved_hash;
 pub mod reserved_work;
 pub mod rootdigest_v2;
 pub mod scheduler;
+pub mod seams;
 pub mod sign;
 pub mod storage;
 pub mod strict_witness;
@@ -78,6 +79,11 @@ pub use reserved::{
 };
 pub use scheduler::{
     ScheduledTask, ScheduledTaskId, ScheduledTaskKind, Scheduler, SchedulerSeed, SeededScheduler,
+};
+pub use seams::{
+    ensure_adapter_profile, AdapterKind, AdapterPolicyError, AdapterProfile, Clock, ClockError,
+    Entropy, EntropyError, OutboundMessage, SeamAdapter, Seams, SignerSeams, Ticket, Transport,
+    TransportCompletion, TransportError, MAX_OUTBOUND_MESSAGE_BYTES,
 };
 pub use sign::{
     CheckpointStatement, CompositeRootSecret, HssL1RootSecret, IdempotentLogSigner,

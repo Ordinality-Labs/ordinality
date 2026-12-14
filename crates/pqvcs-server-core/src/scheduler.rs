@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 
 use crate::error::{DomainError, RefusalReason};
+use crate::seams::{AdapterKind, SeamAdapter};
 
 /// Seed controlling deterministic tie ordering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -161,6 +162,10 @@ impl SeededScheduler {
     fn tie_break(&self, sequence: u64) -> u64 {
         splitmix64(self.seed.get() ^ sequence)
     }
+}
+
+impl SeamAdapter for SeededScheduler {
+    const ADAPTER_KIND: AdapterKind = AdapterKind::Production;
 }
 
 impl Scheduler for SeededScheduler {
