@@ -685,10 +685,15 @@ fn has_nearby_test_gate(lines: &[(usize, &str)], position: usize) -> bool {
         .any(|(_, line)| line.contains("#[cfg(all(debug_assertions") && line.contains("test"))
 }
 
+fn canonical_or_original(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
 fn crate_source_files<'a>(package: &Package, sources: &'a [SourceFile]) -> Vec<&'a SourceFile> {
     let Some(dir) = Path::new(&package.manifest_path).parent() else {
         return Vec::new();
     };
+    let dir = canonical_or_original(dir);
     sources
         .iter()
         .filter(|source| source.path.starts_with(dir.join("src")))
@@ -849,7 +854,10 @@ fn check_server_core(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violati
     }
 
     let mut roots = Vec::new();
-    if let Some(dir) = Path::new(&core.manifest_path).parent() {
+    let core_dir = Path::new(&core.manifest_path)
+        .parent()
+        .map(canonical_or_original);
+    if let Some(dir) = &core_dir {
         for name in ["lib.rs", "main.rs"] {
             let path = dir.join("src").join(name);
             if let Some(source) = sources.iter().find(|source| source.path == path) {
@@ -858,7 +866,7 @@ fn check_server_core(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violati
         }
     }
     if roots.is_empty() {
-        if let Some(dir) = Path::new(&core.manifest_path).parent() {
+        if let Some(dir) = &core_dir {
             out.push(Violation::ServerCoreUnsafe {
                 path: dir.join("src").join("lib.rs"),
             });
