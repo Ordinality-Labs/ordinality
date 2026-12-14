@@ -496,20 +496,6 @@ license = "Apache-2.0"
 features = ["default", "mldsa-context"]
 
 [[package]]
-name = "pqvcs-server-core"
-version = "0.1.0"
-kind = "workspace"
-license = "Apache-2.0"
-features = []
-
-[[package]]
-name = "pqvcs-server-sim"
-version = "0.1.0"
-kind = "workspace"
-license = "Apache-2.0"
-features = []
-
-[[package]]
 name = "proc-macro-crate"
 version = "3.5.0"
 kind = "registry"
