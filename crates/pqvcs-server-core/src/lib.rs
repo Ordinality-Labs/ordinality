@@ -55,6 +55,7 @@ pub mod logkeycert_v2;
 pub mod machine;
 pub mod policy;
 pub mod policy_receipt;
+pub mod projected_carrier;
 pub mod rec_codec;
 pub mod redacted;
 pub mod redaction;
