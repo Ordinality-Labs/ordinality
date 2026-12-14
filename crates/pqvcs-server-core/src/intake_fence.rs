@@ -1407,7 +1407,7 @@ pub fn verify_intake_quorum<K: KeyIdDerivation + ?Sized>(
 }
 
 #[derive(Debug, Clone, Copy)]
-struct FloorOffsets {
+pub(crate) struct FloorOffsets {
     operator: usize,
     domain: usize,
     fence: usize,
@@ -1460,7 +1460,7 @@ pub struct FloorPins<'a> {
     pub profiles: &'a ProfileSet,
 }
 
-fn check_floor_statement_at(
+pub(crate) fn check_floor_statement_at(
     statement: &FloorStatement,
     pins: &FloorPins<'_>,
     context_len: usize,
@@ -1485,7 +1485,7 @@ fn check_floor_statement_at(
     Ok(offsets)
 }
 
-fn check_floor_statement(
+pub(crate) fn check_floor_statement(
     statement: &FloorStatement,
     pins: &FloorPins<'_>,
 ) -> Result<FloorOffsets, VerifyError> {

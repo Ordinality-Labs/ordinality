@@ -48,6 +48,7 @@ pub mod epoch_zero_policy;
 pub mod error;
 pub mod evidence_manifest;
 pub mod external_pin;
+pub mod floor_custody;
 pub mod fork_evidence;
 pub mod genesis_container;
 pub mod group_boundary;
@@ -124,6 +125,12 @@ pub use dag_bases::{
 pub use error::{
     BackendError, BackendErrorKind, DomainError, ErrorClass, RefusalReason, SignFailure,
     StorageFailure,
+};
+pub use floor_custody::{
+    deny_entry_digest, validate_exact_prefix, verify_signed_floor, verify_signed_floor_read,
+    FloorCompletionPlan, FloorCustodian, FloorCustodyError, FloorOperatorPin, FloorQuorum,
+    FloorRecovery, FloorRecoveryInput, FloorRecoveryOutcome, FloorSignatureVerifier,
+    FloorStorageFs, PreparedFloorExtension, RecoveredFloor, SignedFloor, MAX_FLOOR_CHAIN_ENTRIES,
 };
 pub use id::{
     AuthorityDomainId, Digest48, GenesisPin, LogId, OperationId, RepoLogId, SignRequestId,
