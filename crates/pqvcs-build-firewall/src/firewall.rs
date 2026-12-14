@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::metadata::{parse_metadata, Metadata, Package, KIND_BUILD, KIND_NORMAL};
-use crate::FirewallError;
+use crate::toml_input::{
+    inline_value, strip_comment as strip_toml_comment, unquote_key, unquote_string,
+};
+use crate::{qualify_locked_graph, FirewallError, QualificationReport};
 
 const TRUST_CRATES: [&str; 3] = ["pqvcs-kernel", "pqvcs-keystore", "pqvcs-sign"];
 const TEST_DOUBLE_FEATURES: [&str; 6] = [
@@ -187,6 +190,9 @@ pub struct AnalysisReport {
     pub workspace_crates: usize,
     /// Number of resolved packages in cargo metadata.
     pub resolved_packages: usize,
+    /// Locked-graph qualification evidence when the workspace checker ran.
+    /// Pure input analysis does not fabricate this field.
+    pub qualification: Option<QualificationReport>,
 }
 
 /// Evaluates a workspace manifest, cargo-metadata JSON and source files.
@@ -199,23 +205,14 @@ pub fn analyze_workspace_inputs(
     Ok(analyze_metadata(workspace_toml, &metadata, sources))
 }
 
-/// Reads and evaluates the workspace at `root` without modifying it.
-pub fn check_workspace(root: &Path) -> Result<AnalysisReport, FirewallError> {
-    let root = root.canonicalize().map_err(|source| FirewallError::Io {
-        path: root.display().to_string(),
-        source,
-    })?;
-    let manifest_path = root.join("Cargo.toml");
-    let workspace_toml = read_string(&manifest_path)?;
+fn cargo_metadata(root: &Path, all_features: bool) -> Result<String, FirewallError> {
+    let mut args = vec!["metadata", "--format-version", "1", "--locked"];
+    if all_features {
+        args.push("--all-features");
+    }
     let output = Command::new("cargo")
-        .args([
-            "metadata",
-            "--format-version",
-            "1",
-            "--locked",
-            "--all-features",
-        ])
-        .current_dir(&root)
+        .args(&args)
+        .current_dir(root)
         .output()
         .map_err(|source| FirewallError::Io {
             path: "cargo metadata".to_owned(),
@@ -227,10 +224,38 @@ pub fn check_workspace(root: &Path) -> Result<AnalysisReport, FirewallError> {
             stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
         });
     }
-    let metadata_json =
-        String::from_utf8(output.stdout).map_err(|_| FirewallError::MetadataUtf8)?;
+    String::from_utf8(output.stdout).map_err(|_| FirewallError::MetadataUtf8)
+}
+
+/// Reads and evaluates the workspace at `root` without modifying it.
+///
+/// Locked dependency qualification deliberately completes before source-tree
+/// scanning or boundary analysis. If it refuses, the typed refusal is returned
+/// before any later workspace-open-like effect in this checker. The metadata
+/// probe is `--locked`; callers that require offline input acquisition can set
+/// Cargo's `CARGO_NET_OFFLINE`, as the positive AT-C20 test does.
+pub fn check_workspace(root: &Path) -> Result<AnalysisReport, FirewallError> {
+    let root = root.canonicalize().map_err(|source| FirewallError::Io {
+        path: root.display().to_string(),
+        source,
+    })?;
+    let manifest_path = root.join("Cargo.toml");
+    let workspace_toml = read_string(&manifest_path)?;
+    let cargo_lock = read_string(&root.join("Cargo.lock"))?;
+    let approved_policy = read_string(&root.join("supply-chain").join("approved-graph.toml"))?;
+    let cargo_deny = read_string(&root.join("deny.toml"))?;
+    // `--all-features` is the conservative feature universe: Cargo feature
+    // activation is additive, so a graph qualified there qualifies every
+    // smaller feature selection checked by the scripts. It also matches the
+    // cargo-deny `[graph] all-features = true` ruling.
+    let metadata_json = cargo_metadata(&root, true)?;
+    let qualification =
+        qualify_locked_graph(&cargo_lock, &metadata_json, &approved_policy, &cargo_deny)?;
+
     let sources = load_sources(&root)?;
-    analyze_workspace_inputs(&workspace_toml, &metadata_json, &sources)
+    let mut report = analyze_workspace_inputs(&workspace_toml, &metadata_json, &sources)?;
+    report.qualification = Some(qualification);
+    Ok(report)
 }
 
 fn read_string(path: &Path) -> Result<String, FirewallError> {
@@ -295,6 +320,7 @@ fn analyze_metadata(
         violations,
         workspace_crates: metadata.workspace_members.len(),
         resolved_packages: metadata.nodes.len(),
+        qualification: None,
     }
 }
 
@@ -479,7 +505,8 @@ fn check_crypto_provider(metadata: &Metadata) -> Vec<Violation> {
             continue;
         }
         for (name, _) in reachable_names(metadata, root) {
-            if is_secondary_crypto(&name) {
+            let bench_only_chacha_rng = name == "chacha20" && root.name != "pqvcs-bench";
+            if is_secondary_crypto(&name) || bench_only_chacha_rng {
                 out.push(Violation::SecondaryCrypto {
                     dependent: root.name.clone(),
                     dependency: name,
@@ -504,90 +531,6 @@ fn check_dependency_pins(metadata: &Metadata) -> Vec<Violation> {
         }
     }
     out
-}
-
-fn strip_toml_comment(line: &str) -> &str {
-    let mut quote = None;
-    let mut escaped = false;
-    for (index, ch) in line.char_indices() {
-        match (quote, ch) {
-            (Some('"'), '\\') if !escaped => escaped = true,
-            (Some('"'), '"') if !escaped => quote = None,
-            (Some('\''), '\'') => quote = None,
-            (None, '"' | '\'') => quote = Some(ch),
-            (None, '#') => return line.get(..index).unwrap_or(line),
-            _ => escaped = false,
-        }
-    }
-    line
-}
-
-fn unquote_key(key: &str) -> String {
-    let key = key.trim();
-    if key.len() >= 2
-        && ((key.starts_with('"') && key.ends_with('"'))
-            || (key.starts_with('\'') && key.ends_with('\'')))
-    {
-        key.get(1..key.len().saturating_sub(1))
-            .unwrap_or(key)
-            .to_owned()
-    } else {
-        key.to_owned()
-    }
-}
-
-fn unquote_string(value: &str) -> Option<String> {
-    let value = value.trim();
-    if value.len() >= 2
-        && ((value.starts_with('"') && value.ends_with('"'))
-            || (value.starts_with('\'') && value.ends_with('\'')))
-    {
-        value
-            .get(1..value.len().saturating_sub(1))
-            .map(str::to_owned)
-    } else {
-        None
-    }
-}
-
-fn split_inline_entries(inner: &str) -> Vec<&str> {
-    let mut parts = Vec::new();
-    let mut start = 0;
-    let mut quote = None;
-    let mut depth = 0_usize;
-    let mut escaped = false;
-    for (index, ch) in inner.char_indices() {
-        match (quote, ch) {
-            (Some('"'), '\\') if !escaped => escaped = true,
-            (Some('"'), '"') if !escaped => quote = None,
-            (Some('\''), '\'') => quote = None,
-            (None, '"' | '\'') => quote = Some(ch),
-            (None, '{' | '[') => depth = depth.saturating_add(1),
-            (None, '}' | ']') => depth = depth.saturating_sub(1),
-            (None, ',') if depth == 0 => {
-                if let Some(part) = inner.get(start..index) {
-                    parts.push(part);
-                }
-                start = index.saturating_add(1);
-            }
-            _ => escaped = false,
-        }
-    }
-    if let Some(part) = inner.get(start..) {
-        parts.push(part);
-    }
-    parts
-}
-
-fn inline_value<'a>(table: &'a str, wanted: &str) -> Option<&'a str> {
-    let inner = table.trim().strip_prefix('{')?.strip_suffix('}')?;
-    for entry in split_inline_entries(inner) {
-        let (key, value) = entry.split_once('=')?;
-        if unquote_key(key) == wanted {
-            return Some(value.trim());
-        }
-    }
-    None
 }
 
 fn check_workspace_pins(toml: &str) -> Vec<Violation> {
@@ -891,11 +834,15 @@ mod tests {
     use crate::metadata::{Node, NodeDep, PackageDep, KIND_DEV};
 
     fn package(id: String, name: &str, version: &str) -> Package {
+        let registry = id.starts_with("registry+");
         Package {
             id,
             name: name.to_owned(),
             version: version.to_owned(),
             manifest_path: format!("/workspace/crates/{name}/Cargo.toml"),
+            source: registry
+                .then(|| "registry+https://github.com/rust-lang/crates.io-index".to_owned()),
+            license: Some("Apache-2.0".to_owned()),
             dependencies: Vec::new(),
             features: BTreeMap::new(),
         }
@@ -921,7 +868,13 @@ mod tests {
         let package = workspace_package(name);
         let id = package.id.clone();
         metadata.workspace_members.insert(id.clone());
-        metadata.nodes.insert(id.clone(), Node { deps: Vec::new() });
+        metadata.nodes.insert(
+            id.clone(),
+            Node {
+                deps: Vec::new(),
+                features: Vec::new(),
+            },
+        );
         metadata.packages.insert(id.clone(), package);
         id
     }
@@ -929,7 +882,13 @@ mod tests {
     fn add_registry(metadata: &mut Metadata, name: &str, version: &str) -> String {
         let package = registry_package(name, version);
         let id = package.id.clone();
-        metadata.nodes.insert(id.clone(), Node { deps: Vec::new() });
+        metadata.nodes.insert(
+            id.clone(),
+            Node {
+                deps: Vec::new(),
+                features: Vec::new(),
+            },
+        );
         metadata.packages.insert(id.clone(), package);
         id
     }
@@ -1027,6 +986,27 @@ mod tests {
                     dependent: "pqvcs-kernel".to_owned(),
                     dependency: dependency.to_owned(),
                 },
+            );
+        }
+    }
+
+    #[test]
+    fn at_c20_chacha20_is_scoped_to_the_benchmark_rng_exception() {
+        for (root, expect_violation) in [("pqvcs-kernel", true), ("pqvcs-bench", false)] {
+            let mut metadata = fixture();
+            if root == "pqvcs-bench" {
+                add_workspace(&mut metadata, root);
+            }
+            let id = add_registry(&mut metadata, "chacha20", "0.10.2");
+            add_edge(&mut metadata, root, &id, KIND_NORMAL);
+            let violations = analyze(&metadata, &[]);
+            assert_eq!(
+                violations.iter().any(|violation| matches!(
+                    violation,
+                    Violation::SecondaryCrypto { dependent, dependency }
+                        if dependent == root && dependency == "chacha20"
+                )),
+                expect_violation
             );
         }
     }

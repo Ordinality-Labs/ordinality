@@ -4,6 +4,7 @@ description = "M4 build firewall: trust-boundary, crypto-provider, release-profi
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 thiserror.workspace = true

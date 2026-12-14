@@ -22,6 +22,8 @@ pub(crate) struct Package {
     pub(crate) name: String,
     pub(crate) version: String,
     pub(crate) manifest_path: String,
+    pub(crate) source: Option<String>,
+    pub(crate) license: Option<String>,
     pub(crate) dependencies: Vec<PackageDep>,
     pub(crate) features: BTreeMap<String, Vec<String>>,
 }
@@ -38,6 +40,7 @@ pub(crate) struct PackageDep {
 #[derive(Debug, Clone)]
 pub(crate) struct Node {
     pub(crate) deps: Vec<NodeDep>,
+    pub(crate) features: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -90,6 +93,18 @@ fn string_array(value: &JsonValue, path: &str) -> Result<Vec<String>, FirewallEr
         );
     }
     Ok(out)
+}
+
+fn nullable_string_field(
+    value: &JsonValue,
+    key: &str,
+    path: &str,
+) -> Result<Option<String>, FirewallError> {
+    match required(value, key, path)? {
+        JsonValue::Null => Ok(None),
+        JsonValue::String(text) => Ok(Some(text.clone())),
+        _ => Err(shape(path.to_owned(), "null or a string")),
+    }
 }
 
 fn dep_kind(value: &JsonValue, path: &str) -> Result<u8, FirewallError> {
@@ -154,6 +169,8 @@ fn package(value: &JsonValue, index: usize) -> Result<Package, FirewallError> {
         name: string_field(value, "name", &format!("{base}.name"))?,
         version: string_field(value, "version", &format!("{base}.version"))?,
         manifest_path: string_field(value, "manifest_path", &format!("{base}.manifest_path"))?,
+        source: nullable_string_field(value, "source", &format!("{base}.source"))?,
+        license: nullable_string_field(value, "license", &format!("{base}.license"))?,
         dependencies,
         features,
     })
@@ -215,7 +232,11 @@ pub(crate) fn parse_metadata(input: &str) -> Result<Metadata, FirewallError> {
         {
             deps.push(node_dep(dep, &format!("{base}.deps[{dep_index}]"))?);
         }
-        nodes.insert(id, Node { deps });
+        let features = string_array(
+            required(node, "features", &format!("{base}.features"))?,
+            &format!("{base}.features"),
+        )?;
+        nodes.insert(id, Node { deps, features });
     }
 
     Ok(Metadata {

@@ -1,0 +1,858 @@
+# Approved dependency graph for M4 Wave 1 Task 1.3.
+#
+# This file is an exact supply-chain candidate, not a dependency request.
+# pqvcs-build-firewall refuses resolved crates that are absent here,
+# versions or sha256 checksums that differ, non-registry sources,
+# unapproved licenses, and enabled features outside these allowlists.
+# Update it deliberately in the same commit as Cargo.lock and deny.toml;
+# do not edit it to make an otherwise unreviewed dependency mutation pass.
+#
+# Feature lists are admissible universes: a build may enable any subset,
+# but no enabled feature may fall outside the list. Build reproducibility
+# is NOT claimed here and is deferred to Tasks 1.68-1.69.
+schema_version = 1
+registry = "registry+https://github.com/rust-lang/crates.io-index"
+approved_licenses = ["Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "MIT", "Unicode-3.0"]
+secondary_crypto = ["ring", "sha2", "blake3", "chacha20poly1305", "aes-gcm", "p384", "ecdsa", "ed25519-dalek", "ml-dsa", "pqcrypto", "pqcrypto-traits", "pqcrypto-internals", "pqcrypto-dilithium", "pqcrypto-mldsa", "pqcrypto-falcon", "pqcrypto-sphincsplus", "pqcrypto-kyber", "pqcrypto-mlkem", "pqcrypto-hqc", "pqcrypto-classicmceliece", "pqcrypto-ntru", "pqcrypto-ntruprime", "pqcrypto-saber", "pqcrypto-frodo", "pqcrypto-rainbow", "pqcrypto-newhope", "pqcrypto-qtesla", "oqs", "oqs-sys", "sha3", "p256", "p521", "k256", "ed25519", "curve25519-dalek", "x25519-dalek", "rsa", "openssl", "openssl-sys", "boring", "boring-sys", "botan", "botan-sys", "sodiumoxide", "libsodium-sys", "wolfssl", "mbedtls", "libcrux", "libcrux-traits", "libcrux-sha3", "libcrux-ml-dsa", "libcrux-ml-kem", "libcrux-chacha20poly1305", "libcrux-aesgcm", "slh-dsa", "ml-kem", "fips204", "fips203", "fips205", "dilithium", "crystals-dilithium", "aes", "aes-soft", "blowfish", "camellia", "cast5", "cbc", "cfb-mode", "ctr", "des", "ecb", "idea", "ofb", "rc2", "serpent", "sm4", "twofish", "blake2", "md5", "md-5", "ripemd", "sha1", "sha1-checked", "sm3", "streebog", "whirlpool", "hkdf", "hmac", "pbkdf2", "argon2", "bcrypt", "scrypt", "poly1305", "polyval", "cmac", "pmac", "curve448", "x448", "ed448", "secp256k1"]
+
+[[crypto_provider]]
+name = "aws-lc-rs"
+version = "1.19.0"
+
+[[crypto_provider]]
+name = "aws-lc-sys"
+version = "0.47.0"
+
+[[package]]
+name = "anstream"
+version = "1.0.1"
+kind = "registry"
+checksum = "85c097ce94629611e0a15ef1078a2fe2ce3b4a0f4b44708e85eeb09dd5f188eb"
+license = "MIT OR Apache-2.0"
+features = ["auto", "default", "wincon"]
+
+[[package]]
+name = "anstyle"
+version = "1.0.15"
+kind = "registry"
+checksum = "6c7a9e344b352bef7873e51ff425c2f90d5aa2a252db2b84289c93ff30beb3d7"
+license = "MIT OR Apache-2.0"
+features = ["default", "std"]
+
+[[package]]
+name = "anstyle-parse"
+version = "1.0.1"
+kind = "registry"
+checksum = "a0571a23d2188b4aae7adc1df454cc81d6232cf37674fa717ac119f6c74d0dc1"
+license = "MIT OR Apache-2.0"
+features = ["default", "utf8"]
+
+[[package]]
+name = "anstyle-query"
+version = "1.1.6"
+kind = "registry"
+checksum = "76a5cf9d05ffa9c878c447b33b069605e890ebcd36d2761f86367873c2ecaa7f"
+license = "MIT OR Apache-2.0"
+features = []
+
+[[package]]
+name = "anstyle-wincon"
+version = "3.0.12"
+kind = "registry"
+checksum = "2c2d00c1b2d84cef823d89d4da02ad8ff1e76c969e029da990b40f16dc834221"
+license = "MIT OR Apache-2.0"
+features = []
+
+[[package]]
+name = "autocfg"
+version = "1.5.1"
+kind = "registry"
+checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
+license = "Apache-2.0 OR MIT"
+features = []
+
+[[package]]
+name = "aws-lc-rs"
+version = "1.19.0"
+kind = "registry"
+checksum = "048006790404103c488e6c5616b3e7e702a71292aadda08e8f7698a9e0d2eb53"
+license = "ISC AND (Apache-2.0 OR ISC)"
+features = ["alloc", "aws-lc-sys", "prebuilt-nasm"]
+
+[[package]]
+name = "aws-lc-sys"
+version = "0.47.0"
+kind = "registry"
+checksum = "8bfbe32ac36b3c428696ce315464181bc4029d689fd58e3f2a4e58c252242f52"
+license = "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)"
+features = ["prebuilt-nasm"]
+
+[[package]]
+name = "bit-set"
+version = "0.11.1"
+kind = "registry"
+checksum = "56d87354e4229f54a44f7bf2435906a4656dba36026ab6eaca629a2c436a691c"
+license = "Apache-2.0 OR MIT"
+features = ["default", "std"]
+
+[[package]]
+name = "bit-vec"
+version = "0.10.2"
+kind = "registry"
+checksum = "72503af1e72be411d74ca45cd6b309878fcb35354e252fc2a3a8bda3a97082a0"
+license = "Apache-2.0 OR MIT"
+features = ["default", "std"]
+
+[[package]]
+name = "bitflags"
+version = "1.3.2"
+kind = "registry"
+checksum = "bef38d45163c2f1dde094a7dfd33ccf595c92905c8f8f4fdc18d06fb1037718a"
+license = "MIT/Apache-2.0"
+features = ["default"]
+
+[[package]]
+name = "bitflags"
+version = "2.13.2"
+kind = "registry"
+checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
+license = "MIT OR Apache-2.0"
+features = ["std"]
+
+[[package]]
+name = "borsh"
+version = "1.8.1"
+kind = "registry"
+checksum = "553c5d846a6ba5150c65e3b1b8ec073bcf1abc20f9b7220de384a4443ea4e20a"
+license = "MIT OR Apache-2.0"
+features = ["borsh-derive", "derive", "std"]
+
+[[package]]
+name = "borsh-derive"
+version = "1.8.1"
+kind = "registry"
+checksum = "12cdfe656708a01f89b451a7d36466e6fe6c414de0aa18fc54f864f6f9ca9f56"
+license = "Apache-2.0"
+features = ["default"]
+
+[[package]]
+name = "bytes"
+version = "1.12.2"
+kind = "registry"
+checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
+license = "MIT"
+features = ["std"]
+
+[[package]]
+name = "cc"
+version = "1.13.0"
+kind = "registry"
+checksum = "53b4e5299ae8fd0d9e848f3efafd5b4feed729b8c731df9d62375cb1efdc3f4e"
+license = "MIT OR Apache-2.0"
+features = ["parallel"]
+
+[[package]]
+name = "cfg-if"
+version = "1.0.5"
+kind = "registry"
+checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
+license = "MIT OR Apache-2.0"
+features = []
+
+[[package]]
+name = "cfg_aliases"
+version = "0.2.2"
+kind = "registry"
+checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
+license = "MIT"
+features = []
+
+[[package]]
+name = "chacha20"
+version = "0.10.2"
+kind = "registry"
+checksum = "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06"
+license = "MIT OR Apache-2.0"
+features = ["rng"]
+
+[[package]]
+name = "clap"
+version = "4.6.10"
+kind = "registry"
+checksum = "50066ca966813ca8957ee15361752f19424a8ff620dbe9c8993d9f99d99b04b3"
+license = "MIT OR Apache-2.0"
+features = ["color", "default", "derive", "error-context", "help", "std", "suggestions", "usage"]
+
+[[package]]
+name = "clap_builder"
+version = "4.6.10"
+kind = "registry"
+checksum = "a0ed97c96ef4efb3cc84e09fa388df4463e7cc3224ec38d7b1d9e45749333590"
+license = "MIT OR Apache-2.0"
+features = ["color", "error-context", "help", "std", "suggestions", "usage"]
+
+[[package]]
+name = "clap_derive"
+version = "4.6.9"
+kind = "registry"
+checksum = "b4c174f11f949b9ca8c60580925e282b9cbd5454750e506f08648b2038080cd7"
+license = "MIT OR Apache-2.0"
+features = ["default"]
+
+[[package]]
+name = "clap_lex"
+version = "1.1.2"
+kind = "registry"
+checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
+license = "MIT OR Apache-2.0"
+features = []
+
+[[package]]
+name = "cmake"
+version = "0.1.58"
+kind = "registry"
+checksum = "c0f78a02292a74a88ac736019ab962ece0bc380e3f977bf72e376c5d78ff0678"
+license = "MIT OR Apache-2.0"
+features = []
+
+[[package]]
+name = "colorchoice"
+version = "1.0.6"
+kind = "registry"
+checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
+license = "MIT OR Apache-2.0"
+features = []
+
+[[package]]
+name = "core_detect"
+version = "1.0.0"
+kind = "registry"
+checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
+license = "MIT/Apache-2.0"
+features = ["default"]
+
+[[package]]
+name = "cpufeatures"
+version = "0.3.1"
+kind = "registry"
+checksum = "5ca28b0ae3115b884660db4118d803791fd6756b6e88f39c0f3f7859060d7566"
+license = "MIT OR Apache-2.0"
+features = []
+
+[[package]]
+name = "crc32c"
+version = "0.6.9"
+kind = "registry"
+checksum = "7f132a176423ee852e8f0a35d43088d1850966b50745be818a88b76f64b1c6cb"
+license = "MIT OR Apache-2.0"
+features = []
+
+[[package]]
+name = "dunce"
+version = "1.0.5"
+kind = "registry"
+checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
+license = "CC0-1.0 OR MIT-0 OR Apache-2.0"
+features = []
+
+[[package]]
+name = "equivalent"
+version = "1.0.3"
+kind = "registry"
+checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
+license = "Apache-2.0 OR MIT"
+features = []
+
+[[package]]
+name = "errno"
+version = "0.3.15"
+kind = "registry"
+checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
+license = "MIT OR Apache-2.0"
+features = ["std"]
+
+[[package]]
+name = "fastcdc"
+version = "5.0.0"
+kind = "registry"
+checksum = "0431c3132902a1bed6fe77dcfa5d03844e083f263b81288246a2d43dd7d4b2ad"
+license = "MIT"
+features = []
+
+[[package]]
+name = "fastrand"
+version = "2.5.0"
+kind = "registry"
+checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
+license = "Apache-2.0 OR MIT"
+features = ["alloc", "default", "std"]
+
+[[package]]
+name = "find-msvc-tools"
+version = "0.1.17"
+kind = "registry"
+checksum = "f35b0b9b788e7109a8eb0607f5c8a13495edee3ef8e246f60f0664a7cd25b277"
+license = "MIT OR Apache-2.0"
+features = []
+
+[[package]]
+name = "fnv"
+version = "1.0.7"
+kind = "registry"
+checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
+license = "Apache-2.0 / MIT"
+features = ["default", "std"]
+
+[[package]]
+name = "fs-mac-unicode"
+version = "0.2.1"
+kind = "registry"
+checksum = "a08f1ee4e0b0aee39a77821ab66be34997f11debe039f47727b1cc539cb5c74a"
+license = "MIT AND Unicode-3.0"
+features = []
+
+[[package]]
+name = "fs_extra"
+version = "1.3.0"
+kind = "registry"
+checksum = "42703706b716c37f96a77aea830392ad231f44c9e9a67872fa5548707e11b11c"
+license = "MIT"
+features = []
+
+[[package]]
+name = "getrandom"
+version = "0.4.3"
+kind = "registry"
+checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
+license = "MIT OR Apache-2.0"
+features = ["std", "sys_rng"]
+
+[[package]]
+name = "hashbrown"
+version = "0.17.2"
+kind = "registry"
+checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
+license = "MIT OR Apache-2.0"
+features = []
+
+[[package]]
+name = "heck"
+version = "0.5.0"
+kind = "registry"
+checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
+license = "MIT OR Apache-2.0"
+features = []
+
+[[package]]
+name = "hex"
+version = "0.4.3"
+kind = "registry"
+checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
+license = "MIT OR Apache-2.0"
+features = ["alloc", "default", "std"]
+
+[[package]]
+name = "indexmap"
+version = "2.14.2"
+kind = "registry"
+checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
+license = "Apache-2.0 OR MIT"
+features = ["default", "std"]
+
+[[package]]
+name = "is_terminal_polyfill"
+version = "1.70.2"
+kind = "registry"
+checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
+license = "MIT OR Apache-2.0"
+features = ["default"]
+
+[[package]]
+name = "jobserver"
+version = "0.1.35"
+kind = "registry"
+checksum = "1c00acbd29eabad4a2392fa0e921c874934dbbf4194312ad20f04a0ed67a3cb3"
+license = "MIT OR Apache-2.0"
+features = []
+
+[[package]]
+name = "libc"
+version = "0.2.191"
+kind = "registry"
+checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+license = "MIT OR Apache-2.0"
+features = ["default", "std"]
+
+[[package]]
+name = "linux-raw-sys"
+version = "0.12.1"
+kind = "registry"
+checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
+license = "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
+features = ["auxvec", "elf", "errno", "general", "ioctl", "no_std", "prctl"]
+
+[[package]]
+name = "memchr"
+version = "2.8.3"
+kind = "registry"
+checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+license = "Unlicense OR MIT"
+features = ["alloc", "std"]
+
+[[package]]
+name = "num-traits"
+version = "0.2.19"
+kind = "registry"
+checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
+license = "MIT OR Apache-2.0"
+features = ["std"]
+
+[[package]]
+name = "once_cell"
+version = "1.21.4"
+kind = "registry"
+checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+license = "MIT OR Apache-2.0"
+features = ["alloc", "default", "race", "std"]
+
+[[package]]
+name = "once_cell_polyfill"
+version = "1.70.2"
+kind = "registry"
+checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
+license = "MIT OR Apache-2.0"
+features = ["default"]
+
+[[package]]
+name = "pkg-config"
+version = "0.3.34"
+kind = "registry"
+checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
+license = "MIT OR Apache-2.0"
+features = []
+
+[[package]]
+name = "ppv-lite86"
+version = "0.2.21"
+kind = "registry"
+checksum = "85eae3c4ed2f50dcfe72643da4befc30deadb458a9b590d720cde2f2b1e97da9"
+license = "MIT OR Apache-2.0"
+features = ["simd", "std"]
+
+[[package]]
+name = "pqvcs-bench"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
+name = "pqvcs-build-firewall"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
+name = "pqvcs-cli"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = ["default", "fault-injection", "mldsa-context", "test-utils"]
+
+[[package]]
+name = "pqvcs-kernel"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = ["default", "mldsa-context", "test-utils"]
+
+[[package]]
+name = "pqvcs-keystore"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = ["default", "mldsa-context", "test-hooks"]
+
+[[package]]
+name = "pqvcs-sign"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = ["default", "mldsa-context"]
+
+[[package]]
+name = "proc-macro-crate"
+version = "3.5.0"
+kind = "registry"
+checksum = "e67ba7e9b2b56446f1d419b1d807906278ffa1a658a8a5d8a39dcb1f5a78614f"
+license = "MIT OR Apache-2.0"
+features = []
+
+[[package]]
+name = "proc-macro2"
+version = "1.0.107"
+kind = "registry"
+checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
+license = "MIT OR Apache-2.0"
+features = ["default", "proc-macro"]
+
+[[package]]
+name = "proptest"
+version = "1.12.0"
+kind = "registry"
+checksum = "b8530004ccb15eae51c7e40009fbe317f341f804db54dc033eec1c50be28cfa0"
+license = "MIT OR Apache-2.0"
+features = ["bit-set", "default", "fork", "regex-syntax", "rusty-fork", "std", "tempfile", "timeout"]
+
+[[package]]
+name = "quick-error"
+version = "1.2.3"
+kind = "registry"
+checksum = "a1d01941d82fa2ab50be1e79e6714289dd7cde78eba4c074bc5a4374f650dfe0"
+license = "MIT/Apache-2.0"
+features = []
+
+[[package]]
+name = "quote"
+version = "1.0.47"
+kind = "registry"
+checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
+license = "MIT OR Apache-2.0"
+features = ["default", "proc-macro"]
+
+[[package]]
+name = "r-efi"
+version = "6.0.0"
+kind = "registry"
+checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
+license = "MIT OR Apache-2.0 OR LGPL-2.1-or-later"
+features = []
+
+[[package]]
+name = "rand"
+version = "0.10.4"
+kind = "registry"
+checksum = "8f6fa277c67e6ea590466f04c3fe82cb509f0864fe470643e5570de9514a9b11"
+license = "MIT OR Apache-2.0"
+features = ["alloc", "std", "sys_rng"]
+
+[[package]]
+name = "rand_chacha"
+version = "0.10.0"
+kind = "registry"
+checksum = "3e6af7f3e25ded52c41df4e0b1af2d047e45896c2f3281792ed68a1c243daedb"
+license = "MIT OR Apache-2.0"
+features = ["default", "std"]
+
+[[package]]
+name = "rand_core"
+version = "0.10.1"
+kind = "registry"
+checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
+license = "MIT OR Apache-2.0"
+features = []
+
+[[package]]
+name = "rand_xorshift"
+version = "0.5.0"
+kind = "registry"
+checksum = "60aa6af80be32871323012e02e6e65f8a7cc7890931ae421d217ad8fe0df2ccf"
+license = "MIT OR Apache-2.0"
+features = []
+
+[[package]]
+name = "regex-syntax"
+version = "0.8.12"
+kind = "registry"
+checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
+license = "MIT OR Apache-2.0"
+features = ["default", "std", "unicode", "unicode-age", "unicode-bool", "unicode-case", "unicode-gencat", "unicode-perl", "unicode-script", "unicode-segment"]
+
+[[package]]
+name = "rustc_version"
+version = "0.4.1"
+kind = "registry"
+checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
+license = "MIT OR Apache-2.0"
+features = []
+
+[[package]]
+name = "rustix"
+version = "1.1.6"
+kind = "registry"
+checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
+license = "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
+features = ["alloc", "default", "fs", "process", "std"]
+
+[[package]]
+name = "rusty-fork"
+version = "0.3.1"
+kind = "registry"
+checksum = "cc6bf79ff24e648f6da1f8d1f011e9cac26491b619e6b9280f2b47f1774e6ee2"
+license = "MIT/Apache-2.0"
+features = ["timeout", "wait-timeout"]
+
+[[package]]
+name = "semver"
+version = "1.0.28"
+kind = "registry"
+checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
+license = "MIT OR Apache-2.0"
+features = ["default", "std"]
+
+[[package]]
+name = "serde"
+version = "1.0.229"
+kind = "registry"
+checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+license = "MIT OR Apache-2.0"
+features = ["alloc", "derive", "serde_derive", "std"]
+
+[[package]]
+name = "serde_core"
+version = "1.0.229"
+kind = "registry"
+checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+license = "MIT OR Apache-2.0"
+features = ["alloc", "result", "std"]
+
+[[package]]
+name = "serde_derive"
+version = "1.0.229"
+kind = "registry"
+checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+license = "MIT OR Apache-2.0"
+features = ["default"]
+
+[[package]]
+name = "shlex"
+version = "2.0.1"
+kind = "registry"
+checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
+license = "MIT OR Apache-2.0"
+features = ["default", "std"]
+
+[[package]]
+name = "strsim"
+version = "0.11.1"
+kind = "registry"
+checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
+license = "MIT"
+features = []
+
+[[package]]
+name = "syn"
+version = "2.0.119"
+kind = "registry"
+checksum = "872831b642d1a07999a962a351ed35b955ea2cfc8f3862091e2a240a84f17297"
+license = "MIT OR Apache-2.0"
+features = ["clone-impls", "default", "derive", "full", "parsing", "printing", "proc-macro"]
+
+[[package]]
+name = "syn"
+version = "3.0.10"
+kind = "registry"
+checksum = "4ae9ccbea3a7b0b09443036490c8f34a8b1b760fd345e5c0dae0aac718faea79"
+license = "MIT OR Apache-2.0"
+features = ["clone-impls", "default", "derive", "fold", "full", "parsing", "printing", "proc-macro"]
+
+[[package]]
+name = "tempfile"
+version = "3.27.0"
+kind = "registry"
+checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
+license = "MIT OR Apache-2.0"
+features = ["default", "getrandom"]
+
+[[package]]
+name = "thiserror"
+version = "2.0.21"
+kind = "registry"
+checksum = "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
+license = "MIT OR Apache-2.0"
+features = ["default", "std"]
+
+[[package]]
+name = "thiserror-impl"
+version = "2.0.21"
+kind = "registry"
+checksum = "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524"
+license = "MIT OR Apache-2.0"
+features = []
+
+[[package]]
+name = "tinyvec"
+version = "1.13.3"
+kind = "registry"
+checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
+license = "Zlib OR Apache-2.0 OR MIT"
+features = ["alloc", "default"]
+
+[[package]]
+name = "toml_datetime"
+version = "1.1.3+spec-1.1.0"
+kind = "registry"
+checksum = "173f25c883cd2176a2d8212155638c0a60d484a9d84546d270866f40f56b6e49"
+license = "MIT OR Apache-2.0"
+features = ["alloc", "default", "std"]
+
+[[package]]
+name = "toml_edit"
+version = "0.25.21+spec-1.1.0"
+kind = "registry"
+checksum = "88497dab46de5bf343ec66b05c251e48c6213f3e9170c70a70a823f7abe886a4"
+license = "MIT OR Apache-2.0"
+features = ["parse"]
+
+[[package]]
+name = "toml_parser"
+version = "1.1.7+spec-1.1.0"
+kind = "registry"
+checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
+license = "MIT OR Apache-2.0"
+features = ["alloc", "default", "std"]
+
+[[package]]
+name = "unarray"
+version = "0.1.4"
+kind = "registry"
+checksum = "eaea85b334db583fe3274d12b4cd1880032beab409c0d774be044d4480ab9a94"
+license = "MIT OR Apache-2.0"
+features = []
+
+[[package]]
+name = "unicode-ident"
+version = "1.0.27"
+kind = "registry"
+checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+license = "(MIT OR Apache-2.0) AND Unicode-3.0"
+features = []
+
+[[package]]
+name = "unicode-normalization"
+version = "0.1.26"
+kind = "registry"
+checksum = "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d"
+license = "(MIT OR Apache-2.0) AND Unicode-3.0"
+features = ["default", "std"]
+
+[[package]]
+name = "utf8parse"
+version = "0.2.2"
+kind = "registry"
+checksum = "06abde3611657adf66d383f00b093d7faecc7fa57071cce2578660c9f1010821"
+license = "Apache-2.0 OR MIT"
+features = ["default"]
+
+[[package]]
+name = "wait-timeout"
+version = "0.2.1"
+kind = "registry"
+checksum = "09ac3b126d3914f9849036f826e054cbabdc8519970b8998ddaf3b5bd3c65f11"
+license = "MIT/Apache-2.0"
+features = []
+
+[[package]]
+name = "winapi"
+version = "0.3.9"
+kind = "registry"
+checksum = "5c839a674fcd7a98952e593242ea400abe93992746761e38641405d28b00f419"
+license = "MIT/Apache-2.0"
+features = ["aclapi", "handleapi", "sddl", "securitybaseapi", "std", "winbase", "winerror", "winnt"]
+
+[[package]]
+name = "winapi-i686-pc-windows-gnu"
+version = "0.4.0"
+kind = "registry"
+checksum = "ac3b87c63620426dd9b991e5ce0329eff545bccbbb34f3be09ff6fb6ab51b7b6"
+license = "MIT/Apache-2.0"
+features = []
+
+[[package]]
+name = "winapi-x86_64-pc-windows-gnu"
+version = "0.4.0"
+kind = "registry"
+checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
+license = "MIT/Apache-2.0"
+features = []
+
+[[package]]
+name = "windows-link"
+version = "0.101.0"
+kind = "registry"
+checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
+license = "MIT OR Apache-2.0"
+features = []
+
+[[package]]
+name = "windows-link"
+version = "0.2.1"
+kind = "registry"
+checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
+license = "MIT OR Apache-2.0"
+features = []
+
+[[package]]
+name = "windows-permissions"
+version = "0.2.4"
+kind = "registry"
+checksum = "9e2ccdc3c6bf4d4a094e031b63fadd08d8e42abd259940eb8aa5fdc09d4bf9be"
+license = "MIT"
+features = []
+
+[[package]]
+name = "windows-sys"
+version = "0.101.0"
+kind = "registry"
+checksum = "eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c"
+license = "MIT OR Apache-2.0"
+features = ["Win32", "Win32_Foundation", "Win32_System", "Win32_System_Console", "default"]
+
+[[package]]
+name = "windows-sys"
+version = "0.61.2"
+kind = "registry"
+checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
+license = "MIT OR Apache-2.0"
+features = ["Win32", "Win32_Foundation", "Win32_Networking", "Win32_Networking_WinSock", "Win32_Storage", "Win32_Storage_FileSystem", "Win32_System", "Win32_System_Diagnostics", "Win32_System_Diagnostics_Debug", "default"]
+
+[[package]]
+name = "winnow"
+version = "1.0.5"
+kind = "registry"
+checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
+license = "MIT"
+features = ["alloc", "ascii", "binary", "default", "parser", "std"]
+
+[[package]]
+name = "winsafe"
+version = "0.0.29"
+kind = "registry"
+checksum = "9ef0ffc427f045c0cc9ebffd6f4f91153dcd2a1547b5c3c29ee3f541e16e95c6"
+license = "MIT"
+features = ["advapi", "kernel"]
+
+[[package]]
+name = "zerocopy"
+version = "0.8.66"
+kind = "registry"
+checksum = "cba8a86aee14fc8cc6c208af60854b3d4ab7185a9a369a12c648faa2716ff42a"
+license = "BSD-2-Clause OR Apache-2.0 OR MIT"
+features = ["simd"]
+
+[[package]]
+name = "zerocopy-derive"
+version = "0.8.66"
+kind = "registry"
+checksum = "f89bca3b96ceb3cfcb4572790402f977442270d252b9a8504ebc258760c55f94"
+license = "BSD-2-Clause OR Apache-2.0 OR MIT"
+features = []
+
+[[package]]
+name = "zeroize"
+version = "1.9.2"
+kind = "registry"
+checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
+license = "Apache-2.0 OR MIT"
+features = ["alloc", "default"]

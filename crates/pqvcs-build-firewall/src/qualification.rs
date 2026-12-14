@@ -1,0 +1,858 @@
+//! Locked dependency-graph qualification (M4 Wave 1 Task 1.3).
+//!
+//! The pure [`qualify_locked_graph`] gate evaluates only the three checked-in
+//! or cargo-emitted inputs passed to it. It performs no repository open, key
+//! generation or network dispatch itself. A successful report is sealed and is
+//! the only way to mint a [`LockedGraphPermit`], so callers can structurally
+//! require the permit before those effects.
+
+use std::collections::BTreeSet;
+use std::fmt;
+
+use crate::license::license_expression_is_approved;
+use crate::lockfile::{parse_cargo_lock, CargoLock, LockedPackage};
+use crate::metadata::{parse_metadata, Metadata, Node, Package};
+use crate::policy::{
+    is_sha256_hex, parse_approved_policy, parse_deny_license_allowlist, ApprovedPackage,
+    ApprovedPolicy, PackageKey, PackageKind,
+};
+use crate::FirewallError;
+
+/// Whether successful dependency qualification also claims a reproducible build.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReproducibilityStatus {
+    /// Reproducibility is deliberately not claimed here; it is deferred to
+    /// M4 Wave 1 Tasks 1.68 and 1.69.
+    NotClaimed,
+}
+
+impl ReproducibilityStatus {
+    /// The tasks that own the deferred reproducibility decision.
+    pub fn deferred_to(self) -> &'static str {
+        "M4 Wave 1 Tasks 1.68-1.69"
+    }
+}
+
+impl fmt::Display for ReproducibilityStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotClaimed => write!(
+                f,
+                "NotClaimed (build reproducibility is deferred to {})",
+                self.deferred_to()
+            ),
+        }
+    }
+}
+
+/// Proof that the locked graph qualified. Construction is private.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LockedGraphPermit {
+    _private: (),
+}
+
+/// A successful locked-graph qualification.
+///
+/// The public counters are evidence for reviewers. `#[non_exhaustive]` prevents
+/// downstream callers from fabricating a report value without running the checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct QualificationReport {
+    /// Packages present in `Cargo.lock`.
+    pub locked_packages: usize,
+    /// Packages present in the `cargo metadata --locked` resolve graph.
+    pub resolved_packages: usize,
+    /// Resolved external registry packages qualified by checksum.
+    pub registry_packages: usize,
+    /// Resolved workspace packages qualified as workspace-local sources.
+    pub workspace_packages: usize,
+    /// Total enabled feature edges inspected across resolved nodes.
+    pub qualified_feature_activations: usize,
+    /// Always [`ReproducibilityStatus::NotClaimed`] in this task.
+    pub reproducibility: ReproducibilityStatus,
+}
+
+impl QualificationReport {
+    fn new(
+        locked_packages: usize,
+        resolved_packages: usize,
+        registry_packages: usize,
+        workspace_packages: usize,
+        qualified_feature_activations: usize,
+    ) -> Self {
+        Self {
+            locked_packages,
+            resolved_packages,
+            registry_packages,
+            workspace_packages,
+            qualified_feature_activations,
+            reproducibility: ReproducibilityStatus::NotClaimed,
+        }
+    }
+
+    /// Mints proof that this report came from successful qualification.
+    pub fn permit(&self) -> LockedGraphPermit {
+        LockedGraphPermit { _private: () }
+    }
+
+    /// Runs an effect only after the permit exists. Downstream repository-open,
+    /// key-generation and network-dispatch entry points should require the
+    /// permit passed to this closure.
+    pub fn run_with_permit<T>(&self, operation: impl FnOnce(LockedGraphPermit) -> T) -> T {
+        operation(self.permit())
+    }
+}
+
+/// A typed refusal of the locked dependency candidate.
+#[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
+pub enum QualificationRefusal {
+    /// `Cargo.lock` is not valid under the strict lockfile subset.
+    #[error("Cargo.lock line {line}: {kind}")]
+    MalformedLock {
+        /// One-based line number, or zero when the error is whole-file state.
+        line: usize,
+        /// Error class.
+        kind: &'static str,
+    },
+    /// The approved graph policy is malformed or internally inconsistent.
+    #[error("approved dependency policy line {line}: {kind}")]
+    MalformedPolicy {
+        /// One-based line number, or zero when the error is whole-file state.
+        line: usize,
+        /// Error class.
+        kind: &'static str,
+    },
+    /// `deny.toml` lacks a parseable license allowlist.
+    #[error("deny.toml line {line}: {kind}")]
+    MalformedDenyToml {
+        /// One-based line number, or zero when the error is whole-file state.
+        line: usize,
+        /// Error class.
+        kind: &'static str,
+    },
+    /// The metadata JSON is malformed or exceeds the bounded decoder.
+    #[error("cargo metadata JSON error at byte {offset}: {kind}")]
+    MetadataJson {
+        /// Zero-based byte offset.
+        offset: usize,
+        /// Error class.
+        kind: &'static str,
+    },
+    /// The metadata JSON does not have the shape required for qualification.
+    #[error("cargo metadata field {path} is not {expected}")]
+    MetadataShape {
+        /// Dotted field path.
+        path: String,
+        /// Expected JSON type or value.
+        expected: &'static str,
+    },
+    /// A metadata input error outside shape decoding occurred.
+    #[error("cargo metadata input error: {detail}")]
+    MetadataInput {
+        /// Error detail.
+        detail: String,
+    },
+    /// The lockfile format version is not the exact approved version.
+    #[error("Cargo.lock version {actual} is not 4")]
+    LockfileVersion {
+        /// Actual version, or zero when missing.
+        actual: u64,
+    },
+    /// The same name/version appears twice in `Cargo.lock`.
+    #[error("Cargo.lock contains duplicate package {name} {version}")]
+    DuplicateLockedPackage {
+        /// Package name.
+        name: String,
+        /// Package version.
+        version: String,
+    },
+    /// The same name/version appears twice in the metadata resolve graph.
+    #[error("cargo metadata resolve graph contains duplicate package {name} {version}")]
+    DuplicateResolvedPackage {
+        /// Package name.
+        name: String,
+        /// Package version.
+        version: String,
+    },
+    /// A resolved package is absent from `Cargo.lock`.
+    #[error("resolved package {name} {version} is missing from Cargo.lock")]
+    MissingLockPackage {
+        /// Package name.
+        name: String,
+        /// Package version.
+        version: String,
+    },
+    /// A locked package is absent from the metadata resolve graph.
+    #[error("locked package {name} {version} is absent from cargo metadata")]
+    UnexpectedLockPackage {
+        /// Package name.
+        name: String,
+        /// Package version.
+        version: String,
+    },
+    /// Lock and metadata disagree about a scalar package fact.
+    #[error("{name} {version} lock/metadata {field} mismatch: lock={lock}, metadata={metadata}")]
+    LockMetadataMismatch {
+        /// Package name.
+        name: String,
+        /// Package version.
+        version: String,
+        /// Mismatched field.
+        field: &'static str,
+        /// Lockfile value.
+        lock: String,
+        /// Metadata value.
+        metadata: String,
+    },
+    /// No approved pin exists for this package name.
+    #[error("package {name} {version} has no approved dependency pin")]
+    UnapprovedPackage {
+        /// Package name.
+        name: String,
+        /// Package version.
+        version: String,
+    },
+    /// The package name is approved, but not at the resolved version.
+    #[error("package {name} {actual} is not an approved version (approved: {approved:?})")]
+    UnapprovedVersion {
+        /// Package name.
+        name: String,
+        /// Sorted approved versions.
+        approved: Vec<String>,
+        /// Resolved candidate version.
+        actual: String,
+    },
+    /// A workspace dependency requirement is not an exact `=` pin.
+    #[error("workspace package {package} dependency {dependency} uses non-exact requirement {requirement}")]
+    NonExactDependencyPin {
+        /// Workspace package containing the dependency.
+        package: String,
+        /// Dependency name.
+        dependency: String,
+        /// Resolved requirement string.
+        requirement: String,
+    },
+    /// A non-workspace package comes from a git or unknown registry source.
+    #[error("package {name} {version} uses non-registry source {offending_source}")]
+    NonRegistrySource {
+        /// Package name.
+        name: String,
+        /// Package version.
+        version: String,
+        /// Offending source.
+        offending_source: String,
+    },
+    /// A non-workspace package has no registry source and is therefore a path override.
+    #[error("package {name} {version} is an external path override")]
+    ExternalPathOverride {
+        /// Package name.
+        name: String,
+        /// Package version.
+        version: String,
+    },
+    /// A registry package has no checksum in `Cargo.lock`.
+    #[error("registry package {name} {version} has no sha256 checksum")]
+    MissingChecksum {
+        /// Package name.
+        name: String,
+        /// Package version.
+        version: String,
+    },
+    /// A checksum is present but is not lowercase sha256 hex.
+    #[error("registry package {name} {version} checksum is not sha256 hex: {checksum}")]
+    InvalidChecksum {
+        /// Package name.
+        name: String,
+        /// Package version.
+        version: String,
+        /// Offending checksum text.
+        checksum: String,
+    },
+    /// A checksum does not equal the approved checksum.
+    #[error("registry package {name} {version} checksum does not match the approved pin")]
+    MutatedChecksum {
+        /// Package name.
+        name: String,
+        /// Package version.
+        version: String,
+    },
+    /// A workspace package unexpectedly carries a registry checksum.
+    #[error("workspace package {name} {version} unexpectedly has a checksum")]
+    UnexpectedChecksum {
+        /// Package name.
+        name: String,
+        /// Package version.
+        version: String,
+    },
+    /// A package has no SPDX license expression in metadata.
+    #[error("package {name} {version} has no license expression")]
+    MissingLicense {
+        /// Package name.
+        name: String,
+        /// Package version.
+        version: String,
+    },
+    /// A license expression does not satisfy the approved SPDX allowlist.
+    #[error("package {name} {version} license is not approved: {license}")]
+    UnapprovedLicense {
+        /// Package name.
+        name: String,
+        /// Package version.
+        version: String,
+        /// License expression from cargo metadata.
+        license: String,
+    },
+    /// A license is admissible but differs from the exact approved evidence.
+    #[error("package {name} {version} license differs from approved policy: actual {actual}, approved {expected}")]
+    LicenseMismatch {
+        /// Package name.
+        name: String,
+        /// Package version.
+        version: String,
+        /// License expression from cargo metadata.
+        actual: String,
+        /// License expression in the approved policy.
+        expected: String,
+    },
+    /// An enabled feature is outside the package's approved feature allowlist.
+    #[error("package {package} {version} enables disallowed feature {feature}")]
+    DisallowedFeature {
+        /// Package name.
+        package: String,
+        /// Package version.
+        version: String,
+        /// Enabled but unapproved feature.
+        feature: String,
+    },
+    /// The policy names a feature the resolved package does not declare.
+    #[error("approved policy names undeclared feature {feature} on {package}")]
+    PolicyFeatureNotDeclared {
+        /// Package name.
+        package: String,
+        /// Undeclared feature.
+        feature: String,
+    },
+    /// The approved crypto provider is absent.
+    #[error("approved crypto provider {package} {expected} is missing")]
+    MissingCryptoProvider {
+        /// Provider package name.
+        package: String,
+        /// Required exact version.
+        expected: String,
+    },
+    /// The approved crypto provider resolved at the wrong version.
+    #[error("crypto provider {package} resolved at {actual}, not approved {expected}")]
+    CryptoProviderVersion {
+        /// Provider package name.
+        package: String,
+        /// Required exact version.
+        expected: String,
+        /// Resolved version.
+        actual: String,
+    },
+    /// More than one instance of an approved crypto provider resolved.
+    #[error("crypto provider {package} is not a singleton: {instances:?}")]
+    DuplicateCryptoProvider {
+        /// Provider package name.
+        package: String,
+        /// Resolved instance descriptions.
+        instances: Vec<String>,
+    },
+    /// A banned secondary cryptography crate is present in the resolved graph.
+    #[error("secondary cryptography crate {package} {version} is present")]
+    SecondaryCrypto {
+        /// Package name.
+        package: String,
+        /// Package version.
+        version: String,
+    },
+    /// Policy license IDs do not exactly match `[licenses].allow` in `deny.toml`.
+    #[error("license policy mismatch: policy-only {policy_only:?}, deny-only {deny_only:?}")]
+    LicensePolicyMismatch {
+        /// Licenses present only in the approved policy.
+        policy_only: Vec<String>,
+        /// Licenses present only in `deny.toml`.
+        deny_only: Vec<String>,
+    },
+    /// A package pin remains in policy after disappearing from the resolved graph.
+    #[error("approved package {name} {version} is not in the resolved graph")]
+    UnconsumedApprovedPackage {
+        /// Package name.
+        name: String,
+        /// Package version.
+        version: String,
+    },
+}
+
+impl QualificationRefusal {
+    /// Stable machine-readable refusal code.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::MalformedLock { .. } => "ERR_LOCK_MALFORMED",
+            Self::MalformedPolicy { .. } => "ERR_POLICY_MALFORMED",
+            Self::MalformedDenyToml { .. } => "ERR_DENY_TOML_MALFORMED",
+            Self::MetadataJson { .. } | Self::MetadataShape { .. } | Self::MetadataInput { .. } => {
+                "ERR_METADATA_INPUT"
+            }
+            Self::LockfileVersion { .. } => "ERR_LOCK_VERSION",
+            Self::DuplicateLockedPackage { .. } | Self::DuplicateResolvedPackage { .. } => {
+                "ERR_DUPLICATE_PACKAGE"
+            }
+            Self::MissingLockPackage { .. } | Self::UnexpectedLockPackage { .. } => {
+                "ERR_LOCK_METADATA_MISMATCH"
+            }
+            Self::LockMetadataMismatch { .. } => "ERR_LOCK_METADATA_MISMATCH",
+            Self::UnapprovedPackage { .. } | Self::UnapprovedVersion { .. } => "ERR_UNAPPROVED_PIN",
+            Self::NonExactDependencyPin { .. } => "ERR_NON_EXACT_PIN",
+            Self::NonRegistrySource { .. } | Self::ExternalPathOverride { .. } => {
+                "ERR_NON_REGISTRY_SOURCE"
+            }
+            Self::MissingChecksum { .. } => "ERR_CHECKSUM_MISSING",
+            Self::InvalidChecksum { .. } | Self::MutatedChecksum { .. } => "ERR_CHECKSUM_MISMATCH",
+            Self::UnexpectedChecksum { .. } => "ERR_UNEXPECTED_CHECKSUM",
+            Self::MissingLicense { .. }
+            | Self::UnapprovedLicense { .. }
+            | Self::LicenseMismatch { .. }
+            | Self::LicensePolicyMismatch { .. } => "ERR_LICENSE_UNAPPROVED",
+            Self::DisallowedFeature { .. } | Self::PolicyFeatureNotDeclared { .. } => {
+                "ERR_FEATURE_UNAPPROVED"
+            }
+            Self::MissingCryptoProvider { .. }
+            | Self::CryptoProviderVersion { .. }
+            | Self::DuplicateCryptoProvider { .. } => "ERR_CRYPTO_PROVIDER",
+            Self::SecondaryCrypto { .. } => "ERR_SECONDARY_CRYPTO",
+            Self::UnconsumedApprovedPackage { .. } => "ERR_STALE_APPROVED_PIN",
+        }
+    }
+}
+
+fn metadata_error(error: FirewallError) -> QualificationRefusal {
+    match error {
+        FirewallError::Json { offset, kind } => QualificationRefusal::MetadataJson { offset, kind },
+        FirewallError::MetadataShape { path, expected } => {
+            QualificationRefusal::MetadataShape { path, expected }
+        }
+        other => QualificationRefusal::MetadataInput {
+            detail: other.to_string(),
+        },
+    }
+}
+
+struct Candidate<'a> {
+    key: PackageKey,
+    package: &'a Package,
+    node: &'a Node,
+    workspace: bool,
+}
+
+fn candidates(metadata: &Metadata) -> Result<Vec<Candidate<'_>>, QualificationRefusal> {
+    let mut out = Vec::new();
+    let mut keys = BTreeSet::new();
+    for (id, node) in &metadata.nodes {
+        let package =
+            metadata
+                .packages
+                .get(id)
+                .ok_or_else(|| QualificationRefusal::MetadataShape {
+                    path: format!("resolve.nodes[{id}]"),
+                    expected: "a package with the same id",
+                })?;
+        let key = (package.name.clone(), package.version.clone());
+        if !keys.insert(key.clone()) {
+            return Err(QualificationRefusal::DuplicateResolvedPackage {
+                name: key.0,
+                version: key.1,
+            });
+        }
+        out.push(Candidate {
+            key,
+            package,
+            node,
+            workspace: metadata.workspace_members.contains(id),
+        });
+    }
+    out.sort_by(|left, right| left.key.cmp(&right.key));
+    Ok(out)
+}
+
+fn lock_entry<'a>(
+    lock: &'a CargoLock,
+    key: &PackageKey,
+) -> Result<&'a LockedPackage, QualificationRefusal> {
+    lock.packages
+        .get(key)
+        .ok_or_else(|| QualificationRefusal::MissingLockPackage {
+            name: key.0.clone(),
+            version: key.1.clone(),
+        })
+}
+
+fn validate_key_sets(
+    candidates: &[Candidate<'_>],
+    lock: &CargoLock,
+) -> Result<BTreeSet<PackageKey>, QualificationRefusal> {
+    let mut resolved_keys = BTreeSet::new();
+    for candidate in candidates {
+        lock_entry(lock, &candidate.key)?;
+        resolved_keys.insert(candidate.key.clone());
+    }
+    for key in lock.packages.keys() {
+        if !resolved_keys.contains(key) {
+            return Err(QualificationRefusal::UnexpectedLockPackage {
+                name: key.0.clone(),
+                version: key.1.clone(),
+            });
+        }
+    }
+    Ok(resolved_keys)
+}
+
+fn validate_exact_dependency_pins(metadata: &Metadata) -> Result<(), QualificationRefusal> {
+    for id in &metadata.workspace_members {
+        let Some(package) = metadata.packages.get(id) else {
+            return Err(QualificationRefusal::MetadataShape {
+                path: format!("workspace_members[{id}]"),
+                expected: "a package with the same id",
+            });
+        };
+        for dependency in &package.dependencies {
+            if dependency.source.is_some() && !dependency.req.starts_with('=') {
+                return Err(QualificationRefusal::NonExactDependencyPin {
+                    package: package.name.clone(),
+                    dependency: dependency.package.clone(),
+                    requirement: dependency.req.clone(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_sources(
+    candidates: &[Candidate<'_>],
+    lock: &CargoLock,
+    policy: &ApprovedPolicy,
+) -> Result<(), QualificationRefusal> {
+    for candidate in candidates {
+        let locked = lock_entry(lock, &candidate.key)?;
+        let metadata_source = candidate.package.source.as_deref();
+        let lock_source = locked.source.as_deref();
+        if candidate.workspace {
+            if metadata_source.is_some() || lock_source.is_some() {
+                return Err(QualificationRefusal::NonRegistrySource {
+                    name: candidate.key.0.clone(),
+                    version: candidate.key.1.clone(),
+                    offending_source: metadata_source
+                        .or(lock_source)
+                        .unwrap_or("<unexpected workspace source>")
+                        .to_owned(),
+                });
+            }
+            continue;
+        }
+
+        if metadata_source.is_none() || lock_source.is_none() {
+            return Err(QualificationRefusal::ExternalPathOverride {
+                name: candidate.key.0.clone(),
+                version: candidate.key.1.clone(),
+            });
+        }
+        for source in [metadata_source, lock_source].into_iter().flatten() {
+            if source != policy.registry {
+                return Err(QualificationRefusal::NonRegistrySource {
+                    name: candidate.key.0.clone(),
+                    version: candidate.key.1.clone(),
+                    offending_source: source.to_owned(),
+                });
+            }
+        }
+        if metadata_source != lock_source {
+            return Err(QualificationRefusal::LockMetadataMismatch {
+                name: candidate.key.0.clone(),
+                version: candidate.key.1.clone(),
+                field: "source",
+                lock: lock_source.unwrap_or("<missing>").to_owned(),
+                metadata: metadata_source.unwrap_or("<missing>").to_owned(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn validate_crypto_exclusivity(
+    candidates: &[Candidate<'_>],
+    policy: &ApprovedPolicy,
+) -> Result<(), QualificationRefusal> {
+    for pin in &policy.crypto_providers {
+        let mut instances = Vec::new();
+        let mut versions = BTreeSet::new();
+        for candidate in candidates
+            .iter()
+            .filter(|candidate| candidate.package.name == pin.name)
+        {
+            versions.insert(candidate.package.version.clone());
+            instances.push(format!(
+                "{}@{} from {}",
+                candidate.package.name,
+                candidate.package.version,
+                candidate
+                    .package
+                    .source
+                    .as_deref()
+                    .unwrap_or("<workspace-or-path>")
+            ));
+        }
+        if instances.is_empty() {
+            return Err(QualificationRefusal::MissingCryptoProvider {
+                package: pin.name.clone(),
+                expected: pin.version.clone(),
+            });
+        }
+        if instances.len() > 1 {
+            instances.sort();
+            return Err(QualificationRefusal::DuplicateCryptoProvider {
+                package: pin.name.clone(),
+                instances,
+            });
+        }
+        if let Some(actual) = versions.iter().next() {
+            if actual != &pin.version {
+                return Err(QualificationRefusal::CryptoProviderVersion {
+                    package: pin.name.clone(),
+                    expected: pin.version.clone(),
+                    actual: actual.clone(),
+                });
+            }
+        }
+    }
+
+    for candidate in candidates {
+        if policy.secondary_crypto.contains(&candidate.package.name) {
+            return Err(QualificationRefusal::SecondaryCrypto {
+                package: candidate.package.name.clone(),
+                version: candidate.package.version.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn unapproved_package(policy: &ApprovedPolicy, key: &PackageKey) -> QualificationRefusal {
+    let approved: Vec<String> = policy
+        .packages
+        .keys()
+        .filter(|(name, _)| name == &key.0)
+        .map(|(_, version)| version.clone())
+        .collect();
+    if approved.is_empty() {
+        QualificationRefusal::UnapprovedPackage {
+            name: key.0.clone(),
+            version: key.1.clone(),
+        }
+    } else {
+        QualificationRefusal::UnapprovedVersion {
+            name: key.0.clone(),
+            approved,
+            actual: key.1.clone(),
+        }
+    }
+}
+
+fn validate_policy_package_kind(
+    candidate: &Candidate<'_>,
+    approved: &ApprovedPackage,
+) -> Result<(), QualificationRefusal> {
+    let resolved_kind = if candidate.workspace {
+        PackageKind::Workspace
+    } else {
+        PackageKind::Registry
+    };
+    if approved.kind == resolved_kind {
+        Ok(())
+    } else {
+        Err(QualificationRefusal::MalformedPolicy {
+            line: 0,
+            kind: "approved package kind does not match the resolved package source",
+        })
+    }
+}
+
+fn validate_license(
+    candidate: &Candidate<'_>,
+    approved: &ApprovedPackage,
+    policy: &ApprovedPolicy,
+) -> Result<(), QualificationRefusal> {
+    let Some(license) = candidate.package.license.as_deref() else {
+        return Err(QualificationRefusal::MissingLicense {
+            name: candidate.key.0.clone(),
+            version: candidate.key.1.clone(),
+        });
+    };
+    if !license_expression_is_approved(license, &policy.approved_licenses) {
+        return Err(QualificationRefusal::UnapprovedLicense {
+            name: candidate.key.0.clone(),
+            version: candidate.key.1.clone(),
+            license: license.to_owned(),
+        });
+    }
+    if license != approved.license {
+        return Err(QualificationRefusal::LicenseMismatch {
+            name: candidate.key.0.clone(),
+            version: candidate.key.1.clone(),
+            actual: license.to_owned(),
+            expected: approved.license.clone(),
+        });
+    }
+    Ok(())
+}
+
+fn validate_features(
+    candidate: &Candidate<'_>,
+    approved: &ApprovedPackage,
+) -> Result<(), QualificationRefusal> {
+    for feature in &candidate.node.features {
+        if !approved.features.contains(feature) {
+            return Err(QualificationRefusal::DisallowedFeature {
+                package: candidate.key.0.clone(),
+                version: candidate.key.1.clone(),
+                feature: feature.clone(),
+            });
+        }
+    }
+    for feature in &approved.features {
+        if !candidate.package.features.contains_key(feature) {
+            return Err(QualificationRefusal::PolicyFeatureNotDeclared {
+                package: candidate.key.0.clone(),
+                feature: feature.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn validate_checksum(
+    candidate: &Candidate<'_>,
+    locked: &LockedPackage,
+    approved: &ApprovedPackage,
+) -> Result<(), QualificationRefusal> {
+    match approved.kind {
+        PackageKind::Workspace => {
+            if locked.checksum.is_some() {
+                return Err(QualificationRefusal::UnexpectedChecksum {
+                    name: candidate.key.0.clone(),
+                    version: candidate.key.1.clone(),
+                });
+            }
+        }
+        PackageKind::Registry => {
+            let Some(checksum) = locked.checksum.as_deref() else {
+                return Err(QualificationRefusal::MissingChecksum {
+                    name: candidate.key.0.clone(),
+                    version: candidate.key.1.clone(),
+                });
+            };
+            if !is_sha256_hex(checksum) {
+                return Err(QualificationRefusal::InvalidChecksum {
+                    name: candidate.key.0.clone(),
+                    version: candidate.key.1.clone(),
+                    checksum: checksum.to_owned(),
+                });
+            }
+            let expected = approved.checksum.as_deref().unwrap_or_default();
+            if checksum != expected {
+                return Err(QualificationRefusal::MutatedChecksum {
+                    name: candidate.key.0.clone(),
+                    version: candidate.key.1.clone(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_license_alignment(
+    policy: &ApprovedPolicy,
+    deny_toml: &str,
+) -> Result<(), QualificationRefusal> {
+    let deny_licenses = parse_deny_license_allowlist(deny_toml)?;
+    if policy.approved_licenses == deny_licenses {
+        return Ok(());
+    }
+    let policy_only = policy
+        .approved_licenses
+        .difference(&deny_licenses)
+        .cloned()
+        .collect();
+    let deny_only = deny_licenses
+        .difference(&policy.approved_licenses)
+        .cloned()
+        .collect();
+    Err(QualificationRefusal::LicensePolicyMismatch {
+        policy_only,
+        deny_only,
+    })
+}
+
+/// Qualifies a locked dependency candidate without performing any effect.
+///
+/// Parameters are the exact text of `Cargo.lock`, the JSON produced by
+/// `cargo metadata --format-version 1 --locked` (conservatively also
+/// `--all-features` in the workspace checker), the checked-in approved graph
+/// policy, and `deny.toml`. Success is proof only of the locked supply-chain
+/// candidate. It is **not** a build-reproducibility claim; that ruling remains
+/// deferred to Tasks 1.68-1.69 and is recorded as such in the report.
+pub fn qualify_locked_graph(
+    cargo_lock_toml: &str,
+    cargo_metadata_json: &str,
+    approved_policy_toml: &str,
+    cargo_deny_toml: &str,
+) -> Result<QualificationReport, QualificationRefusal> {
+    let policy = parse_approved_policy(approved_policy_toml)?;
+    validate_license_alignment(&policy, cargo_deny_toml)?;
+    let lock = parse_cargo_lock(cargo_lock_toml)?;
+    let metadata = parse_metadata(cargo_metadata_json).map_err(metadata_error)?;
+    let candidates = candidates(&metadata)?;
+    let resolved_keys = validate_key_sets(&candidates, &lock)?;
+    validate_exact_dependency_pins(&metadata)?;
+    validate_sources(&candidates, &lock, &policy)?;
+    validate_crypto_exclusivity(&candidates, &policy)?;
+
+    let mut registry_packages = 0_usize;
+    let mut workspace_packages = 0_usize;
+    let mut qualified_feature_activations = 0_usize;
+    for candidate in &candidates {
+        let locked = lock_entry(&lock, &candidate.key)?;
+        let approved = policy
+            .packages
+            .get(&candidate.key)
+            .ok_or_else(|| unapproved_package(&policy, &candidate.key))?;
+        validate_policy_package_kind(candidate, approved)?;
+        validate_license(candidate, approved, &policy)?;
+        validate_features(candidate, approved)?;
+        validate_checksum(candidate, locked, approved)?;
+        if candidate.workspace {
+            workspace_packages = workspace_packages.saturating_add(1);
+        } else {
+            registry_packages = registry_packages.saturating_add(1);
+        }
+        qualified_feature_activations =
+            qualified_feature_activations.saturating_add(candidate.node.features.len());
+    }
+
+    for key in policy.packages.keys() {
+        if !resolved_keys.contains(key) {
+            return Err(QualificationRefusal::UnconsumedApprovedPackage {
+                name: key.0.clone(),
+                version: key.1.clone(),
+            });
+        }
+    }
+
+    Ok(QualificationReport::new(
+        lock.packages.len(),
+        candidates.len(),
+        registry_packages,
+        workspace_packages,
+        qualified_feature_activations,
+    ))
+}
