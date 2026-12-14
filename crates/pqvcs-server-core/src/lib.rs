@@ -51,6 +51,7 @@ pub mod id;
 pub mod identity_v2;
 pub mod issuance_seal;
 pub mod land_receipt;
+pub mod legal_hold;
 pub mod locator;
 pub mod logkeycert_v2;
 pub mod machine;
