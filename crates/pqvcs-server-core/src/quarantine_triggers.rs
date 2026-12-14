@@ -650,16 +650,6 @@ fn missing_evidence_covers_entry(
             .is_none_or(|source| missing_evidence_covers_path(decision, source))
 }
 
-fn delta_position(input: &QuarantineInput<'_>, path: &[u8]) -> usize {
-    input
-        .land
-        .delta
-        .entries
-        .iter()
-        .position(|entry| entry.path.as_slice() == path)
-        .unwrap_or(0)
-}
-
 /// Evaluates detector evidence and quarantine triggers, then runs hard
 /// authorization over the derived delta. The returned `Held` decision is only
 /// a trigger decision; opening, releasing, expiring or vetoing the durable
@@ -694,22 +684,12 @@ pub fn evaluate_quarantine_triggers(
     let decision = evaluate_land_authorization_with_evaluated_detectors(land)
         .map_err(QuarantineError::Authorization)?;
 
-    for path in &scan.tier1_paths {
-        if !secret_hold_covers(&decision, path) {
-            return Err(TriggerError::new(
-                TriggerErrorKind::SecretNotHeld,
-                delta_position(&input, path),
-            )
-            .into());
+    for (index, entry) in derived_delta.entries.iter().enumerate() {
+        if entry.tier_a_secret && !secret_hold_covers(&decision, &entry.path) {
+            return Err(TriggerError::new(TriggerErrorKind::SecretNotHeld, index).into());
         }
-    }
-    if scan.missing_evidence {
-        for (index, entry) in derived_delta.entries.iter().enumerate() {
-            if !missing_evidence_covers_entry(&decision, entry) {
-                return Err(
-                    TriggerError::new(TriggerErrorKind::MissingRequiredEvidence, index).into(),
-                );
-            }
+        if entry.required_evidence_missing && !missing_evidence_covers_entry(&decision, entry) {
+            return Err(TriggerError::new(TriggerErrorKind::MissingRequiredEvidence, index).into());
         }
     }
     Ok(QuarantineReport { decision, scan })
@@ -1148,6 +1128,44 @@ mod tests {
         let report = evaluate(&policy, &delta, &[]).expect("both endpoints covered");
         assert!(report.scan.missing_evidence);
         assert!(matches!(report.decision, PolicyDecision::Held { .. }));
+    }
+
+    #[test]
+    fn preexisting_missing_evidence_fact_is_held_or_refused_without_scan_policy() {
+        let mut missing_entry = auth::entry(b"src/lib.rs");
+        missing_entry.required_evidence_missing = true;
+        let delta = auth::delta(vec![missing_entry]);
+
+        let mut held_rules = base_rules();
+        held_rules.push(auth::hold(6, b"src/**", 0));
+        let held_policy = policy(held_rules);
+        let report = evaluate(&held_policy, &delta, &[]).expect("preexisting fact holds");
+        assert!(matches!(report.decision, PolicyDecision::Held { .. }));
+
+        let unheld_policy = policy(base_rules());
+        assert_eq!(
+            trigger_error(evaluate(&unheld_policy, &delta, &[])),
+            (TriggerErrorKind::MissingRequiredEvidence, 0)
+        );
+    }
+
+    #[test]
+    fn preexisting_tier1_fact_is_held_or_refused_without_scan_policy() {
+        let mut secret_entry = auth::entry(b"src/lib.rs");
+        secret_entry.tier_a_secret = true;
+        let delta = auth::delta(vec![secret_entry]);
+
+        let mut held_rules = base_rules();
+        held_rules.push(auth::hold(5, b"src/**", 0));
+        let held_policy = policy(held_rules);
+        let report = evaluate(&held_policy, &delta, &[]).expect("preexisting secret holds");
+        assert!(matches!(report.decision, PolicyDecision::Held { .. }));
+
+        let unheld_policy = policy(base_rules());
+        assert_eq!(
+            trigger_error(evaluate(&unheld_policy, &delta, &[])),
+            (TriggerErrorKind::SecretNotHeld, 0)
+        );
     }
 
     #[test]

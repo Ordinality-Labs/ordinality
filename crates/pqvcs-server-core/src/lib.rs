@@ -86,6 +86,7 @@ pub mod policy;
 pub mod policy_receipt;
 pub mod projected_carrier;
 pub mod proof_preimage;
+pub mod quarantine_triggers;
 pub mod rec_codec;
 pub mod recovery_authorization;
 pub mod recovery_claim;
@@ -120,7 +121,6 @@ pub mod transport_negotiation;
 pub mod trusted_workflow;
 pub mod verify;
 pub mod wire;
-pub mod quarantine_triggers;
 
 pub use approval_basis::{
     evaluate_approval_basis, AccountApprovalBasis, ApprovalAssurance, ApprovalBasisError,
@@ -205,6 +205,11 @@ pub use native_role_paths::{
     RolePathInput, SubjectPathFacts, TrustedNativeHead, VerifiedNativeHead,
     VerifiedNativeRolePaths, HEAD_SECTION, MAX_PROOF_NODES, PROOF_SECTION,
 };
+pub use quarantine_triggers::{
+    evaluate_quarantine_triggers, DetectorEvidence, DetectorReport, InlineBypassKind,
+    QuarantineError, QuarantineInput, QuarantineReport, ScanReport, ScanStatus, TriggerError,
+    TriggerErrorKind,
+};
 pub use request_index::{
     RequestIndex, RequestIndexLimits, RequestIndexOutcome, RequestIntent, RequestScope,
     RequestToken, StoredRequest, DEFAULT_REQUEST_INDEX_MAX_INTENT_BYTES,
@@ -262,9 +267,4 @@ pub use verify::{
     AuthorizationStatus, FreshnessStatus, IntegrityStatus, LegacyUnbound, OrderStatus,
     RedactionStatus, SignedTimeTier, StrictWitnessStatus, TimeTier, TimeTierDeclaration,
     VerificationInput, VerifierFlag, VerifierStatus, WitnessQuorumStatus,
-};
-pub use quarantine_triggers::{
-    evaluate_quarantine_triggers, DetectorEvidence, DetectorReport, InlineBypassKind,
-    QuarantineError, QuarantineInput, QuarantineReport, ScanReport, ScanStatus, TriggerError,
-    TriggerErrorKind,
 };
