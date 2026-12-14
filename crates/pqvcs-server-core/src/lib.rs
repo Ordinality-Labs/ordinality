@@ -1,0 +1,71 @@
+//! `pqvcs-server-core`: sans-I/O typed core interfaces for the M4 server.
+//!
+//! The crate contains no filesystem, network, database, serialization-framework,
+//! async-runtime or wall-clock dependency. It models fixed-width identities,
+//! validated log configuration, bounded storage effects, deterministic logical
+//! scheduling, idempotent signing boundaries, a replayable core reducer and the
+//! orthogonal verifier status dimensions.
+//!
+//! Associative state is deliberately `BTreeMap`/`BTreeSet` based so iteration
+//! order is deterministic and does not depend on hash seeds.
+
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::panic,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
+#![forbid(unsafe_code)]
+#![warn(missing_docs, missing_debug_implementations)]
+
+pub mod config;
+mod encoding;
+pub mod error;
+pub mod id;
+pub mod machine;
+pub mod scheduler;
+pub mod sign;
+pub mod storage;
+pub mod time;
+pub mod verify;
+
+pub use config::{
+    AuthorityEra, ConfigInsertion, LogConfig, LogConfigBook, LogKind, Profile, ProfileSet,
+};
+pub use error::{
+    BackendError, BackendErrorKind, DomainError, ErrorClass, RefusalReason, SignFailure,
+    StorageFailure,
+};
+pub use id::{
+    AuthorityDomainId, Digest48, GenesisPin, LogId, OperationId, RepoLogId, SignRequestId,
+    AUTHORITY_DOMAIN_ID_LEN, DIGEST48_LEN, GENESIS_PIN_LEN, LOG_ID_LEN, REPO_LOG_ID_LEN,
+    SIGN_REQUEST_ID_LEN,
+};
+pub use machine::{BoundedEffects, Core, CoreEvent, CoreLimits, Effect, EffectOutcome, LandBegin};
+pub use scheduler::{
+    ScheduledTask, ScheduledTaskId, ScheduledTaskKind, Scheduler, SchedulerSeed, SeededScheduler,
+};
+pub use sign::{
+    CheckpointStatement, CompositeRootSecret, HssL1RootSecret, IdempotentLogSigner,
+    IdempotentRootSigner, LandReceipt, LogSigner, LogSignerBackend, Remaining, RootKeyType,
+    RootSignerBackend, RootSignerV2, SignPurpose, TypedRootKey, VerifiedPackage,
+    VerifiedPackageParts, COMPOSITE_ROOT_SECRET_LEN, MAX_HSS_L1_SECRET_LEN, MAX_SIGNATURE_BYTES,
+    MAX_VERIFICATION_KEY_BYTES, MIN_HSS_L1_SECRET_LEN,
+};
+pub use storage::{
+    BoundedStorageFs, FenceToken, PublishMode, PublishReceipt, StorageBounds, StorageFs,
+    StoragePath, DEFAULT_MAX_OBJECT_BYTES, MAX_STORAGE_PATH_BYTES, MAX_STORAGE_SEGMENTS,
+    MAX_STORAGE_SEGMENT_BYTES,
+};
+pub use time::TimeIntervalMs;
+pub use verify::{
+    ApprovalAssurance, AuthorizationStatus, FreshnessStatus, IntegrityStatus, LegacyUnbound,
+    OrderStatus, RedactionStatus, SignedTimeTier, StrictWitnessStatus, TimeTier,
+    TimeTierDeclaration, VerificationInput, VerifierFlag, VerifierStatus, WitnessQuorumStatus,
+};
