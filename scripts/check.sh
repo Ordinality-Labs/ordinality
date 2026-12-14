@@ -67,6 +67,7 @@ step "cargo clippy (fault injection)" cargo clippy -p pqvcs-cli --all-targets --
 # Run all four packages in one Cargo invocation so dependency features unify
 # instead of rebuilding aws-lc-sys and syn per crate.
 step "cargo clippy (no default features)" cargo clippy -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --all-targets --no-default-features -- -D warnings
+step "build firewall" cargo run -q --locked -p pqvcs-build-firewall -- .
 # The interim build reruns only the tests whose behavior depends on the active
 # signature build (issue #20, .kiro/steering/rust-kernel.md): those under a
 # module named `backend_tests` (unit tests) or `backend_*` (modules of

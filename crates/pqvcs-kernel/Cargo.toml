@@ -12,6 +12,9 @@ publish.workspace = true
 default = ["mldsa-context"]
 # Calls AWS-LC's ML-DSA context-string sign/verify through aws-lc-sys (decision E2).
 mldsa-context = ["dep:aws-lc-sys"]
+# Exposes the software TestRootSigner to this crate's integration tests. Never
+# enable it in a release build; the crate root refuses that combination.
+test-utils = []
 
 [dependencies]
 aws-lc-rs.workspace = true
@@ -27,3 +30,5 @@ rustix.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+# Integration tests link this crate again with the test-only root signer visible.
+pqvcs-kernel = { path = ".", default-features = false, features = ["test-utils"] }

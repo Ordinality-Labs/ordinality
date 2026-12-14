@@ -289,6 +289,7 @@ try {
     # Check all four interim-backend packages in one invocation to unify dependencies.
     $interim = @("-p", "pqvcs-kernel", "-p", "pqvcs-sign", "-p", "pqvcs-cli", "-p", "pqvcs-keystore", "--no-default-features")
     Step "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs @interim --all-targets -- -D warnings }
+    Step "build firewall" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-build-firewall -- . }
     # The interim build reruns only the tests whose behavior depends on the active
     # signature build (issue #20, .kiro/steering/rust-kernel.md): those under a
     # module named `backend_tests` (unit tests) or `backend_*` (modules of

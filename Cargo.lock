@@ -435,6 +435,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pqvcs-build-firewall"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
 name = "pqvcs-cli"
 version = "0.1.0"
 dependencies = [
@@ -463,6 +470,7 @@ dependencies = [
  "crc32c",
  "fastcdc",
  "hex",
+ "pqvcs-kernel",
  "proptest",
  "rustix",
  "thiserror",
