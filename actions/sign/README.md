@@ -28,7 +28,7 @@ jobs:
         run: make dist
       - name: Sign them
         id: sign
-        uses: Ordinality-Labs/ordinality/actions/sign@<full commit SHA>
+        uses: danielrwhitaker/ordinality/actions/sign@<full commit SHA>
         with:
           files: |
             dist/*.tar.gz
