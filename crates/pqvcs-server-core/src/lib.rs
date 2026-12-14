@@ -25,6 +25,7 @@
 #![warn(missing_docs, missing_debug_implementations)]
 
 pub mod cas;
+pub mod check_stmt;
 pub mod config;
 mod encoding;
 pub mod endorsement;
