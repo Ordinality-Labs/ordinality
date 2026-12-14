@@ -1,0 +1,64 @@
+name: Bencher
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    name: Benchmark smoke & Bencher
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build prerequisites
+        run: sudo apt-get update && sudo apt-get install -y cmake
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run pqvcs-bench smoke suite
+        run: |
+          cargo run --release -p pqvcs-bench -- \
+            --writers 1,16 \
+            --sizes 1024,65536 \
+            --actions-per-config 200 \
+            --chunking-file-mib 8 \
+            --out /tmp/bench-out
+          head -n 40 /tmp/bench-out/results.md
+          python3 - << 'PY'
+          import csv, json
+          bmf = {}
+          with open("/tmp/bench-out/results.csv") as f:
+              for row in csv.DictReader(f):
+                  key = f"w{row.get('writers','?')}_s{row.get('size_bytes', row.get('change_bytes','?'))}"
+                  metrics = {}
+                  for k, v in row.items():
+                      if k in ("writers", "size_bytes", "change_bytes"):
+                          continue
+                      try:
+                          metrics[k] = {"value": float(v)}
+                      except (TypeError, ValueError):
+                          pass
+                  if metrics:
+                      bmf[key] = metrics
+          with open("/tmp/bench-out/bmf.json", "w") as out:
+              json.dump(bmf, out, indent=2)
+          PY
+      - name: Publish to Bencher (when BENCHER_API_TOKEN is configured)
+        env:
+          BENCHER_API_TOKEN: ${{ secrets.BENCHER_API_TOKEN }}
+        if: env.BENCHER_API_TOKEN != ''
+        uses: bencherdev/bencher@main
+        with:
+          args: >
+            run
+            --project ordinality
+            --token ${{ secrets.BENCHER_API_TOKEN }}
+            --branch ${{ github.ref_name }}
+            --testbed ubuntu-latest
+            --adapter json
+            "cat /tmp/bench-out/bmf.json"

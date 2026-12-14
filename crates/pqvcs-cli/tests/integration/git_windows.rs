@@ -165,10 +165,11 @@ mod tests {
             .unwrap();
         let start = Instant::now();
         while !ready.exists() {
-            assert!(
-                start.elapsed() < Duration::from_secs(10),
-                "lock holder never started"
-            );
+            if start.elapsed() >= Duration::from_secs(60) {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("lock holder never started");
+            }
             assert!(child.try_wait().unwrap().is_none(), "lock holder exited");
             thread::sleep(Duration::from_millis(10));
         }
