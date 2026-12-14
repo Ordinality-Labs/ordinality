@@ -32,6 +32,7 @@ pub mod authority_event;
 pub mod bound_time;
 pub mod capsule;
 pub mod cas;
+pub mod certificate_lifecycle;
 pub mod check_stmt;
 pub mod checkpoint_v2;
 pub mod ci_coordinator;
@@ -113,6 +114,13 @@ pub mod wire;
 pub use cas::{
     CasError, CasLimits, CasNonce, CasReference, CasStore, ObjectHasher, CAS_NONCE_LEN,
     DEFAULT_CAS_MAX_OBJECT_BYTES, DEFAULT_CAS_READ_CHUNK_BYTES,
+};
+pub use certificate_lifecycle::{
+    typed_key_ids, CertPartition, CertificateAdmission, CertificateLifecycle,
+    CompositeCertificateVerifier, ExternalVerificationRefusal, LifecycleError, LifecycleEvidence,
+    LifecycleSignatureVerifier, LifecycleTransitionResult, QConflict, RootPin, RootQLedger,
+    SignatureVerificationRefusal, SignerDirectory, SignerRecord, StrictMlDsaVerifier,
+    UsageExpectation, VerifiedUsage,
 };
 pub use config::{
     AuthorityEra, ConfigInsertion, LogConfig, LogConfigBook, LogKind, Profile, ProfileSet,
