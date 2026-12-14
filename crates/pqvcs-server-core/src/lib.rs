@@ -50,6 +50,7 @@ pub mod genesis_container;
 pub mod group_boundary;
 pub mod hold_approval;
 pub mod hold_subject;
+pub mod http_request;
 pub mod id;
 pub mod identity_replay;
 pub mod identity_v2;
