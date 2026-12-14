@@ -23,9 +23,18 @@ pub mod capability;
 mod error;
 mod firewall;
 mod json;
+mod license;
+mod lockfile;
 mod metadata;
+mod policy;
+mod qualification;
+mod toml_input;
 
 pub use error::FirewallError;
 pub use firewall::{
     analyze_workspace_inputs, check_workspace, AnalysisReport, BoundaryRule, SourceFile, Violation,
+};
+pub use qualification::{
+    qualify_locked_graph, LockedGraphPermit, QualificationRefusal, QualificationReport,
+    ReproducibilityStatus,
 };

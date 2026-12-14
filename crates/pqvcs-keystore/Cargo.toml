@@ -4,6 +4,7 @@ description = "Key files: the on-ramp's key-store rules, shared by pqvcs-sign an
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [features]
 # Default_Build: composite keys use the RFC 10073 algorithm ID.

@@ -1,0 +1,532 @@
+//! Checked-in approved dependency-graph policy parsing.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::qualification::QualificationRefusal;
+use crate::toml_input::{
+    bracket_delta, parse_integer, parse_string, parse_string_array, strip_comment, unquote_key,
+    TomlInputError,
+};
+
+pub(crate) const CRATES_IO_REGISTRY: &str = "registry+https://github.com/rust-lang/crates.io-index";
+pub(crate) type PackageKey = (String, String);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CryptoProviderPin {
+    pub(crate) name: String,
+    pub(crate) version: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PackageKind {
+    Workspace,
+    Registry,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ApprovedPackage {
+    pub(crate) name: String,
+    pub(crate) version: String,
+    pub(crate) kind: PackageKind,
+    pub(crate) checksum: Option<String>,
+    pub(crate) license: String,
+    pub(crate) features: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ApprovedPolicy {
+    pub(crate) registry: String,
+    pub(crate) approved_licenses: BTreeSet<String>,
+    pub(crate) secondary_crypto: BTreeSet<String>,
+    pub(crate) crypto_providers: Vec<CryptoProviderPin>,
+    pub(crate) packages: BTreeMap<PackageKey, ApprovedPackage>,
+}
+
+fn malformed(line: usize, kind: &'static str) -> QualificationRefusal {
+    QualificationRefusal::MalformedPolicy { line, kind }
+}
+
+fn toml_error(error: TomlInputError) -> QualificationRefusal {
+    malformed(error.line, error.kind)
+}
+
+fn parse_value_string(value: &str, line: usize) -> Result<String, QualificationRefusal> {
+    parse_string(value, line).map_err(toml_error)
+}
+
+fn parse_value_array(value: &str, line: usize) -> Result<Vec<String>, QualificationRefusal> {
+    parse_string_array(value, line).map_err(toml_error)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Section {
+    Top,
+    Package,
+    CryptoProvider,
+}
+
+#[derive(Debug, Default)]
+struct PackageBuilder {
+    line: usize,
+    name: Option<String>,
+    version: Option<String>,
+    kind: Option<PackageKind>,
+    checksum: Option<Option<String>>,
+    license: Option<String>,
+    features: Option<BTreeSet<String>>,
+}
+
+impl PackageBuilder {
+    fn new(line: usize) -> Self {
+        Self {
+            line,
+            ..Self::default()
+        }
+    }
+
+    fn finish(self) -> Result<ApprovedPackage, QualificationRefusal> {
+        let line = self.line;
+        let name = self
+            .name
+            .ok_or_else(|| malformed(line, "package is missing name"))?;
+        let version = self
+            .version
+            .ok_or_else(|| malformed(line, "package is missing version"))?;
+        let kind = self
+            .kind
+            .ok_or_else(|| malformed(line, "package is missing kind"))?;
+        let checksum = self.checksum.unwrap_or(None);
+        let license = self
+            .license
+            .ok_or_else(|| malformed(line, "package is missing license"))?;
+        let features = self
+            .features
+            .ok_or_else(|| malformed(line, "package is missing features"))?;
+        match (kind, checksum.as_deref()) {
+            (PackageKind::Registry, Some(checksum)) if is_sha256_hex(checksum) => {}
+            (PackageKind::Registry, Some(_)) => {
+                return Err(malformed(line, "registry checksum is not sha256 hex"));
+            }
+            (PackageKind::Registry, None) => {
+                return Err(malformed(line, "registry package has no checksum"));
+            }
+            (PackageKind::Workspace, Some(_)) => {
+                return Err(malformed(line, "workspace package must not pin a checksum"));
+            }
+            (PackageKind::Workspace, None) => {}
+        }
+        if license.is_empty() {
+            return Err(malformed(line, "package license is empty"));
+        }
+        Ok(ApprovedPackage {
+            name,
+            version,
+            kind,
+            checksum,
+            license,
+            features,
+        })
+    }
+}
+
+#[derive(Debug, Default)]
+struct ProviderBuilder {
+    line: usize,
+    name: Option<String>,
+    version: Option<String>,
+}
+
+impl ProviderBuilder {
+    fn new(line: usize) -> Self {
+        Self {
+            line,
+            ..Self::default()
+        }
+    }
+
+    fn finish(self) -> Result<CryptoProviderPin, QualificationRefusal> {
+        let line = self.line;
+        Ok(CryptoProviderPin {
+            name: self
+                .name
+                .ok_or_else(|| malformed(line, "crypto provider is missing name"))?,
+            version: self
+                .version
+                .ok_or_else(|| malformed(line, "crypto provider is missing version"))?,
+        })
+    }
+}
+
+pub(crate) fn is_sha256_hex(checksum: &str) -> bool {
+    checksum.len() == 64
+        && checksum
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn parse_kind(value: &str, line: usize) -> Result<PackageKind, QualificationRefusal> {
+    match parse_value_string(value, line)?.as_str() {
+        "workspace" => Ok(PackageKind::Workspace),
+        "registry" => Ok(PackageKind::Registry),
+        _ => Err(malformed(
+            line,
+            "package kind must be workspace or registry",
+        )),
+    }
+}
+
+fn insert_unique<T>(
+    seen: &mut BTreeSet<String>,
+    key: &str,
+    value: T,
+    line: usize,
+) -> Result<T, QualificationRefusal> {
+    if !seen.insert(key.to_owned()) {
+        return Err(malformed(line, "duplicate key"));
+    }
+    Ok(value)
+}
+
+/// Parses `supply-chain/approved-graph.toml` under the strict Task 1.3 schema.
+pub(crate) fn parse_approved_policy(input: &str) -> Result<ApprovedPolicy, QualificationRefusal> {
+    let mut section = Section::Top;
+    let mut schema_version = None;
+    let mut registry = None;
+    let mut approved_licenses = None;
+    let mut secondary_crypto = None;
+    let mut crypto_providers = Vec::new();
+    let mut packages = BTreeMap::new();
+    let mut package_builder: Option<PackageBuilder> = None;
+    let mut provider_builder: Option<ProviderBuilder> = None;
+    let mut package_lines = BTreeMap::new();
+    let mut provider_lines = BTreeMap::new();
+    let mut top_keys = BTreeSet::new();
+
+    fn finish_package(
+        builder: &mut Option<PackageBuilder>,
+        packages: &mut BTreeMap<PackageKey, ApprovedPackage>,
+        package_lines: &mut BTreeMap<PackageKey, usize>,
+    ) -> Result<(), QualificationRefusal> {
+        if let Some(builder) = builder.take() {
+            let line = builder.line;
+            let package = builder.finish()?;
+            let key = (package.name.clone(), package.version.clone());
+            if package_lines.insert(key.clone(), line).is_some() {
+                return Err(malformed(line, "duplicate package pin"));
+            }
+            packages.insert(key, package);
+        }
+        Ok(())
+    }
+
+    fn finish_provider(
+        builder: &mut Option<ProviderBuilder>,
+        providers: &mut Vec<CryptoProviderPin>,
+        provider_lines: &mut BTreeMap<String, usize>,
+    ) -> Result<(), QualificationRefusal> {
+        if let Some(builder) = builder.take() {
+            let line = builder.line;
+            let provider = builder.finish()?;
+            if provider_lines.insert(provider.name.clone(), line).is_some() {
+                return Err(malformed(line, "duplicate crypto provider"));
+            }
+            providers.push(provider);
+        }
+        Ok(())
+    }
+
+    for (line_index, raw) in input.lines().enumerate() {
+        let line_number = line_index.saturating_add(1);
+        let line = strip_comment(raw).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') {
+            finish_package(&mut package_builder, &mut packages, &mut package_lines)?;
+            finish_provider(
+                &mut provider_builder,
+                &mut crypto_providers,
+                &mut provider_lines,
+            )?;
+            match line {
+                "[[package]]" => {
+                    section = Section::Package;
+                    package_builder = Some(PackageBuilder::new(line_number));
+                }
+                "[[crypto_provider]]" => {
+                    section = Section::CryptoProvider;
+                    provider_builder = Some(ProviderBuilder::new(line_number));
+                }
+                _ => return Err(malformed(line_number, "unknown TOML section")),
+            }
+            continue;
+        }
+
+        let Some((raw_key, raw_value)) = line.split_once('=') else {
+            return Err(malformed(line_number, "expected key = value"));
+        };
+        let key = unquote_key(raw_key);
+        match section {
+            Section::Top => match key.as_str() {
+                "schema_version" => {
+                    let value = parse_integer(raw_value, line_number).map_err(toml_error)?;
+                    schema_version = Some(insert_unique(&mut top_keys, &key, value, line_number)?);
+                }
+                "registry" => {
+                    let value = parse_value_string(raw_value, line_number)?;
+                    registry = Some(insert_unique(&mut top_keys, &key, value, line_number)?);
+                }
+                "approved_licenses" => {
+                    let values = parse_value_array(raw_value, line_number)?;
+                    approved_licenses = Some(insert_unique(
+                        &mut top_keys,
+                        &key,
+                        values.into_iter().collect::<BTreeSet<_>>(),
+                        line_number,
+                    )?);
+                }
+                "secondary_crypto" => {
+                    let values = parse_value_array(raw_value, line_number)?;
+                    secondary_crypto = Some(insert_unique(
+                        &mut top_keys,
+                        &key,
+                        values.into_iter().collect::<BTreeSet<_>>(),
+                        line_number,
+                    )?);
+                }
+                _ => return Err(malformed(line_number, "unknown top-level key")),
+            },
+            Section::Package => {
+                let Some(builder) = package_builder.as_mut() else {
+                    return Err(malformed(line_number, "package assignment outside package"));
+                };
+                let duplicate = |builder: &PackageBuilder, field: &str| {
+                    let present = match field {
+                        "name" => builder.name.is_some(),
+                        "version" => builder.version.is_some(),
+                        "kind" => builder.kind.is_some(),
+                        "checksum" => builder.checksum.is_some(),
+                        "license" => builder.license.is_some(),
+                        "features" => builder.features.is_some(),
+                        _ => false,
+                    };
+                    present.then(|| malformed(line_number, "duplicate package key"))
+                };
+                match key.as_str() {
+                    "name" => {
+                        if let Some(error) = duplicate(builder, "name") {
+                            return Err(error);
+                        }
+                        builder.name = Some(parse_value_string(raw_value, line_number)?);
+                    }
+                    "version" => {
+                        if let Some(error) = duplicate(builder, "version") {
+                            return Err(error);
+                        }
+                        builder.version = Some(parse_value_string(raw_value, line_number)?);
+                    }
+                    "kind" => {
+                        if let Some(error) = duplicate(builder, "kind") {
+                            return Err(error);
+                        }
+                        builder.kind = Some(parse_kind(raw_value, line_number)?);
+                    }
+                    "checksum" => {
+                        if let Some(error) = duplicate(builder, "checksum") {
+                            return Err(error);
+                        }
+                        let checksum = parse_value_string(raw_value, line_number)?;
+                        builder.checksum = Some(if checksum == "none" {
+                            None
+                        } else {
+                            Some(checksum)
+                        });
+                    }
+                    "license" => {
+                        if let Some(error) = duplicate(builder, "license") {
+                            return Err(error);
+                        }
+                        builder.license = Some(parse_value_string(raw_value, line_number)?);
+                    }
+                    "features" => {
+                        if let Some(error) = duplicate(builder, "features") {
+                            return Err(error);
+                        }
+                        builder.features = Some(
+                            parse_value_array(raw_value, line_number)?
+                                .into_iter()
+                                .collect(),
+                        );
+                    }
+                    _ => return Err(malformed(line_number, "unknown package key")),
+                }
+            }
+            Section::CryptoProvider => {
+                let Some(builder) = provider_builder.as_mut() else {
+                    return Err(malformed(
+                        line_number,
+                        "provider assignment outside provider",
+                    ));
+                };
+                match key.as_str() {
+                    "name" => {
+                        if builder.name.is_some() {
+                            return Err(malformed(line_number, "duplicate provider key"));
+                        }
+                        builder.name = Some(parse_value_string(raw_value, line_number)?);
+                    }
+                    "version" => {
+                        if builder.version.is_some() {
+                            return Err(malformed(line_number, "duplicate provider key"));
+                        }
+                        builder.version = Some(parse_value_string(raw_value, line_number)?);
+                    }
+                    _ => return Err(malformed(line_number, "unknown provider key")),
+                }
+            }
+        }
+    }
+    finish_package(&mut package_builder, &mut packages, &mut package_lines)?;
+    finish_provider(
+        &mut provider_builder,
+        &mut crypto_providers,
+        &mut provider_lines,
+    )?;
+
+    if schema_version != Some(1) {
+        return Err(malformed(0, "schema_version must be 1"));
+    }
+    let registry = registry.ok_or_else(|| malformed(0, "registry is missing"))?;
+    if registry != CRATES_IO_REGISTRY {
+        return Err(malformed(
+            0,
+            "registry must be the crates.io registry source",
+        ));
+    }
+    let approved_licenses =
+        approved_licenses.ok_or_else(|| malformed(0, "approved_licenses is missing"))?;
+    if approved_licenses.is_empty() {
+        return Err(malformed(0, "approved_licenses is empty"));
+    }
+    let secondary_crypto =
+        secondary_crypto.ok_or_else(|| malformed(0, "secondary_crypto is missing"))?;
+    if packages.is_empty() {
+        return Err(malformed(0, "no approved packages are present"));
+    }
+    let mut required = BTreeSet::from([
+        ("aws-lc-rs".to_owned(), "1.19.0".to_owned()),
+        ("aws-lc-sys".to_owned(), "0.47.0".to_owned()),
+    ]);
+    for provider in &crypto_providers {
+        required.remove(&(provider.name.clone(), provider.version.clone()));
+    }
+    if !required.is_empty() || crypto_providers.len() != 2 {
+        return Err(malformed(
+            0,
+            "crypto providers must be exactly aws-lc-rs 1.19.0 and aws-lc-sys 0.47.0",
+        ));
+    }
+
+    Ok(ApprovedPolicy {
+        registry,
+        approved_licenses,
+        secondary_crypto,
+        crypto_providers,
+        packages,
+    })
+}
+
+fn deny_malformed(line: usize, kind: &'static str) -> QualificationRefusal {
+    QualificationRefusal::MalformedDenyToml { line, kind }
+}
+
+/// Extracts the `[licenses].allow` string array from `deny.toml`.
+pub(crate) fn parse_deny_license_allowlist(
+    input: &str,
+) -> Result<BTreeSet<String>, QualificationRefusal> {
+    let mut lines = input.lines().enumerate();
+    let mut in_licenses = false;
+    while let Some((line_index, raw)) = lines.next() {
+        let line_number = line_index.saturating_add(1);
+        let line = strip_comment(raw).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') {
+            in_licenses = line == "[licenses]";
+            continue;
+        }
+        if !in_licenses {
+            continue;
+        }
+        let Some((raw_key, raw_value)) = line.split_once('=') else {
+            continue;
+        };
+        if unquote_key(raw_key) != "allow" {
+            continue;
+        }
+
+        let mut fragment = raw_value.trim().to_owned();
+        let mut depth = bracket_delta(&fragment);
+        if depth <= 0 && !fragment.starts_with('[') {
+            return Err(deny_malformed(
+                line_number,
+                "license allowlist is not an array",
+            ));
+        }
+        while depth > 0 {
+            let Some((_, continuation)) = lines.next() else {
+                return Err(deny_malformed(
+                    line_number,
+                    "unterminated license allowlist",
+                ));
+            };
+            let continuation = strip_comment(continuation).trim();
+            fragment.push(' ');
+            fragment.push_str(continuation);
+            depth = depth.saturating_add(bracket_delta(continuation));
+        }
+        let values = parse_string_array(&fragment, line_number)
+            .map_err(|error| deny_malformed(error.line, error.kind))?;
+        if values.is_empty() {
+            return Err(deny_malformed(line_number, "license allowlist is empty"));
+        }
+        return Ok(values.into_iter().collect());
+    }
+    Err(deny_malformed(0, "[licenses].allow is missing"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn policy() -> String {
+        let checksum = "a".repeat(64);
+        format!(
+            "schema_version = 1\nregistry = \"{CRATES_IO_REGISTRY}\"\napproved_licenses = [\"Apache-2.0\"]\nsecondary_crypto = [\"sha2\"]\n\n[[crypto_provider]]\nname = \"aws-lc-rs\"\nversion = \"1.19.0\"\n\n[[crypto_provider]]\nname = \"aws-lc-sys\"\nversion = \"0.47.0\"\n\n[[package]]\nname = \"hex\"\nversion = \"0.4.3\"\nkind = \"registry\"\nchecksum = \"{checksum}\"\nlicense = \"Apache-2.0\"\nfeatures = []\n"
+        )
+    }
+
+    #[test]
+    fn parses_the_strict_policy_shape() {
+        let parsed = parse_approved_policy(&policy()).unwrap();
+        assert_eq!(parsed.packages.len(), 1);
+        assert_eq!(parsed.crypto_providers.len(), 2);
+    }
+
+    #[test]
+    fn rejects_missing_registry_checksums_and_unknown_sections() {
+        let missing_checksum =
+            policy().replace("checksum = \"", "license = \"MIT\"\nchecksum = \"");
+        assert!(parse_approved_policy(&missing_checksum).is_err());
+        assert!(parse_approved_policy("[unknown]\n").is_err());
+    }
+
+    #[test]
+    fn extracts_multiline_deny_license_allowlist() {
+        let input = "[licenses]\nallow = [\n  \"Apache-2.0\",\n  \"MIT\", # comment\n]\n[licenses.private]\nignore = true\n";
+        let parsed = parse_deny_license_allowlist(input).unwrap();
+        assert!(parsed.contains("Apache-2.0"));
+        assert!(parsed.contains("MIT"));
+    }
+}

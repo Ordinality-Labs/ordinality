@@ -4,6 +4,7 @@ description = "M2 local daily driver: the ord command (working name until the tr
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 # race_git (below) is a second binary target, so name the one cargo run picks.
 default-run = "ord"
 
