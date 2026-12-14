@@ -31,6 +31,7 @@ mod encoding;
 pub mod endorsement;
 pub mod error;
 pub mod id;
+pub mod identity_v2;
 pub mod locator;
 pub mod machine;
 pub mod reserved;
