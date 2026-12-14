@@ -634,6 +634,29 @@ pub(crate) mod testenc {
     pub fn ctx(epoch: u64) -> Vec<u8> {
         [d(1), d(2), b(&[3; 16]), d(4), u(epoch)].concat()
     }
+
+    /// A record laid out as named fields so a test can change one field and
+    /// ask where it starts.
+    #[derive(Clone)]
+    pub struct Parts(pub Vec<(&'static str, Vec<u8>)>);
+
+    impl Parts {
+        pub fn bytes(&self) -> Vec<u8> {
+            self.0.iter().flat_map(|(_, v)| v.clone()).collect()
+        }
+        pub fn at(&self, name: &str) -> usize {
+            self.0
+                .iter()
+                .take_while(|(n, _)| *n != name)
+                .map(|(_, v)| v.len())
+                .sum()
+        }
+        pub fn with(&self, name: &str, v: Vec<u8>) -> Parts {
+            let mut p = self.clone();
+            p.0.iter_mut().find(|(n, _)| *n == name).unwrap().1 = v;
+            p
+        }
+    }
 }
 
 #[cfg(test)]
