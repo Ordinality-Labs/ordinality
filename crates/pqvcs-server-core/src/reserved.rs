@@ -20,17 +20,20 @@ pub enum ReservedFamily {
     Tag,
     /// `pqvcs/coauthorattestation/v1\0`.
     CoAuthorAttestation,
+    /// `pqvcs/deppointer/v1\0`.
+    DepPointer,
 }
 
 impl ReservedFamily {
     /// Every family reserved by this module.
-    pub const ALL: [Self; 2] = [Self::Tag, Self::CoAuthorAttestation];
+    pub const ALL: [Self; 3] = [Self::Tag, Self::CoAuthorAttestation, Self::DepPointer];
 
     /// The ASCII type name between `pqvcs/` and `/v1`.
     pub const fn type_name(self) -> &'static str {
         match self {
             Self::Tag => "tag",
             Self::CoAuthorAttestation => "coauthorattestation",
+            Self::DepPointer => "deppointer",
         }
     }
 
@@ -44,6 +47,7 @@ impl ReservedFamily {
         match self {
             Self::Tag => b"pqvcs/tag/v1\0",
             Self::CoAuthorAttestation => b"pqvcs/coauthorattestation/v1\0",
+            Self::DepPointer => b"pqvcs/deppointer/v1\0",
         }
     }
 
@@ -63,6 +67,8 @@ pub enum ReservedRefusalKind {
     UnregisteredType,
     /// A reserved type with a version other than the reserved one.
     UnknownVersion(ReservedFamily),
+    /// A capsule kind other than the one active kind (2, Proof).
+    InactiveCapsuleKind(u64),
     /// The bytes do not follow the `pqvcs/<type>/v<version>\0` grammar.
     MalformedPrefix,
 }
@@ -92,7 +98,9 @@ impl ReservedRefusal {
     /// The canonical refusal reason.
     pub const fn reason(&self) -> RefusalReason {
         match self.kind {
-            ReservedRefusalKind::Reserved(_) => RefusalReason::CapabilityUnavailable,
+            ReservedRefusalKind::Reserved(_) | ReservedRefusalKind::InactiveCapsuleKind(_) => {
+                RefusalReason::CapabilityUnavailable
+            }
             _ => RefusalReason::MalformedInput,
         }
     }
@@ -189,6 +197,43 @@ pub fn refuse_reserved(input: &[u8]) -> ReservedRefusal {
     }
 }
 
+/// The exact `capsule/v1` prefix, including the terminal NUL (17 bytes).
+const CAPSULE_PREFIX: &[u8] = b"pqvcs/capsule/v1\0";
+/// The only active capsule kind: Proof (ProvenanceReceipt).
+const CAPSULE_KIND_PROOF: u64 = 2;
+
+/// The one capsule kind this core can recognise as active.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapsuleKind {
+    /// Kind 2, the Proof container. Its codec and verifier are separate tasks.
+    Proof,
+}
+
+/// Classifies the capsule kind field (`U(kind)`, 8 bytes big-endian at offset 17).
+///
+/// Only kind 2 is active; every other kind is refused at offset 17 and
+/// nothing past the kind field is read.
+pub fn capsule_kind(input: &[u8]) -> Result<CapsuleKind, ReservedRefusal> {
+    for (index, want) in CAPSULE_PREFIX.iter().enumerate() {
+        if input.get(index) != Some(want) {
+            return Err(malformed(index));
+        }
+    }
+    let start = CAPSULE_PREFIX.len();
+    let end = start.saturating_add(8);
+    let field = input
+        .get(start..end)
+        .and_then(|bytes| <[u8; 8]>::try_from(bytes).ok())
+        .ok_or_else(|| malformed(input.len()))?;
+    match u64::from_be_bytes(field) {
+        CAPSULE_KIND_PROOF => Ok(CapsuleKind::Proof),
+        other => Err(ReservedRefusal::new(
+            ReservedRefusalKind::InactiveCapsuleKind(other),
+            start,
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     // Feature: m4-server-core, AT-13/AT-C11: reserved families refuse exactly.
@@ -220,6 +265,7 @@ mod tests {
     fn prefix_vector_lengths() {
         assert_eq!(ReservedFamily::Tag.prefix().len(), 13);
         assert_eq!(ReservedFamily::CoAuthorAttestation.prefix().len(), 29);
+        assert_eq!(ReservedFamily::DepPointer.prefix().len(), 20);
     }
 
     #[test]
@@ -308,5 +354,50 @@ mod tests {
                 assert!(r.position() <= len);
             }
         }
+    }
+
+    fn capsule(kind: u64) -> Vec<u8> {
+        let mut bytes = b"pqvcs/capsule/v1\0".to_vec();
+        bytes.extend_from_slice(&kind.to_be_bytes());
+        bytes
+    }
+
+    #[test]
+    fn only_capsule_kind_two_is_active() {
+        assert_eq!(capsule_kind(&capsule(2)), Ok(CapsuleKind::Proof));
+        let mut with_body = capsule(2);
+        with_body.extend_from_slice(b"anything");
+        assert_eq!(capsule_kind(&with_body), Ok(CapsuleKind::Proof));
+        for kind in [0, 1, 3, 4, 12, 13, 1 << 56, u64::MAX] {
+            let r = capsule_kind(&capsule(kind)).unwrap_err();
+            assert_eq!(r.kind(), ReservedRefusalKind::InactiveCapsuleKind(kind));
+            assert_eq!(r.position(), 17);
+            assert_eq!(r.reason(), RefusalReason::CapabilityUnavailable);
+        }
+    }
+
+    #[test]
+    fn capsule_prefix_and_truncation_mutants() {
+        let good = capsule(2);
+        for len in 0..good.len() {
+            let r = capsule_kind(&good[..len]).unwrap_err();
+            assert_eq!(r.kind(), ReservedRefusalKind::MalformedPrefix);
+            assert!(r.position() <= len);
+        }
+        for index in 0..17 {
+            let mut bytes = good.clone();
+            bytes[index] ^= 0x20;
+            let r = capsule_kind(&bytes).unwrap_err();
+            assert_eq!(
+                (r.kind(), r.position()),
+                (ReservedRefusalKind::MalformedPrefix, index)
+            );
+        }
+        assert_eq!(
+            capsule_kind(b"pqvcs/capsule/v2\0\0\0\0\0\0\0\0\x02")
+                .unwrap_err()
+                .position(),
+            15
+        );
     }
 }

@@ -49,7 +49,10 @@ pub use id::{
     SIGN_REQUEST_ID_LEN,
 };
 pub use machine::{BoundedEffects, Core, CoreEvent, CoreLimits, Effect, EffectOutcome, LandBegin};
-pub use reserved::{refuse_reserved, ReservedFamily, ReservedRefusal, ReservedRefusalKind};
+pub use reserved::{
+    capsule_kind, refuse_reserved, CapsuleKind, ReservedFamily, ReservedRefusal,
+    ReservedRefusalKind,
+};
 pub use scheduler::{
     ScheduledTask, ScheduledTaskId, ScheduledTaskKind, Scheduler, SchedulerSeed, SeededScheduler,
 };
