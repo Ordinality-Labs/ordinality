@@ -26,6 +26,7 @@
 
 pub mod approval_v2;
 pub mod authority_event;
+pub mod capsule;
 pub mod cas;
 pub mod check_stmt;
 pub mod checkpoint_v2;
