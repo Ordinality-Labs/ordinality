@@ -21,6 +21,9 @@ use crate::config::ProfileSet;
 use crate::error::{DomainError, StorageFailure};
 use crate::id::AuthorityDomainId;
 use crate::identity_v2::{self, IdentityKind, IdentityPin, IdentityV2, Phase};
+use crate::lineage_stop::{
+    InstalledStop, LineageStatus as KeyStatus, LineageStops, StopLineage, StopRequest,
+};
 use crate::rec_codec::{RecordError, RecordErrorKind};
 use crate::rootdigest_v2::{self, RootPurpose};
 use crate::wire::{WireError, WireErrorKind};
@@ -155,15 +158,6 @@ pub struct JournalEventInput<'a> {
     pub action: Option<ActionEvidence>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum KeyStatus {
-    Pending,
-    Active,
-    Suspended,
-    Expired,
-    Revoked,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Lineage {
     account: [u8; 16],
@@ -173,6 +167,18 @@ struct Lineage {
     principal_kind: u64,
     purposes: u64,
     not_after_ms: u64,
+    stop_generation: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StopRequestRecord {
+    issuer: [u8; 16],
+    account: [u8; 16],
+    target: [u8; 16],
+    generation: u64,
+    target_key: [u8; 48],
+    position: u64,
+    header_digest: Vec<u8>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -180,7 +186,9 @@ struct IdentityState {
     lineages: BTreeMap<[u8; 16], Lineage>,
     by_key: BTreeMap<[u8; 48], [u8; 16]>,
     approvals: Vec<ApprovalV2>,
-    pending: BTreeMap<[u8; 16], (IdentityKind, Vec<u8>)>,
+    pending: BTreeMap<[u8; 16], (IdentityKind, Vec<u8>, [u8; 16])>,
+    stops: LineageStops,
+    stop_requests: BTreeMap<Vec<u8>, StopRequestRecord>,
 }
 
 impl IdentityState {
@@ -221,7 +229,10 @@ impl IdentityState {
         let lineage = self
             .key_state(key)
             .ok_or_else(|| ReplayFailure::new(RecordErrorKind::ScopeMismatch, 0, position))?;
-        if lineage.status != KeyStatus::Active || evidence.upper_ms >= lineage.not_after_ms {
+        if lineage.status != KeyStatus::Active
+            || evidence.upper_ms >= lineage.not_after_ms
+            || self.stops.is_frozen(&lineage.account)
+        {
             return fail(RecordErrorKind::InvalidValue, position);
         }
         if lineage.purposes & evidence.purpose_mask != evidence.purpose_mask {
@@ -338,6 +349,7 @@ fn lineage_from_new<K: KeyIdDerivation + ?Sized>(
         principal_kind: tx.principal_kind,
         purposes: tx.purposes,
         not_after_ms: tx.not_after_ms,
+        stop_generation: 0,
     })
 }
 
@@ -377,7 +389,7 @@ fn require_approval(
     tx: &IdentityV2,
     position: u64,
 ) -> Result<(), ReplayFailure> {
-    let Some((kind, request)) = state.pending.get(&tx.lineage) else {
+    let Some((kind, request, _proposer)) = state.pending.get(&tx.lineage) else {
         return fail(RecordErrorKind::InvalidValue, position);
     };
     if *kind != tx.kind || tx.request_id != *request {
@@ -395,15 +407,220 @@ fn require_approval(
     Ok(())
 }
 
+fn stop_facts(id: [u8; 16], lineage: &Lineage) -> StopLineage {
+    StopLineage {
+        lineage: id,
+        account: lineage.account,
+        key: lineage.key,
+        generation: lineage.generation,
+        status: lineage.status,
+        not_after_ms: lineage.not_after_ms,
+    }
+}
+
+fn signer_lineage(
+    state: &IdentityState,
+    tx: &IdentityV2,
+    position: u64,
+) -> Result<([u8; 16], Lineage), ReplayFailure> {
+    let mut signer: Option<([u8; 16], Lineage)> = None;
+    for key in &tx.header.key_ids {
+        if let Some(lineage) = state.key_state(key) {
+            let id =
+                state.by_key.get(&lineage.key).copied().ok_or_else(|| {
+                    ReplayFailure::new(RecordErrorKind::ScopeMismatch, 0, position)
+                })?;
+            if let Some((old_id, _)) = &signer {
+                if *old_id != id {
+                    return fail(RecordErrorKind::ScopeMismatch, position);
+                }
+            } else {
+                signer = Some((id, lineage.clone()));
+            }
+        }
+    }
+    signer.ok_or_else(|| ReplayFailure::new(RecordErrorKind::ScopeMismatch, 0, position))
+}
+
+fn require_active_identity_signer(
+    state: &IdentityState,
+    tx: &IdentityV2,
+    at_ms: u64,
+    position: u64,
+) -> Result<([u8; 16], Lineage), ReplayFailure> {
+    let signer = signer_lineage(state, tx, position)?;
+    let (_, lineage) = &signer;
+    if lineage.account != tx.account {
+        return fail(RecordErrorKind::ScopeMismatch, position);
+    }
+    if lineage.status != KeyStatus::Active
+        || at_ms >= lineage.not_after_ms
+        || state.stops.is_frozen(&lineage.account)
+    {
+        return fail(RecordErrorKind::InvalidValue, position);
+    }
+    Ok(signer)
+}
+
+fn ensure_no_stop_displacement(tx: &IdentityV2, position: u64) -> Result<(), ReplayFailure> {
+    if tx.new_typed_pk.is_some()
+        || tx.principal_kind != 0
+        || tx.purposes != 0
+        || tx.not_after_ms != 0
+        || !tx.recovery_new_pk.is_empty()
+        || !tx.request_id.is_empty()
+    {
+        return fail(RecordErrorKind::InvalidValue, position);
+    }
+    Ok(())
+}
+
+fn install_stop(
+    state: &mut IdentityState,
+    request_record: &StopRequestRecord,
+    payload_id: &[u8],
+    position: u64,
+) -> Result<(), ReplayFailure> {
+    let target = state
+        .lineages
+        .get(&request_record.target)
+        .cloned()
+        .ok_or_else(|| ReplayFailure::new(RecordErrorKind::InvalidValue, 0, position))?;
+    let issuer = state
+        .lineages
+        .get(&request_record.issuer)
+        .cloned()
+        .ok_or_else(|| ReplayFailure::new(RecordErrorKind::ScopeMismatch, 0, position))?;
+    let request = StopRequest {
+        issuer: stop_facts(request_record.issuer, &issuer),
+        target: stop_facts(request_record.target, &target),
+        expected_generation: request_record.generation,
+        target_key: request_record.target_key,
+        payload_id,
+        at_ms: 0,
+    };
+    let active_lineages = state
+        .lineages
+        .values()
+        .filter(|lineage| lineage.account == target.account && lineage.status == KeyStatus::Active)
+        .count();
+    let plan = state
+        .stops
+        .plan_install(&request, active_lineages)
+        .map_err(|error| {
+            let kind = match error {
+                crate::lineage_stop::StopError::CrossAccount { .. }
+                | crate::lineage_stop::StopError::StaleKey { .. } => RecordErrorKind::ScopeMismatch,
+                _ => RecordErrorKind::InvalidValue,
+            };
+            ReplayFailure::new(kind, 0, position)
+        })?;
+
+    if !plan.duplicate {
+        let stopped_key = target.key;
+        state
+            .pending
+            .retain(|_, (_, _, proposer)| *proposer != request_record.target);
+        state
+            .approvals
+            .retain(|approval| approval.approver != stopped_key);
+        if let Some(lineage) = state.lineages.get_mut(&request_record.target) {
+            lineage.status = KeyStatus::Suspended;
+            lineage.generation = plan.installed_generation;
+            lineage.stop_generation = plan.installed_generation;
+        }
+    }
+    state.stops.apply(&plan);
+    Ok(())
+}
+
+fn remember_stop_request(
+    state: &mut IdentityState,
+    tx: &IdentityV2,
+    subject_id: &[u8],
+    event_header: &[u8],
+    position: u64,
+) -> Result<(), ReplayFailure> {
+    ensure_no_stop_displacement(tx, position)?;
+    let (issuer, _) = signer_lineage(state, tx, position)?;
+    state
+        .stop_requests
+        .entry(subject_id.to_vec())
+        .or_insert(StopRequestRecord {
+            issuer,
+            account: tx.account,
+            target: tx.lineage,
+            generation: tx.generation,
+            target_key: tx.target_key_id,
+            position,
+            header_digest: event_header.to_vec(),
+        });
+    Ok(())
+}
+
+fn apply_stop_disposition(
+    state: &mut IdentityState,
+    disposition: &authority_event::StopDisposition,
+    journal_log: [u8; 16],
+    hash_algorithm: &[u8],
+    position: u64,
+) -> Result<(), ReplayFailure> {
+    if disposition.journal != journal_log {
+        return fail(RecordErrorKind::ScopeMismatch, position);
+    }
+    if disposition.outcome != 1 {
+        // Outcomes 2 and 3 require the exact causal supersession/disqualification
+        // proof carried by the intake evidence chain. Until that proof surface is
+        // replayed, they cannot retire a ticket or mutate power here.
+        return fail(RecordErrorKind::Incomplete, position);
+    }
+    let payload_id = disposition.stop_payload.1.as_slice();
+    if disposition.stop_payload.0 != hash_algorithm {
+        return fail(RecordErrorKind::ScopeMismatch, position);
+    }
+    let record = state
+        .stop_requests
+        .get(payload_id)
+        .cloned()
+        .ok_or_else(|| ReplayFailure::new(RecordErrorKind::Incomplete, 0, position))?;
+    if disposition.account != record.account
+        || disposition.lineage != record.target
+        || disposition.expected != record.generation
+        || disposition.cause_seq != record.position
+    {
+        return fail(RecordErrorKind::InvalidValue, position);
+    }
+    if disposition.cause_header.0 != hash_algorithm
+        || disposition.cause_header.1 != record.header_digest
+    {
+        return fail(RecordErrorKind::ScopeMismatch, position);
+    }
+    install_stop(state, &record, payload_id, position)
+}
+
+fn consume_restored_stop(state: &mut IdentityState, tx: &IdentityV2) {
+    state
+        .stops
+        .consume_inbound_through(&tx.lineage, tx.generation);
+    if state.stops.inbound(&tx.lineage).is_none() {
+        if let Some(lineage) = state.lineages.get_mut(&tx.lineage) {
+            lineage.stop_generation = 0;
+        }
+    }
+}
+
 // Task 2.2 derives the ordering/state facts needed by the append/verify
-// predicate. The independent stop, approval-quorum and recovery guards are
-// implemented by the later identity-verifier tasks; this reducer still binds
-// exact lineage/key/generation and never invents a missing key.
+// predicate. Task 2.14 adds the stop-only edge/freeze transition here;
+// approval-quorum and recovery authorization remain later identity-verifier
+// tasks. The reducer still binds exact lineage/key/generation and never
+// invents a missing key.
 fn apply_identity<K: KeyIdDerivation + ?Sized>(
     state: &mut IdentityState,
     tx: &IdentityV2,
     subject_id: &[u8],
     keys: &K,
+    at_ms: u64,
+    event_header: &[u8],
     position: u64,
 ) -> Result<(), ReplayFailure> {
     match (tx.kind, tx.phase) {
@@ -415,16 +632,19 @@ fn apply_identity<K: KeyIdDerivation + ?Sized>(
             state.install(tx.lineage, lineage);
         }
         (IdentityKind::Add, Phase::Propose) => {
+            let (proposer, _) = require_active_identity_signer(state, tx, at_ms, position)?;
             if tx.generation != 0 || state.lineages.contains_key(&tx.lineage) {
                 return fail(RecordErrorKind::InvalidValue, position);
             }
             let lineage = lineage_from_new(tx, keys, KeyStatus::Pending, 0, position)?;
             state.install(tx.lineage, lineage);
-            state
-                .pending
-                .insert(tx.lineage, (IdentityKind::Add, subject_id.to_vec()));
+            state.pending.insert(
+                tx.lineage,
+                (IdentityKind::Add, subject_id.to_vec(), proposer),
+            );
         }
         (IdentityKind::Add, Phase::Apply) => {
+            require_active_identity_signer(state, tx, at_ms, position)?;
             let prior = current(state, tx, position)?;
             if prior.status != KeyStatus::Pending {
                 return fail(RecordErrorKind::InvalidValue, position);
@@ -435,6 +655,10 @@ fn apply_identity<K: KeyIdDerivation + ?Sized>(
             state.install(tx.lineage, lineage);
         }
         (IdentityKind::Rotate, Phase::Apply) => {
+            let (signer_id, _) = require_active_identity_signer(state, tx, at_ms, position)?;
+            if signer_id != tx.lineage {
+                return fail(RecordErrorKind::ScopeMismatch, position);
+            }
             let prior = current(state, tx, position)?.clone();
             if prior.status != KeyStatus::Active || prior.purposes != tx.purposes {
                 return fail(RecordErrorKind::ScopeMismatch, position);
@@ -451,21 +675,26 @@ fn apply_identity<K: KeyIdDerivation + ?Sized>(
                     principal_kind: tx.principal_kind,
                     purposes: tx.purposes,
                     not_after_ms: tx.not_after_ms,
+                    stop_generation: prior.stop_generation,
                 },
             );
         }
         (IdentityKind::Suspend, Phase::Apply) => {
-            current(state, tx, position)?;
-            set_status(state, tx, KeyStatus::Suspended, position)?;
+            remember_stop_request(state, tx, subject_id, event_header, position)?;
         }
         (IdentityKind::Expire, Phase::Apply) => {
+            require_active_identity_signer(state, tx, at_ms, position)?;
             current(state, tx, position)?;
             set_status(state, tx, KeyStatus::Expired, position)?;
         }
         (kind @ (IdentityKind::Restore | IdentityKind::Revoke), Phase::Apply) => {
+            require_active_identity_signer(state, tx, at_ms, position)?;
             current(state, tx, position)?;
             require_approval(state, tx, position)?;
             state.pending.remove(&tx.lineage);
+            if kind == IdentityKind::Restore {
+                consume_restored_stop(state, tx);
+            }
             set_status(
                 state,
                 tx,
@@ -478,10 +707,11 @@ fn apply_identity<K: KeyIdDerivation + ?Sized>(
             )?;
         }
         (kind @ (IdentityKind::Restore | IdentityKind::Revoke), Phase::Propose) => {
+            let (proposer, _) = require_active_identity_signer(state, tx, at_ms, position)?;
             current(state, tx, position)?;
             state
                 .pending
-                .insert(tx.lineage, (kind, subject_id.to_vec()));
+                .insert(tx.lineage, (kind, subject_id.to_vec(), proposer));
             if kind == IdentityKind::Revoke {
                 if let Some(lineage) = state.lineages.get_mut(&tx.lineage) {
                     if lineage.status == KeyStatus::Active {
@@ -491,6 +721,7 @@ fn apply_identity<K: KeyIdDerivation + ?Sized>(
             }
         }
         (IdentityKind::Add | IdentityKind::Restore | IdentityKind::Revoke, Phase::Withdraw) => {
+            require_active_identity_signer(state, tx, at_ms, position)?;
             current(state, tx, position)?;
             state.pending.remove(&tx.lineage);
         }
@@ -503,7 +734,9 @@ fn apply_identity<K: KeyIdDerivation + ?Sized>(
                 let lineage = state.lineages.get_mut(&row.lineage).ok_or_else(|| {
                     ReplayFailure::new(RecordErrorKind::ScopeMismatch, 0, position)
                 })?;
-                if lineage.key != row.current_key || lineage.generation != row.expected_stop_gen {
+                if lineage.key != row.current_key
+                    || lineage.stop_generation != row.expected_stop_gen
+                {
                     return fail(RecordErrorKind::InvalidValue, position);
                 }
                 lineage.status = if row.disposition == 1 {
@@ -519,6 +752,7 @@ fn apply_identity<K: KeyIdDerivation + ?Sized>(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_subject<K: KeyIdDerivation + ?Sized>(
     state: &mut IdentityState,
     subject: &[u8],
@@ -526,6 +760,8 @@ fn apply_subject<K: KeyIdDerivation + ?Sized>(
     delta: &IdentityDelta<'_>,
     config: &ReplayConfig<'_>,
     keys: &K,
+    at_ms: u64,
+    event_header: &[u8],
     position: u64,
 ) -> Result<(), ReplayFailure> {
     if subject.starts_with(identity_v2::TAG) {
@@ -536,7 +772,7 @@ fn apply_subject<K: KeyIdDerivation + ?Sized>(
         };
         let tx = identity_v2::decode(subject, config.enabled, &pin)
             .map_err(|error| ReplayFailure::wire(error, position))?;
-        apply_identity(state, &tx, subject_id, keys, position)
+        apply_identity(state, &tx, subject_id, keys, at_ms, event_header, position)
     } else if subject.starts_with(approval_v2::TAG) {
         let pin = delta
             .approval_pin
@@ -545,8 +781,14 @@ fn apply_subject<K: KeyIdDerivation + ?Sized>(
         let approval =
             approval_v2::decode(subject, ApprovalCarrier::IdentityLog, config.enabled, pin)
                 .map_err(|error| ReplayFailure::wire(error, position))?;
-        if state.key_state(&approval.approver).is_none() {
-            return fail(RecordErrorKind::ScopeMismatch, position);
+        let approver = state
+            .key_state(&approval.approver)
+            .ok_or_else(|| ReplayFailure::new(RecordErrorKind::ScopeMismatch, 0, position))?;
+        if approver.status != KeyStatus::Active
+            || at_ms >= approver.not_after_ms
+            || state.stops.is_frozen(&approver.account)
+        {
+            return fail(RecordErrorKind::InvalidValue, position);
         }
         state.approvals.push(approval);
         Ok(())
@@ -632,6 +874,29 @@ pub struct ReplayedKey {
     pub active: bool,
 }
 
+/// Read-only facts for one replayed lineage at an exact pre-state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReplayedLineage {
+    /// Immutable lineage identifier.
+    pub lineage: [u8; 16],
+    /// Owning account.
+    pub account: [u8; 16],
+    /// Current successor Key_ID.
+    pub key: [u8; 48],
+    /// Current lineage generation.
+    pub generation: u64,
+    /// Lifecycle state.
+    pub status: crate::lineage_stop::LineageStatus,
+    /// Installed inbound stop generation, or zero when no inbound stop is live.
+    pub stop_generation: u64,
+    /// Signed purpose bits.
+    pub purposes: u64,
+    /// Exclusive expiry in milliseconds.
+    pub not_after_ms: u64,
+    /// Whether the account freeze latch is set.
+    pub account_frozen: bool,
+}
+
 /// Exact replayed journal pre-state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prestate {
@@ -682,6 +947,41 @@ impl Prestate {
         evidence: &ActionEvidence,
     ) -> Result<(), ReplayFailure> {
         self.identity.authorize(actor, evidence, self.journal_size)
+    }
+
+    /// Returns replayed facts for `lineage`, including stop/freeze state.
+    pub fn replayed_lineage(&self, lineage: &[u8; 16]) -> Option<ReplayedLineage> {
+        self.identity
+            .lineages
+            .get(lineage)
+            .map(|facts| ReplayedLineage {
+                lineage: *lineage,
+                account: facts.account,
+                key: facts.key,
+                generation: facts.generation,
+                status: facts.status,
+                stop_generation: facts.stop_generation,
+                purposes: facts.purposes,
+                not_after_ms: facts.not_after_ms,
+                account_frozen: self.identity.stops.is_frozen(&facts.account),
+            })
+    }
+
+    /// Returns replayed lineage facts for the lineage currently using `key`.
+    pub fn replayed_lineage_by_key(&self, key: &[u8; 48]) -> Option<ReplayedLineage> {
+        let lineage = self.identity.key_state(key)?;
+        let id = self.identity.by_key.get(&lineage.key)?;
+        self.replayed_lineage(id)
+    }
+
+    /// Returns the live stop edge, if present.
+    pub fn stop_edge(&self, issuer: &[u8; 16], target: &[u8; 16]) -> Option<InstalledStop> {
+        self.identity.stops.edge(issuer, target).cloned()
+    }
+
+    /// Whether the replayed account freeze latch is set.
+    pub fn account_frozen(&self, account: &[u8; 16]) -> bool {
+        self.identity.stops.is_frozen(account)
     }
 
     /// Number of replayed identity lineages.
@@ -741,12 +1041,18 @@ pub fn replay_prefix<D: NativeDigest + ?Sized, K: KeyIdDerivation + ?Sized>(
         let algorithm = native_hash
             .as_ref()
             .ok_or_else(|| ReplayFailure::new(RecordErrorKind::Incomplete, 0, position))?;
+        let width = if algorithm.as_slice() == b"sha384" {
+            48
+        } else {
+            64
+        };
+        let event_header = digest(
+            digester,
+            algorithm,
+            header_prefix(input.payload, width, position)?,
+            position,
+        )?;
         if position != 0 {
-            let width = if algorithm.as_slice() == b"sha384" {
-                48
-            } else {
-                64
-            };
             let prior = previous_payload
                 .ok_or_else(|| ReplayFailure::new(RecordErrorKind::Incomplete, 0, position))?;
             let prior_header = header_prefix(prior, width, position)?;
@@ -790,6 +1096,11 @@ pub fn replay_prefix<D: NativeDigest + ?Sized, K: KeyIdDerivation + ?Sized>(
                     return fail(RecordErrorKind::ScopeMismatch, position);
                 }
             }
+            let at_ms = if let Body::Projection(pb) = &event.body {
+                pb.stamp
+            } else {
+                0
+            };
             apply_subject(
                 &mut identity,
                 subject,
@@ -797,6 +1108,8 @@ pub fn replay_prefix<D: NativeDigest + ?Sized, K: KeyIdDerivation + ?Sized>(
                 &delta,
                 config,
                 keys,
+                at_ms,
+                &event_header,
                 position,
             )?;
             identity_leaves.push(leaf);
@@ -804,6 +1117,18 @@ pub fn replay_prefix<D: NativeDigest + ?Sized, K: KeyIdDerivation + ?Sized>(
                 .checked_add(1)
                 .ok_or_else(|| ReplayFailure::new(RecordErrorKind::InvalidValue, 0, position))?;
             identity_root = merkle_root(digester, algorithm, &identity_leaves, position)?;
+        }
+
+        if event.event_type == EventType::StopDisposition {
+            if let Body::StopDisposition(disposition) = &event.body {
+                apply_stop_disposition(
+                    &mut identity,
+                    disposition,
+                    config.journal_log,
+                    algorithm,
+                    position,
+                )?;
+            }
         }
 
         journal_leaves.push(input.payload);
