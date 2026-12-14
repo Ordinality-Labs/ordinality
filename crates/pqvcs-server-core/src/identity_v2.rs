@@ -39,6 +39,13 @@ pub const MAX_BYTES: usize = 262_144;
 /// 16, artifact 32, recovery 64.
 pub const PURPOSE_ALL: u64 = 0x7f;
 
+/// Principal kind for a human device key.
+pub const PRINCIPAL_HUMAN: u64 = 1;
+/// Principal kind for a service key.
+pub const PRINCIPAL_SERVICE: u64 = 2;
+/// Principal kind for an artifact-signer key.
+pub const PRINCIPAL_ARTIFACT_SIGNER: u64 = 3;
+
 /// A typed public key `(algorithm, public bytes)`.
 pub type TypedKey = (Vec<u8>, Vec<u8>);
 

@@ -299,7 +299,7 @@ fn admit_new_path(
     Ok(())
 }
 
-fn valid_path(path: &[u8], pattern: bool) -> bool {
+pub(crate) fn valid_path(path: &[u8], pattern: bool) -> bool {
     if path.is_empty() || path.len() > MAX_PATH_BYTES {
         return false;
     }

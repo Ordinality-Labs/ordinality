@@ -170,6 +170,7 @@ struct Lineage {
     key: [u8; 48],
     generation: u64,
     status: KeyStatus,
+    principal_kind: u64,
     purposes: u64,
     not_after_ms: u64,
 }
@@ -334,6 +335,7 @@ fn lineage_from_new<K: KeyIdDerivation + ?Sized>(
         key,
         generation,
         status,
+        principal_kind: tx.principal_kind,
         purposes: tx.purposes,
         not_after_ms: tx.not_after_ms,
     })
@@ -446,6 +448,7 @@ fn apply_identity<K: KeyIdDerivation + ?Sized>(
                     key,
                     generation,
                     status: KeyStatus::Active,
+                    principal_kind: tx.principal_kind,
                     purposes: tx.purposes,
                     not_after_ms: tx.not_after_ms,
                 },
@@ -604,6 +607,31 @@ pub struct CutWitness {
     pub identity_root: Vec<u8>,
 }
 
+/// Roster facts for one key at an exact replayed pre-state.
+///
+/// The facts are projected, never supplied by the candidate: they include the
+/// account, principal kind, generation, purpose bits and expiry exactly as
+/// replayed. `active` is false for pending, suspended, expired and revoked
+/// lineages alike; callers that need the distinction must inspect the exact
+/// identity transaction history rather than infer it here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReplayedKey {
+    /// Account that owns the lineage.
+    pub account: [u8; 16],
+    /// Current Key_ID.
+    pub key: [u8; 48],
+    /// Current lineage generation.
+    pub generation: u64,
+    /// Principal kind: 1 human, 2 service, 3 artifact signer.
+    pub principal_kind: u64,
+    /// Purpose bitset.
+    pub purposes: u64,
+    /// Exclusive expiry time in milliseconds.
+    pub not_after_ms: u64,
+    /// Whether the lineage is active at this pre-state.
+    pub active: bool,
+}
+
 /// Exact replayed journal pre-state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prestate {
@@ -630,6 +658,21 @@ impl Prestate {
             identity_size: self.identity_size,
             identity_root: self.identity_root.clone(),
         }
+    }
+
+    /// Returns replayed roster facts for `key`, if the key is enrolled at
+    /// this exact prefix. Pending and stopped keys are returned with
+    /// `active == false`; an unknown key returns `None`.
+    pub fn replayed_key(&self, key: &[u8; 48]) -> Option<ReplayedKey> {
+        self.identity.key_state(key).map(|lineage| ReplayedKey {
+            account: lineage.account,
+            key: lineage.key,
+            generation: lineage.generation,
+            principal_kind: lineage.principal_kind,
+            purposes: lineage.purposes,
+            not_after_ms: lineage.not_after_ms,
+            active: lineage.status == KeyStatus::Active,
+        })
     }
 
     /// Authorizes actor and optional delegator at this exact prefix.
