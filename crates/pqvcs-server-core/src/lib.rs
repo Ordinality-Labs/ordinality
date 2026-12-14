@@ -47,6 +47,7 @@ pub mod machine;
 pub mod policy;
 pub mod policy_receipt;
 pub mod rec_codec;
+pub mod recovery_claim;
 pub mod release_manifest;
 pub mod reserved;
 pub mod reserved_checkpoint;

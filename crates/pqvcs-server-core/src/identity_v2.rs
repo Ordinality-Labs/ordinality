@@ -367,7 +367,7 @@ pub fn decode(
     })
 }
 
-fn recovery_suffix(r: &mut Reader<'_>) -> Result<RecoverySuffix, WireError> {
+pub(crate) fn recovery_suffix(r: &mut Reader<'_>) -> Result<RecoverySuffix, WireError> {
     let counter = r.u("recovery.counter")?;
     let current_recovery_policy = r.k("recovery.currentRecoveryPolicy")?;
     let credential_owner = r.d("recovery.credentialOwner")?;
