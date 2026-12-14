@@ -89,6 +89,7 @@ pub mod review_verdict;
 pub mod root_transition;
 pub mod rootdigest_v2;
 pub mod rule_manifest;
+pub mod run_delegation_guard;
 pub mod scan_evidence;
 pub mod scan_input;
 pub mod scheduler;
@@ -143,6 +144,13 @@ pub use machine::{BoundedEffects, Core, CoreEvent, CoreLimits, Effect, EffectOut
 pub use reserved::{
     capsule_kind, refuse_reserved, CapsuleKind, ReservedFamily, ReservedRefusal,
     ReservedRefusalKind,
+};
+pub use run_delegation_guard::{
+    guard_closed_agent_land, path_pattern_matches, valid_guard_path, DeviceKeyFacts, GuardFailure,
+    GuardFailureKind, GuardInput, GuardVerdict, RequiredEvidenceState, RequiredPolicyEvidence,
+    ResultDelta, ResultDeltaEntry, ResultDeltaKind, ResultObjectKind, RevocationEvidence,
+    RunOpEvidence, TerminalEvidence, GRANT_ALLOW, GRANT_HARD_DENY, OP_RESCUE, OP_RESTORE,
+    OP_RUN_START, OP_SAVE, OP_SNAPSHOT, OP_UNDO, OP_UNDO_RUN, PURPOSE_LAND_BIT,
 };
 pub use scheduler::{
     ScheduledTask, ScheduledTaskId, ScheduledTaskKind, Scheduler, SchedulerSeed, SeededScheduler,
