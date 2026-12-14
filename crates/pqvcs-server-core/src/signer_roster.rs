@@ -120,7 +120,7 @@ impl Roster {
             let id_at = r.pos();
             let id = r.d()?;
             if operators.last().is_some_and(|prev| prev.id >= id) {
-                return Err(invalid(id_at));
+                return Err(invalid(id_at.saturating_add(4)));
             }
             let note_count = r.count(5)?;
             if note_count == 0 {
@@ -201,7 +201,7 @@ impl Roster {
         let mut at = Vec::new();
         for op in &self.operators {
             let mut a = OperatorAt {
-                id: out.len(),
+                id: out.len().saturating_add(4),
                 ..OperatorAt::default()
             };
             put_b(&mut out, &op.id)?;
