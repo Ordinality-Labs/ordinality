@@ -32,6 +32,7 @@ pub mod endorsement;
 pub mod error;
 pub mod id;
 pub mod locator;
+pub mod logkeycert_v2;
 pub mod machine;
 pub mod reserved;
 pub mod reserved_checkpoint;
