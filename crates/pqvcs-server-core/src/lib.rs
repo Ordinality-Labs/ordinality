@@ -29,6 +29,7 @@ mod encoding;
 pub mod error;
 pub mod id;
 pub mod machine;
+pub mod reserved_checkpoint;
 pub mod reserved_work;
 pub mod scheduler;
 pub mod sign;
