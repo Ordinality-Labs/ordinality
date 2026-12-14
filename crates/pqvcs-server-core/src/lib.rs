@@ -28,6 +28,7 @@ pub mod config;
 mod encoding;
 pub mod error;
 pub mod id;
+pub mod locator;
 pub mod machine;
 pub mod scheduler;
 pub mod sign;
