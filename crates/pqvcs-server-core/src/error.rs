@@ -439,6 +439,39 @@ impl fmt::Display for SignFailure {
 
 impl Error for SignFailure {}
 
+/// The specific kind of conflict between two otherwise well-formed values.
+///
+/// The broad class remains [`ErrorClass::Conflict`]. Kinds carry the stable
+/// public reason so adapters can apply kind-specific status mappings, such as
+/// the approved 422 mapping for an idempotency-token payload mismatch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ConflictKind {
+    /// An already-indexed request token was presented with a different payload.
+    TokenPayloadMismatch,
+}
+
+impl ConflictKind {
+    /// Stable machine-readable code.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::TokenPayloadMismatch => "ERR_TOKEN_PAYLOAD_MISMATCH",
+        }
+    }
+
+    /// The broad canonical class.
+    pub const fn class(self) -> ErrorClass {
+        ErrorClass::Conflict
+    }
+}
+
+impl fmt::Display for ConflictKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.code())
+    }
+}
+
+impl Error for ConflictKind {}
+
 /// Canonical errors returned by the sans-I/O core reducer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DomainError {
@@ -450,6 +483,8 @@ pub enum DomainError {
     Timeout,
     /// The core refused the event before dispatching an effect.
     Refused(RefusalReason),
+    /// Two otherwise well-formed values conflict.
+    Conflict(ConflictKind),
     /// A storage completion reported failure.
     Storage(StorageFailure),
     /// A signing completion reported failure.
@@ -469,6 +504,7 @@ impl DomainError {
             Self::Cancelled => ErrorClass::Cancelled,
             Self::Timeout => ErrorClass::Timeout,
             Self::Refused(reason) => reason.class(),
+            Self::Conflict(kind) => kind.class(),
             Self::Storage(failure) => failure.class(),
             Self::Sign(failure) => failure.class(),
         }
@@ -481,6 +517,7 @@ impl DomainError {
             Self::Cancelled => "ERR_CANCELLED",
             Self::Timeout => "ERR_TIMEOUT",
             Self::Refused(reason) => reason.code(),
+            Self::Conflict(kind) => kind.code(),
             Self::Storage(failure) => failure.code(),
             Self::Sign(failure) => failure.code(),
         }
