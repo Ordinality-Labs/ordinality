@@ -269,9 +269,11 @@ impl GenesisContainer {
         let g = genesis_of(&event)?;
         let genesis = span.bytes.to_vec();
         check_governance(&event, g)?;
-        roster_of(&g.roster)?
-            .admit(enabled)
-            .map_err(|e| at(e.kind, GENESIS_AT))?;
+        let roster = roster_of(&g.roster)?;
+        roster.admit(enabled).map_err(|e| at(e.kind, GENESIS_AT))?;
+        if g.witness_policy_digest != hasher.digest(&roster.encode()?).to_array() {
+            return Err(at(RecordErrorKind::ScopeMismatch, GENESIS_AT));
+        }
 
         let span = r.b()?;
         let root_package = root_package(span.bytes, span.start, g)?;
@@ -293,6 +295,28 @@ impl GenesisContainer {
     /// The genesis body.
     pub fn body(&self) -> Result<&Genesis, RecordError> {
         genesis_of(&self.event)
+    }
+
+    /// `recoveryPolicy` bytes as they sit inside `B(recoveryPolicy)`.
+    pub(crate) fn recovery_bytes(&self) -> Result<Vec<u8>, RecordError> {
+        let rec = &self.body()?.recovery;
+        let mut out = Vec::new();
+        put_u64(&mut out, rec.mode);
+        put_u64(&mut out, rec.threshold);
+        put_u64(&mut out, rec.admin_required_at_enroll);
+        put_n(&mut out, rec.admins.len())?;
+        for (account, key) in &rec.admins {
+            put_b(&mut out, account)?;
+            put_b(&mut out, key)?;
+        }
+        put_b(&mut out, &rec.personal_recovery_typed_pk)?;
+        put_b(&mut out, &rec.notice_typed_pk)?;
+        Ok(out)
+    }
+
+    /// `roster` bytes as they sit inside `B(roster)`.
+    pub(crate) fn roster_bytes(&self) -> Result<Vec<u8>, RecordError> {
+        roster_of(&self.body()?.roster)?.encode()
     }
 
     /// Serializes the container. Run [`Self::decode`] on the result to check it.
@@ -468,7 +492,7 @@ fn legacy_proofs(r: &mut Reader<'_>, g: &Genesis) -> Result<Vec<Vec<u8>>, Record
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::id::Digest48;
     use crate::logkeycert_v2::{TAG as CERT_TAG, USAGE_CHECKPOINT};
@@ -482,7 +506,7 @@ mod tests {
     const PROPOSER_KEY: u8 = 0x41;
     const ORIGIN: &[u8] = b"example.org/log";
 
-    fn hasher(bytes: &[u8]) -> Digest48 {
+    pub(crate) fn hasher(bytes: &[u8]) -> Digest48 {
         let mut a = [0u8; 48];
         for (i, b) in bytes.iter().enumerate() {
             a[i % 48] ^= b.wrapping_add(i as u8);
@@ -490,16 +514,16 @@ mod tests {
         a[47] ^= bytes.len() as u8;
         Digest48::from_array(a)
     }
-    fn composite(pq: u8, trad: u8) -> Vec<u8> {
+    pub(crate) fn composite(pq: u8, trad: u8) -> Vec<u8> {
         let public = [vec![pq; 2592], vec![trad; 97]].concat();
         [e::b(ALG_COMPOSITE_RFC), e::b(&public)].concat()
     }
-    fn strict(fill: u8) -> Vec<u8> {
+    pub(crate) fn strict(fill: u8) -> Vec<u8> {
         [e::b(ALG_STRICT), e::b(&vec![fill; 2592])].concat()
     }
 
     #[derive(Clone)]
-    struct Rec(Vec<(&'static str, Vec<u8>)>);
+    pub(crate) struct Rec(pub(crate) Vec<(&'static str, Vec<u8>)>);
     impl Rec {
         fn bytes(&self) -> Vec<u8> {
             self.0.iter().flat_map(|(_, v)| v.clone()).collect()
@@ -623,12 +647,12 @@ mod tests {
         .concat()
     }
 
-    struct Fx {
-        g: Rec,
-        root: Vec<u8>,
-        certs: Vec<Vec<u8>>,
-        pkgs: Vec<Vec<u8>>,
-        legacy: Vec<Vec<u8>>,
+    pub(crate) struct Fx {
+        pub(crate) g: Rec,
+        pub(crate) root: Vec<u8>,
+        pub(crate) certs: Vec<Vec<u8>>,
+        pub(crate) pkgs: Vec<Vec<u8>>,
+        pub(crate) legacy: Vec<Vec<u8>>,
     }
     fn pkg(role: u64, signer: u8, alg: &[u8]) -> Vec<u8> {
         [e::u(role), e::k(signer), e::b(alg), e::b(&[0x55; 32])].concat()
@@ -659,7 +683,10 @@ mod tests {
             ("initialRepoPolicy", e::b(&managed_policy())),
             ("bootstrapCerts", e::list(&ids)),
             ("publicationOrigin", e::b(ORIGIN)),
-            ("witnessPolicyDigest", e::k(0x30)),
+            (
+                "witnessPolicyDigest",
+                e::b(hasher(&roster(ORIGIN)).as_bytes()),
+            ),
             ("minAuthWriteVersion", e::u(2)),
             ("legacyCuts", e::list(&[])),
             ("closedAtMs", e::u(1_700_000_000_000)),
@@ -671,7 +698,7 @@ mod tests {
             ("storageRole", e::u(1)),
         ])
     }
-    fn fixture() -> Fx {
+    pub(crate) fn fixture() -> Fx {
         let certs = vec![cert(KIND_IDENTITY | KIND_JOURNAL, DOMAIN, 0x30)];
         Fx {
             g: genesis_rec(&certs),
@@ -687,7 +714,7 @@ mod tests {
         }
     }
     impl Fx {
-        fn bytes(&self) -> Vec<u8> {
+        pub(crate) fn bytes(&self) -> Vec<u8> {
             let mut certs = self.certs.clone();
             certs.sort();
             [
@@ -699,10 +726,10 @@ mod tests {
             ]
             .concat()
         }
-        fn decode(&self) -> Result<GenesisContainer, RecordError> {
+        pub(crate) fn decode(&self) -> Result<GenesisContainer, RecordError> {
             GenesisContainer::decode(&self.bytes(), &ProfileSet::all(), &hasher)
         }
-        fn with_g(mut self, name: &str, value: Vec<u8>) -> Self {
+        pub(crate) fn with_g(mut self, name: &str, value: Vec<u8>) -> Self {
             self.g = self.g.with(name, value);
             self
         }
@@ -943,6 +970,12 @@ mod tests {
             }),
         );
         assert_eq!(refused(&f), err(RecordErrorKind::InvalidValue, 4));
+    }
+
+    #[test]
+    fn witness_policy_digest_must_hash_the_roster() {
+        let f = fixture().with_g("witnessPolicyDigest", e::k(0x30));
+        assert_eq!(refused(&f), err(RecordErrorKind::ScopeMismatch, 4));
     }
 
     #[test]

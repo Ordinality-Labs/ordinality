@@ -37,6 +37,7 @@ pub mod envelope_v2;
 pub mod epoch_zero_policy;
 pub mod error;
 pub mod evidence_manifest;
+pub mod external_pin;
 pub mod fork_evidence;
 pub mod genesis_container;
 pub mod hold_approval;
