@@ -6,6 +6,11 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Runner label for the Linux job (for example ord-local)
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -17,35 +22,98 @@ concurrency:
 jobs:
   linux:
     name: check (linux)
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: 0
+      CARGO_CACHE_PATHS: |
+        ~/.cargo/registry/index/
+        ~/.cargo/registry/cache/
+        ~/.cargo/git/db/
+        target/
     steps:
+      - name: Draft PR fast-exit
+        id: gate
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          IS_DRAFT: ${{ github.event.pull_request.draft }}
+        run: |
+          if [[ "$EVENT_NAME" == "pull_request" && "$IS_DRAFT" == "true" ]]; then
+            echo "Draft PR: skipping full check suite until marked ready for review."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: steps.gate.outputs.skip != 'true'
+        with:
+          fetch-depth: ${{ github.event_name != 'pull_request' && 1 || 0 }}
+      - name: Classify changed paths
+        id: scope
+        if: steps.gate.outputs.skip != 'true'
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: scripts/ci-scope.sh
       - name: Install pinned Rust toolchain
+        if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true'
         run: rustup toolchain install
       - name: Install mold
+        if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true' && runner.environment == 'github-hosted'
         run: |
           command -v mold || (sudo apt-get update && sudo apt-get install -y --no-install-recommends mold)
           echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-      - name: Cache Cargo
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      - name: Configure sccache
+        id: sccache
+        if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true'
+        run: scripts/sccache-probe.sh
+      - name: Restore hosted Cargo cache
+        id: cargo-cache
+        if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true' && runner.environment == 'github-hosted'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        timeout-minutes: 3
+        continue-on-error: true
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
         with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-          key: linux-cargo-v1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
+          path: ${{ env.CARGO_CACHE_PATHS }}
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-v2-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml') }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
           restore-keys: |
-            linux-cargo-v1-${{ hashFiles('rust-toolchain.toml') }}-
+            ${{ runner.os }}-${{ runner.arch }}-cargo-v2-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml') }}-
+      - name: Check preinstalled Cargo tools
+        id: preinstalled
+        if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true'
+        run: |
+          if [[ "$(cargo nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]] &&
+             [[ "$(cargo deny --version 2>/dev/null)" == "cargo-deny 0.22.3" ]]; then
+            echo "tools=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Install cargo-deny and cargo-nextest
+        if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true' && steps.preinstalled.outputs.tools != 'true'
         uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
         with:
           tool: cargo-deny@0.22.3,nextest@0.9.152
       - name: Run scripts/check.sh
+        if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true'
         run: scripts/check.sh
+      - name: Save hosted Cargo cache from main
+        if: >-
+          steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true' &&
+          runner.environment == 'github-hosted' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          path: ${{ env.CARGO_CACHE_PATHS }}
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+      - name: sccache stats
+        if: always() && steps.sccache.outputs.enabled == 'true'
+        continue-on-error: true
+        run: sccache --show-stats
 
   windows:
     name: check (windows)
@@ -53,26 +121,81 @@ jobs:
     timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: 0
+      CARGO_CACHE_PATHS: |
+        ~/.cargo/registry/index/
+        ~/.cargo/registry/cache/
+        ~/.cargo/git/db/
+        target/
     steps:
+      - name: Draft PR fast-exit
+        id: gate
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          IS_DRAFT: ${{ github.event.pull_request.draft }}
+        run: |
+          if [[ "$EVENT_NAME" == "pull_request" && "$IS_DRAFT" == "true" ]]; then
+            echo "Draft PR: skipping full check suite until marked ready for review."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: steps.gate.outputs.skip != 'true'
+        with:
+          fetch-depth: ${{ github.event_name != 'pull_request' && 1 || 0 }}
+      - name: Classify changed paths
+        id: scope
+        if: steps.gate.outputs.skip != 'true'
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: scripts/ci-scope.sh
       - name: Install pinned Rust toolchain
+        if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true'
         shell: pwsh
         run: rustup toolchain install
-      - name: Cache Cargo
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      - name: Restore hosted Cargo cache
+        id: cargo-cache
+        if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true' && runner.environment == 'github-hosted'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        timeout-minutes: 3
+        continue-on-error: true
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
         with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-          key: windows-cargo-v1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
+          path: ${{ env.CARGO_CACHE_PATHS }}
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-v2-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml') }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
           restore-keys: |
-            windows-cargo-v1-${{ hashFiles('rust-toolchain.toml') }}-
+            ${{ runner.os }}-${{ runner.arch }}-cargo-v2-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml') }}-
+      - name: Check preinstalled Cargo tools
+        id: preinstalled
+        if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true'
+        shell: bash
+        run: |
+          if [[ "$(cargo nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]] &&
+             [[ "$(cargo deny --version 2>/dev/null)" == "cargo-deny 0.22.3" ]]; then
+            echo "tools=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Install cargo-deny and cargo-nextest
+        if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true' && steps.preinstalled.outputs.tools != 'true'
         uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
         with:
           tool: cargo-deny@0.22.3,nextest@0.9.152
       - name: Run scripts/check.ps1
+        if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true'
         shell: pwsh
         run: ./scripts/check.ps1
+      - name: Save hosted Cargo cache from main
+        if: >-
+          steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true' &&
+          runner.environment == 'github-hosted' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          path: ${{ env.CARGO_CACHE_PATHS }}
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
