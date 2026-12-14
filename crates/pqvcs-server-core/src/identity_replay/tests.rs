@@ -5,6 +5,7 @@
 // the exact existing record-error kind and logical position.
 
 use super::*;
+use crate::approval_v2::ApprovalRole;
 use crate::config::ProfileSet;
 use crate::error::RefusalReason;
 use crate::id::AuthorityDomainId;
@@ -627,4 +628,551 @@ fn failed_authorization_leaves_replayed_state_unchanged() {
         .expect_err("expired interval must fail");
     assert_kind(&failure, RecordErrorKind::InvalidValue, 3);
     assert_eq!(prestate, before);
+}
+
+// Feature: m4-server-core, Property AT-14/AT-15: lineage stop transitions.
+//
+// These fixtures use the independent byte encoders above and drive the public
+// journal replay API rather than private reducer state. A stop must suspend
+// without displacement, remove delegate power immediately, preserve stop-only
+// countersuspension, and bind the exact target generation.
+
+const ACCOUNT_STOP: [u8; 16] = [0xac; 16];
+const LINEAGE_A: [u8; 16] = [0x11; 16];
+const LINEAGE_B: [u8; 16] = [0x12; 16];
+const KEY_A: [u8; 48] = [0x0a; 48];
+const KEY_B: [u8; 48] = [0x0b; 48];
+const KEY_C: [u8; 48] = [0x0c; 48];
+const STOP_AUTHORIZERS: [([u8; 48], ApprovalRole); 2] = [
+    (KEY_A, ApprovalRole::AccountDevice),
+    (KEY_B, ApprovalRole::AccountDevice),
+];
+
+fn sh_key(key: &[u8; 48]) -> Vec<u8> {
+    [
+        e::b(b"pqvcs-profile-strict-v1"),
+        e::b(b"ML-DSA-87"),
+        e::list(&[e::b(key)]),
+    ]
+    .concat()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stop_identity_tx(
+    signer: &[u8; 48],
+    lineage: &[u8; 16],
+    kind: u64,
+    phase: u64,
+    generation: u64,
+    target_key: &[u8; 48],
+    new_key: Option<&[u8; 48]>,
+    request_id: &[u8],
+    epoch: u64,
+) -> Vec<u8> {
+    let has_key = new_key.is_some();
+    let typed_key = new_key.map_or_else(Vec::new, |key| typed(key));
+    [
+        identity_v2::TAG.to_vec(),
+        sh_key(signer),
+        e::d(0xd0),
+        e::d(0x1d),
+        e::b(&ACCOUNT_STOP),
+        e::b(lineage),
+        e::u(epoch),
+        e::u(kind),
+        e::u(phase),
+        e::u(generation),
+        e::b(target_key),
+        if has_key { typed_key } else { e::b(b"") },
+        e::u(if has_key { 1 } else { 0 }),
+        e::u(if has_key {
+            PURPOSE_LAND | PURPOSE_IDENTITY
+        } else {
+            0
+        }),
+        e::u(if has_key { 9_000 } else { 0 }),
+        e::b(request_id),
+        e::b(b""),
+        e::list(&[]),
+        vec![0],
+    ]
+    .concat()
+}
+
+fn enroll_a() -> Vec<u8> {
+    stop_identity_tx(&KEY_A, &LINEAGE_A, 1, 2, 0, &KEY_A, Some(&KEY_A), b"", 0)
+}
+
+fn add_b_propose() -> Vec<u8> {
+    stop_identity_tx(&KEY_A, &LINEAGE_B, 2, 1, 0, &KEY_B, Some(&KEY_B), b"", 0)
+}
+
+fn add_b_apply(request: &[u8]) -> Vec<u8> {
+    stop_identity_tx(
+        &KEY_A,
+        &LINEAGE_B,
+        2,
+        2,
+        0,
+        &KEY_B,
+        Some(&KEY_B),
+        request,
+        0,
+    )
+}
+
+fn stop_tx(
+    issuer: &[u8; 48],
+    target_lineage: &[u8; 16],
+    target_key: &[u8; 48],
+    generation: u64,
+    epoch: u64,
+) -> Vec<u8> {
+    stop_identity_tx(
+        issuer,
+        target_lineage,
+        4,
+        2,
+        generation,
+        target_key,
+        None,
+        b"",
+        epoch,
+    )
+}
+
+fn restore_b(propose: bool, generation: u64, request: &[u8]) -> Vec<u8> {
+    stop_identity_tx(
+        &KEY_A,
+        &LINEAGE_B,
+        5,
+        if propose { 1 } else { 2 },
+        generation,
+        &KEY_B,
+        None,
+        request,
+        0,
+    )
+}
+
+fn approval_tx(approver: &[u8; 48], proposal: &[u8], generation: u64) -> Vec<u8> {
+    [
+        approval_v2::TAG.to_vec(),
+        sh_key(approver),
+        e::d(0xd0),
+        e::d(0x1d),
+        e::b(&ACCOUNT_STOP),
+        e::b(approver),
+        e::u(0),
+        e::b(SHA384),
+        e::b(proposal),
+        e::u(generation),
+        e::u(2),
+        e::u(1),
+    ]
+    .concat()
+}
+
+#[derive(Clone, Debug)]
+struct ApprovalMeta {
+    proposal: Vec<u8>,
+    generation: u64,
+}
+
+#[derive(Clone, Debug)]
+struct StopIdentityItem {
+    subject: Vec<u8>,
+    leaf: Vec<u8>,
+    approval: Option<ApprovalMeta>,
+}
+
+#[derive(Clone, Debug)]
+struct StopJournal {
+    events: Vec<Vec<u8>>,
+    items: Vec<Option<StopIdentityItem>>,
+    identity_leaves: Vec<Vec<u8>>,
+    next_seq: u64,
+    prev_header: Vec<u8>,
+    event_headers: Vec<Vec<u8>>,
+    rootdigest: Vec<u8>,
+}
+
+impl StopJournal {
+    fn new() -> Self {
+        let genesis = genesis_event();
+        let rootdigest = rootdigest_v2::encode(RootPurpose::AuthorityGenesis, &genesis)
+            .expect("genesis rootdigest");
+        let prev_header = header_digest(&genesis);
+        Self {
+            events: vec![genesis],
+            items: vec![None],
+            identity_leaves: Vec::new(),
+            next_seq: 1,
+            prev_header: prev_header.clone(),
+            event_headers: vec![prev_header],
+            rootdigest,
+        }
+    }
+
+    fn root(&self) -> Vec<u8> {
+        merkle(
+            &self
+                .identity_leaves
+                .iter()
+                .map(Vec::as_slice)
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    fn add_identity(&mut self, subject: Vec<u8>, actor: &[u8; 48], approval: Option<ApprovalMeta>) {
+        let seq = self.next_seq;
+        let leaf = format!("exact-stop-leaf-{seq}").into_bytes();
+        let identity_size = self.identity_leaves.len() as u64;
+        let identity_root = self.root();
+        let event = [
+            projection_prefix(1, seq, &self.prev_header),
+            e::d(0x10),
+            e::d(0x01),
+            e::b(actor),
+            e::b(&h(&subject)),
+            e::d(0),
+            e::b(&[0u8; 48]),
+            e::b(&[0u8; 48]),
+            e::u(identity_size),
+            e::b(&h(&leaf)),
+            e::u(identity_size),
+            e::b(&identity_root),
+            e::b(&h(b"policy")),
+            e::b(&h(b"decision")),
+            e::b(&h(b"evidence")),
+            e::b(&h(b"objects")),
+            e::k(0x77),
+            e::u(100 + seq),
+        ]
+        .concat();
+        self.prev_header = header_digest(&event);
+        self.event_headers.push(self.prev_header.clone());
+        self.next_seq += 1;
+        self.events.push(event);
+        self.identity_leaves.push(leaf.clone());
+        self.items.push(Some(StopIdentityItem {
+            subject,
+            leaf,
+            approval,
+        }));
+    }
+
+    fn add_stop_disposition(
+        &mut self,
+        stop_subject: &[u8],
+        cause_seq: u64,
+        target: &[u8; 16],
+        expected: u64,
+    ) {
+        let seq = self.next_seq;
+        let stop_id = h(stop_subject);
+        let cause_header = self.event_headers[cause_seq as usize].clone();
+        let id = |digest: &[u8]| [e::b(SHA384), e::b(digest)].concat();
+        let event = [
+            projection_prefix(12, seq, &self.prev_header),
+            e::d(0x10),
+            e::b(&ACCOUNT_STOP),
+            e::b(target),
+            id(&stop_id),
+            id(&cause_header),
+            e::u(cause_seq),
+            e::u(expected),
+            e::u(1),
+            e::u(cause_seq),
+            id(&cause_header),
+            id(&h(b"stop-policy")),
+        ]
+        .concat();
+        self.prev_header = header_digest(&event);
+        self.event_headers.push(self.prev_header.clone());
+        self.next_seq += 1;
+        self.events.push(event);
+        self.items.push(None);
+    }
+
+    fn install_stop(
+        &mut self,
+        subject: Vec<u8>,
+        signer: &[u8; 48],
+        target: &[u8; 16],
+        expected: u64,
+    ) {
+        let cause_seq = self.next_seq;
+        self.add_identity(subject.clone(), signer, None);
+        self.add_stop_disposition(&subject, cause_seq, target, expected);
+    }
+
+    fn inputs(&self) -> Vec<JournalEventInput<'_>> {
+        self.events
+            .iter()
+            .enumerate()
+            .map(|(index, payload)| {
+                let identity_delta = if index == 0 {
+                    None
+                } else {
+                    self.items[index].as_ref().map(|item| IdentityDelta {
+                        leaf: Some(&item.leaf),
+                        subject: Some(&item.subject),
+                        approval_pin: item.approval.as_ref().map(|approval| ApprovalPin {
+                            domain: DOMAIN,
+                            identity_log: ILOG,
+                            account: ACCOUNT_STOP,
+                            proposal: (SHA384, &approval.proposal),
+                            generation: approval.generation,
+                            authorizers: &STOP_AUTHORIZERS,
+                        }),
+                    })
+                };
+                JournalEventInput {
+                    payload,
+                    identity_delta,
+                    action: None,
+                }
+            })
+            .collect()
+    }
+
+    fn replay(&self) -> Result<Prestate, ReplayFailure> {
+        let enabled = profiles();
+        let config = ReplayConfig {
+            domain: AuthorityDomainId::from_array(DOMAIN),
+            journal_log: JLOG,
+            identity_log: ILOG,
+            enabled: &enabled,
+            genesis_rootdigest: Some(&self.rootdigest),
+        };
+        let inputs = self.inputs();
+        replay_prefix(&config, &inputs, self.events.len() as u64, &digest, &key_id)
+    }
+}
+
+fn two_device_journal() -> StopJournal {
+    let mut journal = StopJournal::new();
+    journal.add_identity(enroll_a(), &KEY_A, None);
+    let propose = add_b_propose();
+    let proposal_id = h(&propose);
+    journal.add_identity(propose, &KEY_A, None);
+    let approval = approval_tx(&KEY_A, &proposal_id, 0);
+    journal.add_identity(
+        approval,
+        &KEY_A,
+        Some(ApprovalMeta {
+            proposal: proposal_id.clone(),
+            generation: 0,
+        }),
+    );
+    journal.add_identity(add_b_apply(&proposal_id), &KEY_A, None);
+    journal
+}
+
+fn stopped_b_journal() -> StopJournal {
+    let mut journal = two_device_journal();
+    let before = journal.replay().expect("two active devices");
+    let delegation = ActionEvidence {
+        delegator: Some(KEY_B),
+        lower_ms: 10,
+        upper_ms: 20,
+        purpose_mask: PURPOSE_LAND,
+    };
+    before
+        .authorize_action(&KEY_A, &delegation)
+        .expect("B has delegate power before the stop");
+    journal.install_stop(
+        stop_tx(&KEY_A, &LINEAGE_B, &KEY_B, 1, 0),
+        &KEY_A,
+        &LINEAGE_B,
+        1,
+    );
+    journal
+}
+
+fn restore_stopped_b(journal: &mut StopJournal) {
+    let propose = restore_b(true, 2, b"");
+    let proposal_id = h(&propose);
+    journal.add_identity(propose, &KEY_A, None);
+    let approval = approval_tx(&KEY_A, &proposal_id, 2);
+    journal.add_identity(
+        approval,
+        &KEY_A,
+        Some(ApprovalMeta {
+            proposal: proposal_id.clone(),
+            generation: 2,
+        }),
+    );
+    journal.add_identity(restore_b(false, 2, &proposal_id), &KEY_A, None);
+}
+
+#[test]
+fn positive_stop_suspends_without_displacement_and_removes_delegate_power() {
+    let journal = stopped_b_journal();
+    let prestate = journal.replay().expect("valid stop");
+    let stopped = prestate
+        .replayed_lineage(&LINEAGE_B)
+        .expect("stopped lineage remains enrolled");
+    assert_eq!(stopped.key, KEY_B, "stop displaced the current key");
+    assert_eq!(
+        stopped.status,
+        crate::lineage_stop::LineageStatus::Suspended
+    );
+    assert_eq!(stopped.generation, 2);
+    assert_eq!(stopped.stop_generation, 2);
+    assert!(!stopped.account_frozen);
+    let edge = prestate
+        .stop_edge(&LINEAGE_A, &LINEAGE_B)
+        .expect("live stop edge");
+    assert_eq!(edge.generation, 2);
+
+    let delegated = ActionEvidence {
+        delegator: Some(KEY_B),
+        lower_ms: 10,
+        upper_ms: 20,
+        purpose_mask: PURPOSE_LAND,
+    };
+    let failure = prestate
+        .authorize_action(&KEY_A, &delegated)
+        .expect_err("stopped delegator has no power");
+    assert_kind(&failure, RecordErrorKind::InvalidValue, 7);
+}
+
+#[test]
+fn positive_reciprocal_stop_freezes_without_erasing_either_lineage() {
+    let mut journal = stopped_b_journal();
+    journal.install_stop(
+        stop_tx(&KEY_B, &LINEAGE_A, &KEY_A, 1, 0),
+        &KEY_B,
+        &LINEAGE_A,
+        1,
+    );
+    let prestate = journal
+        .replay()
+        .expect("suspended sibling keeps stop-only power");
+    for lineage in [LINEAGE_A, LINEAGE_B] {
+        let replayed = prestate
+            .replayed_lineage(&lineage)
+            .expect("lineage retained");
+        assert_eq!(
+            replayed.status,
+            crate::lineage_stop::LineageStatus::Suspended
+        );
+        assert_eq!(replayed.generation, 2);
+    }
+    assert!(prestate.account_frozen(&ACCOUNT_STOP));
+    assert!(prestate.stop_edge(&LINEAGE_A, &LINEAGE_B).is_some());
+    assert!(prestate.stop_edge(&LINEAGE_B, &LINEAGE_A).is_some());
+    let action = ActionEvidence {
+        delegator: None,
+        lower_ms: 10,
+        upper_ms: 20,
+        purpose_mask: PURPOSE_LAND,
+    };
+    assert!(prestate.authorize_action(&KEY_A, &action).is_err());
+    assert!(prestate.authorize_action(&KEY_B, &action).is_err());
+}
+
+#[test]
+fn positive_restored_lineage_can_be_restopped_at_new_generation() {
+    let mut journal = stopped_b_journal();
+    restore_stopped_b(&mut journal);
+    let restored = journal.replay().expect("valid independent restore");
+    let lineage = restored.replayed_lineage(&LINEAGE_B).expect("restored B");
+    assert_eq!(lineage.status, crate::lineage_stop::LineageStatus::Active);
+    assert_eq!(lineage.generation, 3);
+    assert_eq!(lineage.stop_generation, 0);
+    assert!(restored.stop_edge(&LINEAGE_A, &LINEAGE_B).is_none());
+
+    journal.install_stop(
+        stop_tx(&KEY_A, &LINEAGE_B, &KEY_B, 3, 0),
+        &KEY_A,
+        &LINEAGE_B,
+        3,
+    );
+    let restopped = journal.replay().expect("re-stop at the new generation");
+    let lineage = restopped.replayed_lineage(&LINEAGE_B).expect("restopped B");
+    assert_eq!(
+        lineage.status,
+        crate::lineage_stop::LineageStatus::Suspended
+    );
+    assert_eq!(lineage.generation, 4);
+    assert_eq!(lineage.stop_generation, 4);
+    assert_eq!(
+        restopped
+            .stop_edge(&LINEAGE_A, &LINEAGE_B)
+            .expect("new edge")
+            .generation,
+        4
+    );
+}
+
+#[test]
+fn negative_pending_signer_has_no_stop_power() {
+    let mut journal = StopJournal::new();
+    journal.add_identity(enroll_a(), &KEY_A, None);
+    journal.add_identity(add_b_propose(), &KEY_A, None);
+    journal.install_stop(
+        stop_tx(&KEY_B, &LINEAGE_A, &KEY_A, 1, 0),
+        &KEY_B,
+        &LINEAGE_A,
+        1,
+    );
+    let failure = journal
+        .replay()
+        .expect_err("pending signer must be refused");
+    assert_kind(&failure, RecordErrorKind::InvalidValue, 4);
+}
+
+#[test]
+fn negative_stopped_signer_cannot_approve_or_restore_power() {
+    let mut journal = stopped_b_journal();
+    let proposal_id = h(b"stopped-signer-approval-target");
+    journal.add_identity(
+        approval_tx(&KEY_B, &proposal_id, 2),
+        &KEY_B,
+        Some(ApprovalMeta {
+            proposal: proposal_id,
+            generation: 2,
+        }),
+    );
+    let failure = journal
+        .replay()
+        .expect_err("stopped signer must not contribute approval power");
+    assert_kind(&failure, RecordErrorKind::InvalidValue, 7);
+}
+
+#[test]
+fn negative_stop_carrying_replacement_key_is_displacement_refused() {
+    let mut journal = two_device_journal();
+    let displacing = stop_identity_tx(&KEY_A, &LINEAGE_B, 4, 2, 1, &KEY_B, Some(&KEY_C), b"", 0);
+    journal.add_identity(displacing, &KEY_A, None);
+    let failure = journal
+        .replay()
+        .expect_err("stop must not replace or displace the key");
+    assert_kind(&failure, RecordErrorKind::InvalidValue, 5);
+
+    let valid = two_device_journal();
+    let unaffected = valid.replay().expect("unaffected valid pre-state");
+    let lineage = unaffected.replayed_lineage(&LINEAGE_B).expect("B remains");
+    assert_eq!(lineage.key, KEY_B);
+    assert_eq!(lineage.status, crate::lineage_stop::LineageStatus::Active);
+}
+
+#[test]
+fn negative_stale_generation_is_never_rebased_after_restore() {
+    let mut journal = stopped_b_journal();
+    restore_stopped_b(&mut journal);
+    journal
+        .replay()
+        .expect("restore establishes generation three");
+    let stale = stop_tx(&KEY_A, &LINEAGE_B, &KEY_B, 1, 1);
+    let stale_cause = journal.next_seq;
+    journal.add_identity(stale.clone(), &KEY_A, None);
+    journal.add_stop_disposition(&stale, stale_cause, &LINEAGE_B, 1);
+    let failure = journal
+        .replay()
+        .expect_err("distinct stale-generation stop must not be rebased");
+    assert_kind(&failure, RecordErrorKind::InvalidValue, 11);
 }
