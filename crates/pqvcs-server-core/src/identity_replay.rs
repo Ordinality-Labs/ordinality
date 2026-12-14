@@ -1,0 +1,955 @@
+//! Sans-I/O identity pre-state replay for authority journal prefixes.
+//!
+//! The caller supplies exact journal payloads, exact identity projection
+//! preimages, a native digest implementation and Key_ID derivation. Replay
+//! counts identity entries, recomputes RFC 9162 native roots, applies the
+//! identity/approval records in journal order, and authorizes actors only at
+//! the requested prefix. Missing evidence is `Incomplete`, never success.
+//!
+//! [`DomainError`] has no positional payload in this crate. [`ReplayFailure`]
+//! therefore pairs the broad canonical error with the existing [`RecordError`]
+//! kind/offset and a logical journal or publication position; it is a wrapper,
+//! not a parallel error enum.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use crate::approval_v2::{self, ApprovalCarrier, ApprovalPin, ApprovalV2, Decision};
+use crate::authority_event::{self, Body, EventType, ProjectionBody};
+use crate::checkpoint_v2::{self, CheckpointKind, CheckpointPin, CheckpointV2};
+use crate::config::ProfileSet;
+use crate::error::{DomainError, StorageFailure};
+use crate::id::AuthorityDomainId;
+use crate::identity_v2::{self, IdentityKind, IdentityPin, IdentityV2, Phase};
+use crate::rec_codec::{RecordError, RecordErrorKind};
+use crate::rootdigest_v2::{self, RootPurpose};
+use crate::wire::{WireError, WireErrorKind};
+
+/// Purpose bit for repository landing.
+pub const PURPOSE_LAND: u64 = 1;
+/// Purpose bit for identity administration.
+pub const PURPOSE_IDENTITY: u64 = 2;
+
+/// Caller-supplied native hash implementation (`sha384` or `sha512`).
+pub trait NativeDigest {
+    /// Returns the digest of `bytes`, or `None` if the algorithm is unavailable.
+    fn digest(&self, algorithm: &[u8], bytes: &[u8]) -> Option<Vec<u8>>;
+}
+
+impl<F: Fn(&[u8], &[u8]) -> Option<Vec<u8>>> NativeDigest for F {
+    fn digest(&self, algorithm: &[u8], bytes: &[u8]) -> Option<Vec<u8>> {
+        self(algorithm, bytes)
+    }
+}
+
+/// Caller-supplied Key_ID derivation.
+pub trait KeyIdDerivation {
+    /// Derives the fixed-width Key_ID for a typed public key.
+    fn key_id(&self, algorithm: &[u8], public: &[u8]) -> Option<[u8; 48]>;
+}
+
+impl<F: Fn(&[u8], &[u8]) -> Option<[u8; 48]>> KeyIdDerivation for F {
+    fn key_id(&self, algorithm: &[u8], public: &[u8]) -> Option<[u8; 48]> {
+        self(algorithm, public)
+    }
+}
+
+/// Exact failure: canonical class, record variant/offset, and logical position.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplayFailure {
+    /// Broad canonical core error.
+    pub domain: DomainError,
+    /// Exact existing record-error kind and byte/state offset.
+    pub detail: RecordError,
+    /// Journal sequence or publication position where the failure was found.
+    pub position: u64,
+}
+
+impl ReplayFailure {
+    fn new(kind: RecordErrorKind, offset: usize, position: u64) -> Self {
+        let detail = RecordError::new(kind, offset);
+        let domain = if kind == RecordErrorKind::Incomplete {
+            DomainError::Storage(StorageFailure::NotFound)
+        } else {
+            DomainError::refused(detail.reason())
+        };
+        Self {
+            domain,
+            detail,
+            position,
+        }
+    }
+
+    fn wire(error: WireError, position: u64) -> Self {
+        let kind = match error.kind {
+            WireErrorKind::UnknownRecord => RecordErrorKind::UnknownRecord,
+            WireErrorKind::NotEnabled => RecordErrorKind::NotEnabled,
+            WireErrorKind::Truncated => RecordErrorKind::Truncated,
+            WireErrorKind::TrailingBytes => RecordErrorKind::TrailingBytes,
+            WireErrorKind::Malformed => RecordErrorKind::Malformed,
+            WireErrorKind::InvalidValue => RecordErrorKind::InvalidValue,
+            WireErrorKind::ScopeMismatch => RecordErrorKind::ScopeMismatch,
+            WireErrorKind::MonotonicityViolation | WireErrorKind::NonAdjacentSeal => {
+                RecordErrorKind::MonotonicityViolation
+            }
+        };
+        Self::new(kind, error.offset, position)
+    }
+}
+
+impl fmt::Display for ReplayFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} at logical position {}", self.detail, self.position)
+    }
+}
+
+impl std::error::Error for ReplayFailure {}
+
+/// Fixed authority-domain and log pins for journal replay.
+#[derive(Debug, Clone, Copy)]
+pub struct ReplayConfig<'a> {
+    /// Authority domain.
+    pub domain: AuthorityDomainId,
+    /// Authority journal log.
+    pub journal_log: [u8; 16],
+    /// Identity projection log.
+    pub identity_log: [u8; 16],
+    /// Enabled signature profiles.
+    pub enabled: &'a ProfileSet,
+    /// Optional exact rootdigest/v2 record authenticating genesis.
+    pub genesis_rootdigest: Option<&'a [u8]>,
+}
+
+/// Exact evidence for one identity projection delta.
+#[derive(Debug, Clone, Copy)]
+pub struct IdentityDelta<'a> {
+    /// Exact identity-tree leaf bytes (the projected envelope in the canonical store).
+    pub leaf: Option<&'a [u8]>,
+    /// Exact identity/v2 or approval/v2 subject payload.
+    pub subject: Option<&'a [u8]>,
+    /// Pin required when `subject` is an approval.
+    pub approval_pin: Option<ApprovalPin<'a>>,
+}
+
+/// Evidence needed to authorize one non-generated accepted repo action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActionEvidence {
+    /// Delegator key when the actor exercises a delegation.
+    pub delegator: Option<[u8; 48]>,
+    /// Acceptance interval lower bound in milliseconds.
+    pub lower_ms: u64,
+    /// Acceptance interval upper bound in milliseconds.
+    pub upper_ms: u64,
+    /// Required purpose bits, normally [`PURPOSE_LAND`].
+    pub purpose_mask: u64,
+}
+
+/// One exact journal payload plus evidence not embedded in that payload.
+#[derive(Debug, Clone, Copy)]
+pub struct JournalEventInput<'a> {
+    /// Journal payload bytes, without frame or CRC.
+    pub payload: &'a [u8],
+    /// Projection delta for `IdentityCommitted`.
+    pub identity_delta: Option<IdentityDelta<'a>>,
+    /// Acceptance evidence for `RepoAccepted`.
+    pub action: Option<ActionEvidence>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyStatus {
+    Pending,
+    Active,
+    Suspended,
+    Expired,
+    Revoked,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Lineage {
+    account: [u8; 16],
+    key: [u8; 48],
+    generation: u64,
+    status: KeyStatus,
+    purposes: u64,
+    not_after_ms: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct IdentityState {
+    lineages: BTreeMap<[u8; 16], Lineage>,
+    by_key: BTreeMap<[u8; 48], [u8; 16]>,
+    approvals: Vec<ApprovalV2>,
+    pending: BTreeMap<[u8; 16], (IdentityKind, Vec<u8>)>,
+}
+
+impl IdentityState {
+    fn key_state(&self, key: &[u8; 48]) -> Option<&Lineage> {
+        self.by_key.get(key).and_then(|id| self.lineages.get(id))
+    }
+
+    fn install(&mut self, id: [u8; 16], lineage: Lineage) {
+        if let Some(old) = self.lineages.get(&id) {
+            self.by_key.remove(&old.key);
+        }
+        self.by_key.insert(lineage.key, id);
+        self.lineages.insert(id, lineage);
+    }
+
+    fn authorize(
+        &self,
+        actor: &[u8; 48],
+        evidence: &ActionEvidence,
+        position: u64,
+    ) -> Result<(), ReplayFailure> {
+        if evidence.lower_ms > evidence.upper_ms {
+            return fail(RecordErrorKind::InvalidValue, position);
+        }
+        self.authorize_one(actor, evidence, position)?;
+        if let Some(delegator) = evidence.delegator.as_ref() {
+            self.authorize_one(delegator, evidence, position)?;
+        }
+        Ok(())
+    }
+
+    fn authorize_one(
+        &self,
+        key: &[u8; 48],
+        evidence: &ActionEvidence,
+        position: u64,
+    ) -> Result<(), ReplayFailure> {
+        let lineage = self
+            .key_state(key)
+            .ok_or_else(|| ReplayFailure::new(RecordErrorKind::ScopeMismatch, 0, position))?;
+        if lineage.status != KeyStatus::Active || evidence.upper_ms >= lineage.not_after_ms {
+            return fail(RecordErrorKind::InvalidValue, position);
+        }
+        if lineage.purposes & evidence.purpose_mask != evidence.purpose_mask {
+            return fail(RecordErrorKind::ScopeMismatch, position);
+        }
+        Ok(())
+    }
+}
+
+fn fail<T>(kind: RecordErrorKind, position: u64) -> Result<T, ReplayFailure> {
+    Err(ReplayFailure::new(kind, 0, position))
+}
+
+fn digest<D: NativeDigest + ?Sized>(
+    digester: &D,
+    algorithm: &[u8],
+    bytes: &[u8],
+    position: u64,
+) -> Result<Vec<u8>, ReplayFailure> {
+    digester
+        .digest(algorithm, bytes)
+        .ok_or_else(|| ReplayFailure::new(RecordErrorKind::Incomplete, 0, position))
+}
+
+fn split_point(len: usize) -> Option<usize> {
+    let mut split = 1usize;
+    while split < len {
+        let next = split.checked_mul(2)?;
+        if next >= len {
+            return Some(split);
+        }
+        split = next;
+    }
+    None
+}
+
+fn merkle_root<D: NativeDigest + ?Sized>(
+    digester: &D,
+    algorithm: &[u8],
+    leaves: &[&[u8]],
+    position: u64,
+) -> Result<Vec<u8>, ReplayFailure> {
+    match leaves.len() {
+        0 => digest(digester, algorithm, b"", position),
+        1 => {
+            let leaf = leaves
+                .first()
+                .copied()
+                .ok_or_else(|| ReplayFailure::new(RecordErrorKind::Malformed, 0, position))?;
+            let mut input = Vec::with_capacity(leaf.len().saturating_add(1));
+            input.push(0);
+            input.extend_from_slice(leaf);
+            digest(digester, algorithm, &input, position)
+        }
+        len => {
+            let split = split_point(len)
+                .ok_or_else(|| ReplayFailure::new(RecordErrorKind::Malformed, 0, position))?;
+            let (left, right) = leaves.split_at(split);
+            let left = merkle_root(digester, algorithm, left, position)?;
+            let right = merkle_root(digester, algorithm, right, position)?;
+            let mut input =
+                Vec::with_capacity(left.len().saturating_add(right.len()).saturating_add(1));
+            input.push(1);
+            input.extend_from_slice(&left);
+            input.extend_from_slice(&right);
+            digest(digester, algorithm, &input, position)
+        }
+    }
+}
+
+fn key_id<K: KeyIdDerivation + ?Sized>(
+    keys: &K,
+    typed: &(Vec<u8>, Vec<u8>),
+    position: u64,
+) -> Result<[u8; 48], ReplayFailure> {
+    keys.key_id(&typed.0, &typed.1)
+        .ok_or_else(|| ReplayFailure::new(RecordErrorKind::InvalidValue, 0, position))
+}
+
+fn next_generation(generation: u64, position: u64) -> Result<u64, ReplayFailure> {
+    generation
+        .checked_add(1)
+        .ok_or_else(|| ReplayFailure::new(RecordErrorKind::InvalidValue, 0, position))
+}
+
+fn new_key<K: KeyIdDerivation + ?Sized>(
+    tx: &IdentityV2,
+    keys: &K,
+    position: u64,
+) -> Result<[u8; 48], ReplayFailure> {
+    let typed = tx
+        .new_typed_pk
+        .as_ref()
+        .ok_or_else(|| ReplayFailure::new(RecordErrorKind::InvalidValue, 0, position))?;
+    key_id(keys, typed, position)
+}
+
+fn lineage_from_new<K: KeyIdDerivation + ?Sized>(
+    tx: &IdentityV2,
+    keys: &K,
+    status: KeyStatus,
+    generation: u64,
+    position: u64,
+) -> Result<Lineage, ReplayFailure> {
+    let key = new_key(tx, keys, position)?;
+    if key != tx.target_key_id {
+        return fail(RecordErrorKind::ScopeMismatch, position);
+    }
+    Ok(Lineage {
+        account: tx.account,
+        key,
+        generation,
+        status,
+        purposes: tx.purposes,
+        not_after_ms: tx.not_after_ms,
+    })
+}
+
+fn current<'a>(
+    state: &'a IdentityState,
+    tx: &IdentityV2,
+    position: u64,
+) -> Result<&'a Lineage, ReplayFailure> {
+    let lineage = state
+        .lineages
+        .get(&tx.lineage)
+        .ok_or_else(|| ReplayFailure::new(RecordErrorKind::InvalidValue, 0, position))?;
+    if lineage.key != tx.target_key_id || lineage.generation != tx.generation {
+        return fail(RecordErrorKind::InvalidValue, position);
+    }
+    Ok(lineage)
+}
+
+fn set_status(
+    state: &mut IdentityState,
+    tx: &IdentityV2,
+    status: KeyStatus,
+    position: u64,
+) -> Result<(), ReplayFailure> {
+    let generation = next_generation(tx.generation, position)?;
+    let lineage = state
+        .lineages
+        .get_mut(&tx.lineage)
+        .ok_or_else(|| ReplayFailure::new(RecordErrorKind::InvalidValue, 0, position))?;
+    lineage.status = status;
+    lineage.generation = generation;
+    Ok(())
+}
+
+fn require_approval(
+    state: &IdentityState,
+    tx: &IdentityV2,
+    position: u64,
+) -> Result<(), ReplayFailure> {
+    let Some((kind, request)) = state.pending.get(&tx.lineage) else {
+        return fail(RecordErrorKind::InvalidValue, position);
+    };
+    if *kind != tx.kind || tx.request_id != *request {
+        return fail(RecordErrorKind::ScopeMismatch, position);
+    }
+    let approved = state.approvals.iter().any(|approval| {
+        approval.account == tx.account
+            && approval.proposal.1 == *request
+            && approval.generation == tx.generation
+            && approval.decision == Decision::Approve
+    });
+    if !approved {
+        return fail(RecordErrorKind::Incomplete, position);
+    }
+    Ok(())
+}
+
+// Task 2.2 derives the ordering/state facts needed by the append/verify
+// predicate. The independent stop, approval-quorum and recovery guards are
+// implemented by the later identity-verifier tasks; this reducer still binds
+// exact lineage/key/generation and never invents a missing key.
+fn apply_identity<K: KeyIdDerivation + ?Sized>(
+    state: &mut IdentityState,
+    tx: &IdentityV2,
+    subject_id: &[u8],
+    keys: &K,
+    position: u64,
+) -> Result<(), ReplayFailure> {
+    match (tx.kind, tx.phase) {
+        (IdentityKind::Enroll, Phase::Apply) => {
+            if tx.generation != 0 || state.lineages.contains_key(&tx.lineage) {
+                return fail(RecordErrorKind::InvalidValue, position);
+            }
+            let lineage = lineage_from_new(tx, keys, KeyStatus::Active, 1, position)?;
+            state.install(tx.lineage, lineage);
+        }
+        (IdentityKind::Add, Phase::Propose) => {
+            if tx.generation != 0 || state.lineages.contains_key(&tx.lineage) {
+                return fail(RecordErrorKind::InvalidValue, position);
+            }
+            let lineage = lineage_from_new(tx, keys, KeyStatus::Pending, 0, position)?;
+            state.install(tx.lineage, lineage);
+            state
+                .pending
+                .insert(tx.lineage, (IdentityKind::Add, subject_id.to_vec()));
+        }
+        (IdentityKind::Add, Phase::Apply) => {
+            let prior = current(state, tx, position)?;
+            if prior.status != KeyStatus::Pending {
+                return fail(RecordErrorKind::InvalidValue, position);
+            }
+            require_approval(state, tx, position)?;
+            state.pending.remove(&tx.lineage);
+            let lineage = lineage_from_new(tx, keys, KeyStatus::Active, 1, position)?;
+            state.install(tx.lineage, lineage);
+        }
+        (IdentityKind::Rotate, Phase::Apply) => {
+            let prior = current(state, tx, position)?.clone();
+            if prior.status != KeyStatus::Active || prior.purposes != tx.purposes {
+                return fail(RecordErrorKind::ScopeMismatch, position);
+            }
+            let key = new_key(tx, keys, position)?;
+            let generation = next_generation(prior.generation, position)?;
+            state.install(
+                tx.lineage,
+                Lineage {
+                    account: prior.account,
+                    key,
+                    generation,
+                    status: KeyStatus::Active,
+                    purposes: tx.purposes,
+                    not_after_ms: tx.not_after_ms,
+                },
+            );
+        }
+        (IdentityKind::Suspend, Phase::Apply) => {
+            current(state, tx, position)?;
+            set_status(state, tx, KeyStatus::Suspended, position)?;
+        }
+        (IdentityKind::Expire, Phase::Apply) => {
+            current(state, tx, position)?;
+            set_status(state, tx, KeyStatus::Expired, position)?;
+        }
+        (kind @ (IdentityKind::Restore | IdentityKind::Revoke), Phase::Apply) => {
+            current(state, tx, position)?;
+            require_approval(state, tx, position)?;
+            state.pending.remove(&tx.lineage);
+            set_status(
+                state,
+                tx,
+                if kind == IdentityKind::Restore {
+                    KeyStatus::Active
+                } else {
+                    KeyStatus::Revoked
+                },
+                position,
+            )?;
+        }
+        (kind @ (IdentityKind::Restore | IdentityKind::Revoke), Phase::Propose) => {
+            current(state, tx, position)?;
+            state
+                .pending
+                .insert(tx.lineage, (kind, subject_id.to_vec()));
+            if kind == IdentityKind::Revoke {
+                if let Some(lineage) = state.lineages.get_mut(&tx.lineage) {
+                    if lineage.status == KeyStatus::Active {
+                        lineage.status = KeyStatus::Suspended;
+                    }
+                }
+            }
+        }
+        (IdentityKind::Add | IdentityKind::Restore | IdentityKind::Revoke, Phase::Withdraw) => {
+            current(state, tx, position)?;
+            state.pending.remove(&tx.lineage);
+        }
+        (IdentityKind::Recover, Phase::Apply) => {
+            let recovery = tx
+                .recovery
+                .as_ref()
+                .ok_or_else(|| ReplayFailure::new(RecordErrorKind::InvalidValue, 0, position))?;
+            for row in &recovery.rows {
+                let lineage = state.lineages.get_mut(&row.lineage).ok_or_else(|| {
+                    ReplayFailure::new(RecordErrorKind::ScopeMismatch, 0, position)
+                })?;
+                if lineage.key != row.current_key || lineage.generation != row.expected_stop_gen {
+                    return fail(RecordErrorKind::InvalidValue, position);
+                }
+                lineage.status = if row.disposition == 1 {
+                    KeyStatus::Revoked
+                } else {
+                    KeyStatus::Active
+                };
+                lineage.generation = next_generation(lineage.generation, position)?;
+            }
+        }
+        _ => return fail(RecordErrorKind::InvalidValue, position),
+    }
+    Ok(())
+}
+
+fn apply_subject<K: KeyIdDerivation + ?Sized>(
+    state: &mut IdentityState,
+    subject: &[u8],
+    subject_id: &[u8],
+    delta: &IdentityDelta<'_>,
+    config: &ReplayConfig<'_>,
+    keys: &K,
+    position: u64,
+) -> Result<(), ReplayFailure> {
+    if subject.starts_with(identity_v2::TAG) {
+        let pin = IdentityPin {
+            domain: config.domain.to_array(),
+            identity_log: config.identity_log,
+            expected_generation: None,
+        };
+        let tx = identity_v2::decode(subject, config.enabled, &pin)
+            .map_err(|error| ReplayFailure::wire(error, position))?;
+        apply_identity(state, &tx, subject_id, keys, position)
+    } else if subject.starts_with(approval_v2::TAG) {
+        let pin = delta
+            .approval_pin
+            .as_ref()
+            .ok_or_else(|| ReplayFailure::new(RecordErrorKind::Incomplete, 0, position))?;
+        let approval =
+            approval_v2::decode(subject, ApprovalCarrier::IdentityLog, config.enabled, pin)
+                .map_err(|error| ReplayFailure::wire(error, position))?;
+        if state.key_state(&approval.approver).is_none() {
+            return fail(RecordErrorKind::ScopeMismatch, position);
+        }
+        state.approvals.push(approval);
+        Ok(())
+    } else {
+        fail(RecordErrorKind::UnknownRecord, position)
+    }
+}
+
+fn projection(body: &Body) -> Option<&ProjectionBody> {
+    match body {
+        Body::Projection(pb) => Some(pb),
+        Body::Policy(authority_event::PolicyBody::Repo(pb)) => Some(pb),
+        _ => None,
+    }
+}
+
+fn check_prestate(
+    pb: &ProjectionBody,
+    config: &ReplayConfig<'_>,
+    size: u64,
+    root: &[u8],
+    position: u64,
+) -> Result<(), ReplayFailure> {
+    if pb.journal_log != config.journal_log || pb.identity_root != root {
+        return fail(RecordErrorKind::ScopeMismatch, position);
+    }
+    if pb.identity_size != size {
+        return fail(RecordErrorKind::MonotonicityViolation, position);
+    }
+    Ok(())
+}
+
+fn header_prefix(
+    payload: &[u8],
+    digest_width: usize,
+    position: u64,
+) -> Result<&[u8], ReplayFailure> {
+    let len = 65usize
+        .checked_add(digest_width)
+        .ok_or_else(|| ReplayFailure::new(RecordErrorKind::Malformed, 0, position))?;
+    payload
+        .get(..len)
+        .ok_or_else(|| ReplayFailure::new(RecordErrorKind::Malformed, 0, position))
+}
+
+/// Independently recomputed facts for one journal cut.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CutWitness {
+    /// Journal cut size.
+    pub cut_size: u64,
+    /// Native hash algorithm.
+    pub hash_algorithm: Vec<u8>,
+    /// Recomputed journal root.
+    pub journal_root: Vec<u8>,
+    /// Identity entry count `p` at the cut.
+    pub identity_size: u64,
+    /// Recomputed identity root at the cut.
+    pub identity_root: Vec<u8>,
+}
+
+/// Exact replayed journal pre-state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prestate {
+    /// Journal prefix size.
+    pub journal_size: u64,
+    /// Native hash algorithm.
+    pub hash_algorithm: Vec<u8>,
+    /// Recomputed journal root.
+    pub journal_root: Vec<u8>,
+    /// Identity projection size `p`.
+    pub identity_size: u64,
+    /// Recomputed native identity root.
+    pub identity_root: Vec<u8>,
+    identity: IdentityState,
+}
+
+impl Prestate {
+    /// Returns the checkpoint witness for this cut.
+    pub fn cut_witness(&self) -> CutWitness {
+        CutWitness {
+            cut_size: self.journal_size,
+            hash_algorithm: self.hash_algorithm.clone(),
+            journal_root: self.journal_root.clone(),
+            identity_size: self.identity_size,
+            identity_root: self.identity_root.clone(),
+        }
+    }
+
+    /// Authorizes actor and optional delegator at this exact prefix.
+    pub fn authorize_action(
+        &self,
+        actor: &[u8; 48],
+        evidence: &ActionEvidence,
+    ) -> Result<(), ReplayFailure> {
+        self.identity.authorize(actor, evidence, self.journal_size)
+    }
+
+    /// Number of replayed identity lineages.
+    pub fn lineage_count(&self) -> usize {
+        self.identity.lineages.len()
+    }
+}
+
+/// Replays the exact prefix `J[0:cut]` from genesis.
+pub fn replay_prefix<D: NativeDigest + ?Sized, K: KeyIdDerivation + ?Sized>(
+    config: &ReplayConfig<'_>,
+    events: &[JournalEventInput<'_>],
+    cut: u64,
+    digester: &D,
+    keys: &K,
+) -> Result<Prestate, ReplayFailure> {
+    let cut_len = usize::try_from(cut)
+        .map_err(|_| ReplayFailure::new(RecordErrorKind::Incomplete, 0, cut))?;
+    if cut_len > events.len() {
+        return fail(RecordErrorKind::Incomplete, cut);
+    }
+
+    let mut identity = IdentityState::default();
+    let mut identity_leaves: Vec<&[u8]> = Vec::new();
+    let mut journal_leaves: Vec<&[u8]> = Vec::new();
+    let mut identity_root = Vec::new();
+    let mut identity_size = 0u64;
+    let mut native_hash: Option<Vec<u8>> = None;
+    let mut previous_payload: Option<&[u8]> = None;
+
+    for (index, input) in events.iter().take(cut_len).enumerate() {
+        let position = u64::try_from(index)
+            .map_err(|_| ReplayFailure::new(RecordErrorKind::Malformed, 0, cut))?;
+        let event = authority_event::decode(input.payload, config.enabled)
+            .map_err(|error| ReplayFailure::wire(error, position))?;
+        if event.seq != position || event.domain != config.domain.to_array() {
+            return fail(RecordErrorKind::ScopeMismatch, position);
+        }
+
+        if let Body::Genesis(genesis) = &event.body {
+            if genesis.journal_log != config.journal_log
+                || genesis.identity_log != config.identity_log
+            {
+                return fail(RecordErrorKind::ScopeMismatch, position);
+            }
+            if let Some(record) = config.genesis_rootdigest {
+                let decoded = rootdigest_v2::decode(record, Some(RootPurpose::AuthorityGenesis))
+                    .map_err(|error| ReplayFailure::wire(error, position))?;
+                if decoded.payload != input.payload {
+                    return fail(RecordErrorKind::ScopeMismatch, position);
+                }
+            }
+            native_hash = Some(genesis.native_hash.clone());
+            identity_root = digest(digester, &genesis.native_hash, b"", position)?;
+        }
+
+        let algorithm = native_hash
+            .as_ref()
+            .ok_or_else(|| ReplayFailure::new(RecordErrorKind::Incomplete, 0, position))?;
+        if position != 0 {
+            let width = if algorithm.as_slice() == b"sha384" {
+                48
+            } else {
+                64
+            };
+            let prior = previous_payload
+                .ok_or_else(|| ReplayFailure::new(RecordErrorKind::Incomplete, 0, position))?;
+            let prior_header = header_prefix(prior, width, position)?;
+            if digest(digester, algorithm, prior_header, position)? != event.prev_header_hash {
+                return fail(RecordErrorKind::ScopeMismatch, position);
+            }
+        }
+
+        if let Some(pb) = projection(&event.body) {
+            check_prestate(pb, config, identity_size, &identity_root, position)?;
+        }
+
+        if event.event_type == EventType::RepoAccepted {
+            if let Body::Projection(pb) = &event.body {
+                if pb.actor != [0; 48] {
+                    let evidence = input.action.ok_or_else(|| {
+                        ReplayFailure::new(RecordErrorKind::Incomplete, 0, position)
+                    })?;
+                    identity.authorize(&pb.actor, &evidence, position)?;
+                }
+            }
+        }
+
+        if event.event_type == EventType::IdentityCommitted {
+            let delta = input
+                .identity_delta
+                .ok_or_else(|| ReplayFailure::new(RecordErrorKind::Incomplete, 0, position))?;
+            let leaf = delta
+                .leaf
+                .ok_or_else(|| ReplayFailure::new(RecordErrorKind::Incomplete, 0, position))?;
+            let subject = delta
+                .subject
+                .ok_or_else(|| ReplayFailure::new(RecordErrorKind::Incomplete, 0, position))?;
+            let subject_id = digest(digester, algorithm, subject, position)?;
+            if let Body::Projection(pb) = &event.body {
+                if subject_id != pb.candidate
+                    || digest(digester, algorithm, leaf, position)? != pb.envelope_digest
+                    || pb.repo_index != identity_size
+                    || pb.repo != [0; 16]
+                {
+                    return fail(RecordErrorKind::ScopeMismatch, position);
+                }
+            }
+            apply_subject(
+                &mut identity,
+                subject,
+                &subject_id,
+                &delta,
+                config,
+                keys,
+                position,
+            )?;
+            identity_leaves.push(leaf);
+            identity_size = identity_size
+                .checked_add(1)
+                .ok_or_else(|| ReplayFailure::new(RecordErrorKind::InvalidValue, 0, position))?;
+            identity_root = merkle_root(digester, algorithm, &identity_leaves, position)?;
+        }
+
+        journal_leaves.push(input.payload);
+        previous_payload = Some(input.payload);
+    }
+
+    let hash_algorithm = native_hash.unwrap_or_default();
+    let journal_root = if hash_algorithm.is_empty() {
+        Vec::new()
+    } else {
+        merkle_root(digester, &hash_algorithm, &journal_leaves, cut)?
+    };
+    Ok(Prestate {
+        journal_size: cut,
+        hash_algorithm,
+        journal_root,
+        identity_size,
+        identity_root,
+        identity,
+    })
+}
+
+/// One positioned publication leaf.
+#[derive(Debug, Clone, Copy)]
+pub struct PublicationLeaf<'a> {
+    /// Zero-based publication position.
+    pub position: u64,
+    /// Exact leaf payload.
+    pub payload: &'a [u8],
+}
+
+/// Summary of one validated suffix.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedSuffix {
+    /// Number of adjacent dependent/identity-anchor pairs.
+    pub dependent_pairs: u64,
+    /// Largest journal cut observed.
+    pub max_cut: Option<u64>,
+}
+
+fn checkpoint_leaf(
+    payload: &[u8],
+    enabled: &ProfileSet,
+    pins: &[CheckpointPin],
+    position: u64,
+) -> Result<Option<CheckpointV2>, ReplayFailure> {
+    if !payload.starts_with(checkpoint_v2::TAG) {
+        return Ok(None);
+    }
+    let mut first_error = None;
+    for pin in pins {
+        match checkpoint_v2::decode(payload, enabled, pin) {
+            Ok(checkpoint) => return Ok(Some(checkpoint)),
+            Err(error) => {
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
+        }
+    }
+    first_error.map_or_else(
+        || fail(RecordErrorKind::Incomplete, position),
+        |error| Err(ReplayFailure::wire(error, position)),
+    )
+}
+
+fn compare_cut(
+    checkpoint: &CheckpointV2,
+    witness: &CutWitness,
+    position: u64,
+) -> Result<(), ReplayFailure> {
+    if checkpoint.cut_size != witness.cut_size
+        || checkpoint.cut_root.0 != witness.hash_algorithm
+        || checkpoint.cut_root.1 != witness.journal_root
+        || checkpoint.identity_size != witness.identity_size
+        || checkpoint.identity_root.0 != witness.hash_algorithm
+        || checkpoint.identity_root.1 != witness.identity_root
+    {
+        return fail(RecordErrorKind::ScopeMismatch, position);
+    }
+    Ok(())
+}
+
+/// Validates contiguous publication positions and adjacent checkpoint pairs.
+pub fn validate_publication_suffix<D: NativeDigest + ?Sized>(
+    enabled: &ProfileSet,
+    pins: &[CheckpointPin],
+    cuts: &[CutWitness],
+    leaves: &[PublicationLeaf<'_>],
+    digester: &D,
+) -> Result<ValidatedSuffix, ReplayFailure> {
+    let mut previous: Option<(PublicationLeaf<'_>, Option<CheckpointV2>)> = None;
+    let mut dependent_pairs = 0u64;
+    let mut max_cut: Option<u64> = None;
+    let mut positions: BTreeMap<[u8; 16], (u64, u64)> = BTreeMap::new();
+    let mut successors: BTreeMap<[u8; 16], CheckpointV2> = BTreeMap::new();
+    let mut last_anchor: Option<CheckpointV2> = None;
+
+    for leaf in leaves {
+        let position = leaf.position;
+        if let Some((prior, _)) = previous.as_ref() {
+            let expected = prior.position.checked_add(1).ok_or_else(|| {
+                ReplayFailure::new(RecordErrorKind::MonotonicityViolation, 0, position)
+            })?;
+            if position != expected {
+                return fail(RecordErrorKind::MonotonicityViolation, position);
+            }
+        }
+
+        let decoded = checkpoint_leaf(leaf.payload, enabled, pins, position)?;
+        if let Some(checkpoint) = decoded.clone() {
+            if checkpoint.publication_position != position {
+                return fail(RecordErrorKind::InvalidValue, position);
+            }
+            if let Some(prior) = successors.get(&checkpoint.log) {
+                checkpoint_v2::check_successor(prior, &checkpoint)
+                    .map_err(|error| ReplayFailure::wire(error, position))?;
+            }
+            successors.insert(checkpoint.log, checkpoint.clone());
+            max_cut = Some(max_cut.map_or(checkpoint.cut_size, |old| old.max(checkpoint.cut_size)));
+
+            if checkpoint.kind == CheckpointKind::Identity {
+                if let Some(anchor) = last_anchor.as_ref() {
+                    if checkpoint.size < anchor.size || checkpoint.cut_size < anchor.cut_size {
+                        return fail(RecordErrorKind::MonotonicityViolation, position);
+                    }
+                    if (checkpoint.size == anchor.size
+                        && checkpoint.native_root != anchor.native_root)
+                        || (checkpoint.cut_size == anchor.cut_size
+                            && checkpoint.cut_root != anchor.cut_root)
+                    {
+                        return fail(RecordErrorKind::ScopeMismatch, position);
+                    }
+                }
+                last_anchor = Some(checkpoint.clone());
+            } else {
+                let Some((prior_leaf, Some(anchor))) = previous.as_ref() else {
+                    return fail(RecordErrorKind::Incomplete, position);
+                };
+                if anchor.kind != CheckpointKind::Identity
+                    || prior_leaf.position.checked_add(1) != Some(position)
+                    || checkpoint.anchor_index != prior_leaf.position
+                {
+                    return fail(RecordErrorKind::InvalidValue, position);
+                }
+                if digest(
+                    digester,
+                    &checkpoint.native_hash,
+                    prior_leaf.payload,
+                    position,
+                )? != checkpoint.anchor_payload_hash
+                    || anchor.cut_size != checkpoint.cut_size
+                    || anchor.size != checkpoint.identity_size
+                    || anchor.native_root != checkpoint.identity_root
+                    || anchor.origin != checkpoint.origin
+                    || anchor.native_hash != checkpoint.native_hash
+                {
+                    return fail(RecordErrorKind::ScopeMismatch, position);
+                }
+                let witness = cuts
+                    .iter()
+                    .find(|cut| cut.cut_size == checkpoint.cut_size)
+                    .ok_or_else(|| ReplayFailure::new(RecordErrorKind::Incomplete, 0, position))?;
+                compare_cut(&checkpoint, witness, position)?;
+                compare_cut(anchor, witness, position)?;
+
+                let p = witness.identity_size;
+                if p != checkpoint.identity_size {
+                    return fail(RecordErrorKind::ScopeMismatch, position);
+                }
+                if let Some((prior_p, prior_cut)) = positions.get(&checkpoint.log) {
+                    if *prior_p > p || *prior_cut > checkpoint.cut_size {
+                        return fail(RecordErrorKind::MonotonicityViolation, position);
+                    }
+                }
+                positions.insert(checkpoint.log, (p, checkpoint.cut_size));
+                dependent_pairs = dependent_pairs.checked_add(1).ok_or_else(|| {
+                    ReplayFailure::new(RecordErrorKind::InvalidValue, 0, position)
+                })?;
+            }
+        }
+        previous = Some((*leaf, decoded));
+    }
+
+    Ok(ValidatedSuffix {
+        dependent_pairs,
+        max_cut,
+    })
+}
+
+#[cfg(test)]
+mod tests;
