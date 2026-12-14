@@ -24,26 +24,33 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs, missing_debug_implementations)]
 
+pub mod authority_event;
 pub mod cas;
+pub mod checkpoint_v2;
 pub mod config;
 mod encoding;
 pub mod endorsement;
 pub mod error;
 pub mod fork_evidence;
 pub mod id;
+pub mod identity_v2;
 pub mod locator;
+pub mod logkeycert_v2;
 pub mod machine;
 pub mod rec_codec;
 pub mod reserved;
 pub mod reserved_checkpoint;
 pub mod reserved_hash;
 pub mod reserved_work;
+pub mod rootdigest_v2;
 pub mod scan_evidence;
 pub mod scheduler;
 pub mod sign;
 pub mod storage;
+pub mod strict_witness;
 pub mod time;
 pub mod verify;
+pub mod wire;
 
 pub use cas::{
     CasError, CasLimits, CasNonce, CasReference, CasStore, ObjectHasher, CAS_NONCE_LEN,
