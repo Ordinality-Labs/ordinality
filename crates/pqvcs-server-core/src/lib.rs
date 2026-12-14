@@ -37,6 +37,7 @@ pub mod checkpoint_v2;
 pub mod ci_coordinator;
 pub mod ci_retries;
 pub mod config;
+pub mod dag_bases;
 pub mod delegation_revocation;
 pub mod delegation_v2;
 pub mod e5_attachment;
@@ -103,6 +104,10 @@ pub use cas::{
 };
 pub use config::{
     AuthorityEra, ConfigInsertion, LogConfig, LogConfigBook, LogKind, Profile, ProfileSet,
+};
+pub use dag_bases::{
+    compare_entry_ids, maximal_common_bases, DagBaseError, DagBaseErrorKind, DagLimits, DagLookup,
+    DEFAULT_MAX_DAG_EDGE_TRAVERSALS, DEFAULT_MAX_DAG_NODES,
 };
 pub use error::{
     BackendError, BackendErrorKind, DomainError, ErrorClass, RefusalReason, SignFailure,
