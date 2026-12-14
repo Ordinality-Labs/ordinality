@@ -71,6 +71,7 @@ pub mod signer_roster;
 pub mod storage;
 pub mod strict_witness;
 pub mod time;
+pub mod transport_negotiation;
 pub mod verify;
 pub mod wire;
 
