@@ -24,6 +24,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs, missing_debug_implementations)]
 
+pub mod action_v2;
 pub mod approval_v2;
 pub mod authority_event;
 pub mod capsule;
