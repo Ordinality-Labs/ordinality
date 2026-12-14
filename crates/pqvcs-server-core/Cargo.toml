@@ -4,6 +4,7 @@ description = "M4 sans-I/O server core types: log configuration, signing, storag
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 zeroize.workspace = true
