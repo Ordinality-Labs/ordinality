@@ -475,6 +475,20 @@ license = "Apache-2.0"
 features = ["default", "mldsa-context", "test-hooks"]
 
 [[package]]
+name = "pqvcs-server-core"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
+name = "pqvcs-server-sim"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
 name = "pqvcs-sign"
 version = "0.1.0"
 kind = "workspace"
