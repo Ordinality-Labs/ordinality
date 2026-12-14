@@ -1,8 +1,8 @@
 //! Deterministic simulator scheduler.
 
 use pqvcs_server_core::{
-    DomainError, ScheduledTask, ScheduledTaskId, ScheduledTaskKind, Scheduler, SchedulerSeed,
-    SeededScheduler,
+    AdapterKind, DomainError, ScheduledTask, ScheduledTaskId, ScheduledTaskKind, Scheduler,
+    SchedulerSeed, SeamAdapter, SeededScheduler,
 };
 
 /// A named deterministic scheduler adapter. Behavior is exactly the pure
@@ -30,6 +30,10 @@ impl SimScheduler {
     pub fn next_due(&self) -> Option<ScheduledTask> {
         self.inner.next_due()
     }
+}
+
+impl SeamAdapter for SimScheduler {
+    const ADAPTER_KIND: AdapterKind = AdapterKind::Simulation;
 }
 
 impl Scheduler for SimScheduler {
