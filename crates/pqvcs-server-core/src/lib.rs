@@ -61,6 +61,7 @@ pub mod scan_evidence;
 pub mod scheduler;
 pub mod seams;
 pub mod sign;
+pub mod signer_roster;
 pub mod storage;
 pub mod strict_witness;
 pub mod time;
