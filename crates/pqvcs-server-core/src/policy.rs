@@ -237,12 +237,14 @@ pub struct Policy {
 
 /// Offsets of the decisive bytes of a policy, derived from its canonical encoding.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Layout {
+pub(crate) struct Layout {
     domain: usize,
-    repo: usize,
-    epoch_last: usize,
-    previous: usize,
-    voters: Vec<usize>,
+    pub(crate) repo: usize,
+    pub(crate) epoch_last: usize,
+    pub(crate) previous: usize,
+    pub(crate) proposer_account: usize,
+    pub(crate) threshold: usize,
+    pub(crate) voters: Vec<usize>,
     rules_count: usize,
     rules: Vec<usize>,
 }
@@ -272,7 +274,7 @@ fn pattern_ok(pattern: &[u8]) -> bool {
     pattern == b"**" || literal_ok(pattern) || pattern.strip_suffix(b"/**").is_some_and(literal_ok)
 }
 
-fn region_ok(region: &[u8]) -> bool {
+pub(crate) fn region_ok(region: &[u8]) -> bool {
     (2..=32).contains(&region.len())
         && region
             .iter()
@@ -507,7 +509,7 @@ impl Policy {
         })
     }
 
-    fn build(&self) -> Result<(Vec<u8>, Layout), RecordError> {
+    pub(crate) fn build(&self) -> Result<(Vec<u8>, Layout), RecordError> {
         let mut out = Vec::from(TAG);
         put_b(&mut out, &self.domain)?;
         let domain = out.len().saturating_sub(16);
@@ -518,7 +520,9 @@ impl Policy {
         put_b(&mut out, &self.previous)?;
         let previous = out.len().saturating_sub(self.previous.len());
         put_b(&mut out, &self.proposer_account)?;
+        let proposer_account = out.len().saturating_sub(16);
         put_b(&mut out, &self.proposer_key)?;
+        let threshold = out.len();
         put_u64(&mut out, self.update_threshold);
         put_n(&mut out, self.voters.len())?;
         let mut voters = Vec::new();
@@ -547,6 +551,8 @@ impl Policy {
                 repo,
                 epoch_last,
                 previous,
+                proposer_account,
+                threshold,
                 voters,
                 rules_count,
                 rules,
