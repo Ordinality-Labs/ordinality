@@ -29,6 +29,7 @@ pub mod cas;
 pub mod config;
 mod encoding;
 pub mod endorsement;
+pub mod envelope_v2;
 pub mod error;
 pub mod id;
 pub mod locator;
