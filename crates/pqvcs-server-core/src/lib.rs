@@ -34,6 +34,7 @@ pub mod delegation_v2;
 mod encoding;
 pub mod endorsement;
 pub mod envelope_v2;
+pub mod epoch_zero_policy;
 pub mod error;
 pub mod evidence_manifest;
 pub mod fork_evidence;
