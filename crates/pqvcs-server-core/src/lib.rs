@@ -25,6 +25,7 @@
 #![warn(missing_docs, missing_debug_implementations)]
 
 pub mod action_v2;
+pub mod agentrun_boundary;
 pub mod approval_v2;
 pub mod authority_event;
 pub mod capsule;
