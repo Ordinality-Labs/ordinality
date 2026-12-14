@@ -11,7 +11,9 @@
 //! in a separate companion record and never in this codec. `terminalType` is 7
 //! (agent `RUN_END`) or 10 (device `RUN_CLOSED`). `orderDigest` is the native
 //! hash of `L(B(opID))` over the ops in exact execution order, start and
-//! terminal included, so a sorted set never matches.
+//! terminal included, so a sorted set never matches. The canonical decoder
+//! and encoder live in [`crate::agentrun`]; this module keeps the task 1.66
+//! device-boundary verification API.
 //!
 //! The boundary is signed once by the enrolled observer device and compared
 //! with the presented list; the device never takes its expected values from
@@ -23,132 +25,16 @@
 
 use std::fmt;
 
-use crate::config::ProfileSet;
+use crate::agentrun::AgentRun;
 use crate::e5_attachment::{AgentSummary, PresentedOp};
-use crate::rec_codec::{
-    check_record_size, put_b, put_id, put_n, put_u64, Ctx, HashAlg, Reader, RecordError,
-    RecordErrorKind, SignedHeader, TypedId,
-};
+use crate::rec_codec::{put_b, put_n, RecordError, TypedId};
 
-/// Exact tag, including the terminal NUL (18 bytes).
-pub const TAG: &[u8] = b"pqvcs/agentrun/v1\0";
-/// The only core kind.
-pub const KIND_BOUNDARY: u64 = 3;
-/// Agent `RUN_END`.
-pub const TERMINAL_RUN_END: u64 = 7;
-/// Device `RUN_CLOSED`.
-pub const TERMINAL_RUN_CLOSED: u64 = 10;
+pub use crate::agentrun::{Expect, KIND_BOUNDARY, TAG, TERMINAL_RUN_CLOSED, TERMINAL_RUN_END};
 
-/// What the verifier pins.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Expect {
-    /// Authority domain.
-    pub domain: [u8; 16],
-    /// Repository named by `CTX`.
-    pub repo: [u8; 16],
-    /// Native hash; fixes the width of every ID and the digest.
-    pub native: HashAlg,
-}
-
-/// A decoded kind-3 boundary payload.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Boundary {
-    /// Observer device's signed header.
-    pub signed_header: SignedHeader,
-    /// Scope.
-    pub ctx: Ctx,
-    /// Run.
-    pub run: [u8; 16],
-    /// Grant Entry_ID.
-    pub grant: Vec<u8>,
-    /// First observed op.
-    pub start_op: Vec<u8>,
-    /// Terminal op.
-    pub terminal_op: Vec<u8>,
-    /// 7 or 10.
-    pub terminal_type: u64,
-    /// Number of ops observed, start and terminal included.
-    pub observed_count: u64,
-    /// Native hash of `L(B(opID))` in execution order.
-    pub order_digest: Vec<u8>,
-    /// Final view.
-    pub final_view: TypedId,
-}
-
-impl Boundary {
-    /// Decodes exactly one payload against the verifier's pins.
-    pub fn decode(input: &[u8], expect: &Expect) -> Result<Self, RecordError> {
-        check_record_size(input)?;
-        let mut r = Reader::new(input);
-        r.tag(TAG)?;
-        let signed_header = r.signed_header()?;
-        let ctx_at = r.pos();
-        let ctx = r.ctx()?;
-        if ctx.domain != expect.domain {
-            return Err(RecordError::new(
-                RecordErrorKind::ScopeMismatch,
-                ctx_at.saturating_add(4),
-            ));
-        }
-        if ctx.repo != Some(expect.repo) {
-            return Err(RecordError::new(
-                RecordErrorKind::ScopeMismatch,
-                ctx_at.saturating_add(44),
-            ));
-        }
-        let kind_at = r.pos();
-        if r.u64()? != KIND_BOUNDARY {
-            return Err(RecordError::new(
-                RecordErrorKind::NotEnabled,
-                kind_at.saturating_add(7),
-            ));
-        }
-        let run = r.d()?;
-        let width = expect.native.width();
-        let grant = r.b_exact(width)?.bytes.to_vec();
-        let start_op = r.b_exact(width)?.bytes.to_vec();
-        let terminal_op = r.b_exact(width)?.bytes.to_vec();
-        let terminal_type = r.u64_in(&[TERMINAL_RUN_END, TERMINAL_RUN_CLOSED])?;
-        let observed_count = r.u64()?;
-        let order_digest = r.b_exact(width)?.bytes.to_vec();
-        let final_view = r.id()?;
-        r.finish()?;
-        Ok(Self {
-            signed_header,
-            ctx,
-            run,
-            grant,
-            start_op,
-            terminal_op,
-            terminal_type,
-            observed_count,
-            order_digest,
-            final_view,
-        })
-    }
-
-    /// Canonical bytes; `encode(decode(b)) == b` for every accepted input.
-    pub fn encode(&self) -> Result<Vec<u8>, RecordError> {
-        let mut out = Vec::from(TAG);
-        self.signed_header.encode(&mut out)?;
-        self.ctx.encode(&mut out)?;
-        put_u64(&mut out, KIND_BOUNDARY);
-        put_b(&mut out, &self.run)?;
-        put_b(&mut out, &self.grant)?;
-        put_b(&mut out, &self.start_op)?;
-        put_b(&mut out, &self.terminal_op)?;
-        put_u64(&mut out, self.terminal_type);
-        put_u64(&mut out, self.observed_count);
-        put_b(&mut out, &self.order_digest)?;
-        put_id(&mut out, &self.final_view)?;
-        Ok(out)
-    }
-
-    /// Admission: the observer device's profile must be active.
-    pub fn admit(&self, active: &ProfileSet) -> Result<(), RecordError> {
-        self.signed_header.admit(active)
-    }
-}
+/// Compatibility name for the canonical kind-3 payload decoded by
+/// [`crate::agentrun`]. Task 1.66's public API continues to decode through the
+/// task 1.41 production codec rather than a parallel implementation.
+pub type Boundary = AgentRun;
 
 /// The preimage of `orderDigest`: `L(B(opID))` in the given order.
 pub fn order_preimage(ops: &[PresentedOp]) -> Result<Vec<u8>, RecordError> {
@@ -236,8 +122,9 @@ pub fn verify_boundary(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Profile;
+    use crate::config::{Profile, ProfileSet};
     use crate::rec_codec::testenc::{self as e, Parts};
+    use crate::rec_codec::{HashAlg, RecordError, RecordErrorKind};
 
     // Feature: m4-server-core, Property AT-17/AT-C19: device boundary kind 3 refuses wrong run, order and terminal
 
