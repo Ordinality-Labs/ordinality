@@ -122,6 +122,20 @@ pub enum RefusalReason {
     InvalidSignaturePackage,
     /// The requested capability is not available in this build or configuration.
     CapabilityUnavailable,
+    /// A legacy v1 record was offered as new authority after the signed cutover.
+    LegacyAuthorityWrite,
+    /// A legacy v1 record outside the signed historical cut was offered as a grace write.
+    LegacyGracePeriodWrite,
+    /// Migration after cutover lacks a verified fresh v2 proof of possession.
+    MissingV2ProofOfPossession,
+    /// Migration after cutover lacks a dated scoped delegation/v2 grant.
+    MissingV2Grant,
+    /// Migration after cutover lacks approval under the current signed policy.
+    MissingMigrationApproval,
+    /// An undated legacy v1 enrollment was used to authorize a post-cutover write.
+    UndatedLegacyKey,
+    /// A legacy local grant or workload label was promoted into server authority.
+    LegacyLocalGrant,
 }
 
 impl RefusalReason {
@@ -156,6 +170,13 @@ impl RefusalReason {
             Self::MalformedSecret => "ERR_MALFORMED_SECRET",
             Self::InvalidSignaturePackage => "ERR_INVALID_SIGNATURE_PACKAGE",
             Self::CapabilityUnavailable => "ERR_CAPABILITY_UNAVAILABLE",
+            Self::LegacyAuthorityWrite => "ERR_LEGACY_AUTHORITY_WRITE",
+            Self::LegacyGracePeriodWrite => "ERR_LEGACY_GRACE_PERIOD_WRITE",
+            Self::MissingV2ProofOfPossession => "ERR_MISSING_V2_POP",
+            Self::MissingV2Grant => "ERR_MISSING_V2_GRANT",
+            Self::MissingMigrationApproval => "ERR_MISSING_MIGRATION_APPROVAL",
+            Self::UndatedLegacyKey => "ERR_UNDATED_LEGACY_KEY",
+            Self::LegacyLocalGrant => "ERR_LEGACY_LOCAL_GRANT",
         }
     }
 
@@ -186,7 +207,14 @@ impl RefusalReason {
             | Self::WallTimeOnHistoricalReplay
             | Self::UnconfiguredAdapter
             | Self::StrictHardwareRequired
-            | Self::CapabilityUnavailable => ErrorClass::Policy,
+            | Self::CapabilityUnavailable
+            | Self::LegacyAuthorityWrite
+            | Self::LegacyGracePeriodWrite
+            | Self::LegacyLocalGrant => ErrorClass::Policy,
+            Self::MissingV2ProofOfPossession
+            | Self::MissingV2Grant
+            | Self::MissingMigrationApproval
+            | Self::UndatedLegacyKey => ErrorClass::Authorization,
             Self::InFlightConflict => ErrorClass::Busy,
             Self::BoundExceeded => ErrorClass::ResourceExhausted,
         }
