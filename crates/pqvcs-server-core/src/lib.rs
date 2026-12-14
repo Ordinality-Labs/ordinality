@@ -70,6 +70,7 @@ pub mod lineage_stop;
 pub mod locator;
 pub mod logkeycert_v2;
 pub mod machine;
+pub mod manifest_subject_replay;
 pub mod merge;
 pub mod merge_conflict;
 pub mod merge_record;
@@ -162,6 +163,10 @@ pub use legacy_fence::{
     ROOTDIGEST_V1_TAG, STORED_ENTRY_V1_TAG,
 };
 pub use machine::{BoundedEffects, Core, CoreEvent, CoreLimits, Effect, EffectOutcome, LandBegin};
+pub use manifest_subject_replay::{
+    replay_subject, ArtifactPromotionFacts, LandReplay, ReplayedSubject, SubjectReplayError,
+    SubjectReplayErrorKind, SubjectReplayInput, SubjectSignatureFacts, ARTIFACTSUBJECT_TAG,
+};
 pub use merge::{
     merge3, merge_base_set, merge_mode_for_path, BaseSnapshot, MergeConflictReason,
     MergeConflictSet, MergeError, MergeErrorKind, MergeInput, MergeLimits, MergeOutcome,
