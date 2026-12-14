@@ -29,6 +29,7 @@ mod encoding;
 pub mod error;
 pub mod id;
 pub mod machine;
+pub mod reserved_hash;
 pub mod scheduler;
 pub mod sign;
 pub mod storage;
