@@ -37,6 +37,7 @@ pub mod envelope_v2;
 pub mod error;
 pub mod evidence_manifest;
 pub mod fork_evidence;
+pub mod group_boundary;
 pub mod hold_approval;
 pub mod hold_subject;
 pub mod id;
