@@ -283,13 +283,54 @@ try {
         }
     }
 
+    # Runs a test command while proving at least one test passed. `cargo test`
+    # exits zero for a mistyped filter that matches nothing, and older nextest
+    # configurations could be told to pass empty selections; neither may become
+    # silent check-script success. Output still streams live through Tee-Object.
+    function Step-TestRun([string]$name, [scriptblock]$cmd) {
+        Write-Host "==> $name" -ForegroundColor Cyan
+        $log = Join-Path ([IO.Path]::GetTempPath()) ("ord-check-tests-{0}.log" -f [guid]::NewGuid())
+        $commandFailed = $false
+        try {
+            & $cmd 2>&1 | Tee-Object -FilePath $log
+        } catch {
+            Write-Host $_ -ForegroundColor Red
+            $commandFailed = $true
+        }
+        $exitCode = $LASTEXITCODE
+        if ($commandFailed) { $exitCode = 1 }
+
+        $passed = 0
+        if (Test-Path -LiteralPath $log -PathType Leaf) {
+            $ansiPattern = [string][char]27 + "\[[0-9;?]*[A-Za-z]"
+            foreach ($rawLine in [IO.File]::ReadLines($log)) {
+                $line = [regex]::Replace("$rawLine", $ansiPattern, "")
+                foreach ($passedMatch in [regex]::Matches($line, '(?i)(\d+)\s+passed')) {
+                    $passed += [int]$passedMatch.Groups[1].Value
+                }
+            }
+        }
+        Remove-Item -LiteralPath $log -ErrorAction SilentlyContinue
+
+        if ($exitCode -ne 0) {
+            Write-Host "FAILED: $name" -ForegroundColor Red
+            exit $exitCode
+        }
+        if ($passed -eq 0) {
+            Write-Host "FAILED: $name (no tests passed; empty filter or skipped run)" -ForegroundColor Red
+            exit 1
+        }
+    }
+
     Step "cargo fmt --check" { cargo fmt --all -- --check }
-    Step "cargo clippy" { cargo clippy @cargoWrapperArgs --workspace --all-targets @featureArgs -- -D warnings }
-    Step "cargo clippy (fault injection)" { cargo clippy @cargoWrapperArgs -p pqvcs-cli --all-targets --features fault-injection -- -D warnings }
+    Step "locked dependency qualification and build firewall" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-build-firewall -- . }
+    Step "cargo check (default features)" { cargo check @cargoWrapperArgs --locked --workspace @featureArgs }
     # Check all four interim-backend packages in one invocation to unify dependencies.
     $interim = @("-p", "pqvcs-kernel", "-p", "pqvcs-sign", "-p", "pqvcs-cli", "-p", "pqvcs-keystore", "--no-default-features")
-    Step "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs @interim --all-targets -- -D warnings }
-    Step "build firewall" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-build-firewall -- . }
+    Step "cargo check (no default features)" { cargo check @cargoWrapperArgs --locked @interim }
+    Step "cargo clippy" { cargo clippy @cargoWrapperArgs --locked --workspace --all-targets @featureArgs -- -D warnings }
+    Step "cargo clippy (fault injection)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings }
+    Step "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interim --all-targets -- -D warnings }
     # The interim build reruns only the tests whose behavior depends on the active
     # signature build (issue #20, .kiro/steering/rust-kernel.md): those under a
     # module named `backend_tests` (unit tests) or `backend_*` (modules of
@@ -297,23 +338,23 @@ try {
     # test's path.
     $hasNextest = [bool](Get-Command cargo-nextest -ErrorAction SilentlyContinue)
     if ($hasNextest) {
-        Step "cargo nextest run" { cargo nextest run @nextestProfileArgs @cargoWrapperArgs --workspace @featureArgs }
-        Step "cargo test --doc" { cargo test @cargoWrapperArgs --doc --workspace @featureArgs }
+        Step-TestRun "cargo nextest run" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs --workspace @featureArgs }
+        Step "cargo test --doc" { cargo test @cargoWrapperArgs --locked --doc --workspace @featureArgs }
     } else {
         Write-Host "==> cargo-nextest not found; falling back to cargo test" -ForegroundColor Yellow
-        Step "cargo test" { cargo test @cargoWrapperArgs --workspace @featureArgs }
+        Step-TestRun "cargo test" { cargo test @cargoWrapperArgs --locked --workspace @featureArgs }
     }
     if ($Quick) {
         Write-Host "==> skipping the no-default-features and checkout crash-safety test runs (-Quick)" -ForegroundColor Yellow
     } elseif ($hasNextest) {
-        Step "cargo nextest run (no default features, backend_ tests)" { cargo nextest run @nextestProfileArgs @cargoWrapperArgs @interim -E 'test(backend_)' }
-        Step "cargo nextest run (checkout, bridge and export fault injection)" { cargo nextest run @nextestProfileArgs @cargoWrapperArgs -p pqvcs-cli --features fault-injection -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env) | test(fault::process)' }
+        Step-TestRun "cargo nextest run (no default features, backend_ tests)" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @interim -E 'test(backend_)' }
+        Step-TestRun "cargo nextest run (checkout, bridge and export fault injection)" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs -p pqvcs-cli --features fault-injection -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env) | test(fault::process)' }
     } else {
-        Step "cargo test (no default features, backend_ tests)" { cargo test @cargoWrapperArgs @interim backend_ }
-        Step "cargo test (checkout crash safety)" { cargo test @cargoWrapperArgs -p pqvcs-cli --features fault-injection --test integration prop_checkout_safety }
-        Step "cargo test (bridge crash safety)" { cargo test @cargoWrapperArgs -p pqvcs-cli --features fault-injection --test integration backend_prop_git_crash }
-        Step "cargo test (export fault injection)" { cargo test @cargoWrapperArgs -p pqvcs-cli --features fault-injection --test integration export_fault_env }
-        Step "cargo test (export fault points)" { cargo test @cargoWrapperArgs -p pqvcs-cli --features fault-injection --lib fault::process }
+        Step-TestRun "cargo test (no default features, backend_ tests)" { cargo test @cargoWrapperArgs --locked @interim backend_ }
+        Step-TestRun "cargo test (checkout crash safety)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --test integration prop_checkout_safety }
+        Step-TestRun "cargo test (bridge crash safety)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --test integration backend_prop_git_crash }
+        Step-TestRun "cargo test (export fault injection)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --test integration export_fault_env }
+        Step-TestRun "cargo test (export fault points)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --lib fault::process }
     }
     if ($cargoWrapperArgs.Count -gt 0) {
         # cargo-deny runs its own `cargo metadata`, which would still use the
@@ -322,12 +363,12 @@ try {
         # --all-features matches [graph] all-features = true in deny.toml.
         $denyMetadata = Join-Path ([IO.Path]::GetTempPath()) ("ord-check-deny-metadata-{0}.json" -f [guid]::NewGuid())
         Step "cargo metadata (for cargo deny)" {
-            $metadata = cargo metadata @cargoWrapperArgs --format-version 1 --all-features
+            $metadata = cargo metadata @cargoWrapperArgs --locked --format-version 1 --all-features
             [IO.File]::WriteAllText($denyMetadata, ($metadata -join "`n"), (New-Object Text.UTF8Encoding $false))
         }
-        Step "cargo deny check" { cargo deny --metadata-path $denyMetadata check }
+        Step "cargo deny check" { cargo deny --metadata-path $denyMetadata --locked check }
     } else {
-        Step "cargo deny check" { cargo deny check }
+        Step "cargo deny check" { cargo deny --locked check }
     }
 
     Write-Host "All checks passed." -ForegroundColor Green

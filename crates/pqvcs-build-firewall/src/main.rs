@@ -36,9 +36,17 @@ fn main() -> ExitCode {
 
     match check_workspace(&workspace_root) {
         Ok(report) if report.violations.is_empty() => {
+            let qualification = report.qualification.as_ref();
             println!(
-                "build firewall: PASS ({} workspace crates, {} resolved packages)",
-                report.workspace_crates, report.resolved_packages
+                "build firewall: PASS ({} workspace crates, {} resolved packages; locked graph: {} registry + {} workspace packages, reproducibility {})",
+                report.workspace_crates,
+                report.resolved_packages,
+                qualification.map_or(0, |report| report.registry_packages),
+                qualification.map_or(0, |report| report.workspace_packages),
+                qualification.map_or_else(
+                    || "unknown".to_owned(),
+                    |report| report.reproducibility.to_string(),
+                ),
             );
             ExitCode::SUCCESS
         }
