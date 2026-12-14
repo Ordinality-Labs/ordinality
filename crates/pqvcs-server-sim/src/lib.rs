@@ -25,6 +25,7 @@
 compile_error!("pqvcs-server-sim is dev-only and must never be compiled into a release build");
 
 pub mod boundary;
+pub mod netfault;
 pub mod scheduler;
 pub mod seams;
 pub mod signing;

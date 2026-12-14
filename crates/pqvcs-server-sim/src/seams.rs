@@ -234,7 +234,19 @@ impl SimTransport {
 
     /// Removes and returns the next deterministic delivery input.
     pub fn next_delivery(&mut self) -> Option<TransportCompletion> {
-        let key = self.pending.keys().next().copied()?;
+        self.next_delivery_where(|_| true)
+    }
+
+    /// Removes and returns the next deterministic delivery whose ticket `ready` accepts.
+    pub fn next_delivery_where(
+        &mut self,
+        ready: impl Fn(Ticket) -> bool,
+    ) -> Option<TransportCompletion> {
+        let key = self
+            .pending
+            .iter()
+            .find(|(_, pending)| ready(pending.ticket))
+            .map(|(key, _)| *key)?;
         let pending = self.pending.remove(&key)?;
         Some(TransportCompletion::delivered(pending.ticket))
     }
