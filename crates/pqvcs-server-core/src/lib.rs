@@ -26,30 +26,49 @@
 
 pub mod approval_v2;
 pub mod authority_event;
+pub mod capsule;
 pub mod cas;
+pub mod check_stmt;
 pub mod checkpoint_v2;
 pub mod config;
+pub mod delegation_revocation;
 pub mod delegation_v2;
 mod encoding;
 pub mod endorsement;
 pub mod envelope_v2;
+pub mod epoch_zero_policy;
 pub mod error;
 pub mod evidence_manifest;
+pub mod external_pin;
 pub mod fork_evidence;
+pub mod genesis_container;
+pub mod hold_approval;
+pub mod hold_subject;
 pub mod id;
 pub mod identity_v2;
+pub mod issuance_seal;
+pub mod land_receipt;
 pub mod locator;
 pub mod logkeycert_v2;
 pub mod machine;
+pub mod policy;
+pub mod policy_receipt;
 pub mod rec_codec;
+pub mod redaction;
+pub mod release_manifest;
 pub mod repo_binding;
 pub mod reserved;
 pub mod reserved_checkpoint;
 pub mod reserved_hash;
 pub mod reserved_work;
+pub mod review_verdict;
 pub mod rootdigest_v2;
+pub mod rule_manifest;
+pub mod scan_evidence;
 pub mod scheduler;
+pub mod seams;
 pub mod sign;
+pub mod signer_roster;
 pub mod storage;
 pub mod strict_witness;
 pub mod time;
@@ -79,6 +98,11 @@ pub use reserved::{
 };
 pub use scheduler::{
     ScheduledTask, ScheduledTaskId, ScheduledTaskKind, Scheduler, SchedulerSeed, SeededScheduler,
+};
+pub use seams::{
+    ensure_adapter_profile, AdapterKind, AdapterPolicyError, AdapterProfile, Clock, ClockError,
+    Entropy, EntropyError, OutboundMessage, SeamAdapter, Seams, SignerSeams, Ticket, Transport,
+    TransportCompletion, TransportError, MAX_OUTBOUND_MESSAGE_BYTES,
 };
 pub use sign::{
     CheckpointStatement, CompositeRootSecret, HssL1RootSecret, IdempotentLogSigner,

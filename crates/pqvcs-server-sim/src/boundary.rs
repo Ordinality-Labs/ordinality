@@ -6,8 +6,9 @@
 //! refusal happened before dispatch rather than merely after it.
 
 use pqvcs_server_core::{
-    CheckpointStatement, Digest48, LandReceipt, LogSigner, RefusalReason, Remaining, RootKeyType,
-    RootSignerV2, SignFailure, SignPurpose, SignRequestId, VerifiedPackage,
+    AdapterKind, CheckpointStatement, Digest48, LandReceipt, LogSigner, RefusalReason, Remaining,
+    RootKeyType, RootSignerV2, SeamAdapter, SignFailure, SignPurpose, SignRequestId,
+    VerifiedPackage,
 };
 
 /// Hardware backing attested by a real adapter.
@@ -152,6 +153,10 @@ impl<T> RealAdapterBoundary<T> {
         self.admitted_dispatches = self.admitted_dispatches.saturating_add(1);
         Ok(())
     }
+}
+
+impl<T: SeamAdapter> SeamAdapter for RealAdapterBoundary<T> {
+    const ADAPTER_KIND: AdapterKind = T::ADAPTER_KIND;
 }
 
 impl<T: RootSignerV2> RootSignerV2 for RealAdapterBoundary<T> {
