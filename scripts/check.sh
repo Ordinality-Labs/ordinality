@@ -9,7 +9,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 compile_only=
-nextest=(cargo nextest run)
+nextest=(cargo nextest run --locked)
 if [[ "${1:-}" = --compile-only ]]; then
     compile_only=1
     nextest+=(--no-run)
@@ -56,18 +56,55 @@ step() {
     fi
 }
 
+# Runs a test command while proving at least one test passed. `cargo test`
+# exits zero for a mistyped filter that matches nothing, and older nextest
+# configurations could be told to pass empty selections; both failure modes
+# must not become silent check-script success. Output still streams live.
+step_tests() {
+    local name="$1" log rc total line
+    shift
+    log="$(mktemp)" || exit 1
+    printf '\033[36m==> %s\033[0m\n' "$name"
+    if "$@" 2>&1 | tee "$log"; then
+        rc=0
+    else
+        rc=$?
+    fi
+
+    total=0
+    # Piped cargo output is normally plain already; strip CSI sequences anyway
+    # so a caller-forced color mode cannot hide the passed-test count.
+    while IFS= read -r line; do
+        if [[ "$line" =~ ([0-9]+)[[:space:]]+passed ]]; then
+            total=$((total + BASH_REMATCH[1]))
+        fi
+    done < <(sed -E 's/\x1B\[[0-9;?]*[A-Za-z]//g' "$log")
+    rm -f "$log"
+
+    if [[ "$rc" -ne 0 ]]; then
+        printf '\033[31mFAILED: %s\033[0m\n' "$name"
+        exit "$rc"
+    fi
+    if [[ "$total" -eq 0 ]]; then
+        printf '\033[31mFAILED: %s (no tests passed; empty filter or skipped run)\033[0m\n' "$name"
+        exit 1
+    fi
+}
+
 if [[ -z "$compile_only" ]]; then
     step "cargo fmt --check" cargo fmt --all -- --check
 fi
-step "cargo clippy" cargo clippy --workspace --all-targets ${feature_args[@]+"${feature_args[@]}"} -- -D warnings
-step "cargo clippy (fault injection)" cargo clippy -p pqvcs-cli --all-targets --features fault-injection -- -D warnings
+step "locked dependency qualification and build firewall" cargo run -q --locked -p pqvcs-build-firewall -- .
+step "cargo check (default features)" cargo check --locked --workspace ${feature_args[@]+"${feature_args[@]}"}
 # The interim (no context-string) backend must keep building and linting
 # in the kernel, the signing tool (on-ramp Requirement 1.7), the ord CLI
 # (M2 Requirement 1.6) and the key-file crate (M2 task 4.1).
 # Run all four packages in one Cargo invocation so dependency features unify
 # instead of rebuilding aws-lc-sys and syn per crate.
-step "cargo clippy (no default features)" cargo clippy -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --all-targets --no-default-features -- -D warnings
-step "build firewall" cargo run -q --locked -p pqvcs-build-firewall -- .
+step "cargo check (no default features)" cargo check --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --no-default-features
+step "cargo clippy" cargo clippy --locked --workspace --all-targets ${feature_args[@]+"${feature_args[@]}"} -- -D warnings
+step "cargo clippy (fault injection)" cargo clippy --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings
+step "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --all-targets --no-default-features -- -D warnings
 # The interim build reruns only the tests whose behavior depends on the active
 # signature build (issue #20, .kiro/steering/rust-kernel.md): those under a
 # module named `backend_tests` (unit tests) or `backend_*` (modules of
@@ -75,27 +112,31 @@ step "build firewall" cargo run -q --locked -p pqvcs-build-firewall -- .
 # test's path.
 interim=(-p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --no-default-features)
 if command -v cargo-nextest >/dev/null 2>&1; then
-    step "cargo nextest run" "${nextest[@]}" --workspace ${feature_args[@]+"${feature_args[@]}"}
-    if [[ -z "$compile_only" ]]; then
-        step "cargo test --doc" cargo test --doc --workspace ${feature_args[@]+"${feature_args[@]}"}
+    if [[ -n "$compile_only" ]]; then
+        step "cargo nextest run (compile only)" "${nextest[@]}" --workspace ${feature_args[@]+"${feature_args[@]}"}
+        step "cargo nextest run (compile only, no default features)" "${nextest[@]}" "${interim[@]}" -E 'test(backend_)'
+        step "cargo nextest run (compile only, fault injection)" "${nextest[@]}" -p pqvcs-cli --features fault-injection -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env) | test(fault::process)'
+    else
+        step_tests "cargo nextest run" "${nextest[@]}" --workspace ${feature_args[@]+"${feature_args[@]}"}
+        step "cargo test --doc" cargo test --locked --doc --workspace ${feature_args[@]+"${feature_args[@]}"}
+        step_tests "cargo nextest run (no default features, backend_ tests)" "${nextest[@]}" "${interim[@]}" -E 'test(backend_)'
+        step_tests "cargo nextest run (checkout, bridge and export fault injection)" "${nextest[@]}" -p pqvcs-cli --features fault-injection -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env) | test(fault::process)'
     fi
-    step "cargo nextest run (no default features, backend_ tests)" "${nextest[@]}" "${interim[@]}" -E 'test(backend_)'
-    step "cargo nextest run (checkout, bridge and export fault injection)" "${nextest[@]}" -p pqvcs-cli --features fault-injection -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env) | test(fault::process)'
 elif [[ -n "$compile_only" ]]; then
-    step "cargo test --no-run" cargo test --no-run --workspace ${feature_args[@]+"${feature_args[@]}"}
-    step "cargo test --no-run (no default features)" cargo test --no-run "${interim[@]}"
-    step "cargo test --no-run (fault injection)" cargo test --no-run -p pqvcs-cli --features fault-injection
+    step "cargo test --no-run" cargo test --locked --no-run --workspace ${feature_args[@]+"${feature_args[@]}"}
+    step "cargo test --no-run (no default features)" cargo test --locked --no-run "${interim[@]}"
+    step "cargo test --no-run (fault injection)" cargo test --locked --no-run -p pqvcs-cli --features fault-injection
 else
     printf '\033[33m==> cargo-nextest not found; falling back to cargo test\033[0m\n'
-    step "cargo test" cargo test --workspace ${feature_args[@]+"${feature_args[@]}"}
-    step "cargo test (no default features, backend_ tests)" cargo test "${interim[@]}" backend_
-    step "cargo test (checkout crash safety)" cargo test -p pqvcs-cli --features fault-injection --test integration prop_checkout_safety
-    step "cargo test (bridge crash safety)" cargo test -p pqvcs-cli --features fault-injection --test integration backend_prop_git_crash
-    step "cargo test (export fault injection)" cargo test -p pqvcs-cli --features fault-injection --test integration export_fault_env
-    step "cargo test (export fault points)" cargo test -p pqvcs-cli --features fault-injection --lib fault::process
+    step_tests "cargo test" cargo test --locked --workspace ${feature_args[@]+"${feature_args[@]}"}
+    step_tests "cargo test (no default features, backend_ tests)" cargo test --locked "${interim[@]}" backend_
+    step_tests "cargo test (checkout crash safety)" cargo test --locked -p pqvcs-cli --features fault-injection --test integration prop_checkout_safety
+    step_tests "cargo test (bridge crash safety)" cargo test --locked -p pqvcs-cli --features fault-injection --test integration backend_prop_git_crash
+    step_tests "cargo test (export fault injection)" cargo test --locked -p pqvcs-cli --features fault-injection --test integration export_fault_env
+    step_tests "cargo test (export fault points)" cargo test --locked -p pqvcs-cli --features fault-injection --lib fault::process
 fi
 [[ -n "$compile_only" ]] && exit 0
 step "experiment-2 harness self-test" bash scripts/experiment-2/selftest.sh
-step "cargo deny check" cargo deny check
+step "cargo deny check" cargo deny --locked check
 
 printf '\033[32mAll checks passed.\033[0m\n'

@@ -40,4 +40,7 @@ pub enum FirewallError {
         /// Expected JSON type.
         expected: &'static str,
     },
+    /// Locked dependency qualification refused the candidate graph.
+    #[error("locked dependency qualification refused: {0}")]
+    LockedGraphQualification(#[from] crate::QualificationRefusal),
 }

@@ -24,10 +24,6 @@ allow = [
     "Unicode-3.0",
 ]
 
-[licenses.private]
-# Workspace crates are `publish = false` and carry no license field yet.
-ignore = true
-
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
@@ -97,6 +93,49 @@ deny = [
     { name = "fips205" },
     { name = "dilithium" },
     { name = "crystals-dilithium" },
+    # Broader primitive implementations and modes that must not become a second
+    # cryptography provider. The checked-in approved graph is default-deny for
+    # every new crate; these names give defense-in-depth even if a future policy
+    # edit is attempted without reviewing the crypto-provider boundary.
+    { name = "aes" },
+    { name = "aes-soft" },
+    { name = "blowfish" },
+    { name = "camellia" },
+    { name = "cast5" },
+    { name = "cbc" },
+    { name = "cfb-mode" },
+    { name = "ctr" },
+    { name = "des" },
+    { name = "ecb" },
+    { name = "idea" },
+    { name = "ofb" },
+    { name = "rc2" },
+    { name = "serpent" },
+    { name = "sm4" },
+    { name = "twofish" },
+    { name = "blake2" },
+    { name = "md5" },
+    { name = "md-5" },
+    { name = "ripemd" },
+    { name = "sha1" },
+    { name = "sha1-checked" },
+    { name = "sm3" },
+    { name = "streebog" },
+    { name = "whirlpool" },
+    { name = "hkdf" },
+    { name = "hmac" },
+    { name = "pbkdf2" },
+    { name = "argon2" },
+    { name = "bcrypt" },
+    { name = "scrypt" },
+    { name = "poly1305" },
+    { name = "polyval" },
+    { name = "cmac" },
+    { name = "pmac" },
+    { name = "curve448" },
+    { name = "x448" },
+    { name = "ed448" },
+    { name = "secp256k1" },
 ]
 
 [sources]
