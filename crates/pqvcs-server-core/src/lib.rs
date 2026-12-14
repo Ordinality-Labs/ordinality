@@ -58,6 +58,7 @@ pub mod http_request;
 pub mod id;
 pub mod identity_replay;
 pub mod identity_v2;
+pub mod intake_fence;
 pub mod intent;
 pub mod issuance_seal;
 pub mod land_receipt;
@@ -125,6 +126,14 @@ pub use id::{
     AuthorityDomainId, Digest48, GenesisPin, LogId, OperationId, RepoLogId, SignRequestId,
     AUTHORITY_DOMAIN_ID_LEN, DIGEST48_LEN, GENESIS_PIN_LEN, LOG_ID_LEN, REPO_LOG_ID_LEN,
     SIGN_REQUEST_ID_LEN,
+};
+pub use intake_fence::{
+    signing_role, verify_causal_disposition, verify_floor_read_response, verify_inclusion,
+    verify_intake_quorum, verify_intake_response, verify_ticket, CausalState, DenyEntry,
+    DenyPackage, DispositionDictionary, DispositionEntry, DispositionError, FloorChallenge,
+    FloorPins, FloorReadResponse, FloorStatement, InclusionProof, IntakeChallenge, IntakeLeaf,
+    IntakeResponse, MonitorPins, MonitorTicket, QuorumStatus, Signed, SigningRole, TicketKey,
+    VerifyError, FLOOR_CONTEXT, FLOOR_READ_CONTEXT, INTAKE_CONTEXT, TICKET_CONTEXT,
 };
 pub use legacy_fence::{
     classify_legacy_v1_format, crc32c, decode_action, decode_approval, decode_delegation,
