@@ -68,6 +68,7 @@ pub mod lineage_stop;
 pub mod locator;
 pub mod logkeycert_v2;
 pub mod machine;
+pub mod merge;
 pub mod merge_conflict;
 pub mod merge_record;
 pub mod merge_resolution;
@@ -151,6 +152,13 @@ pub use legacy_fence::{
     ROOTDIGEST_V1_TAG, STORED_ENTRY_V1_TAG,
 };
 pub use machine::{BoundedEffects, Core, CoreEvent, CoreLimits, Effect, EffectOutcome, LandBegin};
+pub use merge::{
+    merge3, merge_base_set, merge_mode_for_path, BaseSnapshot, MergeConflictReason,
+    MergeConflictSet, MergeError, MergeErrorKind, MergeInput, MergeLimits, MergeOutcome,
+    MergedEntry, MergedTree, PathMergeConflict, PolicyMergeMode, TreeEntry, TreeObjectMode,
+    TreeSnapshot, MAX_MERGE_PATH_BYTES, MAX_MERGE_PATH_SEGMENT_BYTES, MAX_OBJECT_DIGEST_BYTES,
+    MERGE_ENGINE_ID, MERGE_ENGINE_VERSION,
+};
 pub use reserved::{
     capsule_kind, refuse_reserved, CapsuleKind, ReservedFamily, ReservedRefusal,
     ReservedRefusalKind,
