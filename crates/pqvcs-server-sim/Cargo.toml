@@ -1,0 +1,10 @@
+[package]
+name = "pqvcs-server-sim"
+description = "Dev-only deterministic simulation adapters for the M4 sans-I/O server core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+pqvcs-server-core.workspace = true

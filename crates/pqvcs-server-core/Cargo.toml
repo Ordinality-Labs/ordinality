@@ -1,0 +1,10 @@
+[package]
+name = "pqvcs-server-core"
+description = "M4 sans-I/O server core types: log configuration, signing, storage, scheduling and orthogonal verifier status"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+zeroize.workspace = true

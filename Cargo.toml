@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/pqvcs-kernel", "crates/pqvcs-bench", "crates/pqvcs-sign", "crates/pqvcs-cli", "crates/pqvcs-keystore", "crates/pqvcs-build-firewall"]
+members = ["crates/pqvcs-kernel", "crates/pqvcs-bench", "crates/pqvcs-sign", "crates/pqvcs-cli", "crates/pqvcs-keystore", "crates/pqvcs-build-firewall", "crates/pqvcs-server-core", "crates/pqvcs-server-sim"]
 
 [workspace.package]
 version = "0.1.0"
@@ -32,6 +32,7 @@ winapi = { version = "=0.3.9", features = ["std", "winbase", "winnt"] }
 # Safe access-token wrapper for CheckTokenMembership; advapi has no transitive crates.
 winsafe = { version = "=0.0.29", default-features = false, features = ["advapi"] }
 pqvcs-kernel = { path = "crates/pqvcs-kernel" }
+pqvcs-server-core = { path = "crates/pqvcs-server-core" }
 
 [profile.release]
 debug = 1
