@@ -40,6 +40,7 @@ pub mod reserved_work;
 pub mod scheduler;
 pub mod sign;
 pub mod storage;
+pub mod strict_witness;
 pub mod time;
 pub mod verify;
 pub mod wire;
