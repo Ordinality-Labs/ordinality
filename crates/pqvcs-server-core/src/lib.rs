@@ -59,6 +59,7 @@ pub mod identity_v2;
 pub mod intent;
 pub mod issuance_seal;
 pub mod land_receipt;
+pub mod legacy_fence;
 pub mod legal_hold;
 pub mod locator;
 pub mod logkeycert_v2;
@@ -112,6 +113,20 @@ pub use id::{
     AuthorityDomainId, Digest48, GenesisPin, LogId, OperationId, RepoLogId, SignRequestId,
     AUTHORITY_DOMAIN_ID_LEN, DIGEST48_LEN, GENESIS_PIN_LEN, LOG_ID_LEN, REPO_LOG_ID_LEN,
     SIGN_REQUEST_ID_LEN,
+};
+pub use legacy_fence::{
+    classify_legacy_v1_format, crc32c, decode_action, decode_approval, decode_delegation,
+    decode_envelope, decode_identity, decode_stored_entry, delegation_covers,
+    is_legacy_local_workload, legacy_component_key_ids, legacy_key_id, legacy_key_state,
+    legacy_key_state_at, legacy_pattern_matches, scan_frames, successful_legacy_status,
+    validate_migration, validate_shared_workload_id, verify_historical_chain, LegacyActionV1,
+    LegacyApprovalV1, LegacyChainReport, LegacyDelegationV1, LegacyEnvelope, LegacyFailureKind,
+    LegacyFence, LegacyFenceError, LegacyFrame, LegacyFrameScan, LegacyIdentityKind,
+    LegacyIdentityV1, LegacyKeyState, LegacyLogKind, LegacyStoredEntry, LegacyTail, LegacyTypedKey,
+    LegacyV1Format, MigrationFacts, ACTION_V1_TAG, APPROVAL_V1_TAG, ARTIFACTSIGFILE_V1_TAG,
+    ARTIFACTSIG_V1_TAG, CHECKPOINT_V1_TAG, DELEGATION_V1_TAG, ENVELOPE_V1_TAG, IDENTITY_V1_TAG,
+    LEGACY_MAX_DELEGATION_MS, LOCAL_OP_V1_TAG, LOCAL_WORKLOAD_PREFIX, LOGKEYCERT_V1_TAG,
+    ROOTDIGEST_V1_TAG, STORED_ENTRY_V1_TAG,
 };
 pub use machine::{BoundedEffects, Core, CoreEvent, CoreLimits, Effect, EffectOutcome, LandBegin};
 pub use reserved::{
