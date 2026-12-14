@@ -1,0 +1,1484 @@
+//! Sans-I/O hold lifecycle transitions (task 2.11).
+//!
+//! A hold is journal-derived state for one immutable subject and generation.
+//! This reducer never treats a receipt as intrinsically authoritative: the
+//! server-generated [`HoldSubject`] and [`PolicyReceipt`] shapes are checked,
+//! votes must name the exact subject ID and open generation, and affirmative
+//! human authority is re-evaluated through [`evaluate_human_decisions`] at the
+//! exact pre-state supplied by the caller.
+//!
+//! There is deliberately no accept effect in this module. Successful release
+//! produces [`TransitionEffect::ReenterPrepare`] for a full fresh recheck. A
+//! result-1 receipt is always [`HoldError::DirectAcceptance`]. Expiry produces
+//! the terminal expired receipt and can never become acceptance. A safety
+//! denial (`hard deny` at re-evaluation) is terminal and cannot be vetoed or
+//! released by accumulated approvals.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use crate::hard_authorization::{
+    evaluate_human_decisions, AcceptanceWindow, AuthorizationError, DecisionEvaluationInput,
+    DecisionPurpose, DecisionRequirement, DecisionWitness, HoldRequirement, Involvement,
+    PolicyScope,
+};
+use crate::hold_approval::{HoldApproval, Vote};
+use crate::hold_subject::HoldSubject;
+use crate::identity_replay::Prestate;
+use crate::policy::Policy;
+use crate::policy_receipt::{DecisionTuple, PolicyReceipt, Provenance};
+use crate::rec_codec::TypedId;
+
+/// Terminal outcome of one hold generation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TerminalOutcome {
+    /// All required release authority was established; re-enter preparation.
+    Eligible,
+    /// A current veto vote cancelled the hold.
+    Vetoed,
+    /// The hold deadline passed before release.
+    Expired,
+    /// The candidate changed, so this immutable subject/generation ended.
+    Superseded,
+    /// The proposer cancelled the uncommitted request.
+    Canceled,
+    /// A hard-deny safety stop was established; no vote can release it.
+    SafetyDenied,
+}
+
+impl TerminalOutcome {
+    /// `policyreceipt/v1` result discriminant.
+    pub const fn result(self) -> u64 {
+        match self {
+            Self::Eligible => 3,
+            Self::Vetoed | Self::SafetyDenied => 4,
+            Self::Expired => 5,
+            Self::Superseded => 6,
+            Self::Canceled => 7,
+        }
+    }
+
+    fn reason(self, subject_reason: u64) -> u64 {
+        match self {
+            Self::Eligible => 0,
+            Self::Vetoed => 9,
+            Self::Expired => 11,
+            Self::Superseded => 8,
+            Self::Canceled => 10,
+            Self::SafetyDenied => subject_reason,
+        }
+    }
+}
+
+/// What a terminal hold transition does to the attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TransitionEffect {
+    /// Queue the exact unchanged subject for a complete fresh preparation and
+    /// re-evaluation. This is not acceptance and moves no main head.
+    ReenterPrepare,
+    /// Reject the attempt for this generation.
+    Reject,
+}
+
+impl TransitionEffect {
+    const fn of(outcome: TerminalOutcome) -> Self {
+        match outcome {
+            TerminalOutcome::Eligible => Self::ReenterPrepare,
+            TerminalOutcome::Vetoed
+            | TerminalOutcome::Expired
+            | TerminalOutcome::Superseded
+            | TerminalOutcome::Canceled
+            | TerminalOutcome::SafetyDenied => Self::Reject,
+        }
+    }
+}
+
+/// Exact lifecycle refusal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HoldError {
+    /// A client supplied the server-generated subject or receipt.
+    ClientSupplied,
+    /// The open inputs do not form one exact subject/digest/requirement binding.
+    InvalidOpenBinding,
+    /// A vote or receipt names another subject, context, candidate or policy.
+    SubjectMismatch,
+    /// A vote or receipt names another generation.
+    StaleGeneration,
+    /// Withdraw was offered without an existing current vote by that account.
+    NoExistingVote,
+    /// The voter is the proposer, the subject account or a relevant delegator.
+    IneligibleVoter,
+    /// A different terminal transition already exists for this generation.
+    TerminalAlready {
+        /// Outcome already installed.
+        existing: TerminalOutcome,
+        /// Outcome now requested.
+        requested: TerminalOutcome,
+    },
+    /// A hold lifecycle receipt attempted result 1 (allow). Held subjects must
+    /// re-enter prepare and can never directly accept.
+    DirectAcceptance,
+    /// The release interval overlaps the deadline, so expiry is indeterminate.
+    TimeIndeterminate,
+    /// The deadline has not yet been reached.
+    NotExpired,
+    /// No current veto exists to journal as a veto outcome.
+    NoVeto,
+    /// The cancelling account is not the proposer.
+    NotCanceller,
+    /// The candidate did not change, so supersession is false.
+    NotSuperseded,
+    /// A witness does not match the exact current approve vote it claims.
+    VoteWitnessMismatch,
+    /// Signed human authority failed at the exact replayed pre-state.
+    Authorization(AuthorizationError),
+    /// A policy receipt is malformed for the lifecycle transition it claims.
+    InvalidReceipt,
+}
+
+impl HoldError {
+    /// Stable machine-readable refusal code.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::ClientSupplied => "ERR_HOLD_CLIENT_SUPPLIED",
+            Self::InvalidOpenBinding => "ERR_HOLD_INVALID_OPEN_BINDING",
+            Self::SubjectMismatch => "ERR_HOLD_SUBJECT_MISMATCH",
+            Self::StaleGeneration => "ERR_HOLD_STALE_GENERATION",
+            Self::NoExistingVote => "ERR_HOLD_NO_EXISTING_VOTE",
+            Self::IneligibleVoter => "ERR_HOLD_INELIGIBLE_VOTER",
+            Self::TerminalAlready { .. } => "ERR_HOLD_TERMINAL_ALREADY",
+            Self::DirectAcceptance => "ERR_HOLD_DIRECT_ACCEPTANCE",
+            Self::TimeIndeterminate => "ERR_HOLD_TIME_INDETERMINATE",
+            Self::NotExpired => "ERR_HOLD_NOT_EXPIRED",
+            Self::NoVeto => "ERR_HOLD_NO_VETO",
+            Self::NotCanceller => "ERR_HOLD_NOT_CANCELLER",
+            Self::NotSuperseded => "ERR_HOLD_NOT_SUPERSEDED",
+            Self::VoteWitnessMismatch => "ERR_HOLD_VOTE_WITNESS_MISMATCH",
+            Self::Authorization(_) => "ERR_HOLD_AUTHORIZATION",
+            Self::InvalidReceipt => "ERR_HOLD_INVALID_RECEIPT",
+        }
+    }
+}
+
+impl fmt::Display for HoldError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TerminalAlready {
+                existing,
+                requested,
+            } => write!(
+                f,
+                "{} existing {existing:?} requested {requested:?}",
+                self.code()
+            ),
+            Self::Authorization(error) => write!(f, "{} {error}", self.code()),
+            _ => f.write_str(self.code()),
+        }
+    }
+}
+
+impl std::error::Error for HoldError {}
+
+/// Inputs needed to open one journal-derived hold generation.
+#[derive(Debug, Clone)]
+pub struct OpenHoldInput {
+    /// Server-generated hold subject.
+    pub subject: HoldSubject,
+    /// Typed ID of the exact encoded subject payload, supplied by the caller's
+    /// pinned hash implementation.
+    pub subject_id: TypedId,
+    /// Raw native digest of the exact encoded subject payload.
+    pub subject_digest: Vec<u8>,
+    /// Conjunctive requirements produced by hard authorization.
+    pub requirements: Vec<HoldRequirement>,
+    /// Accounts excluded by involvement: proposer, subject author and every
+    /// relevant delegator.
+    pub excluded_voters: Vec<[u8; 16]>,
+    /// Account allowed to cancel its own uncommitted request.
+    pub proposer_account: [u8; 16],
+    /// Who supplied the subject bytes.
+    pub provenance: Provenance,
+}
+
+/// A successfully opened hold plus its generated opening receipt.
+#[derive(Debug, Clone)]
+pub struct OpenedHold {
+    /// Open lifecycle state.
+    pub lifecycle: HoldLifecycle,
+    /// Generated result-2 receipt for the durable hold opening.
+    pub opening_receipt: PolicyReceipt,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct VoteRecord {
+    vote: Vote,
+    vote_id: TypedId,
+}
+
+/// A receipt-bearing terminal transition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalRecord {
+    /// Installed outcome.
+    pub outcome: TerminalOutcome,
+    /// Exact generated policy receipt for the transition.
+    pub receipt: PolicyReceipt,
+}
+
+/// Output of one terminal transition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoldTransition {
+    /// Outcome installed or exactly redelivered.
+    pub outcome: TerminalOutcome,
+    /// Generated receipt to journal or return on duplicate lookup.
+    pub receipt: PolicyReceipt,
+    /// Attempt effect. This type intentionally has no accept variant.
+    pub effect: TransitionEffect,
+    /// Whether this was byte-identical redelivery of an already installed outcome.
+    pub duplicate: bool,
+}
+
+/// Signature-verified witness for one exact current approve vote.
+///
+/// Signature verification itself remains outside this sans-I/O reducer. The
+/// witness must already have been bound to the exact payload whose typed ID is
+/// `vote_id`; this reducer checks that the vote is current, approves the exact
+/// subject and names the same account before counting it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseVoteWitness {
+    /// Typed ID of the exact current `holdapproval/v1` payload.
+    pub vote_id: TypedId,
+    /// Hard-authorization witness for that exact payload.
+    pub witness: DecisionWitness,
+}
+
+/// Inputs for evaluating release at the exact final decision pre-state.
+#[derive(Debug, Clone)]
+pub struct ReleaseContext<'a> {
+    /// Exact replayed journal/roster pre-state.
+    pub prestate: &'a Prestate,
+    /// Exact signed prior policy preimage.
+    pub policy: &'a Policy,
+    /// Expected policy scope/epoch.
+    pub scope: PolicyScope,
+    /// Involvement exclusions.
+    pub involvement: Involvement,
+    /// Final acceptance interval.
+    pub window: AcceptanceWindow,
+    /// Candidate being re-evaluated.
+    pub candidate: TypedId,
+    /// Signature-verified witnesses for current approve votes.
+    pub witnesses: &'a [ReleaseVoteWitness],
+    /// Whether the fresh hard-authorization re-evaluation found a hard deny.
+    /// A hard deny is a non-vetoable safety stop.
+    pub safety_denied: bool,
+}
+
+/// Classification of a lifecycle receipt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ReceiptClass {
+    /// Result-2 opening receipt; non-terminal.
+    Opening,
+    /// Terminal transition receipt.
+    Terminal(TerminalOutcome),
+}
+
+/// Lifecycle state for one hold generation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoldLifecycle {
+    subject: HoldSubject,
+    subject_id: TypedId,
+    subject_digest: Vec<u8>,
+    requirements: Vec<HoldRequirement>,
+    excluded_voters: Vec<[u8; 16]>,
+    proposer_account: [u8; 16],
+    votes: BTreeMap<[u8; 16], VoteRecord>,
+    terminal: Option<TerminalRecord>,
+}
+
+fn trigger_reason(trigger: crate::hard_authorization::HoldTrigger) -> u64 {
+    use crate::hard_authorization::HoldTrigger;
+    match trigger {
+        HoldTrigger::MassDelete => 1,
+        HoldTrigger::ProtectedPath => 2,
+        HoldTrigger::CiPath => 3,
+        HoldTrigger::Rewrite => 4,
+        HoldTrigger::Secret => 5,
+        HoldTrigger::MissingEvidence => 7,
+    }
+}
+
+fn valid_id(id: &TypedId) -> bool {
+    id.digest.len() == id.alg.width()
+}
+
+impl HoldLifecycle {
+    /// Opens a hold after validating the server-generated exact subject binding.
+    pub fn open(input: OpenHoldInput) -> Result<OpenedHold, HoldError> {
+        if input.subject.admit(input.provenance).is_err() {
+            return Err(HoldError::ClientSupplied);
+        }
+        let valid_open = input.subject.generation != 0
+            && valid_id(&input.subject_id)
+            && input.subject_id.digest == input.subject_digest
+            && !input.requirements.is_empty();
+        if !valid_open {
+            return Err(HoldError::InvalidOpenBinding);
+        }
+        let mut lowest_reason: Option<u64> = None;
+        for requirement in &input.requirements {
+            let reason = trigger_reason(requirement.trigger);
+            lowest_reason = Some(lowest_reason.map_or(reason, |old| old.min(reason)));
+        }
+        if lowest_reason != Some(input.subject.reason) {
+            return Err(HoldError::InvalidOpenBinding);
+        }
+
+        let lifecycle = Self {
+            subject: input.subject,
+            subject_id: input.subject_id,
+            subject_digest: input.subject_digest,
+            requirements: input.requirements,
+            excluded_voters: input.excluded_voters,
+            proposer_account: input.proposer_account,
+            votes: BTreeMap::new(),
+            terminal: None,
+        };
+        let opening_receipt = lifecycle.receipt(2, lifecycle.subject.reason, Vec::new());
+        Ok(OpenedHold {
+            lifecycle,
+            opening_receipt,
+        })
+    }
+
+    /// The exact subject payload ID votes must name.
+    pub const fn subject_id(&self) -> &TypedId {
+        &self.subject_id
+    }
+
+    /// The open generation.
+    pub const fn generation(&self) -> u64 {
+        self.subject.generation
+    }
+
+    /// The installed terminal record, if this generation is closed.
+    pub const fn terminal(&self) -> Option<&TerminalRecord> {
+        self.terminal.as_ref()
+    }
+
+    /// Applies one already signature-admitted vote projection.
+    ///
+    /// Only the latest vote per account is retained. Votes are evidence for a
+    /// later decision cut; they do not mutate main and do not release the hold.
+    pub fn apply_vote(
+        &mut self,
+        approval: &HoldApproval,
+        vote_id: TypedId,
+    ) -> Result<(), HoldError> {
+        if let Some(record) = &self.terminal {
+            return Err(HoldError::TerminalAlready {
+                existing: record.outcome,
+                requested: TerminalOutcome::Vetoed,
+            });
+        }
+        if approval.subject != self.subject_id || !valid_id(&vote_id) {
+            return Err(HoldError::SubjectMismatch);
+        }
+        if approval.generation != self.subject.generation {
+            return Err(HoldError::StaleGeneration);
+        }
+        if approval.ctx != self.subject.ctx {
+            return Err(HoldError::SubjectMismatch);
+        }
+        approval
+            .check_eligible(&self.excluded_voters)
+            .map_err(|_| HoldError::IneligibleVoter)?;
+        match approval.vote {
+            Vote::Approve | Vote::Veto => {
+                self.votes.insert(
+                    approval.account,
+                    VoteRecord {
+                        vote: approval.vote,
+                        vote_id,
+                    },
+                );
+            }
+            Vote::Withdraw => {
+                let existing = self
+                    .votes
+                    .get(&approval.account)
+                    .ok_or(HoldError::NoExistingVote)?;
+                if existing.vote != Vote::Approve {
+                    return Err(HoldError::NoExistingVote);
+                }
+                self.votes.remove(&approval.account);
+            }
+        }
+        Ok(())
+    }
+
+    /// Installs the veto outcome when a current veto exists at the decision cut.
+    pub fn decide_veto(&mut self) -> Result<HoldTransition, HoldError> {
+        if !self.votes.values().any(|record| record.vote == Vote::Veto) {
+            return Err(HoldError::NoVeto);
+        }
+        let used = self.vote_ids_for(Vote::Veto);
+        self.finish(TerminalOutcome::Vetoed, used)
+    }
+
+    /// Expires the hold if the complete decision interval is at or after the
+    /// deadline. An overlap is indeterminate and causes no mutation.
+    pub fn expire(&mut self, window: AcceptanceWindow) -> Result<HoldTransition, HoldError> {
+        if let Some(record) = &self.terminal {
+            return self.repeat_or_conflict(record.clone(), TerminalOutcome::Expired);
+        }
+        if window.lower_ms > window.upper_ms {
+            return Err(HoldError::TimeIndeterminate);
+        }
+        if window.lower_ms < self.subject.deadline_ms {
+            if window.upper_ms >= self.subject.deadline_ms {
+                return Err(HoldError::TimeIndeterminate);
+            }
+            return Err(HoldError::NotExpired);
+        }
+        self.finish(TerminalOutcome::Expired, Vec::new())
+    }
+
+    /// Cancels the proposer's own uncommitted request.
+    pub fn cancel(&mut self, account: [u8; 16]) -> Result<HoldTransition, HoldError> {
+        if account != self.proposer_account {
+            return Err(HoldError::NotCanceller);
+        }
+        self.finish(TerminalOutcome::Canceled, Vec::new())
+    }
+
+    /// Supersedes this immutable subject when the candidate changed. Votes are
+    /// deliberately not carried into any replacement subject or generation.
+    pub fn supersede(&mut self, candidate: &TypedId) -> Result<HoldTransition, HoldError> {
+        if *candidate == self.subject.candidate {
+            return Err(HoldError::NotSuperseded);
+        }
+        self.finish(TerminalOutcome::Superseded, Vec::new())
+    }
+
+    /// Installs a hard-deny safety stop. It is independent of approval quorum
+    /// and cannot be vetoed, cancelled or released afterward.
+    pub fn safety_stop(&mut self) -> Result<HoldTransition, HoldError> {
+        self.finish(TerminalOutcome::SafetyDenied, Vec::new())
+    }
+
+    /// Evaluates release authority and, only on success, queues the exact
+    /// unchanged subject for a full fresh preparation. This method cannot emit
+    /// acceptance: its successful effect is always [`TransitionEffect::ReenterPrepare`].
+    pub fn release(&mut self, input: ReleaseContext<'_>) -> Result<HoldTransition, HoldError> {
+        if let Some(record) = &self.terminal {
+            return self.repeat_or_conflict(record.clone(), TerminalOutcome::Eligible);
+        }
+        self.subject
+            .check_current(&input.candidate, self.subject.generation)
+            .map_err(|_| HoldError::SubjectMismatch)?;
+        if input.safety_denied {
+            return self.finish(TerminalOutcome::SafetyDenied, Vec::new());
+        }
+        if input.window.lower_ms > input.window.upper_ms {
+            return Err(HoldError::TimeIndeterminate);
+        }
+        if input.window.lower_ms >= self.subject.deadline_ms {
+            return self.finish(TerminalOutcome::Expired, Vec::new());
+        }
+        if input.window.upper_ms >= self.subject.deadline_ms {
+            return Err(HoldError::TimeIndeterminate);
+        }
+        if self.votes.values().any(|record| record.vote == Vote::Veto) {
+            let used = self.vote_ids_for(Vote::Veto);
+            return self.finish(TerminalOutcome::Vetoed, used);
+        }
+
+        let mut witnesses_by_id = BTreeMap::new();
+        for release_witness in input.witnesses {
+            if witnesses_by_id
+                .insert(release_witness.vote_id.clone(), release_witness.witness)
+                .is_some()
+            {
+                return Err(HoldError::VoteWitnessMismatch);
+            }
+        }
+        let mut decisions = Vec::new();
+        let mut used_votes = Vec::new();
+        for (account, record) in &self.votes {
+            if record.vote != Vote::Approve {
+                continue;
+            }
+            let Some(witness) = witnesses_by_id.get(&record.vote_id) else {
+                return Err(HoldError::VoteWitnessMismatch);
+            };
+            if witness.account != *account {
+                return Err(HoldError::VoteWitnessMismatch);
+            }
+            decisions.push(*witness);
+            used_votes.push(record.vote_id.clone());
+        }
+        if decisions.is_empty() {
+            return Err(HoldError::VoteWitnessMismatch);
+        }
+
+        for requirement in &self.requirements {
+            let decision_requirement = DecisionRequirement {
+                threshold: requirement.threshold,
+                eligible: requirement.eligible.clone(),
+                assurance: requirement.assurance,
+                purpose: DecisionPurpose::Hold,
+            };
+            evaluate_human_decisions(DecisionEvaluationInput {
+                prestate: input.prestate,
+                policy: input.policy,
+                scope: input.scope,
+                requirement: &decision_requirement,
+                involvement: input.involvement,
+                window: input.window,
+                decisions: &decisions,
+            })
+            .map_err(HoldError::Authorization)?;
+        }
+        used_votes.sort();
+        self.finish(TerminalOutcome::Eligible, used_votes)
+    }
+
+    /// Verifies the lifecycle shape of a generated receipt for this subject.
+    ///
+    /// This is binding validation, not a substitute for event/package proof.
+    /// Result 1 is always refused, result 2 is the opening shape, and terminal
+    /// results must use their exact outcome/reason pair. If this generation is
+    /// already terminal, terminal receipts must byte-for-byte equal the installed
+    /// deterministic receipt.
+    pub fn verify_receipt(&self, receipt: &PolicyReceipt) -> Result<ReceiptClass, HoldError> {
+        if receipt.ctx != self.subject.ctx
+            || receipt.request != self.subject.request
+            || receipt.candidate != self.subject.candidate
+            || receipt.policy != self.subject.policy
+        {
+            return Err(HoldError::SubjectMismatch);
+        }
+        if receipt.decision.generation != self.subject.generation {
+            return Err(HoldError::StaleGeneration);
+        }
+        if receipt.decision.hold_subject != self.subject_digest {
+            return Err(HoldError::SubjectMismatch);
+        }
+        if receipt.decision.result == 1 {
+            return Err(HoldError::DirectAcceptance);
+        }
+        let outcome = match receipt.decision.result {
+            2 if receipt.decision.reason == self.subject.reason
+                && receipt.decision.used_votes.is_empty() =>
+            {
+                return Ok(ReceiptClass::Opening);
+            }
+            3 if receipt.decision.reason == 0 => TerminalOutcome::Eligible,
+            4 if receipt.decision.reason == 9 => TerminalOutcome::Vetoed,
+            4 if receipt.decision.reason == self.subject.reason => TerminalOutcome::SafetyDenied,
+            5 if receipt.decision.reason == 11 => TerminalOutcome::Expired,
+            6 if receipt.decision.reason == 8 => TerminalOutcome::Superseded,
+            7 if receipt.decision.reason == 10 => TerminalOutcome::Canceled,
+            _ => return Err(HoldError::InvalidReceipt),
+        };
+        if let Some(record) = &self.terminal {
+            if record.receipt != *receipt || record.outcome != outcome {
+                return Err(HoldError::InvalidReceipt);
+            }
+        }
+        Ok(ReceiptClass::Terminal(outcome))
+    }
+
+    fn repeat_or_conflict(
+        &self,
+        record: TerminalRecord,
+        requested: TerminalOutcome,
+    ) -> Result<HoldTransition, HoldError> {
+        if record.outcome == requested {
+            Ok(HoldTransition {
+                outcome: record.outcome,
+                receipt: record.receipt,
+                effect: TransitionEffect::of(record.outcome),
+                duplicate: true,
+            })
+        } else {
+            Err(HoldError::TerminalAlready {
+                existing: record.outcome,
+                requested,
+            })
+        }
+    }
+
+    fn finish(
+        &mut self,
+        outcome: TerminalOutcome,
+        used_votes: Vec<TypedId>,
+    ) -> Result<HoldTransition, HoldError> {
+        if let Some(record) = &self.terminal {
+            return self.repeat_or_conflict(record.clone(), outcome);
+        }
+        let receipt = self.receipt(
+            outcome.result(),
+            outcome.reason(self.subject.reason),
+            used_votes,
+        );
+        let record = TerminalRecord {
+            outcome,
+            receipt: receipt.clone(),
+        };
+        self.terminal = Some(record);
+        Ok(HoldTransition {
+            outcome,
+            receipt,
+            effect: TransitionEffect::of(outcome),
+            duplicate: false,
+        })
+    }
+
+    fn receipt(&self, result: u64, reason: u64, used_votes: Vec<TypedId>) -> PolicyReceipt {
+        PolicyReceipt {
+            ctx: self.subject.ctx.clone(),
+            request: self.subject.request,
+            candidate: self.subject.candidate.clone(),
+            policy: self.subject.policy.clone(),
+            decision: DecisionTuple {
+                result,
+                reason,
+                generation: self.subject.generation,
+                hold_subject: self.subject_digest.clone(),
+                used_votes,
+            },
+        }
+    }
+
+    fn vote_ids_for(&self, vote: Vote) -> Vec<TypedId> {
+        let mut out: Vec<TypedId> = self
+            .votes
+            .values()
+            .filter(|record| record.vote == vote)
+            .map(|record| record.vote_id.clone())
+            .collect();
+        out.sort();
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Feature: m4-server-core, Property AT-C03/AT-14/AT-15: hold lifecycle
+    use super::*;
+    use crate::authority_event;
+    use crate::config::{Profile, ProfileSet};
+    use crate::endorsement::Role;
+    use crate::hard_authorization::{
+        AssuranceLevel, DecisionAttribution, HoldTrigger, PURPOSE_HOLD_BIT, PURPOSE_POLICY_BIT,
+        PURPOSE_REVIEW_BIT,
+    };
+    use crate::id::AuthorityDomainId;
+    use crate::identity_replay::{
+        replay_prefix, IdentityDelta, JournalEventInput, ReplayConfig, PURPOSE_LAND,
+    };
+    use crate::identity_v2::{self, PRINCIPAL_SERVICE};
+    use crate::policy::{Rule, Voter};
+    use crate::policy_receipt::Provenance;
+    use crate::rec_codec::{Ctx, HashAlg, SignedHeader};
+    use crate::wire::testenc as e;
+
+    const DOMAIN: [u8; 16] = [0xd0; 16];
+    const JLOG: [u8; 16] = [0x10; 16];
+    const ILOG: [u8; 16] = [0x1d; 16];
+    const REPO: [u8; 16] = [0x20; 16];
+    const SHA384: &[u8] = b"sha384";
+    const PROPOSER: u8 = 0xac;
+    const VOTER1: u8 = 0xb1;
+    const VOTER2: u8 = 0xb2;
+    const SERVICE: u8 = 0x51;
+
+    fn account(seed: u8) -> [u8; 16] {
+        [seed; 16]
+    }
+
+    fn key(seed: u8) -> [u8; 48] {
+        [seed; 48]
+    }
+
+    fn h(data: &[u8]) -> Vec<u8> {
+        let mut out = [0u8; 48];
+        for (index, byte) in data.iter().enumerate() {
+            let slot = index % 48;
+            out[slot] = out[slot]
+                .wrapping_add(*byte)
+                .wrapping_add((index % 251) as u8)
+                .wrapping_add(1);
+        }
+        out.to_vec()
+    }
+
+    fn digest(algorithm: &[u8], bytes: &[u8]) -> Option<Vec<u8>> {
+        (algorithm == SHA384).then(|| h(bytes))
+    }
+
+    fn key_id(_algorithm: &[u8], public: &[u8]) -> Option<[u8; 48]> {
+        if public.len() < 48 {
+            return None;
+        }
+        let mut out = [0u8; 48];
+        out.copy_from_slice(&public[..48]);
+        Some(out)
+    }
+
+    fn merkle(leaves: &[&[u8]]) -> Vec<u8> {
+        match leaves.len() {
+            0 => h(b""),
+            1 => {
+                let mut input = vec![0u8];
+                input.extend_from_slice(leaves[0]);
+                h(&input)
+            }
+            n => {
+                let mut split = 1usize;
+                while split * 2 < n {
+                    split *= 2;
+                }
+                let mut input = vec![1u8];
+                input.extend_from_slice(&merkle(&leaves[..split]));
+                input.extend_from_slice(&merkle(&leaves[split..]));
+                h(&input)
+            }
+        }
+    }
+
+    fn typed_inner(public: &[u8]) -> Vec<u8> {
+        [e::b(b"ML-DSA-87"), e::b(public)].concat()
+    }
+
+    fn typed(public: &[u8]) -> Vec<u8> {
+        e::b(&typed_inner(public))
+    }
+
+    fn nested_recovery() -> Vec<u8> {
+        [
+            e::u(1),
+            e::u(0),
+            e::u(0),
+            e::list(&[]),
+            e::b(b""),
+            e::b(b""),
+        ]
+        .concat()
+    }
+
+    fn nested_roster() -> Vec<u8> {
+        [
+            e::d(0x44),
+            e::b(b"publication-origin"),
+            e::u(0),
+            e::u(0),
+            e::u(1),
+            e::list(&[]),
+        ]
+        .concat()
+    }
+
+    fn genesis_event() -> Vec<u8> {
+        [
+            authority_event::TAG.to_vec(),
+            e::u(0),
+            e::d(0xd0),
+            e::u(0),
+            e::b(b""),
+            e::d(0x10),
+            e::d(0x1d),
+            e::b(b"pqvcs-profile-strict-v1"),
+            e::b(SHA384),
+            e::b(b"pqvcs-profile-strict-v1"),
+            e::b(b"ML-DSA-87"),
+            e::b(&[0x77; 48]),
+            e::k(0x99),
+            e::b(b"test-region"),
+            e::b(&nested_recovery()),
+            e::b(b"initial-policy"),
+            e::list(&[]),
+            e::b(b"publication-origin"),
+            e::k(0x77),
+            e::u(2),
+            e::list(&[]),
+            e::u(100),
+            e::d(0xac),
+            e::k(0x99),
+            typed(&[0x99; 48]),
+            e::u(0),
+            e::b(&nested_roster()),
+            e::u(1),
+        ]
+        .concat()
+    }
+
+    fn enroll_subject(
+        account_seed: u8,
+        lineage_seed: u8,
+        key_seed: u8,
+        purposes: u64,
+        principal: u64,
+    ) -> Vec<u8> {
+        [
+            identity_v2::TAG.to_vec(),
+            e::sh_strict(key_seed),
+            e::d(0xd0),
+            e::d(0x1d),
+            e::d(account_seed),
+            e::d(lineage_seed),
+            e::u(0),
+            e::u(1),
+            e::u(2),
+            e::u(0),
+            e::k(key_seed),
+            typed(&key(key_seed)),
+            e::u(principal),
+            e::u(purposes),
+            e::u(9_000),
+            e::b(b""),
+            e::b(b""),
+            e::list(&[]),
+            vec![0],
+        ]
+        .concat()
+    }
+
+    fn projection_prefix(event_type: u64, seq: u64, prev: &[u8]) -> Vec<u8> {
+        [
+            authority_event::TAG.to_vec(),
+            e::u(event_type),
+            e::d(0xd0),
+            e::u(seq),
+            e::b(prev),
+        ]
+        .concat()
+    }
+
+    fn identity_event(
+        seq: u64,
+        prev: &[u8],
+        subject: &[u8],
+        leaf: &[u8],
+        identity_size: u64,
+        identity_root: &[u8],
+    ) -> Vec<u8> {
+        [
+            projection_prefix(1, seq, prev),
+            e::d(0x10),
+            e::d(0x01),
+            e::k(0x0a),
+            e::b(&h(subject)),
+            e::d(0),
+            e::b(&[0u8; 48]),
+            e::b(&[0u8; 48]),
+            e::u(identity_size),
+            e::b(&h(leaf)),
+            e::u(identity_size),
+            e::b(identity_root),
+            e::b(&h(b"policy")),
+            e::b(&h(b"decision")),
+            e::b(&h(b"evidence")),
+            e::b(&h(b"objects")),
+            e::k(0x77),
+            e::u(100),
+        ]
+        .concat()
+    }
+
+    fn header_digest(payload: &[u8]) -> Vec<u8> {
+        h(&payload[..113])
+    }
+
+    struct RosterFixture {
+        events: Vec<Vec<u8>>,
+        subjects: Vec<Vec<u8>>,
+        leaves: Vec<Vec<u8>>,
+    }
+
+    fn roster_fixture() -> RosterFixture {
+        let specs = [
+            (
+                PROPOSER,
+                0x11,
+                PROPOSER,
+                PURPOSE_LAND | PURPOSE_POLICY_BIT | PURPOSE_HOLD_BIT | PURPOSE_REVIEW_BIT,
+                identity_v2::PRINCIPAL_HUMAN,
+            ),
+            (
+                VOTER1,
+                0x21,
+                VOTER1,
+                PURPOSE_POLICY_BIT | PURPOSE_HOLD_BIT | PURPOSE_REVIEW_BIT,
+                identity_v2::PRINCIPAL_HUMAN,
+            ),
+            (
+                VOTER2,
+                0x22,
+                VOTER2,
+                PURPOSE_POLICY_BIT | PURPOSE_HOLD_BIT | PURPOSE_REVIEW_BIT,
+                identity_v2::PRINCIPAL_HUMAN,
+            ),
+            (
+                SERVICE,
+                0x31,
+                SERVICE,
+                PURPOSE_POLICY_BIT | PURPOSE_HOLD_BIT | PURPOSE_REVIEW_BIT,
+                PRINCIPAL_SERVICE,
+            ),
+        ];
+        let genesis = genesis_event();
+        let mut events = vec![genesis.clone()];
+        let mut subjects = Vec::new();
+        let mut leaves = Vec::new();
+        let mut leaf_data: Vec<Vec<u8>> = Vec::new();
+        let mut identity_root = h(b"");
+        let mut previous = header_digest(&genesis);
+        for (offset, (account_seed, lineage_seed, key_seed, purposes, principal)) in
+            specs.iter().enumerate()
+        {
+            let subject = enroll_subject(
+                *account_seed,
+                *lineage_seed,
+                *key_seed,
+                *purposes,
+                *principal,
+            );
+            let leaf = vec![*key_seed; 13];
+            let seq = u64::try_from(offset).expect("small") + 1;
+            let event = identity_event(
+                seq,
+                &previous,
+                &subject,
+                &leaf,
+                u64::try_from(offset).expect("small"),
+                &identity_root,
+            );
+            previous = header_digest(&event);
+            events.push(event);
+            leaf_data.push(leaf.clone());
+            let refs: Vec<&[u8]> = leaf_data.iter().map(Vec::as_slice).collect();
+            identity_root = merkle(&refs);
+            subjects.push(subject);
+            leaves.push(leaf);
+        }
+        RosterFixture {
+            events,
+            subjects,
+            leaves,
+        }
+    }
+
+    fn prestate() -> Prestate {
+        let fixture = roster_fixture();
+        let inputs: Vec<JournalEventInput<'_>> = fixture
+            .events
+            .iter()
+            .enumerate()
+            .map(|(index, payload)| {
+                let identity_delta = if index == 0 {
+                    None
+                } else {
+                    Some(IdentityDelta {
+                        leaf: Some(&fixture.leaves[index - 1]),
+                        subject: Some(&fixture.subjects[index - 1]),
+                        approval_pin: None,
+                    })
+                };
+                JournalEventInput {
+                    payload,
+                    identity_delta,
+                    action: None,
+                }
+            })
+            .collect();
+        let enabled = ProfileSet::all();
+        let config = ReplayConfig {
+            domain: AuthorityDomainId::from_array(DOMAIN),
+            journal_log: JLOG,
+            identity_log: ILOG,
+            enabled: &enabled,
+            genesis_rootdigest: None,
+        };
+        let cut = u64::try_from(fixture.events.len()).expect("small");
+        replay_prefix(&config, &inputs, cut, &digest, &key_id).expect("valid replay")
+    }
+
+    fn voter(seed: u8) -> Voter {
+        Voter {
+            account: account(seed),
+            typed_pk: typed_inner(&vec![seed; 2592]),
+            role: 1,
+        }
+    }
+
+    fn grant(seed: u8, pattern: &[u8], effect: u64) -> Rule {
+        Rule::Grant {
+            purpose: PURPOSE_LAND,
+            account: account(seed),
+            pattern: pattern.to_vec(),
+            effect,
+        }
+    }
+
+    fn merge(pattern: &[u8], mode: u64) -> Rule {
+        Rule::Merge {
+            pattern: pattern.to_vec(),
+            mode,
+        }
+    }
+
+    fn hold(trigger: u64, pattern: &[u8], parameter: u64) -> Rule {
+        Rule::Hold {
+            trigger,
+            pattern: pattern.to_vec(),
+            parameter,
+            threshold: 1,
+            eligible: vec![account(VOTER1)],
+            assurance: 1,
+            ttl_ms: 500,
+            review_required: false,
+        }
+    }
+
+    fn policy_with_rules(epoch: u64, rules: Vec<Rule>) -> Policy {
+        Policy {
+            domain: DOMAIN,
+            repo: Some(REPO),
+            epoch,
+            previous: vec![0x77; 48],
+            proposer_account: account(PROPOSER),
+            proposer_key: key(PROPOSER),
+            update_threshold: 2,
+            voters: vec![voter(VOTER1), voter(VOTER2)],
+            e5_human: 4,
+            e5_agent: 4,
+            wait_enabled: false,
+            max_requests: 1,
+            request_lifetime_ms: 1_000,
+            rules,
+        }
+    }
+
+    fn scope(epoch: u64) -> PolicyScope {
+        PolicyScope {
+            domain: DOMAIN,
+            repo: Some(REPO),
+            epoch,
+        }
+    }
+
+    fn window() -> AcceptanceWindow {
+        AcceptanceWindow {
+            lower_ms: 10,
+            upper_ms: 20,
+        }
+    }
+
+    fn id(seed: u8) -> TypedId {
+        TypedId {
+            alg: HashAlg::Sha384,
+            digest: vec![seed; 48],
+        }
+    }
+
+    fn ctx() -> Ctx {
+        Ctx {
+            domain: DOMAIN,
+            journal: JLOG,
+            repo: Some(REPO),
+            target_log: REPO,
+            policy_epoch: 3,
+        }
+    }
+
+    fn subject() -> HoldSubject {
+        HoldSubject {
+            ctx: ctx(),
+            request: account(0xee),
+            candidate: id(0xc1),
+            main: id(0xa0),
+            result_tree: id(0xa1),
+            policy: id(0x77),
+            generation: 7,
+            reason: 2,
+            deadline_ms: 500,
+            evidence: vec![id(0xe1)],
+        }
+    }
+
+    fn requirement() -> HoldRequirement {
+        HoldRequirement {
+            rule_index: 2,
+            trigger: HoldTrigger::ProtectedPath,
+            threshold: 1,
+            eligible: vec![account(VOTER1)],
+            assurance: AssuranceLevel::Cooperative,
+            ttl_ms: 500,
+            review_required: false,
+            matched_paths: vec![b"src/protected".to_vec()],
+        }
+    }
+
+    fn open() -> OpenedHold {
+        let subject = subject();
+        let subject_id = id(0x5b);
+        HoldLifecycle::open(OpenHoldInput {
+            subject,
+            subject_id: subject_id.clone(),
+            subject_digest: subject_id.digest.clone(),
+            requirements: vec![requirement()],
+            excluded_voters: vec![account(PROPOSER)],
+            proposer_account: account(PROPOSER),
+            provenance: Provenance::Generated,
+        })
+        .expect("valid open")
+    }
+
+    fn header(seed: u8) -> SignedHeader {
+        SignedHeader {
+            profile: Profile::Strict,
+            algorithm: b"ML-DSA-87".to_vec(),
+            key_ids: vec![key(seed)],
+            profile_offset: 0,
+        }
+    }
+
+    fn approval(seed: u8, vote: Vote) -> HoldApproval {
+        let opened = open();
+        HoldApproval {
+            header: header(seed),
+            ctx: ctx(),
+            subject: opened.lifecycle.subject_id().clone(),
+            generation: 7,
+            account: account(seed),
+            vote,
+        }
+    }
+
+    fn policy() -> Policy {
+        policy_with_rules(
+            3,
+            vec![
+                grant(PROPOSER, b"src/**", 1),
+                merge(b"**", 1),
+                hold(2, b"src/**", 0),
+            ],
+        )
+    }
+
+    fn involvement() -> Involvement {
+        Involvement {
+            proposer_account: account(PROPOSER),
+            author_account: account(PROPOSER),
+            delegator_account: None,
+        }
+    }
+
+    fn release_input<'a>(
+        prestate: &'a Prestate,
+        policy: &'a Policy,
+        witnesses: &'a [ReleaseVoteWitness],
+    ) -> ReleaseContext<'a> {
+        ReleaseContext {
+            prestate,
+            policy,
+            scope: scope(3),
+            involvement: involvement(),
+            window: window(),
+            candidate: id(0xc1),
+            witnesses,
+            safety_denied: false,
+        }
+    }
+
+    fn witness_pair(seed: u8, vote_id: &TypedId) -> ReleaseVoteWitness {
+        ReleaseVoteWitness {
+            vote_id: vote_id.clone(),
+            witness: DecisionWitness {
+                account: account(seed),
+                key: key(seed),
+                role: Role::OriginalSubject,
+                attribution: DecisionAttribution::Human,
+            },
+        }
+    }
+
+    #[test]
+    fn positive_open_emits_generated_held_receipt() {
+        let opened = open();
+        assert_eq!(opened.opening_receipt.decision.result, 2);
+        assert_eq!(opened.opening_receipt.decision.reason, 2);
+        assert_eq!(opened.opening_receipt.decision.generation, 7);
+        assert!(opened.opening_receipt.decision.used_votes.is_empty());
+        assert!(opened.lifecycle.terminal().is_none());
+    }
+
+    #[test]
+    fn positive_valid_approval_release_reenters_prepare_never_accepts() {
+        let prestate = prestate();
+        let policy = policy();
+        let mut lifecycle = open().lifecycle;
+        let vote = approval(VOTER1, Vote::Approve);
+        let vote_id = id(0x71);
+        lifecycle.apply_vote(&vote, vote_id.clone()).expect("vote");
+        let witnesses = vec![witness_pair(VOTER1, &vote_id)];
+        let transition = lifecycle
+            .release(release_input(&prestate, &policy, &witnesses))
+            .expect("release authorized");
+        assert_eq!(transition.outcome, TerminalOutcome::Eligible);
+        assert_eq!(transition.effect, TransitionEffect::ReenterPrepare);
+        assert_eq!(transition.receipt.decision.result, 3);
+        assert_ne!(transition.receipt.decision.result, 1);
+        assert_eq!(transition.receipt.decision.used_votes, vec![vote_id]);
+        assert_eq!(
+            lifecycle.verify_receipt(&transition.receipt),
+            Ok(ReceiptClass::Terminal(TerminalOutcome::Eligible))
+        );
+    }
+
+    #[test]
+    fn one_terminal_per_generation_duplicate_noops_conflict_refuses() {
+        let mut lifecycle = open().lifecycle;
+        let first = lifecycle.cancel(account(PROPOSER)).expect("cancel");
+        let again = lifecycle
+            .cancel(account(PROPOSER))
+            .expect("exact duplicate");
+        assert!(again.duplicate);
+        assert_eq!(again.receipt, first.receipt);
+        assert_eq!(
+            lifecycle.supersede(&id(0xc2)),
+            Err(HoldError::TerminalAlready {
+                existing: TerminalOutcome::Canceled,
+                requested: TerminalOutcome::Superseded,
+            })
+        );
+    }
+
+    #[test]
+    fn exact_subject_and_generation_binding_reject_substituted_vote() {
+        let mut lifecycle = open().lifecycle;
+        let mut wrong_subject = approval(VOTER1, Vote::Approve);
+        wrong_subject.subject = id(0x99);
+        assert_eq!(
+            lifecycle.apply_vote(&wrong_subject, id(0x71)),
+            Err(HoldError::SubjectMismatch)
+        );
+        let mut wrong_generation = approval(VOTER1, Vote::Approve);
+        wrong_generation.generation = 8;
+        assert_eq!(
+            lifecycle.apply_vote(&wrong_generation, id(0x71)),
+            Err(HoldError::StaleGeneration)
+        );
+        let mut wrong_ctx = approval(VOTER1, Vote::Approve);
+        wrong_ctx.ctx.policy_epoch = 4;
+        assert_eq!(
+            lifecycle.apply_vote(&wrong_ctx, id(0x71)),
+            Err(HoldError::SubjectMismatch)
+        );
+    }
+
+    #[test]
+    fn subject_author_or_proposer_cannot_approve_own_release() {
+        let mut lifecycle = open().lifecycle;
+        assert_eq!(
+            lifecycle.apply_vote(&approval(PROPOSER, Vote::Approve), id(0x71)),
+            Err(HoldError::IneligibleVoter)
+        );
+    }
+
+    #[test]
+    fn latest_vote_controls_withdraw_and_veto_terminal() {
+        let mut lifecycle = open().lifecycle;
+        lifecycle
+            .apply_vote(&approval(VOTER1, Vote::Approve), id(0x71))
+            .expect("approve");
+        lifecycle
+            .apply_vote(&approval(VOTER1, Vote::Withdraw), id(0x72))
+            .expect("withdraw replaces approve");
+        assert_eq!(
+            lifecycle.apply_vote(&approval(VOTER1, Vote::Withdraw), id(0x73)),
+            Err(HoldError::NoExistingVote)
+        );
+        lifecycle
+            .apply_vote(&approval(VOTER1, Vote::Veto), id(0x74))
+            .expect("veto");
+        let transition = lifecycle.decide_veto().expect("veto outcome");
+        assert_eq!(transition.outcome, TerminalOutcome::Vetoed);
+        assert_eq!(transition.effect, TransitionEffect::Reject);
+        assert_eq!(transition.receipt.decision.result, 4);
+        assert_eq!(transition.receipt.decision.reason, 9);
+    }
+
+    #[test]
+    fn candidate_change_supersedes_and_old_votes_cannot_be_reused() {
+        let prestate = prestate();
+        let policy = policy();
+        let mut lifecycle = open().lifecycle;
+        let vote = approval(VOTER1, Vote::Approve);
+        lifecycle.apply_vote(&vote, id(0x71)).expect("vote");
+        let transition = lifecycle.supersede(&id(0xc2)).expect("supersede");
+        assert_eq!(transition.outcome, TerminalOutcome::Superseded);
+        assert_eq!(transition.receipt.decision.reason, 8);
+        let witnesses = vec![witness_pair(VOTER1, &id(0x71))];
+        assert!(matches!(
+            lifecycle.release(release_input(&prestate, &policy, &witnesses)),
+            Err(HoldError::TerminalAlready { .. })
+        ));
+    }
+
+    #[test]
+    fn expiry_is_terminal_and_never_accepts_even_with_valid_vote() {
+        let prestate = prestate();
+        let policy = policy();
+        let mut lifecycle = open().lifecycle;
+        let vote = approval(VOTER1, Vote::Approve);
+        let vote_id = id(0x71);
+        lifecycle.apply_vote(&vote, vote_id.clone()).expect("vote");
+        let witnesses = [witness_pair(VOTER1, &vote_id)];
+        let mut input = release_input(&prestate, &policy, &witnesses);
+        input.window = AcceptanceWindow {
+            lower_ms: 500,
+            upper_ms: 510,
+        };
+        let transition = lifecycle.release(input).expect("expiry decision");
+        assert_eq!(transition.outcome, TerminalOutcome::Expired);
+        assert_eq!(transition.effect, TransitionEffect::Reject);
+        assert_eq!(transition.receipt.decision.result, 5);
+        assert_eq!(transition.receipt.decision.reason, 11);
+    }
+
+    #[test]
+    fn uncertain_expiry_boundary_causes_no_mutation() {
+        let mut lifecycle = open().lifecycle;
+        let before = lifecycle.clone();
+        assert_eq!(
+            lifecycle.expire(AcceptanceWindow {
+                lower_ms: 499,
+                upper_ms: 500,
+            }),
+            Err(HoldError::TimeIndeterminate)
+        );
+        assert_eq!(lifecycle, before);
+        assert_eq!(
+            lifecycle.expire(AcceptanceWindow {
+                lower_ms: 10,
+                upper_ms: 20,
+            }),
+            Err(HoldError::NotExpired)
+        );
+    }
+
+    #[test]
+    fn safety_stop_is_non_vetoable_even_with_valid_approval() {
+        let prestate = prestate();
+        let policy = policy();
+        let mut lifecycle = open().lifecycle;
+        let vote = approval(VOTER1, Vote::Approve);
+        let vote_id = id(0x71);
+        lifecycle.apply_vote(&vote, vote_id.clone()).expect("vote");
+        let witnesses = vec![witness_pair(VOTER1, &vote_id)];
+        let mut input = release_input(&prestate, &policy, &witnesses);
+        input.safety_denied = true;
+        let transition = lifecycle.release(input).expect("safety stop");
+        assert_eq!(transition.outcome, TerminalOutcome::SafetyDenied);
+        assert_eq!(transition.effect, TransitionEffect::Reject);
+        assert_eq!(transition.receipt.decision.result, 4);
+        assert_eq!(transition.receipt.decision.reason, 2);
+        assert!(transition.receipt.decision.used_votes.is_empty());
+        assert!(matches!(
+            lifecycle.cancel(account(PROPOSER)),
+            Err(HoldError::TerminalAlready { .. })
+        ));
+    }
+
+    #[test]
+    fn hard_authorization_rejects_service_or_missing_vote_evidence() {
+        let prestate = prestate();
+        let policy = policy();
+        let mut lifecycle = open().lifecycle;
+        let vote = approval(VOTER1, Vote::Approve);
+        let vote_id = id(0x71);
+        lifecycle.apply_vote(&vote, vote_id.clone()).expect("vote");
+        assert_eq!(
+            lifecycle.release(release_input(&prestate, &policy, &[])),
+            Err(HoldError::VoteWitnessMismatch)
+        );
+        let service_vote = approval(SERVICE, Vote::Approve);
+        let service_vote_id = id(0x81);
+        lifecycle
+            .apply_vote(&service_vote, service_vote_id.clone())
+            .expect("service-shaped vote is exact but not authoritative");
+        let bad = witness_pair(SERVICE, &service_vote_id);
+        let witnesses = vec![witness_pair(VOTER1, &vote_id), bad];
+        assert!(matches!(
+            lifecycle.release(release_input(&prestate, &policy, &witnesses)),
+            Err(HoldError::Authorization(_))
+        ));
+    }
+
+    #[test]
+    fn receipt_mutants_direct_accept_wrong_digest_and_wrong_reason_fail() {
+        let mut lifecycle = open().lifecycle;
+        let transition = lifecycle.cancel(account(PROPOSER)).expect("cancel");
+        assert_eq!(
+            lifecycle.verify_receipt(&transition.receipt),
+            Ok(ReceiptClass::Terminal(TerminalOutcome::Canceled))
+        );
+
+        let mut direct = transition.receipt.clone();
+        direct.decision.result = 1;
+        direct.decision.reason = 0;
+        assert_eq!(
+            lifecycle.verify_receipt(&direct),
+            Err(HoldError::DirectAcceptance)
+        );
+
+        let mut wrong_digest = transition.receipt.clone();
+        wrong_digest.decision.hold_subject = vec![0x99; 48];
+        assert_eq!(
+            lifecycle.verify_receipt(&wrong_digest),
+            Err(HoldError::SubjectMismatch)
+        );
+
+        let mut wrong_reason = transition.receipt.clone();
+        wrong_reason.decision.reason = 11;
+        assert_eq!(
+            lifecycle.verify_receipt(&wrong_reason),
+            Err(HoldError::InvalidReceipt)
+        );
+
+        let mut wrong_generation = transition.receipt.clone();
+        wrong_generation.decision.generation = 8;
+        assert_eq!(
+            lifecycle.verify_receipt(&wrong_generation),
+            Err(HoldError::StaleGeneration)
+        );
+    }
+
+    #[test]
+    fn client_supplied_subject_and_digest_substitution_refuse_open() {
+        let subject = subject();
+        let subject_id = id(0x5b);
+        let mut input = OpenHoldInput {
+            subject,
+            subject_id: subject_id.clone(),
+            subject_digest: subject_id.digest.clone(),
+            requirements: vec![requirement()],
+            excluded_voters: vec![account(PROPOSER)],
+            proposer_account: account(PROPOSER),
+            provenance: Provenance::ClientSupplied,
+        };
+        assert_eq!(
+            HoldLifecycle::open(input.clone()).map(|_| ()),
+            Err(HoldError::ClientSupplied)
+        );
+        input.provenance = Provenance::Generated;
+        input.subject_digest = vec![0x99; 48];
+        assert_eq!(
+            HoldLifecycle::open(input).map(|_| ()),
+            Err(HoldError::InvalidOpenBinding)
+        );
+    }
+}
