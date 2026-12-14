@@ -36,13 +36,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use crate::approval_basis::{
+    evaluate_approval_basis, ApprovalBasisErrorKind, ApprovalBasisInput, ApprovalBasisReport,
+    AssuranceEvidence, DecisionBasis,
+};
+pub use crate::approval_basis::{ApprovalAssurance, AssuranceLevel};
 use crate::endorsement::Role;
 use crate::error::ErrorClass;
 use crate::identity_replay::{KeyIdDerivation, Prestate, ReplayedKey, PURPOSE_LAND};
 use crate::identity_v2::PRINCIPAL_HUMAN;
 use crate::metadata_admission::valid_path;
 use crate::policy::{Policy, Rule};
-use crate::rec_codec::{Reader, RecordErrorKind};
+use crate::rec_codec::{Reader, RecordErrorKind, TypedId};
 
 /// Purpose bit for review decisions.
 pub const PURPOSE_REVIEW_BIT: u64 = 4;
@@ -98,6 +103,12 @@ pub enum AuthorizationErrorKind {
     RequirementMismatch,
     /// Fewer distinct eligible accounts approved than the signed threshold.
     InsufficientApprovals,
+    /// A decision is not bound to the exact decision subject presented for
+    /// evaluation.
+    DecisionBindingMismatch,
+    /// Assurance evidence is malformed, conflicts or is not bound to the exact
+    /// decision, subject, key role and policy epoch.
+    InvalidAssuranceEvidence,
     /// The evidence cannot establish the assurance required by policy.
     InsufficientAssurance,
 }
@@ -124,6 +135,8 @@ impl AuthorizationErrorKind {
             Self::WrongDecisionRole => "ERR_AUTHZ_WRONG_DECISION_ROLE",
             Self::RequirementMismatch => "ERR_AUTHZ_REQUIREMENT_MISMATCH",
             Self::InsufficientApprovals => "ERR_AUTHZ_INSUFFICIENT_APPROVALS",
+            Self::DecisionBindingMismatch => "ERR_AUTHZ_DECISION_BINDING",
+            Self::InvalidAssuranceEvidence => "ERR_AUTHZ_INVALID_ASSURANCE_EVIDENCE",
             Self::InsufficientAssurance => "ERR_AUTHZ_INSUFFICIENT_ASSURANCE",
         }
     }
@@ -144,6 +157,8 @@ impl AuthorizationErrorKind {
             | Self::WrongDecisionRole
             | Self::RequirementMismatch
             | Self::InsufficientApprovals
+            | Self::DecisionBindingMismatch
+            | Self::InvalidAssuranceEvidence
             | Self::InsufficientAssurance => ErrorClass::Authorization,
             Self::DefaultDeny
             | Self::HardDeny
@@ -640,36 +655,6 @@ impl HoldTrigger {
     }
 }
 
-/// Human-decision assurance required by policy.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum AssuranceLevel {
-    /// Cooperative same-user device attribution.
-    Cooperative,
-    /// Structurally independent eligible accounts; not proof of human presence.
-    IndependentAccount,
-    /// Isolated human approval. Ordinary signatures cannot establish this.
-    IsolatedHuman,
-}
-
-impl AssuranceLevel {
-    const fn as_u64(self) -> u64 {
-        match self {
-            Self::Cooperative => 1,
-            Self::IndependentAccount => 2,
-            Self::IsolatedHuman => 3,
-        }
-    }
-
-    const fn from_u64(value: u64) -> Option<Self> {
-        Some(match value {
-            1 => Self::Cooperative,
-            2 => Self::IndependentAccount,
-            3 => Self::IsolatedHuman,
-            _ => return None,
-        })
-    }
-}
-
 /// One hold rule that fired against the actual delta.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HoldRequirement {
@@ -919,7 +904,7 @@ pub enum DecisionAttribution {
 /// The signature itself, exact subject bytes, generation and event scope must
 /// already have been verified. This type carries only the facts needed for the
 /// authority decision.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct DecisionWitness {
     /// Account asserted by the verified decision.
     pub account: [u8; 16],
@@ -929,6 +914,10 @@ pub struct DecisionWitness {
     pub role: Role,
     /// Verified authorship/delegation ancestry.
     pub attribution: DecisionAttribution,
+    /// Typed ID of the exact signed approval/decision payload.
+    pub decision_id: TypedId,
+    /// Typed ID of the exact decision subject.
+    pub subject_id: TypedId,
 }
 
 /// Decision purpose.
@@ -996,7 +985,7 @@ impl Involvement {
 }
 
 /// Input for evaluating affirmative human decisions.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct DecisionEvaluationInput<'a> {
     /// Exact replayed journal/roster pre-state.
     pub prestate: &'a Prestate,
@@ -1010,19 +999,15 @@ pub struct DecisionEvaluationInput<'a> {
     pub involvement: Involvement,
     /// Acceptance interval.
     pub window: AcceptanceWindow,
+    /// Typed ID of the exact subject all decisions must approve.
+    pub subject_id: TypedId,
     /// Signature-verified affirmative decisions.
     pub decisions: &'a [DecisionWitness],
-}
-
-/// Assurance actually established by the decision evidence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum ApprovalAssurance {
-    /// One or more same-user-capable device keys signed. This is not verified
-    /// independent human presence, even when accounts are distinct.
-    CooperativeDeviceAttribution,
-    /// Distinct eligible accounts, none proposer/author/relevant delegator,
-    /// signed. This is still not isolated-human presence.
-    IndependentAccount,
+    /// Exact authenticated assurance-evidence closure for these decisions.
+    /// Ordinary signatures need no entry here; entries are required only for
+    /// isolated-device evidence. Branch-B independent-account assurance uses
+    /// the already authority-filtered distinct-account facts.
+    pub assurance_evidence: &'a [AssuranceEvidence],
 }
 
 /// A successful human-decision evaluation.
@@ -1037,18 +1022,42 @@ pub struct DecisionOutcome {
     pub approval_assurance: ApprovalAssurance,
 }
 
+/// Detailed human-decision evaluation. Unlike [`DecisionOutcome`], this form
+/// remains available when the assurance floor is unmet, so callers can report
+/// the lower supported outcome distinctly from authorization.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecisionEvaluation {
+    /// Numerical quorum and eligibility outcome.
+    pub outcome: DecisionOutcome,
+    /// Evidence-bound assurance basis and satisfaction.
+    pub basis: ApprovalBasisReport,
+}
+
 fn usize_as_u64(len: usize) -> u64 {
     u64::try_from(len).unwrap_or(u64::MAX)
 }
 
-fn evaluate_decision_set(
-    prestate: &Prestate,
-    requirement: &DecisionRequirement,
+struct DecisionSetInput<'a> {
+    prestate: &'a Prestate,
+    requirement: &'a DecisionRequirement,
     involvement: Involvement,
     window: AcceptanceWindow,
-    decisions: &[DecisionWitness],
-    pinned_keys: Option<&BTreeMap<[u8; 16], BTreeSet<[u8; 48]>>>,
-) -> Result<DecisionOutcome, AuthorizationError> {
+    policy_epoch: u64,
+    subject_id: &'a TypedId,
+    decisions: &'a [DecisionWitness],
+    assurance_evidence: &'a [AssuranceEvidence],
+    pinned_keys: Option<&'a BTreeMap<[u8; 16], BTreeSet<[u8; 48]>>>,
+}
+
+fn evaluate_decision_set(
+    input: DecisionSetInput<'_>,
+) -> Result<DecisionEvaluation, AuthorizationError> {
+    let prestate = input.prestate;
+    let requirement = input.requirement;
+    let involvement = input.involvement;
+    let window = input.window;
+    let decisions = input.decisions;
+    let pinned_keys = input.pinned_keys;
     let mut eligible_set = BTreeSet::new();
     for account in &requirement.eligible {
         eligible_set.insert(*account);
@@ -1114,20 +1123,45 @@ fn evaluate_decision_set(
             0,
         ));
     }
-    let approval_assurance = match requirement.assurance {
-        AssuranceLevel::Cooperative => ApprovalAssurance::CooperativeDeviceAttribution,
-        AssuranceLevel::IndependentAccount => ApprovalAssurance::IndependentAccount,
-        AssuranceLevel::IsolatedHuman => {
-            return Err(AuthorizationError::new(
-                AuthorizationErrorKind::InsufficientAssurance,
-                0,
-            ));
-        }
-    };
-    Ok(DecisionOutcome {
-        eligible_accounts: eligible_set.into_iter().collect(),
-        counted_accounts: counted.into_iter().collect(),
-        approval_assurance,
+    let decision_basis: Vec<DecisionBasis> = decisions
+        .iter()
+        .map(|decision| DecisionBasis {
+            account: decision.account,
+            key: decision.key,
+            key_role: decision.role,
+            decision_id: decision.decision_id.clone(),
+            subject_id: decision.subject_id.clone(),
+        })
+        .collect();
+    let basis = evaluate_approval_basis(ApprovalBasisInput {
+        subject_id: input.subject_id,
+        policy_epoch: input.policy_epoch,
+        threshold: requirement.threshold,
+        required: requirement.assurance,
+        decisions: decision_basis.as_slice(),
+        evidence: input.assurance_evidence,
+    })
+    .map_err(|error| {
+        let kind = match error.kind {
+            ApprovalBasisErrorKind::DecisionBindingMismatch => {
+                AuthorizationErrorKind::DecisionBindingMismatch
+            }
+            ApprovalBasisErrorKind::InvalidInput
+            | ApprovalBasisErrorKind::MalformedEvidence
+            | ApprovalBasisErrorKind::EvidenceBindingMismatch => {
+                AuthorizationErrorKind::InvalidAssuranceEvidence
+            }
+        };
+        AuthorizationError::new(kind, error.position)
+    })?;
+    let approval_assurance = basis.established;
+    Ok(DecisionEvaluation {
+        outcome: DecisionOutcome {
+            eligible_accounts: eligible_set.into_iter().collect(),
+            counted_accounts: counted.into_iter().collect(),
+            approval_assurance,
+        },
+        basis,
     })
 }
 
@@ -1154,9 +1188,9 @@ fn requirement_in_policy(policy: &Policy, requirement: &DecisionRequirement) -> 
 /// Evaluates affirmative decisions against a requirement that must be present
 /// verbatim in the signed prior policy. Policy-update quorum uses
 /// [`authorize_policy_update`], whose committee derivation is separate.
-pub fn evaluate_human_decisions(
+pub fn evaluate_human_decision_basis(
     input: DecisionEvaluationInput<'_>,
-) -> Result<DecisionOutcome, AuthorizationError> {
+) -> Result<DecisionEvaluation, AuthorizationError> {
     input.window.validate()?;
     check_policy_scope(input.policy, input.scope)?;
     check_supported_policy(input.policy)?;
@@ -1166,18 +1200,37 @@ pub fn evaluate_human_decisions(
             0,
         ));
     }
-    evaluate_decision_set(
-        input.prestate,
-        input.requirement,
-        input.involvement,
-        input.window,
-        input.decisions,
-        None,
-    )
+    evaluate_decision_set(DecisionSetInput {
+        prestate: input.prestate,
+        requirement: input.requirement,
+        involvement: input.involvement,
+        window: input.window,
+        policy_epoch: input.scope.epoch,
+        subject_id: &input.subject_id,
+        decisions: input.decisions,
+        assurance_evidence: input.assurance_evidence,
+        pinned_keys: None,
+    })
+}
+
+/// Evaluates affirmative decisions and refuses when the signed assurance floor
+/// is unmet. Use [`evaluate_human_decision_basis`] when the caller needs the
+/// lower supported outcome for a policy receipt, CLI or JSON report.
+pub fn evaluate_human_decisions(
+    input: DecisionEvaluationInput<'_>,
+) -> Result<DecisionOutcome, AuthorizationError> {
+    let evaluation = evaluate_human_decision_basis(input)?;
+    if !evaluation.basis.satisfaction.is_satisfied() {
+        return Err(AuthorizationError::new(
+            AuthorizationErrorKind::InsufficientAssurance,
+            0,
+        ));
+    }
+    Ok(evaluation.outcome)
 }
 
 /// Input for authorizing a policy successor.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct PolicyUpdateInput<'a> {
     /// Exact replayed journal/roster pre-state.
     pub prestate: &'a Prestate,
@@ -1192,6 +1245,8 @@ pub struct PolicyUpdateInput<'a> {
     pub prior_policy_digest: &'a [u8],
     /// Acceptance interval.
     pub window: AcceptanceWindow,
+    /// Typed ID of the exact candidate policy subject being approved.
+    pub subject_id: TypedId,
     /// Signature-verified affirmative policy decisions.
     pub decisions: &'a [DecisionWitness],
 }
@@ -1271,19 +1326,23 @@ pub fn authorize_policy_update<K: KeyIdDerivation + ?Sized>(
         author_account: proposer,
         delegator_account: None,
     };
-    evaluate_decision_set(
-        input.prestate,
-        &requirement,
+    let evaluation = evaluate_decision_set(DecisionSetInput {
+        prestate: input.prestate,
+        requirement: &requirement,
         involvement,
-        input.window,
-        input.decisions,
-        Some(&pinned),
-    )
+        window: input.window,
+        policy_epoch: input.scope.epoch,
+        subject_id: &input.subject_id,
+        decisions: input.decisions,
+        assurance_evidence: &[],
+        pinned_keys: Some(&pinned),
+    })?;
+    Ok(evaluation.outcome)
 }
 
 #[cfg(test)]
 mod tests {
-    // Feature: m4-server-core, Property AT-14/AT-15/AT-16: hard authorization
+    // Feature: m4-server-core, Property AT-14/AT-15/AT-16/AT-A-HUM: hard authorization
     use super::*;
     use crate::authority_event;
     use crate::config::ProfileSet;
@@ -1730,12 +1789,21 @@ mod tests {
         }
     }
 
+    fn typed_id(seed: u8) -> TypedId {
+        TypedId {
+            alg: crate::rec_codec::HashAlg::Sha384,
+            digest: vec![seed; 48],
+        }
+    }
+
     fn witness_role(seed: u8, role: Role) -> DecisionWitness {
         DecisionWitness {
             account: account(seed),
             key: key(seed),
             role,
             attribution: DecisionAttribution::Human,
+            decision_id: typed_id(seed),
+            subject_id: typed_id(0x90),
         }
     }
 
@@ -1974,6 +2042,7 @@ mod tests {
             candidate,
             prior_policy_digest: &[0x88; 48],
             window: window(),
+            subject_id: typed_id(0x90),
             decisions,
         }
     }
@@ -2252,7 +2321,9 @@ mod tests {
                 delegator_account: None,
             },
             window: window(),
+            subject_id: typed_id(0x90),
             decisions,
+            assurance_evidence: &[],
         }
     }
 
@@ -2334,17 +2405,65 @@ mod tests {
     }
 
     #[test]
-    fn independent_account_is_reported_without_claiming_human_presence() {
+    fn branch_b_distinct_accounts_report_independent_account_not_human_presence() {
         let prestate = prestate();
         let requirement = hold_requirement(2, AssuranceLevel::IndependentAccount);
         let policy = decision_policy(&requirement);
         let decisions = vec![witness(VOTER1), witness(VOTER2)];
         let outcome =
             evaluate_human_decisions(decision_input(&prestate, &policy, &requirement, &decisions))
-                .expect("independent-account quorum");
+                .expect("branch-B independent-account quorum");
         assert_eq!(
             outcome.approval_assurance,
             ApprovalAssurance::IndependentAccount
+        );
+    }
+
+    #[test]
+    fn one_account_never_overrides_the_independent_account_floor() {
+        let prestate = prestate();
+        let requirement = hold_requirement(1, AssuranceLevel::IndependentAccount);
+        let policy = decision_policy(&requirement);
+        let decisions = vec![witness(VOTER1)];
+        let evaluation = evaluate_human_decision_basis(decision_input(
+            &prestate,
+            &policy,
+            &requirement,
+            &decisions,
+        ))
+        .expect("ordinary signature still produces a lower report");
+        assert_eq!(
+            evaluation.outcome.approval_assurance,
+            ApprovalAssurance::CooperativeDeviceAttribution
+        );
+        assert!(!evaluation.basis.satisfaction.is_satisfied());
+        assert_eq!(
+            error_kind(evaluate_human_decisions(decision_input(
+                &prestate,
+                &policy,
+                &requirement,
+                &decisions,
+            ))),
+            (AuthorizationErrorKind::InsufficientAssurance, 0)
+        );
+    }
+
+    #[test]
+    fn decision_subject_must_match_the_exact_evaluated_subject() {
+        let prestate = prestate();
+        let requirement = hold_requirement(1, AssuranceLevel::Cooperative);
+        let policy = decision_policy(&requirement);
+        let mut decision = witness(VOTER1);
+        decision.subject_id = typed_id(0x99);
+        let decisions = vec![decision];
+        assert_eq!(
+            error_kind(evaluate_human_decisions(decision_input(
+                &prestate,
+                &policy,
+                &requirement,
+                &decisions,
+            ))),
+            (AuthorizationErrorKind::DecisionBindingMismatch, 0)
         );
     }
 
@@ -2354,6 +2473,18 @@ mod tests {
         let requirement = hold_requirement(2, AssuranceLevel::IsolatedHuman);
         let policy = decision_policy(&requirement);
         let decisions = vec![witness(VOTER1), witness(VOTER2)];
+        let evaluation = evaluate_human_decision_basis(decision_input(
+            &prestate,
+            &policy,
+            &requirement,
+            &decisions,
+        ))
+        .expect("distinct accounts still produce a lower report");
+        assert_eq!(
+            evaluation.outcome.approval_assurance,
+            ApprovalAssurance::IndependentAccount
+        );
+        assert!(!evaluation.basis.satisfaction.is_satisfied());
         assert_eq!(
             error_kind(evaluate_human_decisions(decision_input(
                 &prestate,

@@ -21,7 +21,7 @@ fn at08_positive_dimensions_are_orthogonal_and_do_not_imply_each_other() {
         .with_time_interval_ms(interval)
         .with_signed_time_tier(TimeTierDeclaration::OperatorBoundedTime)
         .with_operator_bounded_time_verified(true)
-        .with_approval_assurance(ApprovalAssurance::Quorum)
+        .with_approval_assurance(ApprovalAssurance::CooperativeDeviceAttribution)
         .with_legacy_unbound(LegacyUnbound::NotLegacy)
         .with_redaction_status(RedactionStatus::NotRedacted)
         .evaluate()
@@ -41,7 +41,10 @@ fn at08_positive_dimensions_are_orthogonal_and_do_not_imply_each_other() {
     assert_eq!(status.freshness, FreshnessStatus::Fresh);
     assert_eq!(status.time_interval_ms, Some(interval));
     assert_eq!(status.time_tier, TimeTier::OperatorBoundedTime);
-    assert_eq!(status.approval_assurance, ApprovalAssurance::Quorum);
+    assert_eq!(
+        status.approval_assurance,
+        ApprovalAssurance::CooperativeDeviceAttribution
+    );
     assert_eq!(status.legacy_unbound, LegacyUnbound::NotLegacy);
     assert_eq!(status.redaction_status, RedactionStatus::NotRedacted);
     assert!(status.flags.is_empty());
@@ -59,7 +62,7 @@ fn at08_positive_failed_integrity_does_not_rewrite_order_authorization_or_witnes
             seen: 4,
         })
         .with_strict_witness(StrictWitnessStatus::Missing)
-        .with_approval_assurance(ApprovalAssurance::SingleApproval)
+        .with_approval_assurance(ApprovalAssurance::IndependentAccount)
         .evaluate()
         .expect("orthogonal failure status");
 
@@ -74,7 +77,10 @@ fn at08_positive_failed_integrity_does_not_rewrite_order_authorization_or_witnes
         }
     );
     assert_eq!(status.strict_witness, StrictWitnessStatus::Missing);
-    assert_eq!(status.approval_assurance, ApprovalAssurance::SingleApproval);
+    assert_eq!(
+        status.approval_assurance,
+        ApprovalAssurance::IndependentAccount
+    );
     assert!(!status.core_checks_passed());
 }
 

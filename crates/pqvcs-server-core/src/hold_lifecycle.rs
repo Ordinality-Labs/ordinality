@@ -17,8 +17,11 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use crate::approval_basis::{
+    ApprovalAssurance, AssuranceEvidence, AssuranceLevel, AssuranceSatisfaction,
+};
 use crate::hard_authorization::{
-    evaluate_human_decisions, AcceptanceWindow, AuthorizationError, DecisionEvaluationInput,
+    evaluate_human_decision_basis, AcceptanceWindow, AuthorizationError, DecisionEvaluationInput,
     DecisionPurpose, DecisionRequirement, DecisionWitness, HoldRequirement, Involvement,
     PolicyScope,
 };
@@ -132,6 +135,16 @@ pub enum HoldError {
     VoteWitnessMismatch,
     /// Signed human authority failed at the exact replayed pre-state.
     Authorization(AuthorizationError),
+    /// The assurance floor of a stronger protected policy is unmet. The hold
+    /// remains pending; expiry, not downgrade or solo override, ends it.
+    InsufficientAssurance {
+        /// Assurance required by signed policy.
+        required: AssuranceLevel,
+        /// Strongest lower assurance established by the valid approval quorum.
+        established: ApprovalAssurance,
+        /// Distinct counted accounts below the required assurance level.
+        accounts_below_required: Vec<[u8; 16]>,
+    },
     /// A policy receipt is malformed for the lifecycle transition it claims.
     InvalidReceipt,
 }
@@ -155,6 +168,7 @@ impl HoldError {
             Self::NotSuperseded => "ERR_HOLD_NOT_SUPERSEDED",
             Self::VoteWitnessMismatch => "ERR_HOLD_VOTE_WITNESS_MISMATCH",
             Self::Authorization(_) => "ERR_HOLD_AUTHORIZATION",
+            Self::InsufficientAssurance { .. } => "ERR_HOLD_INSUFFICIENT_ASSURANCE",
             Self::InvalidReceipt => "ERR_HOLD_INVALID_RECEIPT",
         }
     }
@@ -222,6 +236,9 @@ pub struct TerminalRecord {
     pub outcome: TerminalOutcome,
     /// Exact generated policy receipt for the transition.
     pub receipt: PolicyReceipt,
+    /// Evidence-bound assurance reported for an affirmative release, when one
+    /// was evaluated. This metadata is orthogonal to the receipt result.
+    pub approval_assurance: Option<ApprovalAssurance>,
 }
 
 /// Output of one terminal transition.
@@ -233,6 +250,9 @@ pub struct HoldTransition {
     pub receipt: PolicyReceipt,
     /// Attempt effect. This type intentionally has no accept variant.
     pub effect: TransitionEffect,
+    /// Evidence-bound assurance reported for an affirmative release. It is
+    /// absent for veto, expiry, supersession, cancellation and safety denial.
+    pub approval_assurance: Option<ApprovalAssurance>,
     /// Whether this was byte-identical redelivery of an already installed outcome.
     pub duplicate: bool,
 }
@@ -268,6 +288,9 @@ pub struct ReleaseContext<'a> {
     pub candidate: TypedId,
     /// Signature-verified witnesses for current approve votes.
     pub witnesses: &'a [ReleaseVoteWitness],
+    /// Exact authenticated assurance-evidence closure for those decisions.
+    /// No entry is needed for ordinary cooperative device signatures.
+    pub assurance_evidence: &'a [AssuranceEvidence],
     /// Whether the fresh hard-authorization re-evaluation found a hard deny.
     /// A hard deny is a non-vetoable safety stop.
     pub safety_denied: bool,
@@ -293,6 +316,23 @@ pub struct HoldLifecycle {
     proposer_account: [u8; 16],
     votes: BTreeMap<[u8; 16], VoteRecord>,
     terminal: Option<TerminalRecord>,
+}
+
+fn assurance_rank(value: ApprovalAssurance) -> u8 {
+    match value {
+        ApprovalAssurance::CooperativeDeviceAttribution => 1,
+        ApprovalAssurance::IndependentAccount => 2,
+        ApprovalAssurance::IsolatedDeviceApproval => 3,
+        ApprovalAssurance::NotRequired | ApprovalAssurance::None | ApprovalAssurance::Unknown => 0,
+    }
+}
+
+fn stronger_assurance(left: ApprovalAssurance, right: ApprovalAssurance) -> ApprovalAssurance {
+    if assurance_rank(left) >= assurance_rank(right) {
+        left
+    } else {
+        right
+    }
 }
 
 fn trigger_reason(trigger: crate::hard_authorization::HoldTrigger) -> u64 {
@@ -496,7 +536,10 @@ impl HoldLifecycle {
         let mut witnesses_by_id = BTreeMap::new();
         for release_witness in input.witnesses {
             if witnesses_by_id
-                .insert(release_witness.vote_id.clone(), release_witness.witness)
+                .insert(
+                    release_witness.vote_id.clone(),
+                    release_witness.witness.clone(),
+                )
                 .is_some()
             {
                 return Err(HoldError::VoteWitnessMismatch);
@@ -514,13 +557,14 @@ impl HoldLifecycle {
             if witness.account != *account {
                 return Err(HoldError::VoteWitnessMismatch);
             }
-            decisions.push(*witness);
+            decisions.push(witness.clone());
             used_votes.push(record.vote_id.clone());
         }
         if decisions.is_empty() {
             return Err(HoldError::VoteWitnessMismatch);
         }
 
+        let mut release_assurance = None;
         for requirement in &self.requirements {
             let decision_requirement = DecisionRequirement {
                 threshold: requirement.threshold,
@@ -528,19 +572,37 @@ impl HoldLifecycle {
                 assurance: requirement.assurance,
                 purpose: DecisionPurpose::Hold,
             };
-            evaluate_human_decisions(DecisionEvaluationInput {
+            let evaluation = evaluate_human_decision_basis(DecisionEvaluationInput {
                 prestate: input.prestate,
                 policy: input.policy,
                 scope: input.scope,
                 requirement: &decision_requirement,
                 involvement: input.involvement,
                 window: input.window,
+                subject_id: self.subject_id.clone(),
                 decisions: &decisions,
+                assurance_evidence: input.assurance_evidence,
             })
             .map_err(HoldError::Authorization)?;
+            if let AssuranceSatisfaction::MissingEvidence {
+                required,
+                established,
+                accounts_below_required,
+            } = evaluation.basis.satisfaction
+            {
+                return Err(HoldError::InsufficientAssurance {
+                    required,
+                    established,
+                    accounts_below_required,
+                });
+            }
+            release_assurance = Some(match release_assurance {
+                Some(current) => stronger_assurance(current, evaluation.outcome.approval_assurance),
+                None => evaluation.outcome.approval_assurance,
+            });
         }
         used_votes.sort();
-        self.finish(TerminalOutcome::Eligible, used_votes)
+        self.finish_with_assurance(TerminalOutcome::Eligible, used_votes, release_assurance)
     }
 
     /// Verifies the lifecycle shape of a generated receipt for this subject.
@@ -599,6 +661,7 @@ impl HoldLifecycle {
                 outcome: record.outcome,
                 receipt: record.receipt,
                 effect: TransitionEffect::of(record.outcome),
+                approval_assurance: record.approval_assurance,
                 duplicate: true,
             })
         } else {
@@ -614,6 +677,15 @@ impl HoldLifecycle {
         outcome: TerminalOutcome,
         used_votes: Vec<TypedId>,
     ) -> Result<HoldTransition, HoldError> {
+        self.finish_with_assurance(outcome, used_votes, None)
+    }
+
+    fn finish_with_assurance(
+        &mut self,
+        outcome: TerminalOutcome,
+        used_votes: Vec<TypedId>,
+        approval_assurance: Option<ApprovalAssurance>,
+    ) -> Result<HoldTransition, HoldError> {
         if let Some(record) = &self.terminal {
             return self.repeat_or_conflict(record.clone(), outcome);
         }
@@ -625,12 +697,14 @@ impl HoldLifecycle {
         let record = TerminalRecord {
             outcome,
             receipt: receipt.clone(),
+            approval_assurance,
         };
         self.terminal = Some(record);
         Ok(HoldTransition {
             outcome,
             receipt,
             effect: TransitionEffect::of(outcome),
+            approval_assurance,
             duplicate: false,
         })
     }
@@ -665,7 +739,7 @@ impl HoldLifecycle {
 
 #[cfg(test)]
 mod tests {
-    // Feature: m4-server-core, Property AT-C03/AT-14/AT-15: hold lifecycle
+    // Feature: m4-server-core, Property AT-C03/AT-14/AT-15/AT-A-HUM: hold lifecycle
     use super::*;
     use crate::authority_event;
     use crate::config::{Profile, ProfileSet};
@@ -1029,14 +1103,14 @@ mod tests {
         }
     }
 
-    fn hold(trigger: u64, pattern: &[u8], parameter: u64) -> Rule {
+    fn hold_with_assurance(trigger: u64, pattern: &[u8], parameter: u64, assurance: u64) -> Rule {
         Rule::Hold {
             trigger,
             pattern: pattern.to_vec(),
             parameter,
             threshold: 1,
             eligible: vec![account(VOTER1)],
-            assurance: 1,
+            assurance,
             ttl_ms: 500,
             review_required: false,
         }
@@ -1121,14 +1195,31 @@ mod tests {
         }
     }
 
+    fn requirement_with_assurance(assurance: AssuranceLevel) -> HoldRequirement {
+        let mut requirement = requirement();
+        requirement.assurance = assurance;
+        requirement
+    }
+
+    fn independent_pair_requirement() -> HoldRequirement {
+        let mut requirement = requirement_with_assurance(AssuranceLevel::IndependentAccount);
+        requirement.threshold = 2;
+        requirement.eligible = vec![account(VOTER1), account(VOTER2)];
+        requirement
+    }
+
     fn open() -> OpenedHold {
+        open_with_requirement(requirement())
+    }
+
+    fn open_with_requirement(requirement: HoldRequirement) -> OpenedHold {
         let subject = subject();
         let subject_id = id(0x5b);
         HoldLifecycle::open(OpenHoldInput {
             subject,
             subject_id: subject_id.clone(),
             subject_digest: subject_id.digest.clone(),
-            requirements: vec![requirement()],
+            requirements: vec![requirement],
             excluded_voters: vec![account(PROPOSER)],
             proposer_account: account(PROPOSER),
             provenance: Provenance::Generated,
@@ -1158,13 +1249,35 @@ mod tests {
     }
 
     fn policy() -> Policy {
+        policy_with_assurance(1)
+    }
+
+    fn policy_with_assurance(assurance: u64) -> Policy {
         policy_with_rules(
             3,
             vec![
                 grant(PROPOSER, b"src/**", 1),
                 merge(b"**", 1),
-                hold(2, b"src/**", 0),
+                hold_with_assurance(2, b"src/**", 0, assurance),
             ],
+        )
+    }
+
+    fn independent_pair_policy() -> Policy {
+        let mut hold = hold_with_assurance(2, b"src/**", 0, 2);
+        let Rule::Hold {
+            threshold,
+            eligible,
+            ..
+        } = &mut hold
+        else {
+            panic!("hold rule");
+        };
+        *threshold = 2;
+        *eligible = vec![account(VOTER1), account(VOTER2)];
+        policy_with_rules(
+            3,
+            vec![grant(PROPOSER, b"src/**", 1), merge(b"**", 1), hold],
         )
     }
 
@@ -1189,6 +1302,7 @@ mod tests {
             window: window(),
             candidate: id(0xc1),
             witnesses,
+            assurance_evidence: &[],
             safety_denied: false,
         }
     }
@@ -1201,6 +1315,8 @@ mod tests {
                 key: key(seed),
                 role: Role::OriginalSubject,
                 attribution: DecisionAttribution::Human,
+                decision_id: vote_id.clone(),
+                subject_id: id(0x5b),
             },
         }
     }
@@ -1232,6 +1348,10 @@ mod tests {
         assert_eq!(transition.receipt.decision.result, 3);
         assert_ne!(transition.receipt.decision.result, 1);
         assert_eq!(transition.receipt.decision.used_votes, vec![vote_id]);
+        assert_eq!(
+            transition.approval_assurance,
+            Some(ApprovalAssurance::CooperativeDeviceAttribution)
+        );
         assert_eq!(
             lifecycle.verify_receipt(&transition.receipt),
             Ok(ReceiptClass::Terminal(TerminalOutcome::Eligible))
@@ -1347,6 +1467,144 @@ mod tests {
         assert_eq!(transition.effect, TransitionEffect::Reject);
         assert_eq!(transition.receipt.decision.result, 5);
         assert_eq!(transition.receipt.decision.reason, 11);
+    }
+
+    #[test]
+    fn at_a_hum_stronger_policy_holds_without_downgrade_and_rejects_at_expiry() {
+        let prestate = prestate();
+        let policy = policy_with_assurance(2);
+        let mut lifecycle = open_with_requirement(requirement_with_assurance(
+            AssuranceLevel::IndependentAccount,
+        ))
+        .lifecycle;
+        let vote = approval(VOTER1, Vote::Approve);
+        let vote_id = id(0x71);
+        lifecycle.apply_vote(&vote, vote_id.clone()).expect("vote");
+        let witnesses = vec![witness_pair(VOTER1, &vote_id)];
+        let before = lifecycle.clone();
+        let error = lifecycle
+            .release(release_input(&prestate, &policy, &witnesses))
+            .expect_err("ordinary signatures cannot satisfy independent assurance");
+        assert_eq!(
+            error,
+            HoldError::InsufficientAssurance {
+                required: AssuranceLevel::IndependentAccount,
+                established: ApprovalAssurance::CooperativeDeviceAttribution,
+                accounts_below_required: vec![account(VOTER1)],
+            }
+        );
+        assert_eq!(lifecycle, before);
+        assert!(lifecycle.terminal().is_none());
+
+        let mut input = release_input(&prestate, &policy, &witnesses);
+        input.window = AcceptanceWindow {
+            lower_ms: 500,
+            upper_ms: 510,
+        };
+        let transition = lifecycle.release(input).expect("expiry rejection");
+        assert_eq!(transition.outcome, TerminalOutcome::Expired);
+        assert_eq!(transition.effect, TransitionEffect::Reject);
+        assert_eq!(transition.receipt.decision.result, 5);
+        assert_eq!(transition.receipt.decision.reason, 11);
+    }
+
+    #[test]
+    fn at_a_hum_branch_b_second_account_releases_without_claiming_human_presence() {
+        let prestate = prestate();
+        let policy = independent_pair_policy();
+        let mut lifecycle = open_with_requirement(independent_pair_requirement()).lifecycle;
+        let vote1 = approval(VOTER1, Vote::Approve);
+        let vote1_id = id(0x71);
+        let vote2 = approval(VOTER2, Vote::Approve);
+        let vote2_id = id(0x72);
+        lifecycle
+            .apply_vote(&vote1, vote1_id.clone())
+            .expect("vote one");
+        lifecycle
+            .apply_vote(&vote2, vote2_id.clone())
+            .expect("vote two");
+        let witnesses = vec![
+            witness_pair(VOTER1, &vote1_id),
+            witness_pair(VOTER2, &vote2_id),
+        ];
+        let transition = lifecycle
+            .release(release_input(&prestate, &policy, &witnesses))
+            .expect("distinct eligible accounts satisfy branch-B independent-account assurance");
+        assert_eq!(transition.outcome, TerminalOutcome::Eligible);
+        assert_eq!(
+            transition.approval_assurance,
+            Some(ApprovalAssurance::IndependentAccount)
+        );
+    }
+
+    #[test]
+    fn at_a_hum_isolated_release_requires_provisioning_and_trusted_confirmation() {
+        let prestate = prestate();
+        let policy = policy_with_assurance(3);
+        let mut lifecycle =
+            open_with_requirement(requirement_with_assurance(AssuranceLevel::IsolatedHuman))
+                .lifecycle;
+        let vote = approval(VOTER1, Vote::Approve);
+        let vote_id = id(0x71);
+        lifecycle.apply_vote(&vote, vote_id.clone()).expect("vote");
+        let witnesses = vec![witness_pair(VOTER1, &vote_id)];
+        let witness = &witnesses[0].witness;
+        let binding = crate::approval_basis::EvidenceBinding {
+            decision_id: witness.decision_id.clone(),
+            subject_id: witness.subject_id.clone(),
+            account: witness.account,
+            key: witness.key,
+            key_role: witness.role,
+            policy_epoch: 3,
+        };
+        let mut wrong_epoch = binding.clone();
+        wrong_epoch.policy_epoch = 4;
+        let wrong_evidence = vec![
+            AssuranceEvidence::IsolatedKeyProvisioning {
+                evidence_id: id(0xe3),
+                binding: wrong_epoch.clone(),
+            },
+            AssuranceEvidence::TrustedConfirmation {
+                evidence_id: id(0xe4),
+                binding: wrong_epoch,
+            },
+        ];
+        let before = lifecycle.clone();
+        let mut input = release_input(&prestate, &policy, &witnesses);
+        input.assurance_evidence = &wrong_evidence;
+        let error = lifecycle
+            .release(input)
+            .expect_err("wrong epoch evidence must not strengthen the vote");
+        assert_eq!(lifecycle, before);
+        let HoldError::Authorization(error) = error else {
+            panic!("wrong epoch evidence must be an authorization refusal");
+        };
+        assert_eq!(
+            error.kind(),
+            crate::hard_authorization::AuthorizationErrorKind::InvalidAssuranceEvidence
+        );
+        assert_eq!(error.position(), 0);
+
+        let evidence = vec![
+            AssuranceEvidence::IsolatedKeyProvisioning {
+                evidence_id: id(0xe3),
+                binding: binding.clone(),
+            },
+            AssuranceEvidence::TrustedConfirmation {
+                evidence_id: id(0xe4),
+                binding,
+            },
+        ];
+        let mut input = release_input(&prestate, &policy, &witnesses);
+        input.assurance_evidence = &evidence;
+        let transition = lifecycle
+            .release(input)
+            .expect("paired isolated evidence satisfies isolated-human policy");
+        assert_eq!(transition.outcome, TerminalOutcome::Eligible);
+        assert_eq!(
+            transition.approval_assurance,
+            Some(ApprovalAssurance::IsolatedDeviceApproval)
+        );
     }
 
     #[test]
