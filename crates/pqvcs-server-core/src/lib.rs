@@ -63,6 +63,7 @@ pub mod locator;
 pub mod logkeycert_v2;
 pub mod machine;
 pub mod metadata_admission;
+pub mod monitor_state;
 pub mod policy;
 pub mod policy_receipt;
 pub mod projected_carrier;
