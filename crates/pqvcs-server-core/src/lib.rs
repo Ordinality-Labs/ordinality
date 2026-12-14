@@ -96,6 +96,7 @@ pub mod seams;
 pub mod sign;
 pub mod signer_roster;
 pub mod storage;
+pub mod strict_cert_fixtures;
 pub mod strict_hss_l1;
 pub mod strict_witness;
 pub mod time;
@@ -162,6 +163,15 @@ pub use storage::{
     BoundedStorageFs, FenceToken, PublishMode, PublishReceipt, StorageBounds, StorageFs,
     StoragePath, DEFAULT_MAX_OBJECT_BYTES, MAX_STORAGE_PATH_BYTES, MAX_STORAGE_SEGMENTS,
     MAX_STORAGE_SEGMENT_BYTES,
+};
+pub use strict_cert_fixtures::{
+    decode_certificate_fixture, decode_vector, primary_certificate_fixture,
+    replay_certificate_fixture, strict_package_bytes, verify_strict_certificate_package,
+    DecodedStrictHssVector, StrictCertFixtureError, StrictCertFixtureProvenance,
+    StrictCertificateFixture, StrictHssQOracle, StrictHssVector, VerifiedStrictCertificate,
+    CERTIFICATE_PAYLOAD_LEN, FINAL_Q, FIRST_Q, PACKAGE_INDEX_OFFSET, PACKAGE_LEN,
+    PACKAGE_ROOT_ALGORITHM_OFFSET, PACKAGE_SIGNATURE_OFFSET, STRICT_CERT_FIXTURE_PROVENANCE,
+    VECTOR_Q0, VECTOR_Q32767, VECTOR_REPLAY_Q0,
 };
 pub use strict_hss_l1::{
     verify_hss_l1, verify_hss_l1_decoded, HssL1Error, HssL1ErrorKind, HssL1PublicKey,
