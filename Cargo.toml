@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/pqvcs-kernel", "crates/pqvcs-bench", "crates/pqvcs-sign", "crates/pqvcs-cli", "crates/pqvcs-keystore"]
+members = ["crates/pqvcs-kernel", "crates/pqvcs-bench", "crates/pqvcs-sign", "crates/pqvcs-cli", "crates/pqvcs-keystore", "crates/pqvcs-build-firewall"]
 
 [workspace.package]
 version = "0.1.0"

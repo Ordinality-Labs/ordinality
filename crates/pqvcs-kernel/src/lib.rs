@@ -21,6 +21,11 @@
 #![deny(unsafe_code)]
 #![warn(missing_docs, missing_debug_implementations)]
 
+#[cfg(all(not(debug_assertions), feature = "test-utils"))]
+compile_error!(
+    "pqvcs-kernel feature `test-utils` is test-only and must not be enabled in release builds"
+);
+
 pub mod artifact;
 pub mod chunk;
 pub mod clock;

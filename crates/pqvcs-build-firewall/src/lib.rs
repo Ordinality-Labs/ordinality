@@ -1,0 +1,31 @@
+//! `pqvcs-build-firewall`: executable M4 build-boundary checks.
+//!
+//! The crate reads the workspace manifest, the resolved `cargo metadata`
+//! normal/build dependency graph and the workspace sources. It is read-only:
+//! violations are reported as typed values and never by changing the checkout.
+
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::panic,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
+#![forbid(unsafe_code)]
+#![warn(missing_docs, missing_debug_implementations)]
+
+pub mod capability;
+mod error;
+mod firewall;
+mod json;
+mod metadata;
+
+pub use error::FirewallError;
+pub use firewall::{
+    analyze_workspace_inputs, check_workspace, AnalysisReport, BoundaryRule, SourceFile, Violation,
+};

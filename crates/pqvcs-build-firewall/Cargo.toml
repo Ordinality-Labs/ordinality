@@ -1,0 +1,9 @@
+[package]
+name = "pqvcs-build-firewall"
+description = "M4 build firewall: trust-boundary, crypto-provider, release-profile and capability-refusal checks"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror.workspace = true

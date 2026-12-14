@@ -1,0 +1,1226 @@
+//! Build-firewall policy evaluation.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::metadata::{parse_metadata, Metadata, Package, KIND_BUILD, KIND_NORMAL};
+use crate::FirewallError;
+
+const TRUST_CRATES: [&str; 3] = ["pqvcs-kernel", "pqvcs-keystore", "pqvcs-sign"];
+const TEST_DOUBLE_FEATURES: [&str; 6] = [
+    "test-utils",
+    "test-hooks",
+    "test-signer",
+    "simfs",
+    "sim-signer",
+    "server-sim",
+];
+const TEST_DOUBLES: [&str; 3] = ["TestRootSigner", "SimFs", "SimSigner"];
+
+/// Which boundary rule rejected a dependency.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoundaryRule {
+    /// Kernel, key-store or signing on-ramp purity.
+    TrustCrate,
+    /// The forward-looking sans-I/O server-core boundary.
+    ServerCore,
+    /// The authoritative server write path, where database engines, HTTP/3 and gRPC are barred.
+    AuthoritativePath,
+}
+
+/// One typed build-firewall violation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Violation {
+    /// A boundary crate reaches a forbidden dependency.
+    ForbiddenDependency {
+        /// Rule that applies.
+        rule: BoundaryRule,
+        /// Workspace crate whose normal/build graph was traversed.
+        dependent: String,
+        /// Forbidden resolved dependency.
+        dependency: String,
+        /// Forbidden dependency class.
+        category: &'static str,
+    },
+    /// A workspace dependency requirement is not an exact `=` pin.
+    NonExactWorkspacePin {
+        /// Dependency name.
+        dependency: String,
+        /// Requirement as written.
+        requirement: String,
+        /// One-based line in the root manifest.
+        line: usize,
+    },
+    /// A package manifest dependency requirement is not an exact `=` pin.
+    NonExactDependencyPin {
+        /// Workspace package containing the dependency.
+        package: String,
+        /// Dependency name.
+        dependency: String,
+        /// Resolved requirement string.
+        requirement: String,
+    },
+    /// The approved AWS-LC provider is missing.
+    MissingCryptoProvider {
+        /// Provider package name.
+        package: &'static str,
+        /// Required exact version.
+        expected: &'static str,
+    },
+    /// The approved AWS-LC provider has the wrong version.
+    CryptoProviderVersion {
+        /// Provider package name.
+        package: &'static str,
+        /// Required exact version.
+        expected: &'static str,
+        /// Resolved version.
+        actual: String,
+    },
+    /// More than one version of an AWS-LC provider resolved.
+    DuplicateCryptoProvider {
+        /// Provider package name.
+        package: &'static str,
+        /// Sorted resolved versions.
+        versions: Vec<String>,
+    },
+    /// A secondary cryptography implementation is reachable from production code.
+    SecondaryCrypto {
+        /// Workspace crate whose graph reaches it.
+        dependent: String,
+        /// Secondary crypto crate.
+        dependency: String,
+    },
+    /// `pqvcs-server-sim` is reachable through a production normal/build edge.
+    ServerSimInProduction {
+        /// Workspace crate whose graph reaches the simulator.
+        dependent: String,
+    },
+    /// A test-double feature is reachable from a production default/build edge.
+    TestDoubleFeatureInRelease {
+        /// Package with the offending activation.
+        package: String,
+        /// Test-double feature.
+        feature: String,
+        /// Where it was activated.
+        evidence: String,
+    },
+    /// A test-double type or use is not guarded out of release code.
+    UngatedTestDouble {
+        /// Workspace package containing the source.
+        package: String,
+        /// Test-double type.
+        double: &'static str,
+        /// Source path.
+        path: PathBuf,
+        /// One-based line number.
+        line: usize,
+    },
+    /// A test-double feature lacks its release compile-time refusal.
+    MissingReleaseRefusal {
+        /// Workspace package containing the feature or simulator.
+        package: String,
+        /// Test-double feature or crate.
+        double: String,
+    },
+    /// `pqvcs-server-core` does not forbid unsafe at a crate root.
+    ServerCoreUnsafe {
+        /// Crate-root source path missing `#![forbid(unsafe_code)]`.
+        path: PathBuf,
+    },
+    /// A required trust-boundary crate is absent from the workspace.
+    MissingBoundaryCrate {
+        /// Missing crate name.
+        package: &'static str,
+    },
+}
+
+impl Violation {
+    /// Stable machine-readable class for CLI output and tests.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::ForbiddenDependency { rule, .. } => match rule {
+                BoundaryRule::TrustCrate => "ERR_TRUST_BOUNDARY",
+                BoundaryRule::ServerCore => "ERR_SERVER_CORE_BOUNDARY",
+                BoundaryRule::AuthoritativePath => "ERR_AUTHORITATIVE_PATH",
+            },
+            Self::NonExactWorkspacePin { .. } | Self::NonExactDependencyPin { .. } => {
+                "ERR_NON_EXACT_PIN"
+            }
+            Self::MissingCryptoProvider { .. }
+            | Self::CryptoProviderVersion { .. }
+            | Self::DuplicateCryptoProvider { .. } => "ERR_CRYPTO_PROVIDER",
+            Self::SecondaryCrypto { .. } => "ERR_SECONDARY_CRYPTO",
+            Self::ServerSimInProduction { .. } => "ERR_SERVER_SIM_IN_PRODUCTION",
+            Self::TestDoubleFeatureInRelease { .. }
+            | Self::UngatedTestDouble { .. }
+            | Self::MissingReleaseRefusal { .. } => "ERR_TEST_DOUBLE_IN_RELEASE",
+            Self::ServerCoreUnsafe { .. } => "ERR_UNSAFE_NOT_FORBIDDEN",
+            Self::MissingBoundaryCrate { .. } => "ERR_BOUNDARY_CRATE_MISSING",
+        }
+    }
+}
+
+impl fmt::Display for Violation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+/// One source file supplied to the pure analyzer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceFile {
+    /// Absolute path used in cargo metadata.
+    pub path: PathBuf,
+    /// UTF-8 source text.
+    pub text: String,
+}
+
+/// A complete firewall evaluation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnalysisReport {
+    /// Deterministically ordered violations; empty means clean.
+    pub violations: Vec<Violation>,
+    /// Number of workspace crates inspected.
+    pub workspace_crates: usize,
+    /// Number of resolved packages in cargo metadata.
+    pub resolved_packages: usize,
+}
+
+/// Evaluates a workspace manifest, cargo-metadata JSON and source files.
+pub fn analyze_workspace_inputs(
+    workspace_toml: &str,
+    metadata_json: &str,
+    sources: &[SourceFile],
+) -> Result<AnalysisReport, FirewallError> {
+    let metadata = parse_metadata(metadata_json)?;
+    Ok(analyze_metadata(workspace_toml, &metadata, sources))
+}
+
+/// Reads and evaluates the workspace at `root` without modifying it.
+pub fn check_workspace(root: &Path) -> Result<AnalysisReport, FirewallError> {
+    let root = root.canonicalize().map_err(|source| FirewallError::Io {
+        path: root.display().to_string(),
+        source,
+    })?;
+    let manifest_path = root.join("Cargo.toml");
+    let workspace_toml = read_string(&manifest_path)?;
+    let output = Command::new("cargo")
+        .args([
+            "metadata",
+            "--format-version",
+            "1",
+            "--locked",
+            "--all-features",
+        ])
+        .current_dir(&root)
+        .output()
+        .map_err(|source| FirewallError::Io {
+            path: "cargo metadata".to_owned(),
+            source,
+        })?;
+    if !output.status.success() {
+        return Err(FirewallError::CargoMetadata {
+            status: output.status.to_string(),
+            stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        });
+    }
+    let metadata_json =
+        String::from_utf8(output.stdout).map_err(|_| FirewallError::MetadataUtf8)?;
+    let sources = load_sources(&root)?;
+    analyze_workspace_inputs(&workspace_toml, &metadata_json, &sources)
+}
+
+fn read_string(path: &Path) -> Result<String, FirewallError> {
+    fs::read_to_string(path).map_err(|source| FirewallError::Io {
+        path: path.display().to_string(),
+        source,
+    })
+}
+
+fn load_sources(root: &Path) -> Result<Vec<SourceFile>, FirewallError> {
+    let mut files = Vec::new();
+    collect_rs_files(&root.join("crates"), &mut files)?;
+    files.sort();
+    let mut sources = Vec::new();
+    for path in files {
+        sources.push(SourceFile {
+            text: read_string(&path)?,
+            path,
+        });
+    }
+    Ok(sources)
+}
+
+fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), FirewallError> {
+    let entries = fs::read_dir(dir).map_err(|source| FirewallError::Io {
+        path: dir.display().to_string(),
+        source,
+    })?;
+    for entry in entries {
+        let entry = entry.map_err(|source| FirewallError::Io {
+            path: dir.display().to_string(),
+            source,
+        })?;
+        let path = entry.path();
+        let file_type = entry.file_type().map_err(|source| FirewallError::Io {
+            path: path.display().to_string(),
+            source,
+        })?;
+        if file_type.is_dir() {
+            collect_rs_files(&path, out)?;
+        } else if file_type.is_file() && path.extension() == Some(std::ffi::OsStr::new("rs")) {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn analyze_metadata(
+    workspace_toml: &str,
+    metadata: &Metadata,
+    sources: &[SourceFile],
+) -> AnalysisReport {
+    let mut violations = Vec::new();
+    violations.extend(check_workspace_pins(workspace_toml));
+    violations.extend(check_dependency_pins(metadata));
+    violations.extend(check_crypto_provider(metadata));
+    violations.extend(check_trust_boundaries(metadata));
+    violations.extend(check_server_core(metadata, sources));
+    violations.extend(check_server_sim(metadata, sources));
+    violations.extend(check_test_doubles(metadata, sources));
+    AnalysisReport {
+        violations,
+        workspace_crates: metadata.workspace_members.len(),
+        resolved_packages: metadata.nodes.len(),
+    }
+}
+
+fn workspace_packages(metadata: &Metadata) -> Vec<&Package> {
+    metadata
+        .workspace_members
+        .iter()
+        .filter_map(|id| metadata.packages.get(id))
+        .collect()
+}
+
+fn workspace_package<'a>(metadata: &'a Metadata, name: &str) -> Option<&'a Package> {
+    workspace_packages(metadata)
+        .into_iter()
+        .find(|package| package.name == name)
+}
+
+fn forbidden_trust_category(name: &str) -> Option<&'static str> {
+    match name {
+        "tokio" | "async-std" | "smol" | "hyper" | "reqwest" | "axum" | "tonic" | "h3"
+        | "quinn" => Some("networking/async runtime"),
+        "serde" | "serde_json" | "serde_core" => Some("general serialization"),
+        "rusqlite" | "sqlx" | "sled" | "rocksdb" | "redb" | "diesel" | "libsqlite3-sys"
+        | "postgres" => Some("database"),
+        _ => None,
+    }
+}
+
+fn forbidden_server_core_category(name: &str) -> Option<&'static str> {
+    if name.starts_with("tokio") {
+        return Some("Tokio/async runtime");
+    }
+    match name {
+        "hyper" | "hyper-util" | "reqwest" | "axum" | "tonic" | "h3" | "quinn" | "rustls"
+        | "async-std" | "smol" => Some("network"),
+        "rusqlite" | "sqlx" | "sled" | "rocksdb" | "redb" | "diesel" | "libsqlite3-sys"
+        | "postgres" => Some("database"),
+        "rustix" | "cap-std" | "fs-err" | "tempfile" | "async-fs" | "tokio-fs" => {
+            Some("filesystem")
+        }
+        _ => None,
+    }
+}
+
+fn is_database_or_rpc(name: &str) -> bool {
+    matches!(
+        name,
+        "rusqlite"
+            | "sqlx"
+            | "sled"
+            | "rocksdb"
+            | "redb"
+            | "diesel"
+            | "libsqlite3-sys"
+            | "postgres"
+            | "h3"
+            | "quinn"
+            | "tonic"
+    )
+}
+
+fn is_secondary_crypto(name: &str) -> bool {
+    name.starts_with("pqcrypto")
+        || name.starts_with("libcrux")
+        || matches!(
+            name,
+            "ring"
+                | "openssl"
+                | "openssl-sys"
+                | "ed25519-dalek"
+                | "sha2"
+                | "sha3"
+                | "blake3"
+                | "chacha20poly1305"
+                | "aes-gcm"
+                | "rsa"
+                | "p256"
+                | "p384"
+                | "p521"
+                | "k256"
+                | "ecdsa"
+                | "ml-dsa"
+                | "slh-dsa"
+                | "ml-kem"
+                | "fips203"
+                | "fips204"
+                | "fips205"
+                | "sodiumoxide"
+                | "libsodium-sys"
+                | "boring"
+                | "boring-sys"
+                | "wolfssl"
+                | "mbedtls"
+                | "botan"
+                | "botan-sys"
+                | "curve25519-dalek"
+                | "x25519-dalek"
+                | "ed25519"
+                | "dilithium"
+                | "crystals-dilithium"
+        )
+}
+
+fn reachable_normal_build(metadata: &Metadata, root: &str) -> BTreeSet<String> {
+    let mut seen = BTreeSet::from([root.to_owned()]);
+    let mut stack = vec![root.to_owned()];
+    while let Some(id) = stack.pop() {
+        if let Some(node) = metadata.nodes.get(&id) {
+            for dep in &node.deps {
+                if dep.kinds & (KIND_NORMAL | KIND_BUILD) != 0 && seen.insert(dep.pkg.clone()) {
+                    stack.push(dep.pkg.clone());
+                }
+            }
+        }
+    }
+    seen
+}
+
+fn reachable_names(metadata: &Metadata, root: &Package) -> BTreeMap<String, String> {
+    reachable_normal_build(metadata, &root.id)
+        .into_iter()
+        .filter_map(|id| {
+            metadata
+                .packages
+                .get(&id)
+                .map(|package| (package.name.clone(), id))
+        })
+        .collect()
+}
+
+fn check_trust_boundaries(metadata: &Metadata) -> Vec<Violation> {
+    let mut out = Vec::new();
+    for trust in TRUST_CRATES {
+        let Some(root) = workspace_package(metadata, trust) else {
+            out.push(Violation::MissingBoundaryCrate { package: trust });
+            continue;
+        };
+        for (name, _) in reachable_names(metadata, root) {
+            if let Some(category) = forbidden_trust_category(&name) {
+                out.push(Violation::ForbiddenDependency {
+                    rule: BoundaryRule::TrustCrate,
+                    dependent: trust.to_owned(),
+                    dependency: name,
+                    category,
+                });
+            }
+        }
+    }
+    out
+}
+
+fn check_crypto_provider(metadata: &Metadata) -> Vec<Violation> {
+    let mut out = Vec::new();
+    for (package, expected) in [("aws-lc-rs", "1.19.0"), ("aws-lc-sys", "0.47.0")] {
+        let versions: BTreeSet<&str> = metadata
+            .nodes
+            .keys()
+            .filter_map(|id| metadata.packages.get(id))
+            .filter(|p| p.name == package)
+            .map(|p| p.version.as_str())
+            .collect();
+        if versions.is_empty() {
+            out.push(Violation::MissingCryptoProvider { package, expected });
+        } else if versions.len() > 1 {
+            out.push(Violation::DuplicateCryptoProvider {
+                package,
+                versions: versions.iter().map(|v| (*v).to_owned()).collect(),
+            });
+        } else if let Some(actual) = versions.iter().next() {
+            if *actual != expected {
+                out.push(Violation::CryptoProviderVersion {
+                    package,
+                    expected,
+                    actual: (*actual).to_owned(),
+                });
+            }
+        }
+    }
+
+    for root in workspace_packages(metadata) {
+        if root.name == "pqvcs-server-sim" {
+            continue;
+        }
+        for (name, _) in reachable_names(metadata, root) {
+            if is_secondary_crypto(&name) {
+                out.push(Violation::SecondaryCrypto {
+                    dependent: root.name.clone(),
+                    dependency: name,
+                });
+            }
+        }
+    }
+    out
+}
+
+fn check_dependency_pins(metadata: &Metadata) -> Vec<Violation> {
+    let mut out = Vec::new();
+    for package in workspace_packages(metadata) {
+        for dep in &package.dependencies {
+            if dep.source.is_some() && !dep.req.starts_with('=') {
+                out.push(Violation::NonExactDependencyPin {
+                    package: package.name.clone(),
+                    dependency: dep.package.clone(),
+                    requirement: dep.req.clone(),
+                });
+            }
+        }
+    }
+    out
+}
+
+fn strip_toml_comment(line: &str) -> &str {
+    let mut quote = None;
+    let mut escaped = false;
+    for (index, ch) in line.char_indices() {
+        match (quote, ch) {
+            (Some('"'), '\\') if !escaped => escaped = true,
+            (Some('"'), '"') if !escaped => quote = None,
+            (Some('\''), '\'') => quote = None,
+            (None, '"' | '\'') => quote = Some(ch),
+            (None, '#') => return line.get(..index).unwrap_or(line),
+            _ => escaped = false,
+        }
+    }
+    line
+}
+
+fn unquote_key(key: &str) -> String {
+    let key = key.trim();
+    if key.len() >= 2
+        && ((key.starts_with('"') && key.ends_with('"'))
+            || (key.starts_with('\'') && key.ends_with('\'')))
+    {
+        key.get(1..key.len().saturating_sub(1))
+            .unwrap_or(key)
+            .to_owned()
+    } else {
+        key.to_owned()
+    }
+}
+
+fn unquote_string(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.len() >= 2
+        && ((value.starts_with('"') && value.ends_with('"'))
+            || (value.starts_with('\'') && value.ends_with('\'')))
+    {
+        value
+            .get(1..value.len().saturating_sub(1))
+            .map(str::to_owned)
+    } else {
+        None
+    }
+}
+
+fn split_inline_entries(inner: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut quote = None;
+    let mut depth = 0_usize;
+    let mut escaped = false;
+    for (index, ch) in inner.char_indices() {
+        match (quote, ch) {
+            (Some('"'), '\\') if !escaped => escaped = true,
+            (Some('"'), '"') if !escaped => quote = None,
+            (Some('\''), '\'') => quote = None,
+            (None, '"' | '\'') => quote = Some(ch),
+            (None, '{' | '[') => depth = depth.saturating_add(1),
+            (None, '}' | ']') => depth = depth.saturating_sub(1),
+            (None, ',') if depth == 0 => {
+                if let Some(part) = inner.get(start..index) {
+                    parts.push(part);
+                }
+                start = index.saturating_add(1);
+            }
+            _ => escaped = false,
+        }
+    }
+    if let Some(part) = inner.get(start..) {
+        parts.push(part);
+    }
+    parts
+}
+
+fn inline_value<'a>(table: &'a str, wanted: &str) -> Option<&'a str> {
+    let inner = table.trim().strip_prefix('{')?.strip_suffix('}')?;
+    for entry in split_inline_entries(inner) {
+        let (key, value) = entry.split_once('=')?;
+        if unquote_key(key) == wanted {
+            return Some(value.trim());
+        }
+    }
+    None
+}
+
+fn check_workspace_pins(toml: &str) -> Vec<Violation> {
+    let mut out = Vec::new();
+    let mut in_dependencies = false;
+    for (line_index, raw) in toml.lines().enumerate() {
+        let line_number = line_index.saturating_add(1);
+        let line = strip_toml_comment(raw).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') {
+            in_dependencies = line == "[workspace.dependencies]";
+            continue;
+        }
+        if !in_dependencies {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let dependency = unquote_key(key);
+        let value = value.trim();
+        let (external, requirement) = if value.starts_with('{') {
+            let has_path = inline_value(value, "path").is_some();
+            (
+                !has_path,
+                inline_value(value, "version").and_then(unquote_string),
+            )
+        } else {
+            (true, unquote_string(value))
+        };
+        if !external {
+            continue;
+        }
+        let requirement = requirement.unwrap_or_else(|| "<missing>".to_owned());
+        if !requirement.starts_with('=') {
+            out.push(Violation::NonExactWorkspacePin {
+                dependency,
+                requirement,
+                line: line_number,
+            });
+        }
+    }
+    out
+}
+
+fn is_test_double_feature(name: &str) -> bool {
+    TEST_DOUBLE_FEATURES.contains(&name)
+}
+
+fn visit_features(
+    package: &Package,
+    feature: &str,
+    seen: &mut BTreeSet<String>,
+    hits: &mut BTreeSet<String>,
+) {
+    if !seen.insert(feature.to_owned()) {
+        return;
+    }
+    if let Some(enabled) = package.features.get(feature) {
+        for item in enabled {
+            if is_test_double_feature(item) {
+                hits.insert(item.clone());
+            }
+            if let Some((_, dep_feature)) = item.split_once('/') {
+                let dep_feature = dep_feature.trim_end_matches('?');
+                if is_test_double_feature(dep_feature) {
+                    hits.insert(dep_feature.to_owned());
+                }
+            } else if !item.starts_with("dep:") {
+                visit_features(package, item, seen, hits);
+            }
+        }
+    }
+}
+
+fn production_source_lines(text: &str) -> Vec<(usize, &str)> {
+    let mut out = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        if line.trim_start().starts_with("#[cfg(test)]") {
+            break;
+        }
+        out.push((index.saturating_add(1), line));
+    }
+    out
+}
+
+fn has_nearby_test_gate(lines: &[(usize, &str)], position: usize) -> bool {
+    let start = position.saturating_sub(4);
+    lines
+        .iter()
+        .skip(start)
+        .take(5)
+        .any(|(_, line)| line.contains("#[cfg(all(debug_assertions") && line.contains("test"))
+}
+
+fn crate_source_files<'a>(package: &Package, sources: &'a [SourceFile]) -> Vec<&'a SourceFile> {
+    let Some(dir) = Path::new(&package.manifest_path).parent() else {
+        return Vec::new();
+    };
+    sources
+        .iter()
+        .filter(|source| source.path.starts_with(dir.join("src")))
+        .collect()
+}
+
+fn is_production_scan_target(name: &str) -> bool {
+    matches!(
+        name,
+        "pqvcs-kernel"
+            | "pqvcs-keystore"
+            | "pqvcs-sign"
+            | "pqvcs-cli"
+            | "pqvcs-server-core"
+            | "pqvcs-server"
+            | "pqvcs-client"
+            | "pqvcs-witness"
+            | "pqvcs-wire"
+    )
+}
+
+fn check_test_doubles(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violation> {
+    let mut out = Vec::new();
+    for package in workspace_packages(metadata) {
+        if !is_production_scan_target(&package.name) {
+            continue;
+        }
+
+        let mut seen = BTreeSet::new();
+        let mut hits = BTreeSet::new();
+        visit_features(package, "default", &mut seen, &mut hits);
+        for feature in hits {
+            out.push(Violation::TestDoubleFeatureInRelease {
+                package: package.name.clone(),
+                feature,
+                evidence: "default feature closure".to_owned(),
+            });
+        }
+        for dep in package
+            .dependencies
+            .iter()
+            .filter(|dep| dep.kind & (KIND_NORMAL | KIND_BUILD) != 0)
+        {
+            for feature in dep.features.iter().filter(|f| is_test_double_feature(f)) {
+                out.push(Violation::TestDoubleFeatureInRelease {
+                    package: package.name.clone(),
+                    feature: feature.clone(),
+                    evidence: format!("normal/build dependency {}", dep.package),
+                });
+            }
+        }
+
+        let crate_sources = crate_source_files(package, sources);
+        for double in TEST_DOUBLES {
+            let mut found = false;
+            for source in &crate_sources {
+                let lines = production_source_lines(&source.text);
+                for (position, (line_number, line)) in lines.iter().enumerate() {
+                    if line.trim_start().starts_with("//") || !line.contains(double) {
+                        continue;
+                    }
+                    found = true;
+                    if !has_nearby_test_gate(&lines, position) {
+                        out.push(Violation::UngatedTestDouble {
+                            package: package.name.clone(),
+                            double,
+                            path: source.path.clone(),
+                            line: *line_number,
+                        });
+                    }
+                }
+            }
+            if found {
+                for feature in package
+                    .features
+                    .keys()
+                    .filter(|f| is_test_double_feature(f))
+                {
+                    let escaped = format!("feature = \"{feature}\"");
+                    let has_refusal = crate_sources.iter().any(|source| {
+                        source.text.contains("not(debug_assertions)")
+                            && source.text.contains("compile_error!")
+                            && source.text.contains(&escaped)
+                    });
+                    if !has_refusal {
+                        out.push(Violation::MissingReleaseRefusal {
+                            package: package.name.clone(),
+                            double: double.to_owned(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn check_server_sim(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violation> {
+    let mut out = Vec::new();
+    let Some(sim) = workspace_package(metadata, "pqvcs-server-sim") else {
+        return out;
+    };
+    for package in workspace_packages(metadata) {
+        if package.name == "pqvcs-server-sim" {
+            continue;
+        }
+        if reachable_normal_build(metadata, &package.id).contains(&sim.id) {
+            out.push(Violation::ServerSimInProduction {
+                dependent: package.name.clone(),
+            });
+        }
+    }
+    let has_release_refusal = crate_source_files(sim, sources).iter().any(|source| {
+        source.text.contains("not(debug_assertions)") && source.text.contains("compile_error!")
+    });
+    if !has_release_refusal {
+        out.push(Violation::MissingReleaseRefusal {
+            package: sim.name.clone(),
+            double: "pqvcs-server-sim".to_owned(),
+        });
+    }
+    out
+}
+
+fn check_server_core(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violation> {
+    let mut out = Vec::new();
+    let Some(core) = workspace_package(metadata, "pqvcs-server-core") else {
+        return out;
+    };
+    for (name, _) in reachable_names(metadata, core) {
+        if is_database_or_rpc(&name) {
+            out.push(Violation::ForbiddenDependency {
+                rule: BoundaryRule::AuthoritativePath,
+                dependent: core.name.clone(),
+                dependency: name.clone(),
+                category: "database/HTTP3/gRPC",
+            });
+        } else if let Some(category) = forbidden_server_core_category(&name) {
+            out.push(Violation::ForbiddenDependency {
+                rule: BoundaryRule::ServerCore,
+                dependent: core.name.clone(),
+                dependency: name,
+                category,
+            });
+        }
+    }
+    if let Some(server) = workspace_package(metadata, "pqvcs-server") {
+        for (name, _) in reachable_names(metadata, server) {
+            if is_database_or_rpc(&name) {
+                out.push(Violation::ForbiddenDependency {
+                    rule: BoundaryRule::AuthoritativePath,
+                    dependent: server.name.clone(),
+                    dependency: name,
+                    category: "database/HTTP3/gRPC",
+                });
+            }
+        }
+    }
+
+    let mut roots = Vec::new();
+    if let Some(dir) = Path::new(&core.manifest_path).parent() {
+        for name in ["lib.rs", "main.rs"] {
+            let path = dir.join("src").join(name);
+            if let Some(source) = sources.iter().find(|source| source.path == path) {
+                roots.push((path, source));
+            }
+        }
+    }
+    if roots.is_empty() {
+        if let Some(dir) = Path::new(&core.manifest_path).parent() {
+            out.push(Violation::ServerCoreUnsafe {
+                path: dir.join("src").join("lib.rs"),
+            });
+        }
+    }
+    for (path, source) in roots {
+        let compact: String = source
+            .text
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .collect();
+        if !compact.contains("#![forbid(unsafe_code)]") {
+            out.push(Violation::ServerCoreUnsafe { path });
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::metadata::{Node, NodeDep, PackageDep, KIND_DEV};
+
+    fn package(id: String, name: &str, version: &str) -> Package {
+        Package {
+            id,
+            name: name.to_owned(),
+            version: version.to_owned(),
+            manifest_path: format!("/workspace/crates/{name}/Cargo.toml"),
+            dependencies: Vec::new(),
+            features: BTreeMap::new(),
+        }
+    }
+
+    fn workspace_package(name: &str) -> Package {
+        package(
+            format!("path+file:///workspace/crates/{name}#0.1.0"),
+            name,
+            "0.1.0",
+        )
+    }
+
+    fn registry_package(name: &str, version: &str) -> Package {
+        package(
+            format!("registry+https://github.com/rust-lang/crates.io-index#{name}@{version}"),
+            name,
+            version,
+        )
+    }
+
+    fn add_workspace(metadata: &mut Metadata, name: &str) -> String {
+        let package = workspace_package(name);
+        let id = package.id.clone();
+        metadata.workspace_members.insert(id.clone());
+        metadata.nodes.insert(id.clone(), Node { deps: Vec::new() });
+        metadata.packages.insert(id.clone(), package);
+        id
+    }
+
+    fn add_registry(metadata: &mut Metadata, name: &str, version: &str) -> String {
+        let package = registry_package(name, version);
+        let id = package.id.clone();
+        metadata.nodes.insert(id.clone(), Node { deps: Vec::new() });
+        metadata.packages.insert(id.clone(), package);
+        id
+    }
+
+    fn fixture() -> Metadata {
+        let mut metadata = Metadata {
+            packages: BTreeMap::new(),
+            workspace_members: BTreeSet::new(),
+            nodes: BTreeMap::new(),
+        };
+        for name in TRUST_CRATES {
+            add_workspace(&mut metadata, name);
+        }
+        for (name, version) in [("aws-lc-rs", "1.19.0"), ("aws-lc-sys", "0.47.0")] {
+            add_registry(&mut metadata, name, version);
+        }
+        metadata
+    }
+
+    fn add_edge(metadata: &mut Metadata, from: &str, to: &str, kinds: u8) {
+        let from_id = format!("path+file:///workspace/crates/{from}#0.1.0");
+        if let Some(node) = metadata.nodes.get_mut(&from_id) {
+            node.deps.push(NodeDep {
+                pkg: to.to_owned(),
+                kinds,
+            });
+        }
+    }
+
+    fn analyze(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violation> {
+        analyze_metadata(
+            "[workspace]\n[workspace.dependencies]\npqvcs-kernel = { path = \"crates/pqvcs-kernel\" }\n",
+            metadata,
+            sources,
+        )
+        .violations
+    }
+
+    fn forbidden(
+        rule: BoundaryRule,
+        dependent: &str,
+        dependency: &str,
+        category: &'static str,
+    ) -> Violation {
+        Violation::ForbiddenDependency {
+            rule,
+            dependent: dependent.to_owned(),
+            dependency: dependency.to_owned(),
+            category,
+        }
+    }
+
+    fn assert_has(violations: &[Violation], expected: Violation) {
+        assert!(
+            violations.contains(&expected),
+            "{expected:?} not in {violations:?}"
+        );
+    }
+
+    fn core_source(text: &str) -> SourceFile {
+        SourceFile {
+            path: PathBuf::from("/workspace/crates/pqvcs-server-core/src/lib.rs"),
+            text: text.to_owned(),
+        }
+    }
+
+    #[test]
+    fn at_c20_mutant_forbidden_dependency_in_every_trust_crate_is_typed() {
+        for (dependency, category) in [
+            ("tokio", "networking/async runtime"),
+            ("serde", "general serialization"),
+            ("rusqlite", "database"),
+        ] {
+            for trust in TRUST_CRATES {
+                let mut metadata = fixture();
+                let id = add_registry(&mut metadata, dependency, "1.0.0");
+                add_edge(&mut metadata, trust, &id, KIND_NORMAL);
+                assert_has(
+                    &analyze(&metadata, &[]),
+                    forbidden(BoundaryRule::TrustCrate, trust, dependency, category),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn at_c20_mutant_secondary_crypto_is_typed() {
+        for dependency in ["sha2", "pqcrypto-dilithium", "libcrux-ml-dsa"] {
+            let mut metadata = fixture();
+            let id = add_registry(&mut metadata, dependency, "1.0.0");
+            add_edge(&mut metadata, "pqvcs-kernel", &id, KIND_NORMAL);
+            assert_has(
+                &analyze(&metadata, &[]),
+                Violation::SecondaryCrypto {
+                    dependent: "pqvcs-kernel".to_owned(),
+                    dependency: dependency.to_owned(),
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn at_c20_mutant_nonexact_pins_have_exact_type_and_position() {
+        let metadata = fixture();
+        let violations = analyze_metadata(
+            "[workspace]\n[workspace.dependencies]\nhex = \"0.4.3\"\n",
+            &metadata,
+            &[],
+        )
+        .violations;
+        assert_eq!(
+            violations,
+            vec![Violation::NonExactWorkspacePin {
+                dependency: "hex".to_owned(),
+                requirement: "0.4.3".to_owned(),
+                line: 3,
+            }]
+        );
+
+        let mut metadata = fixture();
+        let kernel_id = "path+file:///workspace/crates/pqvcs-kernel#0.1.0";
+        if let Some(kernel) = metadata.packages.get_mut(kernel_id) {
+            kernel.dependencies.push(PackageDep {
+                package: "hex".to_owned(),
+                req: "^0.4.3".to_owned(),
+                source: Some("registry+https://github.com/rust-lang/crates.io-index".to_owned()),
+                kind: KIND_NORMAL,
+                features: Vec::new(),
+            });
+        }
+        assert_has(
+            &analyze(&metadata, &[]),
+            Violation::NonExactDependencyPin {
+                package: "pqvcs-kernel".to_owned(),
+                dependency: "hex".to_owned(),
+                requirement: "^0.4.3".to_owned(),
+            },
+        );
+    }
+
+    #[test]
+    fn at_c20_mutant_aws_lc_mismatch_or_duplicate_is_typed() {
+        for (package, expected) in [("aws-lc-rs", "1.19.0"), ("aws-lc-sys", "0.47.0")] {
+            let mut metadata = fixture();
+            for resolved in metadata.packages.values_mut() {
+                if resolved.name == package {
+                    resolved.version = "0.0.0".to_owned();
+                }
+            }
+            assert_has(
+                &analyze(&metadata, &[]),
+                Violation::CryptoProviderVersion {
+                    package,
+                    expected,
+                    actual: "0.0.0".to_owned(),
+                },
+            );
+        }
+
+        let mut metadata = fixture();
+        add_registry(&mut metadata, "aws-lc-rs", "1.18.0");
+        assert_has(
+            &analyze(&metadata, &[]),
+            Violation::DuplicateCryptoProvider {
+                package: "aws-lc-rs",
+                versions: vec!["1.18.0".to_owned(), "1.19.0".to_owned()],
+            },
+        );
+    }
+
+    #[test]
+    fn at_c20_mutant_test_signer_release_activation_is_typed() {
+        let mut metadata = fixture();
+        let kernel_id = "path+file:///workspace/crates/pqvcs-kernel#0.1.0";
+        if let Some(kernel) = metadata.packages.get_mut(kernel_id) {
+            kernel.features.insert(
+                "default".to_owned(),
+                vec!["mldsa-context".to_owned(), "test-utils".to_owned()],
+            );
+            kernel.features.insert("test-utils".to_owned(), Vec::new());
+        }
+        assert_has(
+            &analyze(&metadata, &[]),
+            Violation::TestDoubleFeatureInRelease {
+                package: "pqvcs-kernel".to_owned(),
+                feature: "test-utils".to_owned(),
+                evidence: "default feature closure".to_owned(),
+            },
+        );
+    }
+
+    #[test]
+    fn at_c20_mutant_test_signer_source_is_typed_and_inputs_are_unchanged() {
+        let metadata = fixture();
+        let source = SourceFile {
+            path: PathBuf::from("/workspace/crates/pqvcs-kernel/src/root.rs"),
+            text: "pub struct TestRootSigner;\n".to_owned(),
+        };
+        assert_has(
+            &analyze(&metadata, std::slice::from_ref(&source)),
+            Violation::UngatedTestDouble {
+                package: "pqvcs-kernel".to_owned(),
+                double: "TestRootSigner",
+                path: source.path.clone(),
+                line: 1,
+            },
+        );
+        assert_eq!(source.text, "pub struct TestRootSigner;\n");
+    }
+
+    #[test]
+    fn at_c20_missing_compile_time_release_refusal_is_typed() {
+        let mut metadata = fixture();
+        let kernel_id = "path+file:///workspace/crates/pqvcs-kernel#0.1.0";
+        if let Some(kernel) = metadata.packages.get_mut(kernel_id) {
+            kernel.features.insert("test-utils".to_owned(), Vec::new());
+        }
+        let source = SourceFile {
+            path: PathBuf::from("/workspace/crates/pqvcs-kernel/src/root.rs"),
+            text: "#[cfg(all(debug_assertions, any(test, feature = \"test-utils\")))]\npub struct TestRootSigner;\n".to_owned(),
+        };
+        assert_has(
+            &analyze(&metadata, std::slice::from_ref(&source)),
+            Violation::MissingReleaseRefusal {
+                package: "pqvcs-kernel".to_owned(),
+                double: "TestRootSigner".to_owned(),
+            },
+        );
+    }
+
+    #[test]
+    fn at_c20_mutant_server_sim_release_path_is_typed_but_dev_edges_are_allowed() {
+        for (kind, expect_violation) in [(KIND_NORMAL, true), (KIND_DEV, false)] {
+            let mut metadata = fixture();
+            let sim_id = add_workspace(&mut metadata, "pqvcs-server-sim");
+            add_edge(&mut metadata, "pqvcs-sign", &sim_id, kind);
+            let violations = analyze(&metadata, &[]);
+            assert_eq!(
+                violations
+                    .iter()
+                    .any(|v| matches!(v, Violation::ServerSimInProduction { .. })),
+                expect_violation
+            );
+            if expect_violation {
+                assert_has(
+                    &violations,
+                    Violation::ServerSimInProduction {
+                        dependent: "pqvcs-sign".to_owned(),
+                    },
+                );
+                assert_has(
+                    &violations,
+                    Violation::MissingReleaseRefusal {
+                        package: "pqvcs-server-sim".to_owned(),
+                        double: "pqvcs-server-sim".to_owned(),
+                    },
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn at_c20_forward_server_core_boundary_mutants_are_typed() {
+        let safe = core_source("#![forbid(unsafe_code)]\n");
+        for (dependency, expected) in [
+            (
+                "tokio",
+                forbidden(
+                    BoundaryRule::ServerCore,
+                    "pqvcs-server-core",
+                    "tokio",
+                    "Tokio/async runtime",
+                ),
+            ),
+            (
+                "rusqlite",
+                forbidden(
+                    BoundaryRule::AuthoritativePath,
+                    "pqvcs-server-core",
+                    "rusqlite",
+                    "database/HTTP3/gRPC",
+                ),
+            ),
+        ] {
+            let mut metadata = fixture();
+            add_workspace(&mut metadata, "pqvcs-server-core");
+            let id = add_registry(&mut metadata, dependency, "1.0.0");
+            add_edge(&mut metadata, "pqvcs-server-core", &id, KIND_NORMAL);
+            assert_has(&analyze(&metadata, std::slice::from_ref(&safe)), expected);
+        }
+
+        let mut metadata = fixture();
+        add_workspace(&mut metadata, "pqvcs-server-core");
+        let unsafe_root = core_source("pub fn core() {}\n");
+        assert_has(
+            &analyze(&metadata, std::slice::from_ref(&unsafe_root)),
+            Violation::ServerCoreUnsafe {
+                path: unsafe_root.path.clone(),
+            },
+        );
+    }
+}
