@@ -26,6 +26,7 @@
 
 pub mod authority_event;
 pub mod cas;
+pub mod checkpoint_v2;
 pub mod config;
 mod encoding;
 pub mod endorsement;
