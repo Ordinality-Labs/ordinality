@@ -41,6 +41,7 @@ pub mod hold_approval;
 pub mod hold_subject;
 pub mod id;
 pub mod identity_v2;
+pub mod issuance_seal;
 pub mod land_receipt;
 pub mod locator;
 pub mod logkeycert_v2;
