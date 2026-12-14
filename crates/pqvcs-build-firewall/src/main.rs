@@ -4,20 +4,19 @@ use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use pqvcs_build_firewall::{check_workspace, Violation};
+use pqvcs_build_firewall::{attest_locked_graph, check_workspace, Violation};
 
 fn print_usage(program: &str) {
-    eprintln!("usage: {program} [workspace-root]");
+    eprintln!("usage: {program} [--sources <dir>] [workspace-root]");
 }
 
 fn main() -> ExitCode {
     let mut workspace_root = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let mut workspace_root_given = false;
+    let mut sources = None;
     let args: Vec<String> = env::args().skip(1).collect();
-    if args.len() > 1 {
-        eprintln!("error: expected at most one workspace root");
-        return ExitCode::from(2);
-    }
-    if let Some(arg) = args.first() {
+    let mut index = 0_usize;
+    while let Some(arg) = args.get(index) {
         match arg.as_str() {
             "--help" | "-h" => {
                 let program = env::args()
@@ -26,12 +25,32 @@ fn main() -> ExitCode {
                 print_usage(&program);
                 return ExitCode::SUCCESS;
             }
+            "--sources" => {
+                index = index.saturating_add(1);
+                let Some(path) = args.get(index) else {
+                    eprintln!("error: --sources requires a directory");
+                    return ExitCode::from(2);
+                };
+                if sources.is_some() {
+                    eprintln!("error: --sources may be given at most once");
+                    return ExitCode::from(2);
+                }
+                sources = Some(PathBuf::from(path));
+            }
             _ if arg.starts_with('-') => {
                 eprintln!("error: unknown option {arg}");
                 return ExitCode::from(2);
             }
-            _ => workspace_root = PathBuf::from(arg),
+            _ if workspace_root_given => {
+                eprintln!("error: expected at most one workspace root");
+                return ExitCode::from(2);
+            }
+            _ => {
+                workspace_root = PathBuf::from(arg);
+                workspace_root_given = true;
+            }
         }
+        index = index.saturating_add(1);
     }
 
     match check_workspace(&workspace_root) {
@@ -48,6 +67,23 @@ fn main() -> ExitCode {
                     |report| report.reproducibility.to_string(),
                 ),
             );
+            if let Some(sources) = sources {
+                let Some(qualification) = qualification else {
+                    eprintln!("provenance: FAIL (locked-graph qualification evidence is absent)");
+                    return ExitCode::FAILURE;
+                };
+                match attest_locked_graph(&workspace_root, &sources, &qualification.permit()) {
+                    Ok(attestation) => println!(
+                        "provenance: PASS ({} packages, closure {})",
+                        attestation.packages().len(),
+                        attestation.closure_digest_hex()
+                    ),
+                    Err(refusal) => {
+                        eprintln!("provenance: FAIL ({}: {refusal})", refusal.code());
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
             ExitCode::SUCCESS
         }
         Ok(report) => {

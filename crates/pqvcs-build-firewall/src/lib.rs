@@ -27,12 +27,17 @@ mod license;
 mod lockfile;
 mod metadata;
 mod policy;
+pub mod provenance;
 mod qualification;
 mod toml_input;
 
 pub use error::FirewallError;
 pub use firewall::{
     analyze_workspace_inputs, check_workspace, AnalysisReport, BoundaryRule, SourceFile, Violation,
+};
+pub use provenance::{
+    attest_closure, attest_locked_graph, AttestedPackage, ClosurePackage, GraphAttestation,
+    ProvenanceRefusal, SourceArchive, SourceReader,
 };
 pub use qualification::{
     qualify_locked_graph, LockedGraphPermit, QualificationRefusal, QualificationReport,
