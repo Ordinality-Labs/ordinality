@@ -30,6 +30,7 @@ mod encoding;
 pub mod endorsement;
 pub mod error;
 pub mod evidence_manifest;
+pub mod fork_evidence;
 pub mod id;
 pub mod locator;
 pub mod machine;

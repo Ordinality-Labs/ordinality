@@ -1,0 +1,715 @@
+//! Crash-aware deterministic filesystem simulation.
+//!
+//! [`SimFs`] keeps two explicit views of storage:
+//!
+//! - the volatile view, which is what [`StorageFs`] readers observe now; and
+//! - the durable view, which is what the injected [`CrashMode`] would preserve
+//!   across [`SimFs::crash`].
+//!
+//! Successful `create_exclusive` and `publish` calls model the required write
+//! plus file-data flush as one storage operation: their bytes are marked
+//! `data_durable` in the volatile file state. That is the minimal file-sync
+//! model because the `StorageFs` boundary has no separate file-sync operation.
+//! Directory entries are different: a newly created or replacement name becomes
+//! durable only when `sync_dir` names its direct parent directory. A read never
+//! flushes data or a directory entry and never changes either durability view.
+//!
+//! The file-data flag is independent of the directory-entry state so tests can
+//! also model a violation or partial write with [`SimFs::override_data_durable`].
+//! When a crash resolves a durable entry whose data flag is false,
+//! [`CrashMode::DropUnsynced`] leaves the entry with zero bytes and
+//! [`CrashMode::KeepTornPrefix`] keeps only that deterministic prefix. Entries
+//! whose parent directory was not synchronized vanish before data tearing is
+//! considered. Generation and fence compare-and-publish rules are identical to
+//! [`crate::storage::SimStorageFs`].
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::error::Error;
+use std::fmt;
+
+use pqvcs_server_core::{
+    BackendError, BackendErrorKind, FenceToken, PublishMode, PublishReceipt, StorageFailure,
+    StorageFs, StoragePath,
+};
+
+use crate::storage::{SimStorageCounts, SimStorageOperation};
+
+/// Deterministic resolution for file bytes whose data flush did not complete.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CrashMode {
+    /// Unsynced data is lost, leaving a zero-length file when its directory
+    /// entry itself survived.
+    #[default]
+    DropUnsynced,
+    /// Unsynced data survives only as the prefix of this many bytes. A lenient
+    /// prefix longer than the file is truncated to the file length by `Vec`.
+    KeepTornPrefix(usize),
+}
+
+/// Whether a crash happens before or after a counted storage operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CrashPosition {
+    /// Crash before dispatching the selected operation.
+    Before,
+    /// Crash after the selected operation returns, even when it returns an
+    /// error. Errors leave both views unchanged, so this is distinct from
+    /// `Before` chiefly through the operation count and result position.
+    After,
+}
+
+/// A one-based storage-operation crash position.
+///
+/// Every call to `read_at`, `create_exclusive`, `publish` and `sync_dir` after
+/// the plan is installed is counted, including refused and fault-injected
+/// calls. Operation zero is invalid because there is no zeroth operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CrashPlan {
+    operation: u64,
+    position: CrashPosition,
+}
+
+impl CrashPlan {
+    /// Crashes before the one-based `operation`th storage call.
+    pub const fn before(operation: u64) -> Self {
+        Self {
+            operation,
+            position: CrashPosition::Before,
+        }
+    }
+
+    /// Crashes after the one-based `operation`th storage call.
+    pub const fn after(operation: u64) -> Self {
+        Self {
+            operation,
+            position: CrashPosition::After,
+        }
+    }
+
+    /// The one-based operation ordinal selected by this plan.
+    pub const fn operation(self) -> u64 {
+        self.operation
+    }
+
+    /// Whether the crash is before or after that operation.
+    pub const fn position(self) -> CrashPosition {
+        self.position
+    }
+}
+
+/// Why a crash-plan run did not produce a post-crash simulator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CrashPlanError {
+    /// Operation zero was selected, but operation ordinals are one-based.
+    ZeroOperation,
+    /// The deterministic operation closure finished before the selected
+    /// operation ordinal was reached.
+    OperationNotReached {
+        /// The selected one-based operation.
+        operation: u64,
+        /// The number of storage calls actually made by the closure.
+        operations_run: u64,
+    },
+    /// The operation count was reached but no capture existed. This indicates
+    /// a malformed simulator state rather than a storage failure.
+    CaptureMissing {
+        /// The selected one-based operation.
+        operation: u64,
+    },
+}
+
+impl fmt::Display for CrashPlanError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ZeroOperation => f.write_str("crash plan operation zero is invalid"),
+            Self::OperationNotReached {
+                operation,
+                operations_run,
+            } => write!(
+                f,
+                "crash plan operation {operation} was not reached in {operations_run} operations"
+            ),
+            Self::CaptureMissing { operation } => {
+                write!(f, "crash capture for operation {operation} is missing")
+            }
+        }
+    }
+}
+
+impl Error for CrashPlanError {}
+
+/// An owned, comparable view of one simulated file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SimFsFileState {
+    /// File bytes visible in the sampled view. For a durable file whose data
+    /// flush is incomplete, accessors project these bytes through the current
+    /// [`CrashMode`].
+    pub bytes: Vec<u8>,
+    /// Compare-and-publish generation using the same rules as `SimStorageFs`.
+    pub generation: u64,
+    /// Fence token associated with the generation.
+    pub fence: FenceToken,
+    /// Whether the file-data flush completed for this version of the bytes.
+    pub data_durable: bool,
+}
+
+/// One enumerated crash execution and its post-crash filesystem.
+#[derive(Debug, Clone)]
+pub struct CrashRun {
+    plan: CrashPlan,
+    fs: SimFs,
+}
+
+impl CrashRun {
+    fn new(plan: CrashPlan, fs: SimFs) -> Self {
+        Self { plan, fs }
+    }
+
+    /// The crash position used for this run.
+    pub const fn plan(&self) -> CrashPlan {
+        self.plan
+    }
+
+    /// The post-crash simulator.
+    pub const fn fs(&self) -> &SimFs {
+        &self.fs
+    }
+
+    /// Consumes the run and returns its post-crash simulator.
+    pub fn into_fs(self) -> SimFs {
+        self.fs
+    }
+}
+
+/// A deterministic filesystem simulation with explicit volatile and durable
+/// views. It uses only ordered maps and sets, so iteration and crash-point
+/// enumeration are stable across platforms.
+#[derive(Debug, Clone, Default)]
+pub struct SimFs {
+    volatile: BTreeMap<StoragePath, SimFsFileState>,
+    durable: BTreeMap<StoragePath, SimFsFileState>,
+    synced_dirs: BTreeSet<StoragePath>,
+    faults: BTreeMap<SimStorageOperation, StorageFailure>,
+    counts: SimStorageCounts,
+    operation_ordinal: u64,
+    crash_mode: CrashMode,
+    crash_plan: Option<CrashPlan>,
+    crash_plan_base: u64,
+    crash_capture: Option<Box<SimFs>>,
+}
+
+impl SimFs {
+    /// Creates an empty simulator using [`CrashMode::DropUnsynced`].
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Creates an empty simulator using `crash_mode` for unsynced data.
+    pub fn with_crash_mode(crash_mode: CrashMode) -> Self {
+        Self {
+            crash_mode,
+            ..Self::default()
+        }
+    }
+
+    /// Replaces the deterministic unsynced-data crash mode.
+    pub fn set_crash_mode(&mut self, crash_mode: CrashMode) {
+        self.crash_mode = crash_mode;
+    }
+
+    /// The active unsynced-data crash mode.
+    pub const fn crash_mode(&self) -> CrashMode {
+        self.crash_mode
+    }
+
+    /// Selects a crash plan for subsequent storage operations.
+    ///
+    /// The plan does not mutate this simulator when the point is reached.
+    /// Instead it captures an independent post-crash clone, while the closure
+    /// continues with normal results. This avoids using panics or partial
+    /// operation replay as control flow. Retrieve the capture with
+    /// [`Self::take_crash_capture`], or use [`Self::run_crash_plan`].
+    pub fn set_crash_plan(&mut self, plan: CrashPlan) {
+        self.crash_plan_base = self.operation_ordinal;
+        self.crash_plan = Some(plan);
+    }
+
+    /// Clears any active crash plan without clearing an already-made capture.
+    pub fn clear_crash_plan(&mut self) {
+        self.crash_plan = None;
+        self.crash_plan_base = 0;
+    }
+
+    /// The active crash plan, when one is installed.
+    pub const fn crash_plan(&self) -> Option<CrashPlan> {
+        self.crash_plan
+    }
+
+    /// Takes the independent post-crash simulator captured at the installed
+    /// crash point, when that point has already been reached.
+    pub fn take_crash_capture(&mut self) -> Option<SimFs> {
+        self.crash_capture.take().map(|capture| *capture)
+    }
+
+    /// Installs a deterministic failure returned before one operation type is
+    /// performed, matching `SimStorageFs` fault ordering.
+    pub fn inject_failure(&mut self, operation: SimStorageOperation, failure: StorageFailure) {
+        self.faults.insert(operation, failure);
+    }
+
+    /// Clears one injected failure.
+    pub fn clear_failure(&mut self, operation: SimStorageOperation) {
+        self.faults.remove(&operation);
+    }
+
+    /// Counts calls that crossed the simulator boundary after injected pre-faults.
+    pub fn counts(&self) -> SimStorageCounts {
+        self.counts
+    }
+
+    /// Total calls to the four `StorageFs` operations, including calls that
+    /// were refused or stopped by an injected fault. Crash plans use this
+    /// one-based ordinal.
+    pub const fn operation_count(&self) -> u64 {
+        self.operation_ordinal
+    }
+
+    /// Overrides the data-durable flag in the volatile view.
+    ///
+    /// This is explicit simulation control, not a storage operation and not a
+    /// hidden flush. It returns false when the path is absent. Durability that
+    /// has already been copied into the durable view by `sync_dir` is not
+    /// revoked; to model a synced name with unsynced bytes, clear the flag
+    /// before calling `sync_dir` for the parent.
+    pub fn override_data_durable(&mut self, path: &StoragePath, data_durable: bool) -> bool {
+        if let Some(file) = self.volatile.get_mut(path) {
+            file.data_durable = data_durable;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// The volatile file state, or absent when readers cannot see the path.
+    pub fn volatile_file(&self, path: &StoragePath) -> Option<SimFsFileState> {
+        self.volatile.get(path).cloned()
+    }
+
+    /// The durable file state projected through the active crash mode.
+    ///
+    /// For unsynced data this reports the bytes that would survive a crash:
+    /// empty for [`CrashMode::DropUnsynced`] or the configured torn prefix.
+    pub fn durable_file(&self, path: &StoragePath) -> Option<SimFsFileState> {
+        self.durable
+            .get(path)
+            .map(|file| self.project_durable_file(file))
+    }
+
+    /// Bytes visible to readers now.
+    pub fn volatile_bytes(&self, path: &StoragePath) -> Option<&[u8]> {
+        self.volatile.get(path).map(|file| file.bytes.as_slice())
+    }
+
+    /// Bytes that would survive a crash under the active crash mode.
+    pub fn durable_bytes(&self, path: &StoragePath) -> Option<Vec<u8>> {
+        self.durable_file(path).map(|file| file.bytes)
+    }
+
+    /// Volatile generation and fence metadata.
+    pub fn volatile_metadata(&self, path: &StoragePath) -> Option<(u64, FenceToken)> {
+        self.volatile
+            .get(path)
+            .map(|file| (file.generation, file.fence))
+    }
+
+    /// Durable generation and fence metadata.
+    pub fn durable_metadata(&self, path: &StoragePath) -> Option<(u64, FenceToken)> {
+        self.durable
+            .get(path)
+            .map(|file| (file.generation, file.fence))
+    }
+
+    /// An owned snapshot of every file readers can see now.
+    pub fn volatile_snapshot(&self) -> BTreeMap<StoragePath, SimFsFileState> {
+        self.volatile
+            .iter()
+            .map(|(path, file)| (path.clone(), file.clone()))
+            .collect()
+    }
+
+    /// An owned snapshot of every directory entry and data version that would
+    /// survive a crash under the active crash mode.
+    pub fn durable_snapshot(&self) -> BTreeMap<StoragePath, SimFsFileState> {
+        self.durable
+            .iter()
+            .map(|(path, file)| (path.clone(), self.project_durable_file(file)))
+            .collect()
+    }
+
+    /// Whether `sync_dir` succeeded for this directory at least once.
+    pub fn dir_was_synced(&self, path: &StoragePath) -> bool {
+        self.synced_dirs.contains(path)
+    }
+
+    /// Crashes the simulator.
+    ///
+    /// The volatile view is replaced by the durable directory-entry view.
+    /// Unsynced entries vanish because they are absent from the durable map.
+    /// A durable entry with incomplete data is normalized to the bytes selected
+    /// by the active [`CrashMode`], after which those surviving bytes are by
+    /// definition durable in both views.
+    pub fn crash(&mut self) {
+        let crash_mode = self.crash_mode;
+        let durable = std::mem::take(&mut self.durable);
+        for (path, mut file) in durable {
+            if !file.data_durable {
+                match crash_mode {
+                    CrashMode::DropUnsynced => file.bytes.clear(),
+                    CrashMode::KeepTornPrefix(len) => file.bytes.truncate(len),
+                }
+                file.data_durable = true;
+            }
+            self.durable.insert(path, file);
+        }
+        self.volatile = self.durable.clone();
+    }
+
+    /// Runs `operations` against a clone of `seed` and returns the independent
+    /// post-crash simulator captured at `plan`.
+    ///
+    /// The closure must be deterministic. It is allowed to use normal
+    /// `expect`/`unwrap` assertions because the runner itself is not mutated by
+    /// the crash capture; only the captured clone is crashed.
+    pub fn run_crash_plan<F>(
+        seed: &SimFs,
+        plan: CrashPlan,
+        mut operations: F,
+    ) -> Result<SimFs, CrashPlanError>
+    where
+        F: FnMut(&mut SimFs),
+    {
+        if plan.operation() == 0 {
+            return Err(CrashPlanError::ZeroOperation);
+        }
+        let mut runner = seed.clone();
+        runner.clear_crash_plan();
+        let _stale_capture = runner.take_crash_capture();
+        runner.set_crash_plan(plan);
+        operations(&mut runner);
+        let operations_run = runner
+            .operation_count()
+            .saturating_sub(runner.crash_plan_base);
+        if operations_run < plan.operation() {
+            return Err(CrashPlanError::OperationNotReached {
+                operation: plan.operation(),
+                operations_run,
+            });
+        }
+        if let Some(captured) = runner.take_crash_capture() {
+            Ok(captured)
+        } else {
+            Err(CrashPlanError::CaptureMissing {
+                operation: plan.operation(),
+            })
+        }
+    }
+
+    /// Enumerates crashes before and after every storage operation performed
+    /// by the deterministic `operations` closure.
+    ///
+    /// The result order is `before 1`, `after 1`, `before 2`, `after 2`, and so
+    /// on. The closure is first run once to count operations, then replayed
+    /// from the same seed for each crash point.
+    pub fn enumerate_crash_plans<F>(
+        seed: &SimFs,
+        mut operations: F,
+    ) -> Result<Vec<CrashRun>, CrashPlanError>
+    where
+        F: FnMut(&mut SimFs),
+    {
+        let mut probe = seed.clone();
+        let operation_base = probe.operation_count();
+        operations(&mut probe);
+        let operation_count = probe.operation_count().saturating_sub(operation_base);
+        let mut runs = Vec::new();
+        for operation in 1..=operation_count {
+            for position in [CrashPosition::Before, CrashPosition::After] {
+                let plan = CrashPlan {
+                    operation,
+                    position,
+                };
+                let fs = Self::run_crash_plan(seed, plan, &mut operations)?;
+                runs.push(CrashRun::new(plan, fs));
+            }
+        }
+        Ok(runs)
+    }
+
+    /// Enumerates every crash point for `operations` using this simulator as
+    /// the initial seed.
+    pub fn enumerate_crashes<F>(&self, operations: F) -> Result<Vec<CrashRun>, CrashPlanError>
+    where
+        F: FnMut(&mut SimFs),
+    {
+        Self::enumerate_crash_plans(self, operations)
+    }
+
+    fn project_durable_file(&self, file: &SimFsFileState) -> SimFsFileState {
+        let mut projected = file.clone();
+        if !projected.data_durable {
+            match self.crash_mode {
+                CrashMode::DropUnsynced => projected.bytes.clear(),
+                CrashMode::KeepTornPrefix(len) => projected.bytes.truncate(len),
+            }
+        }
+        projected
+    }
+
+    fn clone_without_crash_recording(&self) -> Self {
+        Self {
+            volatile: self.volatile.clone(),
+            durable: self.durable.clone(),
+            synced_dirs: self.synced_dirs.clone(),
+            faults: self.faults.clone(),
+            counts: self.counts,
+            operation_ordinal: self.operation_ordinal,
+            crash_mode: self.crash_mode,
+            crash_plan: None,
+            crash_plan_base: 0,
+            crash_capture: None,
+        }
+    }
+
+    fn capture_crash_if_planned(&mut self, operation: u64, position: CrashPosition) {
+        if self.crash_capture.is_some() {
+            return;
+        }
+        let Some(plan) = self.crash_plan else {
+            return;
+        };
+        let relative_operation = operation.saturating_sub(self.crash_plan_base);
+        if plan.operation() != relative_operation || plan.position() != position {
+            return;
+        }
+        let mut captured = self.clone_without_crash_recording();
+        captured.crash();
+        self.crash_capture = Some(Box::new(captured));
+    }
+
+    fn begin_operation(&mut self) {
+        let operation = self.operation_ordinal.saturating_add(1);
+        self.capture_crash_if_planned(operation, CrashPosition::Before);
+        self.operation_ordinal = operation;
+    }
+
+    fn end_operation(&mut self) {
+        self.capture_crash_if_planned(self.operation_ordinal, CrashPosition::After);
+    }
+
+    fn fault(&self, operation: SimStorageOperation) -> Result<(), StorageFailure> {
+        if let Some(failure) = self.faults.get(&operation) {
+            Err(*failure)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn check_file_path(path: &StoragePath) -> Result<(), StorageFailure> {
+        if path.is_root() {
+            Err(StorageFailure::InvalidPath)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn increment(count: &mut u64) {
+        *count = count.saturating_add(1);
+    }
+
+    fn read_at_impl(
+        &mut self,
+        path: &StoragePath,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> Result<usize, StorageFailure> {
+        self.fault(SimStorageOperation::ReadAt)?;
+        Self::increment(&mut self.counts.read_at);
+        Self::check_file_path(path)?;
+        let Some(file) = self.volatile.get(path) else {
+            return Err(StorageFailure::NotFound);
+        };
+        let start = usize::try_from(offset).map_err(|_| StorageFailure::OutOfRange)?;
+        if start > file.bytes.len() {
+            return Err(StorageFailure::OutOfRange);
+        }
+        let available = file.bytes.len().saturating_sub(start);
+        let count = available.min(buf.len());
+        let end = start.checked_add(count).ok_or(StorageFailure::OutOfRange)?;
+        let Some(source) = file.bytes.get(start..end) else {
+            return Err(StorageFailure::OutOfRange);
+        };
+        let Some(destination) = buf.get_mut(..count) else {
+            return Err(StorageFailure::Backend(BackendError::new(
+                BackendErrorKind::ProtocolViolation,
+            )));
+        };
+        destination.copy_from_slice(source);
+        Ok(count)
+    }
+
+    fn create_exclusive_impl(
+        &mut self,
+        path: &StoragePath,
+        bytes: &[u8],
+    ) -> Result<(), StorageFailure> {
+        self.fault(SimStorageOperation::CreateExclusive)?;
+        Self::increment(&mut self.counts.create_exclusive);
+        Self::check_file_path(path)?;
+        if self.volatile.contains_key(path) {
+            return Err(StorageFailure::AlreadyExists);
+        }
+        self.volatile.insert(
+            path.clone(),
+            SimFsFileState {
+                bytes: bytes.to_vec(),
+                generation: 0,
+                fence: FenceToken::new(0),
+                data_durable: true,
+            },
+        );
+        Ok(())
+    }
+
+    fn publish_impl(
+        &mut self,
+        path: &StoragePath,
+        bytes: &[u8],
+        mode: PublishMode,
+    ) -> Result<PublishReceipt, StorageFailure> {
+        self.fault(SimStorageOperation::Publish)?;
+        Self::increment(&mut self.counts.publish);
+        Self::check_file_path(path)?;
+        match mode {
+            PublishMode::NoReplace => {
+                if self.volatile.contains_key(path) {
+                    return Err(StorageFailure::AlreadyExists);
+                }
+                let receipt = PublishReceipt {
+                    generation: 0,
+                    fence: FenceToken::new(0),
+                };
+                self.volatile.insert(
+                    path.clone(),
+                    SimFsFileState {
+                        bytes: bytes.to_vec(),
+                        generation: receipt.generation,
+                        fence: receipt.fence,
+                        data_durable: true,
+                    },
+                );
+                Ok(receipt)
+            }
+            PublishMode::ReplaceExpected { generation, fence } => {
+                let Some(current) = self.volatile.get(path) else {
+                    return Err(StorageFailure::NotFound);
+                };
+                if current.generation != generation {
+                    return Err(StorageFailure::GenerationMismatch {
+                        expected: generation,
+                        actual: current.generation,
+                    });
+                }
+                if current.fence != fence {
+                    return Err(StorageFailure::FenceMismatch {
+                        expected: fence.get(),
+                        actual: current.fence.get(),
+                    });
+                }
+                let next_generation =
+                    current
+                        .generation
+                        .checked_add(1)
+                        .ok_or(StorageFailure::Backend(BackendError::new(
+                            BackendErrorKind::CapacityExceeded,
+                        )))?;
+                let receipt = PublishReceipt {
+                    generation: next_generation,
+                    fence: FenceToken::new(next_generation),
+                };
+                self.volatile.insert(
+                    path.clone(),
+                    SimFsFileState {
+                        bytes: bytes.to_vec(),
+                        generation: receipt.generation,
+                        fence: receipt.fence,
+                        data_durable: true,
+                    },
+                );
+                Ok(receipt)
+            }
+        }
+    }
+
+    fn sync_dir_impl(&mut self, path: &StoragePath) -> Result<(), StorageFailure> {
+        self.fault(SimStorageOperation::SyncDir)?;
+        Self::increment(&mut self.counts.sync_dir);
+        let entries = self
+            .volatile
+            .iter()
+            .filter(|(file_path, _)| file_path.parent() == *path)
+            .map(|(file_path, file)| (file_path.clone(), file.clone()))
+            .collect::<Vec<_>>();
+        for (file_path, mut file) in entries {
+            if let Some(existing) = self.durable.get(&file_path) {
+                let same_version = existing.bytes == file.bytes
+                    && existing.generation == file.generation
+                    && existing.fence == file.fence;
+                if same_version && existing.data_durable {
+                    file.data_durable = true;
+                }
+            }
+            self.durable.insert(file_path, file);
+        }
+        self.synced_dirs.insert(path.clone());
+        Ok(())
+    }
+}
+
+impl StorageFs for SimFs {
+    fn read_at(
+        &mut self,
+        path: &StoragePath,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> Result<usize, StorageFailure> {
+        self.begin_operation();
+        let result = self.read_at_impl(path, offset, buf);
+        self.end_operation();
+        result
+    }
+
+    fn create_exclusive(&mut self, path: &StoragePath, bytes: &[u8]) -> Result<(), StorageFailure> {
+        self.begin_operation();
+        let result = self.create_exclusive_impl(path, bytes);
+        self.end_operation();
+        result
+    }
+
+    fn publish(
+        &mut self,
+        path: &StoragePath,
+        bytes: &[u8],
+        mode: PublishMode,
+    ) -> Result<PublishReceipt, StorageFailure> {
+        self.begin_operation();
+        let result = self.publish_impl(path, bytes, mode);
+        self.end_operation();
+        result
+    }
+
+    fn sync_dir(&mut self, path: &StoragePath) -> Result<(), StorageFailure> {
+        self.begin_operation();
+        let result = self.sync_dir_impl(path);
+        self.end_operation();
+        result
+    }
+}
