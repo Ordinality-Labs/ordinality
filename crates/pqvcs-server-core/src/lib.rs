@@ -42,6 +42,7 @@ pub mod evidence_manifest;
 pub mod external_pin;
 pub mod fork_evidence;
 pub mod genesis_container;
+pub mod group_boundary;
 pub mod hold_approval;
 pub mod hold_subject;
 pub mod id;
