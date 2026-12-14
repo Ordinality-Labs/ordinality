@@ -44,6 +44,7 @@ pub mod fork_evidence;
 pub mod genesis_container;
 pub mod hold_approval;
 pub mod hold_subject;
+pub mod http_request;
 pub mod id;
 pub mod identity_v2;
 pub mod issuance_seal;
