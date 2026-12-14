@@ -64,6 +64,7 @@ pub mod review_verdict;
 pub mod rootdigest_v2;
 pub mod rule_manifest;
 pub mod scan_evidence;
+pub mod scan_input;
 pub mod scheduler;
 pub mod seams;
 pub mod sign;
