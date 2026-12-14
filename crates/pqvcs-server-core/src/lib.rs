@@ -24,6 +24,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs, missing_debug_implementations)]
 
+pub mod authority_event;
 pub mod cas;
 pub mod config;
 mod encoding;
@@ -41,6 +42,7 @@ pub mod sign;
 pub mod storage;
 pub mod time;
 pub mod verify;
+pub mod wire;
 
 pub use cas::{
     CasError, CasLimits, CasNonce, CasReference, CasStore, ObjectHasher, CAS_NONCE_LEN,
