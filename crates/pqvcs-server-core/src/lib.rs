@@ -34,6 +34,7 @@ mod encoding;
 pub mod endorsement;
 pub mod envelope_v2;
 pub mod error;
+pub mod evidence_manifest;
 pub mod fork_evidence;
 pub mod id;
 pub mod identity_v2;
