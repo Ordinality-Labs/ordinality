@@ -26,6 +26,7 @@
 
 pub mod cas;
 pub mod config;
+pub mod delegation_revocation;
 mod encoding;
 pub mod endorsement;
 pub mod error;
