@@ -120,6 +120,7 @@ pub mod transport_negotiation;
 pub mod trusted_workflow;
 pub mod verify;
 pub mod wire;
+pub mod quarantine_triggers;
 
 pub use approval_basis::{
     evaluate_approval_basis, AccountApprovalBasis, ApprovalAssurance, ApprovalBasisError,
@@ -261,4 +262,9 @@ pub use verify::{
     AuthorizationStatus, FreshnessStatus, IntegrityStatus, LegacyUnbound, OrderStatus,
     RedactionStatus, SignedTimeTier, StrictWitnessStatus, TimeTier, TimeTierDeclaration,
     VerificationInput, VerifierFlag, VerifierStatus, WitnessQuorumStatus,
+};
+pub use quarantine_triggers::{
+    evaluate_quarantine_triggers, DetectorEvidence, DetectorReport, InlineBypassKind,
+    QuarantineError, QuarantineInput, QuarantineReport, ScanReport, ScanStatus, TriggerError,
+    TriggerErrorKind,
 };

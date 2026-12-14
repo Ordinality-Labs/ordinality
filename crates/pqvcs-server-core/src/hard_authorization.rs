@@ -355,7 +355,7 @@ fn entry_has_match(entry: &TreeDeltaEntry, pattern: &[u8]) -> bool {
             .is_some_and(|source| endpoint_matches(pattern, source))
 }
 
-fn validate_delta(delta: &TreeDelta) -> Result<(), AuthorizationError> {
+pub(crate) fn validate_delta(delta: &TreeDelta) -> Result<(), AuthorizationError> {
     let mut paths = BTreeSet::new();
     for (index, entry) in delta.entries.iter().enumerate() {
         if !valid_path(&entry.path, false) || !paths.insert(entry.path.as_slice()) {
@@ -395,7 +395,21 @@ fn validate_delta(delta: &TreeDelta) -> Result<(), AuthorizationError> {
     Ok(())
 }
 
-fn check_supported_policy(policy: &Policy) -> Result<(), AuthorizationError> {
+/// Whether detector rules are rejected here or have already been evaluated by
+/// the crate-internal quarantine composition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DetectorRuleMode {
+    /// Detector rules are not supported by the caller.
+    Unsupported,
+    /// Every detector rule is evaluated by the quarantine-trigger composition
+    /// before this authorization evaluator runs.
+    EvaluatedExternally,
+}
+
+fn check_supported_policy(
+    policy: &Policy,
+    detector_mode: DetectorRuleMode,
+) -> Result<(), AuthorizationError> {
     let invalid = |_| AuthorizationError::new(AuthorizationErrorKind::InvalidPolicy, 0);
     let encoded = policy.encode().map_err(invalid)?;
     let decoded = Policy::decode(&encoded).map_err(invalid)?;
@@ -406,7 +420,9 @@ fn check_supported_policy(policy: &Policy) -> Result<(), AuthorizationError> {
         ));
     }
     for (index, rule) in policy.rules.iter().enumerate() {
-        if matches!(rule, Rule::Detector { .. })
+        let unsupported_detector =
+            matches!(rule, Rule::Detector { .. }) && detector_mode == DetectorRuleMode::Unsupported;
+        if unsupported_detector
             || matches!(rule, Rule::Service { usage: 3, .. })
             || matches!(
                 rule,
@@ -422,14 +438,16 @@ fn check_supported_policy(policy: &Policy) -> Result<(), AuthorizationError> {
             ));
         }
     }
-    policy.check_installable(false).map_err(|error| {
-        let kind = if error.kind == RecordErrorKind::NotEnabled {
-            AuthorizationErrorKind::UnsupportedPolicyFeature
-        } else {
-            AuthorizationErrorKind::InvalidPolicy
-        };
-        AuthorizationError::new(kind, 0)
-    })
+    policy
+        .check_installable(detector_mode == DetectorRuleMode::EvaluatedExternally)
+        .map_err(|error| {
+            let kind = if error.kind == RecordErrorKind::NotEnabled {
+                AuthorizationErrorKind::UnsupportedPolicyFeature
+            } else {
+                AuthorizationErrorKind::InvalidPolicy
+            };
+            AuthorizationError::new(kind, 0)
+        })
 }
 
 fn valid_key(
@@ -642,7 +660,7 @@ pub enum HoldTrigger {
 }
 
 impl HoldTrigger {
-    const fn from_u64(value: u64) -> Option<Self> {
+    pub(crate) const fn from_u64(value: u64) -> Option<Self> {
         Some(match value {
             1 => Self::MassDelete,
             2 => Self::ProtectedPath,
@@ -849,14 +867,13 @@ fn strongest_hold_decision(
     })
 }
 
-/// Evaluates land authorization using only the replayed prior policy/roster
-/// and the actual merged delta.
-pub fn evaluate_land_authorization(
+fn evaluate_land_authorization_impl(
     input: LandAuthorizationInput<'_>,
+    detector_mode: DetectorRuleMode,
 ) -> Result<PolicyDecision, AuthorizationError> {
     input.window.validate()?;
     check_policy_scope(input.policy, input.scope)?;
-    check_supported_policy(input.policy)?;
+    check_supported_policy(input.policy, detector_mode)?;
     validate_delta(input.delta)?;
     valid_key(
         input.prestate,
@@ -879,6 +896,25 @@ pub fn evaluate_land_authorization(
     } else {
         strongest_hold_decision(requirements, merge_modes)
     }
+}
+
+/// Evaluates land authorization using only the replayed prior policy/roster
+/// and the actual merged delta. Detector rules remain unsupported at this
+/// boundary: callers must use the quarantine-trigger composition rather than
+/// treating an unevaluated detector as clean.
+pub fn evaluate_land_authorization(
+    input: LandAuthorizationInput<'_>,
+) -> Result<PolicyDecision, AuthorizationError> {
+    evaluate_land_authorization_impl(input, DetectorRuleMode::Unsupported)
+}
+
+/// Evaluates land authorization after the crate-internal quarantine-trigger
+/// composition has evaluated every detector rule. This is deliberately not
+/// public: an external caller cannot use it to bypass detector evaluation.
+pub(crate) fn evaluate_land_authorization_with_evaluated_detectors(
+    input: LandAuthorizationInput<'_>,
+) -> Result<PolicyDecision, AuthorizationError> {
+    evaluate_land_authorization_impl(input, DetectorRuleMode::EvaluatedExternally)
 }
 
 /// Attribution carried by verified authorship/delegation ancestry.
@@ -1193,7 +1229,7 @@ pub fn evaluate_human_decision_basis(
 ) -> Result<DecisionEvaluation, AuthorizationError> {
     input.window.validate()?;
     check_policy_scope(input.policy, input.scope)?;
-    check_supported_policy(input.policy)?;
+    check_supported_policy(input.policy, DetectorRuleMode::Unsupported)?;
     if !requirement_in_policy(input.policy, input.requirement) {
         return Err(AuthorizationError::new(
             AuthorizationErrorKind::RequirementMismatch,
@@ -1289,8 +1325,8 @@ pub fn authorize_policy_update<K: KeyIdDerivation + ?Sized>(
 ) -> Result<DecisionOutcome, AuthorizationError> {
     input.window.validate()?;
     check_policy_scope(input.prior_policy, input.scope)?;
-    check_supported_policy(input.prior_policy)?;
-    check_supported_policy(input.candidate)?;
+    check_supported_policy(input.prior_policy, DetectorRuleMode::Unsupported)?;
+    check_supported_policy(input.candidate, DetectorRuleMode::Unsupported)?;
     input
         .candidate
         .check_successor(input.prior_policy, input.prior_policy_digest)
@@ -1341,7 +1377,7 @@ pub fn authorize_policy_update<K: KeyIdDerivation + ?Sized>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     // Feature: m4-server-core, Property AT-14/AT-15/AT-16/AT-A-HUM: hard authorization
     use super::*;
     use crate::authority_event;
@@ -1362,11 +1398,11 @@ mod tests {
     const VOTER2: u8 = 0xb2;
     const SERVICE: u8 = 0x51;
 
-    fn account(seed: u8) -> [u8; 16] {
+    pub(crate) fn account(seed: u8) -> [u8; 16] {
         [seed; 16]
     }
 
-    fn key(seed: u8) -> [u8; 48] {
+    pub(crate) fn key(seed: u8) -> [u8; 48] {
         [seed; 48]
     }
 
@@ -1638,7 +1674,7 @@ mod tests {
         }
     }
 
-    fn prestate() -> Prestate {
+    pub(crate) fn prestate() -> Prestate {
         let fixture = roster_fixture();
         let inputs: Vec<JournalEventInput<'_>> = fixture
             .events
@@ -1673,7 +1709,7 @@ mod tests {
         replay_prefix(&config, &inputs, cut, &digest, &key_id).expect("valid replay")
     }
 
-    fn voter(seed: u8) -> Voter {
+    pub(crate) fn voter(seed: u8) -> Voter {
         Voter {
             account: account(seed),
             typed_pk: typed_inner(&vec![seed; 2592]),
@@ -1681,7 +1717,7 @@ mod tests {
         }
     }
 
-    fn grant(seed: u8, pattern: &[u8], effect: u64) -> Rule {
+    pub(crate) fn grant(seed: u8, pattern: &[u8], effect: u64) -> Rule {
         Rule::Grant {
             purpose: PURPOSE_LAND,
             account: account(seed),
@@ -1690,14 +1726,14 @@ mod tests {
         }
     }
 
-    fn merge(pattern: &[u8], mode: u64) -> Rule {
+    pub(crate) fn merge(pattern: &[u8], mode: u64) -> Rule {
         Rule::Merge {
             pattern: pattern.to_vec(),
             mode,
         }
     }
 
-    fn hold(trigger: u64, pattern: &[u8], parameter: u64) -> Rule {
+    pub(crate) fn hold(trigger: u64, pattern: &[u8], parameter: u64) -> Rule {
         Rule::Hold {
             trigger,
             pattern: pattern.to_vec(),
@@ -1710,7 +1746,7 @@ mod tests {
         }
     }
 
-    fn policy_with_rules(epoch: u64, rules: Vec<Rule>) -> Policy {
+    pub(crate) fn policy_with_rules(epoch: u64, rules: Vec<Rule>) -> Policy {
         Policy {
             domain: DOMAIN,
             repo: Some(REPO),
@@ -1733,7 +1769,7 @@ mod tests {
         policy_with_rules(3, vec![grant(PROPOSER, b"src/**", 1), merge(b"**", 1)])
     }
 
-    fn scope(epoch: u64) -> PolicyScope {
+    pub(crate) fn scope(epoch: u64) -> PolicyScope {
         PolicyScope {
             domain: DOMAIN,
             repo: Some(REPO),
@@ -1741,14 +1777,14 @@ mod tests {
         }
     }
 
-    fn window() -> AcceptanceWindow {
+    pub(crate) fn window() -> AcceptanceWindow {
         AcceptanceWindow {
             lower_ms: 10,
             upper_ms: 20,
         }
     }
 
-    fn entry(path: &[u8]) -> TreeDeltaEntry {
+    pub(crate) fn entry(path: &[u8]) -> TreeDeltaEntry {
         TreeDeltaEntry {
             path: path.to_vec(),
             before_kind: TreeObjectKind::Blob,
@@ -1761,7 +1797,7 @@ mod tests {
         }
     }
 
-    fn delete_entry(path: &[u8]) -> TreeDeltaEntry {
+    pub(crate) fn delete_entry(path: &[u8]) -> TreeDeltaEntry {
         let mut entry = entry(path);
         entry.before_kind = TreeObjectKind::Blob;
         entry.after_kind = TreeObjectKind::Absent;
@@ -1769,11 +1805,11 @@ mod tests {
         entry
     }
 
-    fn delta(entries: Vec<TreeDeltaEntry>) -> TreeDelta {
+    pub(crate) fn delta(entries: Vec<TreeDeltaEntry>) -> TreeDelta {
         TreeDelta { entries }
     }
 
-    fn land_input<'a>(
+    pub(crate) fn land_input<'a>(
         prestate: &'a Prestate,
         policy: &'a Policy,
         delta: &'a TreeDelta,
