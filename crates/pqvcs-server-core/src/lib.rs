@@ -26,6 +26,7 @@
 
 pub mod config;
 mod encoding;
+pub mod endorsement;
 pub mod error;
 pub mod id;
 pub mod locator;
