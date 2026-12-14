@@ -22,11 +22,21 @@ pub enum ReservedFamily {
     CoAuthorAttestation,
     /// `pqvcs/deppointer/v1\0`.
     DepPointer,
+    /// `pqvcs/logfreeze/v1\0`.
+    LogFreeze,
+    /// `pqvcs/segmentgenesis/v1\0`.
+    SegmentGenesis,
 }
 
 impl ReservedFamily {
     /// Every family reserved by this module.
-    pub const ALL: [Self; 3] = [Self::Tag, Self::CoAuthorAttestation, Self::DepPointer];
+    pub const ALL: [Self; 5] = [
+        Self::Tag,
+        Self::CoAuthorAttestation,
+        Self::DepPointer,
+        Self::LogFreeze,
+        Self::SegmentGenesis,
+    ];
 
     /// The ASCII type name between `pqvcs/` and `/v1`.
     pub const fn type_name(self) -> &'static str {
@@ -34,6 +44,8 @@ impl ReservedFamily {
             Self::Tag => "tag",
             Self::CoAuthorAttestation => "coauthorattestation",
             Self::DepPointer => "deppointer",
+            Self::LogFreeze => "logfreeze",
+            Self::SegmentGenesis => "segmentgenesis",
         }
     }
 
@@ -48,6 +60,8 @@ impl ReservedFamily {
             Self::Tag => b"pqvcs/tag/v1\0",
             Self::CoAuthorAttestation => b"pqvcs/coauthorattestation/v1\0",
             Self::DepPointer => b"pqvcs/deppointer/v1\0",
+            Self::LogFreeze => b"pqvcs/logfreeze/v1\0",
+            Self::SegmentGenesis => b"pqvcs/segmentgenesis/v1\0",
         }
     }
 
@@ -266,6 +280,8 @@ mod tests {
         assert_eq!(ReservedFamily::Tag.prefix().len(), 13);
         assert_eq!(ReservedFamily::CoAuthorAttestation.prefix().len(), 29);
         assert_eq!(ReservedFamily::DepPointer.prefix().len(), 20);
+        assert_eq!(ReservedFamily::LogFreeze.prefix().len(), 19);
+        assert_eq!(ReservedFamily::SegmentGenesis.prefix().len(), 24);
     }
 
     #[test]
@@ -310,6 +326,26 @@ mod tests {
                 b"pqvcs/coauthorattestation/v10\0",
                 ReservedRefusalKind::UnknownVersion(ReservedFamily::CoAuthorAttestation),
                 27,
+            ),
+            (
+                b"pqvcs/log-freeze/v1\0",
+                ReservedRefusalKind::MalformedPrefix,
+                9,
+            ),
+            (
+                b"pqvcs/segment-genesis/v1\0",
+                ReservedRefusalKind::MalformedPrefix,
+                13,
+            ),
+            (
+                b"pqvcs/logfreeze/v3\0",
+                ReservedRefusalKind::UnknownVersion(ReservedFamily::LogFreeze),
+                17,
+            ),
+            (
+                b"pqvcs/segmentgenesis/v01\0",
+                ReservedRefusalKind::MalformedPrefix,
+                22,
             ),
             (b"pqvcs/tags/v1\0", ReservedRefusalKind::UnregisteredType, 6),
             (
