@@ -53,6 +53,7 @@ pub mod genesis_container;
 pub mod group_boundary;
 pub mod hard_authorization;
 pub mod hold_approval;
+pub mod hold_lifecycle;
 pub mod hold_subject;
 pub mod http_request;
 pub mod id;
