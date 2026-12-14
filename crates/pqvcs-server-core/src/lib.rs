@@ -31,6 +31,7 @@ pub mod cas;
 pub mod check_stmt;
 pub mod checkpoint_v2;
 pub mod ci_coordinator;
+pub mod ci_retries;
 pub mod config;
 pub mod delegation_revocation;
 pub mod delegation_v2;
