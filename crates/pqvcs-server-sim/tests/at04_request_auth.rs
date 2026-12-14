@@ -1,0 +1,472 @@
+// Feature: m4-server-core, Property AT-04: signed request authentication binds canonical method, route, body, TLS session, principal and epoch before dispatch.
+// Feature: m4-server-core, Property AT-C08: volatile challenge loss at restart refuses replay without lookup while durable nonce redemption survives restart.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use pqvcs_server_core::http_request::{
+    BodyId, Ctx, HashAlgorithm, Method, SignatureAlgorithm, SignedHeader,
+};
+use pqvcs_server_core::{
+    BackendError, BackendErrorKind, ChallengeBinding, Digest48, ObjectHasher, Profile, PublishMode,
+    PublishReceipt, RequestAuth, RequestAuthError, RequestAuthInput, SessionBinding,
+    StorageFailure, StorageFs, StoragePath, REQUEST_AUTH_TOKEN_PAYLOAD_MISMATCH_STATUS,
+    REQUEST_AUTH_UNAUTHORIZED_STATUS, REQUEST_AUTH_UNAVAILABLE_STATUS,
+};
+use pqvcs_server_sim::{SimEntropy, SimStorageFs, SimStorageOperation};
+
+/// TEST-ONLY non-cryptographic fold hasher. It is deterministic for boundary
+/// tests, not collision resistant, and must never be production evidence.
+#[derive(Debug, Clone, Copy, Default)]
+struct FoldHasher;
+
+impl ObjectHasher for FoldHasher {
+    fn digest(&self, bytes: &[u8]) -> Digest48 {
+        let mut out = [0u8; 48];
+        for (index, byte) in bytes.iter().enumerate() {
+            let lane = index % 48;
+            let mixer = u8::try_from(index % 251)
+                .unwrap_or(0)
+                .rotate_left((index % 8) as u32);
+            if let Some(cell) = out.get_mut(lane) {
+                *cell = cell.wrapping_add(byte.wrapping_add(mixer));
+            }
+        }
+        for (index, byte) in (bytes.len() as u64).to_be_bytes().iter().enumerate() {
+            if let Some(cell) = out.get_mut(index) {
+                *cell = cell.wrapping_add(*byte);
+            }
+        }
+        Digest48::from_array(out)
+    }
+}
+
+/// Shared ownership of one simulated filesystem lets independent issuer
+/// instances model a restart without copying private core state.
+#[derive(Debug, Clone, Default)]
+struct SharedStorage {
+    inner: Rc<RefCell<SimStorageFs>>,
+}
+
+impl SharedStorage {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn counts(&self) -> pqvcs_server_sim::SimStorageCounts {
+        self.inner.borrow().counts()
+    }
+
+    fn inject_failure(&self, operation: SimStorageOperation, failure: StorageFailure) {
+        self.inner.borrow_mut().inject_failure(operation, failure);
+    }
+
+    fn clear_failure(&self, operation: SimStorageOperation) {
+        self.inner.borrow_mut().clear_failure(operation);
+    }
+}
+
+impl StorageFs for SharedStorage {
+    fn read_at(
+        &mut self,
+        path: &StoragePath,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> Result<usize, StorageFailure> {
+        self.inner.borrow_mut().read_at(path, offset, buf)
+    }
+
+    fn create_exclusive(&mut self, path: &StoragePath, bytes: &[u8]) -> Result<(), StorageFailure> {
+        self.inner.borrow_mut().create_exclusive(path, bytes)
+    }
+
+    fn publish(
+        &mut self,
+        path: &StoragePath,
+        bytes: &[u8],
+        mode: PublishMode,
+    ) -> Result<PublishReceipt, StorageFailure> {
+        self.inner.borrow_mut().publish(path, bytes, mode)
+    }
+
+    fn sync_dir(&mut self, path: &StoragePath) -> Result<(), StorageFailure> {
+        self.inner.borrow_mut().sync_dir(path)
+    }
+}
+
+fn test_n(value: usize) -> Vec<u8> {
+    u32::try_from(value)
+        .expect("test length")
+        .to_be_bytes()
+        .to_vec()
+}
+
+fn append_u64(out: &mut Vec<u8>, value: u64) {
+    out.extend_from_slice(&value.to_be_bytes());
+}
+
+fn append_field(out: &mut Vec<u8>, bytes: &[u8]) {
+    out.extend_from_slice(&test_n(bytes.len()));
+    out.extend_from_slice(bytes);
+}
+
+fn ctx() -> Ctx {
+    Ctx {
+        domain: [1; 16],
+        journal: [2; 16],
+        repo: Some([3; 16]),
+        target_log: [4; 16],
+        policy_epoch: 7,
+    }
+}
+
+fn signer() -> SignedHeader {
+    SignedHeader {
+        profile: Profile::Strict,
+        algorithm: SignatureAlgorithm::MlDsa87,
+        key_ids: vec![[0x11; 48]],
+    }
+}
+
+fn body() -> BodyId {
+    BodyId {
+        algorithm: HashAlgorithm::Sha384,
+        digest: vec![6; 48],
+    }
+}
+
+fn binding(session: u64) -> ChallengeBinding {
+    ChallengeBinding::new(
+        ctx(),
+        SessionBinding::from_u64(session),
+        signer(),
+        Method::Post,
+        b"/v1/repos/change".to_vec(),
+        body(),
+    )
+    .expect("valid challenge binding")
+}
+
+fn auth(storage: SharedStorage) -> RequestAuth<SharedStorage, FoldHasher> {
+    RequestAuth::new(storage, FoldHasher)
+}
+
+fn payload_with_key_and_body_digest(
+    token: [u8; 16],
+    nonce: [u8; 16],
+    expires_ms: u64,
+    key_id: [u8; 48],
+    body_digest: &[u8],
+) -> Vec<u8> {
+    let mut out = b"pqvcs/http-request/v1\0".to_vec();
+    append_field(&mut out, b"pqvcs-profile-strict-v1");
+    append_field(&mut out, SignatureAlgorithm::MlDsa87.id());
+    out.extend_from_slice(&1u32.to_be_bytes());
+    append_field(&mut out, &key_id);
+    append_field(&mut out, &[1; 16]);
+    append_field(&mut out, &[2; 16]);
+    append_field(&mut out, &[3; 16]);
+    append_field(&mut out, &[4; 16]);
+    append_u64(&mut out, 7);
+    append_u64(&mut out, 1);
+    append_field(&mut out, b"/v1/repos/change");
+    append_field(&mut out, HashAlgorithm::Sha384.name());
+    append_field(&mut out, body_digest);
+    append_field(&mut out, &token);
+    append_field(&mut out, &nonce);
+    append_u64(&mut out, expires_ms);
+    out
+}
+
+fn payload_with_body_digest(
+    token: [u8; 16],
+    nonce: [u8; 16],
+    expires_ms: u64,
+    body_digest: &[u8],
+) -> Vec<u8> {
+    payload_with_key_and_body_digest(token, nonce, expires_ms, [0x11; 48], body_digest)
+}
+
+fn payload(token: [u8; 16], nonce: [u8; 16], expires_ms: u64) -> Vec<u8> {
+    payload_with_body_digest(token, nonce, expires_ms, &[6; 48])
+}
+
+fn input(binding: &ChallengeBinding, token: [u8; 16], now_ms: u64) -> RequestAuthInput {
+    RequestAuthInput {
+        ctx: binding.ctx,
+        session: binding.session,
+        method: binding.method,
+        route: binding.route.clone(),
+        body: binding.body.clone(),
+        presented_token: token,
+        now_ms,
+        zero_rtt: false,
+    }
+}
+
+fn assert_counts_unchanged(
+    before: pqvcs_server_sim::SimStorageCounts,
+    after: pqvcs_server_sim::SimStorageCounts,
+) {
+    assert_eq!(
+        after, before,
+        "request-auth refusal performed a storage lookup or write"
+    );
+}
+
+#[test]
+fn at04_fresh_challenge_succeeds_and_binds_canonical_request_properties() {
+    let shared = SharedStorage::new();
+    let mut issuer = auth(shared.clone());
+    let mut entropy = SimEntropy::new(4_035);
+    let bound = binding(9);
+    let challenge = issuer
+        .mint_challenge(bound.clone(), 2_000, &mut entropy)
+        .expect("mint");
+    let token = challenge.token();
+    let wire = payload(token, [8; 16], 2_000);
+
+    let before = shared.counts();
+    let request = issuer
+        .authenticate(&input(&bound, token, 1_000), &wire)
+        .expect("fresh challenge must authenticate");
+    assert_eq!(request.signed_header, signer());
+    assert_eq!(request.ctx, ctx());
+    assert_eq!(request.method, Method::Post);
+    assert_eq!(request.route, b"/v1/repos/change");
+    assert_eq!(request.body, body());
+    assert_eq!(request.token, token);
+    assert_eq!(request.nonce, [8; 16]);
+    assert_eq!(request.expires_ms, 2_000);
+    let after_success = shared.counts();
+    assert_eq!(after_success.create_exclusive, before.create_exclusive + 1);
+    assert_eq!(after_success.sync_dir, before.sync_dir + 1);
+
+    let exact_replay_before = shared.counts();
+    let exact_replay = issuer.authenticate(&input(&bound, token, 1_001), &wire);
+    assert_eq!(exact_replay, Err(RequestAuthError::TokenConsumed));
+    assert_eq!(
+        exact_replay.expect_err("replay must fail").http_status(),
+        REQUEST_AUTH_UNAUTHORIZED_STATUS
+    );
+    assert_counts_unchanged(exact_replay_before, shared.counts());
+
+    let altered_replay = payload_with_body_digest(token, [8; 16], 2_000, &[7; 48]);
+    let altered_result = issuer.authenticate(&input(&bound, token, 1_001), &altered_replay);
+    assert_eq!(
+        altered_result,
+        Err(RequestAuthError::ResentTokenPayloadMismatch)
+    );
+    assert_eq!(
+        altered_result
+            .expect_err("altered resent payload must fail")
+            .http_status(),
+        REQUEST_AUTH_TOKEN_PAYLOAD_MISMATCH_STATUS
+    );
+    assert_counts_unchanged(exact_replay_before, shared.counts());
+
+    let fresh = issuer
+        .mint_challenge(bound.clone(), 2_000, &mut entropy)
+        .expect("fresh challenge");
+    let reused_nonce = payload(fresh.token(), [8; 16], 2_000);
+    let reused = issuer.authenticate(&input(&bound, fresh.token(), 1_002), &reused_nonce);
+    assert_eq!(reused, Err(RequestAuthError::NonceReused));
+    assert_eq!(
+        reused.expect_err("nonce reuse must fail").http_status(),
+        REQUEST_AUTH_UNAUTHORIZED_STATUS
+    );
+
+    let distinct = issuer
+        .mint_challenge(bound.clone(), 2_000, &mut entropy)
+        .expect("distinct challenge");
+    let distinct_wire = payload(distinct.token(), [9; 16], 2_000);
+    issuer
+        .authenticate(&input(&bound, distinct.token(), 1_003), &distinct_wire)
+        .expect("a fresh challenge with a fresh nonce succeeds");
+}
+
+#[test]
+fn at04_session_method_route_body_epoch_and_wire_bytes_are_binding_pins() {
+    let shared = SharedStorage::new();
+    let mut issuer = auth(shared.clone());
+    let mut entropy = SimEntropy::new(4_104);
+    let bound = binding(9);
+    let challenge = issuer
+        .mint_challenge(bound.clone(), 2_000, &mut entropy)
+        .expect("mint");
+    let token = challenge.token();
+    let wire = payload(token, [8; 16], 2_000);
+
+    let mut wrong = input(&bound, token, 1_000);
+    wrong.session = SessionBinding::from_u64(10);
+    assert_eq!(
+        issuer.authenticate(&wrong, &wire),
+        Err(RequestAuthError::BindingMismatch("session"))
+    );
+
+    wrong = input(&bound, token, 1_000);
+    wrong.method = Method::Put;
+    assert_eq!(
+        issuer.authenticate(&wrong, &wire),
+        Err(RequestAuthError::BindingMismatch("method"))
+    );
+
+    wrong = input(&bound, token, 1_000);
+    wrong.route = b"/v1/repos/other".to_vec();
+    assert_eq!(
+        issuer.authenticate(&wrong, &wire),
+        Err(RequestAuthError::BindingMismatch("route"))
+    );
+
+    wrong = input(&bound, token, 1_000);
+    wrong.body.digest = vec![7; 48];
+    assert_eq!(
+        issuer.authenticate(&wrong, &wire),
+        Err(RequestAuthError::BindingMismatch("body"))
+    );
+
+    wrong = input(&bound, token, 1_000);
+    wrong.ctx.policy_epoch = 8;
+    assert_eq!(
+        issuer.authenticate(&wrong, &wire),
+        Err(RequestAuthError::BindingMismatch("ctx"))
+    );
+
+    let altered = payload_with_body_digest(token, [8; 16], 2_000, &[7; 48]);
+    let altered_result = issuer.authenticate(&input(&bound, token, 1_000), &altered);
+    assert!(matches!(altered_result, Err(RequestAuthError::Wire(_))));
+    assert_eq!(
+        altered_result
+            .expect_err("altered signed bytes must fail")
+            .http_status(),
+        REQUEST_AUTH_UNAUTHORIZED_STATUS
+    );
+
+    let wrong_principal =
+        payload_with_key_and_body_digest(token, [8; 16], 2_000, [0x12; 48], &[6; 48]);
+    assert_eq!(
+        issuer.authenticate(&input(&bound, token, 1_000), &wrong_principal),
+        Err(RequestAuthError::PrincipalMismatch)
+    );
+
+    let mut early = input(&bound, token, 1_000);
+    early.zero_rtt = true;
+    assert_eq!(
+        issuer.authenticate(&early, &wire),
+        Err(RequestAuthError::EarlyData)
+    );
+
+    let no_storage_before = shared.counts();
+    wrong = input(&bound, token, 1_000);
+    wrong.session = SessionBinding::from_u64(11);
+    assert!(issuer.authenticate(&wrong, &wire).is_err());
+    assert_counts_unchanged(no_storage_before, shared.counts());
+}
+
+#[test]
+fn at_c08_replay_after_restart_is_unauthorized_without_lookup_and_nonce_state_survives() {
+    let shared = SharedStorage::new();
+    let mut issuer = auth(shared.clone());
+    let mut entropy = SimEntropy::new(4_108);
+    let bound = binding(9);
+    let challenge = issuer
+        .mint_challenge(bound.clone(), 2_000, &mut entropy)
+        .expect("mint");
+    let token = challenge.token();
+    let wire = payload(token, [8; 16], 2_000);
+    issuer
+        .authenticate(&input(&bound, token, 1_000), &wire)
+        .expect("initial fresh challenge");
+
+    let before_restart = shared.counts();
+    drop(issuer);
+    let mut restarted = auth(shared.clone());
+    assert_eq!(restarted.live_challenge_count(), 0);
+
+    let replay = restarted.authenticate(&input(&bound, token, 1_001), &wire);
+    assert_eq!(replay, Err(RequestAuthError::UnknownChallenge));
+    let replay_error = replay.expect_err("restart replay must fail");
+    assert_eq!(replay_error.http_status(), REQUEST_AUTH_UNAUTHORIZED_STATUS);
+    assert!(replay_error.is_unauthorized());
+    assert_counts_unchanged(before_restart, shared.counts());
+
+    let fresh = restarted
+        .mint_challenge(bound.clone(), 2_000, &mut entropy)
+        .expect("post-restart challenge");
+    let reused_wire = payload(fresh.token(), [8; 16], 2_000);
+    let create_before = shared.counts();
+    let reused = restarted.authenticate(&input(&bound, fresh.token(), 1_002), &reused_wire);
+    assert_eq!(reused, Err(RequestAuthError::NonceReused));
+    assert_eq!(
+        reused
+            .expect_err("durable nonce reuse must fail")
+            .http_status(),
+        REQUEST_AUTH_UNAUTHORIZED_STATUS
+    );
+    let after_reuse = shared.counts();
+    assert!(after_reuse.read_at > create_before.read_at);
+    assert_eq!(after_reuse.create_exclusive, create_before.create_exclusive);
+}
+
+#[test]
+fn at_c08_create_failure_leaves_no_partial_nonce_or_consumed_challenge() {
+    let shared = SharedStorage::new();
+    let mut issuer = auth(shared.clone());
+    let mut entropy = SimEntropy::new(4_109);
+    let bound = binding(9);
+    let challenge = issuer
+        .mint_challenge(bound.clone(), 2_000, &mut entropy)
+        .expect("mint");
+    let wire = payload(challenge.token(), [8; 16], 2_000);
+    let request_input = input(&bound, challenge.token(), 1_000);
+
+    shared.inject_failure(
+        SimStorageOperation::CreateExclusive,
+        StorageFailure::Backend(BackendError::new(BackendErrorKind::Unavailable)),
+    );
+    let failed = issuer.authenticate(&request_input, &wire);
+    assert!(matches!(failed, Err(RequestAuthError::Storage(_))));
+    assert_eq!(
+        failed.expect_err("create failure").http_status(),
+        REQUEST_AUTH_UNAVAILABLE_STATUS
+    );
+    assert_eq!(issuer.live_challenge_count(), 1);
+
+    shared.clear_failure(SimStorageOperation::CreateExclusive);
+    issuer
+        .authenticate(&request_input, &wire)
+        .expect("same challenge may retry when no nonce redemption completed");
+    assert_eq!(issuer.live_challenge_count(), 1);
+}
+
+#[test]
+fn at04_expired_challenge_is_consumed_and_zero_rtt_never_uses_a_lookup() {
+    let shared = SharedStorage::new();
+    let mut issuer = auth(shared.clone());
+    let mut entropy = SimEntropy::new(4_110);
+    let bound = binding(9);
+    let challenge = issuer
+        .mint_challenge(bound.clone(), 2_000, &mut entropy)
+        .expect("mint");
+    let wire = payload(challenge.token(), [8; 16], 2_000);
+
+    let before = shared.counts();
+    assert_eq!(
+        issuer.authenticate(&input(&bound, challenge.token(), 2_000), &wire),
+        Err(RequestAuthError::ChallengeExpired)
+    );
+    assert_counts_unchanged(before, shared.counts());
+    assert_eq!(issuer.live_challenge_count(), 0);
+
+    let unknown = issuer.authenticate(&input(&bound, challenge.token(), 1_999), &wire);
+    assert_eq!(unknown, Err(RequestAuthError::UnknownChallenge));
+    assert_counts_unchanged(before, shared.counts());
+
+    let mut early = input(&bound, [0xaa; 16], 1_000);
+    early.zero_rtt = true;
+    assert_eq!(
+        issuer.authenticate(&early, &wire),
+        Err(RequestAuthError::EarlyData)
+    );
+    assert_counts_unchanged(before, shared.counts());
+}

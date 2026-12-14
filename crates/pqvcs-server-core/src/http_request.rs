@@ -697,7 +697,7 @@ fn encode_body_id(id: &BodyId, out: &mut Vec<u8>) -> Result<(), WireError> {
     Ok(())
 }
 
-fn canonical_route(route: &[u8]) -> bool {
+pub(crate) fn canonical_route(route: &[u8]) -> bool {
     if !route.iter().all(|byte| route_byte_ok(*byte)) {
         return false;
     }
