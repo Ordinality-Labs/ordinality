@@ -16,7 +16,7 @@
 //! the repository the verifier pins.
 //!
 //! `delegationID` and `runID` are both empty or both present. `baseEntryID` is
-//! empty exactly when `baseIndex` is 0, and otherwise is a native-width hash
+//! empty only when `baseIndex` is 0 (a nonempty ID at index 0 is a real base), and otherwise is a native-width hash
 //! (assumption: Entry_ID width is the log's native hash width). Lists are
 //! sorted by encoded bytes and unique. An absent intent is one empty byte
 //! string.
