@@ -33,6 +33,7 @@ pub mod endorsement;
 pub mod error;
 pub mod fork_evidence;
 pub mod id;
+pub mod identity_v2;
 pub mod locator;
 pub mod logkeycert_v2;
 pub mod machine;

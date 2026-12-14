@@ -202,6 +202,18 @@ impl<'a> Reader<'a> {
         Ok(slice)
     }
 
+    /// Reads `len` raw bytes with no length prefix.
+    pub fn fixed_raw(&mut self, len: usize, field: &'static str) -> Result<&'a [u8], WireError> {
+        let bytes = self.take(len, field)?;
+        self.content = self.prefix;
+        Ok(bytes)
+    }
+
+    /// The bytes read since relative position `start` (from [`Reader::pos`]).
+    pub fn slice_from(&self, start: usize) -> &'a [u8] {
+        self.buf.get(start..self.pos).unwrap_or_default()
+    }
+
     /// Reads the exact tag bytes (including the trailing NUL).
     pub fn tag(&mut self, tag: &[u8]) -> Result<(), WireError> {
         let found = self.buf.get(..tag.len());
