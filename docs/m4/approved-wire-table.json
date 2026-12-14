@@ -1,0 +1,3093 @@
+{
+  "schema": "m4-approved-wire-table/v1",
+  "gate": "EXT-APPROVED-WIRE-TABLE",
+  "spec_revision": "f54ac66424d770302dee747409e1f2048fa5d5e9",
+  "primitives": [
+    {
+      "name": "U",
+      "definition": "uint64, big-endian, 8 bytes",
+      "source": "D: Wire, event, proof, and public contracts"
+    },
+    {
+      "name": "N",
+      "definition": "uint32, big-endian, 4 bytes (counts, lengths, CRC)",
+      "source": "same"
+    },
+    {
+      "name": "B(x)",
+      "definition": "N(len(x)) || x",
+      "source": "same"
+    },
+    {
+      "name": "L(T)",
+      "definition": "N(count) || items of T, in the order each format states (default: sorted by encoded bytes, unique)",
+      "source": "same; D: Core dictionary"
+    },
+    {
+      "name": "D",
+      "definition": "B(exactly 16 bytes): 20 bytes on the wire",
+      "source": "same"
+    },
+    {
+      "name": "K",
+      "definition": "B(exactly 48 bytes): 52 bytes on the wire; K(0) is 48 zero bytes",
+      "source": "same"
+    },
+    {
+      "name": "ID",
+      "definition": "B(ASCII \"sha384\" or \"sha512\") || B(digest of that width)",
+      "source": "same"
+    },
+    {
+      "name": "H(x), h(x), id(x)",
+      "definition": "H = raw native hash of the pinned log; h(x) = B(H(x)); id(x) = B(alg) || h(x). A fixed-context digest field never holds an encoded ID.",
+      "source": "D: Core dictionary"
+    },
+    {
+      "name": "SH",
+      "definition": "H2 || H3 || H4 of the signed header: B(profile) || B(algorithm) || L(B(48-byte component Key_ID)); 1 ID for strict ML-DSA-87, exactly 2 for composite (ML-DSA-87 first)",
+      "source": "docs/format-spec/04-signed-records.md 4.1; D: Wire contracts"
+    },
+    {
+      "name": "S(p)",
+      "definition": "B(p) || B(signature algorithm) || B(signature), outside the signed payload",
+      "source": "D: Wire contracts"
+    },
+    {
+      "name": "tag(t)",
+      "definition": "ASCII \"pqvcs/\" + t + NUL, with t = <type>/v<version>",
+      "source": "R: 2.1; D: Admission registry"
+    },
+    {
+      "name": "CTX",
+      "definition": "D(domain) || D(journal) || B(repo) || D(targetLog) || U(policyEpoch); B(repo) is empty only for a domain operation, otherwise B of the 16 raw repo bytes",
+      "source": "D: Event bodies and endorsements"
+    },
+    {
+      "name": "e(f)",
+      "definition": "offset of the first byte after field f; fields follow each other with no padding and no alignment",
+      "source": "D: Wire contracts"
+    }
+  ],
+  "global_rules": [
+    {
+      "id": "G1",
+      "rule": "Tag grammar: exact bytes `pqvcs/<type>/v<version>` + NUL; type is `[a-z][a-z0-9]*` or one of the enumerated hyphenated names; version is `[1-9][0-9]*`. Exact lookup only: no case folding, no punctuation stripping, no unknown version inference.",
+      "source": "R: 2.1"
+    },
+    {
+      "id": "G2",
+      "rule": "Every field is read in the stated order from the stated offset. No trailing bytes, no alternate encodings, encode(decode(b)) == b for every accepted input.",
+      "source": "R: 2.1, 2.2"
+    },
+    {
+      "id": "G3",
+      "rule": "Allocation bound: every N count and B length is checked against the remaining input with checked arithmetic BEFORE allocating. Heap allocation never exceeds 8 x input length. A count whose minimum item size times the count exceeds the remaining input is `Malformed`.",
+      "source": "R: 2.2; D: Wire contracts"
+    },
+    {
+      "id": "G4",
+      "rule": "Signatures never enter an identifier. Entry_ID and every object ID is the hash of the canonical signed payload only. Only envelope/v2 commits to signature bytes (signature hash) and J events commit to the detached package list (authDigest).",
+      "source": "R: 2.3; rust-kernel E1/E2"
+    },
+    {
+      "id": "G5",
+      "rule": "A registered tag that is not enabled for the (era, tag, carrier, log kind, purpose, profile, signer-at-prestate) tuple is refused before any state change, on append and on verify.",
+      "source": "R: 2.1; D: Admission registry"
+    },
+    {
+      "id": "G6",
+      "rule": "Reserved names (R: 2.5) and unallocated names (review-comments, artifact-provenance-ref, namespace-event) are never executable formats. A reserved or unallocated name is refused with `UnknownRecord` at offset 0.",
+      "source": "R: 2.1, 2.5"
+    },
+    {
+      "id": "G7",
+      "rule": "v1 verification stays unchanged forever. A v1 tag, or v1-shaped bytes under a v2 tag, is never admitted as new authority.",
+      "source": "R: 2.4"
+    }
+  ],
+  "errors": [
+    {
+      "name": "UnknownRecord",
+      "when": "tag is not registered, is reserved, or is a v1 tag offered as v2 authority",
+      "position": "offset 0"
+    },
+    {
+      "name": "NotEnabled",
+      "when": "tag is registered but its capability, era, carrier, purpose or profile is not enabled (G5)",
+      "position": "offset 0 (tag) or the first byte of the offending discriminant"
+    },
+    {
+      "name": "Truncated",
+      "when": "input ends inside a field",
+      "position": "offset = length of the input"
+    },
+    {
+      "name": "TrailingBytes",
+      "when": "bytes remain after the last field",
+      "position": "offset of the first unconsumed byte"
+    },
+    {
+      "name": "Malformed",
+      "when": "an N count or B length exceeds the remaining input or a stated bound (G3)",
+      "position": "offset of the N prefix"
+    },
+    {
+      "name": "InvalidValue",
+      "when": "a field value is outside its closed set, range or canonical form (unknown discriminant, unsorted or duplicate list item, nonzero reserved field, non-canonical text)",
+      "position": "offset of the first byte of the offending field"
+    },
+    {
+      "name": "ScopeMismatch",
+      "when": "a bound identifier (domain, log, repo, purpose, epoch) differs from the expected pin",
+      "position": "offset of the first byte of the mismatching field"
+    },
+    {
+      "name": "MonotonicityViolation",
+      "when": "a counter, serial, epoch, size or cut moves backward or repeats",
+      "position": "offset of the offending field"
+    },
+    {
+      "name": "BaseOrdering",
+      "when": "a base or predecessor reference is empty with nonzero index, or does not precede in the same log",
+      "position": "offset of the index field"
+    },
+    {
+      "name": "EcdsaFailed / HssFailed / MldsaFailed",
+      "when": "cryptographic verification failed",
+      "position": "offset 0 of the signature slot"
+    }
+  ],
+  "bounds": [
+    {
+      "id": "W1",
+      "applies_to": "authority-event payload (one journal event, without frame)",
+      "bound": "<= 1,048,576 bytes",
+      "source": "decision DW-02"
+    },
+    {
+      "id": "W2",
+      "applies_to": "any other single record payload",
+      "bound": "<= 262,144 bytes",
+      "source": "decision DW-02"
+    },
+    {
+      "id": "W3",
+      "applies_to": "path / path-pattern",
+      "bound": "<= 4,096 bytes, segment `[A-Za-z0-9._-]{1,255}` (pattern segment `**` or `[A-Za-z0-9._*?-]{1,255}`)",
+      "source": "D: Privacy and locator"
+    },
+    {
+      "id": "W4",
+      "applies_to": "list count",
+      "bound": "<= remaining input / 4 and <= 65,536 items unless a format states less",
+      "source": "decision DW-02"
+    },
+    {
+      "id": "W5",
+      "applies_to": "opaque text (intent, note, reason)",
+      "bound": "UTF-8, no NUL, <= 4,096 bytes",
+      "source": "decision DW-02"
+    },
+    {
+      "id": "W6",
+      "applies_to": "role-package list per event",
+      "bound": "<= 64 packages",
+      "source": "decision DW-02"
+    },
+    {
+      "id": "W7",
+      "applies_to": "capsule/v1 kind 2 total size",
+      "bound": "<= 1 GiB, streamed over a local spool; resource refusal is not success",
+      "source": "D: Proof transport; decision DW-02"
+    }
+  ],
+  "formats": [
+    {
+      "id": "authority-event/v1",
+      "task": "1.10",
+      "activation": "core",
+      "carrier": "journal event payload (frame = N(len) || payload || N(CRC32C(payload)); the leaf is the payload only)",
+      "signer": "No ordinary signature. Genesis: root via rootdigest/v2 purpose 2. All other authority is detached role packages bound by authDigest or by projection evidence.",
+      "domsep": "tag `pqvcs/authority-event/v1\\0` (25 bytes); detached role signatures use input `ASCII(\"ord/auth/1\\0\") || SH(signer) || CTX || U(eventType) || B(exactTagIncludingNUL) || U(role) || K(signer) || B(subjectPayload) || B(priorPolicyDigest)`",
+      "discr": "type: 0 AuthorityGenesis, 1 IdentityCommitted, 2 RepoAccepted, 3 ArtifactAccepted, 4 PolicyCommitted, 5 RedactionCommitted, 6 LegalHoldCommitted, 7 LogKeyLifecycle, 8 RepoBound, 9 MultiRepoBatchAccepted (RESERVED, rejected), 10 IssuanceSealed, 11 RootActivated, 12 StopDisposition.",
+      "canon": "Detached package list: `package = U(role) || K(signer) || B(sigAlg) || B(sig)`; sorted by (role, keyID); roles 1 original subject, 2 proposer, 3 admin approve, 4 subject PoP, 5 current recovery, 6 new recovery PoP, 7 independent notice/release, 8 predecessor log, 9 scoped artifact promotion, 10 reserved (reject), 11 new notice PoP. authDigest = B(SHA384(L(package))) over the exact sidecar. Genesis carries no signature inside its leaf.",
+      "refusals": "seq 0 with nonempty prevHeaderHash, nonzero type at seq 0, or genesis fields at seq > 0 -> InvalidValue; type 9 or any value > 12 -> NotEnabled at offset 25; nonzero seq with prevHeaderHash != actual prior header digest -> ScopeMismatch at offset 61; missing/extra/duplicate packages -> InvalidValue; wrong role, log, epoch, purpose, scope or prior grants even with a valid signature -> ScopeMismatch; missing sidecar -> replay Incomplete.",
+      "src": "D: Genesis and pinned trust \u00b7 RC-05; D: Event bodies and endorsements; D: Bootstrap package; D: Non-circular commitments; D: Root activation; R: 2.1, 2.3, 4.1",
+      "layout": [
+        {
+          "field": "tag",
+          "encoding": "pqvcs/authority-event/v1\\0",
+          "rule": "offset 0, 25 bytes"
+        },
+        {
+          "field": "type",
+          "encoding": "U",
+          "rule": "offset 25; closed set 0..12 (see discriminants)"
+        },
+        {
+          "field": "domain",
+          "encoding": "D",
+          "rule": "offset 33"
+        },
+        {
+          "field": "seq",
+          "encoding": "U",
+          "rule": "offset 53; genesis = 0"
+        },
+        {
+          "field": "prevHeaderHash",
+          "encoding": "B",
+          "rule": "offset 61; genesis: B(empty); otherwise the actual prior header digest"
+        },
+        {
+          "field": "body",
+          "encoding": "typed per `type`",
+          "rule": "see table below; offset 65 at genesis"
+        }
+      ],
+      "sublayouts": [
+        {
+          "name": "type 0 AuthorityGenesis (seq 0 only)",
+          "fields": [
+            {
+              "field": "journalLog",
+              "encoding": "D",
+              "rule": ""
+            },
+            {
+              "field": "identityLog",
+              "encoding": "D",
+              "rule": "distinct from journalLog"
+            },
+            {
+              "field": "logProfile",
+              "encoding": "B(ASCII)",
+              "rule": "registered profile"
+            },
+            {
+              "field": "nativeHash",
+              "encoding": "B(ASCII)",
+              "rule": "sha384 or sha512"
+            },
+            {
+              "field": "rootProfile",
+              "encoding": "B(ASCII)",
+              "rule": ""
+            },
+            {
+              "field": "rootAlgorithm",
+              "encoding": "B",
+              "rule": ""
+            },
+            {
+              "field": "rootKeyBytes",
+              "encoding": "B",
+              "rule": ""
+            },
+            {
+              "field": "rootKeyID",
+              "encoding": "K",
+              "rule": "recomputed; profile pin enforced"
+            },
+            {
+              "field": "regionTag",
+              "encoding": "B",
+              "rule": "`[a-z0-9-]{2,32}`, no hostnames or PII"
+            },
+            {
+              "field": "recoveryPolicy",
+              "encoding": "B",
+              "rule": "recovery bytes below"
+            },
+            {
+              "field": "initialRepoPolicy",
+              "encoding": "B",
+              "rule": "canonical policy/v1 epoch 0"
+            },
+            {
+              "field": "bootstrapCerts",
+              "encoding": "L(K)",
+              "rule": "sorted distinct cert payload IDs incl. journal and identity keys at epoch 0"
+            },
+            {
+              "field": "publicationOrigin",
+              "encoding": "B",
+              "rule": "opaque"
+            },
+            {
+              "field": "witnessPolicyDigest",
+              "encoding": "K",
+              "rule": "SHA-384 of the pinned canonical roster"
+            },
+            {
+              "field": "minAuthWriteVersion",
+              "encoding": "U",
+              "rule": "= 2"
+            },
+            {
+              "field": "legacyCuts",
+              "encoding": "L(cut)",
+              "rule": "sorted by (kind, log); cut = U(kind) || D(log) || U(size) || ID(root) || K(policyDigest) || K(SHA384(checkpointPayload)) || K(certPayloadID)"
+            },
+            {
+              "field": "closedAtMs",
+              "encoding": "U",
+              "rule": "bootstrap extension, immediately after legacyCuts"
+            },
+            {
+              "field": "initialOwner",
+              "encoding": "D",
+              "rule": "must equal proposerAccount"
+            },
+            {
+              "field": "proposerKey",
+              "encoding": "K",
+              "rule": "= Key_ID(proposerTypedPK) = policy.proposerKey"
+            },
+            {
+              "field": "proposerTypedPK",
+              "encoding": "B(B(alg) || B(public))",
+              "rule": ""
+            },
+            {
+              "field": "rosterEpoch",
+              "encoding": "U",
+              "rule": "= 0"
+            },
+            {
+              "field": "roster",
+              "encoding": "B",
+              "rule": "roster below"
+            },
+            {
+              "field": "storageRole",
+              "encoding": "U",
+              "rule": "1 native-A, 2 native-B"
+            }
+          ]
+        },
+        {
+          "name": "recovery bytes (inside B(recoveryPolicy))",
+          "fields": [
+            {
+              "field": "mode",
+              "encoding": "U",
+              "rule": "1 personal, 2 managed"
+            },
+            {
+              "field": "threshold",
+              "encoding": "U",
+              "rule": "managed 2 <= t <= count; personal 0 only with empty admin list"
+            },
+            {
+              "field": "adminRequiredAtEnroll",
+              "encoding": "U",
+              "rule": "0 or 1; managed = 1"
+            },
+            {
+              "field": "admins",
+              "encoding": "L(D(account) || B(typedPK))",
+              "rule": "sorted by account; no duplicate accounts, keys or components"
+            },
+            {
+              "field": "personalRecoveryTypedPK",
+              "encoding": "B",
+              "rule": "empty for managed"
+            },
+            {
+              "field": "noticeTypedPK",
+              "encoding": "B",
+              "rule": "empty only if wait disabled"
+            }
+          ]
+        },
+        {
+          "name": "roster (inside B(roster))",
+          "fields": [
+            {
+              "field": "publicationLog",
+              "encoding": "D",
+              "rule": ""
+            },
+            {
+              "field": "origin",
+              "encoding": "B",
+              "rule": ""
+            },
+            {
+              "field": "epoch",
+              "encoding": "U",
+              "rule": ""
+            },
+            {
+              "field": "f",
+              "encoding": "U",
+              "rule": ""
+            },
+            {
+              "field": "q",
+              "encoding": "U",
+              "rule": ""
+            },
+            {
+              "field": "operators",
+              "encoding": "L(D(operatorID) || L(B(noteVerifierKey)) || B(strictTypedPK) || B(monitorTypedPK))",
+              "rule": "sorted by operator; strict key empty only if inactive"
+            }
+          ]
+        },
+        {
+          "name": "type 1 IdentityCommitted, 2 RepoAccepted, 3 ArtifactAccepted, 5 RedactionCommitted, 6 LegalHoldCommitted (projection body PB)",
+          "fields": [
+            {
+              "field": "journalLog",
+              "encoding": "D",
+              "rule": ""
+            },
+            {
+              "field": "request",
+              "encoding": "D",
+              "rule": ""
+            },
+            {
+              "field": "actor",
+              "encoding": "K",
+              "rule": "primary signer key; K(0) for generated output"
+            },
+            {
+              "field": "candidate",
+              "encoding": "B",
+              "rule": "H(exact subject payload)"
+            },
+            {
+              "field": "repo",
+              "encoding": "D",
+              "rule": "owning repo for repo/artifact targets, zero D for domain/identity"
+            },
+            {
+              "field": "expectedHead",
+              "encoding": "B",
+              "rule": "main entry digest; zero outside type 2"
+            },
+            {
+              "field": "newHead",
+              "encoding": "B",
+              "rule": "equal to expectedHead for no-head-change events"
+            },
+            {
+              "field": "repoIndex",
+              "encoding": "U",
+              "rule": "next projected-log position, not J seq"
+            },
+            {
+              "field": "envelopeDigest",
+              "encoding": "B",
+              "rule": "pins the exact accepted envelope"
+            },
+            {
+              "field": "identitySize",
+              "encoding": "U",
+              "rule": ""
+            },
+            {
+              "field": "identityRoot",
+              "encoding": "B",
+              "rule": ""
+            },
+            {
+              "field": "policy",
+              "encoding": "B",
+              "rule": "H(prior policy)"
+            },
+            {
+              "field": "decision",
+              "encoding": "B",
+              "rule": "H(decision tuple)"
+            },
+            {
+              "field": "evidenceSet",
+              "encoding": "B",
+              "rule": "H(L(ID(evidence)) || L(package))"
+            },
+            {
+              "field": "objectClosure",
+              "encoding": "B",
+              "rule": "H(L(ID(object)))"
+            },
+            {
+              "field": "witnessPolicy",
+              "encoding": "K",
+              "rule": ""
+            },
+            {
+              "field": "stamp",
+              "encoding": "U",
+              "rule": ""
+            }
+          ]
+        },
+        {
+          "name": "type 4 PolicyCommitted",
+          "fields": [
+            {
+              "field": "scope",
+              "encoding": "U",
+              "rule": "1 repo -> PB follows; 0 domain -> D(J) || B(policyPayload) || K(authDigest)"
+            }
+          ]
+        },
+        {
+          "name": "type 7 LogKeyLifecycle",
+          "fields": [
+            {
+              "field": "J",
+              "encoding": "D",
+              "rule": ""
+            },
+            {
+              "field": "op",
+              "encoding": "U",
+              "rule": "1 activate exact log, 2 revoke exact log, 3 activate cohort, 4 revoke cohort"
+            },
+            {
+              "field": "log",
+              "encoding": "D",
+              "rule": "zero D sentinel for ops 3/4"
+            },
+            {
+              "field": "kind",
+              "encoding": "U",
+              "rule": "1 Repo, 2 Identity, 3 AuthorityJournal, 4 Artifact"
+            },
+            {
+              "field": "cert",
+              "encoding": "K",
+              "rule": ""
+            },
+            {
+              "field": "epoch",
+              "encoding": "U",
+              "rule": ""
+            },
+            {
+              "field": "prevCert",
+              "encoding": "B",
+              "rule": "empty at epoch 0"
+            },
+            {
+              "field": "authDigest",
+              "encoding": "K",
+              "rule": "last 52 bytes of the payload"
+            }
+          ]
+        },
+        {
+          "name": "type 8 RepoBound",
+          "fields": [
+            {
+              "field": "J",
+              "encoding": "D",
+              "rule": ""
+            },
+            {
+              "field": "bindingPayload",
+              "encoding": "B(repo-binding/v1)",
+              "rule": ""
+            },
+            {
+              "field": "authDigest",
+              "encoding": "K",
+              "rule": "last 52 bytes"
+            }
+          ]
+        },
+        {
+          "name": "type 10 IssuanceSealed",
+          "fields": [
+            {
+              "field": "landSeq",
+              "encoding": "U",
+              "rule": "must be seq-1 (adjacent)"
+            },
+            {
+              "field": "receiptEnvelope",
+              "encoding": "B(envelope/v2)",
+              "rule": ""
+            }
+          ]
+        },
+        {
+          "name": "type 11 RootActivated",
+          "fields": [
+            {
+              "field": "J",
+              "encoding": "D",
+              "rule": ""
+            },
+            {
+              "field": "R",
+              "encoding": "B",
+              "rule": "D(domain) || K(oldRoot) || B(newAlg) || B(newKey) || K(newRoot) || U(nextEpoch) || ID(lastWitnessedJ) || B(region)"
+            },
+            {
+              "field": "oldRootPackage",
+              "encoding": "B",
+              "rule": "B(alg) || B(index) || B(sig)"
+            },
+            {
+              "field": "newRootPackage",
+              "encoding": "B",
+              "rule": "B(alg) || B(index) || B(sig)"
+            },
+            {
+              "field": "authDigest",
+              "encoding": "K",
+              "rule": "last 52 bytes"
+            }
+          ]
+        },
+        {
+          "name": "type 12 StopDisposition",
+          "fields": [
+            {
+              "field": "J",
+              "encoding": "D",
+              "rule": ""
+            },
+            {
+              "field": "account",
+              "encoding": "D",
+              "rule": ""
+            },
+            {
+              "field": "lineage",
+              "encoding": "D",
+              "rule": ""
+            },
+            {
+              "field": "stopPayload",
+              "encoding": "ID",
+              "rule": ""
+            },
+            {
+              "field": "issueJHead",
+              "encoding": "ID",
+              "rule": ""
+            },
+            {
+              "field": "issueCut",
+              "encoding": "U",
+              "rule": ""
+            },
+            {
+              "field": "expected",
+              "encoding": "U",
+              "rule": ""
+            },
+            {
+              "field": "outcome",
+              "encoding": "U",
+              "rule": "1 installed, 2 superseded, 3 issuer disqualified"
+            },
+            {
+              "field": "causeSeq",
+              "encoding": "U",
+              "rule": ""
+            },
+            {
+              "field": "causeHeader",
+              "encoding": "ID",
+              "rule": ""
+            },
+            {
+              "field": "policy",
+              "encoding": "ID",
+              "rule": "no signatures, no sidecar"
+            }
+          ]
+        }
+      ],
+      "tag": "pqvcs/authority-event/v1\\0",
+      "tag_bytes": 25
+    },
+    {
+      "id": "envelope/v2",
+      "task": "1.11",
+      "activation": "core",
+      "carrier": "envelope field stored with R/I/Flog frames, anchored in J",
+      "signer": "None. Not client-signed; commits the signature hash.",
+      "domsep": "tag `pqvcs/envelope/v2\\0` (18 bytes)",
+      "discr": "none (fixed sequence).",
+      "canon": "Hash widths follow the log's native hash; never assume 48 bytes. The encoded envelope is the Merkle leaf. A projected record stores `B(envelope/v2) || B(subjectPayload) || L(package)`. Receipt envelope: index = a+1, prev = hash(J[a]), seq = a+1, same domain/J/repo, empty merge slot, same evidence/policy/time refs.",
+      "refusals": "nonempty m1Reserved -> InvalidValue; mergeRecord present with a reference form -> InvalidValue; trailing byte -> TrailingBytes.",
+      "src": "D: Checkpoint, merge and E5 evidence; D: Sealed groups; docs/format-spec/05-logs.md 5.1; FD15: structural-land.txt; decision DW-05",
+      "layout": [
+        {
+          "field": "tag",
+          "encoding": "pqvcs/envelope/v2\\0",
+          "rule": "offset 0"
+        },
+        {
+          "field": "index",
+          "encoding": "U",
+          "rule": "log position from 0"
+        },
+        {
+          "field": "prevEntryHash",
+          "encoding": "B",
+          "rule": "H(encoded envelope of index-1); index 0: zero bytes of the hash width"
+        },
+        {
+          "field": "entryID",
+          "encoding": "B",
+          "rule": "H(payload)"
+        },
+        {
+          "field": "signatureHash",
+          "encoding": "B",
+          "rule": "H(raw signature bytes); empty only for generated policy output"
+        },
+        {
+          "field": "serverTimeMs",
+          "encoding": "U",
+          "rule": "stamp"
+        },
+        {
+          "field": "identityPosition",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "m1Reserved",
+          "encoding": "B",
+          "rule": "MUST be empty (legacy merge slot)"
+        },
+        {
+          "field": "domain",
+          "encoding": "D",
+          "rule": ""
+        },
+        {
+          "field": "journal",
+          "encoding": "D",
+          "rule": ""
+        },
+        {
+          "field": "seq",
+          "encoding": "U",
+          "rule": "J sequence"
+        },
+        {
+          "field": "repo",
+          "encoding": "D",
+          "rule": ""
+        },
+        {
+          "field": "mergeRecord",
+          "encoding": "B",
+          "rule": "canonical merge-record/v1 on a successful merge, otherwise B(empty); never a reference AND bytes"
+        },
+        {
+          "field": "evidenceRef",
+          "encoding": "B",
+          "rule": "raw native hash"
+        },
+        {
+          "field": "policyRef",
+          "encoding": "B",
+          "rule": "raw native hash"
+        },
+        {
+          "field": "timeRef",
+          "encoding": "B",
+          "rule": "raw native hash of the time blob"
+        },
+        {
+          "field": "identitySize",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "identityRoot",
+          "encoding": "B",
+          "rule": ""
+        }
+      ],
+      "tag": "pqvcs/envelope/v2\\0",
+      "tag_bytes": 18
+    },
+    {
+      "id": "logkeycert/v2",
+      "task": "1.12",
+      "activation": "core",
+      "carrier": "certificate object plus detached package",
+      "signer": "Root, over rootdigest/v2 purpose 1",
+      "domsep": "tag `pqvcs/logkeycert/v2\\0` (20 bytes); certificate_id = SHA-384(C) of the unsigned payload; the package is never hashed to name it",
+      "package": "B(C) || B(rootAlgorithm) || B(index) || B(rootSignature); strict root: index is exactly 4 BE bytes equal to the HSS q; composite root: index empty",
+      "discr": "scope 1|2; rotationMode 0|1|2; kindMask and usage closed bitsets.",
+      "canon": "HSS root signature: nspk=0, q < 32768, LM-OTS type 4, LMS type 7; root public key XDR N(1) N(7) N(4) I[16] T1[32] (60 bytes); root Key_ID = SHA-384(B(rootAlg ASCII) || B(public XDR)). Root verifies the 48 digest bytes as the message.",
+      "refusals": "unknown or zero mask/usage bits, nb >= na, epoch gap, wrong previous id, q mismatch, extra HSS bytes -> InvalidValue; unconsumed bytes -> TrailingBytes; wrong root purpose -> ScopeMismatch.",
+      "src": "D: Strict root, certificates and scope \u00b7 B-03 / RC-02; D: Root lifecycle; R: 6.1-6.5",
+      "layout": [
+        {
+          "field": "tag",
+          "encoding": "pqvcs/logkeycert/v2\\0",
+          "rule": "offset 0"
+        },
+        {
+          "field": "domain",
+          "encoding": "D",
+          "rule": "offset 20; same as genesis"
+        },
+        {
+          "field": "scope",
+          "encoding": "U",
+          "rule": "offset 40; 1 exact log, 2 domain"
+        },
+        {
+          "field": "log",
+          "encoding": "B",
+          "rule": "exact-log: 16-byte log ID; domain: empty"
+        },
+        {
+          "field": "kindMask",
+          "encoding": "U",
+          "rule": "bit 0 Repo, 1 Identity, 2 AuthorityJournal, 3 Artifact; exact-log has one bit"
+        },
+        {
+          "field": "logProfile",
+          "encoding": "B(ASCII)",
+          "rule": ""
+        },
+        {
+          "field": "root",
+          "encoding": "K",
+          "rule": ""
+        },
+        {
+          "field": "rootProfile",
+          "encoding": "B(ASCII)",
+          "rule": ""
+        },
+        {
+          "field": "usage",
+          "encoding": "U",
+          "rule": "bit 0 checkpoint, 1 land receipt (Repo only), 2 redacted marker (Repo only); zero/unknown invalid"
+        },
+        {
+          "field": "hashAlg",
+          "encoding": "B",
+          "rule": "sha384 or sha512"
+        },
+        {
+          "field": "logKeyID",
+          "encoding": "K",
+          "rule": "recomputed from the typed key"
+        },
+        {
+          "field": "logKey",
+          "encoding": "B(alg) || B(key)",
+          "rule": "typed public key"
+        },
+        {
+          "field": "notBeforeMs",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "notAfterMs",
+          "encoding": "U",
+          "rule": "nb < na, full containment"
+        },
+        {
+          "field": "epoch",
+          "encoding": "U",
+          "rule": "first 0, then contiguous"
+        },
+        {
+          "field": "previousCertificateID",
+          "encoding": "B",
+          "rule": "empty at epoch 0, otherwise 48 bytes"
+        },
+        {
+          "field": "rotationMode",
+          "encoding": "U",
+          "rule": "0 first, 1 normal, 2 emergency"
+        }
+      ],
+      "tag": "pqvcs/logkeycert/v2\\0",
+      "tag_bytes": 20
+    },
+    {
+      "id": "rootdigest/v2",
+      "task": "1.13",
+      "activation": "core",
+      "carrier": "signature-input field (never stored as an entry)",
+      "signer": "Root signs SHA-384 of these whole bytes",
+      "domsep": "tag `pqvcs/rootdigest/v2\\0` (20 bytes) and the purpose number",
+      "discr": "purpose: 1 log certificate, 2 authority genesis, 3 successor-root transition, 4 release manifest.",
+      "canon": "Digest = SHA-384 of the entire record. The purpose must match the payload type; never cross-sign.",
+      "refusals": "unknown purpose -> InvalidValue at offset 20; purpose/payload type mismatch -> ScopeMismatch.",
+      "src": "D: Strict root, certificates and scope; R: 6.1, 12.3",
+      "layout": [
+        {
+          "field": "tag",
+          "encoding": "pqvcs/rootdigest/v2\\0",
+          "rule": "offset 0"
+        },
+        {
+          "field": "purpose",
+          "encoding": "U",
+          "rule": "offset 20"
+        },
+        {
+          "field": "payload",
+          "encoding": "B",
+          "rule": "offset 28; end = 32 + len(payload)"
+        }
+      ],
+      "tag": "pqvcs/rootdigest/v2\\0",
+      "tag_bytes": 20
+    },
+    {
+      "id": "checkpoint/v2",
+      "task": "1.14",
+      "activation": "core",
+      "carrier": "checkpoint object; payload is the publication leaf",
+      "signer": "Log key with usage bit 0 (S(payload))",
+      "domsep": "tag `pqvcs/checkpoint/v2\\0` (20 bytes) then SH",
+      "discr": "kind 1..4.",
+      "canon": "Pin log kind and ID externally. Differing roots at the same size, or a lower cut or serial, are refused. Time comes from a pre-commit immutable blob U(prev_ms) || U(close_ms) || U(policy_epoch) plus the typed policy payload ID; never hash a future checkpoint into its event.",
+      "refusals": "kind outside 1..4 -> InvalidValue; kind not in the cert mask -> ScopeMismatch; cut/serial regression -> MonotonicityViolation; same size different root -> ScopeMismatch (fork evidence).",
+      "src": "D: Checkpoint, merge and E5 evidence; D: Cut-qualified watermark; R: 7.x",
+      "layout": [
+        {
+          "field": "tag",
+          "encoding": "pqvcs/checkpoint/v2\\0",
+          "rule": "offset 0"
+        },
+        {
+          "field": "SH",
+          "encoding": "SH",
+          "rule": "e(tag)"
+        },
+        {
+          "field": "domain",
+          "encoding": "D",
+          "rule": ""
+        },
+        {
+          "field": "log",
+          "encoding": "D",
+          "rule": ""
+        },
+        {
+          "field": "kind",
+          "encoding": "U",
+          "rule": "1 Repo, 2 Identity, 3 AuthorityJournal, 4 Artifact; allowed cert kind bit = 1 << (kind-1)"
+        },
+        {
+          "field": "profile",
+          "encoding": "B",
+          "rule": ""
+        },
+        {
+          "field": "nativeHash",
+          "encoding": "B",
+          "rule": ""
+        },
+        {
+          "field": "cert",
+          "encoding": "K",
+          "rule": ""
+        },
+        {
+          "field": "epoch",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "size",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "nativeRoot",
+          "encoding": "ID",
+          "rule": ""
+        },
+        {
+          "field": "cutSize",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "cutRoot",
+          "encoding": "ID",
+          "rule": ""
+        },
+        {
+          "field": "identitySize",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "identityRoot",
+          "encoding": "ID",
+          "rule": ""
+        },
+        {
+          "field": "heartbeatSerial",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "publicationPosition",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "origin",
+          "encoding": "B",
+          "rule": ""
+        },
+        {
+          "field": "anchorIndex",
+          "encoding": "U",
+          "rule": "Identity variant: 0 sentinel"
+        },
+        {
+          "field": "anchorPayloadHash",
+          "encoding": "B",
+          "rule": "Identity variant: empty"
+        },
+        {
+          "field": "checkpointMs",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "coveredThroughMs",
+          "encoding": "U",
+          "rule": "qualifies only the named durable J prefix [0, cutSize)"
+        }
+      ],
+      "tag": "pqvcs/checkpoint/v2\\0",
+      "tag_bytes": 20
+    },
+    {
+      "id": "strict-witness/v1",
+      "task": "1.15",
+      "activation": "core",
+      "carrier": "detached statement object",
+      "signer": "Independent strict witness, ML-DSA-87 purpose key only",
+      "domsep": "tag `pqvcs/strict-witness/v1\\0` (24 bytes) then SH",
+      "discr": "kind as checkpoint/v2.",
+      "canon": "Carried in capsule section 11; the default list is empty. A strict requirement is never downgraded to an ordinary note signature.",
+      "refusals": "non-strict SH -> ScopeMismatch; operator not in the pinned roster -> ScopeMismatch.",
+      "src": "D: Proof transport \u00b7 kind 2 (Type 11 strict payload); R: 7.x",
+      "layout": [
+        {
+          "field": "tag",
+          "encoding": "pqvcs/strict-witness/v1\\0",
+          "rule": "offset 0"
+        },
+        {
+          "field": "SH",
+          "encoding": "SH",
+          "rule": "strict profile, one component Key_ID"
+        },
+        {
+          "field": "operator",
+          "encoding": "D",
+          "rule": ""
+        },
+        {
+          "field": "rosterEpoch",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "domain",
+          "encoding": "D",
+          "rule": ""
+        },
+        {
+          "field": "log",
+          "encoding": "D",
+          "rule": ""
+        },
+        {
+          "field": "kind",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "size",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "nativeRoot",
+          "encoding": "ID",
+          "rule": ""
+        },
+        {
+          "field": "cutSize",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "cutRoot",
+          "encoding": "ID",
+          "rule": ""
+        },
+        {
+          "field": "nativeHeadPayload",
+          "encoding": "ID",
+          "rule": ""
+        },
+        {
+          "field": "origin",
+          "encoding": "B",
+          "rule": ""
+        },
+        {
+          "field": "publicationPosition",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "noteBodyDigest",
+          "encoding": "B",
+          "rule": ""
+        }
+      ],
+      "tag": "pqvcs/strict-witness/v1\\0",
+      "tag_bytes": 24
+    },
+    {
+      "id": "identity/v2",
+      "task": "1.16",
+      "activation": "core",
+      "carrier": "entry (IdentityCommitted -> I)",
+      "signer": "H (active or stop-only), Rec, Adm as authorized; detached PoP for every new key",
+      "domsep": "tag `pqvcs/identity/v2\\0` (18 bytes) then SH; PoP is detached over the complete unsigned transition payload",
+      "discr": "kind 1..8, phase 1..3. Propose+apply only for guarded power grants and permanent removals; stop, rotate, expire, enroll and recover are atomic apply.",
+      "canon": "Strict suspend fixture: SH = 96 bytes, owningOrgID starts at offset 318 and ends at 319 (absent) or 335 (present). Other variants compute the cursor, never use a constant. Self-rotation keeps lineage = Device_ID.",
+      "refusals": "kind or phase outside range, unexpected purpose bits, stale generation -> InvalidValue; wrong Key_ID domain binding -> ScopeMismatch; bad org discriminant -> InvalidValue at the discriminant byte.",
+      "src": "D: Identity bytes and ownership; D: Recovery transaction; FD15: identity-org-suffix.txt; R: 5.x",
+      "layout": [
+        {
+          "field": "tag",
+          "encoding": "pqvcs/identity/v2\\0",
+          "rule": "offset 0"
+        },
+        {
+          "field": "SH",
+          "encoding": "SH",
+          "rule": "e(tag)"
+        },
+        {
+          "field": "domain",
+          "encoding": "D",
+          "rule": ""
+        },
+        {
+          "field": "identityLog",
+          "encoding": "D",
+          "rule": ""
+        },
+        {
+          "field": "account",
+          "encoding": "D",
+          "rule": ""
+        },
+        {
+          "field": "lineage",
+          "encoding": "D",
+          "rule": ""
+        },
+        {
+          "field": "epoch",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "kind",
+          "encoding": "U",
+          "rule": "1 enroll, 2 add, 3 rotate, 4 suspend, 5 restore, 6 revoke, 7 expire, 8 recover"
+        },
+        {
+          "field": "phase",
+          "encoding": "U",
+          "rule": "1 propose, 2 apply, 3 withdraw"
+        },
+        {
+          "field": "generation",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "targetKeyID",
+          "encoding": "B",
+          "rule": "48 bytes, must match the lineage at the request prefix"
+        },
+        {
+          "field": "newTypedPK",
+          "encoding": "B",
+          "rule": "B(alg) || B(public) or empty"
+        },
+        {
+          "field": "principalKind",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "purposes",
+          "encoding": "U",
+          "rule": "closed bitset: land, identity, review, hold, policy, artifact, recovery in ascending bit order"
+        },
+        {
+          "field": "notAfterMs",
+          "encoding": "U",
+          "rule": "zero lifetime invalid for activation"
+        },
+        {
+          "field": "requestID",
+          "encoding": "B",
+          "rule": "empty for proposal or standalone apply, otherwise proposal payload ID"
+        },
+        {
+          "field": "recoveryNewPK",
+          "encoding": "B",
+          "rule": ""
+        },
+        {
+          "field": "suffix",
+          "encoding": "kind 8: U(counter) || K(currentRecoveryPolicy) || D(credentialOwner) || L(row) || B(replacement) || L(clear) || B(nextNoticePK); other kinds: L() = four zero bytes",
+          "rule": "row = D(lineage) || K(currentKey) || U(expectedStopGen) || U(disposition 1 revoke | 2 restore); replacement = empty or D(freshLineage) || B(typedPK) || U(principal) || U(purposeMask) || U(nb) || U(na); clear = D(issuer) || D(target) || U(exactGeneration); lists sorted and unique"
+        },
+        {
+          "field": "owningOrgID",
+          "encoding": "00 | 01 || 16 bytes",
+          "rule": "optional Org_ID, at cursor B = end of the preceding fields; `02`, truncated Some, or `00` followed by junk is invalid"
+        }
+      ],
+      "tag": "pqvcs/identity/v2\\0",
+      "tag_bytes": 18
+    },
+    {
+      "id": "approval/v2",
+      "task": "1.17",
+      "activation": "core",
+      "carrier": "entry before its target (IdentityCommitted -> I only)",
+      "signer": "H, Adm or Rec per exact identity role",
+      "domsep": "tag `pqvcs/approval/v2\\0` (18 bytes) then SH",
+      "discr": "role 1..4, decision 1..4.",
+      "canon": "Only prior logged approvals count. A Notice receipt never counts as an admin or device vote; owner-release needs the independently enrolled owner notice credential.",
+      "refusals": "role/decision outside range -> InvalidValue; stale generation -> InvalidValue; approval/v2 offered as a repo review -> NotEnabled.",
+      "src": "D: Identity bytes and ownership; R: 5.x, 10.x",
+      "layout": [
+        {
+          "field": "tag",
+          "encoding": "pqvcs/approval/v2\\0",
+          "rule": "offset 0"
+        },
+        {
+          "field": "SH",
+          "encoding": "SH",
+          "rule": ""
+        },
+        {
+          "field": "domain",
+          "encoding": "D",
+          "rule": ""
+        },
+        {
+          "field": "identityLog",
+          "encoding": "D",
+          "rule": ""
+        },
+        {
+          "field": "account",
+          "encoding": "D",
+          "rule": ""
+        },
+        {
+          "field": "approver",
+          "encoding": "K",
+          "rule": ""
+        },
+        {
+          "field": "epoch",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "proposal",
+          "encoding": "ID",
+          "rule": ""
+        },
+        {
+          "field": "generation",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "role",
+          "encoding": "U",
+          "rule": "1 OrgAdmin, 2 AccountDevice, 3 Recovery, 4 Notice"
+        },
+        {
+          "field": "decision",
+          "encoding": "U",
+          "rule": "1 approve, 2 cancel, 3 delivered, 4 owner-release"
+        }
+      ],
+      "tag": "pqvcs/approval/v2\\0",
+      "tag_bytes": 18
+    },
+    {
+      "id": "delegation/v2",
+      "task": "1.18",
+      "activation": "core",
+      "carrier": "entry before the first agent action (RepoAccepted -> R)",
+      "signer": "H delegator, never A",
+      "domsep": "tag `pqvcs/delegation/v2\\0` (20 bytes) then SH and CTX",
+      "discr": "action types 1..10; Approval, PermissionChange, QuarantineDecision and KeyChange verbs are forbidden.",
+      "canon": "Core refuses a nonzero budget or a nonempty deny list it cannot enforce. Bounds are checked at issue, admission and replay.",
+      "refusals": "scopes count != 1 or repo mismatch -> ScopeMismatch; window out of range -> InvalidValue at notBeforeMs; forbidden verb -> InvalidValue.",
+      "src": "D: Event bodies and endorsements (scoped native delegation/v2); docs/format-spec/04-signed-records.md 4.6; R: 11.1; decision DW-06",
+      "layout": [
+        {
+          "field": "tag",
+          "encoding": "pqvcs/delegation/v2\\0",
+          "rule": "offset 0"
+        },
+        {
+          "field": "SH",
+          "encoding": "SH",
+          "rule": ""
+        },
+        {
+          "field": "CTX",
+          "encoding": "CTX",
+          "rule": "exactly the CTX for the grant's repo"
+        },
+        {
+          "field": "delegator",
+          "encoding": "B",
+          "rule": "48-byte Key_ID (v1 field 1)"
+        },
+        {
+          "field": "agentKey",
+          "encoding": "B(alg) || B(public)",
+          "rule": "profile must equal SH profile (v1 field 2)"
+        },
+        {
+          "field": "workloadID",
+          "encoding": "B",
+          "rule": "opaque; `local:agent` or `attempt:` + 32 lowercase hex"
+        },
+        {
+          "field": "runID",
+          "encoding": "B",
+          "rule": "opaque"
+        },
+        {
+          "field": "scopes",
+          "encoding": "L(scope)",
+          "rule": "exactly one scope; scope = B(repoID 16 bytes equal to CTX repo) || L(B(pathPattern)) || L(U(actionType 1..10))"
+        },
+        {
+          "field": "notBeforeMs",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "expiryMs",
+          "encoding": "U",
+          "rule": "0 < expiry - notBefore <= 604,800,000, no unsigned wrap"
+        },
+        {
+          "field": "maxFiles",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "maxDeletes",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "maxBytes",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "maxOperations",
+          "encoding": "U",
+          "rule": "zero = no additional allowance specified"
+        },
+        {
+          "field": "denyPatterns",
+          "encoding": "L(B(pattern))",
+          "rule": "sorted unique"
+        }
+      ],
+      "tag": "pqvcs/delegation/v2\\0",
+      "tag_bytes": 20
+    },
+    {
+      "id": "delegation-revocation/v1",
+      "task": "1.19",
+      "activation": "core",
+      "carrier": "entry (RepoAccepted -> R, invalidates only the named grant)",
+      "signer": "role 2 delegator primary (reason 1) or old-policy proposer + exact threshold (reason 2); no SH",
+      "domsep": "tag `pqvcs/delegation-revocation/v1\\0` (31 bytes), CTX, no SH",
+      "discr": "reason 1|2.",
+      "canon": "The old grant must be in the same R; no head move.",
+      "refusals": "reason outside {1,2} -> InvalidValue; grant not in R -> ScopeMismatch.",
+      "src": "D: Core dictionary (table row 2); R: 11.1",
+      "layout": [
+        {
+          "field": "tag",
+          "encoding": "pqvcs/delegation-revocation/v1\\0",
+          "rule": "offset 0"
+        },
+        {
+          "field": "CTX",
+          "encoding": "CTX",
+          "rule": ""
+        },
+        {
+          "field": "grant",
+          "encoding": "ID",
+          "rule": "payload ID of the grant"
+        },
+        {
+          "field": "reason",
+          "encoding": "U",
+          "rule": "1 withdraw, 2 admin revoke"
+        }
+      ],
+      "tag": "pqvcs/delegation-revocation/v1\\0",
+      "tag_bytes": 31
+    },
+    {
+      "id": "repo-binding/v1",
+      "task": "1.20",
+      "activation": "core",
+      "carrier": "inline payload of RepoBound (authority-event type 8)",
+      "signer": "H owner + eligible domain Adm, detached packages bound by authDigest",
+      "domsep": "tag `pqvcs/repo-binding/v1\\0` (22 bytes); CTX uses the bound repo log",
+      "discr": "none.",
+      "canon": "Bind once; a foreign home is unsupported. The first RepoBound names the exact genesis template hash and a repo not bound before.",
+      "refusals": "region differs from genesis -> ScopeMismatch; second binding for the same repo or log -> InvalidValue.",
+      "src": "D: Event bodies (type 8 row); R: 3.2, 3.3",
+      "layout": [
+        {
+          "field": "tag",
+          "encoding": "pqvcs/repo-binding/v1\\0",
+          "rule": "offset 0"
+        },
+        {
+          "field": "CTX",
+          "encoding": "CTX",
+          "rule": ""
+        },
+        {
+          "field": "home",
+          "encoding": "D",
+          "rule": ""
+        },
+        {
+          "field": "owner",
+          "encoding": "D",
+          "rule": ""
+        },
+        {
+          "field": "template",
+          "encoding": "ID",
+          "rule": "genesis template payload ID"
+        },
+        {
+          "field": "region",
+          "encoding": "B",
+          "rule": "must equal the genesis RegionTag"
+        },
+        {
+          "field": "cert",
+          "encoding": "K",
+          "rule": ""
+        }
+      ],
+      "tag": "pqvcs/repo-binding/v1\\0",
+      "tag_bytes": 22
+    },
+    {
+      "id": "http-request/v1",
+      "task": "1.21",
+      "activation": "core",
+      "carrier": "API request authentication only; never a log record",
+      "signer": "exactly one S(payload) by H, scoped A, S or F with an allowed API purpose",
+      "domsep": "tag `pqvcs/http-request/v1\\0` (22 bytes) then SH and CTX",
+      "discr": "method 1..3.",
+      "canon": "Challenge is bound to the TLS session, principal, method, route, body and epoch; consumed atomically before dispatch; redeemed nonce kept until expiry; 0-RTT forbidden. Gives no log rights.",
+      "refusals": "method outside 1..3 -> InvalidValue; non-canonical route -> InvalidValue at the route length; reused nonce -> StaleNonce; altered payload on a resent token -> 422.",
+      "src": "D: Core dictionary (http-request row); D: Admission registry",
+      "layout": [
+        {
+          "field": "tag",
+          "encoding": "pqvcs/http-request/v1\\0",
+          "rule": "offset 0"
+        },
+        {
+          "field": "SH",
+          "encoding": "SH",
+          "rule": ""
+        },
+        {
+          "field": "CTX",
+          "encoding": "CTX",
+          "rule": ""
+        },
+        {
+          "field": "method",
+          "encoding": "U",
+          "rule": "1 POST, 2 PUT, 3 DELETE"
+        },
+        {
+          "field": "route",
+          "encoding": "B",
+          "rule": "canonical ASCII API path: no query, percent, fragment, dot segments or alternate forms"
+        },
+        {
+          "field": "body",
+          "encoding": "ID",
+          "rule": "hash of the actual entity, including the empty body"
+        },
+        {
+          "field": "token",
+          "encoding": "D",
+          "rule": "server one-use fresh random challenge"
+        },
+        {
+          "field": "nonce",
+          "encoding": "D",
+          "rule": ""
+        },
+        {
+          "field": "expiresMs",
+          "encoding": "U",
+          "rule": ""
+        }
+      ],
+      "tag": "pqvcs/http-request/v1\\0",
+      "tag_bytes": 22
+    },
+    {
+      "id": "merge-record/v1",
+      "task": "1.22",
+      "activation": "core",
+      "carrier": "inline envelope/v2 mergeRecord field, successful merge only",
+      "signer": "none (covered by the signed land)",
+      "domsep": "tag `pqvcs/merge-record/v1\\0` (22 bytes)",
+      "discr": "none.",
+      "canon": "Compare the actual prior head and independently recomputed sorted maximal bases; never accept a caller-supplied base. An empty-list policy must define the genesis merge. A dedicated content-reference alternative (FD-08) is a different version, not a second encoding.",
+      "refusals": "base list differs from recomputation -> BaseOrdering; both reference and bytes -> InvalidValue.",
+      "src": "D: Checkpoint, merge and E5 evidence (Merge carrier and event); R: 8.x",
+      "layout": [
+        {
+          "field": "tag",
+          "encoding": "pqvcs/merge-record/v1\\0",
+          "rule": "offset 0"
+        },
+        {
+          "field": "engineID",
+          "encoding": "B",
+          "rule": ""
+        },
+        {
+          "field": "engineVersion",
+          "encoding": "N",
+          "rule": ""
+        },
+        {
+          "field": "repo",
+          "encoding": "16 raw bytes",
+          "rule": "NOT B-prefixed"
+        },
+        {
+          "field": "actualHead",
+          "encoding": "B",
+          "rule": "Entry_ID"
+        },
+        {
+          "field": "source",
+          "encoding": "B",
+          "rule": "Entry_ID"
+        },
+        {
+          "field": "bases",
+          "encoding": "L(B(Entry_ID))",
+          "rule": "sorted maximal bases, recomputed"
+        },
+        {
+          "field": "policyID",
+          "encoding": "B",
+          "rule": ""
+        },
+        {
+          "field": "resolutions",
+          "encoding": "L(ID(merge-resolution))",
+          "rule": ""
+        },
+        {
+          "field": "resultTree",
+          "encoding": "ID",
+          "rule": ""
+        }
+      ],
+      "tag": "pqvcs/merge-record/v1\\0",
+      "tag_bytes": 22
+    },
+    {
+      "id": "merge-conflict/v1",
+      "task": "1.23",
+      "activation": "core",
+      "carrier": "object in a rejected API result; never a log entry",
+      "signer": "none",
+      "domsep": "tag `pqvcs/merge-conflict/v1\\0` (24 bytes) and CTX",
+      "term": "term = U(side) || U(baseOrdinal) || U(mode) || B(objectDigest); side 1 base, 2 main, 3 source; non-base ordinal 0; mode 0 absent/empty, 1 blob, 2 executable, 3 symlink, 4 gitlink, 5 directory; digest nonempty unless mode 0",
+      "discr": "side 1..3, mode 0..5.",
+      "canon": "One path per conflict, result list byte-sorted. Fingerprint = id(entire conflict).",
+      "refusals": "mode outside 0..5 -> InvalidValue.",
+      "src": "D: Core dictionary (table row 3); R: 8.x",
+      "layout": [
+        {
+          "field": "tag",
+          "encoding": "pqvcs/merge-conflict/v1\\0",
+          "rule": "offset 0"
+        },
+        {
+          "field": "CTX",
+          "encoding": "CTX",
+          "rule": ""
+        },
+        {
+          "field": "main",
+          "encoding": "ID",
+          "rule": ""
+        },
+        {
+          "field": "source",
+          "encoding": "ID",
+          "rule": ""
+        },
+        {
+          "field": "bases",
+          "encoding": "L(ID)",
+          "rule": "each sorted maximal base"
+        },
+        {
+          "field": "path",
+          "encoding": "B",
+          "rule": ""
+        },
+        {
+          "field": "terms",
+          "encoding": "L(term)",
+          "rule": "term layout below; byte-sorted"
+        },
+        {
+          "field": "policy",
+          "encoding": "ID",
+          "rule": ""
+        }
+      ],
+      "tag": "pqvcs/merge-conflict/v1\\0",
+      "tag_bytes": 24
+    },
+    {
+      "id": "merge-resolution/v1",
+      "task": "1.24",
+      "activation": "core",
+      "carrier": "signed object referenced by change/evidence (form 3)",
+      "signer": "role 1: exactly one eligible H or scoped A at this pre-state",
+      "domsep": "tag `pqvcs/merge-resolution/v1\\0` (26 bytes), SH, CTX",
+      "discr": "mode 0..5.",
+      "canon": "The verifier recomputes the conflict, path, chosen object and authorized changed paths. Evidence only, never an approval.",
+      "refusals": "stale conflict -> StaleResolution; mode outside range -> InvalidValue.",
+      "src": "D: Core dictionary (table row 4)",
+      "layout": [
+        {
+          "field": "tag",
+          "encoding": "pqvcs/merge-resolution/v1\\0",
+          "rule": "offset 0"
+        },
+        {
+          "field": "SH",
+          "encoding": "SH",
+          "rule": ""
+        },
+        {
+          "field": "CTX",
+          "encoding": "CTX",
+          "rule": ""
+        },
+        {
+          "field": "conflict",
+          "encoding": "ID",
+          "rule": ""
+        },
+        {
+          "field": "path",
+          "encoding": "B",
+          "rule": ""
+        },
+        {
+          "field": "mode",
+          "encoding": "U",
+          "rule": "0..5 as merge-conflict"
+        },
+        {
+          "field": "objectDigest",
+          "encoding": "B",
+          "rule": ""
+        }
+      ],
+      "tag": "pqvcs/merge-resolution/v1\\0",
+      "tag_bytes": 26
+    },
+    {
+      "id": "monitor-state/v1",
+      "task": "1.25",
+      "activation": "core",
+      "carrier": "local derived index object; never exported authority",
+      "signer": "none",
+      "domsep": "tag `pqvcs/monitor-state/v1\\0` (23 bytes)",
+      "discr": "none.",
+      "canon": "On reopen, check against external pins and the ticket/alert preimages, or stay closed.",
+      "refusals": "cursor size regression -> MonotonicityViolation.",
+      "src": "D: Core dictionary (monitor-state row)",
+      "layout": [
+        {
+          "field": "tag",
+          "encoding": "pqvcs/monitor-state/v1\\0",
+          "rule": "offset 0"
+        },
+        {
+          "field": "domain",
+          "encoding": "D",
+          "rule": ""
+        },
+        {
+          "field": "account",
+          "encoding": "D",
+          "rule": ""
+        },
+        {
+          "field": "rosterHash",
+          "encoding": "K",
+          "rule": ""
+        },
+        {
+          "field": "note",
+          "encoding": "B",
+          "rule": ""
+        },
+        {
+          "field": "cursors",
+          "encoding": "L(cursor)",
+          "rule": "cursor = D(operator) || U(size) || ID(root)"
+        },
+        {
+          "field": "unresolvedTickets",
+          "encoding": "L(ID)",
+          "rule": ""
+        },
+        {
+          "field": "alerts",
+          "encoding": "L(ID)",
+          "rule": ""
+        }
+      ],
+      "tag": "pqvcs/monitor-state/v1\\0",
+      "tag_bytes": 23
+    },
+    {
+      "id": "fork-evidence/v1",
+      "task": "1.26",
+      "activation": "core",
+      "carrier": "signed export/API object",
+      "signer": "S(payload) by an enrolled human reporter or monitor service",
+      "domsep": "tag `pqvcs/fork-evidence/v1\\0` (23 bytes) then SH",
+      "discr": "kind 1|2.",
+      "canon": "Each nested head or note is validated at its own lifecycle, independent of the reporter. Missing consistency alone is not this proof.",
+      "refusals": "left >= right -> InvalidValue at left; nested item invalid -> ScopeMismatch.",
+      "src": "D: Core dictionary (fork-evidence row)",
+      "layout": [
+        {
+          "field": "tag",
+          "encoding": "pqvcs/fork-evidence/v1\\0",
+          "rule": "offset 0"
+        },
+        {
+          "field": "SH",
+          "encoding": "SH",
+          "rule": ""
+        },
+        {
+          "field": "domain",
+          "encoding": "D",
+          "rule": ""
+        },
+        {
+          "field": "origin",
+          "encoding": "B",
+          "rule": ""
+        },
+        {
+          "field": "kind",
+          "encoding": "U",
+          "rule": "1 two signed native heads, same log and size, incompatible root; 2 two witnessed notes, same origin and size, incompatible root"
+        },
+        {
+          "field": "left",
+          "encoding": "B",
+          "rule": ""
+        },
+        {
+          "field": "right",
+          "encoding": "B",
+          "rule": "lexicographic left < right"
+        }
+      ],
+      "tag": "pqvcs/fork-evidence/v1\\0",
+      "tag_bytes": 23
+    },
+    {
+      "id": "policy/v1",
+      "task": "1.27",
+      "activation": "core",
+      "carrier": "governance payload (genesis template, PolicyCommitted)",
+      "signer": "role 2 proposer + role 3 old-policy threshold, or role 5 personal recovery; genesis covered by the root",
+      "domsep": "tag `pqvcs/policy/v1\\0` (16 bytes); NO SH; CTX is not repeated (domain and repo are in the body)",
+      "rules": "rule = U(k) || body from offset 8. k=1 grant: U(purpose bit) || D(account) || B(pattern) || U(effect 1 allow | 2 hard deny). k=2 merge: B(pattern) || U(mode 1 TextUtf8 | 2 BinaryOpaque | 3 ConflictAlways), at least one catchall, equal-specificity ambiguity rejected. k=3 hold/review: U(trigger 1..6) || B(pattern) || U(parameter) || U(threshold) || L(D(eligibleAccount)) || U(assurance 1 cooperative | 2 independent account | 3 isolated human) || U(ttlMs > 0) || U(reviewRequired 0|1). k=4 service trust: U(usage 1 copy ack | 2 status | 3 detector) || D(serviceAccount) || K(enrolledKey) || B(region) || D(copyID, zero except copy ack). k=5 detector binding: K(engineDigest) || K(ruleSetDigest) || U(required = 1). k=6 publication custody: D(operator) || B(floorTypedPK). Pattern is exactly `**`, a canonical literal path, or literal directory + `/**`.",
+      "discr": "rule k 1..6; effect 1|2; mode 1..3; trigger 1..6; assurance 1..3; e5Human 1|4; e5Agent 2|3|4.",
+      "canon": "Personal: one independent recovery signer, threshold 1, not the proposer device. Managed: threshold >= 2 distinct accounts other than the proposer. Pattern comparison is bytewise, never a glob engine default. No arbitrary regex, no mutable config, no unspecified review/runner body.",
+      "refusals": "unknown rule k, ambiguous merge rows, unsatisfiable threshold, proposer in voters, duplicate keys or components -> InvalidValue; epoch not previous+1 -> MonotonicityViolation; unevaluable rule -> refuse install (NotEnabled).",
+      "src": "D: Bootstrap package (governance template); D: Core dictionary (policy row and rule variants); R: 10.1",
+      "layout": [
+        {
+          "field": "tag",
+          "encoding": "pqvcs/policy/v1\\0",
+          "rule": "offset 0"
+        },
+        {
+          "field": "domain",
+          "encoding": "D",
+          "rule": ""
+        },
+        {
+          "field": "repo",
+          "encoding": "B",
+          "rule": "empty = domain scope (genesis template only)"
+        },
+        {
+          "field": "epoch",
+          "encoding": "U",
+          "rule": "0 at genesis, then +1"
+        },
+        {
+          "field": "previous",
+          "encoding": "B",
+          "rule": "empty at epoch 0 else H(exact prior payload)"
+        },
+        {
+          "field": "proposerAccount",
+          "encoding": "D",
+          "rule": ""
+        },
+        {
+          "field": "proposerKey",
+          "encoding": "K",
+          "rule": ""
+        },
+        {
+          "field": "updateThreshold",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "voters",
+          "encoding": "L(voter)",
+          "rule": "voter = D(account) || B(typedPK) || U(role 1 governance | 2 offline recovery); sorted by account then key"
+        },
+        {
+          "field": "e5Human",
+          "encoding": "U",
+          "rule": "1 collapsed, 4 full"
+        },
+        {
+          "field": "e5Agent",
+          "encoding": "U",
+          "rule": "2 signed records, 3 reduced, 4 full"
+        },
+        {
+          "field": "waitEnabled",
+          "encoding": "U",
+          "rule": "0|1"
+        },
+        {
+          "field": "maxRequests",
+          "encoding": "U",
+          "rule": "1..64"
+        },
+        {
+          "field": "requestLifetimeMs",
+          "encoding": "U",
+          "rule": "1..604,800,000"
+        },
+        {
+          "field": "rules",
+          "encoding": "L(rule)",
+          "rule": "sorted distinct encoded rows; deny wins; absence denies"
+        }
+      ],
+      "tag": "pqvcs/policy/v1\\0",
+      "tag_bytes": 16
+    },
+    {
+      "id": "policyreceipt/v1",
+      "task": "1.28",
+      "activation": "core",
+      "carrier": "generated projected PB subject only; never client-supplied",
+      "signer": "none; no SH, package list empty, actor K(0), signature_hash = B(empty)",
+      "domsep": "tag `pqvcs/policyreceipt/v1\\0` (23 bytes) and CTX",
+      "discr": "result: 1 allow, 2 held, 3 eligible for full recheck, 4 deny, 5 expired, 6 superseded, 7 canceled. reason: 0 normal, 1 mass delete, 2 protected, 3 CI path, 4 rewrite, 5 secret, 6 assurance, 7 missing required evidence, 8 stale, 9 veto, 10 cancellation, 11 expiry.",
+      "canon": "Several reasons: lowest matching number wins; a hard deny is never released. Unused generation 0, subject empty, vote list empty. PB.decision = H(decision tuple); recompute, never trust.",
+      "refusals": "any client-supplied receipt -> NotEnabled; result or reason outside range -> InvalidValue; nonempty package list -> InvalidValue.",
+      "src": "D: Core dictionary; R: 10.1",
+      "layout": [
+        {
+          "field": "tag",
+          "encoding": "pqvcs/policyreceipt/v1\\0",
+          "rule": "offset 0"
+        },
+        {
+          "field": "CTX",
+          "encoding": "CTX",
+          "rule": ""
+        },
+        {
+          "field": "request",
+          "encoding": "D",
+          "rule": ""
+        },
+        {
+          "field": "candidate",
+          "encoding": "ID",
+          "rule": ""
+        },
+        {
+          "field": "policy",
+          "encoding": "ID",
+          "rule": ""
+        },
+        {
+          "field": "decisionTuple",
+          "encoding": "U(result) || U(reason) || U(generation) || B(holdSubjectDigest) || L(ID(usedVote))",
+          "rule": ""
+        }
+      ],
+      "tag": "pqvcs/policyreceipt/v1\\0",
+      "tag_bytes": 23
+    },
+    {
+      "id": "holdsubject/v1",
+      "task": "1.29",
+      "activation": "core",
+      "carrier": "object or event field; no direct entry",
+      "signer": "none (authenticated server subject), no SH",
+      "domsep": "tag `pqvcs/holdsubject/v1\\0` (21 bytes) and CTX",
+      "discr": "reason 1..11.",
+      "canon": "Form 3 object with zero packages. If the candidate changes, use a new request; votes are not reused.",
+      "refusals": "reason 0 -> InvalidValue; client-supplied -> NotEnabled.",
+      "src": "D: Core dictionary; D: Attempt and gate states \u00b7 B-04; R: 10.3",
+      "layout": [
+        {
+          "field": "tag",
+          "encoding": "pqvcs/holdsubject/v1\\0",
+          "rule": "offset 0"
+        },
+        {
+          "field": "CTX",
+          "encoding": "CTX",
+          "rule": ""
+        },
+        {
+          "field": "request",
+          "encoding": "D",
+          "rule": ""
+        },
+        {
+          "field": "candidate",
+          "encoding": "ID",
+          "rule": "signed candidate preimage required even for held"
+        },
+        {
+          "field": "main",
+          "encoding": "ID",
+          "rule": ""
+        },
+        {
+          "field": "resultTree",
+          "encoding": "ID",
+          "rule": ""
+        },
+        {
+          "field": "policy",
+          "encoding": "ID",
+          "rule": ""
+        },
+        {
+          "field": "generation",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "reason",
+          "encoding": "U",
+          "rule": "as policyreceipt reason"
+        },
+        {
+          "field": "deadlineMs",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "evidence",
+          "encoding": "L(ID)",
+          "rule": ""
+        }
+      ],
+      "tag": "pqvcs/holdsubject/v1\\0",
+      "tag_bytes": 21
+    },
+    {
+      "id": "holdapproval/v1",
+      "task": "1.30",
+      "activation": "core",
+      "carrier": "entry (RepoAccepted -> R, no main change)",
+      "signer": "role 1 eligible current human key; never the proposer, subject or relevant delegator",
+      "domsep": "tag `pqvcs/holdapproval/v1\\0` (22 bytes) then SH and CTX",
+      "discr": "vote 1..3.",
+      "canon": "One current vote per account per generation; only the latest applies; veto or expiry cancels. Never a legal-hold release.",
+      "refusals": "agent, Service or ArtifactSigner signer -> NotEnabled; vote outside range -> InvalidValue; stale generation -> InvalidValue.",
+      "src": "D: Core dictionary; D: Event bodies (action-code rule); R: 10.3",
+      "layout": [
+        {
+          "field": "tag",
+          "encoding": "pqvcs/holdapproval/v1\\0",
+          "rule": "offset 0"
+        },
+        {
+          "field": "SH",
+          "encoding": "SH",
+          "rule": ""
+        },
+        {
+          "field": "CTX",
+          "encoding": "CTX",
+          "rule": ""
+        },
+        {
+          "field": "subject",
+          "encoding": "ID",
+          "rule": "holdsubject payload ID"
+        },
+        {
+          "field": "generation",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "account",
+          "encoding": "D",
+          "rule": ""
+        },
+        {
+          "field": "vote",
+          "encoding": "U",
+          "rule": "1 approve, 2 veto, 3 withdraw own existing vote"
+        }
+      ],
+      "tag": "pqvcs/holdapproval/v1\\0",
+      "tag_bytes": 22
+    },
+    {
+      "id": "release-manifest/v1",
+      "task": "1.31",
+      "activation": "companion-gated",
+      "carrier": "signed object inside an ArtifactAccepted event",
+      "signer": "enrolled F with release purpose (role 1) + separate detached release-root signature over rootdigest/v2 purpose 4 + required independent release approvals",
+      "domsep": "tag `pqvcs/release-manifest/v1\\0` (26 bytes) then SH and CTX; rootdigest purpose 4",
+      "discr": "none.",
+      "canon": "No channel promotion without both the F endorsement and the root signature. The release root is not the log-issuance root.",
+      "refusals": "channelSeq gap or repeat -> MonotonicityViolation; missing either signature -> NotEnabled.",
+      "src": "R: 12.3; D: Release and channel authentication; decision DW-04",
+      "layout": [
+        {
+          "field": "tag",
+          "encoding": "pqvcs/release-manifest/v1\\0",
+          "rule": "offset 0"
+        },
+        {
+          "field": "SH",
+          "encoding": "SH",
+          "rule": ""
+        },
+        {
+          "field": "CTX",
+          "encoding": "CTX",
+          "rule": ""
+        },
+        {
+          "field": "channel",
+          "encoding": "B",
+          "rule": "ASCII `[a-z0-9._-]{1,64}`"
+        },
+        {
+          "field": "channelSeq",
+          "encoding": "U",
+          "rule": ">= 1, exactly previous + 1"
+        },
+        {
+          "field": "previousManifest",
+          "encoding": "B",
+          "rule": "empty iff channelSeq = 1, otherwise ID bytes of the previous manifest payload"
+        },
+        {
+          "field": "sourceRepo",
+          "encoding": "D",
+          "rule": ""
+        },
+        {
+          "field": "sourceRevision",
+          "encoding": "ID",
+          "rule": ""
+        },
+        {
+          "field": "tagEntry",
+          "encoding": "B",
+          "rule": "empty or ID"
+        },
+        {
+          "field": "evidence",
+          "encoding": "L(ID)",
+          "rule": ""
+        },
+        {
+          "field": "artifacts",
+          "encoding": "L(B(name) || ID(artifactDigest))",
+          "rule": "sorted by name, unique"
+        }
+      ],
+      "tag": "pqvcs/release-manifest/v1\\0",
+      "tag_bytes": 26
+    },
+    {
+      "id": "review-verdict/v1",
+      "task": "1.32",
+      "activation": "companion-gated",
+      "carrier": "entry (RepoAccepted -> R, no main change)",
+      "signer": "role 1 eligible human only",
+      "domsep": "tag `pqvcs/review-verdict/v1\\0` (24 bytes) then SH and CTX",
+      "discr": "verdict 1..3; carry 1..3; involvement 0..2.",
+      "canon": "Teams exclude author and delegator; solo cannot lower assurance. Exact-subject re-evaluation required.",
+      "refusals": "involvement != 0 under a team policy -> NotEnabled; expiresMs beyond 14 days -> InvalidValue.",
+      "src": "R: 10.5; D-04 (14-day TTL); decision DW-04",
+      "layout": [
+        {
+          "field": "tag",
+          "encoding": "pqvcs/review-verdict/v1\\0",
+          "rule": "offset 0"
+        },
+        {
+          "field": "SH",
+          "encoding": "SH",
+          "rule": ""
+        },
+        {
+          "field": "CTX",
+          "encoding": "CTX",
+          "rule": ""
+        },
+        {
+          "field": "candidate",
+          "encoding": "ID",
+          "rule": "exact subject payload ID"
+        },
+        {
+          "field": "generation",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "account",
+          "encoding": "D",
+          "rule": ""
+        },
+        {
+          "field": "verdict",
+          "encoding": "U",
+          "rule": "1 approve, 2 veto, 3 withdraw"
+        },
+        {
+          "field": "carry",
+          "encoding": "U",
+          "rule": "1 EXACT, 2 NO_CODE_CHANGE, 3 TRIVIAL_REBASE (off by default)"
+        },
+        {
+          "field": "involvement",
+          "encoding": "U",
+          "rule": "0 none, 1 touched the content, 2 is the delegator"
+        },
+        {
+          "field": "expiresMs",
+          "encoding": "U",
+          "rule": "<= signing time + 1,209,600,000 (14 days, D-04)"
+        }
+      ],
+      "tag": "pqvcs/review-verdict/v1\\0",
+      "tag_bytes": 24
+    },
+    {
+      "id": "checkstmt/v1",
+      "task": "1.33",
+      "activation": "companion-gated",
+      "carrier": "signed evidence object, referenced by the R evidence set",
+      "signer": "S with signed runner purpose; never counts as an approval",
+      "domsep": "tag `pqvcs/checkstmt/v1\\0` (19 bytes) then SH and CTX",
+      "discr": "outcome 1..4.",
+      "canon": "Missing applicable evidence keeps a required check pending or refused, never passed.",
+      "refusals": "endedMs < startedMs -> InvalidValue; runner not enrolled -> NotEnabled.",
+      "src": "R: 11.4; decision DW-04",
+      "layout": [
+        {
+          "field": "tag",
+          "encoding": "pqvcs/checkstmt/v1\\0",
+          "rule": "offset 0"
+        },
+        {
+          "field": "SH",
+          "encoding": "SH",
+          "rule": ""
+        },
+        {
+          "field": "CTX",
+          "encoding": "CTX",
+          "rule": ""
+        },
+        {
+          "field": "candidate",
+          "encoding": "ID",
+          "rule": ""
+        },
+        {
+          "field": "sourceTree",
+          "encoding": "ID",
+          "rule": ""
+        },
+        {
+          "field": "baseTree",
+          "encoding": "ID",
+          "rule": ""
+        },
+        {
+          "field": "resultTree",
+          "encoding": "ID",
+          "rule": ""
+        },
+        {
+          "field": "policy",
+          "encoding": "ID",
+          "rule": ""
+        },
+        {
+          "field": "toolchain",
+          "encoding": "ID",
+          "rule": ""
+        },
+        {
+          "field": "dependencies",
+          "encoding": "ID",
+          "rule": ""
+        },
+        {
+          "field": "testPlan",
+          "encoding": "ID",
+          "rule": ""
+        },
+        {
+          "field": "runner",
+          "encoding": "D",
+          "rule": "service account"
+        },
+        {
+          "field": "outcome",
+          "encoding": "U",
+          "rule": "1 pass, 2 fail, 3 error, 4 skipped"
+        },
+        {
+          "field": "startedMs",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "endedMs",
+          "encoding": "U",
+          "rule": ">= startedMs"
+        }
+      ],
+      "tag": "pqvcs/checkstmt/v1\\0",
+      "tag_bytes": 19
+    },
+    {
+      "id": "evidencemanifest/v1",
+      "task": "1.34",
+      "activation": "companion-gated",
+      "carrier": "signed object, referenced by the R evidence set",
+      "signer": "S evidence coordinator",
+      "domsep": "tag `pqvcs/evidencemanifest/v1\\0` (26 bytes) then SH and CTX",
+      "discr": "none.",
+      "canon": "Every ID must name a checkstmt bound to the same candidate and policy.",
+      "refusals": "requiredCount != list count -> InvalidValue; statement for another candidate -> ScopeMismatch.",
+      "src": "R: 11.4; decision DW-04",
+      "layout": [
+        {
+          "field": "tag",
+          "encoding": "pqvcs/evidencemanifest/v1\\0",
+          "rule": "offset 0"
+        },
+        {
+          "field": "SH",
+          "encoding": "SH",
+          "rule": ""
+        },
+        {
+          "field": "CTX",
+          "encoding": "CTX",
+          "rule": ""
+        },
+        {
+          "field": "candidate",
+          "encoding": "ID",
+          "rule": ""
+        },
+        {
+          "field": "policy",
+          "encoding": "ID",
+          "rule": ""
+        },
+        {
+          "field": "requiredCount",
+          "encoding": "U",
+          "rule": "= count of statements"
+        },
+        {
+          "field": "statements",
+          "encoding": "L(ID(checkstmt))",
+          "rule": "sorted unique"
+        }
+      ],
+      "tag": "pqvcs/evidencemanifest/v1\\0",
+      "tag_bytes": 26
+    },
+    {
+      "id": "rulemanifest/v1",
+      "task": "1.35",
+      "activation": "companion-gated",
+      "carrier": "object; exact hash authorized by a signed policy rule (k=5)",
+      "signer": "none",
+      "domsep": "tag `pqvcs/rulemanifest/v1\\0` (22 bytes)",
+      "discr": "tier 1|2.",
+      "canon": "SHA-384 over the exact approved rule bytes. Missing enabled implementation or qualified manifest refuses; never vacuous clean.",
+      "refusals": "overlapBytes > 4,096 -> InvalidValue.",
+      "src": "R: 10.4, 10.6; D: Core dictionary (rule k=5); decision DW-04",
+      "layout": [
+        {
+          "field": "tag",
+          "encoding": "pqvcs/rulemanifest/v1\\0",
+          "rule": "offset 0"
+        },
+        {
+          "field": "engineID",
+          "encoding": "B",
+          "rule": "ASCII"
+        },
+        {
+          "field": "engineDigest",
+          "encoding": "K",
+          "rule": "SHA-384 of the exact executable"
+        },
+        {
+          "field": "overlapBytes",
+          "encoding": "U",
+          "rule": "<= 4,096"
+        },
+        {
+          "field": "rules",
+          "encoding": "L(B(ruleID) || U(tier 1 quarantine | 2 advisory) || K(ruleDigest))",
+          "rule": "sorted by ruleID, unique"
+        }
+      ],
+      "tag": "pqvcs/rulemanifest/v1\\0",
+      "tag_bytes": 22
+    },
+    {
+      "id": "scanevidence/v1",
+      "task": "1.36",
+      "activation": "companion-gated",
+      "carrier": "object, deterministic scanner output bound by policyreceipt",
+      "signer": "none",
+      "domsep": "tag `pqvcs/scanevidence/v1\\0` (22 bytes) and CTX",
+      "discr": "verdict 1..4.",
+      "canon": "verdict 1 only when skippedBytes = 0 and the findings list is empty. A timeout or unsupported data is verdict 4, never clean.",
+      "refusals": "verdict 1 with skipped > 0 -> InvalidValue.",
+      "src": "R: 10.4, 10.6; decision DW-04",
+      "layout": [
+        {
+          "field": "tag",
+          "encoding": "pqvcs/scanevidence/v1\\0",
+          "rule": "offset 0"
+        },
+        {
+          "field": "CTX",
+          "encoding": "CTX",
+          "rule": ""
+        },
+        {
+          "field": "candidate",
+          "encoding": "ID",
+          "rule": ""
+        },
+        {
+          "field": "ruleManifest",
+          "encoding": "ID",
+          "rule": ""
+        },
+        {
+          "field": "verdict",
+          "encoding": "U",
+          "rule": "1 clean, 2 hit tier 1, 3 hit tier 2 only, 4 unknown"
+        },
+        {
+          "field": "scannedBytes",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "skippedBytes",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "findings",
+          "encoding": "L(B(ruleID) || U(tier) || B(path) || U(startOffset) || U(endOffset))",
+          "rule": "sorted; no raw secret bytes"
+        }
+      ],
+      "tag": "pqvcs/scanevidence/v1\\0",
+      "tag_bytes": 22
+    },
+    {
+      "id": "redaction/v1",
+      "task": "1.37",
+      "activation": "core (execution refused, D-03)",
+      "carrier": "entry (RedactionCommitted -> R)",
+      "signer": "phase 1: role 1 human + distinct role 3 old-policy threshold; later phases: regional status service in role 1",
+      "domsep": "tag `pqvcs/redaction/v1\\0` (19 bytes) then SH and CTX",
+      "discr": "phase 1..7; reason 0..5; outcome 0..5.",
+      "canon": "Ack = S(\"ord/copy/1\\0\" || SH || CTX || ID(original) || U(gen) || D(copyID) || ID(intentHeader) || U(observedCut) || U(outcome) || B(region)). Terminal phases 5, 6, 7 are immutable.",
+      "refusals": "destructive or status variants are refused by core (D-03) -> NotEnabled; phase transition not in the allowed graph -> InvalidValue.",
+      "src": "D: Regional deletion; R: 13.2-13.4; D-03",
+      "layout": [
+        {
+          "field": "tag",
+          "encoding": "pqvcs/redaction/v1\\0",
+          "rule": "offset 0"
+        },
+        {
+          "field": "SH",
+          "encoding": "SH",
+          "rule": ""
+        },
+        {
+          "field": "CTX",
+          "encoding": "CTX",
+          "rule": ""
+        },
+        {
+          "field": "original",
+          "encoding": "ID",
+          "rule": ""
+        },
+        {
+          "field": "originalSeq",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "generation",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "phase",
+          "encoding": "U",
+          "rule": "1 authorize, 2 intent, 3 partial, 4 held, 5 complete, 6 canceled, 7 superseded"
+        },
+        {
+          "field": "reason",
+          "encoding": "U",
+          "rule": "0 normal, 1 policy request, 2 hold, 3 storage uncertainty, 4 superseded, 5 canceled"
+        },
+        {
+          "field": "region",
+          "encoding": "B",
+          "rule": ""
+        },
+        {
+          "field": "prevStatusDigest",
+          "encoding": "B",
+          "rule": "empty only on the first authorization"
+        },
+        {
+          "field": "authDigestRef",
+          "encoding": "B",
+          "rule": "empty on phase 1, else h(phase-1 payload)"
+        },
+        {
+          "field": "observedCut",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "copyRows",
+          "encoding": "L(D(copyID) || K(ackKey) || U(outcome) || B(ack))",
+          "rule": "sorted unique; outcome 0 registered, 1 intent, 2 removed, 3 retained under hold, 4 missing, 5 error; 0/1 carry empty ack"
+        }
+      ],
+      "tag": "pqvcs/redaction/v1\\0",
+      "tag_bytes": 19
+    },
+    {
+      "id": "redacted/v1",
+      "task": "1.38",
+      "activation": "core (execution refused, D-03)",
+      "carrier": "signed object or API field in place of bytes",
+      "signer": "Log key with usage bit 2 (redacted marker)",
+      "domsep": "tag `pqvcs/redacted/v1\\0` (18 bytes) then SH and CTX",
+      "outer": "capsule item: ID(original) || U(variant 1 canonical CAS bytes | 2 marker package) || B(content); variant 2 content = B(S(redacted/v1)) || U(originalJSeq) || U(authJSeq) || U(lastStatusJSeq)",
+      "discr": "status 1..5.",
+      "canon": "Never a new leaf replacing the old one. Verifies commitment, never content or global erasure.",
+      "refusals": "status outside 1..5 -> InvalidValue; marker signer without usage bit 2 -> ScopeMismatch.",
+      "src": "D: Regional deletion; R: 13.2-13.4",
+      "layout": [
+        {
+          "field": "tag",
+          "encoding": "pqvcs/redacted/v1\\0",
+          "rule": "offset 0"
+        },
+        {
+          "field": "SH",
+          "encoding": "SH",
+          "rule": ""
+        },
+        {
+          "field": "CTX",
+          "encoding": "CTX",
+          "rule": ""
+        },
+        {
+          "field": "original",
+          "encoding": "ID",
+          "rule": ""
+        },
+        {
+          "field": "originalJSeq",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "originalHeader",
+          "encoding": "ID",
+          "rule": ""
+        },
+        {
+          "field": "redactionAuthorization",
+          "encoding": "ID",
+          "rule": ""
+        },
+        {
+          "field": "tombstoneGeneration",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "status",
+          "encoding": "U",
+          "rule": "1 logically tombstoned, 2 unlink-fenced, 3 regional copies purged, 4 partial/unknown, 5 held"
+        },
+        {
+          "field": "reasonCode",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "region",
+          "encoding": "B",
+          "rule": ""
+        }
+      ],
+      "tag": "pqvcs/redacted/v1\\0",
+      "tag_bytes": 18
+    },
+    {
+      "id": "legalhold/v1",
+      "task": "1.39",
+      "activation": "core",
+      "carrier": "entry (LegalHoldCommitted -> R)",
+      "signer": "role 1 authorized human + role 3 old-policy threshold excluding the proposer",
+      "domsep": "tag `pqvcs/legalhold/v1\\0` (19 bytes) then SH and CTX",
+      "discr": "op 1|2.",
+      "canon": "Monotone union of open holds, never last-writer-wins. A release covers the same targets and scope as its acquire.",
+      "refusals": "release with empty or unknown acquireDigest -> InvalidValue; empty target list -> InvalidValue.",
+      "src": "D: Regional deletion (type 6)",
+      "layout": [
+        {
+          "field": "tag",
+          "encoding": "pqvcs/legalhold/v1\\0",
+          "rule": "offset 0"
+        },
+        {
+          "field": "SH",
+          "encoding": "SH",
+          "rule": ""
+        },
+        {
+          "field": "CTX",
+          "encoding": "CTX",
+          "rule": ""
+        },
+        {
+          "field": "op",
+          "encoding": "U",
+          "rule": "1 acquire, 2 release"
+        },
+        {
+          "field": "holdID",
+          "encoding": "D",
+          "rule": ""
+        },
+        {
+          "field": "region",
+          "encoding": "B",
+          "rule": ""
+        },
+        {
+          "field": "targetCut",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "targets",
+          "encoding": "L(ID(original) || U(originalSeq))",
+          "rule": "exact nonempty sorted object set at targetCut"
+        },
+        {
+          "field": "acquireDigest",
+          "encoding": "B",
+          "rule": "acquire: empty; release: exact prior acquire digest"
+        }
+      ],
+      "tag": "pqvcs/legalhold/v1\\0",
+      "tag_bytes": 19
+    },
+    {
+      "id": "intent/v1",
+      "task": "1.40",
+      "activation": "companion-gated",
+      "carrier": "object referenced by the action's intent field (field 10)",
+      "signer": "none; the author's action signature binds its ID",
+      "domsep": "tag `pqvcs/intent/v1\\0` (16 bytes)",
+      "discr": "none.",
+      "canon": "Never authorization. Absent intent in the action is one empty byte string `00000000`; present is a full Object_ID.",
+      "refusals": "invalid UTF-8, NUL, or over 4,096 bytes -> InvalidValue.",
+      "src": "D: Admission registry (intent row); docs/format-spec/04-signed-records.md 4.5 field 10; decision DW-04",
+      "layout": [
+        {
+          "field": "tag",
+          "encoding": "pqvcs/intent/v1\\0",
+          "rule": "offset 0"
+        },
+        {
+          "field": "text",
+          "encoding": "B",
+          "rule": "UTF-8, no NUL, <= 4,096 bytes"
+        }
+      ],
+      "tag": "pqvcs/intent/v1\\0",
+      "tag_bytes": 16
+    },
+    {
+      "id": "agentrun/v1",
+      "task": "1.41",
+      "activation": "core kind 3; extended kinds companion-gated",
+      "carrier": "kind 3: signed summary attachment (never an entry); extended: companion-only entries",
+      "signer": "kind 3: enrolled observer device only (role 1)",
+      "domsep": "tag `pqvcs/agentrun/v1\\0` (18 bytes) then SH(device) and CTX",
+      "e5": "E5 summary blobs (the second Land input): U(1) human = D(domain) || D(repo) || B(opHead) || ID(finalView); U(2) agent = D(domain) || D(repo) || D(run) || B(grantID) || B(startOp) || B(terminalOp) || ID(finalView) || L(B(opID)) || ID(boundaryPayload); U(3) reduced agent = U(2) layout with an empty list; U(4) full upload replaces (does not prefix) U(1) and adds L(B(opID)).",
+      "discr": "kind 3; terminalType 7|10; E5 summary kind 1..4.",
+      "canon": "Consumption key D(domain) || D(repo) || D(run) || ID(grant) || ID(terminalOp) is unique per (domain, repo, run, grant). Result names are MatchesDeviceBoundary or IndependentlyObserved (never emitted without a qualified recorder).",
+      "refusals": "kind other than 3 -> NotEnabled; terminalType outside {7,10} -> InvalidValue; second consumption -> 409 RunAlreadyConsumed.",
+      "src": "D: Checkpoint, merge and E5 evidence; D: Closed-run consumption; R: 11.2, 11.3, 11.6",
+      "layout": [
+        {
+          "field": "tag",
+          "encoding": "pqvcs/agentrun/v1\\0",
+          "rule": "offset 0"
+        },
+        {
+          "field": "SH",
+          "encoding": "SH",
+          "rule": "device"
+        },
+        {
+          "field": "CTX",
+          "encoding": "CTX",
+          "rule": ""
+        },
+        {
+          "field": "kind",
+          "encoding": "U",
+          "rule": "3 only in M4 core"
+        },
+        {
+          "field": "run",
+          "encoding": "D",
+          "rule": ""
+        },
+        {
+          "field": "grantID",
+          "encoding": "B",
+          "rule": ""
+        },
+        {
+          "field": "startOp",
+          "encoding": "B",
+          "rule": ""
+        },
+        {
+          "field": "terminalOp",
+          "encoding": "B",
+          "rule": ""
+        },
+        {
+          "field": "terminalType",
+          "encoding": "U",
+          "rule": "7 RUN_END or 10 RUN_CLOSED"
+        },
+        {
+          "field": "observedCount",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "orderDigest",
+          "encoding": "B",
+          "rule": "H(L(B(opID))) in exact execution order including start and terminal"
+        },
+        {
+          "field": "finalView",
+          "encoding": "ID",
+          "rule": ""
+        }
+      ],
+      "tag": "pqvcs/agentrun/v1\\0",
+      "tag_bytes": 18
+    }
+  ],
+  "supporting": [
+    {
+      "id": "action/v2",
+      "task": "3.1 / 1.10-1.11 dependency",
+      "activation": "core",
+      "domsep": "tag `pqvcs/action/v2\\0` (16 bytes) then SH",
+      "refusals": "foreign domain or log with the same key -> ScopeMismatch at the domain byte; truncated -> Truncated; v1 tag -> UnknownRecord.",
+      "src": "D: Admission registry; docs/format-spec/04-signed-records.md 4.5; FD15: envelope-action.txt; R: 3.1",
+      "layout": [
+        {
+          "field": "tag",
+          "encoding": "pqvcs/action/v2\\0",
+          "rule": "offset 0"
+        },
+        {
+          "field": "SH",
+          "encoding": "SH",
+          "rule": "offset 18"
+        },
+        {
+          "field": "domain",
+          "encoding": "D",
+          "rule": "e(SH)"
+        },
+        {
+          "field": "repoLog",
+          "encoding": "D",
+          "rule": "pins the segment"
+        },
+        {
+          "field": "body",
+          "encoding": "v1 action fields 1..11 in order",
+          "rule": "actionType U, actorKeyID B(48), deviceOrWorkloadID B, delegationID B (empty = absent), runID B (present iff delegation), scope (repoID B(16 bytes, equal to the expected repo), L(B(path))), baseIndex U, baseEntryID B (empty iff baseIndex = 0), inputs L(ObjectID), outputs L(ObjectID), intent optional ObjectID, clientTime U"
+        }
+      ],
+      "tag": "pqvcs/action/v2\\0",
+      "tag_bytes": 16
+    },
+    {
+      "id": "land-receipt/v1",
+      "task": "supports 1.11, 1.14",
+      "activation": "core",
+      "domsep": "tag `pqvcs/land-receipt/v1\\0` (22 bytes) then SH",
+      "refusals": "tier 2 -> NotEnabled; non-adjacent seal -> NonAdjacentSeal.",
+      "src": "D: Receipt \u00b7 B-04 / RC-01 (Worked offsets); FD15: land-receipt-seal.txt",
+      "layout": [
+        {
+          "field": "tag",
+          "encoding": "pqvcs/land-receipt/v1\\0",
+          "rule": "offset 0"
+        },
+        {
+          "field": "SH",
+          "encoding": "SH",
+          "rule": "168 bytes for composite RFC"
+        },
+        {
+          "field": "domain",
+          "encoding": "D",
+          "rule": ""
+        },
+        {
+          "field": "repo",
+          "encoding": "D",
+          "rule": ""
+        },
+        {
+          "field": "journalLog",
+          "encoding": "D",
+          "rule": ""
+        },
+        {
+          "field": "repoLog",
+          "encoding": "D",
+          "rule": ""
+        },
+        {
+          "field": "seq",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "index",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "entry",
+          "encoding": "ID",
+          "rule": ""
+        },
+        {
+          "field": "tree",
+          "encoding": "ID",
+          "rule": ""
+        },
+        {
+          "field": "env",
+          "encoding": "ID",
+          "rule": ""
+        },
+        {
+          "field": "size",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "root",
+          "encoding": "ID",
+          "rule": ""
+        },
+        {
+          "field": "cert",
+          "encoding": "K",
+          "rule": ""
+        },
+        {
+          "field": "epoch",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "commitMs",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "M",
+          "encoding": "U",
+          "rule": ""
+        },
+        {
+          "field": "tier",
+          "encoding": "U",
+          "rule": "1 OperatorBoundedTime; 2 reserved and rejected"
+        },
+        {
+          "field": "state",
+          "encoding": "U",
+          "rule": ""
+        }
+      ],
+      "tag": "pqvcs/land-receipt/v1\\0",
+      "tag_bytes": 22
+    },
+    {
+      "id": "capsule/v1 (kind 2 only)",
+      "task": "supports 1.48-1.49",
+      "activation": "core (kind 2 only)",
+      "domsep": "tag `pqvcs/capsule/v1\\0` (17 bytes)",
+      "refusals": "kind != 2, unknown type, duplicate, unused element, trailing data -> InvalidValue / TrailingBytes.",
+      "src": "D: Proof transport \u00b7 kind 2; D: Capsule roles and verifier order",
+      "layout": [
+        {
+          "field": "tag",
+          "encoding": "pqvcs/capsule/v1\\0",
+          "rule": "offset 0"
+        },
+        {
+          "field": "kind",
+          "encoding": "U",
+          "rule": "2 only"
+        },
+        {
+          "field": "manifest",
+          "encoding": "B(U(subject_kind) || D(domain) || D(repo) || ID(subject) || ID(result) || U(seq) || U(index) || L(ID(object)) || L(ID(statement)))",
+          "rule": "kind 1 land, kind 2 artifact"
+        },
+        {
+          "field": "manifestHash",
+          "encoding": "K",
+          "rule": "SHA-384(manifest)"
+        },
+        {
+          "field": "sections",
+          "encoding": "L(U(type) || B(L(B(item))))",
+          "rule": "exactly one of each type 1..12, ascending"
+        }
+      ],
+      "tag": "pqvcs/capsule/v1\\0",
+      "tag_bytes": 17
+    }
+  ],
+  "reserved_refused": [
+    {
+      "task": "1.42",
+      "names": "tag/v1, coauthorattestation/v1"
+    },
+    {
+      "task": "1.43",
+      "names": "deppointer/v1 and inactive capsule kinds"
+    },
+    {
+      "task": "1.44",
+      "names": "logfreeze/v1, segmentgenesis/v1"
+    },
+    {
+      "task": "1.45",
+      "names": "hashtranslation/v1, hashmigration/v1"
+    },
+    {
+      "task": "1.46",
+      "names": "workspace/v1, workattempt/v1"
+    },
+    {
+      "task": "1.47",
+      "names": "workcheckpoint/v1, localop/v2"
+    }
+  ],
+  "decisions": [
+    {
+      "id": "DW-01",
+      "question": "Scope of this table",
+      "choice": "One table covers every format named in tasks 1.10-1.41 plus the supporting records they embed (action/v2, land-receipt/v1, capsule/v1, delegation/v2 scopes, E5 summaries) and lists 1.42-1.47 as reserved/refused only.",
+      "why": "Free, least work for the codec lane, least legal/compliance surface: nothing unreviewed becomes active.",
+      "reverse": "Delete rows from the JSON `formats` array; tasks that need them stay gated."
+    },
+    {
+      "id": "DW-02",
+      "question": "Size bounds the spec leaves open (W1, W2, W4-W7)",
+      "choice": "Chose conservative caps: 1 MiB per authority event, 256 KiB per other record, 64 role packages, 4 KiB opaque text, 1 GiB capsule.",
+      "why": "Compliance and denial-of-service safety first; all caps sit far above any size the design's worked examples produce (the largest, a land receipt with an ML-DSA signature, is about 5.4 KB).",
+      "reverse": "Raise a cap by editing `BOUNDS` in `docs/m4/wire_table_data.py` and regenerating; a cap change is a wire change and needs a new contract PR."
+    },
+    {
+      "id": "DW-03",
+      "question": "Error names and positions",
+      "choice": "Reuse the sixteen error names already used by the FD-15 corpus; add `NotEnabled` for registered-but-disabled tags. Position is the zero-based offset of the first byte of the offending field (Truncated: input length; TrailingBytes: first unconsumed byte).",
+      "why": "Keeps the independent corpus and the codec using one vocabulary; `NotEnabled` separates 'unknown format' from 'known but off', which the tasks require ('no authoritative admission of inactive profiles').",
+      "reverse": "Rename in `ERRORS`; the corpus expectedError fields would need the same rename."
+    },
+    {
+      "id": "DW-04",
+      "question": "Companion record grammars with no text in the spec (review-verdict, checkstmt, evidencemanifest, rulemanifest, scanevidence, release-manifest, intent)",
+      "choice": "Defined here, in the spec's own primitives and field style, from the requirement text (R: 10.5, 11.4, 12.3, 10.4/10.6, 3.x). All stay `companion-gated`: the codec encodes and decodes them, admission refuses them until the signed capability manifest promotes them (D-05).",
+      "why": "Free and compliant: the tasks can start and be tested with positive and negative vectors, while D: Admission registry still says unspecified variants 'remain refused even if a tag exists'.",
+      "reverse": "Replace the grammar rows; no stored data exists because admission is off."
+    },
+    {
+      "id": "DW-05",
+      "question": "envelope/v2 trailing slots",
+      "choice": "Layout is the FD-15 R32b structural form: the v1 prefix through the empty M1 field, then D(domain), D(journal), U(seq), D(repo), B(merge), three raw-hash refs (evidence, policy, time), U(identitySize), B(identityRoot).",
+      "why": "It is the only form that matches the design text ('stamp and identity tuple from land ... same evidence/policy/time refs'). `fd15_complete.py` envelope_v2() has one extra B(hash) slot and a U(2) placeholder tier; regenerate that fixture to this layout.",
+      "reverse": "Insert the extra slot back in `envelope/v2`; both are one-field changes before any signed vector depends on the bytes."
+    },
+    {
+      "id": "DW-06",
+      "question": "delegation/v2 terminal fields",
+      "choice": "After the v1 fields 1..7 (exactly one scope for the CTX repo): U(maxFiles), U(maxDeletes), U(maxBytes), U(maxOperations), L(B(denyPattern)). Zero budget means 'no additional allowance specified'; core refuses nonzero budget or deny fields it cannot enforce.",
+      "why": "Matches D: Event bodies verbatim and the FD-15 R32b input (four U fields and a list); closes FD-15 ambiguity 9.",
+      "reverse": "Edit the delegation/v2 row; v1 is unchanged."
+    },
+    {
+      "id": "DW-07",
+      "question": "Companion capabilities stay OFF in M4 core",
+      "choice": "review, CI evidence (checkstmt/evidencemanifest), scan evidence, release-manifest, extended agentrun and intent are `companion-gated`; policyreceipt, holdsubject, holdapproval remain core.",
+      "why": "Follows D-05 (core/companion split) and D: Admission registry; least legal and compliance risk.",
+      "reverse": "Flip `activation` for a format once its capability manifest entry exists."
+    },
+    {
+      "id": "DW-08",
+      "question": "Approval mechanism",
+      "choice": "This file is the founder-approved wire table by delegation: Dan's blanket authority of 2026-12-14. Closing evidence for EXT-APPROVED-WIRE-TABLE is the SHA-256 of `docs/m4/approved-wire-table.md` as merged, recorded in `docs/decisions-log.md` by the integrator. Any later edit invalidates it.",
+      "why": "Matches R: 17.3 ('silent edits ... invalidate the approval'); free and quick.",
+      "reverse": "Revert the PR; the external prerequisite returns to unproduced."
+    }
+  ]
+}

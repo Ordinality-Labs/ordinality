@@ -1,0 +1,602 @@
+"""Source data for docs/m4/approved-wire-table.{md,json}.
+
+Run `python docs/m4/gen_wire_table.py` to regenerate both files and
+`python docs/m4/gen_wire_table.py --check` to fail when they are stale.
+Citations name `.kiro/specs/m4-server-core/{design,requirements,tasks}.md` at
+labs/master f54ac66424d770302dee747409e1f2048fa5d5e9 ("D:" design.md heading,
+"R:" requirement number, "T:" task, "FD15:" FD-15 corpus file).
+"""
+
+SPEC_REV = "f54ac66424d770302dee747409e1f2048fa5d5e9"
+
+# (name, definition, source)
+PRIMITIVES = [
+    ("U", "uint64, big-endian, 8 bytes", "D: Wire, event, proof, and public contracts"),
+    ("N", "uint32, big-endian, 4 bytes (counts, lengths, CRC)", "same"),
+    ("B(x)", "N(len(x)) || x", "same"),
+    ("L(T)", "N(count) || items of T, in the order each format states (default: sorted by encoded bytes, unique)", "same; D: Core dictionary"),
+    ("D", "B(exactly 16 bytes): 20 bytes on the wire", "same"),
+    ("K", "B(exactly 48 bytes): 52 bytes on the wire; K(0) is 48 zero bytes", "same"),
+    ("ID", "B(ASCII \"sha384\" or \"sha512\") || B(digest of that width)", "same"),
+    ("H(x), h(x), id(x)", "H = raw native hash of the pinned log; h(x) = B(H(x)); id(x) = B(alg) || h(x). A fixed-context digest field never holds an encoded ID.", "D: Core dictionary"),
+    ("SH", "H2 || H3 || H4 of the signed header: B(profile) || B(algorithm) || L(B(48-byte component Key_ID)); 1 ID for strict ML-DSA-87, exactly 2 for composite (ML-DSA-87 first)", "docs/format-spec/04-signed-records.md 4.1; D: Wire contracts"),
+    ("S(p)", "B(p) || B(signature algorithm) || B(signature), outside the signed payload", "D: Wire contracts"),
+    ("tag(t)", "ASCII \"pqvcs/\" + t + NUL, with t = <type>/v<version>", "R: 2.1; D: Admission registry"),
+    ("CTX", "D(domain) || D(journal) || B(repo) || D(targetLog) || U(policyEpoch); B(repo) is empty only for a domain operation, otherwise B of the 16 raw repo bytes", "D: Event bodies and endorsements"),
+    ("e(f)", "offset of the first byte after field f; fields follow each other with no padding and no alignment", "D: Wire contracts"),
+]
+
+# Global rules every format inherits. (id, rule, source)
+GLOBAL_RULES = [
+    ("G1", "Tag grammar: exact bytes `pqvcs/<type>/v<version>` + NUL; type is `[a-z][a-z0-9]*` or one of the enumerated hyphenated names; version is `[1-9][0-9]*`. Exact lookup only: no case folding, no punctuation stripping, no unknown version inference.", "R: 2.1"),
+    ("G2", "Every field is read in the stated order from the stated offset. No trailing bytes, no alternate encodings, encode(decode(b)) == b for every accepted input.", "R: 2.1, 2.2"),
+    ("G3", "Allocation bound: every N count and B length is checked against the remaining input with checked arithmetic BEFORE allocating. Heap allocation never exceeds 8 x input length. A count whose minimum item size times the count exceeds the remaining input is `Malformed`.", "R: 2.2; D: Wire contracts"),
+    ("G4", "Signatures never enter an identifier. Entry_ID and every object ID is the hash of the canonical signed payload only. Only envelope/v2 commits to signature bytes (signature hash) and J events commit to the detached package list (authDigest).", "R: 2.3; rust-kernel E1/E2"),
+    ("G5", "A registered tag that is not enabled for the (era, tag, carrier, log kind, purpose, profile, signer-at-prestate) tuple is refused before any state change, on append and on verify.", "R: 2.1; D: Admission registry"),
+    ("G6", "Reserved names (R: 2.5) and unallocated names (review-comments, artifact-provenance-ref, namespace-event) are never executable formats. A reserved or unallocated name is refused with `UnknownRecord` at offset 0.", "R: 2.1, 2.5"),
+    ("G7", "v1 verification stays unchanged forever. A v1 tag, or v1-shaped bytes under a v2 tag, is never admitted as new authority.", "R: 2.4"),
+]
+
+# Error vocabulary: name -> (meaning, position rule). Names reused from the FD-15 corpus.
+ERRORS = [
+    ("UnknownRecord", "tag is not registered, is reserved, or is a v1 tag offered as v2 authority", "offset 0"),
+    ("NotEnabled", "tag is registered but its capability, era, carrier, purpose or profile is not enabled (G5)", "offset 0 (tag) or the first byte of the offending discriminant"),
+    ("Truncated", "input ends inside a field", "offset = length of the input"),
+    ("TrailingBytes", "bytes remain after the last field", "offset of the first unconsumed byte"),
+    ("Malformed", "an N count or B length exceeds the remaining input or a stated bound (G3)", "offset of the N prefix"),
+    ("InvalidValue", "a field value is outside its closed set, range or canonical form (unknown discriminant, unsorted or duplicate list item, nonzero reserved field, non-canonical text)", "offset of the first byte of the offending field"),
+    ("ScopeMismatch", "a bound identifier (domain, log, repo, purpose, epoch) differs from the expected pin", "offset of the first byte of the mismatching field"),
+    ("MonotonicityViolation", "a counter, serial, epoch, size or cut moves backward or repeats", "offset of the offending field"),
+    ("BaseOrdering", "a base or predecessor reference is empty with nonzero index, or does not precede in the same log", "offset of the index field"),
+    ("EcdsaFailed / HssFailed / MldsaFailed", "cryptographic verification failed", "offset 0 of the signature slot"),
+]
+
+# Bounds that the spec leaves open. (id, bound, value, source)
+BOUNDS = [
+    ("W1", "authority-event payload (one journal event, without frame)", "<= 1,048,576 bytes", "decision DW-02"),
+    ("W2", "any other single record payload", "<= 262,144 bytes", "decision DW-02"),
+    ("W3", "path / path-pattern", "<= 4,096 bytes, segment `[A-Za-z0-9._-]{1,255}` (pattern segment `**` or `[A-Za-z0-9._*?-]{1,255}`)", "D: Privacy and locator"),
+    ("W4", "list count", "<= remaining input / 4 and <= 65,536 items unless a format states less", "decision DW-02"),
+    ("W5", "opaque text (intent, note, reason)", "UTF-8, no NUL, <= 4,096 bytes", "decision DW-02"),
+    ("W6", "role-package list per event", "<= 64 packages", "decision DW-02"),
+    ("W7", "capsule/v1 kind 2 total size", "<= 1 GiB, streamed over a local spool; resource refusal is not success", "D: Proof transport; decision DW-02"),
+]
+
+DECISIONS = [
+    ("DW-01", "Scope of this table",
+     "One table covers every format named in tasks 1.10-1.41 plus the supporting records they embed (action/v2, land-receipt/v1, capsule/v1, delegation/v2 scopes, E5 summaries) and lists 1.42-1.47 as reserved/refused only.",
+     "Free, least work for the codec lane, least legal/compliance surface: nothing unreviewed becomes active.",
+     "Delete rows from the JSON `formats` array; tasks that need them stay gated."),
+    ("DW-02", "Size bounds the spec leaves open (W1, W2, W4-W7)",
+     "Chose conservative caps: 1 MiB per authority event, 256 KiB per other record, 64 role packages, 4 KiB opaque text, 1 GiB capsule.",
+     "Compliance and denial-of-service safety first; all caps sit far above any size the design's worked examples produce (the largest, a land receipt with an ML-DSA signature, is about 5.4 KB).",
+     "Raise a cap by editing `BOUNDS` in `docs/m4/wire_table_data.py` and regenerating; a cap change is a wire change and needs a new contract PR."),
+    ("DW-03", "Error names and positions",
+     "Reuse the sixteen error names already used by the FD-15 corpus; add `NotEnabled` for registered-but-disabled tags. Position is the zero-based offset of the first byte of the offending field (Truncated: input length; TrailingBytes: first unconsumed byte).",
+     "Keeps the independent corpus and the codec using one vocabulary; `NotEnabled` separates 'unknown format' from 'known but off', which the tasks require ('no authoritative admission of inactive profiles').",
+     "Rename in `ERRORS`; the corpus expectedError fields would need the same rename."),
+    ("DW-04", "Companion record grammars with no text in the spec (review-verdict, checkstmt, evidencemanifest, rulemanifest, scanevidence, release-manifest, intent)",
+     "Defined here, in the spec's own primitives and field style, from the requirement text (R: 10.5, 11.4, 12.3, 10.4/10.6, 3.x). All stay `companion-gated`: the codec encodes and decodes them, admission refuses them until the signed capability manifest promotes them (D-05).",
+     "Free and compliant: the tasks can start and be tested with positive and negative vectors, while D: Admission registry still says unspecified variants 'remain refused even if a tag exists'.",
+     "Replace the grammar rows; no stored data exists because admission is off."),
+    ("DW-05", "envelope/v2 trailing slots",
+     "Layout is the FD-15 R32b structural form: the v1 prefix through the empty M1 field, then D(domain), D(journal), U(seq), D(repo), B(merge), three raw-hash refs (evidence, policy, time), U(identitySize), B(identityRoot).",
+     "It is the only form that matches the design text ('stamp and identity tuple from land ... same evidence/policy/time refs'). `fd15_complete.py` envelope_v2() has one extra B(hash) slot and a U(2) placeholder tier; regenerate that fixture to this layout.",
+     "Insert the extra slot back in `envelope/v2`; both are one-field changes before any signed vector depends on the bytes."),
+    ("DW-06", "delegation/v2 terminal fields",
+     "After the v1 fields 1..7 (exactly one scope for the CTX repo): U(maxFiles), U(maxDeletes), U(maxBytes), U(maxOperations), L(B(denyPattern)). Zero budget means 'no additional allowance specified'; core refuses nonzero budget or deny fields it cannot enforce.",
+     "Matches D: Event bodies verbatim and the FD-15 R32b input (four U fields and a list); closes FD-15 ambiguity 9.",
+     "Edit the delegation/v2 row; v1 is unchanged."),
+    ("DW-07", "Companion capabilities stay OFF in M4 core",
+     "review, CI evidence (checkstmt/evidencemanifest), scan evidence, release-manifest, extended agentrun and intent are `companion-gated`; policyreceipt, holdsubject, holdapproval remain core.",
+     "Follows D-05 (core/companion split) and D: Admission registry; least legal and compliance risk.",
+     "Flip `activation` for a format once its capability manifest entry exists."),
+    ("DW-08", "Approval mechanism",
+     "This file is the founder-approved wire table by delegation: Dan's blanket authority of 2026-12-14. Closing evidence for EXT-APPROVED-WIRE-TABLE is the SHA-256 of `docs/m4/approved-wire-table.md` as merged, recorded in `docs/decisions-log.md` by the integrator. Any later edit invalidates it.",
+     "Matches R: 17.3 ('silent edits ... invalidate the approval'); free and quick.",
+     "Revert the PR; the external prerequisite returns to unproduced."),
+]
+
+# Each format: id, task, tag (None when not a tagged record), activation, carrier/signer, domsep, layout, discr, canon, refusals, src
+# layout items: (field, encoding, note)
+FORMATS = []
+
+
+def fmt(**kw):
+    FORMATS.append(kw)
+
+
+fmt(
+    id="authority-event/v1", task="1.10", activation="core",
+    carrier="journal event payload (frame = N(len) || payload || N(CRC32C(payload)); the leaf is the payload only)",
+    signer="No ordinary signature. Genesis: root via rootdigest/v2 purpose 2. All other authority is detached role packages bound by authDigest or by projection evidence.",
+    domsep="tag `pqvcs/authority-event/v1\\0` (25 bytes); detached role signatures use input `ASCII(\"ord/auth/1\\0\") || SH(signer) || CTX || U(eventType) || B(exactTagIncludingNUL) || U(role) || K(signer) || B(subjectPayload) || B(priorPolicyDigest)`",
+    layout=[
+        ("tag", "pqvcs/authority-event/v1\\0", "offset 0, 25 bytes"),
+        ("type", "U", "offset 25; closed set 0..12 (see discriminants)"),
+        ("domain", "D", "offset 33"),
+        ("seq", "U", "offset 53; genesis = 0"),
+        ("prevHeaderHash", "B", "offset 61; genesis: B(empty); otherwise the actual prior header digest"),
+        ("body", "typed per `type`", "see table below; offset 65 at genesis"),
+    ],
+    sublayouts=[
+        ("type 0 AuthorityGenesis (seq 0 only)", [
+            ("journalLog", "D", ""), ("identityLog", "D", "distinct from journalLog"),
+            ("logProfile", "B(ASCII)", "registered profile"), ("nativeHash", "B(ASCII)", "sha384 or sha512"),
+            ("rootProfile", "B(ASCII)", ""), ("rootAlgorithm", "B", ""), ("rootKeyBytes", "B", ""), ("rootKeyID", "K", "recomputed; profile pin enforced"),
+            ("regionTag", "B", "`[a-z0-9-]{2,32}`, no hostnames or PII"), ("recoveryPolicy", "B", "recovery bytes below"),
+            ("initialRepoPolicy", "B", "canonical policy/v1 epoch 0"),
+            ("bootstrapCerts", "L(K)", "sorted distinct cert payload IDs incl. journal and identity keys at epoch 0"),
+            ("publicationOrigin", "B", "opaque"), ("witnessPolicyDigest", "K", "SHA-384 of the pinned canonical roster"),
+            ("minAuthWriteVersion", "U", "= 2"),
+            ("legacyCuts", "L(cut)", "sorted by (kind, log); cut = U(kind) || D(log) || U(size) || ID(root) || K(policyDigest) || K(SHA384(checkpointPayload)) || K(certPayloadID)"),
+            ("closedAtMs", "U", "bootstrap extension, immediately after legacyCuts"), ("initialOwner", "D", "must equal proposerAccount"),
+            ("proposerKey", "K", "= Key_ID(proposerTypedPK) = policy.proposerKey"), ("proposerTypedPK", "B(B(alg) || B(public))", ""),
+            ("rosterEpoch", "U", "= 0"), ("roster", "B", "roster below"), ("storageRole", "U", "1 native-A, 2 native-B"),
+        ]),
+        ("recovery bytes (inside B(recoveryPolicy))", [
+            ("mode", "U", "1 personal, 2 managed"), ("threshold", "U", "managed 2 <= t <= count; personal 0 only with empty admin list"),
+            ("adminRequiredAtEnroll", "U", "0 or 1; managed = 1"), ("admins", "L(D(account) || B(typedPK))", "sorted by account; no duplicate accounts, keys or components"),
+            ("personalRecoveryTypedPK", "B", "empty for managed"), ("noticeTypedPK", "B", "empty only if wait disabled"),
+        ]),
+        ("roster (inside B(roster))", [
+            ("publicationLog", "D", ""), ("origin", "B", ""), ("epoch", "U", ""), ("f", "U", ""), ("q", "U", ""),
+            ("operators", "L(D(operatorID) || L(B(noteVerifierKey)) || B(strictTypedPK) || B(monitorTypedPK))", "sorted by operator; strict key empty only if inactive"),
+        ]),
+        ("type 1 IdentityCommitted, 2 RepoAccepted, 3 ArtifactAccepted, 5 RedactionCommitted, 6 LegalHoldCommitted (projection body PB)", [
+            ("journalLog", "D", ""), ("request", "D", ""), ("actor", "K", "primary signer key; K(0) for generated output"),
+            ("candidate", "B", "H(exact subject payload)"), ("repo", "D", "owning repo for repo/artifact targets, zero D for domain/identity"),
+            ("expectedHead", "B", "main entry digest; zero outside type 2"), ("newHead", "B", "equal to expectedHead for no-head-change events"),
+            ("repoIndex", "U", "next projected-log position, not J seq"), ("envelopeDigest", "B", "pins the exact accepted envelope"),
+            ("identitySize", "U", ""), ("identityRoot", "B", ""), ("policy", "B", "H(prior policy)"), ("decision", "B", "H(decision tuple)"),
+            ("evidenceSet", "B", "H(L(ID(evidence)) || L(package))"), ("objectClosure", "B", "H(L(ID(object)))"), ("witnessPolicy", "K", ""), ("stamp", "U", ""),
+        ]),
+        ("type 4 PolicyCommitted", [
+            ("scope", "U", "1 repo -> PB follows; 0 domain -> D(J) || B(policyPayload) || K(authDigest)"),
+        ]),
+        ("type 7 LogKeyLifecycle", [
+            ("J", "D", ""), ("op", "U", "1 activate exact log, 2 revoke exact log, 3 activate cohort, 4 revoke cohort"), ("log", "D", "zero D sentinel for ops 3/4"),
+            ("kind", "U", "1 Repo, 2 Identity, 3 AuthorityJournal, 4 Artifact"), ("cert", "K", ""), ("epoch", "U", ""), ("prevCert", "B", "empty at epoch 0"), ("authDigest", "K", "last 52 bytes of the payload"),
+        ]),
+        ("type 8 RepoBound", [("J", "D", ""), ("bindingPayload", "B(repo-binding/v1)", ""), ("authDigest", "K", "last 52 bytes")]),
+        ("type 10 IssuanceSealed", [("landSeq", "U", "must be seq-1 (adjacent)"), ("receiptEnvelope", "B(envelope/v2)", "")]),
+        ("type 11 RootActivated", [("J", "D", ""), ("R", "B", "D(domain) || K(oldRoot) || B(newAlg) || B(newKey) || K(newRoot) || U(nextEpoch) || ID(lastWitnessedJ) || B(region)"), ("oldRootPackage", "B", "B(alg) || B(index) || B(sig)"), ("newRootPackage", "B", "B(alg) || B(index) || B(sig)"), ("authDigest", "K", "last 52 bytes")]),
+        ("type 12 StopDisposition", [("J", "D", ""), ("account", "D", ""), ("lineage", "D", ""), ("stopPayload", "ID", ""), ("issueJHead", "ID", ""), ("issueCut", "U", ""), ("expected", "U", ""), ("outcome", "U", "1 installed, 2 superseded, 3 issuer disqualified"), ("causeSeq", "U", ""), ("causeHeader", "ID", ""), ("policy", "ID", "no signatures, no sidecar")]),
+    ],
+    discr="type: 0 AuthorityGenesis, 1 IdentityCommitted, 2 RepoAccepted, 3 ArtifactAccepted, 4 PolicyCommitted, 5 RedactionCommitted, 6 LegalHoldCommitted, 7 LogKeyLifecycle, 8 RepoBound, 9 MultiRepoBatchAccepted (RESERVED, rejected), 10 IssuanceSealed, 11 RootActivated, 12 StopDisposition.",
+    canon="Detached package list: `package = U(role) || K(signer) || B(sigAlg) || B(sig)`; sorted by (role, keyID); roles 1 original subject, 2 proposer, 3 admin approve, 4 subject PoP, 5 current recovery, 6 new recovery PoP, 7 independent notice/release, 8 predecessor log, 9 scoped artifact promotion, 10 reserved (reject), 11 new notice PoP. authDigest = B(SHA384(L(package))) over the exact sidecar. Genesis carries no signature inside its leaf.",
+    refusals="seq 0 with nonempty prevHeaderHash, nonzero type at seq 0, or genesis fields at seq > 0 -> InvalidValue; type 9 or any value > 12 -> NotEnabled at offset 25; nonzero seq with prevHeaderHash != actual prior header digest -> ScopeMismatch at offset 61; missing/extra/duplicate packages -> InvalidValue; wrong role, log, epoch, purpose, scope or prior grants even with a valid signature -> ScopeMismatch; missing sidecar -> replay Incomplete.",
+    src="D: Genesis and pinned trust · RC-05; D: Event bodies and endorsements; D: Bootstrap package; D: Non-circular commitments; D: Root activation; R: 2.1, 2.3, 4.1",
+)
+
+fmt(
+    id="envelope/v2", task="1.11", activation="core",
+    carrier="envelope field stored with R/I/Flog frames, anchored in J",
+    signer="None. Not client-signed; commits the signature hash.",
+    domsep="tag `pqvcs/envelope/v2\\0` (18 bytes)",
+    layout=[
+        ("tag", "pqvcs/envelope/v2\\0", "offset 0"), ("index", "U", "log position from 0"),
+        ("prevEntryHash", "B", "H(encoded envelope of index-1); index 0: zero bytes of the hash width"),
+        ("entryID", "B", "H(payload)"), ("signatureHash", "B", "H(raw signature bytes); empty only for generated policy output"),
+        ("serverTimeMs", "U", "stamp"), ("identityPosition", "U", ""), ("m1Reserved", "B", "MUST be empty (legacy merge slot)"),
+        ("domain", "D", ""), ("journal", "D", ""), ("seq", "U", "J sequence"), ("repo", "D", ""),
+        ("mergeRecord", "B", "canonical merge-record/v1 on a successful merge, otherwise B(empty); never a reference AND bytes"),
+        ("evidenceRef", "B", "raw native hash"), ("policyRef", "B", "raw native hash"), ("timeRef", "B", "raw native hash of the time blob"),
+        ("identitySize", "U", ""), ("identityRoot", "B", ""),
+    ],
+    discr="none (fixed sequence).",
+    canon="Hash widths follow the log's native hash; never assume 48 bytes. The encoded envelope is the Merkle leaf. A projected record stores `B(envelope/v2) || B(subjectPayload) || L(package)`. Receipt envelope: index = a+1, prev = hash(J[a]), seq = a+1, same domain/J/repo, empty merge slot, same evidence/policy/time refs.",
+    refusals="nonempty m1Reserved -> InvalidValue; mergeRecord present with a reference form -> InvalidValue; trailing byte -> TrailingBytes.",
+    src="D: Checkpoint, merge and E5 evidence; D: Sealed groups; docs/format-spec/05-logs.md 5.1; FD15: structural-land.txt; decision DW-05",
+)
+
+fmt(
+    id="logkeycert/v2", task="1.12", activation="core",
+    carrier="certificate object plus detached package",
+    signer="Root, over rootdigest/v2 purpose 1",
+    domsep="tag `pqvcs/logkeycert/v2\\0` (20 bytes); certificate_id = SHA-384(C) of the unsigned payload; the package is never hashed to name it",
+    layout=[
+        ("tag", "pqvcs/logkeycert/v2\\0", "offset 0"), ("domain", "D", "offset 20; same as genesis"),
+        ("scope", "U", "offset 40; 1 exact log, 2 domain"), ("log", "B", "exact-log: 16-byte log ID; domain: empty"),
+        ("kindMask", "U", "bit 0 Repo, 1 Identity, 2 AuthorityJournal, 3 Artifact; exact-log has one bit"),
+        ("logProfile", "B(ASCII)", ""), ("root", "K", ""), ("rootProfile", "B(ASCII)", ""),
+        ("usage", "U", "bit 0 checkpoint, 1 land receipt (Repo only), 2 redacted marker (Repo only); zero/unknown invalid"),
+        ("hashAlg", "B", "sha384 or sha512"), ("logKeyID", "K", "recomputed from the typed key"), ("logKey", "B(alg) || B(key)", "typed public key"),
+        ("notBeforeMs", "U", ""), ("notAfterMs", "U", "nb < na, full containment"), ("epoch", "U", "first 0, then contiguous"),
+        ("previousCertificateID", "B", "empty at epoch 0, otherwise 48 bytes"), ("rotationMode", "U", "0 first, 1 normal, 2 emergency"),
+    ],
+    package="B(C) || B(rootAlgorithm) || B(index) || B(rootSignature); strict root: index is exactly 4 BE bytes equal to the HSS q; composite root: index empty",
+    discr="scope 1|2; rotationMode 0|1|2; kindMask and usage closed bitsets.",
+    canon="HSS root signature: nspk=0, q < 32768, LM-OTS type 4, LMS type 7; root public key XDR N(1) N(7) N(4) I[16] T1[32] (60 bytes); root Key_ID = SHA-384(B(rootAlg ASCII) || B(public XDR)). Root verifies the 48 digest bytes as the message.",
+    refusals="unknown or zero mask/usage bits, nb >= na, epoch gap, wrong previous id, q mismatch, extra HSS bytes -> InvalidValue; unconsumed bytes -> TrailingBytes; wrong root purpose -> ScopeMismatch.",
+    src="D: Strict root, certificates and scope · B-03 / RC-02; D: Root lifecycle; R: 6.1-6.5",
+)
+
+fmt(
+    id="rootdigest/v2", task="1.13", activation="core",
+    carrier="signature-input field (never stored as an entry)", signer="Root signs SHA-384 of these whole bytes",
+    domsep="tag `pqvcs/rootdigest/v2\\0` (20 bytes) and the purpose number",
+    layout=[("tag", "pqvcs/rootdigest/v2\\0", "offset 0"), ("purpose", "U", "offset 20"), ("payload", "B", "offset 28; end = 32 + len(payload)")],
+    discr="purpose: 1 log certificate, 2 authority genesis, 3 successor-root transition, 4 release manifest.",
+    canon="Digest = SHA-384 of the entire record. The purpose must match the payload type; never cross-sign.",
+    refusals="unknown purpose -> InvalidValue at offset 20; purpose/payload type mismatch -> ScopeMismatch.",
+    src="D: Strict root, certificates and scope; R: 6.1, 12.3",
+)
+
+fmt(
+    id="checkpoint/v2", task="1.14", activation="core",
+    carrier="checkpoint object; payload is the publication leaf", signer="Log key with usage bit 0 (S(payload))",
+    domsep="tag `pqvcs/checkpoint/v2\\0` (20 bytes) then SH",
+    layout=[
+        ("tag", "pqvcs/checkpoint/v2\\0", "offset 0"), ("SH", "SH", "e(tag)"), ("domain", "D", ""), ("log", "D", ""),
+        ("kind", "U", "1 Repo, 2 Identity, 3 AuthorityJournal, 4 Artifact; allowed cert kind bit = 1 << (kind-1)"),
+        ("profile", "B", ""), ("nativeHash", "B", ""), ("cert", "K", ""), ("epoch", "U", ""), ("size", "U", ""), ("nativeRoot", "ID", ""),
+        ("cutSize", "U", ""), ("cutRoot", "ID", ""), ("identitySize", "U", ""), ("identityRoot", "ID", ""), ("heartbeatSerial", "U", ""),
+        ("publicationPosition", "U", ""), ("origin", "B", ""), ("anchorIndex", "U", "Identity variant: 0 sentinel"), ("anchorPayloadHash", "B", "Identity variant: empty"),
+        ("checkpointMs", "U", ""), ("coveredThroughMs", "U", "qualifies only the named durable J prefix [0, cutSize)"),
+    ],
+    discr="kind 1..4.",
+    canon="Pin log kind and ID externally. Differing roots at the same size, or a lower cut or serial, are refused. Time comes from a pre-commit immutable blob U(prev_ms) || U(close_ms) || U(policy_epoch) plus the typed policy payload ID; never hash a future checkpoint into its event.",
+    refusals="kind outside 1..4 -> InvalidValue; kind not in the cert mask -> ScopeMismatch; cut/serial regression -> MonotonicityViolation; same size different root -> ScopeMismatch (fork evidence).",
+    src="D: Checkpoint, merge and E5 evidence; D: Cut-qualified watermark; R: 7.x",
+)
+
+fmt(
+    id="strict-witness/v1", task="1.15", activation="core",
+    carrier="detached statement object", signer="Independent strict witness, ML-DSA-87 purpose key only",
+    domsep="tag `pqvcs/strict-witness/v1\\0` (24 bytes) then SH",
+    layout=[
+        ("tag", "pqvcs/strict-witness/v1\\0", "offset 0"), ("SH", "SH", "strict profile, one component Key_ID"), ("operator", "D", ""), ("rosterEpoch", "U", ""),
+        ("domain", "D", ""), ("log", "D", ""), ("kind", "U", ""), ("size", "U", ""), ("nativeRoot", "ID", ""), ("cutSize", "U", ""), ("cutRoot", "ID", ""),
+        ("nativeHeadPayload", "ID", ""), ("origin", "B", ""), ("publicationPosition", "U", ""), ("noteBodyDigest", "B", ""),
+    ],
+    discr="kind as checkpoint/v2.",
+    canon="Carried in capsule section 11; the default list is empty. A strict requirement is never downgraded to an ordinary note signature.",
+    refusals="non-strict SH -> ScopeMismatch; operator not in the pinned roster -> ScopeMismatch.",
+    src="D: Proof transport · kind 2 (Type 11 strict payload); R: 7.x",
+)
+
+fmt(
+    id="identity/v2", task="1.16", activation="core",
+    carrier="entry (IdentityCommitted -> I)", signer="H (active or stop-only), Rec, Adm as authorized; detached PoP for every new key",
+    domsep="tag `pqvcs/identity/v2\\0` (18 bytes) then SH; PoP is detached over the complete unsigned transition payload",
+    layout=[
+        ("tag", "pqvcs/identity/v2\\0", "offset 0"), ("SH", "SH", "e(tag)"), ("domain", "D", ""), ("identityLog", "D", ""), ("account", "D", ""), ("lineage", "D", ""),
+        ("epoch", "U", ""), ("kind", "U", "1 enroll, 2 add, 3 rotate, 4 suspend, 5 restore, 6 revoke, 7 expire, 8 recover"),
+        ("phase", "U", "1 propose, 2 apply, 3 withdraw"), ("generation", "U", ""), ("targetKeyID", "B", "48 bytes, must match the lineage at the request prefix"),
+        ("newTypedPK", "B", "B(alg) || B(public) or empty"), ("principalKind", "U", ""), ("purposes", "U", "closed bitset: land, identity, review, hold, policy, artifact, recovery in ascending bit order"),
+        ("notAfterMs", "U", "zero lifetime invalid for activation"), ("requestID", "B", "empty for proposal or standalone apply, otherwise proposal payload ID"),
+        ("recoveryNewPK", "B", ""),
+        ("suffix", "kind 8: U(counter) || K(currentRecoveryPolicy) || D(credentialOwner) || L(row) || B(replacement) || L(clear) || B(nextNoticePK); other kinds: L() = four zero bytes", "row = D(lineage) || K(currentKey) || U(expectedStopGen) || U(disposition 1 revoke | 2 restore); replacement = empty or D(freshLineage) || B(typedPK) || U(principal) || U(purposeMask) || U(nb) || U(na); clear = D(issuer) || D(target) || U(exactGeneration); lists sorted and unique"),
+        ("owningOrgID", "00 | 01 || 16 bytes", "optional Org_ID, at cursor B = end of the preceding fields; `02`, truncated Some, or `00` followed by junk is invalid"),
+    ],
+    discr="kind 1..8, phase 1..3. Propose+apply only for guarded power grants and permanent removals; stop, rotate, expire, enroll and recover are atomic apply.",
+    canon="Strict suspend fixture: SH = 96 bytes, owningOrgID starts at offset 318 and ends at 319 (absent) or 335 (present). Other variants compute the cursor, never use a constant. Self-rotation keeps lineage = Device_ID.",
+    refusals="kind or phase outside range, unexpected purpose bits, stale generation -> InvalidValue; wrong Key_ID domain binding -> ScopeMismatch; bad org discriminant -> InvalidValue at the discriminant byte.",
+    src="D: Identity bytes and ownership; D: Recovery transaction; FD15: identity-org-suffix.txt; R: 5.x",
+)
+
+fmt(
+    id="approval/v2", task="1.17", activation="core",
+    carrier="entry before its target (IdentityCommitted -> I only)", signer="H, Adm or Rec per exact identity role",
+    domsep="tag `pqvcs/approval/v2\\0` (18 bytes) then SH",
+    layout=[
+        ("tag", "pqvcs/approval/v2\\0", "offset 0"), ("SH", "SH", ""), ("domain", "D", ""), ("identityLog", "D", ""), ("account", "D", ""), ("approver", "K", ""),
+        ("epoch", "U", ""), ("proposal", "ID", ""), ("generation", "U", ""), ("role", "U", "1 OrgAdmin, 2 AccountDevice, 3 Recovery, 4 Notice"), ("decision", "U", "1 approve, 2 cancel, 3 delivered, 4 owner-release"),
+    ],
+    discr="role 1..4, decision 1..4.",
+    canon="Only prior logged approvals count. A Notice receipt never counts as an admin or device vote; owner-release needs the independently enrolled owner notice credential.",
+    refusals="role/decision outside range -> InvalidValue; stale generation -> InvalidValue; approval/v2 offered as a repo review -> NotEnabled.",
+    src="D: Identity bytes and ownership; R: 5.x, 10.x",
+)
+
+fmt(
+    id="delegation/v2", task="1.18", activation="core",
+    carrier="entry before the first agent action (RepoAccepted -> R)", signer="H delegator, never A",
+    domsep="tag `pqvcs/delegation/v2\\0` (20 bytes) then SH and CTX",
+    layout=[
+        ("tag", "pqvcs/delegation/v2\\0", "offset 0"), ("SH", "SH", ""), ("CTX", "CTX", "exactly the CTX for the grant's repo"),
+        ("delegator", "B", "48-byte Key_ID (v1 field 1)"), ("agentKey", "B(alg) || B(public)", "profile must equal SH profile (v1 field 2)"),
+        ("workloadID", "B", "opaque; `local:agent` or `attempt:` + 32 lowercase hex"), ("runID", "B", "opaque"),
+        ("scopes", "L(scope)", "exactly one scope; scope = B(repoID 16 bytes equal to CTX repo) || L(B(pathPattern)) || L(U(actionType 1..10))"),
+        ("notBeforeMs", "U", ""), ("expiryMs", "U", "0 < expiry - notBefore <= 604,800,000, no unsigned wrap"),
+        ("maxFiles", "U", ""), ("maxDeletes", "U", ""), ("maxBytes", "U", ""), ("maxOperations", "U", "zero = no additional allowance specified"),
+        ("denyPatterns", "L(B(pattern))", "sorted unique"),
+    ],
+    discr="action types 1..10; Approval, PermissionChange, QuarantineDecision and KeyChange verbs are forbidden.",
+    canon="Core refuses a nonzero budget or a nonempty deny list it cannot enforce. Bounds are checked at issue, admission and replay.",
+    refusals="scopes count != 1 or repo mismatch -> ScopeMismatch; window out of range -> InvalidValue at notBeforeMs; forbidden verb -> InvalidValue.",
+    src="D: Event bodies and endorsements (scoped native delegation/v2); docs/format-spec/04-signed-records.md 4.6; R: 11.1; decision DW-06",
+)
+
+fmt(
+    id="delegation-revocation/v1", task="1.19", activation="core",
+    carrier="entry (RepoAccepted -> R, invalidates only the named grant)", signer="role 2 delegator primary (reason 1) or old-policy proposer + exact threshold (reason 2); no SH",
+    domsep="tag `pqvcs/delegation-revocation/v1\\0` (31 bytes), CTX, no SH",
+    layout=[("tag", "pqvcs/delegation-revocation/v1\\0", "offset 0"), ("CTX", "CTX", ""), ("grant", "ID", "payload ID of the grant"), ("reason", "U", "1 withdraw, 2 admin revoke")],
+    discr="reason 1|2.", canon="The old grant must be in the same R; no head move.", refusals="reason outside {1,2} -> InvalidValue; grant not in R -> ScopeMismatch.",
+    src="D: Core dictionary (table row 2); R: 11.1",
+)
+
+fmt(
+    id="repo-binding/v1", task="1.20", activation="core",
+    carrier="inline payload of RepoBound (authority-event type 8)", signer="H owner + eligible domain Adm, detached packages bound by authDigest",
+    domsep="tag `pqvcs/repo-binding/v1\\0` (22 bytes); CTX uses the bound repo log",
+    layout=[("tag", "pqvcs/repo-binding/v1\\0", "offset 0"), ("CTX", "CTX", ""), ("home", "D", ""), ("owner", "D", ""), ("template", "ID", "genesis template payload ID"), ("region", "B", "must equal the genesis RegionTag"), ("cert", "K", "")],
+    discr="none.", canon="Bind once; a foreign home is unsupported. The first RepoBound names the exact genesis template hash and a repo not bound before.",
+    refusals="region differs from genesis -> ScopeMismatch; second binding for the same repo or log -> InvalidValue.",
+    src="D: Event bodies (type 8 row); R: 3.2, 3.3",
+)
+
+fmt(
+    id="http-request/v1", task="1.21", activation="core",
+    carrier="API request authentication only; never a log record", signer="exactly one S(payload) by H, scoped A, S or F with an allowed API purpose",
+    domsep="tag `pqvcs/http-request/v1\\0` (22 bytes) then SH and CTX",
+    layout=[
+        ("tag", "pqvcs/http-request/v1\\0", "offset 0"), ("SH", "SH", ""), ("CTX", "CTX", ""), ("method", "U", "1 POST, 2 PUT, 3 DELETE"),
+        ("route", "B", "canonical ASCII API path: no query, percent, fragment, dot segments or alternate forms"), ("body", "ID", "hash of the actual entity, including the empty body"),
+        ("token", "D", "server one-use fresh random challenge"), ("nonce", "D", ""), ("expiresMs", "U", ""),
+    ],
+    discr="method 1..3.", canon="Challenge is bound to the TLS session, principal, method, route, body and epoch; consumed atomically before dispatch; redeemed nonce kept until expiry; 0-RTT forbidden. Gives no log rights.",
+    refusals="method outside 1..3 -> InvalidValue; non-canonical route -> InvalidValue at the route length; reused nonce -> StaleNonce; altered payload on a resent token -> 422.",
+    src="D: Core dictionary (http-request row); D: Admission registry",
+)
+
+fmt(
+    id="merge-record/v1", task="1.22", activation="core",
+    carrier="inline envelope/v2 mergeRecord field, successful merge only", signer="none (covered by the signed land)",
+    domsep="tag `pqvcs/merge-record/v1\\0` (22 bytes)",
+    layout=[
+        ("tag", "pqvcs/merge-record/v1\\0", "offset 0"), ("engineID", "B", ""), ("engineVersion", "N", ""), ("repo", "16 raw bytes", "NOT B-prefixed"),
+        ("actualHead", "B", "Entry_ID"), ("source", "B", "Entry_ID"), ("bases", "L(B(Entry_ID))", "sorted maximal bases, recomputed"),
+        ("policyID", "B", ""), ("resolutions", "L(ID(merge-resolution))", ""), ("resultTree", "ID", ""),
+    ],
+    discr="none.", canon="Compare the actual prior head and independently recomputed sorted maximal bases; never accept a caller-supplied base. An empty-list policy must define the genesis merge. A dedicated content-reference alternative (FD-08) is a different version, not a second encoding.",
+    refusals="base list differs from recomputation -> BaseOrdering; both reference and bytes -> InvalidValue.",
+    src="D: Checkpoint, merge and E5 evidence (Merge carrier and event); R: 8.x",
+)
+
+fmt(
+    id="merge-conflict/v1", task="1.23", activation="core",
+    carrier="object in a rejected API result; never a log entry", signer="none",
+    domsep="tag `pqvcs/merge-conflict/v1\\0` (24 bytes) and CTX",
+    layout=[("tag", "pqvcs/merge-conflict/v1\\0", "offset 0"), ("CTX", "CTX", ""), ("main", "ID", ""), ("source", "ID", ""), ("bases", "L(ID)", "each sorted maximal base"), ("path", "B", ""), ("terms", "L(term)", "term layout below; byte-sorted"), ("policy", "ID", "")],
+    term="term = U(side) || U(baseOrdinal) || U(mode) || B(objectDigest); side 1 base, 2 main, 3 source; non-base ordinal 0; mode 0 absent/empty, 1 blob, 2 executable, 3 symlink, 4 gitlink, 5 directory; digest nonempty unless mode 0",
+    discr="side 1..3, mode 0..5.", canon="One path per conflict, result list byte-sorted. Fingerprint = id(entire conflict).", refusals="mode outside 0..5 -> InvalidValue.",
+    src="D: Core dictionary (table row 3); R: 8.x",
+)
+
+fmt(
+    id="merge-resolution/v1", task="1.24", activation="core",
+    carrier="signed object referenced by change/evidence (form 3)", signer="role 1: exactly one eligible H or scoped A at this pre-state",
+    domsep="tag `pqvcs/merge-resolution/v1\\0` (26 bytes), SH, CTX",
+    layout=[("tag", "pqvcs/merge-resolution/v1\\0", "offset 0"), ("SH", "SH", ""), ("CTX", "CTX", ""), ("conflict", "ID", ""), ("path", "B", ""), ("mode", "U", "0..5 as merge-conflict"), ("objectDigest", "B", "")],
+    discr="mode 0..5.", canon="The verifier recomputes the conflict, path, chosen object and authorized changed paths. Evidence only, never an approval.",
+    refusals="stale conflict -> StaleResolution; mode outside range -> InvalidValue.",
+    src="D: Core dictionary (table row 4)",
+)
+
+fmt(
+    id="monitor-state/v1", task="1.25", activation="core",
+    carrier="local derived index object; never exported authority", signer="none",
+    domsep="tag `pqvcs/monitor-state/v1\\0` (23 bytes)",
+    layout=[("tag", "pqvcs/monitor-state/v1\\0", "offset 0"), ("domain", "D", ""), ("account", "D", ""), ("rosterHash", "K", ""), ("note", "B", ""), ("cursors", "L(cursor)", "cursor = D(operator) || U(size) || ID(root)"), ("unresolvedTickets", "L(ID)", ""), ("alerts", "L(ID)", "")],
+    discr="none.", canon="On reopen, check against external pins and the ticket/alert preimages, or stay closed.", refusals="cursor size regression -> MonotonicityViolation.",
+    src="D: Core dictionary (monitor-state row)",
+)
+
+fmt(
+    id="fork-evidence/v1", task="1.26", activation="core",
+    carrier="signed export/API object", signer="S(payload) by an enrolled human reporter or monitor service",
+    domsep="tag `pqvcs/fork-evidence/v1\\0` (23 bytes) then SH",
+    layout=[("tag", "pqvcs/fork-evidence/v1\\0", "offset 0"), ("SH", "SH", ""), ("domain", "D", ""), ("origin", "B", ""), ("kind", "U", "1 two signed native heads, same log and size, incompatible root; 2 two witnessed notes, same origin and size, incompatible root"), ("left", "B", ""), ("right", "B", "lexicographic left < right")],
+    discr="kind 1|2.", canon="Each nested head or note is validated at its own lifecycle, independent of the reporter. Missing consistency alone is not this proof.",
+    refusals="left >= right -> InvalidValue at left; nested item invalid -> ScopeMismatch.",
+    src="D: Core dictionary (fork-evidence row)",
+)
+
+fmt(
+    id="policy/v1", task="1.27", activation="core",
+    carrier="governance payload (genesis template, PolicyCommitted)", signer="role 2 proposer + role 3 old-policy threshold, or role 5 personal recovery; genesis covered by the root",
+    domsep="tag `pqvcs/policy/v1\\0` (16 bytes); NO SH; CTX is not repeated (domain and repo are in the body)",
+    layout=[
+        ("tag", "pqvcs/policy/v1\\0", "offset 0"), ("domain", "D", ""), ("repo", "B", "empty = domain scope (genesis template only)"), ("epoch", "U", "0 at genesis, then +1"),
+        ("previous", "B", "empty at epoch 0 else H(exact prior payload)"), ("proposerAccount", "D", ""), ("proposerKey", "K", ""), ("updateThreshold", "U", ""),
+        ("voters", "L(voter)", "voter = D(account) || B(typedPK) || U(role 1 governance | 2 offline recovery); sorted by account then key"),
+        ("e5Human", "U", "1 collapsed, 4 full"), ("e5Agent", "U", "2 signed records, 3 reduced, 4 full"), ("waitEnabled", "U", "0|1"),
+        ("maxRequests", "U", "1..64"), ("requestLifetimeMs", "U", "1..604,800,000"), ("rules", "L(rule)", "sorted distinct encoded rows; deny wins; absence denies"),
+    ],
+    rules="rule = U(k) || body from offset 8. k=1 grant: U(purpose bit) || D(account) || B(pattern) || U(effect 1 allow | 2 hard deny). k=2 merge: B(pattern) || U(mode 1 TextUtf8 | 2 BinaryOpaque | 3 ConflictAlways), at least one catchall, equal-specificity ambiguity rejected. k=3 hold/review: U(trigger 1..6) || B(pattern) || U(parameter) || U(threshold) || L(D(eligibleAccount)) || U(assurance 1 cooperative | 2 independent account | 3 isolated human) || U(ttlMs > 0) || U(reviewRequired 0|1). k=4 service trust: U(usage 1 copy ack | 2 status | 3 detector) || D(serviceAccount) || K(enrolledKey) || B(region) || D(copyID, zero except copy ack). k=5 detector binding: K(engineDigest) || K(ruleSetDigest) || U(required = 1). k=6 publication custody: D(operator) || B(floorTypedPK). Pattern is exactly `**`, a canonical literal path, or literal directory + `/**`.",
+    discr="rule k 1..6; effect 1|2; mode 1..3; trigger 1..6; assurance 1..3; e5Human 1|4; e5Agent 2|3|4.",
+    canon="Personal: one independent recovery signer, threshold 1, not the proposer device. Managed: threshold >= 2 distinct accounts other than the proposer. Pattern comparison is bytewise, never a glob engine default. No arbitrary regex, no mutable config, no unspecified review/runner body.",
+    refusals="unknown rule k, ambiguous merge rows, unsatisfiable threshold, proposer in voters, duplicate keys or components -> InvalidValue; epoch not previous+1 -> MonotonicityViolation; unevaluable rule -> refuse install (NotEnabled).",
+    src="D: Bootstrap package (governance template); D: Core dictionary (policy row and rule variants); R: 10.1",
+)
+
+fmt(
+    id="policyreceipt/v1", task="1.28", activation="core",
+    carrier="generated projected PB subject only; never client-supplied", signer="none; no SH, package list empty, actor K(0), signature_hash = B(empty)",
+    domsep="tag `pqvcs/policyreceipt/v1\\0` (23 bytes) and CTX",
+    layout=[("tag", "pqvcs/policyreceipt/v1\\0", "offset 0"), ("CTX", "CTX", ""), ("request", "D", ""), ("candidate", "ID", ""), ("policy", "ID", ""), ("decisionTuple", "U(result) || U(reason) || U(generation) || B(holdSubjectDigest) || L(ID(usedVote))", "")],
+    discr="result: 1 allow, 2 held, 3 eligible for full recheck, 4 deny, 5 expired, 6 superseded, 7 canceled. reason: 0 normal, 1 mass delete, 2 protected, 3 CI path, 4 rewrite, 5 secret, 6 assurance, 7 missing required evidence, 8 stale, 9 veto, 10 cancellation, 11 expiry.",
+    canon="Several reasons: lowest matching number wins; a hard deny is never released. Unused generation 0, subject empty, vote list empty. PB.decision = H(decision tuple); recompute, never trust.",
+    refusals="any client-supplied receipt -> NotEnabled; result or reason outside range -> InvalidValue; nonempty package list -> InvalidValue.",
+    src="D: Core dictionary; R: 10.1",
+)
+
+fmt(
+    id="holdsubject/v1", task="1.29", activation="core",
+    carrier="object or event field; no direct entry", signer="none (authenticated server subject), no SH",
+    domsep="tag `pqvcs/holdsubject/v1\\0` (21 bytes) and CTX",
+    layout=[("tag", "pqvcs/holdsubject/v1\\0", "offset 0"), ("CTX", "CTX", ""), ("request", "D", ""), ("candidate", "ID", "signed candidate preimage required even for held"), ("main", "ID", ""), ("resultTree", "ID", ""), ("policy", "ID", ""), ("generation", "U", ""), ("reason", "U", "as policyreceipt reason"), ("deadlineMs", "U", ""), ("evidence", "L(ID)", "")],
+    discr="reason 1..11.", canon="Form 3 object with zero packages. If the candidate changes, use a new request; votes are not reused.", refusals="reason 0 -> InvalidValue; client-supplied -> NotEnabled.",
+    src="D: Core dictionary; D: Attempt and gate states · B-04; R: 10.3",
+)
+
+fmt(
+    id="holdapproval/v1", task="1.30", activation="core",
+    carrier="entry (RepoAccepted -> R, no main change)", signer="role 1 eligible current human key; never the proposer, subject or relevant delegator",
+    domsep="tag `pqvcs/holdapproval/v1\\0` (22 bytes) then SH and CTX",
+    layout=[("tag", "pqvcs/holdapproval/v1\\0", "offset 0"), ("SH", "SH", ""), ("CTX", "CTX", ""), ("subject", "ID", "holdsubject payload ID"), ("generation", "U", ""), ("account", "D", ""), ("vote", "U", "1 approve, 2 veto, 3 withdraw own existing vote")],
+    discr="vote 1..3.", canon="One current vote per account per generation; only the latest applies; veto or expiry cancels. Never a legal-hold release.",
+    refusals="agent, Service or ArtifactSigner signer -> NotEnabled; vote outside range -> InvalidValue; stale generation -> InvalidValue.",
+    src="D: Core dictionary; D: Event bodies (action-code rule); R: 10.3",
+)
+
+fmt(
+    id="release-manifest/v1", task="1.31", activation="companion-gated",
+    carrier="signed object inside an ArtifactAccepted event", signer="enrolled F with release purpose (role 1) + separate detached release-root signature over rootdigest/v2 purpose 4 + required independent release approvals",
+    domsep="tag `pqvcs/release-manifest/v1\\0` (26 bytes) then SH and CTX; rootdigest purpose 4",
+    layout=[
+        ("tag", "pqvcs/release-manifest/v1\\0", "offset 0"), ("SH", "SH", ""), ("CTX", "CTX", ""), ("channel", "B", "ASCII `[a-z0-9._-]{1,64}`"),
+        ("channelSeq", "U", ">= 1, exactly previous + 1"), ("previousManifest", "B", "empty iff channelSeq = 1, otherwise ID bytes of the previous manifest payload"),
+        ("sourceRepo", "D", ""), ("sourceRevision", "ID", ""), ("tagEntry", "B", "empty or ID"), ("evidence", "L(ID)", ""), ("artifacts", "L(B(name) || ID(artifactDigest))", "sorted by name, unique"),
+    ],
+    discr="none.", canon="No channel promotion without both the F endorsement and the root signature. The release root is not the log-issuance root.", refusals="channelSeq gap or repeat -> MonotonicityViolation; missing either signature -> NotEnabled.",
+    src="R: 12.3; D: Release and channel authentication; decision DW-04",
+)
+
+fmt(
+    id="review-verdict/v1", task="1.32", activation="companion-gated",
+    carrier="entry (RepoAccepted -> R, no main change)", signer="role 1 eligible human only",
+    domsep="tag `pqvcs/review-verdict/v1\\0` (24 bytes) then SH and CTX",
+    layout=[("tag", "pqvcs/review-verdict/v1\\0", "offset 0"), ("SH", "SH", ""), ("CTX", "CTX", ""), ("candidate", "ID", "exact subject payload ID"), ("generation", "U", ""), ("account", "D", ""),
+            ("verdict", "U", "1 approve, 2 veto, 3 withdraw"), ("carry", "U", "1 EXACT, 2 NO_CODE_CHANGE, 3 TRIVIAL_REBASE (off by default)"),
+            ("involvement", "U", "0 none, 1 touched the content, 2 is the delegator"), ("expiresMs", "U", "<= signing time + 1,209,600,000 (14 days, D-04)")],
+    discr="verdict 1..3; carry 1..3; involvement 0..2.", canon="Teams exclude author and delegator; solo cannot lower assurance. Exact-subject re-evaluation required.",
+    refusals="involvement != 0 under a team policy -> NotEnabled; expiresMs beyond 14 days -> InvalidValue.",
+    src="R: 10.5; D-04 (14-day TTL); decision DW-04",
+)
+
+fmt(
+    id="checkstmt/v1", task="1.33", activation="companion-gated",
+    carrier="signed evidence object, referenced by the R evidence set", signer="S with signed runner purpose; never counts as an approval",
+    domsep="tag `pqvcs/checkstmt/v1\\0` (19 bytes) then SH and CTX",
+    layout=[("tag", "pqvcs/checkstmt/v1\\0", "offset 0"), ("SH", "SH", ""), ("CTX", "CTX", ""), ("candidate", "ID", ""), ("sourceTree", "ID", ""), ("baseTree", "ID", ""), ("resultTree", "ID", ""), ("policy", "ID", ""),
+            ("toolchain", "ID", ""), ("dependencies", "ID", ""), ("testPlan", "ID", ""), ("runner", "D", "service account"), ("outcome", "U", "1 pass, 2 fail, 3 error, 4 skipped"), ("startedMs", "U", ""), ("endedMs", "U", ">= startedMs")],
+    discr="outcome 1..4.", canon="Missing applicable evidence keeps a required check pending or refused, never passed.", refusals="endedMs < startedMs -> InvalidValue; runner not enrolled -> NotEnabled.",
+    src="R: 11.4; decision DW-04",
+)
+
+fmt(
+    id="evidencemanifest/v1", task="1.34", activation="companion-gated",
+    carrier="signed object, referenced by the R evidence set", signer="S evidence coordinator",
+    domsep="tag `pqvcs/evidencemanifest/v1\\0` (26 bytes) then SH and CTX",
+    layout=[("tag", "pqvcs/evidencemanifest/v1\\0", "offset 0"), ("SH", "SH", ""), ("CTX", "CTX", ""), ("candidate", "ID", ""), ("policy", "ID", ""), ("requiredCount", "U", "= count of statements"), ("statements", "L(ID(checkstmt))", "sorted unique")],
+    discr="none.", canon="Every ID must name a checkstmt bound to the same candidate and policy.", refusals="requiredCount != list count -> InvalidValue; statement for another candidate -> ScopeMismatch.",
+    src="R: 11.4; decision DW-04",
+)
+
+fmt(
+    id="rulemanifest/v1", task="1.35", activation="companion-gated",
+    carrier="object; exact hash authorized by a signed policy rule (k=5)", signer="none",
+    domsep="tag `pqvcs/rulemanifest/v1\\0` (22 bytes)",
+    layout=[("tag", "pqvcs/rulemanifest/v1\\0", "offset 0"), ("engineID", "B", "ASCII"), ("engineDigest", "K", "SHA-384 of the exact executable"), ("overlapBytes", "U", "<= 4,096"), ("rules", "L(B(ruleID) || U(tier 1 quarantine | 2 advisory) || K(ruleDigest))", "sorted by ruleID, unique")],
+    discr="tier 1|2.", canon="SHA-384 over the exact approved rule bytes. Missing enabled implementation or qualified manifest refuses; never vacuous clean.", refusals="overlapBytes > 4,096 -> InvalidValue.",
+    src="R: 10.4, 10.6; D: Core dictionary (rule k=5); decision DW-04",
+)
+
+fmt(
+    id="scanevidence/v1", task="1.36", activation="companion-gated",
+    carrier="object, deterministic scanner output bound by policyreceipt", signer="none",
+    domsep="tag `pqvcs/scanevidence/v1\\0` (22 bytes) and CTX",
+    layout=[("tag", "pqvcs/scanevidence/v1\\0", "offset 0"), ("CTX", "CTX", ""), ("candidate", "ID", ""), ("ruleManifest", "ID", ""), ("verdict", "U", "1 clean, 2 hit tier 1, 3 hit tier 2 only, 4 unknown"), ("scannedBytes", "U", ""), ("skippedBytes", "U", ""),
+            ("findings", "L(B(ruleID) || U(tier) || B(path) || U(startOffset) || U(endOffset))", "sorted; no raw secret bytes")],
+    discr="verdict 1..4.", canon="verdict 1 only when skippedBytes = 0 and the findings list is empty. A timeout or unsupported data is verdict 4, never clean.", refusals="verdict 1 with skipped > 0 -> InvalidValue.",
+    src="R: 10.4, 10.6; decision DW-04",
+)
+
+fmt(
+    id="redaction/v1", task="1.37", activation="core (execution refused, D-03)",
+    carrier="entry (RedactionCommitted -> R)", signer="phase 1: role 1 human + distinct role 3 old-policy threshold; later phases: regional status service in role 1",
+    domsep="tag `pqvcs/redaction/v1\\0` (19 bytes) then SH and CTX",
+    layout=[("tag", "pqvcs/redaction/v1\\0", "offset 0"), ("SH", "SH", ""), ("CTX", "CTX", ""), ("original", "ID", ""), ("originalSeq", "U", ""), ("generation", "U", ""),
+            ("phase", "U", "1 authorize, 2 intent, 3 partial, 4 held, 5 complete, 6 canceled, 7 superseded"), ("reason", "U", "0 normal, 1 policy request, 2 hold, 3 storage uncertainty, 4 superseded, 5 canceled"),
+            ("region", "B", ""), ("prevStatusDigest", "B", "empty only on the first authorization"), ("authDigestRef", "B", "empty on phase 1, else h(phase-1 payload)"), ("observedCut", "U", ""),
+            ("copyRows", "L(D(copyID) || K(ackKey) || U(outcome) || B(ack))", "sorted unique; outcome 0 registered, 1 intent, 2 removed, 3 retained under hold, 4 missing, 5 error; 0/1 carry empty ack")],
+    discr="phase 1..7; reason 0..5; outcome 0..5.", canon="Ack = S(\"ord/copy/1\\0\" || SH || CTX || ID(original) || U(gen) || D(copyID) || ID(intentHeader) || U(observedCut) || U(outcome) || B(region)). Terminal phases 5, 6, 7 are immutable.",
+    refusals="destructive or status variants are refused by core (D-03) -> NotEnabled; phase transition not in the allowed graph -> InvalidValue.",
+    src="D: Regional deletion; R: 13.2-13.4; D-03",
+)
+
+fmt(
+    id="redacted/v1", task="1.38", activation="core (execution refused, D-03)",
+    carrier="signed object or API field in place of bytes", signer="Log key with usage bit 2 (redacted marker)",
+    domsep="tag `pqvcs/redacted/v1\\0` (18 bytes) then SH and CTX",
+    layout=[("tag", "pqvcs/redacted/v1\\0", "offset 0"), ("SH", "SH", ""), ("CTX", "CTX", ""), ("original", "ID", ""), ("originalJSeq", "U", ""), ("originalHeader", "ID", ""), ("redactionAuthorization", "ID", ""),
+            ("tombstoneGeneration", "U", ""), ("status", "U", "1 logically tombstoned, 2 unlink-fenced, 3 regional copies purged, 4 partial/unknown, 5 held"), ("reasonCode", "U", ""), ("region", "B", "")],
+    outer="capsule item: ID(original) || U(variant 1 canonical CAS bytes | 2 marker package) || B(content); variant 2 content = B(S(redacted/v1)) || U(originalJSeq) || U(authJSeq) || U(lastStatusJSeq)",
+    discr="status 1..5.", canon="Never a new leaf replacing the old one. Verifies commitment, never content or global erasure.", refusals="status outside 1..5 -> InvalidValue; marker signer without usage bit 2 -> ScopeMismatch.",
+    src="D: Regional deletion; R: 13.2-13.4",
+)
+
+fmt(
+    id="legalhold/v1", task="1.39", activation="core",
+    carrier="entry (LegalHoldCommitted -> R)", signer="role 1 authorized human + role 3 old-policy threshold excluding the proposer",
+    domsep="tag `pqvcs/legalhold/v1\\0` (19 bytes) then SH and CTX",
+    layout=[("tag", "pqvcs/legalhold/v1\\0", "offset 0"), ("SH", "SH", ""), ("CTX", "CTX", ""), ("op", "U", "1 acquire, 2 release"), ("holdID", "D", ""), ("region", "B", ""), ("targetCut", "U", ""),
+            ("targets", "L(ID(original) || U(originalSeq))", "exact nonempty sorted object set at targetCut"), ("acquireDigest", "B", "acquire: empty; release: exact prior acquire digest")],
+    discr="op 1|2.", canon="Monotone union of open holds, never last-writer-wins. A release covers the same targets and scope as its acquire.", refusals="release with empty or unknown acquireDigest -> InvalidValue; empty target list -> InvalidValue.",
+    src="D: Regional deletion (type 6)",
+)
+
+fmt(
+    id="intent/v1", task="1.40", activation="companion-gated",
+    carrier="object referenced by the action's intent field (field 10)", signer="none; the author's action signature binds its ID",
+    domsep="tag `pqvcs/intent/v1\\0` (16 bytes)",
+    layout=[("tag", "pqvcs/intent/v1\\0", "offset 0"), ("text", "B", "UTF-8, no NUL, <= 4,096 bytes")],
+    discr="none.", canon="Never authorization. Absent intent in the action is one empty byte string `00000000`; present is a full Object_ID.", refusals="invalid UTF-8, NUL, or over 4,096 bytes -> InvalidValue.",
+    src="D: Admission registry (intent row); docs/format-spec/04-signed-records.md 4.5 field 10; decision DW-04",
+)
+
+fmt(
+    id="agentrun/v1", task="1.41", activation="core kind 3; extended kinds companion-gated",
+    carrier="kind 3: signed summary attachment (never an entry); extended: companion-only entries", signer="kind 3: enrolled observer device only (role 1)",
+    domsep="tag `pqvcs/agentrun/v1\\0` (18 bytes) then SH(device) and CTX",
+    layout=[("tag", "pqvcs/agentrun/v1\\0", "offset 0"), ("SH", "SH", "device"), ("CTX", "CTX", ""), ("kind", "U", "3 only in M4 core"), ("run", "D", ""), ("grantID", "B", ""), ("startOp", "B", ""), ("terminalOp", "B", ""),
+            ("terminalType", "U", "7 RUN_END or 10 RUN_CLOSED"), ("observedCount", "U", ""), ("orderDigest", "B", "H(L(B(opID))) in exact execution order including start and terminal"), ("finalView", "ID", "")],
+    e5="E5 summary blobs (the second Land input): U(1) human = D(domain) || D(repo) || B(opHead) || ID(finalView); U(2) agent = D(domain) || D(repo) || D(run) || B(grantID) || B(startOp) || B(terminalOp) || ID(finalView) || L(B(opID)) || ID(boundaryPayload); U(3) reduced agent = U(2) layout with an empty list; U(4) full upload replaces (does not prefix) U(1) and adds L(B(opID)).",
+    discr="kind 3; terminalType 7|10; E5 summary kind 1..4.", canon="Consumption key D(domain) || D(repo) || D(run) || ID(grant) || ID(terminalOp) is unique per (domain, repo, run, grant). Result names are MatchesDeviceBoundary or IndependentlyObserved (never emitted without a qualified recorder).",
+    refusals="kind other than 3 -> NotEnabled; terminalType outside {7,10} -> InvalidValue; second consumption -> 409 RunAlreadyConsumed.",
+    src="D: Checkpoint, merge and E5 evidence; D: Closed-run consumption; R: 11.2, 11.3, 11.6",
+)
+
+# Supporting records the tasks embed. Same shape.
+SUPPORT = []
+
+
+def support(**kw):
+    SUPPORT.append(kw)
+
+
+support(
+    id="action/v2", task="3.1 / 1.10-1.11 dependency", activation="core",
+    domsep="tag `pqvcs/action/v2\\0` (16 bytes) then SH",
+    layout=[("tag", "pqvcs/action/v2\\0", "offset 0"), ("SH", "SH", "offset 18"), ("domain", "D", "e(SH)"), ("repoLog", "D", "pins the segment"),
+            ("body", "v1 action fields 1..11 in order", "actionType U, actorKeyID B(48), deviceOrWorkloadID B, delegationID B (empty = absent), runID B (present iff delegation), scope (repoID B(16 bytes, equal to the expected repo), L(B(path))), baseIndex U, baseEntryID B (empty iff baseIndex = 0), inputs L(ObjectID), outputs L(ObjectID), intent optional ObjectID, clientTime U")],
+    refusals="foreign domain or log with the same key -> ScopeMismatch at the domain byte; truncated -> Truncated; v1 tag -> UnknownRecord.",
+    src="D: Admission registry; docs/format-spec/04-signed-records.md 4.5; FD15: envelope-action.txt; R: 3.1",
+)
+support(
+    id="land-receipt/v1", task="supports 1.11, 1.14", activation="core",
+    domsep="tag `pqvcs/land-receipt/v1\\0` (22 bytes) then SH",
+    layout=[("tag", "pqvcs/land-receipt/v1\\0", "offset 0"), ("SH", "SH", "168 bytes for composite RFC"), ("domain", "D", ""), ("repo", "D", ""), ("journalLog", "D", ""), ("repoLog", "D", ""), ("seq", "U", ""), ("index", "U", ""),
+            ("entry", "ID", ""), ("tree", "ID", ""), ("env", "ID", ""), ("size", "U", ""), ("root", "ID", ""), ("cert", "K", ""), ("epoch", "U", ""), ("commitMs", "U", ""), ("M", "U", ""), ("tier", "U", "1 OperatorBoundedTime; 2 reserved and rejected"), ("state", "U", "")],
+    refusals="tier 2 -> NotEnabled; non-adjacent seal -> NonAdjacentSeal.",
+    src="D: Receipt · B-04 / RC-01 (Worked offsets); FD15: land-receipt-seal.txt",
+)
+support(
+    id="capsule/v1 (kind 2 only)", task="supports 1.48-1.49", activation="core (kind 2 only)",
+    domsep="tag `pqvcs/capsule/v1\\0` (17 bytes)",
+    layout=[("tag", "pqvcs/capsule/v1\\0", "offset 0"), ("kind", "U", "2 only"), ("manifest", "B(U(subject_kind) || D(domain) || D(repo) || ID(subject) || ID(result) || U(seq) || U(index) || L(ID(object)) || L(ID(statement)))", "kind 1 land, kind 2 artifact"),
+            ("manifestHash", "K", "SHA-384(manifest)"), ("sections", "L(U(type) || B(L(B(item))))", "exactly one of each type 1..12, ascending")],
+    refusals="kind != 2, unknown type, duplicate, unused element, trailing data -> InvalidValue / TrailingBytes.",
+    src="D: Proof transport · kind 2; D: Capsule roles and verifier order",
+)
+
+RESERVED = [
+    ("1.42", "tag/v1, coauthorattestation/v1"), ("1.43", "deppointer/v1 and inactive capsule kinds"), ("1.44", "logfreeze/v1, segmentgenesis/v1"),
+    ("1.45", "hashtranslation/v1, hashmigration/v1"), ("1.46", "workspace/v1, workattempt/v1"), ("1.47", "workcheckpoint/v1, localop/v2"),
+]
+
+OPERATIONAL_CONTEXTS = "Operational signing contexts (`ord/auth/1`, `ord/copy/1`, `ord/ticket/1`, `ord/intake/1`, `ord/f3-ack/1`) are not registered object tags; they keep the same-length `ord/` spelling chosen by Ballot 1A and are specified where used (D: Event bodies and endorsements; D: Regional deletion; D: Approval assurance)."
