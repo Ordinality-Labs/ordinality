@@ -1633,7 +1633,7 @@ impl LegacyFence {
 
 /// Validates the opaque workload ID required for a new shared run. Any
 /// `local:` label is `LegacyLocalGrant`; the only shared form is `attempt:`
-/// plus 32 lowercase hexadecimal digits, not all zero.
+/// plus 32 lowercase hexadecimal digits.
 pub fn validate_shared_workload_id(workload: &[u8], position: u64) -> Result<(), LegacyFenceError> {
     if is_legacy_local_workload(workload) {
         return Err(LegacyFenceError::new(
@@ -1654,8 +1654,7 @@ pub fn validate_shared_workload_id(workload: &[u8], position: u64) -> Result<(),
     let valid = hex.len() == 32
         && hex
             .iter()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
-        && hex.iter().any(|b| *b != b'0');
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b));
     if valid {
         Ok(())
     } else {
@@ -2239,8 +2238,9 @@ mod tests {
             validate_shared_workload_id(b"attempt:00000000000000000000000000000001", 0),
             Ok(())
         );
-        assert!(
-            validate_shared_workload_id(b"attempt:00000000000000000000000000000000", 0).is_err()
+        assert_eq!(
+            validate_shared_workload_id(b"attempt:00000000000000000000000000000000", 0),
+            Ok(())
         );
         assert!(
             validate_shared_workload_id(b"attempt:ABCDEF0123456789ABCDEF0123456789", 0).is_err()
