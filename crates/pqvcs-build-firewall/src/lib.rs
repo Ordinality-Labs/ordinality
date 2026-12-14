@@ -29,6 +29,7 @@ mod metadata;
 mod policy;
 pub mod provenance;
 mod qualification;
+mod repro;
 mod toml_input;
 
 pub use error::FirewallError;
@@ -42,4 +43,7 @@ pub use provenance::{
 pub use qualification::{
     qualify_locked_graph, LockedGraphPermit, QualificationRefusal, QualificationReport,
     ReproducibilityStatus,
+};
+pub use repro::{
+    compare_builds, BuildRecord, ReproRefusal, ReproducibleRelease, REQUIRED_INPUT_KEYS,
 };

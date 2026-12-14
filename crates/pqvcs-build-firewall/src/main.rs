@@ -4,13 +4,51 @@ use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use pqvcs_build_firewall::{attest_locked_graph, check_workspace, Violation};
+use pqvcs_build_firewall::{
+    attest_locked_graph, check_workspace, compare_builds, BuildRecord, Violation,
+};
 
 fn print_usage(program: &str) {
     eprintln!("usage: {program} [--sources <dir>] [workspace-root]");
 }
 
+fn compare_builds_command(paths: &[String]) -> ExitCode {
+    let [left, right] = paths else {
+        eprintln!("usage: pqvcs-build-firewall compare-builds <record-a> <record-b>");
+        return ExitCode::from(2);
+    };
+    let load = |path: &String| {
+        std::fs::read_to_string(path)
+            .map_err(|error| format!("{path}: {error}"))
+            .and_then(|text| BuildRecord::parse(&text).map_err(|error| format!("{path}: {error}")))
+    };
+    let (left, right) = match (load(left), load(right)) {
+        (Ok(left), Ok(right)) => (left, right),
+        (Err(error), _) | (_, Err(error)) => {
+            eprintln!("reproducibility: REFUSED ({error})");
+            return ExitCode::FAILURE;
+        }
+    };
+    match compare_builds(&left, &right) {
+        Ok(release) => {
+            println!(
+                "reproducibility: PASS ({} artifacts identical)",
+                release.artifacts.len()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(refusal) => {
+            eprintln!("reproducibility: REFUSED ({}: {refusal})", refusal.code());
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
+    let all: Vec<String> = env::args().skip(1).collect();
+    if all.first().map(String::as_str) == Some("compare-builds") {
+        return compare_builds_command(all.get(1..).unwrap_or(&[]));
+    }
     let mut workspace_root = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let mut workspace_root_given = false;
     let mut sources = None;

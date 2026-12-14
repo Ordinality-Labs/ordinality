@@ -1,0 +1,60 @@
+name: repro
+
+# Task 1.69: build the pinned tree in two separated Windows environments (two runner
+# machines, two checkout paths) and refuse unless the artifacts are bit-identical.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'scripts/repro-record.ps1'
+      - '.github/workflows/repro.yml'
+      - 'crates/pqvcs-build-firewall/src/repro.rs'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build record (${{ matrix.env }})
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        env: [a, b]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 1
+      - name: Install pinned Rust toolchain
+        shell: pwsh
+        run: rustup toolchain install
+      - name: Record build
+        shell: pwsh
+        run: |
+          $work = if ('${{ matrix.env }}' -eq 'a') { 'C:\repro-a\tree' } else { 'D:\repro-b\src' }
+          New-Item -ItemType Directory -Force (Split-Path $work) | Out-Null
+          scripts/repro-record.ps1 -EnvId "${{ matrix.env }}-$env:COMPUTERNAME" -Work $work -Out record-${{ matrix.env }}.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: record-${{ matrix.env }}
+          path: record-${{ matrix.env }}.txt
+
+  compare:
+    name: compare records
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install pinned Rust toolchain
+        shell: pwsh
+        run: rustup toolchain install
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: records
+          merge-multiple: true
+      - name: Compare
+        shell: pwsh
+        run: cargo run -q --locked -p pqvcs-build-firewall -- compare-builds records/record-a.txt records/record-b.txt
