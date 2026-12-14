@@ -36,6 +36,7 @@ pub mod ci_retries;
 pub mod config;
 pub mod delegation_revocation;
 pub mod delegation_v2;
+pub mod e5_attachment;
 mod encoding;
 pub mod endorsement;
 pub mod envelope_v2;
