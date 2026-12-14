@@ -35,6 +35,7 @@ pub mod machine;
 pub mod reserved;
 pub mod reserved_checkpoint;
 pub mod reserved_hash;
+pub mod reserved_work;
 pub mod scheduler;
 pub mod sign;
 pub mod storage;
