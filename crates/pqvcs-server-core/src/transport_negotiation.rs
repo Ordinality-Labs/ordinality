@@ -196,7 +196,9 @@ mod tests {
             floor: 5,
         }
     }
-    type Mutant = (fn(&mut Handshake), TransportRefusal);\n\n    fn hs() -> Handshake {
+    type Mutant = (fn(&mut Handshake), TransportRefusal);
+
+    fn hs() -> Handshake {
         Handshake {
             tls_version: TLS_1_3,
             group: GROUP_X25519_MLKEM768,
