@@ -514,6 +514,32 @@ impl<'a> Reader<'a> {
         Ok(out)
     }
 
+    /// The bytes consumed since the absolute offset `start`.
+    pub fn since(&self, start: usize) -> &'a [u8] {
+        let from = start.saturating_sub(self.base);
+        self.input.get(from..self.pos).unwrap_or(&[])
+    }
+
+    /// `B(typedPK)` where `typedPK=B(algorithm)||B(publicBytes)`. An unknown
+    /// algorithm is `InvalidValue` at its first byte; a public key of the wrong
+    /// width is `Malformed` at its `N` prefix. Returns the profile the algorithm
+    /// belongs to and the exact `typedPK` bytes.
+    pub fn typed_pk(&mut self) -> Result<(Profile, &'a [u8]), RecordError> {
+        let span = self.b()?;
+        let mut inner = Reader::within(span);
+        let alg = inner.b()?;
+        let (profile, width) = if alg.bytes == ALG_STRICT {
+            (Profile::Strict, 2592)
+        } else if alg.bytes == ALG_COMPOSITE_RFC || alg.bytes == ALG_COMPOSITE_INTERIM {
+            (Profile::Default, 2689)
+        } else {
+            return Err(err(RecordErrorKind::InvalidValue, alg.start));
+        };
+        inner.b_exact(width)?;
+        inner.finish()?;
+        Ok((profile, span.bytes))
+    }
+
     /// Fails with `TrailingBytes` at the first unconsumed byte.
     pub fn finish(&self) -> Result<(), RecordError> {
         if self.pos < self.input.len() {

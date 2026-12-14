@@ -33,6 +33,7 @@ pub mod fork_evidence;
 pub mod id;
 pub mod locator;
 pub mod machine;
+pub mod policy;
 pub mod rec_codec;
 pub mod reserved;
 pub mod reserved_checkpoint;
