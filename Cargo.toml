@@ -6,6 +6,7 @@ members = ["crates/pqvcs-kernel", "crates/pqvcs-bench", "crates/pqvcs-sign", "cr
 version = "0.1.0"
 edition = "2021"
 publish = false
+license = "Apache-2.0"
 
 # Exact pins. Chunk boundaries, encodings and signature formats are part of the
 # open file-format spec, so dependency upgrades must be deliberate.

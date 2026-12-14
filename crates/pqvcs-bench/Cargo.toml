@@ -4,6 +4,7 @@ description = "Experiment 1 benchmark harness for the M1 trust kernel"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 build = "build.rs"
 [dependencies]
 pqvcs-kernel.workspace = true
