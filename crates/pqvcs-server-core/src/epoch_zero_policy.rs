@@ -67,7 +67,7 @@ fn at_least(kind: RecordErrorKind, offset: usize) -> RecordError {
 }
 
 /// Public-key components of a typed key: one for strict, two for composite.
-fn components(typed_pk: &[u8], at: usize) -> Result<Vec<Vec<u8>>, RecordError> {
+pub(crate) fn components(typed_pk: &[u8], at: usize) -> Result<Vec<Vec<u8>>, RecordError> {
     let bad = || at_least(RecordErrorKind::InvalidValue, at);
     let mut r = Reader::new(typed_pk);
     let alg = r.b().map_err(|_| bad())?;
