@@ -17,7 +17,7 @@ Every format named by tasks 1.10-1.41 has one row in section 4, in task order. S
 | U | uint64, big-endian, 8 bytes | D: Wire, event, proof, and public contracts |
 | N | uint32, big-endian, 4 bytes (counts, lengths, CRC) | same |
 | B(x) | N(len(x)) \|\| x | same |
-| L(T) | N(count) \|\| items of T, in the order each format states (default: sorted by encoded bytes, unique) | same; D: Core dictionary |
+| L(T) | N(count) \|\| items of T. Default: sorted by encoded bytes, unique. A format that says "execution order" (every L(B(opID))) keeps the actual order and allows duplicates | same; D: Core dictionary |
 | D | B(exactly 16 bytes): 20 bytes on the wire | same |
 | K | B(exactly 48 bytes): 52 bytes on the wire; K(0) is 48 zero bytes | same |
 | ID | B(ASCII "sha384" or "sha512") \|\| B(digest of that width) | same |
@@ -44,30 +44,37 @@ Every format named by tasks 1.10-1.41 has one row in section 4, in task order. S
 
 Position is a zero-based byte offset from the start of the record being decoded.
 
-| Error | When | Position |
-|---|---|---|
-| UnknownRecord | tag is not registered, is reserved, or is a v1 tag offered as v2 authority | offset 0 |
-| NotEnabled | tag is registered but its capability, era, carrier, purpose or profile is not enabled (G5) | offset 0 (tag) or the first byte of the offending discriminant |
-| Truncated | input ends inside a field | offset = length of the input |
-| TrailingBytes | bytes remain after the last field | offset of the first unconsumed byte |
-| Malformed | an N count or B length exceeds the remaining input or a stated bound (G3) | offset of the N prefix |
-| InvalidValue | a field value is outside its closed set, range or canonical form (unknown discriminant, unsorted or duplicate list item, nonzero reserved field, non-canonical text) | offset of the first byte of the offending field |
-| ScopeMismatch | a bound identifier (domain, log, repo, purpose, epoch) differs from the expected pin | offset of the first byte of the mismatching field |
-| MonotonicityViolation | a counter, serial, epoch, size or cut moves backward or repeats | offset of the offending field |
-| BaseOrdering | a base or predecessor reference is empty with nonzero index, or does not precede in the same log | offset of the index field |
-| EcdsaFailed / HssFailed / MldsaFailed | cryptographic verification failed | offset 0 of the signature slot |
+| Error label | When | Position | DomainError (design.md Public contract) |
+|---|---|---|---|
+| UnknownRecord | tag is not registered or is unallocated, or a v1 tag is offered as v2 authority; a reserved name uses Refused{ReservedValue} | offset 0 | Malformed{field:"tag",offset:0}; reserved name: Refused{reason:ReservedValue} |
+| NotEnabled | tag is registered but its capability, era, carrier, purpose or profile is not enabled (G5) | offset 0 (tag) or the decisive byte of the offending discriminant | Refused{reason:InactiveProfile} (profile/era) or Refused{reason:DisabledCapability} (companion off) |
+| Truncated | input ends inside a field | offset = length of the input | Malformed{field,offset} |
+| TrailingBytes | bytes remain after the last field | offset of the first unconsumed byte | Malformed{field:"trailing",offset} |
+| Malformed | an N count or B length exceeds the remaining input or a stated bound (G3) | offset of the first byte of the N prefix | Malformed{field,offset}; a stated size bound: ResourceLimit{resource,limit,actual} |
+| InvalidValue | a field value is outside its closed set, range or canonical form (unknown discriminant, unsorted or duplicate list item, nonzero reserved field, non-canonical text) | see 3.1a | NonCanonical{field,offset} |
+| ScopeMismatch | a bound identifier (domain, log, repo, purpose, epoch) differs from the expected pin | first content byte of the mismatching D/K/B field (after its N prefix), or the decisive byte of a U field | ScopeMismatch{expected,actual}; pin file/genesis mismatch: PinMismatch{pin} |
+| MonotonicityViolation | a counter, serial, epoch, size or cut moves backward or repeats | decisive byte of the offending field | Conflict{kind} |
+| BaseOrdering | a base or predecessor reference is empty with nonzero index, or does not precede in the same log | decisive byte of the index field | WrongPredecessor{expected,actual} |
+| NonAdjacentSeal | IssuanceSealed is not at landSeq + 1 | decisive byte of landSeq | WrongPredecessor{expected,actual} |
+| StaleNonce | http-request nonce or token already consumed or expired | decisive byte of the nonce / expiresMs field | Duplicate{key} (reuse) or Expired{object,not_after_ms} |
+| StaleResolution | merge-resolution does not match the recomputed conflict | first content byte of the conflict ID | Conflict{kind} |
+| RunAlreadyConsumed | a closed-run consumption key already exists with a different action (HTTP 409) | none (state error) | Conflict{kind} |
+| Incomplete | a required preimage, sidecar or section is missing | none (proof state) | Incomplete{missing} |
+| EcdsaFailed / HssFailed / MlDsaFailed | cryptographic verification failed (spelling follows `crates/pqvcs-kernel/src/error.rs`) | offset 0 of the signature slot | Crypto(CryptoErrorClass) |
+
+3.1a Position rule for InvalidValue and ScopeMismatch. This is the FD-15 checker convention (`check_vectors.py`): for a U field the position is the LAST (least significant) byte of the 8; for a B, D or K field it is the first content byte after the N prefix; for an N count it is its first byte. Examples: rootdigest purpose field at 20..27 -> 27; capsule kind at 17..24 -> 24; foreign-domain action -> the first domain content byte. Corpus rows that predate this rule and disagree are listed in section 7.
 
 ### 3.2 Bounds the spec leaves open
 
 | Id | Applies to | Bound | Source |
 |---|---|---|---|
-| W1 | authority-event payload (one journal event, without frame) | <= 1,048,576 bytes | decision DW-02 |
+| W1 | authority-event payload (one journal event, without frame) | <= 1,048,568 bytes (the 1 MiB frame cap of R: 2.7 minus N(len) and N(CRC)) | R: 2.7; decision DW-02 |
 | W2 | any other single record payload | <= 262,144 bytes | decision DW-02 |
 | W3 | path / path-pattern | <= 4,096 bytes, segment `[A-Za-z0-9._-]{1,255}` (pattern segment `**` or `[A-Za-z0-9._*?-]{1,255}`) | D: Privacy and locator |
 | W4 | list count | <= remaining input / 4 and <= 65,536 items unless a format states less | decision DW-02 |
 | W5 | opaque text (intent, note, reason) | UTF-8, no NUL, <= 4,096 bytes | decision DW-02 |
 | W6 | role-package list per event | <= 64 packages | decision DW-02 |
-| W7 | capsule/v1 kind 2 total size | <= 1 GiB, streamed over a local spool; resource refusal is not success | D: Proof transport; decision DW-02 |
+| W7 | capsule/v1 kind 2 cold bundle | <= 268,435,456 bytes (256 MiB), <= 65,536 events, nesting <= 32, proof paths <= 64 nodes; same limits for a warm boundary; stream over a local spool; resource refusal is not success | D: Capsule roles / Cold cap per bundle; R: 2.7 |
 
 ## 4. Formats (tasks 1.10-1.41)
 
@@ -396,9 +403,9 @@ Position is a zero-based byte offset from the start of the record being decoded.
 | generation | U |  |
 | targetKeyID | B | 48 bytes, must match the lineage at the request prefix |
 | newTypedPK | B | B(alg) \|\| B(public) or empty |
-| principalKind | U |  |
-| purposes | U | closed bitset: land, identity, review, hold, policy, artifact, recovery in ascending bit order |
-| notAfterMs | U | zero lifetime invalid for activation |
+| principalKind | U | 1 Human, 2 Service, 3 ArtifactSigner (R: 5.1; delegated agents are never identity principals); absent new key: 0 |
+| purposes | U | closed bitset, ascending bit order: land 1, identity 2, review 4, hold 8, policy 16, artifact 32, recovery 64 (bit n = 1<<n); same numbering as policy k=1 `purpose`; any other bit invalid; absent new key: 0 |
+| notAfterMs | U | zero lifetime invalid for activation; absent new key: 0 |
 | requestID | B | empty for proposal or standalone apply, otherwise proposal payload ID |
 | recoveryNewPK | B |  |
 | suffix | kind 8: U(counter) \|\| K(currentRecoveryPolicy) \|\| D(credentialOwner) \|\| L(row) \|\| B(replacement) \|\| L(clear) \|\| B(nextNoticePK); other kinds: L() = four zero bytes | row = D(lineage) \|\| K(currentKey) \|\| U(expectedStopGen) \|\| U(disposition 1 revoke \| 2 restore); replacement = empty or D(freshLineage) \|\| B(typedPK) \|\| U(principal) \|\| U(purposeMask) \|\| U(nb) \|\| U(na); clear = D(issuer) \|\| D(target) \|\| U(exactGeneration); lists sorted and unique |
@@ -460,7 +467,7 @@ Position is a zero-based byte offset from the start of the record being decoded.
 | maxOperations | U | zero = no additional allowance specified |
 | denyPatterns | L(B(pattern)) | sorted unique |
 
-- **Discriminants:** action types 1..10; Approval, PermissionChange, QuarantineDecision and KeyChange verbs are forbidden.
+- **Discriminants:** action types 1..10 decode. Approval (3), PermissionChange (4), QuarantineDecision (8) and KeyChange (10) are refused at admission and grant issue (NonCanonical at the actionType item); the allowed set is {1,2,5,6,7,9}.
 - **Canonical rules:** Core refuses a nonzero budget or a nonempty deny list it cannot enforce. Bounds are checked at issue, admission and replay.
 - **Refusals:** scopes count != 1 or repo mismatch -> ScopeMismatch; window out of range -> InvalidValue at notBeforeMs; forbidden verb -> InvalidValue.
 - **Source:** D: Event bodies and endorsements (scoped native delegation/v2); docs/format-spec/04-signed-records.md 4.6; R: 11.1; decision DW-06
@@ -510,7 +517,7 @@ Position is a zero-based byte offset from the start of the record being decoded.
 
 - **Status:** core
 - **Carrier:** API request authentication only; never a log record
-- **Signed by:** exactly one S(payload) by H, scoped A, S or F with an allowed API purpose
+- **Signed by:** exactly one S(payload) by H, scoped A, S or F with an allowed API purpose; recovery-specific intake requires Rec
 - **Domain separation:** tag `pqvcs/http-request/v1\0` (22 bytes) then SH and CTX
 
 | Field | Encoding | Rule |
@@ -573,7 +580,7 @@ Position is a zero-based byte offset from the start of the record being decoded.
 | terms | L(term) | term layout below; byte-sorted |
 | policy | ID |  |
 
-- **Term:** term = U(side) || U(baseOrdinal) || U(mode) || B(objectDigest); side 1 base, 2 main, 3 source; non-base ordinal 0; mode 0 absent/empty, 1 blob, 2 executable, 3 symlink, 4 gitlink, 5 directory; digest nonempty unless mode 0
+- **Term:** term = U(side) || U(baseOrdinal) || U(mode) || B(objectDigest); side 1 base, 2 main, 3 source; bases use side 1 with ordinals 1..n in sorted base order; main and source use ordinal 0; mode 0 absent/empty, 1 blob, 2 executable, 3 symlink, 4 gitlink, 5 directory; digest nonempty unless mode 0
 - **Discriminants:** side 1..3, mode 0..5.
 - **Canonical rules:** One path per conflict, result list byte-sorted. Fingerprint = id(entire conflict).
 - **Refusals:** mode outside 0..5 -> InvalidValue.
@@ -671,7 +678,7 @@ Position is a zero-based byte offset from the start of the record being decoded.
 | requestLifetimeMs | U | 1..604,800,000 |
 | rules | L(rule) | sorted distinct encoded rows; deny wins; absence denies |
 
-- **Rule bodies:** rule = U(k) || body from offset 8. k=1 grant: U(purpose bit) || D(account) || B(pattern) || U(effect 1 allow | 2 hard deny). k=2 merge: B(pattern) || U(mode 1 TextUtf8 | 2 BinaryOpaque | 3 ConflictAlways), at least one catchall, equal-specificity ambiguity rejected. k=3 hold/review: U(trigger 1..6) || B(pattern) || U(parameter) || U(threshold) || L(D(eligibleAccount)) || U(assurance 1 cooperative | 2 independent account | 3 isolated human) || U(ttlMs > 0) || U(reviewRequired 0|1). k=4 service trust: U(usage 1 copy ack | 2 status | 3 detector) || D(serviceAccount) || K(enrolledKey) || B(region) || D(copyID, zero except copy ack). k=5 detector binding: K(engineDigest) || K(ruleSetDigest) || U(required = 1). k=6 publication custody: D(operator) || B(floorTypedPK). Pattern is exactly `**`, a canonical literal path, or literal directory + `/**`.
+- **Rule bodies:** rule = U(k) || body from offset 8. k=1 grant: U(purpose, one bit of the identity/v2 `purposes` set) || D(account) || B(pattern) || U(effect 1 allow | 2 hard deny). k=2 merge: B(pattern) || U(mode 1 TextUtf8 | 2 BinaryOpaque | 3 ConflictAlways), at least one catchall, equal-specificity ambiguity rejected. k=3 hold/review: U(trigger 1..6) || B(pattern) || U(parameter) || U(threshold) || L(D(eligibleAccount)) || U(assurance 1 cooperative | 2 independent account | 3 isolated human) || U(ttlMs > 0) || U(reviewRequired 0|1). k=4 service trust: U(usage 1 copy ack | 2 status | 3 detector) || D(serviceAccount) || K(enrolledKey) || B(region) || D(copyID, zero except copy ack). k=5 detector binding: K(engineDigest) || K(ruleSetDigest) || U(required = 1). k=6 publication custody: D(operator) || B(floorTypedPK). Pattern is exactly `**`, a canonical literal path, or literal directory + `/**`.
 - **Discriminants:** rule k 1..6; effect 1|2; mode 1..3; trigger 1..6; assurance 1..3; e5Human 1|4; e5Agent 2|3|4.
 - **Canonical rules:** Personal: one independent recovery signer, threshold 1, not the proposer device. Managed: threshold >= 2 distinct accounts other than the proposer. Pattern comparison is bytewise, never a glob engine default. No arbitrary regex, no mutable config, no unspecified review/runner body.
 - **Refusals:** unknown rule k, ambiguous merge rows, unsatisfiable threshold, proposer in voters, duplicate keys or components -> InvalidValue; epoch not previous+1 -> MonotonicityViolation; unevaluable rule -> refuse install (NotEnabled).
@@ -917,7 +924,7 @@ Position is a zero-based byte offset from the start of the record being decoded.
 
 - **Discriminants:** phase 1..7; reason 0..5; outcome 0..5.
 - **Canonical rules:** Ack = S("ord/copy/1\0" || SH || CTX || ID(original) || U(gen) || D(copyID) || ID(intentHeader) || U(observedCut) || U(outcome) || B(region)). Terminal phases 5, 6, 7 are immutable.
-- **Refusals:** destructive or status variants are refused by core (D-03) -> NotEnabled; phase transition not in the allowed graph -> InvalidValue.
+- **Refusals:** destructive or status variants are refused by core (D-03) -> NotEnabled; phase transition not in the allowed graph -> InvalidValue. Allowed graph: Live->1; 1/3->2; 2->3; 1/2/3->4; 4->3 (after authorized release and recheck); 2/3->5; 1/3/4->6; 1/3/4->7. Phases 2-5 need the regional status service in role 1; phases 6 and 7 add role 2 original human proposer and role 3 exactly the current old-policy threshold excluding the proposer; terminal 5/6/7 immutable.
 - **Source:** D: Regional deletion; R: 13.2-13.4; D-03
 
 ### 1.38 `redacted/v1`
@@ -1010,7 +1017,7 @@ Position is a zero-based byte offset from the start of the record being decoded.
 | orderDigest | B | H(L(B(opID))) in exact execution order including start and terminal |
 | finalView | ID |  |
 
-- **E5 summary blobs:** E5 summary blobs (the second Land input): U(1) human = D(domain) || D(repo) || B(opHead) || ID(finalView); U(2) agent = D(domain) || D(repo) || D(run) || B(grantID) || B(startOp) || B(terminalOp) || ID(finalView) || L(B(opID)) || ID(boundaryPayload); U(3) reduced agent = U(2) layout with an empty list; U(4) full upload replaces (does not prefix) U(1) and adds L(B(opID)).
+- **E5 summary blobs:** E5 summary blobs (the second Land input): U(1) human = D(domain) || D(repo) || B(opHead) || ID(finalView); U(2) agent = D(domain) || D(repo) || D(run) || B(grantID) || B(startOp) || B(terminalOp) || ID(finalView) || L(B(opID)) in execution order (not sorted, duplicates allowed) || ID(boundaryPayload); U(3) reduced agent = U(2) layout with an empty list; U(4) full upload replaces (does not prefix) U(1) and adds L(B(opID)) in execution order (not sorted, duplicates allowed).
 - **Discriminants:** kind 3; terminalType 7|10; E5 summary kind 1..4.
 - **Canonical rules:** Consumption key D(domain) || D(repo) || D(run) || ID(grant) || ID(terminalOp) is unique per (domain, repo, run, grant). Result names are MatchesDeviceBoundary or IndependentlyObserved (never emitted without a qualified recorder).
 - **Refusals:** kind other than 3 -> NotEnabled; terminalType outside {7,10} -> InvalidValue; second consumption -> 409 RunAlreadyConsumed.
@@ -1026,10 +1033,11 @@ Position is a zero-based byte offset from the start of the record being decoded.
 | Field | Encoding | Rule |
 |---|---|---|
 | tag | pqvcs/action/v2\0 | offset 0 |
-| SH | SH | offset 18 |
+| SH | SH | offset 16 (after the 16-byte tag) |
 | domain | D | e(SH) |
 | repoLog | D | pins the segment |
 | body | v1 action fields 1..11 in order | actionType U, actorKeyID B(48), deviceOrWorkloadID B, delegationID B (empty = absent), runID B (present iff delegation), scope (repoID B(16 bytes, equal to the expected repo), L(B(path))), baseIndex U, baseEntryID B (empty iff baseIndex = 0), inputs L(ObjectID), outputs L(ObjectID), intent optional ObjectID, clientTime U |
+| decoder checks (from 04-signed-records.md 4.5) | rules | delegationID and runID are both empty or both present (else InvalidValue); baseEntryID empty iff baseIndex = 0 (a base at index 0 with nonempty ID is a real base); intent is one empty byte string `00000000` when absent, otherwise a full ObjectID whose first byte string is a known algorithm name |
 
 - **Refusals:** foreign domain or log with the same key -> ScopeMismatch at the domain byte; truncated -> Truncated; v1 tag -> UnknownRecord.
 - **Source:** D: Admission registry; docs/format-spec/04-signed-records.md 4.5; FD15: envelope-action.txt; R: 3.1
@@ -1057,9 +1065,9 @@ Position is a zero-based byte offset from the start of the record being decoded.
 | cert | K |  |
 | epoch | U |  |
 | commitMs | U |  |
-| M | U |  |
+| M | U | the exact policy max delay in ms (max_delay_ms), checked add, no overflow |
 | tier | U | 1 OperatorBoundedTime; 2 reserved and rejected |
-| state | U |  |
+| state | U | 1 DurableCommitted only (D: Receipt); any other value InvalidValue |
 
 - **Refusals:** tier 2 -> NotEnabled; non-adjacent seal -> NonAdjacentSeal.
 - **Source:** D: Receipt · B-04 / RC-01 (Worked offsets); FD15: land-receipt-seal.txt
@@ -1102,12 +1110,12 @@ Each choice the spec left open, chosen by Dan's tie-breakers (free first; most c
 | Id | Question | Choice | Why | How to reverse |
 |---|---|---|---|---|
 | DW-01 | Scope of this table | One table covers every format named in tasks 1.10-1.41 plus the supporting records they embed (action/v2, land-receipt/v1, capsule/v1, delegation/v2 scopes, E5 summaries) and lists 1.42-1.47 as reserved/refused only. | Free, least work for the codec lane, least legal/compliance surface: nothing unreviewed becomes active. | Delete rows from the JSON `formats` array; tasks that need them stay gated. |
-| DW-02 | Size bounds the spec leaves open (W1, W2, W4-W7) | Chose conservative caps: 1 MiB per authority event, 256 KiB per other record, 64 role packages, 4 KiB opaque text, 1 GiB capsule. | Compliance and denial-of-service safety first; all caps sit far above any size the design's worked examples produce (the largest, a land receipt with an ML-DSA signature, is about 5.4 KB). | Raise a cap by editing `BOUNDS` in `docs/m4/wire_table_data.py` and regenerating; a cap change is a wire change and needs a new contract PR. |
-| DW-03 | Error names and positions | Reuse the sixteen error names already used by the FD-15 corpus; add `NotEnabled` for registered-but-disabled tags. Position is the zero-based offset of the first byte of the offending field (Truncated: input length; TrailingBytes: first unconsumed byte). | Keeps the independent corpus and the codec using one vocabulary; `NotEnabled` separates 'unknown format' from 'known but off', which the tasks require ('no authoritative admission of inactive profiles'). | Rename in `ERRORS`; the corpus expectedError fields would need the same rename. |
+| DW-02 | Size bounds the spec leaves open (W1, W2, W4-W7) | Chose conservative caps: 1,048,568-byte authority-event payload, 256 KiB per other record, 64 role packages, 4 KiB opaque text. The capsule cap is the spec's own 256 MiB (W7). | Compliance and denial-of-service safety first; all caps sit far above any size the design's worked examples produce (the largest, a land receipt with an ML-DSA signature, is about 5.4 KB). | Raise a cap by editing `BOUNDS` in `docs/m4/wire_table_data.py` and regenerating; a cap change is a wire change and needs a new contract PR. |
+| DW-03 | Error names and positions | Table error names are test labels, each mapped to the design's single `DomainError` enum (design.md Public contract): the test asserts the mapped variant, field and offset, and no parallel enum is added. The corpus error names are reused; `NotEnabled` is added for registered-but-disabled tags. Positions follow the FD-15 checker (section 3.1a), not a new convention. | The corpus checker and the codec then agree on names and positions; `NotEnabled` separates 'unknown format' from 'known but off', which the tasks require ('no authoritative admission of inactive profiles'). | Rename in `ERRORS`; the corpus expectedError fields would need the same rename. |
 | DW-04 | Companion record grammars with no text in the spec (review-verdict, checkstmt, evidencemanifest, rulemanifest, scanevidence, release-manifest, intent) | Defined here, in the spec's own primitives and field style, from the requirement text (R: 10.5, 11.4, 12.3, 10.4/10.6, 3.x). All stay `companion-gated`: the codec encodes and decodes them, admission refuses them until the signed capability manifest promotes them (D-05). | Free and compliant: the tasks can start and be tested with positive and negative vectors, while D: Admission registry still says unspecified variants 'remain refused even if a tag exists'. | Replace the grammar rows; no stored data exists because admission is off. |
 | DW-05 | envelope/v2 trailing slots | Layout is the FD-15 R32b structural form: the v1 prefix through the empty M1 field, then D(domain), D(journal), U(seq), D(repo), B(merge), three raw-hash refs (evidence, policy, time), U(identitySize), B(identityRoot). | It is the only form that matches the design text ('stamp and identity tuple from land ... same evidence/policy/time refs'). `fd15_complete.py` envelope_v2() has one extra B(hash) slot and a U(2) placeholder tier; regenerate that fixture to this layout. | Insert the extra slot back in `envelope/v2`; both are one-field changes before any signed vector depends on the bytes. |
 | DW-06 | delegation/v2 terminal fields | After the v1 fields 1..7 (exactly one scope for the CTX repo): U(maxFiles), U(maxDeletes), U(maxBytes), U(maxOperations), L(B(denyPattern)). Zero budget means 'no additional allowance specified'; core refuses nonzero budget or deny fields it cannot enforce. | Matches D: Event bodies verbatim and the FD-15 R32b input (four U fields and a list); closes FD-15 ambiguity 9. | Edit the delegation/v2 row; v1 is unchanged. |
-| DW-07 | Companion capabilities stay OFF in M4 core | review, CI evidence (checkstmt/evidencemanifest), scan evidence, release-manifest, extended agentrun and intent are `companion-gated`; policyreceipt, holdsubject, holdapproval remain core. | Follows D-05 (core/companion split) and D: Admission registry; least legal and compliance risk. | Flip `activation` for a format once its capability manifest entry exists. |
+| DW-07 | Companion capabilities stay OFF in M4 core | review, CI evidence (checkstmt/evidencemanifest), scan evidence, release-manifest, extended agentrun and intent are `companion-gated`; policyreceipt, holdsubject, holdapproval remain core. | Follows D-05 (core/companion split) and D: Admission registry; least legal and compliance risk. | Flip `activation` for a format once its capability manifest entry exists. Per D-05 a policy rule that needs a companion capability (k=3 with reviewRequired=1, or a required-check rule) is refused at install (Refused{DisabledCapability}) while that capability is off, as R: 12 requires. |
 | DW-08 | Approval mechanism | This file is the founder-approved wire table by delegation: Dan's blanket authority of 2026-12-14. Closing evidence for EXT-APPROVED-WIRE-TABLE is the SHA-256 of `docs/m4/approved-wire-table.md` as merged, recorded in `docs/decisions-log.md` by the integrator. Any later edit invalidates it. | Matches R: 17.3 ('silent edits ... invalidate the approval'); free and quick. | Revert the PR; the external prerequisite returns to unproduced. |
 
 ## 7. Not settled here
@@ -1117,3 +1125,9 @@ Each choice the spec left open, chosen by Dan's tie-breakers (free first; most c
 - `fd15_complete.py` envelope_v2() must be regenerated to the DW-05 layout before it is used as a golden for task 1.11.
 
 - The three FD-15 ambiguities 4-7 and 11 (concrete key bytes, roots and proof nodes) need fixture inputs, not grammar; they stay with the vector task (1.49, 1.100).
+
+- Grammar written by this table, not covered by any spec hash: review-verdict, checkstmt, evidencemanifest, rulemanifest, scanevidence, release-manifest, intent (DW-04). They need K06 independent review before any capability manifest enables them.
+
+- FD-15 corpus rows that disagree with section 3.1a must be regenerated or re-expected before they are goldens: none known after the checker convention was adopted; re-verify when the generator is rerun.
+
+- D-13 and DW-01..DW-08 are not yet in `docs/decisions-log.md` (that file is not in this repo yet); the integrator records them with the SHA-256 when this PR merges.

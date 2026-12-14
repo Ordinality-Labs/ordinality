@@ -57,7 +57,8 @@ def md():
     w(table(d.GLOBAL_RULES, ["Rule", "Statement", "Source"]) + "\n")
     w("### 3.1 Refusal errors and positions\n")
     w("Position is a zero-based byte offset from the start of the record being decoded.\n")
-    w(table(d.ERRORS, ["Error", "When", "Position"]) + "\n")
+    w(table(d.ERRORS, ["Error label", "When", "Position", "DomainError (design.md Public contract)"]) + "\n")
+    w(d.POSITION_RULE + "\n")
     w("### 3.2 Bounds the spec leaves open\n")
     w(table(d.BOUNDS, ["Id", "Applies to", "Bound", "Source"]) + "\n")
     w("## 4. Formats (tasks 1.10-1.41)\n")
@@ -77,6 +78,8 @@ def md():
     w("- Signed positive vectors and independent hashes for every row remain DF-10/EV-FD15-CORPUS work. This table only fixes the grammar they test.\n")
     w("- `fd15_complete.py` envelope_v2() must be regenerated to the DW-05 layout before it is used as a golden for task 1.11.\n")
     w("- The three FD-15 ambiguities 4-7 and 11 (concrete key bytes, roots and proof nodes) need fixture inputs, not grammar; they stay with the vector task (1.49, 1.100).\n")
+    for x in d.SECTION7_EXTRA:
+        w("- " + x + "\n")
     return "\n".join(o)
 
 
@@ -128,7 +131,7 @@ def js():
         "spec_revision": d.SPEC_REV,
         "primitives": [{"name": a, "definition": b, "source": c} for a, b, c in d.PRIMITIVES],
         "global_rules": [{"id": a, "rule": b, "source": c} for a, b, c in d.GLOBAL_RULES],
-        "errors": [{"name": a, "when": b, "position": c} for a, b, c in d.ERRORS],
+        "errors": [{"name": a, "when": b, "position": c, "domain_error": e} for a, b, c, e in d.ERRORS], "position_rule": d.POSITION_RULE,
         "bounds": [{"id": a, "applies_to": b, "bound": c, "source": s} for a, b, c, s in d.BOUNDS],
         "formats": [one(f) for f in d.FORMATS],
         "supporting": [one(f) for f in d.SUPPORT],
