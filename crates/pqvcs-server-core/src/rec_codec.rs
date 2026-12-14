@@ -514,6 +514,32 @@ impl<'a> Reader<'a> {
         Ok(out)
     }
 
+    /// The bytes consumed since the absolute offset `start`.
+    pub fn since(&self, start: usize) -> &'a [u8] {
+        let from = start.saturating_sub(self.base);
+        self.input.get(from..self.pos).unwrap_or(&[])
+    }
+
+    /// `B(typedPK)` where `typedPK=B(algorithm)||B(publicBytes)`. An unknown
+    /// algorithm is `InvalidValue` at its first byte; a public key of the wrong
+    /// width is `Malformed` at its `N` prefix. Returns the profile the algorithm
+    /// belongs to and the exact `typedPK` bytes.
+    pub fn typed_pk(&mut self) -> Result<(Profile, &'a [u8]), RecordError> {
+        let span = self.b()?;
+        let mut inner = Reader::within(span);
+        let alg = inner.b()?;
+        let (profile, width) = if alg.bytes == ALG_STRICT {
+            (Profile::Strict, 2592)
+        } else if alg.bytes == ALG_COMPOSITE_RFC || alg.bytes == ALG_COMPOSITE_INTERIM {
+            (Profile::Default, 2689)
+        } else {
+            return Err(err(RecordErrorKind::InvalidValue, alg.start));
+        };
+        inner.b_exact(width)?;
+        inner.finish()?;
+        Ok((profile, span.bytes))
+    }
+
     /// Fails with `TrailingBytes` at the first unconsumed byte.
     pub fn finish(&self) -> Result<(), RecordError> {
         if self.pos < self.input.len() {
@@ -607,6 +633,29 @@ pub(crate) mod testenc {
     }
     pub fn ctx(epoch: u64) -> Vec<u8> {
         [d(1), d(2), b(&[3; 16]), d(4), u(epoch)].concat()
+    }
+
+    /// A record laid out as named fields so a test can change one field and
+    /// ask where it starts.
+    #[derive(Clone)]
+    pub struct Parts(pub Vec<(&'static str, Vec<u8>)>);
+
+    impl Parts {
+        pub fn bytes(&self) -> Vec<u8> {
+            self.0.iter().flat_map(|(_, v)| v.clone()).collect()
+        }
+        pub fn at(&self, name: &str) -> usize {
+            self.0
+                .iter()
+                .take_while(|(n, _)| *n != name)
+                .map(|(_, v)| v.len())
+                .sum()
+        }
+        pub fn with(&self, name: &str, v: Vec<u8>) -> Parts {
+            let mut p = self.clone();
+            p.0.iter_mut().find(|(n, _)| *n == name).unwrap().1 = v;
+            p
+        }
     }
 }
 

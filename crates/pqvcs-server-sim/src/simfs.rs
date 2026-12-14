@@ -28,8 +28,8 @@ use std::error::Error;
 use std::fmt;
 
 use pqvcs_server_core::{
-    BackendError, BackendErrorKind, FenceToken, PublishMode, PublishReceipt, StorageFailure,
-    StorageFs, StoragePath,
+    AdapterKind, BackendError, BackendErrorKind, FenceToken, PublishMode, PublishReceipt,
+    SeamAdapter, StorageFailure, StorageFs, StoragePath,
 };
 
 use crate::storage::{SimStorageCounts, SimStorageOperation};
@@ -672,6 +672,10 @@ impl SimFs {
         self.synced_dirs.insert(path.clone());
         Ok(())
     }
+}
+
+impl SeamAdapter for SimFs {
+    const ADAPTER_KIND: AdapterKind = AdapterKind::Simulation;
 }
 
 impl StorageFs for SimFs {
