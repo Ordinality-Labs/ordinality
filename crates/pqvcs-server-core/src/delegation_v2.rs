@@ -640,7 +640,7 @@ fn valid_window(not_before_ms: u64, expiry_ms: u64) -> bool {
         .is_some_and(|window| window > 0 && window <= MAX_WINDOW_MS)
 }
 
-fn valid_workload_id(bytes: &[u8]) -> bool {
+pub(crate) fn valid_workload_id(bytes: &[u8]) -> bool {
     if bytes == b"local:agent" {
         return true;
     }
