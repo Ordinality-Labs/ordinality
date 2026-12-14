@@ -61,6 +61,7 @@ pub mod reserved_checkpoint;
 pub mod reserved_hash;
 pub mod reserved_work;
 pub mod review_verdict;
+pub mod root_transition;
 pub mod rootdigest_v2;
 pub mod rule_manifest;
 pub mod scan_evidence;
