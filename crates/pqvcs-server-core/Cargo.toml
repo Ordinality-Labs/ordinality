@@ -7,4 +7,5 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+aws-lc-rs.workspace = true
 zeroize.workspace = true

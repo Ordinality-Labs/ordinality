@@ -87,6 +87,7 @@ pub mod seams;
 pub mod sign;
 pub mod signer_roster;
 pub mod storage;
+pub mod strict_hss_l1;
 pub mod strict_witness;
 pub mod time;
 pub mod transport_negotiation;
@@ -134,6 +135,12 @@ pub use storage::{
     BoundedStorageFs, FenceToken, PublishMode, PublishReceipt, StorageBounds, StorageFs,
     StoragePath, DEFAULT_MAX_OBJECT_BYTES, MAX_STORAGE_PATH_BYTES, MAX_STORAGE_SEGMENTS,
     MAX_STORAGE_SEGMENT_BYTES,
+};
+pub use strict_hss_l1::{
+    verify_hss_l1, verify_hss_l1_decoded, HssL1Error, HssL1ErrorKind, HssL1PublicKey,
+    HssL1Signature, StrictHssL1Verifier, HSS_L1_LEAVES, HSS_L1_LEVELS, HSS_L1_LMOTS_TYPE_OFFSET,
+    HSS_L1_NSPK, HSS_L1_PUBLIC_KEY_LEN, HSS_L1_PUBLIC_KEY_LMS_TYPE_OFFSET, HSS_L1_SIGNATURE_LEN,
+    HSS_L1_SIGNATURE_LMS_TYPE_OFFSET, LMOTS_SHA256_N32_W8_TYPE, LMS_SHA256_M32_H15_TYPE,
 };
 pub use time::TimeIntervalMs;
 pub use verify::{

@@ -210,8 +210,9 @@ pub struct VerifiedPackageParts {
 /// Construction validates shape and internal request metadata. Cryptographic
 /// verification is the producing adapter's obligation: the type name records
 /// that the adapter must verify the backend signature before returning it.
-/// The core does not implement cryptography and therefore cannot make that
-/// proof itself.
+/// This type does not attempt that proof generically because it covers both
+/// composite and HSS keys; the narrow `strict_hss_l1` primitive is available
+/// for raw strict-HSS byte verification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedPackage {
     request_id: SignRequestId,
