@@ -42,6 +42,7 @@ pub mod ci_retries;
 pub mod cold_trust;
 pub mod config;
 pub mod conformance_index;
+pub mod conflict_resolution;
 pub mod dag_bases;
 pub mod delegation_revocation;
 pub mod delegation_v2;
@@ -143,6 +144,14 @@ pub use certificate_lifecycle::{
 };
 pub use config::{
     AuthorityEra, ConfigInsertion, LogConfig, LogConfigBook, LogKind, Profile, ProfileSet,
+};
+pub use conflict_resolution::{
+    authorize_resolution, project_conflict_list, remote_conflicts_from_merge, retain_conflict,
+    retain_conflicts, retain_merge_conflicts, AcceptanceWindow, AuthorizeResolutionInput,
+    AuthorizedResolution, ConflictPresentation, ConflictResolutionError,
+    ConflictResolutionErrorKind, M2ConflictProjection, M2ConflictSide, M2EntryKind, M2ObjectId,
+    ProjectionLossReason, RemoteConflictShape, RemoteConflictSidecar, ResolutionPrestate,
+    ResolverFacts, RetainedConflict,
 };
 pub use dag_bases::{
     compare_entry_ids, maximal_common_bases, DagBaseError, DagBaseErrorKind, DagLimits, DagLookup,
