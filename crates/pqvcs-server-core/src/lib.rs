@@ -28,6 +28,7 @@ pub mod config;
 mod encoding;
 pub mod error;
 pub mod id;
+pub mod locator;
 pub mod machine;
 pub mod reserved_checkpoint;
 pub mod scheduler;
