@@ -30,6 +30,7 @@ pub mod cas;
 pub mod check_stmt;
 pub mod checkpoint_v2;
 pub mod config;
+pub mod delegation_revocation;
 pub mod delegation_v2;
 mod encoding;
 pub mod endorsement;
