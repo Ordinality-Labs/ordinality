@@ -33,9 +33,7 @@ pub mod locator;
 pub mod machine;
 pub mod reserved;
 pub mod reserved_checkpoint;
-=======
 pub mod reserved_hash;
->>>>>>> origin/main
 pub mod scheduler;
 pub mod sign;
 pub mod storage;
