@@ -85,6 +85,7 @@ pub mod redacted;
 pub mod redaction;
 pub mod release_manifest;
 pub mod repo_binding;
+pub mod request_index;
 pub mod reserved;
 pub mod reserved_checkpoint;
 pub mod reserved_hash;
@@ -122,8 +123,8 @@ pub use dag_bases::{
     DEFAULT_MAX_DAG_EDGE_TRAVERSALS, DEFAULT_MAX_DAG_NODES,
 };
 pub use error::{
-    BackendError, BackendErrorKind, DomainError, ErrorClass, RefusalReason, SignFailure,
-    StorageFailure,
+    BackendError, BackendErrorKind, ConflictKind, DomainError, ErrorClass, RefusalReason,
+    SignFailure, StorageFailure,
 };
 pub use id::{
     AuthorityDomainId, Digest48, GenesisPin, LogId, OperationId, RepoLogId, SignRequestId,
@@ -159,6 +160,12 @@ pub use merge::{
     MergedEntry, MergedTree, PathMergeConflict, PolicyMergeMode, TreeEntry, TreeObjectMode,
     TreeSnapshot, MAX_MERGE_PATH_BYTES, MAX_MERGE_PATH_SEGMENT_BYTES, MAX_OBJECT_DIGEST_BYTES,
     MERGE_ENGINE_ID, MERGE_ENGINE_VERSION,
+};
+pub use request_index::{
+    RequestIndex, RequestIndexLimits, RequestIndexOutcome, RequestIntent, RequestScope,
+    RequestToken, StoredRequest, DEFAULT_REQUEST_INDEX_MAX_INTENT_BYTES,
+    DEFAULT_REQUEST_INDEX_MAX_PAYLOAD_BYTES, REQUEST_SCOPE_ID_LEN, REQUEST_TOKEN_LEN,
+    TOKEN_PAYLOAD_MISMATCH_HTTP_STATUS,
 };
 pub use reserved::{
     capsule_kind, refuse_reserved, CapsuleKind, ReservedFamily, ReservedRefusal,
