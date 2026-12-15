@@ -88,6 +88,37 @@ fn atc01_positive_installs_empty_header_and_hwm_without_authority() {
 }
 
 #[test]
+fn atc01_staging_cannot_alias_either_installed_path() {
+    let normal = paths(6);
+    let directory = normal.journal().parent();
+    for installed in [normal.journal(), normal.hwm()] {
+        let error = LogBootstrapPaths::new(&directory, installed)
+            .expect_err("staging alias must be rejected");
+        assert_eq!(error.code(), "ERR_INVALID_STORAGE_PATH");
+    }
+}
+
+#[test]
+fn atc01_orphaned_empty_hwm_does_not_publish_journal() {
+    let paths = paths(16);
+    let canonical_hwm = empty_hwm_bytes(StorageRole::A, NativeHash::Sha384).expect("empty hwm");
+    let mut fs = SimFs::new();
+    fs.create_exclusive(paths.hwm(), &canonical_hwm)
+        .expect("seed orphaned canonical empty hwm");
+
+    let mut boot = bootstrap(fs, paths.clone(), StorageRole::A);
+    assert_eq!(
+        boot.install_empty(),
+        Err(LogBootstrapError::InstalledConflict)
+    );
+    assert_eq!(boot.storage().volatile_bytes(paths.journal()), None);
+    assert_eq!(
+        boot.storage().volatile_bytes(paths.hwm()),
+        Some(canonical_hwm.as_slice())
+    );
+}
+
+#[test]
 fn atc01_unsigned_staging_is_never_served_and_exact_retry_recovers() {
     let paths = paths(8);
     let mut fs = SimFs::new();
@@ -263,7 +294,7 @@ fn atc01_crash_matrix_exact_retry_converges_without_serving_staging() {
     let seed = SimFs::new();
     let runs = SimFs::enumerate_crash_plans(&seed, |fs| install_with_moved_simfs(fs, &paths))
         .expect("enumerate every install crash point");
-    assert_eq!(runs.len(), 16);
+    assert_eq!(runs.len(), 18);
 
     for run in runs {
         let fs = run.into_fs();

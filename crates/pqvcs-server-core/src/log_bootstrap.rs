@@ -167,6 +167,9 @@ fn required<'a>(
 /// `UnknownRecord` at 0; bad version/flags/CRC are `InvalidValue` at their
 /// first decisive byte; short input is `Truncated` at the input length.
 pub fn decode_header_prefix(bytes: &[u8], role: StorageRole) -> Result<(), WireError> {
+    if bytes.is_empty() {
+        return Err(err_at(WireErrorKind::Truncated, "header", 0));
+    }
     let other_role = match role {
         StorageRole::A => StorageRole::B,
         StorageRole::B => StorageRole::A,
@@ -177,7 +180,7 @@ pub fn decode_header_prefix(bytes: &[u8], role: StorageRole) -> Result<(), WireE
 
     let layout = layout(role);
     if bytes.len() < layout.magic.len() {
-        if !bytes.is_empty() && layout.magic.starts_with(bytes) {
+        if layout.magic.starts_with(bytes) {
             return Err(err_at(WireErrorKind::Truncated, "magic", bytes.len()));
         }
         return Err(err_at(WireErrorKind::UnknownRecord, "magic", 0));
@@ -328,9 +331,16 @@ impl LogBootstrapPaths {
     /// Constructs paths for `journal.log` and `hwm.bin` below `directory`,
     /// with the complete staging object path supplied separately.
     pub fn new(directory: &StoragePath, staging: &StoragePath) -> Result<Self, DomainError> {
+        let journal = child_path(directory, b"journal.log")?;
+        let hwm = child_path(directory, b"hwm.bin")?;
+        if staging == &journal || staging == &hwm {
+            return Err(DomainError::refused(
+                crate::error::RefusalReason::InvalidStoragePath,
+            ));
+        }
         Ok(Self {
-            journal: child_path(directory, b"journal.log")?,
-            hwm: child_path(directory, b"hwm.bin")?,
+            journal,
+            hwm,
             staging: staging.clone(),
         })
     }
@@ -556,13 +566,6 @@ impl<S: StorageFs> LogBootstrap<S> {
         let mut probe = [0u8; HEADER_PROBE_BYTES];
         let path = self.paths.journal().clone();
         let bytes = self.read_prefix(&path, &mut probe)?;
-        if bytes.is_empty() {
-            return Err(LogBootstrapError::Header(err_at(
-                WireErrorKind::Truncated,
-                "header",
-                0,
-            )));
-        }
         decode_header_prefix(&bytes, self.role).map_err(LogBootstrapError::Header)?;
         if bytes.len() != header_len(self.role) {
             return Err(LogBootstrapError::InstalledConflict);
@@ -607,6 +610,28 @@ impl<S: StorageFs> LogBootstrap<S> {
             .sync_dir(&self.paths.staging().parent())
             .map_err(LogBootstrapError::Storage)?;
 
+        // A durable HWM without a journal cannot be produced by our publication
+        // order. Do not create the missing journal and turn that orphan into a
+        // seemingly valid empty installation. Recheck the journal to allow a
+        // concurrent initializer that published it during this check.
+        let mut hwm_probe = [0u8; HWM_PROBE_BYTES];
+        let hwm_path = self.paths.hwm().clone();
+        match self.read_prefix(&hwm_path, &mut hwm_probe) {
+            Ok(_) => {
+                let mut journal_probe = [0u8; HEADER_PROBE_BYTES];
+                let journal_path = self.paths.journal().clone();
+                match self.read_prefix(&journal_path, &mut journal_probe) {
+                    Ok(_) => {}
+                    Err(LogBootstrapError::Storage(StorageFailure::NotFound)) => {
+                        return Err(LogBootstrapError::InstalledConflict)
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            Err(LogBootstrapError::Storage(StorageFailure::NotFound)) => {}
+            Err(error) => return Err(error),
+        }
+
         match self
             .storage
             .publish(self.paths.journal(), header, PublishMode::NoReplace)
@@ -649,13 +674,6 @@ impl<S: StorageFs> LogBootstrap<S> {
             }
             Err(error) => return Err(error),
         };
-        if journal.is_empty() {
-            return Err(LogBootstrapError::Header(err_at(
-                WireErrorKind::Truncated,
-                "header",
-                0,
-            )));
-        }
         decode_header_prefix(&journal, self.role).map_err(LogBootstrapError::Header)?;
         let frames_present = journal.len() > header_len(self.role);
 
@@ -780,6 +798,13 @@ mod tests {
             refuse(&header_bytes(StorageRole::A)[..6], StorageRole::A),
             (WireErrorKind::Truncated, 6, "magic")
         );
+        for role in [StorageRole::A, StorageRole::B] {
+            assert_eq!(
+                refuse(&[], role),
+                (WireErrorKind::Truncated, 0, "header"),
+                "empty input is a truncated prefix for {role:?}"
+            );
+        }
         assert_eq!(
             refuse(&header_bytes(StorageRole::A)[..10], StorageRole::A),
             (WireErrorKind::Truncated, 10, "flags")
