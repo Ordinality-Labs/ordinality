@@ -300,7 +300,7 @@ pub struct MergedTree {
 }
 
 impl MergedTree {
-    fn new(entries: BTreeMap<Vec<u8>, MergedEntry>) -> Result<Self, MergeError> {
+    pub(crate) fn new(entries: BTreeMap<Vec<u8>, MergedEntry>) -> Result<Self, MergeError> {
         validate_hierarchy(&entries, |entry| entry.mode)?;
         Ok(Self { entries })
     }
@@ -369,12 +369,23 @@ pub struct PathMergeConflict {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergeConflictSet {
     conflicts: Vec<PathMergeConflict>,
+    clean_entries: BTreeMap<Vec<u8>, MergedEntry>,
 }
 
 impl MergeConflictSet {
     /// Conflicts in deterministic raw-byte lexicographic path order.
     pub fn conflicts(&self) -> &[PathMergeConflict] {
         &self.conflicts
+    }
+
+    /// Entries the automatic merge decided cleanly before conflicted paths were
+    /// withheld.
+    ///
+    /// This is not a valid tree by itself: conflicted directories may be
+    /// missing. Tier 2 replay uses it as the exact automatic-merge prefix when
+    /// applying authorized resolutions, then validates the complete result.
+    pub const fn clean_entries(&self) -> &BTreeMap<Vec<u8>, MergedEntry> {
+        &self.clean_entries
     }
 
     /// Number of conflicted paths.
@@ -648,7 +659,10 @@ pub fn merge_base_set(input: MergeInput<'_>) -> Result<MergeOutcome, MergeError>
     if conflicts.is_empty() {
         Ok(MergeOutcome::Merged(MergedTree::new(merged_entries)?))
     } else {
-        Ok(MergeOutcome::Conflict(MergeConflictSet { conflicts }))
+        Ok(MergeOutcome::Conflict(MergeConflictSet {
+            conflicts,
+            clean_entries: merged_entries,
+        }))
     }
 }
 

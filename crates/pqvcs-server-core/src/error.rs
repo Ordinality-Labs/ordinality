@@ -68,6 +68,8 @@ impl fmt::Display for ErrorClass {
 pub enum RefusalReason {
     /// Input is malformed or internally inconsistent.
     MalformedInput,
+    /// Authenticated evidence required to evaluate the request is unavailable.
+    IncompleteEvidence,
     /// Two configurations bind the same identifier to different authority domains.
     AuthorityDomainMismatch,
     /// Two configurations bind the same identifier to different repository logs.
@@ -143,6 +145,7 @@ impl RefusalReason {
     pub fn code(self) -> &'static str {
         match self {
             Self::MalformedInput => "ERR_MALFORMED_INPUT",
+            Self::IncompleteEvidence => "ERR_INCOMPLETE_EVIDENCE",
             Self::AuthorityDomainMismatch => "ERR_AUTHORITY_DOMAIN_MISMATCH",
             Self::RepoLogMismatch => "ERR_REPO_LOG_MISMATCH",
             Self::LogIdMismatch => "ERR_LOG_ID_MISMATCH",
@@ -184,6 +187,7 @@ impl RefusalReason {
     pub fn class(self) -> ErrorClass {
         match self {
             Self::MalformedInput
+            | Self::IncompleteEvidence
             | Self::EmptyProfileSet
             | Self::InvalidStoragePath
             | Self::SchedulerTimeRegression
