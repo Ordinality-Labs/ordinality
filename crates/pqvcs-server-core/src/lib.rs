@@ -69,6 +69,7 @@ pub mod epoch_zero_policy;
 pub mod error;
 pub mod evidence_manifest;
 pub mod external_pin;
+pub mod feature_qualification;
 pub mod floor_custody;
 pub mod fork_evidence;
 pub mod genesis_container;
