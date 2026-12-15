@@ -491,7 +491,7 @@ fn signed_package_algorithm_mismatch_and_floor_in_ticket_are_refused() {
     let error = FloorStatement::decode_signed(&ticket_package).unwrap_err();
     assert_eq!(
         (error.kind, error.offset),
-        (RecordErrorKind::UnknownRecord, 0)
+        (RecordErrorKind::UnknownRecord, 4)
     );
 }
 
