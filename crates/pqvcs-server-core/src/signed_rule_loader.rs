@@ -410,10 +410,7 @@ impl<'a> SignedRuleLoader<'a> {
             ));
         }
         if manifest.engine_digest != resolution.engine_digest {
-            return Err(RuleLoaderError::new(
-                RuleLoaderErrorKind::PolicyMismatch,
-                binding.rule_index,
-            ));
+            return Err(RuleLoaderError::new(RuleLoaderErrorKind::PolicyMismatch, 0));
         }
         if manifest.rules.is_empty() {
             return Err(RuleLoaderError::new(RuleLoaderErrorKind::EmptyRuleSet, 0));
@@ -652,9 +649,8 @@ mod tests {
     }
 
     #[test]
-    fn new_rules_under_stale_policy_are_rejected_without_invoking_detector() {
+    fn stale_policy_is_rejected_before_rule_loading() {
         let bytes = manifest_bytes();
-        let rules = input_rules();
         let stale = Policy {
             epoch: scope().epoch - 1,
             ..policy(sha384(&bytes))
@@ -662,11 +658,10 @@ mod tests {
         let error = SignedRuleLoader::new(&stale, scope()).unwrap_err();
         assert_eq!(error.kind(), RuleLoaderErrorKind::StalePolicy);
         assert_eq!(error.code(), "ERR_RULE_LOADER_STALE_POLICY");
+        assert_eq!(error.position(), 0);
 
         // There is intentionally no detector callback or detector input in the
         // loader API, so this construction-time refusal cannot reach one.
-        assert!(SignedRuleLoader::new(&stale, scope()).is_err());
-        assert_eq!(resolution(&bytes, &rules).rules.len(), 2);
     }
 
     #[test]
@@ -793,6 +788,19 @@ mod tests {
                 .kind(),
             RuleLoaderErrorKind::InvalidPolicy
         );
+    }
+
+    #[test]
+    fn manifest_engine_digest_mismatch_is_scope_wide_policy_mismatch() {
+        let mut mismatched = manifest();
+        mismatched.engine_digest = [0x52; 48];
+        let bytes = mismatched.encode().unwrap();
+        let policy = policy(sha384(&bytes));
+        let loader = SignedRuleLoader::new(&policy, scope()).unwrap();
+        let rules = input_rules();
+        let error = loader.load(resolution(&bytes, &rules)).unwrap_err();
+        assert_eq!(error.kind(), RuleLoaderErrorKind::PolicyMismatch);
+        assert_eq!(error.position(), 0);
     }
 
     #[test]
