@@ -1004,15 +1004,16 @@ mod tests {
         root: PathBuf,
         home: PathBuf,
         work: PathBuf,
+        _git_env: crate::git::binary::test_support::TestGitEnvGuard,
         // The binary.rs tests set GIT_DIR, PATH and ORD_GIT in this process while they hold
-        // this lock. A test that runs Git without it sees those values on Windows, where
-        // `cargo test` runs tests as threads. Held until the test's scratch repository goes.
-        _env: std::sync::MutexGuard<'static, ()>,
+        // the write lock. A test that runs Git without the read lock sees those values on Windows,
+        // where `cargo test` runs tests as threads. Held until the test's scratch repository goes.
+        _env: std::sync::RwLockReadGuard<'static, ()>,
     }
 
     impl Scratch {
         fn new(name: &str) -> Scratch {
-            let env_lock = crate::git::binary::test_support::lock_env();
+            let env_lock = crate::git::binary::test_support::lock_env_read();
             let stamp = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
@@ -1023,10 +1024,12 @@ mod tests {
             let work = root.join("work");
             fs::create_dir_all(&home).unwrap();
             fs::create_dir_all(&work).unwrap();
+            let git_env = crate::git::binary::test_support::TestGitEnvGuard::new(&home);
             Scratch {
                 root,
                 home,
                 work,
+                _git_env: git_env,
                 _env: env_lock,
             }
         }

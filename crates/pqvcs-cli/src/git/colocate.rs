@@ -253,9 +253,7 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::git::binary::test_support::{
-        isolate_git_env, lock_env, real_git, EnvGuard, TestDir,
-    };
+    use crate::git::binary::test_support::{lock_env_read, real_git, TestDir, TestGitEnvGuard};
     use pqvcs_kernel::crypto::keys::Profile;
     use pqvcs_kernel::hash::HashAlgorithm;
     use std::collections::BTreeMap;
@@ -294,11 +292,9 @@ mod tests {
         Repo::init(root, HashAlgorithm::Sha384, Profile::Default).unwrap()
     }
 
-    fn isolated(name: &str) -> (TestDir, EnvGuard) {
+    fn isolated(name: &str) -> (TestDir, TestGitEnvGuard) {
         let dir = TestDir::new(name);
-        let mut env = EnvGuard::new();
-        isolate_git_env(&mut env, dir.path());
-        env.remove("ORD_GIT");
+        let env = TestGitEnvGuard::new(dir.path());
         for (key, value) in [
             ("gc.auto", "0"),
             ("core.fsmonitor", "false"),
@@ -345,7 +341,7 @@ mod tests {
 
     #[test]
     fn a_missing_git_is_created_and_set_up() {
-        let _lock = lock_env();
+        let _lock = lock_env_read();
         let (dir, _env) = isolated("colocate-missing");
         let repo = sor_repo(&dir.path().join("repo"));
         assert!(!is_colocated(&repo));
@@ -360,7 +356,7 @@ mod tests {
 
     #[test]
     fn git_init_honors_the_users_default_object_format() {
-        let _lock = lock_env();
+        let _lock = lock_env_read();
         let (dir, _env) = isolated("colocate-sha256-default");
         git_ok(
             dir.path(),
@@ -381,7 +377,7 @@ mod tests {
 
     #[test]
     fn an_existing_empty_git_is_used_and_the_exclude_line_added_once() {
-        let _lock = lock_env();
+        let _lock = lock_env_read();
         let (dir, _env) = isolated("colocate-existing");
         let root = dir.path().join("repo");
         fs::create_dir_all(&root).unwrap();
@@ -444,7 +440,7 @@ mod tests {
 
     #[test]
     fn unsupported_layouts_are_refused_with_git_unchanged() {
-        let _lock = lock_env();
+        let _lock = lock_env_read();
         let (dir, _env) = isolated("colocate-refused");
         let elsewhere = dir.path().join("elsewhere");
         fs::create_dir_all(&elsewhere).unwrap();
@@ -493,7 +489,7 @@ mod tests {
 
     #[test]
     fn preflight_names_an_unsupported_layout_before_existing_history() {
-        let _lock = lock_env();
+        let _lock = lock_env_read();
         let (dir, _env) = isolated("preflight-layout");
         let elsewhere = dir.path().join("elsewhere");
         fs::create_dir_all(&elsewhere).unwrap();
@@ -523,7 +519,7 @@ mod tests {
     #[test]
     fn preflight_ownership_refusal_stops_before_the_history_probe() {
         use crate::git::binary::test_support::{fake_git, shell_quote};
-        let _lock = lock_env();
+        let _lock = lock_env_read();
         let (dir, mut env) = isolated("preflight-ownership");
         let root = dir.path().join("repo");
         fs::create_dir_all(root.join(".git")).unwrap();
@@ -532,7 +528,7 @@ mod tests {
             "#!/bin/sh\nfor arg in \"$@\"; do\n    if [ \"$arg\" = version ]; then\n        echo 'git version 2.40.0'\n        exit 0\n    fi\n    if [ \"$arg\" = rev-parse ]; then\n        echo 'fatal: unsafe repository' >&2\n        exit 128\n    fi\n    if [ \"$arg\" = config ] || [ \"$arg\" = rev-list ]; then\n        echo reached > {}\n        exit 0\n    fi\ndone\nexit 0\n",
             shell_quote(&probe)
         );
-        env.set("ORD_GIT", fake_git(dir.path(), "git", &script, ""));
+        env.set_exe(fake_git(dir.path(), "git", &script, ""));
 
         match preflight_init(&root) {
             Err(CliError::Git { command, .. }) => assert_eq!(command, "rev-parse"),
@@ -546,9 +542,9 @@ mod tests {
 
     #[test]
     fn unavailable_git_is_refused_before_git_init() {
-        let _lock = lock_env();
+        let _lock = lock_env_read();
         let (dir, mut env) = isolated("colocate-no-git");
-        env.set("ORD_GIT", dir.path().join("missing-git"));
+        env.set_exe(dir.path().join("missing-git"));
         let repo = sor_repo(&dir.path().join("repo"));
 
         let error = colocate(&repo).unwrap_err();
@@ -588,7 +584,7 @@ mod tests {
 
     #[test]
     fn a_malformed_bridge_config_is_an_error_not_off() {
-        let _lock = lock_env();
+        let _lock = lock_env_read();
         let (dir, _env) = isolated("colocate-malformed");
         let repo = sor_repo(&dir.path().join("repo"));
         fs::create_dir_all(repo.dir().join("git")).unwrap();

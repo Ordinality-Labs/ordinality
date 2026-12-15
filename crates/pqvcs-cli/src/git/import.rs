@@ -1515,7 +1515,7 @@ mod tests {
 
     use super::*;
     use crate::git::binary::test_support::{
-        fake_git, isolate_git_env, lock_env, real_git, EnvGuard,
+        fake_git, isolate_git_command, lock_env, lock_env_read, real_git, EnvGuard, TestGitEnvGuard,
     };
     use crate::ops::test_support::{fixture, init};
     use crate::wc::state::{WcRecord, WcState};
@@ -1527,13 +1527,14 @@ mod tests {
     }
 
     fn git_stdin(root: &std::path::Path, args: &[&str], input: &[u8]) -> Vec<u8> {
-        let mut child = Command::new("git")
+        let mut command = Command::new("git");
+        command
             .current_dir(root)
             .args(args)
             .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
+            .stdout(std::process::Stdio::piped());
+        isolate_git_command(&mut command, root);
+        let mut child = command.spawn().unwrap();
         child.stdin.as_mut().unwrap().write_all(input).unwrap();
         let out = child.wait_with_output().unwrap();
         assert!(out.status.success(), "git {args:?}: {out:?}");
@@ -1597,12 +1598,10 @@ mod tests {
         out
     }
 
-    fn start_repo(name: &str) -> (crate::ops::test_support::Fixture, EnvGuard) {
+    fn start_repo(name: &str) -> (crate::ops::test_support::Fixture, TestGitEnvGuard) {
         let _ = name;
         let mut f = fixture();
-        let mut env = EnvGuard::new();
-        isolate_git_env(&mut env, &f._dir.0);
-        env.remove("ORD_GIT");
+        let env = TestGitEnvGuard::new(&f._dir.0);
         init(&mut f);
         init_git(&f);
         (f, env)
@@ -1712,13 +1711,14 @@ mod tests {
     #[test]
     fn import_limit_stops_at_boundary_commits() {
         let _lock = lock_env();
-        let (mut f, mut env) = start_repo("limit");
+        let (mut f, _git_env) = start_repo("limit");
         commit_empty(&f, "base");
         super::super::colocate::colocate(&f.repo).unwrap();
         import_now(&mut f);
         for message in ["c1", "c2", "c3", "c4"] {
             commit_empty(&f, message);
         }
+        let mut env = EnvGuard::new();
         env.set(IMPORT_LIMIT_ENV, "2");
         import_now(&mut f);
 
@@ -1767,7 +1767,7 @@ mod tests {
 
     #[test]
     fn colocation_imports_a_tip_at_another_tips_parent() {
-        let _lock = lock_env();
+        let _lock = lock_env_read();
         let (mut f, _env) = start_repo("tip-at-parent");
         let root = root(&f);
         let parent = commit_empty(&f, "parent");
@@ -1792,7 +1792,7 @@ mod tests {
     #[test]
     fn changed_tips_are_imported_before_ancestors_use_the_limit() {
         let _lock = lock_env();
-        let (mut f, mut env) = start_repo("tips-before-ancestors");
+        let (mut f, _git_env) = start_repo("tips-before-ancestors");
         let root = root(&f);
         let base = commit_empty(&f, "base");
         super::super::colocate::colocate(&f.repo).unwrap();
@@ -1805,6 +1805,7 @@ mod tests {
         }
         git(&root, &["update-ref", "refs/heads/main", &main]);
         git(&root, &["update-ref", "refs/heads/topic", &topic]);
+        let mut env = EnvGuard::new();
         env.set(IMPORT_LIMIT_ENV, "3");
         import_now(&mut f);
 
@@ -1815,7 +1816,7 @@ mod tests {
 
     #[test]
     fn shallow_fetch_imports_up_to_the_declared_boundary() {
-        let _lock = lock_env();
+        let _lock = lock_env_read();
         let (mut f, _env) = start_repo("shallow");
         let root = root(&f);
         let source = root.join("source");
@@ -1860,7 +1861,7 @@ mod tests {
 
     #[test]
     fn missing_parent_outside_a_shallow_boundary_still_fails() {
-        let _lock = lock_env();
+        let _lock = lock_env_read();
         let (mut f, _env) = start_repo("missing-parent");
         let root = root(&f);
         commit_empty(&f, "base");
@@ -1893,7 +1894,7 @@ mod tests {
 
     #[test]
     fn replacement_refs_do_not_change_imported_commit_bodies() {
-        let _lock = lock_env();
+        let _lock = lock_env_read();
         let (mut f, _env) = start_repo("replace");
         let root = root(&f);
         fs::write(root.join(".gitattributes"), b"version.txt ident\n").unwrap();
@@ -1945,7 +1946,7 @@ mod tests {
 
     #[test]
     fn removed_required_filter_does_not_block_the_childs_import() {
-        let _lock = lock_env();
+        let _lock = lock_env_read();
         let (mut f, _env) = start_repo("obsolete-filter");
         let root = root(&f);
         fs::write(root.join(".gitattributes"), b"secret filter=reject\n").unwrap();
@@ -1976,7 +1977,7 @@ mod tests {
 
     #[test]
     fn head_move_keeps_foreign_only_directories_in_the_working_copy_tree() {
-        let _lock = lock_env();
+        let _lock = lock_env_read();
         let (mut f, _env) = start_repo("head-move-foreign-dir");
         let root = root(&f);
         commit_empty(&f, "base");
@@ -2034,7 +2035,7 @@ mod tests {
 
     #[test]
     fn pruned_displaced_tip_does_not_block_the_head_move_import() {
-        let _lock = lock_env();
+        let _lock = lock_env_read();
         let (mut f, _env) = start_repo("head-move-pruned-tip");
         let root = root(&f);
         fs::write(root.join("note.txt"), b"first\n").unwrap();
@@ -2065,7 +2066,7 @@ mod tests {
 
     #[test]
     fn conversion_modes_submodules_foreign_entries_and_sor_warning() {
-        let _lock = lock_env();
+        let _lock = lock_env_read();
         let (mut f, _env) = start_repo("conversion");
         let root = root(&f);
         let base = commit_empty(&f, "base");
@@ -2141,7 +2142,7 @@ mod tests {
 
     #[test]
     fn reused_directories_keep_the_parents_foreign_entries() {
-        let _lock = lock_env();
+        let _lock = lock_env_read();
         let (mut f, _env) = start_repo("foreign-reuse");
         let root = root(&f);
         let readme = text(&git_stdin(
@@ -2202,7 +2203,7 @@ mod tests {
 
     #[test]
     fn delegated_smudge_uses_the_imported_commits_attributes() {
-        let _lock = lock_env();
+        let _lock = lock_env_read();
         let (mut f, _env) = start_repo("smudge-attributes");
         let root = root(&f);
         fs::write(root.join("version.txt"), b"$Id$\n").unwrap();
@@ -2240,7 +2241,7 @@ mod tests {
 
     #[test]
     fn change_id_comes_from_the_working_copy_then_a_valid_header_wins() {
-        let _lock = lock_env();
+        let _lock = lock_env_read();
         let (mut f, _env) = start_repo("change-id");
         commit_empty(&f, "base");
         super::super::colocate::colocate(&f.repo).unwrap();
@@ -2275,7 +2276,7 @@ mod tests {
 
     #[test]
     fn wc_state_special_records_survive_only_entries_the_new_tree_shares() {
-        let _lock = lock_env();
+        let _lock = lock_env_read();
         let (mut f, _env) = start_repo("wc-state");
         let root = root(&f);
         fs::write(root.join("same"), b"same").unwrap();
@@ -2314,7 +2315,7 @@ mod tests {
 
     #[test]
     fn equal_observed_state_records_nothing_and_does_not_start_git() {
-        let _lock = lock_env();
+        let _lock = lock_env_read();
         let (mut f, mut env) = start_repo("no-process");
         commit_empty(&f, "base");
         super::super::colocate::colocate(&f.repo).unwrap();
@@ -2330,7 +2331,7 @@ mod tests {
             marker.display()
         );
         let fake = fake_git(&root(&f), "git-no-start", &unix, &windows);
-        env.set("ORD_GIT", &fake);
+        env.set_exe(&fake);
         import_now(&mut f);
         assert_eq!(f.idx.ops().len(), operations);
         assert!(
@@ -2340,7 +2341,7 @@ mod tests {
     }
     #[test]
     fn drift_parks_the_git_side_and_export_names_it() {
-        let _lock = lock_env();
+        let _lock = lock_env_read();
         let (mut f, _env) = start_repo("drift-parks");
         let root = root(&f);
         commit_empty(&f, "base");
@@ -2382,7 +2383,7 @@ mod tests {
 
     #[test]
     fn deleting_the_only_park_does_not_hide_drift_to_its_commit() {
-        let _lock = lock_env();
+        let _lock = lock_env_read();
         let (mut f, _env) = start_repo("deleted-park-drift");
         let root = root(&f);
         commit_empty(&f, "base");
@@ -2441,7 +2442,7 @@ mod tests {
 
     #[test]
     fn deleting_a_parked_ref_removes_only_its_branch() {
-        let _lock = lock_env();
+        let _lock = lock_env_read();
         let (mut f, _env) = start_repo("delete-parked");
         let root = root(&f);
         commit_empty(&f, "base");
@@ -2466,7 +2467,7 @@ mod tests {
 
     #[test]
     fn detached_head_drift_parks_a_commit_no_branch_reaches() {
-        let _lock = lock_env();
+        let _lock = lock_env_read();
         let (mut f, _env) = start_repo("head-drift");
         let root = root(&f);
         let base = commit_empty(&f, "base");

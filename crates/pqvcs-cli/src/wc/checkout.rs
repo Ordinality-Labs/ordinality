@@ -64,6 +64,16 @@ pub const RESCUE_DESCRIPTION: &[u8] = b"rescued by ord before checkout";
 /// denied or a sharing violation (Requirement 9.5).
 pub const BACKOFF_MS: [u64; 5] = [50, 100, 200, 400, 800];
 
+/// Waits between checkout retry attempts in production; unit tests skip the
+/// wall-clock delay while keeping the retry schedule and fault hooks intact.
+#[cfg(not(test))]
+fn wait_for_retry(ms: u64) {
+    std::thread::sleep(Duration::from_millis(ms));
+}
+
+#[cfg(test)]
+fn wait_for_retry(_ms: u64) {}
+
 /// Reasons this module records besides those in [`state::reason`] and
 /// [`Problem::reason`].
 pub mod reason {
@@ -2143,7 +2153,7 @@ impl<'a> Ctx<'a> {
                     if self.retry {
                         if let Some(&ms) = waits.next() {
                             fault::hit(Point::RetryWait(path.to_vec()))?;
-                            std::thread::sleep(Duration::from_millis(ms));
+                            wait_for_retry(ms);
                             retrying = true;
                             continue;
                         }
@@ -2196,7 +2206,7 @@ impl<'a> Ctx<'a> {
                     if self.retry {
                         if let Some(&ms) = waits.next() {
                             fault::hit(Point::RetryWait(path.to_vec()))?;
-                            std::thread::sleep(Duration::from_millis(ms));
+                            wait_for_retry(ms);
                             retrying = true;
                             continue;
                         }
@@ -2649,7 +2659,7 @@ impl<'a> Ctx<'a> {
                     if self.retry {
                         if let Some(&ms) = waits.next() {
                             fault::hit(Point::RetryWait(path.to_vec()))?;
-                            std::thread::sleep(Duration::from_millis(ms));
+                            wait_for_retry(ms);
                             retrying = true;
                             continue;
                         }
