@@ -93,6 +93,7 @@ pub mod log_bootstrap;
 pub mod logkeycert_v2;
 pub mod machine;
 pub mod manifest_subject_replay;
+pub mod marker_verifier;
 pub mod merge;
 pub mod merge_conflict;
 pub mod merge_record;
@@ -277,6 +278,11 @@ pub use machine::{BoundedEffects, Core, CoreEvent, CoreLimits, Effect, EffectOut
 pub use manifest_subject_replay::{
     replay_subject, ArtifactPromotionFacts, LandReplay, ReplayedSubject, SubjectReplayError,
     SubjectReplayErrorKind, SubjectReplayInput, SubjectSignatureFacts, ARTIFACTSUBJECT_TAG,
+};
+pub use marker_verifier::{
+    verify_marker_evidence, MarkerEvidence, MarkerExternalFacts, MarkerVerifierError,
+    MarkerVerifierErrorKind, MarkerVerifierInput, MarkerVerifierPins, OriginalCommitmentEvidence,
+    VerifiedMarkerEvidence, WitnessedPayload,
 };
 pub use merge::{
     merge3, merge_base_set, merge_mode_for_path, BaseSnapshot, MergeConflictReason,
