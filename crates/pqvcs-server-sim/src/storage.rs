@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pqvcs_server_core::{
     AdapterKind, BackendError, BackendErrorKind, FenceToken, FloorStorageFs, PublishMode,
-    PublishReceipt, SeamAdapter, StorageFailure, StorageFs, StoragePath,
+    PublishReceipt, SeamAdapter, StorageFailure, StorageFs, StorageObjectMetadata, StoragePath,
 };
 
 /// Storage operation selector used for deterministic fault injection.
@@ -12,6 +12,8 @@ use pqvcs_server_core::{
 pub enum SimStorageOperation {
     /// Random-access read.
     ReadAt,
+    /// Compare-and-publish metadata read.
+    Stat,
     /// Exclusive create.
     CreateExclusive,
     /// Atomic publish.
@@ -25,6 +27,8 @@ pub enum SimStorageOperation {
 pub struct SimStorageCounts {
     /// `read_at` calls that reached the simulator.
     pub read_at: u64,
+    /// `stat` calls that reached the simulator.
+    pub stat: u64,
     /// `create_exclusive` calls that reached the simulator.
     pub create_exclusive: u64,
     /// `publish` calls that reached the simulator.
@@ -145,6 +149,19 @@ impl StorageFs for SimStorageFs {
         };
         destination.copy_from_slice(source);
         Ok(count)
+    }
+
+    fn stat(&mut self, path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
+        self.fault(SimStorageOperation::Stat)?;
+        Self::increment(&mut self.counts.stat);
+        Self::check_file_path(path)?;
+        let Some(file) = self.files.get(path) else {
+            return Err(StorageFailure::NotFound);
+        };
+        Ok(StorageObjectMetadata {
+            generation: file.generation,
+            fence: file.fence,
+        })
     }
 
     fn create_exclusive(&mut self, path: &StoragePath, bytes: &[u8]) -> Result<(), StorageFailure> {

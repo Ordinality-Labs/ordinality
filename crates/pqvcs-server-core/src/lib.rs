@@ -111,6 +111,7 @@ pub mod redacted;
 pub mod redaction;
 pub mod release_manifest;
 pub mod repo_binding;
+pub mod request_auth;
 pub mod request_index;
 pub mod reserved;
 pub mod reserved_checkpoint;
@@ -283,6 +284,12 @@ pub use quota::{
     RetentionVerification, ScopedUsage, LEDGER_READ_CHUNK_BYTES, MAX_ENCODED_OBJECT_BYTES,
     MAX_LEDGER_EVENTS, MAX_LEDGER_EVENT_BYTES,
 };
+pub use request_auth::{
+    ChallengeBinding, IssuedChallenge, RequestAuth, RequestAuthError, RequestAuthInput,
+    RequestSignatureVerifier, SessionBinding, REQUEST_AUTH_INTERNAL_STATUS,
+    REQUEST_AUTH_TOKEN_PAYLOAD_MISMATCH_STATUS, REQUEST_AUTH_UNAUTHORIZED_STATUS,
+    REQUEST_AUTH_UNAVAILABLE_STATUS, SESSION_BINDING_LEN,
+};
 pub use request_index::{
     RequestIndex, RequestIndexLimits, RequestIndexOutcome, RequestIntent, RequestScope,
     RequestToken, StoredRequest, DEFAULT_REQUEST_INDEX_MAX_INTENT_BYTES,
@@ -323,8 +330,8 @@ pub use sign::{
 };
 pub use storage::{
     BoundedStorageFs, FenceToken, PublishMode, PublishReceipt, StorageBounds, StorageFs,
-    StoragePath, DEFAULT_MAX_OBJECT_BYTES, MAX_STORAGE_PATH_BYTES, MAX_STORAGE_SEGMENTS,
-    MAX_STORAGE_SEGMENT_BYTES,
+    StorageObjectMetadata, StoragePath, DEFAULT_MAX_OBJECT_BYTES, MAX_STORAGE_PATH_BYTES,
+    MAX_STORAGE_SEGMENTS, MAX_STORAGE_SEGMENT_BYTES,
 };
 pub use strict_cert_fixtures::{
     decode_certificate_fixture, decode_vector, primary_certificate_fixture,
