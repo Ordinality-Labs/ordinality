@@ -1,18 +1,22 @@
-//! Strict extraction of package pins from `Cargo.lock`.
+//! Strict extraction of package pins and resolved edges from `Cargo.lock`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::policy::PackageKey;
 use crate::qualification::QualificationRefusal;
 use crate::toml_input::{
-    bracket_delta, parse_integer, parse_string, strip_comment, unquote_key, TomlInputError,
+    bracket_delta, parse_integer, parse_string, parse_string_array, strip_comment, unquote_key,
+    TomlInputError,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LockedPackage {
     pub(crate) source: Option<String>,
     pub(crate) checksum: Option<String>,
+    pub(crate) dependencies: BTreeSet<PackageKey>,
 }
+
+type DependencySpecs = Vec<(usize, String)>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CargoLock {
@@ -37,6 +41,7 @@ struct PackageBuilder {
     checksum: Option<String>,
     checksum_seen: bool,
     dependencies_seen: bool,
+    dependency_specs: DependencySpecs,
 }
 
 impl PackageBuilder {
@@ -47,7 +52,7 @@ impl PackageBuilder {
         }
     }
 
-    fn finish(self) -> Result<(PackageKey, LockedPackage), QualificationRefusal> {
+    fn finish(self) -> Result<(PackageKey, LockedPackage, DependencySpecs), QualificationRefusal> {
         let line = self.line;
         let name = self
             .name
@@ -60,7 +65,9 @@ impl PackageBuilder {
             LockedPackage {
                 source: self.source,
                 checksum: self.checksum,
+                dependencies: BTreeSet::new(),
             },
+            self.dependency_specs,
         ))
     }
 }
@@ -68,51 +75,149 @@ impl PackageBuilder {
 fn finish_package(
     builder: &mut Option<PackageBuilder>,
     packages: &mut BTreeMap<PackageKey, LockedPackage>,
+    dependency_specs: &mut Vec<(PackageKey, DependencySpecs)>,
 ) -> Result<(), QualificationRefusal> {
     if let Some(builder) = builder.take() {
-        let line = builder.line;
-        let (key, package) = builder.finish()?;
+        let (key, package, specs) = builder.finish()?;
         if packages.insert(key.clone(), package).is_some() {
             return Err(QualificationRefusal::DuplicateLockedPackage {
                 name: key.0,
                 version: key.1,
             });
         }
-        if line == 0 {
-            return Err(malformed(line, "invalid package line"));
-        }
+        dependency_specs.push((key, specs));
     }
     Ok(())
 }
 
-/// Parses the lockfile package entries. Dependency arrays are only balanced,
-/// not interpreted: qualification pins whole packages, not lockfile edge text.
+fn dependency_entries(
+    fragment: &str,
+    line: usize,
+) -> Result<DependencySpecs, QualificationRefusal> {
+    Ok(parse_string_array(fragment, line)
+        .map_err(toml_error)?
+        .into_iter()
+        .map(|entry| (line, entry))
+        .collect())
+}
+
+fn split_dependency_spec(
+    spec: &str,
+    line: usize,
+) -> Result<(&str, Option<&str>, Option<&str>), QualificationRefusal> {
+    let mut body = spec.trim();
+    if body.is_empty() {
+        return Err(malformed(line, "empty dependency spec"));
+    }
+    let mut source = None;
+    if body.ends_with(')') {
+        if let Some((prefix, suffix)) = body.rsplit_once(" (") {
+            let candidate = suffix.strip_suffix(')').unwrap_or(suffix);
+            if !candidate.is_empty() && !candidate.contains(char::is_whitespace) {
+                source = Some(candidate);
+                body = prefix.trim();
+            }
+        }
+    }
+    let mut fields = body.split_ascii_whitespace();
+    let name = fields
+        .next()
+        .ok_or_else(|| malformed(line, "dependency spec is missing name"))?;
+    let version = fields.next();
+    if fields.next().is_some() {
+        return Err(malformed(line, "dependency spec has surplus fields"));
+    }
+    if name.is_empty() || version.is_some_and(str::is_empty) {
+        return Err(malformed(line, "dependency spec has an empty field"));
+    }
+    Ok((name, version, source))
+}
+
+fn resolve_dependency_spec(
+    packages: &BTreeMap<PackageKey, LockedPackage>,
+    line: usize,
+    spec: &str,
+) -> Result<PackageKey, QualificationRefusal> {
+    let (name, version, source) = split_dependency_spec(spec, line)?;
+    let key = if let Some(version) = version {
+        let key = (name.to_owned(), version.to_owned());
+        if !packages.contains_key(&key) {
+            return Err(malformed(line, "dependency spec names an unlocked package"));
+        }
+        key
+    } else {
+        let matches = packages
+            .keys()
+            .filter(|(locked_name, _)| locked_name == name)
+            .cloned()
+            .collect::<Vec<_>>();
+        if matches.len() != 1 {
+            return Err(malformed(
+                line,
+                "dependency spec is ambiguous or names an unlocked package",
+            ));
+        }
+        matches
+            .first()
+            .cloned()
+            .ok_or_else(|| malformed(line, "dependency spec resolution failed"))?
+    };
+    if let Some(expected_source) = source {
+        let actual_source = packages
+            .get(&key)
+            .and_then(|package| package.source.as_deref());
+        if actual_source != Some(expected_source) {
+            return Err(malformed(
+                line,
+                "dependency spec source does not match its package",
+            ));
+        }
+    }
+    Ok(key)
+}
+
+fn resolve_dependency_edges(
+    packages: &mut BTreeMap<PackageKey, LockedPackage>,
+    dependency_specs: Vec<(PackageKey, DependencySpecs)>,
+) -> Result<(), QualificationRefusal> {
+    let mut resolved = Vec::new();
+    for (package_key, specs) in dependency_specs {
+        let mut edges = BTreeSet::new();
+        for (line, spec) in specs {
+            let dependency = resolve_dependency_spec(packages, line, &spec)?;
+            if !edges.insert(dependency) {
+                return Err(malformed(line, "duplicate dependency edge"));
+            }
+        }
+        resolved.push((package_key, edges));
+    }
+    for (package_key, edges) in resolved {
+        let Some(package) = packages.get_mut(&package_key) else {
+            return Err(malformed(0, "internal dependency package missing"));
+        };
+        package.dependencies = edges;
+    }
+    Ok(())
+}
+
+/// Parses lockfile package pins and exact resolved dependency edges.
 pub(crate) fn parse_cargo_lock(input: &str) -> Result<CargoLock, QualificationRefusal> {
+    let lines = input.lines().enumerate().collect::<Vec<_>>();
     let mut lock_version = None;
     let mut packages = BTreeMap::new();
+    let mut all_dependency_specs = Vec::new();
     let mut builder: Option<PackageBuilder> = None;
-    let mut dependency_depth = 0_i32;
+    let mut index = 0_usize;
 
-    for (line_index, raw) in input.lines().enumerate() {
+    while let Some((line_index, raw)) = lines.get(index) {
         let line_number = line_index.saturating_add(1);
         let line = strip_comment(raw).trim();
+        index = index.saturating_add(1);
         if line.is_empty() {
             continue;
         }
-
-        if dependency_depth > 0 {
-            dependency_depth = dependency_depth.saturating_add(bracket_delta(line));
-            if dependency_depth > 0 {
-                continue;
-            }
-            if dependency_depth < 0 {
-                return Err(malformed(line_number, "unbalanced dependency array"));
-            }
-            continue;
-        }
-
         if line == "[[package]]" {
-            finish_package(&mut builder, &mut packages)?;
+            finish_package(&mut builder, &mut packages, &mut all_dependency_specs)?;
             builder = Some(PackageBuilder::new(line_number));
             continue;
         }
@@ -168,19 +273,38 @@ pub(crate) fn parse_cargo_lock(input: &str) -> Result<CargoLock, QualificationRe
                     return Err(malformed(line_number, "duplicate package dependencies"));
                 }
                 current.dependencies_seen = true;
-                let depth = bracket_delta(raw_value);
-                if depth < 0 || !raw_value.trim_start().starts_with('[') {
+                let mut fragment = raw_value.trim().to_owned();
+                let mut depth = bracket_delta(&fragment);
+                if depth < 0 || !fragment.starts_with('[') {
                     return Err(malformed(line_number, "malformed dependency array"));
                 }
-                dependency_depth = depth;
+                while depth > 0 {
+                    let Some((_, continuation_raw)) = lines.get(index) else {
+                        return Err(malformed(0, "unterminated dependency array"));
+                    };
+                    index = index.saturating_add(1);
+                    let continuation = strip_comment(continuation_raw).trim();
+                    if continuation.starts_with('[') && bracket_delta(continuation) == 0 {
+                        return Err(malformed(line_number, "unterminated dependency array"));
+                    }
+                    if !continuation.is_empty() {
+                        fragment.push(' ');
+                        fragment.push_str(continuation);
+                    }
+                    depth = depth.saturating_add(bracket_delta(continuation));
+                    if depth < 0 {
+                        return Err(malformed(line_number, "unbalanced dependency array"));
+                    }
+                }
+                current
+                    .dependency_specs
+                    .extend(dependency_entries(&fragment, line_number)?);
             }
             _ => return Err(malformed(line_number, "unknown lockfile package key")),
         }
     }
-    if dependency_depth != 0 {
-        return Err(malformed(0, "unterminated dependency array"));
-    }
-    finish_package(&mut builder, &mut packages)?;
+
+    finish_package(&mut builder, &mut packages, &mut all_dependency_specs)?;
     if lock_version != Some(4) {
         return Err(QualificationRefusal::LockfileVersion {
             actual: lock_version.unwrap_or(0),
@@ -189,6 +313,7 @@ pub(crate) fn parse_cargo_lock(input: &str) -> Result<CargoLock, QualificationRe
     if packages.is_empty() {
         return Err(malformed(0, "lockfile has no packages"));
     }
+    resolve_dependency_edges(&mut packages, all_dependency_specs)?;
     Ok(CargoLock { packages })
 }
 
@@ -197,14 +322,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_package_pins_and_skips_dependency_arrays() {
-        let input = "version = 4\n\n[[package]]\nname = \"hex\"\nversion = \"0.4.3\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"abc\"\ndependencies = [\n \"serde\",\n]\n";
+    fn parses_package_pins_edges_and_multiline_arrays() {
+        let input = "version = 4\n\n[[package]]\nname = \"root\"\nversion = \"0.1.0\"\ndependencies = [\n \"hex\",\n]\n\n[[package]]\nname = \"hex\"\nversion = \"0.4.3\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"abc\"\n";
         let parsed = parse_cargo_lock(input).unwrap();
-        let key = ("hex".to_owned(), "0.4.3".to_owned());
+        let root = ("root".to_owned(), "0.1.0".to_owned());
+        let hex = ("hex".to_owned(), "0.4.3".to_owned());
         assert_eq!(
-            parsed.packages.get(&key).unwrap().checksum.as_deref(),
+            parsed.packages.get(&hex).unwrap().checksum.as_deref(),
             Some("abc")
         );
+        assert!(parsed
+            .packages
+            .get(&root)
+            .unwrap()
+            .dependencies
+            .contains(&hex));
     }
 
     #[test]
@@ -215,5 +347,26 @@ mod tests {
             parse_cargo_lock(&input),
             Err(QualificationRefusal::DuplicateLockedPackage { .. })
         ));
+    }
+
+    #[test]
+    fn rejects_unknown_and_duplicate_dependency_edges() {
+        let unknown = "version = 4\n[[package]]\nname = \"a\"\nversion = \"1\"\ndependencies = [\"missing\"]\n";
+        assert!(parse_cargo_lock(unknown).is_err());
+        let duplicate = "version = 4\n[[package]]\nname = \"a\"\nversion = \"1\"\ndependencies = [\"b\", \"b\"]\n[[package]]\nname = \"b\"\nversion = \"1\"\n";
+        assert!(matches!(
+            parse_cargo_lock(duplicate),
+            Err(QualificationRefusal::MalformedLock { kind, .. })
+                if kind == "duplicate dependency edge"
+        ));
+    }
+
+    #[test]
+    fn resolves_versioned_dependency_specs() {
+        let input = "version = 4\n[[package]]\nname = \"a\"\nversion = \"1\"\ndependencies = [\"b 2.0\"]\n[[package]]\nname = \"b\"\nversion = \"1.0\"\n[[package]]\nname = \"b\"\nversion = \"2.0\"\n";
+        let parsed = parse_cargo_lock(input).unwrap();
+        let a = ("a".to_owned(), "1".to_owned());
+        let b2 = ("b".to_owned(), "2.0".to_owned());
+        assert!(parsed.packages.get(&a).unwrap().dependencies.contains(&b2));
     }
 }

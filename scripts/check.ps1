@@ -366,9 +366,9 @@ try {
             $metadata = cargo metadata @cargoWrapperArgs --locked --format-version 1 --all-features
             [IO.File]::WriteAllText($denyMetadata, ($metadata -join "`n"), (New-Object Text.UTF8Encoding $false))
         }
-        Step "cargo deny check" { cargo deny --metadata-path $denyMetadata --locked check }
+        Step "cargo deny check" { cargo deny --metadata-path $denyMetadata --locked --all-features check }
     } else {
-        Step "cargo deny check" { cargo deny --locked check }
+        Step "cargo deny check" { cargo deny --locked --all-features check }
     }
 
     Write-Host "All checks passed." -ForegroundColor Green

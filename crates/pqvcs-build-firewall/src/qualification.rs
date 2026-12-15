@@ -13,8 +13,8 @@ use crate::license::license_expression_is_approved;
 use crate::lockfile::{parse_cargo_lock, CargoLock, LockedPackage};
 use crate::metadata::{parse_metadata, Metadata, Node, Package};
 use crate::policy::{
-    is_sha256_hex, parse_approved_policy, parse_deny_license_allowlist, ApprovedPackage,
-    ApprovedPolicy, PackageKey, PackageKind,
+    is_sha256_hex, parse_approved_policy, parse_deny_license_allowlist, validate_advisory_denial,
+    ApprovedPackage, ApprovedPolicy, PackageKey, PackageKind,
 };
 use crate::FirewallError;
 
@@ -203,6 +203,30 @@ pub enum QualificationRefusal {
         lock: String,
         /// Metadata value.
         metadata: String,
+    },
+    /// Lock and metadata resolve different package dependency edges.
+    #[error("{name} {version} lock/metadata dependency edge mismatch: lock-only {lock_only:?}, metadata-only {metadata_only:?}")]
+    LockEdgeMismatch {
+        /// Package name.
+        name: String,
+        /// Package version.
+        version: String,
+        /// Edges present only in `Cargo.lock`.
+        lock_only: Vec<String>,
+        /// Edges present only in cargo metadata.
+        metadata_only: Vec<String>,
+    },
+    /// `deny.toml` does not enforce the required advisory-denial policy.
+    #[error("deny.toml line {line}: advisory field {field} is {actual}, required {expected}")]
+    AdvisoryDenial {
+        /// One-based line number, or zero for a missing section or key.
+        line: usize,
+        /// Advisory configuration field.
+        field: &'static str,
+        /// Actual value or missing marker.
+        actual: String,
+        /// Required value or constraint.
+        expected: &'static str,
     },
     /// No approved pin exists for this package name.
     #[error("package {name} {version} has no approved dependency pin")]
@@ -401,7 +425,10 @@ impl QualificationRefusal {
             Self::MissingLockPackage { .. } | Self::UnexpectedLockPackage { .. } => {
                 "ERR_LOCK_METADATA_MISMATCH"
             }
-            Self::LockMetadataMismatch { .. } => "ERR_LOCK_METADATA_MISMATCH",
+            Self::LockMetadataMismatch { .. } | Self::LockEdgeMismatch { .. } => {
+                "ERR_LOCK_METADATA_MISMATCH"
+            }
+            Self::AdvisoryDenial { .. } => "ERR_ADVISORY_DENIAL",
             Self::UnapprovedPackage { .. } | Self::UnapprovedVersion { .. } => "ERR_UNAPPROVED_PIN",
             Self::NonExactDependencyPin { .. } => "ERR_NON_EXACT_PIN",
             Self::NonRegistrySource { .. } | Self::ExternalPathOverride { .. } => {
@@ -505,6 +532,56 @@ fn validate_key_sets(
         }
     }
     Ok(resolved_keys)
+}
+
+fn format_package_keys(keys: &BTreeSet<PackageKey>) -> Vec<String> {
+    keys.iter()
+        .map(|(name, version)| format!("{name} {version}"))
+        .collect()
+}
+
+fn validate_lock_edges(
+    candidates: &[Candidate<'_>],
+    lock: &CargoLock,
+    metadata: &Metadata,
+) -> Result<(), QualificationRefusal> {
+    for candidate in candidates {
+        let locked = lock_entry(lock, &candidate.key)?;
+        let mut metadata_edges = BTreeSet::new();
+        for edge in &candidate.node.deps {
+            if !metadata.nodes.contains_key(&edge.pkg) {
+                return Err(QualificationRefusal::MetadataShape {
+                    path: format!("resolve node dependency {}", edge.pkg),
+                    expected: "a resolve node with the same id",
+                });
+            }
+            let dependency = metadata.packages.get(&edge.pkg).ok_or_else(|| {
+                QualificationRefusal::MetadataShape {
+                    path: format!("resolve node dependency {}", edge.pkg),
+                    expected: "a package with the same id",
+                }
+            })?;
+            metadata_edges.insert((dependency.name.clone(), dependency.version.clone()));
+        }
+        if locked.dependencies != metadata_edges {
+            let lock_only = locked
+                .dependencies
+                .difference(&metadata_edges)
+                .cloned()
+                .collect();
+            let metadata_only = metadata_edges
+                .difference(&locked.dependencies)
+                .cloned()
+                .collect();
+            return Err(QualificationRefusal::LockEdgeMismatch {
+                name: candidate.key.0.clone(),
+                version: candidate.key.1.clone(),
+                lock_only: format_package_keys(&lock_only),
+                metadata_only: format_package_keys(&metadata_only),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn validate_exact_dependency_pins(metadata: &Metadata) -> Result<(), QualificationRefusal> {
@@ -809,10 +886,12 @@ pub fn qualify_locked_graph(
 ) -> Result<QualificationReport, QualificationRefusal> {
     let policy = parse_approved_policy(approved_policy_toml)?;
     validate_license_alignment(&policy, cargo_deny_toml)?;
+    validate_advisory_denial(cargo_deny_toml)?;
     let lock = parse_cargo_lock(cargo_lock_toml)?;
     let metadata = parse_metadata(cargo_metadata_json).map_err(metadata_error)?;
     let candidates = candidates(&metadata)?;
     let resolved_keys = validate_key_sets(&candidates, &lock)?;
+    validate_lock_edges(&candidates, &lock, &metadata)?;
     validate_exact_dependency_pins(&metadata)?;
     validate_sources(&candidates, &lock, &policy)?;
     validate_crypto_exclusivity(&candidates, &policy)?;

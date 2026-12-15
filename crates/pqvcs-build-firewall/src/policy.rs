@@ -436,6 +436,423 @@ pub(crate) fn parse_approved_policy(input: &str) -> Result<ApprovedPolicy, Quali
     })
 }
 
+type DenyAssignments = Vec<(usize, String, String)>;
+
+// This scanner intentionally supports only flat advisory and graph tables.
+// Refuse alternative TOML spellings of their subtrees before scanning values.
+fn reject_deny_subtables(input: &str) -> Result<(), QualificationRefusal> {
+    for (index, raw) in input.lines().enumerate() {
+        let text = strip_comment(raw).trim();
+        if !text.starts_with('[') {
+            continue;
+        }
+        let header = text.trim_matches(|ch| ch == '[' || ch == ']');
+        if header.contains(['"', '\'']) {
+            return Err(QualificationRefusal::MalformedDenyToml {
+                line: index.saturating_add(1),
+                kind: "quoted TOML sections are not supported",
+            });
+        }
+        let parts = header.split('.').map(unquote_key).collect::<Vec<_>>();
+        if (parts.len() > 1 || text.starts_with("[["))
+            && parts
+                .first()
+                .is_some_and(|part| part == "advisories" || part == "graph")
+        {
+            return Err(QualificationRefusal::MalformedDenyToml {
+                line: index.saturating_add(1),
+                kind: "advisory and graph child tables are not supported",
+            });
+        }
+    }
+    Ok(())
+}
+
+fn advisory_entries(input: &str) -> Result<(bool, DenyAssignments), QualificationRefusal> {
+    let lines = input.lines().enumerate().collect::<Vec<_>>();
+    let mut seen = false;
+    let mut active = false;
+    let mut entries = Vec::new();
+    let mut index = 0_usize;
+    while let Some((line_index, raw)) = lines.get(index) {
+        let line = line_index.saturating_add(1);
+        let text = strip_comment(raw).trim();
+        index = index.saturating_add(1);
+        if text.is_empty() {
+            continue;
+        }
+        if text.starts_with('[') {
+            active = text == "[advisories]";
+            if active {
+                if seen {
+                    return Err(QualificationRefusal::MalformedDenyToml {
+                        line,
+                        kind: "duplicate advisories section",
+                    });
+                }
+                seen = true;
+            }
+            continue;
+        }
+        if !active {
+            continue;
+        }
+        let Some((raw_key, raw_value)) = text.split_once('=') else {
+            return Err(QualificationRefusal::MalformedDenyToml {
+                line,
+                kind: "expected key = value",
+            });
+        };
+        let mut value = raw_value.trim().to_owned();
+        let mut depth = bracket_delta(&value);
+        while depth > 0 {
+            let Some((_, continuation_raw)) = lines.get(index) else {
+                return Err(QualificationRefusal::MalformedDenyToml {
+                    line,
+                    kind: "unterminated array value",
+                });
+            };
+            index = index.saturating_add(1);
+            let continuation = strip_comment(continuation_raw).trim();
+            if continuation.starts_with('[') && bracket_delta(continuation) == 0 {
+                return Err(QualificationRefusal::MalformedDenyToml {
+                    line,
+                    kind: "unterminated array value",
+                });
+            }
+            if !continuation.is_empty() {
+                value.push(' ');
+                value.push_str(continuation);
+            }
+            depth = depth.saturating_add(bracket_delta(continuation));
+            if depth < 0 {
+                return Err(QualificationRefusal::MalformedDenyToml {
+                    line,
+                    kind: "unbalanced array value",
+                });
+            }
+        }
+        entries.push((line, unquote_key(raw_key), value));
+    }
+    Ok((seen, entries))
+}
+
+fn advisory_refusal(
+    line: usize,
+    field: &'static str,
+    actual: impl Into<String>,
+    expected: &'static str,
+) -> QualificationRefusal {
+    QualificationRefusal::AdvisoryDenial {
+        line,
+        field,
+        actual: actual.into(),
+        expected,
+    }
+}
+
+fn advisory_string(value: &str, line: usize) -> Result<String, QualificationRefusal> {
+    parse_string(value, line).map_err(|error| QualificationRefusal::MalformedDenyToml {
+        line: error.line,
+        kind: error.kind,
+    })
+}
+
+// Match cargo-deny 0.22.3's ordered fractional duration units and conversion
+// factors. Also require a time unit after T, so incomplete inputs fail here.
+fn advisory_duration(value: &str) -> Option<std::time::Duration> {
+    let body = value.strip_prefix('P')?;
+    let mut in_time = false;
+    let mut rest = body;
+    let mut total = 0.0_f64;
+    let mut last_unit = 0_u8;
+    let mut supplied_units = 0_u8;
+    let mut needs_time_unit = false;
+    while !rest.is_empty() {
+        let unit_index = rest.find(|ch: char| ch.is_ascii_uppercase())?;
+        let unit = rest.as_bytes().get(unit_index).copied()? as char;
+        if unit == 'T' {
+            if in_time || unit_index != 0 || last_unit >= 4 {
+                return None;
+            }
+            in_time = true;
+            needs_time_unit = true;
+            last_unit = 4;
+            rest = rest.get(1..)?;
+            continue;
+        }
+        let (order, seconds) = match (unit, in_time) {
+            ('Y', false) => (1, 365.0 * 86400.0),
+            ('M', false) => (2, 30.43 * 86400.0),
+            ('D', false) => (3, 86400.0),
+            ('W', false) => (8, 7.0 * 86400.0),
+            ('H', true) => (5, 3600.0),
+            ('M', true) => (6, 60.0),
+            ('S', true) => (7, 1.0),
+            ('W', true) => (8, 7.0 * 86400.0),
+            _ => return None,
+        };
+        if unit_index == 0 || order <= last_unit {
+            return None;
+        }
+        let number = rest.get(..unit_index)?;
+        if !number.chars().all(|ch| ch.is_ascii_digit() || ch == '.') {
+            return None;
+        }
+        let amount = number.parse::<f64>().ok()?;
+        if !amount.is_finite() || amount < 0.0 {
+            return None;
+        }
+        total += amount * seconds;
+        last_unit = order;
+        supplied_units = supplied_units.saturating_add(1);
+        needs_time_unit = false;
+        rest = rest.get(unit_index.saturating_add(1)..)?;
+    }
+    if supplied_units == 0 || needs_time_unit {
+        return None;
+    }
+    std::time::Duration::try_from_secs_f64(total).ok()
+}
+
+fn validate_deny_graph(input: &str) -> Result<(), QualificationRefusal> {
+    let mut seen = false;
+    let mut all_features = None;
+    let mut active = false;
+    let mut at_root = true;
+    for (index, raw) in input.lines().enumerate() {
+        let line = index.saturating_add(1);
+        let text = strip_comment(raw).trim();
+        if text.is_empty() {
+            continue;
+        }
+        if text.starts_with('[') {
+            at_root = false;
+            active = text == "[graph]";
+            if active {
+                if seen {
+                    return Err(QualificationRefusal::MalformedDenyToml {
+                        line,
+                        kind: "duplicate graph section",
+                    });
+                }
+                seen = true;
+            }
+            continue;
+        }
+        if !active {
+            if at_root {
+                // No root assignments are needed by this policy. Reject them,
+                // including deprecated graph overrides and dotted TOML keys.
+                return Err(QualificationRefusal::MalformedDenyToml {
+                    line,
+                    kind: "root deny.toml assignments are not supported",
+                });
+            }
+            continue;
+        }
+        let Some((key, value)) = text.split_once('=') else {
+            return Err(QualificationRefusal::MalformedDenyToml {
+                line,
+                kind: "expected key = value",
+            });
+        };
+        if unquote_key(key) != "all-features" || all_features.is_some() {
+            return Err(QualificationRefusal::MalformedDenyToml {
+                line,
+                kind: "graph filters are not supported",
+            });
+        }
+        all_features = Some(value.trim());
+        if value.trim() != "true" {
+            return Err(advisory_refusal(
+                line,
+                "graph.all-features",
+                value.trim(),
+                "true",
+            ));
+        }
+    }
+    if !seen || all_features.is_none() {
+        return Err(advisory_refusal(
+            0,
+            "graph.all-features",
+            "<missing>",
+            "true",
+        ));
+    }
+    Ok(())
+}
+
+/// Validates the `[advisories]` denial surface in `deny.toml`. The actual
+/// advisory database is evaluated by cargo-deny in the check entry point; this
+/// gate refuses configuration that would weaken or bypass that evaluation.
+pub(crate) fn validate_advisory_denial(input: &str) -> Result<(), QualificationRefusal> {
+    const RUSTSEC_DB: &str = "https://github.com/RustSec/advisory-db";
+    reject_deny_subtables(input)?;
+    validate_deny_graph(input)?;
+    let (seen, entries) = advisory_entries(input)?;
+    if !seen {
+        return Err(advisory_refusal(
+            0,
+            "[advisories]",
+            "<missing>",
+            "an exact advisory-denial section",
+        ));
+    }
+    let mut by_key = BTreeMap::new();
+    for (line, key, value) in entries {
+        if by_key.insert(key.clone(), (line, value)).is_some() {
+            return Err(QualificationRefusal::MalformedDenyToml {
+                line,
+                kind: "duplicate advisories key",
+            });
+        }
+    }
+    for key in ["version", "yanked", "unmaintained", "unsound"] {
+        if !by_key.contains_key(key) {
+            let expected = match key {
+                "version" => "2",
+                "yanked" => "deny",
+                _ => "all",
+            };
+            return Err(advisory_refusal(0, key, "<missing>", expected));
+        }
+    }
+    for (key, (line, value)) in &by_key {
+        let line = *line;
+        const KEYS: &[&str] = &[
+            "version",
+            "yanked",
+            "unmaintained",
+            "unsound",
+            "db-urls",
+            "db-path",
+            "maximum-db-staleness",
+            "patched",
+            "unused-ignored-advisory",
+            "disable-yank-checking",
+            "ignore",
+            "ignore-expiry",
+            "vulnerability",
+            "notice",
+            "severity-threshold",
+            "git-fetch-with-cli",
+        ];
+        let field = KEYS.iter().copied().find(|field| *field == key).ok_or(
+            QualificationRefusal::MalformedDenyToml {
+                line,
+                kind: "unknown advisories key",
+            },
+        )?;
+        match key.as_str() {
+            "version" => {
+                let actual = parse_integer(value, line).map_err(|error| {
+                    QualificationRefusal::MalformedDenyToml {
+                        line: error.line,
+                        kind: error.kind,
+                    }
+                })?;
+                if actual != 2 {
+                    return Err(advisory_refusal(line, "version", actual.to_string(), "2"));
+                }
+            }
+            "yanked" => {
+                let actual = advisory_string(value, line)?;
+                if actual != "deny" {
+                    return Err(advisory_refusal(line, "yanked", actual, "deny"));
+                }
+            }
+            "unmaintained" | "unsound" => {
+                let actual = advisory_string(value, line)?;
+                if actual != "all" {
+                    return Err(advisory_refusal(line, field, actual, "all"));
+                }
+            }
+            "db-urls" => {
+                let urls = parse_string_array(value, line).map_err(|error| {
+                    QualificationRefusal::MalformedDenyToml {
+                        line: error.line,
+                        kind: error.kind,
+                    }
+                })?;
+                if urls.len() != 1 || urls.first().map(String::as_str) != Some(RUSTSEC_DB) {
+                    return Err(advisory_refusal(
+                        line,
+                        "db-urls",
+                        format!("{urls:?}"),
+                        "exactly the RustSec advisory database",
+                    ));
+                }
+            }
+            "db-path" => {
+                advisory_string(value, line)?;
+            }
+            "maximum-db-staleness" => {
+                let actual = advisory_string(value, line)?;
+                let duration =
+                    advisory_duration(&actual).ok_or(QualificationRefusal::MalformedDenyToml {
+                        line,
+                        kind: "maximum-db-staleness is not a supported duration",
+                    })?;
+                if duration > std::time::Duration::from_secs(90 * 24 * 60 * 60) {
+                    return Err(advisory_refusal(line, field, actual, "no more than P90D"));
+                }
+            }
+            "patched" | "unused-ignored-advisory" => {
+                let actual = advisory_string(value, line)?;
+                if actual == "allow" {
+                    return Err(advisory_refusal(line, field, actual, "warn or deny"));
+                }
+            }
+            "disable-yank-checking" => {
+                if value.trim() != "false" {
+                    return Err(advisory_refusal(
+                        line,
+                        "disable-yank-checking",
+                        value.clone(),
+                        "false",
+                    ));
+                }
+            }
+            "ignore" => {
+                let inner = value
+                    .trim()
+                    .strip_prefix('[')
+                    .and_then(|text| text.strip_suffix(']'))
+                    .ok_or(QualificationRefusal::MalformedDenyToml {
+                        line,
+                        kind: "ignore is not an array",
+                    })?;
+                if !inner.trim().is_empty() {
+                    return Err(advisory_refusal(
+                        line,
+                        "ignore",
+                        "at least one exception",
+                        "an empty or absent ignore list",
+                    ));
+                }
+            }
+            "ignore-expiry" | "vulnerability" | "notice" | "severity-threshold"
+            | "git-fetch-with-cli" => {
+                return Err(advisory_refusal(
+                    line,
+                    field,
+                    value.clone(),
+                    "no advisory exception or deprecated weakening knob",
+                ));
+            }
+            _ => {
+                return Err(QualificationRefusal::MalformedDenyToml {
+                    line,
+                    kind: "unknown advisories key",
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 fn deny_malformed(line: usize, kind: &'static str) -> QualificationRefusal {
     QualificationRefusal::MalformedDenyToml { line, kind }
 }

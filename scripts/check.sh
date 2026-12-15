@@ -137,6 +137,6 @@ else
 fi
 [[ -n "$compile_only" ]] && exit 0
 step "experiment-2 harness self-test" bash scripts/experiment-2/selftest.sh
-step "cargo deny check" cargo deny --locked check
+step "cargo deny check" cargo deny --locked --all-features check
 
 printf '\033[32mAll checks passed.\033[0m\n'

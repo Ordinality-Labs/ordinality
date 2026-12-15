@@ -165,9 +165,17 @@ fn metadata(packages: &[TestPackage]) -> String {
     let nodes_json = packages
         .iter()
         .map(|package| {
+            let deps = if package.name == "pqvcs-root" {
+                format!(
+                    "[{{\"name\":\"hex\",\"pkg\":\"{REGISTRY}#hex@0.4.3\",\"dep_kinds\":[{{\"kind\":null,\"target\":null}}]}}]"
+                )
+            } else {
+                "[]".to_owned()
+            };
             format!(
-                "{{\"id\":\"{}\",\"deps\":[],\"features\":{}}}",
+                "{{\"id\":\"{}\",\"deps\":{},\"features\":{}}}",
                 package_id(package),
+                deps,
                 feature_array(&package.features)
             )
         })
@@ -190,6 +198,9 @@ fn lockfile(packages: &[TestPackage]) -> String {
             if let Some(checksum) = &package.checksum {
                 out.push_str(&format!("checksum = \"{checksum}\"\n"));
             }
+        }
+        if package.name == "pqvcs-root" {
+            out.push_str("dependencies = [\n \"hex\",\n]\n");
         }
     }
     out
@@ -231,7 +242,7 @@ fn approved_policy() -> String {
 }
 
 fn deny_toml() -> String {
-    "[licenses]\nallow = [\"Apache-2.0\", \"MIT\"]\n".to_owned()
+    "[advisories]\nversion = 2\nyanked = \"deny\"\nunmaintained = \"all\"\nunsound = \"all\"\n\n[licenses]\nallow = [\"Apache-2.0\", \"MIT\"]\n\n[graph]\nall-features = true\n".to_owned()
 }
 
 fn inputs() -> Inputs {
@@ -516,6 +527,275 @@ fn at_c20_mutant_secondary_crypto_is_refused() {
             package: "sha2".to_owned(),
             version: "0.10.9".to_owned(),
         }
+    );
+}
+
+#[test]
+fn at_c20_mutant_missing_lock_edge_is_refused() {
+    let mut inputs = inputs();
+    inputs.lock = inputs.lock.replace(" \"hex\",\n", "");
+    assert_eq!(
+        refusal(&inputs),
+        QualificationRefusal::LockEdgeMismatch {
+            name: "pqvcs-root".to_owned(),
+            version: "0.1.0".to_owned(),
+            lock_only: Vec::new(),
+            metadata_only: vec!["hex 0.4.3".to_owned()],
+        }
+    );
+}
+
+#[test]
+fn at_c20_mutant_substituted_lock_edge_is_refused() {
+    let mut inputs = inputs();
+    inputs.lock = inputs.lock.replace(" \"hex\",\n", " \"aws-lc-rs\",\n");
+    assert_eq!(
+        refusal(&inputs),
+        QualificationRefusal::LockEdgeMismatch {
+            name: "pqvcs-root".to_owned(),
+            version: "0.1.0".to_owned(),
+            lock_only: vec!["aws-lc-rs 1.19.0".to_owned()],
+            metadata_only: vec!["hex 0.4.3".to_owned()],
+        }
+    );
+}
+
+#[test]
+fn at_c20_mutant_edge_without_resolve_node_is_refused() {
+    let mut inputs = inputs();
+    let original_id = format!("{REGISTRY}#hex@0.4.3");
+    let shadow_id = "git+https://example.invalid/hex#hex@0.4.3";
+    let shadow = metadata_package(&base_packages().pop().expect("hex fixture"))
+        .replace(&original_id, shadow_id)
+        .replace(
+            &format!("\"source\":\"{REGISTRY}\""),
+            "\"source\":\"git+https://example.invalid/hex\"",
+        );
+    inputs.metadata =
+        inputs
+            .metadata
+            .replacen("\"packages\":[", &format!("\"packages\":[{shadow},"), 1);
+    inputs.metadata = inputs.metadata.replace(
+        &format!("\"pkg\":\"{original_id}\""),
+        &format!("\"pkg\":\"{shadow_id}\""),
+    );
+    assert!(matches!(
+        refusal(&inputs),
+        QualificationRefusal::MetadataShape { expected, .. }
+            if expected == "a resolve node with the same id"
+    ));
+}
+
+#[test]
+fn at_c20_mutant_yanked_advisories_must_be_denied() {
+    let mut inputs = inputs();
+    inputs.deny = inputs
+        .deny
+        .replace("yanked = \"deny\"", "yanked = \"warn\"");
+    assert_eq!(
+        refusal(&inputs),
+        QualificationRefusal::AdvisoryDenial {
+            line: 3,
+            field: "yanked",
+            actual: "warn".to_owned(),
+            expected: "deny",
+        }
+    );
+    assert_eq!(refusal(&inputs).code(), "ERR_ADVISORY_DENIAL");
+}
+
+#[test]
+fn at_c20_mutant_advisory_scopes_must_cover_all_crates() {
+    for (key, line) in [("unmaintained", 4_usize), ("unsound", 5_usize)] {
+        let mut inputs = inputs();
+        inputs.deny = inputs.deny.replace(
+            &format!("{key} = \"all\""),
+            &format!("{key} = \"workspace\""),
+        );
+        assert_eq!(
+            refusal(&inputs),
+            QualificationRefusal::AdvisoryDenial {
+                line,
+                field: key,
+                actual: "workspace".to_owned(),
+                expected: "all",
+            }
+        );
+    }
+}
+
+#[test]
+fn at_c20_mutant_ignored_advisory_is_refused() {
+    let mut inputs = inputs();
+    inputs.deny = inputs.deny.replace(
+        "unsound = \"all\"\n",
+        "unsound = \"all\"\nignore = [\"RUSTSEC-0000-0000\"]\n",
+    );
+    assert_eq!(
+        refusal(&inputs),
+        QualificationRefusal::AdvisoryDenial {
+            line: 6,
+            field: "ignore",
+            actual: "at least one exception".to_owned(),
+            expected: "an empty or absent ignore list",
+        }
+    );
+}
+
+#[test]
+fn at_c20_mutant_advisory_ignore_child_tables_are_refused() {
+    for exception in [
+        "[[advisories.ignore]]\nadvisory = \"RUSTSEC-0000-0000\"\n",
+        "[[advisories.ignore]]\nname = \"hex\"\nversion = \"0.4.3\"\n",
+        "[[ advisories . ignore ]]\nadvisory = \"RUSTSEC-0000-0000\"\n",
+        "[[\"advisories\".ignore]]\nadvisory = \"RUSTSEC-0000-0000\"\n",
+        "[advisories.ignore]\nRUSTSEC-0000-0000 = []\n",
+    ] {
+        let mut inputs = inputs();
+        inputs.deny.push_str(exception);
+        assert!(
+            matches!(
+                refusal(&inputs),
+                QualificationRefusal::MalformedDenyToml { .. }
+            ),
+            "{exception}"
+        );
+    }
+}
+
+#[test]
+fn at_c20_mutant_graph_narrowing_is_refused() {
+    for setting in [
+        "all-features = false",
+        "exclude = [\"hex\"]",
+        "targets = [\"x86_64-unknown-linux-gnu\"]",
+        "features = [\"default\"]",
+        "no-default-features = true",
+        "exclude-dev = true",
+        "exclude-unpublished = true",
+    ] {
+        let mut inputs = inputs();
+        inputs.deny.push_str(&format!("{setting}\n"));
+        assert!(
+            matches!(
+                refusal(&inputs),
+                QualificationRefusal::MalformedDenyToml { .. }
+            ),
+            "{setting}"
+        );
+    }
+    let mut disabled = inputs();
+    disabled.deny = disabled
+        .deny
+        .replace("all-features = true", "all-features = false");
+    assert!(
+        matches!(refusal(&disabled), QualificationRefusal::AdvisoryDenial { field, .. }
+        if field == "graph.all-features")
+    );
+    for prefix in ["exclude = [\"hex\"]\n", "graph.exclude = [\"hex\"]\n"] {
+        let mut inputs = inputs();
+        inputs.deny.insert_str(0, prefix);
+        assert!(matches!(
+            refusal(&inputs),
+            QualificationRefusal::MalformedDenyToml { .. }
+        ));
+    }
+    let mut inputs = inputs();
+    inputs
+        .deny
+        .push_str("[[graph.targets]]\ntriple = \"x86_64-unknown-linux-gnu\"\n");
+    assert!(matches!(
+        refusal(&inputs),
+        QualificationRefusal::MalformedDenyToml { .. }
+    ));
+}
+
+#[test]
+fn at_c20_mutant_disabled_yank_checking_is_refused() {
+    let mut inputs = inputs();
+    inputs.deny = inputs.deny.replace(
+        "unsound = \"all\"\n",
+        "unsound = \"all\"\ndisable-yank-checking = true\n",
+    );
+    assert_eq!(
+        refusal(&inputs),
+        QualificationRefusal::AdvisoryDenial {
+            line: 6,
+            field: "disable-yank-checking",
+            actual: "true".to_owned(),
+            expected: "false",
+        }
+    );
+}
+
+#[test]
+fn at_c20_mutant_non_rustsec_advisory_database_is_refused() {
+    let mut inputs = inputs();
+    inputs.deny = inputs.deny.replace(
+        "unsound = \"all\"\n",
+        "unsound = \"all\"\ndb-urls = [\"https://example.invalid/advisories\"]\n",
+    );
+    assert_eq!(
+        refusal(&inputs),
+        QualificationRefusal::AdvisoryDenial {
+            line: 6,
+            field: "db-urls",
+            actual: "[\"https://example.invalid/advisories\"]".to_owned(),
+            expected: "exactly the RustSec advisory database",
+        }
+    );
+}
+
+#[test]
+fn at_c20_mutant_stale_advisory_database_window_is_refused() {
+    let mut inputs = inputs();
+    inputs.deny = inputs.deny.replace(
+        "unsound = \"all\"
+",
+        "unsound = \"all\"
+maximum-db-staleness = \"P180D\"
+",
+    );
+    assert_eq!(
+        refusal(&inputs),
+        QualificationRefusal::AdvisoryDenial {
+            line: 6,
+            field: "maximum-db-staleness",
+            actual: "P180D".to_owned(),
+            expected: "no more than P90D",
+        }
+    );
+}
+
+#[test]
+fn at_c20_advisory_duration_matches_cargo_deny_grammar() {
+    for (value, accepted) in [
+        ("P90D", true),
+        ("PT1.5H", true),
+        ("P1.5D", true),
+        ("P90.000001D", false),
+        ("P90DT0.1S", false),
+        ("P1DT", false),
+    ] {
+        let mut inputs = inputs();
+        inputs.deny = inputs.deny.replace(
+            "unsound = \"all\"",
+            &format!("unsound = \"all\"\nmaximum-db-staleness = \"{value}\""),
+        );
+        let result =
+            qualify_locked_graph(&inputs.lock, &inputs.metadata, &inputs.policy, &inputs.deny);
+        assert_eq!(result.is_ok(), accepted, "duration {value}");
+    }
+}
+
+#[test]
+fn at_c20_empty_advisory_ignore_list_remains_admissible() {
+    let mut inputs = inputs();
+    inputs.deny = inputs
+        .deny
+        .replace("unsound = \"all\"\n", "unsound = \"all\"\nignore = []\n");
+    assert!(
+        qualify_locked_graph(&inputs.lock, &inputs.metadata, &inputs.policy, &inputs.deny).is_ok()
     );
 }
 
