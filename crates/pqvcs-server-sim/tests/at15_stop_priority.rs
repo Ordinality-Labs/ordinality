@@ -12,8 +12,8 @@ use pqvcs_server_core::{
     FloorOperatorPin, FloorQuorum, FloorReadResponse, FloorRecoveryInput, FloorStatement,
     FloorStorageFs, LineageStatus, LineageStops, OrdinaryInstallFence, Profile, ProfileSet,
     PublishMode, PublishReceipt, Signed, StopIntakeStatus, StopLineage, StopPriorityError,
-    StopPriorityIntake, StopPriorityRequest, StorageFailure, StorageFs, StoragePath, FLOOR_CONTEXT,
-    FLOOR_READ_CONTEXT,
+    StopPriorityIntake, StopPriorityRequest, StorageFailure, StorageFs, StorageObjectMetadata,
+    StoragePath, FLOOR_CONTEXT, FLOOR_READ_CONTEXT,
 };
 use pqvcs_server_sim::{SimFs, SimStorageFs, SimStorageOperation};
 
@@ -64,6 +64,10 @@ impl StorageFs for SharedStorage {
 
     fn sync_dir(&mut self, path: &StoragePath) -> Result<(), StorageFailure> {
         self.inner.borrow_mut().sync_dir(path)
+    }
+
+    fn stat(&mut self, path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
+        self.inner.borrow_mut().stat(path)
     }
 }
 

@@ -653,6 +653,14 @@ fn positive_verifies_publisher_distinct_operators_time_and_freshness() {
     let notes = Fixture::note_verifier();
     let input = fixture.input(&capsule, &notes, Some(fixture.freshness.clone()));
     let verified = verify_note_time(&input).unwrap();
+    let binding_preimage = crate::capsule::stage_binding_preimage(&capsule).unwrap();
+    assert_eq!(
+        verified.capsule_binding,
+        TypedId {
+            alg: HashAlg::Sha384,
+            digest: sha384(&binding_preimage),
+        }
+    );
     assert_eq!(verified.roster, fixture.roster);
     assert_eq!(
         verified.witness_quorum,

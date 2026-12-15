@@ -28,6 +28,7 @@
 //! shortcut: the whole bundle is one in-memory slice capped at 256 MiB; the
 //! streaming reader over a local spool (rule W7) is the storage task's job.
 
+use crate::rec_codec::{put_b, put_n, put_u64, RecordError, RecordErrorKind};
 use crate::wire::{Reader, WireError, WireErrorKind};
 
 /// Exact tag including its NUL (17 bytes).
@@ -103,6 +104,36 @@ impl<'a> Capsule<'a> {
     pub fn section(&self, kind: u64) -> Option<&Section<'a>> {
         self.sections.iter().find(|s| s.kind == kind)
     }
+}
+
+const STAGE_BINDING_TAG: &[u8] = b"pqvcs/capsule-stage-binding/v1\0";
+const STAGE_BINDING_SECTIONS: [u64; 3] = [3, 4, 8];
+
+/// Canonical preimage binding the manifest to the exact source-section bytes
+/// consumed by the native-head, note/time and strict-head verification stages.
+///
+/// The capsule decoder guarantees sections 1 through 12; the error return is
+/// for manually constructed values that violate that invariant.  This is not a
+/// wire format: it is a domain-separated digest input shared by the sans-I/O
+/// stage verifiers so evidence verified for one capsule cannot be paired with
+/// another capsule's section 11.
+pub(crate) fn stage_binding_preimage(capsule: &Capsule<'_>) -> Result<Vec<u8>, RecordError> {
+    let mut out = Vec::new();
+    out.extend_from_slice(STAGE_BINDING_TAG);
+    put_u64(&mut out, KIND_PROVENANCE_RECEIPT);
+    put_b(&mut out, capsule.manifest_bytes)?;
+    put_b(&mut out, &capsule.manifest_hash)?;
+    for kind in STAGE_BINDING_SECTIONS {
+        let section = capsule
+            .section(kind)
+            .ok_or(RecordError::new(RecordErrorKind::InvalidValue, 0))?;
+        put_u64(&mut out, kind);
+        put_n(&mut out, section.items.len())?;
+        for item in &section.items {
+            put_b(&mut out, item)?;
+        }
+    }
+    Ok(out)
 }
 
 /// Reads one `ID` of the manifest, pinning the algorithm of the first.

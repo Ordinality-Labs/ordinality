@@ -954,6 +954,15 @@ fn verify_parts(
 fn valid_land_role_paths_verify_at01_at18() {
     let fixture = fixture(false);
     let verified = verify_fixture(&fixture).expect("valid native role census");
+    let decoded = capsule::decode(&fixture.capsule).unwrap();
+    let binding_preimage = crate::capsule::stage_binding_preimage(&decoded).unwrap();
+    assert_eq!(
+        verified.capsule_binding,
+        TypedId {
+            alg: HashAlg::Sha384,
+            digest: fake_hash(HashAlg::Sha384, &binding_preimage),
+        }
+    );
     assert_eq!(verified.target_cover.checkpoint.size, TARGET_SIZE as u64);
     assert_eq!(verified.journal_cover.checkpoint.size, JOURNAL_SIZE as u64);
     assert!(verified.prior_target.is_some());
