@@ -12,8 +12,8 @@ use pqvcs_server_core::{
     FloorOperatorPin, FloorQuorum, FloorReadResponse, FloorRecoveryInput, FloorStatement,
     FloorStorageFs, LineageStatus, LineageStops, OrdinaryInstallFence, Profile, ProfileSet,
     PublishMode, PublishReceipt, Signed, StopIntakeStatus, StopLineage, StopPriorityError,
-    StopPriorityIntake, StopPriorityRequest, StorageFailure, StorageFs, StoragePath, FLOOR_CONTEXT,
-    FLOOR_READ_CONTEXT,
+    StopPriorityIntake, StopPriorityRequest, StorageFailure, StorageFs, StorageObjectMetadata,
+    StoragePath, FLOOR_CONTEXT, FLOOR_READ_CONTEXT,
 };
 use pqvcs_server_sim::{SimFs, SimStorageFs, SimStorageOperation};
 
@@ -47,6 +47,10 @@ impl StorageFs for SharedStorage {
         buf: &mut [u8],
     ) -> Result<usize, StorageFailure> {
         self.inner.borrow_mut().read_at(path, offset, buf)
+    }
+
+    fn stat(&mut self, path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
+        self.inner.borrow_mut().stat(path)
     }
 
     fn create_exclusive(&mut self, path: &StoragePath, bytes: &[u8]) -> Result<(), StorageFailure> {
