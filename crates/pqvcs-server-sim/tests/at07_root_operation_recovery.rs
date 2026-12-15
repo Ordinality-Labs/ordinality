@@ -6,7 +6,7 @@ use pqvcs_server_core::sign::{
     Remaining, RootKeyType, SignPurpose, VerifiedPackage, VerifiedPackageParts,
 };
 use pqvcs_server_core::strict_hss_l1::HSS_L1_LEAVES;
-use pqvcs_server_core::{Digest48, SignRequestId, StorageFailure};
+use pqvcs_server_core::{BackendErrorKind, Digest48, SignRequestId, StorageFailure};
 use pqvcs_server_sim::{SimFs, SimStorageOperation};
 
 fn root() -> [u8; 48] {
@@ -63,6 +63,201 @@ impl RootBurnEvidenceVerifier for Unqualified {
     fn verify_leaf_burn(&self, _evidence: &LeafBurnEvidence) -> bool {
         false
     }
+}
+
+fn finish_head_sync_case(
+    ledger: &mut RootOperationRecovery<SimFs>,
+    case: u8,
+    id: SignRequestId,
+) -> Result<(), RootOperationError> {
+    let purpose = SignPurpose::WitnessConfiguration;
+    let digest48 = digest(30);
+    match case {
+        0 => ledger.complete_success(id, package(id, purpose, digest48, 0)),
+        1 => ledger.complete_definitive_failure(id, BackendErrorKind::Unavailable),
+        2 => ledger.complete_exhausted(id),
+        3 => ledger.reconcile_retrieved(package(id, purpose, digest48, 0)),
+        4 => ledger.reconcile_burned(
+            &Qualified,
+            LeafBurnEvidence {
+                root: root(),
+                request_id: id,
+                first_q: 0,
+                next_q: 2,
+                evidence_digest: [31; 48],
+                proof: vec![1],
+            },
+        ),
+        5 => ledger.quarantine_inflight(),
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn at07_pending_completion_head_sync_recovers_on_live_retry_or_replay() {
+    for case in 0..6 {
+        for retry_completion in [false, true] {
+            let mut ledger = ledger(0);
+            let id = SignRequestId::from_u64(30);
+            let purpose = SignPurpose::WitnessConfiguration;
+            let digest48 = digest(30);
+            ledger
+                .begin_operation(id, purpose, digest48)
+                .expect("begin");
+            ledger.storage_mut().inject_failure_after(
+                SimStorageOperation::SyncDir,
+                if case == 4 { 1 } else { 2 },
+                StorageFailure::Cancelled,
+            );
+            assert_eq!(
+                finish_head_sync_case(&mut ledger, case, id),
+                Err(RootOperationError::Storage(StorageFailure::Cancelled)),
+                "case {case}"
+            );
+            assert_eq!(ledger.in_flight(), Some(id));
+            if retry_completion {
+                finish_head_sync_case(&mut ledger, case, id)
+                    .expect("identical completion recovers pending head");
+            }
+            let replay = ledger
+                .begin_operation(id, purpose, digest48)
+                .expect("replay recovers pending head");
+            let BeginRootOperation::Complete(outcome) = &replay else {
+                panic!("must never redispatch case {case}");
+            };
+            match case {
+                0 | 3 => assert!(matches!(**outcome, RootOperationOutcome::Success(_))),
+                1 => assert_eq!(
+                    **outcome,
+                    RootOperationOutcome::BackendError(BackendErrorKind::Unavailable)
+                ),
+                2 => assert_eq!(**outcome, RootOperationOutcome::Exhausted),
+                4 => assert!(matches!(
+                    **outcome,
+                    RootOperationOutcome::Burned {
+                        last_burned_q: 1,
+                        ..
+                    }
+                )),
+                5 => assert_eq!(**outcome, RootOperationOutcome::Quarantined),
+                _ => unreachable!(),
+            }
+            assert!(ledger.inventory().expect("inventory").conserves_leaves());
+            let mut storage = ledger.into_storage();
+            storage.crash();
+            let mut reopened = RootOperationRecovery::open_unqualified_for_simulation(
+                storage,
+                root(),
+                RootKeyType::HssL1,
+                RootOperationPolicy {
+                    successor_reserve: 0,
+                },
+            )
+            .expect("reopen");
+            assert_eq!(reopened.begin_operation(id, purpose, digest48), Ok(replay));
+            let fresh = reopened.begin_operation(SignRequestId::from_u64(31), purpose, digest(31));
+            match case {
+                2 => assert_eq!(fresh, Err(RootOperationError::FinalLeafExhausted)),
+                5 => assert_eq!(fresh, Err(RootOperationError::Quarantined)),
+                _ => assert!(matches!(fresh, Ok(BeginRootOperation::Dispatch(_)))),
+            }
+        }
+    }
+}
+
+#[test]
+fn at07_pending_reservation_never_dispatches_until_directory_sync_recovers() {
+    let mut ledger = ledger(0);
+    let id = SignRequestId::from_u64(32);
+    let purpose = SignPurpose::WitnessConfiguration;
+    let digest48 = digest(32);
+    ledger.storage_mut().inject_failure_after(
+        SimStorageOperation::SyncDir,
+        1,
+        StorageFailure::Cancelled,
+    );
+    assert!(ledger.begin_operation(id, purpose, digest48).is_err());
+    ledger
+        .storage_mut()
+        .inject_failure(SimStorageOperation::SyncDir, StorageFailure::Cancelled);
+    assert!(ledger.begin_operation(id, purpose, digest48).is_err());
+    ledger
+        .storage_mut()
+        .clear_failure(SimStorageOperation::SyncDir);
+    assert_eq!(
+        ledger.begin_operation(id, purpose, digest(33)),
+        Err(RootOperationError::ConflictingRequestId)
+    );
+    assert_eq!(
+        ledger.begin_operation(SignRequestId::from_u64(33), purpose, digest48),
+        Err(RootOperationError::InFlightConflict)
+    );
+    let BeginRootOperation::Dispatch(intent) = ledger
+        .begin_operation(id, purpose, digest48)
+        .expect("durable reservation dispatches once")
+    else {
+        panic!("must dispatch");
+    };
+    assert_eq!(intent.reserved_q, Some(0));
+    assert_eq!(
+        ledger.begin_operation(id, purpose, digest48),
+        Err(RootOperationError::UnreconciledInFlight)
+    );
+    let mut storage = ledger.into_storage();
+    storage.crash();
+    let mut reopened = RootOperationRecovery::open_unqualified_for_simulation(
+        storage,
+        root(),
+        RootKeyType::HssL1,
+        RootOperationPolicy {
+            successor_reserve: 0,
+        },
+    )
+    .expect("reopen");
+    assert_eq!(
+        reopened.begin_operation(id, purpose, digest48),
+        Err(RootOperationError::UnreconciledInFlight)
+    );
+}
+
+#[test]
+fn at07_exhaustion_result_recovers_if_head_publish_failed_before_restart() {
+    let mut ledger = ledger(0);
+    let id = SignRequestId::from_u64(34);
+    let purpose = SignPurpose::WitnessConfiguration;
+    let digest48 = digest(34);
+    ledger
+        .begin_operation(id, purpose, digest48)
+        .expect("begin");
+    ledger.storage_mut().inject_failure_after(
+        SimStorageOperation::Publish,
+        0,
+        StorageFailure::Cancelled,
+    );
+    assert!(ledger.complete_exhausted(id).is_err());
+    let mut storage = ledger.into_storage();
+    storage.crash();
+    let mut reopened = RootOperationRecovery::open_unqualified_for_simulation(
+        storage,
+        root(),
+        RootKeyType::HssL1,
+        RootOperationPolicy {
+            successor_reserve: 0,
+        },
+    )
+    .expect("reopen");
+    assert_eq!(
+        reopened.recover_inflight(),
+        Ok(Some(RootOperationOutcome::Exhausted))
+    );
+    assert_eq!(
+        reopened.begin_operation(SignRequestId::from_u64(35), purpose, digest48),
+        Err(RootOperationError::FinalLeafExhausted)
+    );
+    let inventory = reopened.inventory().expect("inventory");
+    assert_eq!(inventory.remaining, 0);
+    assert_eq!(inventory.unavailable, HSS_L1_LEAVES);
+    assert!(inventory.conserves_leaves());
 }
 
 #[test]
