@@ -89,6 +89,7 @@ pub mod policy_receipt;
 pub mod projected_carrier;
 pub mod proof_preimage;
 pub mod quarantine_triggers;
+pub mod quota;
 pub mod rec_codec;
 pub mod recovery_authorization;
 pub mod recovery_claim;
@@ -211,6 +212,14 @@ pub use quarantine_triggers::{
     evaluate_quarantine_triggers, DetectorEvidence, DetectorReport, InlineBypassKind,
     QuarantineError, QuarantineInput, QuarantineReport, ScanReport, ScanStatus, TriggerError,
     TriggerErrorKind,
+};
+pub use quota::{
+    derive_closure_accounting, BudgetDimension, BudgetExceeded, ByteLimits, CasObjectMeasurement,
+    ClosureAccounting, GroupCharge, ProofIoCharge, QuotaAbort, QuotaCommit, QuotaDenial,
+    QuotaError, QuotaLedger, QuotaLimits, QuotaResource, QuotaScope, QuotaUsage, RecoveryReport,
+    Reservation, ReservationId, ReservationStatus, ReservationTotals, RetainedBytes,
+    RetentionVerification, ScopedUsage, LEDGER_READ_CHUNK_BYTES, MAX_ENCODED_OBJECT_BYTES,
+    MAX_LEDGER_EVENTS, MAX_LEDGER_EVENT_BYTES,
 };
 pub use request_index::{
     RequestIndex, RequestIndexLimits, RequestIndexOutcome, RequestIntent, RequestScope,
