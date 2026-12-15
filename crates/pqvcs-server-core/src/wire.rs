@@ -102,6 +102,14 @@ pub struct SignedHeader {
     pub key_ids: Vec<[u8; 48]>,
 }
 
+/// Maps a profile to its canonical wire ID.
+pub const fn profile_id(profile: Profile) -> &'static [u8] {
+    match profile {
+        Profile::Default => PROFILE_DEFAULT_ID,
+        Profile::Strict => PROFILE_STRICT_ID,
+    }
+}
+
 /// Maps a profile ID to its [`Profile`].
 pub fn profile_from_id(id: &[u8]) -> Option<Profile> {
     if id == PROFILE_DEFAULT_ID {

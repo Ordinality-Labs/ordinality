@@ -205,6 +205,37 @@ pub struct SignedHeader {
     pub key_ids: Vec<[u8; KEY_ID_LEN]>,
 }
 
+pub(crate) const fn expected_signed_header_key_count(profile: Profile) -> usize {
+    match profile {
+        Profile::Strict => 1,
+        Profile::Default => 2,
+    }
+}
+
+pub(crate) fn adjacent_duplicate_key_id(
+    previous: Option<[u8; KEY_ID_LEN]>,
+    key_id: [u8; KEY_ID_LEN],
+) -> bool {
+    previous == Some(key_id)
+}
+
+/// Whether a signed header has the shape required by the `http-request/v1` wire rules.
+pub(crate) fn valid_signed_header_shape(header: &SignedHeader) -> bool {
+    if header.algorithm.profile() != header.profile
+        || header.key_ids.len() != expected_signed_header_key_count(header.profile)
+    {
+        return false;
+    }
+    let mut previous = None;
+    for key_id in &header.key_ids {
+        if adjacent_duplicate_key_id(previous, *key_id) {
+            return false;
+        }
+        previous = Some(*key_id);
+    }
+    true
+}
+
 /// Hash algorithm named by the request body `ID`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum HashAlgorithm {
@@ -520,10 +551,7 @@ fn decode_signed_header(reader: &mut Reader<'_>) -> Result<SignedHeader, WireErr
     }
 
     let (count, count_at) = reader.count(MIN_KEY_ID_ITEM_LEN, "sh.keyIDs")?;
-    let expected_count = match profile {
-        Profile::Strict => 1,
-        Profile::Default => 2,
-    };
+    let expected_count = expected_signed_header_key_count(profile);
     if count != expected_count {
         return Err(WireError::new(
             ErrorLabel::InvalidValue,
@@ -536,7 +564,7 @@ fn decode_signed_header(reader: &mut Reader<'_>) -> Result<SignedHeader, WireErr
     for _ in 0..count {
         let key_span = reader.fixed_b(KEY_ID_LEN, "sh.keyID")?;
         let key_id = array48(key_span.bytes);
-        if previous == Some(key_id) {
+        if adjacent_duplicate_key_id(previous, key_id) {
             return Err(WireError::new(
                 ErrorLabel::InvalidValue,
                 "sh.keyID",
@@ -568,10 +596,7 @@ fn encode_signed_header(header: &SignedHeader, out: &mut Vec<u8>) -> Result<(), 
         ));
     }
     let count_at = out.len();
-    let expected_count = match header.profile {
-        Profile::Strict => 1,
-        Profile::Default => 2,
-    };
+    let expected_count = expected_signed_header_key_count(header.profile);
     if header.key_ids.len() != expected_count {
         return Err(WireError::new(
             ErrorLabel::InvalidValue,
@@ -583,7 +608,7 @@ fn encode_signed_header(header: &SignedHeader, out: &mut Vec<u8>) -> Result<(), 
     let mut previous: Option<[u8; KEY_ID_LEN]> = None;
     for key_id in &header.key_ids {
         let content_at = put_b(out, key_id, "sh.keyID")?;
-        if previous == Some(*key_id) {
+        if adjacent_duplicate_key_id(previous, *key_id) {
             return Err(WireError::new(
                 ErrorLabel::InvalidValue,
                 "sh.keyID",

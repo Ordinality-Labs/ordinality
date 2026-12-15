@@ -28,8 +28,8 @@ use std::error::Error;
 use std::fmt;
 
 use pqvcs_server_core::{
-    AdapterKind, BackendError, BackendErrorKind, FenceToken, FloorStorageFs, PublishMode,
-    PublishReceipt, SeamAdapter, StorageFailure, StorageFs, StoragePath,
+    AdapterKind, BackendError, BackendErrorKind, FenceToken, FloorStorageFs, PublishMode, PublishReceipt,
+    SeamAdapter, StorageFailure, StorageFs, StorageObjectMetadata, StoragePath,
 };
 
 use crate::storage::{SimStorageCounts, SimStorageOperation};
@@ -59,7 +59,7 @@ pub enum CrashPosition {
 
 /// A one-based storage-operation crash position.
 ///
-/// Every call to `read_at`, `create_exclusive`, `publish` and `sync_dir` after
+/// Every call to `read_at`, `stat`, `create_exclusive`, `publish` and `sync_dir` after
 /// the plan is installed is counted, including refused and fault-injected
 /// calls. Operation zero is invalid because there is no zeroth operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -556,6 +556,19 @@ impl SimFs {
         Ok(count)
     }
 
+    fn stat_impl(&mut self, path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
+        self.fault(SimStorageOperation::Stat)?;
+        Self::increment(&mut self.counts.stat);
+        Self::check_file_path(path)?;
+        let Some(file) = self.volatile.get(path) else {
+            return Err(StorageFailure::NotFound);
+        };
+        Ok(StorageObjectMetadata {
+            generation: file.generation,
+            fence: file.fence,
+        })
+    }
+
     fn create_exclusive_impl(
         &mut self,
         path: &StoragePath,
@@ -691,6 +704,13 @@ impl StorageFs for SimFs {
         result
     }
 
+    fn stat(&mut self, path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
+        self.begin_operation();
+        let result = self.stat_impl(path);
+        self.end_operation();
+        result
+    }
+
     fn create_exclusive(&mut self, path: &StoragePath, bytes: &[u8]) -> Result<(), StorageFailure> {
         self.begin_operation();
         let result = self.create_exclusive_impl(path, bytes);
@@ -715,11 +735,5 @@ impl StorageFs for SimFs {
         let result = self.sync_dir_impl(path);
         self.end_operation();
         result
-    }
-}
-
-impl FloorStorageFs for SimFs {
-    fn object_metadata(&self, path: &StoragePath) -> Result<(u64, FenceToken), StorageFailure> {
-        self.volatile_metadata(path).ok_or(StorageFailure::NotFound)
     }
 }

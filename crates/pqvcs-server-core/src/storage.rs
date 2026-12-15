@@ -155,6 +155,18 @@ pub struct PublishReceipt {
     pub fence: FenceToken,
 }
 
+/// Current compare-and-publish metadata for one stored object.
+///
+/// The generation and fence are opaque ordering values. A caller uses them
+/// only as the preconditions of a later [`PublishMode::ReplaceExpected`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StorageObjectMetadata {
+    /// Current object generation.
+    pub generation: u64,
+    /// Fence token currently associated with the object.
+    pub fence: FenceToken,
+}
+
 /// The bounded storage contract used by the sans-I/O core.
 ///
 /// Implementations must preserve these semantics:
@@ -175,6 +187,14 @@ pub trait StorageFs {
         offset: u64,
         buf: &mut [u8],
     ) -> Result<usize, StorageFailure>;
+
+    /// Returns the current compare-and-publish metadata for `path`.
+    ///
+    /// Metadata reads are linearized with byte reads and publications. A
+    /// compare-and-publish update must sample metadata before reading object
+    /// bytes; if another writer wins before publication, the generation or
+    /// fence comparison fails and the update can be retried.
+    fn stat(&mut self, path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure>;
 
     /// Creates a new object with exactly `bytes`, never replacing an object.
     fn create_exclusive(&mut self, path: &StoragePath, bytes: &[u8]) -> Result<(), StorageFailure>;
@@ -320,6 +340,11 @@ impl<T: StorageFs> StorageFs for BoundedStorageFs<T> {
             )));
         }
         Ok(count)
+    }
+
+    fn stat(&mut self, path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
+        self.check_file_path(path)?;
+        self.inner.stat(path)
     }
 
     fn create_exclusive(&mut self, path: &StoragePath, bytes: &[u8]) -> Result<(), StorageFailure> {
