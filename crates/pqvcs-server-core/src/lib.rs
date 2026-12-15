@@ -44,6 +44,7 @@ pub mod ci_retries;
 pub mod closed_run_admission;
 pub mod closure_backup;
 pub mod cold_trust;
+pub mod concealment_acl;
 pub mod config;
 pub mod conflict_resolution;
 pub mod conformance_index;
@@ -418,4 +419,12 @@ pub use verify::{
     AuthorizationStatus, FreshnessStatus, IntegrityStatus, LegacyUnbound, OrderStatus,
     RedactionStatus, SignedTimeTier, StrictWitnessStatus, TimeTier, TimeTierDeclaration,
     VerificationInput, VerifierFlag, VerifierStatus, WitnessQuorumStatus,
+};
+
+pub use concealment_acl::{
+    evaluate_concealment_acl, ConcealedPrincipal, ConcealedScope, ConcealmentAclError,
+    ConcealmentAclErrorKind, ConcealmentAclInput, ConcealmentKeyRoster, ScopePermit,
+    ScopedExistenceCache, CONCEALMENT_ACL_CONCEALED_STATUS, CONCEALMENT_ACL_INVALID_POLICY_STATUS,
+    CONCEALMENT_ACL_MALFORMED_STATUS, CONCEALMENT_ACL_STORAGE_STATUS,
+    DEFAULT_CONCEALMENT_CACHE_ENTRIES, MAX_CONCEALED_TARGET_BYTES,
 };

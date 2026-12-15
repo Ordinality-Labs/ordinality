@@ -1752,3 +1752,139 @@ fn at15_replacement_key_must_be_fresh() {
         .expect_err("replacement cannot reuse an installed key");
     assert_kind(&failure, RecordErrorKind::InvalidValue, position);
 }
+
+// Feature: m4-server-core, AT-C08/AT-C18: replay-backed ACL regressions.
+#[test]
+fn concealment_acl_rejects_frozen_account_with_active_third_lineage() {
+    use crate::concealment_acl::{tests::replay_permit, ConcealmentAclErrorKind};
+    use crate::config::Profile;
+    use crate::http_request::{SignatureAlgorithm, SignedHeader};
+    let mut journal = three_device_journal();
+    journal.install_stop(
+        stop_tx(&KEY_A, &LINEAGE_B, &KEY_B, 1, 0),
+        &KEY_A,
+        &LINEAGE_B,
+        1,
+    );
+    let before = journal.replay().expect("one-way stop");
+    let header = SignedHeader {
+        profile: Profile::Strict,
+        algorithm: SignatureAlgorithm::MlDsa87,
+        key_ids: vec![KEY_C],
+    };
+    replay_permit(&before, header.clone(), ACCOUNT_STOP).expect("active sibling is authorized");
+    journal.install_stop(
+        stop_tx(&KEY_B, &LINEAGE_A, &KEY_A, 1, 0),
+        &KEY_B,
+        &LINEAGE_A,
+        1,
+    );
+    let frozen = journal.replay().expect("reciprocal stop");
+    assert!(frozen.replayed_key(&KEY_C).expect("third key").active);
+    assert!(frozen.account_frozen(&ACCOUNT_STOP));
+    assert!(frozen
+        .authorize_action(
+            &KEY_C,
+            &ActionEvidence {
+                delegator: None,
+                ..action()
+            }
+        )
+        .is_err());
+    let error = replay_permit(&frozen, header, ACCOUNT_STOP).expect_err("account-wide freeze");
+    assert_eq!(error.kind(), ConcealmentAclErrorKind::Concealed);
+    assert_eq!(error.http_status(), 403);
+}
+
+#[test]
+fn concealment_acl_resolves_exact_replayed_composite_signer() {
+    use crate::certificate_lifecycle::typed_key_ids;
+    use crate::concealment_acl::{tests::replay_permit, ConcealmentAclErrorKind};
+    use crate::config::Profile;
+    use crate::http_request::{SignatureAlgorithm, SignedHeader};
+    for algorithm in [
+        SignatureAlgorithm::CompositeMlDsa87EcdsaP384,
+        SignatureAlgorithm::InterimMlDsa87EcdsaP384,
+    ] {
+        let mut public = vec![0x41; 2592];
+        public.push(4);
+        public.extend_from_slice(&[0x42; 96]);
+        let (key, components) = typed_key_ids(algorithm.id(), &public).expect("typed key");
+        let mut f = fixture();
+        let header_bytes = [
+            e::b(crate::wire::PROFILE_DEFAULT_ID),
+            e::b(algorithm.id()),
+            e::list(&components.iter().map(|key| e::b(key)).collect::<Vec<_>>()),
+        ]
+        .concat();
+        f.identity_subject = [
+            identity_v2::TAG.to_vec(),
+            header_bytes,
+            e::d(0xd0),
+            e::d(0x1d),
+            e::d(0xac),
+            e::d(0x11),
+            e::u(0),
+            e::u(1),
+            e::u(2),
+            e::u(0),
+            e::b(&key),
+            e::b(&[e::b(algorithm.id()), e::b(&public)].concat()),
+            e::u(1),
+            e::u(PURPOSE_LAND | PURPOSE_IDENTITY),
+            e::u(9_000),
+            e::b(b""),
+            e::b(b""),
+            e::list(&[]),
+            vec![0],
+        ]
+        .concat();
+        f.identity_event = identity_event(
+            1,
+            &header_digest(&f.genesis),
+            &f.identity_subject,
+            &f.identity_leaf,
+        );
+        let enabled = profiles();
+        let config = ReplayConfig {
+            domain: AuthorityDomainId::from_array(DOMAIN),
+            journal_log: JLOG,
+            identity_log: ILOG,
+            enabled: &enabled,
+            genesis_rootdigest: Some(&f.rootdigest),
+        };
+        let inputs = inputs(&f, true);
+        let derive =
+            |alg: &[u8], public: &[u8]| typed_key_ids(alg, public).ok().map(|(key, _)| key);
+        let prestate = replay_prefix(&config, &inputs[..2], 2, &digest, &derive)
+            .expect("replay composite enrollment");
+        let header = SignedHeader {
+            profile: Profile::Default,
+            algorithm,
+            key_ids: components,
+        };
+        let permit = replay_permit(&prestate, header.clone(), [0xac; 16]).expect("composite grant");
+        assert_eq!(permit.key, key);
+        for mutation in [0, 1, 2] {
+            let mut wrong = header.clone();
+            match mutation {
+                0 => wrong.key_ids.reverse(),
+                1 => wrong.key_ids[1] = [0xff; 48],
+                _ => {
+                    wrong.algorithm = if algorithm == SignatureAlgorithm::CompositeMlDsa87EcdsaP384
+                    {
+                        SignatureAlgorithm::InterimMlDsa87EcdsaP384
+                    } else {
+                        SignatureAlgorithm::CompositeMlDsa87EcdsaP384
+                    }
+                }
+            }
+            assert_eq!(
+                replay_permit(&prestate, wrong, [0xac; 16])
+                    .expect_err("mismatched mapping")
+                    .kind(),
+                ConcealmentAclErrorKind::Concealed
+            );
+        }
+    }
+}

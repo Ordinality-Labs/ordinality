@@ -236,7 +236,13 @@ pub trait ConcealmentKeyRoster {
 
 impl ConcealmentKeyRoster for Prestate {
     fn concealment_key_facts(&self, key: &[u8; 48]) -> Option<ReplayedKey> {
-        self.replayed_key(key)
+        let mut facts = self.replayed_key(key)?;
+        facts.active &= !self.account_frozen(&facts.account);
+        Some(facts)
+    }
+
+    fn concealment_signer_key(&self, header: &SignedHeader) -> Option<[u8; 48]> {
+        self.replayed_signer_key(header)
     }
 }
 
@@ -256,15 +262,22 @@ pub struct ConcealmentAclInput<'a, R: ConcealmentKeyRoster + ?Sized> {
     /// does not authenticate the signature or consume a token; that must have
     /// already happened in task-4.35 request authentication.
     pub request: &'a HttpRequest,
-    /// Exact replayed roster projection.
+    /// Exact replayed roster projection borrowed through the current authority
+    /// read guard. Retain that guard until the permit is consumed; do not pass
+    /// a detached historical snapshot while newer authority is installed.
     pub roster: &'a R,
-    /// Exact signed policy preimage at the same replayed pre-state.
+    /// Exact signed policy preimage borrowed through the same live authority
+    /// read guard as the roster. Mutable roster implementations must also
+    /// keep the projection stable for the lifetime of this borrow.
     pub policy: &'a Policy,
     /// Server-selected scope expected for the route.
     pub scope: ConcealedScope,
     /// Canonical repository-relative target path used for grant evaluation.
     pub target_path: &'a [u8],
-    /// Exact storage object path that a successful permit may probe.
+    /// Storage path in the scope-rooted backend. Must equal
+    /// the canonical objects/target_path mapping exactly; adapters cannot
+    /// substitute another object's path. The backend root must be selected
+    /// for the exact scope before calling this boundary.
     pub storage_path: StoragePath,
     /// Exactly one defined purpose bit required of the signer and grant.
     pub purpose: u64,
@@ -287,10 +300,52 @@ pub struct ConcealedPrincipal {
 /// Fields are private and there is no public constructor. The only way to
 /// obtain a value outside this module is successful [`evaluate_concealment_acl`].
 /// The type is deliberately neither `Copy` nor `Clone`, and probing consumes it:
-/// a policy or roster change cannot be bypassed by reusing a stale capability
-/// for a second probe.
+/// the borrow keeps the policy, roster and any enclosing authority read guard
+/// live through the probe. Authority owners must supply references through
+/// their current read guard, rather than cloning a detached historical cut.
+///
+/// An unused permit prevents replacing its borrowed roster or policy:
+///
+/// ```compile_fail,E0502
+/// use pqvcs_server_core::{ConcealmentAclInput, ConcealmentKeyRoster, StorageFs,
+///     evaluate_concealment_acl};
+/// fn replace_roster<R: ConcealmentKeyRoster, S: StorageFs>(
+///     roster: &mut R, replacement: R, policy: &pqvcs_server_core::policy::Policy,
+///     request: &pqvcs_server_core::http_request::HttpRequest,
+///     scope: pqvcs_server_core::ConcealedScope,
+///     storage_path: pqvcs_server_core::StoragePath, storage: &mut S,
+/// ) {
+///     let permit = evaluate_concealment_acl(ConcealmentAclInput {
+///         request, roster: &*roster, policy, scope, target_path: b"src/file",
+///         storage_path, purpose: 1,
+///         window: pqvcs_server_core::hard_authorization::AcceptanceWindow { lower_ms: 0, upper_ms: 1 },
+///     }).unwrap();
+///     *roster = replacement;
+///     let _ = permit.probe_metadata(storage);
+/// }
+/// ```
+///
+/// ```compile_fail,E0502
+/// use pqvcs_server_core::{ConcealmentAclInput, ConcealmentKeyRoster, StorageFs,
+///     evaluate_concealment_acl};
+/// fn supersede_policy<R: ConcealmentKeyRoster, S: StorageFs>(
+///     roster: &R, policy: &mut pqvcs_server_core::policy::Policy,
+///     request: &pqvcs_server_core::http_request::HttpRequest,
+///     scope: pqvcs_server_core::ConcealedScope,
+///     storage_path: pqvcs_server_core::StoragePath, storage: &mut S,
+/// ) {
+///     let permit = evaluate_concealment_acl(ConcealmentAclInput {
+///         request, roster, policy: &*policy, scope, target_path: b"src/file",
+///         storage_path, purpose: 1,
+///         window: pqvcs_server_core::hard_authorization::AcceptanceWindow { lower_ms: 0, upper_ms: 1 },
+///     }).unwrap();
+///     policy.rules.clear();
+///     let _ = permit.probe_metadata(storage);
+/// }
+/// ```
 #[derive(Debug, PartialEq, Eq)]
-pub struct ScopePermit {
+pub struct ScopePermit<'a> {
+    authority: std::marker::PhantomData<&'a ()>,
     scope: ConcealedScope,
     principal: ConcealedPrincipal,
     target_path: Vec<u8>,
@@ -298,7 +353,7 @@ pub struct ScopePermit {
     purpose: u64,
 }
 
-impl ScopePermit {
+impl ScopePermit<'_> {
     /// Exact authorized scope.
     pub const fn scope(&self) -> ConcealedScope {
         self.scope
@@ -509,9 +564,9 @@ fn grant_allows(policy: &Policy, account: [u8; 16], purpose: u64, target: &[u8])
 /// intentionally return the same [`ConcealmentAclError`] value. Malformed input
 /// and invalid server policy remain distinct because they are parse/server
 /// facts rather than target-existence facts.
-pub fn evaluate_concealment_acl<R: ConcealmentKeyRoster + ?Sized>(
-    input: ConcealmentAclInput<'_, R>,
-) -> Result<ScopePermit, ConcealmentAclError> {
+pub fn evaluate_concealment_acl<'a, R: ConcealmentKeyRoster + ?Sized>(
+    input: ConcealmentAclInput<'a, R>,
+) -> Result<ScopePermit<'a>, ConcealmentAclError> {
     validate_target(input.target_path)?;
     if input.storage_path.is_root() || !single_bit(input.purpose) {
         return Err(ConcealmentAclError::malformed(0));
@@ -526,6 +581,12 @@ pub fn evaluate_concealment_acl<R: ConcealmentKeyRoster + ?Sized>(
         return Err(ConcealmentAclError::concealed());
     }
     validate_policy(input.policy)?;
+    let mut path = b"objects/".to_vec();
+    path.extend_from_slice(input.target_path);
+    let storage_path = StoragePath::parse(&path).map_err(|_| ConcealmentAclError::malformed(0))?;
+    if storage_path != input.storage_path {
+        return Err(ConcealmentAclError::concealed());
+    }
     let principal = resolve_principal(input.request, input.roster, input.purpose, input.window)?;
     if !grant_allows(
         input.policy,
@@ -536,10 +597,11 @@ pub fn evaluate_concealment_acl<R: ConcealmentKeyRoster + ?Sized>(
         return Err(ConcealmentAclError::concealed());
     }
     Ok(ScopePermit {
+        authority: std::marker::PhantomData,
         scope: input.scope,
         principal,
         target_path: input.target_path.to_vec(),
-        storage_path: input.storage_path,
+        storage_path,
         purpose: input.purpose,
     })
 }
@@ -548,17 +610,17 @@ pub fn evaluate_concealment_acl<R: ConcealmentKeyRoster + ?Sized>(
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct ExistenceCacheKey {
     scope: ConcealedScope,
-    account: [u8; 16],
+    principal: ConcealedPrincipal,
     purpose: u64,
     target_path: Vec<u8>,
     storage_path: StoragePath,
 }
 
 impl ExistenceCacheKey {
-    fn new(permit: &ScopePermit) -> Self {
+    fn new(permit: &ScopePermit<'_>) -> Self {
         Self {
             scope: permit.scope,
-            account: permit.principal.account,
+            principal: permit.principal,
             purpose: permit.purpose,
             target_path: permit.target_path.clone(),
             storage_path: permit.storage_path.clone(),
@@ -632,7 +694,7 @@ impl ScopedExistenceCache {
     /// is the ordering witness: cache lookup happens only after authorization.
     pub fn probe_metadata<S: StorageFs>(
         &mut self,
-        permit: ScopePermit,
+        permit: ScopePermit<'_>,
         storage: &mut S,
     ) -> Result<StorageObjectMetadata, ConcealmentAclError> {
         self.probes = self.probes.saturating_add(1);
@@ -660,7 +722,7 @@ impl ScopedExistenceCache {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     // Feature: m4-server-core, AT-C18: concealment ACL intended-predicate/input
     // mutants fail exactly without touching storage state.
     use super::*;
@@ -798,12 +860,47 @@ mod tests {
             policy,
             scope: scope(),
             target_path: b"src/secret.txt",
-            storage_path: StoragePath::parse(b"objects/src-secret").expect("path"),
+            storage_path: StoragePath::parse(b"objects/src/secret.txt").expect("path"),
             purpose: PURPOSE_LAND,
             window: AcceptanceWindow {
                 lower_ms: 10,
                 upper_ms: 20,
             },
+        }
+    }
+
+    pub(crate) fn replay_permit(
+        roster: &Prestate,
+        header: SignedHeader,
+        account: [u8; 16],
+    ) -> Result<ConcealedPrincipal, ConcealmentAclError> {
+        let mut request = request();
+        request.signed_header = header;
+        let policy = policy(vec![
+            grant(account, b"src/**", 1),
+            Rule::Merge {
+                pattern: b"**".to_vec(),
+                mode: 1,
+            },
+        ]);
+        evaluate_concealment_acl(input(&request, roster, &policy)).map(|permit| permit.principal())
+    }
+
+    #[test]
+    fn unrelated_storage_path_cannot_receive_a_permit() {
+        let request = request();
+        let roster = roster(Some(key_facts()));
+        let policy = base_policy();
+        for path in [
+            b"objects/private/secret.txt".as_slice(),
+            b"objects/src-secret",
+        ] {
+            let mut candidate = input(&request, &roster, &policy);
+            candidate.storage_path = StoragePath::parse(path).expect("path");
+            assert_eq!(
+                evaluate_concealment_acl(candidate).expect_err("wrong object"),
+                ConcealmentAclError::concealed()
+            );
         }
     }
 
@@ -818,7 +915,7 @@ mod tests {
         assert_eq!(permit.principal().account, ACCOUNT);
         assert_eq!(permit.principal().key, KEY);
         assert_eq!(permit.target_path(), b"src/secret.txt");
-        assert_eq!(permit.storage_path().as_bytes(), b"objects/src-secret");
+        assert_eq!(permit.storage_path().as_bytes(), b"objects/src/secret.txt");
         assert_eq!(permit.purpose(), PURPOSE_LAND);
     }
 

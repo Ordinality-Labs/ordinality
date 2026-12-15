@@ -171,6 +171,7 @@ struct Lineage {
     purposes: u64,
     not_after_ms: u64,
     stop_generation: u64,
+    signer_binding: Option<(Vec<u8>, Vec<[u8; 48]>)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -362,6 +363,15 @@ fn key_id<K: KeyIdDerivation + ?Sized>(
         .ok_or_else(|| ReplayFailure::new(RecordErrorKind::InvalidValue, 0, position))
 }
 
+// Keep the exact algorithm and ordered components only when canonical key
+// derivation agrees with the replayed typed Key_ID. Synthetic/incomplete keys
+// do not acquire a composite signer binding.
+fn signer_binding(typed: &(Vec<u8>, Vec<u8>), key: [u8; 48]) -> Option<(Vec<u8>, Vec<[u8; 48]>)> {
+    let (derived, components) =
+        crate::certificate_lifecycle::typed_key_ids(&typed.0, &typed.1).ok()?;
+    (derived == key).then(|| (typed.0.clone(), components))
+}
+
 fn next_generation(generation: u64, position: u64) -> Result<u64, ReplayFailure> {
     generation
         .checked_add(1)
@@ -400,6 +410,10 @@ fn lineage_from_new<K: KeyIdDerivation + ?Sized>(
         purposes: tx.purposes,
         not_after_ms: tx.not_after_ms,
         stop_generation: 0,
+        signer_binding: tx
+            .new_typed_pk
+            .as_ref()
+            .and_then(|typed| signer_binding(typed, key)),
     })
 }
 
@@ -777,7 +791,7 @@ fn apply_recovery<K: KeyIdDerivation + ?Sized>(
         {
             return fail(RecordErrorKind::InvalidValue, position);
         }
-        Some((replacement.clone(), key))
+        Some((replacement.clone(), key, signer_binding(&typed, key)))
     } else {
         None
     };
@@ -838,7 +852,7 @@ fn apply_recovery<K: KeyIdDerivation + ?Sized>(
             lineage.stop_generation = 0;
         }
     }
-    if let Some((replacement, key)) = replacement {
+    if let Some((replacement, key, signer_binding)) = replacement {
         state.install(
             replacement.fresh_lineage,
             Lineage {
@@ -850,6 +864,7 @@ fn apply_recovery<K: KeyIdDerivation + ?Sized>(
                 purposes: replacement.purpose_mask,
                 not_after_ms: replacement.not_after_ms,
                 stop_generation: 0,
+                signer_binding,
             },
         );
     }
@@ -944,6 +959,10 @@ fn apply_identity<K: KeyIdDerivation + ?Sized>(
                     purposes: tx.purposes,
                     not_after_ms: tx.not_after_ms,
                     stop_generation: prior.stop_generation,
+                    signer_binding: tx
+                        .new_typed_pk
+                        .as_ref()
+                        .and_then(|typed| signer_binding(typed, key)),
                 },
             );
         }
@@ -1248,6 +1267,31 @@ impl Prestate {
             not_after_ms: lineage.not_after_ms,
             active: lineage.status == KeyStatus::Active,
         })
+    }
+
+    /// Resolves an exact authenticated composite header to an enrolled typed
+    /// key. Algorithm and component order must both match; ambiguous bindings
+    /// fail closed. Retired keys are absent from the current lineage map.
+    pub fn replayed_signer_key(
+        &self,
+        header: &crate::http_request::SignedHeader,
+    ) -> Option<[u8; 48]> {
+        if !crate::http_request::valid_signed_header_shape(header) {
+            return None;
+        }
+        if header.profile == crate::config::Profile::Strict {
+            return header.key_ids.first().copied();
+        }
+        let mut matches = self.identity.lineages.values().filter(|lineage| {
+            lineage
+                .signer_binding
+                .as_ref()
+                .is_some_and(|(algorithm, components)| {
+                    algorithm == header.algorithm.id() && components == &header.key_ids
+                })
+        });
+        let key = matches.next()?.key;
+        matches.next().is_none().then_some(key)
     }
 
     /// Authorizes actor and optional delegator at this exact prefix.

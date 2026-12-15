@@ -163,7 +163,7 @@ fn assert_counts_unchanged(before: SimStorageCounts, after: SimStorageCounts) {
     );
 }
 
-fn concealed_error(result: Result<ScopePermit, ConcealmentAclError>) -> ConcealmentAclError {
+fn concealed_error(result: Result<ScopePermit<'_>, ConcealmentAclError>) -> ConcealmentAclError {
     let error = result.expect_err("mutant must refuse authorization");
     assert_eq!(error.kind(), ConcealmentAclErrorKind::Concealed);
     assert_eq!(error.position(), 0);
@@ -174,7 +174,7 @@ fn concealed_error(result: Result<ScopePermit, ConcealmentAclError>) -> Concealm
 #[test]
 fn atc08_authorized_hit_succeeds_and_forbidden_or_absent_targets_are_indistinguishable() {
     let mut storage = SimStorageFs::new();
-    let object_path = StoragePath::parse(b"objects/src-secret").expect("path");
+    let object_path = StoragePath::parse(b"objects/src/secret.txt").expect("path");
     storage
         .create_exclusive(&object_path, b"secret-bytes")
         .expect("seed object");
@@ -190,7 +190,7 @@ fn atc08_authorized_hit_succeeds_and_forbidden_or_absent_targets_are_indistingui
             &roster,
             &policy,
             b"src/secret.txt",
-            b"objects/src-secret",
+            b"objects/src/secret.txt",
         ))
         .expect("authorized hit")
     };
@@ -219,7 +219,7 @@ fn atc08_authorized_hit_succeeds_and_forbidden_or_absent_targets_are_indistingui
         &roster,
         &policy,
         b"src/absent.txt",
-        b"objects/src-absent",
+        b"objects/src/absent.txt",
     ))
     .expect("authorization of a potentially absent target is not itself an existence probe");
     let before_absent_probe = storage.counts();
@@ -234,7 +234,7 @@ fn atc08_authorized_hit_succeeds_and_forbidden_or_absent_targets_are_indistingui
         &roster,
         &policy,
         b"other/secret.txt",
-        b"objects/src-secret",
+        b"objects/src/secret.txt",
     )));
     assert_counts_unchanged(before_forbidden, storage.counts());
     assert_eq!(
@@ -255,7 +255,7 @@ fn atc08_authorized_hit_succeeds_and_forbidden_or_absent_targets_are_indistingui
 #[test]
 fn atc08_cache_probe_requires_permit_is_scoped_and_does_not_survive_restart() {
     let mut storage = SimStorageFs::new();
-    let object_path = StoragePath::parse(b"objects/shared-name").expect("path");
+    let object_path = StoragePath::parse(b"objects/src/shared.txt").expect("path");
     storage
         .create_exclusive(&object_path, b"cached")
         .expect("seed object");
@@ -270,7 +270,7 @@ fn atc08_cache_probe_requires_permit_is_scoped_and_does_not_survive_restart() {
             &roster,
             &policy,
             b"src/shared.txt",
-            b"objects/shared-name",
+            b"objects/src/shared.txt",
         ))
         .expect("authorized first tenant")
     };
@@ -305,7 +305,7 @@ fn atc08_cache_probe_requires_permit_is_scoped_and_does_not_survive_restart() {
         &roster,
         &other_policy,
         b"src/shared.txt",
-        b"objects/shared-name",
+        b"objects/src/shared.txt",
     );
     other_input.scope = other_scope;
     let other_permit = evaluate_concealment_acl(other_input).expect("authorized second tenant");
@@ -327,7 +327,7 @@ fn atc08_cache_probe_requires_permit_is_scoped_and_does_not_survive_restart() {
         &roster,
         &policy,
         b"other/shared.txt",
-        b"objects/shared-name",
+        b"objects/src/shared.txt",
     )));
     assert_counts_unchanged(before_forbidden, storage.counts());
     assert_eq!(
@@ -351,7 +351,7 @@ fn atc08_cache_probe_requires_permit_is_scoped_and_does_not_survive_restart() {
 #[test]
 fn atc18_acl_mutants_fail_exactly_before_any_storage_probe() {
     let mut storage = SimStorageFs::new();
-    let object_path = StoragePath::parse(b"objects/src-secret").expect("path");
+    let object_path = StoragePath::parse(b"objects/src/secret.txt").expect("path");
     storage
         .create_exclusive(&object_path, b"secret-bytes")
         .expect("seed object");
@@ -365,7 +365,7 @@ fn atc18_acl_mutants_fail_exactly_before_any_storage_probe() {
         &roster,
         &policy,
         b"other/secret.txt",
-        b"objects/src-secret",
+        b"objects/src/secret.txt",
     )));
     assert_counts_unchanged(before, storage.counts());
 
@@ -375,7 +375,7 @@ fn atc18_acl_mutants_fail_exactly_before_any_storage_probe() {
         &unknown_roster,
         &policy,
         b"src/secret.txt",
-        b"objects/src-secret",
+        b"objects/src/secret.txt",
     )));
     assert_eq!(unknown, wrong_target);
     assert_counts_unchanged(before, storage.counts());
@@ -389,7 +389,7 @@ fn atc18_acl_mutants_fail_exactly_before_any_storage_probe() {
             &inactive_roster,
             &policy,
             b"src/secret.txt",
-            b"objects/src-secret",
+            b"objects/src/secret.txt",
         ))),
         wrong_target
     );
@@ -404,7 +404,7 @@ fn atc18_acl_mutants_fail_exactly_before_any_storage_probe() {
             &expired_roster,
             &policy,
             b"src/secret.txt",
-            b"objects/src-secret",
+            b"objects/src/secret.txt",
         ))),
         wrong_target
     );
@@ -417,7 +417,7 @@ fn atc18_acl_mutants_fail_exactly_before_any_storage_probe() {
             &roster,
             &policy,
             b"src/secret.txt",
-            b"objects/src-secret",
+            b"objects/src/secret.txt",
         ))),
         wrong_target
     );
@@ -430,7 +430,7 @@ fn atc18_acl_mutants_fail_exactly_before_any_storage_probe() {
             &roster,
             &wrong_policy,
             b"src/secret.txt",
-            b"objects/src-secret",
+            b"objects/src/secret.txt",
         ))),
         wrong_target
     );
@@ -449,7 +449,7 @@ fn atc18_acl_mutants_fail_exactly_before_any_storage_probe() {
             &roster,
             &deny_policy,
             b"src/secret.txt",
-            b"objects/src-secret",
+            b"objects/src/secret.txt",
         ))),
         wrong_target
     );
@@ -481,7 +481,7 @@ fn atc18_malformed_inputs_and_invalid_policy_have_exact_nonconcealed_positions()
             &roster,
             &policy,
             target,
-            b"objects/src-secret",
+            b"objects/src/secret.txt",
         ))
         .expect_err("malformed target must refuse");
         assert_eq!(error.kind(), ConcealmentAclErrorKind::MalformedInput);
@@ -495,7 +495,7 @@ fn atc18_malformed_inputs_and_invalid_policy_have_exact_nonconcealed_positions()
         &roster,
         &policy,
         b"src/secret.txt",
-        b"objects/src-secret",
+        b"objects/src/secret.txt",
     );
     bad_purpose.purpose = PURPOSE_LAND | 2;
     let error = evaluate_concealment_acl(bad_purpose).expect_err("multi-bit purpose");
@@ -507,7 +507,7 @@ fn atc18_malformed_inputs_and_invalid_policy_have_exact_nonconcealed_positions()
         &roster,
         &policy,
         b"src/secret.txt",
-        b"objects/src-secret",
+        b"objects/src/secret.txt",
     );
     bad_window.window = AcceptanceWindow {
         lower_ms: 21,
@@ -522,7 +522,7 @@ fn atc18_malformed_inputs_and_invalid_policy_have_exact_nonconcealed_positions()
         &roster,
         &policy,
         b"src/secret.txt",
-        b"objects/src-secret",
+        b"objects/src/secret.txt",
     );
     root_path.storage_path = StoragePath::root();
     let error = evaluate_concealment_acl(root_path).expect_err("root storage path");
@@ -540,7 +540,7 @@ fn atc18_malformed_inputs_and_invalid_policy_have_exact_nonconcealed_positions()
         &roster,
         &invalid_policy,
         b"src/secret.txt",
-        b"objects/src-secret",
+        b"objects/src/secret.txt",
     ))
     .expect_err("invalid policy");
     assert_eq!(error.kind(), ConcealmentAclErrorKind::InvalidPolicy);
@@ -552,7 +552,7 @@ fn atc18_malformed_inputs_and_invalid_policy_have_exact_nonconcealed_positions()
 #[test]
 fn atc18_nonexistence_storage_failures_are_not_overconcealed() {
     let mut storage = SimStorageFs::new();
-    let object_path = StoragePath::parse(b"objects/src-secret").expect("path");
+    let object_path = StoragePath::parse(b"objects/src/secret.txt").expect("path");
     storage
         .create_exclusive(&object_path, b"secret-bytes")
         .expect("seed object");
@@ -564,7 +564,7 @@ fn atc18_nonexistence_storage_failures_are_not_overconcealed() {
         &roster,
         &policy,
         b"src/secret.txt",
-        b"objects/src-secret",
+        b"objects/src/secret.txt",
     ))
     .expect("authorized target");
 
@@ -577,4 +577,49 @@ fn atc18_nonexistence_storage_failures_are_not_overconcealed() {
     assert_eq!(error.storage_failure(), Some(StorageFailure::Corrupted));
     assert_eq!(error.http_status(), CONCEALMENT_ACL_STORAGE_STATUS);
     assert_ne!(error.kind(), ConcealmentAclErrorKind::Concealed);
+}
+
+#[test]
+fn atc08_authorized_signers_on_one_account_have_separate_cache_entries() {
+    let mut storage = SimStorageFs::new();
+    let path = StoragePath::parse(b"objects/src/secret.txt").expect("path");
+    storage.create_exclusive(&path, b"secret").expect("seed");
+    let policy = base_policy();
+    let second = [0x32; 48];
+    let roster = make_roster(vec![facts(ACCOUNT, KEY), facts(ACCOUNT, second)]);
+    let mut cache = ScopedExistenceCache::default();
+    for key in [KEY, second, KEY, second] {
+        let request = make_request(key, scope());
+        let permit = evaluate_concealment_acl(input(
+            &request,
+            &roster,
+            &policy,
+            b"src/secret.txt",
+            b"objects/src/secret.txt",
+        ))
+        .expect("authorized signer");
+        cache.probe_metadata(permit, &mut storage).expect("probe");
+    }
+    assert_eq!(cache.len(), 2);
+    assert_eq!(cache.hit_count(), 2);
+    assert_eq!(storage.counts().stat, 2);
+}
+
+#[test]
+fn atc18_mismatched_storage_identity_never_probes_storage() {
+    let mut storage = SimStorageFs::new();
+    let path = StoragePath::parse(b"objects/private/secret.txt").expect("path");
+    storage.create_exclusive(&path, b"secret").expect("seed");
+    let before = storage.counts();
+    let policy = base_policy();
+    let roster = make_roster(vec![facts(ACCOUNT, KEY)]);
+    let request = make_request(KEY, scope());
+    concealed_error(evaluate_concealment_acl(input(
+        &request,
+        &roster,
+        &policy,
+        b"src/secret.txt",
+        b"objects/private/secret.txt",
+    )));
+    assert_counts_unchanged(before, storage.counts());
 }
