@@ -9,6 +9,9 @@
 
 #![allow(missing_docs)]
 
+#[cfg(test)]
+mod tests;
+
 use std::fmt;
 
 use crate::error::{BackendErrorKind, StorageFailure};
@@ -785,6 +788,9 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
         if root != self.root || result_id != id {
             return Err(RootOperationError::LedgerInconsistent("result scope"));
         }
+        if let RootOperationOutcome::Success(package) = &outcome {
+            self.validate_package_binding(id, purpose, digest48, package)?;
+        }
         Ok(Some((purpose, digest48, outcome)))
     }
 
@@ -934,10 +940,30 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
         let intent = self
             .read_intent(id)?
             .ok_or(RootOperationError::NoInFlightOperation)?;
+        self.validate_package_binding(id, intent.purpose, intent.digest48, package)?;
+        if self.key_type == RootKeyType::HssL1
+            && package.one_time_index() != Some(u64::from(entry.q))
+        {
+            return Err(RootOperationError::ReturnedQMismatch);
+        }
+        if self.key_type == RootKeyType::Composite && package.one_time_index().is_some() {
+            return Err(RootOperationError::InvalidResultPackage);
+        }
+        Ok(entry)
+    }
+
+    // Stored results remain retryable after the active reservation is gone.
+    fn validate_package_binding(
+        &self,
+        id: SignRequestId,
+        purpose: SignPurpose,
+        digest48: Digest48,
+        package: &VerifiedPackage,
+    ) -> Result<(), RootOperationError> {
         if package.key_type() != self.key_type
             || package.request_id() != id
-            || package.purpose() != intent.purpose
-            || package.digest48() != intent.digest48
+            || package.purpose() != purpose
+            || package.digest48() != digest48
         {
             return Err(RootOperationError::InvalidResultPackage);
         }
@@ -959,14 +985,20 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
             }
         }
         if self.key_type == RootKeyType::HssL1
-            && package.one_time_index() != Some(u64::from(entry.q))
+            && !self.head.leaves.iter().any(|leaf| {
+                leaf.request_id == id
+                    && leaf.purpose == purpose
+                    && leaf.digest48 == digest48.to_array()
+                    && Some(u64::from(leaf.q)) == package.one_time_index()
+                    && matches!(leaf.state, LeafState::Reserved | LeafState::Issued)
+            })
         {
             return Err(RootOperationError::ReturnedQMismatch);
         }
         if self.key_type == RootKeyType::Composite && package.one_time_index().is_some() {
             return Err(RootOperationError::InvalidResultPackage);
         }
-        Ok(entry)
+        Ok(())
     }
 
     /// Completes a verified successful dispatch. A wrong returned q leaves the

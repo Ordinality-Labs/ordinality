@@ -158,6 +158,62 @@ fn at07_mutant_success_package_from_another_root_is_not_persisted() {
 }
 
 #[test]
+fn at07_mutant_completed_result_from_another_root_is_rejected_on_replay() {
+    let id = SignRequestId::from_u64(4603);
+    let purpose = SignPurpose::WitnessConfiguration;
+    let digest48 = digest(44);
+    let mut storage = SimFs::new();
+    let mut unqualified = RootOperationRecovery::open_unqualified_for_simulation(
+        &mut storage,
+        root(),
+        RootKeyType::HssL1,
+        policy(),
+    )
+    .expect("simulation opener can reproduce a legacy stored result");
+    unqualified
+        .begin_operation(id, purpose, digest48)
+        .expect("begin");
+
+    let mut other_root_key = vec![0; 60];
+    other_root_key[3] = 1;
+    other_root_key[7] = 7;
+    other_root_key[11] = 4;
+    let package = VerifiedPackage::new(VerifiedPackageParts {
+        request_id: id,
+        purpose,
+        digest48,
+        key_type: RootKeyType::HssL1,
+        signature: vec![0x42; 128],
+        verification_key: other_root_key,
+        one_time_index: Some(0),
+        remaining: Remaining::Count(1),
+    })
+    .expect("well-shaped test package");
+    unqualified
+        .complete_success(id, package)
+        .expect("unqualified opener persists the regression fixture");
+    drop(unqualified);
+
+    let mut strict = open_strict_root_operation_recovery(
+        StrictSigningPath::Hsm(Box::new(evidence(
+            root(),
+            StrictHsmMechanism::Pkcs11V32CkmHssL1,
+        ))),
+        Some(&qualified()),
+        storage,
+        root(),
+        policy(),
+    )
+    .expect("strict opener admits the matching ledger root");
+    assert_eq!(
+        strict
+            .begin_operation(id, purpose, digest48)
+            .expect_err("stored package from another root is rejected"),
+        RootOperationError::KeyMismatch
+    );
+}
+
+#[test]
 fn at07_mutant_software_or_composite_fallback_creates_no_durable_state() {
     assert_refusal_before_storage(
         StrictSigningPath::Software,

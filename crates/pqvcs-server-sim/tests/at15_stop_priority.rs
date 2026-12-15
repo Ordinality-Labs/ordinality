@@ -49,6 +49,10 @@ impl StorageFs for SharedStorage {
         self.inner.borrow_mut().read_at(path, offset, buf)
     }
 
+    fn stat(&mut self, path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
+        let mut storage = self.inner.borrow_mut();
+        StorageFs::stat(&mut *storage, path)
+    }
     fn create_exclusive(&mut self, path: &StoragePath, bytes: &[u8]) -> Result<(), StorageFailure> {
         self.inner.borrow_mut().create_exclusive(path, bytes)
     }
