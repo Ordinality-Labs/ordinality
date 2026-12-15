@@ -1704,8 +1704,8 @@
       "domsep": "tag `pqvcs/merge-conflict/v1\\0` (24 bytes) and CTX",
       "term": "term = U(side) || U(baseOrdinal) || U(mode) || B(objectDigest); side 1 base, 2 main, 3 source; bases use side 1 with ordinals 1..n in sorted base order; main and source use ordinal 0; mode 0 absent/empty, 1 blob, 2 executable, 3 symlink, 4 gitlink, 5 directory; digest nonempty unless mode 0",
       "discr": "side 1..3, mode 0..5.",
-      "canon": "One path per conflict, result list byte-sorted. Fingerprint = id(entire conflict).",
-      "refusals": "mode outside 0..5 -> InvalidValue.",
+      "canon": "Path conforms to W3; one path per conflict; result list byte-sorted. Fingerprint = id(entire conflict).",
+      "refusals": "path outside W3 or mode outside 0..5 -> InvalidValue.",
       "src": "D: Core dictionary (table row 3); R: 8.x",
       "layout": [
         {
@@ -1736,7 +1736,7 @@
         {
           "field": "path",
           "encoding": "B",
-          "rule": ""
+          "rule": "W3 path"
         },
         {
           "field": "terms",
@@ -1760,8 +1760,8 @@
       "signer": "role 1: exactly one eligible H or scoped A at this pre-state",
       "domsep": "tag `pqvcs/merge-resolution/v1\\0` (26 bytes), SH, CTX",
       "discr": "mode 0..5.",
-      "canon": "The verifier recomputes the conflict, path, chosen object and authorized changed paths. Evidence only, never an approval.",
-      "refusals": "stale conflict -> StaleResolution; mode outside range -> InvalidValue.",
+      "canon": "Path conforms to W3. The verifier recomputes the conflict, path, chosen object and authorized changed paths. Evidence only, never an approval.",
+      "refusals": "stale conflict -> StaleResolution; path outside W3 or mode outside range -> InvalidValue.",
       "src": "D: Core dictionary (table row 4)",
       "layout": [
         {
@@ -1787,7 +1787,7 @@
         {
           "field": "path",
           "encoding": "B",
-          "rule": ""
+          "rule": "W3 path"
         },
         {
           "field": "mode",

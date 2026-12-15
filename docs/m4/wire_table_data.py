@@ -370,9 +370,9 @@ fmt(
     id="merge-conflict/v1", task="1.23", activation="core",
     carrier="object in a rejected API result; never a log entry", signer="none",
     domsep="tag `pqvcs/merge-conflict/v1\\0` (24 bytes) and CTX",
-    layout=[("tag", "pqvcs/merge-conflict/v1\\0", "offset 0"), ("CTX", "CTX", ""), ("main", "ID", ""), ("source", "ID", ""), ("bases", "L(ID)", "each sorted maximal base"), ("path", "B", ""), ("terms", "L(term)", "term layout below; byte-sorted"), ("policy", "ID", "")],
+    layout=[("tag", "pqvcs/merge-conflict/v1\\0", "offset 0"), ("CTX", "CTX", ""), ("main", "ID", ""), ("source", "ID", ""), ("bases", "L(ID)", "each sorted maximal base"), ("path", "B", "W3 path"), ("terms", "L(term)", "term layout below; byte-sorted"), ("policy", "ID", "")],
     term="term = U(side) || U(baseOrdinal) || U(mode) || B(objectDigest); side 1 base, 2 main, 3 source; bases use side 1 with ordinals 1..n in sorted base order; main and source use ordinal 0; mode 0 absent/empty, 1 blob, 2 executable, 3 symlink, 4 gitlink, 5 directory; digest nonempty unless mode 0",
-    discr="side 1..3, mode 0..5.", canon="One path per conflict, result list byte-sorted. Fingerprint = id(entire conflict).", refusals="mode outside 0..5 -> InvalidValue.",
+    discr="side 1..3, mode 0..5.", canon="Path conforms to W3; one path per conflict; result list byte-sorted. Fingerprint = id(entire conflict).", refusals="path outside W3 or mode outside 0..5 -> InvalidValue.",
     src="D: Core dictionary (table row 3); R: 8.x",
 )
 
@@ -380,9 +380,9 @@ fmt(
     id="merge-resolution/v1", task="1.24", activation="core",
     carrier="signed object referenced by change/evidence (form 3)", signer="role 1: exactly one eligible H or scoped A at this pre-state",
     domsep="tag `pqvcs/merge-resolution/v1\\0` (26 bytes), SH, CTX",
-    layout=[("tag", "pqvcs/merge-resolution/v1\\0", "offset 0"), ("SH", "SH", ""), ("CTX", "CTX", ""), ("conflict", "ID", ""), ("path", "B", ""), ("mode", "U", "0..5 as merge-conflict"), ("objectDigest", "B", "")],
-    discr="mode 0..5.", canon="The verifier recomputes the conflict, path, chosen object and authorized changed paths. Evidence only, never an approval.",
-    refusals="stale conflict -> StaleResolution; mode outside range -> InvalidValue.",
+    layout=[("tag", "pqvcs/merge-resolution/v1\\0", "offset 0"), ("SH", "SH", ""), ("CTX", "CTX", ""), ("conflict", "ID", ""), ("path", "B", "W3 path"), ("mode", "U", "0..5 as merge-conflict"), ("objectDigest", "B", "")],
+    discr="mode 0..5.", canon="Path conforms to W3. The verifier recomputes the conflict, path, chosen object and authorized changed paths. Evidence only, never an approval.",
+    refusals="stale conflict -> StaleResolution; path outside W3 or mode outside range -> InvalidValue.",
     src="D: Core dictionary (table row 4)",
 )
 
