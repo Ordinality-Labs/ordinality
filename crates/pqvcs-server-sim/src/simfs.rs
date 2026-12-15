@@ -214,11 +214,6 @@ impl SimFs {
         }
     }
 
-    /// Replaces the deterministic unsynced-data crash mode.
-    pub fn set_crash_mode(&mut self, crash_mode: CrashMode) {
-        self.crash_mode = crash_mode;
-    }
-
     /// The active unsynced-data crash mode.
     pub const fn crash_mode(&self) -> CrashMode {
         self.crash_mode
