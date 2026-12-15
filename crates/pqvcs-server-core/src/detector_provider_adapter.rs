@@ -822,32 +822,39 @@ impl DetectorProviderAdapter {
         if input.candidate.digest.len() != input.candidate.alg.width() {
             return Err(AdapterError::new(AdapterErrorKind::InvalidCandidateId, 0));
         }
-        if input.files.len() > self.limits.max_files {
-            return Err(AdapterError::new(AdapterErrorKind::TooManyFiles, 0));
-        }
-        let mut paths = BTreeSet::new();
-        for (file_index, file) in input.files.iter().enumerate() {
-            if !valid_scan_path(file.path) {
-                return Err(AdapterError::new(
-                    AdapterErrorKind::InvalidInputPath,
-                    file_index,
-                ));
-            }
-            if !paths.insert(file.path) {
-                return Err(AdapterError::new(
-                    AdapterErrorKind::DuplicateInputPath,
-                    file_index,
-                ));
-            }
-            if file.chunks.len() > self.limits.max_chunks_per_file {
-                return Err(AdapterError::new(
-                    AdapterErrorKind::TooManyChunks,
-                    file_index,
-                ));
-            }
-        }
-        Ok(())
+        validate_scan_input_shape(self.limits, input)
     }
+}
+
+pub(crate) fn validate_scan_input_shape(
+    limits: DetectorAdapterLimits,
+    input: &AdapterScanInput<'_>,
+) -> Result<(), AdapterError> {
+    if input.files.len() > limits.max_files {
+        return Err(AdapterError::new(AdapterErrorKind::TooManyFiles, 0));
+    }
+    let mut paths = BTreeSet::new();
+    for (file_index, file) in input.files.iter().enumerate() {
+        if !valid_scan_path(file.path) {
+            return Err(AdapterError::new(
+                AdapterErrorKind::InvalidInputPath,
+                file_index,
+            ));
+        }
+        if !paths.insert(file.path) {
+            return Err(AdapterError::new(
+                AdapterErrorKind::DuplicateInputPath,
+                file_index,
+            ));
+        }
+        if file.chunks.len() > limits.max_chunks_per_file {
+            return Err(AdapterError::new(
+                AdapterErrorKind::TooManyChunks,
+                file_index,
+            ));
+        }
+    }
+    Ok(())
 }
 
 impl Default for DetectorProviderAdapter {
