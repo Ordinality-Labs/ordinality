@@ -125,6 +125,18 @@ pwsh scripts/check.ps1
 
 Add `-Quick` to the Windows command for a shorter validation loop.
 
+Enable the repository's tracked Git hooks once per clone to run formatting,
+build-firewall, Clippy, and `cargo-deny` checks on commit and the full
+validation suite on push:
+
+```console
+scripts/install-hooks.sh        # Linux
+```
+
+```powershell
+pwsh scripts/install-hooks.ps1  # Windows
+```
+
 ## Disposable-repository quickstart
 
 ### Linux shell
