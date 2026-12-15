@@ -28,8 +28,8 @@ use aws_lc_rs::digest;
 
 use crate::detector_provider_adapter::ActualUseFact;
 use crate::differential_harness::{
-    BarDimension, BarEvaluation, BarKind, DifferentialRunOutcome, DifferentialRunReport,
-    PairwiseRelation,
+    canonical_case_inventory_digest, BarDimension, BarEvaluation, BarKind, BlindCaseInventoryEntry,
+    DifferentialRunOutcome, DifferentialRunReport, PairwiseRelation,
 };
 use crate::error::ErrorClass;
 use crate::hard_authorization::PolicyScope;
@@ -148,6 +148,10 @@ fn sha384(bytes: &[u8]) -> [u8; 48] {
     let mut out = [0u8; 48];
     out.copy_from_slice(digest.as_ref());
     out
+}
+
+fn artifact_digest_present(digest: &[u8; 48]) -> bool {
+    digest.iter().any(|byte| *byte != 0)
 }
 fn put_len_prefixed(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
@@ -466,13 +470,6 @@ impl OutcomeCounts {
             checked_add_u64(self.unknowns, other.unknowns, position, "counts.unknowns")?;
         Ok(())
     }
-    fn observations(self) -> Result<u64, PromotionError> {
-        let mut total = self.true_positives;
-        total = checked_add_u64(total, self.false_positives, 0, "counts.total")?;
-        total = checked_add_u64(total, self.false_negatives, 0, "counts.total")?;
-        total = checked_add_u64(total, self.skips, 0, "counts.total")?;
-        checked_add_u64(total, self.unknowns, 0, "counts.total")
-    }
     fn precision_ppm(self) -> Option<u64> {
         ratio_ppm(
             self.true_positives,
@@ -627,6 +624,8 @@ pub struct ConfidenceEvidence {
     pub subject_digest: [u8; 48],
     /// Corpus provenance.
     pub corpus: CorpusProvenance,
+    /// Complete Tier-A cohort roster supplied by the verified corpus profile.
+    pub required_tier_a_cohorts: Vec<Vec<u8>>,
     /// Selected embedded-engine rows.
     pub selected_rows: Vec<RuleFamilyCohortCounts>,
     /// Comparator rows, never pooled with selected rows.
@@ -641,6 +640,8 @@ pub struct ConfidenceEvidence {
     pub hard_denials_counted_in_metrics: ActualUseFact,
     /// Initial or independent-rerun lineage.
     pub lineage: CalibrationLineage,
+    /// Host-verified history attestation digest scoped to this subject and corpus.
+    pub lineage_attestation_digest: [u8; 48],
 }
 
 /// Host-attested external artifact fact.
@@ -954,6 +955,24 @@ fn validate_subject_binding(
             PromotionErrorKind::EvidenceScopeMismatch,
             0,
             "confidence.corpus.corpusManifestDigest",
+        ));
+    }
+    let inventory: Vec<_> = input
+        .differential_report
+        .cases
+        .iter()
+        .map(|case| BlindCaseInventoryEntry {
+            case_id: &case.case_id,
+            input_set_digest: case.input_set_digest,
+        })
+        .collect();
+    if canonical_case_inventory_digest(&inventory)
+        != input.differential_report.blinding.case_manifest_digest
+    {
+        return Err(PromotionError::new(
+            PromotionErrorKind::EvidenceScopeMismatch,
+            0,
+            "differential.caseManifestDigest",
         ));
     }
     if input.confidence.corpus.label_manifest_digest
@@ -1302,6 +1321,70 @@ fn validate_case_consistency(report: &DifferentialRunReport) -> Result<bool, Pro
                 "differential.case.disagreementRecordsComplete",
             ));
         }
+        let mut recorded_by_rule_relation = BTreeMap::<(usize, PairwiseRelation), u64>::new();
+        let mut disagreement_keys = BTreeSet::new();
+        for record in &case.disagreement_records {
+            let Some(rule) = report.per_rule.get(record.rule_index) else {
+                return Err(PromotionError::new(
+                    PromotionErrorKind::InconsistentEvidence,
+                    case_index,
+                    "differential.case.disagreementRecord.ruleIndex",
+                ));
+            };
+            let relation_valid = match record.relation {
+                PairwiseRelation::BothClean | PairwiseRelation::BothMatched => false,
+                PairwiseRelation::CountMismatch => {
+                    record.selected_count > 0
+                        && record.comparator_count > 0
+                        && record.selected_count != record.comparator_count
+                }
+                PairwiseRelation::SelectedOnly => {
+                    record.selected_count > 0 && record.comparator_count == 0
+                }
+                PairwiseRelation::ComparatorOnly => {
+                    record.selected_count == 0 && record.comparator_count > 0
+                }
+            };
+            if !relation_valid
+                || record.rule_id != rule.rule_id
+                || record.tier != rule.tier
+                || u64::try_from(record.file_index).map_or(true, |index| index >= case.file_count)
+                || !disagreement_keys.insert((record.file_index, record.rule_index))
+            {
+                return Err(PromotionError::new(
+                    PromotionErrorKind::InconsistentEvidence,
+                    case_index,
+                    "differential.case.disagreementRecord",
+                ));
+            }
+            let key = (record.rule_index, record.relation);
+            let prior = recorded_by_rule_relation.get(&key).copied().unwrap_or(0);
+            recorded_by_rule_relation.insert(
+                key,
+                checked_add_u64(prior, 1, case_index, "differential.case.disagreementRecord")?,
+            );
+        }
+        for (rule_index, summary) in case.rule_summaries.iter().enumerate() {
+            for (relation, count) in [
+                (PairwiseRelation::CountMismatch, summary.count_mismatches),
+                (PairwiseRelation::SelectedOnly, summary.selected_only),
+                (PairwiseRelation::ComparatorOnly, summary.comparator_only),
+            ] {
+                let recorded = recorded_by_rule_relation
+                    .get(&(rule_index, relation))
+                    .copied()
+                    .unwrap_or(0);
+                if (case.disagreement_records_complete && recorded != count)
+                    || (!case.disagreement_records_complete && recorded > count)
+                {
+                    return Err(PromotionError::new(
+                        PromotionErrorKind::InconsistentEvidence,
+                        case_index,
+                        "differential.case.disagreementDistribution",
+                    ));
+                }
+            }
+        }
         total_disagreements = checked_add_u64(
             total_disagreements,
             case.disagreements,
@@ -1567,6 +1650,7 @@ fn validate_explanations(
     for (index, explanation) in facts.explanations.iter().enumerate() {
         if !valid_identifier(&explanation.rule_id)
             || explanation.count == 0
+            || !artifact_digest_present(&explanation.artifact_digest)
             || matches!(
                 explanation.relation,
                 PairwiseRelation::BothClean | PairwiseRelation::BothMatched
@@ -1749,6 +1833,30 @@ fn validate_confidence_shape(
             "confidence.schemaVersion",
         ));
     }
+    let mut required_cohorts = BTreeSet::new();
+    for (index, cohort) in confidence.required_tier_a_cohorts.iter().enumerate() {
+        if !valid_identifier(cohort) {
+            return Err(PromotionError::new(
+                PromotionErrorKind::MalformedInput,
+                index,
+                "confidence.requiredTierACohorts",
+            ));
+        }
+        if !required_cohorts.insert(cohort.clone()) {
+            return Err(PromotionError::new(
+                PromotionErrorKind::DuplicateEntry,
+                index,
+                "confidence.requiredTierACohorts",
+            ));
+        }
+    }
+    if required_cohorts.is_empty() {
+        return Err(PromotionError::new(
+            PromotionErrorKind::InconsistentEvidence,
+            0,
+            "confidence.requiredTierACohorts",
+        ));
+    }
     let selected = validate_metric_rows(&confidence.selected_rows, "confidence.selectedRows")?;
     let comparator =
         validate_metric_rows(&confidence.comparator_rows, "confidence.comparatorRows")?;
@@ -1780,10 +1888,21 @@ fn validate_confidence_shape(
         ));
     }
     if let CalibrationLineage::Rerun {
+        prior_evidence_digest,
         prior_rule_manifest_digest,
+        independent_rerun_digest,
         ..
     } = confidence.lineage
     {
+        if !artifact_digest_present(&prior_evidence_digest)
+            || !artifact_digest_present(&independent_rerun_digest)
+        {
+            return Err(PromotionError::new(
+                PromotionErrorKind::MalformedInput,
+                0,
+                "confidence.lineage.attestation",
+            ));
+        }
         if prior_rule_manifest_digest == [0u8; 48] {
             return Err(PromotionError::new(
                 PromotionErrorKind::MalformedInput,
@@ -1791,6 +1910,13 @@ fn validate_confidence_shape(
                 "confidence.lineage.priorRuleManifestDigest",
             ));
         }
+    }
+    if !artifact_digest_present(&confidence.lineage_attestation_digest) {
+        return Err(PromotionError::new(
+            PromotionErrorKind::MalformedInput,
+            0,
+            "confidence.lineage.attestation",
+        ));
     }
     Ok((selected, comparator))
 }
@@ -2134,7 +2260,10 @@ pub fn evaluate_detector_promotion(
     bool_gate(
         &mut evaluations,
         PromotionGate::ComparatorAdapterEquivalence,
-        input.differential_facts.adapter_equivalence.established,
+        input.differential_facts.adapter_equivalence.established
+            && artifact_digest_present(
+                &input.differential_facts.adapter_equivalence.artifact_digest,
+            ),
     );
     bool_gate(
         &mut evaluations,
@@ -2142,7 +2271,13 @@ pub fn evaluate_detector_promotion(
         input
             .differential_facts
             .independent_truth_labels
-            .established,
+            .established
+            && artifact_digest_present(
+                &input
+                    .differential_facts
+                    .independent_truth_labels
+                    .artifact_digest,
+            ),
     );
     bool_gate(
         &mut evaluations,
@@ -2200,8 +2335,7 @@ pub fn evaluate_detector_promotion(
         PromotionGate::ObservedUnnecessaryHolds,
         observed_strictly_below_one_percent,
     );
-    let upper_bound_passes = if observed_strictly_below_one_percent
-        && input.confidence.dogfood.independent_benign_lands > 0
+    let upper_bound_passes = if input.confidence.dogfood.independent_benign_lands > 0
         && input.confidence.dogfood.unnecessary_holds
             < input.confidence.dogfood.independent_benign_lands
     {
@@ -2275,12 +2409,24 @@ pub fn evaluate_detector_promotion(
     );
     let mut underpowered_cohorts = 0u64;
     let mut target_cohorts = 0u64;
+    let mut observed_cohorts = BTreeSet::new();
     for cohort in &selected_rollup.by_cohort {
         if cohort.population == CalibrationPopulation::IndependentHoldout
             && cohort.tier == RuleTier::Quarantine
         {
             target_cohorts = checked_add_u64(target_cohorts, 1, 0, "confidence.cohortPower")?;
-            let observations = cohort.counts.observations()?;
+            observed_cohorts.insert(cohort.id.clone());
+            let observations = checked_add_u64(
+                checked_add_u64(
+                    cohort.counts.true_positives,
+                    cohort.counts.false_positives,
+                    0,
+                    "confidence.cohortPower",
+                )?,
+                cohort.counts.false_negatives,
+                0,
+                "confidence.cohortPower",
+            )?;
             if observations < input.bars.min_cohort_observations
                 || cohort.counts.precision_ppm().is_none()
                 || cohort.counts.recall_ppm().is_none()
@@ -2294,6 +2440,24 @@ pub fn evaluate_detector_promotion(
         underpowered_cohorts =
             checked_add_u64(underpowered_cohorts, 1, 0, "confidence.cohortPower")?;
     }
+    let missing_cohorts = input
+        .confidence
+        .required_tier_a_cohorts
+        .iter()
+        .filter(|cohort| !observed_cohorts.contains(*cohort))
+        .count();
+    underpowered_cohorts = checked_add_u64(
+        underpowered_cohorts,
+        u64::try_from(missing_cohorts).map_err(|_| {
+            PromotionError::new(
+                PromotionErrorKind::CountOverflow,
+                0,
+                "confidence.cohortPower",
+            )
+        })?,
+        0,
+        "confidence.cohortPower",
+    )?;
     gate(
         &mut evaluations,
         PromotionGate::CohortPower,
@@ -2320,11 +2484,17 @@ pub fn evaluate_detector_promotion(
             ActualUseFact::ConfirmedAbsent
         ),
     );
-    bool_gate(&mut evaluations, PromotionGate::FailureRerunLineage, true);
+    bool_gate(
+        &mut evaluations,
+        PromotionGate::FailureRerunLineage,
+        artifact_digest_present(&input.confidence.lineage_attestation_digest),
+    );
     bool_gate(
         &mut evaluations,
         PromotionGate::FounderApproval,
-        input.founder_approval.approved && input.founder_approval.subject_digest == subject_digest,
+        input.founder_approval.approved
+            && input.founder_approval.subject_digest == subject_digest
+            && artifact_digest_present(&input.founder_approval.artifact_digest),
     );
 
     let passed = evaluations.iter().all(|row| row.passed);
@@ -2700,7 +2870,7 @@ mod tests {
                 binary_coverage: true,
                 utf16le_coverage: true,
                 utf16be_coverage: true,
-                window_bytes: 8_192,
+                window_bytes: 64 * 1_024,
                 overlap_bytes: 64,
                 max_file_logical_bytes: 16 * 1_024 * 1_024,
                 max_total_logical_bytes: 16 * 1_024 * 1_024,
@@ -2761,6 +2931,7 @@ mod tests {
                 native_test_keys_all_detected: true,
                 generic_entropy_advisory_only: true,
             },
+            required_tier_a_cohorts: vec![b"holdout-a".to_vec()],
             selected_rows: metric_rows(OutcomeCounts {
                 true_positives: 200,
                 false_positives: 1,
@@ -2803,6 +2974,7 @@ mod tests {
             },
             hard_denials_counted_in_metrics: ActualUseFact::ConfirmedAbsent,
             lineage: CalibrationLineage::Initial,
+            lineage_attestation_digest: sha384(b"initial calibration history"),
         }
     }
 
@@ -2954,6 +3126,16 @@ mod tests {
     }
 
     #[test]
+    fn founder_approval_without_artifact_fails_closed() {
+        let mut fixture = positive_fixture();
+        fixture.founder_approval.artifact_digest = [0; 48];
+        let input = fixture.input();
+        let report = evaluate_detector_promotion(&input).unwrap();
+
+        assert!(!gate_row(&report, PromotionGate::FounderApproval).passed);
+    }
+
+    #[test]
     fn at_c09_redaction_unknown_is_never_clean() {
         let mut fixture = positive_fixture();
         fixture.facts.secret_bytes_present = ActualUseFact::Unestablished;
@@ -3007,6 +3189,7 @@ mod tests {
 
         assert_eq!(report.outcome, PromotionOutcome::ShadowAdvisoryOnly);
         assert!(!gate_row(&report, PromotionGate::ObservedUnnecessaryHolds).passed);
+        assert!(gate_row(&report, PromotionGate::BenignUpperBound).passed);
     }
 
     #[test]
@@ -3040,6 +3223,20 @@ mod tests {
         assert!(!gate_row(&report, PromotionGate::CohortPower).passed);
         assert!(!gate_row(&report, PromotionGate::SelectedPrecision).passed);
         assert!(!gate_row(&report, PromotionGate::SelectedRecall).passed);
+    }
+
+    #[test]
+    fn missing_required_tier_a_cohort_blocks_promotion() {
+        let mut fixture = positive_fixture();
+        fixture
+            .confidence
+            .required_tier_a_cohorts
+            .push(b"holdout-b".to_vec());
+        let input = fixture.input();
+        let report = evaluate_detector_promotion(&input).unwrap();
+
+        assert_eq!(report.outcome, PromotionOutcome::ShadowAdvisoryOnly);
+        assert!(!gate_row(&report, PromotionGate::CohortPower).passed);
     }
 
     #[test]
@@ -3113,5 +3310,30 @@ mod tests {
         assert_eq!(error.kind, PromotionErrorKind::InconsistentEvidence);
         assert_eq!(error.position, 0);
         assert_eq!(error.field, "differential.perRule.aggregate");
+    }
+
+    #[test]
+    fn case_inventory_mutant_cannot_reuse_the_declared_corpus_digest() {
+        let mut fixture = positive_fixture();
+        fixture.differential_report.cases[0].input_set_digest = sha384(b"different input set");
+        let input = fixture.input();
+        let error = evaluate_detector_promotion(&input).unwrap_err();
+
+        assert_eq!(error.kind, PromotionErrorKind::EvidenceScopeMismatch);
+        assert_eq!(error.field, "differential.caseManifestDigest");
+    }
+
+    #[test]
+    fn disagreement_detail_must_match_case_rule_summary() {
+        let mut fixture = fixture(false, true);
+        let record = &mut fixture.differential_report.cases[0].disagreement_records[0];
+        record.relation = PairwiseRelation::ComparatorOnly;
+        record.selected_count = 0;
+        record.comparator_count = 1;
+        let input = fixture.input();
+        let error = evaluate_detector_promotion(&input).unwrap_err();
+
+        assert_eq!(error.kind, PromotionErrorKind::InconsistentEvidence);
+        assert_eq!(error.field, "differential.case.disagreementDistribution");
     }
 }
