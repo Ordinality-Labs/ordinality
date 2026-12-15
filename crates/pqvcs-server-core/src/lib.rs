@@ -91,6 +91,7 @@ pub mod merge_resolution;
 pub mod metadata_admission;
 pub mod monitor_state;
 pub mod native_role_paths;
+pub mod object_role_closure;
 mod path;
 pub mod policy;
 pub mod policy_receipt;
@@ -237,6 +238,11 @@ pub use native_role_paths::{
     NativeProofKind, NativeProofRole, NativeRolePins, RolePathError, RolePathErrorKind,
     RolePathInput, SubjectPathFacts, TrustedNativeHead, VerifiedNativeHead,
     VerifiedNativeRolePaths, HEAD_SECTION, MAX_PROOF_NODES, PROOF_SECTION,
+};
+pub use object_role_closure::{
+    verify_object_role_closure, MarkerProofFacts, MarkerSignatureVerifier, ObjectClosureError,
+    ObjectClosureErrorKind, ObjectClosureInput, ObjectClosurePins, VerifiedObject,
+    VerifiedObjectClosure, VerifiedObjectRole, OBJECT_SECTION,
 };
 pub use quarantine_triggers::{
     evaluate_quarantine_triggers, DetectorEvidence, DetectorReport, InlineBypassKind,

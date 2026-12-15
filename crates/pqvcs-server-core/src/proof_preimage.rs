@@ -749,7 +749,7 @@ fn check_payload_hash(
     }
 }
 
-fn capsule_typed_id(id: &CapsuleId) -> Result<TypedId, PreimageError> {
+pub(crate) fn capsule_typed_id(id: &CapsuleId) -> Result<TypedId, PreimageError> {
     let alg = match id.0.as_slice() {
         b"sha384" => HashAlg::Sha384,
         b"sha512" => HashAlg::Sha512,
@@ -780,7 +780,7 @@ fn capsule_id_set(ids: &[CapsuleId]) -> Result<BTreeSet<TypedId>, PreimageError>
     Ok(out)
 }
 
-fn validate_manifest_ids(manifest: &Manifest) -> Result<(), PreimageError> {
+pub(crate) fn validate_manifest_ids(manifest: &Manifest) -> Result<(), PreimageError> {
     let mut alg: Option<HashAlg> = None;
     let mut all = Vec::new();
     all.push(&manifest.subject);
@@ -979,7 +979,7 @@ fn decode_capsule_section6(
     Ok(out)
 }
 
-fn decode_capsule_section12(
+pub(crate) fn decode_capsule_section12(
     section: Option<&crate::capsule::Section<'_>>,
 ) -> Result<Vec<CapsuleItem>, PreimageError> {
     let section = section.ok_or_else(|| {
