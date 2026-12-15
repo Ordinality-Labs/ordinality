@@ -502,6 +502,7 @@ dependencies = [
 name = "pqvcs-server-sim"
 version = "0.1.0"
 dependencies = [
+ "getrandom",
  "pqvcs-server-core",
 ]
 
