@@ -113,6 +113,7 @@ mod path;
 pub mod policy;
 pub mod policy_receipt;
 pub mod prepare;
+pub mod preseal;
 pub mod projected_carrier;
 pub mod proof_composition;
 pub mod proof_preimage;
@@ -352,6 +353,12 @@ pub use prepare::{
     PrepareLimits, PreparePrestate, PrepareScheduler, PreparedCandidate, QuotaCondition,
     UsageCondition, DEFAULT_PREPARE_MAX_CANDIDATE_BYTES, DEFAULT_PREPARE_MAX_DEPENDENT_LINEAGES,
     MAX_HEAD_ENTRY_BYTES, PRECONDITION_FAILED_HTTP_STATUS,
+};
+pub use preseal::{
+    verify_stored_record, PreparedPreseal, PresealBinding, PresealError, PresealInput,
+    PresealIssuer, PresealOutcome, PresealPayload, PresealRecheck, PresealSigner, StoredPreseal,
+    MAX_PRESEAL_ALGORITHM_BYTES, MAX_PRESEAL_RECORD_BYTES, MAX_PRESEAL_ROOT_BYTES,
+    PRESEAL_RECORD_TAG,
 };
 pub use proof_composition::{
     compose_proof, ProofCompletion, ProofComposition, ProofCompositionError,
