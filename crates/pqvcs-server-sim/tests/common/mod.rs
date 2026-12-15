@@ -80,3 +80,5 @@ pub fn receipt(byte: u8) -> LandReceipt {
         AuthorityEra::GENESIS,
     )
 }
+
+pub mod closure_backup;

@@ -42,6 +42,7 @@ pub mod checkpoint_v2;
 pub mod ci_coordinator;
 pub mod ci_retries;
 pub mod closed_run_admission;
+pub mod closure_backup;
 pub mod cold_trust;
 pub mod config;
 pub mod conflict_resolution;
@@ -175,6 +176,14 @@ pub use closed_run_admission::{
     ClosedRunConsumptionPlan, ClosedRunConsumptionRecord, ClosedRunKeyRole,
     ClosedRunNonConsumption, ClosedRunTransition, RunAttemptDisposition, RunTerminalScope,
     RUN_ALREADY_CONSUMED_HTTP_STATUS, RUN_ALREADY_CONSUMED_STATE_ERROR, SIGNED_BY_DEVICE_FOR_AGENT,
+};
+pub use closure_backup::{
+    decode_backup_bundle, encode_backup_bundle, verify_backup_closure, BackupHead,
+    BackupInstallOutcome, BackupInstallReport, BackupPaths, BoundaryMark, ClosureBackupError,
+    ClosureBackupStore, ClosureVerificationInput, CommittedPin, ReceiptSignatureVerifier,
+    RedactionFence, RestoreHead, RestoreOutcome, RestoreReport, VerifiedBackup,
+    VerifiedCommittedFacts, BACKUP_HEAD_TAG, BACKUP_TAG, MAX_BACKUP_BUNDLE_BYTES,
+    MAX_BACKUP_HEAD_BYTES, RESTORE_HEAD_TAG,
 };
 pub use config::{
     AuthorityEra, ConfigInsertion, ExternalLogPin, LogConfig, LogConfigBook, LogKind, Profile,
