@@ -49,6 +49,7 @@ pub mod conflict_resolution;
 pub mod conformance_index;
 pub mod dag_bases;
 pub mod decoder_corpus;
+pub mod default_root_signer;
 pub mod delegation_revocation;
 pub mod delegation_v2;
 pub mod detector_engine;
@@ -200,6 +201,13 @@ pub use conflict_resolution::{
 pub use dag_bases::{
     compare_entry_ids, maximal_common_bases, DagBaseError, DagBaseErrorKind, DagLimits, DagLookup,
     DEFAULT_MAX_DAG_EDGE_TRAVERSALS, DEFAULT_MAX_DAG_NODES,
+};
+pub use default_root_signer::{
+    composite_message, composite_root_key_id, verify_interim_composite_signature,
+    ApprovedCompositeRootKey, CompositeVerifyError, DefaultCompositeCertificateVerifier,
+    DefaultRootSigner, COMPOSITE_ECDSA_P384_PUBLIC_KEY_LEN, COMPOSITE_LABEL,
+    COMPOSITE_MLDSA87_PUBLIC_KEY_LEN, COMPOSITE_MLDSA87_SIGNATURE_LEN, COMPOSITE_PREFIX,
+    COMPOSITE_PUBLIC_KEY_LEN, MAX_COMPOSITE_ECDSA_DER_LEN,
 };
 pub use earliest_error::{
     scan_framed_prefix, CertifiedPrefix, CheckOutcome, DiagnosticBudget, DiagnosticCheck,
@@ -374,10 +382,10 @@ pub use seams::{
 };
 pub use sign::{
     CheckpointStatement, CompositeRootSecret, HssL1RootSecret, IdempotentLogSigner,
-    IdempotentRootSigner, LandReceipt, LogSigner, LogSignerBackend, Remaining, RootKeyType,
-    RootSigner, RootSignerBackend, RootSignerV2, SignPurpose, TypedRootKey, VerifiedPackage,
-    VerifiedPackageParts, COMPOSITE_ROOT_SECRET_LEN, MAX_HSS_L1_SECRET_LEN, MAX_SIGNATURE_BYTES,
-    MAX_VERIFICATION_KEY_BYTES, MIN_HSS_L1_SECRET_LEN,
+    IdempotentRootSigner, LandReceipt, LogSigner, LogSignerBackend, ProvisionedCompositeRootSecret,
+    Remaining, RootKeyType, RootSigner, RootSignerBackend, RootSignerV2, SignPurpose, TypedRootKey,
+    VerifiedPackage, VerifiedPackageParts, COMPOSITE_ROOT_SECRET_LEN, MAX_HSS_L1_SECRET_LEN,
+    MAX_SIGNATURE_BYTES, MAX_VERIFICATION_KEY_BYTES, MIN_HSS_L1_SECRET_LEN,
 };
 pub use stop_priority::{
     OrdinaryInstallFence, StopIntakeReceipt, StopIntakeStatus, StopPriorityError,
