@@ -29,6 +29,8 @@ use std::fmt;
 
 use crate::config::{Profile, ProfileSet};
 use crate::error::{DomainError, RefusalReason};
+use crate::rec_codec::{MAX_LIST_ITEMS, MAX_RECORD_BYTES};
+use crate::run_delegation_guard::valid_guard_path;
 
 /// Exact record tag, including its terminal NUL (20 bytes).
 pub const TAG: &[u8] = b"pqvcs/delegation/v2\0";
@@ -330,21 +332,24 @@ pub struct DelegationV2 {
     pub not_before_ms: u64,
     /// End of the validity window in milliseconds since the Unix epoch.
     pub expiry_ms: u64,
-    /// File-count budget; core admits only zero.
+    /// File-count budget; zero means no additional allowance is specified.
     pub max_files: u64,
-    /// Delete-count budget; core admits only zero.
+    /// Delete-count budget; zero means no additional allowance is specified.
     pub max_deletes: u64,
-    /// Byte budget; core admits only zero.
+    /// Byte budget; zero means no additional allowance is specified.
     pub max_bytes: u64,
     /// Operation-count budget; zero means no additional allowance is specified.
     pub max_operations: u64,
-    /// Deny patterns; core admits only the empty list.
+    /// Deny patterns in canonical encoded-byte order, with no duplicates.
     pub deny_patterns: Vec<Vec<u8>>,
 }
 
 impl DelegationV2 {
     /// Decodes exactly one canonical record against the verifier's context pin.
     pub fn decode(bytes: &[u8], expect: &Expect) -> Result<Self, WireError> {
+        if bytes.len() > MAX_RECORD_BYTES {
+            return Err(WireError::new(ErrorLabel::Malformed, "record", 0));
+        }
         let mut reader = Reader::new(bytes);
         reader.tag(TAG)?;
         let signed_header = decode_signed_header(&mut reader)?;
@@ -455,18 +460,34 @@ impl DelegationV2 {
             ));
         }
 
-        let max_files = read_zero_budget(&mut reader, "maxFiles")?;
-        let max_deletes = read_zero_budget(&mut reader, "maxDeletes")?;
-        let max_bytes = read_zero_budget(&mut reader, "maxBytes")?;
-        let max_operations = read_zero_budget(&mut reader, "maxOperations")?;
+        let (max_files, _) = reader.u("maxFiles")?;
+        let (max_deletes, _) = reader.u("maxDeletes")?;
+        let (max_bytes, _) = reader.u("maxBytes")?;
+        let (max_operations, _) = reader.u("maxOperations")?;
 
-        let (deny_count, deny_count_at) = reader.count(MIN_B_ITEM_LEN, "denyPatterns")?;
-        if deny_count != 0 {
-            return Err(WireError::new(
-                ErrorLabel::InvalidValue,
-                "denyPatterns",
-                deny_count_at,
-            ));
+        let (deny_count, _) = reader.count(MIN_B_ITEM_LEN, "denyPatterns")?;
+        let mut deny_patterns = Vec::with_capacity(deny_count);
+        let mut previous_deny: Option<&[u8]> = None;
+        for _ in 0..deny_count {
+            let deny_span = reader.b("denyPattern")?;
+            if !valid_guard_path(deny_span.bytes, true) {
+                return Err(WireError::new(
+                    ErrorLabel::InvalidValue,
+                    "denyPattern",
+                    deny_span.content,
+                ));
+            }
+            if let Some(previous) = previous_deny {
+                if compare_encoded_b(previous, deny_span.bytes) != Ordering::Less {
+                    return Err(WireError::new(
+                        ErrorLabel::InvalidValue,
+                        "denyPattern",
+                        deny_span.content,
+                    ));
+                }
+            }
+            previous_deny = Some(deny_span.bytes);
+            deny_patterns.push(deny_span.bytes.to_vec());
         }
         reader.finish()?;
 
@@ -487,7 +508,7 @@ impl DelegationV2 {
             max_deletes,
             max_bytes,
             max_operations,
-            deny_patterns: Vec::new(),
+            deny_patterns,
         })
     }
 
@@ -534,7 +555,7 @@ impl DelegationV2 {
                 scopes_count_at,
             ));
         }
-        put_n(&mut out, self.scopes.len(), "scopes")?;
+        put_list_count(&mut out, self.scopes.len(), "scopes")?;
         if let Some(scope) = self.scopes.first() {
             let repo_at = put_b(&mut out, &scope.repo_id, "scope.repoID")?;
             if scope.repo_id != self.ctx.repo {
@@ -545,7 +566,7 @@ impl DelegationV2 {
                 ));
             }
 
-            put_n(&mut out, scope.path_patterns.len(), "scope.pathPatterns")?;
+            put_list_count(&mut out, scope.path_patterns.len(), "scope.pathPatterns")?;
             let mut previous_path: Option<&[u8]> = None;
             for pattern in &scope.path_patterns {
                 let path_at = put_b(&mut out, pattern, "scope.pathPattern")?;
@@ -561,11 +582,11 @@ impl DelegationV2 {
                 previous_path = Some(pattern);
             }
 
-            put_n(&mut out, scope.action_types.len(), "scope.actionTypes")?;
+            put_list_count(&mut out, scope.action_types.len(), "scope.actionTypes")?;
             let mut previous_action: Option<u64> = None;
             for action in &scope.action_types {
                 let action_start = out.len();
-                put_u(&mut out, action.code());
+                put_u(&mut out, action.code())?;
                 let action_at = action_start.saturating_add(7);
                 if refuse_forbidden && !action.core_allowed() {
                     return Err(WireError::new(
@@ -586,9 +607,9 @@ impl DelegationV2 {
         }
 
         let not_before_start = out.len();
-        put_u(&mut out, self.not_before_ms);
+        put_u(&mut out, self.not_before_ms)?;
         let not_before_at = not_before_start.saturating_add(7);
-        put_u(&mut out, self.expiry_ms);
+        put_u(&mut out, self.expiry_ms)?;
         if !valid_window(self.not_before_ms, self.expiry_ms) {
             return Err(WireError::new(
                 ErrorLabel::InvalidValue,
@@ -597,20 +618,41 @@ impl DelegationV2 {
             ));
         }
 
-        encode_zero_budget(&mut out, self.max_files, "maxFiles")?;
-        encode_zero_budget(&mut out, self.max_deletes, "maxDeletes")?;
-        encode_zero_budget(&mut out, self.max_bytes, "maxBytes")?;
-        encode_zero_budget(&mut out, self.max_operations, "maxOperations")?;
+        put_u(&mut out, self.max_files)?;
+        put_u(&mut out, self.max_deletes)?;
+        put_u(&mut out, self.max_bytes)?;
+        put_u(&mut out, self.max_operations)?;
 
         let deny_count_at = out.len();
-        if !self.deny_patterns.is_empty() {
+        put_list_count(&mut out, self.deny_patterns.len(), "denyPatterns")?;
+        let mut previous_deny: Option<&[u8]> = None;
+        for pattern in &self.deny_patterns {
+            let deny_at = put_b(&mut out, pattern, "denyPattern")?;
+            if !valid_guard_path(pattern, true) {
+                return Err(WireError::new(
+                    ErrorLabel::InvalidValue,
+                    "denyPattern",
+                    deny_at,
+                ));
+            }
+            if let Some(previous) = previous_deny {
+                if compare_encoded_b(previous, pattern) != Ordering::Less {
+                    return Err(WireError::new(
+                        ErrorLabel::InvalidValue,
+                        "denyPattern",
+                        deny_at,
+                    ));
+                }
+            }
+            previous_deny = Some(pattern);
+        }
+        if out.len() > MAX_RECORD_BYTES {
             return Err(WireError::new(
-                ErrorLabel::InvalidValue,
-                "denyPatterns",
+                ErrorLabel::Malformed,
+                "record",
                 deny_count_at,
             ));
         }
-        put_n(&mut out, 0, "denyPatterns")?;
         Ok(out)
     }
 
@@ -620,8 +662,9 @@ impl DelegationV2 {
     /// any other admission decision. Because this format has status `core`, a
     /// canonical record under an active profile may be admitted. The encoder
     /// pass also re-applies the issue/replay restrictions to manually built
-    /// records: forbidden verbs, nonzero budgets and nonempty deny lists are
-    /// never admitted.
+    /// records: forbidden decision verbs are never admitted, while budget and
+    /// deny fields must remain canonical so the closed-run guard can enforce
+    /// them against the actual result delta.
     pub fn admit(&self, active: &ProfileSet) -> Result<(), WireError> {
         if !active.contains(self.signed_header.profile) {
             return Err(WireError::new(
@@ -655,26 +698,6 @@ pub(crate) fn valid_workload_id(bytes: &[u8]) -> bool {
 
 fn compare_encoded_b(left: &[u8], right: &[u8]) -> Ordering {
     left.len().cmp(&right.len()).then_with(|| left.cmp(right))
-}
-
-fn read_zero_budget(reader: &mut Reader<'_>, field: &'static str) -> Result<u64, WireError> {
-    let (value, at) = reader.u(field)?;
-    if value == 0 {
-        Ok(value)
-    } else {
-        Err(WireError::new(ErrorLabel::InvalidValue, field, at))
-    }
-}
-
-fn encode_zero_budget(out: &mut Vec<u8>, value: u64, field: &'static str) -> Result<(), WireError> {
-    let start = out.len();
-    put_u(out, value);
-    let at = start.saturating_add(7);
-    if value == 0 {
-        Ok(())
-    } else {
-        Err(WireError::new(ErrorLabel::InvalidValue, field, at))
-    }
 }
 
 fn decode_signed_header(reader: &mut Reader<'_>) -> Result<SignedHeader, WireError> {
@@ -749,7 +772,7 @@ fn encode_signed_header(header: &SignedHeader, out: &mut Vec<u8>) -> Result<(), 
             count_at,
         ));
     }
-    put_n(out, header.key_ids.len(), "sh.keyIDs")?;
+    put_list_count(out, header.key_ids.len(), "sh.keyIDs")?;
     for key_id in &header.key_ids {
         put_b(out, key_id, "sh.keyID")?;
     }
@@ -820,7 +843,7 @@ fn encode_ctx(ctx: &Ctx, out: &mut Vec<u8>) -> Result<(), WireError> {
     put_b(out, &ctx.journal, "ctx.journal")?;
     put_b(out, &ctx.repo, "ctx.repo")?;
     put_b(out, &ctx.target_log, "ctx.targetLog")?;
-    put_u(out, ctx.policy_epoch);
+    put_u(out, ctx.policy_epoch)?;
     Ok(())
 }
 
@@ -846,18 +869,44 @@ fn array48(bytes: &[u8]) -> [u8; KEY_ID_LEN] {
     out
 }
 
-fn put_u(out: &mut Vec<u8>, value: u64) {
+fn ensure_record_room(out: &[u8], additional: usize, field: &'static str) -> Result<(), WireError> {
+    out.len()
+        .checked_add(additional)
+        .filter(|end| *end <= MAX_RECORD_BYTES)
+        .ok_or_else(|| WireError::new(ErrorLabel::Malformed, field, out.len()))?;
+    Ok(())
+}
+
+fn put_u(out: &mut Vec<u8>, value: u64) -> Result<(), WireError> {
+    ensure_record_room(out, 8, "record")?;
     out.extend_from_slice(&value.to_be_bytes());
+    Ok(())
+}
+
+fn put_list_count(out: &mut Vec<u8>, count: usize, field: &'static str) -> Result<(), WireError> {
+    if count > MAX_LIST_ITEMS {
+        return Err(WireError::new(ErrorLabel::Malformed, field, out.len()));
+    }
+    put_n(out, count, field)
 }
 
 fn put_n(out: &mut Vec<u8>, len: usize, field: &'static str) -> Result<(), WireError> {
     let at = out.len();
+    ensure_record_room(out, 4, field)?;
     let len = u32::try_from(len).map_err(|_| WireError::new(ErrorLabel::Malformed, field, at))?;
     out.extend_from_slice(&len.to_be_bytes());
     Ok(())
 }
 
 fn put_b(out: &mut Vec<u8>, bytes: &[u8], field: &'static str) -> Result<usize, WireError> {
+    ensure_record_room(out, 4, field)?;
+    let end = out
+        .len()
+        .checked_add(4)
+        .and_then(|end| end.checked_add(bytes.len()))
+        .filter(|end| *end <= MAX_RECORD_BYTES)
+        .ok_or_else(|| WireError::new(ErrorLabel::Malformed, field, out.len()))?;
+    let _ = end;
     put_n(out, bytes.len(), field)?;
     let content = out.len();
     out.extend_from_slice(bytes);
@@ -991,7 +1040,7 @@ impl<'a> Reader<'a> {
         let needed = count
             .checked_mul(min_item_len.max(1))
             .ok_or_else(|| WireError::new(ErrorLabel::Malformed, field, count_at))?;
-        if needed > self.remaining() {
+        if count > MAX_LIST_ITEMS || needed > self.remaining() {
             return Err(WireError::new(ErrorLabel::Malformed, field, count_at));
         }
         Ok((count, count_at))
@@ -1012,7 +1061,7 @@ impl<'a> Reader<'a> {
 
 #[cfg(test)]
 mod tests {
-    // Feature: m4-server-core, Property AT-13/AT-C11: delegation/v2 wire codec and admission
+    // Feature: m4-server-core, Property AT-13/AT-C11/AT-16: delegation/v2 wire codec and admission
     use super::*;
     use crate::config::{Profile, ProfileSet};
 
@@ -1048,14 +1097,6 @@ mod tests {
     const ACTION5_AT: usize = 397;
     const ACTION9_AT: usize = 421;
     const NOT_BEFORE_AT: usize = 429;
-    const MAX_FILES_START: usize = 438;
-    const MAX_FILES_AT: usize = 445;
-    const MAX_DELETES_START: usize = 446;
-    const MAX_DELETES_AT: usize = 453;
-    const MAX_BYTES_START: usize = 454;
-    const MAX_BYTES_AT: usize = 461;
-    const MAX_OPERATIONS_START: usize = 462;
-    const MAX_OPERATIONS_AT: usize = 469;
     const DENY_COUNT: usize = 470;
 
     fn test_n(value: usize) -> Vec<u8> {
@@ -1512,7 +1553,7 @@ mod tests {
     }
 
     #[test]
-    fn window_budget_and_deny_negatives_have_exact_positions() {
+    fn window_negatives_have_exact_positions() {
         for part_value in [
             ("notBeforeMs", test_u(2_000)),
             ("expiryMs", test_u(999)),
@@ -1525,21 +1566,92 @@ mod tests {
                 NOT_BEFORE_AT,
             );
         }
+    }
 
-        for (start, at, field) in [
-            (MAX_FILES_START, MAX_FILES_AT, "maxFiles"),
-            (MAX_DELETES_START, MAX_DELETES_AT, "maxDeletes"),
-            (MAX_BYTES_START, MAX_BYTES_AT, "maxBytes"),
-            (MAX_OPERATIONS_START, MAX_OPERATIONS_AT, "maxOperations"),
-        ] {
-            let mut bad = good_bytes();
-            write_u64(&mut bad, start, 1);
-            assert_decode_error(&bad, ErrorLabel::InvalidValue, field, at);
-        }
+    #[test]
+    fn deny_list_canonical_form_negatives_have_exact_positions() {
+        let reversed = with_part(
+            "denyPatterns",
+            [test_n(2), test_b(b"b"), test_b(b"a")].concat(),
+        );
+        assert_decode_error(&reversed, ErrorLabel::InvalidValue, "denyPattern", 483);
 
-        let mut deny = with_part("denyPatterns", test_n(1));
-        deny.extend_from_slice(&test_b(b"secret"));
-        assert_decode_error(&deny, ErrorLabel::InvalidValue, "denyPatterns", DENY_COUNT);
+        let duplicate = with_part(
+            "denyPatterns",
+            [test_n(2), test_b(b"a"), test_b(b"a")].concat(),
+        );
+        assert_decode_error(&duplicate, ErrorLabel::InvalidValue, "denyPattern", 483);
+    }
+
+    #[test]
+    fn malformed_deny_pattern_is_refused_by_decode_encode_and_admission() {
+        let active = ProfileSet::singleton(Profile::Strict);
+        let malformed = b"src/embedded**x";
+        let bytes = with_part("denyPatterns", [test_n(1), test_b(malformed)].concat());
+        let refusal = error(ErrorLabel::InvalidValue, "denyPattern", 478);
+        assert_eq!(decode(&bytes).unwrap_err(), refusal.clone());
+
+        let mut record = expected_record();
+        record.deny_patterns = vec![malformed.to_vec()];
+        assert_eq!(record.encode().unwrap_err(), refusal.clone());
+        assert_eq!(record.admit(&active).unwrap_err(), refusal);
+    }
+
+    #[test]
+    fn deny_list_obeys_wire_count_and_record_size_limits() {
+        let mut too_many = good_bytes();
+        write_u32(&mut too_many, DENY_COUNT, (MAX_LIST_ITEMS + 1) as u32);
+        assert_decode_error(&too_many, ErrorLabel::Malformed, "denyPatterns", DENY_COUNT);
+
+        let mut record = expected_record();
+        record.deny_patterns = vec![b"a".to_vec(); MAX_LIST_ITEMS + 1];
+        assert_eq!(
+            record.encode().unwrap_err(),
+            error(ErrorLabel::Malformed, "denyPatterns", DENY_COUNT)
+        );
+
+        let patterns: Vec<Vec<u8>> = (0..65)
+            .map(|index| {
+                let prefix = format!("{index:04}");
+                let mut pattern = prefix.into_bytes();
+                pattern.resize(255, b'a');
+                for _ in 0..14 {
+                    pattern.push(b'/');
+                    let segment_end = pattern.len() + 255;
+                    pattern.resize(segment_end, b'a');
+                }
+                pattern.push(b'/');
+                let final_segment_end = pattern.len() + 200;
+                pattern.resize(final_segment_end, b'a');
+                pattern
+            })
+            .collect();
+        let encoded_patterns = patterns
+            .iter()
+            .flat_map(|pattern| test_b(pattern))
+            .collect::<Vec<_>>();
+        let oversized_list = with_part(
+            "denyPatterns",
+            [test_n(patterns.len()), encoded_patterns].concat(),
+        );
+        assert!(patterns.len() <= MAX_LIST_ITEMS);
+        assert!(oversized_list.len() > MAX_RECORD_BYTES);
+        assert_decode_error(&oversized_list, ErrorLabel::Malformed, "record", 0);
+
+        let mut under_limit = expected_record();
+        under_limit.deny_patterns = patterns[..64].to_vec();
+        let crossing_pattern_offset = under_limit.encode().unwrap().len();
+        let mut record = expected_record();
+        record.deny_patterns = patterns;
+        assert!(record.deny_patterns.len() <= MAX_LIST_ITEMS);
+        assert_eq!(
+            record.encode().unwrap_err(),
+            error(
+                ErrorLabel::Malformed,
+                "denyPattern",
+                crossing_pattern_offset
+            )
+        );
     }
 
     #[test]
@@ -1582,31 +1694,51 @@ mod tests {
     }
 
     #[test]
-    fn nonzero_budgets_and_deny_are_refused_at_issue_and_admission() {
+    fn nonzero_budgets_and_deny_round_trip_and_are_admitted() {
         let active = ProfileSet::singleton(Profile::Strict);
-        for (field, at, which) in [
-            ("maxFiles", MAX_FILES_AT, 0_u8),
-            ("maxDeletes", MAX_DELETES_AT, 1),
-            ("maxBytes", MAX_BYTES_AT, 2),
-            ("maxOperations", MAX_OPERATIONS_AT, 3),
+        let bytes = good_parts()
+            .with("maxFiles", test_u(2))
+            .with("maxDeletes", test_u(1))
+            .with("maxBytes", test_u(4_096))
+            .with("maxOperations", test_u(8))
+            .with(
+                "denyPatterns",
+                [test_n(2), test_b(b"a"), test_b(b"b")].concat(),
+            )
+            .bytes();
+        assert!(bytes.len() > TOTAL_LEN);
+        let decoded = decode(&bytes).unwrap();
+        assert_eq!(decoded.max_files, 2);
+        assert_eq!(decoded.max_deletes, 1);
+        assert_eq!(decoded.max_bytes, 4_096);
+        assert_eq!(decoded.max_operations, 8);
+        assert_eq!(decoded.deny_patterns, vec![b"a".to_vec(), b"b".to_vec()]);
+        assert_eq!(decoded.encode().unwrap(), bytes);
+        assert_eq!(decoded.admit(&active), Ok(()));
+
+        let mut record = expected_record();
+        record.max_files = 2;
+        record.max_deletes = 1;
+        record.max_bytes = 4_096;
+        record.max_operations = 8;
+        record.deny_patterns = vec![b"a".to_vec(), b"b".to_vec()];
+        assert_eq!(record.encode().unwrap(), bytes);
+        assert_eq!(record.admit(&active), Ok(()));
+    }
+
+    #[test]
+    fn manually_built_noncanonical_deny_lists_are_not_encoded_or_admitted() {
+        let active = ProfileSet::singleton(Profile::Strict);
+        for patterns in [
+            vec![b"b".to_vec(), b"a".to_vec()],
+            vec![b"a".to_vec(), b"a".to_vec()],
         ] {
             let mut record = expected_record();
-            match which {
-                0 => record.max_files = 1,
-                1 => record.max_deletes = 1,
-                2 => record.max_bytes = 1,
-                _ => record.max_operations = 1,
-            }
-            let refusal = error(ErrorLabel::InvalidValue, field, at);
+            record.deny_patterns = patterns;
+            let refusal = error(ErrorLabel::InvalidValue, "denyPattern", 483);
             assert_eq!(record.encode().unwrap_err(), refusal.clone());
             assert_eq!(record.admit(&active).unwrap_err(), refusal);
         }
-
-        let mut record = expected_record();
-        record.deny_patterns.push(b"secret".to_vec());
-        let refusal = error(ErrorLabel::InvalidValue, "denyPatterns", DENY_COUNT);
-        assert_eq!(record.encode().unwrap_err(), refusal.clone());
-        assert_eq!(record.admit(&active).unwrap_err(), refusal);
     }
 
     #[test]

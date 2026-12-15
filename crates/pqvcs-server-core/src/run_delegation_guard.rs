@@ -6,8 +6,9 @@
 //! parts that must not be separated:
 //!
 //! - the `delegation/v2` grant is ordered before the Land, unrevoked at the
-//!   exact pre-state, inside its half-open validity interval, and restricted
-//!   to core-enforceable budgets and deny rules;
+//!   exact pre-state, inside its half-open validity interval, and its file,
+//!   delete, byte and operation budgets plus deny rules are enforced against
+//!   the server-recomputed result delta;
 //! - decision verbs are refused again here even though the delegation codec
 //!   already refuses them at admission;
 //! - run, workload, repository, action type and path scope are checked
@@ -79,10 +80,18 @@ pub enum GuardFailureKind {
     DelegationRevoked,
     /// The acceptance interval is outside the delegation's half-open window.
     DelegationWindow,
-    /// The grant carries a budget or deny rule this core cannot enforce.
-    UnsupportedGrantFeature,
     /// The grant contains a decision verb or does not permit Land.
     ForbiddenActionType,
+    /// The actual result changes more files than the grant permits.
+    DelegationFilesExceeded,
+    /// The actual result deletes more files than the grant permits.
+    DelegationDeletesExceeded,
+    /// The actual result adds more bytes than the grant permits.
+    DelegationBytesExceeded,
+    /// The actual result represents more operations than the grant permits.
+    DelegationOperationsExceeded,
+    /// The actual result touches a path denied by the grant.
+    DelegationDeniedPath,
     /// Run, workload, repository, grant or context bytes do not match.
     ScopeMismatch,
     /// The server-recomputed result delta is structurally malformed.
@@ -137,8 +146,12 @@ impl GuardFailureKind {
             Self::DelegationNotOrdered => "ERR_RUN_GUARD_DELEGATION_NOT_ORDERED",
             Self::DelegationRevoked => "ERR_RUN_GUARD_DELEGATION_REVOKED",
             Self::DelegationWindow => "ERR_RUN_GUARD_DELEGATION_WINDOW",
-            Self::UnsupportedGrantFeature => "ERR_RUN_GUARD_UNSUPPORTED_GRANT_FEATURE",
             Self::ForbiddenActionType => "ERR_RUN_GUARD_FORBIDDEN_ACTION_TYPE",
+            Self::DelegationFilesExceeded => "ERR_RUN_GUARD_DELEGATION_FILES_EXCEEDED",
+            Self::DelegationDeletesExceeded => "ERR_RUN_GUARD_DELEGATION_DELETES_EXCEEDED",
+            Self::DelegationBytesExceeded => "ERR_RUN_GUARD_DELEGATION_BYTES_EXCEEDED",
+            Self::DelegationOperationsExceeded => "ERR_RUN_GUARD_DELEGATION_OPERATIONS_EXCEEDED",
+            Self::DelegationDeniedPath => "ERR_RUN_GUARD_DELEGATION_DENIED_PATH",
             Self::ScopeMismatch => "ERR_RUN_GUARD_SCOPE_MISMATCH",
             Self::ResultDeltaMalformed => "ERR_RUN_GUARD_RESULT_DELTA_MALFORMED",
             Self::PolicyDefaultDeny => "ERR_RUN_GUARD_POLICY_DEFAULT_DENY",
@@ -180,13 +193,17 @@ impl GuardFailureKind {
             | Self::NotEnrolled
             | Self::KeyNotValid
             | Self::AgentKeyMismatch => ErrorClass::Authorization,
-            Self::UnsupportedGrantFeature
-            | Self::PolicyDefaultDeny
+            Self::PolicyDefaultDeny
             | Self::PolicyHardDeny
             | Self::WholeRepoNotGranted
             | Self::UnknownRequiredPolicyEvidence
             | Self::MissingRequiredPolicyEvidence
-            | Self::ObservationLevelMismatch => ErrorClass::Policy,
+            | Self::ObservationLevelMismatch
+            | Self::DelegationDeniedPath => ErrorClass::Policy,
+            Self::DelegationFilesExceeded
+            | Self::DelegationDeletesExceeded
+            | Self::DelegationBytesExceeded
+            | Self::DelegationOperationsExceeded => ErrorClass::ResourceExhausted,
             Self::ScopeMismatch
             | Self::PostTerminalOperation
             | Self::EvidenceMismatch
@@ -308,8 +325,8 @@ pub struct ResultDeltaEntry {
     pub change: ResultDeltaKind,
     /// Exact rename source. Present exactly for [`ResultDeltaKind::Rename`].
     pub rename_source: Option<Vec<u8>>,
-    /// Number of bytes changed, for companion budget accounting. This guard
-    /// does not treat a zero core budget as a numeric allowance.
+    /// Number of bytes changed by this entry. The guard treats the sum as the
+    /// actual byte accounting input for the delegation budget.
     pub bytes_changed: u64,
 }
 
@@ -318,9 +335,9 @@ pub struct ResultDeltaEntry {
 pub struct ResultDelta {
     /// Path entries in server reconstruction order.
     pub entries: Vec<ResultDeltaEntry>,
-    /// Number of operations represented by the candidate, for companion
-    /// accounting. The core guard does not use a client operation count as a
-    /// substitute for this value.
+    /// Number of operations represented by the candidate. This is supplied by
+    /// the server reconstruction; the core guard does not use a client operation
+    /// count as a substitute for this value.
     pub operation_count: u64,
 }
 
@@ -761,14 +778,6 @@ fn check_window(input: &GuardInput<'_>) -> Result<(), GuardFailure> {
 }
 
 fn check_core_grant_features(delegation: &DelegationV2) -> Result<(), GuardFailure> {
-    if delegation.max_files != 0
-        || delegation.max_deletes != 0
-        || delegation.max_bytes != 0
-        || delegation.max_operations != 0
-        || !delegation.deny_patterns.is_empty()
-    {
-        return fail(GuardFailureKind::UnsupportedGrantFeature, 0);
-    }
     let scope = delegation
         .scopes
         .first()
@@ -793,6 +802,15 @@ fn check_core_grant_features(delegation: &DelegationV2) -> Result<(), GuardFailu
     for (index, pattern) in scope.path_patterns.iter().enumerate() {
         if !valid_guard_path(pattern, true) {
             return fail(GuardFailureKind::MalformedInput, index);
+        }
+    }
+    for (index, pattern) in delegation.deny_patterns.iter().enumerate() {
+        if !valid_guard_path(pattern, true) {
+            return Err(GuardFailure::detailed(
+                GuardFailureKind::MalformedInput,
+                index,
+                "denyPattern",
+            ));
         }
     }
     Ok(())
@@ -997,6 +1015,74 @@ fn check_paths(input: &GuardInput<'_>, delta: &ResultDelta) -> Result<(), GuardF
     Ok(())
 }
 
+/// Checks the signed delegation budget and deny list against the actual
+/// server-recomputed result. A zero budget field means no additional allowance
+/// was specified, so that dimension is not constrained here. Every delta entry
+/// counts as one changed file; a delete is both a changed file and a delete,
+/// while a rename is one changed file whose two endpoints are both deny-rule
+/// subjects. Budget positions are the first actual result entry that crosses
+/// the signed limit.
+fn check_delegation_budget(
+    delegation: &DelegationV2,
+    delta: &ResultDelta,
+) -> Result<(), GuardFailure> {
+    let mut files_changed = 0_u64;
+    let mut files_deleted = 0_u64;
+    let mut bytes_added = 0_u64;
+    for (index, entry) in delta.entries.iter().enumerate() {
+        if delegation
+            .deny_patterns
+            .iter()
+            .any(|pattern| path_pattern_matches(pattern, &entry.path))
+        {
+            return Err(GuardFailure::detailed(
+                GuardFailureKind::DelegationDeniedPath,
+                index,
+                "path",
+            ));
+        }
+        if let Some(source) = entry.rename_source.as_ref() {
+            if delegation
+                .deny_patterns
+                .iter()
+                .any(|pattern| path_pattern_matches(pattern, source))
+            {
+                return Err(GuardFailure::detailed(
+                    GuardFailureKind::DelegationDeniedPath,
+                    index,
+                    "renameSource",
+                ));
+            }
+        }
+
+        files_changed = files_changed
+            .checked_add(1)
+            .ok_or_else(|| GuardFailure::new(GuardFailureKind::ResultDeltaMalformed, index))?;
+        if entry.change == ResultDeltaKind::Delete {
+            files_deleted = files_deleted
+                .checked_add(1)
+                .ok_or_else(|| GuardFailure::new(GuardFailureKind::ResultDeltaMalformed, index))?;
+        }
+        bytes_added = bytes_added
+            .checked_add(entry.bytes_changed)
+            .ok_or_else(|| GuardFailure::new(GuardFailureKind::ResultDeltaMalformed, index))?;
+
+        if delegation.max_files != 0 && files_changed > delegation.max_files {
+            return fail(GuardFailureKind::DelegationFilesExceeded, index);
+        }
+        if delegation.max_deletes != 0 && files_deleted > delegation.max_deletes {
+            return fail(GuardFailureKind::DelegationDeletesExceeded, index);
+        }
+        if delegation.max_bytes != 0 && bytes_added > delegation.max_bytes {
+            return fail(GuardFailureKind::DelegationBytesExceeded, index);
+        }
+    }
+    if delegation.max_operations != 0 && delta.operation_count > delegation.max_operations {
+        return fail(GuardFailureKind::DelegationOperationsExceeded, 0);
+    }
+    Ok(())
+}
+
 fn check_device_shape(input: &GuardInput<'_>) -> Result<(), GuardFailure> {
     let action = input.action;
     if action.action_type != ActionType::Land.code()
@@ -1177,6 +1263,7 @@ pub fn guard_closed_agent_land(input: GuardInput<'_>) -> Result<GuardVerdict, Gu
     check_native_widths(&input)?;
     check_scope_binding(&input)?;
     validate_action_and_delta(input.action, input.actual_delta)?;
+    check_delegation_budget(input.delegation, input.actual_delta)?;
     check_paths(&input, input.actual_delta)?;
     check_device_shape(&input)?;
     check_device_validity(input.submission_device, input.acceptance, 0)?;
@@ -2041,23 +2128,151 @@ mod tests {
     }
 
     #[test]
-    fn mutant_unsupported_budget_fails() {
+    fn mutant_malformed_deny_pattern_fails_before_agent_writes() {
+        let mut fixture = fixture();
+        fixture.delegation.deny_patterns = vec![b"src/embedded**x".to_vec()];
+        let error = fixture.failure();
+        assert_eq!(error.kind(), GuardFailureKind::MalformedInput);
+        assert_eq!(error.position(), 0);
+        assert_eq!(error.detail(), Some("denyPattern"));
+    }
+
+    #[test]
+    fn at16_positive_budgeted_grant_at_exact_limits_passes() {
         let mut fixture = fixture();
         fixture.delegation.max_files = 1;
+        fixture.delegation.max_bytes = 10;
+        fixture.delegation.max_operations = 3;
+        fixture.delegation.deny_patterns = vec![b"src/generated/**".to_vec()];
+        let verdict = guard_closed_agent_land(fixture.input()).unwrap();
+        assert!(verdict.order_count_verified);
+    }
+
+    #[test]
+    fn at16_mutant_file_budget_fails_at_first_excess_actual_entry() {
+        let mut fixture = fixture();
+        fixture.delegation.max_files = 1;
+        fixture.delta.entries.push(delta_entry(b"src/extra.rs"));
+        let error = fixture.failure();
+        assert_eq!(error.kind(), GuardFailureKind::DelegationFilesExceeded);
+        assert_eq!(error.position(), 1);
+    }
+
+    #[test]
+    fn at16_mutant_delete_budget_fails_at_first_excess_actual_entry() {
+        let mut fixture = fixture();
+        fixture.delegation.max_deletes = 1;
+        fixture.delta.entries = vec![
+            ResultDeltaEntry {
+                before_kind: ResultObjectKind::Blob,
+                after_kind: ResultObjectKind::Absent,
+                change: ResultDeltaKind::Delete,
+                ..delta_entry(b"src/one.rs")
+            },
+            ResultDeltaEntry {
+                before_kind: ResultObjectKind::Blob,
+                after_kind: ResultObjectKind::Absent,
+                change: ResultDeltaKind::Delete,
+                ..delta_entry(b"src/two.rs")
+            },
+        ];
+        let error = fixture.failure();
+        assert_eq!(error.kind(), GuardFailureKind::DelegationDeletesExceeded);
+        assert_eq!(error.position(), 1);
+    }
+
+    #[test]
+    fn at16_mutant_byte_budget_fails_at_first_excess_actual_entry() {
+        let mut fixture = fixture();
+        fixture.delegation.max_bytes = 15;
+        fixture.delta.entries.push(delta_entry(b"src/extra.rs"));
+        let error = fixture.failure();
+        assert_eq!(error.kind(), GuardFailureKind::DelegationBytesExceeded);
+        assert_eq!(error.position(), 1);
+    }
+
+    #[test]
+    fn at16_mutant_operation_budget_fails_on_actual_count() {
+        let mut fixture = fixture();
+        fixture.delegation.max_operations = 2;
+        let error = fixture.failure();
+        assert_eq!(error.kind(), GuardFailureKind::DelegationOperationsExceeded);
+        assert_eq!(error.position(), 0);
+    }
+
+    #[test]
+    fn at16_mutant_deny_pattern_matches_actual_result_path() {
+        let mut fixture = fixture();
+        fixture.delta.entries[0].path = b"src/generated/output.rs".to_vec();
+        fixture.delegation.deny_patterns = vec![b"src/generated/**".to_vec()];
+        let error = fixture.failure();
+        assert_eq!(error.kind(), GuardFailureKind::DelegationDeniedPath);
+        assert_eq!(error.position(), 0);
+        assert_eq!(error.detail(), Some("path"));
+    }
+
+    #[test]
+    fn at16_mutant_deny_pattern_matches_actual_rename_source() {
+        let mut fixture = fixture();
+        fixture.delta.entries[0] = ResultDeltaEntry {
+            path: b"src/new.rs".to_vec(),
+            before_kind: ResultObjectKind::Blob,
+            after_kind: ResultObjectKind::Blob,
+            change: ResultDeltaKind::Rename,
+            rename_source: Some(b"src/old.rs".to_vec()),
+            bytes_changed: 0,
+        };
+        fixture.delegation.deny_patterns = vec![b"src/old.rs".to_vec()];
+        let error = fixture.failure();
+        assert_eq!(error.kind(), GuardFailureKind::DelegationDeniedPath);
+        assert_eq!(error.position(), 0);
+        assert_eq!(error.detail(), Some("renameSource"));
+    }
+
+    #[test]
+    fn at16_mutant_decision_verb_still_fails_with_budgeted_grant() {
+        let mut fixture = fixture();
+        fixture.delegation.max_files = 1;
+        fixture.delegation.scopes[0].action_types = vec![ActionType::Land, ActionType::Approval];
+        let error = fixture.failure();
+        assert_eq!(error.kind(), GuardFailureKind::ForbiddenActionType);
+        assert_eq!(error.position(), 1);
+    }
+
+    #[test]
+    fn at17_post_terminal_write_still_fails_with_budgeted_grant() {
+        let mut fixture = fixture();
+        fixture.delegation.max_files = 1;
+        fixture.terminal.post_terminal_agent_operations = 1;
         assert_eq!(
             fixture.failure().kind(),
-            GuardFailureKind::UnsupportedGrantFeature
+            GuardFailureKind::PostTerminalOperation
         );
     }
 
     #[test]
-    fn mutant_unsupported_deny_pattern_fails() {
+    fn at20_budget_uses_actual_result_not_declared_action_paths() {
         let mut fixture = fixture();
-        fixture.delegation.deny_patterns = vec![b"src/**".to_vec()];
-        assert_eq!(
-            fixture.failure().kind(),
-            GuardFailureKind::UnsupportedGrantFeature
-        );
+        fixture.delegation.max_files = 1;
+        fixture.action.scope.paths.clear();
+        fixture
+            .delta
+            .entries
+            .push(delta_entry(b"src/undeclared.rs"));
+        let error = fixture.failure();
+        assert_eq!(error.kind(), GuardFailureKind::DelegationFilesExceeded);
+        assert_eq!(error.position(), 1);
+    }
+
+    #[test]
+    fn at20_byte_accounting_overflow_is_malformed_actual_result() {
+        let mut fixture = fixture();
+        fixture.delegation.max_bytes = u64::MAX;
+        fixture.delta.entries[0].bytes_changed = u64::MAX;
+        fixture.delta.entries.push(delta_entry(b"src/extra.rs"));
+        let error = fixture.failure();
+        assert_eq!(error.kind(), GuardFailureKind::ResultDeltaMalformed);
+        assert_eq!(error.position(), 1);
     }
 
     #[test]
