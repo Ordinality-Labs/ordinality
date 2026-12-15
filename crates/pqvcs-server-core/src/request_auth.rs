@@ -1,39 +1,22 @@
 //! Request-authentication anti-replay (task 4.35, requirements 3.4 and 14.1).
 //!
-//! This boundary sits after [`crate::transport_negotiation`] and before any
-//! routing, idempotency-index lookup or application dispatch. It uses the
-//! `http-request/v1` codec from task 1.21 for the canonical signed method,
-//! route, body, context, token, nonce and expiry comparison. The server-issued
-//! challenge token is volatile challenge state: the token is random, but it is
-//! meaningful only because the issuing server pinned it to the TLS session,
-//! principal signed header, method, route, body and context/epoch. Presenting
-//! that token therefore binds the session into the signed payload even though
-//! session bytes are not themselves wire fields.
+//! The boundary uses `http-request/v1` to pin the canonical method, route,
+//! body, context, token, nonce and expiry, while volatile server challenge
+//! state pins the exact transport session. Reconstructing [`RequestAuth`] is
+//! the restart boundary: old challenge tokens fail before durable storage
+//! access. Redeemed client nonces are immutable durable records, so nonce reuse
+//! is still rejected when a new issuer uses the same [`StorageFs`].
 //!
-//! Challenge state deliberately does not survive construction of a new
-//! [`RequestAuth`]. A process restart models a new challenge issuer, so an
-//! exact replayed token is unknown and is refused with HTTP 401 before any
-//! storage lookup. The client nonce is different: once a request is admitted,
-//! its nonce is redeemed through an immutable no-replace durable record before
-//! the request may be dispatched. Recreating the boundary over the same durable
-//! storage therefore still rejects a fresh-challenge reuse of that nonce.
-//!
-//! [`StorageFs`] has no delete operation. A redeemed nonce record is retained
-//! past its expiry rather than recycled in place; the expiry remains in the
-//! record so an exclusive storage-recovery process outside this core can apply
-//! a deployment reclamation policy. This is stricter than the minimum wire
-//! requirement and never makes an expired nonce valid again inside this core.
-//!
-//! Signature verification, signer-role authorization and API-purpose admission
-//! are separate verifier responsibilities. This type is the anti-replay and
-//! challenge-binding boundary; it must not be treated as proof that a detached
-//! signature cryptographically verified.
+//! Detached signature verification is injected and runs before nonce
+//! redemption or challenge consumption. Signer-role authorization and
+//! API-purpose admission remain separate verifier responsibilities.
 
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 
 use crate::cas::ObjectHasher;
+use crate::certificate_lifecycle::SignatureVerificationRefusal;
 use crate::config::Profile;
 use crate::encoding::{push_len_prefixed, push_u64};
 use crate::error::{BackendError, BackendErrorKind, DomainError, RefusalReason, StorageFailure};
@@ -89,13 +72,6 @@ impl SessionBinding {
         Ok(Self(out))
     }
 
-    /// Deterministically constructs a binding from a small integer. This is
-    /// useful for tests and simulations; production adapters supply TLS
-    /// exporter or transcript-binding bytes.
-    pub const fn from_u64(value: u64) -> Self {
-        Self((value as u128).to_be_bytes())
-    }
-
     /// Borrows the opaque bytes.
     pub const fn as_bytes(&self) -> &[u8; SESSION_BINDING_LEN] {
         &self.0
@@ -111,6 +87,22 @@ impl fmt::Debug for SessionBinding {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "SessionBinding({})", self.hex())
     }
+}
+
+/// Injected verification of one detached request signature.
+///
+/// Implementations must be pure verification: no network, clock access or
+/// state mutation. `canonical_payload` is the exact signed byte input and
+/// `request` is its decoded form. The detached signature package is opaque to
+/// this boundary because its format belongs to the request-signature verifier.
+pub trait RequestSignatureVerifier: fmt::Debug {
+    /// Verifies `detached_signature` over `canonical_payload` for `request`.
+    fn verify_request_signature(
+        &self,
+        request: &HttpRequest,
+        canonical_payload: &[u8],
+        detached_signature: &[u8],
+    ) -> Result<(), SignatureVerificationRefusal>;
 }
 
 /// The complete server-side challenge binding.
@@ -223,6 +215,8 @@ pub enum RequestAuthError {
     BindingMismatch(&'static str),
     /// The canonical `http-request/v1` bytes were refused.
     Wire(WireError),
+    /// The detached request signature did not verify.
+    Signature(SignatureVerificationRefusal),
     /// The signed payload's principal header differs from the challenge binding.
     PrincipalMismatch,
     /// The payload asks for nonce retention beyond the minted challenge expiry.
@@ -252,6 +246,13 @@ impl RequestAuthError {
             Self::EarlyData => "ERR_AUTH_EARLY_DATA",
             Self::BindingMismatch(_) => "ERR_AUTH_BINDING_MISMATCH",
             Self::Wire(_) => "ERR_AUTH_WIRE",
+            Self::Signature(SignatureVerificationRefusal::UnsupportedAlgorithm) => {
+                "ERR_AUTH_SIGNATURE_UNSUPPORTED_ALGORITHM"
+            }
+            Self::Signature(SignatureVerificationRefusal::Malformed) => {
+                "ERR_AUTH_SIGNATURE_MALFORMED"
+            }
+            Self::Signature(SignatureVerificationRefusal::Invalid) => "ERR_AUTH_SIGNATURE_INVALID",
             Self::PrincipalMismatch => "ERR_AUTH_PRINCIPAL_MISMATCH",
             Self::ExpiryBeyondChallenge => "ERR_AUTH_EXPIRY_BEYOND_CHALLENGE",
             Self::TokenConsumed => "ERR_AUTH_TOKEN_CONSUMED",
@@ -276,6 +277,7 @@ impl RequestAuthError {
             | Self::EarlyData
             | Self::BindingMismatch(_)
             | Self::Wire(_)
+            | Self::Signature(_)
             | Self::PrincipalMismatch
             | Self::ExpiryBeyondChallenge
             | Self::TokenConsumed
@@ -332,6 +334,15 @@ enum ChallengeState {
     Consumed(ConsumedChallenge),
 }
 
+impl ChallengeState {
+    fn expires_ms(&self) -> u64 {
+        match self {
+            Self::Pending(pending) => pending.expires_ms,
+            Self::Consumed(consumed) => consumed.expires_ms,
+        }
+    }
+}
+
 /// Volatile challenge issuer plus durable one-use nonce redemption state.
 ///
 /// Challenge state is in memory by design. Reconstructing this type is the
@@ -339,9 +350,14 @@ enum ChallengeState {
 /// content continues to prove which client nonces were already redeemed. A
 /// consumed token remains in memory until its expiry so an exact resend can be
 /// distinguished from altered payload bytes (HTTP 401 versus 422) without a
-/// durable lookup; after reconstruction both forms are unknown challenges and
-/// are refused before storage access.
-#[derive(Debug, Clone)]
+/// durable lookup. Minting and authentication sweep expired challenge entries
+/// using caller-supplied time. After reconstruction both forms are unknown
+/// challenges and are refused before storage access.
+///
+/// This type is deliberately not `Clone`: copies would split one-use challenge
+/// consumption state. Share one issuer behind the caller's synchronization
+/// boundary instead.
+#[derive(Debug)]
 pub struct RequestAuth<S, H> {
     storage: S,
     hasher: H,
@@ -373,20 +389,23 @@ impl<S, H> RequestAuth<S, H> {
         &self.hasher
     }
 
-    /// Number of live volatile challenges. This is inspection evidence only.
-    pub fn live_challenge_count(&self) -> usize {
-        self.challenges.len()
+    fn prune_expired(&mut self, now_ms: u64) {
+        self.challenges
+            .retain(|_, state| state.expires_ms() > now_ms);
     }
 
     /// Mints a fresh random one-use challenge for `binding`.
     ///
     /// `expires_ms` is both the challenge expiry and the maximum `expiresMs`
-    /// admitted in the signed request. A collision is reported rather than
-    /// replacing or reusing the live token; the caller may mint again.
+    /// admitted in the signed request. `now_ms` is the caller-supplied minting
+    /// time and is also used to sweep expired volatile state. A collision is
+    /// reported rather than replacing or reusing the live token; the caller may
+    /// mint again.
     pub fn mint_challenge<E>(
         &mut self,
         binding: ChallengeBinding,
         expires_ms: u64,
+        now_ms: u64,
         entropy: &mut E,
     ) -> Result<IssuedChallenge, RequestAuthError>
     where
@@ -394,6 +413,10 @@ impl<S, H> RequestAuth<S, H> {
     {
         if !valid_binding(&binding) {
             return Err(RequestAuthError::MalformedBinding);
+        }
+        self.prune_expired(now_ms);
+        if expires_ms <= now_ms {
+            return Err(RequestAuthError::ChallengeExpired);
         }
         let mut token = [0u8; CTX_ID_LEN];
         entropy.fill(&mut token)?;
@@ -420,31 +443,45 @@ where
     ///
     /// A successful return means the payload decoded exactly against the
     /// challenge's canonical signed method, route, body, context, token and
-    /// expiry pins, the principal header matched the session binding, and the
-    /// nonce redemption record completed directory synchronization. The caller
-    /// may proceed to signature verification, authorization, idempotency-index
-    /// lookup and dispatch. Authentication refusals are mapped to HTTP 401,
-    /// except that different payload bytes presented with a consumed token are
-    /// the wire table's payload-mismatch conflict and map to HTTP 422.
-    pub fn authenticate(
+    /// expiry pins, the principal header matched the session binding, the
+    /// detached signature verifier accepted the exact payload bytes, and the
+    /// nonce redemption record completed directory synchronization. Signature
+    /// verification runs before any nonce-storage read or write and before the
+    /// challenge is consumed. The caller may proceed to authorization,
+    /// idempotency-index lookup and dispatch. Authentication refusals are
+    /// mapped to HTTP 401, except that different payload bytes presented with
+    /// a consumed token are the wire table's payload-mismatch conflict and map
+    /// to HTTP 422.
+    pub fn authenticate<V>(
         &mut self,
         input: &RequestAuthInput,
         payload: &[u8],
-    ) -> Result<HttpRequest, RequestAuthError> {
+        detached_signature: &[u8],
+        verifier: &V,
+    ) -> Result<HttpRequest, RequestAuthError>
+    where
+        V: RequestSignatureVerifier + ?Sized,
+    {
         if input.zero_rtt {
             return Err(RequestAuthError::EarlyData);
         }
+        let presented_expired = self
+            .challenges
+            .get(&input.presented_token)
+            .is_some_and(|state| state.expires_ms() <= input.now_ms);
+        if presented_expired {
+            self.challenges.remove(&input.presented_token);
+            self.prune_expired(input.now_ms);
+            return Err(RequestAuthError::ChallengeExpired);
+        }
+        self.prune_expired(input.now_ms);
         let Some(state) = self.challenges.get(&input.presented_token).cloned() else {
             return Err(RequestAuthError::UnknownChallenge);
         };
-        let (binding, expires_ms) = match &state {
-            ChallengeState::Pending(pending) => (&pending.binding, pending.expires_ms),
-            ChallengeState::Consumed(consumed) => (&consumed.binding, consumed.expires_ms),
+        let binding = match &state {
+            ChallengeState::Pending(pending) => &pending.binding,
+            ChallengeState::Consumed(consumed) => &consumed.binding,
         };
-        if expires_ms <= input.now_ms {
-            self.challenges.remove(&input.presented_token);
-            return Err(RequestAuthError::ChallengeExpired);
-        }
         validate_input_binding(binding, input)?;
 
         let pending = match state {
@@ -476,6 +513,9 @@ where
         if request.expires_ms > pending.expires_ms {
             return Err(RequestAuthError::ExpiryBeyondChallenge);
         }
+        verifier
+            .verify_request_signature(&request, payload, detached_signature)
+            .map_err(RequestAuthError::Signature)?;
 
         self.redeem_nonce(&request)?;
         self.challenges.insert(
@@ -709,6 +749,27 @@ fn storage_protocol_violation() -> RequestAuthError {
 mod tests {
     use super::*;
     use crate::http_request::{HashAlgorithm, SignatureAlgorithm};
+    use crate::seams::{AdapterKind, SeamAdapter};
+
+    struct TestEntropy(u64);
+
+    impl SeamAdapter for TestEntropy {
+        const ADAPTER_KIND: AdapterKind = AdapterKind::Simulation;
+    }
+
+    impl Entropy for TestEntropy {
+        fn fill(&mut self, dst: &mut [u8]) -> Result<(), EntropyError> {
+            for byte in dst {
+                self.0 = self.0.wrapping_mul(33).wrapping_add(1);
+                *byte = self.0.to_be_bytes()[0];
+            }
+            Ok(())
+        }
+    }
+
+    fn session(value: u64) -> SessionBinding {
+        SessionBinding::from_array((value as u128).to_be_bytes())
+    }
 
     fn signer(fill: u8) -> SignedHeader {
         SignedHeader {
@@ -738,7 +799,7 @@ mod tests {
     fn binding() -> ChallengeBinding {
         ChallengeBinding::new(
             ctx(),
-            SessionBinding::from_u64(9),
+            session(9),
             signer(0x11),
             Method::Post,
             b"/v1/repos/change".to_vec(),
@@ -775,11 +836,13 @@ mod tests {
     #[test]
     fn nonce_record_roundtrip_is_exact_and_malformed_bytes_fail_closed() {
         let scope = encode_nonce_scope(&signer(0x11), &ctx()).expect("scope");
-        let encoded = encode_nonce_record(&scope, &[8; 16], 2_000).expect("record");
+        let mut nonce = <[u8; CTX_ID_LEN]>::default();
+        TestEntropy(8).fill(&mut nonce).expect("entropy");
+        let encoded = encode_nonce_record(&scope, &nonce, 2_000).expect("record");
         let (decoded_scope, decoded_nonce, decoded_expiry) =
             decode_nonce_record(&encoded).expect("decode");
         assert_eq!(decoded_scope, scope);
-        assert_eq!(decoded_nonce, [8; 16]);
+        assert_eq!(decoded_nonce, nonce);
         assert_eq!(decoded_expiry, 2_000);
 
         assert_eq!(
@@ -811,7 +874,7 @@ mod tests {
         assert_eq!(
             ChallengeBinding::new(
                 ctx(),
-                SessionBinding::from_u64(9),
+                session(9),
                 signer(0x11),
                 Method::Post,
                 bad_route.route.clone(),
@@ -831,6 +894,32 @@ mod tests {
         let mut wrong_profile = good;
         wrong_profile.signer.algorithm = SignatureAlgorithm::CompositeMlDsa87EcdsaP384;
         assert!(!valid_binding(&wrong_profile));
+    }
+
+    #[test]
+    fn minting_sweeps_expired_challenges_and_refuses_already_expired_ones() {
+        let mut issuer = RequestAuth::new((), ());
+        let mut entropy = TestEntropy(4_200);
+        issuer
+            .mint_challenge(binding(), 2_000, 1_000, &mut entropy)
+            .expect("first challenge");
+        issuer
+            .mint_challenge(binding(), 3_000, 1_000, &mut entropy)
+            .expect("second challenge");
+        assert_eq!(issuer.challenges.len(), 2);
+
+        issuer
+            .mint_challenge(binding(), 4_000, 2_000, &mut entropy)
+            .expect("minting sweeps expired challenges");
+        assert_eq!(issuer.challenges.len(), 2);
+        assert!(issuer
+            .challenges
+            .values()
+            .all(|state| state.expires_ms() > 2_000));
+        assert_eq!(
+            issuer.mint_challenge(binding(), 2_000, 2_000, &mut entropy),
+            Err(RequestAuthError::ChallengeExpired)
+        );
     }
 
     #[test]
@@ -860,7 +949,7 @@ mod tests {
             SessionBinding::from_slice(b"short"),
             Err(DomainError::refused(RefusalReason::MalformedInput))
         );
-        let session = SessionBinding::from_u64(4);
+        let session = session(4);
         assert_eq!(session.as_bytes()[15], 4);
         assert_eq!(SessionBinding::from_slice(session.as_bytes()), Ok(session));
     }
