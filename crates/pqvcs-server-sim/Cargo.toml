@@ -10,5 +10,6 @@ license.workspace = true
 pqvcs-server-core.workspace = true
 
 [dev-dependencies]
+pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
 aws-lc-rs.workspace = true
 getrandom.workspace = true
