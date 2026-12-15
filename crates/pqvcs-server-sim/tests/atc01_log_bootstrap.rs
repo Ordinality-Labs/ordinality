@@ -12,8 +12,10 @@ fn domain(byte: u8) -> [u8; 16] {
     [byte; 16]
 }
 
-fn paths(domain_byte: u8, nonce: u64) -> LogBootstrapPaths {
-    LogBootstrapPaths::authority(domain(domain_byte), LogBootstrapNonce::from_u64(nonce))
+fn paths(domain_byte: u8) -> LogBootstrapPaths {
+    let mut nonce = [0; LogBootstrapNonce::LEN];
+    getrandom::fill(&mut nonce).expect("generate unique bootstrap nonce");
+    LogBootstrapPaths::authority(domain(domain_byte), LogBootstrapNonce::from_array(nonce))
         .expect("valid bootstrap paths")
 }
 
@@ -45,7 +47,7 @@ fn expect_header_truncated(error: LogBootstrapError) {
 
 #[test]
 fn atc01_positive_installs_empty_header_and_hwm_without_authority() {
-    let paths = paths(7, 1);
+    let paths = paths(7);
     let mut boot = bootstrap(SimFs::new(), paths.clone(), StorageRole::A);
     let outcome = boot.install_empty().expect("install empty log");
     assert!(outcome.staging_created);
@@ -87,7 +89,7 @@ fn atc01_positive_installs_empty_header_and_hwm_without_authority() {
 
 #[test]
 fn atc01_unsigned_staging_is_never_served_and_exact_retry_recovers() {
-    let paths = paths(8, 11);
+    let paths = paths(8);
     let mut fs = SimFs::new();
     fs.create_exclusive(paths.staging(), header_bytes(StorageRole::A))
         .expect("seed exact unsigned staging");
@@ -113,7 +115,7 @@ fn atc01_unsigned_staging_is_never_served_and_exact_retry_recovers() {
 
 #[test]
 fn atc01_zero_length_unsigned_staging_is_abandoned_not_served() {
-    let bad_paths = paths(9, 21);
+    let bad_paths = paths(9);
     let mut fs = SimFs::new();
     fs.create_exclusive(bad_paths.staging(), b"")
         .expect("seed zero-length unsigned staging");
@@ -127,7 +129,7 @@ fn atc01_zero_length_unsigned_staging_is_abandoned_not_served() {
     assert_eq!(bad.storage().volatile_bytes(bad_paths.journal()), None);
     let fs = bad.into_storage();
 
-    let fresh_paths = paths(9, 22);
+    let fresh_paths = paths(9);
     let mut fresh = bootstrap(fs, fresh_paths, StorageRole::A);
     fresh
         .install_empty()
@@ -145,7 +147,7 @@ fn atc01_zero_length_unsigned_staging_is_abandoned_not_served() {
 
 #[test]
 fn atc01_cross_role_restart_is_rejected_without_rewriting() {
-    let paths_a = paths(10, 31);
+    let paths_a = paths(10);
     let mut install_a = bootstrap(SimFs::new(), paths_a.clone(), StorageRole::A);
     install_a.install_empty().expect("install native-A");
     let journal_before = install_a
@@ -160,7 +162,7 @@ fn atc01_cross_role_restart_is_rejected_without_rewriting() {
         .to_vec();
     let fs = install_a.into_storage();
 
-    let paths_b = paths(10, 32);
+    let paths_b = paths(10);
     let mut wrong = bootstrap(fs, paths_b, StorageRole::B);
     expect_header_scope_mismatch(
         wrong
@@ -184,7 +186,7 @@ fn atc01_cross_role_restart_is_rejected_without_rewriting() {
 
 #[test]
 fn atc01_zero_installed_journal_is_truncated_and_never_repaired() {
-    let paths = paths(11, 41);
+    let paths = paths(11);
     let mut fs = SimFs::new();
     fs.create_exclusive(paths.journal(), b"")
         .expect("seed zero installed journal");
@@ -214,7 +216,7 @@ fn atc01_frame_and_hwm_presence_mismatches_fail_closed() {
     let empty_hwm = empty_hwm_bytes(StorageRole::A, NativeHash::Sha384).expect("empty hwm");
     let mut framed = header_bytes(StorageRole::A).to_vec();
     framed.push(0);
-    let mismatch_paths = paths(12, 51);
+    let mismatch_paths = paths(12);
     let mut fs = SimFs::new();
     fs.create_exclusive(mismatch_paths.journal(), &framed)
         .expect("seed framed journal");
@@ -235,7 +237,7 @@ fn atc01_frame_and_hwm_presence_mismatches_fail_closed() {
     }
     .encode(StorageRole::A, NativeHash::Sha384)
     .expect("nonempty hwm");
-    let nonempty_paths = paths(13, 52);
+    let nonempty_paths = paths(13);
     let mut fs = SimFs::new();
     fs.create_exclusive(nonempty_paths.journal(), header_bytes(StorageRole::A))
         .expect("seed header-only journal");
@@ -257,7 +259,7 @@ fn install_with_moved_simfs(fs: &mut SimFs, paths: &LogBootstrapPaths) {
 
 #[test]
 fn atc01_crash_matrix_exact_retry_converges_without_serving_staging() {
-    let paths = paths(14, 61);
+    let paths = paths(14);
     let seed = SimFs::new();
     let runs = SimFs::enumerate_crash_plans(&seed, |fs| install_with_moved_simfs(fs, &paths))
         .expect("enumerate every install crash point");
@@ -297,7 +299,7 @@ fn atc01_crash_matrix_exact_retry_converges_without_serving_staging() {
 
 #[test]
 fn atc01_positive_native_b_installs_17_byte_header_and_empty_hwm() {
-    let paths = paths(15, 71);
+    let paths = paths(15);
     let mut boot = bootstrap(SimFs::new(), paths.clone(), StorageRole::B);
     boot.install_empty().expect("install native-B empty log");
     assert_eq!(
