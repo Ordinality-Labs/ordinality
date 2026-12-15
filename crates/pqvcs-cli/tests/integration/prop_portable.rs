@@ -2,16 +2,14 @@
 //!
 //! Requirements 10.1, 10.2, 10.9.
 
-#[path = "../reference/windows_names.rs"]
-mod windows_names;
-
 use std::path::{Path, PathBuf};
 
 use pqvcs_cli::wc::portable::{
     case_clashes, fold, portability_warnings, windows_name_problem, Problem,
 };
 use proptest::prelude::*;
-use windows_names::{clash_losers, warning, windows_problem, Why};
+
+use crate::reference::windows_names::{clash_losers, warning, windows_problem, Why};
 
 fn why(p: Problem) -> Why {
     match p {
