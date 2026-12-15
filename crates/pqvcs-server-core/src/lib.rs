@@ -131,6 +131,7 @@ pub mod root_transition;
 pub mod rootdigest_v2;
 pub mod rule_manifest;
 pub mod run_delegation_guard;
+pub mod run_terminal;
 pub mod scan_evidence;
 pub mod scan_input;
 pub mod scheduler;
@@ -362,6 +363,12 @@ pub use run_delegation_guard::{
     ResultDelta, ResultDeltaEntry, ResultDeltaKind, ResultObjectKind, RevocationEvidence,
     RunOpEvidence, TerminalEvidence, GRANT_ALLOW, GRANT_HARD_DENY, OP_RESCUE, OP_RESTORE,
     OP_RUN_START, OP_SAVE, OP_SNAPSHOT, OP_UNDO, OP_UNDO_RUN, PURPOSE_LAND_BIT,
+};
+pub use run_terminal::{
+    bind_run_terminal, transition_run_terminal, RunCloseReason, RunOutcome, RunTerminalAdmission,
+    RunTerminalAdmissionError, RunTerminalAdmissionInput, RunTerminalBinding,
+    RunTerminalBindingError, RunTerminalBindingErrorKind, RunTerminalBindingInput,
+    SignedRunTerminalOutcome, TerminalOutcomeProvenance, TerminalSignerFacts,
 };
 pub use scheduler::{
     ScheduledTask, ScheduledTaskId, ScheduledTaskKind, Scheduler, SchedulerLimits, SchedulerSeed,
