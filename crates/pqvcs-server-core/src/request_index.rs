@@ -550,36 +550,21 @@ where
     }
 
     fn read_bounded_link(&mut self, path: &StoragePath) -> Result<Vec<u8>, DomainError> {
-        let mut bytes = Vec::new();
-        let mut offset = 0u64;
-        let mut chunk = [0u8; LINK_READ_CHUNK_BYTES];
-        loop {
-            let count = self
-                .cas
-                .storage_mut()
-                .read_at(path, offset, &mut chunk)
-                .map_err(DomainError::from)?;
-            if count > chunk.len() {
-                return Err(storage_protocol_violation());
+        use crate::storage::{read_bounded_object, BoundedReadError, BoundedReadOptions};
+        let mut options = BoundedReadOptions::new(LINK_READ_CHUNK_BYTES, Some(MAX_LINK_BYTES));
+        options.stop_on_short_read = true;
+        match read_bounded_object(self.cas.storage_mut(), path, options) {
+            Ok(output) => Ok(output.bytes),
+            Err(BoundedReadError::NotFoundAtStart | BoundedReadError::NotFoundMidRead) => {
+                Err(DomainError::from(StorageFailure::NotFound))
             }
-            if count == 0 {
-                return Ok(bytes);
-            }
-            let next_len = bytes.len().checked_add(count).ok_or_else(corrupted)?;
-            if next_len > MAX_LINK_BYTES {
-                return Err(corrupted());
-            }
-            let Some(source) = chunk.get(..count) else {
-                return Err(storage_protocol_violation());
-            };
-            bytes.extend_from_slice(source);
-            let count_u64 = u64::try_from(count).map_err(|_| storage_protocol_violation())?;
-            offset = offset
-                .checked_add(count_u64)
-                .ok_or_else(storage_protocol_violation)?;
-            if count < chunk.len() {
-                return Ok(bytes);
-            }
+            Err(BoundedReadError::SizeLimitExceeded { .. }) => Err(corrupted()),
+            Err(
+                BoundedReadError::ZeroReadBound
+                | BoundedReadError::OffsetOverflow { .. }
+                | BoundedReadError::ProtocolCountViolation { .. },
+            ) => Err(storage_protocol_violation()),
+            Err(BoundedReadError::Storage(error)) => Err(DomainError::from(error)),
         }
     }
 

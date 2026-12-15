@@ -1499,33 +1499,7 @@ fn read_object_limited<S: StorageFs>(
     path: &StoragePath,
     limit: usize,
 ) -> Result<Option<Vec<u8>>, StorageFailure> {
-    let mut out = Vec::new();
-    loop {
-        let chunk_len = 8192usize.min(storage.max_read_bytes());
-        if chunk_len == 0 {
-            return Err(StorageFailure::BoundsExceeded);
-        }
-        let mut chunk = vec![0u8; chunk_len];
-        let offset = u64::try_from(out.len()).map_err(|_| StorageFailure::BoundsExceeded)?;
-        let read = match storage.read_at(path, offset, &mut chunk) {
-            Ok(read) => read,
-            Err(StorageFailure::NotFound) if out.is_empty() => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        if read == 0 {
-            return Ok(Some(out));
-        }
-        if read > chunk.len() || out.len().checked_add(read).is_none_or(|len| len > limit) {
-            return Err(StorageFailure::Corrupted);
-        }
-        let Some(part) = chunk.get(..read) else {
-            return Err(StorageFailure::Corrupted);
-        };
-        out.extend_from_slice(part);
-        if read < chunk.len() {
-            return Ok(Some(out));
-        }
-    }
+    read_object_with_mode(storage, path, limit, false)
 }
 
 fn read_object_probe<S: StorageFs>(
@@ -1533,34 +1507,31 @@ fn read_object_probe<S: StorageFs>(
     path: &StoragePath,
     limit: usize,
 ) -> Result<Option<Vec<u8>>, StorageFailure> {
-    let mut out = Vec::new();
-    while out.len() < limit {
-        let chunk_len = 8192usize
-            .min(storage.max_read_bytes())
-            .min(limit.saturating_sub(out.len()));
-        if chunk_len == 0 {
-            return Err(StorageFailure::BoundsExceeded);
+    read_object_with_mode(storage, path, limit, true)
+}
+
+fn read_object_with_mode<S: StorageFs>(
+    storage: &mut S,
+    path: &StoragePath,
+    limit: usize,
+    stop_at_limit: bool,
+) -> Result<Option<Vec<u8>>, StorageFailure> {
+    use crate::storage::{read_bounded_object, BoundedReadError, BoundedReadOptions};
+    let mut options = BoundedReadOptions::new(8192, Some(limit));
+    options.clamp_to_adapter_max = true;
+    options.stop_at_limit = stop_at_limit;
+    options.stop_on_short_read = true;
+    match read_bounded_object(storage, path, options) {
+        Ok(output) => Ok(Some(output.bytes)),
+        Err(BoundedReadError::NotFoundAtStart) => Ok(None),
+        Err(BoundedReadError::NotFoundMidRead) => Err(StorageFailure::NotFound),
+        Err(BoundedReadError::ZeroReadBound | BoundedReadError::OffsetOverflow { .. }) => {
+            Err(StorageFailure::BoundsExceeded)
         }
-        let mut chunk = vec![0u8; chunk_len];
-        let offset = u64::try_from(out.len()).map_err(|_| StorageFailure::BoundsExceeded)?;
-        let read = match storage.read_at(path, offset, &mut chunk) {
-            Ok(read) => read,
-            Err(StorageFailure::NotFound) if out.is_empty() => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        if read > chunk.len() {
-            return Err(StorageFailure::Corrupted);
-        }
-        if read == 0 {
-            return Ok(Some(out));
-        }
-        let Some(part) = chunk.get(..read) else {
-            return Err(StorageFailure::Corrupted);
-        };
-        out.extend_from_slice(part);
-        if read < chunk_len {
-            return Ok(Some(out));
-        }
+        Err(
+            BoundedReadError::SizeLimitExceeded { .. }
+            | BoundedReadError::ProtocolCountViolation { .. },
+        ) => Err(StorageFailure::Corrupted),
+        Err(BoundedReadError::Storage(error)) => Err(error),
     }
-    Ok(Some(out))
 }

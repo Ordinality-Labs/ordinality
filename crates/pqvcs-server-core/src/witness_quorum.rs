@@ -819,33 +819,24 @@ fn read_object<S: StorageFs>(
     path: &StoragePath,
     limit: usize,
 ) -> Result<Option<Vec<u8>>, WitnessQuorumError> {
-    let mut out = Vec::new();
-    loop {
-        let width = 8192usize.min(storage.max_read_bytes());
-        if width == 0 {
-            return Err(WitnessQuorumError::Storage(StorageFailure::BoundsExceeded));
+    use crate::storage::{read_bounded_object, BoundedReadError, BoundedReadOptions};
+    let mut options = BoundedReadOptions::new(8192, Some(limit));
+    options.clamp_to_adapter_max = true;
+    options.stop_on_short_read = true;
+    match read_bounded_object(storage, path, options) {
+        Ok(output) => Ok(Some(output.bytes)),
+        Err(BoundedReadError::NotFoundAtStart) => Ok(None),
+        Err(BoundedReadError::NotFoundMidRead) => {
+            Err(WitnessQuorumError::Storage(StorageFailure::NotFound))
         }
-        let mut chunk = vec![0u8; width];
-        let offset = u64::try_from(out.len())
-            .map_err(|_| WitnessQuorumError::Storage(StorageFailure::BoundsExceeded))?;
-        let read = match storage.read_at(path, offset, &mut chunk) {
-            Ok(read) => read,
-            Err(StorageFailure::NotFound) if out.is_empty() => return Ok(None),
-            Err(error) => return Err(WitnessQuorumError::Storage(error)),
-        };
-        if read == 0 {
-            return Ok(Some(out));
+        Err(BoundedReadError::ZeroReadBound | BoundedReadError::OffsetOverflow { .. }) => {
+            Err(WitnessQuorumError::Storage(StorageFailure::BoundsExceeded))
         }
-        if read > chunk.len() || out.len().checked_add(read).is_none_or(|len| len > limit) {
-            return Err(WitnessQuorumError::Storage(StorageFailure::Corrupted));
-        }
-        let Some(part) = chunk.get(..read) else {
-            return Err(WitnessQuorumError::Storage(StorageFailure::Corrupted));
-        };
-        out.extend_from_slice(part);
-        if read < chunk.len() {
-            return Ok(Some(out));
-        }
+        Err(
+            BoundedReadError::SizeLimitExceeded { .. }
+            | BoundedReadError::ProtocolCountViolation { .. },
+        ) => Err(WitnessQuorumError::Storage(StorageFailure::Corrupted)),
+        Err(BoundedReadError::Storage(error)) => Err(WitnessQuorumError::Storage(error)),
     }
 }
 

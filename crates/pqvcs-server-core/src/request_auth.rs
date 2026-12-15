@@ -757,42 +757,26 @@ where
         path: &StoragePath,
         max_bytes: usize,
     ) -> Result<Vec<u8>, RequestAuthError> {
-        let mut bytes = Vec::new();
-        let mut offset = 0u64;
-        let mut chunk_size = self.nonce_read_chunk_bytes;
-        let mut chunk = vec![0u8; chunk_size];
-        loop {
-            let count = match self.storage.read_at(path, offset, &mut chunk) {
-                Ok(count) => count,
-                Err(StorageFailure::BoundsExceeded) if chunk_size > 1 => {
-                    chunk_size /= 2;
-                    self.nonce_read_chunk_bytes = chunk_size;
-                    chunk.resize(chunk_size, 0);
-                    continue;
-                }
-                Err(failure) => return Err(RequestAuthError::Storage(failure)),
-            };
-            if count > chunk.len() {
-                return Err(storage_protocol_violation());
+        use crate::storage::{read_bounded_object, BoundedReadError, BoundedReadOptions};
+        let mut options = BoundedReadOptions::new(self.nonce_read_chunk_bytes, Some(max_bytes));
+        options.halve_on_bounds_exceeded = true;
+        match read_bounded_object(&mut self.storage, path, options) {
+            Ok(output) => {
+                self.nonce_read_chunk_bytes = output.effective_chunk_bytes;
+                Ok(output.bytes)
             }
-            if count == 0 {
-                return Ok(bytes);
+            Err(BoundedReadError::NotFoundAtStart | BoundedReadError::NotFoundMidRead) => {
+                Err(RequestAuthError::Storage(StorageFailure::NotFound))
             }
-            let next_len = bytes
-                .len()
-                .checked_add(count)
-                .ok_or(RequestAuthError::NonceStoreCorrupted)?;
-            if next_len > max_bytes {
-                return Err(RequestAuthError::NonceStoreCorrupted);
+            Err(BoundedReadError::SizeLimitExceeded { .. }) => {
+                Err(RequestAuthError::NonceStoreCorrupted)
             }
-            let Some(source) = chunk.get(..count) else {
-                return Err(storage_protocol_violation());
-            };
-            bytes.extend_from_slice(source);
-            let count_u64 = u64::try_from(count).map_err(|_| storage_protocol_violation())?;
-            offset = offset
-                .checked_add(count_u64)
-                .ok_or_else(storage_protocol_violation)?;
+            Err(
+                BoundedReadError::ZeroReadBound
+                | BoundedReadError::OffsetOverflow { .. }
+                | BoundedReadError::ProtocolCountViolation { .. },
+            ) => Err(storage_protocol_violation()),
+            Err(BoundedReadError::Storage(failure)) => Err(RequestAuthError::Storage(failure)),
         }
     }
 }

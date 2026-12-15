@@ -938,50 +938,33 @@ impl<S: StorageFs> TombstoneStore<S> {
     }
 
     fn read_exact_optional(&mut self) -> Result<Option<Vec<u8>>, TombstoneError> {
-        let mut bytes = Vec::new();
-        let mut offset = 0u64;
-        loop {
-            let max_read = self.storage.max_read_bytes().min(65_536);
-            if max_read == 0 {
-                return Err(TombstoneError::InvalidInput("zero storage read bound"));
+        use crate::storage::{
+            read_bounded_object, BoundedReadError, BoundedReadOptions, OutOfRangePolicy,
+        };
+        let mut options = BoundedReadOptions::new(65_536, Some(MAX_TOMBSTONE_LOG_BYTES));
+        options.clamp_to_adapter_max = true;
+        options.stop_on_short_read = true;
+        options.out_of_range = OutOfRangePolicy::EofAlways;
+        match read_bounded_object(&mut self.storage, &self.path, options) {
+            Ok(output) => Ok(Some(output.bytes)),
+            Err(BoundedReadError::NotFoundAtStart) => Ok(None),
+            Err(BoundedReadError::NotFoundMidRead) => {
+                Err(TombstoneError::Storage(StorageFailure::NotFound))
             }
-            let mut chunk = vec![0u8; max_read];
-            match self.storage.read_at(&self.path, offset, &mut chunk) {
-                Ok(0) => break,
-                Ok(count) => {
-                    if count > chunk.len() {
-                        return Err(TombstoneError::Corrupt("storage read count exceeds buffer"));
-                    }
-                    let exceeds_bound = match count.checked_add(bytes.len()) {
-                        Some(end) => end > MAX_TOMBSTONE_LOG_BYTES,
-                        None => true,
-                    };
-                    if exceeds_bound {
-                        return Err(TombstoneError::Corrupt("tombstone log bound exceeded"));
-                    }
-                    if let Some(slice) = chunk.get(..count) {
-                        bytes.extend_from_slice(slice);
-                    }
-                    let count64 = u64::try_from(count)
-                        .map_err(|_| TombstoneError::Corrupt("storage read count does not fit"))?;
-                    offset = offset
-                        .checked_add(count64)
-                        .ok_or(TombstoneError::Corrupt("storage offset overflow"))?;
-                    if count < max_read {
-                        break;
-                    }
-                }
-                Err(StorageFailure::OutOfRange) => break,
-                Err(StorageFailure::NotFound) => {
-                    if bytes.is_empty() && offset == 0 {
-                        return Ok(None);
-                    }
-                    return Err(TombstoneError::Storage(StorageFailure::NotFound));
-                }
-                Err(failure) => return Err(TombstoneError::Storage(failure)),
+            Err(BoundedReadError::ZeroReadBound) => {
+                Err(TombstoneError::InvalidInput("zero storage read bound"))
             }
+            Err(BoundedReadError::SizeLimitExceeded { .. }) => {
+                Err(TombstoneError::Corrupt("tombstone log bound exceeded"))
+            }
+            Err(BoundedReadError::ProtocolCountViolation { .. }) => {
+                Err(TombstoneError::Corrupt("storage read count exceeds buffer"))
+            }
+            Err(BoundedReadError::OffsetOverflow { .. }) => {
+                Err(TombstoneError::Corrupt("storage offset overflow"))
+            }
+            Err(BoundedReadError::Storage(failure)) => Err(TombstoneError::Storage(failure)),
         }
-        Ok(Some(bytes))
     }
 
     fn read_exact(&mut self) -> Result<Vec<u8>, TombstoneError> {
