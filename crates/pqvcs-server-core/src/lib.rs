@@ -71,6 +71,7 @@ pub mod legacy_fence;
 pub mod legal_hold;
 pub mod lineage_stop;
 pub mod locator;
+pub mod log_bootstrap;
 pub mod logkeycert_v2;
 pub mod machine;
 pub mod manifest_subject_replay;
