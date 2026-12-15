@@ -69,6 +69,7 @@ pub mod identity_replay;
 pub mod identity_v2;
 pub mod intake_fence;
 pub mod intent;
+pub mod intent_binding;
 pub mod issuance_seal;
 pub mod land_receipt;
 pub mod legacy_fence;
@@ -173,6 +174,10 @@ pub use intake_fence::{
     FloorPins, FloorReadResponse, FloorStatement, InclusionProof, IntakeChallenge, IntakeLeaf,
     IntakeResponse, MonitorPins, MonitorTicket, QuorumStatus, Signed, SigningRole, TicketKey,
     VerifyError, FLOOR_CONTEXT, FLOOR_READ_CONTEXT, INTAKE_CONTEXT, TICKET_CONTEXT,
+};
+pub use intent_binding::{
+    guard_closed_agent_land_with_intent, verify_intent_binding, IntentBinding, IntentBindingError,
+    IntentBindingInput, IntentBoundGuardVerdict, IntentEvidenceInput, IntentPolicyRequirement,
 };
 pub use legacy_fence::{
     classify_legacy_v1_format, crc32c, decode_action, decode_approval, decode_delegation,
