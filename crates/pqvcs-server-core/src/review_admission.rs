@@ -96,14 +96,43 @@ pub struct ReviewAdmissionInput<'a> {
     pub relation: crate::review_verdict::Relation,
 }
 
-/// Authenticated relation from an original reviewed subject to the target passed
-/// to evaluation. The caller must verify this relation from candidate contents.
+/// Opaque relation from a replayed source candidate to one exact evaluation target.
+///
+/// Only the carry-forward replay reducer can create an externally usable value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewCarryRelation {
     /// Original signed candidate ID.
-    pub source_candidate: TypedId,
+    source_candidate: TypedId,
     /// Verified relation of the evaluation target to that source.
-    pub relation: Relation,
+    relation: Relation,
+    target_candidate: TypedId,
+    policy_scope: PolicyScope,
+}
+
+impl ReviewCarryRelation {
+    pub(crate) fn from_replay(
+        source_candidate: TypedId,
+        target_candidate: TypedId,
+        policy_scope: PolicyScope,
+        relation: Relation,
+    ) -> Self {
+        Self {
+            source_candidate,
+            relation,
+            target_candidate,
+            policy_scope,
+        }
+    }
+
+    /// Returns the reviewed source candidate ID.
+    pub fn source_candidate(&self) -> &TypedId {
+        &self.source_candidate
+    }
+
+    /// Returns the replayed relation for the bound target and policy scope.
+    pub fn relation(&self) -> Relation {
+        self.relation
+    }
 }
 
 /// Inputs for evaluating journaled review state.
@@ -564,6 +593,10 @@ impl ReviewAdmission {
                 let Some(relation) = relations.next() else {
                     continue;
                 };
+                if relation.target_candidate != *subject_id || relation.policy_scope != input.scope
+                {
+                    return Err(ReviewAdmissionError::CarryNotPermitted);
+                }
                 // Ambiguous or falsely exact relations cannot authorize carry.
                 if relations.next().is_some() || relation.relation == Relation::Exact {
                     return Err(ReviewAdmissionError::CarryNotPermitted);
@@ -1104,6 +1137,7 @@ mod tests {
                         leaf: Some(&fixture.leaves[index - 1]),
                         subject: Some(&fixture.subjects[index - 1]),
                         approval_pin: None,
+                        recovery_authorization: None,
                     })
                 };
                 JournalEventInput {
@@ -1855,10 +1889,12 @@ mod tests {
                 vote.carry = carry;
                 let mut reviews = ReviewAdmission::new();
                 reviews.admit(&input, &vote, &verified(VOTER1)).unwrap();
-                let relations = [ReviewCarryRelation {
-                    source_candidate: vote.candidate.clone(),
+                let relations = [ReviewCarryRelation::from_replay(
+                    vote.candidate.clone(),
+                    id(0xc2),
+                    scope(),
                     relation,
-                }];
+                )];
                 let mut eval = evaluation_input(&prestate, &policy, &requirement);
                 eval.carry_relations = &relations;
                 eval.no_code_change_enabled = true;
@@ -1926,10 +1962,12 @@ mod tests {
             Relation::TrivialRebase,
             Relation::Changed,
         ] {
-            let relations = [ReviewCarryRelation {
-                source_candidate: id(0xc1),
+            let relations = [ReviewCarryRelation::from_replay(
+                id(0xc1),
+                id(0xc2),
+                scope(),
                 relation,
-            }];
+            )];
             let mut eval = evaluation_input(&prestate, &policy, &requirement);
             eval.carry_relations = &relations;
             eval.no_code_change_enabled = true;
@@ -1939,6 +1977,79 @@ mod tests {
                 ReviewEvaluationStatus::Pending
             );
         }
+    }
+
+    #[test]
+    // Feature: m4-server-core, Property AT-14/AT-A-HUM: an expired carried approval cannot release
+    fn expired_carried_approval_cannot_release_a_distinct_target() {
+        let prestate = prestate();
+        let eligible = vec![account(VOTER1)];
+        let policy = review_policy(1, &eligible, AssuranceLevel::Cooperative);
+        let requirement = decision_requirement(1, &eligible, AssuranceLevel::Cooperative);
+        let active = ProfileSet::all();
+        let mut input = admission_input(&prestate, &policy, &requirement, &active);
+        input.no_code_change_enabled = true;
+        let mut vote = verdict(VOTER1, Verdict::Approve);
+        vote.carry = Carry::NoCodeChange;
+        let mut reviews = ReviewAdmission::new();
+        reviews.admit(&input, &vote, &verified(VOTER1)).unwrap();
+
+        let source = crate::carry_forward::ReplayedCandidate {
+            candidate: vote.candidate.clone(),
+            base: crate::merge::TreeSnapshot::new(Vec::new()).unwrap(),
+            result: crate::merge::TreeSnapshot::new(Vec::new()).unwrap(),
+        };
+        let target = crate::carry_forward::ReplayedCandidate {
+            candidate: id(0xc2),
+            base: source.base.clone(),
+            result: source.result.clone(),
+        };
+        let replayed_carry =
+            crate::carry_forward::replay_carry_forward(&crate::carry_forward::CarryForwardInput {
+                source: &source,
+                target: &target,
+                policy: &policy,
+                scope: scope(),
+                no_code_change_enabled: true,
+                trivial_rebase_enabled: false,
+            })
+            .unwrap();
+        let relations = [replayed_carry];
+        let mut eval = evaluation_input(&prestate, &policy, &requirement);
+        eval.carry_relations = &relations;
+        eval.no_code_change_enabled = true;
+        assert_eq!(
+            reviews.evaluate(&eval, &id(0xc3), 7, &[]),
+            Err(ReviewAdmissionError::CarryNotPermitted)
+        );
+        let wrong_scope = [ReviewCarryRelation::from_replay(
+            vote.candidate.clone(),
+            id(0xc2),
+            PolicyScope {
+                epoch: 4,
+                ..scope()
+            },
+            Relation::NoCodeChange,
+        )];
+        eval.carry_relations = &wrong_scope;
+        assert_eq!(
+            reviews.evaluate(&eval, &id(0xc2), 7, &[]),
+            Err(ReviewAdmissionError::CarryNotPermitted)
+        );
+        eval.carry_relations = &relations;
+        eval.window = AcceptanceWindow {
+            lower_ms: 20,
+            upper_ms: 30,
+        };
+        assert_eq!(
+            reviews.evaluate(&eval, &id(0xc2), 7, &[]).unwrap().status,
+            ReviewEvaluationStatus::Approved
+        );
+
+        eval.window.upper_ms = 31;
+        let expired = reviews.evaluate(&eval, &id(0xc2), 7, &[]).unwrap();
+        assert_eq!(expired.status, ReviewEvaluationStatus::Pending);
+        assert_eq!(expired.counted_accounts, Vec::<[u8; 16]>::new());
     }
 
     #[test]
@@ -2209,10 +2320,12 @@ mod tests {
         let mut target = verdict(VOTER2, Verdict::Approve);
         target.candidate = id(0xc2);
         reviews.admit(&input, &target, &verified(VOTER2)).unwrap();
-        let relations = [ReviewCarryRelation {
-            source_candidate: id(0xc1),
-            relation: Relation::NoCodeChange,
-        }];
+        let relations = [ReviewCarryRelation::from_replay(
+            id(0xc1),
+            id(0xc2),
+            scope(),
+            Relation::NoCodeChange,
+        )];
         let mut eval = evaluation_input(&prestate, &policy, &requirement);
         eval.carry_relations = &relations;
         eval.no_code_change_enabled = true;
@@ -2247,8 +2360,8 @@ mod tests {
         facts.decision_id = id(0x83);
         reviews.admit(&carry_input, &withdrawn, &facts).unwrap();
         assert_eq!(
-            reviews.evaluate(&eval, &id(0xc3), 7, &[]).unwrap().status,
-            ReviewEvaluationStatus::Pending
+            reviews.evaluate(&eval, &id(0xc3), 7, &[]),
+            Err(ReviewAdmissionError::CarryNotPermitted)
         );
         assert_eq!(reviews.history(&ctx(), &id(0xc1), 7).unwrap().len(), 2);
     }
