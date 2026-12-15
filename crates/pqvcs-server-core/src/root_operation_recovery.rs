@@ -147,6 +147,7 @@ pub enum RootOperationError {
     SuccessorReserveExhausted,
     ReturnedQMismatch,
     InvalidResultPackage,
+    StrictAdmissionRequired,
     EvidenceScopeMismatch,
     EvidenceNotMonotone,
     EvidenceUnqualified,
@@ -170,6 +171,7 @@ impl RootOperationError {
             Self::SuccessorReserveExhausted => "ERR_ROOT_OPERATION_SUCCESSOR_RESERVE",
             Self::ReturnedQMismatch => "ERR_ROOT_OPERATION_RETURNED_Q_MISMATCH",
             Self::InvalidResultPackage => "ERR_ROOT_OPERATION_INVALID_PACKAGE",
+            Self::StrictAdmissionRequired => "ERR_STRICT_ADMISSION_REQUIRED",
             Self::EvidenceScopeMismatch => "ERR_ROOT_OPERATION_EVIDENCE_SCOPE",
             Self::EvidenceNotMonotone => "ERR_ROOT_OPERATION_EVIDENCE_MONOTONICITY",
             Self::EvidenceUnqualified => "ERR_ROOT_OPERATION_EVIDENCE_UNQUALIFIED",
@@ -587,6 +589,7 @@ pub struct RootOperationRecovery<S> {
     policy: RootOperationPolicy,
     head: Head,
     version: Option<(u64, crate::storage::FenceToken)>,
+    strict_root_binding: bool,
 }
 
 impl<S> fmt::Debug for RootOperationRecovery<S> {
@@ -603,10 +606,44 @@ impl<S> fmt::Debug for RootOperationRecovery<S> {
 impl<S: FloorStorageFs> RootOperationRecovery<S> {
     /// Opens the durable ledger, or an empty logical ledger when no head exists.
     pub fn open(
+        storage: S,
+        root: [u8; 48],
+        key_type: RootKeyType,
+        policy: RootOperationPolicy,
+    ) -> Result<Self, RootOperationError> {
+        if key_type == RootKeyType::HssL1 {
+            return Err(RootOperationError::StrictAdmissionRequired);
+        }
+        Self::open_inner(storage, root, key_type, policy, false)
+    }
+
+    /// Opens a ledger for simulations and recovery tooling that intentionally
+    /// exercise raw key types without production qualification.
+    pub fn open_unqualified_for_simulation(
+        storage: S,
+        root: [u8; 48],
+        key_type: RootKeyType,
+        policy: RootOperationPolicy,
+    ) -> Result<Self, RootOperationError> {
+        Self::open_inner(storage, root, key_type, policy, false)
+    }
+
+    /// Opens a strict ledger after the readiness module has validated its permit.
+    pub(crate) fn open_admitted(
+        storage: S,
+        root: [u8; 48],
+        key_type: RootKeyType,
+        policy: RootOperationPolicy,
+    ) -> Result<Self, RootOperationError> {
+        Self::open_inner(storage, root, key_type, policy, true)
+    }
+
+    fn open_inner(
         mut storage: S,
         root: [u8; 48],
         key_type: RootKeyType,
         policy: RootOperationPolicy,
+        strict_root_binding: bool,
     ) -> Result<Self, RootOperationError> {
         if policy.successor_reserve > HSS_L1_LEAVES {
             return Err(RootOperationError::MalformedStoredRecord("policy"));
@@ -626,6 +663,7 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
             policy,
             head,
             version,
+            strict_root_binding,
         })
     }
 
@@ -902,6 +940,23 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
             || package.digest48() != intent.digest48
         {
             return Err(RootOperationError::InvalidResultPackage);
+        }
+        if self.strict_root_binding {
+            crate::strict_hss_l1::HssL1PublicKey::decode(package.verification_key())
+                .map_err(|_| RootOperationError::InvalidResultPackage)?;
+            let mut preimage = Vec::new();
+            let algorithm_len = u32::try_from(crate::logkeycert_v2::ROOT_ALG_HSS.len())
+                .map_err(|_| RootOperationError::InvalidResultPackage)?;
+            let key_len = u32::try_from(package.verification_key().len())
+                .map_err(|_| RootOperationError::InvalidResultPackage)?;
+            preimage.extend_from_slice(&algorithm_len.to_be_bytes());
+            preimage.extend_from_slice(crate::logkeycert_v2::ROOT_ALG_HSS);
+            preimage.extend_from_slice(&key_len.to_be_bytes());
+            preimage.extend_from_slice(package.verification_key());
+            let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA384, &preimage);
+            if digest.as_ref() != self.root {
+                return Err(RootOperationError::KeyMismatch);
+            }
         }
         if self.key_type == RootKeyType::HssL1
             && package.one_time_index() != Some(u64::from(entry.q))
