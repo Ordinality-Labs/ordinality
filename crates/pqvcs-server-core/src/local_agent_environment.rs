@@ -1,12 +1,21 @@
-//! Local agent process environment construction (task 4.17, requirement 11.6).
+//! Local agent process environment construction.
 //!
 //! This is the pure construction and admission boundary for a locally launched
 //! agent. It deliberately has no process, filesystem, socket, or network API:
 //! the launcher adapter supplies locally configured launch essentials and the
 //! short-lived run material, then applies the returned environment with an
-//! operating-system `env_clear` operation. The adapter must create the run home
-//! and temporary directories with private permissions and must obtain the
-//! Windows system directory from trusted operating-system configuration.
+//! operating-system `env_clear` operation. The adapter must create the run home,
+//! temporary, and Git-configuration directories with private permissions and
+//! must obtain the Windows system directory from trusted operating-system
+//! configuration. Before launch it must write the returned `GIT_CONFIG_GLOBAL`
+//! file: for a Git-colocated repository, resolve the effective system and user
+//! `core.excludesFile` setting in the launching environment, falling back to
+//! Git's default exclude path when no setting is present, copy the selected
+//! file into the run (an empty copy when it is absent, and launch failure when
+//! it cannot be read), and write a distilled configuration whose only
+//! `core.excludesFile` value names the copy. The value is empty when the
+//! effective setting disables excludes. This keeps snapshot ignore decisions
+//! stable without inheriting credential-bearing Git configuration.
 //!
 //! The result is launch hygiene only. It is not same-user key isolation, not a
 //! human-approval witness, and not independent terminal evidence. It also has
@@ -41,12 +50,16 @@ const ENV_PATH: &str = "PATH";
 const ENV_HOME: &str = "HOME";
 const ENV_TMPDIR: &str = "TMPDIR";
 const ENV_LANG: &str = "LANG";
+const ENV_GIT_CONFIG_GLOBAL: &str = "GIT_CONFIG_GLOBAL";
+const ENV_GIT_CONFIG_NOSYSTEM: &str = "GIT_CONFIG_NOSYSTEM";
 const ENV_USERPROFILE: &str = "USERPROFILE";
+const ENV_LOCALAPPDATA: &str = "LOCALAPPDATA";
 const ENV_TEMP: &str = "TEMP";
 const ENV_TMP: &str = "TMP";
 const ENV_SYSTEMROOT: &str = "SYSTEMROOT";
 const ENV_PATHEXT: &str = "PATHEXT";
 const WINDOWS_PATHEXT: &[u8] = b".COM;.EXE;.BAT;.CMD";
+const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
 
 /// Platform syntax and fixed essential-variable schema.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -82,27 +95,9 @@ pub enum LaunchMode {
     ThirdPartySnapshotDispatch,
 }
 
-/// The only assurance represented by this environment.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum EnvironmentAssurance {
-    /// Inherited-environment hygiene only; explicitly not same-user key isolation.
-    HygieneOnlyNotKeyIsolation,
-}
-
-impl EnvironmentAssurance {
-    /// Stable machine-readable assurance label.
-    pub const fn code(self) -> &'static str {
-        match self {
-            Self::HygieneOnlyNotKeyIsolation => "environment-hygiene-not-key-isolation",
-        }
-    }
-}
-
-impl fmt::Debug for EnvironmentAssurance {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.code())
-    }
-}
+/// Stable machine-readable assurance label: inherited-environment hygiene only,
+/// explicitly not same-user key isolation.
+pub const ENVIRONMENT_ASSURANCE_CODE: &str = "environment-hygiene-not-key-isolation";
 
 /// Refusal labels for local-agent environment construction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -127,6 +122,8 @@ pub enum EnvironmentErrorKind {
     PathListSeparator,
     /// The run root's final component is not the exact lowercase hexadecimal run ID.
     RunRootNotScoped,
+    /// The run root is the repository root or inside it.
+    RunRootInsideRepository,
     /// A Windows system directory was supplied for a non-Windows platform.
     UnexpectedWindowsSystemDirectory,
     /// The Windows system directory is not an absolute `system32` directory.
@@ -171,6 +168,7 @@ impl EnvironmentErrorKind {
             Self::DuplicatePath => "ERR_AGENT_ENV_DUPLICATE_PATH",
             Self::PathListSeparator => "ERR_AGENT_ENV_PATH_LIST_SEPARATOR",
             Self::RunRootNotScoped => "ERR_AGENT_ENV_RUN_ROOT_NOT_SCOPED",
+            Self::RunRootInsideRepository => "ERR_AGENT_ENV_RUN_ROOT_INSIDE_REPOSITORY",
             Self::UnexpectedWindowsSystemDirectory => {
                 "ERR_AGENT_ENV_UNEXPECTED_WINDOWS_SYSTEM_DIRECTORY"
             }
@@ -236,16 +234,21 @@ impl std::error::Error for EnvironmentError {}
 
 /// Locally configured platform launch essentials.
 ///
-/// `run_root` must be absolute and its final component must exactly be the
-/// lowercase hexadecimal run identifier. The constructor derives `home` and
-/// `tmp` children below that root; it never copies the caller's global home or
-/// temporary directory. The Windows system directory must come from trusted OS
-/// configuration in the launcher adapter, not from the inherited environment.
+/// `repository_root` and `run_root` must be canonical absolute paths in the
+/// platform's syntax. `run_root` must be outside `repository_root`, and its
+/// final component must exactly be the lowercase hexadecimal run identifier.
+/// The constructor derives `home` and `tmp` children below that root; it never
+/// copies the caller's global home or temporary directory. The Windows system
+/// directory must come from trusted OS configuration in the launcher adapter,
+/// not from the inherited environment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchEssentials {
     /// Locally configured absolute executable search directories.
     pub executable_path: Vec<Vec<u8>>,
-    /// Absolute per-run root whose final component is the lowercase hex run ID.
+    /// Canonical absolute repository root the agent works in.
+    pub repository_root: Vec<u8>,
+    /// Canonical absolute per-run root outside the repository whose final
+    /// component is the lowercase hex run ID.
     pub run_root: Vec<u8>,
     /// Locale value, normally `C.UTF-8` where supported.
     pub locale: Vec<u8>,
@@ -425,8 +428,8 @@ impl AgentEnvironment {
     }
 
     /// Assurance represented by this environment.
-    pub const fn assurance(&self) -> EnvironmentAssurance {
-        EnvironmentAssurance::HygieneOnlyNotKeyIsolation
+    pub const fn assurance(&self) -> &'static str {
+        ENVIRONMENT_ASSURANCE_CODE
     }
 }
 
@@ -464,6 +467,12 @@ pub fn construct_agent_environment(
     let mut entries = Vec::new();
     push_public(&mut entries, ENV_PATH, essentials.executable_path_value);
     push_public(&mut entries, ENV_LANG, request.essentials.locale.clone());
+    push_public(
+        &mut entries,
+        ENV_GIT_CONFIG_GLOBAL,
+        essentials.git_config_file,
+    );
+    push_public(&mut entries, ENV_GIT_CONFIG_NOSYSTEM, b"1".to_vec());
     match request.platform {
         Platform::Posix => {
             push_public(&mut entries, ENV_HOME, essentials.home_dir);
@@ -471,6 +480,9 @@ pub fn construct_agent_environment(
         }
         Platform::Windows => {
             push_public(&mut entries, ENV_USERPROFILE, essentials.home_dir);
+            if let Some(local_app_data) = essentials.windows_local_app_data {
+                push_public(&mut entries, ENV_LOCALAPPDATA, local_app_data);
+            }
             push_public(&mut entries, ENV_TEMP, essentials.temp_dir.clone());
             push_public(&mut entries, ENV_TMP, essentials.temp_dir);
             push_public(&mut entries, ENV_PATHEXT, WINDOWS_PATHEXT.to_vec());
@@ -489,6 +501,8 @@ struct ValidatedEssentials {
     executable_path_value: Vec<u8>,
     home_dir: Vec<u8>,
     temp_dir: Vec<u8>,
+    git_config_file: Vec<u8>,
+    windows_local_app_data: Option<Vec<u8>>,
     windows_system_root: Option<Vec<u8>>,
 }
 
@@ -500,6 +514,11 @@ impl ValidatedEssentials {
     ) -> Result<Self, EnvironmentError> {
         validate_locale(&essentials.locale)?;
         validate_executable_path(platform, &essentials.executable_path)?;
+        validate_absolute_path(
+            platform,
+            &essentials.repository_root,
+            "essentials.repositoryRoot",
+        )?;
         validate_absolute_path(platform, &essentials.run_root, "essentials.runRoot")?;
         let run_hex = hex_lower(&material.run);
         let (_, final_segment) = final_path_segment(platform, &essentials.run_root);
@@ -508,6 +527,13 @@ impl ValidatedEssentials {
                 EnvironmentErrorKind::RunRootNotScoped,
                 "essentials.runRoot",
                 essentials.run_root.len(),
+            ));
+        }
+        if path_contains_or_equal(platform, &essentials.repository_root, &essentials.run_root) {
+            return Err(EnvironmentError::new(
+                EnvironmentErrorKind::RunRootInsideRepository,
+                "essentials.runRoot",
+                0,
             ));
         }
 
@@ -540,10 +566,22 @@ impl ValidatedEssentials {
             (Platform::Posix, None) => None,
         };
 
+        let home_dir = join_child_path(platform, &essentials.run_root, b"home");
+        let git_dir = join_child_path(platform, &essentials.run_root, b"git");
+        let windows_local_app_data = match platform {
+            Platform::Posix => None,
+            Platform::Windows => {
+                let app_data = join_child_path(platform, &home_dir, b"AppData");
+                Some(join_child_path(platform, &app_data, b"Local"))
+            }
+        };
+
         Ok(Self {
             executable_path_value: join_path_list(platform, &executable_entries),
-            home_dir: join_child_path(platform, &essentials.run_root, b"home"),
+            home_dir,
             temp_dir: join_child_path(platform, &essentials.run_root, b"tmp"),
+            git_config_file: join_child_path(platform, &git_dir, b"config"),
+            windows_local_app_data,
             windows_system_root,
         })
     }
@@ -646,7 +684,7 @@ fn validate_pass_through(requests: &[PassThroughRequest<'_>]) -> Result<(), Envi
             requests.len(),
         ));
     }
-    if let Some((index, request)) = requests.iter().enumerate().next() {
+    for (index, request) in requests.iter().enumerate() {
         if !valid_environment_name(request.name) {
             return Err(EnvironmentError::new(
                 EnvironmentErrorKind::MalformedPassThroughName,
@@ -654,9 +692,11 @@ fn validate_pass_through(requests: &[PassThroughRequest<'_>]) -> Result<(), Envi
                 index,
             ));
         }
+    }
+    if let Some(request) = requests.first() {
         let kind = pass_through_refusal_kind(request.name)
             .unwrap_or(EnvironmentErrorKind::UnknownPassThrough);
-        return Err(EnvironmentError::new(kind, "requestedPassThrough", index));
+        return Err(EnvironmentError::new(kind, "requestedPassThrough", 0));
     }
     Ok(())
 }
@@ -732,6 +772,7 @@ fn is_arbitrary_path_or_home(name: &[u8]) -> bool {
         b"PATH".as_slice(),
         b"HOME".as_slice(),
         b"USERPROFILE".as_slice(),
+        b"LOCALAPPDATA".as_slice(),
         b"TMPDIR".as_slice(),
         b"TEMP".as_slice(),
         b"TMP".as_slice(),
@@ -871,33 +912,23 @@ fn validate_posix_absolute(path: &[u8], field: &'static str) -> Result<(), Envir
 }
 
 fn validate_windows_absolute(path: &[u8], field: &'static str) -> Result<(), EnvironmentError> {
-    let mut bytes = path.iter().copied();
-    let drive = bytes.next().unwrap_or(0);
-    let colon = bytes.next().unwrap_or(0);
-    let separator = bytes.next().unwrap_or(0);
-    if path.starts_with(b"\\\\") || path.starts_with(b"//") {
-        return Err(EnvironmentError::new(
-            EnvironmentErrorKind::UncPath,
-            field,
-            0,
-        ));
-    }
-    if !drive.is_ascii_alphabetic() || colon != b':' || !matches!(separator, b'\\' | b'/') {
-        return Err(EnvironmentError::new(
-            EnvironmentErrorKind::RelativePath,
-            field,
-            0,
-        ));
-    }
-    if path.len() > 3 && ends_windows_separator(path) {
+    let Some(root_len) = windows_drive_root_len(path) else {
+        let kind = if path.starts_with(b"\\\\") || path.starts_with(b"//") {
+            EnvironmentErrorKind::UncPath
+        } else {
+            EnvironmentErrorKind::RelativePath
+        };
+        return Err(EnvironmentError::new(kind, field, 0));
+    };
+    if path.len() > root_len && ends_windows_separator(path) {
         return Err(EnvironmentError::new(
             EnvironmentErrorKind::TrailingPathSeparator,
             field,
             path.len().saturating_sub(1),
         ));
     }
-    validate_segments(path, 3, field, |byte| matches!(byte, b'\\' | b'/'))?;
-    for (index, byte) in path.iter().enumerate().skip(3) {
+    validate_segments(path, root_len, field, |byte| matches!(byte, b'\\' | b'/'))?;
+    for (index, byte) in path.iter().enumerate().skip(root_len) {
         if matches!(*byte, b'<' | b'>' | b':' | b'|' | b'?' | b'*') || *byte < 0x20 {
             return Err(EnvironmentError::new(
                 EnvironmentErrorKind::MalformedValue,
@@ -907,6 +938,33 @@ fn validate_windows_absolute(path: &[u8], field: &'static str) -> Result<(), Env
         }
     }
     Ok(())
+}
+
+fn windows_drive_root_len(path: &[u8]) -> Option<usize> {
+    if windows_drive_absolute_at(path, 0) {
+        return Some(3);
+    }
+    if path.len() >= 7 && path.starts_with(b"\\\\?\\") && windows_drive_absolute_at(path, 4) {
+        return Some(7);
+    }
+    None
+}
+
+fn windows_drive_absolute_at(path: &[u8], offset: usize) -> bool {
+    path.get(offset)
+        .is_some_and(|byte| byte.is_ascii_alphabetic())
+        && path.get(offset.saturating_add(1)) == Some(&b':')
+        && path
+            .get(offset.saturating_add(2))
+            .is_some_and(|byte| matches!(*byte, b'\\' | b'/'))
+}
+
+fn strip_windows_verbatim_drive_prefix(path: &[u8]) -> &[u8] {
+    if windows_drive_root_len(path) == Some(7) {
+        path.get(4..).unwrap_or(path)
+    } else {
+        path
+    }
 }
 
 fn validate_segments(
@@ -949,8 +1007,10 @@ fn path_segments(
             segment_start = index.saturating_add(1);
         }
     }
-    if let Some(segment) = path.get(segment_start..) {
-        segments.push((segment_start, segment));
+    if segment_start < path.len() {
+        if let Some(segment) = path.get(segment_start..) {
+            segments.push((segment_start, segment));
+        }
     }
     segments
 }
@@ -966,6 +1026,13 @@ fn final_path_segment(platform: Platform, path: &[u8]) -> (usize, &[u8]) {
 
 fn validate_windows_system_dir(path: &[u8]) -> Result<(), EnvironmentError> {
     validate_absolute_path(Platform::Windows, path, "essentials.windowsSystemDirectory")?;
+    if let Some(position) = path.iter().position(|byte| *byte == b';') {
+        return Err(EnvironmentError::new(
+            EnvironmentErrorKind::PathListSeparator,
+            "essentials.windowsSystemDirectory",
+            position,
+        ));
+    }
     let (position, final_segment) = final_path_segment(Platform::Windows, path);
     if !ascii_eq_ignore_case(final_segment, b"system32") {
         return Err(EnvironmentError::new(
@@ -1002,10 +1069,52 @@ fn windows_system_root(system_dir: &[u8]) -> Result<Vec<u8>, EnvironmentError> {
     Ok(root)
 }
 
+fn path_contains_or_equal(platform: Platform, ancestor: &[u8], descendant: &[u8]) -> bool {
+    match platform {
+        Platform::Posix => {
+            if ancestor == descendant {
+                return true;
+            }
+            if ancestor == b"/" {
+                return descendant.starts_with(b"/");
+            }
+            descendant.len() > ancestor.len()
+                && descendant.starts_with(ancestor)
+                && descendant.get(ancestor.len()) == Some(&b'/')
+        }
+        Platform::Windows => {
+            let ancestor = normalize_windows_path(ancestor);
+            let descendant = normalize_windows_path(descendant);
+            if ancestor == descendant {
+                return true;
+            }
+            if ancestor.len() == 3 && ancestor.ends_with(b"\\") {
+                return descendant.starts_with(&ancestor);
+            }
+            descendant.len() > ancestor.len()
+                && descendant.starts_with(&ancestor)
+                && descendant.get(ancestor.len()) == Some(&b'\\')
+        }
+    }
+}
+
+fn normalize_windows_path(path: &[u8]) -> Vec<u8> {
+    strip_windows_verbatim_drive_prefix(path)
+        .iter()
+        .map(|byte| {
+            if *byte == b'/' {
+                b'\\'
+            } else {
+                byte.to_ascii_lowercase()
+            }
+        })
+        .collect()
+}
+
 fn path_eq(platform: Platform, left: &[u8], right: &[u8]) -> bool {
     match platform {
         Platform::Posix => left == right,
-        Platform::Windows => ascii_eq_ignore_case(left, right),
+        Platform::Windows => normalize_windows_path(left) == normalize_windows_path(right),
     }
 }
 
@@ -1059,25 +1168,11 @@ fn hex_lower(bytes: &[u8]) -> Vec<u8> {
     encoded
 }
 
-const fn hex_digit(nibble: u8) -> u8 {
-    match nibble {
-        0 => b'0',
-        1 => b'1',
-        2 => b'2',
-        3 => b'3',
-        4 => b'4',
-        5 => b'5',
-        6 => b'6',
-        7 => b'7',
-        8 => b'8',
-        9 => b'9',
-        10 => b'a',
-        11 => b'b',
-        12 => b'c',
-        13 => b'd',
-        14 => b'e',
-        _ => b'f',
-    }
+fn hex_digit(nibble: u8) -> u8 {
+    HEX_DIGITS
+        .get(usize::from(nibble & 0x0f))
+        .copied()
+        .unwrap_or(b'0')
 }
 
 #[cfg(test)]

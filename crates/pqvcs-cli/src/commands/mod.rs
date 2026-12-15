@@ -52,7 +52,7 @@ pub fn prepare(
     if colocated {
         crate::git::sync::resume_export(repo, idx, signer)?;
     }
-    agent::close_dead_runs(repo, idx, key_store)?;
+    agent::close_dead_runs(repo, idx, key_store, signer)?;
     if colocated {
         crate::git::sync::import_before_snapshot(repo, idx, signer)?;
     }
