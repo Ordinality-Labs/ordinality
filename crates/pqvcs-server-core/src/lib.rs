@@ -85,6 +85,7 @@ pub mod issuance_seal;
 pub mod land_receipt;
 pub mod legacy_fence;
 pub mod legal_hold;
+pub mod legal_hold_order;
 pub mod lineage_stop;
 pub mod local_agent_environment;
 pub mod locator;
