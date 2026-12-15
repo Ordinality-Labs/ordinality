@@ -46,7 +46,9 @@ TOOLCHAIN_FILE="$HERE/../../rust-toolchain.toml"
 # Check jobs get private overlays of the host caches. Their writes stay in each container's
 # overlay and are discarded; only --warm-cache mounts the host caches read/write.
 volumes=()
+rw_volumes=()
 runner_env=()
+cache_lock=
 LABELS=ord-local
 CPUS="${ORD_RUNNER_CPUS:-6}"
 MEMORY="${ORD_RUNNER_MEMORY:-7g}"
@@ -61,17 +63,20 @@ if [[ -z "$build_only" && "${ORD_CACHE:-1}" != 0 ]]; then
         echo "Cache is in use at $CACHE_DIR. Stop the check runners before warming it." >&2
         exit 1
       fi
-      mount_mode=rw
-    else
-      flock -s "$cache_lock"
-      mount_mode=O
     fi
     volumes=(
       --userns=keep-id:uid=1001,gid=1001
-      -v "$CACHE_DIR/cargo-registry:/home/runner/.cargo/registry:$mount_mode"
-      -v "$CACHE_DIR/cargo-git:/home/runner/.cargo/git:$mount_mode"
-      -v "$CACHE_DIR/advisory-dbs:/home/runner/.cargo/advisory-dbs:$mount_mode"
-      -v "$CACHE_DIR/sccache:/home/runner/.cache/sccache:$mount_mode"
+      -v "$CACHE_DIR/cargo-registry:/home/runner/.cargo/registry:O"
+      -v "$CACHE_DIR/cargo-git:/home/runner/.cargo/git:O"
+      -v "$CACHE_DIR/advisory-dbs:/home/runner/.cargo/advisory-dbs:O"
+      -v "$CACHE_DIR/sccache:/home/runner/.cache/sccache:O"
+    )
+    rw_volumes=(
+      --userns=keep-id:uid=1001,gid=1001
+      -v "$CACHE_DIR/cargo-registry:/home/runner/.cargo/registry:rw"
+      -v "$CACHE_DIR/cargo-git:/home/runner/.cargo/git:rw"
+      -v "$CACHE_DIR/advisory-dbs:/home/runner/.cargo/advisory-dbs:rw"
+      -v "$CACHE_DIR/sccache:/home/runner/.cache/sccache:rw"
     )
     runner_env=(-e SCCACHE_DIR=/home/runner/.cache/sccache)
   elif [[ -n "$warm_cache" ]]; then
@@ -103,19 +108,54 @@ if [ -n "$build_only" ]; then
   echo "image $IMAGE is ready"
   exit 0
 fi
-if [[ -n "$warm_cache" ]]; then
+warm_host_cache() {
   # Fetch on the host using its own Git credential helper. The container only
   # receives the tracked files from the canonical main tip over stdin.
+  local source_dir commit status=0
   source_dir="$(mktemp -d)"
-  trap 'rm -rf "$source_dir"' EXIT
-  git clone --quiet --bare --depth 1 --single-branch --branch main \
-    "https://github.com/$REPO.git" "$source_dir/main.git"
-  commit="$(git -C "$source_dir/main.git" rev-parse refs/heads/main)"
-  echo "Warming $CACHE_DIR from $REPO main at $commit"
-  git -C "$source_dir/main.git" archive "$commit" | podman run --rm -i \
-    --cpus "$CPUS" --memory "$MEMORY" -e CARGO_BUILD_JOBS="$CPUS" \
-    "${volumes[@]}" "${runner_env[@]}" \
-    --entrypoint /usr/local/lib/ord-ci/warm-cache.sh "$IMAGE" "${REPO##*/}"
+  if git clone --quiet --bare --depth 1 --single-branch --branch main \
+      "https://github.com/$REPO.git" "$source_dir/main.git"; then
+    commit="$(git -C "$source_dir/main.git" rev-parse refs/heads/main)"
+    echo "$(date -Is) Warming $CACHE_DIR from $REPO main at $commit"
+    if git -C "$source_dir/main.git" archive "$commit" | podman run --rm -i \
+        --cpus "$CPUS" --memory "$MEMORY" -e CARGO_BUILD_JOBS="$CPUS" \
+        "${rw_volumes[@]}" "${runner_env[@]}" \
+        --entrypoint /usr/local/lib/ord-ci/warm-cache.sh "$IMAGE" "${REPO##*/}"; then
+      printf '%s\n' "$commit" > "$CACHE_DIR/.warmed-sha"
+    else
+      status=$?
+    fi
+  else
+    status=$?
+  fi
+  rm -rf "$source_dir"
+  return "$status"
+}
+
+maybe_refresh_cache() {
+  [[ -n "$cache_lock" ]] || return 0
+  local remote_sha warmed_sha
+  remote_sha="$(git ls-remote "https://github.com/$REPO.git" refs/heads/main 2>/dev/null | awk 'NR==1 {print $1}')" || return 0
+  [[ -n "$remote_sha" ]] || return 0
+  warmed_sha="$(cat "$CACHE_DIR/.warmed-sha" 2>/dev/null || true)"
+  [[ "$remote_sha" != "$warmed_sha" ]] || return 0
+  # Only warm when no other runner holds a shared or exclusive lock on the cache.
+  if ! flock -xn "$cache_lock"; then
+    echo "$(date -Is) cache refresh skipped; another runner holds $CACHE_DIR/.lock" >&2
+    return 0
+  fi
+  # Re-check after acquiring the exclusive lock in case another runner just warmed it.
+  warmed_sha="$(cat "$CACHE_DIR/.warmed-sha" 2>/dev/null || true)"
+  if [[ "$remote_sha" != "$warmed_sha" ]]; then
+    if ! warm_host_cache; then
+      echo "$(date -Is) warning: automatic cache refresh failed; continuing with existing cache" >&2
+    fi
+  fi
+  flock -u "$cache_lock"
+}
+
+if [[ -n "$warm_cache" ]]; then
+  warm_host_cache
   exit 0
 fi
 
@@ -132,6 +172,7 @@ wait_before_retry() {
 }
 
 while :; do
+  maybe_refresh_cache
   if ! visibility="$(gh api "repos/$REPO" --jq .visibility)" || [ "$visibility" != private ]; then
     echo "refusing to register a desktop runner without confirmed private repository visibility: $REPO" >&2
     exit 1
@@ -161,6 +202,9 @@ while :; do
   # GitHub's launcher turns a version-deprecation rejection into exit 0 unless
   # ACTIONS_RUNNER_RETURN_VERSION_DEPRECATED_EXIT_CODE is set, which would skip the backoff below.
   failed=0
+  if [[ -n "$cache_lock" ]]; then
+    flock -s "$cache_lock"
+  fi
   if RUNNER_TOKEN="$token" podman run --rm --name "$name" \
     --cpus "$CPUS" --memory "$MEMORY" \
     -e RUNNER_URL="https://github.com/$REPO" -e RUNNER_TOKEN -e RUNNER_NAME="$name" \
@@ -174,8 +218,14 @@ while :; do
     failed=1
     echo "$(date -Is) runner $name exited with $status" >&2
     if [ -n "$once" ]; then
+      if [[ -n "$cache_lock" ]]; then
+        flock -u "$cache_lock"
+      fi
       exit "$status"
     fi
+  fi
+  if [[ -n "$cache_lock" ]]; then
+    flock -u "$cache_lock"
   fi
   unset token
   [ -n "$once" ] && break

@@ -30,7 +30,6 @@ jobs:
         ~/.cargo/registry/index/
         ~/.cargo/registry/cache/
         ~/.cargo/git/db/
-        target/
     steps:
       - name: Draft PR fast-exit
         id: gate
@@ -66,10 +65,23 @@ jobs:
         run: |
           command -v mold || (sudo apt-get update && sudo apt-get install -y --no-install-recommends mold)
           echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+      - name: Install sccache
+        if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true' && runner.environment == 'github-hosted'
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        continue-on-error: true
+        with:
+          version: v0.21.0
       - name: Configure sccache
         id: sccache
         if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true'
-        run: scripts/sccache-probe.sh
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          if [[ "$RUNNER_ENVIRONMENT" == "github-hosted" ]]; then
+            echo "SCCACHE_GHA_ENABLED=on" >> "$GITHUB_ENV"
+            export SCCACHE_GHA_ENABLED=on
+          fi
+          scripts/sccache-probe.sh
       - name: Restore hosted Cargo cache
         id: cargo-cache
         if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true' && runner.environment == 'github-hosted'
@@ -80,9 +92,9 @@ jobs:
           SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
         with:
           path: ${{ env.CARGO_CACHE_PATHS }}
-          key: ${{ runner.os }}-${{ runner.arch }}-cargo-v2-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml') }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-registry-v1-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-cargo-v2-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml') }}-
+            ${{ runner.os }}-${{ runner.arch }}-cargo-registry-v1-
       - name: Check preinstalled Cargo tools
         id: preinstalled
         if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true'
@@ -129,7 +141,6 @@ jobs:
         ~/.cargo/registry/index/
         ~/.cargo/registry/cache/
         ~/.cargo/git/db/
-        target/
     steps:
       - name: Draft PR fast-exit
         id: gate
@@ -232,9 +243,9 @@ jobs:
           SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
         with:
           path: ${{ env.CARGO_CACHE_PATHS }}
-          key: ${{ runner.os }}-${{ runner.arch }}-cargo-v2-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml') }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-registry-v1-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-cargo-v2-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml') }}-
+            ${{ runner.os }}-${{ runner.arch }}-cargo-registry-v1-
       - name: Check preinstalled Cargo tools
         id: preinstalled
         if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true'
