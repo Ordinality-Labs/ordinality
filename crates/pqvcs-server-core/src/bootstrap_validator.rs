@@ -10,10 +10,11 @@
 use std::fmt;
 
 use crate::cas::ObjectHasher;
-use crate::config::ProfileSet;
+use crate::certificate_lifecycle::{LifecycleError, RootQLedger};
+use crate::config::{Profile, ProfileSet};
 use crate::external_pin::{PinFile, PinMismatch};
 use crate::genesis_container::{GenesisContainer, RolePackage};
-use crate::rec_codec::{RecordError, RecordErrorKind};
+use crate::rec_codec::{put_b, put_u64, Ctx, RecordError, RecordErrorKind, SignedHeader};
 use crate::repo_binding::{Expect as BindingExpect, RepoBinding, WireError as BindingError};
 use crate::rootdigest_v2::{self, RootPurpose};
 
@@ -24,8 +25,8 @@ pub struct SignatureRefusal;
 /// Cryptographic operations required to admit a bootstrap package.
 ///
 /// Root signatures cover the SHA-384 digest of `rootdigest/v2` purpose 2 over
-/// the exact genesis event. Role signatures cover the exact epoch-zero policy
-/// bytes; the role and signer have already been matched to the genesis roster.
+/// the exact genesis event. Role signatures cover the canonical scoped
+/// `ord/auth/1` input, including the exact template or binding payload.
 pub trait BootstrapSignatureVerifier: fmt::Debug {
     /// Verifies the root's signature over the purpose-separated genesis digest.
     fn verify_root(
@@ -36,12 +37,12 @@ pub trait BootstrapSignatureVerifier: fmt::Debug {
         signature: &[u8],
     ) -> Result<(), SignatureRefusal>;
 
-    /// Verifies one role package over the exact initial template bytes.
+    /// Verifies one role package over its complete scoped authorization input.
     fn verify_role(
         &self,
         algorithm: &[u8],
         public_key: &[u8],
-        template: &[u8],
+        signing_input: &[u8],
         signature: &[u8],
     ) -> Result<(), SignatureRefusal>;
 }
@@ -75,6 +76,8 @@ pub enum BootstrapError {
     Pin(PinMismatch),
     /// The root signature could not be verified.
     RootSignature,
+    /// Verified strict-root leaf evidence conflicts or the shared ledger halted.
+    RootLedger(LifecycleError),
     /// A required template role signature could not be verified.
     TemplateSignature {
         /// Genesis role whose template signature failed.
@@ -136,6 +139,8 @@ fn verify_role_package<V: BootstrapSignatureVerifier>(
     package: &RolePackage,
     genesis: &GenesisContainer,
     template: &[u8],
+    scope: &RoleScope,
+    enabled: &ProfileSet,
     verifier: &V,
 ) -> Result<(), BootstrapError> {
     let g = genesis.body().map_err(BootstrapError::Genesis)?;
@@ -170,12 +175,62 @@ fn verify_role_package<V: BootstrapSignatureVerifier>(
             signer: package.signer,
         });
     }
+    let (_, key_ids) =
+        crate::certificate_lifecycle::typed_key_ids(&algorithm, key).map_err(|_| {
+            BootstrapError::TemplateSignature {
+                role: package.role,
+                signer: package.signer,
+            }
+        })?;
+    let header = SignedHeader {
+        profile: if algorithm == crate::wire::ALG_STRICT {
+            Profile::Strict
+        } else {
+            Profile::Default
+        },
+        algorithm,
+        key_ids,
+        profile_offset: 0,
+    };
+    header.admit(enabled).map_err(BootstrapError::Genesis)?;
+    let input = scope
+        .signing_input(&header, package, template)
+        .map_err(BootstrapError::Genesis)?;
     verifier
-        .verify_role(&package.sig_alg, key, template, &package.sig)
+        .verify_role(&package.sig_alg, key, &input, &package.sig)
         .map_err(|_| BootstrapError::TemplateSignature {
             role: package.role,
             signer: package.signer,
         })
+}
+
+/// Wire-table authorization scope. Uses the current 16-byte D identifiers
+/// and canonical SH encoding, as certificate_lifecycle does for type 7.
+struct RoleScope {
+    ctx: Ctx,
+    event_type: u64,
+    tag: &'static [u8],
+    prior_policy: Vec<u8>,
+}
+
+impl RoleScope {
+    fn signing_input(
+        &self,
+        header: &SignedHeader,
+        package: &RolePackage,
+        subject: &[u8],
+    ) -> Result<Vec<u8>, RecordError> {
+        let mut out = crate::endorsement::AUTH_INPUT_PREFIX.to_vec();
+        header.encode(&mut out)?;
+        self.ctx.encode(&mut out)?;
+        put_u64(&mut out, self.event_type);
+        put_b(&mut out, self.tag)?;
+        put_u64(&mut out, package.role);
+        put_b(&mut out, &package.signer)?;
+        put_b(&mut out, subject)?;
+        put_b(&mut out, &self.prior_policy)?;
+        Ok(out)
+    }
 }
 
 fn decode_typed_key(bytes: &[u8]) -> Option<(Vec<u8>, &[u8])> {
@@ -186,7 +241,31 @@ fn decode_typed_key(bytes: &[u8]) -> Option<(Vec<u8>, &[u8])> {
     Some((algorithm, key))
 }
 
+fn record_verified_root(
+    genesis: &GenesisContainer,
+    digest: [u8; 48],
+    evidence: &[u8],
+    ledger: &mut RootQLedger,
+) -> Result<(), BootstrapError> {
+    let g = genesis.body().map_err(BootstrapError::Genesis)?;
+    if g.root_algorithm == crate::logkeycert_v2::ROOT_ALG_HSS {
+        let signature = crate::strict_hss_l1::HssL1Signature::decode(&genesis.root_package.sig)
+            .map_err(|_| BootstrapError::RootSignature)?;
+        if genesis.root_package.index != signature.q().to_be_bytes() {
+            return Err(BootstrapError::RootSignature);
+        }
+        ledger
+            .record_use(g.root_key_id, signature.q(), digest, evidence)
+            .map_err(BootstrapError::RootLedger)?;
+    } else if !genesis.root_package.index.is_empty() {
+        return Err(BootstrapError::RootSignature);
+    }
+    Ok(())
+}
+
 /// Verifies and admits one bootstrap package and its unique first binding.
+/// Pass the same durable root ledger used for certificate admission. Verified
+/// genesis leaf evidence is retained even if later bootstrap checks refuse.
 pub fn validate<H: ObjectHasher, V: BootstrapSignatureVerifier>(
     container_bytes: &[u8],
     pin: &PinFile,
@@ -194,7 +273,11 @@ pub fn validate<H: ObjectHasher, V: BootstrapSignatureVerifier>(
     enabled: &ProfileSet,
     hasher: &H,
     verifier: &V,
+    ledger: &mut RootQLedger,
 ) -> Result<ValidatedBootstrap, BootstrapError> {
+    if ledger.conflict().is_some() {
+        return Err(BootstrapError::RootLedger(LifecycleError::RootLedgerHalted));
+    }
     if binding.expect.repo_already_bound || binding.expect.target_log_already_bound {
         return Err(BootstrapError::NotFirstBinding);
     }
@@ -216,8 +299,28 @@ pub fn validate<H: ObjectHasher, V: BootstrapSignatureVerifier>(
             &genesis.root_package.sig,
         )
         .map_err(|_| BootstrapError::RootSignature)?;
+    record_verified_root(&genesis, root_digest, container_bytes, ledger)?;
+    let template_scope = RoleScope {
+        ctx: Ctx {
+            domain: genesis.event.domain,
+            journal: g.journal_log,
+            repo: None,
+            target_log: g.journal_log,
+            policy_epoch: 0,
+        },
+        event_type: 0,
+        tag: crate::authority_event::TAG,
+        prior_policy: Vec::new(),
+    };
     for package in &genesis.packages {
-        verify_role_package(package, &genesis, &g.initial_repo_policy, verifier)?;
+        verify_role_package(
+            package,
+            &genesis,
+            &g.initial_repo_policy,
+            &template_scope,
+            enabled,
+            verifier,
+        )?;
     }
     let first_binding =
         RepoBinding::decode(binding.bytes, binding.expect).map_err(BootstrapError::Binding)?;
@@ -241,6 +344,18 @@ pub fn validate<H: ObjectHasher, V: BootstrapSignatureVerifier>(
         .map_err(BootstrapError::Genesis)?;
     let mut authorized_voters = std::collections::BTreeSet::new();
     let mut owner_authorized = false;
+    let binding_scope = RoleScope {
+        ctx: Ctx {
+            domain: first_binding.ctx.domain,
+            journal: first_binding.ctx.journal,
+            repo: Some(first_binding.ctx.repo),
+            target_log: first_binding.ctx.target_log,
+            policy_epoch: 0,
+        },
+        event_type: 8,
+        tag: crate::repo_binding::TAG,
+        prior_policy: expected_template.to_vec(),
+    };
     for package in binding.authorizations {
         let voter_role = match package.role {
             3 => g.recovery.mode == 2,
@@ -257,7 +372,14 @@ pub fn validate<H: ObjectHasher, V: BootstrapSignatureVerifier>(
         {
             return Err(BootstrapError::MissingThreshold);
         }
-        verify_role_package(package, &genesis, binding.bytes, verifier)?;
+        verify_role_package(
+            package,
+            &genesis,
+            binding.bytes,
+            &binding_scope,
+            enabled,
+            verifier,
+        )?;
         if package.role == 4 {
             owner_authorized = true;
         }
@@ -281,8 +403,9 @@ pub fn validate<H: ObjectHasher, V: BootstrapSignatureVerifier>(
 mod tests {
     use super::*;
     use crate::external_pin::tests::pin_for;
-    use crate::genesis_container::tests::{fixture, hasher};
+    use crate::genesis_container::tests::{composite, fixture, hasher, Fx};
     use crate::repo_binding::{Ctx, HashAlgorithm, PayloadId};
+    use crate::wire::testenc as e;
 
     // Feature: m4-server-core, Property AT-A-GEN: bootstrap admission and single-field negatives
 
@@ -323,7 +446,11 @@ mod tests {
     }
 
     fn valid_input() -> (Vec<u8>, PinFile, Vec<u8>, BindingExpect, Vec<RolePackage>) {
-        let f = fixture();
+        valid_fixture(fixture())
+    }
+
+    fn valid_fixture(f: Fx) -> (Vec<u8>, PinFile, Vec<u8>, BindingExpect, Vec<RolePackage>) {
+        let f = f.with_g("proposerTypedPK", e::b(&composite(0x41, 0x42)));
         let pin = pin_for(&f);
         let mut genesis = f.decode().expect("fixture genesis");
         let admin_keys = genesis
@@ -401,6 +528,7 @@ mod tests {
             &ProfileSet::all(),
             &hasher,
             &AcceptSignatures::default(),
+            &mut RootQLedger::default(),
         )
         .expect("bootstrap should validate");
         assert_eq!(admitted.first_binding.ctx.repo, expect.ctx.repo);
@@ -428,6 +556,7 @@ mod tests {
                     reject_template: true,
                     ..Default::default()
                 },
+                &mut RootQLedger::default(),
             ),
             Err(BootstrapError::TemplateSignature { .. })
         ));
@@ -443,6 +572,7 @@ mod tests {
                 &ProfileSet::all(),
                 &hasher,
                 &AcceptSignatures::default(),
+                &mut RootQLedger::default(),
             )
             .unwrap_err(),
             BootstrapError::MissingThreshold
@@ -467,6 +597,7 @@ mod tests {
                     reject_root: true,
                     ..Default::default()
                 },
+                &mut RootQLedger::default(),
             )
             .unwrap_err(),
             BootstrapError::RootSignature
@@ -485,6 +616,7 @@ mod tests {
                 &ProfileSet::all(),
                 &hasher,
                 &AcceptSignatures::default(),
+                &mut RootQLedger::default(),
             ),
             Err(BootstrapError::Pin(_))
         ));
@@ -503,6 +635,7 @@ mod tests {
                 &ProfileSet::all(),
                 &hasher,
                 &AcceptSignatures::default(),
+                &mut RootQLedger::default(),
             )
             .unwrap_err(),
             BootstrapError::NotFirstBinding
@@ -528,9 +661,361 @@ mod tests {
                 &ProfileSet::all(),
                 &hasher,
                 &AcceptSignatures::default(),
+                &mut RootQLedger::default(),
             )
             .unwrap_err(),
             BootstrapError::PolicyEpochMismatch
         );
+    }
+
+    fn personal_input() -> (Vec<u8>, PinFile, Vec<u8>, BindingExpect, Vec<RolePackage>) {
+        let f = fixture();
+        let g = f.decode().unwrap();
+        let body = g.body().unwrap();
+        let recovery = composite(0x23, 0x23);
+        let (alg, public) = decode_typed_key(&recovery).unwrap();
+        let recovery_id = crate::certificate_lifecycle::typed_key_ids(&alg, public)
+            .unwrap()
+            .0;
+        let mut policy = crate::policy::Policy::decode(&body.initial_repo_policy).unwrap();
+        policy.voters = vec![crate::policy::Voter {
+            account: [3; 16],
+            typed_pk: recovery.clone(),
+            role: 2,
+        }];
+        policy.update_threshold = 1;
+        policy.wait_enabled = false;
+        let recovery_policy = [
+            e::u(1),
+            e::u(0),
+            e::u(0),
+            e::list(&[]),
+            e::b(&recovery),
+            e::b(&[]),
+        ]
+        .concat();
+        let mut f = f
+            .with_g("recoveryPolicy", e::b(&recovery_policy))
+            .with_g("initialRepoPolicy", e::b(&policy.encode().unwrap()));
+        f.pkgs = [
+            (2, body.proposer_key),
+            (4, body.proposer_key),
+            (5, recovery_id),
+            (6, recovery_id),
+        ]
+        .into_iter()
+        .map(|(role, signer)| {
+            [
+                e::u(role),
+                e::b(&signer),
+                e::b(crate::wire::ALG_COMPOSITE_RFC),
+                e::b(b"sig"),
+            ]
+            .concat()
+        })
+        .collect();
+        let (container, pin, binding, expect, _) = valid_fixture(f);
+        let genesis = GenesisContainer::decode(&container, &ProfileSet::all(), &hasher).unwrap();
+        let authorizations = genesis
+            .packages
+            .iter()
+            .filter(|p| matches!(p.role, 4 | 5))
+            .cloned()
+            .collect();
+        (container, pin, binding, expect, authorizations)
+    }
+
+    #[test]
+    fn personal_recovery_authorizes_first_binding_and_pop_cannot_replace_it() {
+        let (container, pin, binding, expect, mut authorizations) = personal_input();
+        let admit = |auth: &[RolePackage]| {
+            validate(
+                &container,
+                &pin,
+                FirstBinding {
+                    bytes: &binding,
+                    expect: &expect,
+                    authorizations: auth,
+                },
+                &ProfileSet::all(),
+                &hasher,
+                &AcceptSignatures::default(),
+                &mut RootQLedger::default(),
+            )
+        };
+        admit(&authorizations).unwrap();
+        assert_eq!(
+            admit(&authorizations[..1]).unwrap_err(),
+            BootstrapError::MissingThreshold
+        );
+        authorizations[1].role = 6;
+        assert_eq!(
+            admit(&authorizations).unwrap_err(),
+            BootstrapError::MissingThreshold
+        );
+        authorizations[1].role = 3;
+        assert_eq!(
+            admit(&authorizations).unwrap_err(),
+            BootstrapError::MissingThreshold
+        );
+    }
+
+    // Independent wire-table construction; signatures in these tests commit
+    // to the complete input so raw-payload and cross-role copies are refused.
+    fn expected_input(
+        genesis: &GenesisContainer,
+        p: &RolePackage,
+        binding: Option<(&BindingExpect, &[u8])>,
+    ) -> Vec<u8> {
+        let g = genesis.body().unwrap();
+        let proposer = composite(0x41, 0x42);
+        let typed = if matches!(p.role, 2 | 4) {
+            proposer.as_slice()
+        } else {
+            role_key(p.role, &p.signer, genesis).unwrap()
+        };
+        let (alg, public) = decode_typed_key(typed).unwrap();
+        let (_, components) = crate::certificate_lifecycle::typed_key_ids(&alg, public).unwrap();
+        let profile = if alg == crate::wire::ALG_STRICT {
+            crate::wire::PROFILE_STRICT_ID
+        } else {
+            crate::wire::PROFILE_DEFAULT_ID
+        };
+        let mut out = b"ord/auth/1\0".to_vec();
+        out.extend(
+            [
+                e::b(profile),
+                e::b(&alg),
+                e::list(&components.iter().map(|k| e::b(k)).collect::<Vec<_>>()),
+            ]
+            .concat(),
+        );
+        let (ctx, event, tag, subject, prior) = match binding {
+            None => (
+                [
+                    e::b(&genesis.event.domain),
+                    e::b(&g.journal_log),
+                    e::b(&[]),
+                    e::b(&g.journal_log),
+                    e::u(0),
+                ]
+                .concat(),
+                0,
+                crate::authority_event::TAG,
+                g.initial_repo_policy.as_slice(),
+                Vec::new(),
+            ),
+            Some((expect, payload)) => (
+                [
+                    e::b(&expect.ctx.domain),
+                    e::b(&expect.ctx.journal),
+                    e::b(&expect.ctx.repo),
+                    e::b(&expect.ctx.target_log),
+                    e::u(expect.ctx.policy_epoch),
+                ]
+                .concat(),
+                8,
+                crate::repo_binding::TAG,
+                payload,
+                hasher(&g.initial_repo_policy).to_array().to_vec(),
+            ),
+        };
+        out.extend(
+            [
+                ctx,
+                e::u(event),
+                e::b(tag),
+                e::u(p.role),
+                e::b(&p.signer),
+                e::b(subject),
+                e::b(&prior),
+            ]
+            .concat(),
+        );
+        out
+    }
+
+    #[derive(Debug)]
+    struct InputSignatures;
+
+    impl BootstrapSignatureVerifier for InputSignatures {
+        fn verify_root(
+            &self,
+            _: &[u8],
+            _: &[u8],
+            _: &[u8; 48],
+            _: &[u8],
+        ) -> Result<(), SignatureRefusal> {
+            Ok(())
+        }
+        fn verify_role(
+            &self,
+            _: &[u8],
+            _: &[u8],
+            input: &[u8],
+            signature: &[u8],
+        ) -> Result<(), SignatureRefusal> {
+            if hasher(input).as_bytes() == signature {
+                Ok(())
+            } else {
+                Err(SignatureRefusal)
+            }
+        }
+    }
+
+    #[test]
+    fn scoped_signatures_verify_and_raw_or_cross_role_replays_fail() {
+        for input in [valid_input(), personal_input()] {
+            let (container, pin, binding, expect, mut authorizations) = input;
+            let mut genesis =
+                GenesisContainer::decode(&container, &ProfileSet::all(), &hasher).unwrap();
+            let signatures: Vec<_> = genesis
+                .packages
+                .iter()
+                .map(|p| {
+                    hasher(&expected_input(&genesis, p, None))
+                        .to_array()
+                        .to_vec()
+                })
+                .collect();
+            for (p, sig) in genesis.packages.iter_mut().zip(signatures) {
+                p.sig = sig;
+            }
+            for p in &mut authorizations {
+                p.sig = hasher(&expected_input(&genesis, p, Some((&expect, &binding))))
+                    .to_array()
+                    .to_vec();
+            }
+            let admit = |g: &GenesisContainer, auth: &[RolePackage]| {
+                validate(
+                    &g.encode().unwrap(),
+                    &pin,
+                    FirstBinding {
+                        bytes: &binding,
+                        expect: &expect,
+                        authorizations: auth,
+                    },
+                    &ProfileSet::all(),
+                    &hasher,
+                    &InputSignatures,
+                    &mut RootQLedger::default(),
+                )
+            };
+            admit(&genesis, &authorizations).unwrap();
+            let mut replay = genesis.clone();
+            let proposer_sig = replay
+                .packages
+                .iter()
+                .find(|p| p.role == 2)
+                .unwrap()
+                .sig
+                .clone();
+            replay
+                .packages
+                .iter_mut()
+                .find(|p| p.role == 4)
+                .unwrap()
+                .sig = proposer_sig;
+            assert!(matches!(
+                admit(&replay, &authorizations),
+                Err(BootstrapError::TemplateSignature { role: 4, .. })
+            ));
+            if let Some(recovery) = genesis.packages.iter().find(|p| p.role == 5) {
+                let mut replay = genesis.clone();
+                replay
+                    .packages
+                    .iter_mut()
+                    .find(|p| p.role == 6)
+                    .unwrap()
+                    .sig = recovery.sig.clone();
+                assert!(matches!(
+                    admit(&replay, &authorizations),
+                    Err(BootstrapError::TemplateSignature { role: 6, .. })
+                ));
+            }
+            let mut raw = genesis.clone();
+            raw.packages[0].sig = hasher(&genesis.body().unwrap().initial_repo_policy)
+                .to_array()
+                .to_vec();
+            assert!(matches!(
+                admit(&raw, &authorizations),
+                Err(BootstrapError::TemplateSignature { .. })
+            ));
+            let owner = authorizations.iter_mut().find(|p| p.role == 4).unwrap();
+            owner.sig = genesis
+                .packages
+                .iter()
+                .find(|p| p.role == 4)
+                .unwrap()
+                .sig
+                .clone();
+            assert!(matches!(
+                admit(&genesis, &authorizations),
+                Err(BootstrapError::TemplateSignature { role: 4, .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn verified_genesis_leaf_is_shared_with_certificate_admission_and_halts_on_reuse() {
+        use crate::certificate_lifecycle::{CertificateLifecycle, RootPin};
+        use crate::strict_cert_fixtures::{
+            decode_vector, primary_certificate_fixture, strict_package_bytes, VECTOR_Q0,
+        };
+        let vector = decode_vector(&VECTOR_Q0).unwrap();
+        let cert_fixture = primary_certificate_fixture().unwrap();
+        let package = strict_package_bytes(
+            &cert_fixture.certificate_payload,
+            vector.q,
+            &vector.signature,
+        )
+        .unwrap();
+        let cert =
+            crate::logkeycert_v2::decode(&cert_fixture.certificate_payload, &ProfileSet::all())
+                .unwrap();
+        let root_pin = RootPin::new(
+            cert.domain,
+            Profile::Strict,
+            crate::logkeycert_v2::ROOT_ALG_HSS.to_vec(),
+            vector.public_key.to_vec(),
+        )
+        .unwrap();
+        let root = root_pin.root_key_id;
+        let mut lifecycle =
+            CertificateLifecycle::new(cert.domain, [0xaa; 16], ProfileSet::all(), root_pin)
+                .unwrap();
+        let mut genesis = fixture().decode().unwrap();
+        let crate::authority_event::Body::Genesis(g) = &mut genesis.event.body else {
+            unreachable!()
+        };
+        g.root_algorithm = crate::logkeycert_v2::ROOT_ALG_HSS.to_vec();
+        g.root_key_id = root;
+        genesis.root_package.sig = vector.signature.to_vec();
+        genesis.root_package.index = 0u32.to_be_bytes().to_vec();
+        let mut ledger = RootQLedger::default();
+        record_verified_root(&genesis, [1; 48], b"genesis evidence", &mut ledger).unwrap();
+        record_verified_root(&genesis, [1; 48], b"genesis evidence", &mut ledger).unwrap();
+        assert_eq!(ledger.len(), 1);
+        let err = lifecycle
+            .admit_certificate(&package, &mut ledger, None)
+            .unwrap_err();
+        let LifecycleError::QConflict(conflict) = err else {
+            panic!("expected leaf conflict")
+        };
+        assert_eq!(conflict.first_package, b"genesis evidence");
+        assert_eq!(conflict.conflicting_package, package);
+        assert!(lifecycle.halted());
+        assert!(matches!(
+            record_verified_root(&genesis, [1; 48], b"genesis evidence", &mut ledger),
+            Err(BootstrapError::RootLedger(LifecycleError::RootLedgerHalted))
+        ));
+        let mut ledger = RootQLedger::default();
+        ledger
+            .record_use(root, 0, [2; 48], b"certificate evidence")
+            .unwrap();
+        assert!(matches!(
+            record_verified_root(&genesis, [1; 48], b"genesis evidence", &mut ledger),
+            Err(BootstrapError::RootLedger(LifecycleError::QConflict(_)))
+        ));
     }
 }
