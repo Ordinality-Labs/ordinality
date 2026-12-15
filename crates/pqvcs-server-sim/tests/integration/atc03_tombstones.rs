@@ -1,12 +1,10 @@
 //! AT-C03/V-RED-01-07 tombstone synchronization, crash and anti-resurrection evidence.
 
-mod common;
-
-use common::closure_backup::{
+use crate::common::closure_backup::{
     fixture, paths, verification_input, ClosureFixture, HASHER, MARKER_SIG, MARKER_SIG_ALG,
     RECEIPT_SIG,
 };
-use common::tombstones::*;
+use crate::common::tombstones::*;
 use pqvcs_server_core::land_receipt::LandReceiptV1;
 use pqvcs_server_core::object_role_closure::MarkerSignatureVerifier;
 use pqvcs_server_core::rec_codec::{HashAlg, TypedId};

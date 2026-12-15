@@ -2,9 +2,7 @@
 //! requirements 4.3 / 7.6: preimage-before-ticket persistence, exact retry,
 //! bounded retention without eviction, and restart recovery.
 
-mod common;
-
-use common::stop_observation::{
+use crate::common::stop_observation::{
     bootstrap, input, native_digest, path, paths, CorruptRead, MonitorFixture, TestKeys, ACCOUNT,
     DOMAIN,
 };

@@ -1,6 +1,4 @@
-mod common;
-
-use common::{digest, validated_config};
+use crate::common::{self, digest, validated_config};
 use pqvcs_server_core::{
     AuthorityEra, BoundedEffects, BoundedStorageFs, Core, CoreEvent, CoreLimits, DomainError,
     Effect, EffectOutcome, FenceToken, HeadroomCharge, LandBegin, LogSigner, ObligationId,

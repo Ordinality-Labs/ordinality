@@ -1,6 +1,4 @@
-mod common;
-
-use common::prepare::{direct_charge, fixture, head_path, input, sha384, Sha384};
+use crate::common::prepare::{direct_charge, fixture, head_path, input, sha384, Sha384};
 use pqvcs_server_core::cas::ObjectHasher;
 use pqvcs_server_core::{
     CasError, CasNonce, Digest48, ObligationId, ObligationKind, PrepareError, PrepareScheduler,

@@ -1,6 +1,4 @@
-mod common;
-
-use common::{config, digest, domain, genesis_pin, log_id, repo_log_id};
+use crate::common::{config, digest, domain, genesis_pin, log_id, repo_log_id};
 use pqvcs_server_core::{
     AuthorityDomainId, AuthorityEra, BoundedEffects, ConfigInsertion, Core, CoreEvent, CoreLimits,
     DomainError, Effect, ExternalLogPin, GenesisPin, HeadroomCharge, LandBegin, LogConfig,
