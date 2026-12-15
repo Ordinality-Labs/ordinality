@@ -15,6 +15,12 @@ from __future__ import annotations
 import re
 import sys
 from pathlib import Path
+from typing import Any
+
+try:
+    import yaml
+except ModuleNotFoundError:
+    yaml = None
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DIRS = (ROOT / ".github" / "workflows", ROOT / "actions")
@@ -23,27 +29,6 @@ PINNED_ACTION_RE = re.compile(
     r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}$"
 )
 PINNED_DOCKER_RE = re.compile(r"^docker://.+@sha256:[0-9a-f]{64}$")
-USES_LINE_RE = re.compile(r"^\s*(?:-\s+)?uses\s*:\s*(.+)$")
-BLOCK_SCALAR_RE = re.compile(r":\s*[|>][+-]?\d*\s*(?:#.*)?$")
-
-
-def strip_yaml_comment_and_quotes(raw_value: str) -> str:
-    """Extract a scalar YAML value, stripping trailing comments and quotes."""
-    value = raw_value.strip()
-    if not value:
-        return ""
-    if value[0] in ("'", '"'):
-        quote = value[0]
-        end = value.find(quote, 1)
-        if end != -1:
-            return value[1:end].strip()
-        return value.strip(quote).strip()
-    # Unquoted scalar: `#` starts a comment only when preceded by whitespace.
-    for idx, ch in enumerate(value):
-        if ch == "#" and (idx == 0 or value[idx - 1].isspace()):
-            value = value[:idx]
-            break
-    return value.strip()
 
 
 def iter_yaml_files(paths: list[Path]) -> list[Path]:
@@ -59,59 +44,105 @@ def iter_yaml_files(paths: list[Path]) -> list[Path]:
     return files
 
 
+def scalar_mapping_items(node: Any) -> list[tuple[Any, Any]]:
+    if not isinstance(node, yaml.MappingNode):
+        return []
+    return [
+        (key_node, value_node)
+        for key_node, value_node in node.value
+        if isinstance(key_node, yaml.ScalarNode)
+    ]
+
+
+def uses_entry(key_node: Any, value_node: Any) -> tuple[int, str]:
+    value = value_node.value if isinstance(value_node, yaml.ScalarNode) else ""
+    return key_node.start_mark.line + 1, value
+
+
+def iter_step_uses(steps_node: Any) -> list[tuple[int, str]]:
+    uses: list[tuple[int, str]] = []
+    if not isinstance(steps_node, yaml.SequenceNode):
+        return uses
+    for step_node in steps_node.value:
+        for key_node, value_node in scalar_mapping_items(step_node):
+            if key_node.value == "uses":
+                uses.append(uses_entry(key_node, value_node))
+    return uses
+
+
+def iter_job_uses(job_node: Any) -> list[tuple[int, str]]:
+    uses: list[tuple[int, str]] = []
+    for key_node, value_node in scalar_mapping_items(job_node):
+        if key_node.value == "uses":
+            uses.append(uses_entry(key_node, value_node))
+        elif key_node.value == "steps":
+            uses.extend(iter_step_uses(value_node))
+    return uses
+
+
+def iter_uses_values(document: Any) -> list[tuple[int, str]]:
+    uses: list[tuple[int, str]] = []
+    for key_node, value_node in scalar_mapping_items(document):
+        if key_node.value == "jobs" and isinstance(value_node, yaml.MappingNode):
+            for _, job_node in scalar_mapping_items(value_node):
+                uses.extend(iter_job_uses(job_node))
+        elif key_node.value == "runs":
+            for runs_key, runs_value in scalar_mapping_items(value_node):
+                if runs_key.value == "steps":
+                    uses.extend(iter_step_uses(runs_value))
+    return uses
+
+
+def invalid_yaml_error(rel: Path, exc: object) -> str:
+    mark = getattr(exc, "problem_mark", None)
+    problem = getattr(exc, "problem", None) or str(exc).splitlines()[0]
+    if mark is not None:
+        return f"{rel}:{mark.line + 1}: invalid YAML: {problem}"
+    return f"{rel}: invalid YAML: {problem}"
+
+
 def check_file(path: Path) -> tuple[int, list[str]]:
     external_count = 0
     errors: list[str] = []
-    block_indent: int | None = None
 
     try:
         rel = path.resolve().relative_to(ROOT)
     except ValueError:
         rel = path
 
-    lines = path.read_text(encoding="utf-8").splitlines()
-    for lineno, line in enumerate(lines, start=1):
-        stripped = line.lstrip()
-        indent = len(line) - len(stripped)
+    if yaml is None:
+        return 0, [f"{rel}: PyYAML is required (install python3-yaml or PyYAML)"]
 
-        if block_indent is not None:
-            if not stripped or indent > block_indent:
+    try:
+        documents = list(yaml.compose_all(path.read_text(encoding="utf-8")))
+    except yaml.YAMLError as exc:
+        return 0, [invalid_yaml_error(rel, exc)]
+
+    for document in documents:
+        if document is None:
+            continue
+        for lineno, uses_val in iter_uses_values(document):
+            if not uses_val:
+                errors.append(f"{rel}:{lineno}: empty uses: directive")
                 continue
-            block_indent = None
 
-        if not stripped or stripped.startswith("#"):
-            continue
+            if uses_val.startswith("./"):
+                continue
 
-        if BLOCK_SCALAR_RE.search(line):
-            block_indent = indent
-            continue
+            if uses_val.startswith("docker://"):
+                if not PINNED_DOCKER_RE.match(uses_val):
+                    errors.append(
+                        f"{rel}:{lineno}: unpinned docker action '{uses_val}' "
+                        "(must pin to @sha256:<64-hex>)"
+                    )
+                continue
 
-        match = USES_LINE_RE.match(line)
-        if not match:
-            continue
-
-        uses_val = strip_yaml_comment_and_quotes(match.group(1))
-        if not uses_val:
-            errors.append(f"{rel}:{lineno}: empty uses: directive")
-            continue
-
-        if uses_val.startswith("./"):
-            continue
-
-        if uses_val.startswith("docker://"):
-            if not PINNED_DOCKER_RE.match(uses_val):
+            external_count += 1
+            if not PINNED_ACTION_RE.match(uses_val):
                 errors.append(
-                    f"{rel}:{lineno}: unpinned docker action '{uses_val}' "
-                    "(must pin to @sha256:<64-hex>)"
+                    f"{rel}:{lineno}: unpinned external action '{uses_val}' "
+                    "(must pin to a 40-character commit SHA)"
                 )
-            continue
-
-        external_count += 1
-        if not PINNED_ACTION_RE.match(uses_val):
-            errors.append(
-                f"{rel}:{lineno}: unpinned external action '{uses_val}' "
-                "(must pin to a 40-character commit SHA)"
-            )
 
     return external_count, errors
 

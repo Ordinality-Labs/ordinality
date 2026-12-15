@@ -78,5 +78,13 @@ jobs:
               sys.exit(1)
           print(f"Privacy guard passed ({len(files)} tracked files checked).")
           PY
+      - name: Ensure PyYAML is available
+        run: |
+          if ! python3 -c 'import yaml' >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y python3-yaml
+          fi
+      - name: Test GitHub Action pin checker
+        run: python3 scripts/test-check-action-pins.py
       - name: Check GitHub Action commit SHA pins
         run: python3 scripts/check-action-pins.py

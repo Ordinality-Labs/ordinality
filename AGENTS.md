@@ -15,6 +15,7 @@ Run the repository's local validation suite before finishing edits or opening a 
 - Pinned Rust toolchain from `rust-toolchain.toml` (`rustup toolchain install`)
 - `cargo-deny` (required): `cargo install --locked cargo-deny --version 0.22.3`
 - `cargo-nextest` (optional; scripts fall back to `cargo test`): `cargo install --locked cargo-nextest --version 0.9.152`
+- PyYAML (required for `scripts/check-action-pins.py`): Debian/Ubuntu `python3-yaml` or `python3 -m pip install PyYAML`
 
 ### Individual check commands
 
