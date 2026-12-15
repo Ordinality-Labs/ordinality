@@ -132,6 +132,20 @@ fn strict_root_key_id(algorithm: &[u8], public: &[u8]) -> Result<[u8; 48], Lifec
     Ok(sha384(&input))
 }
 
+/// Computes the canonical root Key_ID under its pinned profile.
+pub(crate) fn root_key_id_for_profile(
+    profile: Profile,
+    algorithm: &[u8],
+    public: &[u8],
+) -> Result<[u8; 48], LifecycleError> {
+    validate_root_material(profile, algorithm, public)?;
+    if profile == Profile::Strict {
+        strict_root_key_id(algorithm, public)
+    } else {
+        Ok(typed_key_ids(algorithm, public)?.0)
+    }
+}
+
 /// A certificate or lifecycle refusal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LifecycleError {
@@ -857,6 +871,90 @@ impl CertificateLifecycle {
     /// The pinned root.
     pub const fn root(&self) -> &RootPin {
         &self.root
+    }
+
+    /// Applies a verified authority root activation while preserving certificate,
+    /// partition and repository binding history in this lifecycle.
+    pub fn apply_root_activation(
+        &mut self,
+        activation: &crate::root_activation_replay::RootActivation,
+        position: u64,
+        ledger: &mut RootQLedger,
+    ) -> Result<(), LifecycleError> {
+        self.check_live()?;
+        self.check_position(position)?;
+        if activation.old_root != self.root.root_key_id {
+            return Err(LifecycleError::RootMismatch);
+        }
+        let next = RootPin::new(
+            self.domain,
+            self.root.profile,
+            activation.new_alg.clone(),
+            activation.new_key.clone(),
+        )?;
+        if next.root_key_id != activation.new_root {
+            return Err(LifecycleError::RootPinMismatch);
+        }
+        if self.root.profile == Profile::Strict {
+            let old_q = activation.old_root_package.index.as_slice();
+            let new_q = activation.new_root_package.index.as_slice();
+            if old_q.len() != 4 || new_q.len() != 4 {
+                return Err(LifecycleError::MalformedInput);
+            }
+            let old_q = u32::from_be_bytes(
+                old_q
+                    .try_into()
+                    .map_err(|_| LifecycleError::MalformedInput)?,
+            );
+            let new_q = u32::from_be_bytes(
+                new_q
+                    .try_into()
+                    .map_err(|_| LifecycleError::MalformedInput)?,
+            );
+            let old_package =
+                crate::root_transition::root_package_bytes(&activation.old_root_package)?;
+            let new_package =
+                crate::root_transition::root_package_bytes(&activation.new_root_package)?;
+            if let Err(error) = ledger.record_use(
+                activation.old_root,
+                old_q,
+                activation
+                    .transition_digest
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| LifecycleError::MalformedInput)?,
+                &old_package,
+            ) {
+                if matches!(
+                    error,
+                    LifecycleError::QConflict(_) | LifecycleError::RootLedgerHalted
+                ) {
+                    self.halted = true;
+                }
+                return Err(error);
+            }
+            if let Err(error) = ledger.record_use(
+                activation.new_root,
+                new_q,
+                activation
+                    .transition_digest
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| LifecycleError::MalformedInput)?,
+                &new_package,
+            ) {
+                if matches!(
+                    error,
+                    LifecycleError::QConflict(_) | LifecycleError::RootLedgerHalted
+                ) {
+                    self.halted = true;
+                }
+                return Err(error);
+            }
+        }
+        self.root = next;
+        self.note_position(position);
+        Ok(())
     }
 
     fn check_live(&self) -> Result<(), LifecycleError> {
