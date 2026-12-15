@@ -86,4 +86,5 @@ pub mod closure_backup;
 pub mod git_closure_privacy;
 
 pub mod prepare;
+pub mod stop_observation;
 pub mod tombstones;
