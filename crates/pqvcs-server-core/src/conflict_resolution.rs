@@ -56,6 +56,8 @@ pub enum ConflictResolutionErrorKind {
     DuplicateConflict,
     /// Projection was requested for an empty conflict list.
     NoConflicts,
+    /// The merge path cannot be represented by the approved v1 wire grammar.
+    UnsupportedPath,
     /// The resolution does not name the recomputed remote-conflict fingerprint.
     StaleConflict,
     /// The resolution context, main head or policy does not match the exact pre-state.
@@ -99,6 +101,7 @@ impl ConflictResolutionErrorKind {
             Self::ConflictNotCanonical => "ERR_CONFLICT_NOT_CANONICAL",
             Self::DuplicateConflict => "ERR_CONFLICT_DUPLICATE",
             Self::NoConflicts => "ERR_CONFLICT_NONE",
+            Self::UnsupportedPath => "ERR_CONFLICT_UNSUPPORTED_PATH",
             Self::StaleConflict => "ERR_CONFLICT_STALE_FINGERPRINT",
             Self::StalePrestate => "ERR_CONFLICT_STALE_PRESTATE",
             Self::StaleBase => "ERR_CONFLICT_STALE_BASE",
@@ -125,6 +128,7 @@ impl ConflictResolutionErrorKind {
             | Self::ConflictNotCanonical
             | Self::DuplicateConflict
             | Self::NoConflicts
+            | Self::UnsupportedPath
             | Self::ChosenResultMismatch => ErrorClass::InvalidInput,
             Self::StaleConflict
             | Self::StalePrestate
@@ -183,6 +187,14 @@ impl Error for ConflictResolutionError {}
 
 impl From<ConflictResolutionError> for DomainError {
     fn from(error: ConflictResolutionError) -> Self {
+        if matches!(
+            error.kind,
+            ConflictResolutionErrorKind::StaleConflict
+                | ConflictResolutionErrorKind::StalePrestate
+                | ConflictResolutionErrorKind::StaleBase
+        ) {
+            return Self::Conflict(crate::error::ConflictKind::StaleMergeResolution);
+        }
         let reason = match error.kind.class() {
             ErrorClass::Authorization => RefusalReason::MissingV2Grant,
             ErrorClass::Policy => RefusalReason::CapabilityUnavailable,
@@ -268,6 +280,12 @@ pub fn retain_conflict<H: MergeConflictHash + ?Sized>(
     algorithm: HashAlg,
     hash: &H,
 ) -> Result<RetainedConflict, ConflictResolutionError> {
+    if !crate::path::valid_exact_path(&conflict.path) {
+        return fail(ConflictResolutionErrorKind::ConflictNotCanonical, 0);
+    }
+    if !crate::path::valid_wire_path(&conflict.path) {
+        return fail(ConflictResolutionErrorKind::UnsupportedPath, 0);
+    }
     let encoding = conflict.encode().map_err(|_| {
         ConflictResolutionError::new(ConflictResolutionErrorKind::ConflictNotCanonical, 0)
     })?;
@@ -364,9 +382,9 @@ pub fn retain_merge_conflicts<H: MergeConflictHash + ?Sized>(
     )
 }
 
-/// Why the lossless M2 projection is unavailable.
+/// Why a remote conflict remains a structured sidecar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum ProjectionLossReason {
+pub enum SidecarReason {
     /// The merge produced zero or more than one conflicted path record.
     NotExactlyOnePath,
     /// The conflict does not have exactly one maximal base.
@@ -386,20 +404,20 @@ pub enum ProjectionLossReason {
 pub struct RemoteConflictSidecar {
     /// Exact retained remote conflict objects in canonical byte order.
     pub remote_conflicts: Vec<RetainedConflict>,
-    /// Why no M2 projection is lossless.
-    pub loss_reason: ProjectionLossReason,
+    /// Why this evidence is presented as a sidecar.
+    pub reason: SidecarReason,
 }
 
 fn find_term(conflict: &MergeConflict, side: ConflictSide) -> Option<&ConflictTerm> {
     conflict.terms.iter().find(|term| term.side == side)
 }
 
-fn term_projection_loss(term: &ConflictTerm, algorithm: HashAlg) -> Option<ProjectionLossReason> {
+fn term_projection_loss(term: &ConflictTerm, algorithm: HashAlg) -> Option<SidecarReason> {
     match term.mode {
         ConflictMode::AbsentOrEmpty if term.object_digest.is_empty() => None,
-        ConflictMode::AbsentOrEmpty => Some(ProjectionLossReason::AmbiguousAbsentOrEmpty),
+        ConflictMode::AbsentOrEmpty => Some(SidecarReason::AmbiguousAbsentOrEmpty),
         _ if term.object_digest.len() != algorithm.width() => {
-            Some(ProjectionLossReason::DigestWidthMismatch)
+            Some(SidecarReason::DigestWidthMismatch)
         }
         _ => None,
     }
@@ -412,7 +430,7 @@ fn term_projection_loss(term: &ConflictTerm, algorithm: HashAlg) -> Option<Proje
 /// [`retain_conflicts`]. Every successful result is a structured remote
 /// sidecar because current M2 `conflict/v1` cannot truthfully identify a
 /// remote-merge origin.
-pub fn project_conflict_list(
+pub fn classify_conflict_list(
     retained: &[RetainedConflict],
     algorithm: HashAlg,
 ) -> Result<RemoteConflictSidecar, ConflictResolutionError> {
@@ -421,17 +439,17 @@ pub fn project_conflict_list(
     }
     let sidecar = |reason| RemoteConflictSidecar {
         remote_conflicts: retained.to_vec(),
-        loss_reason: reason,
+        reason,
     };
     if retained.len() != 1 {
-        return Ok(sidecar(ProjectionLossReason::NotExactlyOnePath));
+        return Ok(sidecar(SidecarReason::NotExactlyOnePath));
     }
     let Some(remote) = retained.first() else {
         return fail(ConflictResolutionErrorKind::NoConflicts, 0);
     };
     let conflict = remote.conflict();
     if conflict.bases.len() != 1 {
-        return Ok(sidecar(ProjectionLossReason::NotExactlyOneBase));
+        return Ok(sidecar(SidecarReason::NotExactlyOneBase));
     }
     let (Some(base), Some(main), Some(source)) = (
         find_term(conflict, ConflictSide::Base),
@@ -443,7 +461,7 @@ pub fn project_conflict_list(
     let reason = [base, main, source]
         .into_iter()
         .find_map(|term| term_projection_loss(term, algorithm))
-        .unwrap_or(ProjectionLossReason::MergeOriginNotRepresentable);
+        .unwrap_or(SidecarReason::MergeOriginNotRepresentable);
     Ok(sidecar(reason))
 }
 
@@ -470,6 +488,8 @@ pub struct ResolutionPrestate {
     pub bases: Vec<TypedId>,
     /// Server-recomputed byte-sorted conflict terms for the current merge.
     pub terms: Vec<ConflictTerm>,
+    /// Independently recomputed conflicted path.
+    pub path: Vec<u8>,
     /// Exact policy object ID at the pre-state.
     pub policy: TypedId,
     /// Server-recomputed mode of the chosen result at the conflicted path.
@@ -612,7 +632,10 @@ fn check_scoped_grant(
         if !matches!(*effect, 1 | 2) {
             return fail(ConflictResolutionErrorKind::InvalidPolicy, index);
         }
-        if *purpose != PURPOSE_LAND || *granted != account || !path_pattern_matches(pattern, path) {
+        if *purpose != PURPOSE_LAND
+            || *granted != account
+            || !crate::hard_authorization::endpoint_matches(pattern, path)
+        {
             continue;
         }
         if *effect == 2 {
@@ -638,6 +661,7 @@ fn check_prestate(
         || conflict.source != expected.source
         || conflict.policy != expected.policy
         || conflict.terms != expected.terms
+        || conflict.path != expected.path
     {
         return fail(ConflictResolutionErrorKind::StalePrestate, 0);
     }
@@ -768,7 +792,7 @@ pub fn authorize_resolution(
     if !ids_equal(&input.resolution.conflict, input.remote.fingerprint()) {
         return fail(ConflictResolutionErrorKind::StaleConflict, 0);
     }
-    if input.resolution.path != conflict.path {
+    if input.resolution.path != input.expected.path {
         return fail(ConflictResolutionErrorKind::CrossPathResolution, 0);
     }
     if input.resolution.mode != input.expected.chosen_mode
@@ -920,6 +944,7 @@ mod tests {
             source: id(0x21),
             bases: vec![id(0x30)],
             terms: conflict().terms,
+            path: PATH.to_vec(),
             policy: id(0x77),
             chosen_mode: MergeMode::Blob,
             chosen_object_digest: vec![0x55; 48],
@@ -1149,12 +1174,9 @@ mod tests {
     fn single_base_single_path_remains_remote_sidecar_without_merge_origin() {
         let remote = retained();
         let presentation =
-            project_conflict_list(std::slice::from_ref(&remote), HashAlg::Sha384).unwrap();
+            classify_conflict_list(std::slice::from_ref(&remote), HashAlg::Sha384).unwrap();
         let sidecar = presentation;
-        assert_eq!(
-            sidecar.loss_reason,
-            ProjectionLossReason::MergeOriginNotRepresentable
-        );
+        assert_eq!(sidecar.reason, SidecarReason::MergeOriginNotRepresentable);
         assert_eq!(sidecar.remote_conflicts, vec![remote]);
     }
 
@@ -1168,12 +1190,12 @@ mod tests {
         ];
         let remote = retain_conflict(object, HashAlg::Sha384, &NativeHash).unwrap();
         let presentation =
-            project_conflict_list(std::slice::from_ref(&remote), HashAlg::Sha384).unwrap();
+            classify_conflict_list(std::slice::from_ref(&remote), HashAlg::Sha384).unwrap();
         assert_eq!(
             presentation,
             RemoteConflictSidecar {
                 remote_conflicts: vec![remote],
-                loss_reason: ProjectionLossReason::MergeOriginNotRepresentable,
+                reason: SidecarReason::MergeOriginNotRepresentable,
             }
         );
     }
@@ -1187,12 +1209,12 @@ mod tests {
             .insert(1, term(ConflictSide::Base, 2, ConflictMode::Blob, 0x44));
         let remote = retain_conflict(object, HashAlg::Sha384, &NativeHash).unwrap();
         let presentation =
-            project_conflict_list(std::slice::from_ref(&remote), HashAlg::Sha384).unwrap();
+            classify_conflict_list(std::slice::from_ref(&remote), HashAlg::Sha384).unwrap();
         assert_eq!(
             presentation,
             RemoteConflictSidecar {
                 remote_conflicts: vec![remote],
-                loss_reason: ProjectionLossReason::NotExactlyOneBase,
+                reason: SidecarReason::NotExactlyOneBase,
             }
         );
     }
@@ -1207,9 +1229,9 @@ mod tests {
             &NativeHash,
         )
         .unwrap();
-        let presentation = project_conflict_list(&list, HashAlg::Sha384).unwrap();
+        let presentation = classify_conflict_list(&list, HashAlg::Sha384).unwrap();
         let sidecar = presentation;
-        assert_eq!(sidecar.loss_reason, ProjectionLossReason::NotExactlyOnePath);
+        assert_eq!(sidecar.reason, SidecarReason::NotExactlyOnePath);
         assert_eq!(sidecar.remote_conflicts, list);
     }
 
@@ -1220,11 +1242,11 @@ mod tests {
         base.mode = ConflictMode::AbsentOrEmpty;
         base.object_digest = vec![0x41; 48];
         let remote = retain_conflict(ambiguous, HashAlg::Sha384, &NativeHash).unwrap();
-        let presentation = project_conflict_list(&[remote], HashAlg::Sha384).unwrap();
+        let presentation = classify_conflict_list(&[remote], HashAlg::Sha384).unwrap();
         assert!(matches!(
             presentation,
             RemoteConflictSidecar {
-                loss_reason: ProjectionLossReason::AmbiguousAbsentOrEmpty,
+                reason: SidecarReason::AmbiguousAbsentOrEmpty,
                 ..
             }
         ));
@@ -1233,9 +1255,9 @@ mod tests {
         foreign.terms.first_mut().unwrap().object_digest = vec![0x41; 47];
         let foreign_remote = retain_conflict(foreign, HashAlg::Sha384, &NativeHash).unwrap();
         assert!(matches!(
-            project_conflict_list(&[foreign_remote], HashAlg::Sha384).unwrap(),
+            classify_conflict_list(&[foreign_remote], HashAlg::Sha384).unwrap(),
             RemoteConflictSidecar {
-                loss_reason: ProjectionLossReason::DigestWidthMismatch,
+                reason: SidecarReason::DigestWidthMismatch,
                 ..
             }
         ));
@@ -1248,11 +1270,11 @@ mod tests {
         object.terms.retain(|term| term.side != ConflictSide::Base);
         let remote = retain_conflict(object, HashAlg::Sha384, &NativeHash).unwrap();
         let presentation =
-            project_conflict_list(std::slice::from_ref(&remote), HashAlg::Sha384).unwrap();
+            classify_conflict_list(std::slice::from_ref(&remote), HashAlg::Sha384).unwrap();
         assert!(matches!(
             presentation,
             RemoteConflictSidecar {
-                loss_reason: ProjectionLossReason::NotExactlyOneBase,
+                reason: SidecarReason::NotExactlyOneBase,
                 ..
             }
         ));
@@ -1447,6 +1469,43 @@ mod tests {
             .unwrap_err();
             assert_eq!(error.kind(), ConflictResolutionErrorKind::StalePrestate);
         }
+    }
+
+    #[test]
+    fn identical_terms_cannot_bind_another_conflicted_path_result() {
+        let remote = retained();
+        let resolution = resolution(PATH);
+        let mut expected = expected();
+        expected.path = b"src/other.txt".to_vec();
+        expected.chosen_object_digest = vec![0x66; 48];
+        let error = authorize_resolution(input(
+            &remote,
+            &resolution,
+            &expected,
+            &resolver(),
+            &authorizing_policy(),
+            &ProfileSet::all(),
+        ))
+        .unwrap_err();
+        assert_eq!(error.kind(), ConflictResolutionErrorKind::StalePrestate);
+    }
+
+    #[test]
+    fn stale_resolution_errors_keep_the_conflict_domain_class() {
+        for kind in [
+            ConflictResolutionErrorKind::StaleConflict,
+            ConflictResolutionErrorKind::StalePrestate,
+            ConflictResolutionErrorKind::StaleBase,
+        ] {
+            let domain = DomainError::from(ConflictResolutionError::new(kind, 0));
+            assert_eq!(domain.class(), crate::error::ErrorClass::Conflict);
+            assert_eq!(domain.code(), "ERR_CONFLICT_STALE_RESOLUTION");
+        }
+        let malformed = DomainError::from(ConflictResolutionError::new(
+            ConflictResolutionErrorKind::MalformedInput,
+            0,
+        ));
+        assert_eq!(malformed.class(), crate::error::ErrorClass::InvalidInput);
     }
 
     #[test]
@@ -1745,7 +1804,7 @@ mod tests {
         );
         let remote = retain_conflict(object, HashAlg::Sha384, &NativeHash).unwrap();
         assert!(matches!(
-            project_conflict_list(std::slice::from_ref(&remote), HashAlg::Sha384).unwrap(),
+            classify_conflict_list(std::slice::from_ref(&remote), HashAlg::Sha384).unwrap(),
             RemoteConflictSidecar { .. }
         ));
 
@@ -1768,7 +1827,7 @@ mod tests {
         .is_ok());
     }
     #[test]
-    fn merge_paths_with_spaces_and_non_utf8_bytes_are_retained_exactly() {
+    fn non_w3_merge_paths_cannot_be_retained_as_v1_evidence() {
         for path in [b"my file.txt".as_slice(), &[0xff, b'a'][..]] {
             let object = |fill: u8, bytes: &[u8]| {
                 crate::merge::TreeEntry::new(
@@ -1799,22 +1858,32 @@ mod tests {
                 bases: vec![id(0x30)],
                 policy: id(0x77),
             };
-            let retained =
-                retain_merge_conflicts(&conflicts, &shape, HashAlg::Sha384, &NativeHash).unwrap();
-            assert_eq!(retained.len(), 1);
-            assert_eq!(retained[0].conflict().path, path);
-            assert!(resolution(path).encode().is_ok());
+            let error = retain_merge_conflicts(&conflicts, &shape, HashAlg::Sha384, &NativeHash)
+                .unwrap_err();
+            assert_eq!(error.kind(), ConflictResolutionErrorKind::UnsupportedPath);
+            assert!(resolution(path).encode().is_err());
         }
     }
 
     #[test]
-    fn subtree_grant_pattern_matches_the_directory_itself() {
+    fn subtree_grants_cover_descendants_but_not_the_directory_entry() {
         let allow = policy(vec![grant(1, b"src/**")]);
-        assert!(check_scoped_grant(&allow, ACCOUNT, b"src").is_ok());
+        assert!(check_scoped_grant(&allow, ACCOUNT, b"src/file.rs").is_ok());
+        assert_eq!(
+            check_scoped_grant(&allow, ACCOUNT, b"src")
+                .unwrap_err()
+                .kind(),
+            ConflictResolutionErrorKind::PolicyDefaultDeny
+        );
 
-        let deny = policy(vec![grant(1, b"**"), grant(2, b"src/**")]);
-        let error = check_scoped_grant(&deny, ACCOUNT, b"src").unwrap_err();
-        assert_eq!(error.kind(), ConflictResolutionErrorKind::PolicyHardDeny);
+        let deny = policy(vec![grant(1, b"src"), grant(2, b"src/**")]);
+        assert!(check_scoped_grant(&deny, ACCOUNT, b"src").is_ok());
+        assert_eq!(
+            check_scoped_grant(&deny, ACCOUNT, b"src/file.rs")
+                .unwrap_err()
+                .kind(),
+            ConflictResolutionErrorKind::PolicyHardDeny
+        );
     }
 
     #[test]

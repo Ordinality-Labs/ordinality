@@ -31,10 +31,9 @@
 //! authority admission. Recomputing maximal bases, object availability, policy
 //! authority and merge semantics is outside this pure byte codec.
 //!
-//! Paths use the merge engine's exact byte form: at most 4,096 bytes,
-//! nonempty `/`-separated segments of at most 255 bytes, with `.`, `..` and
-//! NUL-containing segments refused. Space, non-UTF-8 and Unicode bytes are
-//! carried exactly and never normalized. A merge conflict is repository-scoped,
+//! Paths use the approved W3 wire form: at most 4,096 bytes, nonempty
+//! `/`-separated segments of 1 through 255 ASCII letters, digits, `.`, `_` or
+//! `-`, excluding `.` and `..` segments. A merge conflict is repository-scoped,
 //! so an empty `CTX.repo`
 //! domain scope is `InvalidValue` at the first content position of `repo`.
 //! Where the table does not name a position for a missing or repeated semantic
@@ -157,7 +156,7 @@ fn invalid(offset: usize) -> RecordError {
 }
 
 fn valid_path(path: &[u8]) -> bool {
-    crate::path::valid_exact_path(path)
+    crate::path::valid_wire_path(path)
 }
 
 struct ReadTerm {
@@ -667,6 +666,10 @@ mod tests {
             b"double//slash",
             b"dot/./x",
             b"dotdot/../x",
+            b"my file.txt",
+            b"line\nbreak",
+            b"control/\x01",
+            &[0xff][..],
             b"bad name",
         ] {
             assert_eq!(
@@ -801,6 +804,14 @@ mod tests {
             bad_path.encode().unwrap_err().kind,
             RecordErrorKind::InvalidValue
         );
+        for path in [b"my file.txt".as_slice(), b"line\nbreak", &[0xff][..]] {
+            let mut bad = conflict.clone();
+            bad.path = path.to_vec();
+            assert_eq!(
+                bad.encode().unwrap_err().kind,
+                RecordErrorKind::InvalidValue
+            );
+        }
 
         let mut wrong_width = conflict.clone();
         wrong_width.main.digest.pop();

@@ -448,6 +448,8 @@ impl Error for SignFailure {}
 pub enum ConflictKind {
     /// An already-indexed request token was presented with a different payload.
     TokenPayloadMismatch,
+    /// A signed merge resolution refers to stale conflict evidence or pre-state.
+    StaleMergeResolution,
 }
 
 impl ConflictKind {
@@ -455,6 +457,7 @@ impl ConflictKind {
     pub fn code(self) -> &'static str {
         match self {
             Self::TokenPayloadMismatch => "ERR_TOKEN_PAYLOAD_MISMATCH",
+            Self::StaleMergeResolution => "ERR_CONFLICT_STALE_RESOLUTION",
         }
     }
 

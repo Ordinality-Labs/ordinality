@@ -147,12 +147,12 @@ pub use config::{
     AuthorityEra, ConfigInsertion, LogConfig, LogConfigBook, LogKind, Profile, ProfileSet,
 };
 pub use conflict_resolution::{
-    authorize_resolution, project_conflict_list, remote_conflicts_from_merge, retain_conflict,
+    authorize_resolution, classify_conflict_list, remote_conflicts_from_merge, retain_conflict,
     retain_conflicts, retain_merge_conflicts, AcceptanceWindow, AuthorizeResolutionInput,
     AuthorizedResolution, ConflictResolutionError, ConflictResolutionErrorKind,
-    DelegationScopeFacts, HumanKeyFacts, HumanResolverFacts, ProjectionLossReason,
-    RemoteConflictShape, RemoteConflictSidecar, ResolutionPrestate, ResolverFacts,
-    RetainedConflict, ScopedAgentResolverFacts,
+    DelegationScopeFacts, HumanKeyFacts, HumanResolverFacts, RemoteConflictShape,
+    RemoteConflictSidecar, ResolutionPrestate, ResolverFacts, RetainedConflict,
+    ScopedAgentResolverFacts, SidecarReason,
 };
 pub use dag_bases::{
     compare_entry_ids, maximal_common_bases, DagBaseError, DagBaseErrorKind, DagLimits, DagLookup,

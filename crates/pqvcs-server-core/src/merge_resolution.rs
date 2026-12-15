@@ -20,9 +20,9 @@
 //! chosen object, its digest is empty; every other mode has a nonempty digest.
 //! The digest width is not a separate wire degree of freedom: it is pinned by
 //! the verifier's recomputation of the chosen object. `path` uses the merge
-//! engine's exact byte form: at most 4,096 bytes, with nonempty `/`-separated
-//! segments of at most 255 bytes. `.` and `..` segments and embedded NUL bytes
-//! are refused; all other bytes are carried exactly and never normalized.
+//! approved W3 wire form: at most 4,096 bytes, with nonempty `/`-separated
+//! segments of 1 through 255 ASCII letters, digits, `.`, `_` or `-`, excluding
+//! `.` and `..` segments.
 //!
 //! The pure codec does not recompute merges, load trees, resolve policy or
 //! verify signatures. [`Expect`] therefore pins the complete context, the prior
@@ -677,7 +677,7 @@ fn encode_object_id(id: &ObjectId, out: &mut Vec<u8>) -> Result<(), WireError> {
 }
 
 fn canonical_path(path: &[u8]) -> bool {
-    crate::path::valid_exact_path(path)
+    crate::path::valid_wire_path(path)
 }
 
 fn digest_shape_ok(mode: MergeMode, digest: &[u8]) -> bool {
@@ -1367,6 +1367,10 @@ mod tests {
             b"src//a.txt",
             b"src/./a.txt",
             b"src/../a.txt",
+            b"my file.txt",
+            b"line\nbreak",
+            b"control/\x01",
+            &[0xff][..],
             b"src/a b.txt",
         ] {
             assert_error(
@@ -1491,6 +1495,14 @@ mod tests {
             bad_path.encode(),
             Err(error(ErrorLabel::InvalidValue, "path", PATH_CONTENT))
         );
+        for path in [b"my file.txt".as_slice(), b"line\nbreak", &[0xff][..]] {
+            let mut bad = expected_record();
+            bad.path = path.to_vec();
+            assert_eq!(
+                bad.encode(),
+                Err(error(ErrorLabel::InvalidValue, "path", PATH_CONTENT))
+            );
+        }
 
         let mut long_path = expected_record();
         long_path.path = vec![b'a'; MAX_PATH_BYTES + 1];
