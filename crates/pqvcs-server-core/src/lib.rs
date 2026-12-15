@@ -159,6 +159,7 @@ pub mod strict_witness;
 pub mod suffix_preimages;
 pub mod tier2_replay;
 pub mod time;
+pub mod tombstones;
 pub mod transport_negotiation;
 pub mod trusted_workflow;
 pub mod unpublished_work;
@@ -475,6 +476,12 @@ pub use tier2_replay::{
     ResultTreeHash, Tier2ReplayInput, Tier2ReplaySuccess, TrustedReplayContext,
 };
 pub use time::TimeIntervalMs;
+pub use tombstones::{
+    ReplayedTombstone, RetentionEvidence, SyncedTombstone, TombstoneAccessOperation,
+    TombstoneAppendReport, TombstoneError, TombstoneObjectState, TombstonePin, TombstoneReplay,
+    TombstoneReplayPins, TombstoneStatus, TombstoneStore, MAX_TOMBSTONE_ENTRIES,
+    MAX_TOMBSTONE_LOG_BYTES, TOMBSTONE_LOG_TAG,
+};
 pub use unpublished_work::{
     FiniteHistoryUsage, FiniteResource, HeadroomCharge, HorizonStatus, LaneResource, ObligationId,
     ObligationInput, ObligationKind, ResolutionOutcome, UnpublishedRecoveryReport,
