@@ -29,8 +29,9 @@ use std::error::Error;
 use std::fmt;
 
 use pqvcs_server_core::{
-    AdapterKind, BackendError, BackendErrorKind, FenceToken, FloorStorageFs, PublishMode,
-    PublishReceipt, SeamAdapter, StorageFailure, StorageFs, StorageObjectMetadata, StoragePath,
+    AdapterKind, BackendError, BackendErrorKind, FenceToken, FloorStorageFs, PhysicalDisposalFs,
+    PublishMode, PublishReceipt, SeamAdapter, StorageFailure, StorageFs, StorageObjectMetadata,
+    StoragePath,
 };
 
 use crate::storage::{SimStorageCounts, SimStorageOperation};
@@ -60,7 +61,7 @@ pub enum CrashPosition {
 
 /// A one-based storage-operation crash position.
 ///
-/// Every call to `read_at`, `stat`, `create_exclusive`, `publish` and `sync_dir` after
+/// Every call to `read_at`, `stat`, `create_exclusive`, `publish`, `sync_dir` and `unlink_expected` after
 /// the plan is installed is counted, including refused and fault-injected
 /// calls. Operation zero is invalid because there is no zeroth operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -198,6 +199,7 @@ pub struct SimFs {
     crash_plan: Option<CrashPlan>,
     crash_plan_base: u64,
     crash_capture: Option<Box<SimFs>>,
+    next_create_fences: BTreeMap<StoragePath, u64>,
 }
 
 impl SimFs {
@@ -493,6 +495,7 @@ impl SimFs {
             crash_plan: None,
             crash_plan_base: 0,
             crash_capture: None,
+            next_create_fences: self.next_create_fences.clone(),
         }
     }
 
@@ -547,6 +550,18 @@ impl SimFs {
 
     fn increment(count: &mut u64) {
         *count = count.saturating_add(1);
+    }
+
+    fn fresh_create_fence(&mut self, path: &StoragePath) -> Result<FenceToken, StorageFailure> {
+        let next = self.next_create_fences.get(path).copied().unwrap_or(0);
+        let fence = FenceToken::new(next);
+        let incremented = next
+            .checked_add(1)
+            .ok_or(StorageFailure::Backend(BackendError::new(
+                BackendErrorKind::CapacityExceeded,
+            )))?;
+        self.next_create_fences.insert(path.clone(), incremented);
+        Ok(fence)
     }
 
     fn read_at_impl(
@@ -604,12 +619,13 @@ impl SimFs {
         if self.volatile.contains_key(path) {
             return Err(StorageFailure::AlreadyExists);
         }
+        let fence = self.fresh_create_fence(path)?;
         self.volatile.insert(
             path.clone(),
             SimFsFileState {
                 bytes: bytes.to_vec(),
                 generation: 0,
-                fence: FenceToken::new(0),
+                fence,
                 data_durable: true,
             },
         );
@@ -632,7 +648,7 @@ impl SimFs {
                 }
                 let receipt = PublishReceipt {
                     generation: 0,
-                    fence: FenceToken::new(0),
+                    fence: self.fresh_create_fence(path)?,
                 };
                 self.volatile.insert(
                     path.clone(),
@@ -670,7 +686,7 @@ impl SimFs {
                         )))?;
                 let receipt = PublishReceipt {
                     generation: next_generation,
-                    fence: FenceToken::new(next_generation),
+                    fence: self.fresh_create_fence(path)?,
                 };
                 self.volatile.insert(
                     path.clone(),
@@ -706,7 +722,45 @@ impl SimFs {
             }
             self.durable.insert(file_path, file);
         }
+        let removed_entries = self
+            .durable
+            .keys()
+            .filter(|file_path| {
+                file_path.parent() == *path && !self.volatile.contains_key(*file_path)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        for file_path in removed_entries {
+            self.durable.remove(&file_path);
+        }
         self.synced_dirs.insert(path.clone());
+        Ok(())
+    }
+    fn unlink_expected_impl(
+        &mut self,
+        path: &StoragePath,
+        generation: u64,
+        fence: FenceToken,
+    ) -> Result<(), StorageFailure> {
+        self.fault(SimStorageOperation::Unlink)?;
+        Self::increment(&mut self.counts.unlink);
+        Self::check_file_path(path)?;
+        let Some(current) = self.volatile.get(path) else {
+            return Err(StorageFailure::NotFound);
+        };
+        if current.generation != generation {
+            return Err(StorageFailure::GenerationMismatch {
+                expected: generation,
+                actual: current.generation,
+            });
+        }
+        if current.fence != fence {
+            return Err(StorageFailure::FenceMismatch {
+                expected: fence.get(),
+                actual: current.fence.get(),
+            });
+        }
+        self.volatile.remove(path);
         Ok(())
     }
 }
@@ -757,6 +811,20 @@ impl StorageFs for SimFs {
     fn sync_dir(&mut self, path: &StoragePath) -> Result<(), StorageFailure> {
         self.begin_operation();
         let result = self.sync_dir_impl(path);
+        self.end_operation();
+        result
+    }
+}
+
+impl PhysicalDisposalFs for SimFs {
+    fn unlink_expected(
+        &mut self,
+        path: &StoragePath,
+        generation: u64,
+        fence: FenceToken,
+    ) -> Result<(), StorageFailure> {
+        self.begin_operation();
+        let result = self.unlink_expected_impl(path, generation, fence);
         self.end_operation();
         result
     }
