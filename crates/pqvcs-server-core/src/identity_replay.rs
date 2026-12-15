@@ -133,6 +133,8 @@ pub struct IdentityDelta<'a> {
     pub subject: Option<&'a [u8]>,
     /// Pin required when `subject` is an approval.
     pub approval_pin: Option<ApprovalPin<'a>>,
+    /// Result of recovery authorization over this exact subject and pre-state.
+    pub recovery_authorization: Option<&'a crate::recovery_authorization::RecoveryAuthorization>,
 }
 
 /// Evidence needed to authorize one non-generated accepted repo action.
@@ -191,7 +193,10 @@ struct IdentityState {
     pending: BTreeMap<[u8; 16], (IdentityKind, Vec<u8>, [u8; 16])>,
     stops: LineageStops,
     stop_requests: BTreeMap<Vec<u8>, StopRequestRecord>,
+    retired_stop_requests: BTreeSet<Vec<u8>>,
     recovery_counters: BTreeMap<[u8; 16], u64>,
+    recovery_credentials: BTreeMap<[u8; 16], Vec<u8>>,
+    notice_keys: BTreeMap<[u8; 16], Vec<u8>>,
 }
 
 impl IdentityState {
@@ -261,6 +266,7 @@ fn project_recovery_state(
                     stop_gen: lineage.stop_generation,
                     expired: lineage.status == KeyStatus::Expired || at_ms >= lineage.not_after_ms,
                     removed: lineage.status == KeyStatus::Revoked,
+                    activated: lineage.status != KeyStatus::Pending,
                 },
             );
         }
@@ -280,6 +286,9 @@ fn project_recovery_state(
         lineages,
         stop_edges,
         used_lineages: state.lineages.keys().copied().collect(),
+        used_keys: state.used_keys.clone(),
+        personal_credential: state.recovery_credentials.get(owner).cloned(),
+        notice_key: state.notice_keys.get(owner).cloned(),
     }
 }
 
@@ -623,7 +632,14 @@ fn apply_stop_disposition(
         .stop_requests
         .get(payload_id)
         .cloned()
-        .ok_or_else(|| ReplayFailure::new(RecordErrorKind::Incomplete, 0, position))?;
+        .ok_or_else(|| {
+            let kind = if state.retired_stop_requests.contains(payload_id) {
+                RecordErrorKind::InvalidValue
+            } else {
+                RecordErrorKind::Incomplete
+            };
+            ReplayFailure::new(kind, 0, position)
+        })?;
     if disposition.account != record.account
         || disposition.lineage != record.target
         || disposition.expected != record.generation
@@ -659,6 +675,7 @@ fn recovery_claim_failure(error: ClaimError, position: u64) -> ReplayFailure {
         | ClaimError::StaleKey
         | ClaimError::StaleStopGeneration
         | ClaimError::RestoreExpired
+        | ClaimError::RestorePending
         | ClaimError::ReplacementLineageUsed
         | ClaimError::ReplacementOnRemovedLineage
         | ClaimError::ClearStale { .. }
@@ -782,6 +799,14 @@ fn apply_recovery<K: KeyIdDerivation + ?Sized>(
         .iter()
         .filter_map(|id| state.lineages.get(id).map(|lineage| lineage.key))
         .collect();
+    let stale_stop_requests: Vec<Vec<u8>> = state
+        .stop_requests
+        .iter()
+        .filter_map(|(subject, request)| {
+            (affected.contains(&request.issuer) || affected.contains(&request.target))
+                .then_some(subject.clone())
+        })
+        .collect();
 
     state.recovery_counters.insert(owner, plan.new_counter);
     for (edge, generation) in edges_to_clear {
@@ -829,6 +854,20 @@ fn apply_recovery<K: KeyIdDerivation + ?Sized>(
         );
     }
     cancel_recovery_requests(state, &affected, &affected_keys);
+    for subject in stale_stop_requests {
+        state.stop_requests.remove(&subject);
+        state.retired_stop_requests.insert(subject);
+    }
+    if !tx.recovery_new_pk.is_empty() {
+        state
+            .recovery_credentials
+            .insert(owner, tx.recovery_new_pk.clone());
+    }
+    if !suffix.next_notice_pk.is_empty() {
+        state
+            .notice_keys
+            .insert(owner, suffix.next_notice_pk.clone());
+    }
     let safe_active = state.lineages.values().any(|lineage| {
         lineage.account == owner
             && lineage.status == KeyStatus::Active
@@ -972,6 +1011,7 @@ fn apply_subject<K: KeyIdDerivation + ?Sized>(
     keys: &K,
     at_ms: u64,
     event_header: &[u8],
+    prior_header_hash: &[u8],
     position: u64,
 ) -> Result<(), ReplayFailure> {
     if subject.starts_with(identity_v2::TAG) {
@@ -982,6 +1022,29 @@ fn apply_subject<K: KeyIdDerivation + ?Sized>(
         };
         let tx = identity_v2::decode(subject, config.enabled, &pin)
             .map_err(|error| ReplayFailure::wire(error, position))?;
+        if tx.kind == IdentityKind::Recover && tx.phase == Phase::Apply {
+            let suffix = tx
+                .recovery
+                .as_ref()
+                .ok_or_else(|| ReplayFailure::new(RecordErrorKind::InvalidValue, 0, position))?;
+            let authorization = delta
+                .recovery_authorization
+                .ok_or_else(|| ReplayFailure::new(RecordErrorKind::Incomplete, 0, position))?;
+            if !authorization.matches_replay(
+                subject,
+                &suffix.credential_owner,
+                config.domain.to_array(),
+                config.journal_log,
+                config.identity_log,
+                tx.epoch,
+                prior_header_hash,
+                &suffix.current_recovery_policy,
+                at_ms,
+                &project_recovery_state(state, &suffix.credential_owner, at_ms),
+            ) {
+                return fail(RecordErrorKind::ScopeMismatch, position);
+            }
+        }
         apply_identity(state, &tx, subject_id, keys, at_ms, event_header, position)
     } else if subject.starts_with(approval_v2::TAG) {
         let pin = delta
@@ -1123,6 +1186,12 @@ pub struct ReplayedRecoveryState {
     pub stop_edges: BTreeMap<ClaimEdge, u64>,
     /// Every lineage identifier allocated in the replayed domain.
     pub used_lineages: BTreeSet<[u8; 16]>,
+    /// Every Key_ID ever installed, including retired credentials.
+    pub used_keys: BTreeSet<[u8; 48]>,
+    /// Current rotated personal recovery credential, if replay has observed one.
+    pub personal_credential: Option<Vec<u8>>,
+    /// Current rotated notice key, if replay has observed one.
+    pub notice_key: Option<Vec<u8>>,
 }
 
 impl ReplayedRecoveryState {
@@ -1133,6 +1202,7 @@ impl ReplayedRecoveryState {
             lineages: &self.lineages,
             stop_edges: &self.stop_edges,
             used_lineages: &self.used_lineages,
+            used_keys: &self.used_keys,
         }
     }
 }
@@ -1369,6 +1439,7 @@ pub fn replay_prefix<D: NativeDigest + ?Sized, K: KeyIdDerivation + ?Sized>(
                 keys,
                 at_ms,
                 &event_header,
+                &event.prev_header_hash,
                 position,
             )?;
             identity_leaves.push(leaf);

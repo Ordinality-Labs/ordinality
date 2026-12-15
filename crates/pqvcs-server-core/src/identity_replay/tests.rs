@@ -270,6 +270,7 @@ fn inputs<'a>(f: &'a Fixture, include_delta: bool) -> Vec<JournalEventInput<'a>>
         leaf: Some(&f.identity_leaf),
         subject: Some(&f.identity_subject),
         approval_pin: None,
+        recovery_authorization: None,
     });
     vec![
         JournalEventInput {
@@ -921,6 +922,7 @@ struct StopIdentityItem {
     subject: Vec<u8>,
     leaf: Vec<u8>,
     approval: Option<ApprovalMeta>,
+    recovery_authorization: Option<crate::recovery_authorization::RecoveryAuthorization>,
 }
 
 #[derive(Clone, Debug)]
@@ -963,6 +965,37 @@ impl StopJournal {
 
     fn add_identity(&mut self, subject: Vec<u8>, actor: &[u8; 48], approval: Option<ApprovalMeta>) {
         let seq = self.next_seq;
+        let recovery_authorization = if subject.starts_with(identity_v2::TAG) {
+            let tx = decode_recovery_subject(&subject);
+            if tx.kind == crate::identity_v2::IdentityKind::Recover {
+                let prior = self.replay().expect("exact prefix before recovery");
+                let owner = tx
+                    .recovery
+                    .as_ref()
+                    .expect("recovery suffix")
+                    .credential_owner;
+                let state = prior.recovery_state(&owner, 100 + seq);
+                Some(
+                    crate::recovery_authorization::RecoveryAuthorization::test_replay_witness(
+                        &subject,
+                        owner,
+                        crate::recovery_authorization::RecoveryScope {
+                            domain: DOMAIN,
+                            journal: JLOG,
+                            identity_log: ILOG,
+                            policy_epoch: tx.epoch,
+                            parent: self.prev_header.clone(),
+                            prior_policy: RECOVERY_POLICY.to_vec(),
+                        },
+                        state,
+                    ),
+                )
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let leaf = format!("exact-stop-leaf-{seq}").into_bytes();
         let identity_size = self.identity_leaves.len() as u64;
         let identity_root = self.root();
@@ -996,6 +1029,7 @@ impl StopJournal {
             subject,
             leaf,
             approval,
+            recovery_authorization,
         }));
     }
 
@@ -1063,6 +1097,7 @@ impl StopJournal {
                             generation: approval.generation,
                             authorizers: &STOP_AUTHORIZERS,
                         }),
+                        recovery_authorization: item.recovery_authorization.as_ref(),
                     })
                 };
                 JournalEventInput {
@@ -1428,6 +1463,10 @@ fn at15_positive_recovery_applies_whole_list_and_permits_restop() {
     assert!(!recovered.account_frozen(&ACCOUNT_STOP));
     let projection = recovered.recovery_state(&ACCOUNT_STOP, 150);
     assert_eq!(projection.counter, 5);
+    assert_eq!(
+        projection.personal_credential,
+        Some(typed_inner(&[0x70; 48]))
+    );
     assert!(projection.stop_edges.is_empty());
     assert!(projection.used_lineages.contains(&LINEAGE_D));
 
@@ -1455,6 +1494,45 @@ fn at15_positive_recovery_applies_whole_list_and_permits_restop() {
 }
 
 #[test]
+fn at15_recovery_retires_old_stop_requests_but_accepts_new_requests() {
+    let mut stale_journal = recovery_vector_journal();
+    let stale_request = stop_tx(&KEY_B, &LINEAGE_C, &KEY_C, 1, 0);
+    let stale_cause = stale_journal.next_seq;
+    stale_journal.add_identity(stale_request.clone(), &KEY_B, None);
+    stale_journal.add_identity(
+        vector_recovery_tx(&vector_recovery_clears(), &KEY_D),
+        &KEY_C,
+        None,
+    );
+    stale_journal.add_stop_disposition(&stale_request, stale_cause, &LINEAGE_C, 1);
+    let failure = stale_journal
+        .replay()
+        .expect_err("pre-recovery request from a restored issuer is retired");
+    assert_kind(
+        &failure,
+        RecordErrorKind::InvalidValue,
+        last_position(&stale_journal),
+    );
+
+    let mut fresh_journal = recovery_vector_journal();
+    fresh_journal.add_identity(
+        vector_recovery_tx(&vector_recovery_clears(), &KEY_D),
+        &KEY_C,
+        None,
+    );
+    fresh_journal.replay().expect("recovery restores B");
+    fresh_journal.install_stop(
+        stop_tx(&KEY_B, &LINEAGE_C, &KEY_C, 1, 0),
+        &KEY_B,
+        &LINEAGE_C,
+        1,
+    );
+    fresh_journal
+        .replay()
+        .expect("new post-recovery request is installable");
+}
+
+#[test]
 fn at15_duplicate_redemption_rejects_consumed_counter() {
     let mut journal = recovery_vector_journal();
     let recovery = vector_recovery_tx(&vector_recovery_clears(), &KEY_D);
@@ -1465,6 +1543,64 @@ fn at15_duplicate_redemption_rejects_consumed_counter() {
         .replay()
         .expect_err("second redemption must consume no additional recovery");
     assert_kind(&failure, RecordErrorKind::MonotonicityViolation, position);
+}
+
+#[test]
+fn at15_replay_requires_exact_verified_recovery_authorization() {
+    let mut journal = recovery_vector_journal();
+    journal.add_identity(
+        vector_recovery_tx(&vector_recovery_clears(), &KEY_D),
+        &KEY_C,
+        None,
+    );
+
+    let mut missing = journal.clone();
+    missing
+        .items
+        .last_mut()
+        .expect("recovery item")
+        .as_mut()
+        .unwrap()
+        .recovery_authorization = None;
+    let failure = missing
+        .replay()
+        .expect_err("missing authorization fails closed");
+    assert_kind(
+        &failure,
+        RecordErrorKind::Incomplete,
+        last_position(&missing),
+    );
+
+    let mut different = recovery_vector_journal();
+    different.add_identity(
+        vector_recovery_tx(&vector_recovery_clears()[..1], &KEY_D),
+        &KEY_C,
+        None,
+    );
+    let mismatched_authorization = different
+        .items
+        .last()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .recovery_authorization
+        .clone()
+        .unwrap();
+    journal
+        .items
+        .last_mut()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .recovery_authorization = Some(mismatched_authorization);
+    let failure = journal
+        .replay()
+        .expect_err("authorization for another payload is refused");
+    assert_kind(
+        &failure,
+        RecordErrorKind::ScopeMismatch,
+        last_position(&journal),
+    );
 }
 
 #[test]

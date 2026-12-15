@@ -39,6 +39,7 @@ struct OwnedState {
     lineages: BTreeMap<[u8; 16], LineageInfo>,
     stop_edges: BTreeMap<ClaimEdge, u64>,
     used_lineages: BTreeSet<[u8; 16]>,
+    used_keys: BTreeSet<[u8; 48]>,
 }
 
 impl OwnedState {
@@ -48,6 +49,7 @@ impl OwnedState {
             lineages: &self.lineages,
             stop_edges: &self.stop_edges,
             used_lineages: &self.used_lineages,
+            used_keys: &self.used_keys,
         }
     }
 }
@@ -58,6 +60,7 @@ fn lineage(key: [u8; 48], stop_gen: u64) -> LineageInfo {
         stop_gen,
         expired: false,
         removed: false,
+        activated: true,
     }
 }
 
@@ -67,6 +70,7 @@ fn positive_state() -> OwnedState {
         lineages: BTreeMap::from([(A, lineage(KEY_A, 1)), (B, lineage(KEY_B, 2))]),
         stop_edges: BTreeMap::from([(AB, 2), (BA, 1)]),
         used_lineages: BTreeSet::from([A, B]),
+        used_keys: BTreeSet::from([KEY_A, KEY_B]),
     }
 }
 
@@ -293,6 +297,18 @@ fn row_errors_are_exact_and_non_mutating() {
         &positive_suffix(),
         ClaimError::RestoreExpired,
     );
+
+    let mut pending_state = positive_state();
+    pending_state
+        .lineages
+        .get_mut(&B)
+        .expect("B lineage")
+        .activated = false;
+    assert_refusal(
+        &pending_state,
+        &positive_suffix(),
+        ClaimError::RestorePending,
+    );
 }
 
 #[test]
@@ -312,6 +328,7 @@ fn replacement_errors_are_exact_and_non_mutating() {
             stop_gen: 8,
             expired: false,
             removed: true,
+            activated: true,
         },
     );
     tombstoned.used_lineages.insert(removed_lineage);
