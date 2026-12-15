@@ -12,7 +12,6 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -47,6 +46,31 @@ use crate::CliError;
 
 /// The marker's file name in `.sor/git` (Requirement 13.2).
 pub const MARKER: &str = "export-pending";
+
+/// Waits between index-lock retry attempts in production; unit tests invoke
+/// the thread-local hook without sleeping so backoff schedules stay intact.
+#[cfg(not(test))]
+fn wait_for_index_retry(ms: u64) {
+    std::thread::sleep(std::time::Duration::from_millis(ms));
+}
+
+#[cfg(test)]
+type IndexRetryWaitHook = Box<dyn FnMut(u64)>;
+
+#[cfg(test)]
+thread_local! {
+    static INDEX_RETRY_WAIT_HOOK: std::cell::RefCell<Option<IndexRetryWaitHook>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn wait_for_index_retry(ms: u64) {
+    INDEX_RETRY_WAIT_HOOK.with(|hook| {
+        if let Some(callback) = hook.borrow_mut().as_mut() {
+            callback(ms);
+        }
+    });
+}
 
 /// The test-only fault-injection hook, in the same style as checkout's.
 /// Built only for unit tests and with the `fault-injection` feature, which is
@@ -1243,7 +1267,7 @@ fn perform_index_update(
                     }
                     CaptureOutcome::Pending => match waits.next() {
                         Some(&ms) => {
-                            std::thread::sleep(Duration::from_millis(ms));
+                            wait_for_index_retry(ms);
                             continue;
                         }
                         None => {
@@ -1290,7 +1314,7 @@ fn perform_index_update(
                         }
                         match waits.next() {
                             Some(&ms) => {
-                                std::thread::sleep(Duration::from_millis(ms));
+                                wait_for_index_retry(ms);
                                 continue;
                             }
                             None => {
@@ -1310,7 +1334,7 @@ fn perform_index_update(
                         reset = next_pending;
                         match waits.next() {
                             Some(&ms) => {
-                                std::thread::sleep(Duration::from_millis(ms));
+                                wait_for_index_retry(ms);
                                 continue;
                             }
                             None => {
@@ -1362,7 +1386,7 @@ fn perform_index_update(
                     }
                     CaptureOutcome::Pending => match waits.next() {
                         Some(&ms) => {
-                            std::thread::sleep(Duration::from_millis(ms));
+                            wait_for_index_retry(ms);
                             continue;
                         }
                         None => {
@@ -1441,7 +1465,7 @@ fn perform_index_update(
                         match waits.next() {
                             Some(&ms) => {
                                 resume_reset = Some(pending);
-                                std::thread::sleep(Duration::from_millis(ms));
+                                wait_for_index_retry(ms);
                                 continue;
                             }
                             None => {
@@ -1462,7 +1486,7 @@ fn perform_index_update(
                         match waits.next() {
                             Some(&ms) => {
                                 resume_reset = Some(pending);
-                                std::thread::sleep(Duration::from_millis(ms));
+                                wait_for_index_retry(ms);
                                 continue;
                             }
                             None => {
@@ -2495,42 +2519,60 @@ pub fn resume_export(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::process::Command;
-    use std::sync::{Arc, Mutex, MutexGuard};
+    use std::sync::{Arc, Mutex, RwLockReadGuard};
 
     use pqvcs_kernel::git::ObjectFormat;
     use pqvcs_kernel::history::ChangeId;
 
     use super::*;
     use crate::git::binary::test_support::{
-        fake_git, isolate_git_env, lock_env, real_git, EnvGuard,
+        fake_git, lock_env_read, real_git, real_git_in, TestGitEnvGuard,
     };
     use crate::git::mapping;
     use crate::ops::test_support::{fixture, init, undo, view, Fixture};
 
+    struct IndexRetryWaitGuard;
+
+    impl IndexRetryWaitGuard {
+        fn new(hook: impl FnMut(u64) + 'static) -> Self {
+            INDEX_RETRY_WAIT_HOOK.with(|slot| {
+                *slot.borrow_mut() = Some(Box::new(hook));
+            });
+            Self
+        }
+    }
+
+    impl Drop for IndexRetryWaitGuard {
+        fn drop(&mut self) {
+            INDEX_RETRY_WAIT_HOOK.with(|slot| {
+                *slot.borrow_mut() = None;
+            });
+        }
+    }
+
     struct Scratch {
         fixture: Fixture,
-        _env: EnvGuard,
-        _env_lock: MutexGuard<'static, ()>,
+        home: PathBuf,
+        _env: TestGitEnvGuard,
+        _env_lock: RwLockReadGuard<'static, ()>,
     }
 
     impl Scratch {
         fn new() -> Self {
-            let env_lock = lock_env();
-            let mut env = EnvGuard::new();
+            let env_lock = lock_env_read();
             let mut fixture = fixture();
             let home = fixture.repo.dir().join("test-home");
             fs::create_dir(&home).unwrap();
-            isolate_git_env(&mut env, &home);
-            env.remove("ORD_GIT");
+            let env = TestGitEnvGuard::new(&home);
             init(&mut fixture);
             let root = fixture.repo.root();
-            let out = real_git(root, &["init", "--template=", "-qb", "main"]);
+            let out = real_git_in(root, &home, &["init", "--template=", "-qb", "main"]);
             assert!(out.status.success(), "git init: {out:?}");
             Git::find(root).unwrap();
             crate::git::colocate::colocate(&fixture.repo).unwrap();
             let scratch = Self {
                 fixture,
+                home,
                 _env: env,
                 _env_lock: env_lock,
             };
@@ -2541,7 +2583,7 @@ mod tests {
         }
 
         fn git(&self, args: &[&str]) -> Vec<u8> {
-            let out = real_git(self.fixture.repo.root(), args);
+            let out = real_git_in(self.fixture.repo.root(), &self.home, args);
             assert!(out.status.success(), "git {args:?}: {out:?}");
             out.stdout
         }
@@ -2691,8 +2733,7 @@ mod tests {
             "#!/bin/sh\nfor arg in \"$@\"; do\n    if [ \"$arg\" = version ]; then\n        echo 'git version 2.40.0'\n        exit 0\n    fi\n    if [ \"$arg\" = rev-parse ]; then\n        echo 'fatal: detected dubious ownership' >&2\n        exit 128\n    fi\ndone\nexit 0\n",
             "@echo off\r\n:scan\r\nif \"%~1\"==\"\" exit /b 0\r\nif \"%~1\"==\"version\" (\r\n  echo git version 2.40.0\r\n  exit /b 0\r\n)\r\nif \"%~1\"==\"rev-parse\" (\r\n  >&2 echo fatal: detected dubious ownership\r\n  exit /b 128\r\n)\r\nshift\r\ngoto scan\r\n",
         );
-        let mut env = EnvGuard::new();
-        env.set("ORD_GIT", &fake);
+        let _env = TestGitEnvGuard::with_exe(&scratch.home, &fake);
         let operations = scratch.fixture.idx.ops().len();
 
         scratch.export().unwrap();
@@ -4446,16 +4487,19 @@ mod tests {
         let fired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let hook_fired = std::sync::Arc::clone(&fired);
         let hook_lock = lock.clone();
+        let release_lock = lock.clone();
+        let mut waits = 0usize;
+        let _wait_guard = IndexRetryWaitGuard::new(move |_| {
+            waits += 1;
+            if waits == 2 {
+                let _ = fs::remove_file(&release_lock);
+            }
+        });
         fault::set(move |point| {
             if matches!(point, fault::Point::IndexCaptured)
                 && !hook_fired.swap(true, std::sync::atomic::Ordering::SeqCst)
             {
                 fs::write(&hook_lock, b"").unwrap();
-                let release_lock = hook_lock.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(80));
-                    let _ = fs::remove_file(&release_lock);
-                });
             }
             false
         });
@@ -4482,12 +4526,8 @@ mod tests {
                 && !hook_fired.swap(true, std::sync::atomic::Ordering::SeqCst)
             {
                 fs::write(root.join("late-staged.txt"), b"staged after capture\n").unwrap();
-                let status = Command::new("git")
-                    .args(["add", "late-staged.txt"])
-                    .current_dir(&root)
-                    .status()
-                    .unwrap();
-                assert!(status.success());
+                let out = real_git(&root, &["add", "late-staged.txt"]);
+                assert!(out.status.success(), "git add: {out:?}");
             }
             false
         });
@@ -4514,12 +4554,8 @@ mod tests {
             format!("generation {generation}\n"),
         )
         .unwrap();
-        let status = Command::new("git")
-            .args(["add", "changing.txt"])
-            .current_dir(root)
-            .status()
-            .unwrap();
-        assert!(status.success());
+        let out = real_git(root, &["add", "changing.txt"]);
+        assert!(out.status.success(), "git add: {out:?}");
     }
 
     #[test]
@@ -4640,13 +4676,12 @@ mod tests {
 
         scratch.git(&["gc", "--prune=now", "-q"]);
         let expected_hex = hex::encode(expected_tip.bytes());
-        let check_missing = Command::new("git")
-            .args(["cat-file", "-e", &expected_hex])
-            .current_dir(scratch.fixture.repo.root())
-            .status()
-            .unwrap();
+        let check_missing = real_git(
+            scratch.fixture.repo.root(),
+            &["cat-file", "-e", &expected_hex],
+        );
         assert!(
-            !check_missing.success(),
+            !check_missing.status.success(),
             "git gc --prune=now should prune the unreferenced tip"
         );
 
@@ -4753,12 +4788,8 @@ mod tests {
             if matches!(point, fault::Point::IndexCaptured)
                 && !hook_fired.swap(true, std::sync::atomic::Ordering::SeqCst)
             {
-                let status = Command::new("git")
-                    .args(["checkout", "-q", "other"])
-                    .current_dir(&root)
-                    .status()
-                    .unwrap();
-                assert!(status.success());
+                let out = real_git(&root, &["checkout", "-q", "other"]);
+                assert!(out.status.success(), "git checkout: {out:?}");
             }
             false
         });

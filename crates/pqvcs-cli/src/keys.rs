@@ -629,7 +629,7 @@ mod backend_tests {
     use pqvcs_kernel::record::{ActionType, DelegationScope};
     use pqvcs_keystore::file::{DEVICE_KEY_DIR_NAME, DEVICE_KEY_DIR_VAR};
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::MutexGuard;
+    use std::sync::RwLockWriteGuard;
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -664,7 +664,7 @@ mod backend_tests {
     struct Fixture {
         // Unix key-file owner checks read HOME; serialize them against the
         // Git tests that temporarily replace it.
-        _env_lock: MutexGuard<'static, ()>,
+        _env_lock: RwLockWriteGuard<'static, ()>,
         _dir: TestDir,
         repo: Repo,
         store: KeyStore,
