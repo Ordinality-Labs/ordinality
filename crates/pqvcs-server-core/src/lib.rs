@@ -72,6 +72,7 @@ pub mod evidence_gate;
 pub mod evidence_manifest;
 pub mod external_pin;
 pub mod feature_qualification;
+mod field_wire;
 pub mod floor_custody;
 pub mod fork_evidence;
 pub mod genesis_container;

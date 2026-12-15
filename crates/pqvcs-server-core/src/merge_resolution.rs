@@ -44,10 +44,11 @@
 
 #![warn(missing_docs)]
 
-use std::fmt;
-
 use crate::config::{Profile, ProfileSet};
 use crate::error::{DomainError, RefusalReason};
+use crate::field_wire::{
+    put_b, put_n, put_u, CoreWireLabel, ErrorLabelCode, FieldWireError, FromCoreWireLabel, Reader,
+};
 
 /// Exact record tag, including its terminal NUL (26 bytes).
 pub const TAG: &[u8] = b"pqvcs/merge-resolution/v1\0";
@@ -106,40 +107,25 @@ impl ErrorLabel {
     }
 }
 
-/// A wire refusal with the table field name and decisive byte offset.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WireError {
-    /// Refusal label.
-    pub label: ErrorLabel,
-    /// Field path using the names in the wire table.
-    pub field: &'static str,
-    /// Zero-based byte offset prescribed by table section 3.1/3.1a.
-    pub offset: usize,
+impl ErrorLabelCode for ErrorLabel {
+    fn code(self) -> &'static str {
+        ErrorLabel::code(self)
+    }
 }
 
-impl WireError {
-    const fn new(label: ErrorLabel, field: &'static str, offset: usize) -> Self {
-        Self {
-            label,
-            field,
-            offset,
+impl FromCoreWireLabel for ErrorLabel {
+    fn from_core(label: CoreWireLabel) -> Self {
+        match label {
+            CoreWireLabel::UnknownRecord => Self::UnknownRecord,
+            CoreWireLabel::Truncated => Self::Truncated,
+            CoreWireLabel::TrailingBytes => Self::TrailingBytes,
+            CoreWireLabel::Malformed => Self::Malformed,
         }
     }
 }
 
-impl fmt::Display for WireError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} in {} at byte {}",
-            self.label.code(),
-            self.field,
-            self.offset
-        )
-    }
-}
-
-impl std::error::Error for WireError {}
+/// A wire refusal with the table field name and decisive byte offset.
+pub type WireError = FieldWireError<ErrorLabel>;
 
 impl From<WireError> for DomainError {
     fn from(error: WireError) -> Self {
@@ -216,41 +202,7 @@ pub struct SignedHeader {
 }
 
 /// Hash algorithm named by an object `ID`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum HashAlgorithm {
-    /// SHA-384, with a 48-byte digest.
-    Sha384,
-    /// SHA-512, with a 64-byte digest.
-    Sha512,
-}
-
-impl HashAlgorithm {
-    /// ASCII algorithm identifier on the wire.
-    pub const fn name(self) -> &'static [u8] {
-        match self {
-            Self::Sha384 => b"sha384",
-            Self::Sha512 => b"sha512",
-        }
-    }
-
-    /// Exact digest width in bytes.
-    pub const fn digest_len(self) -> usize {
-        match self {
-            Self::Sha384 => SHA384_DIGEST_LEN,
-            Self::Sha512 => SHA512_DIGEST_LEN,
-        }
-    }
-
-    fn from_name(name: &[u8]) -> Option<Self> {
-        if name == b"sha384" {
-            Some(Self::Sha384)
-        } else if name == b"sha512" {
-            Some(Self::Sha512)
-        } else {
-            None
-        }
-    }
-}
+pub use crate::rec_codec::HashAlg as HashAlgorithm;
 
 /// A typed object ID.
 ///
@@ -710,180 +662,12 @@ fn array48(bytes: &[u8]) -> [u8; KEY_ID_LEN] {
     out
 }
 
-fn put_u(out: &mut Vec<u8>, value: u64) {
-    out.extend_from_slice(&value.to_be_bytes());
-}
-
-fn put_n(out: &mut Vec<u8>, len: usize, field: &'static str) -> Result<(), WireError> {
-    let at = out.len();
-    let len = u32::try_from(len).map_err(|_| WireError::new(ErrorLabel::Malformed, field, at))?;
-    out.extend_from_slice(&len.to_be_bytes());
-    Ok(())
-}
-
-fn put_b(out: &mut Vec<u8>, bytes: &[u8], field: &'static str) -> Result<usize, WireError> {
-    put_n(out, bytes.len(), field)?;
-    let content = out.len();
-    out.extend_from_slice(bytes);
-    Ok(content)
-}
-
-/// A byte-string span and the positions needed by table section 3.1a.
-#[derive(Debug, Clone, Copy)]
-struct Span<'a> {
-    bytes: &'a [u8],
-    prefix: usize,
-    content: usize,
-}
-
-/// Forward-only input cursor. All multi-byte arithmetic is checked before use.
-#[derive(Debug)]
-struct Reader<'a> {
-    input: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> Reader<'a> {
-    fn new(input: &'a [u8]) -> Self {
-        Self { input, pos: 0 }
-    }
-
-    fn remaining(&self) -> usize {
-        self.input.len().saturating_sub(self.pos)
-    }
-
-    fn take(&mut self, len: usize, field: &'static str) -> Result<&'a [u8], WireError> {
-        let end = self
-            .pos
-            .checked_add(len)
-            .filter(|end| *end <= self.input.len());
-        let Some(end) = end else {
-            return Err(WireError::new(
-                ErrorLabel::Truncated,
-                field,
-                self.input.len(),
-            ));
-        };
-        let bytes = self
-            .input
-            .get(self.pos..end)
-            .ok_or_else(|| WireError::new(ErrorLabel::Truncated, field, self.input.len()))?;
-        self.pos = end;
-        Ok(bytes)
-    }
-
-    fn tag(&mut self, tag: &[u8]) -> Result<(), WireError> {
-        if self.input.len() < tag.len() {
-            if tag.starts_with(self.input) {
-                return Err(WireError::new(
-                    ErrorLabel::Truncated,
-                    "tag",
-                    self.input.len(),
-                ));
-            }
-            return Err(WireError::new(ErrorLabel::UnknownRecord, "tag", 0));
-        }
-        if self.input.get(..tag.len()) == Some(tag) {
-            self.pos = tag.len();
-            Ok(())
-        } else {
-            Err(WireError::new(ErrorLabel::UnknownRecord, "tag", 0))
-        }
-    }
-
-    fn u(&mut self, field: &'static str) -> Result<(u64, usize), WireError> {
-        let start = self.pos;
-        let bytes = self.take(8, field)?;
-        let mut raw = [0u8; 8];
-        raw.copy_from_slice(bytes);
-        Ok((u64::from_be_bytes(raw), start.saturating_add(7)))
-    }
-
-    fn n(&mut self, field: &'static str) -> Result<(u32, usize), WireError> {
-        let prefix = self.pos;
-        let bytes = self.take(4, field)?;
-        let mut raw = [0u8; 4];
-        raw.copy_from_slice(bytes);
-        Ok((u32::from_be_bytes(raw), prefix))
-    }
-
-    fn b(&mut self, field: &'static str) -> Result<Span<'a>, WireError> {
-        let (len32, prefix) = self.n(field)?;
-        let len = usize::try_from(len32)
-            .map_err(|_| WireError::new(ErrorLabel::Malformed, field, prefix))?;
-        if len > self.remaining() {
-            return Err(WireError::new(ErrorLabel::Malformed, field, prefix));
-        }
-        let content = self.pos;
-        let end = self
-            .pos
-            .checked_add(len)
-            .ok_or_else(|| WireError::new(ErrorLabel::Malformed, field, prefix))?;
-        let bytes = self
-            .input
-            .get(self.pos..end)
-            .ok_or_else(|| WireError::new(ErrorLabel::Malformed, field, prefix))?;
-        self.pos = end;
-        Ok(Span {
-            bytes,
-            prefix,
-            content,
-        })
-    }
-
-    fn b_max(&mut self, max: usize, field: &'static str) -> Result<Span<'a>, WireError> {
-        let span = self.b(field)?;
-        if span.bytes.len() <= max {
-            Ok(span)
-        } else {
-            Err(WireError::new(ErrorLabel::Malformed, field, span.prefix))
-        }
-    }
-
-    fn fixed_b(&mut self, width: usize, field: &'static str) -> Result<Span<'a>, WireError> {
-        let span = self.b(field)?;
-        if span.bytes.len() == width {
-            Ok(span)
-        } else {
-            Err(WireError::new(ErrorLabel::Malformed, field, span.prefix))
-        }
-    }
-
-    fn count(
-        &mut self,
-        min_item_len: usize,
-        field: &'static str,
-    ) -> Result<(usize, usize), WireError> {
-        let (count32, count_at) = self.n(field)?;
-        let count = usize::try_from(count32)
-            .map_err(|_| WireError::new(ErrorLabel::Malformed, field, count_at))?;
-        let needed = count
-            .checked_mul(min_item_len.max(1))
-            .ok_or_else(|| WireError::new(ErrorLabel::Malformed, field, count_at))?;
-        if needed > self.remaining() {
-            return Err(WireError::new(ErrorLabel::Malformed, field, count_at));
-        }
-        Ok((count, count_at))
-    }
-
-    fn finish(&self) -> Result<(), WireError> {
-        if self.pos == self.input.len() {
-            Ok(())
-        } else {
-            Err(WireError::new(
-                ErrorLabel::TrailingBytes,
-                "trailing",
-                self.pos,
-            ))
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     // Feature: m4-server-core, Property AT-13/AT-C11: merge-resolution/v1 positive and single-field negatives
     use super::*;
     use crate::config::Profile;
+    use crate::rec_codec::testenc::Parts;
 
     const TAG_LEN: usize = 26;
     const SH_PROFILE_PREFIX: usize = 26;
@@ -933,42 +717,6 @@ mod tests {
 
     fn test_k(fill: u8) -> Vec<u8> {
         test_b(&[fill; KEY_ID_LEN])
-    }
-
-    #[derive(Clone)]
-    struct Parts(Vec<(&'static str, Vec<u8>)>);
-
-    impl Parts {
-        fn bytes(&self) -> Vec<u8> {
-            self.0
-                .iter()
-                .flat_map(|(_, bytes)| bytes.iter().copied())
-                .collect()
-        }
-
-        fn at(&self, name: &str) -> usize {
-            let mut at = 0;
-            for (part, bytes) in &self.0 {
-                if *part == name {
-                    return at;
-                }
-                at += bytes.len();
-            }
-            panic!("unknown test part {name}");
-        }
-
-        fn with(&self, name: &str, replacement: Vec<u8>) -> Self {
-            let mut out = self.clone();
-            let mut found = false;
-            for (part, bytes) in &mut out.0 {
-                if *part == name {
-                    *bytes = replacement.clone();
-                    found = true;
-                }
-            }
-            assert!(found, "unknown test part {name}");
-            out
-        }
     }
 
     fn parts() -> Parts {
