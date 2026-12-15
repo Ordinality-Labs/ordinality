@@ -282,7 +282,7 @@ impl<T> BoundedStorageFs<T> {
         Ok(())
     }
 
-    fn check_file_path(&self, path: &StoragePath) -> Result<(), StorageFailure> {
+    pub(crate) fn check_file_path(&self, path: &StoragePath) -> Result<(), StorageFailure> {
         self.check_path(path)?;
         if path.is_root() {
             return Err(StorageFailure::InvalidPath);
