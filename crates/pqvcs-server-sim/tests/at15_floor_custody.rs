@@ -1,19 +1,88 @@
 // Feature: m4-server-core, Property AT-09/AT-15: independent floor custody,
 // exact-prefix replay, store-before-sign crash recovery and fork halt.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 
 use pqvcs_server_core::group_boundary::StorageRole;
 use pqvcs_server_core::rec_codec::{HashAlg, SignedHeader};
 use pqvcs_server_core::{
-    deny_entry_digest, verify_signed_floor_read, DenyEntry, DenyPackage, FloorChallenge,
-    FloorCustodian, FloorCustodyError, FloorOperatorPin, FloorQuorum, FloorReadResponse,
-    FloorRecovery, FloorRecoveryInput, FloorRecoveryOutcome, FloorStatement, Profile, ProfileSet,
-    Signed,
+    deny_entry_digest, verify_signed_floor_read, DenyEntry, DenyPackage, FenceToken,
+    FloorChallenge, FloorCustodian, FloorCustodyError, FloorOperatorPin, FloorQuorum,
+    FloorReadResponse, FloorRecovery, FloorRecoveryInput, FloorRecoveryOutcome, FloorStatement,
+    FloorStorageFs, Profile, ProfileSet, PublishMode, PublishReceipt, Signed, StorageFailure,
+    StorageFs, StoragePath,
 };
 use pqvcs_server_core::{FLOOR_CONTEXT, FLOOR_READ_CONTEXT};
 use pqvcs_server_sim::{SimFs, SimStorageFs};
+
+#[derive(Clone)]
+struct SharedStorage {
+    inner: Rc<RefCell<SimStorageFs>>,
+    read_limit: Option<usize>,
+}
+
+impl SharedStorage {
+    fn new() -> Self {
+        Self {
+            inner: Rc::new(RefCell::new(SimStorageFs::new())),
+            read_limit: None,
+        }
+    }
+
+    fn limited_reads(&self, limit: usize) -> Self {
+        Self {
+            inner: Rc::clone(&self.inner),
+            read_limit: Some(limit),
+        }
+    }
+}
+
+impl StorageFs for SharedStorage {
+    fn read_at(
+        &mut self,
+        path: &StoragePath,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> Result<usize, StorageFailure> {
+        let mut storage = self.inner.borrow_mut();
+        if let Some(limit) = self.read_limit {
+            let limit = buf.len().min(limit);
+            storage.read_at(path, offset, &mut buf[..limit])
+        } else {
+            storage.read_at(path, offset, buf)
+        }
+    }
+
+    fn create_exclusive(&mut self, path: &StoragePath, bytes: &[u8]) -> Result<(), StorageFailure> {
+        self.inner.borrow_mut().create_exclusive(path, bytes)
+    }
+
+    fn publish(
+        &mut self,
+        path: &StoragePath,
+        bytes: &[u8],
+        mode: PublishMode,
+    ) -> Result<PublishReceipt, StorageFailure> {
+        self.inner.borrow_mut().publish(path, bytes, mode)
+    }
+
+    fn sync_dir(&mut self, path: &StoragePath) -> Result<(), StorageFailure> {
+        self.inner.borrow_mut().sync_dir(path)
+    }
+}
+
+impl FloorStorageFs for SharedStorage {
+    fn object_metadata(&self, path: &StoragePath) -> Result<(u64, FenceToken), StorageFailure> {
+        self.inner
+            .borrow()
+            .metadata(path)
+            .ok_or(StorageFailure::NotFound)
+    }
+}
 
 fn hash64(seed: u64, bytes: &[u8]) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -164,15 +233,39 @@ fn signed_read(
         .expect("decode signed read")
 }
 
+fn read_nonce(byte: u8) -> [u8; 16] {
+    std::array::from_fn(|index| byte.wrapping_add(index as u8))
+}
+
 fn challenge(byte: u8) -> FloorChallenge {
     FloorChallenge {
-        nonce: [byte; 16],
+        nonce: read_nonce(byte),
         expires_ms: 1_000,
     }
 }
 
 fn op_id(number: u8) -> [u8; 16] {
     [number; 16]
+}
+
+fn hex16(bytes: &[u8; 16]) -> String {
+    let mut out = String::with_capacity(32);
+    for byte in bytes {
+        write!(out, "{byte:02x}").expect("write hex");
+    }
+    out
+}
+
+fn statement_path(operator: &[u8; 16], domain: &[u8; 16], fence: u64) -> StoragePath {
+    StoragePath::parse(
+        format!(
+            "floor-custody/{}/{}/statements/{fence:016x}",
+            hex16(operator),
+            hex16(domain)
+        )
+        .as_bytes(),
+    )
+    .expect("valid floor statement path")
 }
 
 #[test]
@@ -263,7 +356,7 @@ fn at09_positive_custodian_stores_exact_extension_before_signature_and_reopens()
     assert_eq!(reopened.current_fence(), Some(1));
     assert_eq!(reopened.chain(), entries.as_slice());
 
-    let nonce = [4; 16];
+    let nonce = read_nonce(4);
     let read = reopened.prepare_read(nonce).expect("fresh read payload");
     assert_eq!(read.floor.fence, 1);
     let read_signature = signature(&read.encode().expect("read bytes"));
@@ -407,7 +500,7 @@ fn at09_mutant_every_prepare_crash_point_reopens_or_completes_exact_prefix() {
 fn at15_positive_partial_quorum_replay_completes_greatest_exact_prefix() {
     let q = quorum();
     let entries = chain(3);
-    let nonce = [7; 16];
+    let nonce = read_nonce(7);
     let local = signed_statement(&statement(&operator(1), &q, &entries[2], false));
     let reads = vec![
         signed_read(&operator(1), &q, &entries[2], nonce),
@@ -466,7 +559,7 @@ fn at15_positive_partial_quorum_replay_completes_greatest_exact_prefix() {
 fn at15_positive_completed_quorum_opens_exact_tip_floor() {
     let q = quorum();
     let entries = chain(3);
-    let nonce = [8; 16];
+    let nonce = read_nonce(8);
     let local_statements = [operator(1), operator(2), operator(3)]
         .iter()
         .map(|pin| signed_statement(&statement(pin, &q, &entries[2], false)))
@@ -504,7 +597,7 @@ fn at15_positive_greater_partly_advanced_floor_wins_even_at_unchanged_hwm() {
     entries[1].old_count = entries[0].old_count;
     entries[1].old_end = entries[0].old_end;
     entries[1].old_root = entries[0].old_root.clone();
-    let nonce = [12; 16];
+    let nonce = read_nonce(12);
     let mut local_statements = [operator(1), operator(2), operator(3)]
         .iter()
         .map(|pin| signed_statement(&statement(pin, &q, &entries[0], false)))
@@ -542,7 +635,7 @@ fn at15_positive_greater_partly_advanced_floor_wins_even_at_unchanged_hwm() {
 fn at15_positive_fresh_reads_can_complete_previously_unsigned_exact_tip() {
     let q = quorum();
     let entries = chain(1);
-    let nonce = [14; 16];
+    let nonce = read_nonce(14);
     let reads = vec![
         signed_read(&operator(1), &q, &entries[0], nonce),
         signed_read(&operator(2), &q, &entries[0], nonce),
@@ -582,7 +675,7 @@ fn at15_positive_fresh_reads_can_complete_previously_unsigned_exact_tip() {
 fn at15_mutant_unavailable_read_quorum_closes_recovery() {
     let q = quorum();
     let entries = chain(1);
-    let nonce = [13; 16];
+    let nonce = read_nonce(13);
     let input = FloorRecoveryInput {
         challenge: challenge(13),
         now_ms: 10,
@@ -650,7 +743,7 @@ fn at15_mutant_conflicting_signed_same_generation_floor_is_fork_halt() {
 fn at15_mutant_all_lower_fresh_reads_do_not_confirm_extension_quorum() {
     let q = quorum();
     let entries = chain(2);
-    let nonce = [15; 16];
+    let nonce = read_nonce(15);
     let local_statements = [operator(1), operator(2), operator(3)]
         .iter()
         .map(|pin| signed_statement(&statement(pin, &q, &entries[1], false)))
@@ -681,7 +774,7 @@ fn at15_mutant_all_lower_fresh_reads_do_not_confirm_extension_quorum() {
 fn at15_mutant_missing_exact_entry_or_stale_read_closes_recovery() {
     let q = quorum();
     let entries = chain(2);
-    let nonce = [10; 16];
+    let nonce = read_nonce(10);
     let read_at_tip = signed_read(&operator(1), &q, &entries[1], nonce);
     let mut recovery = FloorRecovery::new(q.clone()).expect("planner");
     let missing = FloorRecoveryInput {
@@ -708,9 +801,9 @@ fn at15_mutant_missing_exact_entry_or_stale_read_closes_recovery() {
         challenge: challenge(11),
         now_ms: 1_000,
         reads: vec![
-            signed_read(&operator(1), &quorum(), &entries[0], [11; 16]),
-            signed_read(&operator(2), &quorum(), &entries[0], [11; 16]),
-            signed_read(&operator(3), &quorum(), &entries[0], [11; 16]),
+            signed_read(&operator(1), &quorum(), &entries[0], read_nonce(11)),
+            signed_read(&operator(2), &quorum(), &entries[0], read_nonce(11)),
+            signed_read(&operator(3), &quorum(), &entries[0], read_nonce(11)),
         ],
         local_statements: vec![],
         entries,
@@ -718,5 +811,281 @@ fn at15_mutant_missing_exact_entry_or_stale_read_closes_recovery() {
     assert!(
         recovery.recover(stale, &native_digest, &verify).is_err(),
         "a nonce is stale at its expiry, never silently fresh"
+    );
+}
+
+#[test]
+fn at09_mutant_partial_storage_reads_reopen_exact_durable_prefix() {
+    let q = quorum();
+    let entries = chain(1);
+    let storage = SharedStorage::new();
+    let mut custodian = FloorCustodian::open(
+        storage.clone(),
+        q.clone(),
+        op_id(1),
+        &native_digest,
+        &verify,
+    )
+    .expect("open empty shared custodian");
+    let prepared = custodian
+        .prepare_extension(entries[0].clone(), &native_digest)
+        .expect("prepare extension");
+    custodian
+        .complete_extension(
+            &prepared,
+            &signature(&prepared.statement.encode().expect("statement bytes")),
+            &native_digest,
+            &verify,
+        )
+        .expect("complete extension");
+
+    let reopened = FloorCustodian::open(
+        storage.limited_reads(1),
+        q,
+        op_id(1),
+        &native_digest,
+        &verify,
+    )
+    .expect("partial reads must not truncate durable objects");
+    assert_eq!(reopened.chain(), entries.as_slice());
+}
+
+#[test]
+fn at09_mutant_stale_cached_head_cannot_answer_fresh_read() {
+    let q = quorum();
+    let entries = chain(2);
+    let storage = SharedStorage::new();
+    let mut advancing = FloorCustodian::open(
+        storage.clone(),
+        q.clone(),
+        op_id(1),
+        &native_digest,
+        &verify,
+    )
+    .expect("open advancing custodian");
+    let first = advancing
+        .prepare_extension(entries[0].clone(), &native_digest)
+        .expect("prepare first");
+    advancing
+        .complete_extension(
+            &first,
+            &signature(&first.statement.encode().expect("statement bytes")),
+            &native_digest,
+            &verify,
+        )
+        .expect("complete first");
+    let stale = FloorCustodian::open(storage, q.clone(), op_id(1), &native_digest, &verify)
+        .expect("open second custodian before external advancement");
+    assert!(stale.prepare_read(read_nonce(30)).is_ok());
+
+    advancing
+        .prepare_extension(entries[1].clone(), &native_digest)
+        .expect("advance the shared head externally");
+    assert!(matches!(
+        stale.prepare_read(read_nonce(31)).unwrap_err(),
+        FloorCustodyError::ChainConflict { fence: 0 }
+    ));
+}
+
+#[test]
+fn at09_mutant_conflicting_completion_reports_actual_fork_operators() {
+    let q = quorum();
+    let entries = chain(1);
+    let mut storage = SharedStorage::new();
+    let mut custodian = FloorCustodian::open(
+        storage.clone(),
+        q.clone(),
+        op_id(1),
+        &native_digest,
+        &verify,
+    )
+    .expect("open custodian");
+    let prepared = custodian
+        .prepare_extension(entries[0].clone(), &native_digest)
+        .expect("prepare extension");
+    let conflict = statement(&operator(2), &q, &entries[0], false);
+    let conflict_signature = signature(&conflict.encode().expect("conflict bytes"));
+    storage
+        .create_exclusive(
+            &statement_path(&op_id(1), &q.domain, entries[0].fence),
+            &conflict
+                .encode_signed(&conflict_signature)
+                .expect("signed conflict"),
+        )
+        .expect("plant conflicting signed completion");
+
+    assert!(matches!(
+        custodian
+            .complete_extension(
+                &prepared,
+                &signature(&prepared.statement.encode().expect("statement bytes")),
+                &native_digest,
+                &verify,
+            )
+            .unwrap_err(),
+        FloorCustodyError::ForkHalt {
+            fence: 0,
+            first_operator,
+            second_operator,
+        } if first_operator == op_id(1) && second_operator == op_id(2)
+    ));
+}
+
+#[test]
+fn at15_mutant_typed_payload_must_match_signed_bytes() {
+    let q = quorum();
+    let entries = chain(1);
+    let nonce_value = read_nonce(20);
+    let mut tampered = signed_read(&operator(1), &q, &entries[0], nonce_value);
+    tampered.payload.nonce = read_nonce(21);
+    let input = FloorRecoveryInput {
+        challenge: challenge(20),
+        now_ms: 10,
+        reads: vec![
+            tampered,
+            signed_read(&operator(2), &q, &entries[0], nonce_value),
+            signed_read(&operator(3), &q, &entries[0], nonce_value),
+        ],
+        local_statements: vec![],
+        entries,
+    };
+    let mut recovery = FloorRecovery::new(q).expect("planner");
+    assert_eq!(
+        recovery
+            .recover(input, &native_digest, &verify)
+            .unwrap_err(),
+        FloorCustodyError::MalformedInput("signed payload bytes")
+    );
+}
+
+#[test]
+fn at15_mutant_unauthenticated_empty_poll_closes_recovery() {
+    let input = FloorRecoveryInput {
+        challenge: challenge(22),
+        now_ms: 10,
+        reads: vec![],
+        local_statements: vec![],
+        entries: vec![],
+    };
+    let mut recovery = FloorRecovery::new(quorum()).expect("planner");
+    assert_eq!(
+        recovery
+            .recover(input, &native_digest, &verify)
+            .unwrap_err(),
+        FloorCustodyError::QuorumUnavailable
+    );
+}
+
+#[test]
+fn at15_mutant_duplicate_reads_verify_and_compare_payloads() {
+    let q = quorum();
+    let entries = chain(1);
+    let nonce_value = read_nonce(23);
+    let valid = signed_read(&operator(1), &q, &entries[0], nonce_value);
+    let mut invalid_duplicate = valid.clone();
+    invalid_duplicate.signature.push(0);
+    let input = FloorRecoveryInput {
+        challenge: challenge(23),
+        now_ms: 10,
+        reads: vec![
+            valid.clone(),
+            invalid_duplicate,
+            signed_read(&operator(2), &q, &entries[0], nonce_value),
+            signed_read(&operator(3), &q, &entries[0], nonce_value),
+        ],
+        local_statements: vec![],
+        entries: entries.clone(),
+    };
+    let mut recovery = FloorRecovery::new(q.clone()).expect("planner");
+    assert_eq!(
+        recovery
+            .recover(input, &native_digest, &verify)
+            .unwrap_err(),
+        FloorCustodyError::InvalidSignature
+    );
+
+    let mut alternate = valid.clone();
+    alternate.signature = b"alternate-valid".to_vec();
+    let verify_alternate = |payload: &[u8], algorithm: &[u8], signature_bytes: &[u8]| {
+        signature_bytes == &b"alternate-valid"[..] || verify(payload, algorithm, signature_bytes)
+    };
+    let input = FloorRecoveryInput {
+        challenge: challenge(23),
+        now_ms: 10,
+        reads: vec![
+            valid.clone(),
+            alternate,
+            signed_read(&operator(2), &q, &entries[0], nonce_value),
+            signed_read(&operator(3), &q, &entries[0], nonce_value),
+        ],
+        local_statements: vec![],
+        entries: entries.clone(),
+    };
+    let mut recovery = FloorRecovery::new(q.clone()).expect("planner");
+    assert!(matches!(
+        recovery
+            .recover(input, &native_digest, &verify_alternate)
+            .expect("same response with another valid signature is one read"),
+        FloorRecoveryOutcome::Complete(_)
+    ));
+
+    let mut conflict_floor = statement(&operator(1), &q, &entries[0], true);
+    conflict_floor.old_count = conflict_floor.old_count.saturating_add(1);
+    let conflict_response = FloorReadResponse {
+        floor: conflict_floor,
+        nonce: nonce_value,
+    };
+    let conflict_signature = signature(&conflict_response.encode().expect("conflict read bytes"));
+    let conflicting = FloorReadResponse::decode_signed(
+        &conflict_response
+            .encode_signed(&conflict_signature)
+            .expect("signed conflict read"),
+    )
+    .expect("decode conflicting read");
+    let input = FloorRecoveryInput {
+        challenge: challenge(23),
+        now_ms: 10,
+        reads: vec![
+            valid,
+            conflicting,
+            signed_read(&operator(2), &q, &entries[0], nonce_value),
+            signed_read(&operator(3), &q, &entries[0], nonce_value),
+        ],
+        local_statements: vec![],
+        entries,
+    };
+    let mut recovery = FloorRecovery::new(q).expect("planner");
+    assert_eq!(
+        recovery
+            .recover(input, &native_digest, &verify)
+            .unwrap_err(),
+        FloorCustodyError::MalformedInput("duplicate floor read")
+    );
+}
+
+#[test]
+fn at15_mutant_same_operator_conflicting_evidence_is_not_fork() {
+    let q = quorum();
+    let entries = chain(1);
+    let nonce_value = read_nonce(24);
+    let mut conflict = statement(&operator(1), &q, &entries[0], false);
+    conflict.old_count = conflict.old_count.saturating_add(1);
+    let input = FloorRecoveryInput {
+        challenge: challenge(24),
+        now_ms: 10,
+        reads: vec![
+            signed_read(&operator(1), &q, &entries[0], nonce_value),
+            signed_read(&operator(2), &q, &entries[0], nonce_value),
+            signed_read(&operator(3), &q, &entries[0], nonce_value),
+        ],
+        local_statements: vec![signed_statement(&conflict)],
+        entries,
+    };
+    let mut recovery = FloorRecovery::new(q).expect("planner");
+    assert_eq!(
+        recovery
+            .recover(input, &native_digest, &verify)
+            .unwrap_err(),
+        FloorCustodyError::MalformedInput("same-operator floor conflict")
     );
 }

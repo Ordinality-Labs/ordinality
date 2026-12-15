@@ -409,6 +409,11 @@ fn validate_next_entry<D: NativeDigest + ?Sized>(
 ) -> Result<(), FloorCustodyError> {
     let expected = chain.len();
     let expected_fence = u64::try_from(expected).map_err(|_| FloorCustodyError::Internal)?;
+    if expected >= MAX_FLOOR_CHAIN_ENTRIES {
+        return Err(FloorCustodyError::IncompleteChain {
+            fence: expected_fence,
+        });
+    }
     if entry.fence != expected_fence || entry.domain != quorum.domain || !tuple_shape(entry, quorum)
     {
         return Err(FloorCustodyError::IncompleteChain {
@@ -445,10 +450,30 @@ fn previous_at(entries: &[DenyEntry], fence: u64) -> Option<&DenyEntry> {
         .and_then(|previous| entry_at(entries, previous))
 }
 
-fn verify_package_signature<V: FloorSignatureVerifier + ?Sized, T>(
-    signed: &Signed<T>,
-    verifier: &V,
-) -> Result<(), FloorCustodyError> {
+trait CanonicalPayload {
+    fn canonical_bytes(&self) -> Result<Vec<u8>, RecordError>;
+}
+
+impl CanonicalPayload for FloorStatement {
+    fn canonical_bytes(&self) -> Result<Vec<u8>, RecordError> {
+        self.encode()
+    }
+}
+
+impl CanonicalPayload for FloorReadResponse {
+    fn canonical_bytes(&self) -> Result<Vec<u8>, RecordError> {
+        self.encode()
+    }
+}
+
+fn verify_package_signature<V, T>(signed: &Signed<T>, verifier: &V) -> Result<(), FloorCustodyError>
+where
+    V: FloorSignatureVerifier + ?Sized,
+    T: CanonicalPayload,
+{
+    if signed.payload.canonical_bytes()? != signed.payload_bytes {
+        return Err(FloorCustodyError::MalformedInput("signed payload bytes"));
+    }
     if verifier.verify(&signed.payload_bytes, &signed.algorithm, &signed.signature) {
         Ok(())
     } else {
@@ -685,11 +710,53 @@ fn read_object<S: StorageFs>(
         offset = offset
             .checked_add(u64::try_from(read).map_err(|_| FloorCustodyError::Internal)?)
             .ok_or(FloorCustodyError::MalformedInput("stored object offset"))?;
-        if read < chunk.len() {
-            break;
-        }
     }
     Ok(out)
+}
+
+fn object_metadata_if_exists<S: FloorStorageFs>(
+    storage: &S,
+    path: &StoragePath,
+) -> Result<Option<(u64, FenceToken)>, FloorCustodyError> {
+    match storage.object_metadata(path) {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(StorageFailure::NotFound) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn read_object_if_exists<S: StorageFs>(
+    storage: &mut S,
+    path: &StoragePath,
+    maximum: usize,
+) -> Result<Option<Vec<u8>>, FloorCustodyError> {
+    match read_object(storage, path, maximum) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(FloorCustodyError::Storage(StorageFailure::NotFound)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn read_object_versioned<S: FloorStorageFs>(
+    storage: &mut S,
+    path: &StoragePath,
+    maximum: usize,
+) -> Result<Option<(Vec<u8>, u64, FenceToken)>, FloorCustodyError> {
+    for _ in 0..8 {
+        let before = object_metadata_if_exists(storage, path)?;
+        let bytes = read_object_if_exists(storage, path, maximum)?;
+        let after = object_metadata_if_exists(storage, path)?;
+        match (before, bytes, after) {
+            (None, None, None) => return Ok(None),
+            (Some((generation, fence)), Some(bytes), Some((after_generation, after_fence)))
+                if generation == after_generation && fence == after_fence =>
+            {
+                return Ok(Some((bytes, generation, fence)));
+            }
+            _ => {}
+        }
+    }
+    Err(StorageFailure::Busy.into())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -766,14 +833,10 @@ impl<S: FloorStorageFs> FloorCustodian<S> {
             ))?;
         let (base, entries_dir, statements_dir) = paths(&operator, &quorum.domain);
         let head_path = custody_path(&[base.clone(), "head.bin".to_owned()])?;
-        let head_bytes = match read_object(&mut storage, &head_path, MAX_HEAD_BYTES) {
-            Ok(bytes) => Some(bytes),
-            Err(FloorCustodyError::Storage(StorageFailure::NotFound)) => None,
-            Err(error) => return Err(error),
-        };
+        let versioned_head = read_object_versioned(&mut storage, &head_path, MAX_HEAD_BYTES)?;
         let mut chain = Vec::new();
         let mut head = None;
-        if let Some(bytes) = head_bytes {
+        if let Some((bytes, generation, fence_token)) = versioned_head {
             let decoded = FloorHead::decode(&bytes)?;
             if decoded.operator != operator || decoded.domain != quorum.domain {
                 return Err(FloorCustodyError::MalformedInput("custodian head scope"));
@@ -828,7 +891,6 @@ impl<S: FloorStorageFs> FloorCustodian<S> {
                     Err(error) => return Err(error),
                 }
             }
-            let (generation, fence_token) = storage.object_metadata(&head_path)?;
             head = Some(HeadState {
                 head: decoded,
                 generation,
@@ -931,11 +993,12 @@ impl<S: FloorStorageFs> FloorCustodian<S> {
             Err(StorageFailure::AlreadyExists)
             | Err(StorageFailure::GenerationMismatch { .. })
             | Err(StorageFailure::FenceMismatch { .. }) => {
-                let stored = read_object(&mut self.storage, &head_path, MAX_HEAD_BYTES)?;
+                let (stored, generation, fence) =
+                    read_object_versioned(&mut self.storage, &head_path, MAX_HEAD_BYTES)?
+                        .ok_or(FloorCustodyError::Storage(StorageFailure::NotFound))?;
                 if stored != head_bytes {
                     return Err(FloorCustodyError::ChainConflict { fence: entry.fence });
                 }
-                let (generation, fence) = self.storage.object_metadata(&head_path)?;
                 PublishReceipt { generation, fence }
             }
             Err(error) => return Err(error.into()),
@@ -1041,11 +1104,11 @@ impl<S: FloorStorageFs> FloorCustodian<S> {
                 let existing = FloorStatement::decode_signed(&stored)?;
                 verify_signed_floor(&existing, &self.chain, &self.quorum, digester, verifier)?;
                 if existing.payload != signed.payload {
-                    return Err(FloorCustodyError::ForkHalt {
-                        fence: prepared.entry.fence,
-                        first_operator: self.pin.operator,
-                        second_operator: self.pin.operator,
-                    });
+                    return Err(conflicting_floor_error(
+                        prepared.entry.fence,
+                        existing.payload.operator,
+                        signed.payload.operator,
+                    ));
                 }
                 existing
             }
@@ -1065,6 +1128,14 @@ impl<S: FloorStorageFs> FloorCustodian<S> {
             .head
             .as_ref()
             .ok_or(FloorCustodyError::IncompleteChain { fence: 0 })?;
+        let (base, _, _) = paths(&self.pin.operator, &self.quorum.domain);
+        let head_path = custody_path(&[base, "head.bin".to_owned()])?;
+        let (generation, fence) = self.storage.object_metadata(&head_path)?;
+        if generation != head.generation || fence != head.fence {
+            return Err(FloorCustodyError::ChainConflict {
+                fence: head.head.fence,
+            });
+        }
         let entry =
             entry_at(&self.chain, head.head.fence).ok_or(FloorCustodyError::MissingEntry {
                 fence: head.head.fence,
@@ -1135,12 +1206,30 @@ pub struct FloorCompletionPlan {
 /// Result of recovery replay.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FloorRecoveryOutcome {
-    /// No floor has ever been installed.
-    NoFloor,
     /// Service may reopen at this floor.
     Open(RecoveredFloor),
     /// The greatest partly advanced prefix must be completed before service.
     Complete(FloorCompletionPlan),
+}
+
+fn conflicting_floor_error(
+    fence: u64,
+    first_operator: [u8; 16],
+    second_operator: [u8; 16],
+) -> FloorCustodyError {
+    if first_operator == second_operator {
+        return FloorCustodyError::MalformedInput("same-operator floor conflict");
+    }
+    let mut first = first_operator;
+    let mut second = second_operator;
+    if second < first {
+        std::mem::swap(&mut first, &mut second);
+    }
+    FloorCustodyError::ForkHalt {
+        fence,
+        first_operator: first,
+        second_operator: second,
+    }
 }
 
 type ForkKey = (Vec<u8>, u64, u64, Vec<u8>, [u8; 16]);
@@ -1196,16 +1285,11 @@ impl FloorRecovery {
                         || *prior_end != key.2
                         || *prior_root != key.3 =>
                 {
-                    let mut first = *prior_operator;
-                    let mut second = item.operator;
-                    if second < first {
-                        std::mem::swap(&mut first, &mut second);
-                    }
-                    return Err(FloorCustodyError::ForkHalt {
-                        fence: item.statement.fence,
-                        first_operator: first,
-                        second_operator: second,
-                    });
+                    return Err(conflicting_floor_error(
+                        item.statement.fence,
+                        *prior_operator,
+                        item.operator,
+                    ));
                 }
                 Some(_) => {}
             }
@@ -1232,35 +1316,13 @@ impl FloorRecovery {
             return Err(FloorCustodyError::NonceReuse);
         }
         if input.entries.is_empty() {
-            if input.reads.is_empty() && input.local_statements.is_empty() {
-                return Ok(FloorRecoveryOutcome::NoFloor);
-            }
-            return Err(FloorCustodyError::MissingEntry { fence: 0 });
+            return Err(FloorCustodyError::QuorumUnavailable);
         }
         validate_exact_prefix(&input.entries, &self.quorum, digester)?;
 
         let mut reads: BTreeMap<[u8; 16], Signed<FloorReadResponse>> = BTreeMap::new();
         for read in &input.reads {
             let operator = read.payload.floor.operator;
-            if let Some(prior) = reads.get(&operator) {
-                if prior == read {
-                    continue;
-                }
-                if prior.payload.floor.fence == read.payload.floor.fence {
-                    let mut first = prior.payload.floor.operator;
-                    let mut second = read.payload.floor.operator;
-                    if second < first {
-                        std::mem::swap(&mut first, &mut second);
-                    }
-                    return Err(FloorCustodyError::ForkHalt {
-                        fence: read.payload.floor.fence,
-                        first_operator: first,
-                        second_operator: second,
-                    });
-                }
-                return Err(FloorCustodyError::MalformedInput("duplicate floor read"));
-            }
-            reads.insert(operator, read.clone());
             let pin = pin_for_statement(&self.quorum, &read.payload.floor.operator)?;
             if read.algorithm != read.payload.floor.header.algorithm {
                 return Err(FloorCustodyError::MalformedInput("signature algorithm"));
@@ -1271,6 +1333,13 @@ impl FloorRecovery {
                 FLOOR_READ_CONTEXT.len(),
             )?;
             verify_package_signature(read, verifier)?;
+            if let Some(prior) = reads.get(&operator) {
+                if prior.payload == read.payload {
+                    continue;
+                }
+                return Err(FloorCustodyError::MalformedInput("duplicate floor read"));
+            }
+            reads.insert(operator, read.clone());
         }
         for statement in &input.local_statements {
             let pin = pin_for_statement(&self.quorum, &statement.payload.operator)?;
@@ -1424,16 +1493,11 @@ impl FloorRecovery {
                 && item.statement.old_root == tip.old_root;
             if !exact {
                 if let Some(first_operator) = plan.signed_operators.iter().next().copied() {
-                    let mut first = first_operator;
-                    let mut second = item.operator;
-                    if second < first {
-                        std::mem::swap(&mut first, &mut second);
-                    }
-                    return Err(FloorCustodyError::ForkHalt {
-                        fence: plan.fence,
-                        first_operator: first,
-                        second_operator: second,
-                    });
+                    return Err(conflicting_floor_error(
+                        plan.fence,
+                        first_operator,
+                        item.operator,
+                    ));
                 }
                 return Err(FloorCustodyError::IncompleteChain { fence: plan.fence });
             }
