@@ -86,6 +86,7 @@ pub mod policy;
 pub mod policy_receipt;
 pub mod projected_carrier;
 pub mod proof_preimage;
+pub mod quarantine_triggers;
 pub mod rec_codec;
 pub mod recovery_authorization;
 pub mod recovery_claim;
@@ -203,6 +204,11 @@ pub use native_role_paths::{
     NativeProofKind, NativeProofRole, NativeRolePins, RolePathError, RolePathErrorKind,
     RolePathInput, SubjectPathFacts, TrustedNativeHead, VerifiedNativeHead,
     VerifiedNativeRolePaths, HEAD_SECTION, MAX_PROOF_NODES, PROOF_SECTION,
+};
+pub use quarantine_triggers::{
+    evaluate_quarantine_triggers, DetectorEvidence, DetectorReport, InlineBypassKind,
+    QuarantineError, QuarantineInput, QuarantineReport, ScanReport, ScanStatus, TriggerError,
+    TriggerErrorKind,
 };
 pub use request_index::{
     RequestIndex, RequestIndexLimits, RequestIndexOutcome, RequestIntent, RequestScope,
