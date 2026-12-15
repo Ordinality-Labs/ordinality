@@ -85,6 +85,7 @@ pub mod policy_receipt;
 pub mod projected_carrier;
 pub mod proof_preimage;
 pub mod rec_codec;
+pub mod recovery_authorization;
 pub mod recovery_claim;
 pub mod redacted;
 pub mod redaction;
