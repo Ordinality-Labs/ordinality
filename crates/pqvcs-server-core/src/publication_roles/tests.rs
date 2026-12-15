@@ -17,13 +17,12 @@ fn sha384(bytes: &[u8]) -> Vec<u8> {
     digest::digest(&digest::SHA384, bytes).as_ref().to_vec()
 }
 
-fn test_capsule_binding() -> crate::rec_codec::TypedId {
-    crate::rec_codec::TypedId {
+fn unbound_capsule_binding() -> TypedId {
+    TypedId {
         alg: HashAlg::Sha384,
-        digest: sha384(b"test capsule binding"),
+        digest: vec![0; 48],
     }
 }
-
 #[derive(Debug)]
 struct Native;
 impl NativeHasher for Native {
@@ -685,7 +684,7 @@ fn verified_native(
 ) -> VerifiedNativeRolePaths {
     let base = if warm { 2 } else { 0 };
     VerifiedNativeRolePaths {
-        capsule_binding: test_capsule_binding(),
+        capsule_binding: unbound_capsule_binding(),
         journal_anchor: native_head(
             fixture,
             profiles,
@@ -722,7 +721,7 @@ fn verified_native(
 
 fn verified_notes(fixture: &Fixture) -> VerifiedNoteTime {
     VerifiedNoteTime {
-        capsule_binding: test_capsule_binding(),
+        capsule_binding: unbound_capsule_binding(),
         roster: roster(fixture),
         covering_note: verified_note(
             crate::note_time::PublicationNoteRole::Covering,
@@ -790,7 +789,7 @@ fn prefix_native(fixture: &Fixture, profiles: &ProfileSet) -> VerifiedNativeRole
         1,
     );
     VerifiedNativeRolePaths {
-        capsule_binding: test_capsule_binding(),
+        capsule_binding: unbound_capsule_binding(),
         journal_anchor: anchor.clone(),
         journal_cover: cover.clone(),
         target_anchor: anchor,
@@ -1002,7 +1001,7 @@ fn at18_warm_boundary_dependent_pairs_with_exact_prior_identity_anchor() {
     let profiles = ProfileSet::singleton(Profile::Strict);
     let (pin, logs, notes) = input_parts(&fixture);
     let native = VerifiedNativeRolePaths {
-        capsule_binding: test_capsule_binding(),
+        capsule_binding: unbound_capsule_binding(),
         journal_anchor: native_head(
             &fixture,
             &profiles,
@@ -1090,7 +1089,7 @@ fn at18_warm_extension_rejects_regressed_previously_published_log() {
     let profiles = ProfileSet::singleton(Profile::Strict);
     let (pin, logs, notes) = input_parts(&fixture);
     let native = VerifiedNativeRolePaths {
-        capsule_binding: test_capsule_binding(),
+        capsule_binding: unbound_capsule_binding(),
         journal_anchor: native_head(
             &fixture,
             &profiles,
