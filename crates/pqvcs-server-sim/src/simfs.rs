@@ -23,6 +23,7 @@
 //! considered. Generation and fence compare-and-publish rules are identical to
 //! [`crate::storage::SimStorageFs`].
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
@@ -191,6 +192,7 @@ pub struct SimFs {
     faults: BTreeMap<SimStorageOperation, StorageFailure>,
     faults_after: BTreeMap<SimStorageOperation, (u64, StorageFailure)>,
     counts: SimStorageCounts,
+    metadata_reads: Cell<u64>,
     operation_ordinal: u64,
     crash_mode: CrashMode,
     crash_plan: Option<CrashPlan>,
@@ -277,6 +279,11 @@ impl SimFs {
     /// Counts calls that crossed the simulator boundary after injected pre-faults.
     pub fn counts(&self) -> SimStorageCounts {
         self.counts
+    }
+
+    /// Number of floor metadata reads, including reads that return `NotFound`.
+    pub fn metadata_reads(&self) -> u64 {
+        self.metadata_reads.get()
     }
 
     /// Total calls to the four `StorageFs` operations, including calls that
@@ -485,6 +492,7 @@ impl SimFs {
             faults: self.faults.clone(),
             faults_after: self.faults_after.clone(),
             counts: self.counts,
+            metadata_reads: Cell::new(self.metadata_reads.get()),
             operation_ordinal: self.operation_ordinal,
             crash_mode: self.crash_mode,
             crash_plan: None,
@@ -761,6 +769,8 @@ impl StorageFs for SimFs {
 
 impl FloorStorageFs for SimFs {
     fn object_metadata(&self, path: &StoragePath) -> Result<(u64, FenceToken), StorageFailure> {
+        self.metadata_reads
+            .set(self.metadata_reads.get().saturating_add(1));
         self.volatile_metadata(path).ok_or(StorageFailure::NotFound)
     }
 }

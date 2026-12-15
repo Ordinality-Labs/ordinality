@@ -42,7 +42,7 @@ fn package_with_remaining(
 }
 
 fn ledger(successor_reserve: u32) -> RootOperationRecovery<SimFs> {
-    RootOperationRecovery::open(
+    RootOperationRecovery::open_unqualified_for_simulation(
         SimFs::new(),
         root(),
         RootKeyType::HssL1,
@@ -111,7 +111,7 @@ fn at07_restart_exact_retry_reads_durable_result() {
         .expect("complete");
     let storage = ledger.into_storage();
 
-    let mut reopened = RootOperationRecovery::open(
+    let mut reopened = RootOperationRecovery::open_unqualified_for_simulation(
         storage,
         root(),
         RootKeyType::HssL1,
@@ -264,7 +264,7 @@ fn at07_crash_after_result_before_head_recovers_exact_result() {
     );
 
     let storage = ledger.into_storage();
-    let mut reopened = RootOperationRecovery::open(
+    let mut reopened = RootOperationRecovery::open_unqualified_for_simulation(
         storage,
         root(),
         RootKeyType::HssL1,
@@ -335,7 +335,7 @@ fn at07_unlimited_result_round_trips_on_retry_and_recovery() {
 
     let mut storage = ledger.into_storage();
     storage.crash();
-    let mut reopened = RootOperationRecovery::open(
+    let mut reopened = RootOperationRecovery::open_unqualified_for_simulation(
         storage,
         root(),
         RootKeyType::HssL1,
@@ -377,7 +377,7 @@ fn at07_intent_is_resynced_before_dispatch_and_survives_crash() {
 
     let mut storage = ledger.into_storage();
     storage.crash();
-    let mut reopened = RootOperationRecovery::open(
+    let mut reopened = RootOperationRecovery::open_unqualified_for_simulation(
         storage,
         root(),
         RootKeyType::HssL1,
@@ -414,7 +414,7 @@ fn at07_result_is_synced_during_recovery_before_head_promotion() {
 
     let mut storage = ledger.into_storage();
     storage.crash();
-    let mut reopened = RootOperationRecovery::open(
+    let mut reopened = RootOperationRecovery::open_unqualified_for_simulation(
         storage,
         root(),
         RootKeyType::HssL1,
@@ -490,7 +490,7 @@ fn at07_crashed_orphaned_intent_allows_a_fresh_reservation() {
     let mut storage = ledger.into_storage();
     storage.crash();
 
-    let mut reopened = RootOperationRecovery::open(
+    let mut reopened = RootOperationRecovery::open_unqualified_for_simulation(
         storage,
         root(),
         RootKeyType::HssL1,

@@ -157,6 +157,7 @@ pub mod storage;
 pub mod strict_cert_fixtures;
 pub mod strict_heads;
 pub mod strict_hss_l1;
+pub mod strict_readiness;
 pub mod strict_witness;
 pub mod suffix_preimages;
 pub mod tier2_replay;
@@ -476,6 +477,13 @@ pub use strict_hss_l1::{
     HssL1Signature, StrictHssL1Verifier, HSS_L1_LEAVES, HSS_L1_LEVELS, HSS_L1_LMOTS_TYPE_OFFSET,
     HSS_L1_NSPK, HSS_L1_PUBLIC_KEY_LEN, HSS_L1_PUBLIC_KEY_LMS_TYPE_OFFSET, HSS_L1_SIGNATURE_LEN,
     HSS_L1_SIGNATURE_LMS_TYPE_OFFSET, LMOTS_SHA256_N32_W8_TYPE, LMS_SHA256_M32_H15_TYPE,
+};
+pub use strict_readiness::{
+    admit_strict_production_signing, open_strict_root_operation_recovery,
+    verify_strict_public_chain, StrictHsmMechanism, StrictProductionEvidence,
+    StrictProductionPermit, StrictProductionQualification, StrictProductionQualificationVerifier,
+    StrictQualificationApproval, StrictReadinessError, StrictSigningPath,
+    VerifiedStrictPublicChain,
 };
 pub use suffix_preimages::{
     verify_history, AuthorizationContext, HistoryAuthorization, HistoryError, HistoryErrorKind,
