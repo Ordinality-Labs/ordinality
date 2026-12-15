@@ -40,6 +40,10 @@ impl SharedStorage {
 }
 
 impl StorageFs for SharedStorage {
+    fn stat(&mut self, path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
+        self.inner.borrow_mut().stat(path)
+    }
+
     fn read_at(
         &mut self,
         path: &StoragePath,

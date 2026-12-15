@@ -122,6 +122,7 @@ pub mod reserved_work;
 pub mod review_admission;
 pub mod review_verdict;
 pub mod root_activation_replay;
+pub mod root_operation_recovery;
 pub mod root_transition;
 pub mod rootdigest_v2;
 pub mod rule_manifest;
