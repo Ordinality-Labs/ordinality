@@ -146,6 +146,7 @@ fn at06_witnessed_exact_transition_switches_the_whole_bound_cohort() {
         &evidence(&parent, &header, &header, &votes, &payload, event.seq),
         &Sha384,
         &AcceptRoots,
+        &mut crate::certificate_lifecycle::RootQLedger::default(),
     )
     .unwrap();
     assert_eq!(result.repositories.len(), 2);
@@ -170,7 +171,8 @@ fn at07_rejects_wrong_witness_threshold_and_mixed_cohort_without_partial_switch(
             &event,
             &evidence(&parent, &bad_witness, &header, &votes, &payload, event.seq),
             &Sha384,
-            &AcceptRoots
+            &AcceptRoots,
+            &mut crate::certificate_lifecycle::RootQLedger::default()
         ),
         Err(RootActivationError::WitnessMismatch)
     );
@@ -181,7 +183,8 @@ fn at07_rejects_wrong_witness_threshold_and_mixed_cohort_without_partial_switch(
             &event,
             &evidence(&parent, &header, &header, &one_vote, &payload, event.seq),
             &Sha384,
-            &AcceptRoots
+            &AcceptRoots,
+            &mut crate::certificate_lifecycle::RootQLedger::default()
         ),
         Err(RootActivationError::MissingPriorThreshold)
     );
@@ -193,7 +196,8 @@ fn at07_rejects_wrong_witness_threshold_and_mixed_cohort_without_partial_switch(
             &event,
             &evidence(&parent, &header, &header, &votes, &payload, event.seq),
             &Sha384,
-            &AcceptRoots
+            &AcceptRoots,
+            &mut crate::certificate_lifecycle::RootQLedger::default()
         ),
         Err(RootActivationError::CohortMismatch)
     );
@@ -212,7 +216,8 @@ fn at07_missing_predecessor_halts_without_emergency_bypass() {
             &event,
             &evidence(&parent, &header, &header, &votes, &payload, event.seq),
             &Sha384,
-            &AcceptRoots
+            &AcceptRoots,
+            &mut crate::certificate_lifecycle::RootQLedger::default()
         ),
         Err(RootActivationError::MissingPredecessor)
     );
@@ -223,7 +228,8 @@ fn at07_missing_predecessor_halts_without_emergency_bypass() {
             &event,
             &evidence(&parent, &header, &header, &votes, &payload, event.seq),
             &Sha384,
-            &AcceptRoots
+            &AcceptRoots,
+            &mut crate::certificate_lifecycle::RootQLedger::default()
         ),
         Err(RootActivationError::Halted)
     );
@@ -239,7 +245,14 @@ fn at07_rejects_wrong_event_scope_transition_id_and_signature_commitment() {
     let mut wrong_scope = event.clone();
     wrong_scope.domain[0] ^= 1;
     assert_eq!(
-        replay_root_activation(&mut state, &wrong_scope, &ev, &Sha384, &AcceptRoots),
+        replay_root_activation(
+            &mut state,
+            &wrong_scope,
+            &ev,
+            &Sha384,
+            &AcceptRoots,
+            &mut crate::certificate_lifecycle::RootQLedger::default(),
+        ),
         Err(RootActivationError::EventScope)
     );
 
@@ -247,7 +260,14 @@ fn at07_rejects_wrong_event_scope_transition_id_and_signature_commitment() {
         body.next_epoch += 1;
     }
     assert_eq!(
-        replay_root_activation(&mut state, &event, &ev, &Sha384, &AcceptRoots),
+        replay_root_activation(
+            &mut state,
+            &event,
+            &ev,
+            &Sha384,
+            &AcceptRoots,
+            &mut crate::certificate_lifecycle::RootQLedger::default(),
+        ),
         Err(RootActivationError::TransitionMismatch)
     );
 
@@ -258,7 +278,14 @@ fn at07_rejects_wrong_event_scope_transition_id_and_signature_commitment() {
     let votes = approvals(event.seq);
     let ev = evidence(&parent, &header, &header, &votes, &payload, event.seq);
     assert_eq!(
-        replay_root_activation(&mut state, &event, &ev, &Sha384, &AcceptRoots),
+        replay_root_activation(
+            &mut state,
+            &event,
+            &ev,
+            &Sha384,
+            &AcceptRoots,
+            &mut crate::certificate_lifecycle::RootQLedger::default(),
+        ),
         Err(RootActivationError::NewRootIdMismatch)
     );
 
@@ -269,7 +296,14 @@ fn at07_rejects_wrong_event_scope_transition_id_and_signature_commitment() {
     let votes = approvals(event.seq);
     let ev = evidence(&parent, &header, &header, &votes, &payload, event.seq);
     assert_eq!(
-        replay_root_activation(&mut state, &event, &ev, &Sha384, &AcceptRoots),
+        replay_root_activation(
+            &mut state,
+            &event,
+            &ev,
+            &Sha384,
+            &AcceptRoots,
+            &mut crate::certificate_lifecycle::RootQLedger::default(),
+        ),
         Err(RootActivationError::RootSignaturesInvalid)
     );
 }

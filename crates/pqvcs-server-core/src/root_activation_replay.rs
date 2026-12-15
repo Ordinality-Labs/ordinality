@@ -75,6 +75,10 @@ pub struct RootActivationState {
 /// Complete atomic cohort switch produced by a verified activation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RootActivation {
+    /// Authority domain named by the verified event.
+    pub domain: [u8; 16],
+    /// Authority journal named by the verified event.
+    pub journal: [u8; 16],
     /// Event sequence that activated the new root.
     pub event_seq: u64,
     /// Previous root.
@@ -118,6 +122,8 @@ pub enum RootActivationError {
     MissingPriorThreshold,
     /// At least one bound repository does not belong to the predecessor cohort.
     CohortMismatch,
+    /// A root package reused an HSS leaf already assigned to another digest.
+    RootQConflict,
 }
 
 impl RootActivationError {
@@ -133,6 +139,7 @@ impl RootActivationError {
             Self::RootSignaturesInvalid => "ERR_ROOT_ACTIVATION_SIGNATURES_INVALID",
             Self::MissingPriorThreshold => "ERR_ROOT_ACTIVATION_PRIOR_THRESHOLD",
             Self::CohortMismatch => "ERR_ROOT_ACTIVATION_COHORT_MISMATCH",
+            Self::RootQConflict => "ERR_ROOT_ACTIVATION_Q_CONFLICT",
         }
     }
 }
@@ -177,6 +184,7 @@ pub fn replay_root_activation(
     evidence: &RootActivationEvidence<'_>,
     hasher: &dyn AuthDigest,
     signatures: &dyn RootSigCheck,
+    ledger: &mut crate::certificate_lifecycle::RootQLedger,
 ) -> Result<RootActivation, RootActivationError> {
     if state.halted {
         return Err(RootActivationError::Halted);
@@ -260,6 +268,24 @@ pub fn replay_root_activation(
     if witnessed != *event {
         return Err(RootActivationError::WitnessMismatch);
     }
+    if state.profile == Profile::Strict {
+        let old_q = package_q(&body.old_root_package.index)?;
+        let new_q = package_q(&body.new_root_package.index)?;
+        let digest48 = hasher.sha384(&digest);
+        let old_package = root_transition::root_package_bytes(&body.old_root_package)
+            .map_err(|_| RootActivationError::RootSignaturesInvalid)?;
+        let new_package = root_transition::root_package_bytes(&body.new_root_package)
+            .map_err(|_| RootActivationError::RootSignaturesInvalid)?;
+        for (root, q, package) in [
+            (body.old_root, old_q, old_package.as_slice()),
+            (body.new_root, new_q, new_package.as_slice()),
+        ] {
+            if ledger.record_use(root, q, digest48, package).is_err() {
+                state.halted = true;
+                return Err(RootActivationError::RootQConflict);
+            }
+        }
+    }
     if state
         .bound_repositories
         .values()
@@ -273,6 +299,8 @@ pub fn replay_root_activation(
         .map(|repo| (*repo, body.new_root))
         .collect();
     Ok(RootActivation {
+        domain: event.domain,
+        journal: body.journal,
         event_seq: event.seq,
         old_root: current_root,
         new_root: body.new_root,
@@ -284,6 +312,13 @@ pub fn replay_root_activation(
         epoch: body.next_epoch,
         repositories,
     })
+}
+
+fn package_q(index: &[u8]) -> Result<u32, RootActivationError> {
+    let bytes: [u8; 4] = index
+        .try_into()
+        .map_err(|_| RootActivationError::RootSignaturesInvalid)?;
+    Ok(u32::from_be_bytes(bytes))
 }
 
 fn valid_id(id: (&[u8], &[u8])) -> bool {
