@@ -599,6 +599,17 @@ fn at02_cold_suffix_and_preimages_verify_in_occurrence_order() {
     assert_eq!(verified.census.projected_entries.len(), 2);
     assert_eq!(verified.census.closures.len(), 2);
     assert_eq!(verified.final_policies.get(&None), Some(&fixture.policy));
+    assert_eq!(verified.warm_start, None);
+    assert_eq!(verified.end_start.first_seq, 3);
+    assert_eq!(verified.end_start.bindings, BTreeMap::new());
+    assert_eq!(
+        verified
+            .end_start
+            .policies
+            .first()
+            .map(|policy| &policy.payload),
+        Some(&fixture.policy)
+    );
     let seen = oracle.seen.borrow();
     assert_eq!(seen.len(), 2);
     assert!(seen.iter().all(|(seq, signer, policy, epoch)| {
@@ -854,7 +865,17 @@ fn at14_warm_replay_requires_exact_old_policy_at_position() {
         ..Oracle::default()
     };
     let warm = warm_start(fixture.policy.clone());
-    verify_history(&capsule, &input(&warm, &oracle, &ProfileSet::all())).expect("warm replay");
+    let verified =
+        verify_history(&capsule, &input(&warm, &oracle, &ProfileSet::all())).expect("warm replay");
+    let ReplayStart::Warm(expected_start) = &warm else {
+        unreachable!()
+    };
+    assert_eq!(verified.warm_start.as_ref(), Some(expected_start));
+    assert_eq!(verified.end_start.first_seq, 3);
+    assert_ne!(
+        verified.end_start.prior_header_digest,
+        expected_start.prior_header_digest
+    );
     oracle.identity_envelopes.borrow_mut().clear();
     let warm = warm_start(policy_bytes(0x21));
     let error = verify_history(&capsule, &input(&warm, &oracle, &ProfileSet::all()))
