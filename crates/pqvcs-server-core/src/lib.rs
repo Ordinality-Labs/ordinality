@@ -103,6 +103,7 @@ pub mod reserved;
 pub mod reserved_checkpoint;
 pub mod reserved_hash;
 pub mod reserved_work;
+pub mod review_admission;
 pub mod review_verdict;
 pub mod root_activation_replay;
 pub mod root_transition;
@@ -231,6 +232,11 @@ pub use request_index::{
 pub use reserved::{
     capsule_kind, refuse_reserved, CapsuleKind, ReservedFamily, ReservedRefusal,
     ReservedRefusalKind,
+};
+pub use review_admission::{
+    ReviewAdmission, ReviewAdmissionError, ReviewAdmissionInput, ReviewAdmissionOutcome,
+    ReviewCarryRelation, ReviewEffect, ReviewEvaluation, ReviewEvaluationInput,
+    ReviewEvaluationStatus, ReviewJournalEntry, VerifiedReview,
 };
 pub use run_delegation_guard::{
     guard_closed_agent_land, path_pattern_matches, valid_guard_path, DeviceKeyFacts, GuardFailure,

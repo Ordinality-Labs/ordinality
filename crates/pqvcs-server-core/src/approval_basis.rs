@@ -363,6 +363,21 @@ fn evidence_parts(item: &AssuranceEvidence) -> (u8, &TypedId, &EvidenceBinding) 
 pub fn evaluate_approval_basis(
     input: ApprovalBasisInput<'_>,
 ) -> Result<ApprovalBasisReport, ApprovalBasisError> {
+    evaluate_approval_basis_impl(input, false)
+}
+
+// The journal review reducer has already verified each source-to-target relation.
+// Evidence still binds to the original signed subject of each retained decision.
+pub(crate) fn evaluate_carried_review_basis(
+    input: ApprovalBasisInput<'_>,
+) -> Result<ApprovalBasisReport, ApprovalBasisError> {
+    evaluate_approval_basis_impl(input, true)
+}
+
+fn evaluate_approval_basis_impl(
+    input: ApprovalBasisInput<'_>,
+    allow_carried_review: bool,
+) -> Result<ApprovalBasisReport, ApprovalBasisError> {
     if input.threshold == 0 || !valid_id(input.subject_id) {
         return Err(ApprovalBasisError::new(
             ApprovalBasisErrorKind::InvalidInput,
@@ -376,7 +391,7 @@ pub fn evaluate_approval_basis(
     for (index, decision) in input.decisions.iter().enumerate() {
         if !valid_id(&decision.decision_id)
             || !valid_id(&decision.subject_id)
-            || decision.subject_id != *input.subject_id
+            || (!allow_carried_review && decision.subject_id != *input.subject_id)
         {
             return Err(ApprovalBasisError::new(
                 ApprovalBasisErrorKind::DecisionBindingMismatch,
@@ -391,6 +406,7 @@ pub fn evaluate_approval_basis(
                 if prior.account != decision.account
                     || prior.key != decision.key
                     || prior.key_role != decision.key_role
+                    || prior.subject_id != decision.subject_id
                 {
                     return Err(ApprovalBasisError::new(
                         ApprovalBasisErrorKind::DecisionBindingMismatch,
@@ -461,9 +477,8 @@ pub fn evaluate_approval_basis(
                 index,
             ));
         };
-        let bound = binding.subject_id == *input.subject_id
-            && binding.policy_epoch == input.policy_epoch
-            && binding.subject_id == decision.subject_id;
+        let bound =
+            binding.policy_epoch == input.policy_epoch && binding.subject_id == decision.subject_id;
         if !bound {
             return Err(ApprovalBasisError::new(
                 ApprovalBasisErrorKind::EvidenceBindingMismatch,

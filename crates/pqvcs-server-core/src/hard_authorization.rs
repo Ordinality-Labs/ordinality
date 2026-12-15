@@ -17,8 +17,10 @@
 //!   wins over every overlapping allow;
 //! - both rename endpoints, symlinks, gitlinks and reserved path names are part
 //!   of the actual delta, never hidden behind a client-declared scope;
-//! - detector rules, detector service trust and mandatory review are unsupported
-//!   in this core and deny rather than passing vacuously;
+//! - detector rules and detector service trust are unsupported in this core and
+//!   deny rather than passing vacuously. Mandatory review likewise remains a
+//!   denial outside the review companion; only task-5.1 review admission may
+//!   evaluate review-purpose decisions for such a policy;
 //! - a delegated agent, service, artifact-signer or unknown attribution can
 //!   never be counted as a human decision, regardless of signature validity;
 //! - signature quorum is reported separately from human-presence assurance. An
@@ -226,7 +228,7 @@ pub struct AcceptanceWindow {
 }
 
 impl AcceptanceWindow {
-    fn validate(self) -> Result<(), AuthorizationError> {
+    pub(crate) fn validate(self) -> Result<(), AuthorizationError> {
         if self.lower_ms > self.upper_ms {
             return Err(AuthorizationError::new(
                 AuthorizationErrorKind::InvalidWindow,
@@ -248,7 +250,10 @@ pub struct PolicyScope {
     pub epoch: u64,
 }
 
-fn check_policy_scope(policy: &Policy, scope: PolicyScope) -> Result<(), AuthorizationError> {
+pub(crate) fn check_policy_scope(
+    policy: &Policy,
+    scope: PolicyScope,
+) -> Result<(), AuthorizationError> {
     if policy.domain != scope.domain || policy.repo != scope.repo {
         return Err(AuthorizationError::new(
             AuthorizationErrorKind::PolicyScopeMismatch,
@@ -406,9 +411,10 @@ pub(crate) enum DetectorRuleMode {
     EvaluatedExternally,
 }
 
-fn check_supported_policy(
+pub(crate) fn check_supported_policy(
     policy: &Policy,
     detector_mode: DetectorRuleMode,
+    allow_mandatory_review: bool,
 ) -> Result<(), AuthorizationError> {
     let invalid = |_| AuthorizationError::new(AuthorizationErrorKind::InvalidPolicy, 0);
     let encoded = policy.encode().map_err(invalid)?;
@@ -424,13 +430,14 @@ fn check_supported_policy(
             matches!(rule, Rule::Detector { .. }) && detector_mode == DetectorRuleMode::Unsupported;
         if unsupported_detector
             || matches!(rule, Rule::Service { usage: 3, .. })
-            || matches!(
-                rule,
-                Rule::Hold {
-                    review_required: true,
-                    ..
-                }
-            )
+            || (!allow_mandatory_review
+                && matches!(
+                    rule,
+                    Rule::Hold {
+                        review_required: true,
+                        ..
+                    }
+                ))
         {
             return Err(AuthorizationError::new(
                 AuthorizationErrorKind::UnsupportedPolicyFeature,
@@ -450,7 +457,7 @@ fn check_supported_policy(
         })
 }
 
-fn valid_key(
+pub(crate) fn valid_key(
     prestate: &Prestate,
     account: [u8; 16],
     key: [u8; 48],
@@ -873,7 +880,7 @@ fn evaluate_land_authorization_impl(
 ) -> Result<PolicyDecision, AuthorizationError> {
     input.window.validate()?;
     check_policy_scope(input.policy, input.scope)?;
-    check_supported_policy(input.policy, detector_mode)?;
+    check_supported_policy(input.policy, detector_mode, false)?;
     validate_delta(input.delta)?;
     valid_key(
         input.prestate,
@@ -1013,7 +1020,7 @@ pub struct Involvement {
 }
 
 impl Involvement {
-    fn includes(&self, account: [u8; 16]) -> bool {
+    pub(crate) fn includes(&self, account: [u8; 16]) -> bool {
         account == self.proposer_account
             || account == self.author_account
             || self.delegator_account == Some(account)
@@ -1082,6 +1089,7 @@ struct DecisionSetInput<'a> {
     subject_id: &'a TypedId,
     decisions: &'a [DecisionWitness],
     assurance_evidence: &'a [AssuranceEvidence],
+    allow_carried_review: bool,
     pinned_keys: Option<&'a BTreeMap<[u8; 16], BTreeSet<[u8; 48]>>>,
 }
 
@@ -1169,7 +1177,12 @@ fn evaluate_decision_set(
             subject_id: decision.subject_id.clone(),
         })
         .collect();
-    let basis = evaluate_approval_basis(ApprovalBasisInput {
+    let evaluate_basis = if input.allow_carried_review {
+        crate::approval_basis::evaluate_carried_review_basis
+    } else {
+        evaluate_approval_basis
+    };
+    let basis = evaluate_basis(ApprovalBasisInput {
         subject_id: input.subject_id,
         policy_epoch: input.policy_epoch,
         threshold: requirement.threshold,
@@ -1177,19 +1190,7 @@ fn evaluate_decision_set(
         decisions: decision_basis.as_slice(),
         evidence: input.assurance_evidence,
     })
-    .map_err(|error| {
-        let kind = match error.kind {
-            ApprovalBasisErrorKind::DecisionBindingMismatch => {
-                AuthorizationErrorKind::DecisionBindingMismatch
-            }
-            ApprovalBasisErrorKind::InvalidInput => AuthorizationErrorKind::InvalidPolicy,
-            ApprovalBasisErrorKind::MalformedEvidence
-            | ApprovalBasisErrorKind::EvidenceBindingMismatch => {
-                AuthorizationErrorKind::InvalidAssuranceEvidence
-            }
-        };
-        AuthorizationError::new(kind, error.position)
-    })?;
+    .map_err(approval_basis_authorization_error)?;
     let approval_assurance = basis.established;
     Ok(DecisionEvaluation {
         outcome: DecisionOutcome {
@@ -1201,7 +1202,23 @@ fn evaluate_decision_set(
     })
 }
 
-fn requirement_in_policy(policy: &Policy, requirement: &DecisionRequirement) -> bool {
+pub(crate) fn approval_basis_authorization_error(
+    error: crate::approval_basis::ApprovalBasisError,
+) -> AuthorizationError {
+    let kind = match error.kind {
+        ApprovalBasisErrorKind::DecisionBindingMismatch => {
+            AuthorizationErrorKind::DecisionBindingMismatch
+        }
+        ApprovalBasisErrorKind::InvalidInput => AuthorizationErrorKind::InvalidPolicy,
+        ApprovalBasisErrorKind::MalformedEvidence
+        | ApprovalBasisErrorKind::EvidenceBindingMismatch => {
+            AuthorizationErrorKind::InvalidAssuranceEvidence
+        }
+    };
+    AuthorizationError::new(kind, error.position)
+}
+
+pub(crate) fn requirement_in_policy(policy: &Policy, requirement: &DecisionRequirement) -> bool {
     if requirement.purpose == DecisionPurpose::Policy {
         return false;
     }
@@ -1210,12 +1227,14 @@ fn requirement_in_policy(policy: &Policy, requirement: &DecisionRequirement) -> 
             threshold,
             eligible,
             assurance,
+            review_required,
             ..
         } = rule
         else {
             return false;
         };
-        *threshold == requirement.threshold
+        (*review_required == (requirement.purpose == DecisionPurpose::Review))
+            && *threshold == requirement.threshold
             && eligible == &requirement.eligible
             && *assurance == requirement.assurance.as_u64()
     })
@@ -1227,9 +1246,23 @@ fn requirement_in_policy(policy: &Policy, requirement: &DecisionRequirement) -> 
 pub fn evaluate_human_decision_basis(
     input: DecisionEvaluationInput<'_>,
 ) -> Result<DecisionEvaluation, AuthorizationError> {
+    evaluate_human_decision_basis_impl(input, false)
+}
+
+// Only the gated journal reducer may accept mandatory review or carried subjects.
+pub(crate) fn evaluate_review_decision_basis(
+    input: DecisionEvaluationInput<'_>,
+) -> Result<DecisionEvaluation, AuthorizationError> {
+    evaluate_human_decision_basis_impl(input, true)
+}
+
+fn evaluate_human_decision_basis_impl(
+    input: DecisionEvaluationInput<'_>,
+    allow_review: bool,
+) -> Result<DecisionEvaluation, AuthorizationError> {
     input.window.validate()?;
     check_policy_scope(input.policy, input.scope)?;
-    check_supported_policy(input.policy, DetectorRuleMode::Unsupported)?;
+    check_supported_policy(input.policy, DetectorRuleMode::Unsupported, allow_review)?;
     if !requirement_in_policy(input.policy, input.requirement) {
         return Err(AuthorizationError::new(
             AuthorizationErrorKind::RequirementMismatch,
@@ -1245,6 +1278,7 @@ pub fn evaluate_human_decision_basis(
         subject_id: &input.subject_id,
         decisions: input.decisions,
         assurance_evidence: input.assurance_evidence,
+        allow_carried_review: allow_review,
         pinned_keys: None,
     })
 }
@@ -1325,8 +1359,8 @@ pub fn authorize_policy_update<K: KeyIdDerivation + ?Sized>(
 ) -> Result<DecisionOutcome, AuthorizationError> {
     input.window.validate()?;
     check_policy_scope(input.prior_policy, input.scope)?;
-    check_supported_policy(input.prior_policy, DetectorRuleMode::Unsupported)?;
-    check_supported_policy(input.candidate, DetectorRuleMode::Unsupported)?;
+    check_supported_policy(input.prior_policy, DetectorRuleMode::Unsupported, false)?;
+    check_supported_policy(input.candidate, DetectorRuleMode::Unsupported, false)?;
     input
         .candidate
         .check_successor(input.prior_policy, input.prior_policy_digest)
@@ -1371,6 +1405,7 @@ pub fn authorize_policy_update<K: KeyIdDerivation + ?Sized>(
         subject_id: &input.subject_id,
         decisions: input.decisions,
         assurance_evidence: &[],
+        allow_carried_review: false,
         pinned_keys: Some(&pinned),
     })?;
     Ok(evaluation.outcome)
