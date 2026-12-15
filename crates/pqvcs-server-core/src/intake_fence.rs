@@ -702,6 +702,8 @@ pub struct DenyEntry {
     pub old_root: Vec<u8>,
     /// Account owning the stopped lineage.
     pub account: [u8; 16],
+    /// Issuer lineage whose validated authority installed this stop.
+    pub issuer: [u8; 16],
     /// Stopped lineage.
     pub target: [u8; 16],
     /// Expected stop generation.
@@ -733,6 +735,7 @@ impl DenyEntry {
         let old_end = r.u64()?;
         let old_root = validate_hash_b(r.b_max(MAX_DIGEST_WIDTH)?)?;
         let account = r.d()?;
+        let issuer = r.d()?;
         let target = r.d()?;
         let expected = r.u64()?;
         let installed_at = r.pos();
@@ -773,6 +776,7 @@ impl DenyEntry {
             old_end,
             old_root,
             account,
+            issuer,
             target,
             expected,
             installed,
@@ -790,6 +794,7 @@ impl DenyEntry {
         put_u64(&mut out, self.old_end);
         put_b(&mut out, &self.old_root)?;
         write_d(&mut out, &self.account)?;
+        write_d(&mut out, &self.issuer)?;
         write_d(&mut out, &self.target)?;
         put_u64(&mut out, self.expected);
         put_u64(&mut out, self.installed);

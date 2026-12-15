@@ -575,6 +575,30 @@ where
     verify_package_signature(signed, verifier)
 }
 
+/// Verifies one nonce-fresh, authenticated empty-floor response.
+pub(crate) fn verify_empty_floor_read<V>(
+    signed: &Signed<FloorReadResponse>,
+    quorum: &FloorQuorum,
+    challenge: &FloorChallenge,
+    now_ms: u64,
+    verifier: &V,
+) -> Result<(), FloorCustodyError>
+where
+    V: FloorSignatureVerifier + ?Sized,
+{
+    let pin = quorum.operator(&signed.payload.floor.operator).ok_or(
+        FloorCustodyError::MalformedInput("unenrolled floor operator"),
+    )?;
+    if signed.algorithm != signed.payload.floor.header.algorithm {
+        return Err(FloorCustodyError::MalformedInput("signature algorithm"));
+    }
+    verify_floor_read_response(&signed.payload, &quorum.pins_for(pin)?, challenge, now_ms)?;
+    if !signed.payload.empty {
+        return Err(FloorCustodyError::MalformedInput("nonempty floor response"));
+    }
+    verify_package_signature(signed, verifier)
+}
+
 fn check_statement_scope(
     statement: &FloorStatement,
     pins: &FloorPins<'_>,

@@ -132,6 +132,7 @@ pub mod seams;
 pub mod sign;
 pub mod signed_rule_loader;
 pub mod signer_roster;
+pub mod stop_priority;
 pub mod storage;
 pub mod strict_cert_fixtures;
 pub mod strict_hss_l1;
@@ -226,6 +227,10 @@ pub use legacy_fence::{
     ARTIFACTSIG_V1_TAG, CHECKPOINT_V1_TAG, DELEGATION_V1_TAG, ENVELOPE_V1_TAG, IDENTITY_V1_TAG,
     LEGACY_MAX_DELEGATION_MS, LOCAL_OP_V1_TAG, LOCAL_WORKLOAD_PREFIX, LOGKEYCERT_V1_TAG,
     ROOTDIGEST_V1_TAG, STORED_ENTRY_V1_TAG,
+};
+pub use lineage_stop::{
+    InstalledStop, LineageStatus, LineageStops, StopEdgeId, StopError, StopLineage, StopPlan,
+    StopRequest,
 };
 pub use local_agent_environment::{
     construct_agent_environment, AgentEnvironment, AgentFile, AgentRunMaterial, EnvironmentError,
@@ -335,6 +340,10 @@ pub use sign::{
     RootSigner, RootSignerBackend, RootSignerV2, SignPurpose, TypedRootKey, VerifiedPackage,
     VerifiedPackageParts, COMPOSITE_ROOT_SECRET_LEN, MAX_HSS_L1_SECRET_LEN, MAX_SIGNATURE_BYTES,
     MAX_VERIFICATION_KEY_BYTES, MIN_HSS_L1_SECRET_LEN,
+};
+pub use stop_priority::{
+    OrdinaryInstallFence, StopIntakeReceipt, StopIntakeStatus, StopPriorityError,
+    StopPriorityIntake, StopPriorityRequest, VerifiedStopFloor,
 };
 pub use storage::{
     BoundedStorageFs, FenceToken, PublishMode, PublishReceipt, StorageBounds, StorageFs,
