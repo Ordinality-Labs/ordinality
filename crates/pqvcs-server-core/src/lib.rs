@@ -43,6 +43,7 @@ pub mod cold_trust;
 pub mod config;
 pub mod conformance_index;
 pub mod dag_bases;
+pub mod decoder_corpus;
 pub mod delegation_revocation;
 pub mod delegation_v2;
 pub mod detector_engine;
