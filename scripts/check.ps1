@@ -1,5 +1,5 @@
 ﻿# Runs every static check and test for the workspace. Exits non-zero on the
-# first failure. Usage (from anywhere):  pwsh scripts/check.ps1 [-Features <list>] [-Quick]
+# first failure. Usage (from anywhere):  pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-CiShard <1-4>]
 #
 #   -Features   extra Cargo features for pqvcs-kernel (for example "mldsa-context")
 #   -Quick      skip the no-default-features test runs (they still compile and
@@ -7,10 +7,14 @@
 #               runs those tests on every check; checkpoint tasks use the full run.
 #               Also runs at most 16 cases per property test (PROPTEST_CASES),
 #               since Linux CI runs the full counts on every PR.
+#   -CiShard    run this Windows CI shard's assigned checks plus its hash-partitioned
+#               quarter of the main nextest suite. The default 0 runs everything.
 
 param(
     [string]$Features = "",
-    [switch]$Quick
+    [switch]$Quick,
+    [ValidateRange(0, 4)]
+    [int]$CiShard = 0
 )
 
 $ErrorActionPreference = "Stop"
@@ -273,6 +277,37 @@ try {
     if ($Features -ne "") { $featureArgs = @("--features", "pqvcs-kernel/$Features") }
     $nextestProfileArgs = @()
     if ($env:CI) { $nextestProfileArgs = @("--profile", "ci") }
+    $nextestPartitionArgs = @()
+    $nextestShardSuffix = ""
+    if ($CiShard -ne 0) {
+        $nextestPartitionArgs = @("--partition", "hash:${CiShard}/4")
+        $nextestShardSuffix = " (shard $CiShard/4)"
+    }
+
+    # Hash buckets 1 and 4 currently hold the heaviest property tests, so most
+    # specialized work belongs to buckets 2 and 3. Every keyed step must have an
+    # explicit owner; otherwise it could silently run nowhere in CI.
+    $ciStepShard = @{
+        Format = 1
+        BuildFirewall = 2
+        CheckDefault = 4
+        CheckNoDefault = 3
+        ClippyDefault = 4
+        ClippyFault = 2
+        ClippyNoDefault = 3
+        E5 = 3
+        DocTests = 3
+        NoDefaultTests = 3
+        FaultTests = 2
+        CargoDeny = 1
+    }
+    function Test-StepInShard([string]$name) {
+        if ($CiShard -eq 0) { return $true }
+        if (-not $ciStepShard.ContainsKey($name)) {
+            throw "No Windows CI shard assignment for check step '$name'."
+        }
+        return ($ciStepShard[$name] -eq $CiShard)
+    }
 
     function Step([string]$name, [scriptblock]$cmd) {
         Write-Host "==> $name" -ForegroundColor Cyan
@@ -322,25 +357,52 @@ try {
         }
     }
 
-    Step "cargo fmt --check" { cargo fmt --all -- --check }
-    Step "locked dependency qualification and build firewall" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-build-firewall -- . }
-    Step "cargo check (default features)" { cargo check @cargoWrapperArgs --locked --workspace @featureArgs }
+    if (Test-StepInShard "Format") {
+        Step "cargo fmt --check" { cargo fmt --all -- --check }
+    }
+    if (Test-StepInShard "BuildFirewall") {
+        Step "locked dependency qualification and build firewall" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-build-firewall -- . }
+    }
+    if (Test-StepInShard "CheckDefault") {
+        Step "cargo check (default features)" { cargo check @cargoWrapperArgs --locked --workspace @featureArgs }
+    }
     # Check all four interim-backend packages in one invocation to unify dependencies.
     $interim = @("-p", "pqvcs-kernel", "-p", "pqvcs-sign", "-p", "pqvcs-cli", "-p", "pqvcs-keystore", "--no-default-features")
-    Step "cargo check (no default features)" { cargo check @cargoWrapperArgs --locked @interim }
-    Step "cargo clippy" { cargo clippy @cargoWrapperArgs --locked --workspace --all-targets @featureArgs -- -D warnings }
-    Step "cargo clippy (fault injection)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings }
-    Step "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interim --all-targets -- -D warnings }
+    if (Test-StepInShard "CheckNoDefault") {
+        Step "cargo check (no default features)" { cargo check @cargoWrapperArgs --locked @interim }
+    }
+    if (Test-StepInShard "ClippyDefault") {
+        Step "cargo clippy" { cargo clippy @cargoWrapperArgs --locked --workspace --all-targets @featureArgs -- -D warnings }
+    }
+    if (Test-StepInShard "ClippyFault") {
+        Step "cargo clippy (fault injection)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings }
+    }
+    if (Test-StepInShard "ClippyNoDefault") {
+        Step "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interim --all-targets -- -D warnings }
+    }
     # The interim build reruns only the tests whose behavior depends on the active
     # signature build (issue #20, .kiro/steering/rust-kernel.md): those under a
     # module named `backend_tests` (unit tests) or `backend_*` (modules of
     # tests/integration/main.rs). Both runners match `backend_` anywhere in the
     # test's path.
     $hasNextest = [bool](Get-Command cargo-nextest -ErrorAction SilentlyContinue)
+    if ($CiShard -ne 0 -and -not $hasNextest) {
+        throw "cargo-nextest is required to run Windows CI shard $CiShard."
+    }
     if ($hasNextest) {
-        Step-TestRun "cargo nextest run" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs --workspace @featureArgs }
-        Step "E5 qualified-test execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-e5-test-adapter -- @cargoWrapperArgs }
-        Step "cargo test --doc" { cargo test @cargoWrapperArgs --locked --doc --workspace @featureArgs }
+        # Extra caller-selected features are outside the canonical qualification
+        # matrix. Quick mode and Windows CI shards also keep a direct workspace
+        # lane: Quick skips the feature-qualification adapter below, and shards
+        # hash-partition that lane instead of running the unpartitioned adapter.
+        if ($CiShard -ne 0 -or $Quick -or $featureArgs.Count -gt 0) {
+            Step-TestRun "cargo nextest run$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @nextestPartitionArgs --workspace @featureArgs }
+        }
+        if (Test-StepInShard "E5") {
+            Step "E5 qualified-test execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-e5-test-adapter -- @cargoWrapperArgs }
+        }
+        if (Test-StepInShard "DocTests") {
+            Step "cargo test --doc" { cargo test @cargoWrapperArgs --locked --doc --workspace @featureArgs }
+        }
     } else {
         Write-Host "==> cargo-nextest not found; falling back to cargo test" -ForegroundColor Yellow
         Step-TestRun "cargo test" { cargo test @cargoWrapperArgs --locked --workspace @featureArgs }
@@ -348,8 +410,19 @@ try {
     if ($Quick) {
         Write-Host "==> skipping the no-default-features and checkout crash-safety test runs (-Quick)" -ForegroundColor Yellow
     } elseif ($hasNextest) {
-        Step-TestRun "cargo nextest run (no default features, backend_ tests)" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @interim -E 'test(backend_)' }
-        Step-TestRun "cargo nextest run (checkout, bridge and export fault injection)" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs -p pqvcs-cli --features fault-injection -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env) | test(fault::process)' }
+        if ($CiShard -eq 0) {
+            # The adapter is the execution lane for the canonical default, backend,
+            # fault-injection and production-refusal selectors; running those lanes
+            # separately would duplicate the full test matrix.
+            Step "feature qualification exact-selector execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-feature-qualification-adapter -- @cargoWrapperArgs }
+        } else {
+            if (Test-StepInShard "NoDefaultTests") {
+                Step-TestRun "cargo nextest run (no default features, backend_ tests)" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @interim -E 'test(backend_)' }
+            }
+            if (Test-StepInShard "FaultTests") {
+                Step-TestRun "cargo nextest run (checkout, bridge and export fault injection)" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs -p pqvcs-cli --features fault-injection -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env) | test(fault::process)' }
+            }
+        }
     } else {
         Step-TestRun "cargo test (no default features, backend_ tests)" { cargo test @cargoWrapperArgs --locked @interim backend_ }
         Step-TestRun "cargo test (checkout crash safety)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --test integration prop_checkout_safety }
@@ -357,22 +430,28 @@ try {
         Step-TestRun "cargo test (export fault injection)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --test integration export_fault_env }
         Step-TestRun "cargo test (export fault points)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --lib fault::process }
     }
-    if ($cargoWrapperArgs.Count -gt 0) {
-        # cargo-deny runs its own `cargo metadata`, which would still use the
-        # unavailable config wrapper (PowerShell < 7.5 drops the empty env vars).
-        # Generate the metadata with the --config override and hand it over.
-        # --all-features matches [graph] all-features = true in deny.toml.
-        $denyMetadata = Join-Path ([IO.Path]::GetTempPath()) ("ord-check-deny-metadata-{0}.json" -f [guid]::NewGuid())
-        Step "cargo metadata (for cargo deny)" {
-            $metadata = cargo metadata @cargoWrapperArgs --locked --format-version 1 --all-features
-            [IO.File]::WriteAllText($denyMetadata, ($metadata -join "`n"), (New-Object Text.UTF8Encoding $false))
+    if (Test-StepInShard "CargoDeny") {
+        if ($cargoWrapperArgs.Count -gt 0) {
+            # cargo-deny runs its own `cargo metadata`, which would still use the
+            # unavailable config wrapper (PowerShell < 7.5 drops the empty env vars).
+            # Generate the metadata with the --config override and hand it over.
+            # --all-features matches [graph] all-features = true in deny.toml.
+            $denyMetadata = Join-Path ([IO.Path]::GetTempPath()) ("ord-check-deny-metadata-{0}.json" -f [guid]::NewGuid())
+            Step "cargo metadata (for cargo deny)" {
+                $metadata = cargo metadata @cargoWrapperArgs --locked --format-version 1 --all-features
+                [IO.File]::WriteAllText($denyMetadata, ($metadata -join "`n"), (New-Object Text.UTF8Encoding $false))
+            }
+            Step "cargo deny check" { cargo deny --metadata-path $denyMetadata --locked --all-features check }
+        } else {
+            Step "cargo deny check" { cargo deny --locked --all-features check }
         }
-        Step "cargo deny check" { cargo deny --metadata-path $denyMetadata --locked --all-features check }
-    } else {
-        Step "cargo deny check" { cargo deny --locked --all-features check }
     }
 
-    Write-Host "All checks passed." -ForegroundColor Green
+    if ($CiShard -eq 0) {
+        Write-Host "All checks passed." -ForegroundColor Green
+    } else {
+        Write-Host "Windows CI shard $CiShard/4 checks passed." -ForegroundColor Green
+    }
     exit 0
 } finally {
     if ($startedSccache) {

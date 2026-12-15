@@ -41,6 +41,8 @@ pub struct RootQInventory {
     pub burned: u32,
     pub reserved: u32,
     pub remaining: u32,
+    /// Unallocated leaves made unavailable by definitive token exhaustion.
+    pub unavailable: u32,
 }
 
 impl RootQInventory {
@@ -50,6 +52,7 @@ impl RootQInventory {
             .saturating_add(u64::from(self.burned))
             .saturating_add(u64::from(self.reserved))
             .saturating_add(u64::from(self.remaining))
+            .saturating_add(u64::from(self.unavailable))
             == u64::from(HSS_L1_LEAVES)
     }
 }
@@ -71,6 +74,7 @@ pub struct RootOperationIntent {
 pub enum RootOperationOutcome {
     Success(Box<VerifiedPackage>),
     BackendError(BackendErrorKind),
+    Exhausted,
     Burned {
         last_burned_q: u32,
         evidence_digest: [u8; 48],
@@ -124,6 +128,7 @@ enum HeadState {
     Idle,
     InFlight(SignRequestId),
     Quarantined,
+    Exhausted,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -334,6 +339,7 @@ fn encode_head(
         HeadState::Idle => (0, None),
         HeadState::InFlight(id) => (1, Some(id)),
         HeadState::Quarantined => (2, None),
+        HeadState::Exhausted => (3, None),
     };
     put_u64(&mut out, state);
     match request {
@@ -376,6 +382,7 @@ fn decode_head(
         (0, None) => HeadState::Idle,
         (1, Some(id)) => HeadState::InFlight(id),
         (2, None) => HeadState::Quarantined,
+        (3, None) => HeadState::Exhausted,
         _ => return Err(bad()),
     };
     let sequence = reader.u64().map_err(|_| bad())?;
@@ -511,6 +518,7 @@ fn encode_result(
             put_b(&mut out, evidence_digest).map_err(|_| bad())?;
         }
         RootOperationOutcome::Quarantined => put_u64(&mut out, 4),
+        RootOperationOutcome::Exhausted => put_u64(&mut out, 5),
     }
     Ok(out)
 }
@@ -578,6 +586,7 @@ fn decode_result(
             }
         }
         4 => RootOperationOutcome::Quarantined,
+        5 => RootOperationOutcome::Exhausted,
         _ => return Err(bad()),
     };
     reader.finish().map_err(|_| bad())?;
@@ -593,6 +602,11 @@ pub struct RootOperationRecovery<S> {
     head: Head,
     version: Option<(u64, crate::storage::FenceToken)>,
     strict_root_binding: bool,
+    // A published head is visible before its parent directory is durable.
+    // Retain its receipt so the next attempt can finish sync without stale CAS.
+    pending_head: Option<(Head, PublishReceipt)>,
+    // This live instance knows no dispatch escaped a failed reservation sync.
+    pending_dispatch: Option<RootOperationIntent>,
 }
 
 impl<S> fmt::Debug for RootOperationRecovery<S> {
@@ -667,6 +681,8 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
             head,
             version,
             strict_root_binding,
+            pending_head: None,
+            pending_dispatch: None,
         })
     }
 
@@ -695,6 +711,7 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
             burned: 0,
             reserved: 0,
             remaining: 0,
+            unavailable: 0,
         };
         for entry in &self.head.leaves {
             match entry.state {
@@ -705,6 +722,10 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
         }
         inventory.remaining = HSS_L1_LEAVES
             .saturating_sub(u32::try_from(self.head.leaves.len()).unwrap_or(HSS_L1_LEAVES));
+        if self.head.state == Some(HeadState::Exhausted) {
+            inventory.unavailable = inventory.remaining;
+            inventory.remaining = 0;
+        }
         Some(inventory)
     }
 
@@ -717,6 +738,7 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
     }
 
     fn publish_head(&mut self, mut head: Head) -> Result<(), RootOperationError> {
+        self.recover_pending_head()?;
         head.sequence = self
             .head
             .sequence
@@ -730,10 +752,18 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
             Some((generation, fence)) => PublishMode::ReplaceExpected { generation, fence },
         };
         let receipt: PublishReceipt = self.storage.publish(&path, &bytes, mode)?;
-        let parent = path.parent();
-        self.storage.sync_dir(&parent)?;
-        self.version = Some((receipt.generation, receipt.fence));
-        self.head = head;
+        self.pending_head = Some((head, receipt));
+        self.recover_pending_head()
+    }
+
+    fn recover_pending_head(&mut self) -> Result<(), RootOperationError> {
+        if self.pending_head.is_some() {
+            self.storage.sync_dir(&head_path(&self.root)?.parent())?;
+            if let Some((head, receipt)) = self.pending_head.take() {
+                self.version = Some((receipt.generation, receipt.fence));
+                self.head = head;
+            }
+        }
         Ok(())
     }
 
@@ -817,6 +847,7 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
         purpose: SignPurpose,
         digest48: Digest48,
     ) -> Result<BeginRootOperation, RootOperationError> {
+        self.recover_pending_head()?;
         if purpose.is_log_purpose() {
             return Err(RootOperationError::NotRootPurpose);
         }
@@ -829,8 +860,19 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
             }
             return Ok(BeginRootOperation::Complete(Box::new(outcome)));
         }
+        if let Some(intent) = self.pending_dispatch.as_ref() {
+            if self.in_flight() == Some(request_id) && intent.request_id == request_id {
+                if intent.purpose != purpose || intent.digest48 != digest48 {
+                    return Err(RootOperationError::ConflictingRequestId);
+                }
+                let intent = intent.clone();
+                self.pending_dispatch = None;
+                return Ok(BeginRootOperation::Dispatch(Box::new(intent)));
+            }
+        }
         match self.head.state.unwrap_or(HeadState::Idle) {
             HeadState::Quarantined => return Err(RootOperationError::Quarantined),
+            HeadState::Exhausted => return Err(RootOperationError::FinalLeafExhausted),
             HeadState::InFlight(id) if id == request_id => {
                 return Err(RootOperationError::UnreconciledInFlight)
             }
@@ -892,7 +934,12 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
             });
         }
         head.state = Some(HeadState::InFlight(request_id));
-        self.publish_head(head)?;
+        if let Err(error) = self.publish_head(head) {
+            if self.pending_head.is_some() {
+                self.pending_dispatch = Some(intent);
+            }
+            return Err(error);
+        }
         Ok(BeginRootOperation::Dispatch(Box::new(intent)))
     }
 
@@ -1041,6 +1088,25 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
         self.publish_head(head)
     }
 
+    /// Records definitive token exhaustion for the entire physical root while
+    /// retaining earlier successful results for idempotent replay.
+    pub fn complete_exhausted(&mut self, id: SignRequestId) -> Result<(), RootOperationError> {
+        let entry = self.reserved(id)?;
+        let intent = self
+            .read_intent(id)?
+            .ok_or(RootOperationError::NoInFlightOperation)?;
+        self.write_result(
+            id,
+            intent.purpose,
+            intent.digest48,
+            &RootOperationOutcome::Exhausted,
+        )?;
+        let mut head = self.head.clone();
+        head.leaves.retain(|leaf| leaf.q != entry.q);
+        head.state = Some(HeadState::Exhausted);
+        self.publish_head(head)
+    }
+
     /// Retrieves and promotes the original response after an ambiguous dispatch.
     pub fn reconcile_retrieved(
         &mut self,
@@ -1157,6 +1223,10 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
             RootOperationOutcome::BackendError(_) => {
                 head.leaves.retain(|leaf| leaf.q != entry.q);
                 head.state = Some(HeadState::Idle);
+            }
+            RootOperationOutcome::Exhausted => {
+                head.leaves.retain(|leaf| leaf.q != entry.q);
+                head.state = Some(HeadState::Exhausted);
             }
             RootOperationOutcome::Burned {
                 last_burned_q,

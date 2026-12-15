@@ -45,6 +45,7 @@ pub mod closed_run_admission;
 pub mod closure_backup;
 pub mod cold_trust;
 pub mod concealment_acl;
+pub mod conditional_strict_adapter;
 pub mod config;
 pub mod conflict_resolution;
 pub mod conformance_index;
@@ -69,6 +70,7 @@ pub mod epoch_zero_policy;
 pub mod error;
 pub mod evidence_manifest;
 pub mod external_pin;
+pub mod feature_qualification;
 pub mod floor_custody;
 pub mod fork_evidence;
 pub mod genesis_container;
@@ -155,6 +157,7 @@ pub mod seams;
 pub mod sign;
 pub mod signed_rule_loader;
 pub mod signer_roster;
+pub mod stop_observation;
 pub mod stop_priority;
 pub mod storage;
 pub mod strict_cert_fixtures;
@@ -206,6 +209,11 @@ pub use closure_backup::{
     RedactionFence, RestoreHead, RestoreOutcome, RestoreReport, VerifiedBackup,
     VerifiedCommittedFacts, BACKUP_HEAD_TAG, BACKUP_TAG, MAX_BACKUP_BUNDLE_BYTES,
     MAX_BACKUP_HEAD_BYTES, RESTORE_HEAD_TAG,
+};
+pub use conditional_strict_adapter::{
+    strict_hss_root_key_id, CkmHssBackend, CkmHssDispatchError, CkmHssSignRequest,
+    CkmHssSignResponse, ConditionalStrictAdapter, Pkcs11CkmHssParameters, StrictAdapterError,
+    PKCS11_CKM_HSS, PKCS11_HSS_PARAMETER_LEVELS,
 };
 pub use config::{
     AuthorityEra, ConfigInsertion, ExternalLogPin, LogConfig, LogConfigBook, LogKind, Profile,
@@ -465,6 +473,13 @@ pub use sign::{
     Remaining, RootKeyType, RootSigner, RootSignerBackend, RootSignerV2, SignPurpose, TypedRootKey,
     VerifiedPackage, VerifiedPackageParts, COMPOSITE_ROOT_SECRET_LEN, MAX_HSS_L1_SECRET_LEN,
     MAX_SIGNATURE_BYTES, MAX_VERIFICATION_KEY_BYTES, MIN_HSS_L1_SECRET_LEN,
+};
+pub use stop_observation::{
+    ExactCutRequest, IndependentStopObservation, IntakeResponseReceipt, ObservedStopInput,
+    StopObservationError, StopObservationLimits, StopObservationPaths, StopObservationPin,
+    StopObservationSignFailure, StopObservationSigner, StopObservationVerifier, StopTicketReceipt,
+    DEFAULT_MAX_OUTSTANDING_PER_ACCOUNT, DEFAULT_MAX_OUTSTANDING_PER_DOMAIN, MAX_LIVE_NONCES,
+    MAX_OBSERVED_STOP_PACKAGES, MAX_OBSERVED_STOP_PAYLOAD_BYTES, MAX_OBSERVED_TICKET_BYTES,
 };
 pub use stop_priority::{
     OrdinaryInstallFence, StopIntakeReceipt, StopIntakeStatus, StopPriorityError,
