@@ -95,6 +95,7 @@ pub mod merge_resolution;
 pub mod metadata_admission;
 pub mod monitor_state;
 pub mod native_role_paths;
+pub mod note_time;
 pub mod object_role_closure;
 mod path;
 pub mod policy;
@@ -250,6 +251,19 @@ pub use native_role_paths::{
     NativeProofKind, NativeProofRole, NativeRolePins, RolePathError, RolePathErrorKind,
     RolePathInput, SubjectPathFacts, TrustedNativeHead, VerifiedNativeHead,
     VerifiedNativeRolePaths, HEAD_SECTION, MAX_PROOF_NODES, PROOF_SECTION,
+};
+pub use note_time::{
+    decode_item as decode_note_time_item, encode_item as encode_note_time_item,
+    parse_publication_note, verify_note_time, FreshnessNeed, IntakeEvidence,
+    MonitorSignatureVerifier, NoteSignatureVerifier, NoteTimeError, NoteTimeInput,
+    ParsedPublicationNote, PublicationCoverageVerifier, PublicationNoteItem, PublicationNoteRole,
+    Section8Item, StopEvidenceNeed, StopRequestVerifier, TicketEvidence, TicketPath, TimeBinding,
+    TimeMaterial, TransitionNoteItem, TransitionNoteNeed, VerifiedNoteTime,
+    VerifiedPublicationNote, VerifiedTimeMaterial, VerifiedTransitionNote,
+    MAX_CONSISTENCY_PROOF_NODES, MAX_STOP_PACKAGES, MAX_TREE_PROOF_NODES, NOTE_TIME_SECTION,
+    TRANSITION_STAGE_COVERAGE, TRANSITION_STAGE_PREDECESSOR_CUT, VARIANT_COVERING_NOTE,
+    VARIANT_INTAKE_EVIDENCE, VARIANT_PRIOR_NOTE, VARIANT_RESERVED_ROSTER_TRANSITION,
+    VARIANT_ROSTER, VARIANT_TIME_MATERIAL, VARIANT_TRANSITION_NOTE,
 };
 pub use object_role_closure::{
     verify_object_role_closure, MarkerProofFacts, MarkerSignatureVerifier, ObjectClosureError,

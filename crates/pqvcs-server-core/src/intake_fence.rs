@@ -614,7 +614,10 @@ fn decode_signed_role<T>(
         return Err(invalid(sig_span.start));
     }
     r.finish()?;
-    let payload = decode(payload_span.bytes)?;
+    let payload = decode(payload_span.bytes).map_err(|mut error| {
+        error.offset = payload_span.start.saturating_add(error.offset);
+        error
+    })?;
     if !payload_span.bytes.starts_with(context) {
         return Err(RecordError::new(RecordErrorKind::UnknownRecord, 0));
     }
