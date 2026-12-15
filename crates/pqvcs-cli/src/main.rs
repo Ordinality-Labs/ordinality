@@ -15,7 +15,7 @@
         clippy::unimplemented
     )
 )]
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 use std::process::ExitCode;
 

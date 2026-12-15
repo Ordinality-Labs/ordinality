@@ -275,8 +275,7 @@ impl Repo {
             require_owner(path, metadata, rustix::process::geteuid().as_raw())
         };
         #[cfg(windows)]
-        let user =
-            windows_permissions::utilities::current_process_sid().map_err(|e| io_err(cwd, e))?;
+        let user = crate::windows_owner::current_process_sid().map_err(|e| io_err(cwd, e))?;
         #[cfg(windows)]
         let check_owner = |path: &Path, _: &fs::Metadata| require_owner(path, &user);
         #[cfg(not(any(unix, windows)))]
@@ -390,7 +389,7 @@ pub(crate) fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
         require_owner(path, metadata, rustix::process::geteuid().as_raw())
     };
     #[cfg(windows)]
-    let user = windows_permissions::utilities::current_process_sid().map_err(|e| io_err(dir, e))?;
+    let user = crate::windows_owner::current_process_sid().map_err(|e| io_err(dir, e))?;
     #[cfg(windows)]
     let check_owner = |path: &Path, _: &fs::Metadata| require_owner(path, &user);
     #[cfg(not(any(unix, windows)))]
@@ -412,8 +411,7 @@ fn for_each_init_metadata(
 
 #[cfg(windows)]
 fn set_init_metadata_owner(temp: &Path) -> Result<(), CliError> {
-    let user =
-        windows_permissions::utilities::current_process_sid().map_err(|e| io_err(temp, e))?;
+    let user = crate::windows_owner::current_process_sid().map_err(|e| io_err(temp, e))?;
     for_each_init_metadata(temp, |path| set_owner(path, &user))
 }
 
@@ -443,13 +441,13 @@ fn require_owner(path: &Path, metadata: &fs::Metadata, uid: u32) -> Result<(), C
 #[cfg(windows)]
 fn security_handle(path: &Path, access: u32) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
 
     let mut options = OpenOptions::new();
     options.access_mode(access);
-    options.custom_flags(
-        winapi::um::winbase::FILE_FLAG_BACKUP_SEMANTICS
-            | winapi::um::winbase::FILE_FLAG_OPEN_REPARSE_POINT,
-    );
+    options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
     options.open(path)
 }
 
@@ -469,69 +467,37 @@ fn owner_is_trusted(
 }
 
 #[cfg(windows)]
-fn builtin_administrators_sid(
-) -> io::Result<windows_permissions::LocalBox<windows_permissions::Sid>> {
-    windows_permissions::Sid::well_known_sid(winapi::um::winnt::WinBuiltinAdministratorsSid)
-}
-
-#[cfg(windows)]
-fn winsys_error(error: winsafe::co::ERROR) -> io::Error {
-    io::Error::from_raw_os_error(u32::from(error) as i32)
+fn builtin_administrators_sid() -> io::Result<crate::windows_owner::Sid> {
+    crate::windows_owner::builtin_administrators_sid()
 }
 
 #[cfg(windows)]
 fn current_token_is_admin_member() -> io::Result<bool> {
-    use winsafe::co;
-
-    let process_token = winsafe::HPROCESS::GetCurrentProcess()
-        .OpenProcessToken(co::TOKEN::QUERY | co::TOKEN::DUPLICATE)
-        .map_err(winsys_error)?;
-    let token = process_token
-        .DuplicateToken(co::SECURITY_IMPERSONATION::Impersonation)
-        .map_err(winsys_error)?;
-    let administrators =
-        winsafe::CreateWellKnownSid(co::WELL_KNOWN_SID_TYPE::BuiltinAdministrators, None)
-            .map_err(winsys_error)?;
-    token
-        .CheckTokenMembership(&administrators)
-        .map_err(winsys_error)
+    crate::windows_owner::current_token_is_admin_member()
 }
 
 #[cfg(windows)]
-fn read_owner(
-    path: &Path,
-) -> Result<Option<windows_permissions::LocalBox<windows_permissions::Sid>>, CliError> {
-    use windows_permissions::constants::{SeObjectType, SecurityInformation};
-    use windows_permissions::wrappers::{CopySid, GetSecurityDescriptorOwner, GetSecurityInfo};
+fn read_owner(path: &Path) -> Result<Option<crate::windows_owner::Sid>, CliError> {
+    use windows_sys::Win32::Storage::FileSystem::READ_CONTROL;
 
-    let handle =
-        security_handle(path, winapi::um::winnt::READ_CONTROL).map_err(|e| io_err(path, e))?;
-    let security = GetSecurityInfo(
-        &handle,
-        SeObjectType::SE_FILE_OBJECT,
-        SecurityInformation::Owner,
-    )
-    .map_err(|e| io_err(path, e))?;
-    let owner = GetSecurityDescriptorOwner(&security).map_err(|e| io_err(path, e))?;
-    owner
-        .map(|owner| CopySid(owner).map_err(|e| io_err(path, e)))
-        .transpose()
+    let handle = security_handle(path, READ_CONTROL).map_err(|e| io_err(path, e))?;
+    crate::windows_owner::file_owner_sid(&handle).map_err(|e| io_err(path, e))
 }
 
 #[cfg(windows)]
-fn owner_sid_is(path: &Path, user: &windows_permissions::Sid) -> Result<bool, CliError> {
-    Ok(read_owner(path)?.is_some_and(|owner| &*owner == user))
+fn owner_sid_is(path: &Path, user: &crate::windows_owner::Sid) -> Result<bool, CliError> {
+    Ok(read_owner(path)?.is_some_and(|owner| owner == *user))
 }
 
 #[cfg(windows)]
-fn owner_matches(path: &Path, user: &windows_permissions::Sid) -> Result<bool, CliError> {
+fn owner_matches(path: &Path, user: &crate::windows_owner::Sid) -> Result<bool, CliError> {
     let Some(owner) = read_owner(path)? else {
         return Ok(false);
     };
     let administrators = builtin_administrators_sid().map_err(|e| io_err(path, e))?;
     owner_is_trusted(
-        &*owner == user,
-        *owner == *administrators,
+        owner == *user,
+        owner == administrators,
         current_token_is_admin_member,
     )
     .map_err(|e| io_err(path, e))
@@ -542,7 +508,7 @@ fn owner_matches(path: &Path, user: &windows_permissions::Sid) -> Result<bool, C
 /// BUILTIN\Administrators only when CheckTokenMembership says the current
 /// process token is a member of that group. There are no broader exceptions.
 #[cfg(windows)]
-fn require_owner(path: &Path, user: &windows_permissions::Sid) -> Result<(), CliError> {
+fn require_owner(path: &Path, user: &crate::windows_owner::Sid) -> Result<(), CliError> {
     if !owner_matches(path, user)? {
         return Err(io_err(
             path,
@@ -556,25 +522,14 @@ fn require_owner(path: &Path, user: &windows_permissions::Sid) -> Result<(), Cli
 }
 
 #[cfg(windows)]
-fn set_owner(path: &Path, user: &windows_permissions::Sid) -> Result<(), CliError> {
-    use windows_permissions::constants::{SeObjectType, SecurityInformation};
-    use windows_permissions::wrappers::SetSecurityInfo;
+fn set_owner(path: &Path, user: &crate::windows_owner::Sid) -> Result<(), CliError> {
+    use windows_sys::Win32::Storage::FileSystem::WRITE_OWNER;
 
     if owner_sid_is(path, user)? {
         return Ok(());
     }
-    let mut handle =
-        security_handle(path, winapi::um::winnt::WRITE_OWNER).map_err(|e| io_err(path, e))?;
-    SetSecurityInfo(
-        &mut handle,
-        SeObjectType::SE_FILE_OBJECT,
-        SecurityInformation::Owner,
-        Some(user),
-        None,
-        None,
-        None,
-    )
-    .map_err(|e| io_err(path, e))
+    let handle = security_handle(path, WRITE_OWNER).map_err(|e| io_err(path, e))?;
+    crate::windows_owner::set_file_owner_sid(&handle, user).map_err(|e| io_err(path, e))
 }
 
 /// Makes a new file or directory entry in `dir` durable (Requirement 5.9).
@@ -1264,8 +1219,8 @@ mod tests {
     }
 
     #[cfg(windows)]
-    fn wrong_user_sid() -> windows_permissions::LocalBox<windows_permissions::Sid> {
-        "S-1-1-0".parse().unwrap()
+    fn wrong_user_sid() -> crate::windows_owner::Sid {
+        crate::windows_owner::parse_sid("S-1-1-0").unwrap()
     }
 
     #[cfg(windows)]
@@ -1339,7 +1294,7 @@ mod tests {
     fn init_assigns_the_current_user_as_metadata_owner() {
         let dir = TestDir::new();
         drop(Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap());
-        let user = windows_permissions::utilities::current_process_sid().unwrap();
+        let user = crate::windows_owner::current_process_sid().unwrap();
         for path in [
             ".sor",
             ".sor/config",

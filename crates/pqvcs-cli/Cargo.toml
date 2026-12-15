@@ -54,9 +54,7 @@ zeroize.workspace = true
 rustix = { workspace = true, features = ["process"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-permissions.workspace = true
-winapi.workspace = true
-winsafe.workspace = true
+windows-sys.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

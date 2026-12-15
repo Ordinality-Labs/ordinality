@@ -18,7 +18,7 @@
         clippy::unimplemented
     )
 )]
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 #![warn(missing_docs, missing_debug_implementations)]
 
 pub mod commands;
@@ -31,5 +31,7 @@ pub mod ops;
 pub mod repo;
 pub mod revset;
 pub mod wc;
+#[cfg(windows)]
+mod windows_owner;
 
 pub use error::CliError;
