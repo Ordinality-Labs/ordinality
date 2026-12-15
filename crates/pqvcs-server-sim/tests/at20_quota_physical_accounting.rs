@@ -1,9 +1,10 @@
 use pqvcs_server_core::rec_codec::{HashAlg, TypedId};
 use pqvcs_server_core::{
     derive_closure_accounting, BackendError, BackendErrorKind, BudgetDimension, ByteLimits,
-    CasObjectMeasurement, GroupCharge, ProofIoCharge, QuotaDenial, QuotaError, QuotaLedger,
-    QuotaLimits, QuotaResource, QuotaScope, ReservationId, ReservationStatus, RetainedBytes,
-    RetentionVerification, StorageFailure, StorageFs, StoragePath,
+    CasLimits, CasNonce, CasObjectMeasurement, CasStore, Digest48, GroupCharge, ObjectHasher,
+    ProofIoCharge, QuotaDenial, QuotaError, QuotaLedger, QuotaLimits, QuotaResource, QuotaScope,
+    ReservationId, ReservationStatus, RetainedBytes, RetentionVerification, StorageFailure,
+    StorageFs, StoragePath,
 };
 use pqvcs_server_sim::{SimFs, SimStorageOperation};
 
@@ -13,6 +14,23 @@ fn path(text: &str) -> StoragePath {
 
 fn ledger_event_path(sequence: u64) -> StoragePath {
     path(&format!("quota/ledger/{sequence:016x}"))
+}
+
+fn ledger_head_path() -> StoragePath {
+    path("quota/ledger-head")
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TestHasher;
+
+impl ObjectHasher for TestHasher {
+    fn digest(&self, bytes: &[u8]) -> Digest48 {
+        let mut digest = [0u8; 48];
+        for (index, byte) in bytes.iter().enumerate() {
+            digest[index % digest.len()] = digest[index % digest.len()].wrapping_add(*byte);
+        }
+        Digest48::from_array(digest)
+    }
 }
 
 fn scope() -> QuotaScope {
@@ -174,18 +192,18 @@ fn at20_positive_reservation_derives_authorized_new_reuse_and_persists_before_st
             .storage()
             .volatile_snapshot()
             .keys()
-            .all(|path| path.as_bytes().starts_with(b"quota/ledger/")),
+            .all(|path| path.as_bytes().starts_with(b"quota/")),
         "quota reservation must not itself perform CAS staging"
     );
     let counts = ledger.storage().counts();
-    assert_eq!(counts.create_exclusive, 1);
+    assert_eq!(counts.create_exclusive, 2);
     assert_eq!(counts.publish, 0);
-    assert_eq!(counts.sync_dir, 1);
+    assert_eq!(counts.sync_dir, 4);
     assert!(ledger.storage().operation_count() > operations_before);
 }
 
 #[test]
-fn at20_positive_commit_releases_staging_and_restart_recovers_without_double_charge() {
+fn at20_positive_commit_retains_unverified_staging_and_restart_recovers_without_double_charge() {
     let mut ledger = open_ledger(10_000_000);
     let id = ReservationId::from_u64(11);
     let charge = two_object_charge(100, 200, RetentionMode::Authorized);
@@ -206,7 +224,7 @@ fn at20_positive_commit_releases_staging_and_restart_recovers_without_double_cha
     assert_eq!(committed_usage.account.staged_bytes, 0);
     assert_eq!(
         committed_usage.account.retained_bytes,
-        active_usage.account.retained_bytes
+        active_usage.account.retained_bytes + active_usage.account.staged_bytes
     );
     assert_eq!(
         committed_usage.account.backup_bytes,
@@ -214,7 +232,7 @@ fn at20_positive_commit_releases_staging_and_restart_recovers_without_double_cha
     );
     assert_eq!(
         committed_usage.account.physical_bytes,
-        active_usage.account.physical_bytes - active_usage.account.staged_bytes
+        active_usage.account.physical_bytes
     );
     assert_eq!(
         commit.committed_physical_bytes,
@@ -234,6 +252,7 @@ fn at20_positive_commit_releases_staging_and_restart_recovers_without_double_cha
             .expect("recovered usage reconstructs"),
         committed_usage
     );
+    assert!(committed_usage.account.terminal_metadata_bytes > 0);
 
     let operations_before_retry = recovered.storage().operation_count();
     let retry = recovered.commit(id, 9).expect("exact commit retry");
@@ -267,10 +286,7 @@ fn at20_positive_abort_releases_space_but_not_work_and_restart_recovers() {
 
     let abort = ledger.abort(id, 11).expect("abort transition");
     assert!(!abort.already_aborted);
-    assert_eq!(
-        abort.released_physical_bytes,
-        reservation.totals().staged_peak_bytes + reservation.totals().retained_bytes
-    );
+    assert_eq!(abort.released_physical_bytes, 0);
     let usage = ledger
         .scoped_usage(&scope())
         .expect("post-abort usage reconstructs");
@@ -283,12 +299,20 @@ fn at20_positive_abort_releases_space_but_not_work_and_restart_recovers() {
     assert_eq!(usage.account.proof_path_checks, 5);
     assert_eq!(usage.account.proof_outbound_bytes, 7);
     assert_eq!(usage.account.staged_bytes, 0);
-    assert_eq!(usage.account.retained_bytes, 0);
-    assert_eq!(usage.account.backup_bytes, 0);
+    assert_eq!(
+        usage.account.retained_bytes,
+        reservation.totals().staged_peak_bytes + reservation.totals().retained_bytes
+    );
+    assert_eq!(
+        usage.account.backup_bytes,
+        reservation.totals().backup_bytes
+    );
     assert_eq!(
         usage.account.physical_bytes,
-        reservation.totals().ledger_metadata_bytes,
-        "immutable ledger metadata is retained even though unpublished space is released"
+        reservation.totals().staged_peak_bytes
+            + reservation.totals().retained_bytes
+            + reservation.totals().ledger_metadata_bytes,
+        "unverified staging and retained bytes remain physically charged after abort"
     );
 
     let mut fs = ledger.into_storage();
@@ -628,4 +652,256 @@ fn at20_negative_unknown_or_corrupt_accounting_state_refuses_recovery() {
         QuotaLedger::recover(corrupt, limits(10_000_000)),
         Err(QuotaError::LedgerCorrupted(_))
     ));
+}
+
+#[test]
+fn at20_recovery_syncs_visible_event_before_retry_and_crash() {
+    let mut ledger = open_ledger(10_000_000);
+    let id = ReservationId::from_u64(801);
+    let charge = two_object_charge(100, 200, RetentionMode::Authorized);
+    ledger.storage_mut().inject_failure(
+        SimStorageOperation::SyncDir,
+        StorageFailure::Backend(BackendError::with_detail(
+            BackendErrorKind::Unavailable,
+            "at20 sync failure after visible event create",
+        )),
+    );
+    assert!(matches!(
+        ledger.reserve(id, scope(), 30, charge.clone()),
+        Err(QuotaError::Storage(_))
+    ));
+    let mut fs = ledger.into_storage();
+    fs.clear_failure(SimStorageOperation::SyncDir);
+
+    let (mut recovered, report) =
+        QuotaLedger::recover(fs, limits(10_000_000)).expect("recovery syncs visible event");
+    assert_eq!(report.active_reservations, vec![id]);
+    recovered
+        .reserve(id, scope(), 30, charge)
+        .expect("retry converges after recovery made the event durable");
+    assert!(recovered
+        .storage()
+        .volatile_bytes(&ledger_head_path())
+        .is_some());
+    let mut fs = recovered.into_storage();
+    fs.crash();
+    let (reopened, report) =
+        QuotaLedger::recover(fs, limits(10_000_000)).expect("acknowledged state survives crash");
+    assert_eq!(report.active_reservations, vec![id]);
+    assert_eq!(reopened.status(id), Some(ReservationStatus::Active));
+}
+
+#[test]
+fn at20_recovery_fails_closed_when_durability_sync_fails() {
+    let mut ledger = open_ledger(10_000_000);
+    let id = ReservationId::from_u64(805);
+    ledger
+        .reserve(
+            id,
+            scope(),
+            30,
+            two_object_charge(100, 200, RetentionMode::Authorized),
+        )
+        .expect("reservation admitted");
+    let mut fs = ledger.into_storage();
+    fs.inject_failure(
+        SimStorageOperation::SyncDir,
+        StorageFailure::Backend(BackendError::with_detail(
+            BackendErrorKind::Unavailable,
+            "at20 recovery directory sync failure",
+        )),
+    );
+    assert!(matches!(
+        QuotaLedger::recover(fs, limits(10_000_000)),
+        Err(QuotaError::Storage(_))
+    ));
+}
+
+#[test]
+fn at20_recovery_rejects_missing_acknowledged_events_even_after_later_events() {
+    let mut ledger = open_ledger(10_000_000);
+    for number in 0..4 {
+        ledger
+            .reserve(
+                ReservationId::from_u64(810 + number),
+                scope(),
+                31,
+                two_object_charge(100, 200, RetentionMode::Authorized),
+            )
+            .expect("reservation admitted");
+    }
+    let mut fs = ledger.into_storage();
+    assert!(fs.alter_file_for_test(&ledger_event_path(1), None, 0));
+    assert!(fs.alter_file_for_test(&ledger_event_path(2), None, 0));
+    fs.crash();
+    assert!(matches!(
+        QuotaLedger::recover(fs, limits(10_000_000)),
+        Err(QuotaError::LedgerCorrupted("missing acknowledged event"))
+    ));
+}
+
+#[test]
+fn at20_recovery_rejects_loss_of_the_last_acknowledged_event() {
+    let mut ledger = open_ledger(10_000_000);
+    ledger
+        .reserve(
+            ReservationId::from_u64(820),
+            scope(),
+            32,
+            two_object_charge(100, 200, RetentionMode::Authorized),
+        )
+        .expect("reservation admitted");
+    let mut fs = ledger.into_storage();
+    assert!(fs.alter_file_for_test(&ledger_event_path(0), None, 0));
+    fs.crash();
+    assert!(matches!(
+        QuotaLedger::recover(fs, limits(10_000_000)),
+        Err(QuotaError::LedgerCorrupted("missing acknowledged event"))
+    ));
+}
+
+#[test]
+fn at20_recovery_detects_valid_tag_flip_with_event_checksum() {
+    let mut ledger = open_ledger(10_000_000);
+    let id = ReservationId::from_u64(830);
+    ledger
+        .reserve(
+            id,
+            scope(),
+            33,
+            two_object_charge(100, 200, RetentionMode::Authorized),
+        )
+        .expect("reservation admitted");
+    ledger.commit(id, 34).expect("commit recorded");
+    let mut fs = ledger.into_storage();
+    assert!(fs.alter_file_for_test(&ledger_event_path(1), Some(23), 1));
+    fs.crash();
+    assert!(matches!(
+        QuotaLedger::recover(fs, limits(10_000_000)),
+        Err(QuotaError::LedgerCorrupted("event checksum"))
+    ));
+}
+
+#[test]
+fn at20_exact_retry_survives_lowered_request_limit_after_recovery() {
+    let mut ledger = open_ledger(10_000_000);
+    let id = ReservationId::from_u64(840);
+    let charge = two_object_charge(100, 200, RetentionMode::Authorized);
+    let original = ledger
+        .reserve(id, scope(), 35, charge.clone())
+        .expect("reservation admitted");
+    let mut fs = ledger.into_storage();
+    fs.crash();
+    let mut lowered = byte_limits(10_000_000);
+    lowered.max_encoded_work_bytes = 50;
+    let lowered_limits = QuotaLimits {
+        per_request: lowered,
+        ..limits(10_000_000)
+    };
+    let (mut recovered, _) =
+        QuotaLedger::recover(fs, lowered_limits).expect("recovery tolerates old limit");
+    assert_eq!(recovered.reserve(id, scope(), 35, charge), Ok(original));
+}
+
+#[test]
+fn at20_terminal_history_compacts_charge_and_reloads_it_for_reconciliation() {
+    let mut ledger = open_ledger(10_000_000);
+    let id = ReservationId::from_u64(845);
+    let charge = two_object_charge(100, 200, RetentionMode::Authorized);
+    ledger
+        .reserve(id, scope(), 35, charge.clone())
+        .expect("reservation admitted");
+    ledger.commit(id, 36).expect("reservation committed");
+
+    assert!(
+        ledger.charge(id).is_none(),
+        "terminal closure is not held in memory"
+    );
+    assert_eq!(
+        ledger.load_charge(id).expect("load persisted charge"),
+        Some(charge)
+    );
+}
+
+#[test]
+fn at20_oversized_scoped_request_is_hard_even_with_existing_usage() {
+    let mut bytes = byte_limits(10_000_000);
+    bytes.max_encoded_work_bytes = 150;
+    let quota_limits = QuotaLimits {
+        per_request: byte_limits(10_000_000),
+        domain: bytes,
+        org: bytes,
+        account: bytes,
+        region: bytes,
+    };
+    let (mut ledger, _) = QuotaLedger::recover(SimFs::new(), quota_limits).expect("empty ledger");
+    ledger
+        .reserve(
+            ReservationId::from_u64(850),
+            scope(),
+            36,
+            two_object_charge(100, 200, RetentionMode::Authorized),
+        )
+        .expect("first request fits");
+    let error = ledger
+        .reserve(ReservationId::from_u64(851), scope(), 36, {
+            let mut charge = two_object_charge(100, 200, RetentionMode::Authorized);
+            charge.encoded_work_bytes = 200;
+            charge
+        })
+        .expect_err("second request is individually above the scope limit");
+    let QuotaError::BudgetExceeded(exceeded) = error else {
+        panic!("expected budget refusal");
+    };
+    assert_eq!(exceeded.dimension, BudgetDimension::Domain);
+    assert_eq!(exceeded.denial, QuotaDenial::HardRequestLimit);
+    assert_eq!(exceeded.current, 100);
+    assert_eq!(exceeded.additional, 200);
+}
+
+#[test]
+fn at20_successful_cas_put_keeps_staging_bytes_charged_after_commit() {
+    let bytes = b"cas-data";
+    let nonce = CasNonce::from_u64(900);
+    let mut cas = CasStore::with_limits(
+        SimFs::new(),
+        TestHasher,
+        CasLimits::new(1024, 3).expect("valid CAS limits"),
+    );
+    let reference = cas.put(bytes, nonce).expect("CAS put succeeds");
+    let staging = path(&format!("cas/tmp-{}", nonce.hex()));
+    assert_eq!(
+        cas.storage().volatile_bytes(&staging),
+        Some(bytes.as_slice())
+    );
+
+    let object = typed_id(90);
+    let charge = GroupCharge {
+        encoded_work_bytes: 1,
+        operation_count: 1,
+        proof_io: ProofIoCharge::default(),
+        staged_peak_bytes: bytes.len() as u64,
+        closure_objects: vec![object.clone()],
+        object_measurements: vec![CasObjectMeasurement {
+            object,
+            encoded_len: reference.len(),
+        }],
+        verified_retained: Vec::new(),
+        retained: RetainedBytes::default(),
+    };
+    let storage = std::mem::take(cas.storage_mut());
+    let (mut ledger, _) =
+        QuotaLedger::recover(storage, limits(1_000_000)).expect("quota ledger opens alongside CAS");
+    let id = ReservationId::from_u64(901);
+    ledger
+        .reserve(id, scope(), 40, charge)
+        .expect("quota admission");
+    ledger.commit(id, 41).expect("quota commit");
+    let usage = ledger.scoped_usage(&scope()).expect("usage indexed");
+    assert_eq!(usage.account.staged_bytes, 0);
+    assert_eq!(usage.account.retained_bytes, bytes.len() as u64 * 2);
+    assert_eq!(
+        ledger.storage().volatile_bytes(&staging),
+        Some(bytes.as_slice())
+    );
 }

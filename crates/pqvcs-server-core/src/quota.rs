@@ -9,9 +9,9 @@
 //! [`QuotaLedger::abort`] after the unpublished work is verifiably abandoned.
 //!
 //! The ledger is append-only because [`StorageFs`] deliberately has no delete
-//! primitive. Abort therefore releases the reserved space logically, while the
-//! non-refundable request work and the immutable ledger metadata remain
-//! charged. No deletion credit is represented anywhere in this module.
+//! primitive. Completion therefore keeps unverified staging and retained bytes
+//! charged, including when work is aborted. No deletion credit is represented
+//! anywhere in this module.
 //!
 //! Dedup is conservative and exact: `reuse` is the ordered intersection of the
 //! declared object closure with retention facts explicitly marked both
@@ -21,6 +21,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+
+use aws_lc_rs::digest;
 
 use crate::error::{BackendError, BackendErrorKind, StorageFailure};
 use crate::id::hex_lower;
@@ -41,6 +43,11 @@ pub const MAX_LEDGER_EVENTS: u64 = 65_536;
 /// retention list. Larger structured groups must be split before admission by
 /// their own type-specific limits.
 pub const MAX_LEDGER_EVENT_BYTES: usize = 16_777_216;
+const LEDGER_HEAD_BYTES: u64 = 48;
+
+/// Maximum combined encoded charge bytes held for active reservations.
+/// Decoded vectors have a bounded expansion relative to this input size.
+pub const MAX_ACTIVE_LEDGER_BYTES: u64 = 67_108_864;
 
 /// Universal encoded-object ceiling from Requirement 2.7 (256 MiB).
 pub const MAX_ENCODED_OBJECT_BYTES: u64 = 268_435_456;
@@ -48,7 +55,9 @@ pub const MAX_ENCODED_OBJECT_BYTES: u64 = 268_435_456;
 /// Read chunk used when re-reading a ledger event for exact retry or recovery.
 pub const LEDGER_READ_CHUNK_BYTES: usize = 65_536;
 
-const LEDGER_MAGIC: &[u8] = b"PQVCSQL1";
+const LEDGER_MAGIC: &[u8] = b"PQVCSQL2";
+const LEDGER_HEAD_MAGIC: &[u8] = b"PQVCSQH1";
+const LEDGER_CHECKSUM_BYTES: usize = 32;
 const EVENT_RESERVE: u64 = 1;
 const EVENT_COMMIT: u64 = 2;
 const EVENT_ABORT: u64 = 3;
@@ -67,6 +76,19 @@ fn checked_add_u64(left: u64, right: u64) -> Result<u64, QuotaError> {
 fn checked_add_usize(left: usize, right: usize) -> Result<usize, QuotaError> {
     left.checked_add(right)
         .ok_or(QuotaError::AccountingOverflow)
+}
+
+fn reserve_has_terminal_capacity(next_sequence: u64, active_reservations: u64) -> bool {
+    active_reservations
+        .checked_add(2)
+        .and_then(|needed| next_sequence.checked_add(needed))
+        .is_some_and(|end| end <= MAX_LEDGER_EVENTS)
+}
+
+fn active_charge_bytes_allowed(current: u64, additional: u64) -> bool {
+    current
+        .checked_add(additional)
+        .is_some_and(|total| total <= MAX_ACTIVE_LEDGER_BYTES)
 }
 
 fn valid_region(region: &[u8]) -> bool {
@@ -113,6 +135,97 @@ fn ledger_dir_path() -> Result<StoragePath, QuotaError> {
 fn event_path(sequence: u64) -> Result<StoragePath, QuotaError> {
     let text = format!("quota/ledger/{sequence:016x}");
     StoragePath::parse(text.as_bytes()).map_err(|_| QuotaError::Internal)
+}
+
+fn ledger_head_path() -> Result<StoragePath, QuotaError> {
+    StoragePath::parse(b"quota/ledger-head").map_err(|_| QuotaError::Internal)
+}
+
+fn encode_ledger_head(next_sequence: u64) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(LEDGER_HEAD_MAGIC);
+    put_u64(&mut bytes, next_sequence);
+    let checksum = digest::digest(&digest::SHA256, &bytes);
+    bytes.extend_from_slice(checksum.as_ref());
+    bytes
+}
+
+fn decode_ledger_head(bytes: &[u8]) -> Result<u64, QuotaError> {
+    let expected_len = LEDGER_HEAD_MAGIC
+        .len()
+        .checked_add(8)
+        .and_then(|length| length.checked_add(LEDGER_CHECKSUM_BYTES))
+        .ok_or(QuotaError::LedgerCorrupted("ledger head length"))?;
+    if bytes.len() != expected_len {
+        return Err(QuotaError::LedgerCorrupted("ledger head length"));
+    }
+    let body_len = bytes
+        .len()
+        .checked_sub(LEDGER_CHECKSUM_BYTES)
+        .ok_or(QuotaError::LedgerCorrupted("ledger head length"))?;
+    let (body, checksum) = bytes.split_at(body_len);
+    let expected = digest::digest(&digest::SHA256, body);
+    if !constant_time_eq(expected.as_ref(), checksum) {
+        return Err(QuotaError::LedgerCorrupted("ledger head checksum"));
+    }
+    let mut reader = Reader::new(body);
+    reader
+        .tag(LEDGER_HEAD_MAGIC)
+        .map_err(|_| QuotaError::LedgerCorrupted("ledger head magic"))?;
+    let next = reader
+        .u64()
+        .map_err(|_| QuotaError::LedgerCorrupted("ledger head sequence"))?;
+    reader
+        .finish()
+        .map_err(|_| QuotaError::LedgerCorrupted("ledger head trailing bytes"))?;
+    if next > MAX_LEDGER_EVENTS {
+        return Err(QuotaError::LedgerCorrupted("ledger head out of range"));
+    }
+    Ok(next)
+}
+
+fn write_ledger_head<S: StorageFs>(
+    storage: &mut S,
+    prior: Option<u64>,
+    next: u64,
+) -> Result<(), QuotaError> {
+    let path = ledger_head_path()?;
+    let bytes = encode_ledger_head(next);
+    match prior {
+        None => match storage.create_exclusive(&path, &bytes) {
+            Ok(()) => {}
+            Err(StorageFailure::AlreadyExists) => {
+                if read_required_object(storage, &path)? != bytes {
+                    return Err(QuotaError::LedgerCorrupted("ledger head conflict"));
+                }
+            }
+            Err(failure) => return Err(QuotaError::Storage(failure)),
+        },
+        Some(current) => {
+            let generation = current
+                .checked_sub(1)
+                .ok_or(QuotaError::LedgerCorrupted("ledger head generation"))?;
+            storage.publish(
+                &path,
+                &bytes,
+                crate::storage::PublishMode::ReplaceExpected {
+                    generation,
+                    fence: crate::storage::FenceToken::new(generation),
+                },
+            )?;
+        }
+    }
+    storage.sync_dir(&StoragePath::parse(b"quota").map_err(|_| QuotaError::Internal)?)?;
+    Ok(())
+}
+
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .fold(0u8, |difference, (left, right)| difference | (left ^ right))
+            == 0
 }
 
 /// A 16-byte idempotent reservation identifier supplied by the admission layer.
@@ -550,7 +663,7 @@ impl BudgetExceeded {
         additional: u64,
     ) -> Self {
         let projected = current.saturating_add(additional);
-        let denial = if current == 0 && additional > limit {
+        let denial = if additional > limit {
             QuotaDenial::HardRequestLimit
         } else {
             QuotaDenial::RetryableQuota
@@ -903,10 +1016,37 @@ struct StoredReservation {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ReservationRecord {
-    stored: StoredReservation,
+    active_charge: Option<GroupCharge>,
+    retry_fingerprint: [u8; 32],
+    reserve_sequence: u64,
+    active_encoded_bytes: u64,
     reservation: Reservation,
     status: ReservationStatus,
     terminal_generation: Option<u64>,
+    terminal_residual_bytes: u64,
+}
+
+fn retry_fingerprint(stored: &StoredReservation) -> Result<[u8; 32], QuotaError> {
+    let mut bytes = Vec::new();
+    encode_stored(&mut bytes, stored)?;
+    // Preserve exact retry semantics even for a mismatching declared closure.
+    put_n(&mut bytes, stored.charge.closure_objects.len()).map_err(|_| QuotaError::Internal)?;
+    for id in &stored.charge.closure_objects {
+        put_id(&mut bytes, id).map_err(|_| QuotaError::Internal)?;
+    }
+    let checksum = digest::digest(&digest::SHA256, &bytes);
+    let mut fingerprint = [0u8; 32];
+    fingerprint.copy_from_slice(checksum.as_ref());
+    Ok(fingerprint)
+}
+
+impl ReservationRecord {
+    fn compact(&mut self) {
+        self.active_charge = None;
+        self.active_encoded_bytes = 0;
+        self.reservation.closure.new_objects = Vec::new();
+        self.reservation.closure.reused_objects = Vec::new();
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -919,11 +1059,13 @@ enum LedgerEvent {
         sequence: u64,
         id: ReservationId,
         generation: u64,
+        residual_bytes: u64,
     },
     Abort {
         sequence: u64,
         id: ReservationId,
         generation: u64,
+        residual_bytes: u64,
     },
 }
 
@@ -1138,17 +1280,31 @@ fn encode_event(event: &LedgerEvent) -> Result<Vec<u8>, QuotaError> {
             put_u64(&mut out, EVENT_RESERVE);
             encode_stored(&mut out, stored)?;
         }
-        LedgerEvent::Commit { id, generation, .. } => {
+        LedgerEvent::Commit {
+            id,
+            generation,
+            residual_bytes,
+            ..
+        } => {
             put_u64(&mut out, EVENT_COMMIT);
             put_b(&mut out, id.as_bytes()).map_err(|_| QuotaError::Internal)?;
             put_u64(&mut out, *generation);
+            put_u64(&mut out, *residual_bytes);
         }
-        LedgerEvent::Abort { id, generation, .. } => {
+        LedgerEvent::Abort {
+            id,
+            generation,
+            residual_bytes,
+            ..
+        } => {
             put_u64(&mut out, EVENT_ABORT);
             put_b(&mut out, id.as_bytes()).map_err(|_| QuotaError::Internal)?;
             put_u64(&mut out, *generation);
+            put_u64(&mut out, *residual_bytes);
         }
     }
+    let checksum = digest::digest(&digest::SHA256, &out);
+    out.extend_from_slice(checksum.as_ref());
     if out.len() > MAX_LEDGER_EVENT_BYTES {
         return Err(QuotaError::LedgerFull);
     }
@@ -1159,7 +1315,19 @@ fn decode_event(bytes: &[u8]) -> Result<LedgerEvent, QuotaError> {
     if bytes.len() > MAX_LEDGER_EVENT_BYTES {
         return Err(QuotaError::LedgerCorrupted("oversized event"));
     }
-    let mut reader = Reader::new(bytes);
+    if bytes.len() < LEDGER_CHECKSUM_BYTES {
+        return Err(QuotaError::LedgerCorrupted("truncated event checksum"));
+    }
+    let body_len = bytes
+        .len()
+        .checked_sub(LEDGER_CHECKSUM_BYTES)
+        .ok_or(QuotaError::LedgerCorrupted("truncated event checksum"))?;
+    let (body, checksum) = bytes.split_at(body_len);
+    let expected = digest::digest(&digest::SHA256, body);
+    if !constant_time_eq(expected.as_ref(), checksum) {
+        return Err(QuotaError::LedgerCorrupted("event checksum"));
+    }
+    let mut reader = Reader::new(body);
     reader
         .tag(LEDGER_MAGIC)
         .map_err(|_| QuotaError::LedgerCorrupted("magic"))?;
@@ -1184,17 +1352,22 @@ fn decode_event(bytes: &[u8]) -> Result<LedgerEvent, QuotaError> {
         let generation = reader
             .u64()
             .map_err(|_| QuotaError::LedgerCorrupted("terminal generation"))?;
+        let residual_bytes = reader
+            .u64()
+            .map_err(|_| QuotaError::LedgerCorrupted("terminal residual bytes"))?;
         if kind == EVENT_COMMIT {
             LedgerEvent::Commit {
                 sequence,
                 id,
                 generation,
+                residual_bytes,
             }
         } else {
             LedgerEvent::Abort {
                 sequence,
                 id,
                 generation,
+                residual_bytes,
             }
         }
     };
@@ -1248,7 +1421,10 @@ fn encoded_stored_len(stored: &StoredReservation) -> Result<usize, QuotaError> {
 fn encoded_reserve_event_len(stored: &StoredReservation) -> Result<usize, QuotaError> {
     let fixed = checked_add_usize(LEDGER_MAGIC.len(), 8)?;
     let fixed = checked_add_usize(fixed, 8)?;
-    checked_add_usize(fixed, encoded_stored_len(stored)?)
+    checked_add_usize(
+        checked_add_usize(fixed, encoded_stored_len(stored)?)?,
+        LEDGER_CHECKSUM_BYTES,
+    )
 }
 
 fn terminal_event_len(id: ReservationId) -> Result<u64, QuotaError> {
@@ -1256,6 +1432,7 @@ fn terminal_event_len(id: ReservationId) -> Result<u64, QuotaError> {
         sequence: 0,
         id,
         generation: 0,
+        residual_bytes: 0,
     };
     let bytes = encode_event(&event)?;
     u64::try_from(bytes.len()).map_err(|_| QuotaError::AccountingOverflow)
@@ -1284,12 +1461,14 @@ pub struct QuotaUsage {
     pub active_reservations: u64,
     /// Outstanding staged peak bytes for active reservations.
     pub staged_bytes: u64,
-    /// Active reserved plus committed retained bytes, excluding ledger metadata.
+    /// Active, committed, and conservatively retained aborted bytes, excluding ledger metadata.
     pub retained_bytes: u64,
     /// Backup component of active/committed retained bytes.
     pub backup_bytes: u64,
     /// Immutable ledger metadata bytes, including pre-reserved terminal events.
     pub ledger_metadata_bytes: u64,
+    /// Terminal event bytes already materialized in the ledger.
+    pub terminal_metadata_bytes: u64,
     /// Physical bytes currently chargeable in the dimension.
     pub physical_bytes: u64,
 }
@@ -1314,10 +1493,10 @@ impl QuotaUsage {
             checked_add_u64(self.proof_path_checks, totals.proof_io.path_checks)?;
         self.proof_outbound_bytes =
             checked_add_u64(self.proof_outbound_bytes, totals.proof_io.outbound_bytes)?;
-        self.ledger_metadata_bytes =
-            checked_add_u64(self.ledger_metadata_bytes, totals.ledger_metadata_bytes)?;
         match record.status {
             ReservationStatus::Active => {
+                self.ledger_metadata_bytes =
+                    checked_add_u64(self.ledger_metadata_bytes, totals.ledger_metadata_bytes)?;
                 self.active_reservations = checked_add_u64(self.active_reservations, 1)?;
                 self.staged_bytes = checked_add_u64(self.staged_bytes, totals.staged_peak_bytes)?;
                 self.retained_bytes = checked_add_u64(self.retained_bytes, totals.retained_bytes)?;
@@ -1325,15 +1504,41 @@ impl QuotaUsage {
                 self.physical_bytes = checked_add_u64(self.physical_bytes, totals.physical_bytes)?;
             }
             ReservationStatus::Committed => {
-                self.retained_bytes = checked_add_u64(self.retained_bytes, totals.retained_bytes)?;
+                let terminal_len = terminal_event_len(record.reservation.id)?;
+                self.ledger_metadata_bytes = checked_add_u64(
+                    self.ledger_metadata_bytes,
+                    totals
+                        .ledger_metadata_bytes
+                        .checked_sub(terminal_len)
+                        .ok_or(QuotaError::Internal)?,
+                )?;
+                self.terminal_metadata_bytes =
+                    checked_add_u64(self.terminal_metadata_bytes, terminal_len)?;
+                let retained =
+                    checked_add_u64(totals.retained_bytes, record.terminal_residual_bytes)?;
+                self.retained_bytes = checked_add_u64(self.retained_bytes, retained)?;
                 self.backup_bytes = checked_add_u64(self.backup_bytes, totals.backup_bytes)?;
-                let durable_physical =
-                    checked_add_u64(totals.retained_bytes, totals.ledger_metadata_bytes)?;
+                let durable_physical = checked_add_u64(retained, totals.ledger_metadata_bytes)?;
                 self.physical_bytes = checked_add_u64(self.physical_bytes, durable_physical)?;
             }
             ReservationStatus::Aborted => {
-                self.physical_bytes =
-                    checked_add_u64(self.physical_bytes, totals.ledger_metadata_bytes)?;
+                let terminal_len = terminal_event_len(record.reservation.id)?;
+                self.ledger_metadata_bytes = checked_add_u64(
+                    self.ledger_metadata_bytes,
+                    totals
+                        .ledger_metadata_bytes
+                        .checked_sub(terminal_len)
+                        .ok_or(QuotaError::Internal)?,
+                )?;
+                self.terminal_metadata_bytes =
+                    checked_add_u64(self.terminal_metadata_bytes, terminal_len)?;
+                self.retained_bytes =
+                    checked_add_u64(self.retained_bytes, record.terminal_residual_bytes)?;
+                self.backup_bytes = checked_add_u64(self.backup_bytes, totals.backup_bytes)?;
+                self.physical_bytes = checked_add_u64(
+                    self.physical_bytes,
+                    checked_add_u64(record.terminal_residual_bytes, totals.ledger_metadata_bytes)?,
+                )?;
             }
         }
         Ok(())
@@ -1356,6 +1561,82 @@ impl QuotaUsage {
             QuotaResource::PhysicalBytes => self.physical_bytes,
         }
     }
+}
+
+#[derive(Debug, Default)]
+struct ScopeUsageIndex {
+    domain: BTreeMap<[u8; 16], QuotaUsage>,
+    org: BTreeMap<[u8; 16], QuotaUsage>,
+    account: BTreeMap<[u8; 16], QuotaUsage>,
+    region: BTreeMap<Vec<u8>, QuotaUsage>,
+}
+
+impl ScopeUsageIndex {
+    fn adjust(
+        &mut self,
+        scope: &QuotaScope,
+        delta: QuotaUsage,
+        add: bool,
+    ) -> Result<(), QuotaError> {
+        for usage in [
+            self.domain.entry(scope.domain).or_default(),
+            self.org.entry(scope.org).or_default(),
+            self.account.entry(scope.account).or_default(),
+            self.region.entry(scope.region.clone()).or_default(),
+        ] {
+            adjust_usage(usage, delta, add)?;
+        }
+        Ok(())
+    }
+
+    fn get(&self, dimension: BudgetDimension, scope: &QuotaScope) -> QuotaUsage {
+        match dimension {
+            BudgetDimension::Domain => self.domain.get(&scope.domain),
+            BudgetDimension::Org => self.org.get(&scope.org),
+            BudgetDimension::Account => self.account.get(&scope.account),
+            BudgetDimension::Region => self.region.get(&scope.region),
+            BudgetDimension::Request => None,
+        }
+        .copied()
+        .unwrap_or_default()
+    }
+}
+
+fn usage_for_record(record: &ReservationRecord) -> Result<QuotaUsage, QuotaError> {
+    let mut usage = QuotaUsage::default();
+    usage.add_record(record)?;
+    Ok(usage)
+}
+
+fn adjust_usage(target: &mut QuotaUsage, delta: QuotaUsage, add: bool) -> Result<(), QuotaError> {
+    macro_rules! adjust_field {
+        ($field:ident) => {
+            target.$field = if add {
+                checked_add_u64(target.$field, delta.$field)?
+            } else {
+                target
+                    .$field
+                    .checked_sub(delta.$field)
+                    .ok_or(QuotaError::Internal)?
+            };
+        };
+    }
+    adjust_field!(encoded_work_bytes);
+    adjust_field!(operation_count);
+    adjust_field!(proof_decoded_bytes);
+    adjust_field!(proof_expansion_count);
+    adjust_field!(proof_expanded_bytes);
+    adjust_field!(proof_signature_checks);
+    adjust_field!(proof_path_checks);
+    adjust_field!(proof_outbound_bytes);
+    adjust_field!(active_reservations);
+    adjust_field!(staged_bytes);
+    adjust_field!(retained_bytes);
+    adjust_field!(backup_bytes);
+    adjust_field!(ledger_metadata_bytes);
+    adjust_field!(terminal_metadata_bytes);
+    adjust_field!(physical_bytes);
+    Ok(())
 }
 
 /// Usage at all four required dimensions for one scope.
@@ -1391,7 +1672,7 @@ pub struct QuotaCommit {
     pub id: ReservationId,
     /// Durable generation supplied by the caller.
     pub generation: u64,
-    /// Retained physical bytes that remain charged after staged peak is released.
+    /// Retained physical bytes, including unverified staging residue and ledger metadata.
     pub committed_physical_bytes: u64,
     /// Whether the exact commit had already been recorded.
     pub already_committed: bool,
@@ -1404,8 +1685,8 @@ pub struct QuotaAbort {
     pub id: ReservationId,
     /// Durable generation supplied by the caller.
     pub generation: u64,
-    /// Reserved staging and retained bytes logically released. Request work and
-    /// immutable ledger metadata are not refunded.
+    /// Bytes known to have been physically reclaimed. This remains zero unless
+    /// a caller proves reclamation; this ledger has no deletion operation.
     pub released_physical_bytes: u64,
     /// Whether the exact abort had already been recorded.
     pub already_aborted: bool,
@@ -1500,6 +1781,8 @@ pub struct QuotaLedger<S> {
     storage: S,
     limits: QuotaLimits,
     records: BTreeMap<ReservationId, ReservationRecord>,
+    active_encoded_bytes: u64,
+    usage_index: ScopeUsageIndex,
     next_sequence: u64,
 }
 
@@ -1511,23 +1794,43 @@ impl<S: StorageFs> QuotaLedger<S> {
     /// Existing usage is reconstructed even when it exceeds newly configured
     /// lower limits; those lower limits apply only to subsequent admissions.
     pub fn recover(storage: S, limits: QuotaLimits) -> Result<(Self, RecoveryReport), QuotaError> {
+        let head_path = ledger_head_path()?;
+        let mut storage = storage;
+        let manifest_head = match read_optional_object(&mut storage, &head_path)? {
+            Some(bytes) => Some(decode_ledger_head(&bytes)?),
+            None => None,
+        };
         let mut ledger = Self {
             storage,
             limits,
             records: BTreeMap::new(),
+            active_encoded_bytes: 0,
+            usage_index: ScopeUsageIndex::default(),
             next_sequence: 0,
         };
         let mut report = RecoveryReport::default();
+        let expected_head = manifest_head.unwrap_or(0);
         for sequence in 0..MAX_LEDGER_EVENTS {
             let path = event_path(sequence)?;
             let Some(bytes) = read_optional_object(&mut ledger.storage, &path)? else {
-                if let Some(probe_sequence) = sequence.checked_add(1) {
-                    if probe_sequence < MAX_LEDGER_EVENTS {
-                        let probe_path = event_path(probe_sequence)?;
-                        if read_optional_object(&mut ledger.storage, &probe_path)?.is_some() {
+                if sequence < expected_head {
+                    return Err(QuotaError::LedgerCorrupted("missing acknowledged event"));
+                }
+                if manifest_head.is_none() && sequence > 0 {
+                    for later_sequence in sequence
+                        .checked_add(1)
+                        .ok_or(QuotaError::AccountingOverflow)?
+                        ..MAX_LEDGER_EVENTS
+                    {
+                        if read_optional_object(&mut ledger.storage, &event_path(later_sequence)?)?
+                            .is_some()
+                        {
                             return Err(QuotaError::LedgerCorrupted("non-prefix event sequence"));
                         }
                     }
+                }
+                if sequence == expected_head {
+                    break;
                 }
                 break;
             };
@@ -1547,6 +1850,16 @@ impl<S: StorageFs> QuotaLedger<S> {
                 return Err(QuotaError::LedgerFull);
             }
         }
+        ledger.storage.sync_dir(&ledger_dir_path()?)?;
+        if manifest_head != Some(ledger.next_sequence)
+            && (manifest_head.is_some() || ledger.next_sequence != 0)
+        {
+            write_ledger_head(&mut ledger.storage, manifest_head, ledger.next_sequence)?;
+        } else {
+            ledger
+                .storage
+                .sync_dir(&StoragePath::parse(b"quota").map_err(|_| QuotaError::Internal)?)?;
+        }
         for (id, record) in &ledger.records {
             match record.status {
                 ReservationStatus::Active => report.active_reservations.push(*id),
@@ -1560,6 +1873,11 @@ impl<S: StorageFs> QuotaLedger<S> {
     /// Borrows the storage adapter.
     pub const fn storage(&self) -> &S {
         &self.storage
+    }
+
+    /// Mutably borrows the storage adapter for simulator fault injection.
+    pub fn storage_mut(&mut self) -> &mut S {
+        &mut self.storage
     }
 
     /// Consumes the ledger and returns the storage adapter.
@@ -1577,9 +1895,33 @@ impl<S: StorageFs> QuotaLedger<S> {
         self.records.get(&id).map(|record| &record.reservation)
     }
 
-    /// Borrows the complete recovered charge input for reconciliation.
+    /// Borrows the charge input while it remains resident for an active reservation.
+    /// Completed reservations can be loaded with [`Self::load_charge`].
     pub fn charge(&self, id: ReservationId) -> Option<&GroupCharge> {
-        self.records.get(&id).map(|record| &record.stored.charge)
+        self.records.get(&id)?.active_charge.as_ref()
+    }
+
+    /// Loads the complete persisted charge input for reconciliation. Completed
+    /// reservations keep only compact retry and usage records in memory.
+    pub fn load_charge(&mut self, id: ReservationId) -> Result<Option<GroupCharge>, QuotaError> {
+        let Some(record) = self.records.get(&id) else {
+            return Ok(None);
+        };
+        if let Some(charge) = &record.active_charge {
+            return Ok(Some(charge.clone()));
+        }
+        let bytes = read_required_object(&mut self.storage, &event_path(record.reserve_sequence)?)?;
+        match decode_event(&bytes)? {
+            LedgerEvent::Reserve { stored, sequence }
+                if sequence == record.reserve_sequence
+                    && retry_fingerprint(&stored)? == record.retry_fingerprint =>
+            {
+                Ok(Some(stored.charge))
+            }
+            _ => Err(QuotaError::LedgerCorrupted(
+                "reconciliation reserve mismatch",
+            )),
+        }
     }
 
     /// Deterministic identifiers of every reservation in `status`.
@@ -1596,10 +1938,10 @@ impl<S: StorageFs> QuotaLedger<S> {
     /// arithmetic overflow is an accounting failure rather than a guessed sum.
     pub fn scoped_usage(&self, scope: &QuotaScope) -> Result<ScopedUsage, QuotaError> {
         Ok(ScopedUsage {
-            domain: self.usage_matching(|candidate| candidate.domain == scope.domain)?,
-            org: self.usage_matching(|candidate| candidate.org == scope.org)?,
-            account: self.usage_matching(|candidate| candidate.account == scope.account)?,
-            region: self.usage_matching(|candidate| candidate.region == scope.region)?,
+            domain: self.usage_index.get(BudgetDimension::Domain, scope),
+            org: self.usage_index.get(BudgetDimension::Org, scope),
+            account: self.usage_index.get(BudgetDimension::Account, scope),
+            region: self.usage_index.get(BudgetDimension::Region, scope),
         })
     }
 
@@ -1618,8 +1960,6 @@ impl<S: StorageFs> QuotaLedger<S> {
         generation: u64,
         charge: GroupCharge,
     ) -> Result<Reservation, QuotaError> {
-        check_request_preflight(&charge, self.limits.per_request)?;
-        let closure = derive_closure_accounting(&charge)?;
         let stored = StoredReservation {
             id,
             scope,
@@ -1627,7 +1967,7 @@ impl<S: StorageFs> QuotaLedger<S> {
             charge,
         };
         if let Some(existing) = self.records.get(&id) {
-            if existing.stored == stored {
+            if existing.retry_fingerprint == retry_fingerprint(&stored)? {
                 return match existing.status {
                     ReservationStatus::Active => Ok(existing.reservation.clone()),
                     ReservationStatus::Committed | ReservationStatus::Aborted => {
@@ -1637,14 +1977,30 @@ impl<S: StorageFs> QuotaLedger<S> {
             }
             return Err(QuotaError::ReservationConflict(id));
         }
-        if self.next_sequence >= MAX_LEDGER_EVENTS {
+        check_request_preflight(&stored.charge, self.limits.per_request)?;
+        let closure = derive_closure_accounting(&stored.charge)?;
+        let active_reservations = self
+            .records
+            .values()
+            .filter(|record| record.status == ReservationStatus::Active)
+            .count() as u64;
+        if !reserve_has_terminal_capacity(self.next_sequence, active_reservations) {
             return Err(QuotaError::LedgerFull);
         }
 
         let reserve_len = u64::try_from(encoded_reserve_event_len(&stored)?)
             .map_err(|_| QuotaError::AccountingOverflow)?;
+        if !active_charge_bytes_allowed(self.active_encoded_bytes, reserve_len) {
+            return Err(QuotaError::LedgerFull);
+        }
         let terminal_len = terminal_event_len(id)?;
-        let ledger_metadata_bytes = checked_add_u64(reserve_len, terminal_len)?;
+        let head_bytes = if self.next_sequence == 0 {
+            LEDGER_HEAD_BYTES
+        } else {
+            0
+        };
+        let ledger_metadata_bytes =
+            checked_add_u64(checked_add_u64(reserve_len, terminal_len)?, head_bytes)?;
         let closure_accounting = closure.clone();
         let total = totals(&stored.charge, &closure, ledger_metadata_bytes)?;
         self.check_budget(&stored.scope, &total)?;
@@ -1668,21 +2024,30 @@ impl<S: StorageFs> QuotaLedger<S> {
         self.records.insert(
             id,
             ReservationRecord {
-                stored,
+                active_charge: Some(stored.charge.clone()),
+                retry_fingerprint: retry_fingerprint(&stored)?,
+                reserve_sequence: self
+                    .next_sequence
+                    .checked_sub(1)
+                    .ok_or(QuotaError::Internal)?,
+                active_encoded_bytes: reserve_len,
                 reservation: reservation.clone(),
                 status: ReservationStatus::Active,
                 terminal_generation: None,
+                terminal_residual_bytes: 0,
             },
         );
+        let usage = usage_for_record(self.records.get(&id).ok_or(QuotaError::Internal)?)?;
+        self.usage_index.adjust(&reservation.scope, usage, true)?;
+        self.active_encoded_bytes = checked_add_u64(self.active_encoded_bytes, reserve_len)?;
         Ok(reservation)
     }
 
     /// Durably records commit of previously reserved work.
     ///
-    /// This transition only releases the transient staged peak. It is not a
-    /// group install and must be called only after the caller has independently
-    /// made the complete reserved work durable. Repeating the exact commit is
-    /// idempotent and never charges twice.
+    /// This transition records that the caller independently made the reserved
+    /// work durable. Unverified staged bytes remain charged as residual physical
+    /// usage. Repeating the exact commit is idempotent and never charges twice.
     pub fn commit(
         &mut self,
         id: ReservationId,
@@ -1699,7 +2064,7 @@ impl<S: StorageFs> QuotaLedger<S> {
                         id,
                         generation,
                         committed_physical_bytes: checked_add_u64(
-                            totals.retained_bytes,
+                            checked_add_u64(totals.retained_bytes, record.terminal_residual_bytes)?,
                             totals.ledger_metadata_bytes,
                         )?,
                         already_committed: true,
@@ -1710,25 +2075,41 @@ impl<S: StorageFs> QuotaLedger<S> {
             ReservationStatus::Aborted => return Err(QuotaError::ReservationConflict(id)),
             ReservationStatus::Active => {}
         }
+        // Every active reservation owns one remaining terminal event slot.
         if self.next_sequence >= MAX_LEDGER_EVENTS {
             return Err(QuotaError::LedgerFull);
         }
+        let existing = self.records.get(&id).ok_or(QuotaError::Internal)?;
+        let active_bytes = existing.active_encoded_bytes;
+        let totals = existing.reservation.totals;
+        let scope = existing.reservation.scope.clone();
+        let prior_usage = usage_for_record(existing)?;
+        let residual_bytes = totals.staged_peak_bytes;
         let event = LedgerEvent::Commit {
             sequence: self.next_sequence,
             id,
             generation,
+            residual_bytes,
         };
         let bytes = encode_event(&event)?;
         self.append_encoded_event(&bytes)?;
+        self.active_encoded_bytes = self
+            .active_encoded_bytes
+            .checked_sub(active_bytes)
+            .ok_or(QuotaError::Internal)?;
         let record = self.records.get_mut(&id).ok_or(QuotaError::Internal)?;
         record.status = ReservationStatus::Committed;
         record.terminal_generation = Some(generation);
-        let totals = record.reservation.totals;
+        record.terminal_residual_bytes = residual_bytes;
+        record.compact();
+        let terminal_usage = usage_for_record(record)?;
+        self.usage_index.adjust(&scope, prior_usage, false)?;
+        self.usage_index.adjust(&scope, terminal_usage, true)?;
         Ok(QuotaCommit {
             id,
             generation,
             committed_physical_bytes: checked_add_u64(
-                totals.retained_bytes,
+                checked_add_u64(totals.retained_bytes, residual_bytes)?,
                 totals.ledger_metadata_bytes,
             )?,
             already_committed: false,
@@ -1737,23 +2118,25 @@ impl<S: StorageFs> QuotaLedger<S> {
 
     /// Durably records verified abort of unpublished work.
     ///
-    /// Abort logically releases the staged peak and not-yet-installed retained
-    /// reserve. It does not refund ingress/work, does not erase immutable ledger
-    /// metadata and does not represent physical deletion of anything. Repeating
-    /// the exact abort is idempotent.
+    /// Abort does not refund ingress/work or imply physical deletion. It records
+    /// the staged and retained reservation as conservative residual physical
+    /// usage. Repeating the exact abort is idempotent.
     pub fn abort(&mut self, id: ReservationId, generation: u64) -> Result<QuotaAbort, QuotaError> {
         let Some(record) = self.records.get(&id) else {
             return Err(QuotaError::UnknownReservation(id));
         };
         let totals = record.reservation.totals;
-        let releasable = checked_add_u64(totals.staged_peak_bytes, totals.retained_bytes)?;
+        let active_bytes = record.active_encoded_bytes;
+        let scope = record.reservation.scope.clone();
+        let prior_usage = usage_for_record(record)?;
+        let residual_bytes = checked_add_u64(totals.staged_peak_bytes, totals.retained_bytes)?;
         match record.status {
             ReservationStatus::Aborted => {
                 if record.terminal_generation == Some(generation) {
                     return Ok(QuotaAbort {
                         id,
                         generation,
-                        released_physical_bytes: releasable,
+                        released_physical_bytes: 0,
                         already_aborted: true,
                     });
                 }
@@ -1769,31 +2152,28 @@ impl<S: StorageFs> QuotaLedger<S> {
             sequence: self.next_sequence,
             id,
             generation,
+            residual_bytes,
         };
         let bytes = encode_event(&event)?;
         self.append_encoded_event(&bytes)?;
+        self.active_encoded_bytes = self
+            .active_encoded_bytes
+            .checked_sub(active_bytes)
+            .ok_or(QuotaError::Internal)?;
         let record = self.records.get_mut(&id).ok_or(QuotaError::Internal)?;
         record.status = ReservationStatus::Aborted;
         record.terminal_generation = Some(generation);
+        record.terminal_residual_bytes = residual_bytes;
+        record.compact();
+        let terminal_usage = usage_for_record(record)?;
+        self.usage_index.adjust(&scope, prior_usage, false)?;
+        self.usage_index.adjust(&scope, terminal_usage, true)?;
         Ok(QuotaAbort {
             id,
             generation,
-            released_physical_bytes: releasable,
+            released_physical_bytes: 0,
             already_aborted: false,
         })
-    }
-
-    fn usage_matching(
-        &self,
-        matches: impl Fn(&QuotaScope) -> bool,
-    ) -> Result<QuotaUsage, QuotaError> {
-        let mut usage = QuotaUsage::default();
-        for record in self.records.values() {
-            if matches(&record.stored.scope) {
-                usage.add_record(record)?;
-            }
-        }
-        Ok(usage)
     }
 
     fn check_budget(
@@ -1835,21 +2215,7 @@ impl<S: StorageFs> QuotaLedger<S> {
             BudgetDimension::Account,
             BudgetDimension::Region,
         ] {
-            let current = match dimension {
-                BudgetDimension::Domain => {
-                    self.usage_matching(|candidate| candidate.domain == scope.domain)?
-                }
-                BudgetDimension::Org => {
-                    self.usage_matching(|candidate| candidate.org == scope.org)?
-                }
-                BudgetDimension::Account => {
-                    self.usage_matching(|candidate| candidate.account == scope.account)?
-                }
-                BudgetDimension::Region => {
-                    self.usage_matching(|candidate| candidate.region == scope.region)?
-                }
-                BudgetDimension::Request => return Err(QuotaError::Internal),
-            };
+            let current = self.usage_index.get(dimension, scope);
             let limits = match dimension {
                 BudgetDimension::Domain => self.limits.domain,
                 BudgetDimension::Org => self.limits.org,
@@ -1889,26 +2255,32 @@ impl<S: StorageFs> QuotaLedger<S> {
             Err(failure) => return Err(QuotaError::Storage(failure)),
         }
         self.storage.sync_dir(&ledger_dir_path()?)?;
-        self.next_sequence = self
+        let next_sequence = self
             .next_sequence
             .checked_add(1)
             .ok_or(QuotaError::AccountingOverflow)?;
+        let prior_head = (self.next_sequence != 0).then_some(self.next_sequence);
+        write_ledger_head(&mut self.storage, prior_head, next_sequence)?;
+        self.next_sequence = next_sequence;
         Ok(())
     }
 
     fn apply_event(&mut self, event: LedgerEvent, event_len: usize) -> Result<(), QuotaError> {
         match event {
-            LedgerEvent::Reserve { stored, .. } => {
+            LedgerEvent::Reserve { stored, sequence } => {
                 let stored = *stored;
                 if self.records.contains_key(&stored.id) {
                     return Err(QuotaError::LedgerCorrupted("duplicate reservation"));
                 }
                 let closure = derive_closure_accounting(&stored.charge)
                     .map_err(|_| QuotaError::LedgerCorrupted("closure accounting"))?;
+                let fingerprint = retry_fingerprint(&stored)?;
                 let reserve_len =
                     u64::try_from(event_len).map_err(|_| QuotaError::AccountingOverflow)?;
                 let terminal_len = terminal_event_len(stored.id)?;
-                let ledger_metadata_bytes = checked_add_u64(reserve_len, terminal_len)?;
+                let head_bytes = if sequence == 0 { LEDGER_HEAD_BYTES } else { 0 };
+                let ledger_metadata_bytes =
+                    checked_add_u64(checked_add_u64(reserve_len, terminal_len)?, head_bytes)?;
                 let total = totals(&stored.charge, &closure, ledger_metadata_bytes)?;
                 let reservation = Reservation {
                     id: stored.id,
@@ -1917,18 +2289,56 @@ impl<S: StorageFs> QuotaLedger<S> {
                     closure,
                     totals: total,
                 };
+                let active_encoded_bytes =
+                    u64::try_from(event_len).map_err(|_| QuotaError::AccountingOverflow)?;
+                self.active_encoded_bytes = self
+                    .active_encoded_bytes
+                    .checked_add(active_encoded_bytes)
+                    .filter(|total| *total <= MAX_ACTIVE_LEDGER_BYTES)
+                    .ok_or(QuotaError::LedgerCorrupted("active data bound"))?;
                 self.records.insert(
                     stored.id,
                     ReservationRecord {
-                        stored,
+                        active_charge: Some(stored.charge.clone()),
+                        retry_fingerprint: fingerprint,
+                        reserve_sequence: sequence,
+                        active_encoded_bytes,
                         reservation,
                         status: ReservationStatus::Active,
                         terminal_generation: None,
+                        terminal_residual_bytes: 0,
                     },
                 );
+                let record = self.records.get(&stored.id).ok_or(QuotaError::Internal)?;
+                self.usage_index.adjust(
+                    &record.reservation.scope,
+                    usage_for_record(record)?,
+                    true,
+                )?;
+                let active_count = self
+                    .records
+                    .values()
+                    .filter(|record| record.status == ReservationStatus::Active)
+                    .count() as u64;
+                let remaining = MAX_LEDGER_EVENTS
+                    .checked_sub(self.next_sequence)
+                    .ok_or(QuotaError::LedgerCorrupted("event sequence overflow"))?;
+                if active_count > remaining {
+                    return Err(QuotaError::LedgerCorrupted("unreserved terminal slots"));
+                }
             }
-            LedgerEvent::Commit { id, generation, .. }
-            | LedgerEvent::Abort { id, generation, .. } => {
+            LedgerEvent::Commit {
+                id,
+                generation,
+                residual_bytes,
+                ..
+            }
+            | LedgerEvent::Abort {
+                id,
+                generation,
+                residual_bytes,
+                ..
+            } => {
                 let expected_len = terminal_event_len(id)?;
                 let actual_len =
                     u64::try_from(event_len).map_err(|_| QuotaError::AccountingOverflow)?;
@@ -1941,12 +2351,34 @@ impl<S: StorageFs> QuotaLedger<S> {
                 if record.status != ReservationStatus::Active {
                     return Err(QuotaError::LedgerCorrupted("duplicate terminal transition"));
                 }
+                let scope = record.reservation.scope.clone();
+                let prior_usage = usage_for_record(record)?;
+                let totals = record.reservation.totals;
+                let expected_residual = match event {
+                    LedgerEvent::Commit { .. } => totals.staged_peak_bytes,
+                    LedgerEvent::Abort { .. } => {
+                        checked_add_u64(totals.staged_peak_bytes, totals.retained_bytes)?
+                    }
+                    LedgerEvent::Reserve { .. } => return Err(QuotaError::Internal),
+                };
+                if residual_bytes != expected_residual {
+                    return Err(QuotaError::LedgerCorrupted("terminal residual accounting"));
+                }
                 record.status = match event {
                     LedgerEvent::Commit { .. } => ReservationStatus::Committed,
                     LedgerEvent::Abort { .. } => ReservationStatus::Aborted,
                     LedgerEvent::Reserve { .. } => return Err(QuotaError::Internal),
                 };
                 record.terminal_generation = Some(generation);
+                record.terminal_residual_bytes = residual_bytes;
+                self.active_encoded_bytes = self
+                    .active_encoded_bytes
+                    .checked_sub(record.active_encoded_bytes)
+                    .ok_or(QuotaError::LedgerCorrupted("active data accounting"))?;
+                record.compact();
+                let terminal_usage = usage_for_record(record)?;
+                self.usage_index.adjust(&scope, prior_usage, false)?;
+                self.usage_index.adjust(&scope, terminal_usage, true)?;
             }
         }
         Ok(())
@@ -2086,5 +2518,19 @@ mod tests {
             derive_closure_accounting(&charge),
             Err(QuotaError::IncompleteClosure { object })
         );
+    }
+
+    #[test]
+    fn reserve_slot_budget_preserves_one_terminal_slot_per_active_reservation() {
+        assert!(reserve_has_terminal_capacity(MAX_LEDGER_EVENTS - 3, 1));
+        assert!(!reserve_has_terminal_capacity(MAX_LEDGER_EVENTS - 2, 1));
+        assert!(!reserve_has_terminal_capacity(MAX_LEDGER_EVENTS - 1, 0));
+    }
+
+    #[test]
+    fn active_charge_memory_budget_is_aggregate_and_checked() {
+        assert!(active_charge_bytes_allowed(MAX_ACTIVE_LEDGER_BYTES - 1, 1));
+        assert!(!active_charge_bytes_allowed(MAX_ACTIVE_LEDGER_BYTES, 1));
+        assert!(!active_charge_bytes_allowed(u64::MAX, 1));
     }
 }

@@ -309,6 +309,37 @@ impl SimFs {
         self.volatile.get(path).map(|file| file.bytes.as_slice())
     }
 
+    /// Simulates loss or corruption of a stored file for recovery tests. This
+    /// bypasses the storage contract and does not represent a production API.
+    pub fn alter_file_for_test(
+        &mut self,
+        path: &StoragePath,
+        byte_index: Option<usize>,
+        xor_mask: u8,
+    ) -> bool {
+        let Some(file) = self.volatile.get_mut(path) else {
+            return false;
+        };
+        if let Some(index) = byte_index {
+            let Some(byte) = file.bytes.get_mut(index) else {
+                return false;
+            };
+            *byte ^= xor_mask;
+        } else {
+            self.volatile.remove(path);
+            self.durable.remove(path);
+            return true;
+        }
+        if let Some(file) = self.durable.get_mut(path) {
+            if let Some(index) = byte_index {
+                if let Some(byte) = file.bytes.get_mut(index) {
+                    *byte ^= xor_mask;
+                }
+            }
+        }
+        true
+    }
+
     /// Bytes that would survive a crash under the active crash mode.
     pub fn durable_bytes(&self, path: &StoragePath) -> Option<Vec<u8>> {
         self.durable_file(path).map(|file| file.bytes)
