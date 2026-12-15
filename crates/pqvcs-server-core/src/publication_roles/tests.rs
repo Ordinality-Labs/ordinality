@@ -23,7 +23,6 @@ fn unbound_capsule_binding() -> TypedId {
         digest: vec![0; 48],
     }
 }
-
 #[derive(Debug)]
 struct Native;
 impl NativeHasher for Native {
