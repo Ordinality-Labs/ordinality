@@ -1,11 +1,17 @@
 use super::*;
+use pqvcs_kernel::crypto::{KeyPair, Profile, SecretKey};
 
 const RUN: [u8; 16] = [0x42; 16];
 
 fn key_text() -> Vec<u8> {
-    let mut key = AGENT_KEY_PREFIX.to_vec();
-    key.extend_from_slice(b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
-    key
+    static KEY: std::sync::OnceLock<pqvcs_kernel::crypto::SecretText> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| {
+        let (_, secret) = KeyPair::generate_exportable(Profile::Strict).unwrap();
+        secret.to_text().unwrap()
+    })
+    .as_str()
+    .as_bytes()
+    .to_vec()
 }
 
 fn material() -> AgentRunMaterial {
@@ -22,6 +28,10 @@ fn posix_essentials() -> LaunchEssentials {
         repository_root: b"/work/ordinality".to_vec(),
         run_root: format!("/var/tmp/ord-runs/{}", run_hex()).into_bytes(),
         locale: b"C.UTF-8".to_vec(),
+        git_config: vec![
+            GitConfigSetting::ExcludesFile(b"/home/user/.config/git/ignore".to_vec()),
+            GitConfigSetting::AttributesFile(b"/home/user/.config/git/attributes".to_vec()),
+        ],
         windows_system_dir: None,
     }
 }
@@ -32,6 +42,10 @@ fn windows_essentials() -> LaunchEssentials {
         repository_root: b"D:\\Work\\Ordinality".to_vec(),
         run_root: format!("D:\\OrdRuns\\{}", run_hex()).into_bytes(),
         locale: b"C.UTF-8".to_vec(),
+        git_config: vec![
+            GitConfigSetting::ExcludesFile(b"C:\\Users\\me\\.config\\git\\ignore".to_vec()),
+            GitConfigSetting::AttributesFile(b"C:\\Users\\me\\.config\\git\\attributes".to_vec()),
+        ],
         windows_system_dir: Some(b"C:\\Windows\\System32".to_vec()),
     }
 }
@@ -52,7 +66,9 @@ fn request<'a>(platform: Platform, essentials: LaunchEssentials) -> LaunchReques
 }
 
 fn construct(request: &LaunchRequest<'_>) -> Result<AgentEnvironment, EnvironmentError> {
-    construct_agent_environment(request, &material())
+    construct_agent_environment(request, &material(), |text| {
+        SecretKey::from_text(text).is_ok()
+    })
 }
 
 fn entries(environment: &AgentEnvironment) -> Vec<(String, Vec<u8>, bool)> {
@@ -69,11 +85,6 @@ fn posix_environment_contains_only_run_material_and_fixed_essentials() {
     assert_eq!(
         entries(&environment),
         vec![
-            (
-                ENV_GIT_CONFIG_GLOBAL.to_string(),
-                format!("{root}/git/config").into_bytes(),
-                false
-            ),
             (ENV_GIT_CONFIG_NOSYSTEM.to_string(), b"1".to_vec(), false),
             (
                 ENV_HOME.to_string(),
@@ -95,7 +106,17 @@ fn posix_environment_contains_only_run_material_and_fixed_essentials() {
             ),
         ]
     );
-    assert_eq!(environment.len(), 8);
+    assert_eq!(environment.len(), 7);
+    assert_eq!(environment.files().len(), 1);
+    let file = &environment.files()[0];
+    assert_eq!(
+        file.path(),
+        format!("{root}/{}{}", "home", "/.gitconfig").as_bytes()
+    );
+    assert_eq!(
+        file.contents(),
+        b"[core]\nexcludesFile = \"/home/user/.config/git/ignore\"\nattributesFile = \"/home/user/.config/git/attributes\"\n"
+    );
     assert!(!environment.is_empty());
     assert_eq!(environment.assurance(), ENVIRONMENT_ASSURANCE_CODE);
     for forbidden in [
@@ -117,7 +138,7 @@ fn windows_environment_uses_trusted_system_directory_and_run_dirs() {
     let home = format!("{root}\\home");
     let local_app_data = format!("{home}\\AppData\\Local");
     let temp = format!("{root}\\tmp");
-    let git_config = format!("{root}\\git\\config");
+    let git_config = format!("{home}\\.gitconfig");
     let run = run_hex();
     let key = key_text();
     assert_eq!(
@@ -125,6 +146,7 @@ fn windows_environment_uses_trusted_system_directory_and_run_dirs() {
         Some(b"D:\\Tools\\Ord;C:\\Windows\\System32".as_slice())
     );
     assert_eq!(environment.get(ENV_USERPROFILE), Some(home.as_bytes()));
+    assert_eq!(environment.get(ENV_HOME), Some(home.as_bytes()));
     assert_eq!(
         environment.get(ENV_LOCALAPPDATA),
         Some(local_app_data.as_bytes())
@@ -136,10 +158,7 @@ fn windows_environment_uses_trusted_system_directory_and_run_dirs() {
         Some(b"C:\\Windows".as_slice())
     );
     assert_eq!(environment.get(ENV_PATHEXT), Some(WINDOWS_PATHEXT));
-    assert_eq!(
-        environment.get(ENV_GIT_CONFIG_GLOBAL),
-        Some(git_config.as_bytes())
-    );
+    assert_eq!(environment.files()[0].path(), git_config.as_bytes());
     assert_eq!(
         environment.get(ENV_GIT_CONFIG_NOSYSTEM),
         Some(b"1".as_slice())
@@ -182,9 +201,12 @@ fn short_lived_grant_window_is_enforced() {
         ),
     ] {
         let material = AgentRunMaterial::new(RUN, key_text(), not_before, expiry, launch);
-        let error =
-            construct_agent_environment(&request(Platform::Posix, posix_essentials()), &material)
-                .unwrap_err();
+        let error = construct_agent_environment(
+            &request(Platform::Posix, posix_essentials()),
+            &material,
+            |text| SecretKey::from_text(text).is_ok(),
+        )
+        .unwrap_err();
         assert_eq!(error.kind, kind);
         assert_eq!(error.position, position);
     }
@@ -195,12 +217,15 @@ fn agent_key_must_be_expected_secret_key_text() {
     for (key, position) in [
         (Vec::new(), 0),
         (b"not-a-key".to_vec(), 0),
-        (AGENT_KEY_PREFIX.to_vec(), AGENT_KEY_PREFIX.len()),
+        (AGENT_KEY_PREFIX.to_vec(), 0),
     ] {
         let material = AgentRunMaterial::new(RUN, key, 1_000, 2_000, 1_500);
-        let error =
-            construct_agent_environment(&request(Platform::Posix, posix_essentials()), &material)
-                .unwrap_err();
+        let error = construct_agent_environment(
+            &request(Platform::Posix, posix_essentials()),
+            &material,
+            |text| SecretKey::from_text(text).is_ok(),
+        )
+        .unwrap_err();
         assert_eq!(error.kind, EnvironmentErrorKind::InvalidAgentKey);
         assert_eq!(error.position, position);
     }
@@ -208,11 +233,24 @@ fn agent_key_must_be_expected_secret_key_text() {
     let mut uppercase = AGENT_KEY_PREFIX.to_vec();
     uppercase.extend_from_slice(b"AA");
     let material = AgentRunMaterial::new(RUN, uppercase, 1_000, 2_000, 1_500);
-    let error =
-        construct_agent_environment(&request(Platform::Posix, posix_essentials()), &material)
-            .unwrap_err();
+    let error = construct_agent_environment(
+        &request(Platform::Posix, posix_essentials()),
+        &material,
+        |text| SecretKey::from_text(text).is_ok(),
+    )
+    .unwrap_err();
     assert_eq!(error.kind, EnvironmentErrorKind::InvalidAgentKey);
-    assert_eq!(error.position, AGENT_KEY_PREFIX.len());
+    assert_eq!(error.position, 0);
+
+    let mut malformed_record = AGENT_KEY_PREFIX.to_vec();
+    malformed_record.extend_from_slice(&[b'0'; 64]);
+    let error = construct_agent_environment(
+        &request(Platform::Posix, posix_essentials()),
+        &AgentRunMaterial::new(RUN, malformed_record, 1_000, 2_000, 1_500),
+        |text| SecretKey::from_text(text).is_ok(),
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, EnvironmentErrorKind::InvalidAgentKey);
 }
 
 #[test]
@@ -311,15 +349,15 @@ fn malformed_and_lowercase_pass_through_names_are_refused() {
 }
 
 #[test]
-fn every_pass_through_name_is_validated_before_the_first_refusal() {
+fn every_pass_through_entry_is_validated_and_the_first_refusal_is_reported() {
     let mut request = request(Platform::Posix, posix_essentials());
     request.requested_pass_through = vec![
         PassThroughRequest::new(b"TERM"),
         PassThroughRequest::new(b"lowercase"),
     ];
     let error = construct(&request).unwrap_err();
-    assert_eq!(error.kind, EnvironmentErrorKind::MalformedPassThroughName);
-    assert_eq!(error.position, 1);
+    assert_eq!(error.kind, EnvironmentErrorKind::UnknownPassThrough);
+    assert_eq!(error.position, 0);
 
     request.requested_pass_through = vec![
         PassThroughRequest::new(b"TERM"),
@@ -412,6 +450,18 @@ fn windows_paths_reject_relative_unc_dot_and_invalid_characters() {
             b"C:\\Tools\\Ord*".as_slice(),
             EnvironmentErrorKind::MalformedValue,
         ),
+        (
+            b"C:\\Tools\\Ord\"quoted".as_slice(),
+            EnvironmentErrorKind::MalformedValue,
+        ),
+        (
+            b"C:\\Work.\\Ord".as_slice(),
+            EnvironmentErrorKind::MalformedValue,
+        ),
+        (
+            b"C:\\Work \\Ord".as_slice(),
+            EnvironmentErrorKind::MalformedValue,
+        ),
     ] {
         let mut essentials = windows_essentials();
         essentials.executable_path = vec![entry.to_vec()];
@@ -462,7 +512,12 @@ fn run_root_must_be_outside_the_repository() {
     essentials.run_root = format!("/work/ordinality/tmp/ord-runs/{}", run_hex()).into_bytes();
     let error = construct(&request(Platform::Posix, essentials)).unwrap_err();
     assert_eq!(error.kind, EnvironmentErrorKind::RunRootInsideRepository);
-    assert_eq!(error.position, 0);
+
+    let mut essentials = windows_essentials();
+    essentials.run_root = format!(r"D:\Work\Ordinality.\runs\{}", run_hex()).into_bytes();
+    let error = construct(&request(Platform::Windows, essentials)).unwrap_err();
+    assert_eq!(error.kind, EnvironmentErrorKind::MalformedValue);
+    assert_eq!(error.position, 18);
 
     let mut essentials = windows_essentials();
     essentials.run_root = format!("d:/work/ordinality/runs/{}", run_hex()).into_bytes();
@@ -508,6 +563,14 @@ fn windows_system_directory_schema_is_exactly_enforced() {
     let error = construct(&request(Platform::Windows, essentials)).unwrap_err();
     assert_eq!(error.kind, EnvironmentErrorKind::PathListSeparator);
     assert_eq!(error.position, 6);
+
+    let mut essentials = windows_essentials();
+    essentials.executable_path = vec![b"c:/windows/system32".to_vec()];
+    let environment = construct(&request(Platform::Windows, essentials)).unwrap();
+    assert_eq!(
+        environment.get(ENV_PATH),
+        Some(b"c:/windows/system32".as_slice())
+    );
 }
 
 #[test]
@@ -532,11 +595,54 @@ fn bounds_are_enforced_before_construction() {
     let error = construct(&request(Platform::Posix, essentials)).unwrap_err();
     assert_eq!(error.kind, EnvironmentErrorKind::BoundExceeded);
 
-    let mut request = request(Platform::Posix, posix_essentials());
-    request.requested_pass_through =
+    let mut launch_request = request(Platform::Posix, posix_essentials());
+    launch_request.requested_pass_through =
         vec![PassThroughRequest::new(b"TERM"); MAX_PASS_THROUGH_REQUESTS + 1];
-    let error = construct(&request).unwrap_err();
+    let error = construct(&launch_request).unwrap_err();
     assert_eq!(error.kind, EnvironmentErrorKind::BoundExceeded);
+
+    let mut essentials = posix_essentials();
+    essentials.executable_path = vec![
+        format!("/{}", "a".repeat(2_100)).into_bytes(),
+        format!("/{}", "b".repeat(2_100)).into_bytes(),
+    ];
+    let error = construct(&request(Platform::Posix, essentials)).unwrap_err();
+    assert_eq!(error.kind, EnvironmentErrorKind::BoundExceeded);
+
+    let mut essentials = windows_essentials();
+    essentials.executable_path = (0..MAX_EXECUTABLE_DIRS)
+        .map(|index| format!("D:\\Tools\\{index}-{}", "x".repeat(600)).into_bytes())
+        .collect();
+    let error = construct(&request(Platform::Windows, essentials)).unwrap_err();
+    assert_eq!(error.kind, EnvironmentErrorKind::BoundExceeded);
+}
+
+#[test]
+fn posix_paths_reject_control_bytes_in_paths_and_git_config() {
+    let mut essentials = posix_essentials();
+    essentials.executable_path = vec![b"/opt/tool\n/bin".to_vec()];
+    let error = construct(&request(Platform::Posix, essentials)).unwrap_err();
+    assert_eq!(error.kind, EnvironmentErrorKind::MalformedValue);
+
+    let mut essentials = posix_essentials();
+    essentials.git_config[0] = GitConfigSetting::ExcludesFile(b"/tmp/ignore\nfile".to_vec());
+    let error = construct(&request(Platform::Posix, essentials)).unwrap_err();
+    assert_eq!(error.kind, EnvironmentErrorKind::MalformedValue);
+}
+
+#[test]
+fn windows_system_directory_verbatim_spelling_is_not_duplicated() {
+    let mut essentials = windows_essentials();
+    essentials.executable_path = vec![verbatim_windows(b"C:/Windows/System32")];
+    let environment = construct(&request(Platform::Windows, essentials)).unwrap();
+    assert_eq!(
+        environment
+            .get(ENV_PATH)
+            .unwrap()
+            .split(|byte| *byte == b';')
+            .count(),
+        1
+    );
 }
 
 #[test]

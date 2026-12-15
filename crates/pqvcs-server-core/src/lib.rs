@@ -191,11 +191,11 @@ pub use legacy_fence::{
     ROOTDIGEST_V1_TAG, STORED_ENTRY_V1_TAG,
 };
 pub use local_agent_environment::{
-    construct_agent_environment, AgentEnvironment, AgentRunMaterial, EnvironmentError,
-    EnvironmentErrorKind, EnvironmentVariable, LaunchEssentials, LaunchMode, LaunchRequest,
-    PassThroughRequest, Platform, AGENT_KEY_PREFIX, AGENT_KEY_VAR, AGENT_RUN_VAR,
-    ENVIRONMENT_ASSURANCE_CODE, MAX_AGENT_KEY_BYTES, MAX_ENV_PATH_BYTES, MAX_EXECUTABLE_DIRS,
-    MAX_LOCALE_BYTES, MAX_PASS_THROUGH_REQUESTS,
+    construct_agent_environment, AgentEnvironment, AgentFile, AgentRunMaterial, EnvironmentError,
+    EnvironmentErrorKind, EnvironmentVariable, GitAutoCrlf, GitConfigSetting, GitEol,
+    LaunchEssentials, LaunchMode, LaunchRequest, PassThroughRequest, Platform, AGENT_KEY_PREFIX,
+    AGENT_KEY_VAR, AGENT_RUN_VAR, ENVIRONMENT_ASSURANCE_CODE, MAX_AGENT_KEY_BYTES,
+    MAX_ENV_PATH_BYTES, MAX_EXECUTABLE_DIRS, MAX_LOCALE_BYTES, MAX_PASS_THROUGH_REQUESTS,
 };
 pub use machine::{BoundedEffects, Core, CoreEvent, CoreLimits, Effect, EffectOutcome, LandBegin};
 pub use manifest_subject_replay::{

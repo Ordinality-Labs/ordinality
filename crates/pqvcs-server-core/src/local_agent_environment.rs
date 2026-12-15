@@ -7,15 +7,16 @@
 //! operating-system `env_clear` operation. The adapter must create the run home,
 //! temporary, and Git-configuration directories with private permissions and
 //! must obtain the Windows system directory from trusted operating-system
-//! configuration. Before launch it must write the returned `GIT_CONFIG_GLOBAL`
-//! file: for a Git-colocated repository, resolve the effective system and user
-//! `core.excludesFile` setting in the launching environment, falling back to
-//! Git's default exclude path when no setting is present, copy the selected
-//! file into the run (an empty copy when it is absent, and launch failure when
-//! it cannot be read), and write a distilled configuration whose only
-//! `core.excludesFile` value names the copy. The value is empty when the
-//! effective setting disables excludes. This keeps snapshot ignore decisions
-//! stable without inheriting credential-bearing Git configuration.
+//! configuration. Before launch it must write every returned [`AgentFile`]
+//! exactly, with private permissions. `LaunchEssentials::git_config` supplies
+//! the effective system and user-level non-secret Git settings resolved in the
+//! launching environment, with `core.excludesFile` and `core.attributesFile`
+//! resolved to absolute paths (falling back to Git's default paths when unset,
+//! or empty when explicitly disabled). The constructor serializes only that
+//! bounded allowlist into the scoped home directory's `.gitconfig`, so snapshot
+//! ignore decisions, attributes, line-ending conversion, and commit identity
+//! stay stable without inheriting credential helpers or other secret-bearing
+//! Git configuration.
 //!
 //! The result is launch hygiene only. It is not same-user key isolation, not a
 //! human-approval witness, and not independent terminal evidence. It also has
@@ -45,12 +46,14 @@ pub const MAX_LOCALE_BYTES: usize = 128;
 pub const MAX_AGENT_KEY_BYTES: usize = 1_024;
 /// Maximum number of requested pass-through variables inspected before refusal.
 pub const MAX_PASS_THROUGH_REQUESTS: usize = 64;
+/// Windows' maximum environment block size in UTF-16 code units. Reserve space
+/// for `PATH=` and the terminating NUL when checking its value.
+const WINDOWS_MAX_ENV_BLOCK_UNITS: usize = 32_767;
 
 const ENV_PATH: &str = "PATH";
 const ENV_HOME: &str = "HOME";
 const ENV_TMPDIR: &str = "TMPDIR";
 const ENV_LANG: &str = "LANG";
-const ENV_GIT_CONFIG_GLOBAL: &str = "GIT_CONFIG_GLOBAL";
 const ENV_GIT_CONFIG_NOSYSTEM: &str = "GIT_CONFIG_NOSYSTEM";
 const ENV_USERPROFILE: &str = "USERPROFILE";
 const ENV_LOCALAPPDATA: &str = "LOCALAPPDATA";
@@ -99,6 +102,56 @@ pub enum LaunchMode {
 /// explicitly not same-user key isolation.
 pub const ENVIRONMENT_ASSURANCE_CODE: &str = "environment-hygiene-not-key-isolation";
 
+/// The `core.autocrlf` values the distilled Git configuration can carry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum GitAutoCrlf {
+    /// Do not imply line-ending conversion.
+    False,
+    /// Normalize on input and use CRLF on checkout.
+    True,
+    /// Normalize on input only.
+    Input,
+}
+
+/// The `core.eol` values the distilled Git configuration can carry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum GitEol {
+    /// Use the platform's native line ending.
+    Native,
+    /// Use LF.
+    Lf,
+    /// Use CRLF.
+    Crlf,
+}
+
+/// One effective non-secret user-level Git setting preserved for the agent.
+///
+/// Path values are resolved by the launcher adapter in the original launching
+/// environment. An empty path value is Git's explicit empty setting, not an
+/// omitted one. `ExcludesFile` and `AttributesFile` are required so replacing
+/// the home directory cannot change the effective ignore or attribute rules;
+/// every other setting is optional because its default is independent of the
+/// home directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GitConfigSetting {
+    /// `core.excludesFile`, resolved to an absolute path or empty.
+    ExcludesFile(Vec<u8>),
+    /// `core.attributesFile`, resolved to an absolute path or empty.
+    AttributesFile(Vec<u8>),
+    /// `core.autocrlf`.
+    AutoCrlf(GitAutoCrlf),
+    /// `core.eol`.
+    Eol(GitEol),
+    /// `core.symlinks`.
+    Symlinks(bool),
+    /// `core.ignorecase`.
+    IgnoreCase(bool),
+    /// `user.name`.
+    UserName(Vec<u8>),
+    /// `user.email`.
+    UserEmail(Vec<u8>),
+}
+
 /// Refusal labels for local-agent environment construction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum EnvironmentErrorKind {
@@ -118,6 +171,8 @@ pub enum EnvironmentErrorKind {
     UncPath,
     /// The executable search path contains a duplicate entry.
     DuplicatePath,
+    /// One Git setting kind was supplied more than once.
+    DuplicateGitConfigSetting,
     /// A path entry contains the platform's path-list separator.
     PathListSeparator,
     /// The run root's final component is not the exact lowercase hexadecimal run ID.
@@ -166,6 +221,7 @@ impl EnvironmentErrorKind {
             Self::TrailingPathSeparator => "ERR_AGENT_ENV_TRAILING_SEPARATOR",
             Self::UncPath => "ERR_AGENT_ENV_UNC_PATH",
             Self::DuplicatePath => "ERR_AGENT_ENV_DUPLICATE_PATH",
+            Self::DuplicateGitConfigSetting => "ERR_AGENT_ENV_DUPLICATE_GIT_CONFIG_SETTING",
             Self::PathListSeparator => "ERR_AGENT_ENV_PATH_LIST_SEPARATOR",
             Self::RunRootNotScoped => "ERR_AGENT_ENV_RUN_ROOT_NOT_SCOPED",
             Self::RunRootInsideRepository => "ERR_AGENT_ENV_RUN_ROOT_INSIDE_REPOSITORY",
@@ -235,7 +291,9 @@ impl std::error::Error for EnvironmentError {}
 /// Locally configured platform launch essentials.
 ///
 /// `repository_root` and `run_root` must be canonical absolute paths in the
-/// platform's syntax. `run_root` must be outside `repository_root`, and its
+/// platform's syntax. The launcher must resolve filesystem aliases and verify
+/// actual containment before creating any run files; this constructor's
+/// lexical check cannot detect junctions, symlinks, or other aliases. `run_root` must be outside `repository_root`, and its
 /// final component must exactly be the lowercase hexadecimal run identifier.
 /// The constructor derives `home` and `tmp` children below that root; it never
 /// copies the caller's global home or temporary directory. The Windows system
@@ -252,6 +310,11 @@ pub struct LaunchEssentials {
     pub run_root: Vec<u8>,
     /// Locale value, normally `C.UTF-8` where supported.
     pub locale: Vec<u8>,
+    /// Effective non-secret user-level Git settings to distill for the child.
+    /// The adapter resolves them in the launching environment before the home
+    /// is replaced; exactly one `ExcludesFile` and one `AttributesFile` entry
+    /// is required, and no setting kind may repeat.
+    pub git_config: Vec<GitConfigSetting>,
     /// Trusted absolute Windows `system32` directory; required on Windows only.
     pub windows_system_dir: Option<Vec<u8>>,
 }
@@ -390,12 +453,40 @@ impl fmt::Debug for EnvironmentVariable<'_> {
     }
 }
 
-/// Exact deterministic environment for one local agent child.
+/// One private run file the launcher adapter must write before launch.
+pub struct AgentFile {
+    path: Vec<u8>,
+    contents: Vec<u8>,
+}
+
+impl AgentFile {
+    /// The absolute file path in the launched environment's syntax.
+    pub fn path(&self) -> &[u8] {
+        &self.path
+    }
+
+    /// The exact contents to write.
+    pub fn contents(&self) -> &[u8] {
+        &self.contents
+    }
+}
+
+impl fmt::Debug for AgentFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AgentFile")
+            .field("path", &String::from_utf8_lossy(&self.path))
+            .field("contents_len", &self.contents.len())
+            .finish()
+    }
+}
+
+/// Exact deterministic environment and run files for one local agent child.
 ///
 /// Iteration order is canonical byte order by variable name. There are no
 /// inherited entries and no duplicate names. `Debug` redacts secret values.
 pub struct AgentEnvironment {
     entries: Vec<EnvironmentEntry>,
+    files: Vec<AgentFile>,
 }
 
 impl AgentEnvironment {
@@ -427,6 +518,11 @@ impl AgentEnvironment {
             .map(|entry| entry.value.as_slice())
     }
 
+    /// The private run files the adapter must write before launch.
+    pub fn files(&self) -> &[AgentFile] {
+        &self.files
+    }
+
     /// Assurance represented by this environment.
     pub const fn assurance(&self) -> &'static str {
         ENVIRONMENT_ASSURANCE_CODE
@@ -444,13 +540,17 @@ impl fmt::Debug for AgentEnvironment {
 
 /// Construct the exact local-agent child environment or return the first refusal.
 ///
-/// Construction order is deterministic: prohibited dispatch and pass-through
+/// The validator must delegate to the canonical secret-key codec. This callback
+/// keeps the sans-I/O core independent of crypto implementation while making
+/// codec validation mandatory at this boundary. Construction order is deterministic:
+/// prohibited dispatch and pass-through
 /// requests are refused before validating launch essentials and run material.
 /// No partial environment is returned. This function performs no I/O and does
 /// not read the process environment.
 pub fn construct_agent_environment(
     request: &LaunchRequest<'_>,
     material: &AgentRunMaterial,
+    secret_key_text_is_valid: impl Fn(&str) -> bool,
 ) -> Result<AgentEnvironment, EnvironmentError> {
     if request.mode == LaunchMode::ThirdPartySnapshotDispatch {
         return Err(EnvironmentError::new(
@@ -460,18 +560,13 @@ pub fn construct_agent_environment(
         ));
     }
     validate_pass_through(&request.requested_pass_through)?;
-    validate_material(material)?;
+    validate_material(material, secret_key_text_is_valid)?;
     let essentials =
         ValidatedEssentials::validate(request.platform, &request.essentials, material)?;
 
     let mut entries = Vec::new();
     push_public(&mut entries, ENV_PATH, essentials.executable_path_value);
     push_public(&mut entries, ENV_LANG, request.essentials.locale.clone());
-    push_public(
-        &mut entries,
-        ENV_GIT_CONFIG_GLOBAL,
-        essentials.git_config_file,
-    );
     push_public(&mut entries, ENV_GIT_CONFIG_NOSYSTEM, b"1".to_vec());
     match request.platform {
         Platform::Posix => {
@@ -479,6 +574,7 @@ pub fn construct_agent_environment(
             push_public(&mut entries, ENV_TMPDIR, essentials.temp_dir);
         }
         Platform::Windows => {
+            push_public(&mut entries, ENV_HOME, essentials.home_dir.clone());
             push_public(&mut entries, ENV_USERPROFILE, essentials.home_dir);
             if let Some(local_app_data) = essentials.windows_local_app_data {
                 push_public(&mut entries, ENV_LOCALAPPDATA, local_app_data);
@@ -494,7 +590,11 @@ pub fn construct_agent_environment(
     push_public(&mut entries, AGENT_RUN_VAR, hex_lower(&material.run));
     push_secret(&mut entries, AGENT_KEY_VAR, material.key_text().to_vec());
     entries.sort_by(|left, right| left.name.cmp(right.name));
-    Ok(AgentEnvironment { entries })
+    let files = vec![AgentFile {
+        path: essentials.git_config_file.clone(),
+        contents: essentials.git_config_contents.clone(),
+    }];
+    Ok(AgentEnvironment { entries, files })
 }
 
 struct ValidatedEssentials {
@@ -502,6 +602,7 @@ struct ValidatedEssentials {
     home_dir: Vec<u8>,
     temp_dir: Vec<u8>,
     git_config_file: Vec<u8>,
+    git_config_contents: Vec<u8>,
     windows_local_app_data: Option<Vec<u8>>,
     windows_system_root: Option<Vec<u8>>,
 }
@@ -543,7 +644,7 @@ impl ValidatedEssentials {
                 validate_windows_system_dir(system_dir)?;
                 if !executable_entries
                     .iter()
-                    .any(|entry| ascii_eq_ignore_case(entry, system_dir))
+                    .any(|entry| path_eq(Platform::Windows, entry, system_dir))
                 {
                     executable_entries.push(system_dir.clone());
                 }
@@ -567,7 +668,7 @@ impl ValidatedEssentials {
         };
 
         let home_dir = join_child_path(platform, &essentials.run_root, b"home");
-        let git_dir = join_child_path(platform, &essentials.run_root, b"git");
+        let git_config_contents = distill_git_config(platform, &essentials.git_config)?;
         let windows_local_app_data = match platform {
             Platform::Posix => None,
             Platform::Windows => {
@@ -576,14 +677,195 @@ impl ValidatedEssentials {
             }
         };
 
+        let executable_path_value = join_path_list(platform, &executable_entries);
+        let path_entry_size = executable_path_value
+            .len()
+            .saturating_add("PATH".len())
+            .saturating_add(2); // '=' and the terminating NUL
+        let path_entry_limit = match platform {
+            Platform::Posix => MAX_ENV_PATH_BYTES,
+            Platform::Windows => WINDOWS_MAX_ENV_BLOCK_UNITS,
+        };
+        if path_entry_size > path_entry_limit {
+            return Err(EnvironmentError::new(
+                EnvironmentErrorKind::BoundExceeded,
+                "essentials.executablePath",
+                path_entry_size,
+            ));
+        }
+
         Ok(Self {
-            executable_path_value: join_path_list(platform, &executable_entries),
-            home_dir,
+            executable_path_value,
             temp_dir: join_child_path(platform, &essentials.run_root, b"tmp"),
-            git_config_file: join_child_path(platform, &git_dir, b"config"),
+            git_config_file: join_child_path(platform, &home_dir, b".gitconfig"),
+            home_dir,
+            git_config_contents,
             windows_local_app_data,
             windows_system_root,
         })
+    }
+}
+
+/// Validates the effective user-level Git settings and serializes the exact
+/// distilled configuration the adapter must write for the child.
+fn distill_git_config(
+    platform: Platform,
+    settings: &[GitConfigSetting],
+) -> Result<Vec<u8>, EnvironmentError> {
+    const EXCLUDES: usize = 0;
+    const ATTRIBUTES: usize = 1;
+
+    let mut slots: [Option<&GitConfigSetting>; 8] = std::array::from_fn(|_| None);
+    for (index, setting) in settings.iter().enumerate() {
+        let slot = git_config_slot(setting);
+        let Some(slot_ref) = slots.get_mut(slot) else {
+            unreachable!("git setting slots are fixed");
+        };
+        if slot_ref.is_some() {
+            return Err(EnvironmentError::new(
+                EnvironmentErrorKind::DuplicateGitConfigSetting,
+                "essentials.gitConfig",
+                index,
+            ));
+        }
+        validate_git_config_setting(platform, setting)?;
+        *slot_ref = Some(setting);
+    }
+    for (slot, position) in [(EXCLUDES, 0), (ATTRIBUTES, 1)] {
+        if slots.get(slot).is_none_or(|setting| setting.is_none()) {
+            return Err(EnvironmentError::new(
+                EnvironmentErrorKind::MissingEssential,
+                "essentials.gitConfig",
+                position,
+            ));
+        }
+    }
+
+    let mut out = b"[core]\n".to_vec();
+    for setting in slots.iter().take(6).filter_map(|setting| *setting) {
+        match setting {
+            GitConfigSetting::ExcludesFile(value) => {
+                append_git_string(&mut out, b"excludesFile", value);
+            }
+            GitConfigSetting::AttributesFile(value) => {
+                append_git_string(&mut out, b"attributesFile", value);
+            }
+            GitConfigSetting::AutoCrlf(value) => {
+                let text = match value {
+                    GitAutoCrlf::False => b"false".as_slice(),
+                    GitAutoCrlf::True => b"true".as_slice(),
+                    GitAutoCrlf::Input => b"input".as_slice(),
+                };
+                append_git_scalar(&mut out, b"autocrlf", text);
+            }
+            GitConfigSetting::Eol(value) => {
+                let text = match value {
+                    GitEol::Native => b"native".as_slice(),
+                    GitEol::Lf => b"lf".as_slice(),
+                    GitEol::Crlf => b"crlf".as_slice(),
+                };
+                append_git_scalar(&mut out, b"eol", text);
+            }
+            GitConfigSetting::Symlinks(value) => {
+                append_git_scalar(&mut out, b"symlinks", bool_text(*value));
+            }
+            GitConfigSetting::IgnoreCase(value) => {
+                append_git_scalar(&mut out, b"ignorecase", bool_text(*value));
+            }
+            GitConfigSetting::UserName(_) | GitConfigSetting::UserEmail(_) => unreachable!(),
+        }
+    }
+    let name = slots.get(6).and_then(|setting| *setting);
+    let email = slots.get(7).and_then(|setting| *setting);
+    if name.is_some() || email.is_some() {
+        out.extend_from_slice(b"[user]\n");
+        if let Some(GitConfigSetting::UserName(value)) = name {
+            append_git_string(&mut out, b"name", value);
+        }
+        if let Some(GitConfigSetting::UserEmail(value)) = email {
+            append_git_string(&mut out, b"email", value);
+        }
+    }
+    Ok(out)
+}
+
+fn git_config_slot(setting: &GitConfigSetting) -> usize {
+    match setting {
+        GitConfigSetting::ExcludesFile(_) => 0,
+        GitConfigSetting::AttributesFile(_) => 1,
+        GitConfigSetting::AutoCrlf(_) => 2,
+        GitConfigSetting::Eol(_) => 3,
+        GitConfigSetting::Symlinks(_) => 4,
+        GitConfigSetting::IgnoreCase(_) => 5,
+        GitConfigSetting::UserName(_) => 6,
+        GitConfigSetting::UserEmail(_) => 7,
+    }
+}
+
+fn validate_git_config_setting(
+    platform: Platform,
+    setting: &GitConfigSetting,
+) -> Result<(), EnvironmentError> {
+    match setting {
+        GitConfigSetting::ExcludesFile(value) | GitConfigSetting::AttributesFile(value) => {
+            if !value.is_empty() {
+                validate_absolute_path(platform, value, "essentials.gitConfig")?;
+            }
+        }
+        GitConfigSetting::UserName(value) | GitConfigSetting::UserEmail(value) => {
+            validate_git_text(value)?;
+        }
+        GitConfigSetting::AutoCrlf(_)
+        | GitConfigSetting::Eol(_)
+        | GitConfigSetting::Symlinks(_)
+        | GitConfigSetting::IgnoreCase(_) => {}
+    }
+    Ok(())
+}
+
+fn validate_git_text(value: &[u8]) -> Result<(), EnvironmentError> {
+    if value.len() > MAX_ENV_PATH_BYTES {
+        return Err(EnvironmentError::new(
+            EnvironmentErrorKind::BoundExceeded,
+            "essentials.gitConfig",
+            value.len(),
+        ));
+    }
+    if let Some(position) = value.iter().position(|byte| *byte < 0x20 || *byte == 0x7f) {
+        return Err(EnvironmentError::new(
+            EnvironmentErrorKind::MalformedValue,
+            "essentials.gitConfig",
+            position,
+        ));
+    }
+    Ok(())
+}
+
+fn append_git_scalar(out: &mut Vec<u8>, key: &[u8], value: &[u8]) {
+    out.extend_from_slice(key);
+    out.extend_from_slice(b" = ");
+    out.extend_from_slice(value);
+    out.push(b'\n');
+}
+
+fn append_git_string(out: &mut Vec<u8>, key: &[u8], value: &[u8]) {
+    out.extend_from_slice(key);
+    out.extend_from_slice(b" = \"");
+    for byte in value {
+        match byte {
+            b'\\' => out.extend_from_slice(b"\\\\"),
+            b'"' => out.extend_from_slice(b"\\\""),
+            other => out.push(*other),
+        }
+    }
+    out.extend_from_slice(b"\"\n");
+}
+
+fn bool_text(value: bool) -> &'static [u8] {
+    if value {
+        b"true"
+    } else {
+        b"false"
     }
 }
 
@@ -603,7 +885,10 @@ fn push_secret(entries: &mut Vec<EnvironmentEntry>, name: &'static str, value: V
     });
 }
 
-fn validate_material(material: &AgentRunMaterial) -> Result<(), EnvironmentError> {
+fn validate_material(
+    material: &AgentRunMaterial,
+    secret_key_text_is_valid: impl Fn(&str) -> bool,
+) -> Result<(), EnvironmentError> {
     let Some(window) = material.expiry_ms.checked_sub(material.not_before_ms) else {
         return Err(EnvironmentError::new(
             EnvironmentErrorKind::InvalidGrantWindow,
@@ -632,10 +917,13 @@ fn validate_material(material: &AgentRunMaterial) -> Result<(), EnvironmentError
             1,
         ));
     }
-    validate_agent_key(material.key_text())
+    validate_agent_key(material.key_text(), secret_key_text_is_valid)
 }
 
-fn validate_agent_key(key: &[u8]) -> Result<(), EnvironmentError> {
+fn validate_agent_key(
+    key: &[u8],
+    secret_key_text_is_valid: impl Fn(&str) -> bool,
+) -> Result<(), EnvironmentError> {
     if key.is_empty() {
         return Err(EnvironmentError::new(
             EnvironmentErrorKind::InvalidAgentKey,
@@ -650,28 +938,19 @@ fn validate_agent_key(key: &[u8]) -> Result<(), EnvironmentError> {
             key.len(),
         ));
     }
-    let Some(tail) = key.strip_prefix(AGENT_KEY_PREFIX) else {
+    let Ok(text) = std::str::from_utf8(key) else {
         return Err(EnvironmentError::new(
             EnvironmentErrorKind::InvalidAgentKey,
             "keyText",
             0,
         ));
     };
-    if tail.is_empty() || tail.len() & 1 != 0 {
+    if !secret_key_text_is_valid(text) {
         return Err(EnvironmentError::new(
             EnvironmentErrorKind::InvalidAgentKey,
             "keyText",
-            AGENT_KEY_PREFIX.len(),
+            0,
         ));
-    }
-    for (index, byte) in tail.iter().enumerate() {
-        if !byte.is_ascii_hexdigit() || byte.is_ascii_uppercase() {
-            return Err(EnvironmentError::new(
-                EnvironmentErrorKind::InvalidAgentKey,
-                "keyText",
-                AGENT_KEY_PREFIX.len().saturating_add(index),
-            ));
-        }
     }
     Ok(())
 }
@@ -684,19 +963,20 @@ fn validate_pass_through(requests: &[PassThroughRequest<'_>]) -> Result<(), Envi
             requests.len(),
         ));
     }
+    let mut first_refusal = None;
     for (index, request) in requests.iter().enumerate() {
-        if !valid_environment_name(request.name) {
-            return Err(EnvironmentError::new(
-                EnvironmentErrorKind::MalformedPassThroughName,
-                "requestedPassThrough",
-                index,
-            ));
+        let kind = if valid_environment_name(request.name) {
+            pass_through_refusal_kind(request.name)
+                .unwrap_or(EnvironmentErrorKind::UnknownPassThrough)
+        } else {
+            EnvironmentErrorKind::MalformedPassThroughName
+        };
+        if first_refusal.is_none() {
+            first_refusal = Some((kind, index));
         }
     }
-    if let Some(request) = requests.first() {
-        let kind = pass_through_refusal_kind(request.name)
-            .unwrap_or(EnvironmentErrorKind::UnknownPassThrough);
-        return Err(EnvironmentError::new(kind, "requestedPassThrough", 0));
+    if let Some((kind, index)) = first_refusal {
+        return Err(EnvironmentError::new(kind, "requestedPassThrough", index));
     }
     Ok(())
 }
@@ -882,7 +1162,7 @@ fn validate_path_common(path: &[u8], field: &'static str) -> Result<(), Environm
             path.len(),
         ));
     }
-    if let Some(position) = path.iter().position(|byte| *byte == 0) {
+    if let Some(position) = path.iter().position(|byte| *byte < 0x20 || *byte == 0x7f) {
         return Err(EnvironmentError::new(
             EnvironmentErrorKind::MalformedValue,
             field,
@@ -928,8 +1208,20 @@ fn validate_windows_absolute(path: &[u8], field: &'static str) -> Result<(), Env
         ));
     }
     validate_segments(path, root_len, field, |byte| matches!(byte, b'\\' | b'/'))?;
+    for (position, segment) in path_segments(path, root_len, |byte| matches!(byte, b'\\' | b'/')) {
+        if segment
+            .last()
+            .is_some_and(|byte| matches!(*byte, b'.' | b' '))
+        {
+            return Err(EnvironmentError::new(
+                EnvironmentErrorKind::MalformedValue,
+                field,
+                position.saturating_add(segment.len().saturating_sub(1)),
+            ));
+        }
+    }
     for (index, byte) in path.iter().enumerate().skip(root_len) {
-        if matches!(*byte, b'<' | b'>' | b':' | b'|' | b'?' | b'*') || *byte < 0x20 {
+        if matches!(*byte, b'<' | b'>' | b':' | b'|' | b'?' | b'*' | b'"') {
             return Err(EnvironmentError::new(
                 EnvironmentErrorKind::MalformedValue,
                 field,

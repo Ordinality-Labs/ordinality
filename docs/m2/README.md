@@ -369,7 +369,7 @@ Do not treat agent attribution as containment. The agent key is in the environme
 
 Ctrl-C usually reaches the whole foreground process group. The `ord agent` wrapper can die with the agent before it records the run end. The agent key is then gone.
 
-The next writing command checks each run with a start operation and no end or run closed operation. If the run's `active` lock is still held, the run is alive and is left alone. If the lock can be taken, the wrapper is dead. That command snapshots the current files and records a Device-signed run closed operation. Its second input is the run's start operation.
+The next writing command checks each run with a start operation and no end or run closed operation. If the run's `active` lock is still held, the run is alive and is left alone. If the lock can be taken, the wrapper is dead. A device-mode writing command snapshots the current files and records a Device-signed run closed operation using its current Device_Key. An agent-mode writer can do the same only when its own delegating Device_Key is already available in its key store. Neither case requires the dead run's original delegating device. The second input is the dead run's start operation. Otherwise the agent-mode command fails closed with the dead-run recovery error; run a writing `ord` command outside the agent first.
 
 Undo by run counts that run closed snapshot as part of the run. In `ord log --ops`, its type is shown as:
 
@@ -637,7 +637,7 @@ Device keys are separate from the signing on-ramp's keys. `ord` never reads or s
 - Conflicts are per file. Line-level merge is not in M2.
 - Agent attribution is cooperative. A same-user agent can read the device key file.
 - If you edit a file that an agent also changed during a run, your edit is inside that run's undo scope. It is not automatically left aside.
-- After Ctrl-C kills `ord agent`, the next writing command records a Device-signed run closed snapshot. That snapshot is part of the run for undo by run.
+- After Ctrl-C kills `ord agent`, the next device-mode writing command records a Device-signed run closed snapshot. An agent-mode writer can recover only when its own delegating Device_Key is already available. That snapshot is part of the dead run for undo by run; other agent-mode commands fail closed until recovery happens.
 - New untracked files over 1 MiB are not added automatically unless `max_new_file_size` is changed. Use `ord save --include <path>`.
 - Device keys are plaintext files protected by file permissions and disk encryption. Back them up like SSH keys.
 - macOS is not a supported platform in M2.

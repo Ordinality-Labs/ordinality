@@ -575,9 +575,14 @@ fn split_key_value(line: &str) -> (&str, Option<&str>) {
 /// whitespace, outside double quotes.
 fn strip_comment(value: &str) -> &str {
     let mut quoted = false;
+    let mut escaped = false;
     let mut after_space = true;
     for (i, c) in value.char_indices() {
-        if c == '"' {
+        if escaped {
+            escaped = false;
+        } else if quoted && c == '\\' {
+            escaped = true;
+        } else if c == '"' {
             quoted = !quoted;
         } else if !quoted && after_space && (c == '#' || c == ';') {
             return value.get(..i).unwrap_or(value);
@@ -1216,6 +1221,34 @@ mod tests {
         env.remove("XDG_CONFIG_HOME");
         fs::write(git_dir.join("config"), b"").unwrap();
         assert_eq!(user_excludes_file(repo.path()), xdg);
+    }
+
+    #[test]
+    fn quoted_exclude_path_with_escaped_quote_keeps_later_comment_marker() {
+        let value = r#""file\" #name" # trailing comment"#;
+        let stripped = strip_comment(value);
+        assert_eq!(unquote(stripped.trim()), "file\" #name");
+    }
+
+    #[test]
+    fn configured_exclude_path_round_trips_quote_and_comment_marker() {
+        let _lock = lock_env();
+        let home = TestDir::new("quoted-excludes-home");
+        let repo = TestDir::new("quoted-excludes-repo");
+        let mut env = EnvGuard::new();
+        isolate_git_env(&mut env, home.path());
+        fs::create_dir_all(repo.path().join(".git")).unwrap();
+        let filename = home.path().join("quoted\" #ignore");
+        let encoded = filename
+            .to_string_lossy()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"");
+        fs::write(
+            home.path().join(".gitconfig"),
+            format!("[core]\nexcludesFile = \"{encoded}\" ; trailing comment\n"),
+        )
+        .unwrap();
+        assert_eq!(user_excludes_file(repo.path()), Some(filename));
     }
 
     #[test]

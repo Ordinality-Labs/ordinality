@@ -5,8 +5,9 @@
 //! to the child in `ORD_AGENT_KEY`, and records the run's start and end under
 //! that key. A run whose wrapper died is closed by the next writing command
 //! that can use an existing Device_Key as a Device-signed run closed Operation;
-//! agent-mode commands otherwise defer recovery rather than creating or using a
-//! substitute device identity inside a scoped environment.
+//! agent-mode commands otherwise fail closed rather than creating or using a
+//! substitute device identity or attributing the dead run's files to the wrong
+//! run inside a scoped environment.
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -66,6 +67,14 @@ pub fn agent(args: &AgentArgs) -> Result<(), CliError> {
 /// The implementation, returning the child's exit status.
 fn run_agent(args: &AgentArgs) -> Result<i32, CliError> {
     check_args(args)?;
+    if [AGENT_RUN_VAR, AGENT_KEY_VAR]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+    {
+        return Err(CliError::BadAgentArgs(
+            "ord agent cannot start inside an agent run",
+        ));
+    }
     let cwd = std::env::current_dir().map_err(|e| io_err(Path::new("."), e))?;
     let repo = Repo::open(&cwd, LockMode::Write)?;
     let (mut idx, _) = OpIndex::open(&repo)?;
@@ -436,10 +445,10 @@ pub fn close_dead_runs(
                 .map_err(KernelError::from)?
                 .delegator;
             let Some(signer) = existing_device_signer(repo, key_store)? else {
-                return Ok(());
+                return Err(CliError::DeadRunRecovery);
             };
             if signer.key().key_id() != delegator {
-                return Ok(());
+                return Err(CliError::DeadRunRecovery);
             }
             existing_device = signer;
             &existing_device
@@ -592,7 +601,7 @@ mod backend_tests {
     }
 
     #[test]
-    fn agent_mode_dead_run_recovery_is_deferred_without_creating_a_device_key() {
+    fn agent_mode_dead_run_recovery_errors_without_creating_a_device_key() {
         let mut f = fixture();
         init(&mut f);
         let agent = start_dead_run(&mut f, [9; 16]);
@@ -600,8 +609,11 @@ mod backend_tests {
         let before = f.idx.ops().len();
         let key_home = TestDir::new();
         let key_store = KeyStore::file(key_home.0.join("keys"));
-        close_dead_runs(&f.repo, &mut f.idx, &key_store, &agent).unwrap();
+        let error = close_dead_runs(&f.repo, &mut f.idx, &key_store, &agent).unwrap_err();
 
+        assert!(matches!(error, CliError::DeadRunRecovery));
+        assert!(error.to_string().contains("device-mode writing command"));
+        assert!(error.to_string().contains("outside the agent"));
         assert_eq!(f.idx.ops().len(), before, "nothing was recorded");
         assert!(f
             .idx
@@ -635,7 +647,7 @@ mod backend_tests {
     }
 
     #[test]
-    fn agent_mode_dead_run_recovery_refuses_a_non_delegating_device_key() {
+    fn agent_mode_dead_run_recovery_errors_for_a_non_delegating_device_key() {
         let mut f = fixture();
         init(&mut f);
         let agent = start_dead_run(&mut f, [11; 16]);
@@ -645,8 +657,9 @@ mod backend_tests {
         device_signer(&f.repo, &key_store, &mut notice).unwrap();
 
         let before = f.idx.ops().len();
-        close_dead_runs(&f.repo, &mut f.idx, &key_store, &agent).unwrap();
+        let error = close_dead_runs(&f.repo, &mut f.idx, &key_store, &agent).unwrap_err();
 
+        assert!(matches!(error, CliError::DeadRunRecovery));
         assert_eq!(f.idx.ops().len(), before, "nothing was recorded");
         assert!(f
             .idx
