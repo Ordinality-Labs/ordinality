@@ -5,8 +5,11 @@
 //! immediately preceding position. The exact pair reservation is compare-and-
 //! published before either leaf append; after a restart only the byte- and
 //! hash-identical pair may be finished. Leaf objects are immutable exact-position
-//! objects, while the advertised head is published only after both leaves and the
-//! ready-to-advertise reservation are durable. An exact completed retry is a
+//! objects. Every interior RFC 9162 node formed while appending is also written
+//! as an immutable exact-range object, giving proof serving a bounded authenticated
+//! source for already-published prefixes. The advertised head is published only
+//! after both leaves, those subtree objects and the ready-to-advertise reservation
+//! are durable. An exact completed retry is a
 //! duplicate, never a fresh head.
 //!
 //! This module validates checkpoint/v2 shape, pins, cut equality and native
@@ -236,6 +239,7 @@ impl PublicationPaths {
             leaf_directory,
         };
         let leaf_zero = paths.leaf_path(0)?;
+        let _subtree_probe = paths.subtree_path(0, 2)?;
         if paths_overlap(paths.state(), &leaf_zero)
             || paths_overlap(paths.head(), &leaf_zero)
             || aliases_leaf_path(paths.state(), &paths.leaf_directory)
@@ -267,6 +271,23 @@ impl PublicationPaths {
         }
         bytes.extend_from_slice(format!("{position:016x}").as_bytes());
         StoragePath::parse(&bytes).map_err(|_| PublicationPairError::InvalidConfig("paths.leaf"))
+    }
+
+    /// Immutable interior subtree hash for an aligned power-of-two publication range.
+    pub fn subtree_path(
+        &self,
+        start: u64,
+        width: u64,
+    ) -> Result<StoragePath, PublicationPairError> {
+        if width < 2 || !width.is_power_of_two() || !start.is_multiple_of(width) {
+            return Err(PublicationPairError::InvalidConfig("paths.subtree"));
+        }
+        let mut bytes = self.leaf_directory.as_bytes();
+        if !bytes.is_empty() {
+            bytes.push(b'/');
+        }
+        bytes.extend_from_slice(format!("nodes/{start:016x}-{width:016x}").as_bytes());
+        StoragePath::parse(&bytes).map_err(|_| PublicationPairError::InvalidConfig("paths.subtree"))
     }
 }
 
@@ -834,6 +855,13 @@ pub enum PublicationOutcome {
     Duplicate,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SubtreeNode {
+    start: u64,
+    width: u64,
+    hash: Vec<u8>,
+}
+
 #[derive(Debug, Clone)]
 struct ValidatedPair {
     anchor: CheckpointV2,
@@ -952,6 +980,9 @@ impl<S: FloorStorageFs> PublicationPairPublisher<S> {
         }
         self.ensure_leaf(validated.pair.anchor_position, input.anchor_payload)?;
         self.ensure_leaf(validated.pair.dependent_position, input.dependent_payload)?;
+        for node in self.pair_subtree_nodes(&state, &validated)? {
+            self.ensure_subtree(&node)?;
+        }
 
         let ready_head = match state
             .reservation
@@ -1222,20 +1253,36 @@ impl<S: FloorStorageFs> PublicationPairPublisher<S> {
         frontier: &mut Vec<Vec<u8>>,
         old_size: u64,
         leaf_hash: Vec<u8>,
-    ) -> Result<(), PublicationPairError> {
+    ) -> Result<Vec<SubtreeNode>, PublicationPairError> {
         let mut hash = leaf_hash;
         let merges = old_size.trailing_ones();
+        let mut width = 1u64;
+        let mut formed = Vec::new();
         for _ in 0..merges {
             let Some(left) = frontier.pop() else {
                 return Err(PublicationPairError::InvalidState("frontier.shape"));
             };
             hash = self.node_hash(&left, &hash);
+            width = width
+                .checked_mul(2)
+                .ok_or(PublicationPairError::InvalidState("frontier.bound"))?;
+            let end = old_size
+                .checked_add(1)
+                .ok_or(PublicationPairError::InvalidState("frontier.bound"))?;
+            let start = end
+                .checked_sub(width)
+                .ok_or(PublicationPairError::InvalidState("frontier.shape"))?;
+            formed.push(SubtreeNode {
+                start,
+                width,
+                hash: hash.clone(),
+            });
         }
         if frontier.len() >= MAX_FRONTIER_HASHES {
             return Err(PublicationPairError::InvalidState("frontier.bound"));
         }
         frontier.push(hash);
-        Ok(())
+        Ok(formed)
     }
 
     fn frontier_root(&self, frontier: &[Vec<u8>]) -> Result<Vec<u8>, PublicationPairError> {
@@ -1394,6 +1441,44 @@ impl<S: FloorStorageFs> PublicationPairPublisher<S> {
         Ok(receipt)
     }
 
+    fn pair_subtree_nodes(
+        &self,
+        state: &State,
+        validated: &ValidatedPair,
+    ) -> Result<Vec<SubtreeNode>, PublicationPairError> {
+        let mut frontier = state.frontier.clone();
+        let anchor_leaf = self.leaf_hash(&validated.anchor_payload);
+        let mut nodes = self.append_frontier(&mut frontier, state.tree_size, anchor_leaf)?;
+        let dependent_leaf = self.leaf_hash(&validated.dependent_payload);
+        nodes.extend(self.append_frontier(
+            &mut frontier,
+            state.tree_size.saturating_add(1),
+            dependent_leaf,
+        )?);
+        Ok(nodes)
+    }
+
+    fn ensure_subtree(&mut self, node: &SubtreeNode) -> Result<(), PublicationPairError> {
+        let path = self.paths.subtree_path(node.start, node.width)?;
+        match self.storage.create_exclusive(&path, &node.hash) {
+            Ok(()) => {}
+            Err(StorageFailure::AlreadyExists) => {}
+            Err(error) => return Err(PublicationPairError::Storage(error)),
+        }
+        let actual = read_object_probe(&mut self.storage, &path, 33)
+            .map_err(PublicationPairError::Storage)?
+            .ok_or(PublicationPairError::Storage(StorageFailure::Corrupted))?;
+        if actual != node.hash {
+            return Err(PublicationPairError::ForkHaltOccupiedLeaf {
+                position: node.start,
+            });
+        }
+        let parent = path.parent();
+        self.storage
+            .sync_dir(&parent)
+            .map_err(PublicationPairError::Storage)
+    }
+
     fn ensure_leaf(&mut self, position: u64, payload: &[u8]) -> Result<(), PublicationPairError> {
         let path = self.paths.leaf_path(position)?;
         match self.storage.create_exclusive(&path, payload) {
@@ -1520,7 +1605,7 @@ fn read_object_with_mode<S: StorageFs>(
     let mut options = BoundedReadOptions::new(8192, Some(limit));
     options.clamp_to_adapter_max = true;
     options.stop_at_limit = stop_at_limit;
-    options.stop_on_short_read = true;
+    options.stop_on_short_read = false;
     match read_bounded_object(storage, path, options) {
         Ok(output) => Ok(Some(output.bytes)),
         Err(BoundedReadError::NotFoundAtStart) => Ok(None),
