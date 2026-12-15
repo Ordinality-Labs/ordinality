@@ -10,11 +10,11 @@ import sys
 
 FIELDS = """
 fragment Brief on PullRequest {
-  number state isDraft headRefOid baseRefOid mergeable reviewDecision
+  number url state isDraft isCrossRepository headRefOid baseRefOid mergeable reviewDecision
   files(first:100) { pageInfo { hasNextPage } nodes { path } }
   reviewThreads(first:100) {
     pageInfo { hasNextPage }
-    nodes { isResolved isOutdated path line comments(first:1) { nodes { url } } }
+    nodes { isResolved isOutdated path line comments(first:1) { nodes { url ...CommentContext } } }
   }
   statusCheckRollup {
     state contexts(first:100) {
@@ -29,11 +29,11 @@ fragment Brief on PullRequest {
 """
 
 
-def fetch(numbers):
+def fetch(numbers, *, context=False):
     fields = "\n".join(f"pr{n}: pullRequest(number:{n}) {{ ...Brief }}" for n in numbers)
     query = (
         "query($owner:String!, $name:String!) { repository(owner:$owner, name:$name) {"
-        + fields + "} } " + FIELDS
+        + fields + "} } " + FIELDS.replace("...CommentContext", "bodyText diffHunk" if context else "")
     )
     result = subprocess.run(
         ["gh", "api", "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-f", "query=" + query],
@@ -130,6 +130,33 @@ def conflict_paths(base, head):
         return None
     paths = result.stdout.decode(errors="replace").split("\0")[1:]
     return [p for p in paths if p] or None
+
+
+def repair_packet(pr):
+    """One head, one batch. Keep review text and code out of normal brief output."""
+    item = brief(pr)
+    if item["mergeable"] == "CONFLICTING":
+        item["conflict_paths"] = conflict_paths(item["base"], item["head"])
+    failed_tests(item)
+    comments = {
+        c["url"]: c for t in pr["reviewThreads"]["nodes"]
+        if not t["isResolved"] and not t["isOutdated"] for c in t["comments"]["nodes"]
+    }
+    # Preserve links to every thread even when the excerpt budget runs out.
+    remaining = 16000
+    for thread in item["unresolved"]:
+        comment = comments.get(thread["url"])
+        if comment and remaining:
+            text = comment["bodyText"][:min(1000, remaining)]
+            remaining -= len(text)
+            hunk = comment["diffHunk"][-600:][:remaining]
+            remaining -= len(hunk)
+            thread.update(review_excerpt=text, original_diff_excerpt=hunk)
+    item["packages"] = sorted({
+        match[1] for file in pr["files"]["nodes"]
+        if (match := re.match(r"^crates/(pqvcs-[a-z0-9-]+)/", file["path"]))
+    })
+    return item
 
 
 def main():
