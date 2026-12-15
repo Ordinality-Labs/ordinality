@@ -549,6 +549,7 @@ impl Fixture {
         vec![
             PUBLISHER.to_vec(),
             OP1_KEY_A.to_vec(),
+            OP1_KEY_B.to_vec(),
             OP2_KEY.to_vec(),
             OP3_KEY.to_vec(),
         ]
@@ -721,6 +722,33 @@ fn duplicate_signatures_from_one_operator_do_not_raise_quorum_or_time_tier() {
         }
     );
     assert_eq!(verified.time_tier, TimeTier::Unknown);
+}
+
+#[test]
+fn partial_component_signatures_do_not_count_an_operator() {
+    let fixture = Fixture::new();
+    let bytes = capsule_bytes(&fixture.items(false));
+    let capsule = decode_capsule(&bytes);
+    for missing_key in [OP1_KEY_A, OP1_KEY_B] {
+        let notes = NoteKeys {
+            keys: Fixture::standard_note_keys()
+                .into_iter()
+                .filter(|key| key.as_slice() != missing_key)
+                .collect(),
+            valid: true,
+        };
+        let input = fixture.input(&capsule, &notes, None);
+        let verified = verify_note_time(&input).unwrap();
+        assert_eq!(
+            verified.witness_quorum,
+            WitnessQuorumStatus::NotMet {
+                required: 3,
+                seen: 2
+            }
+        );
+        assert!(!verified.covering_note.operators.contains(&[1; 16]));
+        assert_eq!(verified.time_tier, TimeTier::Unknown);
+    }
 }
 
 #[test]
