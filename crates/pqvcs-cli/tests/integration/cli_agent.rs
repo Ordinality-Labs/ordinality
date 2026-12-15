@@ -7,6 +7,7 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -91,7 +92,10 @@ fn indexed_ops(work: &Path) -> Vec<IndexedOp> {
 
 /// Every Local_Operation_Record in the Operation_Log.
 fn operation_records(work: &Path) -> Vec<LocalOperationRecord> {
-    let (log, _) = OpLogFile::open(work.join(".sor/oplog")).unwrap();
+    // Polling must not recover a partially appended frame while the agent
+    // holds the write lock. Read a stable snapshot without changing the log.
+    let repo = Repo::open(work, LockMode::Read).unwrap();
+    let (log, _) = OpLogFile::open_read_only(repo.dir().join("oplog")).unwrap();
     log.records()
         .iter()
         .map(|stored| {
@@ -102,6 +106,30 @@ fn operation_records(work: &Path) -> Vec<LocalOperationRecord> {
                 .unwrap()
         })
         .collect()
+}
+
+#[test]
+fn reading_operation_records_leaves_an_incomplete_tail_untouched() {
+    let sor = sor_with_private_key_dir("agent-log-read");
+    init_repository(&sor);
+    let work = sor.work();
+    let path = work.join(".sor/oplog");
+    {
+        let _repo = Repo::open(&work, LockMode::Write).unwrap();
+        let mut log = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        log.write_all(&[0, 0]).unwrap();
+        log.sync_all().unwrap();
+    }
+    let before = fs::read(&path).unwrap();
+    let records = operation_records(&work);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].operation_type, op_type::INIT);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert!(!fs::read_dir(work.join(".sor")).unwrap().any(|entry| entry
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .starts_with("oplog.discarded-")));
 }
 
 /// The Delegation stored for `run_hex`, and its Entry_ID.

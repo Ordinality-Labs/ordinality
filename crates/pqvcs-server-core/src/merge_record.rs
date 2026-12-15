@@ -232,6 +232,21 @@ pub struct MergeRecord {
 impl MergeRecord {
     /// Decodes exactly one canonical record against the verifier's pins.
     pub fn decode(bytes: &[u8], expect: &Expect) -> Result<Self, WireError> {
+        Self::decode_impl(bytes, Some(expect))
+    }
+
+    /// Decodes exactly one canonical record without repository, head or base-set pins.
+    ///
+    /// This is the input boundary for Tier 2 replay: the replay verifier must
+    /// first obtain the untrusted record fields, then independently recompute and
+    /// compare those pins. Calling [`Self::decode`] directly requires the answer
+    /// before parsing and is therefore reserved for callers that already have an
+    /// independently recomputed pin set.
+    pub fn decode_canonical(bytes: &[u8]) -> Result<Self, WireError> {
+        Self::decode_impl(bytes, None)
+    }
+
+    fn decode_impl(bytes: &[u8], expect: Option<&Expect>) -> Result<Self, WireError> {
         let mut reader = Reader::new(bytes);
         reader.tag(TAG)?;
 
@@ -240,12 +255,12 @@ impl MergeRecord {
 
         let repo_at = reader.pos;
         let repo = array16(reader.take(REPO_ID_LEN, "repo")?);
-        if repo != expect.repo {
+        if expect.is_some_and(|expect| repo != expect.repo) {
             return Err(WireError::new(ErrorLabel::ScopeMismatch, "repo", repo_at));
         }
 
         let actual_head_span = reader.b("actualHead")?;
-        if actual_head_span.bytes != expect.actual_head {
+        if expect.is_some_and(|expect| actual_head_span.bytes != expect.actual_head) {
             return Err(WireError::new(
                 ErrorLabel::BaseOrdering,
                 "actualHead",
@@ -256,7 +271,7 @@ impl MergeRecord {
         let source = reader.b("source")?.bytes.to_vec();
 
         let (base_count, base_count_at) = reader.count(MIN_B_ITEM_LEN, "bases")?;
-        if base_count != expect.recomputed_bases.len() {
+        if expect.is_some_and(|expect| base_count != expect.recomputed_bases.len()) {
             return Err(WireError::new(
                 ErrorLabel::BaseOrdering,
                 "bases",
@@ -265,7 +280,7 @@ impl MergeRecord {
         }
         let mut bases = Vec::with_capacity(base_count);
         let mut previous_base: Option<&[u8]> = None;
-        let mut expected_bases = expect.recomputed_bases.iter();
+        let mut expected_bases = expect.map(|expect| expect.recomputed_bases.iter());
         let mut first_base_mismatch = None;
         for _ in 0..base_count {
             let base_span = reader.b("bases.item")?;
@@ -278,11 +293,10 @@ impl MergeRecord {
                     ));
                 }
             }
-            let matches_expected = expected_bases
-                .next()
-                .is_some_and(|expected| expected.as_slice() == base_span.bytes);
-            if !matches_expected && first_base_mismatch.is_none() {
-                first_base_mismatch = Some(base_span.content);
+            if let Some(expected) = expected_bases.as_mut().and_then(Iterator::next) {
+                if expected.as_slice() != base_span.bytes && first_base_mismatch.is_none() {
+                    first_base_mismatch = Some(base_span.content);
+                }
             }
             previous_base = Some(base_span.bytes);
             bases.push(base_span.bytes.to_vec());
