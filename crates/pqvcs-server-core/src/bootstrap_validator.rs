@@ -10,7 +10,7 @@
 use std::fmt;
 
 use crate::cas::ObjectHasher;
-use crate::config::{Profile, ProfileSet};
+use crate::config::ProfileSet;
 use crate::external_pin::{PinFile, PinMismatch};
 use crate::genesis_container::{GenesisContainer, RolePackage};
 use crate::rec_codec::{RecordError, RecordErrorKind};
@@ -218,6 +218,7 @@ pub fn validate<H: ObjectHasher, V: BootstrapSignatureVerifier>(
         RepoBinding::decode(binding.bytes, binding.expect).map_err(BootstrapError::Binding)?;
     let expected_template = hasher.digest(&g.initial_repo_policy).to_array();
     if binding.expect.ctx.domain != genesis.event.domain
+        || binding.expect.ctx.journal != g.journal_log
         || binding.expect.genesis_template.algorithm != crate::repo_binding::HashAlgorithm::Sha384
         || binding.expect.genesis_template.digest.as_slice() != expected_template
         || binding.expect.genesis_region != g.region_tag
@@ -228,21 +229,30 @@ pub fn validate<H: ObjectHasher, V: BootstrapSignatureVerifier>(
             offset: 0,
         }));
     }
-    let initial_policy = crate::policy::Policy::decode(&g.initial_repo_policy)
-        .map_err(|error| BootstrapError::Genesis(error))?;
+    let initial_policy =
+        crate::policy::Policy::decode(&g.initial_repo_policy).map_err(BootstrapError::Genesis)?;
+    initial_policy
+        .admit(enabled)
+        .map_err(BootstrapError::Genesis)?;
     let mut authorized_voters = std::collections::BTreeSet::new();
+    let mut owner_authorized = false;
     for package in binding.authorizations {
-        let allowed_role = match g.recovery.mode {
-            1 => package.role == 5,
-            2 => package.role == 3,
+        let allowed_role = match package.role {
+            3 => g.recovery.mode == 2,
+            4 => !owner_authorized && package.signer == g.proposer_key,
             _ => false,
         };
-        if !allowed_role || !authorized_voters.insert(package.signer) {
+        if !allowed_role || (package.role == 3 && !authorized_voters.insert(package.signer)) {
             return Err(BootstrapError::MissingThreshold);
         }
         verify_role_package(package, &genesis, binding.bytes, verifier)?;
+        if package.role == 4 {
+            owner_authorized = true;
+        }
     }
-    if u64::try_from(authorized_voters.len()).unwrap_or(u64::MAX) < initial_policy.update_threshold
+    if !owner_authorized
+        || u64::try_from(authorized_voters.len()).unwrap_or(u64::MAX)
+            < initial_policy.update_threshold
     {
         return Err(BootstrapError::MissingThreshold);
     }
@@ -253,11 +263,6 @@ pub fn validate<H: ObjectHasher, V: BootstrapSignatureVerifier>(
         genesis,
         first_binding,
     })
-}
-
-/// Profile pinned by genesis, exposed for callers constructing their enabled set.
-pub fn root_profile(genesis: &GenesisContainer) -> Result<Profile, RecordError> {
-    genesis.body().map(|g| g.root_profile)
 }
 
 #[cfg(test)]
@@ -335,7 +340,7 @@ mod tests {
         let authorizations = genesis
             .packages
             .iter()
-            .filter(|package| package.role == 3)
+            .filter(|package| matches!(package.role, 3 | 4))
             .cloned()
             .collect();
         let container = genesis.encode().expect("container encode");
@@ -344,7 +349,7 @@ mod tests {
         let expect = BindingExpect {
             ctx: Ctx {
                 domain: genesis.event.domain,
-                journal: [0x31; 16],
+                journal: genesis.body().expect("genesis body").journal_log,
                 repo: [0x32; 16],
                 target_log: [0x33; 16],
                 policy_epoch: 0,
