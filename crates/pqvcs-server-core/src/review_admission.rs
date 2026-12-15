@@ -1104,6 +1104,7 @@ mod tests {
                         leaf: Some(&fixture.leaves[index - 1]),
                         subject: Some(&fixture.subjects[index - 1]),
                         approval_pin: None,
+                        recovery_authorization: None,
                     })
                 };
                 JournalEventInput {

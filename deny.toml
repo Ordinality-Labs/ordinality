@@ -11,6 +11,8 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
+unmaintained = "all"
+unsound = "all"
 
 [licenses]
 version = 2
