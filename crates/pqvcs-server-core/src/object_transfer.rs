@@ -823,40 +823,26 @@ fn read_object_bounded<S: StorageFs>(
     max_object_bytes: u64,
     read_chunk_bytes: usize,
 ) -> Result<Vec<u8>, ObjectTransferError> {
-    let mut bytes = Vec::new();
-    let mut offset = 0u64;
-    let mut chunk = vec![0u8; read_chunk_bytes];
-    loop {
-        let count = storage
-            .read_at(path, offset, &mut chunk)
-            .map_err(ObjectTransferError::Storage)?;
-        if count == 0 {
-            break;
+    use crate::storage::{read_bounded_object, BoundedReadError, BoundedReadOptions};
+    let options = BoundedReadOptions::new(read_chunk_bytes, usize::try_from(max_object_bytes).ok());
+    match read_bounded_object(storage, path, options) {
+        Ok(output) => Ok(output.bytes),
+        Err(BoundedReadError::NotFoundAtStart | BoundedReadError::NotFoundMidRead) => {
+            Err(ObjectTransferError::Storage(StorageFailure::NotFound))
         }
-        if count > chunk.len() {
-            return Err(ObjectTransferError::Internal);
-        }
-        let count_u64 = usize_to_u64(count).ok_or(ObjectTransferError::resource(
+        Err(BoundedReadError::SizeLimitExceeded { .. }) => Err(ObjectTransferError::resource(
+            TransferResourceDimension::ObjectBytes,
+            position_u64(max_object_bytes),
+        )),
+        Err(BoundedReadError::OffsetOverflow { offset }) => Err(ObjectTransferError::resource(
             TransferResourceDimension::Arithmetic,
             position_u64(offset),
-        ))?;
-        let next = checked_add_u64(offset, count_u64).ok_or(ObjectTransferError::resource(
-            TransferResourceDimension::Arithmetic,
-            position_u64(offset),
-        ))?;
-        if next > max_object_bytes {
-            return Err(ObjectTransferError::resource(
-                TransferResourceDimension::ObjectBytes,
-                position_u64(max_object_bytes),
-            ));
+        )),
+        Err(BoundedReadError::ZeroReadBound | BoundedReadError::ProtocolCountViolation { .. }) => {
+            Err(ObjectTransferError::Internal)
         }
-        let Some(part) = chunk.get(..count) else {
-            return Err(ObjectTransferError::Internal);
-        };
-        bytes.extend_from_slice(part);
-        offset = next;
+        Err(BoundedReadError::Storage(error)) => Err(ObjectTransferError::Storage(error)),
     }
-    Ok(bytes)
 }
 
 /// Bounded transfer manager over one scope-rooted storage adapter.

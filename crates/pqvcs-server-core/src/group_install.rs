@@ -616,42 +616,36 @@ impl<S: GroupStorageFs, V: JournalRootVerifier> GroupInstaller<S, V> {
         Ok(())
     }
 
-    #[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
     fn read_valid_hwm(&mut self) -> Result<Hwm, GroupInstallError> {
-        let mut bytes = [0u8; HWM_PROBE_BYTES];
-        let mut filled = 0usize;
-        while filled < bytes.len() {
-            let chunk_len = (bytes.len() - filled).min(self.storage.max_read_bytes());
-            if chunk_len == 0 {
-                return Err(GroupInstallError::Storage(StorageFailure::BoundsExceeded));
+        use crate::storage::{read_bounded_object, BoundedReadError, BoundedReadOptions};
+        let mut options = BoundedReadOptions::new(HWM_PROBE_BYTES, Some(HWM_PROBE_BYTES));
+        options.clamp_to_adapter_max = true;
+        options.stop_at_limit = true;
+        let bytes = match read_bounded_object(&mut self.storage, self.paths.hwm(), options) {
+            Ok(output) => output.bytes,
+            Err(BoundedReadError::NotFoundAtStart | BoundedReadError::NotFoundMidRead) => {
+                return Err(GroupInstallError::MissingHwm);
             }
-            let read = match self.storage.read_at(
-                self.paths.hwm(),
-                usize_to_u64(filled),
-                &mut bytes[filled..filled + chunk_len],
-            ) {
-                Ok(read) => read,
-                Err(StorageFailure::NotFound) => return Err(GroupInstallError::MissingHwm),
-                Err(error) => return Err(GroupInstallError::Storage(error)),
-            };
-            if read > bytes.len() - filled {
+            Err(
+                BoundedReadError::ZeroReadBound
+                | BoundedReadError::SizeLimitExceeded { .. }
+                | BoundedReadError::OffsetOverflow { .. },
+            ) => return Err(GroupInstallError::Storage(StorageFailure::BoundsExceeded)),
+            Err(BoundedReadError::ProtocolCountViolation { .. }) => {
                 return Err(GroupInstallError::Storage(StorageFailure::Corrupted));
             }
-            if read == 0 {
-                break;
-            }
-            filled += read;
-        }
+            Err(BoundedReadError::Storage(error)) => return Err(GroupInstallError::Storage(error)),
+        };
         let hwm_path = self.paths.hwm().clone();
-        if self.probe_byte(&hwm_path, usize_to_u64(filled))? {
+        if self.probe_byte(&hwm_path, usize_to_u64(bytes.len()))? {
             return Err(GroupInstallError::TornHwm(wire_error(
                 WireErrorKind::TrailingBytes,
-                filled,
+                bytes.len(),
                 "hwm",
             )));
         }
-        let hwm = Hwm::decode(&bytes[..filled], self.role, self.native_hash)
-            .map_err(GroupInstallError::TornHwm)?;
+        let hwm =
+            Hwm::decode(&bytes, self.role, self.native_hash).map_err(GroupInstallError::TornHwm)?;
         Ok(hwm)
     }
 
@@ -1139,40 +1133,32 @@ fn check_root<V: JournalRootVerifier>(
     }
 }
 
-#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 fn read_exact_len(
     storage: &mut impl StorageFs,
     path: &StoragePath,
     len: usize,
 ) -> Result<Option<Vec<u8>>, StorageFailure> {
-    if len > storage.max_object_bytes() {
+    use crate::storage::{read_bounded_object, BoundedReadError, BoundedReadOptions};
+    if len > storage.max_object_bytes() || storage.max_read_bytes() == 0 {
         return Err(StorageFailure::BoundsExceeded);
     }
-    let mut out = Vec::new();
-    let max_read = TAIL_READ_CHUNK_BYTES.min(storage.max_read_bytes());
-    if max_read == 0 {
-        return Err(StorageFailure::BoundsExceeded);
-    }
-    let mut filled = 0usize;
-    while filled < len {
-        let remaining = len - filled;
-        let chunk_len = remaining.min(max_read);
-        let mut chunk = vec![0u8; chunk_len];
-        let read = storage.read_at(path, usize_to_u64(filled), &mut chunk)?;
-        if read == 0 {
-            return Ok(None);
+    let mut options = BoundedReadOptions::new(TAIL_READ_CHUNK_BYTES, Some(len));
+    options.clamp_to_adapter_max = true;
+    options.stop_at_limit = true;
+    match read_bounded_object(storage, path, options) {
+        Ok(output) if output.bytes.len() < len => Ok(None),
+        Ok(output) => Ok(Some(output.bytes)),
+        Err(BoundedReadError::NotFoundAtStart | BoundedReadError::NotFoundMidRead) => {
+            Err(StorageFailure::NotFound)
         }
-        if read > chunk.len() {
-            return Err(StorageFailure::Corrupted);
-        }
-        out.try_reserve(read)
-            .map_err(|_| StorageFailure::BoundsExceeded)?;
-        out.extend_from_slice(chunk.get(..read).ok_or(StorageFailure::Corrupted)?);
-        filled = filled
-            .checked_add(read)
-            .ok_or(StorageFailure::BoundsExceeded)?;
+        Err(
+            BoundedReadError::ZeroReadBound
+            | BoundedReadError::SizeLimitExceeded { .. }
+            | BoundedReadError::OffsetOverflow { .. },
+        ) => Err(StorageFailure::BoundsExceeded),
+        Err(BoundedReadError::ProtocolCountViolation { .. }) => Err(StorageFailure::Corrupted),
+        Err(BoundedReadError::Storage(error)) => Err(error),
     }
-    Ok(Some(out))
 }
 
 fn read_object_bounded(
@@ -1180,36 +1166,27 @@ fn read_object_bounded(
     path: &StoragePath,
     limit: usize,
 ) -> Result<Option<Vec<u8>>, GroupInstallError> {
-    let mut out = Vec::new();
-    loop {
-        let chunk_len = 128usize.min(storage.max_read_bytes());
-        if chunk_len == 0 {
-            return Err(GroupInstallError::Storage(StorageFailure::BoundsExceeded));
+    use crate::storage::{read_bounded_object, BoundedReadError, BoundedReadOptions};
+    let mut options = BoundedReadOptions::new(128, Some(limit));
+    options.clamp_to_adapter_max = true;
+    match read_bounded_object(storage, path, options) {
+        Ok(output) => Ok(Some(output.bytes)),
+        Err(BoundedReadError::NotFoundAtStart) => Ok(None),
+        Err(BoundedReadError::NotFoundMidRead) => {
+            Err(GroupInstallError::Storage(StorageFailure::NotFound))
         }
-        let mut chunk = vec![0u8; chunk_len];
-        let offset = usize_to_u64(out.len());
-        let read = match storage.read_at(path, offset, &mut chunk) {
-            Ok(read) => read,
-            Err(StorageFailure::NotFound) if out.is_empty() => return Ok(None),
-            Err(error) => return Err(GroupInstallError::Storage(error)),
-        };
-        if read == 0 {
-            return Ok(Some(out));
+        Err(BoundedReadError::ZeroReadBound | BoundedReadError::OffsetOverflow { .. }) => {
+            Err(GroupInstallError::Storage(StorageFailure::BoundsExceeded))
         }
-        if read > chunk.len() || out.len().checked_add(read).is_none_or(|len| len > limit) {
-            return Err(GroupInstallError::InvalidDescriptor(wire_error(
-                WireErrorKind::Malformed,
-                out.len(),
-                "descriptor",
-            )));
-        }
-        out.try_reserve(read)
-            .map_err(|_| GroupInstallError::Storage(StorageFailure::BoundsExceeded))?;
-        out.extend_from_slice(
-            chunk
-                .get(..read)
-                .ok_or(GroupInstallError::Storage(StorageFailure::Corrupted))?,
-        );
+        Err(
+            BoundedReadError::SizeLimitExceeded { bytes_read }
+            | BoundedReadError::ProtocolCountViolation { bytes_read },
+        ) => Err(GroupInstallError::InvalidDescriptor(wire_error(
+            WireErrorKind::Malformed,
+            bytes_read,
+            "descriptor",
+        ))),
+        Err(BoundedReadError::Storage(error)) => Err(GroupInstallError::Storage(error)),
     }
 }
 
@@ -1218,32 +1195,24 @@ fn read_tail_bounded(
     path: &StoragePath,
     start: u64,
 ) -> Result<Vec<u8>, GroupInstallError> {
-    let mut out = Vec::new();
-    let chunk_len = TAIL_READ_CHUNK_BYTES.min(storage.max_read_bytes());
-    if chunk_len == 0 {
-        return Err(GroupInstallError::Storage(StorageFailure::BoundsExceeded));
-    }
-    loop {
-        let mut chunk = vec![0u8; chunk_len];
-        let offset = start
-            .checked_add(usize_to_u64(out.len()))
-            .ok_or(GroupInstallError::Storage(StorageFailure::BoundsExceeded))?;
-        let read = storage
-            .read_at(path, offset, &mut chunk)
-            .map_err(GroupInstallError::Storage)?;
-        if read == 0 {
-            return Ok(out);
+    use crate::storage::{read_bounded_object, BoundedReadError, BoundedReadOptions};
+    let mut options = BoundedReadOptions::new(TAIL_READ_CHUNK_BYTES, Some(MAX_GROUP_FRAME_BYTES));
+    options.start_offset = start;
+    options.clamp_to_adapter_max = true;
+    match read_bounded_object(storage, path, options) {
+        Ok(output) => Ok(output.bytes),
+        Err(BoundedReadError::NotFoundAtStart | BoundedReadError::NotFoundMidRead) => {
+            Err(GroupInstallError::Storage(StorageFailure::NotFound))
         }
-        if read > chunk.len() {
-            return Err(GroupInstallError::Storage(StorageFailure::Corrupted));
+        Err(
+            BoundedReadError::ZeroReadBound
+            | BoundedReadError::SizeLimitExceeded { .. }
+            | BoundedReadError::OffsetOverflow { .. },
+        ) => Err(GroupInstallError::Storage(StorageFailure::BoundsExceeded)),
+        Err(BoundedReadError::ProtocolCountViolation { .. }) => {
+            Err(GroupInstallError::Storage(StorageFailure::Corrupted))
         }
-        let bytes = chunk
-            .get(..read)
-            .ok_or(GroupInstallError::Storage(StorageFailure::Corrupted))?;
-        out.extend_from_slice(bytes);
-        if out.len() > MAX_GROUP_FRAME_BYTES {
-            return Err(GroupInstallError::Storage(StorageFailure::BoundsExceeded));
-        }
+        Err(BoundedReadError::Storage(error)) => Err(GroupInstallError::Storage(error)),
     }
 }
 

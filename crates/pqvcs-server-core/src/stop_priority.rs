@@ -375,23 +375,25 @@ fn read_object<S: StorageFs>(
     path: &StoragePath,
     maximum: usize,
 ) -> Result<Vec<u8>, StopPriorityError> {
-    let mut out = Vec::new();
-    let mut offset = 0u64;
-    loop {
-        let mut chunk = vec![0u8; 8192.min(maximum.saturating_add(1)).max(1)];
-        let read = storage.read_at(path, offset, &mut chunk)?;
-        if read == 0 {
-            break;
+    use crate::storage::{read_bounded_object, BoundedReadError, BoundedReadOptions};
+    let chunk_bytes = 8192.min(maximum.saturating_add(1)).max(1);
+    let options = BoundedReadOptions::new(chunk_bytes, Some(maximum));
+    match read_bounded_object(storage, path, options) {
+        Ok(output) => Ok(output.bytes),
+        Err(BoundedReadError::NotFoundAtStart | BoundedReadError::NotFoundMidRead) => {
+            Err(StorageFailure::NotFound.into())
         }
-        if out.len().saturating_add(read) > maximum {
-            return Err(StopPriorityError::MalformedInput("oversized stored object"));
+        Err(BoundedReadError::SizeLimitExceeded { .. }) => {
+            Err(StopPriorityError::MalformedInput("oversized stored object"))
         }
-        out.extend_from_slice(chunk.get(..read).ok_or(StopPriorityError::Internal)?);
-        offset = offset
-            .checked_add(u64::try_from(read).map_err(|_| StopPriorityError::Internal)?)
-            .ok_or(StopPriorityError::MalformedInput("stored object offset"))?;
+        Err(BoundedReadError::OffsetOverflow { .. }) => {
+            Err(StopPriorityError::MalformedInput("stored object offset"))
+        }
+        Err(BoundedReadError::ZeroReadBound | BoundedReadError::ProtocolCountViolation { .. }) => {
+            Err(StopPriorityError::Internal)
+        }
+        Err(BoundedReadError::Storage(error)) => Err(error.into()),
     }
-    Ok(out)
 }
 
 fn object_metadata_if_exists<S: FloorStorageFs>(

@@ -1639,33 +1639,23 @@ fn read_object<S: StorageFs>(
     storage: &mut S,
     path: &StoragePath,
 ) -> Result<Vec<u8>, StopObservationError> {
-    let mut out = Vec::new();
-    loop {
-        let chunk_len = 8192usize.min(storage.max_read_bytes());
-        if chunk_len == 0 {
-            return Err(malformed(0));
+    use crate::storage::{read_bounded_object, BoundedReadError, BoundedReadOptions};
+    let mut options = BoundedReadOptions::new(8192, Some(MAX_RECORD_BYTES));
+    options.clamp_to_adapter_max = true;
+    options.stop_on_short_read = true;
+    match read_bounded_object(storage, path, options) {
+        Ok(output) => Ok(output.bytes),
+        Err(BoundedReadError::NotFoundAtStart | BoundedReadError::NotFoundMidRead) => {
+            Err(StorageFailure::NotFound.into())
         }
-        let mut chunk = vec![0u8; chunk_len];
-        let offset = u64::try_from(out.len()).map_err(|_| malformed(0))?;
-        let read = storage.read_at(path, offset, &mut chunk)?;
-        if read == 0 {
-            return Ok(out);
+        Err(BoundedReadError::ZeroReadBound | BoundedReadError::OffsetOverflow { .. }) => {
+            Err(malformed(0))
         }
-        if read > chunk.len()
-            || out
-                .len()
-                .checked_add(read)
-                .is_none_or(|len| len > MAX_RECORD_BYTES)
-        {
-            return Err(malformed(out.len()));
-        }
-        let Some(part) = chunk.get(..read) else {
-            return Err(malformed(out.len()));
-        };
-        out.extend_from_slice(part);
-        if read < chunk.len() {
-            return Ok(out);
-        }
+        Err(
+            BoundedReadError::SizeLimitExceeded { bytes_read }
+            | BoundedReadError::ProtocolCountViolation { bytes_read },
+        ) => Err(malformed(bytes_read)),
+        Err(BoundedReadError::Storage(error)) => Err(error.into()),
     }
 }
 
