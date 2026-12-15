@@ -122,6 +122,10 @@ pub enum RefusalReason {
     InvalidSignaturePackage,
     /// The requested capability is not available in this build or configuration.
     CapabilityUnavailable,
+    /// No signed Land grant allows this path.
+    PolicyDefaultDeny,
+    /// A signed Land hard-deny grant covers this path.
+    PolicyHardDeny,
     /// A legacy v1 record was offered as new authority after the signed cutover.
     LegacyAuthorityWrite,
     /// A legacy v1 record outside the signed historical cut was offered as a grace write.
@@ -170,6 +174,8 @@ impl RefusalReason {
             Self::MalformedSecret => "ERR_MALFORMED_SECRET",
             Self::InvalidSignaturePackage => "ERR_INVALID_SIGNATURE_PACKAGE",
             Self::CapabilityUnavailable => "ERR_CAPABILITY_UNAVAILABLE",
+            Self::PolicyDefaultDeny => "ERR_CONFLICT_DEFAULT_DENY",
+            Self::PolicyHardDeny => "ERR_CONFLICT_HARD_DENY",
             Self::LegacyAuthorityWrite => "ERR_LEGACY_AUTHORITY_WRITE",
             Self::LegacyGracePeriodWrite => "ERR_LEGACY_GRACE_PERIOD_WRITE",
             Self::MissingV2ProofOfPossession => "ERR_MISSING_V2_POP",
@@ -208,6 +214,8 @@ impl RefusalReason {
             | Self::UnconfiguredAdapter
             | Self::StrictHardwareRequired
             | Self::CapabilityUnavailable
+            | Self::PolicyDefaultDeny
+            | Self::PolicyHardDeny
             | Self::LegacyAuthorityWrite
             | Self::LegacyGracePeriodWrite
             | Self::LegacyLocalGrant => ErrorClass::Policy,

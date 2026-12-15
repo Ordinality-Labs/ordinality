@@ -52,6 +52,8 @@ pub enum ConflictResolutionErrorKind {
     MalformedInput,
     /// A canonical conflict object could not be encoded or fingerprinted.
     ConflictNotCanonical,
+    /// The merge outcome's base identities differ from the supplied wire IDs.
+    BaseIdentityMismatch,
     /// The canonical API conflict list repeated an object.
     DuplicateConflict,
     /// Classification was requested for an empty conflict list.
@@ -99,6 +101,7 @@ impl ConflictResolutionErrorKind {
         match self {
             Self::MalformedInput => "ERR_CONFLICT_RESOLUTION_MALFORMED",
             Self::ConflictNotCanonical => "ERR_CONFLICT_NOT_CANONICAL",
+            Self::BaseIdentityMismatch => "ERR_CONFLICT_BASE_IDENTITY_MISMATCH",
             Self::DuplicateConflict => "ERR_CONFLICT_DUPLICATE",
             Self::NoConflicts => "ERR_CONFLICT_NONE",
             Self::UnsupportedPath => "ERR_CONFLICT_UNSUPPORTED_PATH",
@@ -126,6 +129,7 @@ impl ConflictResolutionErrorKind {
         match self {
             Self::MalformedInput
             | Self::ConflictNotCanonical
+            | Self::BaseIdentityMismatch
             | Self::DuplicateConflict
             | Self::NoConflicts
             | Self::UnsupportedPath
@@ -195,9 +199,11 @@ impl From<ConflictResolutionError> for DomainError {
         ) {
             return Self::Conflict(crate::error::ConflictKind::StaleMergeResolution);
         }
-        let reason = match error.kind.class() {
-            ErrorClass::Authorization => RefusalReason::MissingV2Grant,
-            ErrorClass::Policy => RefusalReason::CapabilityUnavailable,
+        let reason = match error.kind {
+            ConflictResolutionErrorKind::PolicyDefaultDeny => RefusalReason::PolicyDefaultDeny,
+            ConflictResolutionErrorKind::PolicyHardDeny => RefusalReason::PolicyHardDeny,
+            kind if kind.class() == ErrorClass::Authorization => RefusalReason::MissingV2Grant,
+            kind if kind.class() == ErrorClass::Policy => RefusalReason::CapabilityUnavailable,
             _ => RefusalReason::MalformedInput,
         };
         DomainError::refused(reason)
@@ -289,9 +295,8 @@ pub fn retain_conflict<H: MergeConflictHash + ?Sized>(
     let encoding = conflict.encode().map_err(|_| {
         ConflictResolutionError::new(ConflictResolutionErrorKind::ConflictNotCanonical, 0)
     })?;
-    let fingerprint = conflict.fingerprint(algorithm, hash).map_err(|_| {
-        ConflictResolutionError::new(ConflictResolutionErrorKind::ConflictNotCanonical, 0)
-    })?;
+    let fingerprint =
+        crate::merge_conflict::fingerprint_canonical_bytes(&encoding, algorithm, hash);
     if fingerprint.digest.len() != algorithm.width() {
         return fail(ConflictResolutionErrorKind::MalformedInput, 0);
     }
@@ -349,8 +354,17 @@ pub struct RemoteConflictShape {
 pub fn remote_conflicts_from_merge(
     conflicts: &MergeConflictSet,
     shape: &RemoteConflictShape,
-) -> Vec<MergeConflict> {
-    conflicts
+) -> Result<Vec<MergeConflict>, ConflictResolutionError> {
+    if conflicts.base_entry_ids().len() != shape.bases.len()
+        || conflicts
+            .base_entry_ids()
+            .iter()
+            .zip(&shape.bases)
+            .any(|(engine_id, wire_id)| engine_id != &wire_id.digest)
+    {
+        return fail(ConflictResolutionErrorKind::BaseIdentityMismatch, 0);
+    }
+    Ok(conflicts
         .conflicts()
         .iter()
         .map(|path_conflict: &PathMergeConflict| MergeConflict {
@@ -362,7 +376,7 @@ pub fn remote_conflicts_from_merge(
             terms: path_conflict.terms.clone(),
             policy: shape.policy.clone(),
         })
-        .collect()
+        .collect())
 }
 
 /// Builds and retains the complete structured remote sidecar for a conflicted merge.
@@ -376,7 +390,7 @@ pub fn retain_merge_conflicts<H: MergeConflictHash + ?Sized>(
     hash: &H,
 ) -> Result<Vec<RetainedConflict>, ConflictResolutionError> {
     retain_conflicts(
-        remote_conflicts_from_merge(conflicts, shape),
+        remote_conflicts_from_merge(conflicts, shape)?,
         algorithm,
         hash,
     )
@@ -1054,6 +1068,28 @@ mod tests {
         ])
     }
 
+    fn merge_with_base_id(
+        base: &crate::merge::TreeSnapshot,
+        main: &crate::merge::TreeSnapshot,
+        source: &crate::merge::TreeSnapshot,
+        base_id: &TypedId,
+        policy: &Policy,
+    ) -> crate::merge::MergeOutcome {
+        let bases = [crate::merge::BaseSnapshot {
+            entry_id: base_id.digest.clone(),
+            tree: base.clone(),
+        }];
+        crate::merge::merge_base_set(crate::merge::MergeInput {
+            bases: &bases,
+            main,
+            source,
+            policy,
+            engine_version: crate::merge::MERGE_ENGINE_VERSION,
+            limits: crate::merge::MergeLimits::interface_default(),
+        })
+        .unwrap()
+    }
+
     fn input<'a>(
         remote: &'a RetainedConflict,
         resolution: &'a MergeResolution,
@@ -1081,6 +1117,13 @@ mod tests {
         assert_eq!(remote.encoding(), canonical.as_slice());
         assert_eq!(remote.fingerprint().alg, HashAlg::Sha384);
         assert_eq!(remote.fingerprint().digest.len(), 48);
+        for algorithm in [HashAlg::Sha384, HashAlg::Sha512] {
+            let retained = retain_conflict(object.clone(), algorithm, &NativeHash).unwrap();
+            assert_eq!(
+                retained.fingerprint(),
+                &object.fingerprint(algorithm, &NativeHash).unwrap()
+            );
+        }
 
         let mut changed = object;
         changed.path = b"other.txt".to_vec();
@@ -1136,14 +1179,8 @@ mod tests {
         let base = snapshot(0x41, b"one\ntwo\n");
         let main = snapshot(0x42, b"one\nmain\n");
         let source = snapshot(0x43, b"one\nsource\n");
-        let outcome = crate::merge::merge3(
-            &base,
-            &main,
-            &source,
-            &authorizing_policy(),
-            crate::merge::MergeLimits::interface_default(),
-        )
-        .unwrap();
+        let base_id = id(0x30);
+        let outcome = merge_with_base_id(&base, &main, &source, &base_id, &authorizing_policy());
         let crate::merge::MergeOutcome::Conflict(conflicts) = outcome else {
             panic!("overlapping text edits must conflict");
         };
@@ -1151,10 +1188,10 @@ mod tests {
             ctx: ctx(),
             main: id(0x20),
             source: id(0x21),
-            bases: vec![id(0x30)],
+            bases: vec![base_id],
             policy: id(0x77),
         };
-        let records = remote_conflicts_from_merge(&conflicts, &shape);
+        let records = remote_conflicts_from_merge(&conflicts, &shape).unwrap();
         assert_eq!(records.len(), 1);
         let record = records.first().unwrap();
         assert_eq!(record.path, PATH);
@@ -1167,6 +1204,15 @@ mod tests {
         assert_eq!(
             retained[0].encoding(),
             retained[0].conflict().encode().unwrap()
+        );
+
+        let mut mismatched_shape = shape;
+        mismatched_shape.bases = vec![id(0x31)];
+        assert_eq!(
+            remote_conflicts_from_merge(&conflicts, &mismatched_shape)
+                .unwrap_err()
+                .kind(),
+            ConflictResolutionErrorKind::BaseIdentityMismatch
         );
     }
 
@@ -1535,6 +1581,30 @@ mod tests {
     }
 
     #[test]
+    fn policy_denials_keep_their_domain_reason() {
+        for (kind, code) in [
+            (
+                ConflictResolutionErrorKind::PolicyDefaultDeny,
+                "ERR_CONFLICT_DEFAULT_DENY",
+            ),
+            (
+                ConflictResolutionErrorKind::PolicyHardDeny,
+                "ERR_CONFLICT_HARD_DENY",
+            ),
+        ] {
+            let domain = DomainError::from(ConflictResolutionError::new(kind, 0));
+            assert_eq!(domain.class(), crate::error::ErrorClass::Policy);
+            assert_eq!(domain.code(), code);
+        }
+        let inactive = DomainError::from(ConflictResolutionError::new(
+            ConflictResolutionErrorKind::InactiveProfile,
+            0,
+        ));
+        assert_eq!(inactive.class(), crate::error::ErrorClass::Policy);
+        assert_eq!(inactive.code(), "ERR_CAPABILITY_UNAVAILABLE");
+    }
+
+    #[test]
     fn cross_path_resolution_is_rejected_before_grant_evaluation() {
         let remote = retained();
         let resolution = resolution(b"src/other.txt");
@@ -1866,14 +1936,12 @@ mod tests {
             let snapshot = |fill: u8, bytes: &[u8]| {
                 crate::merge::TreeSnapshot::new(vec![(path.to_vec(), object(fill, bytes))]).unwrap()
             };
-            let outcome = crate::merge::merge3(
-                &snapshot(0x41, b"base\n"),
-                &snapshot(0x42, b"main\n"),
-                &snapshot(0x43, b"source\n"),
-                &authorizing_policy(),
-                crate::merge::MergeLimits::interface_default(),
-            )
-            .unwrap();
+            let base = snapshot(0x41, b"base\n");
+            let main = snapshot(0x42, b"main\n");
+            let source = snapshot(0x43, b"source\n");
+            let base_id = id(0x30);
+            let outcome =
+                merge_with_base_id(&base, &main, &source, &base_id, &authorizing_policy());
             let crate::merge::MergeOutcome::Conflict(conflicts) = outcome else {
                 panic!("overlapping opaque edits must conflict");
             };
@@ -1882,7 +1950,7 @@ mod tests {
                 ctx: ctx(),
                 main: id(0x20),
                 source: id(0x21),
-                bases: vec![id(0x30)],
+                bases: vec![base_id],
                 policy: id(0x77),
             };
             let error = retain_merge_conflicts(&conflicts, &shape, HashAlg::Sha384, &NativeHash)

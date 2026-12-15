@@ -151,6 +151,22 @@ pub trait MergeConflictHash {
     fn sha512(&self, bytes: &[u8]) -> [u8; 64];
 }
 
+/// Computes a conflict fingerprint from an already validated canonical record.
+pub(crate) fn fingerprint_canonical_bytes<H: MergeConflictHash + ?Sized>(
+    bytes: &[u8],
+    algorithm: HashAlg,
+    hash: &H,
+) -> TypedId {
+    let digest = match algorithm {
+        HashAlg::Sha384 => hash.sha384(bytes).to_vec(),
+        HashAlg::Sha512 => hash.sha512(bytes).to_vec(),
+    };
+    TypedId {
+        alg: algorithm,
+        digest,
+    }
+}
+
 fn invalid(offset: usize) -> RecordError {
     RecordError::new(RecordErrorKind::InvalidValue, offset)
 }
@@ -302,14 +318,7 @@ impl MergeConflict {
         hash: &H,
     ) -> Result<TypedId, RecordError> {
         let bytes = self.encode()?;
-        let digest = match algorithm {
-            HashAlg::Sha384 => hash.sha384(&bytes).to_vec(),
-            HashAlg::Sha512 => hash.sha512(&bytes).to_vec(),
-        };
-        Ok(TypedId {
-            alg: algorithm,
-            digest,
-        })
+        Ok(fingerprint_canonical_bytes(&bytes, algorithm, hash))
     }
 
     /// Authority admission: none. The wire-table carrier is an object in a

@@ -65,7 +65,7 @@ POSITION_RULE = ("3.1a Position rule for InvalidValue and ScopeMismatch. This is
 BOUNDS = [
     ("W1", "authority-event payload (one journal event, without frame)", "<= 1,048,568 bytes (the 1 MiB frame cap of R: 2.7 minus N(len) and N(CRC))", "R: 2.7; decision DW-02"),
     ("W2", "any other single record payload", "<= 262,144 bytes", "decision DW-02"),
-    ("W3", "path / path-pattern", "<= 4,096 bytes, segment `[A-Za-z0-9._-]{1,255}` (pattern segment `**` or `[A-Za-z0-9._*?-]{1,255}`)", "D: Privacy and locator"),
+    ("W3", "path / path-pattern", "<= 4,096 bytes, segment `[A-Za-z0-9._-]{1,255}`; path segments `.` and `..` are forbidden (pattern segment `**` or `[A-Za-z0-9._*?-]{1,255}`)", "D: Privacy and locator"),
     ("W4", "list count", "<= remaining input / 4 and <= 65,536 items unless a format states less", "decision DW-02"),
     ("W5", "opaque text (intent, note, reason)", "UTF-8, no NUL, <= 4,096 bytes", "decision DW-02"),
     ("W6", "role-package list per event", "<= 64 packages", "decision DW-02"),
@@ -372,7 +372,7 @@ fmt(
     domsep="tag `pqvcs/merge-conflict/v1\\0` (24 bytes) and CTX",
     layout=[("tag", "pqvcs/merge-conflict/v1\\0", "offset 0"), ("CTX", "CTX", ""), ("main", "ID", ""), ("source", "ID", ""), ("bases", "L(ID)", "each sorted maximal base"), ("path", "B", "W3 path"), ("terms", "L(term)", "term layout below; byte-sorted"), ("policy", "ID", "")],
     term="term = U(side) || U(baseOrdinal) || U(mode) || B(objectDigest); side 1 base, 2 main, 3 source; bases use side 1 with ordinals 1..n in sorted base order; main and source use ordinal 0; mode 0 absent/empty, 1 blob, 2 executable, 3 symlink, 4 gitlink, 5 directory; digest nonempty unless mode 0",
-    discr="side 1..3, mode 0..5.", canon="Path conforms to W3; one path per conflict; result list byte-sorted. Fingerprint = id(entire conflict).", refusals="path outside W3 or mode outside 0..5 -> InvalidValue.",
+    discr="side 1..3, mode 0..5.", canon="Path conforms to W3 and excludes `.` and `..` segments; one path per conflict; result list byte-sorted. Fingerprint = id(entire conflict).", refusals="path outside W3 or mode outside 0..5 -> InvalidValue.",
     src="D: Core dictionary (table row 3); R: 8.x",
 )
 
@@ -381,7 +381,7 @@ fmt(
     carrier="signed object referenced by change/evidence (form 3)", signer="role 1: exactly one eligible H or scoped A at this pre-state",
     domsep="tag `pqvcs/merge-resolution/v1\\0` (26 bytes), SH, CTX",
     layout=[("tag", "pqvcs/merge-resolution/v1\\0", "offset 0"), ("SH", "SH", ""), ("CTX", "CTX", ""), ("conflict", "ID", ""), ("path", "B", "W3 path"), ("mode", "U", "0..5 as merge-conflict"), ("objectDigest", "B", "")],
-    discr="mode 0..5.", canon="Path conforms to W3. The verifier recomputes the conflict, path, chosen object and authorized changed paths. Evidence only, never an approval.",
+    discr="mode 0..5.", canon="Path conforms to W3 and excludes `.` and `..` segments. The verifier recomputes the conflict, path, chosen object and authorized changed paths. Evidence only, never an approval.",
     refusals="stale conflict -> StaleResolution; path outside W3 or mode outside range -> InvalidValue.",
     src="D: Core dictionary (table row 4)",
 )

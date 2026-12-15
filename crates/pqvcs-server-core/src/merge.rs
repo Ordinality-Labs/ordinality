@@ -369,12 +369,18 @@ pub struct PathMergeConflict {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergeConflictSet {
     conflicts: Vec<PathMergeConflict>,
+    base_entry_ids: Vec<Vec<u8>>,
 }
 
 impl MergeConflictSet {
     /// Conflicts in deterministic raw-byte lexicographic path order.
     pub fn conflicts(&self) -> &[PathMergeConflict] {
         &self.conflicts
+    }
+
+    /// Sorted raw base identities that supplied the ordinals in each conflict.
+    pub fn base_entry_ids(&self) -> &[Vec<u8>] {
+        &self.base_entry_ids
     }
 
     /// Number of conflicted paths.
@@ -648,7 +654,14 @@ pub fn merge_base_set(input: MergeInput<'_>) -> Result<MergeOutcome, MergeError>
     if conflicts.is_empty() {
         Ok(MergeOutcome::Merged(MergedTree::new(merged_entries)?))
     } else {
-        Ok(MergeOutcome::Conflict(MergeConflictSet { conflicts }))
+        Ok(MergeOutcome::Conflict(MergeConflictSet {
+            conflicts,
+            base_entry_ids: input
+                .bases
+                .iter()
+                .map(|base| base.entry_id.clone())
+                .collect(),
+        }))
     }
 }
 
