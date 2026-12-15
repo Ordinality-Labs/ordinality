@@ -3,4 +3,5 @@
 # the same compiler. Bump deliberately: update this line, run the checks on both
 # platforms, and commit.
 channel = "1.100.1"
+profile = "minimal"
 components = ["clippy", "rustfmt"]
