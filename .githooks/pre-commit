@@ -1,0 +1,31 @@
+#!/usr/bin/env sh
+# Pre-commit hook: runs fast local formatting, build-firewall, lint, and
+# dependency-policy guardrails before allowing a commit. Exits non-zero on the
+# first failure.
+set -eu
+
+repo_root="$(git rev-parse --show-toplevel)"
+cd "$repo_root"
+
+step() {
+    name="$1"
+    shift
+    printf '==> [pre-commit] %s\n' "$name"
+    if ! "$@"; then
+        printf 'FAILED [pre-commit]: %s\n' "$name" >&2
+        exit 1
+    fi
+}
+
+step "cargo fmt --check" cargo fmt --all -- --check
+step "locked dependency qualification and build firewall" cargo run -q --locked -p pqvcs-build-firewall -- .
+step "cargo clippy" cargo clippy --locked --workspace --all-targets -- -D warnings
+
+if ! command -v cargo-deny >/dev/null 2>&1; then
+    printf 'FAILED [pre-commit]: cargo-deny is required for dependency policy checks but was not found on PATH.\n' >&2
+    printf 'Install the pinned version with:\n' >&2
+    printf '  cargo install --locked cargo-deny --version 0.22.3\n' >&2
+    exit 1
+fi
+
+step "cargo deny check" cargo deny --locked --all-features check

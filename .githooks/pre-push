@@ -1,0 +1,22 @@
+#!/usr/bin/env sh
+# Pre-push hook: runs the full workspace validation suite matching CI
+# (scripts/check.sh on POSIX hosts, pwsh scripts/check.ps1 on Windows hosts).
+set -eu
+
+repo_root="$(git rev-parse --show-toplevel)"
+cd "$repo_root"
+
+case "$(uname -s 2>/dev/null || printf '%s' "${OS:-}")" in
+    MINGW*|MSYS*|CYGWIN*|Windows_NT)
+        if ! command -v pwsh >/dev/null 2>&1; then
+            printf 'FAILED [pre-push]: PowerShell 7 (pwsh) is required to run scripts/check.ps1 on Windows.\n' >&2
+            exit 1
+        fi
+        printf '==> [pre-push] pwsh scripts/check.ps1\n'
+        exec pwsh scripts/check.ps1
+        ;;
+    *)
+        printf '==> [pre-push] scripts/check.sh\n'
+        exec bash scripts/check.sh
+        ;;
+esac

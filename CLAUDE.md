@@ -2,3 +2,36 @@
 Read .entire/agent-guide.md for this repository's workflow, source inspection, and verification guidance.
 @.entire/agent-guide.md
 <!-- entire-agent:end -->
+
+## Local validation and CI parity
+
+Run the repository's local validation suite before finishing edits or opening a pull request. These scripts match the Linux and Windows CI jobs in `.github/workflows/check.yml`:
+
+- Linux / POSIX: `scripts/check.sh`
+- Windows (PowerShell 7): `pwsh scripts/check.ps1` (add `-Quick` for a shorter local loop)
+
+### Prerequisites
+
+- Pinned Rust toolchain from `rust-toolchain.toml` (`rustup toolchain install`)
+- `cargo-deny` (required): `cargo install --locked cargo-deny --version 0.22.3`
+- `cargo-nextest` (optional; scripts fall back to `cargo test`): `cargo install --locked cargo-nextest --version 0.9.152`
+
+### Individual check commands
+
+When iterating on a targeted change, you can run the individual guardrails directly:
+
+- Formatting: `cargo fmt --all -- --check`
+- Build firewall and locked dependency qualification: `cargo run -q --locked -p pqvcs-build-firewall -- .`
+- Lint (workspace): `cargo clippy --locked --workspace --all-targets -- -D warnings`
+- Lint (fault injection): `cargo clippy --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings`
+- Lint (no default features): `cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --all-targets --no-default-features -- -D warnings`
+- Dependency and license policy: `cargo deny --locked --all-features check`
+
+### Git hooks
+
+Enable the repository's tracked Git hooks once per clone (`core.hooksPath=.githooks`):
+
+- Linux / POSIX: `scripts/install-hooks.sh`
+- Windows (PowerShell 7): `pwsh scripts/install-hooks.ps1`
+
+`.githooks/pre-commit` enforces `cargo fmt --all -- --check`, `pqvcs-build-firewall`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, and `cargo deny --locked --all-features check`. `.githooks/pre-push` runs `scripts/check.sh` on POSIX hosts or `pwsh scripts/check.ps1` on Windows hosts.
