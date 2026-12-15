@@ -1007,15 +1007,13 @@ fn warn_unchanged(report: &mut ExportReport, name: &[u8], reason: &str) {
 mod tests {
     mod export {
         use std::fs;
-        use std::path::PathBuf;
-        use std::sync::RwLockReadGuard;
 
         use pqvcs_kernel::chunk::{store_file, ChunkerParams};
         use pqvcs_kernel::git::{GitSyncRecord, ObjectFormat};
         use pqvcs_kernel::history::{ChangeId, ConflictOrigin, ConflictSide};
 
         use super::super::*;
-        use crate::git::binary::test_support::{lock_env_read, real_git_in, TestGitEnvGuard};
+        use crate::git::binary::test_support::{isolate_git_env, real_git, EnvGuard};
         use crate::git::mapping;
         use crate::ops::record;
         use crate::ops::test_support::{fixture, init, Fixture};
@@ -1025,29 +1023,26 @@ mod tests {
         struct Scratch {
             fixture: Fixture,
             git: Git,
-            home: PathBuf,
-            _env: TestGitEnvGuard,
-            _env_lock: RwLockReadGuard<'static, ()>,
+            _env: EnvGuard,
         }
 
         impl Scratch {
             fn new() -> Self {
-                let env_lock = lock_env_read();
+                let mut env = EnvGuard::new();
                 let mut fixture = fixture();
                 let home = fixture.repo.dir().join("test-home");
                 fs::create_dir(&home).unwrap();
-                let env = TestGitEnvGuard::new(&home);
+                isolate_git_env(&mut env, &home);
+                env.remove("ORD_GIT");
                 init(&mut fixture);
                 let root = fixture.repo.root();
-                let out = real_git_in(root, &home, &["init", "--template=", "-qb", "main"]);
+                let out = real_git(root, &["init", "--template=", "-qb", "main"]);
                 assert!(out.status.success(), "git init: {out:?}");
                 let git = Git::find(root).unwrap();
                 let scratch = Self {
                     fixture,
                     git,
-                    home,
                     _env: env,
-                    _env_lock: env_lock,
                 };
                 scratch.git(&["config", "user.name", "Export Test"]);
                 scratch.git(&["config", "user.email", "export@ord.invalid"]);
@@ -1057,7 +1052,7 @@ mod tests {
             }
 
             fn git(&self, args: &[&str]) -> Vec<u8> {
-                let out = real_git_in(self.fixture.repo.root(), &self.home, args);
+                let out = real_git(self.fixture.repo.root(), args);
                 assert!(out.status.success(), "git {args:?}: {out:?}");
                 out.stdout
             }

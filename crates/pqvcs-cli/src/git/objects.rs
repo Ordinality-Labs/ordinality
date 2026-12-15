@@ -424,7 +424,7 @@ mod tests {
     use pqvcs_kernel::store::MemoryStore;
 
     use super::*;
-    use crate::git::binary::test_support::{isolate_git_env, lock_env, EnvGuard};
+    use crate::git::binary::test_support::{isolate_git_env, EnvGuard};
 
     struct Scratch(PathBuf);
 
@@ -558,7 +558,6 @@ mod tests {
 
     #[test]
     fn cat_file_reuses_one_batch_for_loose_objects_in_both_formats() {
-        let _lock = lock_env();
         let large = (u8::MIN..=u8::MAX).collect::<Vec<_>>().repeat(600);
         for (format, init_flag) in [
             (ObjectFormat::Sha1, "--object-format=sha1"),
@@ -664,7 +663,6 @@ mod tests {
     fn cat_file_reports_truncated_child_body_as_git_data() {
         use crate::git::binary::test_support::fake_git;
 
-        let _lock = lock_env();
         let scratch = Scratch::new();
         let fake = fake_git(
             &scratch.0,

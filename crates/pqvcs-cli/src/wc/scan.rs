@@ -1136,9 +1136,7 @@ mod tests {
     use pqvcs_kernel::history::{Conflict, ConflictOrigin, ConflictSide};
 
     use super::*;
-    use crate::git::binary::test_support::{
-        isolate_git_env, lock_env, EnvGuard, TestDir as GitTestDir,
-    };
+    use crate::git::binary::test_support::{isolate_git_env, EnvGuard, TestDir as GitTestDir};
     use crate::ops::test_support::{fixture, init, Fixture, TestDir};
 
     fn setup() -> Fixture {
@@ -1298,9 +1296,11 @@ mod tests {
     }
 
     /// Makes the fixture root a real, empty Git repository for tests of the
-    /// colocated working-copy rules. The caller holds the Git environment lock.
+    /// colocated working-copy rules.
     fn init_git_repo(f: &Fixture) {
-        let output = std::process::Command::new("git")
+        let mut command = std::process::Command::new("git");
+        crate::env::apply_to_command(&mut command);
+        let output = command
             .current_dir(root(f))
             .args(["init", "--quiet", "--template=", "-b", "main"])
             .output()
@@ -2182,7 +2182,6 @@ mod tests {
 
     #[test]
     fn git_excludes_apply_only_when_colocated() {
-        let _lock = lock_env();
         let home = GitTestDir::new("scan-excludes-home");
         let mut env = EnvGuard::new();
         isolate_git_env(&mut env, home.path());
@@ -2214,7 +2213,6 @@ mod tests {
 
     #[test]
     fn core_excludes_file_applies_when_colocated() {
-        let _lock = lock_env();
         let home = GitTestDir::new("scan-cfg-home");
         let mut env = EnvGuard::new();
         isolate_git_env(&mut env, home.path());
@@ -2252,7 +2250,6 @@ mod tests {
 
     #[test]
     fn an_unreadable_exclude_file_keeps_the_working_copy() {
-        let _lock = lock_env();
         let home = GitTestDir::new("scan-unreadable-home");
         let mut env = EnvGuard::new();
         isolate_git_env(&mut env, home.path());
@@ -2302,11 +2299,9 @@ mod tests {
         use super::*;
 
         fn git(f: &Fixture, args: &[&str]) {
-            let output = std::process::Command::new("git")
-                .current_dir(root(f))
-                .args(args)
-                .output()
-                .unwrap();
+            let mut command = std::process::Command::new("git");
+            crate::env::apply_to_command(&mut command);
+            let output = command.current_dir(root(f)).args(args).output().unwrap();
             assert!(output.status.success(), "git {args:?}: {output:?}");
         }
 
@@ -2316,7 +2311,6 @@ mod tests {
 
         #[test]
         fn git_symlink_placeholders_read_back_only_while_git_writes_them() {
-            let _lock = lock_env();
             let home = GitTestDir::new("scan-git-symlink-home");
             let mut env = EnvGuard::new();
             isolate_git_env(&mut env, home.path());
@@ -2368,7 +2362,6 @@ mod tests {
 
         #[test]
         fn a_checkout_symlink_file_keeps_its_record_when_git_uses_files() {
-            let _lock = lock_env();
             let home = GitTestDir::new("scan-checkout-symlink-home");
             let mut env = EnvGuard::new();
             isolate_git_env(&mut env, home.path());
@@ -2410,7 +2403,6 @@ mod tests {
 
         #[test]
         fn sparse_skip_worktree_paths_are_kept_and_bridge_marks_are_not_sparse() {
-            let _lock = lock_env();
             let home = GitTestDir::new("scan-sparse-home");
             let mut env = EnvGuard::new();
             isolate_git_env(&mut env, home.path());
@@ -2440,7 +2432,6 @@ mod tests {
 
         #[test]
         fn malformed_git_config_fails_the_snapshot_without_changes() {
-            let _lock = lock_env();
             let home = GitTestDir::new("scan-bad-config-home");
             let mut env = EnvGuard::new();
             isolate_git_env(&mut env, home.path());
@@ -2477,7 +2468,6 @@ mod tests {
 
         #[test]
         fn a_sparse_checkout_file_enables_sparse_marks_through_the_config_cache() {
-            let _lock = lock_env();
             let home = GitTestDir::new("scan-sparse-file-only-home");
             let mut env = EnvGuard::new();
             isolate_git_env(&mut env, home.path());

@@ -371,7 +371,7 @@ fn config_candidates(exe: &Path) -> Vec<CandidateFile> {
 /// Whether Git skips the system-wide configuration file. An unparseable
 /// value counts as unset so the system candidates stay keyed.
 fn system_config_disabled() -> bool {
-    std::env::var_os("GIT_CONFIG_NOSYSTEM")
+    crate::env::var_os("GIT_CONFIG_NOSYSTEM")
         .and_then(|value| parse_bool(value.as_encoded_bytes()).ok())
         .unwrap_or(false)
 }
@@ -405,7 +405,7 @@ fn system_config_paths(exe: &Path) -> Vec<PathBuf> {
 
 /// An environment variable's raw bytes, keeping unset distinct from empty.
 fn env_bytes(name: &str) -> Option<Vec<u8>> {
-    std::env::var_os(name).map(|value| value.as_encoded_bytes().to_vec())
+    crate::env::var_os(name).map(|value| value.as_encoded_bytes().to_vec())
 }
 
 /// The file's size and modification time in nanoseconds since the Unix epoch.
@@ -497,7 +497,7 @@ fn ascii_lower(bytes: &[u8]) -> Vec<u8> {
 
 /// The default global config-data file named by git-config(1).
 fn default_config_file(name: &str) -> Option<PathBuf> {
-    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty()) {
+    if let Some(xdg) = crate::env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty()) {
         return Some(PathBuf::from(xdg).join("git").join(name));
     }
     home_dir().map(|home| home.join(".config").join("git").join(name))
@@ -534,9 +534,9 @@ fn expand_tilde_path(bytes: &[u8]) -> Result<PathBuf, CliError> {
 
 /// The user's home directory for Git's default config paths.
 fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
+    crate::env::var_os("HOME")
         .filter(|value| !value.is_empty())
-        .or_else(|| std::env::var_os("USERPROFILE").filter(|value| !value.is_empty()))
+        .or_else(|| crate::env::var_os("USERPROFILE").filter(|value| !value.is_empty()))
         .map(PathBuf::from)
 }
 
@@ -983,7 +983,7 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
 mod tests {
     use super::*;
     use crate::git::binary::test_support::{
-        fake_git, isolate_git_env, lock_env, real_git, EnvGuard, TestDir,
+        fake_git, isolate_git_env, real_git, EnvGuard, TestDir,
     };
     use crate::repo::Repo;
     use pqvcs_kernel::crypto::keys::Profile;
@@ -1241,7 +1241,6 @@ mod tests {
 
     #[test]
     fn cache_is_reused_without_git_and_refreshed_for_config_or_binary_change() {
-        let _lock = lock_env();
         let dir = TestDir::new("config-cache");
         let root = dir.path().join("repo");
         let mut env = EnvGuard::new();
@@ -1306,7 +1305,6 @@ mod tests {
 
     #[test]
     fn find_reuses_cached_version_without_starting_git() {
-        let _lock = lock_env();
         let dir = TestDir::new("version-cache");
         let root = dir.path().join("repo");
         let mut env = EnvGuard::new();
@@ -1331,7 +1329,6 @@ mod tests {
 
     #[test]
     fn appearing_global_gitconfig_invalidates_cache() {
-        let _lock = lock_env();
         let dir = TestDir::new("config-appears");
         let root = dir.path().join("repo");
         let mut env = EnvGuard::new();
@@ -1356,7 +1353,6 @@ mod tests {
 
     #[test]
     fn home_change_moves_excludes_file_in_cache() {
-        let _lock = lock_env();
         let dir = TestDir::new("config-home-move");
         let root = dir.path().join("repo");
         let home1 = dir.path().join("home1");
@@ -1387,7 +1383,6 @@ mod tests {
 
     #[test]
     fn ownership_refusal_stops_before_config_read() {
-        let _lock = lock_env();
         let dir = TestDir::new("ownership-refusal");
         let root = dir.path().join("repo");
         let mut env = EnvGuard::new();

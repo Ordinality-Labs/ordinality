@@ -35,7 +35,8 @@ mod toml_input;
 
 pub use error::FirewallError;
 pub use firewall::{
-    analyze_workspace_inputs, check_workspace, AnalysisReport, BoundaryRule, SourceFile, Violation,
+    analyze_workspace_inputs, check_workspace, check_workspace_offline, AnalysisReport,
+    BoundaryRule, SourceFile, Violation,
 };
 #[cfg(feature = "provenance")]
 pub use provenance::{

@@ -15,7 +15,7 @@ use pqvcs_kernel::git::ObjectFormat;
 use pqvcs_kernel::hash::HashAlgorithm;
 
 use super::*;
-use crate::git::binary::test_support::{fake_git, lock_env_read, TestGitEnvGuard};
+use crate::git::binary::test_support::{fake_git, isolate_git_env, EnvGuard};
 use crate::git::config::{AutoCrlf, Eol, RefStorage};
 
 /// Retry waits of 1 ms keep the lock tests fast; the production schedule
@@ -27,15 +27,10 @@ struct Scratch {
     root: PathBuf,
     home: PathBuf,
     work: PathBuf,
-    _git_env: TestGitEnvGuard,
-    // The binary.rs tests set GIT_DIR, PATH and ORD_GIT in this process
-    // while they hold the write lock. Held until the scratch repository goes.
-    _env: std::sync::RwLockReadGuard<'static, ()>,
 }
 
 impl Scratch {
     fn new(name: &str) -> Scratch {
-        let env_lock = lock_env_read();
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -45,14 +40,7 @@ impl Scratch {
         let work = root.join("work");
         fs::create_dir_all(&home).unwrap();
         fs::create_dir_all(&work).unwrap();
-        let git_env = TestGitEnvGuard::new(&home);
-        Scratch {
-            root,
-            home,
-            work,
-            _git_env: git_env,
-            _env: env_lock,
-        }
+        Scratch { root, home, work }
     }
 
     fn git_dir(&self) -> PathBuf {
@@ -331,7 +319,8 @@ fn capture_with_write_tree_output(name: &str, output: &str) -> Result<CaptureOut
         "@echo off\r\n:scan\r\nif \"%~1\"==\"\" exit /b 0\r\nif \"%~1\"==\"version\" (\r\n  echo git version 2.40.0\r\n  exit /b 0\r\n)\r\nif \"%~1\"==\"write-tree\" (\r\n  <nul set /p\"={output}\"\r\n  exit /b 0\r\n)\r\nshift\r\ngoto scan\r\n"
     );
     let fake = fake_git(&scratch.root, "git-write-tree", &unix, &windows);
-    let _guard = TestGitEnvGuard::with_exe(&scratch.home, &fake);
+    let mut env = EnvGuard::new();
+    env.set("ORD_GIT", &fake);
     let git = Git::find(&scratch.work).unwrap();
     capture_staged_with(&git, None, None, &FAST)
 }
@@ -843,7 +832,9 @@ fn sparse_listing_starts_no_git_process_when_sparse_is_off() {
         eprintln!("skipping shim test: no real git on PATH");
         return;
     };
-    let _guard = TestGitEnvGuard::with_exe(&scratch.home, &shim);
+    let mut guard = EnvGuard::new();
+    isolate_git_env(&mut guard, &scratch.home);
+    guard.set("ORD_GIT", &shim);
 
     let Some(git) = find_git(&scratch) else {
         return;
@@ -983,7 +974,9 @@ fn capture_reuses_the_last_index_cache_and_git_add_invalidates_it() {
         eprintln!("skipping shim test: no real git on PATH");
         return;
     };
-    let _guard = TestGitEnvGuard::with_exe(&scratch.home, &shim);
+    let mut guard = EnvGuard::new();
+    isolate_git_env(&mut guard, &scratch.home);
+    guard.set("ORD_GIT", &shim);
     let Some(git) = find_git(&scratch) else {
         return;
     };

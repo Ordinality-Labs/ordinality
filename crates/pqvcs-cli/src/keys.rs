@@ -623,13 +623,11 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
 #[cfg(test)]
 mod backend_tests {
     use super::*;
-    use crate::git::binary::test_support::lock_env;
     use pqvcs_kernel::error::DelegationError;
     use pqvcs_kernel::hash::HashAlgorithm;
     use pqvcs_kernel::record::{ActionType, DelegationScope};
     use pqvcs_keystore::file::{DEVICE_KEY_DIR_NAME, DEVICE_KEY_DIR_VAR};
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::RwLockWriteGuard;
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -662,9 +660,6 @@ mod backend_tests {
 
     /// A repository, its key store and its Device_Key, with the device's signer file.
     struct Fixture {
-        // Unix key-file owner checks read HOME; serialize them against the
-        // Git tests that temporarily replace it.
-        _env_lock: RwLockWriteGuard<'static, ()>,
         _dir: TestDir,
         repo: Repo,
         store: KeyStore,
@@ -672,7 +667,6 @@ mod backend_tests {
     }
 
     fn fixture_with(profile: Profile) -> Fixture {
-        let env_lock = lock_env();
         let dir = TestDir::new();
         let root = dir.0.join("wc");
         fs::create_dir(&root).unwrap();
@@ -684,7 +678,6 @@ mod backend_tests {
         };
         ensure_signer_file(&repo, device.public()).unwrap();
         Fixture {
-            _env_lock: env_lock,
             _dir: dir,
             repo,
             store,
@@ -759,7 +752,6 @@ mod backend_tests {
 
     #[test]
     fn device_key_is_created_once_and_its_key_id_printed() {
-        let _lock = lock_env();
         let dir = TestDir::new();
         let root = dir.0.join("wc");
         fs::create_dir(&root).unwrap();

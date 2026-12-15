@@ -214,9 +214,8 @@ impl Git {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        crate::env::apply_to_command(&mut command);
         scrub_environment(&mut command);
-        #[cfg(test)]
-        test_support::apply_test_git_env(&mut command);
         match execute(command, "rev-parse", b"") {
             Ok(_) => Ok(()),
             Err(CliError::Git { stderr, .. })
@@ -241,9 +240,8 @@ impl Git {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        crate::env::apply_to_command(&mut command);
         scrub_environment(&mut command);
-        #[cfg(test)]
-        test_support::apply_test_git_env(&mut command);
         execute(command, "init", b"").map(|_| ())
     }
 
@@ -261,9 +259,8 @@ impl Git {
             .args(["-c", HOOKS_OVERRIDE])
             .args(args)
             .current_dir(work_tree);
+        crate::env::apply_to_command(&mut command);
         scrub_environment(&mut command);
-        #[cfg(test)]
-        test_support::apply_test_git_env(&mut command);
         command
     }
 }
@@ -402,14 +399,7 @@ fn git_error(command: &str, status: Option<i32>, stderr: impl Into<String>) -> C
 
 /// Selects `ORD_GIT` when set, otherwise the first executable `git` on PATH.
 fn select_executable() -> Option<PathBuf> {
-    #[cfg(test)]
-    if let Some(override_exe) = test_support::current_test_git_exe() {
-        return match override_exe {
-            Some(path) => is_executable(&path).then_some(path),
-            None => find_on_path(),
-        };
-    }
-    if let Some(custom) = std::env::var_os("ORD_GIT") {
+    if let Some(custom) = crate::env::var_os("ORD_GIT") {
         let path = PathBuf::from(custom);
         return is_executable(&path).then_some(path);
     }
@@ -418,7 +408,7 @@ fn select_executable() -> Option<PathBuf> {
 
 /// Finds `git` on PATH, with Windows executable extensions when needed.
 fn find_on_path() -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
+    let path = crate::env::var_os("PATH")?;
     for directory in std::env::split_paths(&path) {
         for name in executable_names() {
             let candidate = directory.join(&name);
@@ -442,7 +432,7 @@ fn find_on_path() -> Option<PathBuf> {
 /// filters and other shell commands could fail to find `sh`.
 #[cfg(windows)]
 fn unwrap_cmd_trampoline(candidate: PathBuf) -> PathBuf {
-    if std::env::var_os("MSYSTEM").is_some_and(|value| !value.is_empty()) {
+    if crate::env::var_os("MSYSTEM").is_some_and(|value| !value.is_empty()) {
         return candidate;
     }
     let name_matches = candidate
@@ -474,7 +464,7 @@ fn unwrap_cmd_trampoline(candidate: PathBuf) -> PathBuf {
 fn executable_names() -> Vec<OsString> {
     let mut names = vec![OsString::from("git")];
     let pathext =
-        std::env::var_os("PATHEXT").unwrap_or_else(|| OsString::from(".COM;.EXE;.BAT;.CMD"));
+        crate::env::var_os("PATHEXT").unwrap_or_else(|| OsString::from(".COM;.EXE;.BAT;.CMD"));
     for extension in pathext.to_string_lossy().split(';') {
         if extension.is_empty() {
             continue;
@@ -535,14 +525,12 @@ fn digits_prefix(text: &str) -> Option<u32> {
 
 #[cfg(test)]
 pub(crate) mod test_support {
-    use std::cell::RefCell;
-    use std::collections::BTreeMap;
-    use std::ffi::OsString;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
+
+    pub(crate) use crate::env::EnvGuard;
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -569,146 +557,6 @@ pub(crate) mod test_support {
         "GIT_DEFAULT_REF_FORMAT",
         "GIT_TEMPLATE_DIR",
     ];
-
-    /// Serializes tests that change process-wide environment variables against
-    /// concurrent readers.
-    pub(crate) static ENV_LOCK: RwLock<()> = RwLock::new(());
-
-    /// Takes the exclusive environment write lock for tests that mutate
-    /// process-wide environment variables.
-    pub(crate) fn lock_env() -> RwLockWriteGuard<'static, ()> {
-        ENV_LOCK.write().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Takes the shared environment read lock for tests that do not mutate
-    /// process-wide environment variables.
-    pub(crate) fn lock_env_read() -> RwLockReadGuard<'static, ()> {
-        ENV_LOCK.read().unwrap_or_else(|e| e.into_inner())
-    }
-
-    #[derive(Debug, Clone)]
-    struct TestGitEnv {
-        home: PathBuf,
-        exe: Option<PathBuf>,
-    }
-
-    thread_local! {
-        static TEST_GIT_ENV: RefCell<Option<TestGitEnv>> = const { RefCell::new(None) };
-    }
-
-    /// Thread-scoped Git isolation guard that avoids mutating process-wide
-    /// environment variables so unit tests can run concurrently.
-    #[derive(Debug)]
-    pub(crate) struct TestGitEnvGuard {
-        previous: Option<TestGitEnv>,
-    }
-
-    impl TestGitEnvGuard {
-        /// Isolates Git commands on the current thread to `home` and uses the
-        /// real `git` on `PATH` (ignoring any outer `ORD_GIT`).
-        pub(crate) fn new(home: impl Into<PathBuf>) -> Self {
-            Self::install(TestGitEnv {
-                home: home.into(),
-                exe: None,
-            })
-        }
-
-        /// Isolates Git commands on the current thread to `home` and forces
-        /// `Git` executable selection to `exe`.
-        pub(crate) fn with_exe(home: impl Into<PathBuf>, exe: impl Into<PathBuf>) -> Self {
-            Self::install(TestGitEnv {
-                home: home.into(),
-                exe: Some(exe.into()),
-            })
-        }
-
-        /// Overrides the selected Git executable for this thread while keeping
-        /// the current isolated `home`.
-        pub(crate) fn set_exe(&mut self, exe: impl Into<PathBuf>) {
-            let exe = exe.into();
-            TEST_GIT_ENV.with(|slot| {
-                if let Some(env) = slot.borrow_mut().as_mut() {
-                    env.exe = Some(exe);
-                }
-            });
-        }
-
-        fn install(next: TestGitEnv) -> Self {
-            let previous = TEST_GIT_ENV.with(|slot| slot.borrow_mut().replace(next));
-            Self { previous }
-        }
-    }
-
-    impl Drop for TestGitEnvGuard {
-        fn drop(&mut self) {
-            let previous = self.previous.take();
-            TEST_GIT_ENV.with(|slot| {
-                *slot.borrow_mut() = previous;
-            });
-        }
-    }
-
-    /// Applies the current thread's [`TestGitEnvGuard`] home isolation to
-    /// `command`, if active.
-    pub(super) fn apply_test_git_env(command: &mut Command) {
-        TEST_GIT_ENV.with(|slot| {
-            if let Some(env) = slot.borrow().as_ref() {
-                isolate_git_command(command, &env.home);
-            }
-        });
-    }
-
-    /// Returns `Some(exe_override)` when a [`TestGitEnvGuard`] is active on
-    /// the current thread, or `None` when process environment selection should
-    /// be used.
-    pub(super) fn current_test_git_exe() -> Option<Option<PathBuf>> {
-        TEST_GIT_ENV.with(|slot| slot.borrow().as_ref().map(|env| env.exe.clone()))
-    }
-
-    /// Restores environment variables when a test ends.
-    #[derive(Debug)]
-    pub(crate) struct EnvGuard {
-        saved: BTreeMap<&'static str, Option<OsString>>,
-    }
-
-    impl EnvGuard {
-        /// Starts recording variables.
-        pub(crate) fn new() -> Self {
-            Self {
-                saved: BTreeMap::new(),
-            }
-        }
-
-        /// Sets `name` to `value`, remembering the old value once.
-        pub(crate) fn set(&mut self, name: &'static str, value: impl AsRef<std::ffi::OsStr>) {
-            self.remember(name);
-            std::env::set_var(name, value);
-        }
-
-        /// Removes `name`, remembering the old value once.
-        pub(crate) fn remove(&mut self, name: &'static str) {
-            self.remember(name);
-            std::env::remove_var(name);
-        }
-
-        fn remember(&mut self, name: &'static str) {
-            if !self.saved.contains_key(name) {
-                self.saved.insert(name, std::env::var_os(name));
-            }
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            for (name, value) in &self.saved {
-                match value {
-                    Some(value) => std::env::set_var(name, value),
-                    None => std::env::remove_var(name),
-                }
-            }
-        }
-    }
-
     /// A temporary directory, removed on drop.
     #[derive(Debug)]
     pub(crate) struct TestDir(PathBuf);
@@ -770,39 +618,12 @@ pub(crate) mod test_support {
         }
     }
 
-    /// Applies Git home/config isolation directly to a child `Command` without
-    /// mutating the test process environment.
-    pub(crate) fn isolate_git_command(command: &mut Command, home: &Path) {
-        command
-            .env("HOME", home)
-            .env("USERPROFILE", home)
-            .env("XDG_CONFIG_HOME", home.join(".config"))
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_ATTR_NOSYSTEM", "1")
-            .env("GIT_AUTHOR_NAME", "Sor Test Author")
-            .env("GIT_AUTHOR_EMAIL", "author@ord.invalid")
-            .env("GIT_COMMITTER_NAME", "Sor Test Committer")
-            .env("GIT_COMMITTER_EMAIL", "committer@ord.invalid");
-        for variable in ISOLATED_REMOVED_VARS {
-            command.env_remove(variable);
-        }
-    }
-
-    /// Runs the real Git binary in `dir` with its configuration isolated to `home`.
-    pub(crate) fn real_git_in(dir: &Path, home: &Path, args: &[&str]) -> Output {
-        let mut command = Command::new("git");
-        command.current_dir(dir).args(args);
-        isolate_git_command(&mut command, home);
-        command.output().unwrap()
-    }
-
-    /// Runs the real Git binary in a scratch repository, applying the current
-    /// thread's [`TestGitEnvGuard`] if one is active.
+    /// Runs the real Git binary in a scratch repository, applying any active
+    /// thread-local environment overrides.
     pub(crate) fn real_git(dir: &Path, args: &[&str]) -> Output {
         let mut command = Command::new("git");
-        command.current_dir(dir).args(args);
-        apply_test_git_env(&mut command);
-        command.output().unwrap()
+        crate::env::apply_to_command(&mut command);
+        command.current_dir(dir).args(args).output().unwrap()
     }
 
     /// Single-quotes a path for a Unix shell script.
@@ -814,7 +635,7 @@ pub(crate) mod test_support {
 
 #[cfg(test)]
 mod tests {
-    use super::test_support::{fake_git, isolate_git_env, lock_env, real_git, EnvGuard, TestDir};
+    use super::test_support::{fake_git, isolate_git_env, real_git, EnvGuard, TestDir};
     use super::*;
     use std::fs;
 
@@ -852,7 +673,6 @@ if [ "${ORD_AGENT_KEY+x}" = x ]; then echo ORD_AGENT_KEY=present; else echo ORD_
 
     #[test]
     fn git_older_than_2_34_is_unavailable() {
-        let _lock = lock_env();
         let dir = TestDir::new("old-git");
         let fake = fake_git(
             dir.path(),
@@ -870,7 +690,6 @@ if [ "${ORD_AGENT_KEY+x}" = x ]; then echo ORD_AGENT_KEY=present; else echo ORD_
 
     #[test]
     fn redirecting_git_environment_does_not_reach_child() {
-        let _lock = lock_env();
         let dir = TestDir::new("git-env");
         let fake = env_probe_git(dir.path());
         let root = dir.path().join("repo");
@@ -897,7 +716,6 @@ if [ "${ORD_AGENT_KEY+x}" = x ]; then echo ORD_AGENT_KEY=present; else echo ORD_
 
     #[test]
     fn git_bridge_reads_scoped_home_config_after_scrubbing_global_override() {
-        let _lock = lock_env();
         let dir = TestDir::new("scoped-global-config");
         let home = TestDir::new("scoped-global-config-home");
         let mut env = EnvGuard::new();
@@ -953,7 +771,6 @@ if [ "${ORD_AGENT_KEY+x}" = x ]; then echo ORD_AGENT_KEY=present; else echo ORD_
 
     #[test]
     fn sor_agent_key_does_not_reach_child() {
-        let _lock = lock_env();
         let dir = TestDir::new("agent-key-env");
         let fake = env_probe_git(dir.path());
         let root = dir.path().join("repo");
@@ -970,7 +787,6 @@ if [ "${ORD_AGENT_KEY+x}" = x ]; then echo ORD_AGENT_KEY=present; else echo ORD_
 
     #[test]
     fn bridge_uses_the_null_device_for_hooks() {
-        let _lock = lock_env();
         let dir = TestDir::new("hooks-path");
         let root = dir.path().join("repo");
         let mut env = EnvGuard::new();
@@ -989,7 +805,6 @@ if [ "${ORD_AGENT_KEY+x}" = x ]; then echo ORD_AGENT_KEY=present; else echo ORD_
 
     #[test]
     fn reference_transaction_hook_does_not_run_for_update_ref() {
-        let _lock = lock_env();
         let dir = TestDir::new("hooks-off");
         let root = dir.path().join("repo");
         let mut env = EnvGuard::new();
@@ -1039,7 +854,6 @@ if [ "${ORD_AGENT_KEY+x}" = x ]; then echo ORD_AGENT_KEY=present; else echo ORD_
 
     #[test]
     fn batch_reads_cat_file_response() {
-        let _lock = lock_env();
         let dir = TestDir::new("batch");
         let root = dir.path().join("repo");
         let mut env = EnvGuard::new();
@@ -1074,7 +888,6 @@ if [ "${ORD_AGENT_KEY+x}" = x ]; then echo ORD_AGENT_KEY=present; else echo ORD_
     #[cfg(windows)]
     #[test]
     fn path_entry_with_spaces_works() {
-        let _lock = lock_env();
         let dir = TestDir::new("path spaces");
         let bin = dir.path().join("bin with spaces");
         fs::create_dir(&bin).unwrap();
@@ -1098,7 +911,6 @@ if [ "${ORD_AGENT_KEY+x}" = x ]; then echo ORD_AGENT_KEY=present; else echo ORD_
     #[cfg(windows)]
     #[test]
     fn git_for_windows_cmd_trampoline_is_unwrapped() {
-        let _lock = lock_env();
         let dir = TestDir::new("cmd trampoline");
         let installation = dir.path().join("Git");
         let cmd = installation.join("cmd");

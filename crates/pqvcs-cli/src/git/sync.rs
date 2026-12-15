@@ -195,7 +195,6 @@ pub mod fault {
     /// to `ORD_TEST_FAULT_DIR` first.
     #[cfg(feature = "fault-injection")]
     pub mod process {
-        use std::env;
         use std::fs::File;
         use std::path::{Path, PathBuf};
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -250,7 +249,7 @@ pub mod fault {
         }
 
         pub(in crate::git::sync) fn hit(point: &Point) -> Result<(), CliError> {
-            let Some(spec) = env::var_os(FAULT_ENV) else {
+            let Some(spec) = crate::env::var_os(FAULT_ENV) else {
                 return Ok(());
             };
             let (target, action) = spec
@@ -260,7 +259,7 @@ pub mod fault {
             if target != *point || FIRED.swap(true, Ordering::SeqCst) {
                 return Ok(());
             }
-            let dir = env::var_os(FAULT_DIR_ENV)
+            let dir = crate::env::var_os(FAULT_DIR_ENV)
                 .map(PathBuf::from)
                 .ok_or_else(|| invalid("ORD_TEST_FAULT needs ORD_TEST_FAULT_DIR"))?;
             let reached = dir.join(format!("{}.reached", point.name()));
@@ -2519,15 +2518,13 @@ pub fn resume_export(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::sync::{Arc, Mutex, RwLockReadGuard};
+    use std::sync::{Arc, Mutex};
 
     use pqvcs_kernel::git::ObjectFormat;
     use pqvcs_kernel::history::ChangeId;
 
     use super::*;
-    use crate::git::binary::test_support::{
-        fake_git, lock_env_read, real_git, real_git_in, TestGitEnvGuard,
-    };
+    use crate::git::binary::test_support::{fake_git, isolate_git_env, real_git, EnvGuard};
     use crate::git::mapping;
     use crate::ops::test_support::{fixture, init, undo, view, Fixture};
 
@@ -2552,30 +2549,24 @@ mod tests {
 
     struct Scratch {
         fixture: Fixture,
-        home: PathBuf,
-        _env: TestGitEnvGuard,
-        _env_lock: RwLockReadGuard<'static, ()>,
+        _env: EnvGuard,
     }
 
     impl Scratch {
         fn new() -> Self {
-            let env_lock = lock_env_read();
+            let mut env = EnvGuard::new();
             let mut fixture = fixture();
             let home = fixture.repo.dir().join("test-home");
             fs::create_dir(&home).unwrap();
-            let env = TestGitEnvGuard::new(&home);
+            isolate_git_env(&mut env, &home);
+            env.remove("ORD_GIT");
             init(&mut fixture);
             let root = fixture.repo.root();
-            let out = real_git_in(root, &home, &["init", "--template=", "-qb", "main"]);
+            let out = real_git(root, &["init", "--template=", "-qb", "main"]);
             assert!(out.status.success(), "git init: {out:?}");
             Git::find(root).unwrap();
             crate::git::colocate::colocate(&fixture.repo).unwrap();
-            let scratch = Self {
-                fixture,
-                home,
-                _env: env,
-                _env_lock: env_lock,
-            };
+            let scratch = Self { fixture, _env: env };
             scratch.git(&["config", "user.name", "Sync Test"]);
             scratch.git(&["config", "user.email", "sync@ord.invalid"]);
             scratch.git(&["config", "core.autocrlf", "false"]);
@@ -2583,7 +2574,7 @@ mod tests {
         }
 
         fn git(&self, args: &[&str]) -> Vec<u8> {
-            let out = real_git_in(self.fixture.repo.root(), &self.home, args);
+            let out = real_git(self.fixture.repo.root(), args);
             assert!(out.status.success(), "git {args:?}: {out:?}");
             out.stdout
         }
@@ -2733,7 +2724,8 @@ mod tests {
             "#!/bin/sh\nfor arg in \"$@\"; do\n    if [ \"$arg\" = version ]; then\n        echo 'git version 2.40.0'\n        exit 0\n    fi\n    if [ \"$arg\" = rev-parse ]; then\n        echo 'fatal: detected dubious ownership' >&2\n        exit 128\n    fi\ndone\nexit 0\n",
             "@echo off\r\n:scan\r\nif \"%~1\"==\"\" exit /b 0\r\nif \"%~1\"==\"version\" (\r\n  echo git version 2.40.0\r\n  exit /b 0\r\n)\r\nif \"%~1\"==\"rev-parse\" (\r\n  >&2 echo fatal: detected dubious ownership\r\n  exit /b 128\r\n)\r\nshift\r\ngoto scan\r\n",
         );
-        let _env = TestGitEnvGuard::with_exe(&scratch.home, &fake);
+        let mut env = EnvGuard::new();
+        env.set("ORD_GIT", &fake);
         let operations = scratch.fixture.idx.ops().len();
 
         scratch.export().unwrap();
