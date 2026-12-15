@@ -1146,8 +1146,8 @@ fn evaluate_decision_set(
             ApprovalBasisErrorKind::DecisionBindingMismatch => {
                 AuthorizationErrorKind::DecisionBindingMismatch
             }
-            ApprovalBasisErrorKind::InvalidInput
-            | ApprovalBasisErrorKind::MalformedEvidence
+            ApprovalBasisErrorKind::InvalidInput => AuthorizationErrorKind::InvalidPolicy,
+            ApprovalBasisErrorKind::MalformedEvidence
             | ApprovalBasisErrorKind::EvidenceBindingMismatch => {
                 AuthorizationErrorKind::InvalidAssuranceEvidence
             }
@@ -1812,7 +1812,9 @@ mod tests {
     }
 
     fn admin_witness(seed: u8) -> DecisionWitness {
-        witness_role(seed, Role::AdminApprove)
+        let mut witness = witness_role(seed, Role::AdminApprove);
+        witness.decision_id = witness.subject_id.clone();
+        witness
     }
 
     fn error_kind<T: fmt::Debug>(
@@ -2464,6 +2466,20 @@ mod tests {
                 &decisions,
             ))),
             (AuthorizationErrorKind::DecisionBindingMismatch, 0)
+        );
+    }
+
+    #[test]
+    fn malformed_evaluation_subject_is_invalid_policy_not_evidence() {
+        let prestate = prestate();
+        let requirement = hold_requirement(1, AssuranceLevel::Cooperative);
+        let policy = decision_policy(&requirement);
+        let decisions = vec![witness(VOTER1)];
+        let mut input = decision_input(&prestate, &policy, &requirement, &decisions);
+        input.subject_id.digest.pop();
+        assert_eq!(
+            error_kind(evaluate_human_decisions(input)),
+            (AuthorizationErrorKind::InvalidPolicy, 0)
         );
     }
 

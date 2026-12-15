@@ -318,17 +318,8 @@ pub struct HoldLifecycle {
     terminal: Option<TerminalRecord>,
 }
 
-fn assurance_rank(value: ApprovalAssurance) -> u8 {
-    match value {
-        ApprovalAssurance::CooperativeDeviceAttribution => 1,
-        ApprovalAssurance::IndependentAccount => 2,
-        ApprovalAssurance::IsolatedDeviceApproval => 3,
-        ApprovalAssurance::NotRequired | ApprovalAssurance::None | ApprovalAssurance::Unknown => 0,
-    }
-}
-
-fn stronger_assurance(left: ApprovalAssurance, right: ApprovalAssurance) -> ApprovalAssurance {
-    if assurance_rank(left) >= assurance_rank(right) {
+fn weaker_assurance(left: ApprovalAssurance, right: ApprovalAssurance) -> ApprovalAssurance {
+    if left.positive_rank().unwrap_or(0) <= right.positive_rank().unwrap_or(0) {
         left
     } else {
         right
@@ -597,7 +588,7 @@ impl HoldLifecycle {
                 });
             }
             release_assurance = Some(match release_assurance {
-                Some(current) => stronger_assurance(current, evaluation.outcome.approval_assurance),
+                Some(current) => weaker_assurance(current, evaluation.outcome.approval_assurance),
                 None => evaluation.outcome.approval_assurance,
             });
         }
@@ -1213,13 +1204,17 @@ mod tests {
     }
 
     fn open_with_requirement(requirement: HoldRequirement) -> OpenedHold {
+        open_with_requirements(vec![requirement])
+    }
+
+    fn open_with_requirements(requirements: Vec<HoldRequirement>) -> OpenedHold {
         let subject = subject();
         let subject_id = id(0x5b);
         HoldLifecycle::open(OpenHoldInput {
             subject,
             subject_id: subject_id.clone(),
             subject_digest: subject_id.digest.clone(),
-            requirements: vec![requirement],
+            requirements,
             excluded_voters: vec![account(PROPOSER)],
             proposer_account: account(PROPOSER),
             provenance: Provenance::Generated,
@@ -1534,6 +1529,69 @@ mod tests {
         assert_eq!(
             transition.approval_assurance,
             Some(ApprovalAssurance::IndependentAccount)
+        );
+    }
+
+    #[test]
+    fn conjunctive_release_reports_the_weakest_satisfied_assurance() {
+        let prestate = prestate();
+        let mut cooperative_rule = hold_with_assurance(2, b"src/**", 0, 1);
+        let Rule::Hold {
+            eligible: cooperative_eligible,
+            ..
+        } = &mut cooperative_rule
+        else {
+            panic!("hold rule");
+        };
+        *cooperative_eligible = vec![account(VOTER1), account(VOTER2)];
+        let mut independent_rule = hold_with_assurance(2, b"src/**", 0, 2);
+        let Rule::Hold {
+            threshold,
+            eligible,
+            ..
+        } = &mut independent_rule
+        else {
+            panic!("hold rule");
+        };
+        *threshold = 2;
+        *eligible = vec![account(VOTER1), account(VOTER2)];
+        let policy = policy_with_rules(
+            3,
+            vec![
+                grant(PROPOSER, b"src/**", 1),
+                merge(b"**", 1),
+                cooperative_rule,
+                independent_rule,
+            ],
+        );
+        let mut cooperative_requirement = requirement();
+        cooperative_requirement.eligible = vec![account(VOTER1), account(VOTER2)];
+        let mut independent_requirement = independent_pair_requirement();
+        independent_requirement.rule_index = 3;
+        let mut lifecycle =
+            open_with_requirements(vec![cooperative_requirement, independent_requirement])
+                .lifecycle;
+        let vote1 = approval(VOTER1, Vote::Approve);
+        let vote1_id = id(0x71);
+        let vote2 = approval(VOTER2, Vote::Approve);
+        let vote2_id = id(0x72);
+        lifecycle
+            .apply_vote(&vote1, vote1_id.clone())
+            .expect("vote one");
+        lifecycle
+            .apply_vote(&vote2, vote2_id.clone())
+            .expect("vote two");
+        let witnesses = vec![
+            witness_pair(VOTER1, &vote1_id),
+            witness_pair(VOTER2, &vote2_id),
+        ];
+        let transition = lifecycle
+            .release(release_input(&prestate, &policy, &witnesses))
+            .expect("both conjunctive requirements are satisfied");
+        assert_eq!(transition.outcome, TerminalOutcome::Eligible);
+        assert_eq!(
+            transition.approval_assurance,
+            Some(ApprovalAssurance::CooperativeDeviceAttribution)
         );
     }
 

@@ -99,7 +99,7 @@ pub enum ApprovalAssurance {
 }
 
 impl ApprovalAssurance {
-    const fn positive_rank(self) -> Option<u8> {
+    pub(crate) const fn positive_rank(self) -> Option<u8> {
         match self {
             Self::CooperativeDeviceAttribution => Some(1),
             Self::IndependentAccount => Some(2),
@@ -279,8 +279,8 @@ pub enum ApprovalBasisErrorKind {
     /// The input is structurally inconsistent, such as a zero threshold or an
     /// incorrectly shaped typed ID.
     InvalidInput,
-    /// A decision does not name the exact subject or two different decisions
-    /// reuse one decision ID.
+    /// A decision does not name the exact subject, or one non-subject decision
+    /// payload ID is reused with conflicting signer facts.
     DecisionBindingMismatch,
     /// Evidence is malformed, self-referential, duplicated with conflicting
     /// contents or names an unknown decision.
@@ -339,6 +339,17 @@ fn usize_as_u64(len: usize) -> u64 {
     u64::try_from(len).unwrap_or(u64::MAX)
 }
 
+type DecisionKey = (TypedId, [u8; 16], [u8; 48], Role);
+
+fn decision_key(decision: &DecisionBasis) -> DecisionKey {
+    (
+        decision.decision_id.clone(),
+        decision.account,
+        decision.key,
+        decision.key_role,
+    )
+}
+
 fn evidence_parts(item: &AssuranceEvidence) -> (u8, &TypedId, &EvidenceBinding) {
     (item.kind_rank(), item.evidence_id(), item.binding())
 }
@@ -359,42 +370,47 @@ pub fn evaluate_approval_basis(
         ));
     }
 
-    let mut decisions_by_id: BTreeMap<TypedId, usize> = BTreeMap::new();
+    let mut unique_decision_payloads: BTreeMap<TypedId, usize> = BTreeMap::new();
+    let mut decision_indexes_by_id: BTreeMap<TypedId, Vec<usize>> = BTreeMap::new();
     let mut accounts = BTreeSet::new();
     for (index, decision) in input.decisions.iter().enumerate() {
         if !valid_id(&decision.decision_id)
             || !valid_id(&decision.subject_id)
             || decision.subject_id != *input.subject_id
-            || decision.decision_id == decision.subject_id
         {
             return Err(ApprovalBasisError::new(
                 ApprovalBasisErrorKind::DecisionBindingMismatch,
                 index,
             ));
         }
-        if let Some(first) = decisions_by_id.get(&decision.decision_id) {
-            let prior = input
-                .decisions
-                .get(*first)
-                .ok_or_else(|| ApprovalBasisError::new(ApprovalBasisErrorKind::InvalidInput, 0))?;
-            if prior.account != decision.account
-                || prior.key != decision.key
-                || prior.key_role != decision.key_role
-            {
-                return Err(ApprovalBasisError::new(
-                    ApprovalBasisErrorKind::DecisionBindingMismatch,
-                    index,
-                ));
+        if decision.decision_id != decision.subject_id {
+            if let Some(first) = unique_decision_payloads.get(&decision.decision_id) {
+                let prior = input.decisions.get(*first).ok_or_else(|| {
+                    ApprovalBasisError::new(ApprovalBasisErrorKind::InvalidInput, 0)
+                })?;
+                if prior.account != decision.account
+                    || prior.key != decision.key
+                    || prior.key_role != decision.key_role
+                {
+                    return Err(ApprovalBasisError::new(
+                        ApprovalBasisErrorKind::DecisionBindingMismatch,
+                        index,
+                    ));
+                }
+            } else {
+                unique_decision_payloads.insert(decision.decision_id.clone(), index);
             }
-        } else {
-            decisions_by_id.insert(decision.decision_id.clone(), index);
         }
+        decision_indexes_by_id
+            .entry(decision.decision_id.clone())
+            .or_default()
+            .push(index);
         accounts.insert((decision.account, decision.key));
     }
 
     let mut evidence_by_id: BTreeMap<TypedId, (u8, EvidenceBinding)> = BTreeMap::new();
-    let mut provisioning: BTreeMap<TypedId, TypedId> = BTreeMap::new();
-    let mut confirmation: BTreeMap<TypedId, TypedId> = BTreeMap::new();
+    let mut provisioning: BTreeMap<DecisionKey, TypedId> = BTreeMap::new();
+    let mut confirmation: BTreeMap<DecisionKey, TypedId> = BTreeMap::new();
 
     for (index, item) in input.evidence.iter().enumerate() {
         let (kind, evidence_id, binding) = evidence_parts(item);
@@ -403,7 +419,7 @@ pub fn evaluate_approval_basis(
             || !valid_id(&binding.subject_id)
             || evidence_id == &binding.decision_id
             || evidence_id == &binding.subject_id
-            || decisions_by_id.contains_key(evidence_id)
+            || decision_indexes_by_id.contains_key(evidence_id)
         {
             return Err(ApprovalBasisError::new(
                 ApprovalBasisErrorKind::MalformedEvidence,
@@ -419,21 +435,34 @@ pub fn evaluate_approval_basis(
             }
             continue;
         }
-        let Some(decision_index) = decisions_by_id.get(&binding.decision_id).copied() else {
+        let Some(candidate_indexes) = decision_indexes_by_id.get(&binding.decision_id) else {
             return Err(ApprovalBasisError::new(
                 ApprovalBasisErrorKind::MalformedEvidence,
                 index,
             ));
         };
-        let decision = input
-            .decisions
-            .get(decision_index)
-            .ok_or_else(|| ApprovalBasisError::new(ApprovalBasisErrorKind::InvalidInput, 0))?;
+        let mut matching_decision = None;
+        for decision_index in candidate_indexes {
+            let decision = input
+                .decisions
+                .get(*decision_index)
+                .ok_or_else(|| ApprovalBasisError::new(ApprovalBasisErrorKind::InvalidInput, 0))?;
+            if binding.account == decision.account
+                && binding.key == decision.key
+                && binding.key_role == decision.key_role
+            {
+                matching_decision = Some(decision);
+                break;
+            }
+        }
+        let Some(decision) = matching_decision else {
+            return Err(ApprovalBasisError::new(
+                ApprovalBasisErrorKind::EvidenceBindingMismatch,
+                index,
+            ));
+        };
         let bound = binding.subject_id == *input.subject_id
             && binding.policy_epoch == input.policy_epoch
-            && binding.account == decision.account
-            && binding.key == decision.key
-            && binding.key_role == decision.key_role
             && binding.subject_id == decision.subject_id;
         if !bound {
             return Err(ApprovalBasisError::new(
@@ -442,12 +471,26 @@ pub fn evaluate_approval_basis(
             ));
         }
         evidence_by_id.insert(evidence_id.clone(), (kind, binding.clone()));
+        let key = decision_key(decision);
         match item {
             AssuranceEvidence::IsolatedKeyProvisioning { .. } => {
-                provisioning.insert(binding.decision_id.clone(), evidence_id.clone());
+                if provisioning
+                    .insert(key.clone(), evidence_id.clone())
+                    .is_some()
+                {
+                    return Err(ApprovalBasisError::new(
+                        ApprovalBasisErrorKind::MalformedEvidence,
+                        index,
+                    ));
+                }
             }
             AssuranceEvidence::TrustedConfirmation { .. } => {
-                confirmation.insert(binding.decision_id.clone(), evidence_id.clone());
+                if confirmation.insert(key, evidence_id.clone()).is_some() {
+                    return Err(ApprovalBasisError::new(
+                        ApprovalBasisErrorKind::MalformedEvidence,
+                        index,
+                    ));
+                }
             }
         }
     }
@@ -466,12 +509,10 @@ pub fn evaluate_approval_basis(
     }
 
     for (index, decision) in input.decisions.iter().enumerate() {
-        let provisioning_id = provisioning.get(&decision.decision_id).cloned();
-        let confirmation_id = confirmation.get(&decision.decision_id).cloned();
-        let isolated = match (&provisioning_id, &confirmation_id) {
-            (Some(provision), Some(confirm)) => provision != confirm,
-            _ => false,
-        };
+        let key = decision_key(decision);
+        let provisioning_id = provisioning.get(&key).cloned();
+        let confirmation_id = confirmation.get(&key).cloned();
+        let isolated = provisioning_id.is_some() && confirmation_id.is_some();
         let (rank, assurance) = if isolated {
             (3, ApprovalAssurance::IsolatedDeviceApproval)
         } else {
@@ -652,6 +693,40 @@ mod tests {
         .expect("branch-B independent-account quorum");
         assert_eq!(report.established, ApprovalAssurance::IndependentAccount);
         assert!(report.satisfaction.is_satisfied());
+    }
+
+    #[test]
+    fn shared_subject_endorsements_are_identified_by_signer() {
+        let subject = id(90);
+        let mut first = decision(1, &subject);
+        let mut second = decision(2, &subject);
+        first.decision_id = subject.clone();
+        second.decision_id = subject.clone();
+        let decisions = vec![first, second];
+        let evidence = vec![
+            provisioning(41, binding(&decisions[1], 7)),
+            confirmation(51, binding(&decisions[1], 7)),
+        ];
+        let report = evaluate_approval_basis(input(
+            &subject,
+            1,
+            AssuranceLevel::IsolatedHuman,
+            &decisions,
+            &evidence,
+        ))
+        .expect("shared-subject endorsements evaluate by signer");
+        assert_eq!(
+            report.established,
+            ApprovalAssurance::IsolatedDeviceApproval
+        );
+        assert_eq!(
+            report.accounts[0].assurance,
+            ApprovalAssurance::CooperativeDeviceAttribution
+        );
+        assert_eq!(
+            report.accounts[1].assurance,
+            ApprovalAssurance::IsolatedDeviceApproval
+        );
     }
 
     #[test]
@@ -841,6 +916,33 @@ mod tests {
             ))),
             (ApprovalBasisErrorKind::MalformedEvidence, 1)
         );
+    }
+
+    #[test]
+    fn distinct_same_kind_evidence_for_one_decision_is_refused() {
+        let subject = id(90);
+        let decisions = vec![decision(1, &subject)];
+        for evidence in [
+            vec![
+                provisioning(41, binding(&decisions[0], 7)),
+                provisioning(42, binding(&decisions[0], 7)),
+            ],
+            vec![
+                confirmation(51, binding(&decisions[0], 7)),
+                confirmation(52, binding(&decisions[0], 7)),
+            ],
+        ] {
+            assert_eq!(
+                err_kind(evaluate_approval_basis(input(
+                    &subject,
+                    1,
+                    AssuranceLevel::IsolatedHuman,
+                    &decisions,
+                    &evidence,
+                ))),
+                (ApprovalBasisErrorKind::MalformedEvidence, 1)
+            );
+        }
     }
 
     #[test]
