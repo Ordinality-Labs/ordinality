@@ -217,6 +217,7 @@ impl IntentBindingError {
                 | QuotaError::LedgerFull
                 | QuotaError::AccountingOverflow => ErrorClass::ResourceExhausted,
                 QuotaError::Storage(_) => ErrorClass::Storage,
+                QuotaError::GenerationMismatch { .. } => ErrorClass::Conflict,
                 QuotaError::ReservationConflict(_)
                 | QuotaError::UnknownReservation(_)
                 | QuotaError::TerminalReservation(_)

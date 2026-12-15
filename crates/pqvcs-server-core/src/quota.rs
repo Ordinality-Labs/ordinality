@@ -410,6 +410,48 @@ impl BudgetDimension {
     }
 }
 
+/// Distinct durable budget-counter generations for one admission scope.
+///
+/// `account` orders every quota-ledger event affecting the delegating
+/// `Account_ID`; `tenant` orders every event affecting its tenant/organization
+/// (`Org_ID`). They are independent because another account in the same tenant
+/// advances only the tenant generation. Generation zero means no event has yet
+/// affected that dimension in the recovered ledger.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct QuotaGenerations {
+    /// Durable generation of the delegating account budget.
+    pub account: u64,
+    /// Durable generation of the tenant/organization budget.
+    pub tenant: u64,
+}
+
+impl QuotaGenerations {
+    /// Initial generations before either dimension has a durable budget event.
+    pub const ZERO: Self = Self {
+        account: 0,
+        tenant: 0,
+    };
+}
+
+/// Which distinct budget generation became stale before final commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum QuotaGenerationDimension {
+    /// Delegating account budget generation.
+    Account,
+    /// Tenant/organization budget generation.
+    Tenant,
+}
+
+impl QuotaGenerationDimension {
+    /// Stable machine-readable dimension name.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Account => "account",
+            Self::Tenant => "tenant",
+        }
+    }
+}
+
 /// One accounted resource kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum QuotaResource {
@@ -593,6 +635,15 @@ pub enum QuotaError {
     },
     /// A configured quota would be exceeded.
     BudgetExceeded(BudgetExceeded),
+    /// An account or tenant budget generation changed before final commit.
+    GenerationMismatch {
+        /// First stale dimension in account-then-tenant order.
+        dimension: QuotaGenerationDimension,
+        /// Generation captured when the reservation became durable.
+        expected: u64,
+        /// Generation recovered at final compare-and-commit.
+        actual: u64,
+    },
     /// The reservation identifier already exists with different content or state.
     ReservationConflict(ReservationId),
     /// No reservation exists for the supplied identifier.
@@ -621,6 +672,7 @@ impl QuotaError {
             Self::UnusedClosureInput { .. } => "ERR_QUOTA_UNUSED_CLOSURE_INPUT",
             Self::ObjectBytesExceeded { .. } => "ERR_RESOURCE_LIMIT",
             Self::BudgetExceeded(_) => "ERR_RESOURCE_LIMIT",
+            Self::GenerationMismatch { .. } => "ERR_QUOTA_GENERATION_MISMATCH",
             Self::ReservationConflict(_) => "ERR_QUOTA_RESERVATION_CONFLICT",
             Self::UnknownReservation(_) => "ERR_QUOTA_UNKNOWN_RESERVATION",
             Self::TerminalReservation(_) => "ERR_QUOTA_TERMINAL_RESERVATION",
@@ -664,6 +716,18 @@ impl fmt::Display for QuotaError {
                 exceeded.resource.code(),
                 exceeded.projected,
                 exceeded.limit
+            ),
+            Self::GenerationMismatch {
+                dimension,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "{}: {} expected {} actual {}",
+                self.code(),
+                dimension.code(),
+                expected,
+                actual
             ),
             Self::ReservationConflict(id) => write!(f, "{}: {id}", self.code()),
             Self::UnknownReservation(id) => write!(f, "{}: {id}", self.code()),
@@ -851,6 +915,7 @@ pub struct Reservation {
     id: ReservationId,
     scope: QuotaScope,
     generation: u64,
+    generations: QuotaGenerations,
     closure: ClosureAccounting,
     totals: ReservationTotals,
 }
@@ -869,6 +934,24 @@ impl Reservation {
     /// Durable generation supplied by the admission/fencing layer.
     pub const fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Distinct account and tenant budget generations immediately after this
+    /// reservation became durable. Final commit compares both dimensions
+    /// exactly so a concurrent reservation or terminal transition cannot be
+    /// hidden by an admission-time budget check.
+    pub const fn generations(&self) -> QuotaGenerations {
+        self.generations
+    }
+
+    /// Durable account-budget generation captured by this reservation.
+    pub const fn account_generation(&self) -> u64 {
+        self.generations.account
+    }
+
+    /// Durable tenant/organization-budget generation captured by this reservation.
+    pub const fn tenant_generation(&self) -> u64 {
+        self.generations.tenant
     }
 
     /// Exact ordered closure accounting.
@@ -1501,6 +1584,8 @@ pub struct QuotaLedger<S> {
     limits: QuotaLimits,
     records: BTreeMap<ReservationId, ReservationRecord>,
     next_sequence: u64,
+    account_generations: BTreeMap<[u8; 16], u64>,
+    tenant_generations: BTreeMap<[u8; 16], u64>,
 }
 
 impl<S: StorageFs> QuotaLedger<S> {
@@ -1516,6 +1601,8 @@ impl<S: StorageFs> QuotaLedger<S> {
             limits,
             records: BTreeMap::new(),
             next_sequence: 0,
+            account_generations: BTreeMap::new(),
+            tenant_generations: BTreeMap::new(),
         };
         let mut report = RecoveryReport::default();
         for sequence in 0..MAX_LEDGER_EVENTS {
@@ -1590,6 +1677,87 @@ impl<S: StorageFs> QuotaLedger<S> {
             .collect()
     }
 
+    /// Current distinct account and tenant budget generations for `scope`.
+    ///
+    /// The generations are reconstructed from the same append-only ledger as
+    /// usage, so restart recovery cannot accidentally pair current bytes with
+    /// an older ordering token.
+    pub fn scoped_generations(&self, scope: &QuotaScope) -> QuotaGenerations {
+        QuotaGenerations {
+            account: self
+                .account_generations
+                .get(&scope.account)
+                .copied()
+                .unwrap_or(0),
+            tenant: self
+                .tenant_generations
+                .get(&scope.org)
+                .copied()
+                .unwrap_or(0),
+        }
+    }
+
+    /// Rechecks both reservation budget generations immediately before the
+    /// final compare-and-commit of an otherwise successful candidate.
+    ///
+    /// The supplied reservation must be the exact recovered reservation object,
+    /// not just the same identifier. An exact terminal retry remains idempotent
+    /// through [`QuotaLedger::commit`]; for an active reservation, either stale
+    /// generation refuses before any terminal event is written. The loser then
+    /// uses [`QuotaLedger::abort_failed_candidate`], never a second commit.
+    pub fn commit_at_final_cas(
+        &mut self,
+        reservation: &Reservation,
+        terminal_generation: u64,
+    ) -> Result<QuotaCommit, QuotaError> {
+        let Some(record) = self.records.get(&reservation.id) else {
+            return Err(QuotaError::UnknownReservation(reservation.id));
+        };
+        if record.reservation != *reservation {
+            return Err(QuotaError::ReservationConflict(reservation.id));
+        }
+        if record.status != ReservationStatus::Active {
+            return self.commit(reservation.id, terminal_generation);
+        }
+        let current = self.scoped_generations(&record.stored.scope);
+        if current.account != reservation.generations.account {
+            return Err(QuotaError::GenerationMismatch {
+                dimension: QuotaGenerationDimension::Account,
+                expected: reservation.generations.account,
+                actual: current.account,
+            });
+        }
+        if current.tenant != reservation.generations.tenant {
+            return Err(QuotaError::GenerationMismatch {
+                dimension: QuotaGenerationDimension::Tenant,
+                expected: reservation.generations.tenant,
+                actual: current.tenant,
+            });
+        }
+        self.commit(reservation.id, terminal_generation)
+    }
+
+    /// Aborts the exact reservation owned by a failed candidate.
+    ///
+    /// Failure deliberately does not compare budget generations: a stale or
+    /// losing candidate must still release its active staged/retained reserve.
+    /// The durable ledger makes the exact abort retry idempotent, and a later
+    /// commit of the same reservation is a conflict, so failure cannot consume
+    /// committed budget twice.
+    pub fn abort_failed_candidate(
+        &mut self,
+        reservation: &Reservation,
+        terminal_generation: u64,
+    ) -> Result<QuotaAbort, QuotaError> {
+        let Some(record) = self.records.get(&reservation.id) else {
+            return Err(QuotaError::UnknownReservation(reservation.id));
+        };
+        if record.reservation != *reservation {
+            return Err(QuotaError::ReservationConflict(reservation.id));
+        }
+        self.abort(reservation.id, terminal_generation)
+    }
+
     /// Computes usage in all four dimensions for `scope`.
     ///
     /// This is a checked reconstruction over the recovered records; an
@@ -1658,10 +1826,12 @@ impl<S: StorageFs> QuotaLedger<S> {
             return Err(QuotaError::Internal);
         }
         self.append_encoded_event(&reserve_bytes)?;
+        let generations = self.advance_generations(&stored.scope)?;
         let reservation = Reservation {
             id,
             scope: stored.scope.clone(),
             generation,
+            generations,
             closure: closure_accounting,
             totals: total,
         };
@@ -1720,6 +1890,14 @@ impl<S: StorageFs> QuotaLedger<S> {
         };
         let bytes = encode_event(&event)?;
         self.append_encoded_event(&bytes)?;
+        let scope = self
+            .records
+            .get(&id)
+            .ok_or(QuotaError::Internal)?
+            .stored
+            .scope
+            .clone();
+        self.advance_generations(&scope)?;
         let record = self.records.get_mut(&id).ok_or(QuotaError::Internal)?;
         record.status = ReservationStatus::Committed;
         record.terminal_generation = Some(generation);
@@ -1772,6 +1950,14 @@ impl<S: StorageFs> QuotaLedger<S> {
         };
         let bytes = encode_event(&event)?;
         self.append_encoded_event(&bytes)?;
+        let scope = self
+            .records
+            .get(&id)
+            .ok_or(QuotaError::Internal)?
+            .stored
+            .scope
+            .clone();
+        self.advance_generations(&scope)?;
         let record = self.records.get_mut(&id).ok_or(QuotaError::Internal)?;
         record.status = ReservationStatus::Aborted;
         record.terminal_generation = Some(generation);
@@ -1876,6 +2062,26 @@ impl<S: StorageFs> QuotaLedger<S> {
         Ok(())
     }
 
+    fn advance_generations(&mut self, scope: &QuotaScope) -> Result<QuotaGenerations, QuotaError> {
+        let account = self
+            .account_generations
+            .get(&scope.account)
+            .copied()
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or(QuotaError::AccountingOverflow)?;
+        let tenant = self
+            .tenant_generations
+            .get(&scope.org)
+            .copied()
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or(QuotaError::AccountingOverflow)?;
+        self.account_generations.insert(scope.account, account);
+        self.tenant_generations.insert(scope.org, tenant);
+        Ok(QuotaGenerations { account, tenant })
+    }
+
     fn append_encoded_event(&mut self, bytes: &[u8]) -> Result<(), QuotaError> {
         let path = event_path(self.next_sequence)?;
         match self.storage.create_exclusive(&path, bytes) {
@@ -1910,10 +2116,12 @@ impl<S: StorageFs> QuotaLedger<S> {
                 let terminal_len = terminal_event_len(stored.id)?;
                 let ledger_metadata_bytes = checked_add_u64(reserve_len, terminal_len)?;
                 let total = totals(&stored.charge, &closure, ledger_metadata_bytes)?;
+                let generations = self.advance_generations(&stored.scope)?;
                 let reservation = Reservation {
                     id: stored.id,
                     scope: stored.scope.clone(),
                     generation: stored.generation,
+                    generations,
                     closure,
                     totals: total,
                 };
@@ -1935,8 +2143,16 @@ impl<S: StorageFs> QuotaLedger<S> {
                 if actual_len != expected_len {
                     return Err(QuotaError::LedgerCorrupted("terminal event length"));
                 }
-                let Some(record) = self.records.get_mut(&id) else {
+                let Some(scope) = self
+                    .records
+                    .get(&id)
+                    .map(|record| record.stored.scope.clone())
+                else {
                     return Err(QuotaError::LedgerCorrupted("terminal without reservation"));
+                };
+                self.advance_generations(&scope)?;
+                let Some(record) = self.records.get_mut(&id) else {
+                    return Err(QuotaError::Internal);
                 };
                 if record.status != ReservationStatus::Active {
                     return Err(QuotaError::LedgerCorrupted("duplicate terminal transition"));

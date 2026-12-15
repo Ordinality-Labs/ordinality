@@ -364,10 +364,10 @@ pub use quarantine_triggers::{
 pub use quota::{
     derive_closure_accounting, BudgetDimension, BudgetExceeded, ByteLimits, CasObjectMeasurement,
     ClosureAccounting, GroupCharge, ProofIoCharge, QuotaAbort, QuotaCommit, QuotaDenial,
-    QuotaError, QuotaLedger, QuotaLimits, QuotaResource, QuotaScope, QuotaUsage, RecoveryReport,
-    Reservation, ReservationId, ReservationStatus, ReservationTotals, RetainedBytes,
-    RetentionVerification, ScopedUsage, LEDGER_READ_CHUNK_BYTES, MAX_ENCODED_OBJECT_BYTES,
-    MAX_LEDGER_EVENTS, MAX_LEDGER_EVENT_BYTES,
+    QuotaError, QuotaGenerationDimension, QuotaGenerations, QuotaLedger, QuotaLimits,
+    QuotaResource, QuotaScope, QuotaUsage, RecoveryReport, Reservation, ReservationId,
+    ReservationStatus, ReservationTotals, RetainedBytes, RetentionVerification, ScopedUsage,
+    LEDGER_READ_CHUNK_BYTES, MAX_ENCODED_OBJECT_BYTES, MAX_LEDGER_EVENTS, MAX_LEDGER_EVENT_BYTES,
 };
 pub use request_auth::{
     ChallengeBinding, IssuedChallenge, RequestAuth, RequestAuthError, RequestAuthInput,

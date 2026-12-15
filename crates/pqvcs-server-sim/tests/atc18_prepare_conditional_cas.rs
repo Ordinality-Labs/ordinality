@@ -41,6 +41,20 @@ fn quota_scope_substitution_refuses_before_storage() {
     assert!(zero_counts(scheduler.cas().storage()));
 }
 
+// Feature: m4-server-core, Property AT-C18: substituted account/tenant quota generation evidence refuses before storage
+#[test]
+fn quota_generation_substitution_refuses_before_storage() {
+    let fixture = fixture();
+    let mut request = input(&fixture, b"candidate", 211);
+    request.prestate.quota_generations.account = 2;
+    let mut scheduler = scheduler();
+    assert_eq!(
+        scheduler.prepare(&request),
+        Err(PrepareError::QuotaEvidenceMismatch("generations"))
+    );
+    assert!(zero_counts(scheduler.cas().storage()));
+}
+
 // Feature: m4-server-core, Property AT-C18: unpublished-work reservation identity, kind, scope, and charge are input-bound
 #[test]
 fn usage_evidence_substitutions_refuse_before_storage() {
