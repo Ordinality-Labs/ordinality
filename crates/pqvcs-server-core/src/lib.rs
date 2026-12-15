@@ -106,6 +106,7 @@ pub mod monitor_state;
 pub mod native_role_paths;
 pub mod note_time;
 pub mod object_role_closure;
+pub mod object_transfer;
 pub mod observed_run_recorder;
 mod path;
 pub mod policy;
@@ -475,4 +476,15 @@ pub use concealment_acl::{
     ScopedExistenceCache, CONCEALMENT_ACL_CONCEALED_STATUS, CONCEALMENT_ACL_INVALID_POLICY_STATUS,
     CONCEALMENT_ACL_MALFORMED_STATUS, CONCEALMENT_ACL_STORAGE_STATUS,
     DEFAULT_CONCEALMENT_CACHE_ENTRIES, MAX_CONCEALED_TARGET_BYTES,
+};
+
+pub use object_transfer::{
+    object_target_path, ObjectTransfer, ObjectTransferError, ObjectTransferReceipt,
+    ObjectTransferRequest, SliceStream, TransferByteSink, TransferByteStream, TransferCapability,
+    TransferId, TransferLimits, TransferReservation, TransferResourceDimension,
+    TransferStreamError, TreeClosureBudget, VecSink, DEFAULT_MAX_CONCURRENT_TRANSFERS,
+    DEFAULT_MAX_TRANSFER_MEMORY_BYTES, DEFAULT_TRANSFER_CHUNK_BYTES, MAX_TRANSFER_CONTROL_BYTES,
+    MAX_TRANSFER_OBJECT_BYTES, MAX_TREE_EXPANDED_PATH_BYTES, MAX_TREE_PATH_COMPONENTS,
+    MAX_TREE_VISITED_ENTRIES, TRANSFER_CAPABILITY_ALL, TRANSFER_CAPABILITY_DOWNLOAD,
+    TRANSFER_CAPABILITY_TREE_CLOSURE, TRANSFER_CAPABILITY_UPLOAD,
 };
