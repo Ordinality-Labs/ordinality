@@ -189,15 +189,35 @@ fn at20_positive_commit_releases_staging_and_restart_recovers_without_double_cha
     let mut ledger = open_ledger(10_000_000);
     let id = ReservationId::from_u64(11);
     let charge = two_object_charge(100, 200, RetentionMode::Authorized);
-    ledger
+    let reservation = ledger
         .reserve(id, scope(), 8, charge.clone())
         .expect("reservation admitted");
+    assert!(!ledger
+        .is_exact_terminal_commit(&reservation, 9)
+        .expect("active reservation is readable"));
+    ledger
+        .check_commit_at_final_cas_preflight(&reservation, 9, true)
+        .expect("active reservation is eligible before publication");
     let active_usage = ledger
         .scoped_usage(&scope())
         .expect("active usage reconstructs");
 
     let commit = ledger.commit(id, 9).expect("commit transition");
     assert!(!commit.already_committed);
+    assert!(ledger
+        .is_exact_terminal_commit(&reservation, 9)
+        .expect("terminal reservation is readable"));
+    ledger
+        .check_commit_at_final_cas_preflight(&reservation, 9, false)
+        .expect("exact terminal retry remains eligible");
+    assert_eq!(
+        ledger.check_commit_at_final_cas_preflight(&reservation, 9, true),
+        Err(QuotaError::TerminalReservation(id)),
+        "a terminal quota reservation cannot be reused for a first publication"
+    );
+    assert!(!ledger
+        .is_exact_terminal_commit(&reservation, 10)
+        .expect("terminal generation mismatch is readable"));
     assert_eq!(ledger.status(id), Some(ReservationStatus::Committed));
     let committed_usage = ledger
         .scoped_usage(&scope())
@@ -628,4 +648,57 @@ fn at20_negative_unknown_or_corrupt_accounting_state_refuses_recovery() {
         QuotaLedger::recover(corrupt, limits(10_000_000)),
         Err(QuotaError::LedgerCorrupted(_))
     ));
+}
+
+#[test]
+fn at20_recovery_syncs_visible_terminal_events_before_accepting_them() {
+    let mut ledger = open_ledger(10_000_000);
+    let id = ReservationId::from_u64(81);
+    ledger
+        .reserve(
+            id,
+            scope(),
+            8,
+            two_object_charge(100, 200, RetentionMode::Authorized),
+        )
+        .expect("reservation admitted");
+    let mut fs = ledger.into_storage();
+    fs.inject_failure_after(SimStorageOperation::SyncDir, 1, StorageFailure::Timeout);
+    let (mut ledger, _) = QuotaLedger::recover(fs, limits(10_000_000))
+        .expect("reserve replay sync consumes the first sync");
+    assert_eq!(
+        ledger.commit(id, 9),
+        Err(QuotaError::Storage(StorageFailure::Timeout)),
+        "commit fails after creating but before durably syncing its event"
+    );
+
+    let mut fs = ledger.into_storage();
+    fs.clear_failure(SimStorageOperation::SyncDir);
+    let (recovered, report) = QuotaLedger::recover(fs, limits(10_000_000))
+        .expect("reopen accepts and syncs the visible terminal event");
+    assert_eq!(report.committed_reservations, vec![id]);
+    let mut crashed = recovered.into_storage();
+    crashed.crash();
+    let (_, post_crash_report) = QuotaLedger::recover(crashed, limits(10_000_000))
+        .expect("terminal event survived because recovery synced it");
+    assert_eq!(post_crash_report.committed_reservations, vec![id]);
+}
+
+#[test]
+fn at20_recovery_propagates_terminal_durability_sync_failure() {
+    let mut ledger = open_ledger(10_000_000);
+    ledger
+        .reserve(
+            ReservationId::from_u64(82),
+            scope(),
+            8,
+            two_object_charge(100, 200, RetentionMode::Authorized),
+        )
+        .expect("reservation admitted");
+    let mut fs = ledger.into_storage();
+    fs.inject_failure(SimStorageOperation::SyncDir, StorageFailure::Timeout);
+    assert_eq!(
+        QuotaLedger::recover(fs, limits(10_000_000)).err(),
+        Some(QuotaError::Storage(StorageFailure::Timeout))
+    );
 }

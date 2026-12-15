@@ -180,6 +180,8 @@ fn core_positive_store_sign_publish_sync_land_workflow_completes() {
     };
     let reservation = WorkReservation {
         id: input.id,
+        domain: input.domain,
+        account: input.account,
         kind: input.kind,
         lane: WorkLane::Ordinary,
         sequence: 2,
@@ -327,6 +329,8 @@ fn core_negative_reservation_or_signing_gate_failure_never_dispatches_work() {
     };
     let reservation = WorkReservation {
         id: input.id,
+        domain: input.domain,
+        account: input.account,
         kind: input.kind,
         lane: WorkLane::Ordinary,
         sequence: 0,

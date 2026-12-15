@@ -3,8 +3,8 @@ use pqvcs_server_core::bounded_proof_harness::{merkle_root_oracle, HarnessLimits
 use pqvcs_server_core::envelope_v2::NativeHash;
 use pqvcs_server_core::group_boundary::{crc32c, Descriptor, Hwm, StorageRole, Tuple};
 use pqvcs_server_core::group_install::{
-    GroupInstallError, GroupInstallInput, GroupInstallOutcome, GroupInstaller, GroupPaths,
-    JournalRootVerifier,
+    FrameErrorKind, GroupInstallError, GroupInstallInput, GroupInstallOutcome, GroupInstaller,
+    GroupPaths, JournalRootVerifier,
 };
 use pqvcs_server_core::log_bootstrap::{LogBootstrap, LogBootstrapPaths};
 use pqvcs_server_core::proof_preimage::NativeHasher;
@@ -406,7 +406,7 @@ fn at09_retry_rejects_different_crc_bytes_and_syncs_the_hwm_directory() {
     let mut installer = installer(bootstrap_fs());
     installer.storage_mut().inject_failure_after(
         pqvcs_server_sim::SimStorageOperation::SyncDir,
-        2,
+        3,
         pqvcs_server_core::StorageFailure::Corrupted,
     );
     assert!(matches!(
@@ -693,4 +693,118 @@ fn at10_missing_post_hwm_journal_bytes_are_failstop_not_repair() {
         .expect_err("missing committed bytes must fail closed");
     assert_eq!(error, GroupInstallError::CommittedJournalTruncated);
     assert!(error.is_fail_stop());
+}
+
+#[test]
+fn at09_additional_checkpoint_root_is_verified_on_install_and_exact_retry() {
+    let payloads: [&[u8]; 2] = [b"genesis payload", b"first land payload"];
+    let (input, _) = group_input(&payloads);
+    let first = payloads[0];
+    let checkpoint = Tuple {
+        count: 1,
+        end: 16 + frame(first).len() as u64,
+        root: root_of(&[first]),
+    };
+    let valid = input.clone().with_additional_checkpoint(checkpoint.clone());
+    let mut bad_checkpoint = checkpoint;
+    bad_checkpoint.root[0] ^= 1;
+    let invalid = input.with_additional_checkpoint(bad_checkpoint);
+    let mut installer = installer(bootstrap_fs());
+
+    let err = installer
+        .install(&invalid)
+        .expect_err("bad checkpoint root");
+    assert!(matches!(
+        err,
+        GroupInstallError::Frame(error) if error.kind == FrameErrorKind::RootMismatch
+    ));
+
+    let outcome = installer
+        .install(&valid)
+        .expect("valid checkpoint installs");
+    assert!(matches!(outcome, GroupInstallOutcome::Installed(_)));
+    assert_eq!(
+        installer.install(&valid).expect("exact retry revalidates"),
+        GroupInstallOutcome::AlreadyInstalled
+    );
+    let err = installer
+        .exact_group_is_installed(&invalid)
+        .expect_err("exact retry also checks the signed checkpoint");
+    assert!(matches!(
+        err,
+        GroupInstallError::InvalidCommittedJournal(error)
+            if error.kind == FrameErrorKind::RootMismatch
+    ));
+}
+
+#[test]
+fn at09_committed_interior_group_exact_retry_survives_later_hwm_advance() {
+    let (mut installer, first) = install_one(bootstrap_fs());
+    let second = continuing_input(first.descriptor().new.clone(), &[b"second land payload"]);
+    assert!(matches!(
+        installer.install(&second).expect("second install"),
+        GroupInstallOutcome::Installed(_)
+    ));
+
+    assert_eq!(
+        installer.install(&first).expect("interior exact retry"),
+        GroupInstallOutcome::AlreadyInstalled
+    );
+    assert_eq!(hwm_tuple(installer.storage()), second.descriptor().new);
+}
+
+#[test]
+fn at09_install_binding_is_durable_and_exact_retry_cannot_change_or_omit_it() {
+    let fs = bootstrap_fs();
+    let (input, _) = group_input(&[b"bound payload"]);
+    let input = input.with_install_binding(b"sealed-install-accounting".to_vec());
+    let mut installer = installer(fs);
+    assert!(matches!(
+        installer.install(&input).expect("first install"),
+        GroupInstallOutcome::Installed(_)
+    ));
+
+    let changed = input
+        .clone()
+        .with_install_binding(b"other-accounting".to_vec());
+    assert_eq!(
+        installer.install(&changed).expect_err("changed binding"),
+        GroupInstallError::InstallBindingMismatch
+    );
+
+    let omitted = GroupInstallInput::new(
+        input.descriptor().clone(),
+        input.frame_bytes().to_vec(),
+        input.lease_deny_generation(),
+    );
+    assert_eq!(
+        installer.install(&omitted).expect_err("omitted binding"),
+        GroupInstallError::InstallBindingMismatch
+    );
+    assert_eq!(
+        installer.install(&input).expect("exact retry"),
+        GroupInstallOutcome::AlreadyInstalled
+    );
+
+    let descriptor_path = paths()
+        .descriptor_path(input.descriptor())
+        .expect("descriptor path");
+    let descriptor_segments: Vec<Vec<u8>> =
+        descriptor_path.segments().map(<[u8]>::to_vec).collect();
+    let binding_path = installer
+        .storage()
+        .volatile_snapshot()
+        .keys()
+        .find(|path| path.segments().any(|segment| segment == b"install-binding"))
+        .expect("durable install binding path")
+        .clone();
+    let binding_segments: Vec<Vec<u8>> = binding_path.segments().map(<[u8]>::to_vec).collect();
+    assert!(
+        !binding_segments
+            .iter()
+            .zip(&descriptor_segments)
+            .all(|(binding, descriptor)| binding == descriptor)
+            || binding_segments.len() <= descriptor_segments.len(),
+        "binding path must not be a child of the descriptor file"
+    );
 }

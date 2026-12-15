@@ -46,6 +46,15 @@ fn malformed(field: &'static str) -> PrepareError {
     PrepareError::MalformedInput(field)
 }
 
+fn native_hash_bytes(native: NativeHash, bytes: &[u8]) -> Vec<u8> {
+    match native {
+        NativeHash::Sha384 => aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA384, bytes),
+        NativeHash::Sha512 => aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA512, bytes),
+    }
+    .as_ref()
+    .to_vec()
+}
+
 /// Byte and count bounds enforced before storage is dispatched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PrepareLimits {
@@ -460,6 +469,7 @@ impl ConditionalCasInputs {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedCandidate {
     candidate: CasReference,
+    candidate_native_digest: Vec<u8>,
     conditional: ConditionalCasInputs,
 }
 
@@ -467,6 +477,11 @@ impl PreparedCandidate {
     /// Verified immutable candidate object reference.
     pub const fn candidate(&self) -> &CasReference {
         &self.candidate
+    }
+
+    /// Native journal hash of the exact canonical candidate bytes.
+    pub fn candidate_native_digest(&self) -> &[u8] {
+        &self.candidate_native_digest
     }
 
     /// Complete conditional install inputs.
@@ -533,6 +548,7 @@ impl<S: StorageFs, H: ObjectHasher> PrepareScheduler<S, H> {
     pub fn prepare(&mut self, input: &PrepareInput) -> Result<PreparedCandidate, PrepareError> {
         validate_prepare_input(input, self.limits)?;
         let candidate = self.cas.put(&input.candidate_bytes, input.nonce)?;
+        let candidate_native_digest = native_hash_bytes(input.native, &input.candidate_bytes);
         let conditional = ConditionalCasInputs {
             expected_head: input.prestate.head.clone(),
             old_hwm: input.prestate.hwm.clone(),
@@ -553,6 +569,7 @@ impl<S: StorageFs, H: ObjectHasher> PrepareScheduler<S, H> {
         };
         Ok(PreparedCandidate {
             candidate,
+            candidate_native_digest,
             conditional,
         })
     }
@@ -637,6 +654,11 @@ fn validate_usage_evidence(input: &PrepareInput) -> Result<(), PrepareError> {
     }
     if usage.domain != input.scope.domain() || usage.account != input.scope.account() {
         return Err(PrepareError::UsageEvidenceMismatch("scope"));
+    }
+    if input.usage_reservation.domain != input.scope.domain()
+        || input.usage_reservation.account != input.scope.account()
+    {
+        return Err(PrepareError::UsageEvidenceMismatch("durableScope"));
     }
     if input.usage_reservation.direct != usage.direct
         || input.usage_reservation.headroom != usage.headroom

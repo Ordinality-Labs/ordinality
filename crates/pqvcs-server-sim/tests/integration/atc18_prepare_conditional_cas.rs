@@ -85,6 +85,15 @@ fn usage_evidence_substitutions_refuse_before_storage() {
     );
     assert!(zero_counts(scope_scheduler.cas().storage()));
 
+    let mut wrong_durable_scope = input(&fixture, b"candidate", 212);
+    wrong_durable_scope.usage_reservation.domain = [0xee; 16];
+    let mut durable_scheduler = scheduler();
+    assert_eq!(
+        durable_scheduler.prepare(&wrong_durable_scope),
+        Err(PrepareError::UsageEvidenceMismatch("durableScope"))
+    );
+    assert!(zero_counts(durable_scheduler.cas().storage()));
+
     let mut wrong_charge = input(&fixture, b"candidate", 205);
     wrong_charge.usage_reservation.direct = direct_charge();
     wrong_charge.usage_reservation.direct.event_bytes = 91;

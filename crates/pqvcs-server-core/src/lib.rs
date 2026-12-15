@@ -158,6 +158,7 @@ pub mod run_terminal;
 pub mod scan_evidence;
 pub mod scan_input;
 pub mod scheduler;
+pub mod sealed_install;
 pub mod seams;
 pub mod sign;
 pub mod signed_rule_loader;
@@ -477,6 +478,11 @@ pub use run_terminal::{
 pub use scheduler::{
     ScheduledTask, ScheduledTaskId, ScheduledTaskKind, Scheduler, SchedulerLimits, SchedulerSeed,
     SeededScheduler, DEFAULT_MAX_PENDING_TASKS,
+};
+pub use sealed_install::{
+    install_fenced_sealed, GroupInstallLane, LandSealInput, QuotaCommitLane, SealedInstallError,
+    SealedInstallInput, SealedInstallKind, SealedInstallLanes, SealedInstallReport, StopFenceLane,
+    UsageCommitLane,
 };
 pub use seams::{
     ensure_adapter_profile, AdapterKind, AdapterPolicyError, AdapterProfile, Clock, ClockError,

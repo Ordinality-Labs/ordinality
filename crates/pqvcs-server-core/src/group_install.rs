@@ -35,6 +35,7 @@ pub const MAX_GROUP_FRAMES: u64 = 1024;
 pub const MAX_GROUP_FRAME_BYTES: usize = 67_108_864;
 const HWM_PROBE_BYTES: usize = 129;
 const TAIL_READ_CHUNK_BYTES: usize = 8192;
+const NO_INSTALL_BINDING: &[u8] = b"pqvcs/group-install/no-binding/v1\0";
 
 fn wire_error(kind: WireErrorKind, offset: usize, field: &'static str) -> WireError {
     WireError {
@@ -161,6 +162,10 @@ pub enum GroupInstallError {
     DescriptorMismatch,
     /// Bytes exist after the new committed end during exact retry validation.
     TrailingAfterNewMark,
+    /// The durable install-binding object named by the descriptor is absent.
+    MissingInstallBinding,
+    /// The durable install-binding object differs from the exact input binding.
+    InstallBindingMismatch,
     /// The installed HWM is neither the descriptor's old nor new mark.
     MixedGeneration {
         /// Old mark expected by the descriptor.
@@ -190,6 +195,8 @@ impl GroupInstallError {
             Self::InvalidDescriptor(_) => "ERR_GROUP_DESCRIPTOR_INVALID",
             Self::DescriptorMismatch => "ERR_GROUP_DESCRIPTOR_MISMATCH",
             Self::TrailingAfterNewMark => "ERR_GROUP_TRAILING_AFTER_NEW_MARK",
+            Self::MissingInstallBinding => "ERR_GROUP_INSTALL_BINDING_MISSING",
+            Self::InstallBindingMismatch => "ERR_GROUP_INSTALL_BINDING_MISMATCH",
             Self::MixedGeneration { .. } => "ERR_GROUP_MIXED_GENERATION",
         }
     }
@@ -207,6 +214,8 @@ impl GroupInstallError {
                 | Self::InvalidDescriptor(_)
                 | Self::DescriptorMismatch
                 | Self::TrailingAfterNewMark
+                | Self::MissingInstallBinding
+                | Self::InstallBindingMismatch
                 | Self::MixedGeneration { .. }
         )
     }
@@ -237,6 +246,8 @@ impl fmt::Display for GroupInstallError {
             Self::TrailingAfterNewMark => {
                 f.write_str("bytes exist after the newly validated committed end")
             }
+            Self::MissingInstallBinding => f.write_str("install binding is missing"),
+            Self::InstallBindingMismatch => f.write_str("install binding bytes differ"),
             Self::MixedGeneration { actual, .. } => write!(
                 f,
                 "installed HWM count/end {}/{} matches neither descriptor mark",
@@ -337,6 +348,19 @@ impl GroupPaths {
         join_path(&self.descriptor_directory, &boundary_key(tuple))
     }
 
+    fn install_binding_path(
+        &self,
+        descriptor: &Descriptor,
+    ) -> Result<StoragePath, GroupInstallError> {
+        let mut key = descriptor_key(descriptor);
+        let root = key
+            .pop()
+            .ok_or(GroupInstallError::InvalidInput("paths.installBinding"))?;
+        key.push(b"install-binding".to_vec());
+        key.push(root);
+        join_path(&self.descriptor_directory, &key)
+    }
+
     fn quarantine_tail_path(
         &self,
         descriptor: &Descriptor,
@@ -356,6 +380,8 @@ pub struct GroupInstallInput {
     descriptor: Descriptor,
     frame_bytes: Vec<u8>,
     lease_deny_generation: u64,
+    additional_checkpoints: Vec<Tuple>,
+    install_binding: Option<Vec<u8>>,
 }
 
 impl GroupInstallInput {
@@ -370,6 +396,8 @@ impl GroupInstallInput {
             descriptor,
             frame_bytes,
             lease_deny_generation,
+            additional_checkpoints: Vec::new(),
+            install_binding: None,
         }
     }
 
@@ -384,6 +412,37 @@ impl GroupInstallInput {
     /// Deny generation held under the caller's exclusive lease.
     pub const fn lease_deny_generation(&self) -> u64 {
         self.lease_deny_generation
+    }
+
+    /// Returns input with one additional caller-authenticated journal checkpoint.
+    ///
+    /// Checkpoints are validated against the same journal bytes on first install
+    /// and exact retry. They are intermediate positions inside the group
+    /// transition; the descriptor's old and new tuples are always checked.
+    pub fn with_additional_checkpoint(mut self, checkpoint: Tuple) -> Self {
+        self.additional_checkpoints.push(checkpoint);
+        self
+    }
+
+    /// Additional caller-authenticated checkpoints inside this transition.
+    pub fn additional_checkpoints(&self) -> &[Tuple] {
+        &self.additional_checkpoints
+    }
+
+    /// Returns input with opaque durable install-binding evidence.
+    ///
+    /// The installer stores these bytes beside the immutable descriptor before
+    /// the group can commit, then requires the identical bytes whenever that
+    /// committed group is revalidated. The group primitive treats the bytes as
+    /// opaque; the sealed-install owner owns their schema.
+    pub fn with_install_binding(mut self, binding: Vec<u8>) -> Self {
+        self.install_binding = Some(binding);
+        self
+    }
+
+    /// Opaque durable install-binding evidence, when present.
+    pub fn install_binding(&self) -> Option<&[u8]> {
+        self.install_binding.as_deref()
     }
 }
 
@@ -450,6 +509,32 @@ impl<S: GroupStorageFs, V: JournalRootVerifier> GroupInstaller<S, V> {
         self.storage
     }
 
+    /// Purely validates whether the exact complete sealed group is already
+    /// installed. This performs the same byte-for-byte retry validation as
+    /// [`Self::install`], but never publishes, quarantines or synchronizes
+    /// anything. Storage reads require `&mut self` in this sans-I/O adapter
+    /// even though the operation is logically read-only.
+    pub fn exact_group_is_installed(
+        &mut self,
+        input: &GroupInstallInput,
+    ) -> Result<bool, GroupInstallError> {
+        self.validate_input(input)?;
+        let current = self.read_valid_hwm()?;
+        let descriptor = input.descriptor();
+        if current.tuple == descriptor.new {
+            self.validate_installed_group(input, true)?;
+            let supplied = self.read_group_range(descriptor)?;
+            if supplied != input.frame_bytes() {
+                return Err(GroupInstallError::InvalidInput("frameBytes.retryMismatch"));
+            }
+            return Ok(true);
+        }
+        if tuple_covers(&current.tuple, &descriptor.new) {
+            return self.committed_group_is_installed(input);
+        }
+        Ok(false)
+    }
+
     /// Install or exactly retry the complete sealed group.
     pub fn install(
         &mut self,
@@ -460,7 +545,7 @@ impl<S: GroupStorageFs, V: JournalRootVerifier> GroupInstaller<S, V> {
         let descriptor = input.descriptor();
 
         if current.tuple == descriptor.new {
-            self.validate_installed_group(descriptor)?;
+            self.validate_installed_group(input, true)?;
             let supplied = self.read_group_range(descriptor)?;
             if supplied != input.frame_bytes() {
                 return Err(GroupInstallError::InvalidInput("frameBytes.retryMismatch"));
@@ -472,6 +557,13 @@ impl<S: GroupStorageFs, V: JournalRootVerifier> GroupInstaller<S, V> {
             return Ok(GroupInstallOutcome::AlreadyInstalled);
         }
         if current.tuple != descriptor.old {
+            if self.exact_group_is_installed(input)? {
+                let hwm_path = self.paths.hwm().clone();
+                self.storage
+                    .sync_dir(&hwm_path.parent())
+                    .map_err(GroupInstallError::Storage)?;
+                return Ok(GroupInstallOutcome::AlreadyInstalled);
+            }
             return Err(GroupInstallError::MixedGeneration {
                 old: descriptor.old.clone(),
                 new: descriptor.new.clone(),
@@ -487,6 +579,7 @@ impl<S: GroupStorageFs, V: JournalRootVerifier> GroupInstaller<S, V> {
             self.role,
             self.native_hash,
             descriptor,
+            input.additional_checkpoints(),
             &mut self.root_verifier,
         )
         .map_err(GroupInstallError::Frame)?;
@@ -505,6 +598,7 @@ impl<S: GroupStorageFs, V: JournalRootVerifier> GroupInstaller<S, V> {
             .encode(self.role, self.native_hash)
             .map_err(|_| GroupInstallError::InvalidInput("descriptor.encode"))?;
         let descriptor_path = self.paths.descriptor_path(descriptor)?;
+        self.install_binding(descriptor, input)?;
         let descriptor_created = self.install_descriptor(&descriptor_path, &descriptor_bytes)?;
 
         let journal_metadata = self
@@ -557,7 +651,7 @@ impl<S: GroupStorageFs, V: JournalRootVerifier> GroupInstaller<S, V> {
             .sync_dir(&hwm_path.parent())
             .map_err(GroupInstallError::Storage)?;
 
-        self.validate_installed_group(descriptor)?;
+        self.validate_installed_group(input, true)?;
         Ok(GroupInstallOutcome::Installed(GroupInstallReport {
             descriptor_created,
             tail_aborted,
@@ -606,6 +700,32 @@ impl<S: GroupStorageFs, V: JournalRootVerifier> GroupInstaller<S, V> {
         }
         if usize_to_u64(input.frame_bytes().len()) != byte_count {
             return Err(GroupInstallError::InvalidInput("frameBytes.length"));
+        }
+        let max_checkpoints = frame_count
+            .checked_add(1)
+            .ok_or(GroupInstallError::InvalidInput("checkpoints.count"))?;
+        if u64::try_from(input.additional_checkpoints().len())
+            .map_err(|_| GroupInstallError::InvalidInput("checkpoints.count"))?
+            > max_checkpoints
+        {
+            return Err(GroupInstallError::InvalidInput("checkpoints.count"));
+        }
+        for checkpoint in input.additional_checkpoints() {
+            if checkpoint.root.len() != self.native_hash.width() {
+                return Err(GroupInstallError::InvalidInput("checkpoint.rootWidth"));
+            }
+            if checkpoint.count < descriptor.old.count
+                || checkpoint.count > descriptor.new.count
+                || checkpoint.end < descriptor.old.end
+                || checkpoint.end > descriptor.new.end
+            {
+                return Err(GroupInstallError::InvalidInput("checkpoint.bounds"));
+            }
+        }
+        if let Some(binding) = input.install_binding() {
+            if binding.is_empty() || binding.len() > 512 {
+                return Err(GroupInstallError::InvalidInput("installBinding.length"));
+            }
         }
         if input.lease_deny_generation() != descriptor.deny_generation {
             return Err(GroupInstallError::LeaseMismatch {
@@ -776,10 +896,65 @@ impl<S: GroupStorageFs, V: JournalRootVerifier> GroupInstaller<S, V> {
         Ok(created)
     }
 
-    fn validate_installed_group(
+    fn install_binding(
         &mut self,
         descriptor: &Descriptor,
+        input: &GroupInstallInput,
     ) -> Result<(), GroupInstallError> {
+        let expected = input.install_binding().unwrap_or(NO_INSTALL_BINDING);
+        let path = self.paths.install_binding_path(descriptor)?;
+        match self.storage.create_exclusive(&path, expected) {
+            Ok(()) | Err(StorageFailure::AlreadyExists) => {}
+            Err(error) => return Err(GroupInstallError::Storage(error)),
+        }
+        self.validate_install_binding(descriptor, expected)?;
+        self.storage
+            .sync_dir(&path.parent())
+            .map_err(GroupInstallError::Storage)?;
+        Ok(())
+    }
+
+    fn validate_install_binding(
+        &mut self,
+        descriptor: &Descriptor,
+        expected: &[u8],
+    ) -> Result<(), GroupInstallError> {
+        let path = self.paths.install_binding_path(descriptor)?;
+        let actual = match read_exact_len(&mut self.storage, &path, expected.len()) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => return Err(GroupInstallError::InstallBindingMismatch),
+            Err(StorageFailure::NotFound) => return Err(GroupInstallError::MissingInstallBinding),
+            Err(error) => return Err(GroupInstallError::Storage(error)),
+        };
+        if actual != expected || self.probe_byte(&path, usize_to_u64(expected.len()))? {
+            return Err(GroupInstallError::InstallBindingMismatch);
+        }
+        Ok(())
+    }
+
+    fn committed_group_is_installed(
+        &mut self,
+        input: &GroupInstallInput,
+    ) -> Result<bool, GroupInstallError> {
+        let descriptor = input.descriptor();
+        match self.validate_installed_group(input, false) {
+            Ok(()) => {}
+            Err(GroupInstallError::MissingDescriptor) => return Ok(false),
+            Err(error) => return Err(error),
+        }
+        let supplied = self.read_group_range(descriptor)?;
+        if supplied != input.frame_bytes() {
+            return Err(GroupInstallError::InvalidInput("frameBytes.retryMismatch"));
+        }
+        Ok(true)
+    }
+
+    fn validate_installed_group(
+        &mut self,
+        input: &GroupInstallInput,
+        require_tip: bool,
+    ) -> Result<(), GroupInstallError> {
+        let descriptor = input.descriptor();
         let descriptor_path = self.paths.descriptor_path(descriptor)?;
         let expected_descriptor = descriptor
             .encode(self.role, self.native_hash)
@@ -829,11 +1004,14 @@ impl<S: GroupStorageFs, V: JournalRootVerifier> GroupInstaller<S, V> {
             self.role,
             self.native_hash,
             descriptor,
+            input.additional_checkpoints(),
             &mut self.root_verifier,
         )
         .map_err(GroupInstallError::InvalidCommittedJournal)?;
+        let binding = input.install_binding().unwrap_or(NO_INSTALL_BINDING);
+        self.validate_install_binding(descriptor, binding)?;
         let journal_path = self.paths.journal().clone();
-        if self.probe_byte(&journal_path, descriptor.new.end)? {
+        if require_tip && self.probe_byte(&journal_path, descriptor.new.end)? {
             return Err(GroupInstallError::TrailingAfterNewMark);
         }
         Ok(())
@@ -867,6 +1045,10 @@ impl<S: GroupStorageFs, V: JournalRootVerifier> GroupInstaller<S, V> {
     }
 }
 
+fn tuple_covers(current: &Tuple, mark: &Tuple) -> bool {
+    current != mark && current.count >= mark.count && current.end >= mark.end
+}
+
 fn publication_error(error: StorageFailure) -> GroupInstallError {
     match error {
         StorageFailure::AlreadyExists
@@ -891,14 +1073,18 @@ fn scan_group_image<V: JournalRootVerifier>(
     role: StorageRole,
     native_hash: NativeHash,
     descriptor: &Descriptor,
+    additional_checkpoints: &[Tuple],
     verifier: &mut V,
 ) -> Result<(), FrameError> {
+    let mut checkpoints = Vec::with_capacity(additional_checkpoints.len().saturating_add(1));
+    checkpoints.push(descriptor.old.clone());
+    checkpoints.extend_from_slice(additional_checkpoints);
     scan_image(
         bytes,
         role,
         native_hash,
         &descriptor.new,
-        std::slice::from_ref(&descriptor.old),
+        &checkpoints,
         verifier,
     )
 }
