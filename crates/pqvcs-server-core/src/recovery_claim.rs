@@ -134,6 +134,9 @@ pub struct LineageInfo {
     pub expired: bool,
     /// Whether the lineage was removed by an earlier lifecycle transaction.
     pub removed: bool,
+    /// Whether the lineage completed independent activation. Pending additions
+    /// may be revoked by recovery, but must never be restored into authority.
+    pub activated: bool,
 }
 
 /// A borrowed view of the installed recovery state.
@@ -152,6 +155,8 @@ pub struct InstalledState<'a> {
     pub stop_edges: &'a BTreeMap<ClaimEdge, u64>,
     /// Every lineage identifier ever allocated.
     pub used_lineages: &'a BTreeSet<[u8; 16]>,
+    /// Every Key_ID ever installed, including retired credentials.
+    pub used_keys: &'a BTreeSet<[u8; 48]>,
 }
 
 /// The atomic effect of an accepted recovery transaction.
@@ -189,6 +194,8 @@ pub enum ClaimError {
     StaleStopGeneration,
     /// A restore row names an expired lineage.
     RestoreExpired,
+    /// A restore row names a lineage that never completed independent approval.
+    RestorePending,
     /// The replacement lineage has already been allocated.
     ReplacementLineageUsed,
     /// The replacement lineage belongs to an old removed lineage.
@@ -222,6 +229,7 @@ impl ClaimError {
             Self::StaleKey => "ERR_RECOVERY_CLAIM_STALE_KEY",
             Self::StaleStopGeneration => "ERR_RECOVERY_CLAIM_STALE_STOP_GENERATION",
             Self::RestoreExpired => "ERR_RECOVERY_CLAIM_RESTORE_EXPIRED",
+            Self::RestorePending => "ERR_RECOVERY_CLAIM_RESTORE_PENDING",
             Self::ReplacementLineageUsed => "ERR_RECOVERY_CLAIM_REPLACEMENT_LINEAGE_USED",
             Self::ReplacementOnRemovedLineage => {
                 "ERR_RECOVERY_CLAIM_REPLACEMENT_ON_REMOVED_LINEAGE"
@@ -290,8 +298,13 @@ pub fn plan_redeem(
         if info.stop_gen != row.expected_stop_gen {
             return Err(ClaimError::StaleStopGeneration);
         }
-        if row.disposition == 2 && info.expired {
-            return Err(ClaimError::RestoreExpired);
+        if row.disposition == 2 {
+            if !info.activated {
+                return Err(ClaimError::RestorePending);
+            }
+            if info.expired {
+                return Err(ClaimError::RestoreExpired);
+            }
         }
         if row.disposition == 1 {
             revoked_lineages.push(row.lineage);

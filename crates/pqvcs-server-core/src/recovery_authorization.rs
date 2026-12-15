@@ -186,6 +186,8 @@ pub struct RecoveryPrestate<'a> {
     /// Personal offline credential. Required in personal mode and absent in
     /// managed mode.
     pub personal_credential: Option<&'a RecoveryCredential>,
+    /// Current notice key pinned at this pre-state, when configured.
+    pub notice_key: Option<&'a [u8]>,
     /// Managed threshold. It must be at least two in managed mode.
     pub managed_threshold: u64,
     /// Exact prior managed-admin roster.
@@ -238,6 +240,74 @@ pub struct RecoveryAuthorization {
     pub replacement_key: Option<[u8; 48]>,
     /// Next notice key that proved possession, when present.
     pub next_notice_key: Option<[u8; 48]>,
+    bound_subject: Vec<u8>,
+    bound_owner: [u8; 16],
+    bound_scope: RecoveryScope,
+    acceptance: crate::hard_authorization::AcceptanceWindow,
+    bound_prestate: crate::identity_replay::ReplayedRecoveryState,
+}
+
+impl RecoveryAuthorization {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn matches_replay(
+        &self,
+        subject: &[u8],
+        owner: &[u8; 16],
+        domain: [u8; 16],
+        journal: [u8; 16],
+        identity_log: [u8; 16],
+        epoch: u64,
+        parent: &[u8],
+        prior_policy: &[u8],
+        at_ms: u64,
+        prestate: &crate::identity_replay::ReplayedRecoveryState,
+    ) -> bool {
+        self.bound_subject == subject
+            && self.bound_owner == *owner
+            && self.bound_scope.domain == domain
+            && self.bound_scope.journal == journal
+            && self.bound_scope.identity_log == identity_log
+            && self.bound_scope.policy_epoch == epoch
+            && self.bound_scope.parent == parent
+            && self.bound_scope.prior_policy == prior_policy
+            && self.acceptance.lower_ms <= at_ms
+            && at_ms <= self.acceptance.upper_ms
+            && self.bound_prestate == *prestate
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_replay_witness(
+        subject: &[u8],
+        owner: [u8; 16],
+        scope: RecoveryScope,
+        prestate: crate::identity_replay::ReplayedRecoveryState,
+    ) -> Self {
+        Self {
+            mode: RecoveryMode::Personal,
+            consumed_counter: prestate.counter,
+            next_counter: prestate.counter.saturating_add(1),
+            redemption_plan: crate::recovery_claim::RedeemPlan {
+                new_counter: prestate.counter.saturating_add(1),
+                revoked_lineages: Vec::new(),
+                restored_lineages: Vec::new(),
+                edges_to_delete: Vec::new(),
+                replacement_to_install: None,
+            },
+            consumed_credential: None,
+            next_credential: None,
+            counted_admins: Vec::new(),
+            replacement_key: None,
+            next_notice_key: None,
+            bound_subject: subject.to_vec(),
+            bound_owner: owner,
+            bound_scope: scope,
+            acceptance: crate::hard_authorization::AcceptanceWindow {
+                lower_ms: 0,
+                upper_ms: u64::MAX,
+            },
+            bound_prestate: prestate,
+        }
+    }
 }
 
 /// Why recovery authorization refused.
@@ -771,6 +841,17 @@ fn validate_replacement_and_notice<K: KeyIdDerivation + ?Sized>(
     })?;
     let replacement_key = if let Some(replacement) = suffix.replacement.as_ref() {
         let key = key_id(&replacement.typed_pk, keys, 0)?;
+        if input.prestate.installed.used_keys.contains(&key) {
+            return error(
+                RecoveryAuthorizationErrorKind::NonFreshRecoveryCredential,
+                0,
+            );
+        }
+        if replacement.not_before_ms > input.acceptance.lower_ms
+            || input.acceptance.upper_ms >= replacement.not_after_ms
+        {
+            return error(RecoveryAuthorizationErrorKind::KeyNotValid, 0);
+        }
         if !has_signature(input.signatures, Role::SubjectPop, key) {
             return error(RecoveryAuthorizationErrorKind::MissingReplacementPop, 0);
         }
@@ -847,6 +928,22 @@ pub fn authorize_recovery<K: KeyIdDerivation + ?Sized>(
         counted_admins,
         replacement_key,
         next_notice_key,
+        bound_subject: input.subject_payload.to_vec(),
+        bound_owner: input.prestate.credential_owner,
+        bound_scope: input.prestate.scope.clone(),
+        acceptance: input.acceptance,
+        bound_prestate: crate::identity_replay::ReplayedRecoveryState {
+            counter: input.prestate.installed.counter,
+            lineages: input.prestate.installed.lineages.clone(),
+            stop_edges: input.prestate.installed.stop_edges.clone(),
+            used_lineages: input.prestate.installed.used_lineages.clone(),
+            used_keys: input.prestate.installed.used_keys.clone(),
+            personal_credential: input
+                .prestate
+                .personal_credential
+                .map(|credential| credential.typed_pk.clone()),
+            notice_key: input.prestate.notice_key.map(ToOwned::to_owned),
+        },
     })
 }
 

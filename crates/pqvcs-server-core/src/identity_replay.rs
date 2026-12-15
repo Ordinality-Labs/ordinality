@@ -11,7 +11,7 @@
 //! kind/offset and a logical journal or publication position; it is a wrapper,
 //! not a parallel error enum.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::approval_v2::{self, ApprovalCarrier, ApprovalPin, ApprovalV2, Decision};
@@ -22,11 +22,12 @@ use crate::error::{DomainError, StorageFailure};
 use crate::id::AuthorityDomainId;
 use crate::identity_v2::{self, IdentityKind, IdentityPin, IdentityV2, Phase};
 use crate::lineage_stop::{
-    InstalledStop, LineageStatus as KeyStatus, LineageStops, StopLineage, StopRequest,
+    InstalledStop, LineageStatus as KeyStatus, LineageStops, StopEdgeId, StopLineage, StopRequest,
 };
 use crate::rec_codec::{RecordError, RecordErrorKind};
+use crate::recovery_claim::{self, ClaimEdge, ClaimError, LineageInfo};
 use crate::rootdigest_v2::{self, RootPurpose};
-use crate::wire::{WireError, WireErrorKind};
+use crate::wire::{Reader, WireError, WireErrorKind};
 
 /// Purpose bit for repository landing.
 pub const PURPOSE_LAND: u64 = 1;
@@ -132,6 +133,8 @@ pub struct IdentityDelta<'a> {
     pub subject: Option<&'a [u8]>,
     /// Pin required when `subject` is an approval.
     pub approval_pin: Option<ApprovalPin<'a>>,
+    /// Result of recovery authorization over this exact subject and pre-state.
+    pub recovery_authorization: Option<&'a crate::recovery_authorization::RecoveryAuthorization>,
 }
 
 /// Evidence needed to authorize one non-generated accepted repo action.
@@ -185,10 +188,15 @@ struct StopRequestRecord {
 struct IdentityState {
     lineages: BTreeMap<[u8; 16], Lineage>,
     by_key: BTreeMap<[u8; 48], [u8; 16]>,
+    used_keys: BTreeSet<[u8; 48]>,
     approvals: Vec<ApprovalV2>,
     pending: BTreeMap<[u8; 16], (IdentityKind, Vec<u8>, [u8; 16])>,
     stops: LineageStops,
     stop_requests: BTreeMap<Vec<u8>, StopRequestRecord>,
+    retired_stop_requests: BTreeSet<Vec<u8>>,
+    recovery_counters: BTreeMap<[u8; 16], u64>,
+    recovery_credentials: BTreeMap<[u8; 16], Vec<u8>>,
+    notice_keys: BTreeMap<[u8; 16], Vec<u8>>,
 }
 
 impl IdentityState {
@@ -200,6 +208,7 @@ impl IdentityState {
         if let Some(old) = self.lineages.get(&id) {
             self.by_key.remove(&old.key);
         }
+        self.used_keys.insert(lineage.key);
         self.by_key.insert(lineage.key, id);
         self.lineages.insert(id, lineage);
     }
@@ -239,6 +248,47 @@ impl IdentityState {
             return fail(RecordErrorKind::ScopeMismatch, position);
         }
         Ok(())
+    }
+}
+
+fn project_recovery_state(
+    state: &IdentityState,
+    owner: &[u8; 16],
+    at_ms: u64,
+) -> ReplayedRecoveryState {
+    let mut lineages = BTreeMap::new();
+    for (id, lineage) in &state.lineages {
+        if lineage.account == *owner {
+            lineages.insert(
+                *id,
+                LineageInfo {
+                    current_key: lineage.key,
+                    stop_gen: lineage.stop_generation,
+                    expired: lineage.status == KeyStatus::Expired || at_ms >= lineage.not_after_ms,
+                    removed: lineage.status == KeyStatus::Revoked,
+                    activated: lineage.status != KeyStatus::Pending,
+                },
+            );
+        }
+    }
+    let mut stop_edges = BTreeMap::new();
+    for edge in state.stops.account_edges(owner) {
+        stop_edges.insert(
+            ClaimEdge {
+                issuer: edge.edge.issuer,
+                target: edge.edge.target,
+            },
+            edge.generation,
+        );
+    }
+    ReplayedRecoveryState {
+        counter: state.recovery_counters.get(owner).copied().unwrap_or(0),
+        lineages,
+        stop_edges,
+        used_lineages: state.lineages.keys().copied().collect(),
+        used_keys: state.used_keys.clone(),
+        personal_credential: state.recovery_credentials.get(owner).cloned(),
+        notice_key: state.notice_keys.get(owner).cloned(),
     }
 }
 
@@ -582,7 +632,14 @@ fn apply_stop_disposition(
         .stop_requests
         .get(payload_id)
         .cloned()
-        .ok_or_else(|| ReplayFailure::new(RecordErrorKind::Incomplete, 0, position))?;
+        .ok_or_else(|| {
+            let kind = if state.retired_stop_requests.contains(payload_id) {
+                RecordErrorKind::InvalidValue
+            } else {
+                RecordErrorKind::Incomplete
+            };
+            ReplayFailure::new(kind, 0, position)
+        })?;
     if disposition.account != record.account
         || disposition.lineage != record.target
         || disposition.expected != record.generation
@@ -609,11 +666,222 @@ fn consume_restored_stop(state: &mut IdentityState, tx: &IdentityV2) {
     }
 }
 
+fn recovery_claim_failure(error: ClaimError, position: u64) -> ReplayFailure {
+    let kind = match error {
+        ClaimError::CounterMismatch { .. } | ClaimError::CounterOverflow => {
+            RecordErrorKind::MonotonicityViolation
+        }
+        ClaimError::UnknownLineage
+        | ClaimError::StaleKey
+        | ClaimError::StaleStopGeneration
+        | ClaimError::RestoreExpired
+        | ClaimError::RestorePending
+        | ClaimError::ReplacementLineageUsed
+        | ClaimError::ReplacementOnRemovedLineage
+        | ClaimError::ClearStale { .. }
+        | ClaimError::ClearUnknownEdge
+        | ClaimError::ClearIncomplete { .. }
+        | ClaimError::ClearForeign { .. } => RecordErrorKind::InvalidValue,
+    };
+    ReplayFailure::new(kind, 0, position)
+}
+
+fn replacement_typed(bytes: &[u8], position: u64) -> Result<(Vec<u8>, Vec<u8>), ReplayFailure> {
+    let invalid = || ReplayFailure::new(RecordErrorKind::InvalidValue, 0, position);
+    let mut reader = Reader::new(bytes);
+    let algorithm = reader.b("replacement.typedPK.alg").map_err(|_| invalid())?;
+    let public = reader
+        .b("replacement.typedPK.public")
+        .map_err(|_| invalid())?;
+    if algorithm.is_empty() || public.is_empty() {
+        return Err(invalid());
+    }
+    let typed = (algorithm.to_vec(), public.to_vec());
+    reader.finish().map_err(|_| invalid())?;
+    Ok(typed)
+}
+
+fn cancel_recovery_requests(
+    state: &mut IdentityState,
+    affected: &BTreeSet<[u8; 16]>,
+    affected_keys: &BTreeSet<[u8; 48]>,
+) {
+    let stale_subjects: Vec<[u8; 16]> = state
+        .pending
+        .iter()
+        .filter_map(|(subject, (_, _, proposer))| {
+            (affected.contains(subject) || affected.contains(proposer)).then_some(*subject)
+        })
+        .collect();
+    let mut canceled_requests = BTreeSet::new();
+    for subject in stale_subjects {
+        if let Some((_, request, _)) = state.pending.remove(&subject) {
+            canceled_requests.insert(request);
+        }
+    }
+    state.approvals.retain(|approval| {
+        !affected_keys.contains(&approval.approver)
+            && !canceled_requests.contains(&approval.proposal.1)
+    });
+}
+
+/// Applies a kind-8 recovery transition after validating its complete effect.
+///
+/// Validation deliberately finishes before the first mutation: the replayed
+/// counter, rows, replacement freshness, exact stop-edge clears and generation
+/// increments are all decided up front. Only then are revocations/restorations,
+/// the replacement, edge burns, stale-request cancellation, counter consumption
+/// and freeze recomputation installed as one logical transition.
+fn apply_recovery<K: KeyIdDerivation + ?Sized>(
+    state: &mut IdentityState,
+    tx: &IdentityV2,
+    keys: &K,
+    at_ms: u64,
+    position: u64,
+) -> Result<(), ReplayFailure> {
+    let suffix = tx
+        .recovery
+        .as_ref()
+        .ok_or_else(|| ReplayFailure::new(RecordErrorKind::InvalidValue, 0, position))?;
+    let owner = suffix.credential_owner;
+    if owner != tx.account {
+        return fail(RecordErrorKind::ScopeMismatch, position);
+    }
+    for row in &suffix.rows {
+        if let Some(lineage) = state.lineages.get(&row.lineage) {
+            if lineage.account != owner {
+                return fail(RecordErrorKind::ScopeMismatch, position);
+            }
+        }
+    }
+
+    let projection = project_recovery_state(state, &owner, at_ms);
+    let plan = recovery_claim::plan_redeem(&projection.as_installed(), suffix)
+        .map_err(|error| recovery_claim_failure(error, position))?;
+
+    let mut next_generations = BTreeMap::new();
+    for row in &suffix.rows {
+        let lineage = state
+            .lineages
+            .get(&row.lineage)
+            .ok_or_else(|| ReplayFailure::new(RecordErrorKind::InvalidValue, 0, position))?;
+        next_generations.insert(row.lineage, next_generation(lineage.generation, position)?);
+    }
+
+    let replacement = if let Some(replacement) = suffix.replacement.as_ref() {
+        let typed = replacement_typed(&replacement.typed_pk, position)?;
+        let key = key_id(keys, &typed, position)?;
+        if state.used_keys.contains(&key)
+            || replacement.not_before_ms > at_ms
+            || at_ms >= replacement.not_after_ms
+        {
+            return fail(RecordErrorKind::InvalidValue, position);
+        }
+        Some((replacement.clone(), key))
+    } else {
+        None
+    };
+
+    let mut edges_to_clear = Vec::new();
+    for edge in &plan.edges_to_delete {
+        let generation = projection
+            .stop_edges
+            .get(edge)
+            .copied()
+            .ok_or_else(|| ReplayFailure::new(RecordErrorKind::InvalidValue, 0, position))?;
+        edges_to_clear.push((*edge, generation));
+    }
+
+    let mut affected = BTreeSet::new();
+    affected.extend(plan.revoked_lineages.iter().copied());
+    affected.extend(plan.restored_lineages.iter().copied());
+    let affected_keys: BTreeSet<[u8; 48]> = affected
+        .iter()
+        .filter_map(|id| state.lineages.get(id).map(|lineage| lineage.key))
+        .collect();
+    let stale_stop_requests: Vec<Vec<u8>> = state
+        .stop_requests
+        .iter()
+        .filter_map(|(subject, request)| {
+            (affected.contains(&request.issuer) || affected.contains(&request.target))
+                .then_some(subject.clone())
+        })
+        .collect();
+
+    state.recovery_counters.insert(owner, plan.new_counter);
+    for (edge, generation) in edges_to_clear {
+        let _ = state.stops.remove_for_recovery(
+            &StopEdgeId {
+                issuer: edge.issuer,
+                target: edge.target,
+            },
+            generation,
+        );
+    }
+    for id in &plan.revoked_lineages {
+        if let (Some(lineage), Some(generation)) = (
+            state.lineages.get_mut(id),
+            next_generations.get(id).copied(),
+        ) {
+            lineage.status = KeyStatus::Revoked;
+            lineage.generation = generation;
+            lineage.stop_generation = 0;
+        }
+    }
+    for id in &plan.restored_lineages {
+        if let (Some(lineage), Some(generation)) = (
+            state.lineages.get_mut(id),
+            next_generations.get(id).copied(),
+        ) {
+            lineage.status = KeyStatus::Active;
+            lineage.generation = generation;
+            lineage.stop_generation = 0;
+        }
+    }
+    if let Some((replacement, key)) = replacement {
+        state.install(
+            replacement.fresh_lineage,
+            Lineage {
+                account: owner,
+                key,
+                generation: 1,
+                status: KeyStatus::Active,
+                principal_kind: replacement.principal,
+                purposes: replacement.purpose_mask,
+                not_after_ms: replacement.not_after_ms,
+                stop_generation: 0,
+            },
+        );
+    }
+    cancel_recovery_requests(state, &affected, &affected_keys);
+    for subject in stale_stop_requests {
+        state.stop_requests.remove(&subject);
+        state.retired_stop_requests.insert(subject);
+    }
+    if !tx.recovery_new_pk.is_empty() {
+        state
+            .recovery_credentials
+            .insert(owner, tx.recovery_new_pk.clone());
+    }
+    if !suffix.next_notice_pk.is_empty() {
+        state
+            .notice_keys
+            .insert(owner, suffix.next_notice_pk.clone());
+    }
+    let safe_active = state.lineages.values().any(|lineage| {
+        lineage.account == owner
+            && lineage.status == KeyStatus::Active
+            && at_ms < lineage.not_after_ms
+    });
+    let _ = state.stops.recompute_after_recovery(owner, safe_active);
+    Ok(())
+}
+
 // Task 2.2 derives the ordering/state facts needed by the append/verify
-// predicate. Task 2.14 adds the stop-only edge/freeze transition here;
-// approval-quorum and recovery authorization remain later identity-verifier
-// tasks. The reducer still binds exact lineage/key/generation and never
-// invents a missing key.
+// predicate. Task 2.14 adds the stop-only edge/freeze transition here, and
+// task 2.19 applies already authorized kind-8 recovery transitions atomically.
+// The reducer still binds exact lineage/key/generation and never invents a
+// missing key.
 fn apply_identity<K: KeyIdDerivation + ?Sized>(
     state: &mut IdentityState,
     tx: &IdentityV2,
@@ -726,26 +994,7 @@ fn apply_identity<K: KeyIdDerivation + ?Sized>(
             state.pending.remove(&tx.lineage);
         }
         (IdentityKind::Recover, Phase::Apply) => {
-            let recovery = tx
-                .recovery
-                .as_ref()
-                .ok_or_else(|| ReplayFailure::new(RecordErrorKind::InvalidValue, 0, position))?;
-            for row in &recovery.rows {
-                let lineage = state.lineages.get_mut(&row.lineage).ok_or_else(|| {
-                    ReplayFailure::new(RecordErrorKind::ScopeMismatch, 0, position)
-                })?;
-                if lineage.key != row.current_key
-                    || lineage.stop_generation != row.expected_stop_gen
-                {
-                    return fail(RecordErrorKind::InvalidValue, position);
-                }
-                lineage.status = if row.disposition == 1 {
-                    KeyStatus::Revoked
-                } else {
-                    KeyStatus::Active
-                };
-                lineage.generation = next_generation(lineage.generation, position)?;
-            }
+            apply_recovery(state, tx, keys, at_ms, position)?;
         }
         _ => return fail(RecordErrorKind::InvalidValue, position),
     }
@@ -762,6 +1011,7 @@ fn apply_subject<K: KeyIdDerivation + ?Sized>(
     keys: &K,
     at_ms: u64,
     event_header: &[u8],
+    prior_header_hash: &[u8],
     position: u64,
 ) -> Result<(), ReplayFailure> {
     if subject.starts_with(identity_v2::TAG) {
@@ -772,6 +1022,29 @@ fn apply_subject<K: KeyIdDerivation + ?Sized>(
         };
         let tx = identity_v2::decode(subject, config.enabled, &pin)
             .map_err(|error| ReplayFailure::wire(error, position))?;
+        if tx.kind == IdentityKind::Recover && tx.phase == Phase::Apply {
+            let suffix = tx
+                .recovery
+                .as_ref()
+                .ok_or_else(|| ReplayFailure::new(RecordErrorKind::InvalidValue, 0, position))?;
+            let authorization = delta
+                .recovery_authorization
+                .ok_or_else(|| ReplayFailure::new(RecordErrorKind::Incomplete, 0, position))?;
+            if !authorization.matches_replay(
+                subject,
+                &suffix.credential_owner,
+                config.domain.to_array(),
+                config.journal_log,
+                config.identity_log,
+                tx.epoch,
+                prior_header_hash,
+                &suffix.current_recovery_policy,
+                at_ms,
+                &project_recovery_state(state, &suffix.credential_owner, at_ms),
+            ) {
+                return fail(RecordErrorKind::ScopeMismatch, position);
+            }
+        }
         apply_identity(state, &tx, subject_id, keys, at_ms, event_header, position)
     } else if subject.starts_with(approval_v2::TAG) {
         let pin = delta
@@ -897,6 +1170,43 @@ pub struct ReplayedLineage {
     pub account_frozen: bool,
 }
 
+/// Owned projection of the recovery state at one replayed pre-state.
+///
+/// The projection is owned so callers can pass it across an authorization
+/// boundary without borrowing the replay reducer. Use [`Self::as_installed`]
+/// to obtain the exact borrowed view consumed by
+/// [`crate::recovery_claim::plan_redeem`] and recovery authorization.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplayedRecoveryState {
+    /// Next unconsumed recovery counter for the account.
+    pub counter: u64,
+    /// Recovery-relevant lineage facts in the projected account scope.
+    pub lineages: BTreeMap<[u8; 16], LineageInfo>,
+    /// Live directed stop edges in the projected account scope.
+    pub stop_edges: BTreeMap<ClaimEdge, u64>,
+    /// Every lineage identifier allocated in the replayed domain.
+    pub used_lineages: BTreeSet<[u8; 16]>,
+    /// Every Key_ID ever installed, including retired credentials.
+    pub used_keys: BTreeSet<[u8; 48]>,
+    /// Current rotated personal recovery credential, if replay has observed one.
+    pub personal_credential: Option<Vec<u8>>,
+    /// Current rotated notice key, if replay has observed one.
+    pub notice_key: Option<Vec<u8>>,
+}
+
+impl ReplayedRecoveryState {
+    /// Borrows this owned projection in the form required by recovery planning.
+    pub fn as_installed(&self) -> recovery_claim::InstalledState<'_> {
+        recovery_claim::InstalledState {
+            counter: self.counter,
+            lineages: &self.lineages,
+            stop_edges: &self.stop_edges,
+            used_lineages: &self.used_lineages,
+            used_keys: &self.used_keys,
+        }
+    }
+}
+
 /// Exact replayed journal pre-state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prestate {
@@ -982,6 +1292,25 @@ impl Prestate {
     /// Whether the replayed account freeze latch is set.
     pub fn account_frozen(&self, account: &[u8; 16]) -> bool {
         self.identity.stops.is_frozen(account)
+    }
+
+    /// Returns the next unconsumed kind-8 recovery counter for `account`.
+    pub fn recovery_counter(&self, account: &[u8; 16]) -> u64 {
+        self.identity
+            .recovery_counters
+            .get(account)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Returns an owned recovery-planning projection for `account` at `at_ms`.
+    ///
+    /// `at_ms` is the exact acceptance time whose expiry boundary the caller is
+    /// checking; it is not a wall-clock lookup. The returned value includes the
+    /// account-scoped lineages and live stop edges plus the domain-wide used
+    /// lineage set needed to prove replacement freshness.
+    pub fn recovery_state(&self, account: &[u8; 16], at_ms: u64) -> ReplayedRecoveryState {
+        project_recovery_state(&self.identity, account, at_ms)
     }
 
     /// Number of replayed identity lineages.
@@ -1110,6 +1439,7 @@ pub fn replay_prefix<D: NativeDigest + ?Sized, K: KeyIdDerivation + ?Sized>(
                 keys,
                 at_ms,
                 &event_header,
+                &event.prev_header_hash,
                 position,
             )?;
             identity_leaves.push(leaf);

@@ -102,8 +102,8 @@ fn replacement_bytes(typed_pk: &[u8]) -> Vec<u8> {
     inner.extend(e::b(typed_pk));
     inner.extend(e::u(1));
     inner.extend(e::u(1));
-    inner.extend(e::u(10));
-    inner.extend(e::u(20));
+    inner.extend(e::u(0));
+    inner.extend(e::u(2_000));
     e::b(&inner)
 }
 
@@ -197,6 +197,7 @@ struct PersonalFixture {
     lineages: BTreeMap<[u8; 16], crate::recovery_claim::LineageInfo>,
     stop_edges: BTreeMap<crate::recovery_claim::ClaimEdge, u64>,
     used_lineages: BTreeSet<[u8; 16]>,
+    used_keys: BTreeSet<[u8; 48]>,
 }
 
 impl PersonalFixture {
@@ -222,6 +223,7 @@ impl PersonalFixture {
             lineages: BTreeMap::new(),
             stop_edges: BTreeMap::new(),
             used_lineages: BTreeSet::new(),
+            used_keys: BTreeSet::new(),
         }
     }
 
@@ -253,6 +255,7 @@ impl PersonalFixture {
             lineages: BTreeMap::new(),
             stop_edges: BTreeMap::new(),
             used_lineages: BTreeSet::new(),
+            used_keys: BTreeSet::new(),
         }
     }
 
@@ -279,10 +282,12 @@ impl PersonalFixture {
                 lineages: &self.lineages,
                 stop_edges: &self.stop_edges,
                 used_lineages: &self.used_lineages,
+                used_keys: &self.used_keys,
             },
             mode: RecoveryMode::Personal,
             credential_owner: ACCOUNT,
             personal_credential: Some(&self.credential),
+            notice_key: None,
             managed_threshold: 0,
             managed_admins: admins,
             factor_states: factors,
@@ -627,6 +632,7 @@ struct ManagedFixture {
     lineages: BTreeMap<[u8; 16], crate::recovery_claim::LineageInfo>,
     stop_edges: BTreeMap<crate::recovery_claim::ClaimEdge, u64>,
     used_lineages: BTreeSet<[u8; 16]>,
+    used_keys: BTreeSet<[u8; 48]>,
 }
 
 impl ManagedFixture {
@@ -668,6 +674,7 @@ impl ManagedFixture {
             lineages: BTreeMap::new(),
             stop_edges: BTreeMap::new(),
             used_lineages: BTreeSet::new(),
+            used_keys: BTreeSet::new(),
         }
     }
 
@@ -691,10 +698,12 @@ impl ManagedFixture {
                 lineages: &self.lineages,
                 stop_edges: &self.stop_edges,
                 used_lineages: &self.used_lineages,
+                used_keys: &self.used_keys,
             },
             mode: RecoveryMode::Managed,
             credential_owner: ACCOUNT,
             personal_credential: None,
+            notice_key: None,
             managed_threshold: 2,
             managed_admins: &self.admins,
             factor_states: &self.factors,
@@ -1040,10 +1049,12 @@ fn composite_component_overlap_is_not_independent() {
                 lineages: &lineages,
                 stop_edges: &stop_edges,
                 used_lineages: &used_lineages,
+                used_keys: &BTreeSet::new(),
             },
             mode: RecoveryMode::Managed,
             credential_owner: ACCOUNT,
             personal_credential: None,
+            notice_key: None,
             managed_threshold: 2,
             managed_admins: &admins,
             factor_states: &factors,
@@ -1193,10 +1204,12 @@ fn managed_mode_refuses_single_credential_rotation() {
                 lineages: &lineages,
                 stop_edges: &stop_edges,
                 used_lineages: &used_lineages,
+                used_keys: &BTreeSet::new(),
             },
             mode: RecoveryMode::Managed,
             credential_owner: ACCOUNT,
             personal_credential: None,
+            notice_key: None,
             managed_threshold: 2,
             managed_admins: &admins,
             factor_states: &factors,
@@ -1225,6 +1238,7 @@ fn redemption_reuses_exact_prior_lineage_key_and_stop_generation() {
             stop_gen: 3,
             expired: false,
             removed: false,
+            activated: true,
         },
     );
     fixture.used_lineages.insert([0x22; 16]);
@@ -1258,6 +1272,7 @@ fn redemption_reuses_exact_prior_lineage_key_and_stop_generation() {
             stop_gen: 4,
             expired: false,
             removed: false,
+            activated: true,
         },
     );
     stale_fixture.used_lineages.insert([0x22; 16]);
