@@ -33,6 +33,8 @@ use crate::rec_codec::{
 pub const TAG: &[u8] = b"pqvcs/intent/v1\0";
 /// Largest intent text in bytes (table bound W5).
 pub const MAX_TEXT_BYTES: usize = 4_096;
+/// Largest canonical encoded intent object (tag + `B` prefix + text).
+pub const MAX_ENCODED_BYTES: usize = TAG.len() + 4 + MAX_TEXT_BYTES;
 
 fn read_text(span: Span<'_>) -> Result<Vec<u8>, RecordError> {
     if span.bytes.len() > MAX_TEXT_BYTES
