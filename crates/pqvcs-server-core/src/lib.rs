@@ -34,6 +34,7 @@ pub mod bootstrap_validator;
 pub mod bound_time;
 pub mod bounded_proof_harness;
 pub mod capsule;
+pub mod carry_forward;
 pub mod cas;
 pub mod certificate_lifecycle;
 pub mod check_stmt;
@@ -140,6 +141,9 @@ pub use approval_basis::{
     evaluate_approval_basis, AccountApprovalBasis, ApprovalAssurance, ApprovalBasisError,
     ApprovalBasisErrorKind, ApprovalBasisInput, ApprovalBasisReport, AssuranceEvidence,
     AssuranceLevel, AssuranceSatisfaction, DecisionBasis, EvidenceBinding,
+};
+pub use carry_forward::{
+    replay_carry_forward, CarryForwardError, CarryForwardInput, ReplayedCandidate,
 };
 pub use cas::{
     CasError, CasLimits, CasNonce, CasReference, CasStore, ObjectHasher, CAS_NONCE_LEN,
