@@ -303,6 +303,20 @@ impl OpenHolds {
                 .any(|target| target.original == *original)
         })
     }
+
+    /// Whether any open hold covers one exact original object version.
+    ///
+    /// Hold targets are `ID(original)||U(originalSeq)`; the broader
+    /// [`Self::is_held`] object-ID query is useful for coarse reader fences,
+    /// while purge ordering must not treat a different sequence number as the
+    /// same target.
+    pub fn is_held_version(&self, original: &TypedId, original_seq: u64) -> bool {
+        self.open.values().any(|(hold, _)| {
+            hold.targets
+                .iter()
+                .any(|target| target.original == *original && target.original_seq == original_seq)
+        })
+    }
 }
 
 #[cfg(test)]
@@ -604,6 +618,9 @@ mod tests {
         assert!(holds.is_held(&typed_id(1)));
         assert!(holds.is_held(&typed_id(2)));
         assert!(!holds.is_held(&typed_id(3)));
+        assert!(holds.is_held_version(&typed_id(1), 7));
+        assert!(!holds.is_held_version(&typed_id(1), 8));
+        assert!(holds.is_held_version(&typed_id(2), 8));
 
         // an existing open holdID is never last-writer-wins
         let before = holds.clone();
