@@ -1007,14 +1007,13 @@ fn warn_unchanged(report: &mut ExportReport, name: &[u8], reason: &str) {
 mod tests {
     mod export {
         use std::fs;
-        use std::sync::MutexGuard;
 
         use pqvcs_kernel::chunk::{store_file, ChunkerParams};
         use pqvcs_kernel::git::{GitSyncRecord, ObjectFormat};
         use pqvcs_kernel::history::{ChangeId, ConflictOrigin, ConflictSide};
 
         use super::super::*;
-        use crate::git::binary::test_support::{isolate_git_env, lock_env, real_git, EnvGuard};
+        use crate::git::binary::test_support::{isolate_git_env, real_git, EnvGuard};
         use crate::git::mapping;
         use crate::ops::record;
         use crate::ops::test_support::{fixture, init, Fixture};
@@ -1025,12 +1024,10 @@ mod tests {
             fixture: Fixture,
             git: Git,
             _env: EnvGuard,
-            _env_lock: MutexGuard<'static, ()>,
         }
 
         impl Scratch {
             fn new() -> Self {
-                let env_lock = lock_env();
                 let mut env = EnvGuard::new();
                 let mut fixture = fixture();
                 let home = fixture.repo.dir().join("test-home");
@@ -1046,7 +1043,6 @@ mod tests {
                     fixture,
                     git,
                     _env: env,
-                    _env_lock: env_lock,
                 };
                 scratch.git(&["config", "user.name", "Export Test"]);
                 scratch.git(&["config", "user.email", "export@ord.invalid"]);

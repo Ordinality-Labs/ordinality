@@ -207,10 +207,13 @@ pub fn analyze_workspace_inputs(
     Ok(analyze_metadata(workspace_toml, &metadata, sources))
 }
 
-fn cargo_metadata(root: &Path, all_features: bool) -> Result<String, FirewallError> {
+fn cargo_metadata(root: &Path, all_features: bool, offline: bool) -> Result<String, FirewallError> {
     let mut args = vec!["metadata", "--format-version", "1", "--locked"];
     if all_features {
         args.push("--all-features");
+    }
+    if offline {
+        args.push("--offline");
     }
     let output = Command::new("cargo")
         .args(&args)
@@ -234,9 +237,24 @@ fn cargo_metadata(root: &Path, all_features: bool) -> Result<String, FirewallErr
 /// Locked dependency qualification deliberately completes before source-tree
 /// scanning or boundary analysis. If it refuses, the typed refusal is returned
 /// before any later workspace-open-like effect in this checker. The metadata
-/// probe is `--locked`; callers that require offline input acquisition can set
-/// Cargo's `CARGO_NET_OFFLINE`, as the positive AT-C20 test does.
+/// probe is `--locked`; callers that require offline input acquisition can call
+/// [`check_workspace_offline`].
 pub fn check_workspace(root: &Path) -> Result<AnalysisReport, FirewallError> {
+    check_workspace_with_options(root, false)
+}
+
+/// Reads and evaluates the workspace at `root` offline without modifying it.
+///
+/// Behaves identically to [`check_workspace`], except Cargo metadata acquisition
+/// is invoked with `--offline` in addition to `--locked`.
+pub fn check_workspace_offline(root: &Path) -> Result<AnalysisReport, FirewallError> {
+    check_workspace_with_options(root, true)
+}
+
+fn check_workspace_with_options(
+    root: &Path,
+    offline: bool,
+) -> Result<AnalysisReport, FirewallError> {
     let root = root.canonicalize().map_err(|source| FirewallError::Io {
         path: root.display().to_string(),
         source,
@@ -250,7 +268,7 @@ pub fn check_workspace(root: &Path) -> Result<AnalysisReport, FirewallError> {
     // activation is additive, so a graph qualified there qualifies every
     // smaller feature selection checked by the scripts. It also matches the
     // cargo-deny `[graph] all-features = true` ruling.
-    let metadata_json = cargo_metadata(&root, true)?;
+    let metadata_json = cargo_metadata(&root, true, offline)?;
     let qualification =
         qualify_locked_graph(&cargo_lock, &metadata_json, &approved_policy, &cargo_deny)?;
 

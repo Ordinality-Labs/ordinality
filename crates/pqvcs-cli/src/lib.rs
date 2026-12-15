@@ -23,6 +23,7 @@
 
 pub mod commands;
 pub mod display;
+pub(crate) mod env;
 pub mod error;
 pub mod git;
 pub mod json;
@@ -30,6 +31,12 @@ pub mod keys;
 pub mod ops;
 pub mod repo;
 pub mod revset;
+#[cfg(any(test, feature = "test-utils"))]
+pub mod test_env {
+    //! Thread-local environment overrides for isolated tests.
+
+    pub use crate::env::{apply_to_command, EnvGuard};
+}
 pub mod wc;
 
 pub use error::CliError;

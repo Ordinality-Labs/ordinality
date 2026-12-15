@@ -7,7 +7,7 @@
 //! 11.3, 9.8 and 9.9).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -16,6 +16,7 @@ use pqvcs_cli::git::{colocate, import};
 use pqvcs_cli::keys::{device_signer, Signer};
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli::test_env::{apply_to_command, EnvGuard};
 use pqvcs_cli::wc::scan;
 use pqvcs_cli::wc::state::{reason, Entry, PathState, WcRecord, WcState};
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -32,7 +33,6 @@ use proptest::prelude::*;
 use proptest::test_runner::{RngSeed, TestRunner};
 
 use crate::common::TestDir;
-use crate::git_common::lock_env;
 
 const CASES: u32 = 100;
 const KEEP_U: &[u8] = b"keep-u.txt";
@@ -51,47 +51,6 @@ const SUBMODULE_ENTRIES: [(&str, &str); 2] = [
     ("in/sub", "2222222222222222222222222222222222222222"),
 ];
 const SPARSE_PATHS: [&str; 2] = ["sparse/data.txt", "sparse/nested/data.txt"];
-
-/// Restores process-wide environment variables when a case ends.
-#[derive(Debug)]
-struct EnvGuard {
-    saved: BTreeMap<&'static str, Option<OsString>>,
-}
-
-impl EnvGuard {
-    fn new() -> Self {
-        Self {
-            saved: BTreeMap::new(),
-        }
-    }
-
-    fn set(&mut self, name: &'static str, value: impl AsRef<OsStr>) {
-        self.remember(name);
-        std::env::set_var(name, value);
-    }
-
-    fn remove(&mut self, name: &'static str) {
-        self.remember(name);
-        std::env::remove_var(name);
-    }
-
-    fn remember(&mut self, name: &'static str) {
-        if !self.saved.contains_key(name) {
-            self.saved.insert(name, std::env::var_os(name));
-        }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        for (name, value) in &self.saved {
-            match value {
-                Some(value) => std::env::set_var(name, value),
-                None => std::env::remove_var(name),
-            }
-        }
-    }
-}
 
 /// Isolates Git exactly as `tests/integration/git_common.rs` does for child
 /// processes, but in this process because the test calls the library directly.
@@ -152,7 +111,9 @@ fn checked(output: Output, program: &str, args: &[&str]) -> Vec<u8> {
 }
 
 fn git(work: &Path, args: &[&str]) -> Vec<u8> {
-    let output = Command::new("git")
+    let mut command = Command::new("git");
+    apply_to_command(&mut command);
+    let output = command
         .current_dir(work)
         .args(args)
         .output()
@@ -375,7 +336,9 @@ fn hash_link_targets(work: &Path, scratch: &Path) -> Vec<String> {
     }
     let mut args = vec![OsString::from("hash-object"), OsString::from("-w")];
     args.extend(files.iter().map(OsString::from));
-    let output = Command::new("git")
+    let mut command = Command::new("git");
+    apply_to_command(&mut command);
+    let output = command
         .current_dir(work)
         .args(&args)
         .output()
@@ -668,7 +631,6 @@ fn special_state_paths(state: &WcState) -> BTreeSet<Vec<u8>> {
 }
 
 fn run_case(template: &FixtureTemplate, key_dir: &Path, case: &Case) -> Result<(), TestCaseError> {
-    let _lock = lock_env();
     let dir = TestDir::new("git-wc-prop");
     let work = dir.path().join("work");
     copy_dir(&template.work, &work);
@@ -758,10 +720,7 @@ fn git_working_copy_states_are_never_recorded_as_changes_shard(shard: usize) {
     // Git in the case's own copied scratch repository.
     let key_root = TestDir::new("git-wc-keys");
     let key_dir = key_root.path().join("device-keys");
-    let template = {
-        let _lock = lock_env();
-        make_fixture(&key_dir)
-    };
+    let template = make_fixture(&key_dir);
     let mut runner = TestRunner::new(wc_config(shard));
     runner
         .run(&case_input(), |case| run_case(&template, &key_dir, &case))

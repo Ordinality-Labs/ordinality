@@ -436,14 +436,14 @@ fn configured_excludes_file(root: &Path) -> Option<ExcludesSetting> {
 /// them are, contributes nothing.
 fn config_files(root: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
-    if std::env::var_os("GIT_CONFIG_NOSYSTEM").is_none() {
-        match std::env::var_os("GIT_CONFIG_SYSTEM") {
+    if crate::env::var_os("GIT_CONFIG_NOSYSTEM").is_none() {
+        match crate::env::var_os("GIT_CONFIG_SYSTEM") {
             Some(path) if !path.is_empty() => files.push(PathBuf::from(path)),
             Some(_) => {}
             None => files.extend(system_config_file()),
         }
     }
-    match std::env::var_os("GIT_CONFIG_GLOBAL") {
+    match crate::env::var_os("GIT_CONFIG_GLOBAL") {
         Some(path) if !path.is_empty() => files.push(PathBuf::from(path)),
         Some(_) => {}
         None => {
@@ -462,7 +462,7 @@ fn config_files(root: &Path) -> Vec<PathBuf> {
 /// Git's system-wide configuration file.
 #[cfg(windows)]
 fn system_config_file() -> Option<PathBuf> {
-    std::env::var_os("PROGRAMDATA")
+    crate::env::var_os("PROGRAMDATA")
         .filter(|v| !v.is_empty())
         .map(|dir| PathBuf::from(dir).join("Git").join("config"))
 }
@@ -475,7 +475,7 @@ fn system_config_file() -> Option<PathBuf> {
 
 /// `$XDG_CONFIG_HOME`, when set to a non-empty value.
 fn xdg_config_home() -> Option<PathBuf> {
-    std::env::var_os("XDG_CONFIG_HOME")
+    crate::env::var_os("XDG_CONFIG_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
 }
@@ -487,9 +487,9 @@ fn xdg_config_dir() -> Option<PathBuf> {
 
 /// The user's home directory as Git finds it: `HOME`, else `USERPROFILE`.
 fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
+    crate::env::var_os("HOME")
         .filter(|v| !v.is_empty())
-        .or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()))
+        .or_else(|| crate::env::var_os("USERPROFILE").filter(|v| !v.is_empty()))
         .map(PathBuf::from)
 }
 
@@ -938,7 +938,7 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use crate::git::binary::test_support::{isolate_git_env, lock_env, EnvGuard, TestDir};
+    use crate::git::binary::test_support::{isolate_git_env, EnvGuard, TestDir};
 
     fn rules(files: &[(&str, &str)]) -> IgnoreRules {
         let mut r = IgnoreRules::new();
@@ -1125,7 +1125,6 @@ mod tests {
 
     #[test]
     fn git_excludes_need_a_colocated_repository() {
-        let _lock = lock_env();
         let dir = TestDir::new("excludes");
         let home = TestDir::new("excludes-home");
         let mut env = EnvGuard::new();
@@ -1159,7 +1158,6 @@ mod tests {
 
     #[test]
     fn excludes_file_comes_from_git_configuration() {
-        let _lock = lock_env();
         let home = TestDir::new("cfg-home");
         let repo = TestDir::new("cfg-repo");
         let mut env = EnvGuard::new();
@@ -1232,7 +1230,6 @@ mod tests {
 
     #[test]
     fn configured_exclude_path_round_trips_quote_and_comment_marker() {
-        let _lock = lock_env();
         let home = TestDir::new("quoted-excludes-home");
         let repo = TestDir::new("quoted-excludes-repo");
         let mut env = EnvGuard::new();
@@ -1253,7 +1250,6 @@ mod tests {
 
     #[test]
     fn default_excludes_file_follows_xdg_then_home() {
-        let _lock = lock_env();
         let home = TestDir::new("xdg-home");
         let mut env = EnvGuard::new();
         isolate_git_env(&mut env, home.path());
@@ -1274,7 +1270,6 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn the_system_config_comes_from_programdata() {
-        let _lock = lock_env();
         let dir = TestDir::new("system-cfg");
         let mut env = EnvGuard::new();
         isolate_git_env(&mut env, dir.path());

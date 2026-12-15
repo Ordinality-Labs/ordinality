@@ -2,7 +2,7 @@
 
 use std::ffi::OsStr;
 use std::process::{Command, Output};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::Mutex;
 
 /// Serializes integration tests that spawn Git, as the lane requires. The
 /// isolation is command-scoped (`isolate_git` never touches the process
@@ -10,11 +10,6 @@ use std::sync::{Mutex, MutexGuard};
 pub(super) static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 use crate::common::Sor;
-
-/// Serializes tests whose direct library calls read or change process-wide Git environment.
-pub(super) fn lock_env() -> MutexGuard<'static, ()> {
-    ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 /// Isolates Git configuration for a Git command or a ord command that runs Git.
 pub(super) fn isolate_git(command: &mut Command, sor: &Sor) {

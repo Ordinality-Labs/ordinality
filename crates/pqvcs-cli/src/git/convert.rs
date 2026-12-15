@@ -466,7 +466,6 @@ mod tests {
 
     use super::*;
     use crate::git::attributes::tests::config;
-    use crate::git::binary::test_support::lock_env;
     use crate::ops::test_support::{fixture, TestDir};
 
     fn attrs(text: Text) -> PathAttrs {
@@ -658,10 +657,6 @@ mod tests {
 
     #[test]
     fn add_and_checkout_agree_with_conversion_of_indexed_mixed_text() {
-        // The binary.rs tests set GIT_DIR and friends in this process while they hold this
-        // lock. Without it a thread-per-test runner (cargo test on Windows) lets that
-        // leak into the Git children below.
-        let _env = lock_env();
         let dir = TestDir::new();
         let git = |args: &[&str]| {
             let output = Command::new("git")
@@ -718,7 +713,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn unix_colon_attribute_directory_rules_are_applied() {
-        let _lock = lock_env();
         let f = fixture();
         let repo = &f.repo;
         let home = repo.dir().join("test-home");

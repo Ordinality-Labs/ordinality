@@ -14,18 +14,18 @@
 #![cfg(feature = "fault-injection")]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsString;
 use std::fs;
 use std::process::Output;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use crate::common::Sor;
-use crate::git_common::{git, isolate_git, lock_env};
+use crate::git_common::{git, isolate_git};
 use pqvcs_cli::git::{colocate, mapping, sync};
 use pqvcs_cli::keys::device_signer;
 use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli::test_env::EnvGuard;
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitId, ObjectFormat};
@@ -35,47 +35,6 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
-
-/// Restores process-wide variables changed for the in-process bridge calls.
-#[derive(Debug)]
-struct EnvGuard {
-    saved: BTreeMap<&'static str, Option<OsString>>,
-}
-
-impl EnvGuard {
-    fn new() -> Self {
-        Self {
-            saved: BTreeMap::new(),
-        }
-    }
-
-    fn set(&mut self, name: &'static str, value: impl AsRef<std::ffi::OsStr>) {
-        self.remember(name);
-        std::env::set_var(name, value);
-    }
-
-    fn remove(&mut self, name: &'static str) {
-        self.remember(name);
-        std::env::remove_var(name);
-    }
-
-    fn remember(&mut self, name: &'static str) {
-        if !self.saved.contains_key(name) {
-            self.saved.insert(name, std::env::var_os(name));
-        }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        for (name, value) in &self.saved {
-            match value {
-                Some(value) => std::env::set_var(name, value),
-                None => std::env::remove_var(name),
-            }
-        }
-    }
-}
 
 /// Points every Git read the in-process bridge makes at the scratch home and
 /// key directories. The external helpers also use command-scoped isolation;
@@ -514,6 +473,7 @@ fn assert_commits_preserved(
 /// exercises the same recovery path a fresh command takes.
 fn run_case(seed: u64) {
     let sor = Sor::new("git-crash-property");
+    let _env = isolate_process_environment(&sor);
 
     initialize_case_history(&sor, seed);
     prepare_unexported_follow_up(&sor, seed);
@@ -545,12 +505,6 @@ fn run_case(seed: u64) {
 // Feature: m3-colocated-git, Property 10: A crash in the bridge loses nothing on either side
 #[test]
 fn bridge_crash_loses_nothing_on_either_side() {
-    // The cases share one scrubbed process environment, so they can run in
-    // parallel while the shared lock excludes the other environment-changing
-    // Git property for the whole run.
-    let _guard = lock_env();
-    let env_sor = Sor::new("git-crash-environment");
-    let _env = isolate_process_environment(&env_sor);
     let next = AtomicUsize::new(0);
     let failed = AtomicBool::new(false);
     let failures = Mutex::new(Vec::new());

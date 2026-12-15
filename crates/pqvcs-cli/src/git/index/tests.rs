@@ -15,7 +15,7 @@ use pqvcs_kernel::git::ObjectFormat;
 use pqvcs_kernel::hash::HashAlgorithm;
 
 use super::*;
-use crate::git::binary::test_support::{fake_git, isolate_git_env, lock_env, EnvGuard};
+use crate::git::binary::test_support::{fake_git, isolate_git_env, EnvGuard};
 use crate::git::config::{AutoCrlf, Eol, RefStorage};
 
 /// Retry waits of 1 ms keep the lock tests fast; the production schedule
@@ -27,14 +27,10 @@ struct Scratch {
     root: PathBuf,
     home: PathBuf,
     work: PathBuf,
-    // The binary.rs tests set GIT_DIR, PATH and ORD_GIT in this process
-    // while they hold this lock. Held until the scratch repository goes.
-    _env: std::sync::MutexGuard<'static, ()>,
 }
 
 impl Scratch {
     fn new(name: &str) -> Scratch {
-        let env_lock = lock_env();
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -44,12 +40,7 @@ impl Scratch {
         let work = root.join("work");
         fs::create_dir_all(&home).unwrap();
         fs::create_dir_all(&work).unwrap();
-        Scratch {
-            root,
-            home,
-            work,
-            _env: env_lock,
-        }
+        Scratch { root, home, work }
     }
 
     fn git_dir(&self) -> PathBuf {

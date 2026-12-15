@@ -171,7 +171,6 @@ pub mod fault {
     /// to `ORD_TEST_FAULT_DIR` first.
     #[cfg(feature = "fault-injection")]
     pub mod process {
-        use std::env;
         use std::fs::File;
         use std::path::{Path, PathBuf};
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -226,7 +225,7 @@ pub mod fault {
         }
 
         pub(in crate::git::sync) fn hit(point: &Point) -> Result<(), CliError> {
-            let Some(spec) = env::var_os(FAULT_ENV) else {
+            let Some(spec) = crate::env::var_os(FAULT_ENV) else {
                 return Ok(());
             };
             let (target, action) = spec
@@ -236,7 +235,7 @@ pub mod fault {
             if target != *point || FIRED.swap(true, Ordering::SeqCst) {
                 return Ok(());
             }
-            let dir = env::var_os(FAULT_DIR_ENV)
+            let dir = crate::env::var_os(FAULT_DIR_ENV)
                 .map(PathBuf::from)
                 .ok_or_else(|| invalid("ORD_TEST_FAULT needs ORD_TEST_FAULT_DIR"))?;
             let reached = dir.join(format!("{}.reached", point.name()));
@@ -2496,27 +2495,23 @@ pub fn resume_export(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<
 mod tests {
     use std::fs;
     use std::process::Command;
-    use std::sync::{Arc, Mutex, MutexGuard};
+    use std::sync::{Arc, Mutex};
 
     use pqvcs_kernel::git::ObjectFormat;
     use pqvcs_kernel::history::ChangeId;
 
     use super::*;
-    use crate::git::binary::test_support::{
-        fake_git, isolate_git_env, lock_env, real_git, EnvGuard,
-    };
+    use crate::git::binary::test_support::{fake_git, isolate_git_env, real_git, EnvGuard};
     use crate::git::mapping;
     use crate::ops::test_support::{fixture, init, undo, view, Fixture};
 
     struct Scratch {
         fixture: Fixture,
         _env: EnvGuard,
-        _env_lock: MutexGuard<'static, ()>,
     }
 
     impl Scratch {
         fn new() -> Self {
-            let env_lock = lock_env();
             let mut env = EnvGuard::new();
             let mut fixture = fixture();
             let home = fixture.repo.dir().join("test-home");
@@ -2529,11 +2524,7 @@ mod tests {
             assert!(out.status.success(), "git init: {out:?}");
             Git::find(root).unwrap();
             crate::git::colocate::colocate(&fixture.repo).unwrap();
-            let scratch = Self {
-                fixture,
-                _env: env,
-                _env_lock: env_lock,
-            };
+            let scratch = Self { fixture, _env: env };
             scratch.git(&["config", "user.name", "Sync Test"]);
             scratch.git(&["config", "user.email", "sync@ord.invalid"]);
             scratch.git(&["config", "core.autocrlf", "false"]);
@@ -4482,7 +4473,9 @@ mod tests {
                 && !hook_fired.swap(true, std::sync::atomic::Ordering::SeqCst)
             {
                 fs::write(root.join("late-staged.txt"), b"staged after capture\n").unwrap();
-                let status = Command::new("git")
+                let mut command = Command::new("git");
+                crate::env::apply_to_command(&mut command);
+                let status = command
                     .args(["add", "late-staged.txt"])
                     .current_dir(&root)
                     .status()
@@ -4514,7 +4507,9 @@ mod tests {
             format!("generation {generation}\n"),
         )
         .unwrap();
-        let status = Command::new("git")
+        let mut command = Command::new("git");
+        crate::env::apply_to_command(&mut command);
+        let status = command
             .args(["add", "changing.txt"])
             .current_dir(root)
             .status()
@@ -4640,7 +4635,9 @@ mod tests {
 
         scratch.git(&["gc", "--prune=now", "-q"]);
         let expected_hex = hex::encode(expected_tip.bytes());
-        let check_missing = Command::new("git")
+        let mut command = Command::new("git");
+        crate::env::apply_to_command(&mut command);
+        let check_missing = command
             .args(["cat-file", "-e", &expected_hex])
             .current_dir(scratch.fixture.repo.root())
             .status()
@@ -4753,7 +4750,9 @@ mod tests {
             if matches!(point, fault::Point::IndexCaptured)
                 && !hook_fired.swap(true, std::sync::atomic::Ordering::SeqCst)
             {
-                let status = Command::new("git")
+                let mut command = Command::new("git");
+                crate::env::apply_to_command(&mut command);
+                let status = command
                     .args(["checkout", "-q", "other"])
                     .current_dir(&root)
                     .status()
