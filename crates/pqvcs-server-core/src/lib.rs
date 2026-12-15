@@ -152,7 +152,8 @@ pub use certificate_lifecycle::{
     UsageExpectation, VerifiedUsage,
 };
 pub use config::{
-    AuthorityEra, ConfigInsertion, LogConfig, LogConfigBook, LogKind, Profile, ProfileSet,
+    AuthorityEra, ConfigInsertion, ExternalLogPin, LogConfig, LogConfigBook, LogKind, Profile,
+    ProfileSet, ValidatedLogConfig,
 };
 pub use conflict_resolution::{
     authorize_resolution, classify_conflict_list, remote_conflicts_from_merge, retain_conflict,
@@ -279,7 +280,8 @@ pub use run_delegation_guard::{
     OP_RUN_START, OP_SAVE, OP_SNAPSHOT, OP_UNDO, OP_UNDO_RUN, PURPOSE_LAND_BIT,
 };
 pub use scheduler::{
-    ScheduledTask, ScheduledTaskId, ScheduledTaskKind, Scheduler, SchedulerSeed, SeededScheduler,
+    ScheduledTask, ScheduledTaskId, ScheduledTaskKind, Scheduler, SchedulerLimits, SchedulerSeed,
+    SeededScheduler, DEFAULT_MAX_PENDING_TASKS,
 };
 pub use seams::{
     ensure_adapter_profile, AdapterKind, AdapterPolicyError, AdapterProfile, Clock, ClockError,
@@ -289,7 +291,7 @@ pub use seams::{
 pub use sign::{
     CheckpointStatement, CompositeRootSecret, HssL1RootSecret, IdempotentLogSigner,
     IdempotentRootSigner, LandReceipt, LogSigner, LogSignerBackend, Remaining, RootKeyType,
-    RootSignerBackend, RootSignerV2, SignPurpose, TypedRootKey, VerifiedPackage,
+    RootSigner, RootSignerBackend, RootSignerV2, SignPurpose, TypedRootKey, VerifiedPackage,
     VerifiedPackageParts, COMPOSITE_ROOT_SECRET_LEN, MAX_HSS_L1_SECRET_LEN, MAX_SIGNATURE_BYTES,
     MAX_VERIFICATION_KEY_BYTES, MIN_HSS_L1_SECRET_LEN,
 };

@@ -3,8 +3,8 @@ mod common;
 use common::{checkpoint, composite_key, digest, hss_key, receipt};
 use pqvcs_server_core::{
     BackendError, BackendErrorKind, CompositeRootSecret, Digest48, HssL1RootSecret, LogSigner,
-    RefusalReason, Remaining, RootKeyType, RootSignerV2, Scheduler, SignFailure, SignPurpose,
-    SignRequestId, StorageFs,
+    RefusalReason, Remaining, RootKeyType, RootSigner, RootSignerV2, Scheduler, SchedulerLimits,
+    SignFailure, SignPurpose, SignRequestId, StorageFs, VerifiedPackage, VerifiedPackageParts,
 };
 use pqvcs_server_core::{ScheduledTaskKind, SchedulerSeed};
 use pqvcs_server_sim::{
@@ -45,12 +45,26 @@ fn at06_positive_exact_traits_are_implemented_by_deterministic_adapters() {
     fn storage_trait<T: StorageFs>(_: &T) {}
     fn scheduler_trait<T: Scheduler>(_: &T) {}
 
+    fn canonical_root_trait<T: RootSigner>(_: &T) {}
+
     let root = composite_signer();
+    let real_root = RealAdapterBoundary::unconfigured(
+        composite_signer(),
+        RealAdapterPolicy::allow_nonstrict_for_development(),
+    );
     let log = SimLogSigner::new(b"log-key-label", Remaining::Unlimited).expect("log signer");
+    let real_log = RealAdapterBoundary::unconfigured(
+        SimLogSigner::new(b"real-log-key-label", Remaining::Unlimited).expect("real log signer"),
+        RealAdapterPolicy::allow_nonstrict_for_development(),
+    );
     let storage = SimStorageFs::new();
     let scheduler = SimScheduler::new(SchedulerSeed::new(7));
     root_trait(&root);
+    canonical_root_trait(&root);
+    root_trait(&real_root);
+    canonical_root_trait(&real_root);
     log_trait(&log);
+    log_trait(&real_log);
     storage_trait(&storage);
     scheduler_trait(&scheduler);
 }
@@ -316,4 +330,43 @@ fn at06_scheduler_adapter_is_seeded_and_deterministic() {
         a.advance_to(3).expect("advance a"),
         b.advance_to(3).expect("advance b")
     );
+}
+
+#[test]
+fn at06_mutant_log_result_cannot_use_root_only_hss_key_type() {
+    let parts = VerifiedPackageParts {
+        request_id: SignRequestId::from_u64(90),
+        purpose: SignPurpose::Checkpoint,
+        digest48: digest(140),
+        key_type: RootKeyType::HssL1,
+        signature: vec![1; 16],
+        verification_key: vec![2; 16],
+        one_time_index: Some(0),
+        remaining: Remaining::Count(1),
+    };
+    assert!(VerifiedPackage::new(parts).is_err());
+}
+
+#[test]
+fn at06_mutant_scheduler_capacity_is_bounded_before_mutation_in_core_and_sim() {
+    let limits = SchedulerLimits::new(1).expect("nonzero limits");
+    let mut core_scheduler =
+        pqvcs_server_core::SeededScheduler::with_limits(SchedulerSeed::new(8), limits);
+    let mut sim_scheduler = SimScheduler::with_limits(SchedulerSeed::new(8), limits);
+    for scheduler in [
+        &mut core_scheduler as &mut dyn Scheduler,
+        &mut sim_scheduler as &mut dyn Scheduler,
+    ] {
+        assert_eq!(scheduler.max_pending_tasks(), 1);
+        scheduler
+            .schedule_after(2, ScheduledTaskKind::Retry)
+            .expect("first task");
+        assert_eq!(
+            scheduler.schedule_after(2, ScheduledTaskKind::Housekeeping),
+            Err(pqvcs_server_core::DomainError::refused(
+                RefusalReason::BoundExceeded
+            ))
+        );
+        assert_eq!(scheduler.len(), 1);
+    }
 }

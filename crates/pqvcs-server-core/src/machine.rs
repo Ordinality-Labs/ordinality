@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::config::{AuthorityEra, LogConfig, LogConfigBook, LogKind};
+use crate::config::{AuthorityEra, LogConfigBook, LogKind, ValidatedLogConfig};
 use crate::encoding::canonical_bytes;
 use crate::error::{DomainError, RefusalReason, SignFailure, StorageFailure};
 use crate::id::{hex_lower, Digest48, OperationId, RepoLogId, SignRequestId};
@@ -245,8 +245,8 @@ pub enum EffectOutcome {
 /// Events accepted by the core reducer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoreEvent {
-    /// Add or exactly de-duplicate a validated log configuration.
-    ConfigureLog(LogConfig),
+    /// Add or exactly de-duplicate a pin-validated log configuration.
+    ConfigureLog(ValidatedLogConfig),
     /// Begin the bounded store → sign → publish → sync land workflow.
     BeginLand(LandBegin),
     /// Report completion of the currently active effect.

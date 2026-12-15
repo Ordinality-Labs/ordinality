@@ -1,6 +1,6 @@
 mod common;
 
-use common::{config, digest};
+use common::{digest, validated_config};
 use pqvcs_server_core::{
     AuthorityEra, BoundedEffects, BoundedStorageFs, Core, CoreEvent, CoreLimits, DomainError,
     Effect, EffectOutcome, FenceToken, LandBegin, LogSigner, OperationId, PublishMode,
@@ -20,7 +20,7 @@ fn limits() -> CoreLimits {
 fn configured_core() -> (Core, OperationId, SignRequestId) {
     let mut core = Core::new(limits());
     let mut effects = BoundedEffects::new(8).expect("effects");
-    core.step(CoreEvent::ConfigureLog(config(150)), &mut effects)
+    core.step(CoreEvent::ConfigureLog(validated_config(150)), &mut effects)
         .expect("configure");
     (
         core,
@@ -282,8 +282,11 @@ fn core_mutant_deadline_is_explicit_timeout_and_completion_stays_timeout() {
 fn core_mutant_effect_batch_overflow_is_atomic_and_prevents_dispatch() {
     let mut core = Core::new(limits());
     let mut configure_effects = BoundedEffects::new(1).expect("effects");
-    core.step(CoreEvent::ConfigureLog(config(150)), &mut configure_effects)
-        .expect("configure");
+    core.step(
+        CoreEvent::ConfigureLog(validated_config(150)),
+        &mut configure_effects,
+    )
+    .expect("configure");
     let mut tiny = BoundedEffects::new(1).expect("tiny effects");
     assert_eq!(
         core.step(

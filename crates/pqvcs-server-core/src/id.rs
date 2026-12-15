@@ -12,9 +12,9 @@ use crate::error::{DomainError, RefusalReason};
 /// Length of an authority-domain identifier in bytes.
 pub const AUTHORITY_DOMAIN_ID_LEN: usize = 16;
 /// Length of a log identifier in bytes.
-pub const LOG_ID_LEN: usize = 48;
+pub const LOG_ID_LEN: usize = 16;
 /// Length of a repository-log identifier in bytes.
-pub const REPO_LOG_ID_LEN: usize = 48;
+pub const REPO_LOG_ID_LEN: usize = 16;
 /// Length of a genesis pin in bytes.
 pub const GENESIS_PIN_LEN: usize = 48;
 /// Length of the domain-separated digest accepted by root signing in bytes.
@@ -123,12 +123,12 @@ fixed_id!(
 fixed_id!(
     LogId,
     LOG_ID_LEN,
-    "The opaque 48-byte identifier of one concrete log instance."
+    "The opaque 16-byte identifier of one concrete log instance."
 );
 fixed_id!(
     RepoLogId,
     REPO_LOG_ID_LEN,
-    "The opaque 48-byte identifier of a repository log within an authority domain."
+    "The opaque 16-byte identifier of a repository log within an authority domain."
 );
 fixed_id!(
     GenesisPin,

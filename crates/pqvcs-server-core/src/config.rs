@@ -1,11 +1,13 @@
 //! Typed log configuration and binding validation.
 //!
 //! AT-04 is intentionally enforced in two layers. First, typed constructors
-//! make width and emptiness mistakes unrepresentable. Second,
-//! [`LogConfigBook`] validates every incoming configuration's
-//! domain/repository/kind/pin binding *before* deciding whether it is an exact
-//! duplicate that can be de-duplicated. De-duplication therefore cannot mask a
-//! configuration conflict.
+//! make width and emptiness mistakes unrepresentable. Second, admission accepts
+//! only [`ValidatedLogConfig`], proof that the exact external identity fields
+//! were checked against an independently supplied [`ExternalLogPin`].
+//! [`LogConfigBook`] compares every admitted configuration's binding *before*
+//! deciding whether it is an exact duplicate that can be de-duplicated.
+//! De-duplication therefore cannot mask a configuration conflict or bypass pin
+//! validation.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -106,12 +108,61 @@ impl AuthorityEra {
 }
 
 /// What a configured log accepts.
+///
+/// The numeric values are the closed log-kind values shared by checkpoint/v2
+/// and logkeycert/v2. Keeping them on the configuration type prevents an
+/// adapter from inventing a parallel kind enumeration at the boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum LogKind {
-    /// A repository landing log.
+    /// 1: a repository landing log.
     Repo,
-    /// An identity/approval log.
+    /// 2: an identity/approval log.
     Identity,
+    /// 3: the authority journal log.
+    AuthorityJournal,
+    /// 4: an artifact log.
+    Artifact,
+}
+
+impl LogKind {
+    /// Every currently defined log kind.
+    pub const ALL: [Self; 4] = [
+        Self::Repo,
+        Self::Identity,
+        Self::AuthorityJournal,
+        Self::Artifact,
+    ];
+
+    /// Closed numeric wire value.
+    pub const fn wire_value(self) -> u64 {
+        match self {
+            Self::Repo => 1,
+            Self::Identity => 2,
+            Self::AuthorityJournal => 3,
+            Self::Artifact => 4,
+        }
+    }
+
+    /// Maps a closed numeric wire value to its type.
+    pub const fn from_wire_value(value: u64) -> Option<Self> {
+        match value {
+            1 => Some(Self::Repo),
+            2 => Some(Self::Identity),
+            3 => Some(Self::AuthorityJournal),
+            4 => Some(Self::Artifact),
+            _ => None,
+        }
+    }
+
+    /// Certificate kind-mask bit, `1 << (kind - 1)`.
+    pub const fn cert_kind_bit(self) -> u64 {
+        match self {
+            Self::Repo => 1,
+            Self::Identity => 2,
+            Self::AuthorityJournal => 4,
+            Self::Artifact => 8,
+        }
+    }
 }
 
 /// Complete fixed configuration of one concrete log instance.
@@ -200,6 +251,136 @@ impl LogConfig {
     pub const fn kind(&self) -> LogKind {
         self.kind
     }
+
+    /// The immutable externally pinned portion of this configuration.
+    ///
+    /// Era and accepted profiles are configuration state; the pin is the
+    /// independently installed identity of the log lineage. Adapters must
+    /// obtain the comparison pin from their trust store rather than trusting
+    /// the copy carried alongside an incoming object.
+    pub const fn external_pin(&self) -> ExternalLogPin {
+        ExternalLogPin {
+            authority_domain: self.authority_domain,
+            log_id: self.log_id,
+            repo_log_id: self.repo_log_id,
+            genesis_pin: self.genesis_pin,
+            kind: self.kind,
+        }
+    }
+
+    /// Validates this configuration against an independently supplied pin,
+    /// returning the only representation admitted into a [`LogConfigBook`].
+    pub fn validate_external_pin(
+        &self,
+        pin: &ExternalLogPin,
+    ) -> Result<ValidatedLogConfig, DomainError> {
+        pin.validate_config(self)
+    }
+}
+
+/// A configuration whose exact external identity fields passed comparison with
+/// an independently supplied [`ExternalLogPin`].
+///
+/// The private constructor keeps pin validation non-optional: [`CoreEvent`]
+/// configuration and [`LogConfigBook`] insertion accept this representation,
+/// never a raw [`LogConfig`]. The type cannot prove where the caller obtained
+/// the pin; adapters must use the trust-store copy rather than one carried with
+/// the incoming configuration.
+///
+/// [`CoreEvent`]: crate::CoreEvent
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedLogConfig(LogConfig);
+
+impl ValidatedLogConfig {
+    /// The validated configuration.
+    pub const fn config(&self) -> &LogConfig {
+        &self.0
+    }
+
+    /// Extracts the validated configuration.
+    pub fn into_config(self) -> LogConfig {
+        self.0
+    }
+}
+
+/// The externally pinned identity of one concrete log lineage.
+///
+/// This type deliberately contains no era or profile set: those can rotate or
+/// be reconfigured, while the external pin is the stable evidence installed
+/// independently of the server. All identifiers use the exact wire widths:
+/// domain/log/repository identifiers are 16 bytes and the genesis pin is the
+/// 48-byte genesis digest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ExternalLogPin {
+    authority_domain: AuthorityDomainId,
+    log_id: LogId,
+    repo_log_id: RepoLogId,
+    genesis_pin: GenesisPin,
+    kind: LogKind,
+}
+
+impl ExternalLogPin {
+    /// Constructs an external pin from typed fixed-width parts.
+    pub const fn new(
+        authority_domain: AuthorityDomainId,
+        log_id: LogId,
+        repo_log_id: RepoLogId,
+        genesis_pin: GenesisPin,
+        kind: LogKind,
+    ) -> Self {
+        Self {
+            authority_domain,
+            log_id,
+            repo_log_id,
+            genesis_pin,
+            kind,
+        }
+    }
+
+    /// Pinned authority domain.
+    pub const fn authority_domain(&self) -> AuthorityDomainId {
+        self.authority_domain
+    }
+
+    /// Pinned concrete log identifier.
+    pub const fn log_id(&self) -> LogId {
+        self.log_id
+    }
+
+    /// Pinned repository-log identifier.
+    pub const fn repo_log_id(&self) -> RepoLogId {
+        self.repo_log_id
+    }
+
+    /// Pinned genesis digest.
+    pub const fn genesis_pin(&self) -> GenesisPin {
+        self.genesis_pin
+    }
+
+    /// Pinned log kind.
+    pub const fn kind(&self) -> LogKind {
+        self.kind
+    }
+
+    /// Validates a configuration against this independent pin. A mismatch is
+    /// exact and refuses before the configuration can be deduplicated or used.
+    /// Success returns the admission-only validated representation.
+    pub fn validate_config(&self, config: &LogConfig) -> Result<ValidatedLogConfig, DomainError> {
+        config.validate()?;
+        if config.authority_domain() != self.authority_domain {
+            Err(DomainError::refused(RefusalReason::AuthorityDomainMismatch))
+        } else if config.repo_log_id() != self.repo_log_id {
+            Err(DomainError::refused(RefusalReason::RepoLogMismatch))
+        } else if config.kind() != self.kind {
+            Err(DomainError::refused(RefusalReason::LogKindMismatch))
+        } else if config.genesis_pin() != self.genesis_pin {
+            Err(DomainError::refused(RefusalReason::GenesisPinMismatch))
+        } else if config.log_id() != self.log_id {
+            Err(DomainError::refused(RefusalReason::LogIdMismatch))
+        } else {
+            Ok(ValidatedLogConfig(config.clone()))
+        }
+    }
 }
 
 /// Whether insertion added a new binding or recognized an exact duplicate.
@@ -223,8 +404,8 @@ struct RepoKindEra {
 /// The book never silently unions or overwrites bindings. It indexes a
 /// concrete `LogId` and the `(RepoLogId, LogKind, AuthorityEra)` slot that
 /// names the log lineage position. Exact duplicates are de-duplicated only
-/// after the incoming configuration has passed [`LogConfig::validate`] and a
-/// full binding comparison.
+/// after the incoming configuration has been admitted as a
+/// [`ValidatedLogConfig`] and compared against the full existing binding.
 #[derive(Debug, Clone, Default)]
 pub struct LogConfigBook {
     by_log_id: BTreeMap<LogId, LogConfig>,
@@ -237,9 +418,11 @@ impl LogConfigBook {
         Self::default()
     }
 
-    /// Builds a book from configurations, applying AT-04 validation to every
-    /// element before de-duplicating exact duplicates.
-    pub fn from_configs(configs: impl IntoIterator<Item = LogConfig>) -> Result<Self, DomainError> {
+    /// Builds a book from pin-validated configurations, applying AT-04 binding
+    /// validation to every element before de-duplicating exact duplicates.
+    pub fn from_configs(
+        configs: impl IntoIterator<Item = ValidatedLogConfig>,
+    ) -> Result<Self, DomainError> {
         let mut book = Self::new();
         for config in configs {
             book.insert(config)?;
@@ -247,12 +430,17 @@ impl LogConfigBook {
         Ok(book)
     }
 
-    /// Inserts or de-duplicates one configuration.
+    /// Inserts or de-duplicates one pin-validated configuration.
     ///
-    /// Validation happens before either index is consulted for duplicate
+    /// The [`ValidatedLogConfig`] type proves that external-pin validation has
+    /// already succeeded before either index is consulted for duplicate
     /// collapse. A conflict is reported with the first binding dimension that
     /// differs in domain, repository, kind, pin, era, profile and log-ID order.
-    pub fn insert(&mut self, config: LogConfig) -> Result<ConfigInsertion, DomainError> {
+    pub fn insert(
+        &mut self,
+        validated: ValidatedLogConfig,
+    ) -> Result<ConfigInsertion, DomainError> {
+        let config = validated.into_config();
         config.validate()?;
 
         if let Some(existing) = self.by_log_id.get(&config.log_id()) {
@@ -376,12 +564,12 @@ mod tests {
     }
     impl FixedTestId for LogId {
         fn make(byte: u8) -> Self {
-            Self::from_array([byte; 48])
+            Self::from_array([byte; 16])
         }
     }
     impl FixedTestId for RepoLogId {
         fn make(byte: u8) -> Self {
-            Self::from_array([byte; 48])
+            Self::from_array([byte; 16])
         }
     }
     impl FixedTestId for GenesisPin {
@@ -402,15 +590,29 @@ mod tests {
         )
     }
 
+    fn validated(config: &LogConfig) -> ValidatedLogConfig {
+        let pin = ExternalLogPin::new(
+            config.authority_domain(),
+            config.log_id(),
+            config.repo_log_id(),
+            config.genesis_pin(),
+            config.kind(),
+        );
+        pin.validate_config(config).expect("matching test pin")
+    }
+
     #[test]
     fn exact_duplicates_dedup_only_after_validation() {
         let first = config(1);
         let mut book = LogConfigBook::new();
         assert_eq!(
-            book.insert(first.clone()).unwrap(),
+            book.insert(validated(&first)).unwrap(),
             ConfigInsertion::Inserted
         );
-        assert_eq!(book.insert(first).unwrap(), ConfigInsertion::Duplicate);
+        assert_eq!(
+            book.insert(validated(&first)).unwrap(),
+            ConfigInsertion::Duplicate
+        );
         assert_eq!(book.len(), 1);
     }
 
@@ -428,9 +630,9 @@ mod tests {
             changed.kind(),
         );
         let mut book = LogConfigBook::new();
-        book.insert(first).unwrap();
+        book.insert(validated(&first)).unwrap();
         assert_eq!(
-            book.insert(changed).unwrap_err(),
+            book.insert(validated(&changed)).unwrap_err(),
             DomainError::refused(RefusalReason::GenesisPinMismatch)
         );
     }

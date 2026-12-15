@@ -2,8 +2,8 @@
 
 use pqvcs_server_core::{
     AuthorityDomainId, AuthorityEra, CheckpointStatement, CompositeRootSecret, Digest48,
-    GenesisPin, HssL1RootSecret, LandReceipt, LogConfig, LogId, LogKind, ProfileSet, RepoLogId,
-    TimeIntervalMs, TypedRootKey,
+    ExternalLogPin, GenesisPin, HssL1RootSecret, LandReceipt, LogConfig, LogId, LogKind,
+    ProfileSet, RepoLogId, TimeIntervalMs, TypedRootKey, ValidatedLogConfig,
 };
 
 pub fn domain(byte: u8) -> AuthorityDomainId {
@@ -11,11 +11,11 @@ pub fn domain(byte: u8) -> AuthorityDomainId {
 }
 
 pub fn log_id(byte: u8) -> LogId {
-    LogId::from_array([byte; 48])
+    LogId::from_array([byte; 16])
 }
 
 pub fn repo_log_id(byte: u8) -> RepoLogId {
-    RepoLogId::from_array([byte; 48])
+    RepoLogId::from_array([byte; 16])
 }
 
 pub fn genesis_pin(byte: u8) -> GenesisPin {
@@ -36,6 +36,18 @@ pub fn config(byte: u8) -> LogConfig {
         AuthorityEra::GENESIS,
         LogKind::Repo,
     )
+}
+
+pub fn validated_config(byte: u8) -> ValidatedLogConfig {
+    let cfg = config(byte);
+    let pin = ExternalLogPin::new(
+        domain(byte),
+        log_id(byte),
+        repo_log_id(byte),
+        genesis_pin(byte),
+        LogKind::Repo,
+    );
+    pin.validate_config(&cfg).expect("matching test pin")
 }
 
 pub fn composite_key(byte: u8) -> TypedRootKey {

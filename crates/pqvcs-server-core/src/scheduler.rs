@@ -82,6 +82,43 @@ impl ScheduledTask {
     }
 }
 
+/// Default maximum number of pending logical tasks.
+pub const DEFAULT_MAX_PENDING_TASKS: usize = 1024;
+
+/// Bounded capacity of a logical scheduler.
+///
+/// Pending tasks are memory owned by the adapter, so an unbounded queue is not
+/// an acceptable core interface. `advance_to` is correspondingly bounded: it
+/// can return no more tasks than this capacity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SchedulerLimits {
+    max_pending_tasks: usize,
+}
+
+impl SchedulerLimits {
+    /// Constructs nonzero scheduler limits.
+    pub fn new(max_pending_tasks: usize) -> Result<Self, DomainError> {
+        if max_pending_tasks == 0 {
+            Err(DomainError::refused(RefusalReason::BoundExceeded))
+        } else {
+            Ok(Self { max_pending_tasks })
+        }
+    }
+
+    /// Maximum pending tasks.
+    pub const fn max_pending_tasks(self) -> usize {
+        self.max_pending_tasks
+    }
+}
+
+impl Default for SchedulerLimits {
+    fn default() -> Self {
+        Self {
+            max_pending_tasks: DEFAULT_MAX_PENDING_TASKS,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct ScheduleKey {
     due_ms: u64,
@@ -111,6 +148,9 @@ pub trait Scheduler {
     /// deterministic seeded order.
     fn advance_to(&mut self, now_ms: u64) -> Result<Vec<ScheduledTask>, DomainError>;
 
+    /// Maximum number of pending tasks admitted by this scheduler.
+    fn max_pending_tasks(&self) -> usize;
+
     /// Number of pending tasks.
     fn len(&self) -> usize;
 
@@ -127,6 +167,7 @@ pub trait Scheduler {
 #[derive(Debug, Clone)]
 pub struct SeededScheduler {
     seed: SchedulerSeed,
+    limits: SchedulerLimits,
     now_ms: u64,
     next_sequence: u64,
     pending: BTreeMap<ScheduleKey, ScheduledTask>,
@@ -136,8 +177,14 @@ pub struct SeededScheduler {
 impl SeededScheduler {
     /// Creates a scheduler at logical time zero.
     pub fn new(seed: SchedulerSeed) -> Self {
+        Self::with_limits(seed, SchedulerLimits::default())
+    }
+
+    /// Creates a scheduler at logical time zero with explicit bounded capacity.
+    pub fn with_limits(seed: SchedulerSeed, limits: SchedulerLimits) -> Self {
         Self {
             seed,
+            limits,
             now_ms: 0,
             next_sequence: 0,
             pending: BTreeMap::new(),
@@ -182,6 +229,9 @@ impl Scheduler for SeededScheduler {
         delay_ms: u64,
         kind: ScheduledTaskKind,
     ) -> Result<ScheduledTask, DomainError> {
+        if self.pending.len() >= self.limits.max_pending_tasks() {
+            return Err(DomainError::refused(RefusalReason::BoundExceeded));
+        }
         let due_ms = self
             .now_ms
             .checked_add(delay_ms)
@@ -236,6 +286,10 @@ impl Scheduler for SeededScheduler {
         Ok(due)
     }
 
+    fn max_pending_tasks(&self) -> usize {
+        self.limits.max_pending_tasks()
+    }
+
     fn len(&self) -> usize {
         self.pending.len()
     }
@@ -273,5 +327,23 @@ mod tests {
             scheduler.advance_to(9).unwrap_err(),
             DomainError::refused(RefusalReason::SchedulerTimeRegression)
         );
+    }
+
+    #[test]
+    fn capacity_refusal_is_before_mutation() {
+        assert!(SchedulerLimits::new(0).is_err());
+        let mut scheduler =
+            SeededScheduler::with_limits(SchedulerSeed::new(3), SchedulerLimits::new(1).unwrap());
+        assert_eq!(scheduler.max_pending_tasks(), 1);
+        scheduler
+            .schedule_after(1, ScheduledTaskKind::Retry)
+            .unwrap();
+        assert_eq!(
+            scheduler
+                .schedule_after(1, ScheduledTaskKind::Housekeeping)
+                .unwrap_err(),
+            DomainError::refused(RefusalReason::BoundExceeded)
+        );
+        assert_eq!(scheduler.len(), 1);
     }
 }
