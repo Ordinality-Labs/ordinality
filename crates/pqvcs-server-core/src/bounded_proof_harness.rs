@@ -89,6 +89,8 @@ pub enum HarnessErrorKind {
     ProductionReferenceMismatch,
     /// Decode of canonically produced or accepted bytes failed.
     DecodeFailed,
+    /// A production or reference encoder refused its input.
+    EncoderFailed,
     /// The decoded value differs from the source value.
     DecodeRecordMismatch,
     /// Re-encoding the decoded value is not byte-identical.
@@ -124,6 +126,7 @@ impl HarnessErrorKind {
             Self::ToolLimitExceeded => "ERR_PROOF_HARNESS_TOOL_LIMIT",
             Self::ProductionReferenceMismatch => "ERR_PROOF_HARNESS_PRODUCTION_REFERENCE_MISMATCH",
             Self::DecodeFailed => "ERR_PROOF_HARNESS_DECODE_FAILED",
+            Self::EncoderFailed => "ERR_PROOF_HARNESS_ENCODER_FAILED",
             Self::DecodeRecordMismatch => "ERR_PROOF_HARNESS_DECODE_RECORD_MISMATCH",
             Self::ReencodeMismatch => "ERR_PROOF_HARNESS_REENCODE_MISMATCH",
             Self::AllocationLimitExceeded => "ERR_PROOF_HARNESS_ALLOCATION_LIMIT",
@@ -289,11 +292,11 @@ pub struct CanonicalOracleReport {
 /// production re-encoding of that decoded value is byte-identical. The caller
 /// owns codec selection and error mapping; panics belong to the separate
 /// allocator/fuzz oracle and are not swallowed here.
-pub fn check_generated_canonical<T, E>(
+pub fn try_check_generated_canonical<T, E, EP, ER>(
     value: &T,
     limits: &HarnessLimits,
-    production_encode: impl Fn(&T) -> Vec<u8>,
-    reference_encode: impl Fn(&T) -> Vec<u8>,
+    production_encode: impl Fn(&T) -> Result<Vec<u8>, EP>,
+    reference_encode: impl Fn(&T) -> Result<Vec<u8>, ER>,
     decode: impl Fn(&[u8]) -> Result<T, E>,
 ) -> Result<CanonicalOracleReport, HarnessError>
 where
@@ -301,9 +304,11 @@ where
 {
     limits.validate()?;
     let oracle = OracleKind::CanonicalInjectivity;
-    let production = production_encode(value);
+    let production = production_encode(value)
+        .map_err(|_| err(HarnessErrorKind::EncoderFailed, oracle, "production.encode"))?;
     limits.input(production.len(), oracle, "production.encode")?;
-    let reference = reference_encode(value);
+    let reference = reference_encode(value)
+        .map_err(|_| err(HarnessErrorKind::EncoderFailed, oracle, "reference.encode"))?;
     limits.input(reference.len(), oracle, "reference.encode")?;
     if production != reference {
         return Err(err(
@@ -321,7 +326,9 @@ where
             "decode.value",
         ));
     }
-    if production_encode(&decoded) != production {
+    let reencoded = production_encode(&decoded)
+        .map_err(|_| err(HarnessErrorKind::EncoderFailed, oracle, "encode(decode)"))?;
+    if reencoded != production {
         return Err(err(
             HarnessErrorKind::ReencodeMismatch,
             oracle,
@@ -341,20 +348,24 @@ where
 /// re-encodings of `decode(b)` must be exactly `b` and exactly equal to each
 /// other. Rejected bytes are not evidence for this oracle; their exact-error
 /// evidence belongs to the owning codec's mutation corpus.
-pub fn check_accepted_canonical<T, E>(
+pub fn try_check_accepted_canonical<T, E, EP, ER>(
     input: &[u8],
     limits: &HarnessLimits,
     decode: impl Fn(&[u8]) -> Result<T, E>,
-    production_encode: impl Fn(&T) -> Vec<u8>,
-    reference_encode: impl Fn(&T) -> Vec<u8>,
+    production_encode: impl Fn(&T) -> Result<Vec<u8>, EP>,
+    reference_encode: impl Fn(&T) -> Result<Vec<u8>, ER>,
 ) -> Result<CanonicalOracleReport, HarnessError> {
     limits.validate()?;
     let oracle = OracleKind::CanonicalInjectivity;
     limits.input(input.len(), oracle, "input")?;
     let decoded =
         decode(input).map_err(|_| err(HarnessErrorKind::DecodeFailed, oracle, "decode"))?;
-    let production = production_encode(&decoded);
-    let reference = reference_encode(&decoded);
+    let production = production_encode(&decoded)
+        .map_err(|_| err(HarnessErrorKind::EncoderFailed, oracle, "production.encode"))?;
+    limits.input(production.len(), oracle, "production.encode")?;
+    let reference = reference_encode(&decoded)
+        .map_err(|_| err(HarnessErrorKind::EncoderFailed, oracle, "reference.encode"))?;
+    limits.input(reference.len(), oracle, "reference.encode")?;
     if production != reference {
         return Err(err(
             HarnessErrorKind::ProductionReferenceMismatch,
@@ -374,6 +385,43 @@ pub fn check_accepted_canonical<T, E>(
         production_bytes: production.len(),
         reference_bytes: reference.len(),
     })
+}
+
+/// Check a generated record using infallible production and reference encoders.
+pub fn check_generated_canonical<T, E>(
+    value: &T,
+    limits: &HarnessLimits,
+    production_encode: impl Fn(&T) -> Vec<u8>,
+    reference_encode: impl Fn(&T) -> Vec<u8>,
+    decode: impl Fn(&[u8]) -> Result<T, E>,
+) -> Result<CanonicalOracleReport, HarnessError>
+where
+    T: Eq,
+{
+    try_check_generated_canonical(
+        value,
+        limits,
+        |value| Ok::<_, std::convert::Infallible>(production_encode(value)),
+        |value| Ok::<_, std::convert::Infallible>(reference_encode(value)),
+        decode,
+    )
+}
+
+/// Check accepted bytes using infallible production and reference encoders.
+pub fn check_accepted_canonical<T, E>(
+    input: &[u8],
+    limits: &HarnessLimits,
+    decode: impl Fn(&[u8]) -> Result<T, E>,
+    production_encode: impl Fn(&T) -> Vec<u8>,
+    reference_encode: impl Fn(&T) -> Vec<u8>,
+) -> Result<CanonicalOracleReport, HarnessError> {
+    try_check_accepted_canonical(
+        input,
+        limits,
+        decode,
+        |value| Ok::<_, std::convert::Infallible>(production_encode(value)),
+        |value| Ok::<_, std::convert::Infallible>(reference_encode(value)),
+    )
 }
 
 /// An externally measured allocation outcome for one decoder input.
@@ -490,8 +538,10 @@ fn prepare_leaf_hashes(
 ) -> Result<Vec<Vec<u8>>, HarnessError> {
     limits.leaves(leaves.len(), oracle)?;
     let mut out = Vec::with_capacity(prefix);
-    for leaf in leaves.iter().take(prefix) {
+    for leaf in leaves {
         limits.input(leaf.len(), oracle, "leaf")?;
+    }
+    for leaf in leaves.iter().take(prefix) {
         out.push(leaf_digest(hasher, alg, leaf, oracle)?);
     }
     Ok(out)
@@ -768,6 +818,9 @@ pub fn verify_inclusion_oracle(
     if input.index >= input.size {
         return Err(err(HarnessErrorKind::IndexOutOfRange, oracle, "index"));
     }
+    if input.size > limits.max_tree_leaves {
+        return Err(err(HarnessErrorKind::ToolLimitExceeded, oracle, "size"));
+    }
     limits.proof(input.proof.len(), oracle)?;
     validate_digest_widths(alg, input.proof, oracle)?;
     if input.leaf_hash.len() != alg.width() || input.root.len() != alg.width() {
@@ -817,6 +870,9 @@ pub fn verify_consistency_oracle(
     }
     if input.old_size > input.new_size {
         return Err(err(HarnessErrorKind::MonotonicityViolation, oracle, "size"));
+    }
+    if input.new_size > limits.max_tree_leaves {
+        return Err(err(HarnessErrorKind::ToolLimitExceeded, oracle, "size"));
     }
     limits.proof(input.proof.len(), oracle)?;
     validate_digest_widths(alg, input.proof, oracle)?;
@@ -1079,9 +1135,6 @@ fn validate_artifact(artifact: &ArtifactRef) -> Result<(), HarnessError> {
     if !valid_hex(&artifact.sha256, 64) {
         return Err(puberr(HarnessErrorKind::Malformed, "artifact.sha256"));
     }
-    if artifact.bytes == 0 {
-        return Err(puberr(HarnessErrorKind::InvalidValue, "artifact.bytes"));
-    }
     Ok(())
 }
 
@@ -1185,6 +1238,28 @@ impl HarnessPublication {
         self.tools.len()
     }
 
+    /// Exact pinned-tool lookup.
+    pub fn tool(&self, tool_id: &str) -> Option<&ToolPin> {
+        self.tools.get(tool_id)
+    }
+
+    /// Stable iteration over pinned tools, ordered by tool ID.
+    pub fn tools(&self) -> impl Iterator<Item = &ToolPin> {
+        self.tools.values()
+    }
+
+    /// Exact tool/oracle finite-limit lookup.
+    pub fn limit(&self, tool_id: &str, oracle: OracleKind) -> Option<&HarnessLimits> {
+        self.limits.get(&limit_key(tool_id, oracle))
+    }
+
+    /// Stable iteration over limits, ordered by tool ID and oracle.
+    pub fn limits(&self) -> impl Iterator<Item = (&str, OracleKind, &HarnessLimits)> {
+        self.limits
+            .iter()
+            .map(|(key, limits)| (key.tool_id.as_str(), key.oracle, limits))
+    }
+
     /// Number of tool/oracle limit rows.
     pub fn limit_count(&self) -> usize {
         self.limits.len()
@@ -1219,6 +1294,77 @@ impl HarnessPublication {
     pub fn randomized_run(&self, run_id: &str) -> Option<&RandomizedRunSummary> {
         self.randomized_runs.get(run_id)
     }
+
+    /// Stable iteration over deterministic results, ordered by case ID.
+    pub fn oracle_cases(&self) -> impl Iterator<Item = &OracleCaseResult> {
+        self.oracle_results.values()
+    }
+
+    /// Stable iteration over counterexamples, ordered by witness ID.
+    pub fn counterexamples(&self) -> impl Iterator<Item = &CounterexampleWitness> {
+        self.counterexamples.values()
+    }
+
+    /// Stable iteration over randomized runs, ordered by run ID.
+    pub fn randomized_runs(&self) -> impl Iterator<Item = &RandomizedRunSummary> {
+        self.randomized_runs.values()
+    }
+}
+
+fn error_allowed(oracle: OracleKind, error: HarnessErrorKind) -> bool {
+    use HarnessErrorKind as E;
+    match oracle {
+        OracleKind::CanonicalInjectivity => matches!(
+            error,
+            E::ToolLimitExceeded
+                | E::InvalidValue
+                | E::ProductionReferenceMismatch
+                | E::DecodeFailed
+                | E::EncoderFailed
+                | E::DecodeRecordMismatch
+                | E::ReencodeMismatch
+        ),
+        OracleKind::BoundedAllocation => matches!(
+            error,
+            E::InvalidValue | E::ToolLimitExceeded | E::AllocationLimitExceeded | E::PanicObserved
+        ),
+        OracleKind::MerkleInclusionPath => matches!(
+            error,
+            E::NotEnabled
+                | E::ToolLimitExceeded
+                | E::InvalidValue
+                | E::IndexOutOfRange
+                | E::HashLength
+                | E::WrongProofLength
+                | E::RootMismatch
+                | E::PathMismatch
+        ),
+        OracleKind::MerkleConsistencyPath => matches!(
+            error,
+            E::NotEnabled
+                | E::ToolLimitExceeded
+                | E::InvalidValue
+                | E::MonotonicityViolation
+                | E::HashLength
+                | E::WrongProofLength
+                | E::RootMismatch
+                | E::PathMismatch
+        ),
+    }
+}
+
+// A property counterexample must contradict the oracle, rather than merely
+// exhaust a configured bound, supply invalid endpoints, or disable a hasher.
+fn counterexample_error_allowed(oracle: OracleKind, error: HarnessErrorKind) -> bool {
+    error_allowed(oracle, error)
+        && !matches!(
+            error,
+            HarnessErrorKind::InvalidValue
+                | HarnessErrorKind::ToolLimitExceeded
+                | HarnessErrorKind::NotEnabled
+                | HarnessErrorKind::IndexOutOfRange
+                | HarnessErrorKind::MonotonicityViolation
+        )
 }
 
 fn valid_id(id: &str, field: &'static str) -> Result<(), HarnessError> {
@@ -1303,7 +1449,9 @@ pub fn compile_harness_publication(
             return Err(puberr(HarnessErrorKind::Incomplete, "case.toolLimit"));
         };
         let count = case_counts.entry(key).or_insert(0);
-        *count = count.saturating_add(1);
+        *count = count
+            .checked_add(1)
+            .ok_or_else(|| puberr(HarnessErrorKind::ToolLimitExceeded, "case.count"))?;
         if *count > limits.max_cases {
             return Err(puberr(HarnessErrorKind::ToolLimitExceeded, "case.count"));
         }
@@ -1315,6 +1463,14 @@ pub fn compile_harness_publication(
                 return Err(puberr(HarnessErrorKind::Incomplete, "case.expectedError"));
             }
             _ => {}
+        }
+        if let Some(error) = case.expected_error {
+            if !error_allowed(case.oracle, error) {
+                return Err(puberr(
+                    HarnessErrorKind::InvalidValue,
+                    "case.expectedErrorOracle",
+                ));
+            }
         }
         if results_map
             .insert(case.case_id.clone(), case.clone())
@@ -1328,6 +1484,12 @@ pub fn compile_harness_publication(
     for witness in counterexamples {
         valid_id(&witness.witness_id, "witness.id")?;
         validate_artifact(&witness.artifact)?;
+        if !counterexample_error_allowed(witness.oracle, witness.expected_error) {
+            return Err(puberr(
+                HarnessErrorKind::InvalidValue,
+                "witness.expectedErrorOracle",
+            ));
+        }
         if witnesses_map
             .insert(witness.witness_id.clone(), witness.clone())
             .is_some()
@@ -1351,7 +1513,11 @@ pub fn compile_harness_publication(
         let Some(limits) = limits_map.get(&key) else {
             return Err(puberr(HarnessErrorKind::Incomplete, "run.toolLimit"));
         };
-        if run.cases > limits.max_cases {
+        let count = case_counts.entry(key).or_insert(0);
+        *count = count
+            .checked_add(run.cases)
+            .ok_or_else(|| puberr(HarnessErrorKind::ToolLimitExceeded, "run.cases"))?;
+        if *count > limits.max_cases {
             return Err(puberr(HarnessErrorKind::ToolLimitExceeded, "run.cases"));
         }
         match run.outcome {
@@ -1395,6 +1561,13 @@ pub fn compile_harness_publication(
         if runs_map.insert(run.run_id.clone(), run.clone()).is_some() {
             return Err(duplicate("run.duplicate"));
         }
+    }
+
+    if referenced_witnesses.len() != witnesses_map.len() {
+        return Err(puberr(
+            HarnessErrorKind::UnusedInput,
+            "witness.unreferenced",
+        ));
     }
 
     Ok(HarnessPublication {
@@ -1474,6 +1647,60 @@ mod tests {
                 .unwrap_err();
         assert_eq!(error.kind, HarnessErrorKind::ProductionReferenceMismatch);
         assert_eq!(error.oracle, Some(OracleKind::CanonicalInjectivity));
+    }
+
+    #[test]
+    fn at13_fallible_canonical_encoders_report_each_failure_stage() {
+        let production_error = try_check_generated_canonical(
+            &(7, 8),
+            &limits(),
+            |_value| Err::<Vec<u8>, _>("production"),
+            |value| Ok::<_, &str>(toy_encode(value)),
+            toy_decode,
+        )
+        .unwrap_err();
+        assert_eq!(production_error.kind, HarnessErrorKind::EncoderFailed);
+        assert_eq!(production_error.field, "production.encode");
+
+        let reference_error = try_check_generated_canonical(
+            &(7, 8),
+            &limits(),
+            |value| Ok::<_, &str>(toy_encode(value)),
+            |_value| Err::<Vec<u8>, _>("reference"),
+            toy_decode,
+        )
+        .unwrap_err();
+        assert_eq!(reference_error.kind, HarnessErrorKind::EncoderFailed);
+        assert_eq!(reference_error.field, "reference.encode");
+
+        let calls = Cell::new(0);
+        let reencode_error = try_check_generated_canonical(
+            &(7, 8),
+            &limits(),
+            |value| {
+                calls.set(calls.get() + 1);
+                if calls.get() == 1 {
+                    Ok::<_, &str>(toy_encode(value))
+                } else {
+                    Err("reencode")
+                }
+            },
+            |value| Ok::<_, &str>(toy_encode(value)),
+            toy_decode,
+        )
+        .unwrap_err();
+        assert_eq!(reencode_error.kind, HarnessErrorKind::EncoderFailed);
+        assert_eq!(reencode_error.field, "encode(decode)");
+
+        let accepted_error = try_check_accepted_canonical(
+            &[7, 8],
+            &limits(),
+            toy_decode,
+            |_value| Err::<Vec<u8>, _>("production"),
+            |value| Ok::<_, &str>(toy_encode(value)),
+        )
+        .unwrap_err();
+        assert_eq!(accepted_error.kind, HarnessErrorKind::EncoderFailed);
     }
 
     #[test]
@@ -1644,6 +1871,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn at13_merkle_inventory_bounds_cover_unused_suffix_leaves() {
+        let mut leaves = rfc_leaves();
+        leaves.push(vec![0; 4097]);
+        let error =
+            merkle_root_oracle(&TestHasher, HashAlg::Sha384, &leaves, 1, &limits()).unwrap_err();
+        assert_eq!(error.kind, HarnessErrorKind::ToolLimitExceeded);
+        assert_eq!(error.field, "leaf");
+    }
+
     fn leaf_hash_for_test(leaf: &[u8]) -> Vec<u8> {
         leaf_digest(
             &TestHasher,
@@ -1727,6 +1964,27 @@ mod tests {
                     &limits(),
                 )
                 .unwrap();
+                if new_size > 1 {
+                    let mut narrow = limits();
+                    narrow.max_tree_leaves = new_size - 1;
+                    assert_eq!(
+                        verify_consistency_oracle(
+                            &TestHasher,
+                            HashAlg::Sha384,
+                            ConsistencyProofInput {
+                                old_size,
+                                new_size,
+                                old_root: &oracle.old_root,
+                                new_root: &oracle.new_root,
+                                proof: &oracle.proof,
+                            },
+                            &narrow,
+                        )
+                        .unwrap_err()
+                        .kind,
+                        HarnessErrorKind::ToolLimitExceeded
+                    );
+                }
                 check_consistency_candidate(
                     &TestHasher,
                     HashAlg::Sha384,
@@ -1759,6 +2017,14 @@ mod tests {
             root: &oracle.root,
         };
         verify_inclusion_oracle(&TestHasher, HashAlg::Sha384, input, &limits()).unwrap();
+        let mut narrow = limits();
+        narrow.max_tree_leaves = 6;
+        assert_eq!(
+            verify_inclusion_oracle(&TestHasher, HashAlg::Sha384, input, &narrow)
+                .unwrap_err()
+                .kind,
+            HarnessErrorKind::ToolLimitExceeded
+        );
         assert_eq!(
             verify_inclusion_oracle(
                 &TestHasher,
@@ -1926,6 +2192,16 @@ mod tests {
         assert_eq!(publication.limit_count(), 1);
         assert_eq!(publication.oracle_case_count(), 1);
         assert_eq!(publication.counterexample_count(), 1);
+        assert_eq!(publication.tool("oracle-tool"), Some(&tool()));
+        assert_eq!(
+            publication.limit("oracle-tool", OracleKind::CanonicalInjectivity),
+            Some(&limits())
+        );
+        assert_eq!(publication.tools().count(), 1);
+        assert_eq!(publication.limits().count(), 1);
+        assert_eq!(publication.oracle_cases().count(), 1);
+        assert_eq!(publication.counterexamples().count(), 1);
+        assert_eq!(publication.randomized_runs().count(), 1);
         assert_eq!(publication.randomized_run_count(), 1);
         assert!(publication.counterexample("cex-1").unwrap().minimized);
         assert_eq!(
@@ -1951,6 +2227,57 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.kind, HarnessErrorKind::Incomplete);
         assert_eq!(error.field, "case.toolLimit");
+    }
+
+    #[test]
+    fn at13_publication_validates_expected_refusals_and_counterexample_domains() {
+        let allocation_limit = ToolLimit {
+            oracle: OracleKind::BoundedAllocation,
+            ..tool_limit()
+        };
+        let mut negative = OracleCaseResult {
+            case_id: "allocator-negative".into(),
+            oracle: OracleKind::BoundedAllocation,
+            outcome: OracleOutcome::ExpectedRefusal,
+            expected_error: Some(HarnessErrorKind::PathMismatch),
+            ..positive_case()
+        };
+        let error = compile_harness_publication(
+            HARNESS_SCHEMA_VERSION,
+            &[tool()],
+            &[tool_limit(), allocation_limit.clone()],
+            &[positive_case(), negative.clone()],
+            &[],
+            &[],
+        )
+        .unwrap_err();
+        assert_eq!(error.field, "case.expectedErrorOracle");
+
+        negative.expected_error = Some(HarnessErrorKind::ToolLimitExceeded);
+        compile_harness_publication(
+            HARNESS_SCHEMA_VERSION,
+            &[tool()],
+            &[tool_limit(), allocation_limit],
+            &[positive_case(), negative],
+            &[],
+            &[],
+        )
+        .unwrap();
+
+        let exhausted = CounterexampleWitness {
+            expected_error: HarnessErrorKind::ToolLimitExceeded,
+            ..witness()
+        };
+        let error = compile_harness_publication(
+            HARNESS_SCHEMA_VERSION,
+            &[tool()],
+            &[tool_limit()],
+            &[positive_case()],
+            &[exhausted],
+            &[failed_run()],
+        )
+        .unwrap_err();
+        assert_eq!(error.field, "witness.expectedErrorOracle");
     }
 
     #[test]
@@ -2049,6 +2376,142 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.kind, HarnessErrorKind::ToolLimitExceeded);
+
+        let mut mixed_limit = tool_limit();
+        mixed_limit.limits.max_cases = 100;
+        let error = compile_harness_publication(
+            HARNESS_SCHEMA_VERSION,
+            &[tool()],
+            &[mixed_limit.clone()],
+            &[positive_case()],
+            &[witness()],
+            &[failed_run()],
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, HarnessErrorKind::ToolLimitExceeded);
+        mixed_limit.limits.max_cases = 101;
+        compile_harness_publication(
+            HARNESS_SCHEMA_VERSION,
+            &[tool()],
+            &[mixed_limit],
+            &[positive_case()],
+            &[witness()],
+            &[failed_run()],
+        )
+        .unwrap();
+
+        let mut narrow = tool_limit();
+        narrow.limits.max_cases = 101;
+        let two_runs = [
+            RandomizedRunSummary {
+                run_id: "run-a".into(),
+                outcome: RandomizedRunOutcome::CompletedPass,
+                completed_cases: 60,
+                cases: 60,
+                counterexample: None,
+                ..failed_run()
+            },
+            RandomizedRunSummary {
+                run_id: "run-b".into(),
+                outcome: RandomizedRunOutcome::CompletedPass,
+                completed_cases: 60,
+                cases: 60,
+                counterexample: None,
+                ..failed_run()
+            },
+        ];
+        let error = compile_harness_publication(
+            HARNESS_SCHEMA_VERSION,
+            &[tool()],
+            &[narrow],
+            &[positive_case()],
+            &[],
+            &two_runs,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, HarnessErrorKind::ToolLimitExceeded);
+
+        let orphan = CounterexampleWitness {
+            artifact: ArtifactRef {
+                artifact: "witnesses/orphan.bin".into(),
+                sha256: "c".repeat(64),
+                bytes: 9000,
+            },
+            witness_id: "orphan".into(),
+            ..witness()
+        };
+        let error = compile_harness_publication(
+            HARNESS_SCHEMA_VERSION,
+            &[tool()],
+            &[tool_limit()],
+            &[positive_case()],
+            &[orphan],
+            &[],
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, HarnessErrorKind::UnusedInput);
+        assert_eq!(error.field, "witness.unreferenced");
+
+        let impossible = CounterexampleWitness {
+            oracle: OracleKind::BoundedAllocation,
+            expected_error: HarnessErrorKind::PathMismatch,
+            ..witness()
+        };
+        let error = compile_harness_publication(
+            HARNESS_SCHEMA_VERSION,
+            &[tool()],
+            &[tool_limit()],
+            &[positive_case()],
+            &[impossible],
+            &[],
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, HarnessErrorKind::InvalidValue);
+
+        let empty_artifact = CounterexampleWitness {
+            artifact: ArtifactRef {
+                artifact: "witnesses/empty.bin".into(),
+                sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".into(),
+                bytes: 0,
+            },
+            oracle: OracleKind::BoundedAllocation,
+            expected_error: HarnessErrorKind::PanicObserved,
+            ..witness()
+        };
+        let allocation_limit = ToolLimit {
+            oracle: OracleKind::BoundedAllocation,
+            ..tool_limit()
+        };
+        let alloc_case = OracleCaseResult {
+            case_id: "alloc-pass".into(),
+            tool_id: "oracle-tool".into(),
+            oracle: OracleKind::BoundedAllocation,
+            outcome: OracleOutcome::PositivePass,
+            expected_error: None,
+        };
+        let alloc_run = RandomizedRunSummary {
+            run_id: "alloc-run".into(),
+            tool_id: "oracle-tool".into(),
+            oracle: OracleKind::BoundedAllocation,
+            cases: 2,
+            completed_cases: 1,
+            outcome: RandomizedRunOutcome::CounterexampleFound,
+            counterexample: Some("empty-cex".into()),
+            ..failed_run()
+        };
+        let empty_witness = CounterexampleWitness {
+            witness_id: "empty-cex".into(),
+            ..empty_artifact
+        };
+        compile_harness_publication(
+            HARNESS_SCHEMA_VERSION,
+            &[tool()],
+            &[tool_limit(), allocation_limit],
+            &[positive_case(), alloc_case],
+            &[empty_witness],
+            &[alloc_run],
+        )
+        .unwrap();
 
         let mut small_artifact = tool_limit();
         small_artifact.limits.max_artifact_bytes = 16;
