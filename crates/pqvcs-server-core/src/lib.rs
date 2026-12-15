@@ -152,6 +152,7 @@ pub mod seams;
 pub mod sign;
 pub mod signed_rule_loader;
 pub mod signer_roster;
+pub mod stop_observation;
 pub mod stop_priority;
 pub mod storage;
 pub mod strict_cert_fixtures;
@@ -448,6 +449,13 @@ pub use sign::{
     Remaining, RootKeyType, RootSigner, RootSignerBackend, RootSignerV2, SignPurpose, TypedRootKey,
     VerifiedPackage, VerifiedPackageParts, COMPOSITE_ROOT_SECRET_LEN, MAX_HSS_L1_SECRET_LEN,
     MAX_SIGNATURE_BYTES, MAX_VERIFICATION_KEY_BYTES, MIN_HSS_L1_SECRET_LEN,
+};
+pub use stop_observation::{
+    ExactCutRequest, IndependentStopObservation, IntakeResponseReceipt, ObservedStopInput,
+    StopObservationError, StopObservationLimits, StopObservationPaths, StopObservationPin,
+    StopObservationSignFailure, StopObservationSigner, StopObservationVerifier, StopTicketReceipt,
+    DEFAULT_MAX_OUTSTANDING_PER_ACCOUNT, DEFAULT_MAX_OUTSTANDING_PER_DOMAIN, MAX_LIVE_NONCES,
+    MAX_OBSERVED_STOP_PACKAGES, MAX_OBSERVED_STOP_PAYLOAD_BYTES, MAX_OBSERVED_TICKET_BYTES,
 };
 pub use stop_priority::{
     OrdinaryInstallFence, StopIntakeReceipt, StopIntakeStatus, StopPriorityError,
