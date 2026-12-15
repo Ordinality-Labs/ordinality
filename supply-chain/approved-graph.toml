@@ -105,14 +105,6 @@ features = ["default", "std"]
 
 [[package]]
 name = "bitflags"
-version = "1.3.2"
-kind = "registry"
-checksum = "bef38d45163c2f1dde094a7dfd33ccf595c92905c8f8f4fdc18d06fb1037718a"
-license = "MIT/Apache-2.0"
-features = ["default"]
-
-[[package]]
-name = "bitflags"
 version = "2.13.2"
 kind = "registry"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
@@ -805,30 +797,6 @@ license = "MIT/Apache-2.0"
 features = []
 
 [[package]]
-name = "winapi"
-version = "0.3.9"
-kind = "registry"
-checksum = "5c839a674fcd7a98952e593242ea400abe93992746761e38641405d28b00f419"
-license = "MIT/Apache-2.0"
-features = ["aclapi", "handleapi", "sddl", "securitybaseapi", "std", "winbase", "winerror", "winnt"]
-
-[[package]]
-name = "winapi-i686-pc-windows-gnu"
-version = "0.4.0"
-kind = "registry"
-checksum = "ac3b87c63620426dd9b991e5ce0329eff545bccbbb34f3be09ff6fb6ab51b7b6"
-license = "MIT/Apache-2.0"
-features = []
-
-[[package]]
-name = "winapi-x86_64-pc-windows-gnu"
-version = "0.4.0"
-kind = "registry"
-checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
-license = "MIT/Apache-2.0"
-features = []
-
-[[package]]
 name = "windows-link"
 version = "0.101.0"
 kind = "registry"
@@ -845,20 +813,12 @@ license = "MIT OR Apache-2.0"
 features = []
 
 [[package]]
-name = "windows-permissions"
-version = "0.2.4"
-kind = "registry"
-checksum = "9e2ccdc3c6bf4d4a094e031b63fadd08d8e42abd259940eb8aa5fdc09d4bf9be"
-license = "MIT"
-features = []
-
-[[package]]
 name = "windows-sys"
 version = "0.101.0"
 kind = "registry"
 checksum = "eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c"
 license = "MIT OR Apache-2.0"
-features = ["Win32", "Win32_Foundation", "Win32_System", "Win32_System_Console", "default"]
+features = ["Win32", "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage", "Win32_Storage_FileSystem", "Win32_System", "Win32_System_Console", "Win32_System_Threading", "default"]
 
 [[package]]
 name = "windows-sys"
@@ -875,14 +835,6 @@ kind = "registry"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 license = "MIT"
 features = ["alloc", "ascii", "binary", "default", "parser", "std"]
-
-[[package]]
-name = "winsafe"
-version = "0.0.29"
-kind = "registry"
-checksum = "9ef0ffc427f045c0cc9ebffd6f4f91153dcd2a1547b5c3c29ee3f541e16e95c6"
-license = "MIT"
-features = ["advapi", "kernel"]
 
 [[package]]
 name = "zerocopy"
