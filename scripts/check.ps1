@@ -7,7 +7,7 @@
 #               runs those tests on every check; checkpoint tasks use the full run.
 #               Also runs at most 16 cases per property test (PROPTEST_CASES),
 #               since Linux CI runs the full counts on every PR.
-#   -CiShard    run this Windows CI shard's assigned checks plus its hash-partitioned
+#   -CiShard    run this Windows CI shard's assigned checks plus its round-robin
 #               quarter of the main nextest suite. The default 0 runs everything.
 
 param(
@@ -295,25 +295,25 @@ try {
     $nextestPartitionArgs = @()
     $nextestShardSuffix = ""
     if ($CiShard -ne 0) {
-        $nextestPartitionArgs = @("--partition", "hash:${CiShard}/4")
+        # Consecutive _shard_0 through _shard_3 properties land on distinct runners.
+        $nextestPartitionArgs = @("--partition", "count:${CiShard}/4")
         $nextestShardSuffix = " (shard $CiShard/4)"
     }
 
-    # Hash buckets 1 and 4 currently hold the heaviest property tests, so most
-    # specialized work belongs to buckets 2 and 3. Every keyed step must have an
-    # explicit owner; otherwise it could silently run nowhere in CI.
+    # Keep fault tests off the undo_run shard (2), and put the other test
+    # builds on separate runners. Recheck these owners if the inventory shifts.
     $ciStepShard = @{
-        Format = 1
+        Format = 2
         BuildFirewall = 2
-        ClippyDefault = 4
-        ClippyFault = 2
+        ClippyDefault = 2
+        ClippyFault = 1
         ClippyNoDefault = 3
-        E5 = 3
+        E5 = 4
         EvidenceGate = 1
-        DocTests = 3
+        DocTests = 4
         NoDefaultTests = 3
-        FaultTests = 2
-        CargoDeny = 1
+        FaultTests = 1
+        CargoDeny = 4
     }
     function Test-StepInShard([string]$name) {
         if ($CiShard -eq 0) { return $true }
