@@ -378,6 +378,23 @@ impl LineageStops {
         }
     }
 
+    /// Restores an edge from an immutable, already-authorized durable stop
+    /// record. Callers must validate the record's chain and domain first.
+    pub(crate) fn restore_durable_edge(
+        &mut self,
+        edge: StopEdgeId,
+        account: [u8; 16],
+        generation: u64,
+        payload_id: Vec<u8>,
+    ) {
+        self.edges.entry(edge).or_insert(InstalledStop {
+            edge,
+            account,
+            generation,
+            payload_id,
+        });
+    }
+
     /// Removes inbound claims through `through_generation` for an independently
     /// approved restoration. Outbound claims are retained by construction.
     /// The freeze latch itself is deliberately not cleared here; only a kind-8

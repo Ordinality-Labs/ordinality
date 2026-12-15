@@ -246,6 +246,7 @@ fn base_entry(fence: u64, prev_hash: Vec<u8>, marker: u8) -> DenyEntry {
         old_end: 16u64.saturating_add(count.saturating_mul(8)),
         old_root: vec![marker.saturating_add(1); 48],
         account: [0xa0u8.saturating_add(marker); 16],
+        issuer: [0xc0u8.saturating_add(marker); 16],
         target: [0xb0u8.saturating_add(marker); 16],
         expected: 0,
         installed: 1,

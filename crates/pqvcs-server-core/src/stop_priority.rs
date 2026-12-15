@@ -30,22 +30,22 @@ use std::fmt;
 use crate::envelope_v2::NativeHash;
 use crate::error::StorageFailure;
 use crate::floor_custody::{
-    deny_entry_digest, validate_exact_prefix, verify_signed_floor, FloorCustodyError, FloorQuorum,
-    FloorStorageFs, RecoveredFloor,
+    deny_entry_digest, validate_exact_prefix, verify_empty_floor_read, verify_signed_floor,
+    FloorCustodyError, FloorQuorum, FloorRecovery, FloorRecoveryInput, FloorRecoveryOutcome,
+    FloorSignatureVerifier, FloorStorageFs,
 };
 use crate::group_boundary::{Hwm, Tuple};
 use crate::identity_replay::NativeDigest;
-use crate::intake_fence::{DenyEntry, DenyPackage};
+use crate::intake_fence::{DenyEntry, DenyPackage, FloorChallenge, FloorReadResponse, Signed};
 use crate::lineage_stop::{LineageStops, StopEdgeId, StopError, StopLineage, StopRequest};
 use crate::rec_codec::{
     check_record_size, put_b, put_u64, HashAlg, Reader, RecordError, RecordErrorKind,
-    MAX_LIST_ITEMS, MAX_RECORD_BYTES,
+    MAX_RECORD_BYTES,
 };
 use crate::storage::{FenceToken, PublishMode, PublishReceipt, StorageFs, StoragePath};
 
 const STATE_TAG: &[u8] = b"pqvcs/stop-priority/state/v1\0";
 const MAX_STATE_BYTES: usize = 256;
-const MAX_STOP_ENTRIES: u64 = MAX_LIST_ITEMS as u64;
 
 fn native(hash: HashAlg) -> NativeHash {
     match hash {
@@ -81,6 +81,10 @@ pub struct StopPriorityRequest {
     pub target: StopLineage,
     /// Target generation signed in the stop payload.
     pub expected_generation: u64,
+    /// HWM tuple at the authority-validation pre-state.
+    pub validated_hwm: Tuple,
+    /// Deny generation at the authority-validation pre-state.
+    pub validated_deny_generation: u64,
     /// Target successor key signed in the stop payload.
     pub target_key: [u8; 48],
     /// Exact unsigned stop payload bytes.
@@ -130,17 +134,14 @@ pub struct OrdinaryInstallFence {
     pub dependent_lineages: Vec<[u8; 16]>,
 }
 
-/// Independent floor evidence used to reopen ordinary admission.
-#[derive(Debug, Clone, Copy)]
-pub enum StopFloorEvidence<'a> {
-    /// A quorum freshly proved that no deny floor exists. The operators are
-    /// named explicitly so an empty floor is evidence, not a missing input.
-    Empty {
-        /// Distinct operators in the empty-floor quorum.
-        operators: &'a BTreeSet<[u8; 16]>,
-    },
-    /// A recovered nonzero floor established by task-3.21 recovery.
-    Floor(&'a RecoveredFloor),
+/// Recovery proof produced only by the intake's signed-evidence verifiers.
+#[derive(Debug)]
+pub struct VerifiedStopFloor {
+    domain: [u8; 16],
+    head_generation: u64,
+    head_fence: FenceToken,
+    entries: Vec<DenyEntry>,
+    operators: BTreeSet<[u8; 16]>,
 }
 
 /// Exact stop-priority intake failure.
@@ -311,8 +312,7 @@ impl StopPriorityState {
         } else {
             tip_hash.len() == quorum.native_hash.width()
         };
-        if deny_next > MAX_STOP_ENTRIES
-            || floor_next > deny_next
+        if floor_next > deny_next
             || journal_next > deny_next
             || !tip_shape
             || !tuple_shape(&hwm, quorum)
@@ -440,6 +440,7 @@ pub struct StopPriorityIntake<S> {
     entries: Vec<DenyEntry>,
     head: HeadState,
     ordinary_open: bool,
+    recovery_reconciled: bool,
     uncertain: bool,
 }
 
@@ -482,6 +483,7 @@ impl<S: FloorStorageFs> StopPriorityIntake<S> {
                         fence: receipt.fence,
                     },
                     ordinary_open: false,
+                    recovery_reconciled: true,
                     uncertain: false,
                 });
             }
@@ -502,7 +504,7 @@ impl<S: FloorStorageFs> StopPriorityIntake<S> {
     pub fn open<D: NativeDigest + ?Sized>(
         mut storage: S,
         quorum: FloorQuorum,
-        stops: LineageStops,
+        mut stops: LineageStops,
         digester: &D,
     ) -> Result<Self, StopPriorityError> {
         quorum.check()?;
@@ -543,6 +545,39 @@ impl<S: FloorStorageFs> StopPriorityIntake<S> {
         if !entries.is_empty() {
             validate_exact_prefix(&entries, &quorum, digester).map_err(StopPriorityError::Floor)?;
         }
+        for entry in entries
+            .iter()
+            .skip(usize::try_from(state.journal_next).map_err(|_| StopPriorityError::Internal)?)
+        {
+            let payload_digest = digester
+                .digest(quorum.native_hash.name(), &entry.stop_payload)
+                .filter(|digest| digest.len() == quorum.native_hash.width())
+                .ok_or(StopPriorityError::MalformedInput(
+                    "native hasher unavailable",
+                ))?;
+            let edge = StopEdgeId {
+                issuer: entry.issuer,
+                target: entry.target,
+            };
+            if let Some(existing) = stops.inbound(&entry.target) {
+                if existing.edge != edge
+                    || existing.account != entry.account
+                    || existing.generation != entry.installed
+                    || existing.payload_id != payload_digest
+                {
+                    return Err(FloorCustodyError::ChainConflict { fence: entry.fence }.into());
+                }
+            } else {
+                stops.restore_durable_edge(edge, entry.account, entry.installed, payload_digest);
+            }
+        }
+        storage.sync_dir(&path.parent())?;
+        let (durable_bytes, durable_generation, durable_fence) =
+            read_object_versioned(&mut storage, &path, MAX_STATE_BYTES)?
+                .ok_or(FloorCustodyError::MissingEntry { fence: 0 })?;
+        if bytes != durable_bytes || generation != durable_generation || fence != durable_fence {
+            return Err(StopPriorityError::FencedPrefixChanged);
+        }
         Ok(Self {
             storage,
             quorum,
@@ -554,6 +589,7 @@ impl<S: FloorStorageFs> StopPriorityIntake<S> {
                 fence,
             },
             ordinary_open: false,
+            recovery_reconciled: false,
             uncertain: false,
         })
     }
@@ -616,6 +652,14 @@ impl<S: FloorStorageFs> StopPriorityIntake<S> {
         &mut self,
         state: StopPriorityState,
     ) -> Result<PublishReceipt, StopPriorityError> {
+        self.publish_state_with_retry(state, true)
+    }
+
+    fn publish_state_with_retry(
+        &mut self,
+        state: StopPriorityState,
+        accept_identical_head: bool,
+    ) -> Result<PublishReceipt, StopPriorityError> {
         let bytes = state.encode(&self.quorum)?;
         let path = state_path(&self.quorum.domain)?;
         let mode = PublishMode::ReplaceExpected {
@@ -632,7 +676,7 @@ impl<S: FloorStorageFs> StopPriorityIntake<S> {
                 let (stored, generation, fence) =
                     read_object_versioned(&mut self.storage, &path, MAX_STATE_BYTES)?
                         .ok_or(StopPriorityError::FencedPrefixChanged)?;
-                if stored != bytes {
+                if !accept_identical_head || stored != bytes {
                     return Err(StopPriorityError::FencedPrefixChanged);
                 }
                 PublishReceipt { generation, fence }
@@ -728,6 +772,11 @@ impl<S: FloorStorageFs> StopPriorityIntake<S> {
         if let Some(existing) = self.find_exact_request(request, &payload_digest, digester)? {
             return Ok(self.receipt_for(existing, payload_digest));
         }
+        if request.validated_hwm != self.head.state.hwm
+            || request.validated_deny_generation != self.head.state.deny_next
+        {
+            return Err(StopPriorityError::FencedPrefixChanged);
+        }
 
         let stop_request = StopRequest {
             issuer: request.issuer,
@@ -740,9 +789,6 @@ impl<S: FloorStorageFs> StopPriorityIntake<S> {
         let plan = self
             .stops
             .plan_install(&stop_request, request.active_lineages)?;
-        if self.entries.len() >= usize::try_from(MAX_STOP_ENTRIES).unwrap_or(usize::MAX) {
-            return Err(StopPriorityError::MalformedInput("stop entry bound"));
-        }
         let fence = self.head.state.deny_next;
         let previous_hash = match self.entries.last() {
             Some(previous) => deny_entry_digest(digester, self.quorum.native_hash, previous)?,
@@ -763,6 +809,7 @@ impl<S: FloorStorageFs> StopPriorityIntake<S> {
             old_end: self.head.state.hwm.end,
             old_root: self.head.state.hwm.root.clone(),
             account: request.target.account,
+            issuer: request.issuer.lineage,
             target: request.target.lineage,
             expected: request.expected_generation,
             installed: plan.installed_generation,
@@ -839,7 +886,7 @@ impl<S: FloorStorageFs> StopPriorityIntake<S> {
             state.floor_next = state.deny_next;
             self.publish_state(state)?;
         }
-        if self.head.state.journal_next == self.head.state.deny_next {
+        if self.recovery_reconciled && self.head.state.journal_next == self.head.state.deny_next {
             self.ordinary_open = true;
         }
         Ok(self.receipt_for(&tip, payload_digest))
@@ -873,7 +920,8 @@ impl<S: FloorStorageFs> StopPriorityIntake<S> {
             .ok_or(StopPriorityError::GenerationOverflow)?;
         state.hwm = new_hwm;
         self.publish_state(state)?;
-        if self.head.state.floor_next == self.head.state.deny_next
+        if self.recovery_reconciled
+            && self.head.state.floor_next == self.head.state.deny_next
             && self.head.state.journal_next == self.head.state.deny_next
         {
             self.ordinary_open = true;
@@ -893,12 +941,6 @@ impl<S: FloorStorageFs> StopPriorityIntake<S> {
         if !self.ordinary_open {
             return Err(StopPriorityError::Closed);
         }
-        if fence.deny_generation == self.head.state.deny_next && new_hwm == self.head.state.hwm {
-            return Ok(PublishReceipt {
-                generation: self.head.generation,
-                fence: self.head.fence,
-            });
-        }
         if fence.old_hwm != self.head.state.hwm
             || fence.deny_generation != self.head.state.deny_next
         {
@@ -917,7 +959,64 @@ impl<S: FloorStorageFs> StopPriorityIntake<S> {
         }
         let mut state = self.head.state.clone();
         state.hwm = new_hwm;
-        self.publish_state(state)
+        self.publish_state_with_retry(state, false)
+    }
+
+    /// Verifies a fresh quorum of signed reads proving the floor is empty.
+    pub fn verify_empty_recovery<V: FloorSignatureVerifier + ?Sized>(
+        &self,
+        challenge: &FloorChallenge,
+        now_ms: u64,
+        reads: &[Signed<FloorReadResponse>],
+        verifier: &V,
+    ) -> Result<VerifiedStopFloor, StopPriorityError> {
+        let mut operators = BTreeSet::new();
+        for read in reads {
+            verify_empty_floor_read(read, &self.quorum, challenge, now_ms, verifier)?;
+            operators.insert(read.payload.floor.operator);
+        }
+        if u64::try_from(operators.len()).unwrap_or(u64::MAX) < self.quorum.q {
+            return Err(FloorCustodyError::QuorumUnavailable.into());
+        }
+        Ok(VerifiedStopFloor {
+            domain: self.quorum.domain,
+            head_generation: self.head.generation,
+            head_fence: self.head.fence,
+            entries: Vec::new(),
+            operators,
+        })
+    }
+
+    /// Runs the configured floor recovery verifier and accepts only a quorum
+    /// proof for the exact durable deny prefix.
+    pub fn verify_floor_recovery<D, V>(
+        &self,
+        input: FloorRecoveryInput,
+        digester: &D,
+        verifier: &V,
+    ) -> Result<VerifiedStopFloor, StopPriorityError>
+    where
+        D: NativeDigest + ?Sized,
+        V: FloorSignatureVerifier + ?Sized,
+    {
+        let mut recovery = FloorRecovery::new(self.quorum.clone())?;
+        match recovery.recover(input, digester, verifier)? {
+            FloorRecoveryOutcome::Open(recovered)
+                if recovered.entries == self.entries
+                    && recovered.fence.checked_add(1) == Some(self.head.state.deny_next) =>
+            {
+                Ok(VerifiedStopFloor {
+                    domain: self.quorum.domain,
+                    head_generation: self.head.generation,
+                    head_fence: self.head.fence,
+                    entries: recovered.entries,
+                    operators: recovered.operators,
+                })
+            }
+            _ => Err(StopPriorityError::MissingFloor {
+                fence: self.head.state.floor_next,
+            }),
+        }
     }
 
     /// Reconciles restart evidence and reopens ordinary admission only when
@@ -925,7 +1024,7 @@ impl<S: FloorStorageFs> StopPriorityIntake<S> {
     /// the persisted journal cursor. Failure leaves admission closed.
     pub fn reopen_after_recovery(
         &mut self,
-        evidence: StopFloorEvidence<'_>,
+        evidence: VerifiedStopFloor,
         current_hwm: Tuple,
     ) -> Result<(), StopPriorityError> {
         self.ensure_usable()?;
@@ -933,37 +1032,65 @@ impl<S: FloorStorageFs> StopPriorityIntake<S> {
             self.ordinary_open = false;
             return Err(StopPriorityError::MalformedInput("recovery HWM"));
         }
-        let quorum_size = |operators: &BTreeSet<[u8; 16]>| {
-            u64::try_from(operators.len()).unwrap_or(u64::MAX) >= self.quorum.q
-        };
-        match evidence {
-            StopFloorEvidence::Empty { operators } => {
-                if self.head.state.deny_next != 0 || !quorum_size(operators) {
-                    self.ordinary_open = false;
-                    return Err(StopPriorityError::MissingFloor { fence: 0 });
-                }
-            }
-            StopFloorEvidence::Floor(recovered) => {
-                let recovered_next = recovered
-                    .fence
-                    .checked_add(1)
-                    .ok_or(StopPriorityError::Internal)?;
-                let exact = recovered_next == self.head.state.deny_next
-                    && recovered.entries == self.entries
-                    && quorum_size(&recovered.operators);
-                if !exact {
-                    self.ordinary_open = false;
-                    return Err(StopPriorityError::MissingFloor {
-                        fence: self.head.state.floor_next,
-                    });
-                }
-            }
+        if current_hwm != self.head.state.hwm {
+            self.ordinary_open = false;
+            return Err(StopPriorityError::FencedPrefixChanged);
+        }
+        let enough_operators =
+            u64::try_from(evidence.operators.len()).unwrap_or(u64::MAX) >= self.quorum.q;
+        let exact = evidence.domain == self.quorum.domain
+            && evidence.head_generation == self.head.generation
+            && evidence.head_fence == self.head.fence
+            && evidence.entries == self.entries
+            && enough_operators
+            && (self.head.state.deny_next == 0
+                || evidence.entries.len() as u64 == self.head.state.deny_next);
+        if !exact {
+            self.ordinary_open = false;
+            return Err(StopPriorityError::MissingFloor {
+                fence: self.head.state.floor_next,
+            });
         }
         let mut state = self.head.state.clone();
         state.floor_next = state.deny_next;
-        state.hwm = current_hwm;
         self.publish_state(state)?;
+        self.recovery_reconciled = true;
         self.ordinary_open = self.head.state.journal_next == self.head.state.deny_next;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Profile, ProfileSet};
+    use crate::group_boundary::StorageRole;
+
+    #[test]
+    fn state_codec_does_not_turn_the_record_list_bound_into_a_lifetime_fence_limit() {
+        let quorum = FloorQuorum {
+            domain: [9; 16],
+            native_hash: HashAlg::Sha384,
+            storage_role: StorageRole::A,
+            f: 1,
+            q: 3,
+            operators: Vec::new(),
+            profiles: ProfileSet::singleton(Profile::Strict),
+        };
+        let count = crate::rec_codec::MAX_LIST_ITEMS as u64 + 1;
+        let state = StopPriorityState {
+            domain: quorum.domain,
+            deny_next: count,
+            floor_next: 0,
+            journal_next: 0,
+            tip_hash: vec![1; quorum.native_hash.width()],
+            hwm: Tuple {
+                count: 0,
+                end: StorageRole::A.header_len(),
+                root: vec![0; 48],
+            },
+        };
+        let encoded = state.encode(&quorum).expect("large lifetime fence encodes");
+        assert_eq!(StopPriorityState::decode(&encoded, &quorum).unwrap(), state);
     }
 }

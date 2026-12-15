@@ -305,8 +305,8 @@ pub use sign::{
     MAX_VERIFICATION_KEY_BYTES, MIN_HSS_L1_SECRET_LEN,
 };
 pub use stop_priority::{
-    OrdinaryInstallFence, StopFloorEvidence, StopIntakeReceipt, StopIntakeStatus,
-    StopPriorityError, StopPriorityIntake, StopPriorityRequest,
+    OrdinaryInstallFence, StopIntakeReceipt, StopIntakeStatus, StopPriorityError,
+    StopPriorityIntake, StopPriorityRequest, VerifiedStopFloor,
 };
 pub use storage::{
     BoundedStorageFs, FenceToken, PublishMode, PublishReceipt, StorageBounds, StorageFs,

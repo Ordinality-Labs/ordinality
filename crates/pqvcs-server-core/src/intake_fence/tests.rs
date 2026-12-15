@@ -216,6 +216,7 @@ fn deny(fence: u64, prev_hash: Vec<u8>, fill: u8) -> DenyEntry {
         old_end: 8,
         old_root: vec![fill; 48],
         account: [2; 16],
+        issuer: [3; 16],
         target: [4; 16],
         expected: 5,
         installed: 6,
