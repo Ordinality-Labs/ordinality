@@ -51,6 +51,7 @@ struct Facts {
     publication_digest: Option<[u8; 32]>,
     publication_size: Option<u64>,
     publication_max_cut: Option<u64>,
+    native_head_payloads: Option<BTreeSet<TypedId>>,
     target_cover_payload: Option<TypedId>,
     journal_cover_payload: Option<TypedId>,
     strict: Option<StrictWitnessStatus>,
@@ -79,6 +80,7 @@ impl Facts {
             publication_digest: None,
             publication_size: None,
             publication_max_cut: None,
+            native_head_payloads: None,
             target_cover_payload: None,
             journal_cover_payload: None,
             strict: None,
@@ -141,6 +143,9 @@ impl ValidatedProofSection for Facts {
     fn publication_max_cut(&self) -> Option<u64> {
         self.publication_max_cut
     }
+    fn native_head_payload_set(&self) -> Option<BTreeSet<TypedId>> {
+        self.native_head_payloads.clone()
+    }
     fn native_head_payload(&self, role: NativeHeadRole) -> Option<TypedId> {
         match role {
             NativeHeadRole::TargetCover => self.target_cover_payload.clone(),
@@ -165,6 +170,7 @@ impl ValidatedProofSection for Facts {
 
 fn valid_facts(pin: &ProofSubjectPin) -> Vec<Facts> {
     let binding = typed(0x70);
+    let native_payloads: BTreeSet<_> = [typed(0x81), typed(0x82)].into_iter().collect();
     let mut subject = Facts::new(ProofSection::SubjectReplay);
     subject.domain = Some(pin.domain);
     subject.journal_log = Some(pin.journal_log);
@@ -177,6 +183,7 @@ fn valid_facts(pin: &ProofSubjectPin) -> Vec<Facts> {
     native.capsule_binding = Some(binding.clone());
     native.target_cover_payload = Some(typed(0x81));
     native.journal_cover_payload = Some(typed(0x82));
+    native.native_head_payloads = Some(native_payloads.clone());
 
     let mut history = Facts::new(ProofSection::History);
     history.occurrence = true;
@@ -187,7 +194,7 @@ fn valid_facts(pin: &ProofSubjectPin) -> Vec<Facts> {
     cold.journal_log = Some(pin.journal_log);
 
     let mut note = Facts::new(ProofSection::NoteTime);
-    note.capsule_binding = Some(binding);
+    note.capsule_binding = Some(binding.clone());
     note.witness = Some(WitnessQuorumStatus::Met {
         required: 2,
         seen: 3,
@@ -200,9 +207,11 @@ fn valid_facts(pin: &ProofSubjectPin) -> Vec<Facts> {
     publication.publication_digest = Some(NOTE);
     publication.publication_size = Some(18);
     publication.publication_max_cut = Some(9);
+    publication.native_head_payloads = Some(native_payloads);
 
     let mut strict = Facts::new(ProofSection::StrictHeads);
     strict.strict = Some(StrictWitnessStatus::Verified);
+    strict.capsule_binding = Some(binding);
     strict.target_cover_payload = Some(typed(0x81));
     strict.journal_cover_payload = Some(typed(0x82));
 
@@ -404,6 +413,60 @@ fn at21_mutant_publication_note_digest_mismatch_is_refused() {
 }
 
 #[test]
+fn at18_mutant_publication_head_coverage_mismatch_is_refused() {
+    let pin = pin();
+    let mut facts = valid_facts(&pin);
+    fact_mut(&mut facts, ProofSection::PublicationRoles).native_head_payloads =
+        Some([typed(0x81)].into_iter().collect());
+
+    let failure = compose(&pin, &facts, ProofCompositionRequirements::structural())
+        .expect_err("publication evidence must cover the supplied native heads");
+
+    assert_eq!(failure.kind, ProofCompositionErrorKind::ScopeMismatch);
+    assert_eq!(failure.field, "publication.native-heads");
+    assert_eq!(failure.section, Some(ProofSection::PublicationRoles));
+}
+
+#[test]
+fn at18_mutant_strict_capsule_binding_mismatch_is_refused() {
+    let pin = pin();
+    let mut facts = valid_facts(&pin);
+    fact_mut(&mut facts, ProofSection::StrictHeads).capsule_binding = Some(typed(0x99));
+
+    let failure = compose(&pin, &facts, ProofCompositionRequirements::structural())
+        .expect_err("strict evidence must bind the same capsule, note and roster context");
+
+    assert_eq!(failure.kind, ProofCompositionErrorKind::ScopeMismatch);
+    assert_eq!(failure.field, "strict.capsule-binding");
+    assert_eq!(failure.section, Some(ProofSection::StrictHeads));
+}
+
+#[test]
+fn historical_replay_freshness_override_is_a_dependency_gap_when_required() {
+    let pin = pin();
+    let facts = valid_facts(&pin);
+    let sections: Vec<_> = facts
+        .iter()
+        .map(|facts| facts as &dyn ValidatedProofSection)
+        .collect();
+    let composed = compose_proof(&ProofCompositionInput {
+        subject: &pin,
+        sections: &sections,
+        requirements: ProofCompositionRequirements::live_admission(false),
+        observations: ProofCompositionObservations {
+            historical_replay: true,
+            ..ProofCompositionObservations::default()
+        },
+    })
+    .expect("historical freshness downgrade is represented as missing evidence");
+
+    assert_eq!(composed.completion, ProofCompletion::Incomplete);
+    assert!(has_gap(&composed, ProofDependency::FreshnessEvidence));
+    assert_eq!(composed.status.freshness, FreshnessStatus::NotEvaluated);
+    assert!(!composed.affirmative());
+}
+
+#[test]
 fn one_missing_required_section_yields_incomplete_never_green() {
     for omitted in [
         ProofSection::SubjectReplay,
@@ -456,6 +519,42 @@ fn strict_head_dependency_is_incomplete_when_required() {
         ProofDependency::Section(ProofSection::StrictHeads)
     ));
     assert_eq!(composed.status.strict_witness, StrictWitnessStatus::Missing);
+    assert!(!composed.affirmative());
+}
+
+#[test]
+fn not_required_strict_output_does_not_satisfy_a_strict_requirement() {
+    let pin = pin();
+    let mut facts = valid_facts(&pin);
+    fact_mut(&mut facts, ProofSection::StrictHeads).strict = Some(StrictWitnessStatus::NotRequired);
+
+    let composed = compose(
+        &pin,
+        &facts,
+        ProofCompositionRequirements::live_admission(true),
+    )
+    .expect("not-required strict evidence is absent for a strict requirement");
+
+    assert_eq!(composed.completion, ProofCompletion::Incomplete);
+    assert!(has_gap(&composed, ProofDependency::StrictWitness));
+    assert!(!composed.affirmative());
+}
+
+#[test]
+fn not_evaluated_freshness_does_not_satisfy_a_live_requirement() {
+    let pin = pin();
+    let mut facts = valid_facts(&pin);
+    fact_mut(&mut facts, ProofSection::NoteTime).freshness = Some(FreshnessStatus::NotEvaluated);
+
+    let composed = compose(
+        &pin,
+        &facts,
+        ProofCompositionRequirements::live_admission(true),
+    )
+    .expect("unevaluated freshness is absent for a live requirement");
+
+    assert_eq!(composed.completion, ProofCompletion::Incomplete);
+    assert!(has_gap(&composed, ProofDependency::FreshnessEvidence));
     assert!(!composed.affirmative());
 }
 
@@ -660,6 +759,7 @@ fn concrete_object_closure_output_exposes_registry_and_redaction_counts() {
 fn concrete_strict_output_exposes_exact_native_head_payload() {
     let payload = typed(0x81);
     let strict = crate::strict_heads::VerifiedStrictHeads {
+        capsule_binding: Some(typed(0x70)),
         status: StrictWitnessStatus::Verified,
         heads: vec![crate::strict_heads::VerifiedStrictHead {
             role: NativeHeadRole::TargetCover,

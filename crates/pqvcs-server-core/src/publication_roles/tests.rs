@@ -924,6 +924,15 @@ fn at02_at18_contiguous_origin_specific_publication_suffix_and_named_notes_verif
     assert_eq!(verified.dependent_pairs, 2);
     assert!(verified.prior_note_digest.is_none());
     assert_eq!(verified.leaf_proofs.len(), fixture.payloads.len());
+    let expected_native_heads: BTreeSet<_> = [
+        native.journal_anchor.payload_id.clone(),
+        native.journal_cover.payload_id.clone(),
+        native.target_anchor.payload_id.clone(),
+        native.target_cover.payload_id.clone(),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(verified.native_head_payloads, expected_native_heads);
 }
 
 #[test]

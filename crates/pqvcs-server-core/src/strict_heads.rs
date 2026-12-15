@@ -292,6 +292,11 @@ impl VerifiedStrictHead {
 /// The section-11 strict-assurance assessment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedStrictHeads {
+    /// Native-hash digest binding the manifest and exact sections 3, 4 and 8
+    /// whose native heads, note and roster context verified. `None` only when
+    /// strict assurance was not required and verification returned before the
+    /// capsule binding was computed.
+    pub capsule_binding: Option<TypedId>,
     /// Orthogonal strict-witness status.
     pub status: StrictWitnessStatus,
     /// Evidence for every required head in caller-required order.
@@ -590,6 +595,7 @@ pub fn verify_strict_heads(
     check_canonical_items(&section.items)?;
     if input.required.is_empty() && section.items.is_empty() {
         return Ok(VerifiedStrictHeads {
+            capsule_binding: None,
             status: StrictWitnessStatus::NotRequired,
             heads: Vec::new(),
             unsatisfied: Vec::new(),
@@ -705,6 +711,7 @@ pub fn verify_strict_heads(
         StrictWitnessStatus::Failed
     };
     Ok(VerifiedStrictHeads {
+        capsule_binding: Some(capsule_binding),
         status,
         heads,
         unsatisfied,

@@ -293,6 +293,9 @@ pub struct ReplayedSubject {
     /// For an artifact, the typed raw artifact-content digest extracted from
     /// the unchanged statement and bound to `manifest.result`.
     pub artifact_object: Option<TypedId>,
+    /// For a land, the typed result-tree identifier validated from the receipt
+    /// and bound to `manifest.result`.
+    pub land_result: Option<TypedId>,
     /// For a land, the decoded receipt envelope carried by the adjacent seal.
     pub receipt_envelope: Option<EnvelopeV2>,
 }
@@ -847,6 +850,7 @@ fn replay_artifact(
         envelope,
         carrier,
         artifact_object: Some(statement.object),
+        land_result: None,
         receipt_envelope: None,
     })
 }
@@ -893,6 +897,7 @@ fn replay_land(
         &input.capsule.manifest.result,
         "receipt.tree",
     )?;
+    let land_result = typed_capsule_id(&receipt.tree)?;
     if receipt.seq != input.capsule.manifest.seq || receipt.index != input.capsule.manifest.index {
         return Err(err(
             SubjectReplayErrorKind::ScopeMismatch,
@@ -922,6 +927,7 @@ fn replay_land(
         envelope: envelope.clone(),
         carrier: CarrierKind::Repo,
         artifact_object: None,
+        land_result: Some(land_result),
         receipt_envelope: Some(receipt_envelope),
     })
 }

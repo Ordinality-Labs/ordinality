@@ -366,6 +366,13 @@ pub trait ValidatedProofSection: fmt::Debug {
         None
     }
 
+    /// Exact set of native checkpoint payload identities bound into this
+    /// output.  Native-role validation returns every verified head; publication
+    /// validation returns every head whose publication coverage was verified.
+    fn native_head_payload_set(&self) -> Option<BTreeSet<TypedId>> {
+        None
+    }
+
     /// Strict-head witness state exposed by section 11 validation.
     fn strict_witness(&self) -> Option<StrictWitnessStatus> {
         None
@@ -411,9 +418,9 @@ impl ValidatedProofSection for ReplayedSubject {
                     && self.artifact_object.is_some()
             }
         };
-        let result_matches = match (&pin.kind, self.artifact_object.as_ref()) {
-            (SubjectKind::Artifact, Some(object)) => object == &pin.result,
-            _ => true,
+        let result_matches = match pin.kind {
+            SubjectKind::Artifact => self.artifact_object.as_ref() == Some(&pin.result),
+            SubjectKind::Land => self.land_result.as_ref() == Some(&pin.result),
         };
         self.kind == pin.kind
             && carrier_kind_matches
@@ -462,6 +469,26 @@ impl ValidatedProofSection for VerifiedNativeRolePaths {
                 .as_ref()
                 .map(|head| head.payload_id.clone()),
         }
+    }
+
+    fn native_head_payload_set(&self) -> Option<BTreeSet<TypedId>> {
+        let mut payloads = BTreeSet::new();
+        payloads.insert(self.target_cover.payload_id.clone());
+        payloads.insert(self.target_anchor.payload_id.clone());
+        payloads.insert(self.journal_cover.payload_id.clone());
+        payloads.insert(self.journal_anchor.payload_id.clone());
+        if let Some(head) = &self.prior_target {
+            payloads.insert(head.payload_id.clone());
+        }
+        if let Some(head) = &self.prior_journal {
+            payloads.insert(head.payload_id.clone());
+        }
+        payloads.extend(
+            self.historical_heads
+                .iter()
+                .map(|head| head.payload_id.clone()),
+        );
+        Some(payloads)
     }
 }
 
@@ -565,11 +592,19 @@ impl ValidatedProofSection for VerifiedPublicationRoles {
     fn publication_max_cut(&self) -> Option<u64> {
         self.max_cut
     }
+
+    fn native_head_payload_set(&self) -> Option<BTreeSet<TypedId>> {
+        Some(self.native_head_payloads.clone())
+    }
 }
 
 impl ValidatedProofSection for VerifiedStrictHeads {
     fn section(&self) -> ProofSection {
         ProofSection::StrictHeads
+    }
+
+    fn capsule_binding(&self) -> Option<TypedId> {
+        self.capsule_binding.clone()
     }
 
     fn strict_witness(&self) -> Option<StrictWitnessStatus> {
@@ -737,10 +772,7 @@ impl ProofComposition {
             WitnessQuorumStatus::Met { .. } | WitnessQuorumStatus::NotRequired
         );
         let strict_ok = !self.requirements.strict_witnesses
-            || matches!(
-                self.status.strict_witness,
-                StrictWitnessStatus::Verified | StrictWitnessStatus::NotRequired
-            );
+            || self.status.strict_witness == StrictWitnessStatus::Verified;
         let freshness_ok = if self.requirements.freshness {
             self.status.freshness == FreshnessStatus::Fresh
         } else {
@@ -851,7 +883,47 @@ pub fn compose_proof(
         }
     }
 
+    if let (Some(native), Some(publication)) = (native, publication) {
+        match (
+            native.native_head_payload_set(),
+            publication.native_head_payload_set(),
+        ) {
+            (Some(required_heads), Some(covered_heads)) if required_heads != covered_heads => {
+                return Err(scope_error(
+                    "publication.native-heads",
+                    ProofSection::PublicationRoles,
+                ));
+            }
+            (Some(_), None) => {
+                return Err(ProofCompositionError::new(
+                    ProofCompositionErrorKind::InvalidValue,
+                    "publication.native-heads",
+                    Some(ProofSection::PublicationRoles),
+                ));
+            }
+            _ => {}
+        }
+    }
+
     if let (Some(native), Some(strict)) = (native, strict) {
+        let strict_needs_binding =
+            strict.strict_witness() != Some(StrictWitnessStatus::NotRequired);
+        match (native.capsule_binding(), strict.capsule_binding()) {
+            (Some(native_binding), Some(strict_binding)) if native_binding != strict_binding => {
+                return Err(scope_error(
+                    "strict.capsule-binding",
+                    ProofSection::StrictHeads,
+                ));
+            }
+            (Some(_), None) if strict_needs_binding => {
+                return Err(ProofCompositionError::new(
+                    ProofCompositionErrorKind::InvalidValue,
+                    "strict.capsule-binding",
+                    Some(ProofSection::StrictHeads),
+                ));
+            }
+            _ => {}
+        }
         for role in [
             NativeHeadRole::PriorTarget,
             NativeHeadRole::TargetCover,
@@ -926,8 +998,17 @@ pub fn compose_proof(
             missing.insert(ProofDependency::WitnessQuorum);
         }
         if let Some(status) = note.freshness() {
-            freshness = status;
-            if input.requirements.freshness && status == FreshnessStatus::Unknown {
+            freshness = if input.observations.historical_replay {
+                FreshnessStatus::NotEvaluated
+            } else {
+                status
+            };
+            if input.requirements.freshness
+                && matches!(
+                    freshness,
+                    FreshnessStatus::Unknown | FreshnessStatus::NotEvaluated
+                )
+            {
                 missing.insert(ProofDependency::FreshnessEvidence);
             }
         } else if input.requirements.freshness {
@@ -950,7 +1031,10 @@ pub fn compose_proof(
             strict_status = status;
             if input.requirements.strict_witnesses
                 && (strict.strict_unsatisfied_count() != 0
-                    || matches!(status, StrictWitnessStatus::Missing))
+                    || matches!(
+                        status,
+                        StrictWitnessStatus::Missing | StrictWitnessStatus::NotRequired
+                    ))
             {
                 missing.insert(ProofDependency::StrictWitness);
             }
@@ -959,10 +1043,6 @@ pub fn compose_proof(
         }
     } else if input.requirements.strict_witnesses {
         strict_status = StrictWitnessStatus::Missing;
-    }
-
-    if input.observations.historical_replay {
-        freshness = FreshnessStatus::NotEvaluated;
     }
 
     let redaction = if let Some(objects) = objects {

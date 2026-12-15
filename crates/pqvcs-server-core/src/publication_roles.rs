@@ -582,6 +582,9 @@ pub struct VerifiedPublicationRoles {
     pub dependent_pairs: u64,
     /// Greatest journal cut committed by the checked suffix.
     pub max_cut: Option<u64>,
+    /// Exact checkpoint payload identities of every validated section-3 native
+    /// head whose publication coverage was required for this output.
+    pub native_head_payloads: BTreeSet<TypedId>,
     /// Latest authenticated checkpoint state for every native log present in
     /// the publication prefix through `covering_size`.
     ///
@@ -1348,6 +1351,10 @@ pub fn verify_publication_roles(
         .filter(|leaf| leaf.checkpoint.kind != CheckpointKind::Identity)
         .count();
     let max_cut = leaves.iter().map(|leaf| leaf.checkpoint.cut_size).max();
+    let native_head_payloads = all_native_heads(input)
+        .into_iter()
+        .map(|head| head.payload_id.clone())
+        .collect();
     Ok(VerifiedPublicationRoles {
         first_position: start,
         covering_size: end,
@@ -1358,6 +1365,7 @@ pub fn verify_publication_roles(
         extension_proofs: required_extension_proofs,
         dependent_pairs: u64::try_from(dependent_pairs).unwrap_or(u64::MAX),
         max_cut,
+        native_head_payloads,
         log_states,
     })
 }
