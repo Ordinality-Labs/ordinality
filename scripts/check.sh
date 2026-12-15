@@ -141,7 +141,11 @@ else
     step_tests "cargo test (export fault injection)" cargo test --locked -p pqvcs-cli --features fault-injection --test integration export_fault_env
     step_tests "cargo test (export fault points)" cargo test --locked -p pqvcs-cli --features fault-injection --lib fault::process
 fi
-[[ -n "$compile_only" ]] && exit 0
+if [[ -n "$compile_only" ]]; then
+    step "cargo build (pqvcs-e5-test-adapter)" cargo build --locked -p pqvcs-e5-test-adapter
+    step "cargo test --doc (compile only)" cargo test --locked --doc --workspace ${feature_args[@]+"${feature_args[@]}"} -- --list
+    exit 0
+fi
 step "experiment-2 harness self-test" bash scripts/experiment-2/selftest.sh
 step "cargo deny check" cargo deny --locked --all-features check
 

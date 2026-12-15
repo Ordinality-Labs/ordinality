@@ -1,4 +1,4 @@
-﻿# Runs every static check and test for the workspace. Exits non-zero on the
+# Runs every static check and test for the workspace. Exits non-zero on the
 # first failure. Usage (from anywhere):  pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-CiShard <1-4>]
 #
 #   -Features   extra Cargo features for pqvcs-kernel (for example "mldsa-context")
@@ -158,6 +158,22 @@ function Get-CargoConfiguredRustcWrapper {
     return @{ State = "none"; Value = $null; BaseDir = $null }
 }
 
+function Test-SccacheLive([string]$ExePath) {
+    try {
+        $statsOutput = & {
+            $PSNativeCommandUseErrorActionPreference = $false
+            & $ExePath --show-stats --stats-format=json 2>$null
+        }
+        if ($LASTEXITCODE -ne 0 -or -not $statsOutput) {
+            return $false
+        }
+        $statsJson = ($statsOutput -join "`n") | ConvertFrom-Json -ErrorAction Stop
+        return ($statsJson.effective_cache_mode -is [string] -and -not [string]::IsNullOrEmpty($statsJson.effective_cache_mode))
+    } catch {
+        return $false
+    }
+}
+
 try {
     if ($Quick -and -not $env:PROPTEST_CASES) { $env:PROPTEST_CASES = "16" }
     if ($env:CI -and $null -eq $originalIncremental) { $env:CARGO_INCREMENTAL = "0" }
@@ -234,24 +250,23 @@ try {
             }
             $sccacheReady = $false
             if ($sccacheExe) {
-                try {
-                    $startup = & {
-                        $PSNativeCommandUseErrorActionPreference = $false
-                        & $sccacheExe --start-server 2>&1
-                    }
-                    $startedSccache = $LASTEXITCODE -eq 0
-                } catch {
-                    # Windows PowerShell can throw on stderr, and SSH can refuse to launch a resolved exe.
-                    $startup = $_.ToString()
-                }
-                $sccacheReady = $startedSccache
-                if (-not $startedSccache -and ($startup -match 'Address in use')) {
+                if (Test-SccacheLive $sccacheExe) {
+                    $sccacheReady = $true
+                } else {
+                    $startExit = $null
                     try {
-                        # A server may already be listening. Check that it speaks sccache.
-                        & $sccacheExe --show-stats *> $null
-                        $sccacheReady = $LASTEXITCODE -eq 0
+                        $null = & {
+                            $PSNativeCommandUseErrorActionPreference = $false
+                            & $sccacheExe --start-server 2>&1
+                        }
+                        $startExit = $LASTEXITCODE
                     } catch {
-                        $sccacheReady = $false
+                        # Windows PowerShell can throw on stderr, and SSH can refuse to launch a resolved exe.
+                        $startExit = 1
+                    }
+                    if (Test-SccacheLive $sccacheExe) {
+                        $sccacheReady = $true
+                        $startedSccache = ($startExit -eq 0)
                     }
                 }
             }
