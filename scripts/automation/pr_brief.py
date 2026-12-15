@@ -6,11 +6,12 @@ import json
 import re
 import subprocess
 import sys
+from itertools import combinations
 
 
 FIELDS = """
 fragment Brief on PullRequest {
-  number url state isDraft isCrossRepository headRefOid baseRefOid mergeable reviewDecision
+  number url state isDraft isCrossRepository headRefOid baseRefOid baseRefName mergeable reviewDecision
   files(first:100) { pageInfo { hasNextPage } nodes { path } }
   reviewThreads(first:100) {
     pageInfo { hasNextPage }
@@ -31,6 +32,9 @@ fragment Brief on PullRequest {
 
 def fetch(numbers, *, context=False):
     fields = "\n".join(f"pr{n}: pullRequest(number:{n}) {{ ...Brief }}" for n in numbers)
+    if not numbers:
+        fields = """pullRequests(first:20, states:OPEN, orderBy:{field:CREATED_AT,direction:ASC}) {
+          pageInfo { hasNextPage } nodes { ...Brief } }"""
     query = (
         "query($owner:String!, $name:String!) { repository(owner:$owner, name:$name) {"
         + fields + "} } " + FIELDS.replace("...CommentContext", "bodyText diffHunk" if context else "")
@@ -43,6 +47,10 @@ def fetch(numbers, *, context=False):
     if response.get("errors"):
         raise ValueError("incomplete GitHub response")
     repo = response["data"]["repository"]
+    if not numbers:
+        if repo["pullRequests"]["pageInfo"]["hasNextPage"]:
+            sys.exit("More than 20 open PRs; select a batch by number")
+        return repo["pullRequests"]["nodes"]
     prs = [repo[f"pr{n}"] for n in numbers]
     if not all(pr and pr["number"] == n for n, pr in zip(numbers, prs)):
         raise ValueError("missing pull request")
@@ -83,13 +91,46 @@ def brief(pr):
     }
 
 
+def clean_pairs(pairs):
+    """Batch overlapping heads without checking out or modifying any branch."""
+    if not pairs:
+        return set()
+    lines = "".join(f"{a['headRefOid']} {b['headRefOid']}\n" for a, b in pairs)
+    try:
+        result = subprocess.run(
+            ["git", "merge-tree", "--stdin", "--name-only", "--no-messages"],
+            input=lines.encode(), capture_output=True, timeout=15, check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    # Each NUL-delimited record starts with 1 for a clean merge or 0 for
+    # conflicts. Old Git, missing objects or incomplete output: keep overlaps apart.
+    records = result.stdout.split(b"\0\0")
+    if len(records) != len(pairs) + 1 or records[-1]:
+        return set()
+    return {(a["number"], b["number"]) for (a, b), record in zip(pairs, records)
+            if re.fullmatch(rb"1\0[0-9a-f]{40}", record)}
+
+
 def briefs(prs):
-    # Same-file edits are an early warning, not proof of a conflict.
     paths = {pr["number"]: {f["path"] for f in pr["files"]["nodes"]}
              for pr in prs if pr["state"] == "OPEN"}
+    candidates = [pr for pr in prs if pr["state"] == "OPEN" and not pr["isDraft"]
+                  and not pr["isCrossRepository"] and pr["baseRefName"] == "main"
+                  and pr["mergeable"] == "MERGEABLE" and not pr["files"]["pageInfo"]["hasNextPage"]]
+    pairs = [(a, b) for a, b in combinations(candidates, 2)
+             if paths[a["number"]] & paths[b["number"]]]
+    clean = clean_pairs(pairs)
+    waves = {}
+    for pr in candidates:
+        n = pr["number"]
+        blocked = {wave for other, wave in waves.items()
+                   if paths[other] & paths[n] and (other, n) not in clean}
+        waves[n] = next(w for w in range(1, len(waves) + 2) if w not in blocked)
     for pr in prs:
         item = brief(pr)
         number = pr["number"]
+        item["repair_wave"] = waves.get(number)
         item["overlap"] = {
             other: sorted(shared) for other, files in paths.items()
             if other != number and (shared := files & paths.get(number, set()))
@@ -132,9 +173,15 @@ def conflict_paths(base, head):
     return [p for p in paths if p] or None
 
 
-def repair_packet(pr):
+def repair_packet(pr, *, diagnostics=True):
     """One head, one batch. Keep review text and code out of normal brief output."""
     item = brief(pr)
+    item["packages"] = sorted({
+        match[1] for file in pr["files"]["nodes"]
+        if (match := re.match(r"^crates/(pqvcs-[a-z0-9-]+)/", file["path"]))
+    })
+    if not diagnostics:
+        return item
     if item["mergeable"] == "CONFLICTING":
         item["conflict_paths"] = conflict_paths(item["base"], item["head"])
     failed_tests(item)
@@ -152,21 +199,18 @@ def repair_packet(pr):
             hunk = comment["diffHunk"][-600:][:remaining]
             remaining -= len(hunk)
             thread.update(review_excerpt=text, original_diff_excerpt=hunk)
-    item["packages"] = sorted({
-        match[1] for file in pr["files"]["nodes"]
-        if (match := re.match(r"^crates/(pqvcs-[a-z0-9-]+)/", file["path"]))
-    })
     return item
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("pr", type=int, nargs="+", help="PR numbers in the current repository")
+    parser.add_argument("pr", type=int, nargs="*", help="PR numbers in dispatch priority order")
+    parser.add_argument("--open", action="store_true", help="plan all open PRs, oldest first")
     parser.add_argument("--failed-tests", action="store_true", help="also inspect failed Actions jobs")
     args = parser.parse_args()
     numbers = list(dict.fromkeys(args.pr))
-    if min(numbers) < 1 or len(numbers) > 20:
-        parser.error("supply 1 to 20 positive PR numbers")
+    if args.open == bool(numbers) or len(numbers) > 20 or any(n < 1 for n in numbers):
+        parser.error("supply --open or 1 to 20 positive PR numbers")
     items = list(briefs(fetch(numbers)))
     for item in items:
         if item["mergeable"] == "CONFLICTING":

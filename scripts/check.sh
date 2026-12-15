@@ -115,6 +115,17 @@ step "cargo clippy (fault injection)" cargo clippy --locked -p pqvcs-cli --all-t
 step "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --all-targets --no-default-features -- -D warnings
 if (( ${#worker_tests[@]} )); then
     step_tests "worker: targeted nextest" "${nextest[@]}" "${worker_tests[@]}"
+    # Separate selection so a misspelled worker filter still fails on its own.
+    python=python3
+    if ! command -v python3 >/dev/null 2>&1; then python=python; fi
+    review=$("$python" scripts/automation/review_check.py)
+    if [[ -n "$review" ]]; then
+        printf '%s\n' "$review"
+        step_tests "worker: M4 binding, retry and durability regressions" "${nextest[@]}" \
+            -p pqvcs-server-core -p pqvcs-server-sim --lib \
+            --test at07_witness_quorum --test at02_independent_stop_observation \
+            -E 'test(/^proof_composition::tests::(at18_mutant_|mismatched_subject_pin_)/) | binary(=at07_witness_quorum) | binary(=at02_independent_stop_observation)'
+    fi
     printf 'Worker checks passed (targeted tests only; full CI still required).\n'
     exit 0
 fi

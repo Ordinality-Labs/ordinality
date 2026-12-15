@@ -55,15 +55,18 @@ class WorkerTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             worker.run_worker(packet, str(uuid.uuid4()), {})
 
+    @patch("repair_worker.check_workspace")
     @patch("repair_worker.run_worker")
     @patch("repair_worker.fetch")
     @patch("repair_worker.repair_packet")
-    def test_no_dispatch_on_preview_or_incomplete_evidence(self, packet, fetch, run):
+    def test_no_dispatch_on_preview_or_incomplete_evidence(self, packet, fetch, run, check):
         fetch.return_value = [{}]
         packet.return_value = dict(head="head", failures=[{}], unresolved=[], incomplete=["checks"],
                                    mergeable="UNKNOWN", packages=[])
         with patch("sys.stderr", io.StringIO()), patch("sys.argv", ["worker", "123"]) as args:
             worker.main()
+            check.assert_not_called()
+            packet.assert_called_once_with({}, diagnostics=False)
             args.append("--run")
             with self.assertRaises(ValueError):
                 worker.main()
