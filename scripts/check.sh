@@ -119,9 +119,9 @@ if command -v cargo-nextest >/dev/null 2>&1; then
     else
         # Extra caller-selected features are outside the canonical qualification matrix.
         if [[ ${#feature_args[@]} -gt 0 ]]; then
-            step_tests "cargo nextest run (extra features)" "${nextest[@]}" --workspace ${feature_args[@]+"${feature_args[@]}"}
+            step_tests "cargo nextest run (extra features)" "${nextest[@]}" --workspace --exclude pqvcs-server-core ${feature_args[@]+"${feature_args[@]}"}
         fi
-        step "E5 qualified-test execution comparison" cargo run -q --locked -p pqvcs-e5-test-adapter --
+        step "E5 qualified-test execution comparison" cargo run -q --locked -p pqvcs-e5-test-adapter -- ${feature_args[@]+"${feature_args[@]}"}
         step "cargo test --doc" cargo test --locked --doc --workspace ${feature_args[@]+"${feature_args[@]}"}
         # The adapter is the execution lane for the canonical default, backend,
         # fault-injection and production-refusal selectors; running those lanes

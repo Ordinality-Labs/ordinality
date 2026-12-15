@@ -1,19 +1,16 @@
 //! Runner-side adapter for the sans-I/O E5 qualified-test inventory.
 //!
-//! The adapter owns process and file effects that `pqvcs-server-core` deliberately
-//! does not: it archives one `pqvcs-server-core` nextest build, lists and runs that
-//! same archive, parses the machine-readable evidence, and passes the evidence to
-//! the core comparator.
+//! The adapter owns process effects that `pqvcs-server-core` deliberately does
+//! not: it lists and runs `pqvcs-server-core` directly on the workspace nextest
+//! build, parses the machine-readable evidence, and passes the evidence to the
+//! core comparator.
 
 #![forbid(unsafe_code)]
 
 use std::ffi::OsString;
 use std::fmt;
-use std::fs;
 use std::io;
-use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use pqvcs_server_core::e5_test_inventory::{
     m4_e5_test_inventory, ExecutionError, ExecutionVerification, InventoryError, TestExecution,
@@ -35,7 +32,7 @@ pub struct ParsedExecution {
 /// Adapter failure before or during execution comparison.
 #[derive(Debug)]
 pub enum AdapterError {
-    /// Creating or removing the adapter-owned temporary directory failed.
+    /// Launching a cargo/nextest subprocess failed.
     Io {
         /// Operation being performed.
         action: &'static str,
@@ -94,34 +91,6 @@ impl From<ExecutionError> for AdapterError {
     }
 }
 
-struct TempDir {
-    path: PathBuf,
-}
-
-impl TempDir {
-    fn new() -> Result<Self, AdapterError> {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0);
-        let path = std::env::temp_dir().join(format!(
-            "pqvcs-e5-test-adapter-{}-{nanos}",
-            std::process::id()
-        ));
-        fs::create_dir(&path).map_err(|source| AdapterError::Io {
-            action: "temporary directory creation",
-            source,
-        })?;
-        Ok(Self { path })
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
-
 fn os_args(args: &[&str]) -> Vec<OsString> {
     args.iter().map(OsString::from).collect()
 }
@@ -159,7 +128,8 @@ fn evidence_error(phase: &'static str, detail: impl Into<String>) -> AdapterErro
     }
 }
 
-/// Parse `cargo nextest list --message-format json` output into exact test selectors.
+/// Parse `cargo nextest list --message-format json` output into exact
+/// `pqvcs-server-core` test selectors.
 pub fn parse_test_list(input: &str) -> Result<Vec<String>, AdapterError> {
     let value: Value = serde_json::from_str(input)
         .map_err(|error| evidence_error("test-list", error.to_string()))?;
@@ -173,28 +143,37 @@ pub fn parse_test_list(input: &str) -> Result<Vec<String>, AdapterError> {
         .ok_or_else(|| evidence_error("test-list", "missing rust-suites object"))?;
 
     let mut tests = Vec::new();
+    let mut total_testcases = 0u64;
+    let mut matched_suites = 0usize;
     for (binary_id, suite) in suites {
-        if suite.get("package-name").and_then(Value::as_str) != Some(PACKAGE) {
-            return Err(evidence_error(
-                "test-list",
-                format!("unexpected package in suite {binary_id}"),
-            ));
-        }
+        let package_name = suite
+            .get("package-name")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                evidence_error("test-list", format!("suite {binary_id} lacks package-name"))
+            })?;
         let testcases = suite
             .get("testcases")
             .and_then(Value::as_object)
             .ok_or_else(|| {
                 evidence_error("test-list", format!("suite {binary_id} lacks testcases"))
             })?;
-        tests.extend(testcases.keys().cloned());
+        total_testcases = total_testcases.saturating_add(testcases.len() as u64);
+        if package_name == PACKAGE {
+            matched_suites = matched_suites.saturating_add(1);
+            tests.extend(testcases.keys().cloned());
+        }
     }
-    if tests.len() as u64 != expected_count {
+    if total_testcases != expected_count {
         return Err(evidence_error(
             "test-list",
-            format!(
-                "test-count {expected_count} differs from {} testcase entries",
-                tests.len()
-            ),
+            format!("test-count {expected_count} differs from {total_testcases} testcase entries"),
+        ));
+    }
+    if matched_suites == 0 {
+        return Err(evidence_error(
+            "test-list",
+            format!("no rust-suites entry for package {PACKAGE}"),
         ));
     }
     Ok(tests)
@@ -253,37 +232,37 @@ pub fn parse_execution_results(input: &str) -> Result<Vec<ParsedExecution>, Adap
     Ok(executions)
 }
 
-/// Archive, list, run and compare the unfiltered server-core test evidence.
+/// List, run and compare the unfiltered server-core test evidence directly on
+/// the workspace build.
 ///
-/// `cargo_args` are forwarded to the archiving compilation only. Check scripts use
-/// this for Cargo `--config` overrides; list and run consume the sealed archive.
+/// `cargo_args` are forwarded to both `nextest list` and `nextest run` so
+/// check scripts' `--config` and `--features` flags keep workspace build
+/// fingerprints aligned.
 pub fn verify_execution(cargo_args: &[String]) -> Result<ExecutionVerification, AdapterError> {
-    let temp = TempDir::new()?;
-    let archive = temp.path.join("server-core-tests.tar.zst");
-
-    let mut archive_args = os_args(&["nextest", "archive", "--locked", "-p", PACKAGE]);
-    archive_args.extend(cargo_args.iter().map(OsString::from));
-    archive_args.push(OsString::from("--archive-file"));
-    archive_args.push(archive.as_os_str().to_owned());
-    require_success(&run_cargo(archive_args, false)?, "archive")?;
-
-    let mut list_args = os_args(&["nextest", "list", "--archive-file"]);
-    list_args.push(archive.as_os_str().to_owned());
-    list_args.extend(os_args(&[
+    let mut list_args = os_args(&[
+        "nextest",
+        "list",
+        "--locked",
+        "--workspace",
         "--ignore-default-filter",
         "--message-format",
         "json",
-    ]));
+    ]);
+    list_args.extend(cargo_args.iter().map(OsString::from));
     let list_output = run_cargo(list_args, false)?;
     require_success(&list_output, "test list")?;
     let list_json = String::from_utf8(list_output.stdout)
         .map_err(|error| evidence_error("test-list", format!("not UTF-8: {error}")))?;
     let listing = parse_test_list(&list_json)?;
 
-    let mut run_args = os_args(&["nextest", "run", "--archive-file"]);
-    run_args.push(archive.as_os_str().to_owned());
-    run_args.extend(os_args(&[
+    let mut run_args = os_args(&[
+        "nextest",
+        "run",
+        "--locked",
+        "--workspace",
         "--ignore-default-filter",
+        "-E",
+        "package(pqvcs-server-core)",
         "--retries",
         "0",
         "--no-fail-fast",
@@ -291,7 +270,8 @@ pub fn verify_execution(cargo_args: &[String]) -> Result<ExecutionVerification, 
         "libtest-json-plus",
         "--message-format-version",
         "0.1",
-    ]));
+    ]);
+    run_args.extend(cargo_args.iter().map(OsString::from));
     let run_output = run_cargo(run_args, true)?;
     let run_status = run_output.status;
     let run_json = String::from_utf8(run_output.stdout)
@@ -335,11 +315,27 @@ mod tests {
     }
 
     #[test]
-    fn test_list_parser_rejects_wrong_package_and_count_mismatch() {
-        let wrong_package = r#"{"test-count":1,"rust-suites":{"x":{"package-name":"other","testcases":{"x::tests::y":{}}}}}"#;
-        assert!(parse_test_list(wrong_package).is_err());
+    fn test_list_parser_extracts_server_core_from_multi_package_workspace_listing() {
+        let input = r#"{"test-count":4,"rust-suites":{"pqvcs-kernel":{"package-name":"pqvcs-kernel","testcases":{"kernel::tests::alpha":{"ignored":false},"kernel::tests::beta":{"ignored":false}}},"pqvcs-server-core":{"package-name":"pqvcs-server-core","testcases":{"agentrun::tests::kinds_roundtrip":{"ignored":false},"agentrun_boundary::tests::order_preimage_keeps_execution_order":{"ignored":false}}}}}"#;
+        assert_eq!(
+            parse_test_list(input).unwrap(),
+            vec![
+                "agentrun::tests::kinds_roundtrip",
+                "agentrun_boundary::tests::order_preimage_keeps_execution_order"
+            ]
+        );
+    }
+
+    #[test]
+    fn test_list_parser_rejects_missing_server_core_suite_and_count_mismatch() {
+        let missing_package = r#"{"test-count":1,"rust-suites":{"x":{"package-name":"other","testcases":{"x::tests::y":{}}}}}"#;
+        assert!(parse_test_list(missing_package).is_err());
+        let empty_suites = r#"{"test-count":0,"rust-suites":{}}"#;
+        assert!(parse_test_list(empty_suites).is_err());
         let count_mismatch = r#"{"test-count":2,"rust-suites":{"x":{"package-name":"pqvcs-server-core","testcases":{"x::tests::y":{}}}}}"#;
         assert!(parse_test_list(count_mismatch).is_err());
+        let workspace_count_mismatch = r#"{"test-count":1,"rust-suites":{"other":{"package-name":"other","testcases":{"o::tests::a":{}}},"pqvcs-server-core":{"package-name":"pqvcs-server-core","testcases":{"x::tests::y":{}}}}}"#;
+        assert!(parse_test_list(workspace_count_mismatch).is_err());
     }
 
     #[test]

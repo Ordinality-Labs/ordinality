@@ -6,7 +6,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!(
-            "Usage: pqvcs-e5-test-adapter [CARGO-ARCHIVE-ARG]...\n\nArchive, list, run and compare unfiltered pqvcs-server-core nextest evidence. Arguments are forwarded to the archiving compilation."
+            "Usage: pqvcs-e5-test-adapter [CARGO-ARG]...\n\nList, run and compare unfiltered pqvcs-server-core nextest evidence directly on the workspace build. Arguments are forwarded to cargo nextest list and run."
         );
         return;
     }
