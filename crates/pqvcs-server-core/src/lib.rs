@@ -136,6 +136,7 @@ pub mod signer_roster;
 pub mod stop_priority;
 pub mod storage;
 pub mod strict_cert_fixtures;
+pub mod strict_heads;
 pub mod strict_hss_l1;
 pub mod strict_witness;
 pub mod tier2_replay;
@@ -367,6 +368,11 @@ pub use strict_cert_fixtures::{
     CERTIFICATE_PAYLOAD_LEN, FINAL_Q, FIRST_Q, PACKAGE_INDEX_OFFSET, PACKAGE_LEN,
     PACKAGE_ROOT_ALGORITHM_OFFSET, PACKAGE_SIGNATURE_OFFSET, STRICT_CERT_FIXTURE_PROVENANCE,
     VECTOR_Q0, VECTOR_Q32767, VECTOR_REPLAY_Q0,
+};
+pub use strict_heads::{
+    verify_strict_heads, StrictHeadError, StrictHeadErrorKind, StrictHeadNeed, StrictHeadsInput,
+    StrictWitnessSignatureVerifier, VerifiedStrictHead, VerifiedStrictHeads, VerifiedStrictWitness,
+    STRICT_HEAD_SECTION,
 };
 pub use strict_hss_l1::{
     verify_hss_l1, verify_hss_l1_decoded, HssL1Error, HssL1ErrorKind, HssL1PublicKey,

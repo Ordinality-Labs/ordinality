@@ -69,6 +69,10 @@ impl StorageFs for SharedStorage {
     fn sync_dir(&mut self, path: &StoragePath) -> Result<(), StorageFailure> {
         self.inner.borrow_mut().sync_dir(path)
     }
+
+    fn stat(&mut self, path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
+        self.inner.borrow_mut().stat(path)
+    }
 }
 
 impl FloorStorageFs for SharedStorage {

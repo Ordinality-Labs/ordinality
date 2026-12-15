@@ -823,6 +823,9 @@ pub struct VerifiedNativeHead {
 /// Verified section-3 census returned after all section-4 paths pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedNativeRolePaths {
+    /// Native-hash digest binding the manifest and exact sections 3, 4 and 8
+    /// of the capsule whose heads verified.
+    pub capsule_binding: TypedId,
     /// Covering target head (role 2).
     pub target_cover: VerifiedNativeHead,
     /// Identity anchor adjacent to the target cover (role 3).
@@ -852,6 +855,16 @@ fn native_digest(
         return Err(err(RolePathErrorKind::NotEnabled, field));
     }
     Ok(digest)
+}
+
+fn capsule_stage_binding(
+    capsule: &Capsule<'_>,
+    alg: HashAlg,
+    hasher: &dyn NativeHasher,
+) -> Result<TypedId, RolePathError> {
+    let preimage = crate::capsule::stage_binding_preimage(capsule).map_err(lift_record)?;
+    let digest = native_digest(hasher, alg, &preimage, "capsuleBinding")?;
+    Ok(TypedId { alg, digest })
 }
 
 fn leaf_digest(
@@ -1732,9 +1745,12 @@ fn verify_proofs(heads: &HeadSet, input: &RolePathInput<'_>) -> Result<(), RoleP
 pub fn verify_native_role_paths(
     input: &RolePathInput<'_>,
 ) -> Result<VerifiedNativeRolePaths, RolePathError> {
+    let capsule_binding =
+        capsule_stage_binding(input.capsule, input.pins.native_hash, input.hasher)?;
     let heads = decode_heads(input)?;
     verify_proofs(&heads, input)?;
     Ok(VerifiedNativeRolePaths {
+        capsule_binding,
         target_cover: heads.target_cover,
         target_anchor: heads.target_anchor,
         journal_cover: heads.journal_cover,

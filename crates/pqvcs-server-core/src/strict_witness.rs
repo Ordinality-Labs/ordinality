@@ -76,20 +76,42 @@ pub struct StrictWitnessV1 {
     pub note_body_digest: Vec<u8>,
 }
 
-fn scope(r: &Reader<'_>, field: &'static str) -> WireError {
-    r.bad(WireErrorKind::ScopeMismatch, field)
-}
-
 fn invalid(r: &Reader<'_>, field: &'static str) -> WireError {
     r.bad(WireErrorKind::InvalidValue, field)
 }
 
-/// Decodes a statement against the pinned roster and head.
-pub fn decode(
+/// Byte offsets needed to report pin-validation failures at the same fields
+/// as the original intertwined decoder.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct StrictWitnessOffsets {
+    key_id: usize,
+    operator: usize,
+    roster_epoch: usize,
+    domain: usize,
+    log: usize,
+    kind: usize,
+    native_root: usize,
+}
+
+/// A structurally decoded statement whose scope pins have not yet been checked.
+#[derive(Debug)]
+pub(crate) struct UnpinnedStrictWitness {
+    /// Decoded statement.
+    pub(crate) statement: StrictWitnessV1,
+    /// Field offsets for pin validation.
+    pub(crate) offsets: StrictWitnessOffsets,
+}
+
+fn scope_at(field: &'static str, offset: usize) -> WireError {
+    Reader::err_at(WireErrorKind::ScopeMismatch, field, offset)
+}
+
+/// Decodes the complete statement grammar without validating caller-pinned
+/// scope.  Structural errors therefore cannot be hidden by an unrelated pin.
+pub(crate) fn decode_unpinned(
     bytes: &[u8],
     enabled: &ProfileSet,
-    pin: &WitnessPin<'_>,
-) -> Result<StrictWitnessV1, WireError> {
+) -> Result<UnpinnedStrictWitness, WireError> {
     if bytes.len() > MAX_BYTES {
         return Err(Reader::err_at(WireErrorKind::Malformed, "statement", 0));
     }
@@ -104,50 +126,23 @@ pub fn decode(
             profile_at,
         ));
     }
-    let key_at = r.last_content();
+    let key_id_at = r.last_content();
     let operator = r.d("operator")?;
-    let strict_key = pin
-        .operators
-        .iter()
-        .find(|(id, _)| *id == operator)
-        .map(|(_, key)| key)
-        .ok_or_else(|| scope(&r, "operator"))?;
-    if header.key_ids.first() != Some(strict_key) {
-        return Err(Reader::err_at(
-            WireErrorKind::ScopeMismatch,
-            "sh.keyId",
-            key_at,
-        ));
-    }
+    let operator_at = r.last_content();
     let roster_epoch = r.u("rosterEpoch")?;
-    if roster_epoch != pin.roster_epoch {
-        return Err(scope(&r, "rosterEpoch"));
-    }
+    let roster_epoch_at = r.last_content();
     let domain = r.d("domain")?;
-    if domain != pin.domain {
-        return Err(scope(&r, "domain"));
-    }
+    let domain_at = r.last_content();
     let log = r.d("log")?;
-    if log != pin.log {
-        return Err(scope(&r, "log"));
-    }
+    let log_at = r.last_content();
     let kind = r.u("kind")?;
+    let kind_at = r.last_content();
     if !(1..=4).contains(&kind) {
         return Err(invalid(&r, "kind"));
-    }
-    if kind != pin.kind {
-        return Err(scope(&r, "kind"));
     }
     let size = r.u("size")?;
     let root_at = r.pos().saturating_add(4);
     let native_root = r.id("nativeRoot")?;
-    if native_root.0 != pin.native_hash {
-        return Err(Reader::err_at(
-            WireErrorKind::ScopeMismatch,
-            "nativeRoot",
-            root_at,
-        ));
-    }
     let cut_size = r.u("cutSize")?;
     let cut_root = r.id("cutRoot")?;
     let native_head_payload = r.id("nativeHeadPayload")?;
@@ -159,22 +154,78 @@ pub fn decode(
     let publication_position = r.u("publicationPosition")?;
     let note_body_digest = r.digest("noteBodyDigest")?.to_vec();
     r.finish()?;
-    Ok(StrictWitnessV1 {
-        header,
-        operator,
-        roster_epoch,
-        domain,
-        log,
-        kind,
-        size,
-        native_root,
-        cut_size,
-        cut_root,
-        native_head_payload,
-        origin,
-        publication_position,
-        note_body_digest,
+    Ok(UnpinnedStrictWitness {
+        statement: StrictWitnessV1 {
+            header,
+            operator,
+            roster_epoch,
+            domain,
+            log,
+            kind,
+            size,
+            native_root,
+            cut_size,
+            cut_root,
+            native_head_payload,
+            origin,
+            publication_position,
+            note_body_digest,
+        },
+        offsets: StrictWitnessOffsets {
+            key_id: key_id_at,
+            operator: operator_at,
+            roster_epoch: roster_epoch_at,
+            domain: domain_at,
+            log: log_at,
+            kind: kind_at,
+            native_root: root_at,
+        },
     })
+}
+
+/// Validates a structurally decoded statement against the pinned roster and head.
+pub(crate) fn validate_unpinned(
+    decoded: &UnpinnedStrictWitness,
+    pin: &WitnessPin<'_>,
+) -> Result<(), WireError> {
+    let statement = &decoded.statement;
+    let offsets = decoded.offsets;
+    let strict_key = pin
+        .operators
+        .iter()
+        .find(|(id, _)| *id == statement.operator)
+        .map(|(_, key)| key)
+        .ok_or_else(|| scope_at("operator", offsets.operator))?;
+    if statement.header.key_ids.first() != Some(strict_key) {
+        return Err(scope_at("sh.keyId", offsets.key_id));
+    }
+    if statement.roster_epoch != pin.roster_epoch {
+        return Err(scope_at("rosterEpoch", offsets.roster_epoch));
+    }
+    if statement.domain != pin.domain {
+        return Err(scope_at("domain", offsets.domain));
+    }
+    if statement.log != pin.log {
+        return Err(scope_at("log", offsets.log));
+    }
+    if statement.kind != pin.kind {
+        return Err(scope_at("kind", offsets.kind));
+    }
+    if statement.native_root.0 != pin.native_hash {
+        return Err(scope_at("nativeRoot", offsets.native_root));
+    }
+    Ok(())
+}
+
+/// Decodes a statement against the pinned roster and head.
+pub fn decode(
+    bytes: &[u8],
+    enabled: &ProfileSet,
+    pin: &WitnessPin<'_>,
+) -> Result<StrictWitnessV1, WireError> {
+    let decoded = decode_unpinned(bytes, enabled)?;
+    validate_unpinned(&decoded, pin)?;
+    Ok(decoded.statement)
 }
 
 #[cfg(test)]

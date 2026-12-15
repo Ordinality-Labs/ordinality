@@ -1072,6 +1072,9 @@ pub struct VerifiedTransitionNote {
 /// The section-8 observer assessment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedNoteTime {
+    /// Native-hash digest binding the manifest and exact sections 3, 4 and 8
+    /// of the capsule whose observer evidence verified.
+    pub capsule_binding: TypedId,
     /// Pinned roster decoded from the exact pinned bytes.
     pub roster: Roster,
     /// Covering publication note.
@@ -1265,6 +1268,19 @@ fn native_digest(
     } else {
         Err(NoteTimeError::NativeHashUnavailable)
     }
+}
+
+fn capsule_stage_binding(
+    capsule: &Capsule<'_>,
+    algorithm: HashAlg,
+    digester: &dyn NativeDigest,
+) -> Result<TypedId, NoteTimeError> {
+    let preimage = crate::capsule::stage_binding_preimage(capsule).map_err(NoteTimeError::Codec)?;
+    let digest = native_digest(digester, algorithm, &preimage)?;
+    Ok(TypedId {
+        alg: algorithm,
+        digest,
+    })
 }
 
 fn require_native_id(
@@ -1807,6 +1823,7 @@ pub fn verify_note_time(input: &NoteTimeInput<'_>) -> Result<VerifiedNoteTime, N
     if input.capsule.manifest.domain != input.pin.domain {
         return Err(scope("manifest.domain", 0));
     }
+    let capsule_binding = capsule_stage_binding(input.capsule, algorithm, input.native)?;
     let decoded = decode_section_items(input)?;
 
     let roster_bytes = take_singleton(decoded.roster_items, VARIANT_ROSTER)?;
@@ -2004,6 +2021,7 @@ pub fn verify_note_time(input: &NoteTimeInput<'_>) -> Result<VerifiedNoteTime, N
             TimeTier::Unknown
         };
     Ok(VerifiedNoteTime {
+        capsule_binding,
         roster,
         witness_quorum: covering_note.quorum,
         covering_note,
