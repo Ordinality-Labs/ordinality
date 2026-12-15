@@ -437,6 +437,11 @@ pub struct GuardVerdict {
     /// successful verdict is always `true`; the field is reported separately
     /// from order/count evidence rather than folded into one success bit.
     pub content_available: bool,
+    // Private-to-crate candidate binding: admission must not reuse this verdict
+    // for another decoded action or signed boundary with the same key.
+    pub(crate) guarded_action: ActionV2,
+    pub(crate) guarded_boundary: AgentRun,
+    pub(crate) guarded_acceptance: TimeIntervalMs,
 }
 
 impl GuardVerdict {
@@ -1333,6 +1338,9 @@ pub fn guard_closed_agent_land(input: GuardInput<'_>) -> Result<GuardVerdict, Gu
             .consumption_key(input.native_hash)
             .map_err(|_| GuardFailure::new(GuardFailureKind::MalformedInput, 0))?,
         content_available: true,
+        guarded_action: input.action.clone(),
+        guarded_boundary: input.boundary.clone(),
+        guarded_acceptance: input.acceptance,
     })
 }
 
