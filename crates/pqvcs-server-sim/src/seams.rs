@@ -227,11 +227,6 @@ impl SimTransport {
         &self.dispatch_log
     }
 
-    /// Number of accepted messages whose deterministic delivery input is pending.
-    pub fn pending_len(&self) -> usize {
-        self.pending.len()
-    }
-
     /// Removes and returns the next deterministic delivery input.
     pub fn next_delivery(&mut self) -> Option<TransportCompletion> {
         self.next_delivery_where(|_| true)
