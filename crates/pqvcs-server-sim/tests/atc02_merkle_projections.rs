@@ -16,7 +16,7 @@ use pqvcs_server_core::projected_carrier::CarrierKind;
 use pqvcs_server_core::proof_preimage::{NativeHasher, PreimageForm, PreimageItem};
 use pqvcs_server_core::rec_codec::{HashAlg, TypedId};
 use pqvcs_server_core::{authority_event::EventType, authority_event::ProjectionBody, identity_v2};
-use pqvcs_server_core::{PublishMode, StorageFs, StoragePath};
+use pqvcs_server_core::{FenceToken, PublishMode, StorageFs, StoragePath};
 use pqvcs_server_sim::SimFs;
 
 const WIDTH: usize = 48;
@@ -674,5 +674,88 @@ fn atc02_stale_generation_cannot_publish_and_leaves_committed_head_unchanged() {
     assert_eq!(
         installer.storage().volatile_bytes(&tile_path),
         Some(final_rebuilt.tiles[0].bytes.as_slice())
+    );
+}
+
+#[test]
+fn atc02_matching_head_stale_generation_or_fence_makes_no_storage_writes() {
+    let built = build_records(MERKLE_TILE_HASHES);
+    let projected = records(&built);
+    let cut = cut_for(&projected);
+    let head_bytes = candidate_head_bytes(&projected, &cut);
+    let rebuilt =
+        rebuild_verified_tiles(&projected, &cut, NativeHash::Sha384, &TestHasher).expect("rebuild");
+    let tile_path = paths()
+        .tile_path(&rebuilt.tiles[0].digest)
+        .expect("tile path");
+
+    let mut installer = make_installer(SimFs::new());
+    installer
+        .storage_mut()
+        .publish(paths().head(), &head_bytes, PublishMode::NoReplace)
+        .expect("inject matching head without its tile");
+    let (generation, fence) = installer
+        .storage()
+        .volatile_metadata(paths().head())
+        .expect("injected head metadata");
+    assert!(installer.storage().volatile_bytes(&tile_path).is_none());
+
+    let snapshot_before = installer.storage().volatile_snapshot();
+    let counts_before = installer.storage().counts();
+    let assert_no_writes = |installer: &ProjectionInstaller<SimFs>| {
+        let counts = installer.storage().counts();
+        assert_eq!(counts.create_exclusive, counts_before.create_exclusive);
+        assert_eq!(counts.publish, counts_before.publish);
+        assert_eq!(counts.sync_dir, counts_before.sync_dir);
+        assert_eq!(installer.storage().volatile_snapshot(), snapshot_before);
+    };
+
+    let stale_generation = installer.publish_exact_cut(
+        &projected,
+        &cut,
+        ProjectionPublishMode::ReplaceExpected {
+            generation: generation + 1,
+            fence,
+        },
+        &TestHasher,
+    );
+    assert!(matches!(
+        stale_generation,
+        Err(ProjectionError::StaleGeneration {
+            expected,
+            actual
+        }) if expected == generation + 1 && actual == generation
+    ));
+    assert_no_writes(&installer);
+
+    let stale_fence = installer.publish_exact_cut(
+        &projected,
+        &cut,
+        ProjectionPublishMode::ReplaceExpected {
+            generation,
+            fence: FenceToken::new(fence.get() + 1),
+        },
+        &TestHasher,
+    );
+    assert!(matches!(
+        stale_fence,
+        Err(ProjectionError::StaleFence { expected, actual })
+            if expected == fence.get() + 1 && actual == fence.get()
+    ));
+    assert_no_writes(&installer);
+
+    let exact_retry = installer.publish_exact_cut(
+        &projected,
+        &cut,
+        ProjectionPublishMode::ReplaceExpected { generation, fence },
+        &TestHasher,
+    );
+    assert!(matches!(
+        exact_retry,
+        Ok(ProjectionPublishOutcome::AlreadyPublished(_))
+    ));
+    assert_eq!(
+        installer.storage().volatile_bytes(&tile_path),
+        Some(rebuilt.tiles[0].bytes.as_slice())
     );
 }

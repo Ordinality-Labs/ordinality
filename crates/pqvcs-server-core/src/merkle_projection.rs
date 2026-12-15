@@ -713,6 +713,11 @@ fn validate_record_chain(
         if record.index != position_u64 {
             return Err(ProjectionError::InvalidInput("record.index"));
         }
+        let encoded_envelope =
+            envelope_v2::decode(&record.envelope, native).map_err(ProjectionError::Envelope)?;
+        if encoded_envelope.index != position_u64 {
+            return Err(ProjectionError::InvalidInput("envelope.index"));
+        }
         if record.envelope_digest.len() != width || record.leaf_hash.len() != width {
             return Err(ProjectionError::MerkleHashWidth {
                 index: position_u64,
@@ -727,10 +732,17 @@ fn validate_record_chain(
             return Err(ProjectionError::InvalidInput("record.hash"));
         }
         if let Some(prev) = previous {
-            if record.prev_entry_hash != prev.envelope_digest {
-                return Err(ProjectionError::InvalidInput("record.prevEntryHash"));
+            if encoded_envelope.prev_entry_hash != prev.envelope_digest {
+                return Err(ProjectionError::InvalidInput("envelope.prevEntryHash"));
             }
-        } else if record.prev_entry_hash.iter().any(|byte| *byte != 0) {
+        } else if encoded_envelope
+            .prev_entry_hash
+            .iter()
+            .any(|byte| *byte != 0)
+        {
+            return Err(ProjectionError::InvalidInput("envelope.prevEntryHash"));
+        }
+        if encoded_envelope.prev_entry_hash != record.prev_entry_hash {
             return Err(ProjectionError::InvalidInput("record.prevEntryHash"));
         }
         previous = Some(record);
@@ -858,8 +870,14 @@ impl ProjectionHead {
         r.tag(HEAD_TAG).map_err(ProjectionError::HeadDecode)?;
         let cut_size = r.u64().map_err(ProjectionError::HeadDecode)?;
         let cut_root = r.b().map_err(ProjectionError::HeadDecode)?.bytes.to_vec();
-        let tile_count = usize::try_from(r.n().map_err(ProjectionError::HeadDecode)?)
-            .map_err(|_| ProjectionError::InvalidHead("tiles.count"))?;
+        let width = native.width();
+        let tile_entry_min = 8usize.saturating_add(4).saturating_add(width);
+        let tile_count = r
+            .count(tile_entry_min)
+            .map_err(ProjectionError::HeadDecode)?;
+        if u64::try_from(tile_count).unwrap_or(u64::MAX) != cut_size / (MERKLE_TILE_HASHES as u64) {
+            return Err(ProjectionError::InvalidHead("tiles.cut"));
+        }
         let mut tiles = Vec::with_capacity(tile_count);
         for position in 0..tile_count {
             let index = r.u64().map_err(ProjectionError::HeadDecode)?;
@@ -869,14 +887,18 @@ impl ProjectionHead {
             let digest = r.b().map_err(ProjectionError::HeadDecode)?.bytes.to_vec();
             tiles.push(TileReference { index, digest });
         }
-        let tail_count = usize::try_from(r.n().map_err(ProjectionError::HeadDecode)?)
-            .map_err(|_| ProjectionError::InvalidHead("tail.count"))?;
+        let tail_entry_min = 4usize.saturating_add(width);
+        let tail_count = r
+            .count(tail_entry_min)
+            .map_err(ProjectionError::HeadDecode)?;
+        if u64::try_from(tail_count).unwrap_or(u64::MAX) != cut_size % (MERKLE_TILE_HASHES as u64) {
+            return Err(ProjectionError::InvalidHead("tail.cut"));
+        }
         let mut tail_hashes = Vec::with_capacity(tail_count);
         for _ in 0..tail_count {
             tail_hashes.push(r.b().map_err(ProjectionError::HeadDecode)?.bytes.to_vec());
         }
         r.finish().map_err(ProjectionError::HeadDecode)?;
-        let width = native.width();
         if cut_root.len() != width {
             return Err(ProjectionError::InvalidHead("cutRoot.width"));
         }
@@ -884,15 +906,6 @@ impl ProjectionHead {
             || tail_hashes.iter().any(|hash| hash.len() != width)
         {
             return Err(ProjectionError::InvalidHead("hash.width"));
-        }
-        if u64::try_from(tiles.len()).unwrap_or(u64::MAX) != cut_size / (MERKLE_TILE_HASHES as u64)
-        {
-            return Err(ProjectionError::InvalidHead("tiles.cut"));
-        }
-        if u64::try_from(tail_hashes.len()).unwrap_or(u64::MAX)
-            != cut_size % (MERKLE_TILE_HASHES as u64)
-        {
-            return Err(ProjectionError::InvalidHead("tail.cut"));
         }
         Ok(Self {
             cut_size,
@@ -1030,6 +1043,24 @@ impl<S: FloorStorageFs> ProjectionInstaller<S> {
         let head_bytes = rebuilt.head.encode()?;
         let current = self.read_current_head()?;
 
+        if let ProjectionPublishMode::ReplaceExpected { generation, fence } = mode {
+            let Some(existing) = &current else {
+                return Err(ProjectionError::MissingHead);
+            };
+            if generation != existing.generation {
+                return Err(ProjectionError::StaleGeneration {
+                    expected: generation,
+                    actual: existing.generation,
+                });
+            }
+            if fence != existing.fence {
+                return Err(ProjectionError::StaleFence {
+                    expected: fence.get(),
+                    actual: existing.fence.get(),
+                });
+            }
+        }
+
         if let Some(current) = &current {
             if current.bytes == head_bytes {
                 let _tiles_created = self.ensure_tiles(&rebuilt.tiles, hasher)?;
@@ -1051,19 +1082,7 @@ impl<S: FloorStorageFs> ProjectionInstaller<S> {
             (ProjectionPublishMode::ReplaceExpected { .. }, None) => {
                 return Err(ProjectionError::MissingHead)
             }
-            (ProjectionPublishMode::ReplaceExpected { generation, fence }, Some(existing)) => {
-                if generation != existing.generation {
-                    return Err(ProjectionError::StaleGeneration {
-                        expected: generation,
-                        actual: existing.generation,
-                    });
-                }
-                if fence != existing.fence {
-                    return Err(ProjectionError::StaleFence {
-                        expected: fence.get(),
-                        actual: existing.fence.get(),
-                    });
-                }
+            (ProjectionPublishMode::ReplaceExpected { generation, fence }, Some(_)) => {
                 PublishMode::ReplaceExpected { generation, fence }
             }
         };
