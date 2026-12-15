@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use pqvcs_cli::keys::Signer;
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::Repo;
+use pqvcs_cli::wc::build_tree;
 use pqvcs_cli::wc::checkout::{begin, checkout, CheckoutReport};
 use pqvcs_cli::wc::portable::{case_clashes, windows_name_problem};
 use pqvcs_cli::wc::scan::snapshot_with;
@@ -18,7 +19,7 @@ use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, TreeEntry, View};
+use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use proptest::prelude::*;
@@ -142,44 +143,6 @@ fn file_entry(f: &Fixture, bytes: &[u8]) -> Entry {
 
 fn seeded_bytes(seed: u64, label: &str) -> Vec<u8> {
     format!("{label}:{seed:016x}").into_bytes()
-}
-
-/// Stores the Trees for `entries` (sorted, `/`-separated paths, no path
-/// below another's entry) bottom-up and returns the root's Object_ID.
-fn build_tree(store: &dyn ObjectStore, entries: &BTreeMap<Vec<u8>, Entry>) -> ObjectId {
-    let list: Vec<(&[u8], &Entry)> = entries.iter().map(|(p, e)| (p.as_slice(), e)).collect();
-    build_level(store, &list)
-}
-
-fn build_level(store: &dyn ObjectStore, entries: &[(&[u8], &Entry)]) -> ObjectId {
-    let mut out = Vec::new();
-    let mut rest = entries;
-    while let Some((&(path, entry), tail)) = rest.split_first() {
-        let Some(cut) = path.iter().position(|&b| b == b'/') else {
-            out.push(TreeEntry {
-                name: path.to_vec(),
-                kind: entry.kind,
-                target: entry.target.clone(),
-            });
-            rest = tail;
-            continue;
-        };
-        let name = &path[..cut];
-        let n = rest
-            .iter()
-            .take_while(|(p, _)| p.get(..cut) == Some(name) && p.get(cut) == Some(&b'/'))
-            .count();
-        let (group, tail) = rest.split_at(n);
-        let sub: Vec<(&[u8], &Entry)> = group.iter().map(|&(p, e)| (&p[cut + 1..], e)).collect();
-        out.push(TreeEntry {
-            name: name.to_vec(),
-            kind: EntryKind::Directory,
-            target: build_level(store, &sub),
-        });
-        rest = tail;
-    }
-    let tree = Tree::new(out).unwrap();
-    store.put(&tree.encode().unwrap()).unwrap()
 }
 
 fn flatten(
@@ -545,7 +508,7 @@ fn run_case(case: CaseInput) {
         None
     };
 
-    let target = build_tree(f.repo.store(), &map);
+    let target = build_tree(f.repo.store(), &map).unwrap();
     let report = checkout_tree(&mut f, &target);
 
     let want_unmat: BTreeSet<Vec<u8>> = specials
@@ -582,7 +545,7 @@ fn run_case(case: CaseInput) {
     let mut target2_map = map.clone();
     let pending_new = file_entry(&f, &seeded_bytes(seed, "pending-new"));
     target2_map.insert(pending_path.clone(), pending_new.clone());
-    let target2 = build_tree(f.repo.store(), &target2_map);
+    let target2 = build_tree(f.repo.store(), &target2_map).unwrap();
     let second = checkout_tree(&mut f, &target2);
     assert_eq!(
         second.pending,

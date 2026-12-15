@@ -14,6 +14,7 @@ use crate::common::TestDir;
 use pqvcs_cli::keys::Signer;
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::Repo;
+use pqvcs_cli::wc::build_tree;
 use pqvcs_cli::wc::checkout::{self, CheckoutReport};
 use pqvcs_cli::wc::portable::Problem;
 use pqvcs_cli::wc::scan::{snapshot_with, SnapshotReport, Warning};
@@ -153,45 +154,6 @@ fn flat_tree(store: &dyn ObjectStore, tree: &ObjectId) -> BTreeMap<Vec<u8>, Entr
     let mut flat = BTreeMap::new();
     flatten_tree(store, &root, b"", &mut flat);
     flat
-}
-
-fn build_level(store: &dyn ObjectStore, entries: &[(&[u8], &Entry)]) -> ObjectId {
-    let mut out = Vec::new();
-    let mut rest = entries;
-    while let Some((&(path, entry), tail)) = rest.split_first() {
-        let Some(cut) = path.iter().position(|&b| b == b'/') else {
-            out.push(TreeEntry {
-                name: path.to_vec(),
-                kind: entry.kind,
-                target: entry.target.clone(),
-            });
-            rest = tail;
-            continue;
-        };
-        let name = path.get(..cut).unwrap_or_default();
-        let n = rest
-            .iter()
-            .take_while(|(p, _)| p.get(..cut) == Some(name) && p.get(cut) == Some(&b'/'))
-            .count();
-        let (group, tail) = rest.split_at_checked(n).unwrap_or((rest, &[]));
-        let sub: Vec<(&[u8], &Entry)> = group
-            .iter()
-            .map(|&(p, e)| (p.get(cut.saturating_add(1)..).unwrap_or_default(), e))
-            .collect();
-        out.push(TreeEntry {
-            name: name.to_vec(),
-            kind: EntryKind::Directory,
-            target: build_level(store, &sub),
-        });
-        rest = tail;
-    }
-    let tree = Tree::new(out).unwrap();
-    store.put(&tree.encode().unwrap()).unwrap()
-}
-
-fn build_tree(f: &Fixture, entries: &BTreeMap<Vec<u8>, Entry>) -> ObjectId {
-    let list: Vec<(&[u8], &Entry)> = entries.iter().map(|(p, e)| (p.as_slice(), e)).collect();
-    build_level(f.repo.store(), &list)
 }
 
 fn put_path(map: &mut BTreeMap<Vec<u8>, Entry>, path: &str, entry: Entry) {
@@ -359,7 +321,7 @@ fn reserved_names_and_bad_characters_are_unmaterialized() {
     ] {
         put_path(&mut map, path, file(&f, bytes));
     }
-    let to = build_tree(&f, &map);
+    let to = build_tree(f.repo.store(), &map).unwrap();
     let report = go(&mut f, &to);
 
     assert_eq!(report.written, vec![b"fine".to_vec()]);
@@ -394,7 +356,7 @@ fn a_case_clash_on_ntfs_writes_the_first_name_only() {
     let mut map = BTreeMap::new();
     put_path(&mut map, "README", file(&f, b"upper"));
     put_path(&mut map, "readme", file(&f, b"lower"));
-    let to = build_tree(&f, &map);
+    let to = build_tree(f.repo.store(), &map).unwrap();
     let report = go(&mut f, &to);
 
     assert_eq!(report.unmaterialized, vec![b"readme".to_vec()]);
@@ -437,7 +399,7 @@ fn repository_alias_trees_are_refused_before_anything_is_written() {
         let mut crafted = fixture("repository-alias-checkout");
         let mut inner = BTreeMap::new();
         put_path(&mut inner, child, file(&crafted, b"evil"));
-        let inner = build_tree(&crafted, &inner);
+        let inner = build_tree(crafted.repo.store(), &inner).unwrap();
         let bait = file(&crafted, b"bait");
         let crafted_tree = encoded_tree_unchecked(&[
             TreeEntry {
@@ -497,7 +459,7 @@ fn an_83_short_name_alias_is_unmaterialized_and_the_long_file_is_untouched() {
 
     let mut map = current_flat(&f);
     put_path(&mut map, "LONGFI~1.TXT", file(&f, b"alias content"));
-    let to = build_tree(&f, &map);
+    let to = build_tree(f.repo.store(), &map).unwrap();
     let report = go(&mut f, &to);
 
     assert_eq!(report.unmaterialized, vec![b"LONGFI~1.TXT".to_vec()]);
@@ -557,7 +519,7 @@ fn a_300_character_path_round_trips_with_long_paths_disabled() {
     assert_eq!(rel.len(), 300);
     let mut map = BTreeMap::new();
     put_path(&mut map, &rel, file(&f, b"long path bytes"));
-    let to = build_tree(&f, &map);
+    let to = build_tree(f.repo.store(), &map).unwrap();
     let report = go(&mut f, &to);
 
     assert_eq!(report.written, vec![rel.as_bytes().to_vec()]);
@@ -576,7 +538,7 @@ fn a_file_held_open_is_pending_then_completes_after_the_handle_closes() {
     assert!(snap(&mut f).op.is_some());
     let mut map = current_flat(&f);
     put_path(&mut map, "a.txt", file(&f, b"two"));
-    let to = build_tree(&f, &map);
+    let to = build_tree(f.repo.store(), &map).unwrap();
 
     let mut held = fs::OpenOptions::new()
         .read(true)
@@ -627,7 +589,7 @@ fn a_read_only_file_is_pending_with_its_own_reason() {
 
     let mut map = current_flat(&f);
     put_path(&mut map, "a.txt", file(&f, b"two"));
-    let to = build_tree(&f, &map);
+    let to = build_tree(f.repo.store(), &map).unwrap();
     let report = go(&mut f, &to);
 
     assert_eq!(report.pending, vec![b"a.txt".to_vec()]);
@@ -673,7 +635,7 @@ fn a_junction_in_a_parent_path_is_never_written_through() {
 
     let mut map = BTreeMap::new();
     put_path(&mut map, "link/x", file(&f, b"inside"));
-    let to = build_tree(&f, &map);
+    let to = build_tree(f.repo.store(), &map).unwrap();
     go(&mut f, &to);
 
     assert!(
@@ -695,7 +657,7 @@ fn a_symlink_is_real_when_allowed_and_a_plain_file_otherwise() {
     let mut map = BTreeMap::new();
     put_path(&mut map, "l", entry(&f, EntryKind::Symlink, b"target.txt"));
     put_path(&mut map, "target.txt", file(&f, b"target"));
-    let to = build_tree(&f, &map);
+    let to = build_tree(f.repo.store(), &map).unwrap();
     go(&mut f, &to);
 
     match record_of(&f, "l") {
@@ -725,7 +687,7 @@ fn the_executable_kind_is_kept_on_windows() {
         "run",
         entry(&f, EntryKind::Executable, b"#!cmd echo off\r\n"),
     );
-    let to = build_tree(&f, &map);
+    let to = build_tree(f.repo.store(), &map).unwrap();
     go(&mut f, &to);
 
     assert_eq!(read(&f, "run").unwrap(), b"#!cmd echo off\r\n");
@@ -741,7 +703,7 @@ fn crlf_bytes_round_trip_and_the_change_is_line_endings_only() {
     let lf = b"one\ntwo\n";
     let mut map = BTreeMap::new();
     put_path(&mut map, "notes.txt", file(&f, crlf));
-    let to = build_tree(&f, &map);
+    let to = build_tree(f.repo.store(), &map).unwrap();
     go(&mut f, &to);
 
     assert_eq!(read(&f, "notes.txt").unwrap(), crlf);

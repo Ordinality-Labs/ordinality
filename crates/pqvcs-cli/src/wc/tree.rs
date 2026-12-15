@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::history::{EntryKind, Tree};
+use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::{DecodeError, KernelError};
 
@@ -132,6 +133,52 @@ fn flatten_at(
     Ok(())
 }
 
+/// Stores the [`Tree`] objects for `entries` (sorted, `/`-separated paths,
+/// with no path below another's entry) bottom-up in `store` and returns the
+/// root tree's [`ObjectId`].
+pub fn build_tree(
+    store: &dyn ObjectStore,
+    entries: &BTreeMap<Vec<u8>, Entry>,
+) -> Result<ObjectId, CliError> {
+    let list: Vec<(&[u8], &Entry)> = entries.iter().map(|(p, e)| (p.as_slice(), e)).collect();
+    build_level(store, &list)
+}
+
+fn build_level(store: &dyn ObjectStore, entries: &[(&[u8], &Entry)]) -> Result<ObjectId, CliError> {
+    let mut out = Vec::new();
+    let mut rest = entries;
+    while let Some((&(path, entry), tail)) = rest.split_first() {
+        let Some(cut) = path.iter().position(|&b| b == b'/') else {
+            out.push(TreeEntry {
+                name: path.to_vec(),
+                kind: entry.kind,
+                target: entry.target.clone(),
+            });
+            rest = tail;
+            continue;
+        };
+        let name = path.get(..cut).unwrap_or_default();
+        // Paths below `name/` are contiguous in sorted order.
+        let n = rest
+            .iter()
+            .take_while(|(p, _)| p.get(..cut) == Some(name) && p.get(cut) == Some(&b'/'))
+            .count();
+        let (group, tail) = rest.split_at_checked(n).unwrap_or((rest, &[]));
+        let sub: Vec<(&[u8], &Entry)> = group
+            .iter()
+            .map(|&(p, e)| (p.get(cut.saturating_add(1)..).unwrap_or_default(), e))
+            .collect();
+        out.push(TreeEntry {
+            name: name.to_vec(),
+            kind: EntryKind::Directory,
+            target: build_level(store, &sub)?,
+        });
+        rest = tail;
+    }
+    let tree = Tree::new(out)?;
+    Ok(store.put(&tree.encode()?)?)
+}
+
 /// `prefix/name`, or `name` at the root.
 pub(crate) fn join(prefix: &[u8], name: &[u8]) -> Vec<u8> {
     let mut p = Vec::with_capacity(prefix.len().saturating_add(name.len()).saturating_add(1));
@@ -208,5 +255,42 @@ mod tests {
         .unwrap();
         budget.path_bytes = 5;
         assert!(budget.enter(&tree, b"ab").is_err());
+    }
+
+    #[test]
+    fn build_tree_round_trips_through_flatten() {
+        let store = MemoryStore::new(HashAlgorithm::Sha384);
+        let mut expected = BTreeMap::new();
+        expected.insert(
+            b"a.txt".to_vec(),
+            Entry {
+                kind: EntryKind::File,
+                target: ObjectId::of_encoded(HashAlgorithm::Sha384, b"a"),
+            },
+        );
+        expected.insert(
+            b"dir/nested/b.txt".to_vec(),
+            Entry {
+                kind: EntryKind::Executable,
+                target: ObjectId::of_encoded(HashAlgorithm::Sha384, b"b"),
+            },
+        );
+        expected.insert(
+            b"dir/c.txt".to_vec(),
+            Entry {
+                kind: EntryKind::Symlink,
+                target: ObjectId::of_encoded(HashAlgorithm::Sha384, b"c"),
+            },
+        );
+
+        let root_id = build_tree(&store, &expected).unwrap();
+        let root = Tree::decode(&store.get(&root_id).unwrap()).unwrap();
+        let mut actual = BTreeMap::new();
+        flatten(&store, &root, &mut actual, None, EmptyDirs::Omit).unwrap();
+        assert_eq!(actual, expected);
+
+        let empty_id = build_tree(&store, &BTreeMap::new()).unwrap();
+        let empty = Tree::decode(&store.get(&empty_id).unwrap()).unwrap();
+        assert!(empty.entries().is_empty());
     }
 }

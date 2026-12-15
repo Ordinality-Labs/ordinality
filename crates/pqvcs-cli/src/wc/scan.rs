@@ -13,7 +13,7 @@ use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::{Canonical, DomainTag, Encoder};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{check_entry_name, Change, EntryKind, Tree, TreeEntry, View};
+use pqvcs_kernel::history::{check_entry_name, Change, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::{FsStoreBatch, ObjectStore};
 use pqvcs_kernel::KernelError;
@@ -27,7 +27,7 @@ use crate::repo::Repo;
 use crate::wc::ignore::{git_excludes, IgnoreRules};
 use crate::wc::portable::{fold_key, is_hfs_repository_alias, portability_warnings, Problem};
 use crate::wc::state::{mtime_ns, reason, Entry, PathState, WcRecord, WcState};
-use crate::wc::tree::{flatten, join, validate, EmptyDirs};
+use crate::wc::tree::{build_tree, flatten, join, validate, EmptyDirs};
 
 /// Something a Snapshot skipped or kept, named for the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -317,8 +317,7 @@ pub fn scan_revision(
     // Step 4.
     scan.add_back(&opaque);
     // Step 5.
-    let entries: Vec<(&[u8], &Entry)> = scan.new.iter().map(|(p, e)| (p.as_slice(), e)).collect();
-    let root = build_tree(&batch, &entries)?;
+    let root = build_tree(&batch, &scan.new)?;
     let Scan {
         new,
         new_state,
@@ -467,46 +466,6 @@ fn keys_under<V>(map: &BTreeMap<Vec<u8>, V>, path: &[u8]) -> Vec<Vec<u8>> {
         keys.push(path.to_vec());
     }
     keys
-}
-
-/// Stores the Trees for `entries` (sorted, `/`-separated paths, no path
-/// below another's entry) bottom-up and returns the root's Object_ID.
-pub(crate) fn build_tree(
-    store: &dyn ObjectStore,
-    entries: &[(&[u8], &Entry)],
-) -> Result<ObjectId, CliError> {
-    let mut out = Vec::new();
-    let mut rest = entries;
-    while let Some((&(path, entry), tail)) = rest.split_first() {
-        let Some(cut) = path.iter().position(|&b| b == b'/') else {
-            out.push(TreeEntry {
-                name: path.to_vec(),
-                kind: entry.kind,
-                target: entry.target.clone(),
-            });
-            rest = tail;
-            continue;
-        };
-        let name = path.get(..cut).unwrap_or_default();
-        // Paths below `name/` are contiguous in sorted order.
-        let n = rest
-            .iter()
-            .take_while(|(p, _)| p.get(..cut) == Some(name) && p.get(cut) == Some(&b'/'))
-            .count();
-        let (group, tail) = rest.split_at_checked(n).unwrap_or((rest, &[]));
-        let sub: Vec<(&[u8], &Entry)> = group
-            .iter()
-            .map(|&(p, e)| (p.get(cut.saturating_add(1)..).unwrap_or_default(), e))
-            .collect();
-        out.push(TreeEntry {
-            name: name.to_vec(),
-            kind: EntryKind::Directory,
-            target: build_tree(store, &sub)?,
-        });
-        rest = tail;
-    }
-    let tree = Tree::new(out)?;
-    Ok(store.put(&tree.encode()?)?)
 }
 
 /// A file name as Tree bytes: the raw bytes on Unix, UTF-8 elsewhere, or
@@ -1299,8 +1258,11 @@ mod tests {
     /// Makes the Working_Copy_Change's Tree exactly `entries`, recorded as a snapshot.
     fn set_tree(f: &mut Fixture, entries: &[(&str, Entry)]) {
         let store = f.repo.store();
-        let list: Vec<(&[u8], &Entry)> = entries.iter().map(|(p, e)| (p.as_bytes(), e)).collect();
-        let tree = build_tree(store, &list).unwrap();
+        let map: BTreeMap<Vec<u8>, Entry> = entries
+            .iter()
+            .map(|(p, e)| (p.as_bytes().to_vec(), e.clone()))
+            .collect();
+        let tree = build_tree(store, &map).unwrap();
         let (old, change) = current_change(f);
         let change = Change {
             tree,

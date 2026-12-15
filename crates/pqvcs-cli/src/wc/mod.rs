@@ -8,3 +8,8 @@ pub mod portable;
 pub mod scan;
 pub mod state;
 pub(crate) mod tree;
+
+/// Builds a hierarchical [`Tree`](pqvcs_kernel::history::Tree) from a flat
+/// path map for integration tests.
+#[cfg(feature = "test-utils")]
+pub use tree::build_tree;

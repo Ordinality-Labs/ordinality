@@ -16,7 +16,7 @@ use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{
-    Change, Conflict, ConflictOrigin, ConflictSide, EntryKind, Tree, TreeEntry, View,
+    Change, Conflict, ConflictOrigin, ConflictSide, EntryKind, Tree, View,
 };
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
@@ -32,7 +32,7 @@ use crate::ops::{record, IndexedOp, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::wc::checkout;
 use crate::wc::state::Entry;
-use crate::wc::tree::{flatten, EmptyDirs};
+use crate::wc::tree::{build_tree, flatten, EmptyDirs};
 
 /// A Tree's entries by `/`-separated path, with ordinary directories expanded.
 type FlatTree = BTreeMap<Vec<u8>, Entry>;
@@ -576,47 +576,6 @@ fn load_flat(repo: &Repo, tree: &ObjectId) -> Result<FlatTree, CliError> {
     let mut flat = BTreeMap::new();
     flatten(repo.store(), &root, &mut flat, None, EmptyDirs::Keep)?;
     Ok(flat)
-}
-
-/// Stores the Trees for a sorted flat map bottom-up and returns the root's
-/// Object_ID. This is the same hierarchical encoding Checkout consumes.
-fn build_tree(store: &dyn ObjectStore, entries: &FlatTree) -> Result<ObjectId, CliError> {
-    let list: Vec<(&[u8], &Entry)> = entries.iter().map(|(p, e)| (p.as_slice(), e)).collect();
-    build_level(store, &list)
-}
-
-fn build_level(store: &dyn ObjectStore, entries: &[(&[u8], &Entry)]) -> Result<ObjectId, CliError> {
-    let mut out = Vec::new();
-    let mut rest = entries;
-    while let Some((&(path, entry), tail)) = rest.split_first() {
-        let Some(cut) = path.iter().position(|&b| b == b'/') else {
-            out.push(TreeEntry {
-                name: path.to_vec(),
-                kind: entry.kind,
-                target: entry.target.clone(),
-            });
-            rest = tail;
-            continue;
-        };
-        let name = path.get(..cut).unwrap_or_default();
-        let n = rest
-            .iter()
-            .take_while(|(p, _)| p.get(..cut) == Some(name) && p.get(cut) == Some(&b'/'))
-            .count();
-        let (group, tail) = rest.split_at_checked(n).unwrap_or((rest, &[]));
-        let sub: Vec<(&[u8], &Entry)> = group
-            .iter()
-            .map(|&(p, e)| (p.get(cut.saturating_add(1)..).unwrap_or_default(), e))
-            .collect();
-        out.push(TreeEntry {
-            name: name.to_vec(),
-            kind: EntryKind::Directory,
-            target: build_level(store, &sub)?,
-        });
-        rest = tail;
-    }
-    let tree = Tree::new(out)?;
-    Ok(store.put(&tree.encode()?)?)
 }
 
 /// The preview: one line per path and totals, with every path escaped

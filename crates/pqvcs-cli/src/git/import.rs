@@ -753,11 +753,7 @@ fn checkout_tree_for_move(
         );
     }
 
-    let entries: Vec<(&[u8], &Entry)> = hybrid
-        .iter()
-        .map(|(path, entry)| (path.as_slice(), entry))
-        .collect();
-    crate::wc::scan::build_tree(repo.store(), &entries)
+    crate::wc::tree::build_tree(repo.store(), &hybrid)
 }
 
 /// Stores the incoming commit's `.gitattributes` files in a Tree of their
