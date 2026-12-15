@@ -320,7 +320,7 @@ pub fn in_progress(git_dir: &Path) -> Result<Option<&'static str>, CliError> {
     Ok(None)
 }
 
-/// The outcome of [`capture_staged`] and [`capture_staged_once`].
+/// The outcome of [`capture_staged_once`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CaptureOutcome {
     /// The staged tree equals the old `HEAD` tree or the working copy's
@@ -336,15 +336,17 @@ pub enum CaptureOutcome {
     /// Working_Copy_Change's Revision before the command.
     Rescue(CapturedIndex),
     /// `.git/index.lock` was held through every retry. Nothing ran and no
-    /// rescue was detected; the caller retries by calling [`capture_staged`]
+    /// rescue was detected; the caller retries by calling [`capture_staged_once`]
     /// again at the start of the next command.
     Pending,
     /// A Git operation is in progress; nothing was touched.
     InProgress(&'static str),
 }
 
-/// What the index holds staged, for the rescue decision of export step 5
-/// (Requirement 8.6).
+/// Captures what the index holds staged in a single non-sleeping attempt, for
+/// the rescue decision of export step 5 (Requirement 8.6). Callers drive the
+/// Requirement 8.9 retry backoff loop across the whole capture-rescue-reset
+/// cycle.
 ///
 /// Runs `git write-tree` and compares the tree with the old `HEAD` commit's
 /// tree and with the Clean_Conversion of the Working_Copy as last
@@ -359,21 +361,6 @@ pub enum CaptureOutcome {
 /// makes `write-tree` fail. While a Git operation is in progress the whole
 /// index update is skipped (Requirement 11.4); the capture reports it as
 /// well so a caller that forgot still gets a clean outcome.
-pub fn capture_staged(
-    git: &Git,
-    old_head_tree: Option<&GitId>,
-    working_copy_tree: Option<&GitId>,
-) -> Result<CaptureOutcome, CliError> {
-    capture_staged_with(
-        git,
-        old_head_tree,
-        working_copy_tree,
-        &INDEX_LOCK_BACKOFF_MS,
-    )
-}
-
-/// Runs one non-sleeping attempt of [`capture_staged`], for callers that drive
-/// the Requirement 8.9 backoff across the whole capture-rescue-reset cycle.
 pub fn capture_staged_once(
     git: &Git,
     old_head_tree: Option<&GitId>,
