@@ -130,7 +130,8 @@ fn metadata_package(package: &TestPackage) -> String {
     let dependencies = if package.name == "pqvcs-root" {
         concat!(
             "[{\"name\":\"hex\",\"source\":\"registry+https://github.com/rust-lang/crates.io-index\",",
-            "\"req\":\"=0.4.3\",\"kind\":null,\"features\":[]}]"
+            "\"req\":\"=0.4.3\",\"kind\":null,\"rename\":null,\"optional\":false,",
+            "\"uses_default_features\":true,\"features\":[]}]"
         )
         .to_owned()
     } else {
