@@ -57,6 +57,7 @@ pub mod detector_promotion;
 pub mod detector_provider_adapter;
 pub mod differential_harness;
 pub mod e5_attachment;
+pub mod e5_test_inventory;
 pub mod earliest_error;
 mod encoding;
 pub mod endorsement;

@@ -1,0 +1,11 @@
+[package]
+name = "pqvcs-e5-test-adapter"
+description = "Runner-side adapter comparing actual nextest evidence with the sans-I/O E5 qualified-test inventory"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+pqvcs-server-core.workspace = true
+serde_json.workspace = true

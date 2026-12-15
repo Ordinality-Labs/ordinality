@@ -339,6 +339,7 @@ try {
     $hasNextest = [bool](Get-Command cargo-nextest -ErrorAction SilentlyContinue)
     if ($hasNextest) {
         Step-TestRun "cargo nextest run" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs --workspace @featureArgs }
+        Step "E5 qualified-test execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-e5-test-adapter -- @cargoWrapperArgs }
         Step "cargo test --doc" { cargo test @cargoWrapperArgs --locked --doc --workspace @featureArgs }
     } else {
         Write-Host "==> cargo-nextest not found; falling back to cargo test" -ForegroundColor Yellow
