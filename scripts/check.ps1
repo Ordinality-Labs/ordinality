@@ -296,6 +296,7 @@ try {
         ClippyFault = 2
         ClippyNoDefault = 3
         E5 = 3
+        EvidenceGate = 1
         DocTests = 3
         NoDefaultTests = 3
         FaultTests = 2
@@ -422,6 +423,9 @@ try {
             if (Test-StepInShard "FaultTests") {
                 Step-TestRun "cargo nextest run (checkout, bridge and export fault injection)" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs -p pqvcs-cli --features fault-injection -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env) | test(fault::process)' }
             }
+        }
+        if ($env:EVIDENCE_GATE_ARTIFACTS -and (Test-StepInShard "EvidenceGate")) {
+            Step "evidence-only gate artifact validation" { ./scripts/evidence-gate.ps1 -ArtifactDir $env:EVIDENCE_GATE_ARTIFACTS }
         }
     } else {
         Step-TestRun "cargo test (no default features, backend_ tests)" { cargo test @cargoWrapperArgs --locked @interim backend_ }

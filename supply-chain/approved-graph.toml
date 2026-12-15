@@ -476,6 +476,13 @@ license = "Apache-2.0"
 features = []
 
 [[package]]
+name = "pqvcs-evidence-gate-adapter"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
 name = "pqvcs-feature-qualification-adapter"
 version = "0.1.0"
 kind = "workspace"
