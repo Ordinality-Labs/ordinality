@@ -110,6 +110,7 @@ pub mod observed_run_recorder;
 mod path;
 pub mod policy;
 pub mod policy_receipt;
+pub mod prepare;
 pub mod projected_carrier;
 pub mod proof_preimage;
 pub mod publication_pair;
@@ -334,6 +335,12 @@ pub use observed_run_recorder::{
     ObservationReceipt, ObservedBoundary, ObservedOperation, ObservedRunRecorder, RecorderConfig,
     RecorderError, RecorderErrorKind, RecorderFinish, RecorderState, MATCHES_DEVICE_BOUNDARY,
     OBSERVATION_INTERRUPTED,
+};
+pub use prepare::{
+    ConditionalCasInputs, HeadPosition, IfMatch, PreconditionDimension, PrepareError, PrepareInput,
+    PrepareLimits, PreparePrestate, PrepareScheduler, PreparedCandidate, QuotaCondition,
+    UsageCondition, DEFAULT_PREPARE_MAX_CANDIDATE_BYTES, DEFAULT_PREPARE_MAX_DEPENDENT_LINEAGES,
+    MAX_HEAD_ENTRY_BYTES, PRECONDITION_FAILED_HTTP_STATUS,
 };
 pub use publication_pair::{
     PublicationCadence, PublicationCause, PublicationCut, PublicationHead, PublicationOutcome,
