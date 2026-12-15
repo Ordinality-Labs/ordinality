@@ -171,6 +171,7 @@ pub mod trusted_workflow;
 pub mod unpublished_work;
 pub mod verify;
 pub mod wire;
+pub mod witness_quorum;
 
 pub use approval_basis::{
     evaluate_approval_basis, AccountApprovalBasis, ApprovalAssurance, ApprovalBasisError,
@@ -552,4 +553,10 @@ pub use object_transfer::{
     MAX_TRANSFER_OBJECT_BYTES, MAX_TREE_EXPANDED_PATH_BYTES, MAX_TREE_PATH_COMPONENTS,
     MAX_TREE_VISITED_ENTRIES, TRANSFER_CAPABILITY_ALL, TRANSFER_CAPABILITY_DOWNLOAD,
     TRANSFER_CAPABILITY_TREE_CLOSURE, TRANSFER_CAPABILITY_UPLOAD,
+};
+
+pub use witness_quorum::{
+    WitnessQuorumError, WitnessQuorumInput, WitnessQuorumOutcome, WitnessQuorumPaths,
+    WitnessQuorumPins, WitnessQuorumPublisher, WitnessQuorumReport, WitnessQuorumResponse,
+    WitnessQuorumVerifiers, WitnessStrictHead,
 };

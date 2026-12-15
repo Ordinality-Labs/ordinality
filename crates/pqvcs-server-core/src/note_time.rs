@@ -1452,15 +1452,16 @@ fn verify_note(
         return Err(NoteTimeError::PublisherMissing);
     }
     let key_operators = operator_note_key_map(roster);
-    let mut operators = BTreeSet::new();
     for key in &unique {
-        if key == &pin.publisher_note_key {
-            continue;
-        }
-        let Some(operator) = key_operators.get(key) else {
+        if key != &pin.publisher_note_key && !key_operators.contains_key(key) {
             return Err(NoteTimeError::UnknownNoteSigner);
-        };
-        operators.insert(*operator);
+        }
+    }
+    let mut operators = BTreeSet::new();
+    for operator in &roster.operators {
+        if operator.note_keys.iter().all(|key| unique.contains(key)) {
+            operators.insert(operator.id);
+        }
     }
     let quorum = quorum_status(roster.q, operators.len());
     Ok(VerifiedPublicationNote {
