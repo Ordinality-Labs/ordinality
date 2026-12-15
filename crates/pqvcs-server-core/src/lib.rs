@@ -45,6 +45,7 @@ pub mod closed_run_admission;
 pub mod closure_backup;
 pub mod cold_trust;
 pub mod concealment_acl;
+pub mod conditional_strict_adapter;
 pub mod config;
 pub mod conflict_resolution;
 pub mod conformance_index;
@@ -207,6 +208,11 @@ pub use closure_backup::{
     RedactionFence, RestoreHead, RestoreOutcome, RestoreReport, VerifiedBackup,
     VerifiedCommittedFacts, BACKUP_HEAD_TAG, BACKUP_TAG, MAX_BACKUP_BUNDLE_BYTES,
     MAX_BACKUP_HEAD_BYTES, RESTORE_HEAD_TAG,
+};
+pub use conditional_strict_adapter::{
+    strict_hss_root_key_id, CkmHssBackend, CkmHssDispatchError, CkmHssSignRequest,
+    CkmHssSignResponse, ConditionalStrictAdapter, Pkcs11CkmHssParameters, StrictAdapterError,
+    PKCS11_CKM_HSS, PKCS11_HSS_PARAMETER_LEVELS,
 };
 pub use config::{
     AuthorityEra, ConfigInsertion, ExternalLogPin, LogConfig, LogConfigBook, LogKind, Profile,
