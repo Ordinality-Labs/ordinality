@@ -629,6 +629,11 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
         })
     }
 
+    /// The physical root Key_ID this ledger is scoped to.
+    pub const fn root(&self) -> &[u8; 48] {
+        &self.root
+    }
+
     /// Borrows the storage adapter for adapter-controlled fault injection in tests.
     pub fn storage_mut(&mut self) -> &mut S {
         &mut self.storage
@@ -743,6 +748,21 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
             return Err(RootOperationError::LedgerInconsistent("result scope"));
         }
         Ok(Some((purpose, digest48, outcome)))
+    }
+
+    pub(crate) fn durable_outcome_for_operation(
+        &mut self,
+        request_id: SignRequestId,
+        purpose: SignPurpose,
+        digest48: Digest48,
+    ) -> Result<Option<RootOperationOutcome>, RootOperationError> {
+        let Some((stored_purpose, stored_digest, outcome)) = self.read_result(request_id)? else {
+            return Ok(None);
+        };
+        if stored_purpose != purpose || stored_digest != digest48 {
+            return Err(RootOperationError::ConflictingRequestId);
+        }
+        Ok(Some(outcome))
     }
 
     /// Begins or idempotently resolves a request. `Dispatch` is returned only

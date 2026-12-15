@@ -21,6 +21,7 @@ use crate::error::{BackendError, BackendErrorKind, DomainError, RefusalReason};
 use crate::id::{Digest48, LogId, RepoLogId, SignRequestId};
 use crate::seams::{AdapterKind, SeamAdapter};
 use crate::time::TimeIntervalMs;
+use crate::wire::{ALG_COMPOSITE_INTERIM, ALG_COMPOSITE_RFC};
 
 /// Length of the composite root secret encoding: a 32-byte ML-DSA seed plus
 /// the exact 64-byte RFC 5915 P-384 private-key form used by the M1 kernel.
@@ -69,6 +70,54 @@ impl CompositeRootSecret {
     /// them into non-zeroizing storage.
     pub fn expose_secret(&self) -> &[u8] {
         self.0.as_slice()
+    }
+}
+
+/// Composite secret material with the algorithm and Key_ID binding recorded by
+/// trusted provisioning.
+///
+/// The binding is explicit input rather than something a signer infers from a
+/// public-key pin. It is not self-authenticating: a production importer must
+/// rebuild the public key and Key_ID from the zeroized secret and reject any
+/// mismatch before signing. This type intentionally does not implement
+/// `Debug`, `Display` or `Clone`.
+#[allow(missing_debug_implementations)]
+pub struct ProvisionedCompositeRootSecret {
+    secret: CompositeRootSecret,
+    algorithm: Vec<u8>,
+    key_id: [u8; 48],
+}
+
+impl ProvisionedCompositeRootSecret {
+    /// Binds zeroized composite secret bytes to the exact composite algorithm
+    /// and Key_ID under which provisioning generated them.
+    pub fn new(
+        secret: CompositeRootSecret,
+        algorithm: &[u8],
+        key_id: [u8; 48],
+    ) -> Result<Self, DomainError> {
+        if algorithm != ALG_COMPOSITE_INTERIM && algorithm != ALG_COMPOSITE_RFC {
+            return Err(DomainError::refused(RefusalReason::MalformedInput));
+        }
+        Ok(Self {
+            secret,
+            algorithm: algorithm.to_vec(),
+            key_id,
+        })
+    }
+
+    /// The algorithm binding recorded by provisioning.
+    pub fn algorithm(&self) -> &[u8] {
+        &self.algorithm
+    }
+
+    /// The Key_ID recorded by provisioning.
+    pub const fn key_id(&self) -> &[u8; 48] {
+        &self.key_id
+    }
+
+    pub(crate) fn secret(&self) -> &CompositeRootSecret {
+        &self.secret
     }
 }
 
@@ -458,6 +507,40 @@ impl<B> IdempotentRootSigner<B> {
     /// Mutably borrows the backend for adapter-specific configuration.
     pub fn backend_mut(&mut self) -> &mut B {
         &mut self.backend
+    }
+
+    pub(crate) fn journal_request_ids(&self) -> Vec<SignRequestId> {
+        self.requests.keys().copied().collect()
+    }
+
+    pub(crate) fn journal_entry(
+        &self,
+        request_id: SignRequestId,
+    ) -> Option<(SignPurpose, Digest48, Result<VerifiedPackage, SignFailure>)> {
+        self.requests.get(&request_id).map(|record| {
+            (
+                record.operation.purpose,
+                record.operation.digest48,
+                record.outcome.clone(),
+            )
+        })
+    }
+
+    pub(crate) fn retire_journal_entry(
+        &mut self,
+        request_id: SignRequestId,
+        purpose: SignPurpose,
+        digest48: Digest48,
+    ) -> bool {
+        let operation = RootSignOperation { purpose, digest48 };
+        let matches = self
+            .requests
+            .get(&request_id)
+            .is_some_and(|record| record.operation == operation);
+        if matches {
+            self.requests.remove(&request_id);
+        }
+        matches
     }
 }
 

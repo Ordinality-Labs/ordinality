@@ -5,9 +5,9 @@
 //! verifies every produced composite signature before returning it, and never
 //! exposes the secret key it imported. The stable `aws-lc-rs` backend available
 //! to this crate signs ML-DSA with an empty context, so it implements the
-//! explicitly labelled interim composite algorithm only. An RFC-labelled key is
-//! refused at configuration time instead of being mis-signed under the wrong
-//! algorithm.
+//! explicitly labelled interim composite algorithm only. RFC-labelled secret
+//! material is refused at import, and an RFC-labelled pin remains refused at
+//! configuration, instead of being mis-signed under the wrong algorithm.
 
 use std::fmt;
 
@@ -21,12 +21,17 @@ use aws_lc_rs::signature::{
 use crate::certificate_lifecycle::{CompositeCertificateVerifier, RootPin};
 use crate::config::Profile;
 use crate::error::{BackendError, BackendErrorKind, DomainError, RefusalReason, SignFailure};
+use crate::floor_custody::FloorStorageFs;
 use crate::id::{Digest48, SignRequestId};
 use crate::logkeycert_v2::CertPackage;
+use crate::root_operation_recovery::{
+    RootOperationError, RootOperationOutcome, RootOperationRecovery,
+};
 use crate::seams::{AdapterKind, SeamAdapter};
 use crate::sign::{
-    CompositeRootSecret, IdempotentRootSigner, Remaining, RootKeyType, RootSignerBackend,
-    RootSignerV2, SignPurpose, VerifiedPackage, VerifiedPackageParts,
+    IdempotentRootSigner, ProvisionedCompositeRootSecret, Remaining, RootKeyType,
+    RootSignerBackend, RootSignerV2, SignPurpose, VerifiedPackage, VerifiedPackageParts,
+    DEFAULT_SIGN_JOURNAL_CAPACITY,
 };
 use crate::wire::{ALG_COMPOSITE_INTERIM, ALG_COMPOSITE_RFC};
 
@@ -189,15 +194,32 @@ fn validate_ecdsa_secret_form(form: &[u8]) -> Result<(), DomainError> {
     Ok(())
 }
 
+#[cfg(test)]
+#[derive(Debug, Clone, Copy)]
+enum CompositeSignatureCorruption {
+    MlDsa,
+    Ecdsa,
+}
+
 struct SoftwareCompositeKey {
     mldsa: PqdsaKeyPair,
     ecdsa: EcdsaKeyPair,
     public_key: Vec<u8>,
+    algorithm: Vec<u8>,
+    key_id: [u8; 48],
+    #[cfg(test)]
+    corrupt_signature: Option<CompositeSignatureCorruption>,
 }
 
 impl SoftwareCompositeKey {
-    fn import(secret: &CompositeRootSecret) -> Result<Self, DomainError> {
-        let bytes = secret.expose_secret();
+    fn import(provisioned: &ProvisionedCompositeRootSecret) -> Result<Self, DomainError> {
+        if provisioned.algorithm() == ALG_COMPOSITE_RFC {
+            return Err(DomainError::refused(RefusalReason::CapabilityUnavailable));
+        }
+        if provisioned.algorithm() != ALG_COMPOSITE_INTERIM {
+            return Err(invalid_config());
+        }
+        let bytes = provisioned.secret().expose_secret();
         let Some((seed, ecdsa_form)) = bytes.split_at_checked(MLDSA_SEED_LEN) else {
             return Err(DomainError::refused(RefusalReason::MalformedSecret));
         };
@@ -215,10 +237,18 @@ impl SoftwareCompositeKey {
         if public_key.len() != COMPOSITE_PUBLIC_KEY_LEN {
             return Err(DomainError::refused(RefusalReason::MalformedSecret));
         }
+        let key_id = composite_root_key_id(provisioned.algorithm(), &public_key)?;
+        if &key_id != provisioned.key_id() {
+            return Err(DomainError::refused(RefusalReason::MalformedSecret));
+        }
         Ok(Self {
             mldsa,
             ecdsa,
             public_key,
+            algorithm: provisioned.algorithm().to_vec(),
+            key_id,
+            #[cfg(test)]
+            corrupt_signature: None,
         })
     }
 
@@ -237,6 +267,16 @@ impl SoftwareCompositeKey {
             .sign(&SystemRandom::new(), &message)
             .map_err(|_| backend_protocol())?;
         signature.extend_from_slice(ecdsa.as_ref());
+        #[cfg(test)]
+        if let Some(corruption) = self.corrupt_signature {
+            match corruption {
+                CompositeSignatureCorruption::MlDsa => signature[0] ^= 1,
+                CompositeSignatureCorruption::Ecdsa => {
+                    let last = signature.len() - 1;
+                    signature[last] ^= 1;
+                }
+            }
+        }
         Ok(signature)
     }
 }
@@ -293,7 +333,11 @@ impl fmt::Debug for DefaultCompositeBackend {
 
 impl DefaultCompositeBackend {
     fn configure(&mut self, approved: ApprovedCompositeRootKey) -> Result<(), DomainError> {
-        if approved.pin().public_key != self.key.public_key {
+        let pin = approved.pin();
+        if pin.public_key != self.key.public_key
+            || pin.algorithm.as_slice() != self.key.algorithm.as_slice()
+            || pin.root_key_id != self.key.key_id
+        {
             return Err(invalid_config());
         }
         if let Some(existing) = &self.approved {
@@ -359,10 +403,12 @@ impl RootSignerBackend for DefaultCompositeBackend {
 
 /// Default-profile composite root signer.
 ///
-/// The signer consumes [`CompositeRootSecret`] at construction. It has no
-/// method returning the secret, does not clone it, and redacts it from debug
-/// output. Signing remains impossible until an exact approved public root pin
-/// matching the imported key is configured.
+/// The signer consumes a [`ProvisionedCompositeRootSecret`] at construction,
+/// rebuilds its public key and Key_ID under the provisioned algorithm binding,
+/// and rejects any mismatch before use. It has no method returning the secret,
+/// does not clone it, and redacts it from debug output. Signing remains
+/// impossible until an exact approved public root pin matching that independent
+/// binding is configured.
 pub struct DefaultRootSigner {
     inner: IdempotentRootSigner<DefaultCompositeBackend>,
 }
@@ -377,16 +423,28 @@ impl fmt::Debug for DefaultRootSigner {
 }
 
 impl DefaultRootSigner {
-    /// Imports composite secret bytes and returns an unconfigured signer.
-    pub fn new(secret: CompositeRootSecret) -> Result<Self, DomainError> {
+    /// Imports provisioned composite secret material and returns an unconfigured signer.
+    pub fn new(secret: ProvisionedCompositeRootSecret) -> Result<Self, DomainError> {
+        Self::with_journal_capacity(secret, DEFAULT_SIGN_JOURNAL_CAPACITY)
+    }
+
+    /// Imports provisioned composite secret material with an explicit bounded
+    /// local idempotency journal capacity.
+    pub fn with_journal_capacity(
+        secret: ProvisionedCompositeRootSecret,
+        journal_capacity: usize,
+    ) -> Result<Self, DomainError> {
         let key = SoftwareCompositeKey::import(&secret)?;
         drop(secret);
         Ok(Self {
-            inner: IdempotentRootSigner::with_default_capacity(DefaultCompositeBackend {
-                key,
-                approved: None,
-                dispatch_count: 0,
-            }),
+            inner: IdempotentRootSigner::new(
+                DefaultCompositeBackend {
+                    key,
+                    approved: None,
+                    dispatch_count: 0,
+                },
+                journal_capacity,
+            )?,
         })
     }
 
@@ -411,6 +469,64 @@ impl DefaultRootSigner {
     /// Number of idempotency journal entries.
     pub fn journal_len(&self) -> usize {
         self.inner.journal_len()
+    }
+
+    /// Retires bounded in-memory journal entries only after the durable root
+    /// operation ledger for this exact key contains their terminal outcome.
+    ///
+    /// Successful packages must match exactly. Definitive backend failures must
+    /// have no detail the durable ledger cannot replay. `UnknownOutcome`,
+    /// policy denials, exhausted-key outcomes and entries absent from the
+    /// durable ledger stay in memory: uncertainty is never retired by this
+    /// handoff. After retirement the durable ledger is the idempotency
+    /// authority for those request IDs, so callers must continue routing
+    /// begin/replay/conflict checks through it before invoking this signer.
+    /// Returns the number of entries retired.
+    pub fn retire_durable_entries<S: FloorStorageFs>(
+        &mut self,
+        recovery: &mut RootOperationRecovery<S>,
+    ) -> Result<usize, RootOperationError> {
+        let Some(pin) = self.approved_pin() else {
+            return Err(RootOperationError::KeyMismatch);
+        };
+        if pin.root_key_id != *recovery.root() {
+            return Err(RootOperationError::KeyMismatch);
+        }
+        let mut retired = 0usize;
+        for request_id in self.inner.journal_request_ids() {
+            let Some((purpose, digest48, local_outcome)) = self.inner.journal_entry(request_id)
+            else {
+                continue;
+            };
+            let Some(durable_outcome) =
+                recovery.durable_outcome_for_operation(request_id, purpose, digest48)?
+            else {
+                continue;
+            };
+            let can_retire = match (&local_outcome, &durable_outcome) {
+                (Ok(package), RootOperationOutcome::Success(durable_package)) => {
+                    package == durable_package.as_ref()
+                }
+                (
+                    Err(SignFailure::BackendError(error)),
+                    RootOperationOutcome::BackendError(kind),
+                ) => error.kind() == *kind && error.detail().is_none(),
+                _ => false,
+            };
+            if can_retire
+                && self
+                    .inner
+                    .retire_journal_entry(request_id, purpose, digest48)
+            {
+                retired = retired.saturating_add(1);
+            }
+        }
+        Ok(retired)
+    }
+
+    #[cfg(test)]
+    fn inject_signature_corruption_for_test(&mut self, corruption: CompositeSignatureCorruption) {
+        self.inner.backend_mut().key.corrupt_signature = Some(corruption);
     }
 
     /// The configured approved pin, when present.

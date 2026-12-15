@@ -382,10 +382,10 @@ pub use seams::{
 };
 pub use sign::{
     CheckpointStatement, CompositeRootSecret, HssL1RootSecret, IdempotentLogSigner,
-    IdempotentRootSigner, LandReceipt, LogSigner, LogSignerBackend, Remaining, RootKeyType,
-    RootSigner, RootSignerBackend, RootSignerV2, SignPurpose, TypedRootKey, VerifiedPackage,
-    VerifiedPackageParts, COMPOSITE_ROOT_SECRET_LEN, MAX_HSS_L1_SECRET_LEN, MAX_SIGNATURE_BYTES,
-    MAX_VERIFICATION_KEY_BYTES, MIN_HSS_L1_SECRET_LEN,
+    IdempotentRootSigner, LandReceipt, LogSigner, LogSignerBackend, ProvisionedCompositeRootSecret,
+    Remaining, RootKeyType, RootSigner, RootSignerBackend, RootSignerV2, SignPurpose, TypedRootKey,
+    VerifiedPackage, VerifiedPackageParts, COMPOSITE_ROOT_SECRET_LEN, MAX_HSS_L1_SECRET_LEN,
+    MAX_SIGNATURE_BYTES, MAX_VERIFICATION_KEY_BYTES, MIN_HSS_L1_SECRET_LEN,
 };
 pub use stop_priority::{
     OrdinaryInstallFence, StopIntakeReceipt, StopIntakeStatus, StopPriorityError,

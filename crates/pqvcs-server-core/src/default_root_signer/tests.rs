@@ -7,10 +7,13 @@ use aws_lc_rs::signature::{
 use crate::certificate_lifecycle::{CompositeCertificateVerifier, RootPin};
 use crate::config::Profile;
 use crate::default_root_signer::*;
-use crate::error::{RefusalReason, SignFailure};
+use crate::error::{BackendErrorKind, RefusalReason, SignFailure};
 use crate::id::{Digest48, SignRequestId};
 use crate::logkeycert_v2::{CertPackage, CertScope, LogKeyCertV2, RotationMode};
-use crate::sign::{CompositeRootSecret, Remaining, RootKeyType, RootSignerV2, SignPurpose};
+use crate::sign::{
+    CompositeRootSecret, ProvisionedCompositeRootSecret, Remaining, RootKeyType, RootSignerV2,
+    SignPurpose,
+};
 use crate::wire::{ALG_COMPOSITE_INTERIM, ALG_COMPOSITE_RFC};
 
 fn generated_key() -> (CompositeRootSecret, Vec<u8>) {
@@ -53,6 +56,12 @@ fn approved(public: &[u8]) -> ApprovedCompositeRootKey {
     ApprovedCompositeRootKey::new(pin(public, ALG_COMPOSITE_INTERIM)).expect("approved key")
 }
 
+fn provisioned(secret: CompositeRootSecret, public: &[u8]) -> ProvisionedCompositeRootSecret {
+    let key_id = composite_root_key_id(ALG_COMPOSITE_INTERIM, public).expect("interim key id");
+    ProvisionedCompositeRootSecret::new(secret, ALG_COMPOSITE_INTERIM, key_id)
+        .expect("provisioned secret")
+}
+
 fn cert_package(root: &RootPin, signature: Vec<u8>) -> CertPackage {
     CertPackage {
         payload: b"test-certificate-payload".to_vec(),
@@ -82,7 +91,7 @@ fn cert_package(root: &RootPin, signature: Vec<u8>) -> CertPackage {
 
 fn configured() -> (DefaultRootSigner, Vec<u8>) {
     let (secret, public) = generated_key();
-    let mut signer = DefaultRootSigner::new(secret).expect("signer");
+    let mut signer = DefaultRootSigner::new(provisioned(secret, &public)).expect("signer");
     signer.configure(approved(&public)).expect("configure");
     (signer, public)
 }
@@ -134,8 +143,8 @@ fn at06_positive_repeat_is_idempotent_after_configuration() {
 
 #[test]
 fn at06_mutant_unconfigured_approved_key_never_dispatches() {
-    let (secret, _) = generated_key();
-    let mut signer = DefaultRootSigner::new(secret).expect("signer");
+    let (secret, public) = generated_key();
+    let mut signer = DefaultRootSigner::new(provisioned(secret, &public)).expect("signer");
     assert_eq!(
         signer.sign(
             SignRequestId::from_u64(2),
@@ -152,9 +161,9 @@ fn at06_mutant_unconfigured_approved_key_never_dispatches() {
 
 #[test]
 fn at06_mutant_wrong_approved_public_key_is_refused_before_dispatch() {
-    let (secret, _) = generated_key();
+    let (secret, public) = generated_key();
     let (_, other_public) = generated_key();
-    let mut signer = DefaultRootSigner::new(secret).expect("signer");
+    let mut signer = DefaultRootSigner::new(provisioned(secret, &public)).expect("signer");
     assert!(signer.configure(approved(&other_public)).is_err());
     assert!(!signer.is_configured());
     assert_eq!(
@@ -173,7 +182,7 @@ fn at06_mutant_wrong_approved_public_key_is_refused_before_dispatch() {
 #[test]
 fn at06_mutant_rfc_label_is_not_mis_signed_by_empty_context_backend() {
     let (secret, public) = generated_key();
-    let mut signer = DefaultRootSigner::new(secret).expect("signer");
+    let mut signer = DefaultRootSigner::new(provisioned(secret, &public)).expect("signer");
     let rfc = ApprovedCompositeRootKey::new(pin(&public, ALG_COMPOSITE_RFC));
     assert!(matches!(
         rfc,
@@ -192,6 +201,39 @@ fn at06_mutant_rfc_label_is_not_mis_signed_by_empty_context_backend() {
         ))
     );
     assert_eq!(signer.dispatch_count(), 0);
+}
+
+#[test]
+fn at06_mutant_rfc_bound_secret_is_rejected_even_with_matching_interim_pin() {
+    let (secret, public) = generated_key();
+    let rfc_pin = pin(&public, ALG_COMPOSITE_RFC);
+    let provisioned_rfc =
+        ProvisionedCompositeRootSecret::new(secret, ALG_COMPOSITE_RFC, rfc_pin.root_key_id)
+            .expect("valid rfc provisioning carrier");
+    assert!(matches!(
+        DefaultRootSigner::new(provisioned_rfc),
+        Err(crate::error::DomainError::Refused(
+            RefusalReason::CapabilityUnavailable
+        ))
+    ));
+    // The same public key would be a well-formed interim pin, but that pin may
+    // not relabel key material provisioned for the RFC algorithm.
+    let interim = approved(&public);
+    assert_eq!(interim.pin().algorithm, ALG_COMPOSITE_INTERIM);
+}
+
+#[test]
+fn at06_mutant_provisioned_key_id_must_match_secret_under_same_binding() {
+    let (secret, public) = generated_key();
+    let rfc_key_id = pin(&public, ALG_COMPOSITE_RFC).root_key_id;
+    let mismatched = ProvisionedCompositeRootSecret::new(secret, ALG_COMPOSITE_INTERIM, rfc_key_id)
+        .expect("well-formed provisioning carrier");
+    assert!(matches!(
+        DefaultRootSigner::new(mismatched),
+        Err(crate::error::DomainError::Refused(
+            RefusalReason::MalformedSecret
+        ))
+    ));
 }
 
 #[test]
@@ -252,6 +294,40 @@ fn at06_mutant_composite_verifier_rejects_each_half_and_bad_shape() {
     );
 }
 
+fn corrupt_half_never_escapes_postverification(
+    corruption: CompositeSignatureCorruption,
+    request_id: SignRequestId,
+) {
+    let (mut signer, _) = configured();
+    signer.inject_signature_corruption_for_test(corruption);
+    let result = signer.sign(request_id, SignPurpose::LogKeyCertificate, digest(90));
+    assert!(
+        matches!(
+            result,
+            Err(SignFailure::BackendError(error))
+                if error.kind() == BackendErrorKind::ProtocolViolation
+        ),
+        "corrupt signature must be withheld as a backend failure"
+    );
+    assert_eq!(signer.dispatch_count(), 1);
+}
+
+#[test]
+fn at06_mutant_postverification_withholds_corrupt_mldsa_half() {
+    corrupt_half_never_escapes_postverification(
+        CompositeSignatureCorruption::MlDsa,
+        SignRequestId::from_u64(12),
+    );
+}
+
+#[test]
+fn at06_mutant_postverification_withholds_corrupt_ecdsa_half() {
+    corrupt_half_never_escapes_postverification(
+        CompositeSignatureCorruption::Ecdsa,
+        SignRequestId::from_u64(13),
+    );
+}
+
 #[test]
 fn at06_secret_is_not_exported_or_printed() {
     let (secret, public) = generated_key();
@@ -260,7 +336,7 @@ fn at06_secret_is_not_exported_or_printed() {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
-    let mut signer = DefaultRootSigner::new(secret).expect("signer");
+    let mut signer = DefaultRootSigner::new(provisioned(secret, &public)).expect("signer");
     signer.configure(approved(&public)).expect("configure");
     let debug = format!("{signer:?}");
     assert!(!debug.contains(&secret_hex));
