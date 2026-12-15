@@ -1,6 +1,4 @@
-mod common;
-
-use common::prepare::{
+use crate::common::prepare::{
     fixture, head_path, input, path, position, sha384, tuple, PrepareFixture, Sha384,
 };
 use pqvcs_server_core::{

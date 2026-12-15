@@ -1,8 +1,6 @@
 //! AT-C10 Git closure privacy admission coverage (M4 task 4.20).
 
-mod common;
-
-use common::git_closure_privacy::{
+use crate::common::git_closure_privacy::{
     input, input_with_closure, metadata, object, prepared, prepared_with, prestate, source,
     PromotionState,
 };
