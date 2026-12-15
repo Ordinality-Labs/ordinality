@@ -32,7 +32,8 @@ def git(*args):
 def additions(base, head):
     start = git("merge-base", base, head or "HEAD").strip()
     paths = [CORE, SIM]
-    diff = git("diff", "--no-ext-diff", "--no-textconv", "--unified=0", start,
+    diff = git("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--unified=0",
+               "--src-prefix=a/", "--dst-prefix=b/", start,
                *([head] if head else []), "--", *paths)
     path = ""
     for line in diff.splitlines():

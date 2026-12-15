@@ -75,6 +75,7 @@ def brief(pr):
                     "check": check.get("name") or check["context"],
                     "state": state,
                     "url": check.get("detailsUrl") or check.get("targetUrl"),
+                    "check_run": "detailsUrl" in check,
                 })
     threads = [
         {"path": t["path"], "line": t["line"], "outdated": t["isOutdated"],
@@ -141,17 +142,27 @@ def briefs(prs):
 def failed_tests(item):
     """Extract test identifiers only, never copy raw CI logs into worker prompts."""
     for failure in item["failures"]:
-        match = re.fullmatch(r"https://github\.com/[^/]+/[^/]+/actions/runs/\d+/job/(\d+)",
+        failure["tests"] = None
+        match = re.fullmatch(r"https://github\.com/[^/]+/[^/]+/actions/runs/(\d+)/job/(\d+)",
                              failure["url"] or "")
-        if not match:
+        if not match or not failure["check_run"]:
             continue
+        run_id, job_id = match.groups()
         try:
+            # Check URLs are supplied by integrations. Bind the job to the
+            # current repository, workflow run and exact revision before reading logs.
+            job = json.loads(subprocess.check_output(
+                ["gh", "api", "repos/{owner}/{repo}/actions/jobs/" + job_id], timeout=15,
+            ))
+            if (not isinstance(job, dict) or str(job.get("id")) != job_id
+                    or str(job.get("run_id")) != run_id or job.get("head_sha") != item["head"]
+                    or job.get("html_url") != failure["url"] or job.get("name") != failure["check"]):
+                continue
             result = subprocess.run(
-                ["gh", "run", "view", "--job", match[1], "--log-failed"],
+                ["gh", "run", "view", "--job", job_id, "--log-failed"],
                 stdout=subprocess.PIPE, timeout=45, check=True,
             )
-        except subprocess.SubprocessError:
-            failure["tests"] = None
+        except (ValueError, subprocess.SubprocessError):
             continue
         log = re.sub(r"\x1b\[[0-9;]*m", "", result.stdout.decode(errors="replace"))
         failure["tests"] = sorted(set(re.findall(

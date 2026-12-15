@@ -42,7 +42,7 @@ Enable the repository's tracked Git hooks once per clone (`core.hooksPath=.githo
 For local worker tasks requesting Cargo checks, Clippy and relevant tests, run
 `bash scripts/check.sh --worker -p <package> -E '<nextest filter>'` (Git Bash
 on Windows, Python 3 and nextest required). This runs format, build firewall,
-all three Clippy configurations and the selected tests. It does
+both checks, all three Clippy configurations and the selected tests. It does
 not replace full validation or the pre-push hook.
 
 For PR repairs without a supplied packet, run

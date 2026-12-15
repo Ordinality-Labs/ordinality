@@ -1,3 +1,4 @@
+import json
 import subprocess
 import unittest
 from unittest.mock import patch
@@ -19,6 +20,27 @@ def pull(number, path, **updates):
 
 
 class PreflightTest(unittest.TestCase):
+    @patch("pr_brief.subprocess.run")
+    @patch("pr_brief.subprocess.check_output")
+    def test_failed_logs_require_same_head_run_and_repository(self, metadata, logs):
+        url = "https://github.com/example/repo/actions/runs/42/job/123"
+        job = dict(id=123, run_id=42, head_sha="a" * 40, html_url=url, name="tests")
+        failure = dict(check="tests", check_run=True, url=url)
+        packet = {"head": job["head_sha"], "failures": [failure]}
+        for diff in (dict(head_sha="b" * 40), dict(run_id=11), dict(id=4),
+                     dict(html_url=url.replace("repo", "other")), dict(name="lint")):
+            metadata.return_value = json.dumps({**job, **diff})
+            pr_brief.failed_tests(packet)
+            self.assertIsNone(failure["tests"])
+        metadata.return_value = json.dumps(job)
+        failure["check_run"] = False
+        pr_brief.failed_tests(packet)
+        logs.assert_not_called()
+        failure["check_run"] = True
+        logs.return_value.stdout = b"FAIL [ 0.032s] (1/2) pkg test::example\n"
+        pr_brief.failed_tests(packet)
+        self.assertEqual(failure["tests"], ["pkg test::example"])
+
     @patch("pr_brief.subprocess.run")
     def test_independent_registry_additions_share_a_wave(self, run):
         tree = b"e" * 40

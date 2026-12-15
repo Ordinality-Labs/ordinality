@@ -105,6 +105,10 @@ if [[ -z "$compile_only" ]]; then
     step "cargo fmt --check" cargo fmt --all -- --check
 fi
 step "locked dependency qualification and build firewall" cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .
+if (( ${#worker_tests[@]} )); then
+    step "cargo check (default features)" cargo check --locked --workspace ${feature_args[@]+"${feature_args[@]}"}
+    step "cargo check (no default features)" cargo check --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --no-default-features
+fi
 step "cargo clippy" cargo clippy --locked --workspace --all-targets ${feature_args[@]+"${feature_args[@]}"} -- -D warnings
 step "cargo clippy (fault injection)" cargo clippy --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings
 # The interim (no context-string) backend must keep building and linting
@@ -122,9 +126,8 @@ if (( ${#worker_tests[@]} )); then
     if [[ -n "$review" ]]; then
         printf '%s\n' "$review"
         step_tests "worker: M4 binding, retry and durability regressions" "${nextest[@]}" \
-            -p pqvcs-server-core -p pqvcs-server-sim --lib \
-            --test at07_witness_quorum --test at02_independent_stop_observation \
-            -E 'test(/^proof_composition::tests::(at18_mutant_|mismatched_subject_pin_)/) | binary(=at07_witness_quorum) | binary(=at02_independent_stop_observation)'
+            -p pqvcs-server-core -p pqvcs-server-sim --lib --test integration \
+            -E 'test(/^proof_composition::tests::(at18_mutant_|mismatched_subject_pin_)/) | test(/^(at07_witness_quorum|at02_independent_stop_observation)::/)'
     fi
     printf 'Worker checks passed (targeted tests only; full CI still required).\n'
     exit 0
