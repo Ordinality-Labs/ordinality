@@ -240,7 +240,9 @@ impl VerifiedPackage {
             RootKeyType::Composite => parts.one_time_index.is_none(),
             RootKeyType::HssL1 => parts.one_time_index.is_some(),
         };
-        if !index_shape_valid {
+        if !index_shape_valid
+            || (parts.purpose.is_log_purpose() && parts.key_type == RootKeyType::HssL1)
+        {
             return Err(DomainError::refused(RefusalReason::InvalidSignaturePackage));
         }
         Ok(Self {
@@ -367,6 +369,12 @@ pub trait RootSignerV2 {
         digest48: Digest48,
     ) -> Result<VerifiedPackage, SignFailure>;
 }
+
+/// Canonical typed root-signer interface name.
+///
+/// `RootSignerV2` remains available as the wire-versioned name used by the
+/// initial contract; both names denote exactly the same trait.
+pub use self::RootSignerV2 as RootSigner;
 
 /// Backend dispatch interface used by [`IdempotentRootSigner`].
 ///

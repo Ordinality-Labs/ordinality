@@ -2,7 +2,7 @@
 
 use pqvcs_server_core::{
     AdapterKind, DomainError, ScheduledTask, ScheduledTaskId, ScheduledTaskKind, Scheduler,
-    SchedulerSeed, SeamAdapter, SeededScheduler,
+    SchedulerLimits, SchedulerSeed, SeamAdapter, SeededScheduler,
 };
 
 /// A named deterministic scheduler adapter. Behavior is exactly the pure
@@ -18,6 +18,13 @@ impl SimScheduler {
     pub fn new(seed: SchedulerSeed) -> Self {
         Self {
             inner: SeededScheduler::new(seed),
+        }
+    }
+
+    /// Creates a scheduler with explicit bounded capacity.
+    pub fn with_limits(seed: SchedulerSeed, limits: SchedulerLimits) -> Self {
+        Self {
+            inner: SeededScheduler::with_limits(seed, limits),
         }
     }
 
@@ -59,6 +66,10 @@ impl Scheduler for SimScheduler {
 
     fn advance_to(&mut self, now_ms: u64) -> Result<Vec<ScheduledTask>, DomainError> {
         self.inner.advance_to(now_ms)
+    }
+
+    fn max_pending_tasks(&self) -> usize {
+        self.inner.max_pending_tasks()
     }
 
     fn len(&self) -> usize {

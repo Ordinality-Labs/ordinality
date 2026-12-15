@@ -18,7 +18,7 @@
 //! are fixed-width identifiers; a package list `L` is a 4-byte big-endian
 //! count followed by packages sorted by `(role, keyID)` with no duplicates.
 //! `B(repo)` is empty only for a domain operation, otherwise exactly the
-//! 48-byte repository-log ID. `SH(signer)` is a caller-supplied 48-byte digest;
+//! 16-byte repository-log ID. `SH(signer)` is a caller-supplied 48-byte digest;
 //! this crate computes no hashes.
 //!
 //! The [`AuthScope`] record additionally binds the exact parent (prior header
@@ -52,7 +52,7 @@ pub enum EndorsementErrorKind {
     LengthOverflow,
     /// Bytes remain after a complete value.
     TrailingBytes,
-    /// The repository field is neither empty nor exactly 48 bytes.
+    /// The repository field is neither empty nor exactly 16 bytes.
     BadRepoLength,
     /// The role is 0, the reserved role 10, or above 11.
     InvalidRole,
@@ -762,9 +762,9 @@ mod tests {
     fn ctx(log: u8) -> Ctx {
         Ctx {
             domain: AuthorityDomainId::from_array([1; 16]),
-            journal: LogId::from_array([2; 48]),
-            repo: Some(RepoLogId::from_array([3; 48])),
-            target_log: LogId::from_array([log; 48]),
+            journal: LogId::from_array([2; 16]),
+            repo: Some(RepoLogId::from_array([3; 16])),
+            target_log: LogId::from_array([log; 16]),
             policy_epoch: 7,
         }
     }
@@ -814,40 +814,40 @@ mod tests {
     #[test]
     fn ctx_layout_and_roundtrip() {
         let bytes = ctx(4).encode();
-        assert_eq!(bytes.len(), 16 + 48 + 4 + 48 + 48 + 8);
-        assert_eq!(&bytes[64..68], &48u32.to_be_bytes());
+        assert_eq!(bytes.len(), 16 + 16 + 4 + 16 + 16 + 8);
+        assert_eq!(&bytes[32..36], &16u32.to_be_bytes());
         assert_eq!(Ctx::decode(&bytes).unwrap(), ctx(4));
         let domain_op = Ctx {
             repo: None,
             ..ctx(4)
         };
         let bytes = domain_op.encode();
-        assert_eq!(&bytes[64..68], &0u32.to_be_bytes());
-        assert_eq!(bytes.len(), 16 + 48 + 4 + 48 + 8);
+        assert_eq!(&bytes[32..36], &0u32.to_be_bytes());
+        assert_eq!(bytes.len(), 16 + 16 + 4 + 16 + 8);
         assert_eq!(Ctx::decode(&bytes).unwrap(), domain_op);
     }
 
     #[test]
     fn ctx_mutants_refuse_at_exact_offset() {
         let good = ctx(4).encode();
-        // Repo length 47 is neither empty nor a full RepoLogId.
-        let mut short_repo = good[..64].to_vec();
-        short_repo.extend_from_slice(&47u32.to_be_bytes());
-        short_repo.extend_from_slice(&[3; 47]);
-        short_repo.extend_from_slice(&good[116..]);
+        // Repo length 15 is neither empty nor a full RepoLogId.
+        let mut short_repo = good[..32].to_vec();
+        short_repo.extend_from_slice(&15u32.to_be_bytes());
+        short_repo.extend_from_slice(&[3; 15]);
+        short_repo.extend_from_slice(&good[52..]);
         assert_eq!(
             kind(Ctx::decode(&short_repo)),
-            (EndorsementErrorKind::BadRepoLength, 64)
+            (EndorsementErrorKind::BadRepoLength, 32)
         );
         let mut long = good.clone();
-        long[64..68].copy_from_slice(&49u32.to_be_bytes());
+        long[32..36].copy_from_slice(&17u32.to_be_bytes());
         assert_eq!(
             kind(Ctx::decode(&long)),
-            (EndorsementErrorKind::LengthOverflow, 64)
+            (EndorsementErrorKind::LengthOverflow, 32)
         );
         assert_eq!(
             kind(Ctx::decode(&good[..good.len() - 1])),
-            (EndorsementErrorKind::Truncated, 164)
+            (EndorsementErrorKind::Truncated, 68)
         );
         let mut trailing = good.clone();
         trailing.push(0);
@@ -953,7 +953,7 @@ mod tests {
             (
                 AuthScope {
                     ctx: Ctx {
-                        journal: LogId::from_array([9; 48]),
+                        journal: LogId::from_array([9; 16]),
                         ..ctx(4)
                     },
                     ..scope(4)
@@ -1040,7 +1040,8 @@ mod tests {
         let s = scope(4);
         let bytes = s.encode().unwrap();
         assert_eq!(AuthScope::decode(&bytes).unwrap(), s);
-        let type_at = 172;
+        let type_at = s.ctx.encode().len();
+        assert_eq!(type_at, 76);
         assert_eq!(&bytes[type_at..type_at + 8], &4u64.to_be_bytes());
 
         let mut reserved = bytes.clone();
