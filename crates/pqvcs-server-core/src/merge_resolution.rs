@@ -19,7 +19,7 @@
 //! 3 symlink, 4 gitlink and 5 directory. Because mode 0 names the absence of a
 //! chosen object, its digest is empty; every other mode has a nonempty digest.
 //! The digest width is not a separate wire degree of freedom: it is pinned by
-//! the verifier's recomputation of the chosen object. `path` uses the merge
+//! the verifier's recomputation of the chosen object. `path` uses the
 //! approved W3 wire form: at most 4,096 bytes, with nonempty `/`-separated
 //! segments of 1 through 255 ASCII letters, digits, `.`, `_` or `-`, excluding
 //! `.` and `..` segments.
@@ -353,7 +353,7 @@ pub struct MergeResolution {
     pub ctx: Ctx,
     /// ID of the prior conflict being resolved.
     pub conflict: ObjectId,
-    /// Conflicted path in exact merge byte form.
+    /// Conflicted path in the approved W3 wire form.
     pub path: Vec<u8>,
     /// Mode of the chosen result object.
     pub mode: MergeMode,

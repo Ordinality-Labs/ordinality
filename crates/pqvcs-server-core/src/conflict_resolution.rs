@@ -54,13 +54,13 @@ pub enum ConflictResolutionErrorKind {
     ConflictNotCanonical,
     /// The canonical API conflict list repeated an object.
     DuplicateConflict,
-    /// Projection was requested for an empty conflict list.
+    /// Classification was requested for an empty conflict list.
     NoConflicts,
     /// The merge path cannot be represented by the approved v1 wire grammar.
     UnsupportedPath,
     /// The resolution does not name the recomputed remote-conflict fingerprint.
     StaleConflict,
-    /// The resolution context, main head or policy does not match the exact pre-state.
+    /// The resolution context, path, merge terms or heads do not match the exact pre-state.
     StalePrestate,
     /// The sorted maximal base set changed after the conflict was issued.
     StaleBase,
@@ -1474,10 +1474,17 @@ mod tests {
     #[test]
     fn identical_terms_cannot_bind_another_conflicted_path_result() {
         let remote = retained();
-        let resolution = resolution(PATH);
+        let mut other_conflict = conflict();
+        other_conflict.path = b"src/other.txt".to_vec();
+        let other_remote = retain_conflict(other_conflict, HashAlg::Sha384, &NativeHash).unwrap();
+        assert_eq!(remote.conflict().terms, other_remote.conflict().terms);
+        let mut resolution = resolution(PATH);
         let mut expected = expected();
-        expected.path = b"src/other.txt".to_vec();
+        expected.path = other_remote.conflict().path.clone();
         expected.chosen_object_digest = vec![0x66; 48];
+        // The candidate names the first path, but borrows the second path's
+        // result. Matching terms and a matching chosen digest cannot bind it.
+        resolution.object_digest = expected.chosen_object_digest.clone();
         let error = authorize_resolution(input(
             &remote,
             &resolution,
@@ -1488,6 +1495,25 @@ mod tests {
         ))
         .unwrap_err();
         assert_eq!(error.kind(), ConflictResolutionErrorKind::StalePrestate);
+
+        resolution.path = expected.path.clone();
+        resolution.conflict = resolution_id(other_remote.fingerprint());
+        let policy_for_both_paths = policy(vec![
+            grant(1, b"**"),
+            crate::policy::Rule::Merge {
+                pattern: b"**".to_vec(),
+                mode: 2,
+            },
+        ]);
+        assert!(authorize_resolution(input(
+            &other_remote,
+            &resolution,
+            &expected,
+            &resolver(),
+            &policy_for_both_paths,
+            &ProfileSet::all(),
+        ))
+        .is_ok());
     }
 
     #[test]
@@ -1851,6 +1877,7 @@ mod tests {
             let crate::merge::MergeOutcome::Conflict(conflicts) = outcome else {
                 panic!("overlapping opaque edits must conflict");
             };
+            assert_eq!(conflicts.conflicts()[0].path, path);
             let shape = RemoteConflictShape {
                 ctx: ctx(),
                 main: id(0x20),

@@ -131,7 +131,7 @@ pub struct MergeConflict {
     pub source: TypedId,
     /// Sorted unique maximal base IDs. Maximality is recomputed outside this codec.
     pub bases: Vec<TypedId>,
-    /// One conflicted path in exact merge byte form.
+    /// One conflicted path in the approved W3 wire form.
     pub path: Vec<u8>,
     /// Byte-sorted unique terms covering every base, main and source exactly once.
     pub terms: Vec<ConflictTerm>,
