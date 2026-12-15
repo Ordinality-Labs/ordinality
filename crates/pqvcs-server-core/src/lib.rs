@@ -93,6 +93,7 @@ pub mod metadata_admission;
 pub mod monitor_state;
 pub mod native_role_paths;
 pub mod object_role_closure;
+pub mod observed_run_recorder;
 mod path;
 pub mod policy;
 pub mod policy_receipt;
@@ -248,6 +249,12 @@ pub use object_role_closure::{
     verify_object_role_closure, MarkerProofFacts, MarkerSignatureVerifier, ObjectClosureError,
     ObjectClosureErrorKind, ObjectClosureInput, ObjectClosurePins, VerifiedObject,
     VerifiedObjectClosure, VerifiedObjectRole, OBJECT_SECTION,
+};
+pub use observed_run_recorder::{
+    InterruptedObservation, InterruptionCause, ObservationClose, ObservationProvenance,
+    ObservationReceipt, ObservedBoundary, ObservedOperation, ObservedRunRecorder, RecorderConfig,
+    RecorderError, RecorderErrorKind, RecorderFinish, RecorderState, MATCHES_DEVICE_BOUNDARY,
+    OBSERVATION_INTERRUPTED,
 };
 pub use quarantine_triggers::{
     evaluate_quarantine_triggers, DetectorEvidence, DetectorReport, InlineBypassKind,
