@@ -140,6 +140,27 @@ jobs:
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
+      - name: Exclude build paths from Defender
+        if: steps.gate.outputs.skip != 'true'
+        shell: pwsh
+        run: |
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+          $paths = @(
+            $env:GITHUB_WORKSPACE,
+            (Join-Path $env:GITHUB_WORKSPACE "target"),
+            $cargoHome,
+            $rustupHome,
+            $env:RUNNER_TEMP
+          ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique
+          try {
+            foreach ($path in $paths) {
+              Add-MpPreference -ExclusionPath $path -ErrorAction Stop
+              Write-Host "Defender exclusion added: $path"
+            }
+          } catch {
+            Write-Warning "Could not add Windows Defender path exclusions; continuing without them. $($_.Exception.Message)"
+          }
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: steps.gate.outputs.skip != 'true'
         with:
@@ -157,6 +178,40 @@ jobs:
         if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true'
         shell: pwsh
         run: rustup toolchain install
+      - name: Configure lld-link
+        if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true'
+        shell: pwsh
+        run: |
+          $linker = @(Get-Command lld-link.exe -CommandType Application -ErrorAction SilentlyContinue)[0]
+          $linkerPath = $null
+          if ($linker) {
+            $linkerPath = $linker.Source
+          } else {
+            $rustLld = Join-Path (rustc --print sysroot) "lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe"
+            if (Test-Path -LiteralPath $rustLld -PathType Leaf) {
+              $linkerPath = $rustLld
+            }
+          }
+          if ($linkerPath) {
+            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$linkerPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Host "using linker: $linkerPath"
+          } else {
+            Write-Host "lld-link and rust-lld are unavailable; using the default MSVC linker"
+          }
+      - name: Install sccache
+        if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true'
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        continue-on-error: true
+        with:
+          version: v0.21.0
+      - name: Configure sccache
+        id: sccache
+        if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true'
+        shell: bash
+        run: |
+          echo "SCCACHE_GHA_ENABLED=on" >> "$GITHUB_ENV"
+          export SCCACHE_GHA_ENABLED=on
+          scripts/sccache-probe.sh
       - name: Restore hosted Cargo cache
         id: cargo-cache
         if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true' && runner.environment == 'github-hosted'
@@ -199,3 +254,8 @@ jobs:
         with:
           path: ${{ env.CARGO_CACHE_PATHS }}
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+      - name: sccache stats
+        if: always() && steps.sccache.outputs.enabled == 'true'
+        continue-on-error: true
+        shell: bash
+        run: sccache --show-stats
