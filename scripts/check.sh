@@ -127,6 +127,9 @@ if command -v cargo-nextest >/dev/null 2>&1; then
         # fault-injection and production-refusal selectors; running those lanes
         # separately would duplicate the full test matrix.
         step "feature qualification exact-selector execution comparison" cargo run -q --locked -p pqvcs-feature-qualification-adapter --
+        if [[ -n "${EVIDENCE_GATE_ARTIFACTS:-}" ]]; then
+            step "evidence-only gate artifact validation" bash scripts/evidence-gate.sh "$EVIDENCE_GATE_ARTIFACTS"
+        fi
     fi
 elif [[ -n "$compile_only" ]]; then
     step "cargo test --no-run" cargo test --locked --no-run --workspace ${feature_args[@]+"${feature_args[@]}"}

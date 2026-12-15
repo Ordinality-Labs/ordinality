@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ordinality.local/artifacts/evidence-gate/platform-artifact.schema.json",
+  "title": "M4 evidence-only gate platform artifact",
+  "type": "object",
+  "required": ["schema_version", "platform", "freeze", "lanes", "fault_feature_lint", "production_negative_capability", "fuzz_targets", "mutation_archive"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"const": "m4-evidence-gate-platform/v1"},
+    "platform": {"enum": ["linux", "windows"]},
+    "freeze": {
+      "type": "object",
+      "required": ["commit", "tree"],
+      "additionalProperties": false,
+      "properties": {
+        "commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+        "tree": {"type": "string", "pattern": "^[0-9a-f]{40}$"}
+      }
+    },
+    "lanes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["lane", "listed", "executed", "passed", "comparison", "artifact_sha256"],
+        "additionalProperties": false,
+        "properties": {
+          "lane": {"enum": ["inventory", "default", "no-default-backend", "e5", "fault-injection", "production-refusals"]},
+          "listed": {"type": "integer", "minimum": 0},
+          "executed": {"type": "integer", "minimum": 0},
+          "passed": {"type": "integer", "minimum": 0},
+          "comparison": {"const": "exact-pass"},
+          "artifact_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+        }
+      }
+    },
+    "fault_feature_lint": {
+      "type": "object",
+      "required": ["command", "exit_code", "artifact_sha256"],
+      "additionalProperties": false,
+      "properties": {
+        "command": {"type": "string", "minLength": 1},
+        "exit_code": {"type": "integer"},
+        "artifact_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    },
+    "production_negative_capability": {
+      "type": "object",
+      "required": ["feature_refusals", "startup_refusals", "artifact_sha256"],
+      "additionalProperties": false,
+      "properties": {
+        "feature_refusals": {"type": "integer", "minimum": 0},
+        "startup_refusals": {"type": "integer", "minimum": 0},
+        "artifact_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    },
+    "fuzz_targets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["target", "compiled", "smoke_cases", "artifact_sha256"],
+        "additionalProperties": false,
+        "properties": {
+          "target": {"type": "string", "pattern": "^fuzz_decode_[a-z0-9_]+$"},
+          "compiled": {"type": "boolean"},
+          "smoke_cases": {"type": "integer", "minimum": 0},
+          "artifact_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+        }
+      }
+    },
+    "mutation_archive": {
+      "type": "object",
+      "required": ["schema_version", "archive_sha256", "outcomes"],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {"const": "m4-mutation-outcomes/v1"},
+        "archive_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "outcomes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["case_id", "detected", "artifact_sha256"],
+            "additionalProperties": false,
+            "properties": {
+              "case_id": {"type": "string", "minLength": 3},
+              "detected": {"type": "boolean"},
+              "artifact_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -477,6 +477,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pqvcs-evidence-gate-adapter"
+version = "0.1.0"
+dependencies = [
+ "pqvcs-server-core",
+ "serde_json",
+]
+
+[[package]]
 name = "pqvcs-feature-qualification-adapter"
 version = "0.1.0"
 dependencies = [
