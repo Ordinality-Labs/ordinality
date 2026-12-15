@@ -92,6 +92,7 @@ pub mod merge;
 pub mod merge_conflict;
 pub mod merge_record;
 pub mod merge_resolution;
+pub mod merkle_projection;
 pub mod metadata_admission;
 pub mod monitor_state;
 pub mod native_role_paths;
@@ -250,6 +251,14 @@ pub use merge::{
     MergedEntry, MergedTree, PathMergeConflict, PolicyMergeMode, TreeEntry, TreeObjectMode,
     TreeSnapshot, MAX_MERGE_PATH_BYTES, MAX_MERGE_PATH_SEGMENT_BYTES, MAX_OBJECT_DIGEST_BYTES,
     MERGE_ENGINE_ID, MERGE_ENGINE_VERSION,
+};
+pub use merkle_projection::{
+    decode_projection_packages, encode_projected_record, encode_projection_packages,
+    materialize_projection, merkle_root_from_leaf_hashes, rebuild_verified_tiles, LeafCut,
+    MerkleTile, ProjectedRecord, ProjectionError, ProjectionHead, ProjectionInput,
+    ProjectionInstaller, ProjectionPaths, ProjectionPublishMode, ProjectionPublishOutcome,
+    ProjectionPublishReport, RebuiltMerkle, TileReference, MAX_PROJECTION_HEAD_BYTES,
+    MAX_REBUILD_LEAVES, MERKLE_TILE_HASHES,
 };
 pub use native_role_paths::{
     encode_signed_native_head, verify_native_role_paths, CheckpointUsageVerifier,
