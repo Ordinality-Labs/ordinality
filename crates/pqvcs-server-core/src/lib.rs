@@ -71,6 +71,7 @@ pub mod external_pin;
 pub mod floor_custody;
 pub mod fork_evidence;
 pub mod genesis_container;
+pub mod git_closure_privacy;
 pub mod group_boundary;
 pub mod group_install;
 pub mod hard_authorization;
@@ -247,6 +248,11 @@ pub use floor_custody::{
     FloorCompletionPlan, FloorCustodian, FloorCustodyError, FloorOperatorPin, FloorQuorum,
     FloorRecovery, FloorRecoveryInput, FloorRecoveryOutcome, FloorSignatureVerifier,
     FloorStorageFs, PreparedFloorExtension, RecoveredFloor, SignedFloor, MAX_FLOOR_CHAIN_ENTRIES,
+};
+pub use git_closure_privacy::{
+    admit_git_closure_privacy, GitBodyMode, GitClosureAdmission, GitClosureObject,
+    GitClosureObjectKind, GitClosurePrivacyError, GitClosurePrivacyErrorKind,
+    GitClosurePrivacyInput, RegionalPrivacyFacts,
 };
 pub use id::{
     AuthorityDomainId, Digest48, GenesisPin, LogId, OperationId, RepoLogId, SignRequestId,
