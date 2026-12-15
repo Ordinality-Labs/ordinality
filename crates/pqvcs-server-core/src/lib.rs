@@ -118,6 +118,7 @@ pub mod policy_receipt;
 pub mod prepare;
 pub mod preseal;
 pub mod projected_carrier;
+pub mod proof_checkpoints;
 pub mod proof_composition;
 pub mod proof_preimage;
 pub mod publication_pair;

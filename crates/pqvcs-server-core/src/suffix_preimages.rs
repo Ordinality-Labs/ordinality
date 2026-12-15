@@ -350,6 +350,14 @@ pub struct VerifiedHistory {
     pub census: DependencyCensus,
     /// Final exact policy payloads by scope.
     pub final_policies: BTreeMap<Option<[u8; 16]>, Vec<u8>>,
+    /// The caller-authenticated warm start consumed by this replay, or `None`
+    /// for a cold replay.
+    pub warm_start: Option<WarmStart>,
+    /// Complete authenticated replay state at the end of the verified suffix.
+    /// A later warm proof may use this value as its start only after the
+    /// proof-checkpoint layer binds it to the exact native and publication
+    /// roots covering this suffix.
+    pub end_start: WarmStart,
 }
 
 #[derive(Debug)]
@@ -2139,6 +2147,41 @@ pub fn verify_history(
         HistoryError::new(kind, "proof-preimage.census", e.offset, None)
     })?;
 
+    let last_row = rows
+        .last()
+        .ok_or_else(|| err(HistoryErrorKind::Incomplete, "section5.rows", None))?;
+    let end_header_digest = header_digest(input.hasher, state.native, last_row)?;
+    let end_first_seq = last_seq.checked_add(1).ok_or_else(|| {
+        err(
+            HistoryErrorKind::MonotonicityViolation,
+            "section5.seq",
+            Some(last_seq),
+        )
+    })?;
+    let end_start = WarmStart {
+        domain: state.domain,
+        journal: state.journal,
+        genesis_policy_payload: state.genesis_policy.payload.clone(),
+        genesis_region: state.genesis_region.clone(),
+        bindings: state.bindings.clone(),
+        first_seq: end_first_seq,
+        native_hash: state.native,
+        prior_header_digest: end_header_digest,
+        identity_size: state.identity_size,
+        identity_root: state.identity_root.clone(),
+        policies: state
+            .policies
+            .iter()
+            .map(|(scope, policy)| PolicySnapshot {
+                repo: *scope,
+                payload: policy.payload.clone(),
+            })
+            .collect(),
+    };
+    let warm_start = match input.start {
+        ReplayStart::Cold => None,
+        ReplayStart::Warm(warm) => Some(warm.clone()),
+    };
     let final_policies = state
         .policies
         .into_iter()
@@ -2151,6 +2194,8 @@ pub fn verify_history(
         dictionary,
         census,
         final_policies,
+        warm_start,
+        end_start,
     })
 }
 

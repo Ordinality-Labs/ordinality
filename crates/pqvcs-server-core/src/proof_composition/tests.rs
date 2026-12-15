@@ -716,6 +716,20 @@ fn concrete_history_output_exposes_exact_subject_occurrence_and_registry() {
         },
         census,
         final_policies: BTreeMap::new(),
+        warm_start: None,
+        end_start: crate::suffix_preimages::WarmStart {
+            domain: DOMAIN,
+            journal: JOURNAL,
+            genesis_policy_payload: b"policy".to_vec(),
+            genesis_region: b"region".to_vec(),
+            bindings: BTreeMap::new(),
+            first_seq: 10,
+            native_hash: HashAlg::Sha384,
+            prior_header_digest: vec![0x31; 48],
+            identity_size: 0,
+            identity_root: vec![0x32; 48],
+            policies: Vec::new(),
+        },
     };
 
     assert!(history.subject_occurrence_present(&pin));
