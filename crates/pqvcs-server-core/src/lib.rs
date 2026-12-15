@@ -121,6 +121,7 @@ pub mod recovery_authorization;
 pub mod recovery_claim;
 pub mod redacted;
 pub mod redaction;
+pub mod regional_status_proof;
 pub mod release_manifest;
 pub mod repo_binding;
 pub mod request_auth;
