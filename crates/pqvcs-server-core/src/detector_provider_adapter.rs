@@ -34,7 +34,7 @@
 //! paths only inside canonical findings, and never carry input bytes, matched
 //! secret bytes or rule-pattern bytes (requirements 10.4 and 10.6).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::detector_engine::{
@@ -226,6 +226,38 @@ pub struct ProviderOutputBounds {
     pub max_unknowns: usize,
 }
 
+/// Confidence state for a provider actual-use fact.
+///
+/// Provider adapters are trusted to report whether live verification or
+/// candidate-controlled suppression was actually used. A crash or timeout can
+/// make that impossible to establish; that state is explicit and is never a
+/// confirmed negative fact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ActualUseFact {
+    /// A trusted provider or host established that the action did not occur.
+    ConfirmedAbsent,
+    /// A trusted provider or host established that the action did occur.
+    ConfirmedPresent,
+    /// Neither presence nor absence was established for the action.
+    Unestablished,
+}
+
+impl ActualUseFact {
+    /// Whether the action is known to have occurred.
+    pub const fn is_present(self) -> bool {
+        matches!(self, Self::ConfirmedPresent)
+    }
+
+    /// Combines per-file facts into one run fact.
+    pub const fn join(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::ConfirmedPresent, _) | (_, Self::ConfirmedPresent) => Self::ConfirmedPresent,
+            (Self::Unestablished, _) | (_, Self::Unestablished) => Self::Unestablished,
+            (Self::ConfirmedAbsent, Self::ConfirmedAbsent) => Self::ConfirmedAbsent,
+        }
+    }
+}
+
 /// One bounded provider invocation.
 #[derive(Debug)]
 pub struct ProviderScanRequest<'a, 'rules> {
@@ -283,6 +315,42 @@ impl ProviderRunError {
     }
 }
 
+/// A failed provider invocation together with the actual-use facts the trusted
+/// host or provider boundary could still establish.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProviderRunFailure {
+    /// Why the invocation failed.
+    pub kind: ProviderRunError,
+    /// Whether live credential verification was used before the failure.
+    pub live_verification_used: ActualUseFact,
+    /// Whether candidate-controlled inline suppression was applied before the failure.
+    pub inline_suppression_applied: ActualUseFact,
+}
+
+impl ProviderRunFailure {
+    /// Constructs a failure with explicit actual-use fact states.
+    pub const fn new(
+        kind: ProviderRunError,
+        live_verification_used: ActualUseFact,
+        inline_suppression_applied: ActualUseFact,
+    ) -> Self {
+        Self {
+            kind,
+            live_verification_used,
+            inline_suppression_applied,
+        }
+    }
+
+    /// Constructs a failure whose actual-use facts could not be established.
+    pub const fn unestablished(kind: ProviderRunError) -> Self {
+        Self::new(
+            kind,
+            ActualUseFact::Unestablished,
+            ActualUseFact::Unestablished,
+        )
+    }
+}
+
 /// A completed or deliberately skipped provider scan of one file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderFileOutcome {
@@ -303,27 +371,27 @@ pub struct ProviderFileResponse {
     /// File outcome.
     pub outcome: ProviderFileOutcome,
     /// Whether live credential verification was used in this scan.
-    pub live_verification_used: bool,
+    pub live_verification_used: ActualUseFact,
     /// Whether candidate-controlled inline suppression was applied.
-    pub inline_suppression_applied: bool,
+    pub inline_suppression_applied: ActualUseFact,
 }
 
 impl ProviderFileResponse {
-    /// A completed response with no negative actual-use facts.
+    /// A completed response whose negative actual-use facts are confirmed absent.
     pub const fn completed(report: EngineReport) -> Self {
         Self {
             outcome: ProviderFileOutcome::Completed(report),
-            live_verification_used: false,
-            inline_suppression_applied: false,
+            live_verification_used: ActualUseFact::ConfirmedAbsent,
+            inline_suppression_applied: ActualUseFact::ConfirmedAbsent,
         }
     }
 
-    /// A deliberate provider skip with no negative actual-use facts.
+    /// A deliberate provider skip whose negative actual-use facts are confirmed absent.
     pub const fn skipped(reason: ProviderSkipReason) -> Self {
         Self {
             outcome: ProviderFileOutcome::Skipped(reason),
-            live_verification_used: false,
-            inline_suppression_applied: false,
+            live_verification_used: ActualUseFact::ConfirmedAbsent,
+            inline_suppression_applied: ActualUseFact::ConfirmedAbsent,
         }
     }
 }
@@ -337,7 +405,7 @@ pub trait DetectorProvider: SeamAdapter {
     fn scan_file(
         &mut self,
         request: ProviderScanRequest<'_, '_>,
-    ) -> Result<ProviderFileResponse, ProviderRunError>;
+    ) -> Result<ProviderFileResponse, ProviderRunFailure>;
 }
 
 /// The embedded task-5.9 matcher exposed as one provider implementation.
@@ -376,7 +444,7 @@ impl DetectorProvider for EmbeddedDetectorProvider {
     fn scan_file(
         &mut self,
         request: ProviderScanRequest<'_, '_>,
-    ) -> Result<ProviderFileResponse, ProviderRunError> {
+    ) -> Result<ProviderFileResponse, ProviderRunFailure> {
         let base = self.engine.limits();
         let max_matches = base.max_matches().min(request.output_bounds.max_matches);
         let adjusted = match crate::detector_engine::DetectorLimits::new(
@@ -413,9 +481,9 @@ pub struct ProviderRunFacts {
     /// Whether the selected provider had any signing capability.
     pub provider_has_signing_capability: bool,
     /// Whether live credential verification was used in any file scan.
-    pub live_verification_used: bool,
+    pub live_verification_used: ActualUseFact,
     /// Whether candidate-controlled inline suppression was applied in any file scan.
-    pub inline_suppression_applied: bool,
+    pub inline_suppression_applied: ActualUseFact,
 }
 
 /// Why adapter input preparation skipped a file.
@@ -573,6 +641,9 @@ pub enum AdapterErrorKind {
     TooManyChunks,
     /// Even empty canonical evidence exceeds the configured output byte bound.
     OutputBoundTooSmall,
+    /// The output bounds cannot carry at least one tier-1 finding for every
+    /// affected path, so faithful evidence cannot be represented.
+    Tier1OutputUnrepresentable,
     /// The adapter could not construct canonical evidence from validated facts.
     EvidenceNotCanonical,
 }
@@ -592,6 +663,7 @@ impl AdapterErrorKind {
             Self::TooManyFiles => "ERR_DETECTOR_TOO_MANY_FILES",
             Self::TooManyChunks => "ERR_DETECTOR_TOO_MANY_CHUNKS",
             Self::OutputBoundTooSmall => "ERR_DETECTOR_OUTPUT_BOUND_TOO_SMALL",
+            Self::Tier1OutputUnrepresentable => "ERR_DETECTOR_TIER1_OUTPUT_UNREPRESENTABLE",
             Self::EvidenceNotCanonical => "ERR_DETECTOR_EVIDENCE_NOT_CANONICAL",
         }
     }
@@ -606,6 +678,7 @@ impl AdapterErrorKind {
             | Self::TooManyChunks
             | Self::OutputBoundTooSmall
             | Self::EvidenceNotCanonical => ErrorClass::InvalidInput,
+            Self::Tier1OutputUnrepresentable => ErrorClass::ResourceExhausted,
             Self::ProviderSelectionMismatch
             | Self::SimulationProviderInProduction
             | Self::ScanContextMismatch => ErrorClass::Policy,
@@ -741,6 +814,7 @@ impl DetectorProviderAdapter {
         if input.scan_context.domain != input.policy_scope.domain
             || input.scan_context.repo != input.policy_scope.repo
             || input.scan_context.policy_epoch != input.policy_scope.epoch
+            || rules.scope() != input.policy_scope
             || rules.version().policy_epoch != input.policy_scope.epoch
         {
             return Err(AdapterError::new(AdapterErrorKind::ScanContextMismatch, 0));
@@ -834,6 +908,12 @@ fn validate_engine_report(
     {
         return Err(());
     }
+    if logical_len != 0
+        && report.windows_planned == 0
+        && matches!(report.status, EngineStatus::Clean | EngineStatus::Matched)
+    {
+        return Err(());
+    }
     let expected = if !report.unknowns.is_empty() {
         EngineStatus::Unknown
     } else if report.matches.is_empty() {
@@ -923,13 +1003,20 @@ fn prepare_file(file: &AdapterFileInput<'_>, limits: DetectorAdapterLimits) -> P
     }
 }
 
+struct CandidateFinding {
+    encoded: Vec<u8>,
+    finding: Finding,
+}
+
 struct ScanRunner {
     base: ScanEvidence,
     base_len: usize,
     limits: DetectorAdapterLimits,
     causes: AdapterUnknownCauses,
     files: Vec<FileScanReport>,
-    findings: Vec<Finding>,
+    tier1_by_path: BTreeMap<Vec<u8>, CandidateFinding>,
+    filler_candidates: BTreeMap<Vec<u8>, CandidateFinding>,
+    evidence_encoding_failed: bool,
     scanned_bytes: u64,
     skipped_bytes: u64,
     accounted_input_bytes: u64,
@@ -954,7 +1041,9 @@ impl ScanRunner {
             limits,
             causes: AdapterUnknownCauses::new(),
             files: Vec::new(),
-            findings: Vec::new(),
+            tier1_by_path: BTreeMap::new(),
+            filler_candidates: BTreeMap::new(),
+            evidence_encoding_failed: false,
             scanned_bytes: 0,
             skipped_bytes: 0,
             accounted_input_bytes: 0,
@@ -964,8 +1053,8 @@ impl ScanRunner {
             provider_invocations: 0,
             provider_facts: ProviderRunFacts {
                 provider_has_signing_capability: selection.provider_has_signing_capability,
-                live_verification_used: false,
-                inline_suppression_applied: false,
+                live_verification_used: ActualUseFact::ConfirmedAbsent,
+                inline_suppression_applied: ActualUseFact::ConfirmedAbsent,
             },
             work_units: 0,
         }
@@ -1020,7 +1109,16 @@ impl ScanRunner {
                 output_bounds,
             };
             match provider.scan_file(request) {
-                Err(error) => {
+                Err(failure) => {
+                    self.provider_facts.live_verification_used = self
+                        .provider_facts
+                        .live_verification_used
+                        .join(failure.live_verification_used);
+                    self.provider_facts.inline_suppression_applied = self
+                        .provider_facts
+                        .inline_suppression_applied
+                        .join(failure.inline_suppression_applied);
+                    let error = failure.kind;
                     if self.causes.provider_failure.is_none() {
                         self.causes.provider_failure = Some(error);
                     }
@@ -1028,9 +1126,14 @@ impl ScanRunner {
                     self.provider_failure(file_index, error, accounted_bytes);
                 }
                 Ok(response) => {
-                    self.provider_facts.live_verification_used |= response.live_verification_used;
-                    self.provider_facts.inline_suppression_applied |=
-                        response.inline_suppression_applied;
+                    self.provider_facts.live_verification_used = self
+                        .provider_facts
+                        .live_verification_used
+                        .join(response.live_verification_used);
+                    self.provider_facts.inline_suppression_applied = self
+                        .provider_facts
+                        .inline_suppression_applied
+                        .join(response.inline_suppression_applied);
                     match response.outcome {
                         ProviderFileOutcome::Skipped(reason) => {
                             self.causes.provider_skipped = true;
@@ -1134,6 +1237,51 @@ impl ScanRunner {
         );
     }
 
+    fn insert_filler(&mut self, candidate: CandidateFinding) {
+        if self.filler_candidates.len() >= self.limits.max_output_findings {
+            let canonically_later = self
+                .filler_candidates
+                .keys()
+                .next_back()
+                .is_some_and(|largest| candidate.encoded.as_slice() >= largest.as_slice());
+            if canonically_later {
+                self.causes.output_limit = true;
+                return;
+            }
+            self.filler_candidates.pop_last();
+            self.causes.output_limit = true;
+        }
+        self.filler_candidates
+            .insert(candidate.encoded.clone(), candidate);
+    }
+
+    fn add_match(&mut self, path: &[u8], engine_match: &EngineMatch) {
+        let finding = finding_from_match(path, engine_match);
+        let encoded = match encoded_finding(&finding) {
+            Ok(encoded) => encoded,
+            Err(_) => {
+                self.evidence_encoding_failed = true;
+                return;
+            }
+        };
+        let candidate = CandidateFinding { encoded, finding };
+        if candidate.finding.tier != FindingTier::Tier1 {
+            self.insert_filler(candidate);
+            return;
+        }
+        match self.tier1_by_path.get(path) {
+            None => {
+                self.tier1_by_path.insert(path.to_vec(), candidate);
+            }
+            Some(existing) if candidate.encoded < existing.encoded => {
+                if let Some(demoted) = self.tier1_by_path.insert(path.to_vec(), candidate) {
+                    self.insert_filler(demoted);
+                }
+            }
+            Some(_) => self.insert_filler(candidate),
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn completed(
         &mut self,
@@ -1178,11 +1326,7 @@ impl ScanRunner {
         }
         let provider_match_count = valid_matches.len();
         for engine_match in &valid_matches {
-            if self.findings.len() >= self.limits.max_output_findings {
-                self.causes.output_limit = true;
-                break;
-            }
-            self.findings.push(finding_from_match(path, engine_match));
+            self.add_match(path, engine_match);
         }
         let outcome = match report.status {
             EngineStatus::Clean => FileScanOutcome::Clean,
@@ -1205,26 +1349,57 @@ impl ScanRunner {
     }
 
     fn finish(mut self) -> Result<AdapterRunReport, AdapterError> {
-        let mut encoded = Vec::with_capacity(self.findings.len());
-        for finding in self.findings {
-            let item = encoded_finding(&finding)
-                .map_err(|_| AdapterError::new(AdapterErrorKind::EvidenceNotCanonical, 0))?;
-            encoded.push((item, finding));
+        if self.evidence_encoding_failed {
+            return Err(AdapterError::new(AdapterErrorKind::EvidenceNotCanonical, 0));
         }
-        encoded.sort_by(|left, right| left.0.cmp(&right.0));
+        let tier1_by_path = std::mem::take(&mut self.tier1_by_path);
+        let filler_candidates = std::mem::take(&mut self.filler_candidates);
+        let mut tier1_representatives: Vec<_> = tier1_by_path.into_values().collect();
+        tier1_representatives.sort_by(|left, right| left.encoded.cmp(&right.encoded));
+        if tier1_representatives.len() > self.limits.max_output_findings {
+            return Err(AdapterError::new(
+                AdapterErrorKind::Tier1OutputUnrepresentable,
+                0,
+            ));
+        }
 
-        let mut retained = Vec::new();
+        let mut retained_candidates = Vec::new();
         let mut evidence_len = self.base_len;
-        for (item, finding) in encoded {
-            let next = evidence_len.saturating_add(item.len());
+        for candidate in tier1_representatives {
+            let next = evidence_len.saturating_add(candidate.encoded.len());
+            if next > self.limits.max_evidence_bytes {
+                return Err(AdapterError::new(
+                    AdapterErrorKind::Tier1OutputUnrepresentable,
+                    0,
+                ));
+            }
+            evidence_len = next;
+            retained_candidates.push(candidate);
+        }
+
+        let filler_slots = self
+            .limits
+            .max_output_findings
+            .saturating_sub(retained_candidates.len());
+        let mut filler_candidates = filler_candidates.into_values();
+        for candidate in filler_candidates.by_ref().take(filler_slots) {
+            let next = evidence_len.saturating_add(candidate.encoded.len());
             if next > self.limits.max_evidence_bytes {
                 self.causes.output_limit = true;
                 break;
             }
             evidence_len = next;
-            retained.push(finding);
+            retained_candidates.push(candidate);
+        }
+        if filler_candidates.next().is_some() {
+            self.causes.output_limit = true;
         }
 
+        retained_candidates.sort_by(|left, right| left.encoded.cmp(&right.encoded));
+        let retained: Vec<_> = retained_candidates
+            .into_iter()
+            .map(|candidate| candidate.finding)
+            .collect();
         let has_tier1 = retained
             .iter()
             .any(|finding| finding.tier == FindingTier::Tier1);
@@ -1377,6 +1552,10 @@ mod tests {
         ruleset(&[(b"runtime-token", RuleTier::Quarantine, TOKEN_RULE)], 64)
     }
 
+    fn advisory_token_ruleset() -> AuthorizedRuleSet<'static> {
+        ruleset(&[(b"runtime-token", RuleTier::Advisory, TOKEN_RULE)], 64)
+    }
+
     fn runtime_token() -> Vec<u8> {
         let mut token = b"tok_".to_vec();
         for index in 0..8u8 {
@@ -1433,6 +1612,7 @@ mod tests {
     enum Step {
         Response(ProviderFileResponse),
         Failure(ProviderRunError),
+        FailureWithFacts(ProviderRunFailure),
     }
 
     struct ScriptProvider {
@@ -1457,11 +1637,12 @@ mod tests {
         fn scan_file(
             &mut self,
             _request: ProviderScanRequest<'_, '_>,
-        ) -> Result<ProviderFileResponse, ProviderRunError> {
+        ) -> Result<ProviderFileResponse, ProviderRunFailure> {
             self.calls = self.calls.saturating_add(1);
             match self.steps.pop_front().unwrap() {
                 Step::Response(response) => Ok(response),
-                Step::Failure(error) => Err(error),
+                Step::Failure(error) => Err(ProviderRunFailure::unestablished(error)),
+                Step::FailureWithFacts(failure) => Err(failure),
             }
         }
     }
@@ -1479,6 +1660,51 @@ mod tests {
             windows_planned: 1,
             work_units: 1,
         }
+    }
+
+    fn completed_report(
+        logical_len: usize,
+        matches: Vec<EngineMatch>,
+        windows_planned: usize,
+    ) -> EngineReport {
+        EngineReport {
+            status: if matches.is_empty() {
+                EngineStatus::Clean
+            } else {
+                EngineStatus::Matched
+            },
+            matches,
+            unknowns: Vec::new(),
+            logical_bytes: logical_len,
+            windows_planned,
+            work_units: 1,
+        }
+    }
+
+    fn engine_match(
+        rules: &AuthorizedRuleSet<'_>,
+        rule_index: usize,
+        start: usize,
+        end: usize,
+    ) -> EngineMatch {
+        let rule = &rules.rules()[rule_index];
+        EngineMatch {
+            rule_index,
+            rule_id: rule.rule_id().to_vec(),
+            tier: rule.tier(),
+            start,
+            end,
+        }
+    }
+
+    fn mixed_ruleset() -> AuthorizedRuleSet<'static> {
+        ruleset(
+            &[
+                (b"advisory-rule", RuleTier::Advisory, br"adv"),
+                (b"quarantine-rule", RuleTier::Quarantine, br"tok"),
+            ],
+            64,
+        )
     }
 
     #[test]
@@ -1603,6 +1829,70 @@ mod tests {
     }
 
     #[test]
+    fn timeout_with_unestablished_use_facts_does_not_confirm_nonuse_or_invoke_later_files() {
+        let mut provider = ScriptProvider::new(vec![Step::FailureWithFacts(
+            ProviderRunFailure::unestablished(ProviderRunError::TimedOut),
+        )]);
+        let report = sim_adapter(DetectorAdapterLimits::default())
+            .scan(
+                &mut provider,
+                selection(),
+                &token_ruleset(),
+                scan_input(vec![
+                    leaked_file(b"a.txt", b"aaaa"),
+                    leaked_file(b"b.txt", b"bbbb"),
+                ]),
+            )
+            .unwrap();
+
+        assert_eq!(provider.calls, 1);
+        assert_eq!(report.provider_invocations, 1);
+        assert_eq!(
+            report.causes.provider_failure,
+            Some(ProviderRunError::TimedOut)
+        );
+        assert_eq!(
+            report.provider_facts.live_verification_used,
+            ActualUseFact::Unestablished
+        );
+        assert_eq!(
+            report.provider_facts.inline_suppression_applied,
+            ActualUseFact::Unestablished
+        );
+        assert_eq!(
+            report.files[1].outcome,
+            FileScanOutcome::NotScannedAfterProviderFailure
+        );
+    }
+
+    #[test]
+    fn failure_preserves_independently_established_actual_use_facts() {
+        let mut provider =
+            ScriptProvider::new(vec![Step::FailureWithFacts(ProviderRunFailure::new(
+                ProviderRunError::Crashed,
+                ActualUseFact::ConfirmedPresent,
+                ActualUseFact::ConfirmedAbsent,
+            ))]);
+        let report = sim_adapter(DetectorAdapterLimits::default())
+            .scan(
+                &mut provider,
+                selection(),
+                &token_ruleset(),
+                scan_input(vec![leaked_file(b"a.txt", b"aaaa")]),
+            )
+            .unwrap();
+
+        assert_eq!(
+            report.provider_facts.live_verification_used,
+            ActualUseFact::ConfirmedPresent
+        );
+        assert_eq!(
+            report.provider_facts.inline_suppression_applied,
+            ActualUseFact::ConfirmedAbsent
+        );
+    }
+
+    #[test]
     fn selection_mismatch_wrong_context_and_simulation_policy_do_not_invoke() {
         let mut wrong = selection();
         wrong.engine_digest = [0x52; 48];
@@ -1639,6 +1929,29 @@ mod tests {
             AdapterErrorKind::SimulationProviderInProduction
         );
         assert_eq!(provider.calls, 0);
+    }
+
+    #[test]
+    fn same_epoch_ruleset_from_another_scope_is_rejected_before_invocation() {
+        for mutate in 0..2u8 {
+            let mut input = scan_input(vec![leaked_file(b"a.txt", b"aaaa")]);
+            if mutate == 0 {
+                input.policy_scope.repo = Some([3; 16]);
+            } else {
+                input.policy_scope.domain = [4; 16];
+            }
+            input.scan_context.domain = input.policy_scope.domain;
+            input.scan_context.repo = input.policy_scope.repo;
+            input.scan_context.policy_epoch = input.policy_scope.epoch;
+            assert_eq!(input.policy_scope.epoch, scope().epoch);
+
+            let mut provider = ScriptProvider::new(vec![]);
+            let error = sim_adapter(DetectorAdapterLimits::default())
+                .scan(&mut provider, selection(), &token_ruleset(), input)
+                .unwrap_err();
+            assert_eq!(error.kind(), AdapterErrorKind::ScanContextMismatch);
+            assert_eq!(provider.calls, 0);
+        }
     }
 
     #[test]
@@ -1698,7 +2011,7 @@ mod tests {
             .scan(
                 &mut provider,
                 selection(),
-                &token_ruleset(),
+                &advisory_token_ruleset(),
                 scan_input(vec![
                     leaked_file(b"a.txt", &token_one),
                     leaked_file(b"b.txt", &token_two),
@@ -1715,6 +2028,128 @@ mod tests {
             .files
             .iter()
             .all(|file| file.outcome == FileScanOutcome::Matched));
+    }
+
+    #[test]
+    fn count_cap_preserves_one_tier1_finding_per_path_over_advisory() {
+        let rules = mixed_ruleset();
+        let advisory = engine_match(&rules, 0, 0, 3);
+        let tier1 = engine_match(&rules, 1, 0, 3);
+        let mut provider = ScriptProvider::new(vec![
+            Step::Response(ProviderFileResponse::completed(completed_report(
+                3,
+                vec![advisory],
+                1,
+            ))),
+            Step::Response(ProviderFileResponse::completed(completed_report(
+                3,
+                vec![tier1],
+                1,
+            ))),
+        ]);
+        let limits = DetectorAdapterLimits::new(16, 4, 1024, 2048, 1, 8, MAX_RECORD_BYTES).unwrap();
+        let report = sim_adapter(limits)
+            .scan(
+                &mut provider,
+                selection(),
+                &rules,
+                scan_input(vec![
+                    leaked_file(b"a.txt", b"abc"),
+                    leaked_file(b"z.txt", b"abc"),
+                ]),
+            )
+            .unwrap();
+
+        assert_eq!(report.status, AdapterRunStatus::Unknown);
+        assert!(report.causes.output_limit);
+        assert_eq!(report.evidence.findings.len(), 1);
+        assert_eq!(report.evidence.findings[0].tier, FindingTier::Tier1);
+        assert_eq!(report.evidence.findings[0].path, b"z.txt");
+    }
+
+    #[test]
+    fn byte_cap_preserves_one_tier1_finding_per_path_over_advisory() {
+        let rules = mixed_ruleset();
+        let input = scan_input(vec![
+            leaked_file(b"a.txt", b"abc"),
+            leaked_file(b"z.txt", b"abc"),
+        ]);
+        let base = ScanEvidence {
+            ctx: input.scan_context.clone(),
+            candidate: input.candidate.clone(),
+            rule_manifest: TypedId {
+                alg: HashAlg::Sha384,
+                digest: rules.version().manifest_digest.to_vec(),
+            },
+            verdict: Verdict::Unknown,
+            scanned_bytes: 0,
+            skipped_bytes: 0,
+            findings: Vec::new(),
+        };
+        let base_len = encoded_canonical_evidence_len(&base).unwrap();
+        let tier1 = engine_match(&rules, 1, 0, 3);
+        let tier1_finding = finding_from_match(b"z.txt", &tier1);
+        let tier1_len = encoded_finding(&tier1_finding).unwrap().len();
+        let byte_cap = base_len.saturating_add(tier1_len);
+
+        let advisory = engine_match(&rules, 0, 0, 3);
+        let mut provider = ScriptProvider::new(vec![
+            Step::Response(ProviderFileResponse::completed(completed_report(
+                3,
+                vec![advisory],
+                1,
+            ))),
+            Step::Response(ProviderFileResponse::completed(completed_report(
+                3,
+                vec![tier1],
+                1,
+            ))),
+        ]);
+        let limits = DetectorAdapterLimits::new(16, 4, 1024, 2048, 8, 8, byte_cap).unwrap();
+        let report = sim_adapter(limits)
+            .scan(&mut provider, selection(), &rules, input)
+            .unwrap();
+
+        assert_eq!(report.status, AdapterRunStatus::Unknown);
+        assert!(report.causes.output_limit);
+        assert_eq!(report.evidence.findings.len(), 1);
+        assert_eq!(report.evidence.findings[0].tier, FindingTier::Tier1);
+        assert_eq!(report.evidence.findings[0].path, b"z.txt");
+        assert_eq!(report.evidence.encode().unwrap().len(), byte_cap);
+    }
+
+    #[test]
+    fn unrepresentable_tier1_paths_fail_closed_under_count_cap() {
+        let rules = mixed_ruleset();
+        let first = engine_match(&rules, 1, 0, 3);
+        let second = engine_match(&rules, 1, 0, 3);
+        let mut provider = ScriptProvider::new(vec![
+            Step::Response(ProviderFileResponse::completed(completed_report(
+                3,
+                vec![first],
+                1,
+            ))),
+            Step::Response(ProviderFileResponse::completed(completed_report(
+                3,
+                vec![second],
+                1,
+            ))),
+        ]);
+        let limits = DetectorAdapterLimits::new(16, 4, 1024, 2048, 1, 8, MAX_RECORD_BYTES).unwrap();
+        let error = sim_adapter(limits)
+            .scan(
+                &mut provider,
+                selection(),
+                &rules,
+                scan_input(vec![
+                    leaked_file(b"a.txt", b"abc"),
+                    leaked_file(b"z.txt", b"abc"),
+                ]),
+            )
+            .unwrap_err();
+
+        assert_eq!(error.kind(), AdapterErrorKind::Tier1OutputUnrepresentable);
+        assert_eq!(error.class(), ErrorClass::ResourceExhausted);
     }
 
     #[test]
@@ -1759,6 +2194,44 @@ mod tests {
             FileScanOutcome::InvalidProviderOutput
         );
         assert!(report.evidence.findings.is_empty());
+    }
+
+    #[test]
+    fn zero_window_completion_is_invalid_for_nonempty_input_but_valid_when_empty() {
+        let mut provider = ScriptProvider::new(vec![Step::Response(
+            ProviderFileResponse::completed(completed_report(4, Vec::new(), 0)),
+        )]);
+        let report = sim_adapter(DetectorAdapterLimits::default())
+            .scan(
+                &mut provider,
+                selection(),
+                &token_ruleset(),
+                scan_input(vec![leaked_file(b"a.txt", b"abcd")]),
+            )
+            .unwrap();
+        assert_eq!(report.status, AdapterRunStatus::Unknown);
+        assert!(report.causes.invalid_provider_output);
+        assert_eq!(
+            report.files[0].outcome,
+            FileScanOutcome::InvalidProviderOutput
+        );
+        assert_eq!(report.evidence.scanned_bytes, 0);
+
+        let mut provider = ScriptProvider::new(vec![Step::Response(
+            ProviderFileResponse::completed(completed_report(0, Vec::new(), 0)),
+        )]);
+        let report = sim_adapter(DetectorAdapterLimits::default())
+            .scan(
+                &mut provider,
+                selection(),
+                &token_ruleset(),
+                scan_input(vec![leaked_file(b"empty.txt", b"")]),
+            )
+            .unwrap();
+        assert_eq!(report.status, AdapterRunStatus::Clean);
+        assert_eq!(report.evidence.verdict, Verdict::Clean);
+        assert!(!report.causes.any());
+        assert_eq!(report.provider_invocations, 1);
     }
 
     #[test]
@@ -1820,8 +2293,8 @@ mod tests {
             })
             .unwrap();
         let mut response = report;
-        response.live_verification_used = true;
-        response.inline_suppression_applied = true;
+        response.live_verification_used = ActualUseFact::ConfirmedPresent;
+        response.inline_suppression_applied = ActualUseFact::ConfirmedPresent;
         let mut provider = ScriptProvider::new(vec![Step::Response(response)]);
         let mut selected = selection();
         selected.provider_has_signing_capability = true;
@@ -1835,8 +2308,14 @@ mod tests {
             .unwrap();
         assert_eq!(report.evidence.verdict, Verdict::HitTier1);
         assert!(report.provider_facts.provider_has_signing_capability);
-        assert!(report.provider_facts.live_verification_used);
-        assert!(report.provider_facts.inline_suppression_applied);
+        assert_eq!(
+            report.provider_facts.live_verification_used,
+            ActualUseFact::ConfirmedPresent
+        );
+        assert_eq!(
+            report.provider_facts.inline_suppression_applied,
+            ActualUseFact::ConfirmedPresent
+        );
     }
 
     #[test]

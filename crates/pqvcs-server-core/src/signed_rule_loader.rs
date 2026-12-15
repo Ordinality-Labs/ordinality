@@ -282,6 +282,7 @@ impl<'a> AuthorizedRule<'a> {
 pub struct AuthorizedRuleSet<'a> {
     manifest: RuleManifest,
     version: RuleSetVersion,
+    scope: PolicyScope,
     rules: Vec<AuthorizedRule<'a>>,
 }
 
@@ -294,6 +295,11 @@ impl<'a> AuthorizedRuleSet<'a> {
     /// Exact version/hash evidence for calibration and scan records.
     pub const fn version(&self) -> &RuleSetVersion {
         &self.version
+    }
+
+    /// Exact pre-state scope whose signed policy authorized this ruleset.
+    pub const fn scope(&self) -> PolicyScope {
+        self.scope
     }
 
     /// Rules in canonical manifest order.
@@ -466,6 +472,7 @@ impl<'a> SignedRuleLoader<'a> {
                 policy_epoch: self.scope.epoch,
                 policy_rule_index: binding.rule_index,
             },
+            scope: self.scope,
             manifest,
             rules,
         })

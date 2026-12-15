@@ -33,6 +33,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
+use crate::detector_provider_adapter::ActualUseFact;
 use crate::error::ErrorClass;
 use crate::hard_authorization::{
     evaluate_land_authorization_with_evaluated_detectors, validate_delta, AuthorizationError,
@@ -85,9 +86,9 @@ pub struct DetectorEvidence<'a> {
     /// Whether the detector provider had any signing capability.
     pub provider_has_signing_capability: bool,
     /// Whether live credential verification was used.
-    pub live_verification_used: bool,
+    pub live_verification_used: ActualUseFact,
     /// Whether candidate-controlled inline suppression was applied.
-    pub inline_suppression_applied: bool,
+    pub inline_suppression_applied: ActualUseFact,
     /// Whether server-side input preparation validated exact logical
     /// reconstruction, declared binary/UTF-16 coverage, and the bounded
     /// window/overlap plan for this candidate.
@@ -172,8 +173,12 @@ pub enum TriggerErrorKind {
     DetectorProviderHadSigningCapability,
     /// Live credential verification was used.
     LiveVerificationUsed,
+    /// A failed scan could not establish whether live credential verification was used.
+    LiveVerificationNotEstablished,
     /// Candidate-controlled suppression was applied by the scanner.
     InlineSuppressionApplied,
+    /// A failed scan could not establish whether candidate-controlled suppression was applied.
+    InlineSuppressionNotEstablished,
     /// A tier-1 hit was not covered by a policy secret hold.
     SecretNotHeld,
     /// Missing required evidence had no missing-evidence hold to open.
@@ -192,7 +197,13 @@ impl TriggerErrorKind {
                 "ERR_QUARANTINE_DETECTOR_PROVIDER_SIGNING_CAPABILITY"
             }
             Self::LiveVerificationUsed => "ERR_QUARANTINE_LIVE_VERIFICATION_USED",
+            Self::LiveVerificationNotEstablished => {
+                "ERR_QUARANTINE_LIVE_VERIFICATION_NOT_ESTABLISHED"
+            }
             Self::InlineSuppressionApplied => "ERR_QUARANTINE_INLINE_SUPPRESSION_APPLIED",
+            Self::InlineSuppressionNotEstablished => {
+                "ERR_QUARANTINE_INLINE_SUPPRESSION_NOT_ESTABLISHED"
+            }
             Self::SecretNotHeld => "ERR_QUARANTINE_SECRET_NOT_HELD",
             Self::MissingRequiredEvidence => "ERR_QUARANTINE_MISSING_REQUIRED_EVIDENCE",
         }
@@ -206,7 +217,9 @@ impl TriggerErrorKind {
             Self::InlineBypass
             | Self::DetectorProviderHadSigningCapability
             | Self::LiveVerificationUsed
+            | Self::LiveVerificationNotEstablished
             | Self::InlineSuppressionApplied
+            | Self::InlineSuppressionNotEstablished
             | Self::SecretNotHeld
             | Self::MissingRequiredEvidence => ErrorClass::Policy,
         }
@@ -426,17 +439,35 @@ fn validate_evidence_scope(
             evidence_index,
         ));
     }
-    if evidence.live_verification_used {
-        return Err(TriggerError::new(
-            TriggerErrorKind::LiveVerificationUsed,
-            evidence_index,
-        ));
+    match evidence.live_verification_used {
+        ActualUseFact::ConfirmedPresent => {
+            return Err(TriggerError::new(
+                TriggerErrorKind::LiveVerificationUsed,
+                evidence_index,
+            ));
+        }
+        ActualUseFact::Unestablished => {
+            return Err(TriggerError::new(
+                TriggerErrorKind::LiveVerificationNotEstablished,
+                evidence_index,
+            ));
+        }
+        ActualUseFact::ConfirmedAbsent => {}
     }
-    if evidence.inline_suppression_applied {
-        return Err(TriggerError::new(
-            TriggerErrorKind::InlineSuppressionApplied,
-            evidence_index,
-        ));
+    match evidence.inline_suppression_applied {
+        ActualUseFact::ConfirmedPresent => {
+            return Err(TriggerError::new(
+                TriggerErrorKind::InlineSuppressionApplied,
+                evidence_index,
+            ));
+        }
+        ActualUseFact::Unestablished => {
+            return Err(TriggerError::new(
+                TriggerErrorKind::InlineSuppressionNotEstablished,
+                evidence_index,
+            ));
+        }
+        ActualUseFact::ConfirmedAbsent => {}
     }
     Ok(())
 }
@@ -795,8 +826,8 @@ mod tests {
             capability_enabled: true,
             calibrated: true,
             provider_has_signing_capability: false,
-            live_verification_used: false,
-            inline_suppression_applied: false,
+            live_verification_used: ActualUseFact::ConfirmedAbsent,
+            inline_suppression_applied: ActualUseFact::ConfirmedAbsent,
             bounded_input_validated: true,
             expected_logical_bytes: 100,
         }
@@ -1254,8 +1285,34 @@ mod tests {
             let mut item = evidence(&scan, &manifest);
             match mutate {
                 0 => item.provider_has_signing_capability = true,
-                1 => item.live_verification_used = true,
-                _ => item.inline_suppression_applied = true,
+                1 => item.live_verification_used = ActualUseFact::ConfirmedPresent,
+                _ => item.inline_suppression_applied = ActualUseFact::ConfirmedPresent,
+            }
+            let evidence_items = [item];
+            let mut rules = base_rules();
+            rules.push(detector());
+            let policy = policy(rules);
+            let delta = good_delta();
+            assert_eq!(
+                trigger_error(evaluate(&policy, &delta, &evidence_items)),
+                (kind, 0)
+            );
+        }
+    }
+
+    #[test]
+    fn unestablished_actual_use_facts_are_invalid_not_missing_evidence() {
+        for (mutate, kind) in [
+            (0u8, TriggerErrorKind::LiveVerificationNotEstablished),
+            (1, TriggerErrorKind::InlineSuppressionNotEstablished),
+        ] {
+            let manifest = manifest();
+            let scan = scan(Verdict::Unknown, Vec::new(), 0, 100);
+            let mut item = evidence(&scan, &manifest);
+            if mutate == 0 {
+                item.live_verification_used = ActualUseFact::Unestablished;
+            } else {
+                item.inline_suppression_applied = ActualUseFact::Unestablished;
             }
             let evidence_items = [item];
             let mut rules = base_rules();
