@@ -7,9 +7,6 @@
 //! The compiled CLI records interleaved device work, saves as the agent,
 //! closes dead runs, and performs the undo and checkout.
 
-#[path = "../reference/undo_run_model.rs"]
-mod undo_run_model;
-
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -32,7 +29,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
 use crate::common::{self, Sor};
-use undo_run_model::{
+use crate::reference::undo_run_model::{
     Conflict as ModelConflict, FileState, OpKind, ResultTree, Side, UndoRunModel,
 };
 

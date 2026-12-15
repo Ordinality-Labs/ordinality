@@ -4,14 +4,12 @@
 //! skipped belongs to the scan, which asks these rules only about paths the
 //! Tree lacks.)
 
-#[path = "../reference/ignore.rs"]
-mod ignore_ref;
-
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use ignore_ref::{ignored, RefFile};
 use pqvcs_cli::wc::ignore::IgnoreRules;
 use proptest::prelude::*;
+
+use crate::reference::ignore::{ignored, RefFile};
 
 /// Whole segments, from plain names to every kind of glob.
 const SEGMENTS: &[&str] = &[

@@ -10,11 +10,6 @@
 //! checked separately against the signed log. Unchanged imports and exports
 //! are never added to the model.
 
-#[allow(dead_code)]
-#[allow(clippy::duplicate_mod)]
-#[path = "../reference/undo_model.rs"]
-mod undo_model;
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -34,7 +29,7 @@ use pqvcs_kernel::store::ObjectStore;
 
 use crate::common::Sor;
 use crate::git_common::{git, init_git, isolate_git};
-use undo_model::{FileState, OpKind, UndoModel};
+use crate::reference::undo_model::{FileState, OpKind, UndoModel};
 
 const WORKERS: u64 = 4;
 const A: &str = "a.txt";

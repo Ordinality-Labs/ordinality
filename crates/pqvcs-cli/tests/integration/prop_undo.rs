@@ -7,9 +7,6 @@
 //! library API so the generated operations have exact shapes. `ord save`
 //! itself is driven as the compiled CLI.
 
-#[path = "../reference/undo_model.rs"]
-mod undo_model;
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
@@ -30,7 +27,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
 use crate::common::{self, Sor};
-use undo_model::{FileState, OpKind, UndoModel};
+use crate::reference::undo_model::{FileState, OpKind, UndoModel};
 
 /// SplitMix64 state, using the milestone's seeded property-test convention:
 /// case `n` is replayed with `Rng::new(n)`, and a failure reports `n`.

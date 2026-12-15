@@ -7,10 +7,6 @@
 //! half of the cases), and the outer test checks both the signed import
 //! Operations and the undo-by-run result against M2's reference model.
 
-#[allow(clippy::duplicate_mod, dead_code)]
-#[path = "../reference/undo_run_model.rs"]
-mod undo_run_model;
-
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
@@ -31,7 +27,7 @@ use pqvcs_kernel::store::ObjectStore;
 
 use crate::common::{binary, Sor};
 use crate::git_common::{git, init_git, isolate_git};
-use undo_run_model::{
+use crate::reference::undo_run_model::{
     Conflict as ModelConflict, FileState, OpKind, ResultTree, Side, UndoRunModel,
 };
 
