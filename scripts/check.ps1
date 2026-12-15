@@ -1,4 +1,4 @@
-﻿# Runs every static check and test for the workspace. Exits non-zero on the
+# Runs every static check and test for the workspace. Exits non-zero on the
 # first failure. Usage (from anywhere):  pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-CiShard <1-4>]
 #
 #   -Features   extra Cargo features for pqvcs-kernel (for example "mldsa-context")
@@ -290,8 +290,6 @@ try {
     $ciStepShard = @{
         Format = 1
         BuildFirewall = 2
-        CheckDefault = 4
-        CheckNoDefault = 3
         ClippyDefault = 4
         ClippyFault = 2
         ClippyNoDefault = 3
@@ -361,16 +359,10 @@ try {
         Step "cargo fmt --check" { cargo fmt --all -- --check }
     }
     if (Test-StepInShard "BuildFirewall") {
-        Step "locked dependency qualification and build firewall" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-build-firewall -- . }
-    }
-    if (Test-StepInShard "CheckDefault") {
-        Step "cargo check (default features)" { cargo check @cargoWrapperArgs --locked --workspace @featureArgs }
+        Step "locked dependency qualification and build firewall" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-build-firewall --no-default-features -- . }
     }
     # Check all four interim-backend packages in one invocation to unify dependencies.
     $interim = @("-p", "pqvcs-kernel", "-p", "pqvcs-sign", "-p", "pqvcs-cli", "-p", "pqvcs-keystore", "--no-default-features")
-    if (Test-StepInShard "CheckNoDefault") {
-        Step "cargo check (no default features)" { cargo check @cargoWrapperArgs --locked @interim }
-    }
     if (Test-StepInShard "ClippyDefault") {
         Step "cargo clippy" { cargo clippy @cargoWrapperArgs --locked --workspace --all-targets @featureArgs -- -D warnings }
     }

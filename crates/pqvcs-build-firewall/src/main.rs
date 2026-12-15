@@ -4,9 +4,9 @@ use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use pqvcs_build_firewall::{
-    attest_locked_graph, check_workspace, compare_builds, BuildRecord, Violation,
-};
+#[cfg(feature = "provenance")]
+use pqvcs_build_firewall::attest_locked_graph;
+use pqvcs_build_firewall::{check_workspace, compare_builds, BuildRecord, Violation};
 
 fn print_usage(program: &str) {
     eprintln!("usage: {program} [--sources <dir>] [workspace-root]");
@@ -91,6 +91,14 @@ fn main() -> ExitCode {
         index = index.saturating_add(1);
     }
 
+    #[cfg(not(feature = "provenance"))]
+    if sources.is_some() {
+        eprintln!(
+            "error: --sources requires the `provenance` feature; rebuild pqvcs-build-firewall with default features or `--features provenance`"
+        );
+        return ExitCode::FAILURE;
+    }
+
     match check_workspace(&workspace_root) {
         Ok(report) if report.violations.is_empty() => {
             let qualification = report.qualification.as_ref();
@@ -105,6 +113,7 @@ fn main() -> ExitCode {
                     |report| report.reproducibility.to_string(),
                 ),
             );
+            #[cfg(feature = "provenance")]
             if let Some(sources) = sources {
                 let Some(qualification) = qualification else {
                     eprintln!("provenance: FAIL (locked-graph qualification evidence is absent)");

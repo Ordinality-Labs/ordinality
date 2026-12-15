@@ -12,6 +12,7 @@
 //! only key that must differ.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use crate::policy::is_sha256_hex;
 
@@ -37,10 +38,9 @@ pub struct BuildRecord {
 }
 
 /// A typed refusal to release.
-#[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReproRefusal {
     /// A record line is not `key=value`, a key repeats, or a value is invalid.
-    #[error("record line {line}: {detail}")]
     Malformed {
         /// One-based line number.
         line: usize,
@@ -48,22 +48,18 @@ pub enum ReproRefusal {
         detail: String,
     },
     /// A required key is absent.
-    #[error("record is missing required key {key}")]
     MissingKey {
         /// The absent key.
         key: String,
     },
     /// The record has no artifacts.
-    #[error("record has no artifact digests")]
     NoArtifacts,
     /// Both records come from the same environment.
-    #[error("both records come from environment {env_id}; separated environments are required")]
     SameEnvironment {
         /// The shared environment id.
         env_id: String,
     },
     /// A build input differs between environments.
-    #[error("input {key} differs: {left} vs {right}")]
     InputMismatch {
         /// The key.
         key: String,
@@ -73,25 +69,20 @@ pub enum ReproRefusal {
         right: String,
     },
     /// The flags do not enable `/Brepro`.
-    #[error("rustflags do not pass /Brepro to the linker")]
     MissingBrepro,
     /// The flags do not remap source paths.
-    #[error("rustflags do not contain --remap-path-prefix")]
     MissingPathRemap,
     /// `source_date_epoch` is not a decimal integer.
-    #[error("source_date_epoch {value} is not a decimal integer")]
     BadEpoch {
         /// The offending value.
         value: String,
     },
     /// The two records name different artifact sets.
-    #[error("artifact {name} is present in only one record")]
     ArtifactSetMismatch {
         /// The artifact present in only one record.
         name: String,
     },
     /// An artifact digest differs: the build is not reproducible.
-    #[error("artifact {name} is not reproducible: {left} vs {right}")]
     ArtifactMismatch {
         /// The artifact.
         name: String,
@@ -101,6 +92,36 @@ pub enum ReproRefusal {
         right: String,
     },
 }
+
+impl fmt::Display for ReproRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Malformed { line, detail } => write!(f, "record line {line}: {detail}"),
+            Self::MissingKey { key } => write!(f, "record is missing required key {key}"),
+            Self::NoArtifacts => f.write_str("record has no artifact digests"),
+            Self::SameEnvironment { env_id } => write!(
+                f,
+                "both records come from environment {env_id}; separated environments are required"
+            ),
+            Self::InputMismatch { key, left, right } => {
+                write!(f, "input {key} differs: {left} vs {right}")
+            }
+            Self::MissingBrepro => f.write_str("rustflags do not pass /Brepro to the linker"),
+            Self::MissingPathRemap => f.write_str("rustflags do not contain --remap-path-prefix"),
+            Self::BadEpoch { value } => {
+                write!(f, "source_date_epoch {value} is not a decimal integer")
+            }
+            Self::ArtifactSetMismatch { name } => {
+                write!(f, "artifact {name} is present in only one record")
+            }
+            Self::ArtifactMismatch { name, left, right } => {
+                write!(f, "artifact {name} is not reproducible: {left} vs {right}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ReproRefusal {}
 
 impl ReproRefusal {
     /// Stable machine-readable refusal code.

@@ -6,7 +6,7 @@
   Checks out HEAD into -Work (a fresh path), builds `ord` with /Brepro, path remapping and
   SOURCE_DATE_EPOCH, then writes key=value inputs and artifact digests to -Out. Compare two
   records from separated environments with:
-    cargo run -q --locked -p pqvcs-build-firewall -- compare-builds a.txt b.txt
+    cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- compare-builds a.txt b.txt
 #>
 param(
   [Parameter(Mandatory)][string]$EnvId,
