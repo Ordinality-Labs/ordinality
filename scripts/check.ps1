@@ -401,7 +401,7 @@ try {
         # Extra caller-selected features are outside the canonical qualification
         # matrix. Quick mode and Windows CI shards also keep a direct workspace
         # lane: Quick skips the feature-qualification adapter below, and shards
-        # hash-partition that lane instead of running the unpartitioned adapter.
+        # partition that lane instead of running the unpartitioned adapter.
         if ($CiShard -ne 0 -or $Quick -or $featureArgs.Count -gt 0) {
             Step-TestRun "cargo nextest run$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @nextestPartitionArgs --workspace --exclude pqvcs-server-core @featureArgs }
         }
