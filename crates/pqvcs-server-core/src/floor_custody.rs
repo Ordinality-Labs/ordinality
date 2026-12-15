@@ -54,6 +54,7 @@ pub trait FloorStorageFs: StorageFs {
 
 impl<T: FloorStorageFs> FloorStorageFs for crate::storage::BoundedStorageFs<T> {
     fn object_metadata(&self, path: &StoragePath) -> Result<(u64, FenceToken), StorageFailure> {
+        self.check_file_path(path)?;
         self.inner().object_metadata(path)
     }
 }
@@ -207,6 +208,8 @@ impl FloorQuorum {
         Ok(FloorPins {
             operator: pin.operator,
             domain: self.domain,
+            signer_profile: pin.profile,
+            signer_algorithm: &pin.algorithm,
             signer_key_ids: &pin.key_ids,
             native_hash: self.native_hash,
             profiles: &self.profiles,
@@ -267,6 +270,13 @@ pub enum FloorCustodyError {
     },
     /// A quorum or a quorum-capable completion set is unavailable.
     QuorumUnavailable,
+    /// Recovery evidence or completion predates a floor already advanced by this planner.
+    StaleFloor {
+        /// Stale fence generation.
+        fence: u64,
+        /// Lowest fence still accepted by this planner.
+        minimum: u64,
+    },
     /// The recovery nonce had already been consumed.
     NonceReuse,
     /// Conflicting signed floor statements exist at one generation.
@@ -296,6 +306,7 @@ impl FloorCustodyError {
             Self::MissingEntry { .. } => "ERR_FLOOR_MISSING_ENTRY",
             Self::IncompleteChain { .. } => "ERR_FLOOR_INCOMPLETE_CHAIN",
             Self::QuorumUnavailable => "ERR_FLOOR_QUORUM_UNAVAILABLE",
+            Self::StaleFloor { .. } => "ERR_FLOOR_STALE",
             Self::NonceReuse => "ERR_FLOOR_NONCE_REUSE",
             Self::ForkHalt { .. } => "ERR_FLOOR_FORK_HALT",
             Self::Internal => "ERR_INTERNAL",
@@ -307,6 +318,9 @@ impl fmt::Display for FloorCustodyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::MalformedInput(what) => write!(f, "{}: {what}", self.code()),
+            Self::StaleFloor { fence, minimum } => {
+                write!(f, "{} at fence {fence}, minimum {minimum}", self.code())
+            }
             Self::ForkHalt { fence, .. } => write!(f, "{} at fence {fence}", self.code()),
             _ => f.write_str(self.code()),
         }
@@ -377,7 +391,7 @@ pub fn validate_exact_prefix<D: NativeDigest + ?Sized>(
     digester: &D,
 ) -> Result<(), FloorCustodyError> {
     quorum.check()?;
-    if entries.is_empty() || entries.len() > MAX_FLOOR_CHAIN_ENTRIES {
+    if entries.is_empty() {
         return Err(FloorCustodyError::IncompleteChain { fence: 0 });
     }
     let mut previous: Option<&DenyEntry> = None;
@@ -409,11 +423,6 @@ fn validate_next_entry<D: NativeDigest + ?Sized>(
 ) -> Result<(), FloorCustodyError> {
     let expected = chain.len();
     let expected_fence = u64::try_from(expected).map_err(|_| FloorCustodyError::Internal)?;
-    if expected >= MAX_FLOOR_CHAIN_ENTRIES {
-        return Err(FloorCustodyError::IncompleteChain {
-            fence: expected_fence,
-        });
-    }
     if entry.fence != expected_fence || entry.domain != quorum.domain || !tuple_shape(entry, quorum)
     {
         return Err(FloorCustodyError::IncompleteChain {
@@ -690,6 +699,11 @@ fn object_path(directory: &str, fence: u64) -> Result<StoragePath, FloorCustodyE
     custody_path(&[directory.to_owned(), format!("{fence:016x}")])
 }
 
+fn directory_path(directory: &str) -> Result<StoragePath, FloorCustodyError> {
+    StoragePath::parse(directory.as_bytes())
+        .map_err(|_| FloorCustodyError::MalformedInput("custody path"))
+}
+
 fn read_object<S: StorageFs>(
     storage: &mut S,
     path: &StoragePath,
@@ -697,9 +711,17 @@ fn read_object<S: StorageFs>(
 ) -> Result<Vec<u8>, FloorCustodyError> {
     let mut out = Vec::new();
     let mut offset = 0u64;
+    let mut chunk_len = 8192.min(maximum.saturating_add(1)).max(1);
     loop {
-        let mut chunk = vec![0u8; 8192.min(maximum.saturating_add(1))];
-        let read = storage.read_at(path, offset, &mut chunk)?;
+        let mut chunk = vec![0u8; chunk_len];
+        let read = match storage.read_at(path, offset, &mut chunk) {
+            Ok(read) => read,
+            Err(StorageFailure::BoundsExceeded) if chunk_len > 1 => {
+                chunk_len = chunk_len.saturating_div(2).max(1);
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
         if read == 0 {
             break;
         }
@@ -804,6 +826,7 @@ pub struct FloorCustodian<S> {
     pin: FloorOperatorPin,
     chain: Vec<DenyEntry>,
     head: Option<HeadState>,
+    signed_through: u64,
 }
 
 impl<S: FloorStorageFs> FloorCustodian<S> {
@@ -836,15 +859,12 @@ impl<S: FloorStorageFs> FloorCustodian<S> {
         let versioned_head = read_object_versioned(&mut storage, &head_path, MAX_HEAD_BYTES)?;
         let mut chain = Vec::new();
         let mut head = None;
+        let mut signed_through = 0u64;
+        let mut unsigned_seen = false;
         if let Some((bytes, generation, fence_token)) = versioned_head {
             let decoded = FloorHead::decode(&bytes)?;
             if decoded.operator != operator || decoded.domain != quorum.domain {
                 return Err(FloorCustodyError::MalformedInput("custodian head scope"));
-            }
-            if decoded.fence >= u64::try_from(MAX_FLOOR_CHAIN_ENTRIES).unwrap_or(u64::MAX) {
-                return Err(FloorCustodyError::IncompleteChain {
-                    fence: decoded.fence,
-                });
             }
             for fence in 0..=decoded.fence {
                 let path = object_path(&entries_dir, fence)?;
@@ -870,10 +890,16 @@ impl<S: FloorStorageFs> FloorCustodian<S> {
                     fence: decoded.fence,
                 });
             }
+            storage.sync_dir(&directory_path(&entries_dir)?)?;
+            let mut has_signed_statement = false;
             for entry in &chain {
                 let statement_path = object_path(&statements_dir, entry.fence)?;
                 match read_object(&mut storage, &statement_path, MAX_SIGNED_FLOOR_BYTES) {
                     Ok(bytes) => {
+                        if unsigned_seen || entry.fence != signed_through {
+                            return Err(FloorCustodyError::IncompleteChain { fence: entry.fence });
+                        }
+                        has_signed_statement = true;
                         let signed = FloorStatement::decode_signed(&bytes)?;
                         if signed.algorithm != signed.payload.header.algorithm {
                             return Err(FloorCustodyError::MalformedInput("signature algorithm"));
@@ -886,10 +912,24 @@ impl<S: FloorStorageFs> FloorCustodian<S> {
                         {
                             return Err(FloorCustodyError::ChainConflict { fence: entry.fence });
                         }
+                        signed_through = signed_through
+                            .checked_add(1)
+                            .ok_or(FloorCustodyError::Internal)?;
                     }
-                    Err(FloorCustodyError::Storage(StorageFailure::NotFound)) => {}
+                    Err(FloorCustodyError::Storage(StorageFailure::NotFound)) => {
+                        unsigned_seen = true;
+                    }
                     Err(error) => return Err(error),
                 }
+            }
+            if has_signed_statement {
+                storage.sync_dir(&directory_path(&statements_dir)?)?;
+            }
+            storage.sync_dir(&head_path.parent())?;
+            let replayed = read_object_versioned(&mut storage, &head_path, MAX_HEAD_BYTES)?
+                .ok_or(FloorCustodyError::Storage(StorageFailure::NotFound))?;
+            if replayed != (bytes, generation, fence_token) {
+                return Err(StorageFailure::Busy.into());
             }
             head = Some(HeadState {
                 head: decoded,
@@ -903,6 +943,7 @@ impl<S: FloorStorageFs> FloorCustodian<S> {
             pin,
             chain,
             head,
+            signed_through,
         })
     }
 
@@ -1077,21 +1118,12 @@ impl<S: FloorStorageFs> FloorCustodian<S> {
                 fence: prepared.entry.fence,
             });
         }
-        let (_, _, statements_dir) = paths(&self.pin.operator, &self.quorum.domain);
-        for prior in self
-            .chain
-            .iter()
-            .filter(|entry| entry.fence < prepared.entry.fence)
-        {
-            let prior_path = object_path(&statements_dir, prior.fence)?;
-            match read_object(&mut self.storage, &prior_path, MAX_SIGNED_FLOOR_BYTES) {
-                Ok(_) => {}
-                Err(FloorCustodyError::Storage(StorageFailure::NotFound)) => {
-                    return Err(FloorCustodyError::IncompleteChain { fence: prior.fence });
-                }
-                Err(error) => return Err(error),
-            }
+        if prepared.entry.fence > self.signed_through {
+            return Err(FloorCustodyError::IncompleteChain {
+                fence: self.signed_through,
+            });
         }
+        let (_, _, statements_dir) = paths(&self.pin.operator, &self.quorum.domain);
         let bytes = prepared.encode_signed(signature)?;
         let signed = FloorStatement::decode_signed(&bytes)?;
         verify_signed_floor(&signed, &self.chain, &self.quorum, digester, verifier)?;
@@ -1115,6 +1147,12 @@ impl<S: FloorStorageFs> FloorCustodian<S> {
             Err(error) => return Err(error.into()),
         };
         self.storage.sync_dir(&path.parent())?;
+        if prepared.entry.fence == self.signed_through {
+            self.signed_through = self
+                .signed_through
+                .checked_add(1)
+                .ok_or(FloorCustodyError::Internal)?;
+        }
         Ok(SignedFloor {
             prepared: prepared.clone(),
             signed: completed,
@@ -1124,10 +1162,24 @@ impl<S: FloorStorageFs> FloorCustodian<S> {
     /// Builds the exact fresh-read payload for the current head. The caller
     /// signs it under `ord/floor-read/1\0`; nonce use is enforced by recovery.
     pub fn prepare_read(&self, nonce: [u8; 16]) -> Result<FloorReadResponse, FloorCustodyError> {
-        let head = self
-            .head
-            .as_ref()
-            .ok_or(FloorCustodyError::IncompleteChain { fence: 0 })?;
+        let Some(head) = self.head.as_ref() else {
+            let mut header = self.pin.header();
+            header.profile_offset = FLOOR_READ_CONTEXT.len().saturating_add(4);
+            return Ok(FloorReadResponse {
+                floor: FloorStatement {
+                    header,
+                    operator: self.pin.operator,
+                    domain: self.quorum.domain,
+                    fence: 0,
+                    deny_hash: vec![0; self.quorum.native_hash.width()],
+                    old_count: 0,
+                    old_end: 0,
+                    old_root: vec![0; self.quorum.native_hash.width()],
+                },
+                empty: true,
+                nonce,
+            });
+        };
         let (base, _, _) = paths(&self.pin.operator, &self.quorum.domain);
         let head_path = custody_path(&[base, "head.bin".to_owned()])?;
         let (generation, fence) = self.storage.object_metadata(&head_path)?;
@@ -1153,6 +1205,7 @@ impl<S: FloorStorageFs> FloorCustodian<S> {
                 old_end: entry.old_end,
                 old_root: entry.old_root.clone(),
             },
+            empty: false,
             nonce,
         })
     }
@@ -1201,6 +1254,8 @@ pub struct FloorCompletionPlan {
     /// Freshly reachable operators on a lower exact prefix that can be asked
     /// to compare-and-advance to `fence`.
     pub completion_operators: BTreeSet<[u8; 16]>,
+    signed_receipts: Vec<Signed<FloorStatement>>,
+    plan_id: u64,
 }
 
 /// Result of recovery replay.
@@ -1241,10 +1296,14 @@ struct Evidence {
 }
 
 /// Restart/recovery planner with single-use nonce consumption.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct FloorRecovery {
     quorum: FloorQuorum,
     used_nonces: BTreeSet<[u8; 16]>,
+    floor_watermark: Option<u64>,
+    next_plan_id: u64,
+    pending_plans: BTreeMap<u64, FloorCompletionPlan>,
+    session_evidence: BTreeMap<u64, Vec<ForkKey>>,
 }
 
 impl FloorRecovery {
@@ -1254,6 +1313,10 @@ impl FloorRecovery {
         Ok(Self {
             quorum,
             used_nonces: BTreeSet::new(),
+            floor_watermark: None,
+            next_plan_id: 0,
+            pending_plans: BTreeMap::new(),
+            session_evidence: BTreeMap::new(),
         })
     }
 
@@ -1268,33 +1331,95 @@ impl FloorRecovery {
     }
 
     fn detect_fork(evidence: &[Evidence]) -> Result<(), FloorCustodyError> {
-        let mut by_fence: BTreeMap<u64, ForkKey> = BTreeMap::new();
+        let mut by_fence: BTreeMap<u64, Vec<ForkKey>> = BTreeMap::new();
+        let mut same_operator_conflict = false;
         for item in evidence {
             let (_, deny_hash, old_count, old_end, old_root) = Self::evidence_statement(item);
             let key = (deny_hash, old_count, old_end, old_root);
-            match by_fence.get(&item.statement.fence) {
-                None => {
-                    by_fence.insert(
-                        item.statement.fence,
-                        (key.0, key.1, key.2, key.3, item.operator),
-                    );
-                }
-                Some((prior_hash, prior_count, prior_end, prior_root, prior_operator))
-                    if *prior_hash != key.0
-                        || *prior_count != key.1
-                        || *prior_end != key.2
-                        || *prior_root != key.3 =>
-                {
+            let variants = by_fence.entry(item.statement.fence).or_default();
+            for (prior_hash, prior_count, prior_end, prior_root, prior_operator) in variants.iter()
+            {
+                let conflict = *prior_hash != key.0
+                    || *prior_count != key.1
+                    || *prior_end != key.2
+                    || *prior_root != key.3;
+                if conflict && *prior_operator != item.operator {
                     return Err(conflicting_floor_error(
                         item.statement.fence,
                         *prior_operator,
                         item.operator,
                     ));
                 }
-                Some(_) => {}
+                if conflict {
+                    same_operator_conflict = true;
+                }
             }
+            variants.push((key.0, key.1, key.2, key.3, item.operator));
+        }
+        if same_operator_conflict {
+            Err(FloorCustodyError::MalformedInput(
+                "same-operator floor conflict",
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn retain_session_evidence(&mut self, evidence: &[Evidence]) -> Result<(), FloorCustodyError> {
+        for item in evidence {
+            let (_, hash, count, end, root) = Self::evidence_statement(item);
+            let variants = self
+                .session_evidence
+                .entry(item.statement.fence)
+                .or_default();
+            for (prior_hash, prior_count, prior_end, prior_root, prior_operator) in variants.iter()
+            {
+                let conflict = *prior_hash != hash
+                    || *prior_count != count
+                    || *prior_end != end
+                    || *prior_root != root;
+                if conflict && *prior_operator != item.operator {
+                    return Err(conflicting_floor_error(
+                        item.statement.fence,
+                        *prior_operator,
+                        item.operator,
+                    ));
+                }
+                if conflict {
+                    return Err(FloorCustodyError::MalformedInput(
+                        "same-operator floor conflict",
+                    ));
+                }
+            }
+            variants.push((hash, count, end, root, item.operator));
         }
         Ok(())
+    }
+
+    fn read_is_intrinsically_valid<V>(
+        read: &Signed<FloorReadResponse>,
+        quorum: &FloorQuorum,
+        challenge: &FloorChallenge,
+        now_ms: u64,
+        verifier: &V,
+    ) -> bool
+    where
+        V: FloorSignatureVerifier + ?Sized,
+    {
+        let operator = read.payload.floor.operator;
+        let Ok(pin) = pin_for_statement(quorum, &operator) else {
+            return false;
+        };
+        if read.algorithm != read.payload.floor.header.algorithm {
+            return false;
+        }
+        let Ok(pins) = quorum.pins_for(pin) else {
+            return false;
+        };
+        if verify_floor_read_response(&read.payload, &pins, challenge, now_ms).is_err() {
+            return false;
+        }
+        verify_package_signature(read, verifier).is_ok()
     }
 
     /// Replays fresh reads and local signed receipts.
@@ -1319,27 +1444,39 @@ impl FloorRecovery {
             return Err(FloorCustodyError::QuorumUnavailable);
         }
         validate_exact_prefix(&input.entries, &self.quorum, digester)?;
-
+        let tip_entry = input.entries.last().ok_or(FloorCustodyError::Internal)?;
+        let tip = tip_entry.fence;
         let mut reads: BTreeMap<[u8; 16], Signed<FloorReadResponse>> = BTreeMap::new();
+        // Keep every intrinsically verified response for fork detection, even
+        // when its operator equivocates and therefore cannot vote in quorum.
+        let mut verified_reads = Vec::new();
+        let mut equivocated = BTreeSet::new();
         for read in &input.reads {
             let operator = read.payload.floor.operator;
-            let pin = pin_for_statement(&self.quorum, &read.payload.floor.operator)?;
-            if read.algorithm != read.payload.floor.header.algorithm {
-                return Err(FloorCustodyError::MalformedInput("signature algorithm"));
+            if !Self::read_is_intrinsically_valid(
+                read,
+                &self.quorum,
+                &input.challenge,
+                input.now_ms,
+                verifier,
+            ) || equivocated.contains(&operator)
+            {
+                continue;
             }
-            crate::intake_fence::check_floor_statement_at(
-                &read.payload.floor,
-                &self.quorum.pins_for(pin)?,
-                FLOOR_READ_CONTEXT.len(),
-            )?;
-            verify_package_signature(read, verifier)?;
-            if let Some(prior) = reads.get(&operator) {
-                if prior.payload == read.payload {
-                    continue;
+            verified_reads.push(read.clone());
+            match reads
+                .get(&operator)
+                .map(|prior| prior.payload == read.payload)
+            {
+                Some(true) => {}
+                Some(false) => {
+                    reads.remove(&operator);
+                    equivocated.insert(operator);
                 }
-                return Err(FloorCustodyError::MalformedInput("duplicate floor read"));
+                None => {
+                    reads.insert(operator, read.clone());
+                }
             }
-            reads.insert(operator, read.clone());
         }
         for statement in &input.local_statements {
             let pin = pin_for_statement(&self.quorum, &statement.payload.operator)?;
@@ -1351,7 +1488,10 @@ impl FloorRecovery {
         }
 
         let mut evidence = Vec::new();
-        for read in reads.values() {
+        for read in &verified_reads {
+            if read.payload.empty {
+                continue;
+            }
             evidence.push(Evidence {
                 operator: read.payload.floor.operator,
                 statement: read.payload.floor.clone(),
@@ -1364,20 +1504,21 @@ impl FloorRecovery {
             });
         }
         Self::detect_fork(&evidence)?;
-        if u64::try_from(reads.len()).unwrap_or(u64::MAX) < self.quorum.q {
-            return Err(FloorCustodyError::QuorumUnavailable);
-        }
-        for read in reads.values() {
-            let pin = pin_for_statement(&self.quorum, &read.payload.floor.operator)?;
-            verify_floor_read_response(
-                &read.payload,
-                &self.quorum.pins_for(pin)?,
-                &input.challenge,
-                input.now_ms,
-            )?;
-        }
         for item in &evidence {
             bind_statement_to_chain(&item.statement, &input.entries, &self.quorum, digester)?;
+        }
+        self.retain_session_evidence(&evidence)?;
+        // Authenticated, chain-bound observations raise the watermark even if
+        // this poll cannot form a read quorum or a completion quorum.
+        let observed_floor = evidence.iter().map(|item| item.statement.fence).max();
+        if let Some(observed) = observed_floor {
+            self.floor_watermark = Some(
+                self.floor_watermark
+                    .map_or(observed, |minimum| minimum.max(observed)),
+            );
+        }
+        if u64::try_from(reads.len()).unwrap_or(u64::MAX) < self.quorum.q {
+            return Err(FloorCustodyError::QuorumUnavailable);
         }
 
         // Only `ord/floor/1` extension statements are write receipts. Fresh
@@ -1397,15 +1538,27 @@ impl FloorRecovery {
             })
             .map(|(fence, _)| *fence)
             .max();
-        let tip_entry = input.entries.last().ok_or(FloorCustodyError::Internal)?;
-        let tip = tip_entry.fence;
-        if quorum_floor.is_some_and(|fence| fence > tip) {
+        let candidate = observed_floor
+            .into_iter()
+            .chain(quorum_floor)
+            .max()
+            .ok_or(FloorCustodyError::QuorumUnavailable)?;
+        if let Some(minimum) = self.floor_watermark {
+            if candidate < minimum {
+                return Err(FloorCustodyError::StaleFloor {
+                    fence: candidate,
+                    minimum,
+                });
+            }
+        }
+        if candidate > tip {
             return Err(FloorCustodyError::MissingEntry { fence: tip });
         }
 
         if let Some(floor) = quorum_floor {
-            let intersects_prior_floor =
-                reads.values().any(|read| read.payload.floor.fence >= floor);
+            let intersects_prior_floor = reads
+                .values()
+                .any(|read| !read.payload.empty && read.payload.floor.fence >= floor);
             if !intersects_prior_floor {
                 return Err(FloorCustodyError::QuorumUnavailable);
             }
@@ -1413,46 +1566,70 @@ impl FloorRecovery {
 
         let exact_operators =
             |fence: u64| -> BTreeSet<[u8; 16]> { exact.get(&fence).cloned().unwrap_or_default() };
-        if quorum_floor == Some(tip) {
-            return Ok(FloorRecoveryOutcome::Open(RecoveredFloor {
-                fence: tip,
-                entries: input.entries.clone(),
-                operators: exact_operators(tip),
-            }));
-        }
-
-        let signed_at_tip = exact_operators(tip);
-        let mut completion = BTreeSet::new();
-        for (operator, read) in &reads {
-            let read_fence = read.payload.floor.fence;
-            if read_fence <= tip
-                && !signed_at_tip.contains(operator)
-                && entry_at(&input.entries, read_fence).is_some()
-                && self.quorum.operator(operator).is_some()
-            {
-                completion.insert(*operator);
+        let candidate_end = usize::try_from(candidate)
+            .ok()
+            .and_then(|index| index.checked_add(1))
+            .ok_or(FloorCustodyError::Internal)?;
+        let candidate_entries = input
+            .entries
+            .get(..candidate_end)
+            .ok_or(FloorCustodyError::MissingEntry { fence: candidate })?
+            .to_vec();
+        let tip_receipts = input
+            .local_statements
+            .iter()
+            .filter(|statement| statement.payload.fence == candidate)
+            .cloned()
+            .collect::<Vec<_>>();
+        let outcome = if quorum_floor == Some(candidate) {
+            FloorRecoveryOutcome::Open(RecoveredFloor {
+                fence: candidate,
+                entries: candidate_entries.clone(),
+                operators: exact_operators(candidate),
+            })
+        } else {
+            let plan_id = self.next_plan_id;
+            self.next_plan_id = self.next_plan_id.saturating_add(1);
+            let signed_at_tip = exact_operators(candidate);
+            let mut completion = BTreeSet::new();
+            for (operator, read) in &reads {
+                let read_fence = read.payload.floor.fence;
+                if read_fence <= candidate
+                    && (!read.payload.empty || candidate == 0)
+                    && !signed_at_tip.contains(operator)
+                    && entry_at(&candidate_entries, read_fence).is_some()
+                    && self.quorum.operator(operator).is_some()
+                {
+                    completion.insert(*operator);
+                }
             }
+            let possible = signed_at_tip.len().saturating_add(completion.len());
+            if u64::try_from(possible).unwrap_or(u64::MAX) < self.quorum.q {
+                return Err(FloorCustodyError::QuorumUnavailable);
+            }
+            FloorRecoveryOutcome::Complete(FloorCompletionPlan {
+                fence: candidate,
+                entries: candidate_entries,
+                signed_operators: signed_at_tip,
+                completion_operators: completion,
+                signed_receipts: tip_receipts,
+                plan_id,
+            })
+        };
+        if let FloorRecoveryOutcome::Complete(plan) = &outcome {
+            self.pending_plans.insert(plan.plan_id, plan.clone());
         }
-        let possible = signed_at_tip.len().saturating_add(completion.len());
-        if u64::try_from(possible).unwrap_or(u64::MAX) < self.quorum.q {
-            return Err(FloorCustodyError::QuorumUnavailable);
-        }
-        Ok(FloorRecoveryOutcome::Complete(FloorCompletionPlan {
-            fence: tip,
-            entries: input.entries,
-            signed_operators: signed_at_tip,
-            completion_operators: completion,
-        }))
+        Ok(outcome)
     }
 
     /// Verifies signed extensions collected to complete a partial plan.
     ///
-    /// Operators already present in `plan.signed_operators` are credited from
-    /// verified `ord/floor/1` extension receipts. `statements` therefore needs
-    /// only newly collected extension signatures, though retained exact
-    /// signatures may be included and de-duplicate harmlessly. Conflicting
-    /// signed bytes are fork evidence, and fewer than `q` distinct operators
-    /// leaves service closed.
+    /// Operators already present in `plan.signed_operators` are credited only
+    /// after their receipts retained inside the plan are verified again.
+    /// `statements` therefore needs only newly collected extension signatures,
+    /// though retained exact signatures may be included and de-duplicate
+    /// harmlessly. Conflicting signed bytes are fork evidence, and fewer than
+    /// `q` distinct operators leaves service closed.
     pub fn finish_completion<D, V>(
         &self,
         plan: &FloorCompletionPlan,
@@ -1464,12 +1641,31 @@ impl FloorRecovery {
         D: NativeDigest + ?Sized,
         V: FloorSignatureVerifier + ?Sized,
     {
+        if self.pending_plans.get(&plan.plan_id) != Some(plan) {
+            return Err(FloorCustodyError::MalformedInput(
+                "completion plan not issued by this recovery session",
+            ));
+        }
+        if let Some(minimum) = self.floor_watermark {
+            if plan.fence < minimum {
+                return Err(FloorCustodyError::StaleFloor {
+                    fence: plan.fence,
+                    minimum,
+                });
+            }
+        }
         validate_exact_prefix(&plan.entries, &self.quorum, digester)?;
         let tip = entry_at(&plan.entries, plan.fence)
             .ok_or(FloorCustodyError::MissingEntry { fence: plan.fence })?;
         let tip_hash = deny_entry_digest(digester, self.quorum.native_hash, tip)?;
         let mut evidence = Vec::new();
-        for signed in statements {
+        let mut plan_receipt_operators = BTreeSet::new();
+        for (from_plan, signed) in plan
+            .signed_receipts
+            .iter()
+            .map(|signed| (true, signed))
+            .chain(statements.iter().map(|signed| (false, signed)))
+        {
             if signed.payload.fence != plan.fence {
                 return Err(FloorCustodyError::MalformedInput("completion fence"));
             }
@@ -1479,20 +1675,28 @@ impl FloorRecovery {
             }
             check_statement_scope(&signed.payload, &self.quorum.pins_for(pin)?)?;
             verify_package_signature(signed, verifier)?;
+            if from_plan {
+                plan_receipt_operators.insert(signed.payload.operator);
+            }
             evidence.push(Evidence {
                 operator: signed.payload.operator,
                 statement: signed.payload.clone(),
             });
         }
         Self::detect_fork(&evidence)?;
-        let mut operators = plan.signed_operators.clone();
+        if plan_receipt_operators != plan.signed_operators {
+            return Err(FloorCustodyError::MalformedInput(
+                "completion receipt operators",
+            ));
+        }
+        let mut operators = BTreeSet::new();
         for item in &evidence {
             let exact = item.statement.deny_hash == tip_hash
                 && item.statement.old_count == tip.old_count
                 && item.statement.old_end == tip.old_end
                 && item.statement.old_root == tip.old_root;
             if !exact {
-                if let Some(first_operator) = plan.signed_operators.iter().next().copied() {
+                if let Some(first_operator) = plan_receipt_operators.iter().next().copied() {
                     return Err(conflicting_floor_error(
                         plan.fence,
                         first_operator,

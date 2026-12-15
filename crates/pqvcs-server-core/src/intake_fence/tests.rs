@@ -728,6 +728,8 @@ fn deny_entry_and_floor_chain_positive_and_negative() {
     let pins = FloorPins {
         operator: statement.operator,
         domain: statement.domain,
+        signer_profile: statement.header.profile,
+        signer_algorithm: &statement.header.algorithm,
         signer_key_ids: &statement.header.key_ids,
         native_hash: HashAlg::Sha384,
         profiles: &profile_set,
@@ -777,6 +779,7 @@ fn floor_read_roundtrip_is_distinct_role() {
     let f = floor(0, vec![1; 48], vec![2; 48]);
     let read = FloorReadResponse {
         floor: f,
+        empty: false,
         nonce: [9; 16],
     };
     let bytes = read.encode().unwrap();
@@ -796,6 +799,8 @@ fn floor_read_roundtrip_is_distinct_role() {
     let pins = FloorPins {
         operator: read.floor.operator,
         domain: read.floor.domain,
+        signer_profile: read.floor.header.profile,
+        signer_algorithm: &read.floor.header.algorithm,
         signer_key_ids: &read.floor.header.key_ids,
         native_hash: HashAlg::Sha384,
         profiles: &profile_set,

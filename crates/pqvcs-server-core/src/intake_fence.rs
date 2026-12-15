@@ -69,7 +69,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::authority_event::StopDisposition;
-use crate::config::ProfileSet;
+use crate::config::{Profile, ProfileSet};
 use crate::external_pin::PinMismatch;
 use crate::identity_replay::{KeyIdDerivation, NativeDigest};
 use crate::rec_codec::{
@@ -909,6 +909,9 @@ impl FloorStatement {
 pub struct FloorReadResponse {
     /// Floor statement fields under the distinct floor-read context.
     pub floor: FloorStatement,
+    /// The custodian has no floor head. This is reachability only and never
+    /// attests that fence zero exists.
+    pub empty: bool,
     /// One-use challenge nonce.
     pub nonce: [u8; 16],
 }
@@ -921,6 +924,7 @@ impl FloorReadResponse {
         r.tag(FLOOR_READ_CONTEXT)?;
         let (header, operator, domain, fence, deny_hash, old_count, old_end, old_root) =
             FloorStatement::read_after_tag(&mut r)?;
+        let empty = r.u64_in(&[0, 1])? == 1;
         let nonce = r.d()?;
         r.finish()?;
         Ok(Self {
@@ -934,6 +938,7 @@ impl FloorReadResponse {
                 old_end,
                 old_root,
             },
+            empty,
             nonce,
         })
     }
@@ -943,6 +948,7 @@ impl FloorReadResponse {
         let mut out = Vec::new();
         out.extend_from_slice(FLOOR_READ_CONTEXT);
         self.floor.encode_body(&mut out)?;
+        put_u64(&mut out, u64::from(self.empty));
         write_d(&mut out, &self.nonce)?;
         Self::decode(&out)?;
         Ok(out)
@@ -965,6 +971,7 @@ impl FloorReadResponse {
         at = add(at, add(4, self.floor.deny_hash.len()));
         at = add(at, 16);
         at = add(at, add(4, self.floor.old_root.len()));
+        at = add(at, 8);
         content_after_prefix(at)
     }
 }
@@ -1452,6 +1459,10 @@ pub struct FloorPins<'a> {
     pub operator: [u8; 16],
     /// Independently pinned domain.
     pub domain: [u8; 16],
+    /// Exact profile of the independently pinned floor signing key.
+    pub signer_profile: Profile,
+    /// Exact algorithm bytes of the independently pinned floor signing key.
+    pub signer_algorithm: &'a [u8],
     /// Component Key_IDs of the independently pinned floor signing key.
     pub signer_key_ids: &'a [[u8; 48]],
     /// Native hash used for entry and HWM digests.
@@ -1473,7 +1484,10 @@ pub(crate) fn check_floor_statement_at(
     if statement.domain != pins.domain {
         return Err(scope("domain", offsets.domain));
     }
-    if statement.header.key_ids != pins.signer_key_ids {
+    if statement.header.profile != pins.signer_profile
+        || statement.header.algorithm != pins.signer_algorithm
+        || statement.header.key_ids != pins.signer_key_ids
+    {
         return Err(scope("floorSigner", offsets.operator));
     }
     if statement.deny_hash.len() != pins.native_hash.width() {
@@ -1579,6 +1593,18 @@ pub fn verify_floor_read_response(
     now_ms: u64,
 ) -> Result<(), VerifyError> {
     check_floor_statement_at(&response.floor, pins, FLOOR_READ_CONTEXT.len())?;
+    if response.empty
+        && (response.floor.fence != 0
+            || response.floor.old_count != 0
+            || response.floor.old_end != 0
+            || response.floor.deny_hash.iter().any(|byte| *byte != 0)
+            || response.floor.old_root.iter().any(|byte| *byte != 0))
+    {
+        return Err(scope(
+            "emptyFloor",
+            FloorOffsets::of(&response.floor, FLOOR_READ_CONTEXT.len()).deny_hash,
+        ));
+    }
     let offset = response.nonce_offset();
     if response.nonce != challenge.nonce {
         return Err(scope("nonce", offset));
