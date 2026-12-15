@@ -44,6 +44,7 @@ pub mod conformance_index;
 pub mod dag_bases;
 pub mod delegation_revocation;
 pub mod delegation_v2;
+pub mod detector_engine;
 pub mod e5_attachment;
 pub mod earliest_error;
 mod encoding;
