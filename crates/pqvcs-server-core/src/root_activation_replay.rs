@@ -12,7 +12,7 @@ use crate::authority_event::{AuthorityEvent, Body, EventType};
 use crate::root_transition::{self, AuthDigest, RootSigCheck, TransitionR};
 
 /// One prior-policy approval already verified over the exact activation event.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedRootApproval {
     /// Distinct prior-policy administrator account.
     pub account: [u8; 16],
@@ -21,7 +21,7 @@ pub struct VerifiedRootApproval {
     /// Prior policy digest under which it was verified.
     pub prior_policy: [u8; 48],
     /// Exact parent header digest covered by the approval.
-    pub parent: [u8; 48],
+    pub parent: Vec<u8>,
     /// Whether signature verification succeeded for the full type-11 payload.
     pub signature_valid: bool,
 }
@@ -51,7 +51,7 @@ pub struct RootActivationState {
     /// Authority journal.
     pub journal: [u8; 16],
     /// Current root Key_ID.
-    pub root: [u8; 48],
+    pub root: Option<[u8; 48]>,
     /// Current root epoch.
     pub epoch: u64,
     /// Repository IDs and the root each is currently bound to.
@@ -155,15 +155,13 @@ fn approvals_meet_threshold(event: &AuthorityEvent, evidence: &RootActivationEvi
     if evidence.threshold == 0 {
         return false;
     }
-    let Some(parent) = <[u8; 48]>::try_from(event.prev_header_hash.as_slice()).ok() else {
-        return false;
-    };
+    let parent = &event.prev_header_hash;
     let mut accounts = std::collections::BTreeSet::new();
     for approval in evidence.approvals {
         if approval.signature_valid
             && approval.event_seq == event.seq
             && approval.prior_policy == evidence.prior_policy
-            && approval.parent == parent
+            && approval.parent.as_slice() == parent
             && approval.account != [0; 16]
         {
             accounts.insert(approval.account);
@@ -186,10 +184,10 @@ pub fn replay_root_activation(
     if state.halted {
         return Err(RootActivationError::Halted);
     }
-    if state.root == [0; 48] {
+    let Some(current_root) = state.root else {
         state.halted = true;
         return Err(RootActivationError::MissingPredecessor);
-    }
+    };
     let Body::RootActivated(body) = &event.body else {
         return Err(RootActivationError::EventScope);
     };
@@ -199,19 +197,15 @@ pub fn replay_root_activation(
     {
         return Err(RootActivationError::EventScope);
     }
-    if body.old_root != state.root || body.next_epoch != state.epoch.saturating_add(1) {
+    if body.old_root != current_root || body.next_epoch != state.epoch.saturating_add(1) {
         return Err(RootActivationError::TransitionMismatch);
     }
-    let Ok(parent) = <[u8; 48]>::try_from(event.prev_header_hash.as_slice()) else {
-        return Err(RootActivationError::WitnessMismatch);
-    };
-    if evidence.prior_head.0 != b"sha384"
-        || evidence.prior_head.1 != parent
+    if !valid_id(evidence.prior_head)
+        || evidence.prior_head.1 != event.prev_header_hash
         || body.last_witnessed_j.0.as_slice() != evidence.prior_head.0
         || body.last_witnessed_j.1.as_slice() != evidence.prior_head.1
         || evidence.witnessed_event != evidence.event_header_id
-        || evidence.witnessed_event.0 != b"sha384"
-        || evidence.witnessed_event.1.len() != 48
+        || !valid_id(evidence.witnessed_event)
     {
         return Err(RootActivationError::WitnessMismatch);
     }
@@ -250,7 +244,7 @@ pub fn replay_root_activation(
     if state
         .bound_repositories
         .values()
-        .any(|root| *root != state.root)
+        .any(|root| *root != current_root)
     {
         return Err(RootActivationError::CohortMismatch);
     }
@@ -261,9 +255,13 @@ pub fn replay_root_activation(
         .collect();
     Ok(RootActivation {
         event_seq: event.seq,
-        old_root: state.root,
+        old_root: current_root,
         new_root: body.new_root,
         epoch: body.next_epoch,
         repositories,
     })
+}
+
+fn valid_id(id: (&[u8], &[u8])) -> bool {
+    matches!((id.0, id.1.len()), (b"sha384", 48) | (b"sha512", 64))
 }

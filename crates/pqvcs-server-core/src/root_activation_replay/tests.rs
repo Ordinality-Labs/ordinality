@@ -69,7 +69,7 @@ fn fixture() -> (RootActivationState, AuthorityEvent, Vec<u8>) {
     let state = RootActivationState {
         domain: r.domain,
         journal: [0x44; 16],
-        root: old,
+        root: Some(old),
         epoch: 0,
         bound_repositories: BTreeMap::from([([0xa1; 16], old), ([0xa2; 16], old)]),
         halted: false,
@@ -83,14 +83,14 @@ fn approvals(seq: u64) -> [VerifiedRootApproval; 2] {
             account: [0x31; 16],
             event_seq: seq,
             prior_policy: [9; 48],
-            parent: [3; 48],
+            parent: vec![3; 48],
             signature_valid: true,
         },
         VerifiedRootApproval {
             account: [0x32; 16],
             event_seq: seq,
             prior_policy: [9; 48],
-            parent: [3; 48],
+            parent: vec![3; 48],
             signature_valid: true,
         },
     ]
@@ -132,7 +132,7 @@ fn at06_witnessed_exact_transition_switches_the_whole_bound_cohort() {
         .all(|root| *root == result.new_root));
     assert_eq!(result.old_root, [1; 48]);
     assert_eq!(result.epoch, 1);
-    assert_eq!(state.root, [1; 48]);
+    assert_eq!(state.root, Some([1; 48]));
 }
 
 #[test]
@@ -151,7 +151,7 @@ fn at07_rejects_wrong_witness_threshold_and_mixed_cohort_without_partial_switch(
         ),
         Err(RootActivationError::WitnessMismatch)
     );
-    let one_vote = [votes[0]];
+    let one_vote = [votes[0].clone()];
     assert_eq!(
         replay_root_activation(
             &mut state,
@@ -180,7 +180,7 @@ fn at07_rejects_wrong_witness_threshold_and_mixed_cohort_without_partial_switch(
 #[test]
 fn at07_missing_predecessor_halts_without_emergency_bypass() {
     let (mut state, event, parent) = fixture();
-    state.root = [0; 48];
+    state.root = None;
     let votes = approvals(event.seq);
     let header = [0x55; 48];
     assert_eq!(
