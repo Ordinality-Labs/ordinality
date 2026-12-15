@@ -12,7 +12,7 @@ const MAX_DEPTH: usize = 64;
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum JsonValue {
     Null,
-    Bool,
+    Bool(bool),
     Number,
     String(String),
     Array(Vec<JsonValue>),
@@ -111,8 +111,8 @@ impl<'a> Parser<'a> {
         self.whitespace();
         match self.byte() {
             Some(b'n') => self.literal("null", JsonValue::Null),
-            Some(b't') => self.literal("true", JsonValue::Bool),
-            Some(b'f') => self.literal("false", JsonValue::Bool),
+            Some(b't') => self.literal("true", JsonValue::Bool(true)),
+            Some(b'f') => self.literal("false", JsonValue::Bool(false)),
             Some(b'\"') => self.string().map(JsonValue::String),
             Some(b'-' | b'0'..=b'9') => self.number(),
             Some(b'[') => self.array(depth),

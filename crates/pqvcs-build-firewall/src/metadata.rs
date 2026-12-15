@@ -31,9 +31,12 @@ pub(crate) struct Package {
 #[derive(Debug, Clone)]
 pub(crate) struct PackageDep {
     pub(crate) package: String,
+    pub(crate) rename: Option<String>,
     pub(crate) req: String,
     pub(crate) source: Option<String>,
     pub(crate) kind: u8,
+    pub(crate) optional: bool,
+    pub(crate) uses_default_features: bool,
     pub(crate) features: Vec<String>,
 }
 
@@ -45,6 +48,7 @@ pub(crate) struct Node {
 
 #[derive(Debug, Clone)]
 pub(crate) struct NodeDep {
+    pub(crate) name: String,
     pub(crate) pkg: String,
     pub(crate) kinds: u8,
 }
@@ -68,6 +72,13 @@ fn string_field(value: &JsonValue, key: &str, path: &str) -> Result<String, Fire
         .as_str()
         .map(str::to_owned)
         .ok_or_else(|| shape(path.to_owned(), "a string"))
+}
+
+fn bool_field(value: &JsonValue, key: &str, path: &str) -> Result<bool, FirewallError> {
+    match required(value, key, path)? {
+        JsonValue::Bool(value) => Ok(*value),
+        _ => Err(shape(path.to_owned(), "a boolean")),
+    }
 }
 
 fn array_field<'a>(
@@ -127,6 +138,11 @@ fn package_dep(value: &JsonValue, index: usize) -> Result<PackageDep, FirewallEr
         Some(JsonValue::String(s)) => Some(s.clone()),
         _ => None,
     };
+    let rename = match value.get("rename") {
+        None | Some(JsonValue::Null) => None,
+        Some(JsonValue::String(rename)) => Some(rename.clone()),
+        Some(_) => return Err(shape(format!("{base}.rename"), "null or a string")),
+    };
     let kind = dep_kind(
         required(value, "kind", &format!("{base}.kind"))?,
         &format!("{base}.kind"),
@@ -138,9 +154,16 @@ fn package_dep(value: &JsonValue, index: usize) -> Result<PackageDep, FirewallEr
         .unwrap_or_default();
     Ok(PackageDep {
         package,
+        rename,
         req: string_field(value, "req", &format!("{base}.req"))?,
         source,
         kind,
+        optional: bool_field(value, "optional", &format!("{base}.optional"))?,
+        uses_default_features: bool_field(
+            value,
+            "uses_default_features",
+            &format!("{base}.uses_default_features"),
+        )?,
         features,
     })
 }
@@ -188,6 +211,7 @@ fn node_dep(value: &JsonValue, path: &str) -> Result<NodeDep, FirewallError> {
         )?;
     }
     Ok(NodeDep {
+        name: string_field(value, "name", &format!("{path}.name"))?,
         pkg: string_field(value, "pkg", &format!("{path}.pkg"))?,
         kinds,
     })

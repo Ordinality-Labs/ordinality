@@ -6,7 +6,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::metadata::{parse_metadata, Metadata, Package, KIND_BUILD, KIND_NORMAL};
+use crate::metadata::{
+    parse_metadata, Metadata, NodeDep, Package, PackageDep, KIND_BUILD, KIND_NORMAL,
+};
 use crate::toml_input::{
     inline_value, strip_comment as strip_toml_comment, unquote_key, unquote_string,
 };
@@ -387,40 +389,81 @@ fn is_secondary_crypto(name: &str) -> bool {
         || name.starts_with("libcrux")
         || matches!(
             name,
-            "ring"
-                | "openssl"
-                | "openssl-sys"
-                | "ed25519-dalek"
-                | "sha2"
-                | "sha3"
-                | "blake3"
-                | "chacha20poly1305"
+            "aes"
                 | "aes-gcm"
-                | "rsa"
-                | "p256"
-                | "p384"
-                | "p521"
-                | "k256"
+                | "aes-soft"
+                | "argon2"
+                | "bcrypt"
+                | "blake2"
+                | "blake3"
+                | "blowfish"
+                | "botan"
+                | "botan-sys"
+                | "boring"
+                | "boring-sys"
+                | "camellia"
+                | "cast5"
+                | "cbc"
+                | "cfb-mode"
+                | "chacha20poly1305"
+                | "cmac"
+                | "crystals-dilithium"
+                | "ctr"
+                | "curve25519-dalek"
+                | "curve448"
+                | "des"
+                | "dilithium"
+                | "ecb"
                 | "ecdsa"
-                | "ml-dsa"
-                | "slh-dsa"
-                | "ml-kem"
+                | "ed25519"
+                | "ed25519-dalek"
+                | "ed448"
                 | "fips203"
                 | "fips204"
                 | "fips205"
-                | "sodiumoxide"
+                | "hkdf"
+                | "hmac"
+                | "idea"
+                | "k256"
                 | "libsodium-sys"
-                | "boring"
-                | "boring-sys"
-                | "wolfssl"
                 | "mbedtls"
-                | "botan"
-                | "botan-sys"
-                | "curve25519-dalek"
+                | "md-5"
+                | "md5"
+                | "ml-dsa"
+                | "ml-kem"
+                | "ofb"
+                | "oqs"
+                | "oqs-sys"
+                | "openssl"
+                | "openssl-sys"
+                | "p256"
+                | "p384"
+                | "p521"
+                | "pbkdf2"
+                | "pmac"
+                | "poly1305"
+                | "polyval"
+                | "rc2"
+                | "ring"
+                | "ripemd"
+                | "rsa"
+                | "scrypt"
+                | "secp256k1"
+                | "serpent"
+                | "sha1"
+                | "sha1-checked"
+                | "sha2"
+                | "sha3"
+                | "slh-dsa"
+                | "sm3"
+                | "sm4"
+                | "sodiumoxide"
+                | "streebog"
+                | "twofish"
+                | "whirlpool"
+                | "wolfssl"
                 | "x25519-dalek"
-                | "ed25519"
-                | "dilithium"
-                | "crystals-dilithium"
+                | "x448"
         )
 }
 
@@ -451,6 +494,17 @@ fn reachable_names(metadata: &Metadata, root: &Package) -> BTreeMap<String, Stri
         .collect()
 }
 
+fn allowed_trust_workspace_dependency(trust: &str, dependency: &str) -> bool {
+    match trust {
+        "pqvcs-kernel" => dependency == trust,
+        "pqvcs-keystore" => dependency == trust || dependency == "pqvcs-kernel",
+        "pqvcs-sign" => {
+            dependency == trust || dependency == "pqvcs-kernel" || dependency == "pqvcs-keystore"
+        }
+        _ => false,
+    }
+}
+
 fn check_trust_boundaries(metadata: &Metadata) -> Vec<Violation> {
     let mut out = Vec::new();
     for trust in TRUST_CRATES {
@@ -458,6 +512,26 @@ fn check_trust_boundaries(metadata: &Metadata) -> Vec<Violation> {
             out.push(Violation::MissingBoundaryCrate { package: trust });
             continue;
         };
+        let reachable = reachable_normal_build(metadata, &root.id);
+        let mut forbidden_workspace = BTreeSet::new();
+        for id in &reachable {
+            let Some(package) = metadata.packages.get(id) else {
+                continue;
+            };
+            if metadata.workspace_members.contains(id)
+                && !allowed_trust_workspace_dependency(trust, &package.name)
+            {
+                forbidden_workspace.insert(package.name.clone());
+            }
+        }
+        for name in forbidden_workspace {
+            out.push(Violation::ForbiddenDependency {
+                rule: BoundaryRule::TrustCrate,
+                dependent: trust.to_owned(),
+                dependency: name,
+                category: "workspace layering",
+            });
+        }
         for (name, _) in reachable_names(metadata, root) {
             if let Some(category) = forbidden_trust_category(&name) {
                 out.push(Violation::ForbiddenDependency {
@@ -582,30 +656,251 @@ fn is_test_double_feature(name: &str) -> bool {
     TEST_DOUBLE_FEATURES.contains(&name)
 }
 
-fn visit_features(
+fn dependency_key(dep: &PackageDep) -> &str {
+    dep.rename.as_deref().unwrap_or(&dep.package)
+}
+
+fn release_dependency<'a>(package: &'a Package, key: &str) -> Option<&'a PackageDep> {
+    package
+        .dependencies
+        .iter()
+        .filter(|dep| dep.kind & (KIND_NORMAL | KIND_BUILD) != 0)
+        .find(|dep| dependency_key(dep) == key)
+}
+
+fn resolved_edge<'a>(
+    metadata: &'a Metadata,
     package: &Package,
-    feature: &str,
-    seen: &mut BTreeSet<String>,
-    hits: &mut BTreeSet<String>,
-) {
-    if !seen.insert(feature.to_owned()) {
-        return;
+    dep: &PackageDep,
+) -> Option<&'a NodeDep> {
+    let edge_name = dependency_key(dep).replace('-', "_");
+    metadata
+        .nodes
+        .get(&package.id)?
+        .deps
+        .iter()
+        .filter(|edge| edge.kinds & (KIND_NORMAL | KIND_BUILD) != 0)
+        .find(|edge| edge.name == edge_name)
+}
+
+fn resolved_dependency_package<'a>(
+    metadata: &'a Metadata,
+    package: &Package,
+    dep: &PackageDep,
+) -> Option<&'a Package> {
+    metadata
+        .packages
+        .get(&resolved_edge(metadata, package, dep)?.pkg)
+}
+
+#[derive(Debug, Default)]
+struct FeatureActivation {
+    packages: BTreeMap<String, BTreeSet<String>>,
+    features: BTreeMap<(String, String), BTreeSet<String>>,
+    dependencies: BTreeMap<(String, String), BTreeSet<String>>,
+}
+
+fn insert_activation<K>(
+    map: &mut BTreeMap<K, BTreeSet<String>>,
+    key: K,
+    evidence: &BTreeSet<String>,
+) -> bool
+where
+    K: Ord,
+{
+    let existed = map.contains_key(&key);
+    let values = map.entry(key).or_default();
+    let before = values.len();
+    values.extend(evidence.iter().cloned());
+    !existed || values.len() != before
+}
+
+fn activate_dependency(
+    metadata: &Metadata,
+    activation: &mut FeatureActivation,
+    package: &Package,
+    key: &str,
+    evidence: &BTreeSet<String>,
+) -> bool {
+    let Some(dep) = release_dependency(package, key) else {
+        return false;
+    };
+    if resolved_dependency_package(metadata, package, dep).is_none() {
+        return false;
     }
-    if let Some(enabled) = package.features.get(feature) {
-        for item in enabled {
-            if is_test_double_feature(item) {
-                hits.insert(item.clone());
-            }
-            if let Some((_, dep_feature)) = item.split_once('/') {
-                let dep_feature = dep_feature.trim_end_matches('?');
-                if is_test_double_feature(dep_feature) {
-                    hits.insert(dep_feature.to_owned());
+    insert_activation(
+        &mut activation.dependencies,
+        (package.id.clone(), key.to_owned()),
+        evidence,
+    )
+}
+
+fn dependency_edge_evidence(
+    activation: &FeatureActivation,
+    root: &Package,
+    package: &Package,
+    dep: &PackageDep,
+) -> BTreeSet<String> {
+    if package.id == root.id {
+        BTreeSet::from([format!("normal/build dependency {}", dep.package)])
+    } else {
+        activation
+            .packages
+            .get(&package.id)
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
+fn expand_active_features(metadata: &Metadata, activation: &mut FeatureActivation) -> bool {
+    let mut changed = false;
+    let active_features = activation
+        .features
+        .iter()
+        .map(|(key, evidence)| (key.clone(), evidence.clone()))
+        .collect::<Vec<_>>();
+    for ((package_id, feature), evidence) in active_features {
+        let Some(package) = metadata.packages.get(&package_id) else {
+            continue;
+        };
+        let Some(items) = package.features.get(&feature) else {
+            continue;
+        };
+        for item in items {
+            if let Some((dependency, dep_feature)) = item.split_once('/') {
+                let (key, weak) = dependency
+                    .strip_suffix('?')
+                    .map_or((dependency, false), |key| (key, true));
+                if !weak {
+                    changed |= activate_dependency(metadata, activation, package, key, &evidence);
                 }
-            } else if !item.starts_with("dep:") {
-                visit_features(package, item, seen, hits);
+                let active = activation
+                    .dependencies
+                    .contains_key(&(package.id.clone(), key.to_owned()));
+                let target = if !weak || active {
+                    release_dependency(package, key)
+                        .and_then(|dep| resolved_dependency_package(metadata, package, dep))
+                } else {
+                    None
+                };
+                if let Some(target) = target {
+                    changed |= insert_activation(
+                        &mut activation.features,
+                        (target.id.clone(), dep_feature.to_owned()),
+                        &evidence,
+                    );
+                }
+            } else if let Some(key) = item.strip_prefix("dep:") {
+                changed |= activate_dependency(metadata, activation, package, key, &evidence);
+            } else {
+                changed |= insert_activation(
+                    &mut activation.features,
+                    (package.id.clone(), item.clone()),
+                    &evidence,
+                );
             }
         }
     }
+    changed
+}
+
+fn apply_active_dependencies(metadata: &Metadata, activation: &mut FeatureActivation) -> bool {
+    let mut changed = false;
+    let active_dependencies = activation
+        .dependencies
+        .iter()
+        .map(|(key, evidence)| (key.clone(), evidence.clone()))
+        .collect::<Vec<_>>();
+    for ((package_id, key), evidence) in active_dependencies {
+        let Some(package) = metadata.packages.get(&package_id) else {
+            continue;
+        };
+        let Some(dep) = release_dependency(package, &key) else {
+            continue;
+        };
+        let Some(target) = resolved_dependency_package(metadata, package, dep) else {
+            continue;
+        };
+        changed |= insert_activation(&mut activation.packages, target.id.clone(), &evidence);
+        for feature in &dep.features {
+            changed |= insert_activation(
+                &mut activation.features,
+                (target.id.clone(), feature.clone()),
+                &evidence,
+            );
+        }
+        if dep.uses_default_features && target.features.contains_key("default") {
+            changed |= insert_activation(
+                &mut activation.features,
+                (target.id.clone(), "default".to_owned()),
+                &evidence,
+            );
+        }
+    }
+    changed
+}
+
+fn activate_nonoptional_dependencies(
+    metadata: &Metadata,
+    root: &Package,
+    activation: &mut FeatureActivation,
+) -> bool {
+    let mut changed = false;
+    let active_packages = activation.packages.keys().cloned().collect::<Vec<_>>();
+    for package_id in active_packages {
+        let Some(package) = metadata.packages.get(&package_id) else {
+            continue;
+        };
+        for dep in package
+            .dependencies
+            .iter()
+            .filter(|dep| dep.kind & (KIND_NORMAL | KIND_BUILD) != 0 && !dep.optional)
+        {
+            let evidence = dependency_edge_evidence(activation, root, package, dep);
+            changed |= activate_dependency(
+                metadata,
+                activation,
+                package,
+                dependency_key(dep),
+                &evidence,
+            );
+        }
+    }
+    changed
+}
+
+fn resolve_feature_activation(metadata: &Metadata, root: &Package) -> FeatureActivation {
+    let mut activation = FeatureActivation::default();
+    insert_activation(&mut activation.packages, root.id.clone(), &BTreeSet::new());
+    if root.features.contains_key("default") {
+        insert_activation(
+            &mut activation.features,
+            (root.id.clone(), "default".to_owned()),
+            &BTreeSet::from(["default feature closure".to_owned()]),
+        );
+    }
+    loop {
+        let changed = activate_nonoptional_dependencies(metadata, root, &mut activation)
+            | expand_active_features(metadata, &mut activation)
+            | apply_active_dependencies(metadata, &mut activation);
+        if !changed {
+            break;
+        }
+    }
+    activation
+}
+
+fn feature_test_double_hits(metadata: &Metadata, root: &Package) -> BTreeMap<String, String> {
+    let activation = resolve_feature_activation(metadata, root);
+    let mut hits = BTreeMap::new();
+    for ((_, feature), evidence) in activation.features {
+        if is_test_double_feature(&feature) {
+            if let Some(evidence) = evidence.iter().next() {
+                hits.entry(feature).or_insert_with(|| evidence.clone());
+            }
+        }
+    }
+    hits
 }
 
 fn production_source_lines(text: &str) -> Vec<(usize, &str)> {
@@ -665,28 +960,12 @@ fn check_test_doubles(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violat
             continue;
         }
 
-        let mut seen = BTreeSet::new();
-        let mut hits = BTreeSet::new();
-        visit_features(package, "default", &mut seen, &mut hits);
-        for feature in hits {
+        for (feature, evidence) in feature_test_double_hits(metadata, package) {
             out.push(Violation::TestDoubleFeatureInRelease {
                 package: package.name.clone(),
                 feature,
-                evidence: "default feature closure".to_owned(),
+                evidence,
             });
-        }
-        for dep in package
-            .dependencies
-            .iter()
-            .filter(|dep| dep.kind & (KIND_NORMAL | KIND_BUILD) != 0)
-        {
-            for feature in dep.features.iter().filter(|f| is_test_double_feature(f)) {
-                out.push(Violation::TestDoubleFeatureInRelease {
-                    package: package.name.clone(),
-                    feature: feature.clone(),
-                    evidence: format!("normal/build dependency {}", dep.package),
-                });
-            }
         }
 
         let crate_sources = crate_source_files(package, sources);
@@ -908,14 +1187,44 @@ mod tests {
         metadata
     }
 
-    fn add_edge(metadata: &mut Metadata, from: &str, to: &str, kinds: u8) {
+    fn add_edge_named(metadata: &mut Metadata, from: &str, to: &str, kinds: u8, edge_name: &str) {
         let from_id = format!("path+file:///workspace/crates/{from}#0.1.0");
         if let Some(node) = metadata.nodes.get_mut(&from_id) {
             node.deps.push(NodeDep {
+                name: edge_name.to_owned(),
                 pkg: to.to_owned(),
                 kinds,
             });
         }
+    }
+
+    fn add_edge(metadata: &mut Metadata, from: &str, to: &str, kinds: u8) {
+        let edge_name = metadata
+            .packages
+            .get(to)
+            .map(|package| package.name.replace('-', "_"))
+            .unwrap_or_else(|| to.to_owned());
+        add_edge_named(metadata, from, to, kinds, &edge_name);
+    }
+
+    fn workspace_dep(package: &str, features: &[&str]) -> PackageDep {
+        PackageDep {
+            package: package.to_owned(),
+            rename: None,
+            req: "*".to_owned(),
+            source: None,
+            kind: KIND_NORMAL,
+            optional: false,
+            uses_default_features: false,
+            features: features
+                .iter()
+                .map(|feature| (*feature).to_owned())
+                .collect(),
+        }
+    }
+
+    fn workspace_id(name: &str) -> String {
+        format!("path+file:///workspace/crates/{name}#0.1.0")
     }
 
     fn analyze(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violation> {
@@ -975,8 +1284,99 @@ mod tests {
     }
 
     #[test]
+    fn at_c20_positive_trust_workspace_layering_is_exact() {
+        let mut metadata = fixture();
+        let kernel = workspace_id("pqvcs-kernel");
+        let keystore = workspace_id("pqvcs-keystore");
+        add_edge(&mut metadata, "pqvcs-sign", &keystore, KIND_NORMAL);
+        add_edge(&mut metadata, "pqvcs-keystore", &kernel, KIND_NORMAL);
+        let violations = analyze(&metadata, &[]);
+        assert!(
+            !violations.iter().any(|violation| matches!(
+                violation,
+                Violation::ForbiddenDependency {
+                    rule: BoundaryRule::TrustCrate,
+                    category: "workspace layering",
+                    ..
+                }
+            )),
+            "allowed on-ramp -> keystore -> kernel layering was refused: {violations:?}"
+        );
+    }
+
+    #[test]
+    fn at_c20_mutant_reversed_trust_workspace_layering_is_typed() {
+        for (trust, dependency) in [
+            ("pqvcs-kernel", "pqvcs-keystore"),
+            ("pqvcs-kernel", "pqvcs-sign"),
+            ("pqvcs-keystore", "pqvcs-sign"),
+        ] {
+            let mut metadata = fixture();
+            let dependency_id = workspace_id(dependency);
+            add_edge(&mut metadata, trust, &dependency_id, KIND_NORMAL);
+            assert_has(
+                &analyze(&metadata, &[]),
+                forbidden(
+                    BoundaryRule::TrustCrate,
+                    trust,
+                    dependency,
+                    "workspace layering",
+                ),
+            );
+        }
+    }
+
+    #[test]
+    fn at_c20_mutant_transitive_workspace_layering_is_typed() {
+        let mut metadata = fixture();
+        let helper = add_workspace(&mut metadata, "pqvcs-helper");
+        let sign = workspace_id("pqvcs-sign");
+        add_edge(&mut metadata, "pqvcs-kernel", &helper, KIND_NORMAL);
+        add_edge(&mut metadata, "pqvcs-helper", &sign, KIND_NORMAL);
+        let violations = analyze(&metadata, &[]);
+        for dependency in ["pqvcs-helper", "pqvcs-sign"] {
+            assert_has(
+                &violations,
+                forbidden(
+                    BoundaryRule::TrustCrate,
+                    "pqvcs-kernel",
+                    dependency,
+                    "workspace layering",
+                ),
+            );
+        }
+    }
+
+    #[test]
+    fn at_c20_dev_only_workspace_layering_edge_is_not_release_evidence() {
+        let mut metadata = fixture();
+        let sign = workspace_id("pqvcs-sign");
+        add_edge(&mut metadata, "pqvcs-kernel", &sign, KIND_DEV);
+        let violations = analyze(&metadata, &[]);
+        assert!(
+            !violations.iter().any(|violation| matches!(
+                violation,
+                Violation::ForbiddenDependency {
+                    rule: BoundaryRule::TrustCrate,
+                    category: "workspace layering",
+                    ..
+                }
+            )),
+            "dev-only edge must not count as release evidence: {violations:?}"
+        );
+    }
+
+    #[test]
     fn at_c20_mutant_secondary_crypto_is_typed() {
-        for dependency in ["sha2", "pqcrypto-dilithium", "libcrux-ml-dsa"] {
+        for dependency in [
+            "sha2",
+            "pqcrypto-dilithium",
+            "libcrux-ml-dsa",
+            "aes",
+            "sha1",
+            "oqs",
+            "hmac",
+        ] {
             let mut metadata = fixture();
             let id = add_registry(&mut metadata, dependency, "1.0.0");
             add_edge(&mut metadata, "pqvcs-kernel", &id, KIND_NORMAL);
@@ -1034,9 +1434,12 @@ mod tests {
         if let Some(kernel) = metadata.packages.get_mut(kernel_id) {
             kernel.dependencies.push(PackageDep {
                 package: "hex".to_owned(),
+                rename: None,
                 req: "^0.4.3".to_owned(),
                 source: Some("registry+https://github.com/rust-lang/crates.io-index".to_owned()),
                 kind: KIND_NORMAL,
+                optional: false,
+                uses_default_features: true,
                 features: Vec::new(),
             });
         }
@@ -1095,6 +1498,69 @@ mod tests {
             &analyze(&metadata, &[]),
             Violation::TestDoubleFeatureInRelease {
                 package: "pqvcs-kernel".to_owned(),
+                feature: "test-utils".to_owned(),
+                evidence: "default feature closure".to_owned(),
+            },
+        );
+    }
+
+    #[test]
+    fn at_c20_mutant_transitive_dependency_feature_reaches_test_signer() {
+        let mut metadata = fixture();
+        let kernel_id = workspace_id("pqvcs-kernel");
+        if let Some(kernel) = metadata.packages.get_mut(&kernel_id) {
+            kernel
+                .features
+                .insert("interop".to_owned(), vec!["test-utils".to_owned()]);
+            kernel.features.insert("test-utils".to_owned(), Vec::new());
+        }
+        let sign_id = workspace_id("pqvcs-sign");
+        if let Some(sign) = metadata.packages.get_mut(&sign_id) {
+            sign.dependencies
+                .push(workspace_dep("pqvcs-kernel", &["interop"]));
+        }
+        add_edge(&mut metadata, "pqvcs-sign", &kernel_id, KIND_NORMAL);
+        assert_has(
+            &analyze(&metadata, &[]),
+            Violation::TestDoubleFeatureInRelease {
+                package: "pqvcs-sign".to_owned(),
+                feature: "test-utils".to_owned(),
+                evidence: "normal/build dependency pqvcs-kernel".to_owned(),
+            },
+        );
+    }
+
+    #[test]
+    fn at_c20_mutant_renamed_weak_feature_path_reaches_test_signer() {
+        let mut metadata = fixture();
+        let kernel_id = workspace_id("pqvcs-kernel");
+        if let Some(kernel) = metadata.packages.get_mut(&kernel_id) {
+            kernel
+                .features
+                .insert("interop".to_owned(), vec!["test-utils".to_owned()]);
+            kernel.features.insert("test-utils".to_owned(), Vec::new());
+        }
+        let sign_id = workspace_id("pqvcs-sign");
+        if let Some(sign) = metadata.packages.get_mut(&sign_id) {
+            let mut dependency = workspace_dep("pqvcs-kernel", &[]);
+            dependency.rename = Some("kernel-alias".to_owned());
+            sign.dependencies.push(dependency);
+            sign.features.insert(
+                "default".to_owned(),
+                vec!["kernel-alias?/interop".to_owned()],
+            );
+        }
+        add_edge_named(
+            &mut metadata,
+            "pqvcs-sign",
+            &kernel_id,
+            KIND_NORMAL,
+            "kernel_alias",
+        );
+        assert_has(
+            &analyze(&metadata, &[]),
+            Violation::TestDoubleFeatureInRelease {
+                package: "pqvcs-sign".to_owned(),
                 feature: "test-utils".to_owned(),
                 evidence: "default feature closure".to_owned(),
             },
