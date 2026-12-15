@@ -103,6 +103,7 @@ pub mod policy;
 pub mod policy_receipt;
 pub mod projected_carrier;
 pub mod proof_preimage;
+pub mod publication_roles;
 pub mod quarantine_triggers;
 pub mod quota;
 pub mod rec_codec;
@@ -283,6 +284,14 @@ pub use observed_run_recorder::{
     ObservationReceipt, ObservedBoundary, ObservedOperation, ObservedRunRecorder, RecorderConfig,
     RecorderError, RecorderErrorKind, RecorderFinish, RecorderState, MATCHES_DEVICE_BOUNDARY,
     OBSERVATION_INTERRUPTED,
+};
+pub use publication_roles::{
+    verify_publication_roles, AuthorizedPublicationLog, NamedExtensionNeed, NamedLeafNeed,
+    PublicationConsistency, PublicationLeafItem, PublicationPath, PublicationProofBody,
+    PublicationProofItem, PublicationProofRole, PublicationRoleError, PublicationRoleErrorKind,
+    PublicationRoleInput, VerifiedPublicationLeaf, VerifiedPublicationRoles,
+    MAX_PUBLICATION_LEAVES, MAX_PUBLICATION_PROOF_NODES, PUBLICATION_DIGEST_BYTES,
+    PUBLICATION_PROOF_SECTION, PUBLICATION_SUFFIX_SECTION,
 };
 pub use quarantine_triggers::{
     evaluate_quarantine_triggers, DetectorEvidence, DetectorReport, InlineBypassKind,
