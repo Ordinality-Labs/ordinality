@@ -108,6 +108,7 @@ pub mod policy;
 pub mod policy_receipt;
 pub mod projected_carrier;
 pub mod proof_preimage;
+pub mod publication_pair;
 pub mod publication_roles;
 pub mod quarantine_triggers;
 pub mod quota;
@@ -322,6 +323,12 @@ pub use observed_run_recorder::{
     ObservationReceipt, ObservedBoundary, ObservedOperation, ObservedRunRecorder, RecorderConfig,
     RecorderError, RecorderErrorKind, RecorderFinish, RecorderState, MATCHES_DEVICE_BOUNDARY,
     OBSERVATION_INTERRUPTED,
+};
+pub use publication_pair::{
+    PublicationCadence, PublicationCause, PublicationCut, PublicationHead, PublicationOutcome,
+    PublicationPairError, PublicationPairInput, PublicationPairPublisher, PublicationPaths,
+    PublicationPins, PublicationReport, DEFAULT_COVERAGE_DELTA_MS, MAX_FRONTIER_HASHES,
+    MAX_PUBLICATION_HEAD_BYTES, MAX_PUBLICATION_LEAF_BYTES, MAX_PUBLICATION_STATE_BYTES,
 };
 pub use publication_roles::{
     verify_publication_roles, AuthorizedPublicationLog, NamedExtensionNeed, NamedLeafNeed,
