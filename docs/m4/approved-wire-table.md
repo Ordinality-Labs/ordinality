@@ -576,14 +576,14 @@ Position is a zero-based byte offset from the start of the record being decoded.
 | main | ID |  |
 | source | ID |  |
 | bases | L(ID) | each sorted maximal base |
-| path | B |  |
+| path | B | W3 path |
 | terms | L(term) | term layout below; byte-sorted |
 | policy | ID |  |
 
 - **Term:** term = U(side) || U(baseOrdinal) || U(mode) || B(objectDigest); side 1 base, 2 main, 3 source; bases use side 1 with ordinals 1..n in sorted base order; main and source use ordinal 0; mode 0 absent/empty, 1 blob, 2 executable, 3 symlink, 4 gitlink, 5 directory; digest nonempty unless mode 0
 - **Discriminants:** side 1..3, mode 0..5.
-- **Canonical rules:** One path per conflict, result list byte-sorted. Fingerprint = id(entire conflict).
-- **Refusals:** mode outside 0..5 -> InvalidValue.
+- **Canonical rules:** Path conforms to W3; one path per conflict; result list byte-sorted. Fingerprint = id(entire conflict).
+- **Refusals:** path outside W3 or mode outside 0..5 -> InvalidValue.
 - **Source:** D: Core dictionary (table row 3); R: 8.x
 
 ### 1.24 `merge-resolution/v1`
@@ -599,13 +599,13 @@ Position is a zero-based byte offset from the start of the record being decoded.
 | SH | SH |  |
 | CTX | CTX |  |
 | conflict | ID |  |
-| path | B |  |
+| path | B | W3 path |
 | mode | U | 0..5 as merge-conflict |
 | objectDigest | B |  |
 
 - **Discriminants:** mode 0..5.
-- **Canonical rules:** The verifier recomputes the conflict, path, chosen object and authorized changed paths. Evidence only, never an approval.
-- **Refusals:** stale conflict -> StaleResolution; mode outside range -> InvalidValue.
+- **Canonical rules:** Path conforms to W3. The verifier recomputes the conflict, path, chosen object and authorized changed paths. Evidence only, never an approval.
+- **Refusals:** stale conflict -> StaleResolution; path outside W3 or mode outside range -> InvalidValue.
 - **Source:** D: Core dictionary (table row 4)
 
 ### 1.25 `monitor-state/v1`

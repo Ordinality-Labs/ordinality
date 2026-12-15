@@ -335,7 +335,7 @@ pub struct TreeDelta {
     pub entries: Vec<TreeDeltaEntry>,
 }
 
-fn endpoint_matches(pattern: &[u8], path: &[u8]) -> bool {
+pub(crate) fn endpoint_matches(pattern: &[u8], path: &[u8]) -> bool {
     if pattern == b"**" {
         return true;
     }

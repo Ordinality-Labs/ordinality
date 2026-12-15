@@ -31,9 +31,10 @@
 //! authority admission. Recomputing maximal bases, object availability, policy
 //! authority and merge semantics is outside this pure byte codec.
 //!
-//! Paths use global bound W3: at most 4,096 bytes, nonempty `/`-separated
-//! segments of at most 255 bytes from `[A-Za-z0-9._-]`; `.` and `..` segments
-//! are refused. A merge conflict is repository-scoped, so an empty `CTX.repo`
+//! Paths use the approved W3 wire form: at most 4,096 bytes, nonempty
+//! `/`-separated segments of 1 through 255 ASCII letters, digits, `.`, `_` or
+//! `-`, excluding `.` and `..` segments. A merge conflict is repository-scoped,
+//! so an empty `CTX.repo`
 //! domain scope is `InvalidValue` at the first content position of `repo`.
 //! Where the table does not name a position for a missing or repeated semantic
 //! term, this module uses the `terms` count prefix for the wrong count and the
@@ -47,13 +48,12 @@ use crate::rec_codec::{
 
 /// The exact tag, including the terminal NUL (24 bytes).
 pub const TAG: &[u8] = b"pqvcs/merge-conflict/v1\0";
-/// Largest path in bytes (global bound W3).
-pub const MAX_PATH_BYTES: usize = 4_096;
+/// Largest path in bytes.
+pub const MAX_PATH_BYTES: usize = crate::path::MAX_PATH_BYTES;
 
 /// A merge-conflict never moves protected main.
 pub const MOVES_MAIN: bool = false;
 
-const MAX_PATH_SEGMENT_BYTES: usize = 255;
 /// Smallest encoded term: three `U` scalars and an empty `B` digest.
 const MIN_TERM_BYTES: usize = 28;
 
@@ -131,7 +131,7 @@ pub struct MergeConflict {
     pub source: TypedId,
     /// Sorted unique maximal base IDs. Maximality is recomputed outside this codec.
     pub bases: Vec<TypedId>,
-    /// One conflicted path in W3 form.
+    /// One conflicted path in the approved W3 wire form.
     pub path: Vec<u8>,
     /// Byte-sorted unique terms covering every base, main and source exactly once.
     pub terms: Vec<ConflictTerm>,
@@ -155,17 +155,8 @@ fn invalid(offset: usize) -> RecordError {
     RecordError::new(RecordErrorKind::InvalidValue, offset)
 }
 
-fn valid_path_segment(segment: &[u8]) -> bool {
-    (1..=MAX_PATH_SEGMENT_BYTES).contains(&segment.len())
-        && segment != b"."
-        && segment != b".."
-        && segment
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-}
-
 fn valid_path(path: &[u8]) -> bool {
-    path.split(|b| *b == b'/').all(valid_path_segment)
+    crate::path::valid_wire_path(path)
 }
 
 struct ReadTerm {
@@ -525,7 +516,7 @@ mod tests {
         assert_eq!(conflict.encode().unwrap(), mode0_digest.bytes());
         assert_eq!(conflict.terms[1].object_digest, vec![0x42; 48]);
 
-        // The maximum W3 path boundary is accepted.
+        // The maximum path boundary is accepted.
         let max_path = p.with("path", e::b(&max_w3_path()));
         let conflict = dec(&max_path).unwrap();
         assert_eq!(conflict.encode().unwrap(), max_path.bytes());
@@ -668,14 +659,18 @@ mod tests {
             fail(RecordErrorKind::Malformed, p.at("bases"))
         );
 
-        // W3 path grammar and length.
+        // Exact path structure and length.
         for path in [
             &b""[..],
             b"/absolute",
             b"double//slash",
             b"dot/./x",
             b"dotdot/../x",
-            b"bad name",
+            b"my file.txt",
+            b"line\nbreak",
+            b"control/\x01",
+            &[0xff][..],
+            b"bad name",
         ] {
             assert_eq!(
                 dec(&p.with("path", e::b(path))),
@@ -804,11 +799,19 @@ mod tests {
         let conflict = dec(&parts()).unwrap();
 
         let mut bad_path = conflict.clone();
-        bad_path.path = b"bad name".to_vec();
+        bad_path.path = b"bad name".to_vec();
         assert_eq!(
             bad_path.encode().unwrap_err().kind,
             RecordErrorKind::InvalidValue
         );
+        for path in [b"my file.txt".as_slice(), b"line\nbreak", &[0xff][..]] {
+            let mut bad = conflict.clone();
+            bad.path = path.to_vec();
+            assert_eq!(
+                bad.encode().unwrap_err().kind,
+                RecordErrorKind::InvalidValue
+            );
+        }
 
         let mut wrong_width = conflict.clone();
         wrong_width.main.digest.pop();

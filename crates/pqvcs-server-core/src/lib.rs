@@ -42,6 +42,7 @@ pub mod ci_coordinator;
 pub mod ci_retries;
 pub mod cold_trust;
 pub mod config;
+pub mod conflict_resolution;
 pub mod conformance_index;
 pub mod dag_bases;
 pub mod decoder_corpus;
@@ -88,6 +89,7 @@ pub mod merge_resolution;
 pub mod metadata_admission;
 pub mod monitor_state;
 pub mod native_role_paths;
+mod path;
 pub mod policy;
 pub mod policy_receipt;
 pub mod projected_carrier;
@@ -147,6 +149,14 @@ pub use certificate_lifecycle::{
 };
 pub use config::{
     AuthorityEra, ConfigInsertion, LogConfig, LogConfigBook, LogKind, Profile, ProfileSet,
+};
+pub use conflict_resolution::{
+    authorize_resolution, classify_conflict_list, remote_conflicts_from_merge, retain_conflict,
+    retain_conflicts, retain_merge_conflicts, AcceptanceWindow, AuthorizeResolutionInput,
+    AuthorizedResolution, ConflictResolutionError, ConflictResolutionErrorKind,
+    DelegationScopeFacts, HumanKeyFacts, HumanResolverFacts, RemoteConflictShape,
+    RemoteConflictSidecar, ResolutionPrestate, ResolverFacts, RetainedConflict,
+    ScopedAgentResolverFacts, SidecarReason,
 };
 pub use dag_bases::{
     compare_entry_ids, maximal_common_bases, DagBaseError, DagBaseErrorKind, DagLimits, DagLookup,
