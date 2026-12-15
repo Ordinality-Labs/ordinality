@@ -42,6 +42,7 @@ pub mod dag_bases;
 pub mod delegation_revocation;
 pub mod delegation_v2;
 pub mod e5_attachment;
+pub mod earliest_error;
 mod encoding;
 pub mod endorsement;
 pub mod envelope_v2;
@@ -130,6 +131,14 @@ pub use config::{
 pub use dag_bases::{
     compare_entry_ids, maximal_common_bases, DagBaseError, DagBaseErrorKind, DagLimits, DagLookup,
     DEFAULT_MAX_DAG_EDGE_TRAVERSALS, DEFAULT_MAX_DAG_NODES,
+};
+pub use earliest_error::{
+    scan_framed_prefix, CertifiedPrefix, CheckOutcome, DiagnosticBudget, DiagnosticCheck,
+    DiagnosticMode, DiagnosticOracle, DiagnosticStatus, DiagnosticUsage, EvidenceAnchor,
+    ExactError, ExactErrorKind, ExactPrefixVerifier, FailurePosition, FrameDiagnostics,
+    FramedPrefixInput, LocalCheck, LocalCheckKind, NoDiagnosticChecks, PinnedFrameBoundary,
+    PrefixFailure, PrefixReport, ScanEnd, VerifierFailure, MAX_NATIVE_FRAME_BODY_BYTES,
+    NATIVE_A_FIRST_FRAME_OFFSET,
 };
 pub use error::{
     BackendError, BackendErrorKind, ConflictKind, DomainError, ErrorClass, RefusalReason,
