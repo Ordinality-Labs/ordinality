@@ -11,7 +11,7 @@
 //! redemption or challenge consumption. Signer-role authorization and
 //! API-purpose admission remain separate verifier responsibilities.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
 
@@ -362,6 +362,7 @@ pub struct RequestAuth<S, H> {
     storage: S,
     hasher: H,
     challenges: BTreeMap<[u8; CTX_ID_LEN], ChallengeState>,
+    challenge_expiry: BTreeMap<u64, BTreeSet<[u8; CTX_ID_LEN]>>,
 }
 
 impl<S, H> RequestAuth<S, H> {
@@ -371,6 +372,7 @@ impl<S, H> RequestAuth<S, H> {
             storage,
             hasher,
             challenges: BTreeMap::new(),
+            challenge_expiry: BTreeMap::new(),
         }
     }
 
@@ -390,8 +392,23 @@ impl<S, H> RequestAuth<S, H> {
     }
 
     fn prune_expired(&mut self, now_ms: u64) {
-        self.challenges
-            .retain(|_, state| state.expires_ms() > now_ms);
+        let Some((oldest_expiry, _)) = self.challenge_expiry.first_key_value() else {
+            return;
+        };
+        if *oldest_expiry > now_ms {
+            return;
+        }
+        let live = if let Some(first_live) = now_ms.checked_add(1) {
+            self.challenge_expiry.split_off(&first_live)
+        } else {
+            BTreeMap::new()
+        };
+        let expired = std::mem::replace(&mut self.challenge_expiry, live);
+        for (_, tokens) in expired {
+            for token in tokens {
+                self.challenges.remove(&token);
+            }
+        }
     }
 
     /// Mints a fresh random one-use challenge for `binding`.
@@ -430,6 +447,10 @@ impl<S, H> RequestAuth<S, H> {
                 expires_ms,
             }),
         );
+        self.challenge_expiry
+            .entry(expires_ms)
+            .or_default()
+            .insert(token);
         Ok(IssuedChallenge { token, expires_ms })
     }
 }
@@ -469,12 +490,10 @@ where
             .challenges
             .get(&input.presented_token)
             .is_some_and(|state| state.expires_ms() <= input.now_ms);
+        self.prune_expired(input.now_ms);
         if presented_expired {
-            self.challenges.remove(&input.presented_token);
-            self.prune_expired(input.now_ms);
             return Err(RequestAuthError::ChallengeExpired);
         }
-        self.prune_expired(input.now_ms);
         let Some(state) = self.challenges.get(&input.presented_token).cloned() else {
             return Err(RequestAuthError::UnknownChallenge);
         };
@@ -482,7 +501,11 @@ where
             ChallengeState::Pending(pending) => &pending.binding,
             ChallengeState::Consumed(consumed) => &consumed.binding,
         };
-        validate_input_binding(binding, input)?;
+        if let ChallengeState::Consumed(_) = &state {
+            if binding.session != input.session {
+                return Err(RequestAuthError::BindingMismatch("session"));
+            }
+        }
 
         let pending = match state {
             ChallengeState::Pending(pending) => pending,
@@ -494,6 +517,7 @@ where
                 };
             }
         };
+        validate_input_binding(&pending.binding, input)?;
 
         let expect = Expect {
             ctx: pending.binding.ctx,
@@ -907,11 +931,27 @@ mod tests {
             .mint_challenge(binding(), 3_000, 1_000, &mut entropy)
             .expect("second challenge");
         assert_eq!(issuer.challenges.len(), 2);
+        assert_eq!(
+            issuer
+                .challenge_expiry
+                .values()
+                .map(BTreeSet::len)
+                .sum::<usize>(),
+            2
+        );
 
         issuer
             .mint_challenge(binding(), 4_000, 2_000, &mut entropy)
             .expect("minting sweeps expired challenges");
         assert_eq!(issuer.challenges.len(), 2);
+        assert_eq!(
+            issuer
+                .challenge_expiry
+                .values()
+                .map(BTreeSet::len)
+                .sum::<usize>(),
+            2
+        );
         assert!(issuer
             .challenges
             .values()

@@ -288,8 +288,17 @@ fn at04_fresh_challenge_succeeds_and_binds_canonical_request_properties() {
     );
     assert_counts_unchanged(exact_replay_before, shared.counts());
 
+    let mut wrong_session = input(&bound, token, 1_001);
+    wrong_session.session = session_binding(10);
+    assert_eq!(
+        authenticate(&mut issuer, &wrong_session, &wire),
+        Err(RequestAuthError::BindingMismatch("session"))
+    );
+
     let altered_replay = payload_with_body_digest(token, nonce, 2_000, &[7; 48]);
-    let altered_result = authenticate(&mut issuer, &input(&bound, token, 1_001), &altered_replay);
+    let mut altered_input = input(&bound, token, 1_001);
+    altered_input.body.digest = vec![7; 48];
+    let altered_result = authenticate(&mut issuer, &altered_input, &altered_replay);
     assert_eq!(
         altered_result,
         Err(RequestAuthError::ResentTokenPayloadMismatch)
@@ -514,7 +523,7 @@ fn at_c08_create_failure_leaves_no_partial_nonce_or_consumed_challenge() {
 }
 
 #[test]
-fn at04_expired_challenge_is_consumed_and_zero_rtt_never_uses_a_lookup() {
+fn at04_expired_challenge_is_swept_and_zero_rtt_never_uses_a_lookup() {
     let shared = SharedStorage::new();
     let mut issuer = auth(shared.clone());
     let mut entropy = SimEntropy::new(4_110);
