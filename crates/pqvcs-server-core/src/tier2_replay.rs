@@ -410,22 +410,15 @@ fn digest_bytes<H: MergeConflictHash + ?Sized>(
     }
 }
 
-fn resolution_algorithm(algorithm: HashAlgorithm) -> crate::merge_resolution::HashAlgorithm {
-    match algorithm {
-        HashAlgorithm::Sha384 => crate::merge_resolution::HashAlgorithm::Sha384,
-        HashAlgorithm::Sha512 => crate::merge_resolution::HashAlgorithm::Sha512,
-    }
-}
-
 fn record_id_equals_resolution_id(left: &RecordObjectId, right: &ResolutionObjectId) -> bool {
-    left.algorithm.name() == right.algorithm.name() && left.digest == right.digest
+    left.algorithm == right.algorithm && left.digest == right.digest
 }
 
 fn typed_id_equals_resolution_id(
     left: &crate::rec_codec::TypedId,
     right: &ResolutionObjectId,
 ) -> bool {
-    left.alg.name() == right.algorithm.name() && left.digest == right.digest
+    left.alg == right.algorithm && left.digest == right.digest
 }
 
 fn compare_resolution_ids(
@@ -531,13 +524,7 @@ fn check_resolution_ids<'a, H: MergeConflictHash + ?Sized>(
                 ReplayPosition::ResolutionEvidence,
             );
         }
-        recomputed.push((
-            ResolutionObjectId {
-                algorithm: resolution_algorithm(algorithm),
-                digest,
-            },
-            *item,
-        ));
+        recomputed.push((ResolutionObjectId { algorithm, digest }, *item));
     }
     recomputed.sort_by(|left, right| compare_resolution_ids(&left.0, &right.0));
     let content_position = record
@@ -709,36 +696,32 @@ fn apply_resolutions<L: ReplayLookup, H: MergeConflictHash + ?Sized>(
                 &conflict.path,
             ));
         };
-        let hash_alg = match algorithm {
-            HashAlgorithm::Sha384 => crate::rec_codec::HashAlg::Sha384,
-            HashAlgorithm::Sha512 => crate::rec_codec::HashAlg::Sha512,
-        };
         let conflict_record = crate::merge_conflict::MergeConflict {
             ctx: trusted.conflict_context.clone(),
             main: crate::rec_codec::TypedId {
-                alg: hash_alg,
+                alg: algorithm,
                 digest: main.to_vec(),
             },
             source: crate::rec_codec::TypedId {
-                alg: hash_alg,
+                alg: algorithm,
                 digest: source.to_vec(),
             },
             bases: bases
                 .iter()
                 .map(|id| crate::rec_codec::TypedId {
-                    alg: hash_alg,
+                    alg: algorithm,
                     digest: id.clone(),
                 })
                 .collect(),
             path: conflict.path.clone(),
             terms: conflict.terms.clone(),
             policy: crate::rec_codec::TypedId {
-                alg: hash_alg,
+                alg: algorithm,
                 digest: policy_id.to_vec(),
             },
         };
         let fingerprint = conflict_record
-            .fingerprint(hash_alg, native_hash)
+            .fingerprint(algorithm, native_hash)
             .map_err(|_| {
                 ReplayError::new(ReplayErrorKind::Internal, ReplayPosition::Resolution(index))
             })?;

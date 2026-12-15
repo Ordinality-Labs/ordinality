@@ -138,6 +138,22 @@ impl HashAlg {
             Self::Sha512 => 64,
         }
     }
+
+    /// Exact digest width in bytes.
+    pub const fn digest_len(self) -> usize {
+        self.width()
+    }
+
+    /// Parses the wire ASCII algorithm identifier.
+    pub fn from_name(name: &[u8]) -> Option<Self> {
+        if name == b"sha384" {
+            Some(Self::Sha384)
+        } else if name == b"sha512" {
+            Some(Self::Sha512)
+        } else {
+            None
+        }
+    }
 }
 
 /// A typed digest: `B(alg)||B(digest)`.
@@ -645,15 +661,25 @@ pub(crate) mod testenc {
             self.0.iter().flat_map(|(_, v)| v.clone()).collect()
         }
         pub fn at(&self, name: &str) -> usize {
-            self.0
-                .iter()
-                .take_while(|(n, _)| *n != name)
-                .map(|(_, v)| v.len())
-                .sum()
+            let mut at = 0;
+            for (part, bytes) in &self.0 {
+                if *part == name {
+                    return at;
+                }
+                at += bytes.len();
+            }
+            panic!("unknown test part {name}");
         }
         pub fn with(&self, name: &str, v: Vec<u8>) -> Parts {
             let mut p = self.clone();
-            p.0.iter_mut().find(|(n, _)| *n == name).unwrap().1 = v;
+            let mut found = false;
+            for (part, bytes) in &mut p.0 {
+                if *part == name {
+                    *bytes = v.clone();
+                    found = true;
+                }
+            }
+            assert!(found, "unknown test part {name}");
             p
         }
     }

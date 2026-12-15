@@ -270,31 +270,7 @@ impl ScanEvidence {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rec_codec::testenc as e;
-
-    /// A record laid out as named fields (local test helper; the shared
-    /// `rec_codec.rs` belongs to the W3 lane).
-    #[derive(Clone)]
-    struct Parts(Vec<(&'static str, Vec<u8>)>);
-
-    impl Parts {
-        fn bytes(&self) -> Vec<u8> {
-            self.0.iter().flat_map(|(_, v)| v.clone()).collect()
-        }
-        fn at(&self, name: &str) -> usize {
-            self.0
-                .iter()
-                .take_while(|(n, _)| *n != name)
-                .map(|(_, v)| v.len())
-                .sum()
-        }
-        fn with(&self, name: &str, v: Vec<u8>) -> Parts {
-            let mut p = self.clone();
-            p.0.iter_mut().find(|(n, _)| *n == name).unwrap().1 = v;
-            p
-        }
-    }
-
+    use crate::rec_codec::testenc::{self as e, Parts};
     use crate::rec_codec::MAX_RECORD_BYTES;
 
     // Feature: m4-server-core, Property AT-13/AT-C11: scanevidence/v1 positive and single-field negatives
