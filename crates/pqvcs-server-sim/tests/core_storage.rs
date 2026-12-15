@@ -3,9 +3,10 @@ mod common;
 use common::{digest, validated_config};
 use pqvcs_server_core::{
     AuthorityEra, BoundedEffects, BoundedStorageFs, Core, CoreEvent, CoreLimits, DomainError,
-    Effect, EffectOutcome, FenceToken, LandBegin, LogSigner, OperationId, PublishMode,
-    PublishReceipt, RefusalReason, Remaining, SignRequestId, StorageBounds, StorageFailure,
-    StorageFs, StoragePath,
+    Effect, EffectOutcome, FenceToken, HeadroomCharge, LandBegin, LogSigner, ObligationId,
+    ObligationInput, ObligationKind, OperationId, PublishMode, PublishReceipt, RefusalReason,
+    Remaining, SignRequestId, StorageBounds, StorageFailure, StorageFs, StoragePath, WorkCharge,
+    WorkLane, WorkReservation,
 };
 use pqvcs_server_sim::{SimLogSigner, SimStorageFs};
 
@@ -15,6 +16,28 @@ fn path(text: &str) -> StoragePath {
 
 fn limits() -> CoreLimits {
     CoreLimits::new(1024, 8, 40).expect("limits")
+}
+
+fn work_input(
+    operation: OperationId,
+    request_id: SignRequestId,
+    entry_len: usize,
+) -> ObligationInput {
+    ObligationInput {
+        id: ObligationId::from_array(request_id.to_array()),
+        domain: common::domain(150).to_array(),
+        account: [2; 16],
+        generation: operation.get(),
+        kind: ObligationKind::OrdinaryGroup,
+        direct: WorkCharge {
+            journal_frames: 1,
+            event_bytes: entry_len as u64,
+            referenced_bytes: 0,
+            proof_replay_bytes: 0,
+            history_bytes: entry_len as u64,
+        },
+        headroom: HeadroomCharge::ZERO,
+    }
 }
 
 fn configured_core() -> (Core, OperationId, SignRequestId) {
@@ -41,6 +64,7 @@ fn begin(core: &mut Core, operation: OperationId, request_id: SignRequestId) -> 
             entry_id: digest(151),
             envelope_hash: digest(152),
             entry_bytes: b"stored entry".to_vec(),
+            unpublished_work: Box::new(work_input(operation, request_id, b"stored entry".len())),
         }),
         &mut effects,
     )
@@ -151,9 +175,38 @@ fn core_positive_store_sign_publish_sync_land_workflow_completes() {
     let (mut core, operation, request_id) = configured_core();
     let effects = begin(&mut core, operation, request_id);
     assert_eq!(core.active_operation(), Some(operation));
-    assert_eq!(effects.len(), 2);
-
+    assert_eq!(effects.len(), 1);
+    let reserve = effects.as_slice().first().expect("reserve effect");
+    let Effect::ReserveUnpublishedWork { input, .. } = reserve else {
+        panic!("land must reserve before scheduling or storage");
+    };
+    let reservation = WorkReservation {
+        id: input.id,
+        kind: input.kind,
+        lane: WorkLane::Ordinary,
+        sequence: 2,
+        direct: input.direct,
+        headroom: input.headroom,
+    };
     let mut step_effects = BoundedEffects::new(8).expect("step effects");
+    core.step(
+        CoreEvent::EffectCompleted {
+            operation,
+            outcome: EffectOutcome::UnpublishedWorkReserved(reservation),
+        },
+        &mut step_effects,
+    )
+    .expect("durable reserve acknowledged");
+    assert!(matches!(
+        step_effects.as_slice().first(),
+        Some(Effect::Schedule { .. })
+    ));
+    assert!(matches!(
+        step_effects.as_slice().get(1),
+        Some(Effect::StorageCreate { .. })
+    ));
+
+    step_effects.take();
     core.step(
         CoreEvent::EffectCompleted {
             operation,
@@ -162,6 +215,18 @@ fn core_positive_store_sign_publish_sync_land_workflow_completes() {
         &mut step_effects,
     )
     .expect("storage created");
+    let gate_effect = step_effects.take().into_iter().next().expect("gate effect");
+    let Effect::CheckUnpublishedWork { id, .. } = gate_effect else {
+        panic!("storage completion must recheck active reservation before signing");
+    };
+    core.step(
+        CoreEvent::EffectCompleted {
+            operation,
+            outcome: EffectOutcome::UnpublishedWorkChecked(id),
+        },
+        &mut step_effects,
+    )
+    .expect("active reservation confirmed");
     let sign_effect = step_effects.take().into_iter().next().expect("sign effect");
     let Effect::SignLandReceipt { receipt, .. } = sign_effect else {
         panic!("expected land receipt signing effect");
@@ -216,6 +281,95 @@ fn core_positive_store_sign_publish_sync_land_workflow_completes() {
 }
 
 #[test]
+fn core_negative_reservation_or_signing_gate_failure_never_dispatches_work() {
+    use pqvcs_server_core::UnpublishedWorkError;
+
+    let (mut core, operation, request_id) = configured_core();
+    let effects = begin(&mut core, operation, request_id);
+    let Effect::ReserveUnpublishedWork { input, .. } = effects.as_slice().first().expect("reserve")
+    else {
+        panic!("reservation must be first");
+    };
+    let id = input.id;
+    let mut next = BoundedEffects::new(8).expect("effects");
+    assert_eq!(
+        core.step(
+            CoreEvent::EffectCompleted {
+                operation,
+                outcome: EffectOutcome::UnpublishedWorkFailed(UnpublishedWorkError::Storage(
+                    StorageFailure::NotFound
+                ))
+            },
+            &mut next
+        ),
+        Err(DomainError::Storage(StorageFailure::NotFound)),
+    );
+    assert!(
+        next.is_empty(),
+        "failed reservation emits no staging or scheduling"
+    );
+    assert_eq!(
+        core.step(
+            CoreEvent::EffectCompleted {
+                operation,
+                outcome: EffectOutcome::StorageCreated
+            },
+            &mut next
+        ),
+        Err(DomainError::refused(RefusalReason::UnknownOperation)),
+    );
+    assert!(next.is_empty(), "failed reservation cannot reach signing");
+
+    let (mut core, operation, request_id) = configured_core();
+    let mut effects = begin(&mut core, operation, request_id);
+    let Effect::ReserveUnpublishedWork { input, .. } =
+        effects.take().into_iter().next().expect("reserve")
+    else {
+        panic!("reserve")
+    };
+    let reservation = WorkReservation {
+        id: input.id,
+        kind: input.kind,
+        lane: WorkLane::Ordinary,
+        sequence: 0,
+        direct: input.direct,
+        headroom: input.headroom,
+    };
+    core.step(
+        CoreEvent::EffectCompleted {
+            operation,
+            outcome: EffectOutcome::UnpublishedWorkReserved(reservation),
+        },
+        &mut next,
+    )
+    .expect("reserved");
+    next.take();
+    core.step(
+        CoreEvent::EffectCompleted {
+            operation,
+            outcome: EffectOutcome::StorageCreated,
+        },
+        &mut next,
+    )
+    .expect("stored");
+    let gate = next.take().into_iter().next().expect("gate");
+    assert!(matches!(gate, Effect::CheckUnpublishedWork { id: gated, .. } if gated == id));
+    assert_eq!(
+        core.step(
+            CoreEvent::EffectCompleted {
+                operation,
+                outcome: EffectOutcome::UnpublishedWorkFailed(
+                    UnpublishedWorkError::TerminalObligation(id)
+                )
+            },
+            &mut next
+        ),
+        Err(DomainError::refused(RefusalReason::BoundExceeded)),
+    );
+    assert!(next.is_empty(), "failed gate emits no signing effect");
+}
+
+#[test]
 fn core_mutant_second_land_is_explicit_busy() {
     let (mut core, operation, request_id) = configured_core();
     let _effects = begin(&mut core, operation, request_id);
@@ -231,6 +385,11 @@ fn core_mutant_second_land_is_explicit_busy() {
                 entry_id: digest(153),
                 envelope_hash: digest(154),
                 entry_bytes: b"other".to_vec(),
+                unpublished_work: Box::new(work_input(
+                    OperationId::new(2).expect("operation"),
+                    SignRequestId::from_u64(151),
+                    b"other".len(),
+                )),
             }),
             &mut effects,
         ),
@@ -299,6 +458,11 @@ fn core_mutant_effect_batch_overflow_is_atomic_and_prevents_dispatch() {
                 entry_id: digest(155),
                 envelope_hash: digest(156),
                 entry_bytes: b"entry".to_vec(),
+                unpublished_work: Box::new(work_input(
+                    OperationId::new(9).expect("operation"),
+                    SignRequestId::from_u64(159),
+                    b"entry".len(),
+                )),
             }),
             &mut tiny,
         ),
@@ -323,6 +487,11 @@ fn core_mutant_unknown_or_wrong_log_binding_is_refused_before_effects() {
                 entry_id: digest(157),
                 envelope_hash: digest(158),
                 entry_bytes: b"entry".to_vec(),
+                unpublished_work: Box::new(work_input(
+                    OperationId::new(3).expect("operation"),
+                    SignRequestId::from_u64(160),
+                    b"entry".len(),
+                )),
             }),
             &mut effects,
         ),

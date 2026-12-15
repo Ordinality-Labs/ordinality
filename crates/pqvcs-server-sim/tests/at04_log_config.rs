@@ -3,9 +3,9 @@ mod common;
 use common::{config, digest, domain, genesis_pin, log_id, repo_log_id};
 use pqvcs_server_core::{
     AuthorityDomainId, AuthorityEra, BoundedEffects, ConfigInsertion, Core, CoreEvent, CoreLimits,
-    DomainError, Effect, ExternalLogPin, GenesisPin, LandBegin, LogConfig, LogConfigBook, LogId,
-    LogKind, OperationId, Profile, ProfileSet, RefusalReason, RepoLogId, ScheduledTaskKind,
-    SignRequestId, ValidatedLogConfig,
+    DomainError, Effect, ExternalLogPin, GenesisPin, HeadroomCharge, LandBegin, LogConfig,
+    LogConfigBook, LogId, LogKind, ObligationId, ObligationInput, ObligationKind, OperationId,
+    Profile, ProfileSet, RefusalReason, RepoLogId, SignRequestId, ValidatedLogConfig, WorkCharge,
 };
 
 fn variant_config(
@@ -91,22 +91,35 @@ fn at04_positive_core_uses_validated_repo_kind_era_binding_before_land() {
         entry_id: digest(31),
         envelope_hash: digest(32),
         entry_bytes: b"entry".to_vec(),
+        unpublished_work: Box::new(ObligationInput {
+            id: ObligationId::from_array(SignRequestId::from_u64(9).to_array()),
+            domain: domain(21).to_array(),
+            account: [2; 16],
+            generation: 1,
+            kind: ObligationKind::OrdinaryGroup,
+            direct: WorkCharge {
+                journal_frames: 1,
+                event_bytes: 5,
+                referenced_bytes: 0,
+                proof_replay_bytes: 0,
+                history_bytes: 5,
+            },
+            headroom: HeadroomCharge::ZERO,
+        }),
     };
     core.step(CoreEvent::BeginLand(begin), &mut effects)
         .expect("begin land");
     let emitted = effects.take();
-    assert_eq!(emitted.len(), 2);
+    assert_eq!(emitted.len(), 1);
     assert!(matches!(
         emitted.first(),
-        Some(Effect::Schedule {
-            delay_ms: 50,
-            kind: ScheduledTaskKind::OperationTimeout,
+        Some(Effect::ReserveUnpublishedWork {
+            input: ObligationInput {
+                kind: ObligationKind::OrdinaryGroup,
+                ..
+            },
             ..
         })
-    ));
-    assert!(matches!(
-        emitted.get(1),
-        Some(Effect::StorageCreate { bytes, .. }) if bytes == b"entry"
     ));
 }
 
