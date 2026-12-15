@@ -41,6 +41,7 @@ pub mod check_stmt;
 pub mod checkpoint_v2;
 pub mod ci_coordinator;
 pub mod ci_retries;
+pub mod closed_run_admission;
 pub mod cold_trust;
 pub mod config;
 pub mod conflict_resolution;
@@ -162,6 +163,13 @@ pub use certificate_lifecycle::{
     LifecycleSignatureVerifier, LifecycleTransitionResult, QConflict, RootPin, RootQLedger,
     SignatureVerificationRefusal, SignerDirectory, SignerRecord, StrictMlDsaVerifier,
     UsageExpectation, VerifiedUsage,
+};
+pub use closed_run_admission::{
+    ClosedRunAdmission, ClosedRunAdmissionError, ClosedRunAdmissionErrorKind,
+    ClosedRunAdmissionInput, ClosedRunAgentFacts, ClosedRunConsumptionKey,
+    ClosedRunConsumptionPlan, ClosedRunConsumptionRecord, ClosedRunKeyRole,
+    ClosedRunNonConsumption, ClosedRunTransition, RunAttemptDisposition, RunTerminalScope,
+    RUN_ALREADY_CONSUMED_HTTP_STATUS, RUN_ALREADY_CONSUMED_STATE_ERROR, SIGNED_BY_DEVICE_FOR_AGENT,
 };
 pub use config::{
     AuthorityEra, ConfigInsertion, ExternalLogPin, LogConfig, LogConfigBook, LogKind, Profile,
