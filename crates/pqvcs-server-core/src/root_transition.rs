@@ -185,7 +185,7 @@ pub trait AuthDigest {
     fn sha384(&self, bytes: &[u8]) -> [u8; 48];
 }
 
-fn root_package_bytes(package: &RootPackage) -> Result<Vec<u8>, WireError> {
+pub(crate) fn root_package_bytes(package: &RootPackage) -> Result<Vec<u8>, WireError> {
     let mut out = Vec::new();
     put_b(&mut out, &package.alg, "rootPackage.alg")?;
     put_b(&mut out, &package.index, "rootPackage.index")?;
@@ -193,7 +193,7 @@ fn root_package_bytes(package: &RootPackage) -> Result<Vec<u8>, WireError> {
     Ok(out)
 }
 
-fn package_list_bytes(old_package: &[u8], new_package: &[u8]) -> Vec<u8> {
+pub(crate) fn package_list_bytes(old_package: &[u8], new_package: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&2u32.to_be_bytes());
     out.extend_from_slice(old_package);

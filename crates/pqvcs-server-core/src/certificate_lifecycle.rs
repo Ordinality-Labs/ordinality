@@ -132,6 +132,20 @@ fn strict_root_key_id(algorithm: &[u8], public: &[u8]) -> Result<[u8; 48], Lifec
     Ok(sha384(&input))
 }
 
+/// Computes the canonical root Key_ID under its pinned profile.
+pub(crate) fn root_key_id_for_profile(
+    profile: Profile,
+    algorithm: &[u8],
+    public: &[u8],
+) -> Result<[u8; 48], LifecycleError> {
+    validate_root_material(profile, algorithm, public)?;
+    if profile == Profile::Strict {
+        strict_root_key_id(algorithm, public)
+    } else {
+        Ok(typed_key_ids(algorithm, public)?.0)
+    }
+}
+
 /// A certificate or lifecycle refusal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LifecycleError {
@@ -716,6 +730,8 @@ struct CertificateRecord {
     cert: LogKeyCertV2,
     cert_id: [u8; 48],
     component_key_ids: Vec<[u8; 48]>,
+    package_bytes: Vec<u8>,
+    q: Option<u32>,
     revoked_at: Option<u64>,
 }
 
@@ -859,6 +875,71 @@ impl CertificateLifecycle {
         &self.root
     }
 
+    /// Applies a verified authority root activation while preserving certificate,
+    /// partition and repository binding history in this lifecycle.
+    pub fn apply_root_activation(
+        &mut self,
+        activation: &crate::root_activation_replay::RootActivation,
+        position: u64,
+        ledger: &mut RootQLedger,
+    ) -> Result<(), LifecycleError> {
+        self.check_live()?;
+        self.check_position(position)?;
+        if activation.domain != self.domain {
+            return Err(LifecycleError::DomainMismatch);
+        }
+        if activation.journal != self.journal {
+            return Err(LifecycleError::JournalMismatch);
+        }
+        if activation.event_seq != position {
+            return Err(LifecycleError::EventOrder);
+        }
+        if activation.old_root != self.root.root_key_id {
+            return Err(LifecycleError::RootMismatch);
+        }
+        let next = RootPin::new(
+            self.domain,
+            self.root.profile,
+            activation.new_alg.clone(),
+            activation.new_key.clone(),
+        )?;
+        if next.root_key_id != activation.new_root {
+            return Err(LifecycleError::RootPinMismatch);
+        }
+        if self.root.profile == Profile::Strict {
+            let old_q = u32::from_be_bytes(
+                activation
+                    .old_root_package
+                    .index
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| LifecycleError::MalformedInput)?,
+            );
+            let new_q = u32::from_be_bytes(
+                activation
+                    .new_root_package
+                    .index
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| LifecycleError::MalformedInput)?,
+            );
+            let digest48: [u8; 48] = activation
+                .transition_digest
+                .as_slice()
+                .try_into()
+                .map_err(|_| LifecycleError::MalformedInput)?;
+            let old_package =
+                crate::root_transition::root_package_bytes(&activation.old_root_package)?;
+            let new_package =
+                crate::root_transition::root_package_bytes(&activation.new_root_package)?;
+            ledger.record_use(activation.old_root, old_q, digest48, &old_package)?;
+            ledger.record_use(activation.new_root, new_q, digest48, &new_package)?;
+        }
+        self.root = next;
+        self.note_position(position);
+        Ok(())
+    }
+
     fn check_live(&self) -> Result<(), LifecycleError> {
         if self.halted {
             Err(LifecycleError::LifecycleHalted)
@@ -990,6 +1071,17 @@ impl CertificateLifecycle {
         composite_verifier: Option<&dyn CompositeCertificateVerifier>,
     ) -> Result<CertificateAdmission, LifecycleError> {
         self.check_live()?;
+        let decoded = logkeycert_v2::decode_package(package_bytes, &self.enabled)?;
+        let decoded_id = sha384(&decoded.payload);
+        if let Some(existing) = self.certificates.get(&decoded_id) {
+            if existing.package_bytes == package_bytes {
+                return Ok(CertificateAdmission {
+                    certificate_id: existing.cert_id,
+                    epoch: existing.cert.epoch,
+                    q: existing.q,
+                });
+            }
+        }
         let pending = self.verify_package(package_bytes, composite_verifier)?;
         self.record_q_or_halt(&pending, ledger)?;
         if let Some(existing) = self.certificates.get(&pending.cert_id) {
@@ -1004,6 +1096,8 @@ impl CertificateLifecycle {
                     cert: pending.cert,
                     cert_id: pending.cert_id,
                     component_key_ids: pending.component_key_ids,
+                    package_bytes: package_bytes.to_vec(),
+                    q: pending.q,
                     revoked_at: None,
                 },
             );
@@ -1056,6 +1150,8 @@ impl CertificateLifecycle {
                 cert: pending.cert,
                 cert_id: pending.cert_id,
                 component_key_ids: pending.component_key_ids,
+                package_bytes: package_bytes.to_vec(),
+                q: pending.q,
                 revoked_at: None,
             },
         );
@@ -1186,6 +1282,8 @@ impl CertificateLifecycle {
                         cert: pending.cert.clone(),
                         cert_id: pending.cert_id,
                         component_key_ids: pending.component_key_ids.clone(),
+                        package_bytes: pending.package_bytes.clone(),
+                        q: pending.q,
                         revoked_at: None,
                     },
                 );
