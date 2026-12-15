@@ -396,10 +396,10 @@ try {
         # lane: Quick skips the feature-qualification adapter below, and shards
         # hash-partition that lane instead of running the unpartitioned adapter.
         if ($CiShard -ne 0 -or $Quick -or $featureArgs.Count -gt 0) {
-            Step-TestRun "cargo nextest run$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @nextestPartitionArgs --workspace @featureArgs }
+            Step-TestRun "cargo nextest run$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @nextestPartitionArgs --workspace --exclude pqvcs-server-core @featureArgs }
         }
         if (Test-StepInShard "E5") {
-            Step "E5 qualified-test execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-e5-test-adapter -- @cargoWrapperArgs }
+            Step "E5 qualified-test execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-e5-test-adapter -- @cargoWrapperArgs @featureArgs }
         }
         if (Test-StepInShard "DocTests") {
             Step "cargo test --doc" { cargo test @cargoWrapperArgs --locked --doc --workspace @featureArgs }

@@ -11,4 +11,4 @@ aws-lc-rs.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
-pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
+pqvcs-kernel = { path = "../pqvcs-kernel" }
