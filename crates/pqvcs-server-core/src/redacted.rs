@@ -201,6 +201,38 @@ pub struct CapsuleItem {
     pub variant: CapsuleVariant,
 }
 
+/// Capsule item view used by verifiers that only need to inspect raw bytes.
+#[derive(Debug)]
+pub(crate) struct CapsuleItemRef<'a> {
+    pub original: TypedId,
+    pub variant: CapsuleVariantRef<'a>,
+}
+
+#[derive(Debug)]
+pub(crate) enum CapsuleVariantRef<'a> {
+    CasBytes(&'a [u8]),
+    Marker(CapsuleVariant),
+}
+
+impl<'a> CapsuleItemRef<'a> {
+    pub(crate) fn decode(input: &'a [u8]) -> Result<Self, RecordError> {
+        let mut r = Reader::new(input);
+        let original = r.id()?;
+        let variant = r.u64_in(&[1, 2])?;
+        let content = r.b()?;
+        let variant = if variant == 1 {
+            if content.bytes.is_empty() {
+                return Err(err(RecordErrorKind::InvalidValue, content.prefix()));
+            }
+            CapsuleVariantRef::CasBytes(content.bytes)
+        } else {
+            CapsuleVariantRef::Marker(read_marker_content(content, &original)?)
+        };
+        r.finish()?;
+        Ok(Self { original, variant })
+    }
+}
+
 fn read_signed_package(span: Span<'_>) -> Result<(Span<'_>, Span<'_>, Span<'_>), RecordError> {
     let mut r = Reader::within(span);
     let marker = r.b()?;
@@ -262,19 +294,12 @@ fn read_marker_content(
 impl CapsuleItem {
     /// Decodes one capsule item; carrier bounds apply outside this item.
     pub fn decode(input: &[u8]) -> Result<Self, RecordError> {
-        let mut r = Reader::new(input);
-        let original = r.id()?;
-        let variant = r.u64_in(&[1, 2])?;
-        let content = r.b()?;
-        let variant = if variant == 1 {
-            if content.bytes.is_empty() {
-                return Err(err(RecordErrorKind::InvalidValue, content.prefix()));
-            }
-            CapsuleVariant::CasBytes(content.bytes.to_vec())
-        } else {
-            read_marker_content(content, &original)?
+        let decoded = CapsuleItemRef::decode(input)?;
+        let original = decoded.original;
+        let variant = match decoded.variant {
+            CapsuleVariantRef::CasBytes(bytes) => CapsuleVariant::CasBytes(bytes.to_vec()),
+            CapsuleVariantRef::Marker(marker) => marker,
         };
-        r.finish()?;
         Ok(Self { original, variant })
     }
 
