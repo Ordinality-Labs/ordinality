@@ -168,6 +168,16 @@ pub struct PublishReceipt {
 /// - `sync_dir` makes prior creates and publishes in that directory durable
 ///   before returning success.
 pub trait StorageFs {
+    /// Maximum buffer size accepted by one `read_at` call.
+    fn max_read_bytes(&self) -> usize {
+        usize::MAX
+    }
+
+    /// Maximum object size supported by this adapter.
+    fn max_object_bytes(&self) -> usize {
+        DEFAULT_MAX_OBJECT_BYTES
+    }
+
     /// Reads bytes at `offset` into `buf`, returning the count read.
     fn read_at(
         &mut self,
@@ -303,6 +313,14 @@ impl<T: SeamAdapter> SeamAdapter for BoundedStorageFs<T> {
 }
 
 impl<T: StorageFs> StorageFs for BoundedStorageFs<T> {
+    fn max_read_bytes(&self) -> usize {
+        self.bounds.max_read_bytes()
+    }
+
+    fn max_object_bytes(&self) -> usize {
+        self.bounds.max_object_bytes()
+    }
+
     fn read_at(
         &mut self,
         path: &StoragePath,

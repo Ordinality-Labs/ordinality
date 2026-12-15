@@ -502,6 +502,7 @@ dependencies = [
 name = "pqvcs-server-sim"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "getrandom",
  "pqvcs-server-core",
 ]

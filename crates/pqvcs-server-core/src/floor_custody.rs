@@ -60,6 +60,14 @@ impl<T: FloorStorageFs> FloorStorageFs for crate::storage::BoundedStorageFs<T> {
 }
 
 impl<T: StorageFs + ?Sized> StorageFs for &mut T {
+    fn max_read_bytes(&self) -> usize {
+        (**self).max_read_bytes()
+    }
+
+    fn max_object_bytes(&self) -> usize {
+        (**self).max_object_bytes()
+    }
+
     fn read_at(
         &mut self,
         path: &StoragePath,

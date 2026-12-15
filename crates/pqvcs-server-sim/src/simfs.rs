@@ -189,6 +189,7 @@ pub struct SimFs {
     durable: BTreeMap<StoragePath, SimFsFileState>,
     synced_dirs: BTreeSet<StoragePath>,
     faults: BTreeMap<SimStorageOperation, StorageFailure>,
+    faults_after: BTreeMap<SimStorageOperation, (u64, StorageFailure)>,
     counts: SimStorageCounts,
     operation_ordinal: u64,
     crash_mode: CrashMode,
@@ -256,9 +257,21 @@ impl SimFs {
         self.faults.insert(operation, failure);
     }
 
+    /// Fails the selected operation once after `successful_calls` matching calls.
+    pub fn inject_failure_after(
+        &mut self,
+        operation: SimStorageOperation,
+        successful_calls: u64,
+        failure: StorageFailure,
+    ) {
+        self.faults_after
+            .insert(operation, (successful_calls, failure));
+    }
+
     /// Clears one injected failure.
     pub fn clear_failure(&mut self, operation: SimStorageOperation) {
         self.faults.remove(&operation);
+        self.faults_after.remove(&operation);
     }
 
     /// Counts calls that crossed the simulator boundary after injected pre-faults.
@@ -470,6 +483,7 @@ impl SimFs {
             durable: self.durable.clone(),
             synced_dirs: self.synced_dirs.clone(),
             faults: self.faults.clone(),
+            faults_after: self.faults_after.clone(),
             counts: self.counts,
             operation_ordinal: self.operation_ordinal,
             crash_mode: self.crash_mode,
@@ -505,12 +519,19 @@ impl SimFs {
         self.capture_crash_if_planned(self.operation_ordinal, CrashPosition::After);
     }
 
-    fn fault(&self, operation: SimStorageOperation) -> Result<(), StorageFailure> {
+    fn fault(&mut self, operation: SimStorageOperation) -> Result<(), StorageFailure> {
         if let Some(failure) = self.faults.get(&operation) {
-            Err(*failure)
-        } else {
-            Ok(())
+            return Err(*failure);
         }
+        if let Some((remaining, failure)) = self.faults_after.get_mut(&operation) {
+            if *remaining == 0 {
+                let failure = *failure;
+                self.faults_after.remove(&operation);
+                return Err(failure);
+            }
+            *remaining = remaining.saturating_sub(1);
+        }
+        Ok(())
     }
 
     fn check_file_path(path: &StoragePath) -> Result<(), StorageFailure> {
