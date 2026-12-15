@@ -126,7 +126,7 @@ impl std::error::Error for RootActivationError {}
 mod tests;
 
 fn root_id_input(alg: &[u8], key: &[u8]) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(8 + alg.len() + key.len());
+    let mut bytes = Vec::new();
     bytes.extend_from_slice(&(alg.len() as u32).to_be_bytes());
     bytes.extend_from_slice(alg);
     bytes.extend_from_slice(&(key.len() as u32).to_be_bytes());
