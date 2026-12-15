@@ -50,6 +50,7 @@ pub mod decoder_corpus;
 pub mod delegation_revocation;
 pub mod delegation_v2;
 pub mod detector_engine;
+pub mod detector_promotion;
 pub mod detector_provider_adapter;
 pub mod differential_harness;
 pub mod e5_attachment;
