@@ -508,9 +508,7 @@ fn bridge_crash_loses_nothing_on_either_side() {
     let next = AtomicUsize::new(0);
     let failed = AtomicBool::new(false);
     let failures = Mutex::new(Vec::new());
-    let workers = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .min(4);
+    let workers = crate::common::workers().min(cases() as usize).max(1);
 
     std::thread::scope(|scope| {
         for _ in 0..workers {

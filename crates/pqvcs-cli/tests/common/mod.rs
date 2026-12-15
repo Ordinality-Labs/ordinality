@@ -177,15 +177,22 @@ pub fn cases(default: u32) -> u32 {
         .map_or(default, |count| count.min(default))
 }
 
-/// Threads [`run_parallel`] uses: `ORD_TEST_WORKERS` when set, else the
-/// machine's parallelism capped at 8. A case spends most of its time waiting
-/// on `ord` and `git` child processes, so this many rarely starve each other.
+/// Threads [`run_parallel`] and property test worker pools use:
+/// `ORD_TEST_WORKERS` when set, else at most 2 under `cargo-nextest` (matching
+/// `threads-required = 2` in `.config/nextest.toml` so sharded tests do not
+/// oversubscribe host cores), else the machine's parallelism capped at 8.
 pub fn workers() -> usize {
-    std::env::var("ORD_TEST_WORKERS")
+    if let Some(override_count) = std::env::var("ORD_TEST_WORKERS")
         .ok()
         .and_then(|text| text.trim().parse::<usize>().ok())
         .filter(|&count| count > 0)
-        .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get().min(8)))
+    {
+        return override_count;
+    }
+    if std::env::var_os("NEXTEST").is_some_and(|value| !value.is_empty()) {
+        return std::thread::available_parallelism().map_or(2, |n| n.get().min(2));
+    }
+    std::thread::available_parallelism().map_or(4, |n| n.get().min(8))
 }
 
 /// The text of a caught panic.

@@ -31,7 +31,6 @@ use crate::common::Sor;
 use crate::git_common::{init_git, isolate_git};
 
 const CASES: u32 = 100;
-const WORKERS: usize = 12;
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 const FILES_PER_CASE: usize = 4;
 
@@ -920,8 +919,9 @@ fn failure_is_set(failure: &Mutex<Option<String>>) -> bool {
 fn run_seeds_parallel(seeds: &[u64], key_dir: &Path, template: &Path) -> Result<(), TestCaseError> {
     let next = AtomicUsize::new(0);
     let failure = Mutex::new(None::<String>);
+    let worker_count = crate::common::workers().min(seeds.len());
     thread::scope(|scope| {
-        for _ in 0..WORKERS.min(seeds.len()) {
+        for _ in 0..worker_count {
             scope.spawn(|| loop {
                 if failure_is_set(&failure) {
                     break;

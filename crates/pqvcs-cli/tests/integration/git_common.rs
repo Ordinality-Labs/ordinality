@@ -1,8 +1,9 @@
 //! Isolated scratch Git repositories for bridge integration tests.
 
 use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 /// Serializes integration tests that spawn Git, as the lane requires. The
 /// isolation is command-scoped (`isolate_git` never touches the process
@@ -51,9 +52,28 @@ pub(super) fn isolate_git(command: &mut Command, sor: &Sor) {
     }
 }
 
+static RESOLVED_GIT: OnceLock<PathBuf> = OnceLock::new();
+static GIT_VERSION_VERIFIED: OnceLock<()> = OnceLock::new();
+
+/// Resolves the system Git executable on `PATH` once per test binary, reusing
+/// `pqvcs_cli::git::binary::find_on_path` so Windows unwraps `Git\cmd\git.exe`.
+fn git_executable() -> &'static Path {
+    RESOLVED_GIT
+        .get_or_init(|| {
+            let path =
+                pqvcs_cli::git::binary::find_on_path().expect("Git executable not found on PATH");
+            if path.is_absolute() {
+                path
+            } else {
+                std::path::absolute(&path).unwrap_or(path)
+            }
+        })
+        .as_path()
+}
+
 /// Runs Git in the scratch work tree with isolated config and a fixed identity.
 pub(super) fn git(sor: &Sor, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Output {
-    let mut command = Command::new("git");
+    let mut command = Command::new(git_executable());
     command.current_dir(sor.work()).args(args);
     isolate_git(&mut command, sor);
     command.output().expect("run Git in the scratch repository")
@@ -61,16 +81,18 @@ pub(super) fn git(sor: &Sor, args: impl IntoIterator<Item = impl AsRef<OsStr>>) 
 
 /// Initializes the scratch Git repository and sets its local core.autocrlf.
 pub(super) fn init_git(sor: &Sor, autocrlf: &str) {
-    let version = git(sor, ["version"]);
-    assert!(version.status.success(), "{version:?}");
-    let text = String::from_utf8_lossy(&version.stdout);
-    let mut parts = text
-        .strip_prefix("git version ")
-        .expect("Git version prefix")
-        .split('.');
-    let major: u32 = parts.next().expect("Git major version").parse().unwrap();
-    let minor: u32 = parts.next().expect("Git minor version").parse().unwrap();
-    assert!((major, minor) >= (2, 34), "Git 2.34 required: {text}");
+    GIT_VERSION_VERIFIED.get_or_init(|| {
+        let version = git(sor, ["version"]);
+        assert!(version.status.success(), "{version:?}");
+        let text = String::from_utf8_lossy(&version.stdout);
+        let mut parts = text
+            .strip_prefix("git version ")
+            .expect("Git version prefix")
+            .split('.');
+        let major: u32 = parts.next().expect("Git major version").parse().unwrap();
+        let minor: u32 = parts.next().expect("Git minor version").parse().unwrap();
+        assert!((major, minor) >= (2, 34), "Git 2.34 required: {text}");
+    });
 
     for args in [
         &["init", "--quiet", "--template="][..],

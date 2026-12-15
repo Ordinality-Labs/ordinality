@@ -31,7 +31,6 @@ use crate::common::Sor;
 use crate::git_common::{git, init_git, isolate_git};
 use crate::reference::undo_model::{FileState, OpKind, UndoModel};
 
-const WORKERS: u64 = 4;
 const A: &str = "a.txt";
 const B: &str = "dir/b.txt";
 const PATHS: [&str; 2] = [A, B];
@@ -750,9 +749,10 @@ fn undo_reaches_across_the_bridge_shard(shard: u64) {
     if start >= end {
         return;
     }
+    let worker_count = crate::common::workers().min((end - start) as usize) as u64;
     thread::scope(|scope| {
         let mut workers = Vec::new();
-        for worker in 0..WORKERS {
+        for worker in 0..worker_count {
             let template = &template;
             let import_undo_cases = &import_undo_cases;
             workers.push(scope.spawn(move || {
@@ -761,7 +761,7 @@ fn undo_reaches_across_the_bridge_shard(shard: u64) {
                     if run_case(seed, template) {
                         import_undo_cases.fetch_add(1, Ordering::Relaxed);
                     }
-                    seed += WORKERS;
+                    seed += worker_count;
                 }
             }));
         }
