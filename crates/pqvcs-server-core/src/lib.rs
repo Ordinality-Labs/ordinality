@@ -75,6 +75,7 @@ pub mod land_receipt;
 pub mod legacy_fence;
 pub mod legal_hold;
 pub mod lineage_stop;
+pub mod local_agent_environment;
 pub mod locator;
 pub mod logkeycert_v2;
 pub mod machine;
@@ -188,6 +189,13 @@ pub use legacy_fence::{
     ARTIFACTSIG_V1_TAG, CHECKPOINT_V1_TAG, DELEGATION_V1_TAG, ENVELOPE_V1_TAG, IDENTITY_V1_TAG,
     LEGACY_MAX_DELEGATION_MS, LOCAL_OP_V1_TAG, LOCAL_WORKLOAD_PREFIX, LOGKEYCERT_V1_TAG,
     ROOTDIGEST_V1_TAG, STORED_ENTRY_V1_TAG,
+};
+pub use local_agent_environment::{
+    construct_agent_environment, AgentEnvironment, AgentRunMaterial, EnvironmentAssurance,
+    EnvironmentError, EnvironmentErrorKind, EnvironmentVariable, LaunchEssentials, LaunchMode,
+    LaunchRequest, PassThroughRequest, Platform, AGENT_KEY_PREFIX, AGENT_KEY_VAR, AGENT_RUN_VAR,
+    MAX_AGENT_KEY_BYTES, MAX_ENV_PATH_BYTES, MAX_EXECUTABLE_DIRS, MAX_LOCALE_BYTES,
+    MAX_PASS_THROUGH_REQUESTS,
 };
 pub use machine::{BoundedEffects, Core, CoreEvent, CoreLimits, Effect, EffectOutcome, LandBegin};
 pub use manifest_subject_replay::{
