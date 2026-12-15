@@ -62,6 +62,7 @@ pub mod e5_test_inventory;
 pub mod earliest_error;
 mod encoding;
 pub mod endorsement;
+pub mod enrollment_notices;
 pub mod enrollment_pins;
 pub mod envelope_v2;
 pub mod epoch_zero_policy;
@@ -232,6 +233,13 @@ pub use earliest_error::{
     FramedPrefixInput, LocalCheck, LocalCheckKind, NoDiagnosticChecks, PinnedFrameBoundary,
     PrefixFailure, PrefixReport, ScanEnd, VerifierFailure, MAX_NATIVE_FRAME_BODY_BYTES,
     NATIVE_A_FIRST_FRAME_OFFSET,
+};
+pub use enrollment_notices::{
+    build_enrollment_notice, evaluate_enrollment_wait, verify_enrollment_notice,
+    EnrollmentControlEvent, EnrollmentControlKind, EnrollmentEvent, EnrollmentNoticeChallenge,
+    EnrollmentNoticeError, EnrollmentNoticeInput, EnrollmentNoticePins, EnrollmentNoticeScope,
+    EnrollmentNoticeSubmission, EnrollmentWaitInput, EnrollmentWaitReport, EnrollmentWaitStatus,
+    NoticeDecision, VerifiedEnrollmentNotice, VerifiedNoticeSignature,
 };
 pub use enrollment_pins::{
     enrollment_pop_input, evaluate_first_land, publish_pins, EnrollmentKeyFacts,
