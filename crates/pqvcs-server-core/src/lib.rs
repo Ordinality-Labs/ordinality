@@ -39,6 +39,7 @@ pub mod check_stmt;
 pub mod checkpoint_v2;
 pub mod ci_coordinator;
 pub mod ci_retries;
+pub mod cold_trust;
 pub mod config;
 pub mod conformance_index;
 pub mod dag_bases;
