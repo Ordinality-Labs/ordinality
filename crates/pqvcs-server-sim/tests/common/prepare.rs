@@ -10,8 +10,8 @@ use pqvcs_server_core::rec_codec::{HashAlg, TypedId};
 use pqvcs_server_core::{
     ByteLimits, CasNonce, Digest48, FenceToken, GroupCharge, HeadPosition, HeadroomCharge, IfMatch,
     ObligationId, ObligationInput, ObligationKind, PrepareInput, PreparePrestate, ProofIoCharge,
-    QuotaLedger, QuotaLimits, QuotaScope, Reservation, ReservationId, RetainedBytes,
-    StorageObjectMetadata, StoragePath, WorkCharge, WorkLane, WorkReservation,
+    QuotaGenerations, QuotaLedger, QuotaLimits, QuotaScope, Reservation, ReservationId,
+    RetainedBytes, StorageObjectMetadata, StoragePath, WorkCharge, WorkLane, WorkReservation,
 };
 use pqvcs_server_sim::SimFs;
 
@@ -186,6 +186,10 @@ pub fn fixture() -> PrepareFixture {
             },
             deny_generation: 6,
             policy_generation: 7,
+            quota_generations: QuotaGenerations {
+                account: 1,
+                tenant: 1,
+            },
         },
         usage_input,
         usage_reservation,

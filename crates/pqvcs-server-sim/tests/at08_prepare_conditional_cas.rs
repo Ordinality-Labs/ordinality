@@ -77,6 +77,8 @@ fn positive_prepare_stores_immutable_candidate_and_complete_conditional_inputs()
         fixture.quota_reservation.id()
     );
     assert_eq!(conditional.quota().generation, 71);
+    assert_eq!(conditional.quota().generations.account, 1);
+    assert_eq!(conditional.quota().generations.tenant, 1);
     assert_eq!(conditional.usage().obligation, fixture.usage_input.id);
     assert_eq!(conditional.usage().generation, 72);
     assert_eq!(conditional.usage().sequence, 7);
@@ -247,6 +249,8 @@ fn install_revalidation_names_mutated_head_hwm_deny_or_policy_dimension() {
         (1, PreconditionDimension::Hwm),
         (2, PreconditionDimension::DenyGeneration),
         (3, PreconditionDimension::PolicyGeneration),
+        (4, PreconditionDimension::AccountQuotaGeneration),
+        (5, PreconditionDimension::TenantQuotaGeneration),
     ];
     for (case, dimension) in cases {
         let mut current = fixture.prestate.clone();
@@ -255,6 +259,8 @@ fn install_revalidation_names_mutated_head_hwm_deny_or_policy_dimension() {
             1 => current.hwm = tuple(5, 1_024, 0x42),
             2 => current.deny_generation = 7,
             3 => current.policy_generation = 8,
+            4 => current.quota_generations.account = 2,
+            5 => current.quota_generations.tenant = 2,
             _ => unreachable!(),
         }
         assert_eq!(

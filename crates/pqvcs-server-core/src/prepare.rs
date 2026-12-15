@@ -28,7 +28,7 @@ use std::fmt;
 use crate::cas::{CasError, CasNonce, CasReference, CasStore, ObjectHasher};
 use crate::envelope_v2::NativeHash;
 use crate::group_boundary::{Hwm, StorageRole, Tuple};
-use crate::quota::{QuotaScope, Reservation, ReservationId};
+use crate::quota::{QuotaGenerations, QuotaScope, Reservation, ReservationId};
 use crate::stop_priority::OrdinaryInstallFence;
 use crate::storage::{PublishMode, StorageFs, StorageObjectMetadata};
 use crate::unpublished_work::{ObligationId, ObligationInput, ObligationKind, WorkReservation};
@@ -179,6 +179,8 @@ pub struct PreparePrestate {
     pub deny_generation: u64,
     /// Current signed-policy generation.
     pub policy_generation: u64,
+    /// Current distinct account/tenant budget generations under the same serialization point.
+    pub quota_generations: QuotaGenerations,
 }
 
 /// Exact prepare input. Every fact is server-derived at the same logical
@@ -224,6 +226,10 @@ pub enum PreconditionDimension {
     PolicyGeneration,
     /// Joint ordinary HWM/deny fence.
     Hwm,
+    /// Delegating-account quota generation.
+    AccountQuotaGeneration,
+    /// Tenant/organization quota generation.
+    TenantQuotaGeneration,
 }
 
 impl PreconditionDimension {
@@ -235,6 +241,8 @@ impl PreconditionDimension {
             Self::DenyGeneration => "denyGeneration",
             Self::PolicyGeneration => "policyGeneration",
             Self::Hwm => "hwm",
+            Self::AccountQuotaGeneration => "accountQuotaGeneration",
+            Self::TenantQuotaGeneration => "tenantQuotaGeneration",
         }
     }
 }
@@ -312,6 +320,8 @@ pub struct QuotaCondition {
     pub reservation: ReservationId,
     /// Generation supplied when that reservation was fenced.
     pub generation: u64,
+    /// Distinct account/tenant budget generations captured for final CAS recheck.
+    pub generations: QuotaGenerations,
 }
 
 /// Exact unpublished-work usage condition carried into fenced install.
@@ -428,6 +438,16 @@ impl ConditionalCasInputs {
                 PreconditionDimension::PolicyGeneration,
             ));
         }
+        if current.quota_generations.account != self.quota.generations.account {
+            return Err(PrepareError::PreconditionFailed(
+                PreconditionDimension::AccountQuotaGeneration,
+            ));
+        }
+        if current.quota_generations.tenant != self.quota.generations.tenant {
+            return Err(PrepareError::PreconditionFailed(
+                PreconditionDimension::TenantQuotaGeneration,
+            ));
+        }
         Ok(())
     }
 }
@@ -522,6 +542,7 @@ impl<S: StorageFs, H: ObjectHasher> PrepareScheduler<S, H> {
             quota: QuotaCondition {
                 reservation: input.quota_reservation.id(),
                 generation: input.quota_reservation.generation(),
+                generations: input.prestate.quota_generations,
             },
             usage: UsageCondition {
                 obligation: input.usage_input.id,
@@ -598,6 +619,9 @@ fn validate_quota_evidence(input: &PrepareInput) -> Result<(), PrepareError> {
     if reservation.scope() != &input.scope {
         return Err(PrepareError::QuotaEvidenceMismatch("scope"));
     }
+    if reservation.generations() != input.prestate.quota_generations {
+        return Err(PrepareError::QuotaEvidenceMismatch("generations"));
+    }
     Ok(())
 }
 
@@ -666,6 +690,10 @@ mod tests {
             quota: QuotaCondition {
                 reservation: ReservationId::from_u64(9),
                 generation: 8,
+                generations: QuotaGenerations {
+                    account: 3,
+                    tenant: 4,
+                },
             },
             usage: UsageCondition {
                 obligation: ObligationId::from_u64(10),
@@ -706,6 +734,10 @@ mod tests {
             quota: QuotaCondition {
                 reservation: ReservationId::from_u64(1),
                 generation: 7,
+                generations: QuotaGenerations {
+                    account: 5,
+                    tenant: 6,
+                },
             },
             usage: UsageCondition {
                 obligation: ObligationId::from_u64(2),
@@ -720,6 +752,10 @@ mod tests {
             head_metadata: conditional.head_object(),
             deny_generation: 3,
             policy_generation: 4,
+            quota_generations: QuotaGenerations {
+                account: 5,
+                tenant: 6,
+            },
         };
         assert_eq!(conditional.validate_install_prestate(&current), Ok(()));
         current.deny_generation = 4;
