@@ -106,6 +106,7 @@ pub mod scan_input;
 pub mod scheduler;
 pub mod seams;
 pub mod sign;
+pub mod signed_rule_loader;
 pub mod signer_roster;
 pub mod storage;
 pub mod strict_cert_fixtures;
