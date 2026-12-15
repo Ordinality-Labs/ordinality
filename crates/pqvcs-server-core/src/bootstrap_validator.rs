@@ -88,6 +88,8 @@ pub enum BootstrapError {
     Binding(BindingError),
     /// The binding's owner differs from the pinned initial owner.
     OwnerMismatch,
+    /// The unique first binding must use the genesis policy epoch.
+    PolicyEpochMismatch,
     /// The first binding lacks a distinct genesis-roster threshold.
     MissingThreshold,
 }
@@ -196,6 +198,9 @@ pub fn validate<H: ObjectHasher, V: BootstrapSignatureVerifier>(
     if binding.expect.repo_already_bound || binding.expect.target_log_already_bound {
         return Err(BootstrapError::NotFirstBinding);
     }
+    if binding.expect.ctx.policy_epoch != 0 {
+        return Err(BootstrapError::PolicyEpochMismatch);
+    }
     let genesis = GenesisContainer::decode(container_bytes, enabled, hasher)
         .map_err(BootstrapError::Genesis)?;
     pin.check(&genesis, hasher).map_err(BootstrapError::Pin)?;
@@ -237,12 +242,19 @@ pub fn validate<H: ObjectHasher, V: BootstrapSignatureVerifier>(
     let mut authorized_voters = std::collections::BTreeSet::new();
     let mut owner_authorized = false;
     for package in binding.authorizations {
-        let allowed_role = match package.role {
+        let voter_role = match package.role {
             3 => g.recovery.mode == 2,
+            5 => g.recovery.mode == 1,
+            _ => false,
+        };
+        let allowed_role = match package.role {
+            3 | 5 => voter_role,
             4 => !owner_authorized && package.signer == g.proposer_key,
             _ => false,
         };
-        if !allowed_role || (package.role == 3 && !authorized_voters.insert(package.signer)) {
+        if !allowed_role
+            || (matches!(package.role, 3 | 5) && !authorized_voters.insert(package.signer))
+        {
             return Err(BootstrapError::MissingThreshold);
         }
         verify_role_package(package, &genesis, binding.bytes, verifier)?;
@@ -494,6 +506,31 @@ mod tests {
             )
             .unwrap_err(),
             BootstrapError::NotFirstBinding
+        );
+    }
+
+    #[test]
+    fn first_binding_must_use_epoch_zero() {
+        let (container, pin, binding, mut expect, authorizations) = valid_input();
+        let mut first_binding = RepoBinding::decode(&binding, &expect).expect("binding decode");
+        expect.ctx.policy_epoch = 1;
+        first_binding.ctx.policy_epoch = 1;
+        let binding = first_binding.encode().expect("binding encode");
+        assert_eq!(
+            validate(
+                &container,
+                &pin,
+                FirstBinding {
+                    bytes: &binding,
+                    expect: &expect,
+                    authorizations: &authorizations,
+                },
+                &ProfileSet::all(),
+                &hasher,
+                &AcceptSignatures::default(),
+            )
+            .unwrap_err(),
+            BootstrapError::PolicyEpochMismatch
         );
     }
 }
