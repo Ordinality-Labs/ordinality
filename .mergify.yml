@@ -1,6 +1,6 @@
 # Merge queue for a user-owned repo, where GitHub's own merge queue is unavailable.
 # Add the `queue` label (or comment `@mergifyio queue`) to queue a PR. Mergify tests it
-# on top of main plus everything ahead of it, then merges it when both checks pass.
+# on top of main plus everything ahead of it, then merges it when all required checks pass.
 queue_rules:
   - name: default
     queue_conditions:
@@ -8,7 +8,15 @@ queue_rules:
       - label=queue
       - check-success=check (linux)
       - check-success=check (windows)
+      - check-success=Gitleaks secret scan
+      - "check-success=Privacy & hygiene guard"
+      - check-success=CodeQL (actions)
+      - check-success=CodeQL (rust)
     merge_conditions:
       - check-success=check (linux)
       - check-success=check (windows)
+      - check-success=Gitleaks secret scan
+      - "check-success=Privacy & hygiene guard"
+      - check-success=CodeQL (actions)
+      - check-success=CodeQL (rust)
     merge_method: merge
