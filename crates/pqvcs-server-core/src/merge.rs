@@ -35,9 +35,9 @@ pub const MERGE_ENGINE_ID: &[u8] = b"pqvcs-exact-merge";
 /// The only merge engine version implemented by this module.
 pub const MERGE_ENGINE_VERSION: u32 = 1;
 /// Largest raw repository-relative path accepted by the merge input model.
-pub const MAX_MERGE_PATH_BYTES: usize = 4_096;
+pub const MAX_MERGE_PATH_BYTES: usize = crate::path::MAX_PATH_BYTES;
 /// Largest raw path segment accepted by the merge input model.
-pub const MAX_MERGE_PATH_SEGMENT_BYTES: usize = 255;
+pub const MAX_MERGE_PATH_SEGMENT_BYTES: usize = crate::path::MAX_PATH_SEGMENT_BYTES;
 /// Largest raw object digest carried as merge evidence.
 pub const MAX_OBJECT_DIGEST_BYTES: usize = 64;
 
@@ -653,20 +653,11 @@ pub fn merge_base_set(input: MergeInput<'_>) -> Result<MergeOutcome, MergeError>
 }
 
 fn validate_path(path: &[u8]) -> Result<(), MergeError> {
-    if path.is_empty() || path.len() > MAX_MERGE_PATH_BYTES {
-        return Err(MergeError::with_path(MergeErrorKind::InvalidPath, path));
+    if crate::path::valid_exact_path(path) {
+        Ok(())
+    } else {
+        Err(MergeError::with_path(MergeErrorKind::InvalidPath, path))
     }
-    for segment in path.split(|byte| *byte == b'/') {
-        if segment.is_empty()
-            || segment.len() > MAX_MERGE_PATH_SEGMENT_BYTES
-            || segment == b"."
-            || segment == b".."
-            || segment.contains(&0)
-        {
-            return Err(MergeError::with_path(MergeErrorKind::InvalidPath, path));
-        }
-    }
-    Ok(())
 }
 
 fn validate_entry(entry: &TreeEntry, path: Option<&[u8]>) -> Result<(), MergeError> {

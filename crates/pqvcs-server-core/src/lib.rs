@@ -41,8 +41,8 @@ pub mod ci_coordinator;
 pub mod ci_retries;
 pub mod cold_trust;
 pub mod config;
-pub mod conformance_index;
 pub mod conflict_resolution;
+pub mod conformance_index;
 pub mod dag_bases;
 pub mod delegation_revocation;
 pub mod delegation_v2;
@@ -85,6 +85,7 @@ pub mod merge_resolution;
 pub mod metadata_admission;
 pub mod monitor_state;
 pub mod native_role_paths;
+mod path;
 pub mod policy;
 pub mod policy_receipt;
 pub mod projected_carrier;
@@ -148,10 +149,10 @@ pub use config::{
 pub use conflict_resolution::{
     authorize_resolution, project_conflict_list, remote_conflicts_from_merge, retain_conflict,
     retain_conflicts, retain_merge_conflicts, AcceptanceWindow, AuthorizeResolutionInput,
-    AuthorizedResolution, ConflictPresentation, ConflictResolutionError,
-    ConflictResolutionErrorKind, M2ConflictProjection, M2ConflictSide, M2EntryKind, M2ObjectId,
-    ProjectionLossReason, RemoteConflictShape, RemoteConflictSidecar, ResolutionPrestate,
-    ResolverFacts, RetainedConflict,
+    AuthorizedResolution, ConflictResolutionError, ConflictResolutionErrorKind,
+    DelegationScopeFacts, HumanKeyFacts, HumanResolverFacts, ProjectionLossReason,
+    RemoteConflictShape, RemoteConflictSidecar, ResolutionPrestate, ResolverFacts,
+    RetainedConflict, ScopedAgentResolverFacts,
 };
 pub use dag_bases::{
     compare_entry_ids, maximal_common_bases, DagBaseError, DagBaseErrorKind, DagLimits, DagLookup,

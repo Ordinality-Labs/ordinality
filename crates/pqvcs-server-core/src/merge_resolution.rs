@@ -19,9 +19,10 @@
 //! 3 symlink, 4 gitlink and 5 directory. Because mode 0 names the absence of a
 //! chosen object, its digest is empty; every other mode has a nonempty digest.
 //! The digest width is not a separate wire degree of freedom: it is pinned by
-//! the verifier's recomputation of the chosen object. `path` follows bound W3:
-//! at most 4,096 bytes, with nonempty `/`-separated segments of at most 255
-//! bytes from `[A-Za-z0-9._-]`; `.` and `..` segments are refused.
+//! the verifier's recomputation of the chosen object. `path` uses the merge
+//! engine's exact byte form: at most 4,096 bytes, with nonempty `/`-separated
+//! segments of at most 255 bytes. `.` and `..` segments and embedded NUL bytes
+//! are refused; all other bytes are carried exactly and never normalized.
 //!
 //! The pure codec does not recompute merges, load trees, resolve policy or
 //! verify signatures. [`Expect`] therefore pins the complete context, the prior
@@ -58,12 +59,11 @@ pub const KEY_ID_LEN: usize = 48;
 pub const SHA384_DIGEST_LEN: usize = 48;
 /// Digest width for SHA-512 object IDs.
 pub const SHA512_DIGEST_LEN: usize = 64;
-/// Largest path in bytes (table bound W3).
-pub const MAX_PATH_BYTES: usize = 4_096;
+/// Largest path in bytes.
+pub const MAX_PATH_BYTES: usize = crate::path::MAX_PATH_BYTES;
 /// Largest single non-authority-event record payload in bytes (table bound W2).
 pub const MAX_RECORD_BYTES: usize = 262_144;
 
-const MAX_PATH_SEGMENT_BYTES: usize = 255;
 const PROFILE_DEFAULT_ID: &[u8] = b"pqvcs-profile-default-v1";
 const PROFILE_STRICT_ID: &[u8] = b"pqvcs-profile-strict-v1";
 const SH_PROFILE_CONTENT_OFFSET: usize = 30;
@@ -353,7 +353,7 @@ pub struct MergeResolution {
     pub ctx: Ctx,
     /// ID of the prior conflict being resolved.
     pub conflict: ObjectId,
-    /// Conflicted path in the W3 bounded segment form.
+    /// Conflicted path in exact merge byte form.
     pub path: Vec<u8>,
     /// Mode of the chosen result object.
     pub mode: MergeMode,
@@ -676,17 +676,8 @@ fn encode_object_id(id: &ObjectId, out: &mut Vec<u8>) -> Result<(), WireError> {
     Ok(())
 }
 
-fn path_segment_ok(segment: &[u8]) -> bool {
-    (1..=MAX_PATH_SEGMENT_BYTES).contains(&segment.len())
-        && segment != b"."
-        && segment != b".."
-        && segment
-            .iter()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
-}
-
 fn canonical_path(path: &[u8]) -> bool {
-    path.split(|byte| *byte == b'/').all(path_segment_ok)
+    crate::path::valid_exact_path(path)
 }
 
 fn digest_shape_ok(mode: MergeMode, digest: &[u8]) -> bool {
@@ -1376,8 +1367,7 @@ mod tests {
             b"src//a.txt",
             b"src/./a.txt",
             b"src/../a.txt",
-            b"src/a b.txt",
-            b"src/a,b.txt",
+            b"src/a b.txt",
         ] {
             assert_error(
                 &p.with("path", test_b(path)),
@@ -1386,7 +1376,7 @@ mod tests {
                 PATH_CONTENT,
             );
         }
-        let long_segment = vec![b'a'; MAX_PATH_SEGMENT_BYTES + 1];
+        let long_segment = vec![b'a'; crate::path::MAX_PATH_SEGMENT_BYTES + 1];
         assert_error(
             &p.with("path", test_b(&long_segment)),
             ErrorLabel::InvalidValue,

@@ -1,37 +1,38 @@
-//! Conflict retention, M2 projection and merge-resolution authorization (task 2.8).
+//! Conflict retention, remote sidecar presentation and merge-resolution authorization.
 //!
 //! A conflicted remote merge produces one or more structured
 //! `merge-conflict/v1` objects. Those exact bytes are the authoritative input
 //! to every later resolution. This module therefore retains each conflict as a
 //! canonical object, its exact encoding and its recomputed fingerprint before
-//! any user-interface projection is considered.
+//! any user-interface presentation is considered.
 //!
-//! An existing M2 three-sided `conflict/v1` value is a *projection only* and
-//! is produced only in the lossless case required by requirement 8.3: exactly
-//! one conflicted path, exactly one maximal base, and base/main/source terms
-//! whose modes and digest widths can be represented as M2 entry kinds and
-//! object IDs. A multi-path or multi-base conflict, an ambiguous absent/empty
-//! term carrying a digest, or a digest foreign to the repository hash remains
-//! a structured remote sidecar. This module never substitutes that sidecar
-//! with a lossy M2 object.
+//! A remote merge conflict is never substituted with a local M2
+//! `conflict/v1` object. M2 conflicts require an origin, and the format
+//! currently represents only undo-run conflicts; even a single-path,
+//! single-base remote merge therefore remains a structured remote sidecar.
+//! Presentation classification never discards the authoritative remote bytes.
 //!
 //! Resolution authorization is deliberately sans-I/O. The caller supplies the
-//! exact policy preimage and resolver key facts projected at the pre-state.
-//! This module recomputes the conflict fingerprint, compares the whole
-//! pre-state shape (context, actual main, sorted maximal bases and policy),
-//! rejects cross-path or differently chosen results, checks the signed-header
-//! component list against the replayed resolver facts, and evaluates the exact
-//! conflicted path against scoped k=1 land grants. Signature verification,
-//! DAG/tree loading and journal mutation remain outside this pure boundary.
-//! The output is evidence that may be referenced by a later successful merge;
-//! it never moves main by itself.
+//! exact policy preimage and resolver facts projected at the pre-state. This
+//! module recomputes the conflict fingerprint, compares the whole pre-state
+//! shape (context, actual main, source, sorted maximal bases, policy and
+//! conflict terms), rejects cross-path or differently chosen results, checks
+//! the signed-header component list against the replayed signer facts, and
+//! evaluates the exact conflicted path against scoped k=1 land grants. The
+//! signer must be an eligible human key or an agent key covered by an exact
+//! scoped Land delegation from such a key. Signature verification, DAG/tree
+//! loading and journal mutation remain outside this pure boundary. The output
+//! is evidence that may be referenced by a later successful merge; it never
+//! moves main by itself.
 
 use std::error::Error;
 use std::fmt;
 
 use crate::config::ProfileSet;
+use crate::delegation_v2::{ActionType as DelegationActionType, MAX_WINDOW_MS};
 use crate::error::{DomainError, ErrorClass, RefusalReason};
 use crate::identity_replay::PURPOSE_LAND;
+use crate::identity_v2::PRINCIPAL_HUMAN;
 use crate::merge::{MergeConflictSet, PathMergeConflict};
 use crate::merge_conflict::{
     ConflictMode, ConflictSide, ConflictTerm, MergeConflict, MergeConflictHash,
@@ -42,6 +43,7 @@ use crate::merge_resolution::{
 };
 use crate::policy::{Policy, Rule};
 use crate::rec_codec::{Ctx, HashAlg, TypedId};
+use crate::run_delegation_guard::{path_pattern_matches, valid_guard_path};
 
 /// Why conflict projection or resolution authorization failed closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -70,6 +72,13 @@ pub enum ConflictResolutionErrorKind {
     ResolverKeyNotValid,
     /// The resolver key lacks the land purpose bit.
     ResolverPurposeMissing,
+    /// The resolver is not an eligible human or scoped agent.
+    ResolverPrincipalIneligible,
+    /// A scoped-agent delegation is inactive, outside its validity window,
+    /// bound to another context, or lacks the Land action.
+    ResolverDelegationInvalid,
+    /// A scoped-agent delegation does not cover the conflicted path.
+    ResolverDelegationScope,
     /// The signed-header profile is inactive at the target log.
     InactiveProfile,
     /// The supplied policy preimage is for another domain, repository or epoch.
@@ -98,6 +107,9 @@ impl ConflictResolutionErrorKind {
             Self::SignerMismatch => "ERR_CONFLICT_SIGNER_MISMATCH",
             Self::ResolverKeyNotValid => "ERR_CONFLICT_RESOLVER_KEY_INVALID",
             Self::ResolverPurposeMissing => "ERR_CONFLICT_RESOLVER_PURPOSE",
+            Self::ResolverPrincipalIneligible => "ERR_CONFLICT_RESOLVER_PRINCIPAL",
+            Self::ResolverDelegationInvalid => "ERR_CONFLICT_DELEGATION_INVALID",
+            Self::ResolverDelegationScope => "ERR_CONFLICT_DELEGATION_SCOPE",
             Self::InactiveProfile => "ERR_CONFLICT_PROFILE_INACTIVE",
             Self::PolicyScopeMismatch => "ERR_CONFLICT_POLICY_SCOPE",
             Self::InvalidPolicy => "ERR_CONFLICT_INVALID_POLICY",
@@ -120,7 +132,11 @@ impl ConflictResolutionErrorKind {
             | Self::CrossPathResolution
             | Self::SignerMismatch
             | Self::PolicyScopeMismatch => ErrorClass::Conflict,
-            Self::ResolverKeyNotValid | Self::ResolverPurposeMissing => ErrorClass::Authorization,
+            Self::ResolverKeyNotValid
+            | Self::ResolverPurposeMissing
+            | Self::ResolverPrincipalIneligible
+            | Self::ResolverDelegationInvalid
+            | Self::ResolverDelegationScope => ErrorClass::Authorization,
             Self::InactiveProfile
             | Self::InvalidPolicy
             | Self::PolicyDefaultDeny
@@ -310,8 +326,8 @@ pub struct RemoteConflictShape {
 /// Builds the complete structured remote records for a merge conflict set.
 ///
 /// This helper performs no journal mutation. It merely preserves the merge
-/// engine's exact per-path terms in the versioned wire object required by
-/// requirement 8.3.
+/// engine's exact per-path terms in the versioned wire object used as
+/// resolution evidence.
 pub fn remote_conflicts_from_merge(
     conflicts: &MergeConflictSet,
     shape: &RemoteConflictShape,
@@ -333,8 +349,7 @@ pub fn remote_conflicts_from_merge(
 
 /// Builds and retains the complete structured remote sidecar for a conflicted merge.
 ///
-/// This is the API operation required before any user-interface projection:
-/// every path conflict is represented in its versioned remote form and the
+/// Every path conflict is represented in its versioned remote form and the
 /// canonical result list is retained in exact encoded-byte order.
 pub fn retain_merge_conflicts<H: MergeConflictHash + ?Sized>(
     conflicts: &MergeConflictSet,
@@ -349,50 +364,6 @@ pub fn retain_merge_conflicts<H: MergeConflictHash + ?Sized>(
     )
 }
 
-/// M2 tree-entry kinds representable in a local `conflict/v1` side.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum M2EntryKind {
-    /// Regular file (M2 kind 1).
-    File,
-    /// Executable file (M2 kind 2).
-    Executable,
-    /// Symbolic link (M2 kind 3).
-    Symlink,
-    /// Directory (M2 kind 4).
-    Directory,
-    /// Submodule/gitlink (M2 kind 6).
-    Submodule,
-}
-
-/// Algorithm-tagged M2 object identifier used by the projection.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct M2ObjectId {
-    /// Repository native hash algorithm.
-    pub algorithm: HashAlg,
-    /// Raw object digest from the retained conflict term.
-    pub digest: Vec<u8>,
-}
-
-/// One losslessly representable M2 conflict side.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct M2ConflictSide {
-    /// Entry kind, absent exactly when the path is absent on this side.
-    pub kind: Option<M2EntryKind>,
-    /// Entry target, present exactly when `kind` is present.
-    pub target: Option<M2ObjectId>,
-}
-
-/// Lossless M2 three-sided projection of one single-base path conflict.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct M2ConflictProjection {
-    /// The one maximal base (`before`).
-    pub base: M2ConflictSide,
-    /// Actual main (`current`).
-    pub current: M2ConflictSide,
-    /// Merge source (`other`/`after`).
-    pub other: M2ConflictSide,
-}
-
 /// Why the lossless M2 projection is unavailable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ProjectionLossReason {
@@ -405,6 +376,9 @@ pub enum ProjectionLossReason {
     AmbiguousAbsentOrEmpty,
     /// A term digest does not have the pinned repository hash width.
     DigestWidthMismatch,
+    /// M2 has no origin value for a remote merge, so even an otherwise
+    /// representable three-sided conflict cannot become a valid M2 object.
+    MergeOriginNotRepresentable,
 }
 
 /// Structured remote sidecar shown instead of a lossy local object.
@@ -416,76 +390,38 @@ pub struct RemoteConflictSidecar {
     pub loss_reason: ProjectionLossReason,
 }
 
-/// Local presentation of remote merge evidence.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ConflictPresentation {
-    /// A lossless M2 projection plus the authoritative remote object it came
-    /// from. The remote object remains the resolution input.
-    LosslessM2 {
-        /// Three-sided local projection.
-        projection: M2ConflictProjection,
-        /// Retained authoritative structured conflict.
-        remote: Box<RetainedConflict>,
-    },
-    /// Structured remote sidecar; no local M2 substitute was manufactured.
-    RemoteSidecar(RemoteConflictSidecar),
-}
-
 fn find_term(conflict: &MergeConflict, side: ConflictSide) -> Option<&ConflictTerm> {
     conflict.terms.iter().find(|term| term.side == side)
 }
 
-fn project_side(
-    term: &ConflictTerm,
-    algorithm: HashAlg,
-) -> Result<M2ConflictSide, ProjectionLossReason> {
-    if term.mode == ConflictMode::AbsentOrEmpty {
-        if term.object_digest.is_empty() {
-            return Ok(M2ConflictSide {
-                kind: None,
-                target: None,
-            });
+fn term_projection_loss(term: &ConflictTerm, algorithm: HashAlg) -> Option<ProjectionLossReason> {
+    match term.mode {
+        ConflictMode::AbsentOrEmpty if term.object_digest.is_empty() => None,
+        ConflictMode::AbsentOrEmpty => Some(ProjectionLossReason::AmbiguousAbsentOrEmpty),
+        _ if term.object_digest.len() != algorithm.width() => {
+            Some(ProjectionLossReason::DigestWidthMismatch)
         }
-        return Err(ProjectionLossReason::AmbiguousAbsentOrEmpty);
+        _ => None,
     }
-    if term.object_digest.len() != algorithm.width() {
-        return Err(ProjectionLossReason::DigestWidthMismatch);
-    }
-    let kind = match term.mode {
-        ConflictMode::Blob => M2EntryKind::File,
-        ConflictMode::Executable => M2EntryKind::Executable,
-        ConflictMode::Symlink => M2EntryKind::Symlink,
-        ConflictMode::GitLink => M2EntryKind::Submodule,
-        ConflictMode::Directory => M2EntryKind::Directory,
-        ConflictMode::AbsentOrEmpty => return Err(ProjectionLossReason::AmbiguousAbsentOrEmpty),
-    };
-    Ok(M2ConflictSide {
-        kind: Some(kind),
-        target: Some(M2ObjectId {
-            algorithm,
-            digest: term.object_digest.clone(),
-        }),
-    })
 }
 
-/// Projects remote conflict evidence only when the M2 representation is lossless.
+/// Classifies remote conflict evidence for presentation without manufacturing
+/// a local object.
 ///
 /// The input list must already be canonical, normally the output of
-/// [`retain_conflicts`]. Even in the `LosslessM2` case the returned value
-/// carries the retained remote object; callers must transmit and resolve that
-/// object, not the projection.
+/// [`retain_conflicts`]. Every successful result is a structured remote
+/// sidecar because current M2 `conflict/v1` cannot truthfully identify a
+/// remote-merge origin.
 pub fn project_conflict_list(
     retained: &[RetainedConflict],
     algorithm: HashAlg,
-) -> Result<ConflictPresentation, ConflictResolutionError> {
+) -> Result<RemoteConflictSidecar, ConflictResolutionError> {
     if retained.is_empty() {
         return fail(ConflictResolutionErrorKind::NoConflicts, 0);
     }
-    let sidecar = |reason| {
-        ConflictPresentation::RemoteSidecar(RemoteConflictSidecar {
-            remote_conflicts: retained.to_vec(),
-            loss_reason: reason,
-        })
+    let sidecar = |reason| RemoteConflictSidecar {
+        remote_conflicts: retained.to_vec(),
+        loss_reason: reason,
     };
     if retained.len() != 1 {
         return Ok(sidecar(ProjectionLossReason::NotExactlyOnePath));
@@ -504,20 +440,11 @@ pub fn project_conflict_list(
     ) else {
         return fail(ConflictResolutionErrorKind::MalformedInput, 0);
     };
-    let projection = (|| {
-        Ok(M2ConflictProjection {
-            base: project_side(base, algorithm)?,
-            current: project_side(main, algorithm)?,
-            other: project_side(source, algorithm)?,
-        })
-    })();
-    match projection {
-        Ok(projection) => Ok(ConflictPresentation::LosslessM2 {
-            projection,
-            remote: Box::new(remote.clone()),
-        }),
-        Err(reason) => Ok(sidecar(reason)),
-    }
+    let reason = [base, main, source]
+        .into_iter()
+        .find_map(|term| term_projection_loss(term, algorithm))
+        .unwrap_or(ProjectionLossReason::MergeOriginNotRepresentable);
+    Ok(sidecar(reason))
 }
 
 /// Inclusive acceptance interval at the exact pre-state.
@@ -537,8 +464,12 @@ pub struct ResolutionPrestate {
     pub ctx: crate::merge_resolution::Ctx,
     /// Actual main immediately before the original merge.
     pub main: TypedId,
+    /// Current source whose merge is being authorized.
+    pub source: TypedId,
     /// Current independently recomputed sorted maximal bases.
     pub bases: Vec<TypedId>,
+    /// Server-recomputed byte-sorted conflict terms for the current merge.
+    pub terms: Vec<ConflictTerm>,
     /// Exact policy object ID at the pre-state.
     pub policy: TypedId,
     /// Server-recomputed mode of the chosen result at the conflicted path.
@@ -549,25 +480,84 @@ pub struct ResolutionPrestate {
     pub window: AcceptanceWindow,
 }
 
-/// Exact resolver facts projected from the replayed pre-state.
+/// Exact facts for the human authority key behind a resolution.
 ///
-/// `signed_header_key_ids` is not a client assertion: it is the exact component
-/// list enrolled for the key at the pre-state. For a composite key both
-/// component IDs must therefore match the signed header exactly. `purposes`
-/// and `not_after_ms` are the replayed lineage facts, not values copied from
-/// the resolution.
+/// `active_at_prestate` must use the same replay semantics as
+/// `identity_replay::ReplayedKey::active`: it is false for pending replacement
+/// keys whose not-before instant has not been reached, as well as suspended,
+/// expired and revoked lineages. That replayed fact therefore covers the lower
+/// side of the acceptance interval. `account_frozen_at_prestate` must carry the
+/// separate replayed account freeze latch enforced by identity replay;
+/// `not_after_ms` is the remaining wall-clock bound and must cover the interval
+/// upper bound.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResolverFacts {
+pub struct HumanKeyFacts {
     /// Account that owns the signing lineage.
     pub account: [u8; 16],
-    /// Exact signed-header component Key_ID list at the pre-state.
-    pub signed_header_key_ids: Vec<[u8; 48]>,
-    /// Whether the lineage is active and unfrozen at this pre-state.
-    pub active: bool,
+    /// Replayed principal kind. Only `PRINCIPAL_HUMAN` is eligible.
+    pub principal_kind: u64,
+    /// Whether the lineage is active at this exact pre-state.
+    pub active_at_prestate: bool,
+    /// Whether the owning account is frozen at this exact pre-state.
+    pub account_frozen_at_prestate: bool,
     /// Replayed purpose bitset.
     pub purposes: u64,
     /// Exclusive key expiry in milliseconds.
     pub not_after_ms: u64,
+}
+
+/// Exact facts for a directly signing human resolver.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HumanResolverFacts {
+    /// Replayed human key facts.
+    pub key: HumanKeyFacts,
+    /// Exact signed-header component Key_ID list for that key at the pre-state.
+    /// For a composite key both component IDs must match the signed header exactly.
+    pub signed_header_key_ids: Vec<[u8; 48]>,
+}
+
+/// Exact scoped facts projected from one validated `delegation/v2` record.
+///
+/// `active_at_prestate` is true only when the grant is ordered before the
+/// resolution pre-state and no matching revocation is ordered before that
+/// pre-state. The path patterns and action types are the exact decoded scope,
+/// not client-supplied resolution claims.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DelegationScopeFacts {
+    /// Repository context bound into the delegation.
+    pub ctx: crate::delegation_v2::Ctx,
+    /// Exact path patterns in the delegation's single repository scope.
+    pub path_patterns: Vec<Vec<u8>>,
+    /// Exact action types in that scope.
+    pub action_types: Vec<crate::delegation_v2::ActionType>,
+    /// Inclusive delegation start in milliseconds.
+    pub not_before_ms: u64,
+    /// Exclusive delegation expiry in milliseconds.
+    pub expiry_ms: u64,
+    /// Whether the exact grant is ordered and unrevoked at this pre-state.
+    pub active_at_prestate: bool,
+}
+
+/// Exact facts for a resolution signed by a scoped agent key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopedAgentResolverFacts {
+    /// Exact signed-header component Key_ID list derived from the delegated
+    /// agent key. This is not an enrollment claim.
+    pub agent_signed_header_key_ids: Vec<[u8; 48]>,
+    /// Replayed facts for the human delegator key. The delegator account is
+    /// also the account evaluated against signed-policy land grants.
+    pub delegator: HumanKeyFacts,
+    /// Exact scope and validity facts for the delegation.
+    pub delegation: DelegationScopeFacts,
+}
+
+/// Exact resolver facts projected from the replayed pre-state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolverFacts {
+    /// The resolution is signed directly by an eligible human key.
+    Human(HumanResolverFacts),
+    /// The resolution is signed by an agent key inside an exact scoped Land delegation.
+    ScopedAgent(ScopedAgentResolverFacts),
 }
 
 /// Input to pure resolution authorization.
@@ -602,18 +592,6 @@ pub struct AuthorizedResolution {
     pub resolver_account: [u8; 16],
 }
 
-fn policy_pattern_matches(pattern: &[u8], path: &[u8]) -> bool {
-    if pattern == b"**" {
-        return true;
-    }
-    if let Some(directory) = pattern.strip_suffix(b"/**") {
-        return path.len() > directory.len()
-            && path.starts_with(directory)
-            && path.get(directory.len()) == Some(&b'/');
-    }
-    pattern == path
-}
-
 fn check_scoped_grant(
     policy: &Policy,
     account: [u8; 16],
@@ -634,8 +612,7 @@ fn check_scoped_grant(
         if !matches!(*effect, 1 | 2) {
             return fail(ConflictResolutionErrorKind::InvalidPolicy, index);
         }
-        if *purpose != PURPOSE_LAND || *granted != account || !policy_pattern_matches(pattern, path)
-        {
+        if *purpose != PURPOSE_LAND || *granted != account || !path_pattern_matches(pattern, path) {
             continue;
         }
         if *effect == 2 {
@@ -657,7 +634,11 @@ fn check_prestate(
     conflict: &MergeConflict,
     expected: &ResolutionPrestate,
 ) -> Result<(), ConflictResolutionError> {
-    if conflict.main != expected.main || conflict.policy != expected.policy {
+    if conflict.main != expected.main
+        || conflict.source != expected.source
+        || conflict.policy != expected.policy
+        || conflict.terms != expected.terms
+    {
         return fail(ConflictResolutionErrorKind::StalePrestate, 0);
     }
     if conflict.bases != expected.bases {
@@ -666,24 +647,98 @@ fn check_prestate(
     Ok(())
 }
 
-fn check_resolver(
-    resolution: &MergeResolution,
-    facts: &ResolverFacts,
+fn check_human_key(
+    facts: &HumanKeyFacts,
     window: AcceptanceWindow,
 ) -> Result<(), ConflictResolutionError> {
-    if window.lower_ms > window.upper_ms {
-        return fail(ConflictResolutionErrorKind::MalformedInput, 0);
+    if facts.principal_kind != PRINCIPAL_HUMAN {
+        return fail(ConflictResolutionErrorKind::ResolverPrincipalIneligible, 0);
     }
-    if resolution.signed_header.key_ids != facts.signed_header_key_ids {
-        return fail(ConflictResolutionErrorKind::SignerMismatch, 0);
-    }
-    if !facts.active || window.upper_ms >= facts.not_after_ms {
+    if !facts.active_at_prestate
+        || facts.account_frozen_at_prestate
+        || window.upper_ms >= facts.not_after_ms
+    {
         return fail(ConflictResolutionErrorKind::ResolverKeyNotValid, 0);
     }
     if facts.purposes & PURPOSE_LAND != PURPOSE_LAND {
         return fail(ConflictResolutionErrorKind::ResolverPurposeMissing, 0);
     }
     Ok(())
+}
+
+fn delegation_ctx_matches(
+    ctx: &crate::delegation_v2::Ctx,
+    expected: &crate::merge_resolution::Ctx,
+) -> bool {
+    ctx.domain == expected.domain
+        && ctx.journal == expected.journal
+        && ctx.repo == expected.repo
+        && ctx.target_log == expected.target_log
+        && ctx.policy_epoch == expected.policy_epoch
+}
+
+fn check_delegation(
+    delegation: &DelegationScopeFacts,
+    expected_ctx: &crate::merge_resolution::Ctx,
+    window: AcceptanceWindow,
+    path: &[u8],
+) -> Result<(), ConflictResolutionError> {
+    let valid_window = delegation
+        .expiry_ms
+        .checked_sub(delegation.not_before_ms)
+        .is_some_and(|width| width > 0 && width <= MAX_WINDOW_MS);
+    if !delegation.active_at_prestate
+        || !valid_window
+        || !delegation_ctx_matches(&delegation.ctx, expected_ctx)
+        || delegation.not_before_ms > window.lower_ms
+        || window.upper_ms >= delegation.expiry_ms
+        || !delegation
+            .action_types
+            .contains(&DelegationActionType::Land)
+        || !delegation
+            .path_patterns
+            .iter()
+            .all(|pattern| valid_guard_path(pattern, true))
+    {
+        return fail(ConflictResolutionErrorKind::ResolverDelegationInvalid, 0);
+    }
+    if !delegation
+        .path_patterns
+        .iter()
+        .any(|pattern| path_pattern_matches(pattern, path))
+    {
+        return fail(ConflictResolutionErrorKind::ResolverDelegationScope, 0);
+    }
+    Ok(())
+}
+
+fn check_resolver(
+    resolution: &MergeResolution,
+    facts: &ResolverFacts,
+    window: AcceptanceWindow,
+    expected_ctx: &crate::merge_resolution::Ctx,
+    path: &[u8],
+) -> Result<[u8; 16], ConflictResolutionError> {
+    if window.lower_ms > window.upper_ms {
+        return fail(ConflictResolutionErrorKind::MalformedInput, 0);
+    }
+    match facts {
+        ResolverFacts::Human(human) => {
+            if resolution.signed_header.key_ids != human.signed_header_key_ids {
+                return fail(ConflictResolutionErrorKind::SignerMismatch, 0);
+            }
+            check_human_key(&human.key, window)?;
+            Ok(human.key.account)
+        }
+        ResolverFacts::ScopedAgent(agent) => {
+            if resolution.signed_header.key_ids != agent.agent_signed_header_key_ids {
+                return fail(ConflictResolutionErrorKind::SignerMismatch, 0);
+            }
+            check_human_key(&agent.delegator, window)?;
+            check_delegation(&agent.delegation, expected_ctx, window, path)?;
+            Ok(agent.delegator.account)
+        }
+    }
 }
 
 /// Authorizes one signed resolution against exact retained remote evidence.
@@ -728,15 +783,21 @@ pub fn authorize_resolution(
         return fail(ConflictResolutionErrorKind::PolicyScopeMismatch, 0);
     }
 
-    check_resolver(input.resolution, input.resolver, input.expected.window)?;
-    check_scoped_grant(input.policy, input.resolver.account, &conflict.path)?;
+    let resolver_account = check_resolver(
+        input.resolution,
+        input.resolver,
+        input.expected.window,
+        &input.expected.ctx,
+        &conflict.path,
+    )?;
+    check_scoped_grant(input.policy, resolver_account, &conflict.path)?;
 
     Ok(AuthorizedResolution {
         conflict_fingerprint: input.remote.fingerprint().clone(),
         path: conflict.path.clone(),
         mode: input.resolution.mode,
         object_digest: input.resolution.object_digest.clone(),
-        resolver_account: input.resolver.account,
+        resolver_account,
     })
 }
 
@@ -856,7 +917,9 @@ mod tests {
         ResolutionPrestate {
             ctx: resolution_ctx(),
             main: id(0x20),
+            source: id(0x21),
             bases: vec![id(0x30)],
+            terms: conflict().terms,
             policy: id(0x77),
             chosen_mode: MergeMode::Blob,
             chosen_object_digest: vec![0x55; 48],
@@ -867,13 +930,60 @@ mod tests {
         }
     }
 
-    fn resolver() -> ResolverFacts {
-        ResolverFacts {
+    fn human_key() -> HumanKeyFacts {
+        HumanKeyFacts {
             account: ACCOUNT,
-            signed_header_key_ids: vec![KEY],
-            active: true,
+            principal_kind: PRINCIPAL_HUMAN,
+            active_at_prestate: true,
+            account_frozen_at_prestate: false,
             purposes: PURPOSE_LAND,
             not_after_ms: 100,
+        }
+    }
+
+    fn resolver() -> ResolverFacts {
+        ResolverFacts::Human(HumanResolverFacts {
+            key: human_key(),
+            signed_header_key_ids: vec![KEY],
+        })
+    }
+
+    fn human_facts_mut(facts: &mut ResolverFacts) -> &mut HumanResolverFacts {
+        match facts {
+            ResolverFacts::Human(facts) => facts,
+            ResolverFacts::ScopedAgent(_) => panic!("expected direct human resolver facts"),
+        }
+    }
+
+    fn delegation_ctx() -> crate::delegation_v2::Ctx {
+        crate::delegation_v2::Ctx {
+            domain: DOMAIN,
+            journal: JOURNAL,
+            repo: REPO,
+            target_log: TARGET_LOG,
+            policy_epoch: 7,
+        }
+    }
+
+    fn scoped_agent() -> ResolverFacts {
+        ResolverFacts::ScopedAgent(ScopedAgentResolverFacts {
+            agent_signed_header_key_ids: vec![KEY],
+            delegator: human_key(),
+            delegation: DelegationScopeFacts {
+                ctx: delegation_ctx(),
+                path_patterns: vec![PATH.to_vec()],
+                action_types: vec![DelegationActionType::Land],
+                not_before_ms: 10,
+                expiry_ms: 100,
+                active_at_prestate: true,
+            },
+        })
+    }
+
+    fn scoped_facts_mut(facts: &mut ResolverFacts) -> &mut ScopedAgentResolverFacts {
+        match facts {
+            ResolverFacts::ScopedAgent(facts) => facts,
+            ResolverFacts::Human(_) => panic!("expected scoped-agent resolver facts"),
         }
     }
 
@@ -951,7 +1061,7 @@ mod tests {
         changed.path = b"other.txt".to_vec();
         let other = retain_conflict(changed, HashAlg::Sha384, &NativeHash).unwrap();
         assert_ne!(remote.fingerprint(), other.fingerprint());
-        assert!(remote.encoding() < other.encoding() || other.encoding() < remote.encoding());
+        assert_ne!(remote.encoding(), other.encoding());
     }
 
     #[test]
@@ -1036,37 +1146,20 @@ mod tests {
     }
 
     #[test]
-    fn lossless_single_base_single_path_projects_to_m2_and_retains_remote() {
+    fn single_base_single_path_remains_remote_sidecar_without_merge_origin() {
         let remote = retained();
         let presentation =
             project_conflict_list(std::slice::from_ref(&remote), HashAlg::Sha384).unwrap();
-        let ConflictPresentation::LosslessM2 {
-            projection,
-            remote: retained_remote,
-        } = presentation
-        else {
-            panic!("expected lossless projection");
-        };
-        assert_eq!(retained_remote.as_ref(), &remote);
-        assert_eq!(projection.base.kind, Some(M2EntryKind::File));
-        assert_eq!(projection.current.kind, Some(M2EntryKind::Executable));
-        assert_eq!(projection.other.kind, Some(M2EntryKind::Symlink));
+        let sidecar = presentation;
         assert_eq!(
-            projection.base.target.as_ref().unwrap().digest,
-            vec![0x41; 48]
+            sidecar.loss_reason,
+            ProjectionLossReason::MergeOriginNotRepresentable
         );
-        assert_eq!(
-            projection.current.target.as_ref().unwrap().digest,
-            vec![0x42; 48]
-        );
-        assert_eq!(
-            projection.other.target.as_ref().unwrap().digest,
-            vec![0x43; 48]
-        );
+        assert_eq!(sidecar.remote_conflicts, vec![remote]);
     }
 
     #[test]
-    fn deletion_and_gitlink_sides_are_lossless_when_digest_width_matches() {
+    fn deletion_gitlink_and_directory_terms_remain_remote_sidecar() {
         let mut object = conflict();
         object.terms = vec![
             term(ConflictSide::Base, 1, ConflictMode::AbsentOrEmpty, 0),
@@ -1074,14 +1167,15 @@ mod tests {
             term(ConflictSide::Source, 0, ConflictMode::Directory, 0x43),
         ];
         let remote = retain_conflict(object, HashAlg::Sha384, &NativeHash).unwrap();
-        let presentation = project_conflict_list(&[remote], HashAlg::Sha384).unwrap();
-        let ConflictPresentation::LosslessM2 { projection, .. } = presentation else {
-            panic!("expected lossless projection");
-        };
-        assert_eq!(projection.base.kind, None);
-        assert_eq!(projection.base.target, None);
-        assert_eq!(projection.current.kind, Some(M2EntryKind::Submodule));
-        assert_eq!(projection.other.kind, Some(M2EntryKind::Directory));
+        let presentation =
+            project_conflict_list(std::slice::from_ref(&remote), HashAlg::Sha384).unwrap();
+        assert_eq!(
+            presentation,
+            RemoteConflictSidecar {
+                remote_conflicts: vec![remote],
+                loss_reason: ProjectionLossReason::MergeOriginNotRepresentable,
+            }
+        );
     }
 
     #[test]
@@ -1096,10 +1190,10 @@ mod tests {
             project_conflict_list(std::slice::from_ref(&remote), HashAlg::Sha384).unwrap();
         assert_eq!(
             presentation,
-            ConflictPresentation::RemoteSidecar(RemoteConflictSidecar {
+            RemoteConflictSidecar {
                 remote_conflicts: vec![remote],
                 loss_reason: ProjectionLossReason::NotExactlyOneBase,
-            })
+            }
         );
     }
 
@@ -1114,9 +1208,7 @@ mod tests {
         )
         .unwrap();
         let presentation = project_conflict_list(&list, HashAlg::Sha384).unwrap();
-        let ConflictPresentation::RemoteSidecar(sidecar) = presentation else {
-            panic!("multi-path conflict must use remote sidecar");
-        };
+        let sidecar = presentation;
         assert_eq!(sidecar.loss_reason, ProjectionLossReason::NotExactlyOnePath);
         assert_eq!(sidecar.remote_conflicts, list);
     }
@@ -1131,10 +1223,10 @@ mod tests {
         let presentation = project_conflict_list(&[remote], HashAlg::Sha384).unwrap();
         assert!(matches!(
             presentation,
-            ConflictPresentation::RemoteSidecar(RemoteConflictSidecar {
+            RemoteConflictSidecar {
                 loss_reason: ProjectionLossReason::AmbiguousAbsentOrEmpty,
                 ..
-            })
+            }
         ));
 
         let mut foreign = conflict();
@@ -1142,10 +1234,10 @@ mod tests {
         let foreign_remote = retain_conflict(foreign, HashAlg::Sha384, &NativeHash).unwrap();
         assert!(matches!(
             project_conflict_list(&[foreign_remote], HashAlg::Sha384).unwrap(),
-            ConflictPresentation::RemoteSidecar(RemoteConflictSidecar {
+            RemoteConflictSidecar {
                 loss_reason: ProjectionLossReason::DigestWidthMismatch,
                 ..
-            })
+            }
         ));
     }
 
@@ -1159,10 +1251,10 @@ mod tests {
             project_conflict_list(std::slice::from_ref(&remote), HashAlg::Sha384).unwrap();
         assert!(matches!(
             presentation,
-            ConflictPresentation::RemoteSidecar(RemoteConflictSidecar {
+            RemoteConflictSidecar {
                 loss_reason: ProjectionLossReason::NotExactlyOneBase,
                 ..
-            })
+            }
         ));
     }
 
@@ -1175,7 +1267,7 @@ mod tests {
         resolution.signed_header.key_ids = vec![KEY, [0x45; 48]];
         let expected = expected();
         let mut resolver = resolver();
-        resolver.signed_header_key_ids = vec![KEY, [0x45; 48]];
+        human_facts_mut(&mut resolver).signed_header_key_ids = vec![KEY, [0x45; 48]];
         let policy = authorizing_policy();
         let profiles = ProfileSet::all();
         assert!(authorize_resolution(input(
@@ -1188,7 +1280,9 @@ mod tests {
         ))
         .is_ok());
 
-        resolver.signed_header_key_ids.reverse();
+        human_facts_mut(&mut resolver)
+            .signed_header_key_ids
+            .reverse();
         let error = authorize_resolution(input(
             &remote,
             &resolution,
@@ -1226,16 +1320,23 @@ mod tests {
     }
 
     #[test]
-    fn exact_scoped_resolution_is_not_an_m2_projection_or_main_movement() {
+    fn scoped_agent_inside_exact_land_delegation_is_authorized() {
         let remote = retained();
-        let presentation =
-            project_conflict_list(std::slice::from_ref(&remote), HashAlg::Sha384).unwrap();
-        assert!(matches!(
-            presentation,
-            ConflictPresentation::LosslessM2 { .. }
-        ));
-        const { assert!(!crate::merge_conflict::MOVES_MAIN) };
-        assert_eq!(remote.conflict().main, id(0x20));
+        let resolution = resolution(PATH);
+        let expected = expected();
+        let resolver = scoped_agent();
+        let policy = authorizing_policy();
+        let profiles = ProfileSet::all();
+        let output = authorize_resolution(input(
+            &remote,
+            &resolution,
+            &expected,
+            &resolver,
+            &policy,
+            &profiles,
+        ))
+        .unwrap();
+        assert_eq!(output.resolver_account, ACCOUNT);
     }
 
     #[test]
@@ -1322,12 +1423,39 @@ mod tests {
     }
 
     #[test]
+    fn changed_source_or_terms_are_stale_prestate() {
+        let remote = retained();
+        let resolution = resolution(PATH);
+        let resolver = resolver();
+        let policy = authorizing_policy();
+        let profiles = ProfileSet::all();
+        for mutate in [0u8, 1] {
+            let mut expected = expected();
+            if mutate == 0 {
+                expected.source = id(0x22);
+            } else {
+                expected.terms.first_mut().unwrap().object_digest = vec![0x99; 48];
+            }
+            let error = authorize_resolution(input(
+                &remote,
+                &resolution,
+                &expected,
+                &resolver,
+                &policy,
+                &profiles,
+            ))
+            .unwrap_err();
+            assert_eq!(error.kind(), ConflictResolutionErrorKind::StalePrestate);
+        }
+    }
+
+    #[test]
     fn cross_path_resolution_is_rejected_before_grant_evaluation() {
         let remote = retained();
         let resolution = resolution(b"src/other.txt");
         let expected = expected();
         let mut facts = resolver();
-        facts.account = [0xee; 16];
+        human_facts_mut(&mut facts).key.account = [0xee; 16];
         let policy = policy(vec![grant(1, b"**")]);
         let profiles = ProfileSet::all();
         let error = authorize_resolution(input(
@@ -1391,7 +1519,7 @@ mod tests {
         let resolution = resolution(PATH);
         let expected = expected();
         let mut facts = resolver();
-        facts.signed_header_key_ids = vec![[0x45; 48]];
+        human_facts_mut(&mut facts).signed_header_key_ids = vec![[0x45; 48]];
         let policy = authorizing_policy();
         let profiles = ProfileSet::all();
         let error = authorize_resolution(input(
@@ -1416,9 +1544,9 @@ mod tests {
         for mutate in [0u8, 1, 2] {
             let mut facts = resolver();
             match mutate {
-                0 => facts.active = false,
-                1 => facts.not_after_ms = 20,
-                _ => facts.purposes = 0,
+                0 => human_facts_mut(&mut facts).key.active_at_prestate = false,
+                1 => human_facts_mut(&mut facts).key.not_after_ms = 20,
+                _ => human_facts_mut(&mut facts).key.purposes = 0,
             }
             let error = authorize_resolution(input(
                 &remote,
@@ -1434,6 +1562,73 @@ mod tests {
             } else {
                 ConflictResolutionErrorKind::ResolverKeyNotValid
             };
+            assert_eq!(error.kind(), expected_kind);
+        }
+    }
+
+    #[test]
+    fn non_human_resolver_principal_is_rejected() {
+        let remote = retained();
+        let resolution = resolution(PATH);
+        let expected = expected();
+        let policy = authorizing_policy();
+        let profiles = ProfileSet::all();
+        for principal_kind in [
+            crate::identity_v2::PRINCIPAL_SERVICE,
+            crate::identity_v2::PRINCIPAL_ARTIFACT_SIGNER,
+        ] {
+            let mut facts = resolver();
+            human_facts_mut(&mut facts).key.principal_kind = principal_kind;
+            let error = authorize_resolution(input(
+                &remote,
+                &resolution,
+                &expected,
+                &facts,
+                &policy,
+                &profiles,
+            ))
+            .unwrap_err();
+            assert_eq!(
+                error.kind(),
+                ConflictResolutionErrorKind::ResolverPrincipalIneligible
+            );
+        }
+    }
+
+    #[test]
+    fn scoped_agent_must_have_active_exact_land_delegation_for_the_path() {
+        let remote = retained();
+        let resolution = resolution(PATH);
+        let expected = expected();
+        let policy = authorizing_policy();
+        let profiles = ProfileSet::all();
+        for (mutate, expected_kind) in [
+            (0u8, ConflictResolutionErrorKind::ResolverDelegationInvalid),
+            (1u8, ConflictResolutionErrorKind::ResolverDelegationInvalid),
+            (2u8, ConflictResolutionErrorKind::ResolverDelegationInvalid),
+            (3u8, ConflictResolutionErrorKind::ResolverDelegationInvalid),
+            (4u8, ConflictResolutionErrorKind::ResolverDelegationScope),
+        ] {
+            let mut facts = scoped_agent();
+            {
+                let scoped = scoped_facts_mut(&mut facts);
+                match mutate {
+                    0 => scoped.delegation.active_at_prestate = false,
+                    1 => scoped.delegation.action_types = vec![DelegationActionType::Review],
+                    2 => scoped.delegation.ctx.policy_epoch = 8,
+                    3 => scoped.delegation.expiry_ms = 20,
+                    _ => scoped.delegation.path_patterns = vec![b"docs/**".to_vec()],
+                }
+            }
+            let error = authorize_resolution(input(
+                &remote,
+                &resolution,
+                &expected,
+                &facts,
+                &policy,
+                &profiles,
+            ))
+            .unwrap_err();
             assert_eq!(error.kind(), expected_kind);
         }
     }
@@ -1551,13 +1746,14 @@ mod tests {
         let remote = retain_conflict(object, HashAlg::Sha384, &NativeHash).unwrap();
         assert!(matches!(
             project_conflict_list(std::slice::from_ref(&remote), HashAlg::Sha384).unwrap(),
-            ConflictPresentation::RemoteSidecar(_)
+            RemoteConflictSidecar { .. }
         ));
 
         let mut resolution = resolution(PATH);
         resolution.conflict = resolution_id(remote.fingerprint());
         let mut expected = expected();
         expected.bases = vec![id(0x30), id(0x31)];
+        expected.terms = remote.conflict().terms.clone();
         let resolver = resolver();
         let policy = authorizing_policy();
         let profiles = ProfileSet::all();
@@ -1570,5 +1766,78 @@ mod tests {
             &profiles,
         ))
         .is_ok());
+    }
+    #[test]
+    fn merge_paths_with_spaces_and_non_utf8_bytes_are_retained_exactly() {
+        for path in [b"my file.txt".as_slice(), &[0xff, b'a'][..]] {
+            let object = |fill: u8, bytes: &[u8]| {
+                crate::merge::TreeEntry::new(
+                    crate::merge::TreeObjectMode::Blob,
+                    vec![fill; 48],
+                    bytes.to_vec(),
+                )
+                .unwrap()
+            };
+            let snapshot = |fill: u8, bytes: &[u8]| {
+                crate::merge::TreeSnapshot::new(vec![(path.to_vec(), object(fill, bytes))]).unwrap()
+            };
+            let outcome = crate::merge::merge3(
+                &snapshot(0x41, b"base\n"),
+                &snapshot(0x42, b"main\n"),
+                &snapshot(0x43, b"source\n"),
+                &authorizing_policy(),
+                crate::merge::MergeLimits::interface_default(),
+            )
+            .unwrap();
+            let crate::merge::MergeOutcome::Conflict(conflicts) = outcome else {
+                panic!("overlapping opaque edits must conflict");
+            };
+            let shape = RemoteConflictShape {
+                ctx: ctx(),
+                main: id(0x20),
+                source: id(0x21),
+                bases: vec![id(0x30)],
+                policy: id(0x77),
+            };
+            let retained =
+                retain_merge_conflicts(&conflicts, &shape, HashAlg::Sha384, &NativeHash).unwrap();
+            assert_eq!(retained.len(), 1);
+            assert_eq!(retained[0].conflict().path, path);
+            assert!(resolution(path).encode().is_ok());
+        }
+    }
+
+    #[test]
+    fn subtree_grant_pattern_matches_the_directory_itself() {
+        let allow = policy(vec![grant(1, b"src/**")]);
+        assert!(check_scoped_grant(&allow, ACCOUNT, b"src").is_ok());
+
+        let deny = policy(vec![grant(1, b"**"), grant(2, b"src/**")]);
+        let error = check_scoped_grant(&deny, ACCOUNT, b"src").unwrap_err();
+        assert_eq!(error.kind(), ConflictResolutionErrorKind::PolicyHardDeny);
+    }
+
+    #[test]
+    fn frozen_resolver_account_is_rejected() {
+        let remote = retained();
+        let resolution = resolution(PATH);
+        let expected = expected();
+        let mut facts = resolver();
+        human_facts_mut(&mut facts).key.account_frozen_at_prestate = true;
+        let policy = authorizing_policy();
+        let profiles = ProfileSet::all();
+        let error = authorize_resolution(input(
+            &remote,
+            &resolution,
+            &expected,
+            &facts,
+            &policy,
+            &profiles,
+        ))
+        .unwrap_err();
+        assert_eq!(
+            error.kind(),
+            ConflictResolutionErrorKind::ResolverKeyNotValid
+        );
     }
 }
