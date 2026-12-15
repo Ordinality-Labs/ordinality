@@ -42,6 +42,8 @@ pub const CAPSULE_MAX_INPUT_BYTES: usize = 268_435_456;
 pub const INDEPENDENT_WIRE_ENCODER: &str = "wire-table-independent-test-encoder";
 /// Owner label for the historical kernel decoder corpus.
 pub const KERNEL_LEGACY_CORPUS: &str = "pqvcs-kernel/m3-canonical-corpus";
+/// Owner label for the historical working-copy cache decoder in the CLI.
+pub const CLI_WCSTATE_CORPUS: &str = "pqvcs-cli/wcstate-cache-tests";
 
 /// Checked allocation budget for one decoder input.
 pub fn allocation_bound(input_len: usize) -> Option<usize> {
@@ -55,6 +57,8 @@ pub enum TargetOwner {
     ServerCore,
     /// The pre-existing historical v1 kernel corpus.
     KernelLegacy,
+    /// The historical working-copy cache decoder and tests in the CLI.
+    CliLegacy,
 }
 
 /// Whether a target is a registry record or a supporting untagged codec.
@@ -152,6 +156,10 @@ pub struct CorpusIncomplete {
     pub duplicate_targets: Vec<&'static str>,
     /// Duplicate fuzz-target names.
     pub duplicate_fuzz_targets: Vec<&'static str>,
+    /// Duplicate base registry identities, including contradictory rows.
+    pub duplicate_registry_keys: Vec<&'static str>,
+    /// Required supporting codecs with no target.
+    pub missing_supporting_codecs: Vec<&'static str>,
     /// Targets without required positive canonical evidence.
     pub missing_positive_cases: Vec<&'static str>,
     /// Companion-gated targets without explicit refusal evidence.
@@ -176,6 +184,8 @@ impl CorpusIncomplete {
             || !self.forbidden_targets.is_empty()
             || !self.duplicate_targets.is_empty()
             || !self.duplicate_fuzz_targets.is_empty()
+            || !self.duplicate_registry_keys.is_empty()
+            || !self.missing_supporting_codecs.is_empty()
             || !self.missing_positive_cases.is_empty()
             || !self.missing_refusal_cases.is_empty()
             || !self.missing_variant_cases.is_empty()
@@ -198,13 +208,15 @@ impl fmt::Display for CorpusError {
         match self {
             Self::MissingCodec(report) => write!(
                 f,
-                "ERR_MISSING_CODEC missing_codecs={} missing_external={} orphan_targets={} forbidden_targets={} duplicate_targets={} duplicate_fuzz_targets={} missing_positive={} missing_refusal={} missing_variants={} invalid_targets={} invalid_bounds={} invalid_external={} wrong_schema={}",
+                "ERR_MISSING_CODEC missing_codecs={} missing_external={} orphan_targets={} forbidden_targets={} duplicate_targets={} duplicate_fuzz_targets={} duplicate_registry_keys={} missing_supporting={} missing_positive={} missing_refusal={} missing_variants={} invalid_targets={} invalid_bounds={} invalid_external={} wrong_schema={}",
                 report.missing_codecs.len(),
                 report.missing_external_coverage.len(),
                 report.orphan_targets.len(),
                 report.forbidden_targets.len(),
                 report.duplicate_targets.len(),
                 report.duplicate_fuzz_targets.len(),
+                report.duplicate_registry_keys.len(),
+                report.missing_supporting_codecs.len(),
                 report.missing_positive_cases.len(),
                 report.missing_refusal_cases.len(),
                 report.missing_variant_cases.len(),
@@ -281,6 +293,18 @@ fn valid_fuzz_name(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
+fn valid_test_selector(selector: &str) -> bool {
+    let valid_segment = |segment: &str| {
+        let mut bytes = segment.bytes();
+        let Some(first) = bytes.next() else {
+            return false;
+        };
+        (first.is_ascii_alphabetic() || first == b'_')
+            && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    };
+    selector.split("::").count() >= 2 && selector.split("::").all(valid_segment)
+}
+
 fn byte_carrier(carrier: RegistryCarrier) -> bool {
     !matches!(
         carrier,
@@ -319,13 +343,20 @@ fn executable_target_forbidden(key: &RegistryKey) -> bool {
         )
 }
 
-fn base_registry_keys(registry_keys: &[RegistryKey]) -> BTreeMap<&'static str, RegistryKey> {
-    registry_keys
-        .iter()
-        .filter(|key| key.variant == "base")
-        .map(|key| (key.record_type, *key))
-        .collect()
+fn base_registry_keys(
+    registry_keys: &[RegistryKey],
+    report: &mut CorpusIncomplete,
+) -> BTreeMap<&'static str, RegistryKey> {
+    let mut base = BTreeMap::new();
+    for key in registry_keys.iter().filter(|key| key.variant == "base") {
+        if base.insert(key.record_type, *key).is_some() {
+            report.duplicate_registry_keys.push(key.record_type);
+        }
+    }
+    base
 }
+
+const EXPECTED_SUPPORTING_CODECS: &[&str] = &["e5-summary/blob"];
 
 fn expected_max_input(record_type: &str) -> usize {
     match record_type {
@@ -348,6 +379,10 @@ fn sort_report(report: &mut CorpusIncomplete) {
     report.duplicate_targets.dedup();
     report.duplicate_fuzz_targets.sort_unstable();
     report.duplicate_fuzz_targets.dedup();
+    report.duplicate_registry_keys.sort_unstable();
+    report.duplicate_registry_keys.dedup();
+    report.missing_supporting_codecs.sort_unstable();
+    report.missing_supporting_codecs.dedup();
     report.missing_positive_cases.sort_unstable();
     report.missing_positive_cases.dedup();
     report.missing_refusal_cases.sort_unstable();
@@ -370,7 +405,7 @@ fn validate_target_shape(target: &FuzzTarget, report: &mut CorpusIncomplete) {
             || !ascii_text(case.variant)
             || !ascii_text(case.producer)
             || !ascii_text(case.test_selector)
-            || !case.test_selector.contains("::")
+            || !valid_test_selector(case.test_selector)
             || case.producer != INDEPENDENT_WIRE_ENCODER
         {
             valid = false;
@@ -406,7 +441,7 @@ pub fn compile_inventory(
         wrong_schema_version: schema_version != CORPUS_SCHEMA_VERSION,
         ..CorpusIncomplete::default()
     };
-    let base_keys = base_registry_keys(registry_keys);
+    let base_keys = base_registry_keys(registry_keys, &mut report);
     let mut compiled = BTreeMap::new();
     let mut supporting = BTreeMap::new();
     let mut fuzz_names = BTreeSet::new();
@@ -425,6 +460,17 @@ pub fn compile_inventory(
         }
 
         if target.scope == TargetScope::SupportingCodec {
+            if !EXPECTED_SUPPORTING_CODECS.contains(&target.record_type) {
+                if let Some(key) = base_keys.get(target.record_type) {
+                    if executable_target_forbidden(key) {
+                        report.forbidden_targets.push(*key);
+                    } else {
+                        report.orphan_targets.push(target.record_type);
+                    }
+                } else {
+                    report.orphan_targets.push(target.record_type);
+                }
+            }
             if supporting
                 .insert(target.record_type, target.clone())
                 .is_some()
@@ -442,10 +488,10 @@ pub fn compile_inventory(
             report.forbidden_targets.push(key);
         }
         if key.activation == RegistryActivation::CompanionGated
-            && !target
-                .cases
-                .iter()
-                .any(|case| case.polarity == EvidenceKind::Refusal)
+            && target
+                .cases_for("base", EvidenceKind::Refusal)
+                .next()
+                .is_none()
         {
             report.missing_refusal_cases.push(target.record_type);
         }
@@ -457,6 +503,12 @@ pub fn compile_inventory(
         }
     }
 
+    for expected in EXPECTED_SUPPORTING_CODECS {
+        if !supporting.contains_key(expected) {
+            report.missing_supporting_codecs.push(expected);
+        }
+    }
+
     for record_type in supporting.keys() {
         if compiled.contains_key(record_type) {
             report.duplicate_targets.push(record_type);
@@ -465,9 +517,15 @@ pub fn compile_inventory(
 
     let mut external = BTreeMap::new();
     for row in external_coverage {
-        if row.owner != TargetOwner::KernelLegacy
+        let expected = base_keys.get(row.record_type);
+        let valid_owner = match row.record_type {
+            "wcstate/v1" => row.owner == TargetOwner::CliLegacy && row.corpus == CLI_WCSTATE_CORPUS,
+            _ => row.owner == TargetOwner::KernelLegacy && row.corpus == KERNEL_LEGACY_CORPUS,
+        };
+        if !valid_owner
             || !ascii_text(row.record_type)
             || !ascii_text(row.corpus)
+            || !expected.is_some_and(requires_external_coverage)
         {
             report.invalid_external_coverage.push(row.record_type);
         }
@@ -481,6 +539,22 @@ pub fn compile_inventory(
             report.missing_codecs.push(*key);
         }
         if requires_external_coverage(key) && !external.contains_key(key.record_type) {
+            report.missing_external_coverage.push(*key);
+        }
+    }
+    for key in registry_keys
+        .iter()
+        .filter(|key| requires_external_coverage(key))
+    {
+        let valid_row = external
+            .get(key.record_type)
+            .is_some_and(|row| match key.record_type {
+                "wcstate/v1" => {
+                    row.owner == TargetOwner::CliLegacy && row.corpus == CLI_WCSTATE_CORPUS
+                }
+                _ => row.owner == TargetOwner::KernelLegacy && row.corpus == KERNEL_LEGACY_CORPUS,
+            });
+        if !valid_row {
             report.missing_external_coverage.push(*key);
         }
     }
@@ -712,9 +786,9 @@ pub fn supporting_targets() -> Vec<FuzzTarget> {
         cases: vec![
             positive("e5_attachment::tests::kinds_roundtrip"),
             refusal(
-                "ordered-mutation-refusal",
+                "malformed-summary-refusal",
                 "base",
-                "e5_attachment::tests::dropped_tail_and_swap_fail_even_with_matching_final_view",
+                "e5_attachment::tests::decode_negatives_have_exact_positions",
             ),
         ],
     }]
@@ -749,7 +823,6 @@ pub fn historical_external_coverage() -> Vec<ExternalCorpus> {
         "conflict/v1",
         "storedrecord/v1",
         "publickey/v1",
-        "wcstate/v1",
         "gitcommit/v1",
         "gitsync/v1",
         "gitlink/v1",
@@ -760,6 +833,11 @@ pub fn historical_external_coverage() -> Vec<ExternalCorpus> {
         owner: TargetOwner::KernelLegacy,
         corpus: KERNEL_LEGACY_CORPUS,
     })
+    .chain(std::iter::once(ExternalCorpus {
+        record_type: "wcstate/v1",
+        owner: TargetOwner::CliLegacy,
+        corpus: CLI_WCSTATE_CORPUS,
+    }))
     .collect()
 }
 
@@ -819,6 +897,9 @@ mod tests {
             assert!(valid_fuzz_name(target.fuzz_target));
         }
         assert_eq!(corpus.external_coverages().count(), 26);
+        let wcstate = corpus.external_coverage("wcstate/v1").unwrap();
+        assert_eq!(wcstate.owner, TargetOwner::CliLegacy);
+        assert_eq!(wcstate.corpus, CLI_WCSTATE_CORPUS);
     }
 
     #[test]
@@ -1003,13 +1084,126 @@ mod tests {
             .iter()
             .any(|case| case.test_selector == "e5_attachment::tests::kinds_roundtrip"));
         assert!(e5.cases.iter().any(|case| {
-            case.test_selector
-                == "e5_attachment::tests::dropped_tail_and_swap_fail_even_with_matching_final_view"
+            case.id == "malformed-summary-refusal"
+                && case.polarity == EvidenceKind::Refusal
+                && case.variant == "base"
+                && case.test_selector
+                    == "e5_attachment::tests::decode_negatives_have_exact_positions"
         }));
 
         // This task inventories decoder targets only. The dual-graph qualified
         // test-name comparison belongs to task 6.9 and must not be smuggled in
         // as a second, unsupported E5 codec target.
         assert_eq!(corpus.supporting_targets().count(), 1);
+    }
+
+    #[test]
+    fn atc19_supporting_codecs_are_closed_and_e5_is_required() {
+        let (keys, mut targets, external) = compile_parts();
+        targets.retain(|target| target.record_type != "e5-summary/blob");
+        let report = incomplete(&keys, &targets, &external);
+        assert_eq!(report.missing_supporting_codecs, vec!["e5-summary/blob"]);
+
+        let (keys, mut targets, external) = compile_parts();
+        let mut unknown = targets
+            .iter()
+            .find(|target| target.scope == TargetScope::SupportingCodec)
+            .unwrap()
+            .clone();
+        unknown.record_type = "unknown-support/v1";
+        unknown.fuzz_target = "fuzz_decode_unknown_support_v1";
+        targets.push(unknown);
+        let report = incomplete(&keys, &targets, &external);
+        assert!(report.orphan_targets.contains(&"unknown-support/v1"));
+
+        let (keys, mut targets, external) = compile_parts();
+        let mut reserved = targets
+            .iter()
+            .find(|target| target.scope == TargetScope::SupportingCodec)
+            .unwrap()
+            .clone();
+        reserved.record_type = "tag/v1";
+        reserved.fuzz_target = "fuzz_decode_tag_support";
+        targets.push(reserved);
+        let report = incomplete(&keys, &targets, &external);
+        assert!(report
+            .forbidden_targets
+            .iter()
+            .any(|key| key.record_type == "tag/v1"));
+    }
+
+    #[test]
+    fn at13_external_coverage_rejects_non_historical_rows() {
+        for record_type in ["envelope/v2", "tag/v1", "not-registered/v1"] {
+            let (keys, targets, mut external) = compile_parts();
+            external.push(ExternalCorpus {
+                record_type,
+                owner: TargetOwner::KernelLegacy,
+                corpus: KERNEL_LEGACY_CORPUS,
+            });
+            let report = incomplete(&keys, &targets, &external);
+            assert!(report.invalid_external_coverage.contains(&record_type));
+        }
+    }
+
+    #[test]
+    fn at13_conflicting_base_registry_rows_are_order_independent_errors() {
+        let keys = m4_registry_keys();
+        let original = *keys
+            .iter()
+            .find(|key| key.record_type == "envelope/v2" && key.variant == "base")
+            .unwrap();
+        let forbidden = RegistryKey {
+            activation: RegistryActivation::ReservedRefused,
+            ..original
+        };
+        for pair in [[original, forbidden], [forbidden, original]] {
+            let mut registry: Vec<_> = keys
+                .iter()
+                .copied()
+                .filter(|key| key != &original)
+                .collect();
+            registry.extend(pair);
+            let (_, targets, external) = compile_parts();
+            let report = incomplete(&registry, &targets, &external);
+            assert!(report.duplicate_registry_keys.contains(&"envelope/v2"));
+        }
+    }
+
+    #[test]
+    fn at13_test_selectors_require_nonempty_rust_identifier_segments() {
+        for selector in [
+            "::",
+            "codec::tests::",
+            "codec::::case",
+            "codec::tests::bad-name",
+            "codec::tests::9case",
+        ] {
+            let (keys, mut targets, external) = compile_parts();
+            let target = targets
+                .iter_mut()
+                .find(|target| target.record_type == "policy/v1")
+                .unwrap();
+            target.cases[0].test_selector = selector;
+            let report = incomplete(&keys, &targets, &external);
+            assert!(report.invalid_targets.contains(&"policy/v1"), "{selector}");
+        }
+    }
+
+    #[test]
+    fn at13_companion_refusal_must_cover_the_base_variant() {
+        let (keys, mut targets, external) = compile_parts();
+        let intent = targets
+            .iter_mut()
+            .find(|target| target.record_type == "intent/v1")
+            .unwrap();
+        intent
+            .cases
+            .iter_mut()
+            .find(|case| case.polarity == EvidenceKind::Refusal)
+            .unwrap()
+            .variant = "unrelated-variant";
+        let report = incomplete(&keys, &targets, &external);
+        assert!(report.missing_refusal_cases.contains(&"intent/v1"));
     }
 }
