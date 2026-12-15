@@ -515,7 +515,9 @@ pub(crate) mod tests {
         Digest48::from_array(a)
     }
     pub(crate) fn composite(pq: u8, trad: u8) -> Vec<u8> {
-        let public = [vec![pq; 2592], vec![trad; 97]].concat();
+        let mut public = [vec![pq; 2592], vec![trad; 97]].concat();
+        // Keep the uncompressed P-384 point marker valid for Key_ID derivation.
+        public[2592] = 4;
         [e::b(ALG_COMPOSITE_RFC), e::b(&public)].concat()
     }
     pub(crate) fn strict(fill: u8) -> Vec<u8> {
