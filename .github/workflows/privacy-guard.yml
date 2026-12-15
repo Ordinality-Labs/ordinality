@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
       - name: Check tracked paths, local PII patterns, and commit author emails
@@ -78,3 +78,5 @@ jobs:
               sys.exit(1)
           print(f"Privacy guard passed ({len(files)} tracked files checked).")
           PY
+      - name: Check GitHub Action commit SHA pins
+        run: python3 scripts/check-action-pins.py
