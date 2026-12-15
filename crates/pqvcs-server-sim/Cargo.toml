@@ -10,4 +10,5 @@ license.workspace = true
 pqvcs-server-core.workspace = true
 
 [dev-dependencies]
+aws-lc-rs.workspace = true
 getrandom.workspace = true

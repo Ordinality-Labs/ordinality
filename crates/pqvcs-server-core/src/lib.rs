@@ -65,6 +65,7 @@ pub mod floor_custody;
 pub mod fork_evidence;
 pub mod genesis_container;
 pub mod group_boundary;
+pub mod group_install;
 pub mod hard_authorization;
 pub mod hold_approval;
 pub mod hold_lifecycle;
