@@ -61,4 +61,4 @@ jobs:
           merge-multiple: true
       - name: Compare
         shell: pwsh
-        run: cargo run -q --locked -p pqvcs-build-firewall -- compare-builds records/record-a.txt records/record-b.txt
+        run: cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- compare-builds records/record-a.txt records/record-b.txt
