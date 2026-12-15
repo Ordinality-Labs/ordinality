@@ -65,10 +65,14 @@ fn merkle(leaves: &[&[u8]]) -> Vec<u8> {
     }
 }
 
-fn typed(public: &[u8]) -> Vec<u8> {
+fn typed_inner(public: &[u8]) -> Vec<u8> {
     let mut inner = e::b(b"ML-DSA-87");
     inner.extend(e::b(public));
-    e::b(&inner)
+    inner
+}
+
+fn typed(public: &[u8]) -> Vec<u8> {
+    e::b(&typed_inner(public))
 }
 
 fn nested_recovery() -> Vec<u8> {
@@ -640,12 +644,19 @@ fn failed_authorization_leaves_replayed_state_unchanged() {
 const ACCOUNT_STOP: [u8; 16] = [0xac; 16];
 const LINEAGE_A: [u8; 16] = [0x11; 16];
 const LINEAGE_B: [u8; 16] = [0x12; 16];
+const LINEAGE_C: [u8; 16] = [0x13; 16];
+const LINEAGE_D: [u8; 16] = [0x14; 16];
+const LINEAGE_E: [u8; 16] = [0x15; 16];
 const KEY_A: [u8; 48] = [0x0a; 48];
 const KEY_B: [u8; 48] = [0x0b; 48];
 const KEY_C: [u8; 48] = [0x0c; 48];
-const STOP_AUTHORIZERS: [([u8; 48], ApprovalRole); 2] = [
+const KEY_D: [u8; 48] = [0x0d; 48];
+const KEY_E: [u8; 48] = [0x0e; 48];
+const RECOVERY_POLICY: [u8; 48] = [0x77; 48];
+const STOP_AUTHORIZERS: [([u8; 48], ApprovalRole); 3] = [
     (KEY_A, ApprovalRole::AccountDevice),
     (KEY_B, ApprovalRole::AccountDevice),
+    (KEY_C, ApprovalRole::AccountDevice),
 ];
 
 fn sh_key(key: &[u8; 48]) -> Vec<u8> {
@@ -752,6 +763,132 @@ fn restore_b(propose: bool, generation: u64, request: &[u8]) -> Vec<u8> {
         None,
         request,
         0,
+    )
+}
+
+fn add_device_tx(
+    signer: &[u8; 48],
+    lineage: &[u8; 16],
+    key: &[u8; 48],
+    phase: u64,
+    request: &[u8],
+) -> Vec<u8> {
+    stop_identity_tx(signer, lineage, 2, phase, 0, key, Some(key), request, 0)
+}
+
+fn recovery_row(
+    lineage: &[u8; 16],
+    current_key: &[u8; 48],
+    expected_stop_gen: u64,
+    disposition: u64,
+) -> Vec<u8> {
+    [
+        e::b(lineage),
+        e::b(current_key),
+        e::u(expected_stop_gen),
+        e::u(disposition),
+    ]
+    .concat()
+}
+
+fn recovery_clear(issuer: &[u8; 16], target: &[u8; 16], exact_generation: u64) -> Vec<u8> {
+    [e::b(issuer), e::b(target), e::u(exact_generation)].concat()
+}
+
+fn replacement_block(fresh_lineage: &[u8; 16], public_key: &[u8; 48]) -> Vec<u8> {
+    [
+        e::b(fresh_lineage),
+        e::b(&typed_inner(public_key)),
+        e::u(1),
+        e::u(PURPOSE_LAND | PURPOSE_IDENTITY),
+        e::u(0),
+        e::u(10_000),
+    ]
+    .concat()
+}
+
+fn recovery_suffix(
+    counter: u64,
+    rows: &[Vec<u8>],
+    replacement: &[u8],
+    clears: &[Vec<u8>],
+) -> Vec<u8> {
+    [
+        e::u(counter),
+        e::b(&RECOVERY_POLICY),
+        e::b(&ACCOUNT_STOP),
+        e::list(rows),
+        e::b(replacement),
+        e::list(clears),
+        e::b(b""),
+    ]
+    .concat()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn recovery_tx(
+    signer: &[u8; 48],
+    proposer_lineage: &[u8; 16],
+    proposer_key: &[u8; 48],
+    generation: u64,
+    counter: u64,
+    rows: &[Vec<u8>],
+    replacement: &[u8],
+    clears: &[Vec<u8>],
+) -> Vec<u8> {
+    [
+        identity_v2::TAG.to_vec(),
+        sh_key(signer),
+        e::d(0xd0),
+        e::d(0x1d),
+        e::b(&ACCOUNT_STOP),
+        e::b(proposer_lineage),
+        e::u(0),
+        e::u(8),
+        e::u(2),
+        e::u(generation),
+        e::b(proposer_key),
+        e::b(b""),
+        e::u(0),
+        e::u(0),
+        e::u(0),
+        e::b(b""),
+        e::b(&typed_inner(&[0x70; 48])),
+        recovery_suffix(counter, rows, replacement, clears),
+        vec![0],
+    ]
+    .concat()
+}
+
+fn counter_recovery_tx(counter: u64) -> Vec<u8> {
+    recovery_tx(&KEY_C, &LINEAGE_C, &KEY_C, 1, counter, &[], b"", &[])
+}
+
+fn vector_recovery_rows() -> Vec<Vec<u8>> {
+    vec![
+        recovery_row(&LINEAGE_A, &KEY_A, 2, 1),
+        recovery_row(&LINEAGE_B, &KEY_B, 2, 2),
+    ]
+}
+
+fn vector_recovery_clears() -> Vec<Vec<u8>> {
+    vec![
+        recovery_clear(&LINEAGE_A, &LINEAGE_B, 2),
+        recovery_clear(&LINEAGE_B, &LINEAGE_A, 2),
+    ]
+}
+
+fn vector_recovery_tx(clears: &[Vec<u8>], replacement_key: &[u8; 48]) -> Vec<u8> {
+    let replacement = replacement_block(&LINEAGE_D, replacement_key);
+    recovery_tx(
+        &KEY_C,
+        &LINEAGE_C,
+        &KEY_C,
+        1,
+        4,
+        &vector_recovery_rows(),
+        &replacement,
+        clears,
     )
 }
 
@@ -970,6 +1107,52 @@ fn two_device_journal() -> StopJournal {
     journal
 }
 
+fn install_added_device(journal: &mut StopJournal, lineage: &[u8; 16], key: &[u8; 48]) {
+    let propose = add_device_tx(&KEY_A, lineage, key, 1, b"");
+    let proposal_id = h(&propose);
+    journal.add_identity(propose, &KEY_A, None);
+    let approval = approval_tx(&KEY_A, &proposal_id, 0);
+    journal.add_identity(
+        approval,
+        &KEY_A,
+        Some(ApprovalMeta {
+            proposal: proposal_id.clone(),
+            generation: 0,
+        }),
+    );
+    journal.add_identity(
+        add_device_tx(&KEY_A, lineage, key, 2, &proposal_id),
+        &KEY_A,
+        None,
+    );
+}
+
+fn three_device_journal() -> StopJournal {
+    let mut journal = two_device_journal();
+    install_added_device(&mut journal, &LINEAGE_C, &KEY_C);
+    journal
+}
+
+fn recovery_vector_journal() -> StopJournal {
+    let mut journal = three_device_journal();
+    for counter in 0..4 {
+        journal.add_identity(counter_recovery_tx(counter), &KEY_C, None);
+    }
+    journal.install_stop(
+        stop_tx(&KEY_A, &LINEAGE_B, &KEY_B, 1, 0),
+        &KEY_A,
+        &LINEAGE_B,
+        1,
+    );
+    journal.install_stop(
+        stop_tx(&KEY_B, &LINEAGE_A, &KEY_A, 1, 0),
+        &KEY_B,
+        &LINEAGE_A,
+        1,
+    );
+    journal
+}
+
 fn stopped_b_journal() -> StopJournal {
     let mut journal = two_device_journal();
     let before = journal.replay().expect("two active devices");
@@ -1175,4 +1358,261 @@ fn negative_stale_generation_is_never_rebased_after_restore() {
         .replay()
         .expect_err("distinct stale-generation stop must not be rebased");
     assert_kind(&failure, RecordErrorKind::InvalidValue, 11);
+}
+
+// Feature: m4-server-core, Property AT-15: recovery application.
+//
+// These cases drive the public journal replay API. The one atomicity assertion
+// additionally compares the private reducer state before and after a direct
+// refused application, because a failed public replay intentionally returns no
+// post-error pre-state.
+
+fn decode_recovery_subject(subject: &[u8]) -> crate::identity_v2::IdentityV2 {
+    let enabled = profiles();
+    let pin = crate::identity_v2::IdentityPin {
+        domain: DOMAIN,
+        identity_log: ILOG,
+        expected_generation: None,
+    };
+    crate::identity_v2::decode(subject, &enabled, &pin).expect("recovery fixture decodes")
+}
+
+fn last_position(journal: &StopJournal) -> u64 {
+    journal.next_seq.saturating_sub(1)
+}
+
+#[test]
+fn at15_positive_recovery_applies_whole_list_and_permits_restop() {
+    let mut journal = recovery_vector_journal();
+    let before = journal.replay().expect("reciprocal-stop pre-state");
+    assert_eq!(before.recovery_counter(&ACCOUNT_STOP), 4);
+    assert!(before.account_frozen(&ACCOUNT_STOP));
+    assert!(before.stop_edge(&LINEAGE_A, &LINEAGE_B).is_some());
+    assert!(before.stop_edge(&LINEAGE_B, &LINEAGE_A).is_some());
+    let projection = before.recovery_state(&ACCOUNT_STOP, 150);
+    assert_eq!(projection.counter, 4);
+    assert_eq!(projection.stop_edges.len(), 2);
+    assert!(projection
+        .lineages
+        .values()
+        .all(|lineage| !lineage.expired && !lineage.removed));
+
+    journal.add_identity(
+        vector_recovery_tx(&vector_recovery_clears(), &KEY_D),
+        &KEY_C,
+        None,
+    );
+    let recovered = journal.replay().expect("valid recovery application");
+    assert_eq!(recovered.recovery_counter(&ACCOUNT_STOP), 5);
+
+    let revoked = recovered.replayed_lineage(&LINEAGE_A).expect("A remains");
+    assert_eq!(revoked.status, crate::lineage_stop::LineageStatus::Revoked);
+    assert_eq!(revoked.generation, 3);
+    assert_eq!(revoked.stop_generation, 0);
+    let restored = recovered.replayed_lineage(&LINEAGE_B).expect("B remains");
+    assert_eq!(restored.status, crate::lineage_stop::LineageStatus::Active);
+    assert_eq!(restored.generation, 3);
+    assert_eq!(restored.stop_generation, 0);
+    let replacement = recovered
+        .replayed_lineage(&LINEAGE_D)
+        .expect("replacement installed");
+    assert_eq!(
+        replacement.status,
+        crate::lineage_stop::LineageStatus::Active
+    );
+    assert_eq!(replacement.key, KEY_D);
+    assert_eq!(replacement.generation, 1);
+
+    assert!(recovered.stop_edge(&LINEAGE_A, &LINEAGE_B).is_none());
+    assert!(recovered.stop_edge(&LINEAGE_B, &LINEAGE_A).is_none());
+    assert!(!recovered.account_frozen(&ACCOUNT_STOP));
+    let projection = recovered.recovery_state(&ACCOUNT_STOP, 150);
+    assert_eq!(projection.counter, 5);
+    assert!(projection.stop_edges.is_empty());
+    assert!(projection.used_lineages.contains(&LINEAGE_D));
+
+    journal.install_stop(
+        stop_tx(&KEY_C, &LINEAGE_B, &KEY_B, 3, 0),
+        &KEY_C,
+        &LINEAGE_B,
+        3,
+    );
+    let restopped = journal.replay().expect("later re-stop at new generation");
+    let lineage = restopped.replayed_lineage(&LINEAGE_B).expect("restopped B");
+    assert_eq!(
+        lineage.status,
+        crate::lineage_stop::LineageStatus::Suspended
+    );
+    assert_eq!(lineage.generation, 4);
+    assert_eq!(lineage.stop_generation, 4);
+    assert_eq!(
+        restopped
+            .stop_edge(&LINEAGE_C, &LINEAGE_B)
+            .expect("new stop edge")
+            .generation,
+        4
+    );
+}
+
+#[test]
+fn at15_duplicate_redemption_rejects_consumed_counter() {
+    let mut journal = recovery_vector_journal();
+    let recovery = vector_recovery_tx(&vector_recovery_clears(), &KEY_D);
+    journal.add_identity(recovery.clone(), &KEY_C, None);
+    journal.add_identity(recovery, &KEY_C, None);
+    let position = last_position(&journal);
+    let failure = journal
+        .replay()
+        .expect_err("second redemption must consume no additional recovery");
+    assert_kind(&failure, RecordErrorKind::MonotonicityViolation, position);
+}
+
+#[test]
+fn at15_omitted_incident_edge_rejects_without_mutation() {
+    let journal = recovery_vector_journal();
+    let prestate = journal.replay().expect("valid recovery pre-state");
+    let mut state = prestate.identity.clone();
+    let clears = vec![recovery_clear(&LINEAGE_A, &LINEAGE_B, 2)];
+    let subject = vector_recovery_tx(&clears, &KEY_D);
+    let tx = decode_recovery_subject(&subject);
+
+    let failure = apply_recovery(&mut state, &tx, &key_id, 150, 0)
+        .expect_err("omitted reciprocal edge must refuse the whole recovery");
+    assert_kind(&failure, RecordErrorKind::InvalidValue, 0);
+    assert_eq!(state, prestate.identity, "refusal mutated recovery state");
+}
+
+#[test]
+fn at15_stale_row_stop_generation_rejects_without_mutation() {
+    let journal = recovery_vector_journal();
+    let prestate = journal.replay().expect("valid recovery pre-state");
+    let mut state = prestate.identity.clone();
+    let rows = vec![
+        recovery_row(&LINEAGE_A, &KEY_A, 2, 1),
+        recovery_row(&LINEAGE_B, &KEY_B, 3, 2),
+    ];
+    let replacement = replacement_block(&LINEAGE_D, &KEY_D);
+    let subject = recovery_tx(
+        &KEY_C,
+        &LINEAGE_C,
+        &KEY_C,
+        1,
+        4,
+        &rows,
+        &replacement,
+        &vector_recovery_clears(),
+    );
+    let tx = decode_recovery_subject(&subject);
+
+    let failure = apply_recovery(&mut state, &tx, &key_id, 150, 0)
+        .expect_err("stale row stop generation must refuse the whole recovery");
+    assert_kind(&failure, RecordErrorKind::InvalidValue, 0);
+    assert_eq!(state, prestate.identity, "refusal mutated recovery state");
+}
+
+#[test]
+fn at15_expired_restore_rejects_without_mutation() {
+    let journal = recovery_vector_journal();
+    let prestate = journal.replay().expect("valid recovery pre-state");
+    assert_eq!(
+        prestate
+            .replayed_lineage(&LINEAGE_B)
+            .expect("B remains")
+            .not_after_ms,
+        9_000
+    );
+
+    let mut state = prestate.identity.clone();
+    let subject = vector_recovery_tx(&vector_recovery_clears(), &KEY_D);
+    let tx = decode_recovery_subject(&subject);
+    let failure = apply_recovery(&mut state, &tx, &key_id, 9_000, 0)
+        .expect_err("expired lineage cannot be restored");
+    assert_kind(&failure, RecordErrorKind::InvalidValue, 0);
+    assert_eq!(state, prestate.identity, "refusal mutated recovery state");
+}
+
+#[test]
+fn at15_recovery_cancels_stale_requests_and_burns_contributed_approvals() {
+    let mut journal = three_device_journal();
+    for counter in 0..4 {
+        journal.add_identity(counter_recovery_tx(counter), &KEY_C, None);
+    }
+    let propose = add_device_tx(&KEY_A, &LINEAGE_E, &KEY_E, 1, b"");
+    let proposal_id = h(&propose);
+    journal.add_identity(propose, &KEY_A, None);
+    let stale_approval = approval_tx(&KEY_A, &proposal_id, 0);
+    journal.add_identity(
+        stale_approval,
+        &KEY_A,
+        Some(ApprovalMeta {
+            proposal: proposal_id.clone(),
+            generation: 0,
+        }),
+    );
+    journal.install_stop(
+        stop_tx(&KEY_A, &LINEAGE_B, &KEY_B, 1, 0),
+        &KEY_A,
+        &LINEAGE_B,
+        1,
+    );
+    journal.install_stop(
+        stop_tx(&KEY_B, &LINEAGE_A, &KEY_A, 1, 0),
+        &KEY_B,
+        &LINEAGE_A,
+        1,
+    );
+    journal.add_identity(
+        vector_recovery_tx(&vector_recovery_clears(), &KEY_D),
+        &KEY_C,
+        None,
+    );
+
+    let recovered = journal.replay().expect("valid recovery application");
+    assert!(
+        !recovered.identity.pending.contains_key(&LINEAGE_E),
+        "stale proposal survived recovery"
+    );
+    assert!(
+        !recovered
+            .identity
+            .approvals
+            .iter()
+            .any(|approval| approval.approver == KEY_A),
+        "approval power contributed by revoked A survived recovery"
+    );
+
+    let replacement_approval = approval_tx(&KEY_C, &proposal_id, 0);
+    journal.add_identity(
+        replacement_approval,
+        &KEY_C,
+        Some(ApprovalMeta {
+            proposal: proposal_id.clone(),
+            generation: 0,
+        }),
+    );
+    journal.add_identity(
+        add_device_tx(&KEY_C, &LINEAGE_E, &KEY_E, 2, &proposal_id),
+        &KEY_C,
+        None,
+    );
+    let position = last_position(&journal);
+    let failure = journal
+        .replay()
+        .expect_err("canceled proposal must not later activate");
+    assert_kind(&failure, RecordErrorKind::InvalidValue, position);
+}
+
+#[test]
+fn at15_replacement_key_must_be_fresh() {
+    let mut journal = recovery_vector_journal();
+    journal.add_identity(
+        vector_recovery_tx(&vector_recovery_clears(), &KEY_C),
+        &KEY_C,
+        None,
+    );
+    let position = last_position(&journal);
+    let failure = journal
+        .replay()
+        .expect_err("replacement cannot reuse an installed key");
+    assert_kind(&failure, RecordErrorKind::InvalidValue, position);
 }

@@ -409,6 +409,45 @@ impl LineageStops {
         self.frozen_accounts.insert(account);
     }
 
+    /// Removes one exactly identified edge as part of a validated kind-8
+    /// recovery transition. The exact generation is checked again here so the
+    /// caller cannot accidentally burn a newer claim while applying an older
+    /// validated plan.
+    pub fn remove_for_recovery(
+        &mut self,
+        edge: &StopEdgeId,
+        exact_generation: u64,
+    ) -> Option<InstalledStop> {
+        if self
+            .edges
+            .get(edge)
+            .is_some_and(|installed| installed.generation == exact_generation)
+        {
+            self.edges.remove(edge)
+        } else {
+            None
+        }
+    }
+
+    /// Recomputes the account freeze latch after a kind-8 recovery transition.
+    ///
+    /// The latch is released only when at least one safe active lineage remains
+    /// and no live reciprocal stop pair exists. Otherwise it is retained or
+    /// installed. Returns the recomputed latch state.
+    pub fn recompute_after_recovery(&mut self, account: [u8; 16], safe_active: bool) -> bool {
+        let reciprocal_pair = self
+            .edges
+            .values()
+            .any(|edge| edge.account == account && self.has_reverse_edge(&edge.edge));
+        let frozen = reciprocal_pair || !safe_active;
+        if frozen {
+            self.frozen_accounts.insert(account);
+        } else {
+            self.frozen_accounts.remove(&account);
+        }
+        frozen
+    }
+
     fn has_reverse_edge(&self, edge: &StopEdgeId) -> bool {
         self.edges.contains_key(&StopEdgeId {
             issuer: edge.target,
