@@ -77,6 +77,9 @@ pub enum CliError {
     /// The agent environment variables are inconsistent.
     #[error("agent environment: {0}")]
     AgentEnv(&'static str),
+    /// A dead run cannot be attributed safely from this agent process.
+    #[error("a dead agent run needs recovery by a device-mode writing command, or by an agent whose own delegating device key is available; otherwise run a writing ord command outside the agent first")]
+    DeadRunRecovery,
     /// The current time is outside the agent's Delegation window.
     #[error("the agent run's delegation is not valid now")]
     AgentWindow,
@@ -171,6 +174,7 @@ impl CliError {
             Self::UnknownRun(_) => "unknown_run",
             Self::UndoRunExistingConflict { .. } => "undo_run_existing_conflict",
             Self::AgentEnv(_) => "agent_environment",
+            Self::DeadRunRecovery => "dead_run_recovery",
             Self::AgentWindow => "agent_window",
             Self::BadAgentArgs(_) => "invalid_agent_arguments",
             Self::NeedsYes => "confirmation_required",

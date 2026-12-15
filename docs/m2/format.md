@@ -350,7 +350,7 @@ Every change to the repository's View is exactly one Operation (Requirement 5.1)
 
 - **undo** records a View equal to the View before the undone Operation. An undo whose second input is itself an undo Operation is a redo: it clears the marks that undo set.
 - **rescue** records content found on disk that a Checkout didn't expect, before the Checkout replaces it, so no bytes are lost.
-- **run closed** is written by the next writing command after an `ord agent` wrapper died (for example on Ctrl-C). It is Device-signed, and undo by agent run counts it as part of the run it names.
+- **run closed** is written by the next device-mode writing command after an `ord agent` wrapper died (for example on Ctrl-C), using its current Device_Key. An agent-mode writer can recover only when its own delegating Device_Key is already available. The dead run's original delegating device is not required. It is Device-signed, and undo by agent run counts it as part of the run it names.
 
 ### Worked example: a Device-signed snapshot
 

@@ -745,6 +745,62 @@ if [ "${ORD_AGENT_KEY+x}" = x ]; then echo ORD_AGENT_KEY=present; else echo ORD_
     }
 
     #[test]
+    fn git_bridge_reads_scoped_home_config_after_scrubbing_global_override() {
+        let _lock = lock_env();
+        let dir = TestDir::new("scoped-global-config");
+        let home = TestDir::new("scoped-global-config-home");
+        let mut env = EnvGuard::new();
+        isolate_git_env(&mut env, home.path());
+        let attributes = home.path().join("attributes");
+        let encoded_attributes = attributes.to_string_lossy().replace('\\', "\\\\");
+        fs::write(
+            home.path().join(".gitconfig"),
+            format!(
+                "[core]\nattributesFile = \"{encoded_attributes}\"\nautocrlf = true\n[user]\nname = scoped agent\n"
+            ),
+        )
+        .unwrap();
+        env.set("GIT_CONFIG_GLOBAL", dir.path().join("wrong-global"));
+        let root = dir.path().join("repo");
+        init_git(&root);
+
+        let git = Git::find(&root).unwrap();
+        let output = git
+            .run(
+                &[
+                    OsStr::new("config"),
+                    OsStr::new("--global"),
+                    OsStr::new("user.name"),
+                ],
+                b"",
+            )
+            .unwrap();
+        assert_eq!(output, b"scoped agent\n");
+        let output = git
+            .run(
+                &[
+                    OsStr::new("config"),
+                    OsStr::new("--global"),
+                    OsStr::new("core.attributesFile"),
+                ],
+                b"",
+            )
+            .unwrap();
+        assert_eq!(output, format!("{}\n", attributes.display()).as_bytes());
+        let output = git
+            .run(
+                &[
+                    OsStr::new("config"),
+                    OsStr::new("--global"),
+                    OsStr::new("core.autocrlf"),
+                ],
+                b"",
+            )
+            .unwrap();
+        assert_eq!(output, b"true\n");
+    }
+
+    #[test]
     fn sor_agent_key_does_not_reach_child() {
         let _lock = lock_env();
         let dir = TestDir::new("agent-key-env");
@@ -902,6 +958,7 @@ if [ "${ORD_AGENT_KEY+x}" = x ]; then echo ORD_AGENT_KEY=present; else echo ORD_
         fs::write(mingw_bin.join("git.exe"), b"real").unwrap();
         let mut env = EnvGuard::new();
         env.remove("ORD_GIT");
+        env.remove("MSYSTEM");
         env.set("PATH", &cmd);
         env.set("PATHEXT", ".EXE");
 

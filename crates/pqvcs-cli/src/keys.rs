@@ -138,8 +138,7 @@ fn device_algorithm(profile: Profile) -> SigAlgorithm {
 
 /// Loads or creates the Device_Key (Requirements 7.1, 7.5) and prints
 /// `Created device key <Key_ID> (stored in <directory>)` to `notice` when
-/// it is new. Run closed Operations need it even inside an Agent_Run,
-/// because only a Device_Key may sign them (Requirement 13.10).
+/// it is new.
 pub fn device_signer(
     repo: &Repo,
     store: &KeyStore,
@@ -168,6 +167,29 @@ pub fn device_signer(
         );
     }
     Ok(Signer::Device(key))
+}
+
+/// Loads the Device_Key when its entry already exists, without creating one.
+/// Agent-mode dead-run recovery uses this so a scoped empty key store cannot
+/// mint a substitute device identity (Requirement 13.10).
+pub fn existing_device_signer(repo: &Repo, store: &KeyStore) -> Result<Option<Signer>, CliError> {
+    ensure_key_store_outside_repo(repo.root(), store)?;
+    let profile = repo.config().profile;
+    let alg = device_algorithm(profile);
+    let entry = device_entry_name(alg);
+    let Some(secret) = store.load(entry)? else {
+        return Ok(None);
+    };
+    if secret.alg() != alg {
+        // The entry name fixes the binding; a key bound otherwise is not this entry's.
+        return Err(KeyStoreError::Damaged {
+            entry: entry.to_owned(),
+        }
+        .into());
+    }
+    store.confirm_durability(entry)?;
+    let key = secret.key_pair()?;
+    Ok(Some(Signer::Device(key)))
 }
 
 /// The Agent_Key, checked against its run's Delegation (Requirement 13.7).

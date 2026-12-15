@@ -424,6 +424,40 @@ fn a_live_run_is_left_alone_and_a_dead_run_is_closed_device_signed() {
 }
 
 #[test]
+fn nested_agent_is_refused_before_touching_the_repository() {
+    let sor = sor_with_private_key_dir("agent-nested");
+    let mut command = sor.command(vec![
+        "agent", "--name", "tester", "--hours", "1", "--", "cmd",
+    ]);
+    command
+        .env(AGENT_RUN_VAR, "00000000000000000000000000000000")
+        .env(AGENT_KEY_VAR, "not-a-real-key");
+    let out = command.output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("ord agent cannot start inside an agent run"),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn empty_agent_placeholders_allow_a_new_run() {
+    let sor = sor_with_private_key_dir("agent-empty-placeholders");
+    init_repository(&sor);
+    let out = agent_command(&sor, "idle")
+        .env(AGENT_RUN_VAR, "")
+        .env(AGENT_KEY_VAR, "")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
 fn hours_zero_and_over_one_week_are_refused_before_anything_is_written() {
     let sor = sor_with_private_key_dir("agent-hours");
     for hours in ["0", "169"] {
