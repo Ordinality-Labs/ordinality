@@ -62,6 +62,7 @@ pub mod e5_test_inventory;
 pub mod earliest_error;
 mod encoding;
 pub mod endorsement;
+pub mod enrollment_pins;
 pub mod envelope_v2;
 pub mod epoch_zero_policy;
 pub mod error;
@@ -224,6 +225,12 @@ pub use earliest_error::{
     FramedPrefixInput, LocalCheck, LocalCheckKind, NoDiagnosticChecks, PinnedFrameBoundary,
     PrefixFailure, PrefixReport, ScanEnd, VerifierFailure, MAX_NATIVE_FRAME_BODY_BYTES,
     NATIVE_A_FIRST_FRAME_OFFSET,
+};
+pub use enrollment_pins::{
+    enrollment_pop_input, evaluate_first_land, publish_pins, EnrollmentKeyFacts,
+    EnrollmentPinError, EnrollmentPins, EnrollmentRoster, FirstLandProof, FirstLandScope,
+    PinAdvance, PinAssurance, PinPublicationState, PopRefusal, PopVerifier, VerifiedHead,
+    POP_CONTEXT, TAG as ENROLLMENT_PINS_TAG,
 };
 pub use error::{
     BackendError, BackendErrorKind, ConflictKind, DomainError, ErrorClass, RefusalReason,
