@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use pqvcs_server_core::{
-    AdapterKind, BackendError, BackendErrorKind, FenceToken, FloorStorageFs, PublishMode, PublishReceipt,
-    SeamAdapter, StorageFailure, StorageFs, StorageObjectMetadata, StoragePath,
+    AdapterKind, BackendError, BackendErrorKind, FenceToken, FloorStorageFs, PublishMode,
+    PublishReceipt, SeamAdapter, StorageFailure, StorageFs, StorageObjectMetadata, StoragePath,
 };
 
 /// Storage operation selector used for deterministic fault injection.
@@ -258,5 +258,11 @@ impl StorageFs for SimStorageFs {
         Self::increment(&mut self.counts.sync_dir);
         self.synced_dirs.insert(path.clone());
         Ok(())
+    }
+}
+
+impl FloorStorageFs for SimStorageFs {
+    fn object_metadata(&self, path: &StoragePath) -> Result<(u64, FenceToken), StorageFailure> {
+        self.metadata(path).ok_or(StorageFailure::NotFound)
     }
 }

@@ -15,7 +15,7 @@ use pqvcs_server_core::{
     DEFAULT_MAX_OBJECT_BYTES, MAX_STORAGE_PATH_BYTES, REQUEST_AUTH_TOKEN_PAYLOAD_MISMATCH_STATUS,
     REQUEST_AUTH_UNAUTHORIZED_STATUS, REQUEST_AUTH_UNAVAILABLE_STATUS,
 };
-use pqvcs_server_sim::{SimEntropy, SimStorageFs, SimStorageOperation};
+use pqvcs_server_sim::{SimEntropy, SimFs, SimStorageOperation};
 
 /// TEST-ONLY non-cryptographic fold hasher. It is deterministic for boundary
 /// tests, not collision resistant, and must never be production evidence.
@@ -47,7 +47,7 @@ impl ObjectHasher for FoldHasher {
 /// instances model a restart without copying private core state.
 #[derive(Debug, Clone, Default)]
 struct SharedStorage {
-    inner: Rc<RefCell<SimStorageFs>>,
+    inner: Rc<RefCell<SimFs>>,
     race_nonce_read: Rc<Cell<bool>>,
 }
 
@@ -68,13 +68,17 @@ impl SharedStorage {
         self.inner.borrow_mut().clear_failure(operation);
     }
 
+    fn crash(&self) {
+        self.inner.borrow_mut().crash();
+    }
+
     fn arm_nonce_read_race(&self) {
         self.race_nonce_read.set(true);
     }
 }
 
 fn empty_nonce_shard() -> Vec<u8> {
-    let mut out = b"pqvcs/request-auth/nonce-shard/v1\0".to_vec();
+    let mut out = b"pqvcs/request-auth/nonce-shard/v2\0".to_vec();
     out.extend_from_slice(&0u64.to_be_bytes());
     out
 }
@@ -112,7 +116,7 @@ impl StorageFs for SharedStorage {
             let (generation, fence) = self
                 .inner
                 .borrow()
-                .metadata(path)
+                .durable_metadata(path)
                 .expect("nonce shard read race requires an existing object");
             self.inner
                 .borrow_mut()
@@ -148,8 +152,8 @@ impl StorageFs for SharedStorage {
     }
 }
 
-fn authenticate(
-    issuer: &mut RequestAuth<SharedStorage, FoldHasher>,
+fn authenticate<S: StorageFs>(
+    issuer: &mut RequestAuth<S, FoldHasher>,
     input: &RequestAuthInput,
     wire: &[u8],
 ) -> Result<HttpRequest, RequestAuthError> {
@@ -375,6 +379,81 @@ fn at04_fresh_challenge_succeeds_and_binds_canonical_request_properties() {
 }
 
 #[test]
+fn at04_signed_expiry_cannot_exceed_challenge_ceiling() {
+    let shared = SharedStorage::new();
+    let mut issuer = auth(shared.clone());
+    let mut entropy = SimEntropy::new(4_103);
+    let bound = binding(9);
+    let challenge = issuer
+        .mint_challenge(bound.clone(), 2_000, 1_000, &mut entropy)
+        .expect("mint");
+    let nonce = fresh_nonce(&mut entropy);
+    let before = shared.counts();
+    assert_eq!(
+        authenticate(
+            &mut issuer,
+            &input(&bound, challenge.token(), 1_000),
+            &payload(challenge.token(), nonce, 2_001),
+        ),
+        Err(RequestAuthError::ExpiryBeyondChallenge)
+    );
+    assert_counts_unchanged(before, shared.counts());
+    authenticate(
+        &mut issuer,
+        &input(&bound, challenge.token(), 1_000),
+        &payload(challenge.token(), nonce, 2_000),
+    )
+    .expect("challenge expiry itself remains admissible");
+}
+
+#[test]
+fn at04_same_nonce_is_independent_across_principal_scopes() {
+    let shared = SharedStorage::new();
+    let mut issuer = auth(shared);
+    let mut entropy = SimEntropy::new(4_118);
+    let first_binding = binding(9);
+    let nonce = fresh_nonce(&mut entropy);
+    let first = issuer
+        .mint_challenge(first_binding.clone(), 2_000, 1_000, &mut entropy)
+        .expect("first principal");
+    authenticate(
+        &mut issuer,
+        &input(&first_binding, first.token(), 1_000),
+        &payload(first.token(), nonce, 2_000),
+    )
+    .expect("first principal redemption");
+
+    let mut second_binding = first_binding.clone();
+    second_binding.signer = SignedHeader {
+        profile: Profile::Strict,
+        algorithm: SignatureAlgorithm::MlDsa87,
+        key_ids: vec![[0x12; 48]],
+    };
+    let second = issuer
+        .mint_challenge(second_binding.clone(), 2_000, 1_000, &mut entropy)
+        .expect("second principal");
+    let second_wire =
+        payload_with_key_and_body_digest(second.token(), nonce, 2_000, [0x12; 48], &[6; 48]);
+    authenticate(
+        &mut issuer,
+        &input(&second_binding, second.token(), 1_001),
+        &second_wire,
+    )
+    .expect("same nonce is independent for another principal");
+    let retry = issuer
+        .mint_challenge(second_binding.clone(), 2_000, 1_000, &mut entropy)
+        .expect("retry challenge");
+    assert_eq!(
+        authenticate(
+            &mut issuer,
+            &input(&second_binding, retry.token(), 1_002),
+            &payload_with_key_and_body_digest(retry.token(), nonce, 2_000, [0x12; 48], &[6; 48],),
+        ),
+        Err(RequestAuthError::NonceReused)
+    );
+}
+
+#[test]
 fn at04_session_method_route_body_epoch_and_wire_bytes_are_binding_pins() {
     let shared = SharedStorage::new();
     let mut issuer = auth(shared.clone());
@@ -386,6 +465,7 @@ fn at04_session_method_route_body_epoch_and_wire_bytes_are_binding_pins() {
     let token = challenge.token();
     let nonce = fresh_nonce(&mut entropy);
     let wire = payload(token, nonce, 2_000);
+    let no_storage_before = shared.counts();
 
     let mut wrong = input(&bound, token, 1_000);
     wrong.session = session_binding(10);
@@ -393,6 +473,7 @@ fn at04_session_method_route_body_epoch_and_wire_bytes_are_binding_pins() {
         authenticate(&mut issuer, &wrong, &wire),
         Err(RequestAuthError::BindingMismatch("session"))
     );
+    assert_counts_unchanged(no_storage_before, shared.counts());
 
     wrong = input(&bound, token, 1_000);
     wrong.method = Method::Put;
@@ -400,6 +481,7 @@ fn at04_session_method_route_body_epoch_and_wire_bytes_are_binding_pins() {
         authenticate(&mut issuer, &wrong, &wire),
         Err(RequestAuthError::BindingMismatch("method"))
     );
+    assert_counts_unchanged(no_storage_before, shared.counts());
 
     wrong = input(&bound, token, 1_000);
     wrong.route = b"/v1/repos/other".to_vec();
@@ -407,6 +489,7 @@ fn at04_session_method_route_body_epoch_and_wire_bytes_are_binding_pins() {
         authenticate(&mut issuer, &wrong, &wire),
         Err(RequestAuthError::BindingMismatch("route"))
     );
+    assert_counts_unchanged(no_storage_before, shared.counts());
 
     wrong = input(&bound, token, 1_000);
     wrong.body.digest = vec![7; 48];
@@ -414,6 +497,7 @@ fn at04_session_method_route_body_epoch_and_wire_bytes_are_binding_pins() {
         authenticate(&mut issuer, &wrong, &wire),
         Err(RequestAuthError::BindingMismatch("body"))
     );
+    assert_counts_unchanged(no_storage_before, shared.counts());
 
     wrong = input(&bound, token, 1_000);
     wrong.ctx.policy_epoch = 8;
@@ -421,6 +505,7 @@ fn at04_session_method_route_body_epoch_and_wire_bytes_are_binding_pins() {
         authenticate(&mut issuer, &wrong, &wire),
         Err(RequestAuthError::BindingMismatch("ctx"))
     );
+    assert_counts_unchanged(no_storage_before, shared.counts());
 
     let altered = payload_with_body_digest(token, nonce, 2_000, &[7; 48]);
     let altered_result = authenticate(&mut issuer, &input(&bound, token, 1_000), &altered);
@@ -431,6 +516,7 @@ fn at04_session_method_route_body_epoch_and_wire_bytes_are_binding_pins() {
             .http_status(),
         REQUEST_AUTH_UNAUTHORIZED_STATUS
     );
+    assert_counts_unchanged(no_storage_before, shared.counts());
 
     let wrong_principal =
         payload_with_key_and_body_digest(token, nonce, 2_000, [0x12; 48], &[6; 48]);
@@ -438,6 +524,7 @@ fn at04_session_method_route_body_epoch_and_wire_bytes_are_binding_pins() {
         authenticate(&mut issuer, &input(&bound, token, 1_000), &wrong_principal),
         Err(RequestAuthError::PrincipalMismatch)
     );
+    assert_counts_unchanged(no_storage_before, shared.counts());
 
     let mut early = input(&bound, token, 1_000);
     early.zero_rtt = true;
@@ -445,8 +532,8 @@ fn at04_session_method_route_body_epoch_and_wire_bytes_are_binding_pins() {
         authenticate(&mut issuer, &early, &wire),
         Err(RequestAuthError::EarlyData)
     );
+    assert_counts_unchanged(no_storage_before, shared.counts());
 
-    let no_storage_before = shared.counts();
     wrong = input(&bound, token, 1_000);
     wrong.session = session_binding(11);
     assert!(authenticate(&mut issuer, &wrong, &wire).is_err());
@@ -502,7 +589,7 @@ fn at_c08_replay_after_restart_is_unauthorized_without_lookup_and_nonce_state_su
 }
 
 #[test]
-fn at_c08_expired_nonce_retention_is_reclaimed_and_may_be_reused_after_expiry() {
+fn at_c08_nonce_evidence_survives_expiry_and_clock_rollback() {
     let shared = SharedStorage::new();
     let mut issuer = auth(shared.clone());
     let mut entropy = SimEntropy::new(4_112);
@@ -533,12 +620,25 @@ fn at_c08_expired_nonce_retention_is_reclaimed_and_may_be_reused_after_expiry() 
     let after_expiry = issuer
         .mint_challenge(bound.clone(), 3_000, 2_000, &mut entropy)
         .expect("challenge after nonce expiry");
-    authenticate(
-        &mut issuer,
-        &input(&bound, after_expiry.token(), 2_000),
-        &payload(after_expiry.token(), nonce, 3_000),
-    )
-    .expect("expired nonce evidence is compacted instead of retained forever");
+    assert_eq!(
+        authenticate(
+            &mut issuer,
+            &input(&bound, after_expiry.token(), 2_000),
+            &payload(after_expiry.token(), nonce, 3_000),
+        ),
+        Err(RequestAuthError::NonceReused)
+    );
+    let rollback = issuer
+        .mint_challenge(bound.clone(), 3_500, 1_500, &mut entropy)
+        .expect("challenge after clock rollback");
+    assert_eq!(
+        authenticate(
+            &mut issuer,
+            &input(&bound, rollback.token(), 1_500),
+            &payload(rollback.token(), nonce, 3_500),
+        ),
+        Err(RequestAuthError::NonceReused)
+    );
 }
 
 #[test]
@@ -721,6 +821,23 @@ fn at_c08_sync_failure_after_publish_can_resume_exact_retry() {
     assert!(matches!(failed, Err(RequestAuthError::Storage(_))));
 
     shared.clear_failure(SimStorageOperation::SyncDir);
+    let duplicate = issuer
+        .mint_challenge(bound.clone(), 2_000, 1_001, &mut entropy)
+        .expect("duplicate challenge");
+    let before_refusal = shared.counts();
+    assert_eq!(
+        authenticate(
+            &mut issuer,
+            &input(&bound, duplicate.token(), 1_001),
+            &payload(duplicate.token(), nonce, 2_000),
+        ),
+        Err(RequestAuthError::NonceReused)
+    );
+    let after_refusal = shared.counts();
+    assert_eq!(after_refusal.sync_dir, before_refusal.sync_dir + 1);
+    assert_eq!(after_refusal.publish, before_refusal.publish);
+    shared.crash();
+
     authenticate(&mut issuer, &request_input, &wire)
         .expect("exact retry resumes synchronization of the same published redemption");
 
@@ -736,6 +853,57 @@ fn at_c08_sync_failure_after_publish_can_resume_exact_retry() {
         ),
         Err(RequestAuthError::NonceReused)
     );
+}
+
+#[test]
+fn at_c08_retry_cannot_claim_replacement_nonce_publication_after_crash() {
+    let shared = SharedStorage::new();
+    let mut first_issuer = auth(shared.clone());
+    let mut second_issuer = auth(shared.clone());
+    let mut entropy = SimEntropy::new(4_119);
+    let bound = binding(9);
+    let first = first_issuer
+        .mint_challenge(bound.clone(), 2_000, 1_000, &mut entropy)
+        .expect("first challenge");
+    let nonce = fresh_nonce(&mut entropy);
+    let first_wire = payload(first.token(), nonce, 2_000);
+    shared.inject_failure(
+        SimStorageOperation::SyncDir,
+        StorageFailure::Backend(BackendError::new(BackendErrorKind::Unavailable)),
+    );
+    assert!(matches!(
+        authenticate(
+            &mut first_issuer,
+            &input(&bound, first.token(), 1_000),
+            &first_wire,
+        ),
+        Err(RequestAuthError::Storage(_))
+    ));
+
+    shared.clear_failure(SimStorageOperation::SyncDir);
+    shared.crash();
+    let replacement = second_issuer
+        .mint_challenge(bound.clone(), 2_000, 1_000, &mut entropy)
+        .expect("replacement challenge");
+    authenticate(
+        &mut second_issuer,
+        &input(&bound, replacement.token(), 1_001),
+        &payload(replacement.token(), nonce, 2_000),
+    )
+    .expect("new publication after crash");
+
+    let before = shared.counts();
+    assert_eq!(
+        authenticate(
+            &mut first_issuer,
+            &input(&bound, first.token(), 1_002),
+            &first_wire,
+        ),
+        Err(RequestAuthError::NonceReused)
+    );
+    let after = shared.counts();
+    assert_eq!(after.publish, before.publish);
+    assert_eq!(after.sync_dir, before.sync_dir + 1);
 }
 
 #[test]

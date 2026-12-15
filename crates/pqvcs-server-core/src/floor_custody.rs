@@ -69,6 +69,13 @@ impl<T: StorageFs + ?Sized> StorageFs for &mut T {
         (**self).read_at(path, offset, buf)
     }
 
+    fn stat(
+        &mut self,
+        path: &StoragePath,
+    ) -> Result<crate::storage::StorageObjectMetadata, StorageFailure> {
+        (**self).stat(path)
+    }
+
     fn create_exclusive(&mut self, path: &StoragePath, bytes: &[u8]) -> Result<(), StorageFailure> {
         (**self).create_exclusive(path, bytes)
     }

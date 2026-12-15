@@ -65,6 +65,13 @@ impl StorageFs for SharedStorage {
         }
     }
 
+    fn stat(
+        &mut self,
+        path: &StoragePath,
+    ) -> Result<pqvcs_server_core::StorageObjectMetadata, StorageFailure> {
+        self.inner.borrow_mut().stat(path)
+    }
+
     fn create_exclusive(&mut self, path: &StoragePath, bytes: &[u8]) -> Result<(), StorageFailure> {
         self.inner.borrow_mut().create_exclusive(path, bytes)
     }
@@ -118,6 +125,13 @@ impl StorageFs for FailOneSync {
         buf: &mut [u8],
     ) -> Result<usize, StorageFailure> {
         self.inner.read_at(path, offset, buf)
+    }
+
+    fn stat(
+        &mut self,
+        path: &StoragePath,
+    ) -> Result<pqvcs_server_core::StorageObjectMetadata, StorageFailure> {
+        self.inner.stat(path)
     }
 
     fn create_exclusive(&mut self, path: &StoragePath, bytes: &[u8]) -> Result<(), StorageFailure> {
