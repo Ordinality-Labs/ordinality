@@ -78,6 +78,7 @@ pub mod merge_record;
 pub mod merge_resolution;
 pub mod metadata_admission;
 pub mod monitor_state;
+pub mod native_role_paths;
 pub mod policy;
 pub mod policy_receipt;
 pub mod projected_carrier;
@@ -183,6 +184,15 @@ pub use merge::{
     MergedEntry, MergedTree, PathMergeConflict, PolicyMergeMode, TreeEntry, TreeObjectMode,
     TreeSnapshot, MAX_MERGE_PATH_BYTES, MAX_MERGE_PATH_SEGMENT_BYTES, MAX_OBJECT_DIGEST_BYTES,
     MERGE_ENGINE_ID, MERGE_ENGINE_VERSION,
+};
+pub use native_role_paths::{
+    encode_signed_native_head, verify_native_role_paths, CheckpointUsageVerifier,
+    HistoricalExtensionNeed, HistoricalHeadNeed, HistoricalInclusionNeed, HistoricalPathNeed,
+    LandPathFacts, NativeConsistencyPath, NativeHeadItem, NativeHeadRole,
+    NativeHeadSignatureVerifier, NativeInclusionPath, NativeProofBody, NativeProofItem,
+    NativeProofKind, NativeProofRole, NativeRolePins, RolePathError, RolePathErrorKind,
+    RolePathInput, SubjectPathFacts, TrustedNativeHead, VerifiedNativeHead,
+    VerifiedNativeRolePaths, HEAD_SECTION, MAX_PROOF_NODES, PROOF_SECTION,
 };
 pub use request_index::{
     RequestIndex, RequestIndexLimits, RequestIndexOutcome, RequestIntent, RequestScope,
