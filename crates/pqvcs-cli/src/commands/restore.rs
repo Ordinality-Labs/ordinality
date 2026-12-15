@@ -8,7 +8,7 @@ use clap::Args;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, EntryKind, Tree, TreeEntry, View};
+use pqvcs_kernel::history::{Change, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
@@ -23,7 +23,7 @@ use crate::revset;
 use crate::wc::checkout::{self, CheckoutReport};
 use crate::wc::portable::fold_key;
 use crate::wc::state::Entry;
-use crate::wc::tree::{flatten, EmptyDirs};
+use crate::wc::tree::{build_tree, flatten, EmptyDirs};
 
 use super::save::{paths_for_repo, print_snapshot_warnings, write_stdout};
 
@@ -139,48 +139,6 @@ fn load_flat(repo: &Repo, tree: &ObjectId) -> Result<BTreeMap<Vec<u8>, Entry>, C
     let mut flat = BTreeMap::new();
     flatten(repo.store(), &root, &mut flat, None, EmptyDirs::Omit)?;
     Ok(flat)
-}
-
-fn build_tree(
-    store: &dyn ObjectStore,
-    entries: &BTreeMap<Vec<u8>, Entry>,
-) -> Result<ObjectId, CliError> {
-    let list: Vec<(&[u8], &Entry)> = entries.iter().map(|(p, e)| (p.as_slice(), e)).collect();
-    build_level(store, &list)
-}
-
-fn build_level(store: &dyn ObjectStore, entries: &[(&[u8], &Entry)]) -> Result<ObjectId, CliError> {
-    let mut out = Vec::new();
-    let mut rest = entries;
-    while let Some((&(path, entry), tail)) = rest.split_first() {
-        let Some(cut) = path.iter().position(|&b| b == b'/') else {
-            out.push(TreeEntry {
-                name: path.to_vec(),
-                kind: entry.kind,
-                target: entry.target.clone(),
-            });
-            rest = tail;
-            continue;
-        };
-        let name = path.get(..cut).unwrap_or_default();
-        let n = rest
-            .iter()
-            .take_while(|(p, _)| p.get(..cut) == Some(name) && p.get(cut) == Some(&b'/'))
-            .count();
-        let (group, tail) = rest.split_at_checked(n).unwrap_or((rest, &[]));
-        let sub: Vec<(&[u8], &Entry)> = group
-            .iter()
-            .map(|&(p, e)| (p.get(cut.saturating_add(1)..).unwrap_or_default(), e))
-            .collect();
-        out.push(TreeEntry {
-            name: name.to_vec(),
-            kind: EntryKind::Directory,
-            target: build_level(store, &sub)?,
-        });
-        rest = tail;
-    }
-    let tree = Tree::new(out)?;
-    Ok(store.put(&tree.encode()?)?)
 }
 
 /// Resolves a user restore path against `current` and `source`.
@@ -480,6 +438,7 @@ fn id_prefix(id: &ObjectId) -> String {
 #[cfg(test)]
 mod tests {
     use pqvcs_kernel::hash::HashAlgorithm;
+    use pqvcs_kernel::history::EntryKind;
 
     use super::*;
 

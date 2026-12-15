@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use pqvcs_cli::keys::Signer;
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::Repo;
+use pqvcs_cli::wc::build_tree;
 use pqvcs_cli::wc::checkout::{begin, checkout};
 use pqvcs_cli::wc::state::Entry;
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
@@ -497,45 +498,6 @@ fn materialize(f: &Fixture, spec: &BTreeMap<Vec<u8>, LeafSpec>) -> BTreeMap<Vec<
         .collect()
 }
 
-fn build_level(
-    store: &dyn pqvcs_kernel::store::ObjectStore,
-    entries: &[(&[u8], &Entry)],
-) -> ObjectId {
-    let mut out = Vec::new();
-    let mut rest = entries;
-    while let Some((&(path, entry), tail)) = rest.split_first() {
-        let Some(cut) = path.iter().position(|&b| b == b'/') else {
-            out.push(TreeEntry {
-                name: path.to_vec(),
-                kind: entry.kind,
-                target: entry.target.clone(),
-            });
-            rest = tail;
-            continue;
-        };
-        let name = &path[..cut];
-        let n = rest
-            .iter()
-            .take_while(|(p, _)| p.get(..cut) == Some(name) && p.get(cut) == Some(&b'/'))
-            .count();
-        let (group, tail) = rest.split_at(n);
-        let sub: Vec<(&[u8], &Entry)> = group.iter().map(|(p, e)| (&p[cut + 1..], *e)).collect();
-        out.push(TreeEntry {
-            name: name.to_vec(),
-            kind: EntryKind::Directory,
-            target: build_level(store, &sub),
-        });
-        rest = tail;
-    }
-    let tree = Tree::new(out).unwrap();
-    store.put(&tree.encode().unwrap()).unwrap()
-}
-
-fn build_tree(repo: &Repo, entries: &BTreeMap<Vec<u8>, Entry>) -> ObjectId {
-    let list: Vec<(&[u8], &Entry)> = entries.iter().map(|(p, e)| (p.as_slice(), e)).collect();
-    build_level(repo.store(), &list)
-}
-
 fn fixture(name: &str, secret: &SecretKey) -> Fixture {
     let dir = TestDir::new(name);
     let sentinel = dir.path().to_path_buf();
@@ -771,7 +733,7 @@ fn run_case(case: HostileCase, secret: &SecretKey) -> Result<(), TestCaseError> 
     assert_invalid_names_rejected(&f, &case);
 
     let before = sentinel_hash(&f.sentinel);
-    let first = build_tree(&f.repo, &materialize(&f, &first_spec(&case)));
+    let first = build_tree(f.repo.store(), &materialize(&f, &first_spec(&case))).unwrap();
     checkout_to(&mut f, &first);
 
     place_disk_links(&f, &case);
@@ -780,7 +742,7 @@ fn run_case(case: HostileCase, secret: &SecretKey) -> Result<(), TestCaseError> 
         fs::write(f.repo.root().join("hold").join("untracked.txt"), &untracked).unwrap();
     }
 
-    let target = build_tree(&f.repo, &materialize(&f, &target_spec(&case)));
+    let target = build_tree(f.repo.store(), &materialize(&f, &target_spec(&case))).unwrap();
     checkout_to(&mut f, &target);
 
     prop_assert_eq!(

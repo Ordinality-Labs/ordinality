@@ -13,6 +13,7 @@ use std::rc::Rc;
 use pqvcs_cli::keys::Signer;
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::Repo;
+use pqvcs_cli::wc::build_tree;
 use pqvcs_cli::wc::checkout::{
     begin, checkout, fault, marker_path, resume_report, retry_pending_report, CheckoutReport,
 };
@@ -23,7 +24,7 @@ use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, TreeEntry, View};
+use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
@@ -134,45 +135,6 @@ fn load_flat(store: &dyn ObjectStore, tree: &ObjectId) -> BTreeMap<Vec<u8>, Entr
     let mut flat = BTreeMap::new();
     flatten(store, &root, b"", &mut flat);
     flat
-}
-
-fn build_tree(store: &dyn ObjectStore, entries: &BTreeMap<Vec<u8>, Entry>) -> ObjectId {
-    let list: Vec<(&[u8], &Entry)> = entries.iter().map(|(p, e)| (p.as_slice(), e)).collect();
-    build_level(store, &list)
-}
-
-fn build_level(store: &dyn ObjectStore, entries: &[(&[u8], &Entry)]) -> ObjectId {
-    let mut out = Vec::new();
-    let mut rest = entries;
-    while let Some((&(path, entry), tail)) = rest.split_first() {
-        let Some(cut) = path.iter().position(|&b| b == b'/') else {
-            out.push(TreeEntry {
-                name: path.to_vec(),
-                kind: entry.kind,
-                target: entry.target.clone(),
-            });
-            rest = tail;
-            continue;
-        };
-        let name = path.get(..cut).unwrap_or_default();
-        let n = rest
-            .iter()
-            .take_while(|(p, _)| p.get(..cut) == Some(name) && p.get(cut) == Some(&b'/'))
-            .count();
-        let (group, tail) = rest.split_at_checked(n).unwrap_or((rest, &[]));
-        let sub: Vec<(&[u8], &Entry)> = group
-            .iter()
-            .map(|&(p, e)| (p.get(cut.saturating_add(1)..).unwrap_or_default(), e))
-            .collect();
-        out.push(TreeEntry {
-            name: name.to_vec(),
-            kind: EntryKind::Directory,
-            target: build_level(store, &sub),
-        });
-        rest = tail;
-    }
-    let tree = Tree::new(out).unwrap();
-    store.put(&tree.encode().unwrap()).unwrap()
 }
 
 fn put_path(map: &mut BTreeMap<Vec<u8>, Entry>, path: Vec<u8>, entry: Entry) {
@@ -627,7 +589,7 @@ fn run_case(case: u64) {
         put_file(&f, &mut target, &path, &bytes);
         additions.push(path);
     }
-    let target_tree = build_tree(f.repo.store(), &target);
+    let target_tree = build_tree(f.repo.store(), &target).unwrap();
     assert_ne!(target_tree, source_tree);
 
     // Bytes that are on disk but not named by any Revision yet. Each one must
