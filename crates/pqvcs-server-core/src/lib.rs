@@ -110,6 +110,7 @@ pub mod object_role_closure;
 pub mod object_transfer;
 pub mod observed_run_recorder;
 mod path;
+pub mod personal_recovery;
 pub mod policy;
 pub mod policy_receipt;
 pub mod prepare;
@@ -346,6 +347,11 @@ pub use observed_run_recorder::{
     ObservationReceipt, ObservedBoundary, ObservedOperation, ObservedRunRecorder, RecorderConfig,
     RecorderError, RecorderErrorKind, RecorderFinish, RecorderState, MATCHES_DEVICE_BOUNDARY,
     OBSERVATION_INTERRUPTED,
+};
+pub use personal_recovery::{
+    build_personal_recovery, PersonalRecoveryChallenge, PersonalRecoveryError,
+    PersonalRecoveryInput, PersonalRecoveryPins, PersonalRecoverySubmission,
+    RecoveryChallengeInput,
 };
 pub use prepare::{
     ConditionalCasInputs, HeadPosition, IfMatch, PreconditionDimension, PrepareError, PrepareInput,
