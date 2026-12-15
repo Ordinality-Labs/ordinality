@@ -390,7 +390,13 @@ try {
         throw "cargo-nextest is required to run Windows CI shard $CiShard."
     }
     if ($hasNextest) {
-        Step-TestRun "cargo nextest run$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @nextestPartitionArgs --workspace @featureArgs }
+        # Extra caller-selected features are outside the canonical qualification
+        # matrix. Quick mode and Windows CI shards also keep a direct workspace
+        # lane: Quick skips the feature-qualification adapter below, and shards
+        # hash-partition that lane instead of running the unpartitioned adapter.
+        if ($CiShard -ne 0 -or $Quick -or $featureArgs.Count -gt 0) {
+            Step-TestRun "cargo nextest run$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @nextestPartitionArgs --workspace @featureArgs }
+        }
         if (Test-StepInShard "E5") {
             Step "E5 qualified-test execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-e5-test-adapter -- @cargoWrapperArgs }
         }
@@ -404,11 +410,18 @@ try {
     if ($Quick) {
         Write-Host "==> skipping the no-default-features and checkout crash-safety test runs (-Quick)" -ForegroundColor Yellow
     } elseif ($hasNextest) {
-        if (Test-StepInShard "NoDefaultTests") {
-            Step-TestRun "cargo nextest run (no default features, backend_ tests)" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @interim -E 'test(backend_)' }
-        }
-        if (Test-StepInShard "FaultTests") {
-            Step-TestRun "cargo nextest run (checkout, bridge and export fault injection)" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs -p pqvcs-cli --features fault-injection -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env) | test(fault::process)' }
+        if ($CiShard -eq 0) {
+            # The adapter is the execution lane for the canonical default, backend,
+            # fault-injection and production-refusal selectors; running those lanes
+            # separately would duplicate the full test matrix.
+            Step "feature qualification exact-selector execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-feature-qualification-adapter -- @cargoWrapperArgs }
+        } else {
+            if (Test-StepInShard "NoDefaultTests") {
+                Step-TestRun "cargo nextest run (no default features, backend_ tests)" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @interim -E 'test(backend_)' }
+            }
+            if (Test-StepInShard "FaultTests") {
+                Step-TestRun "cargo nextest run (checkout, bridge and export fault injection)" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs -p pqvcs-cli --features fault-injection -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env) | test(fault::process)' }
+            }
         }
     } else {
         Step-TestRun "cargo test (no default features, backend_ tests)" { cargo test @cargoWrapperArgs --locked @interim backend_ }

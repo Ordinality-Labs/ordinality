@@ -117,11 +117,16 @@ if command -v cargo-nextest >/dev/null 2>&1; then
         step "cargo nextest run (compile only, no default features)" "${nextest[@]}" "${interim[@]}" -E 'test(backend_)'
         step "cargo nextest run (compile only, fault injection)" "${nextest[@]}" -p pqvcs-cli --features fault-injection -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env) | test(fault::process)'
     else
-        step_tests "cargo nextest run" "${nextest[@]}" --workspace ${feature_args[@]+"${feature_args[@]}"}
+        # Extra caller-selected features are outside the canonical qualification matrix.
+        if [[ ${#feature_args[@]} -gt 0 ]]; then
+            step_tests "cargo nextest run (extra features)" "${nextest[@]}" --workspace ${feature_args[@]+"${feature_args[@]}"}
+        fi
         step "E5 qualified-test execution comparison" cargo run -q --locked -p pqvcs-e5-test-adapter --
         step "cargo test --doc" cargo test --locked --doc --workspace ${feature_args[@]+"${feature_args[@]}"}
-        step_tests "cargo nextest run (no default features, backend_ tests)" "${nextest[@]}" "${interim[@]}" -E 'test(backend_)'
-        step_tests "cargo nextest run (checkout, bridge and export fault injection)" "${nextest[@]}" -p pqvcs-cli --features fault-injection -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env) | test(fault::process)'
+        # The adapter is the execution lane for the canonical default, backend,
+        # fault-injection and production-refusal selectors; running those lanes
+        # separately would duplicate the full test matrix.
+        step "feature qualification exact-selector execution comparison" cargo run -q --locked -p pqvcs-feature-qualification-adapter --
     fi
 elif [[ -n "$compile_only" ]]; then
     step "cargo test --no-run" cargo test --locked --no-run --workspace ${feature_args[@]+"${feature_args[@]}"}
