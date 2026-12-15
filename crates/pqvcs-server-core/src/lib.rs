@@ -27,6 +27,7 @@
 pub mod action_v2;
 pub mod agentrun;
 pub mod agentrun_boundary;
+pub mod approval_basis;
 pub mod approval_v2;
 pub mod authority_event;
 pub mod bootstrap_validator;
@@ -120,6 +121,11 @@ pub mod trusted_workflow;
 pub mod verify;
 pub mod wire;
 
+pub use approval_basis::{
+    evaluate_approval_basis, AccountApprovalBasis, ApprovalAssurance, ApprovalBasisError,
+    ApprovalBasisErrorKind, ApprovalBasisInput, ApprovalBasisReport, AssuranceEvidence,
+    AssuranceLevel, AssuranceSatisfaction, DecisionBasis, EvidenceBinding,
+};
 pub use cas::{
     CasError, CasLimits, CasNonce, CasReference, CasStore, ObjectHasher, CAS_NONCE_LEN,
     DEFAULT_CAS_MAX_OBJECT_BYTES, DEFAULT_CAS_READ_CHUNK_BYTES,
@@ -252,7 +258,7 @@ pub use strict_hss_l1::{
 };
 pub use time::TimeIntervalMs;
 pub use verify::{
-    ApprovalAssurance, AuthorizationStatus, FreshnessStatus, IntegrityStatus, LegacyUnbound,
-    OrderStatus, RedactionStatus, SignedTimeTier, StrictWitnessStatus, TimeTier,
-    TimeTierDeclaration, VerificationInput, VerifierFlag, VerifierStatus, WitnessQuorumStatus,
+    AuthorizationStatus, FreshnessStatus, IntegrityStatus, LegacyUnbound, OrderStatus,
+    RedactionStatus, SignedTimeTier, StrictWitnessStatus, TimeTier, TimeTierDeclaration,
+    VerificationInput, VerifierFlag, VerifierStatus, WitnessQuorumStatus,
 };

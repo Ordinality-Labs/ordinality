@@ -145,20 +145,7 @@ impl TimeTierDeclaration {
     }
 }
 
-/// Approval-assurance dimension.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum ApprovalAssurance {
-    /// Approvals are not required for this object.
-    NotRequired,
-    /// Approval evidence was evaluated but gives no assurance.
-    None,
-    /// One valid approval contributes assurance.
-    SingleApproval,
-    /// The configured approval quorum contributes assurance.
-    Quorum,
-    /// Approval assurance cannot be established from the evidence.
-    Unknown,
-}
+pub use crate::approval_basis::ApprovalAssurance;
 
 /// Legacy-binding dimension.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
