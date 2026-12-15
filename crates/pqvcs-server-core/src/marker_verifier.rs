@@ -611,10 +611,17 @@ pub fn verify_marker_evidence(
             "authorization.phase",
         ));
     }
-    require(
-        authorization.prev_status_digest.is_empty(),
-        "authorization.prev",
-    )?;
+    if authorization.generation == 1 {
+        require(
+            authorization.prev_status_digest.is_empty(),
+            "authorization.prev",
+        )?;
+    } else {
+        require(
+            !authorization.prev_status_digest.is_empty(),
+            "authorization.prev",
+        )?;
+    }
     require(
         authorization.auth_digest_ref.is_empty(),
         "authorization.authRef",
@@ -708,7 +715,7 @@ mod tests {
     const AUTH_JSEQ: u64 = 20;
     const LAST_STATUS_JSEQ: u64 = 30;
     const JOURNAL_CUT: u64 = 64;
-    const GENERATION: u64 = 7;
+    const GENERATION: u64 = 1;
     const STATUS: u64 = 4;
     const REASON: u64 = 1;
     const SIG_ALG: &[u8] = b"ML-DSA-87";
