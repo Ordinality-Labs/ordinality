@@ -1,0 +1,44 @@
+//! Consolidated integration tests for `pqvcs-server-sim`.
+
+mod at02_independent_stop_observation;
+mod at02_publication_pairs;
+mod at03_closure_backup_restore;
+mod at04_log_config;
+mod at04_request_auth;
+mod at06_signing;
+mod at07_conditional_strict_adapter;
+mod at07_default_root_signer_recovery;
+mod at07_root_operation_recovery;
+mod at07_strict_readiness;
+mod at07_witness_quorum;
+mod at08_prepare_conditional_cas;
+mod at08_preseal_issuance;
+mod at08_request_index;
+mod at08_verifier_status;
+mod at09_group_hwm;
+mod at09_simfs;
+mod at12_durable_cas;
+mod at13_atc10_object_transfer;
+mod at14_enrollment_notices;
+mod at15_floor_custody;
+mod at15_personal_recovery;
+mod at15_stop_priority;
+mod at18_network_faults;
+mod at19_determinism_seams;
+mod at19_independent_stop_observation;
+mod at19_unpublished_work_determinism;
+mod at20_budget_races;
+mod at20_quota_physical_accounting;
+mod at20_unpublished_work_accounting;
+mod atc01_log_bootstrap;
+mod atc02_closure_backup;
+mod atc02_merkle_projections;
+mod atc03_tombstones;
+mod atc04_enrollment_pins;
+mod atc08_concealment_acl;
+mod atc10_git_closure_privacy;
+mod atc13_git_closure_privacy;
+mod atc18_prepare_conditional_cas;
+#[path = "../common/mod.rs"]
+mod common;
+mod core_storage;

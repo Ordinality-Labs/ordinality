@@ -302,26 +302,29 @@ fn read_all<S: FloorStorageFs>(
     storage: &mut S,
     path: &StoragePath,
 ) -> Result<Option<(Vec<u8>, u64, crate::storage::FenceToken)>, RootOperationError> {
+    use crate::storage::{read_bounded_object, BoundedReadError, BoundedReadOptions};
     let (generation, fence) = match storage.object_metadata(path) {
         Ok(metadata) => metadata,
         Err(StorageFailure::NotFound) => return Ok(None),
         Err(error) => return Err(error.into()),
     };
-    let mut out = Vec::new();
-    let mut offset = 0u64;
-    loop {
-        let mut buf = vec![0u8; 8192];
-        let count = storage.read_at(path, offset, &mut buf)?;
-        if count == 0 {
-            break;
+    let mut options = BoundedReadOptions::new(8192, None);
+    options.stop_on_short_read = true;
+    let out = match read_bounded_object(storage, path, options) {
+        Ok(output) => output.bytes,
+        Err(BoundedReadError::NotFoundAtStart | BoundedReadError::NotFoundMidRead) => {
+            return Err(StorageFailure::NotFound.into());
         }
-        buf.truncate(count);
-        out.extend_from_slice(&buf);
-        offset = offset.saturating_add(count as u64);
-        if count < buf.capacity() {
-            break;
+        Err(
+            BoundedReadError::ZeroReadBound
+            | BoundedReadError::SizeLimitExceeded { .. }
+            | BoundedReadError::OffsetOverflow { .. },
+        ) => return Err(StorageFailure::BoundsExceeded.into()),
+        Err(BoundedReadError::ProtocolCountViolation { .. }) => {
+            return Err(StorageFailure::Corrupted.into());
         }
-    }
+        Err(BoundedReadError::Storage(error)) => return Err(error.into()),
+    };
     Ok(Some((out, generation, fence)))
 }
 

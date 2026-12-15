@@ -6,6 +6,13 @@ edition.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[features]
+default = ["provenance"]
+provenance = ["dep:aws-lc-rs"]
+
 [dependencies]
-aws-lc-rs.workspace = true
-thiserror.workspace = true
+aws-lc-rs = { workspace = true, optional = true }
+
+[[test]]
+name = "at_c20_provenance"
+required-features = ["provenance"]

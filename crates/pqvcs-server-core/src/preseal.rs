@@ -671,31 +671,27 @@ fn read_object<S: StorageFs>(
     path: &StoragePath,
     maximum: usize,
 ) -> Result<Vec<u8>, PresealError> {
-    let max_read = storage.max_read_bytes();
-    if max_read == 0 {
-        return Err(PresealError::Storage(StorageFailure::BoundsExceeded));
-    }
-    let mut out = Vec::new();
-    let mut offset = 0u64;
-    loop {
-        let mut chunk = vec![0u8; 8192.min(max_read).min(maximum.saturating_add(1)).max(1)];
-        let read = storage.read_at(path, offset, &mut chunk)?;
-        if read == 0 {
-            break;
+    use crate::storage::{read_bounded_object, BoundedReadError, BoundedReadOptions};
+    let chunk_bytes = 8192.min(maximum.saturating_add(1)).max(1);
+    let mut options = BoundedReadOptions::new(chunk_bytes, Some(maximum));
+    options.clamp_to_adapter_max = true;
+    match read_bounded_object(storage, path, options) {
+        Ok(output) => Ok(output.bytes),
+        Err(BoundedReadError::NotFoundAtStart | BoundedReadError::NotFoundMidRead) => {
+            Err(PresealError::Storage(StorageFailure::NotFound))
         }
-        let next_len = out
-            .len()
-            .checked_add(read)
-            .ok_or(malformed("stored preseal length"))?;
-        if next_len > maximum {
-            return Err(malformed("oversized stored preseal"));
+        Err(BoundedReadError::ZeroReadBound) => {
+            Err(PresealError::Storage(StorageFailure::BoundsExceeded))
         }
-        out.extend_from_slice(chunk.get(..read).ok_or(malformed("storage read shape"))?);
-        offset = offset
-            .checked_add(u64::try_from(read).map_err(|_| malformed("storage read shape"))?)
-            .ok_or(malformed("stored preseal offset"))?;
+        Err(BoundedReadError::SizeLimitExceeded { .. }) => {
+            Err(malformed("oversized stored preseal"))
+        }
+        Err(BoundedReadError::ProtocolCountViolation { .. }) => {
+            Err(malformed("storage read shape"))
+        }
+        Err(BoundedReadError::OffsetOverflow { .. }) => Err(malformed("stored preseal offset")),
+        Err(BoundedReadError::Storage(error)) => Err(PresealError::Storage(error)),
     }
-    Ok(out)
 }
 
 /// Sans-I/O preseal issuer over storage and a caller-injected object hasher.

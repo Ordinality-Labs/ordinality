@@ -2173,11 +2173,23 @@ fn read_optional_object<S: StorageFs>(
     storage: &mut S,
     path: &StoragePath,
 ) -> Result<Option<Vec<u8>>, QuotaError> {
-    match read_object_impl(storage, path) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(ReadOutcome::NotFound) => Ok(None),
-        Err(ReadOutcome::Failure(failure)) => Err(QuotaError::Storage(failure)),
-        Err(ReadOutcome::Protocol) => Err(QuotaError::Storage(internal_backend())),
+    use crate::storage::{read_bounded_object, BoundedReadError, BoundedReadOptions};
+    let mut options =
+        BoundedReadOptions::new(LEDGER_READ_CHUNK_BYTES, Some(MAX_LEDGER_EVENT_BYTES));
+    options.stop_on_short_read = true;
+    match read_bounded_object(storage, path, options) {
+        Ok(output) => Ok(Some(output.bytes)),
+        Err(BoundedReadError::NotFoundAtStart) => Ok(None),
+        Err(BoundedReadError::NotFoundMidRead) => {
+            Err(QuotaError::Storage(StorageFailure::NotFound))
+        }
+        Err(BoundedReadError::Storage(failure)) => Err(QuotaError::Storage(failure)),
+        Err(
+            BoundedReadError::ZeroReadBound
+            | BoundedReadError::SizeLimitExceeded { .. }
+            | BoundedReadError::OffsetOverflow { .. }
+            | BoundedReadError::ProtocolCountViolation { .. },
+        ) => Err(QuotaError::Storage(internal_backend())),
     }
 }
 
@@ -2185,58 +2197,7 @@ fn read_required_object<S: StorageFs>(
     storage: &mut S,
     path: &StoragePath,
 ) -> Result<Vec<u8>, QuotaError> {
-    match read_object_impl(storage, path) {
-        Ok(bytes) => Ok(bytes),
-        Err(ReadOutcome::NotFound) => Err(QuotaError::Storage(StorageFailure::NotFound)),
-        Err(ReadOutcome::Failure(failure)) => Err(QuotaError::Storage(failure)),
-        Err(ReadOutcome::Protocol) => Err(QuotaError::Storage(internal_backend())),
-    }
-}
-
-enum ReadOutcome {
-    NotFound,
-    Failure(StorageFailure),
-    Protocol,
-}
-
-fn read_object_impl<S: StorageFs>(
-    storage: &mut S,
-    path: &StoragePath,
-) -> Result<Vec<u8>, ReadOutcome> {
-    let mut bytes = Vec::new();
-    let mut offset = 0u64;
-    let mut chunk = vec![0u8; LEDGER_READ_CHUNK_BYTES];
-    loop {
-        let count = match storage.read_at(path, offset, &mut chunk) {
-            Ok(count) => count,
-            Err(StorageFailure::NotFound) if offset == 0 && bytes.is_empty() => {
-                return Err(ReadOutcome::NotFound);
-            }
-            Err(failure) => return Err(ReadOutcome::Failure(failure)),
-        };
-        if count > chunk.len() {
-            return Err(ReadOutcome::Protocol);
-        }
-        if count == 0 {
-            return Ok(bytes);
-        }
-        let next_len = bytes
-            .len()
-            .checked_add(count)
-            .ok_or(ReadOutcome::Protocol)?;
-        if next_len > MAX_LEDGER_EVENT_BYTES {
-            return Err(ReadOutcome::Protocol);
-        }
-        let Some(source) = chunk.get(..count) else {
-            return Err(ReadOutcome::Protocol);
-        };
-        bytes.extend_from_slice(source);
-        let count_u64 = u64::try_from(count).map_err(|_| ReadOutcome::Protocol)?;
-        offset = offset.checked_add(count_u64).ok_or(ReadOutcome::Protocol)?;
-        if count < chunk.len() {
-            return Ok(bytes);
-        }
-    }
+    read_optional_object(storage, path)?.ok_or(QuotaError::Storage(StorageFailure::NotFound))
 }
 
 #[cfg(test)]

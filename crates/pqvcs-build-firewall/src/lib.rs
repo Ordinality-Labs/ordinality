@@ -27,6 +27,7 @@ mod license;
 mod lockfile;
 mod metadata;
 mod policy;
+#[cfg(feature = "provenance")]
 pub mod provenance;
 mod qualification;
 mod repro;
@@ -37,6 +38,7 @@ pub use firewall::{
     analyze_workspace_inputs, check_workspace, check_workspace_offline, AnalysisReport,
     BoundaryRule, SourceFile, Violation,
 };
+#[cfg(feature = "provenance")]
 pub use provenance::{
     attest_closure, attest_locked_graph, AttestedPackage, ClosurePackage, GraphAttestation,
     ProvenanceRefusal, SourceArchive, SourceReader,

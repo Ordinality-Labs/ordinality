@@ -3,13 +3,11 @@
 //! across restart, empty-tree responses without tickets, and wrong-domain
 //! refusal.
 
-mod common;
-
-use aws_lc_rs::rand::{SecureRandom, SystemRandom};
-use common::stop_observation::{
+use crate::common::stop_observation::{
     bootstrap, id, input, native_digest, path, paths, sha384, CorruptRead, MonitorFixture,
     TestKeys, ACCOUNT, DOMAIN, LINEAGE,
 };
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use pqvcs_server_core::rec_codec::HashAlg;
 use pqvcs_server_core::{
     verify_intake_response, BoundedStorageFs, ExactCutRequest, IndependentStopObservation,

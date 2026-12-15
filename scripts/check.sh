@@ -94,16 +94,14 @@ step_tests() {
 if [[ -z "$compile_only" ]]; then
     step "cargo fmt --check" cargo fmt --all -- --check
 fi
-step "locked dependency qualification and build firewall" cargo run -q --locked -p pqvcs-build-firewall -- .
-step "cargo check (default features)" cargo check --locked --workspace ${feature_args[@]+"${feature_args[@]}"}
+step "locked dependency qualification and build firewall" cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .
+step "cargo clippy" cargo clippy --locked --workspace --all-targets ${feature_args[@]+"${feature_args[@]}"} -- -D warnings
+step "cargo clippy (fault injection)" cargo clippy --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings
 # The interim (no context-string) backend must keep building and linting
 # in the kernel, the signing tool (on-ramp Requirement 1.7), the ord CLI
 # (M2 Requirement 1.6) and the key-file crate (M2 task 4.1).
 # Run all four packages in one Cargo invocation so dependency features unify
 # instead of rebuilding aws-lc-sys and syn per crate.
-step "cargo check (no default features)" cargo check --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --no-default-features
-step "cargo clippy" cargo clippy --locked --workspace --all-targets ${feature_args[@]+"${feature_args[@]}"} -- -D warnings
-step "cargo clippy (fault injection)" cargo clippy --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings
 step "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --all-targets --no-default-features -- -D warnings
 # The interim build reruns only the tests whose behavior depends on the active
 # signature build (issue #20, .kiro/steering/rust-kernel.md): those under a
@@ -119,14 +117,17 @@ if command -v cargo-nextest >/dev/null 2>&1; then
     else
         # Extra caller-selected features are outside the canonical qualification matrix.
         if [[ ${#feature_args[@]} -gt 0 ]]; then
-            step_tests "cargo nextest run (extra features)" "${nextest[@]}" --workspace ${feature_args[@]+"${feature_args[@]}"}
+            step_tests "cargo nextest run (extra features)" "${nextest[@]}" --workspace --exclude pqvcs-server-core ${feature_args[@]+"${feature_args[@]}"}
         fi
-        step "E5 qualified-test execution comparison" cargo run -q --locked -p pqvcs-e5-test-adapter --
+        step "E5 qualified-test execution comparison" cargo run -q --locked -p pqvcs-e5-test-adapter -- ${feature_args[@]+"${feature_args[@]}"}
         step "cargo test --doc" cargo test --locked --doc --workspace ${feature_args[@]+"${feature_args[@]}"}
         # The adapter is the execution lane for the canonical default, backend,
         # fault-injection and production-refusal selectors; running those lanes
         # separately would duplicate the full test matrix.
         step "feature qualification exact-selector execution comparison" cargo run -q --locked -p pqvcs-feature-qualification-adapter --
+        if [[ -n "${EVIDENCE_GATE_ARTIFACTS:-}" ]]; then
+            step "evidence-only gate artifact validation" bash scripts/evidence-gate.sh "$EVIDENCE_GATE_ARTIFACTS"
+        fi
     fi
 elif [[ -n "$compile_only" ]]; then
     step "cargo test --no-run" cargo test --locked --no-run --workspace ${feature_args[@]+"${feature_args[@]}"}
@@ -141,7 +142,11 @@ else
     step_tests "cargo test (export fault injection)" cargo test --locked -p pqvcs-cli --features fault-injection --test integration export_fault_env
     step_tests "cargo test (export fault points)" cargo test --locked -p pqvcs-cli --features fault-injection --lib fault::process
 fi
-[[ -n "$compile_only" ]] && exit 0
+if [[ -n "$compile_only" ]]; then
+    step "cargo build (pqvcs-e5-test-adapter)" cargo build --locked -p pqvcs-e5-test-adapter
+    step "cargo test --doc (compile only)" cargo test --locked --doc --workspace ${feature_args[@]+"${feature_args[@]}"} -- --list
+    exit 0
+fi
 step "experiment-2 harness self-test" bash scripts/experiment-2/selftest.sh
 step "cargo deny check" cargo deny --locked --all-features check
 

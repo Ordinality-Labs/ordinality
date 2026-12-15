@@ -52,6 +52,8 @@ mod prop_undo;
 mod prop_undo_run;
 mod prop_unmaterialized;
 mod prop_verify;
+#[path = "../reference/mod.rs"]
+mod reference;
 #[path = "cli_undo_run.rs"]
 mod undo_run;
 #[cfg(windows)]

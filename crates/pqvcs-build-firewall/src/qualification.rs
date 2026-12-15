@@ -104,10 +104,9 @@ impl QualificationReport {
 }
 
 /// A typed refusal of the locked dependency candidate.
-#[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QualificationRefusal {
     /// `Cargo.lock` is not valid under the strict lockfile subset.
-    #[error("Cargo.lock line {line}: {kind}")]
     MalformedLock {
         /// One-based line number, or zero when the error is whole-file state.
         line: usize,
@@ -115,7 +114,6 @@ pub enum QualificationRefusal {
         kind: &'static str,
     },
     /// The approved graph policy is malformed or internally inconsistent.
-    #[error("approved dependency policy line {line}: {kind}")]
     MalformedPolicy {
         /// One-based line number, or zero when the error is whole-file state.
         line: usize,
@@ -123,7 +121,6 @@ pub enum QualificationRefusal {
         kind: &'static str,
     },
     /// `deny.toml` lacks a parseable license allowlist.
-    #[error("deny.toml line {line}: {kind}")]
     MalformedDenyToml {
         /// One-based line number, or zero when the error is whole-file state.
         line: usize,
@@ -131,7 +128,6 @@ pub enum QualificationRefusal {
         kind: &'static str,
     },
     /// The metadata JSON is malformed or exceeds the bounded decoder.
-    #[error("cargo metadata JSON error at byte {offset}: {kind}")]
     MetadataJson {
         /// Zero-based byte offset.
         offset: usize,
@@ -139,7 +135,6 @@ pub enum QualificationRefusal {
         kind: &'static str,
     },
     /// The metadata JSON does not have the shape required for qualification.
-    #[error("cargo metadata field {path} is not {expected}")]
     MetadataShape {
         /// Dotted field path.
         path: String,
@@ -147,19 +142,16 @@ pub enum QualificationRefusal {
         expected: &'static str,
     },
     /// A metadata input error outside shape decoding occurred.
-    #[error("cargo metadata input error: {detail}")]
     MetadataInput {
         /// Error detail.
         detail: String,
     },
     /// The lockfile format version is not the exact approved version.
-    #[error("Cargo.lock version {actual} is not 4")]
     LockfileVersion {
         /// Actual version, or zero when missing.
         actual: u64,
     },
     /// The same name/version appears twice in `Cargo.lock`.
-    #[error("Cargo.lock contains duplicate package {name} {version}")]
     DuplicateLockedPackage {
         /// Package name.
         name: String,
@@ -167,7 +159,6 @@ pub enum QualificationRefusal {
         version: String,
     },
     /// The same name/version appears twice in the metadata resolve graph.
-    #[error("cargo metadata resolve graph contains duplicate package {name} {version}")]
     DuplicateResolvedPackage {
         /// Package name.
         name: String,
@@ -175,7 +166,6 @@ pub enum QualificationRefusal {
         version: String,
     },
     /// A resolved package is absent from `Cargo.lock`.
-    #[error("resolved package {name} {version} is missing from Cargo.lock")]
     MissingLockPackage {
         /// Package name.
         name: String,
@@ -183,7 +173,6 @@ pub enum QualificationRefusal {
         version: String,
     },
     /// A locked package is absent from the metadata resolve graph.
-    #[error("locked package {name} {version} is absent from cargo metadata")]
     UnexpectedLockPackage {
         /// Package name.
         name: String,
@@ -191,7 +180,6 @@ pub enum QualificationRefusal {
         version: String,
     },
     /// Lock and metadata disagree about a scalar package fact.
-    #[error("{name} {version} lock/metadata {field} mismatch: lock={lock}, metadata={metadata}")]
     LockMetadataMismatch {
         /// Package name.
         name: String,
@@ -205,7 +193,6 @@ pub enum QualificationRefusal {
         metadata: String,
     },
     /// Lock and metadata resolve different package dependency edges.
-    #[error("{name} {version} lock/metadata dependency edge mismatch: lock-only {lock_only:?}, metadata-only {metadata_only:?}")]
     LockEdgeMismatch {
         /// Package name.
         name: String,
@@ -217,7 +204,6 @@ pub enum QualificationRefusal {
         metadata_only: Vec<String>,
     },
     /// `deny.toml` does not enforce the required advisory-denial policy.
-    #[error("deny.toml line {line}: advisory field {field} is {actual}, required {expected}")]
     AdvisoryDenial {
         /// One-based line number, or zero for a missing section or key.
         line: usize,
@@ -229,7 +215,6 @@ pub enum QualificationRefusal {
         expected: &'static str,
     },
     /// No approved pin exists for this package name.
-    #[error("package {name} {version} has no approved dependency pin")]
     UnapprovedPackage {
         /// Package name.
         name: String,
@@ -237,7 +222,6 @@ pub enum QualificationRefusal {
         version: String,
     },
     /// The package name is approved, but not at the resolved version.
-    #[error("package {name} {actual} is not an approved version (approved: {approved:?})")]
     UnapprovedVersion {
         /// Package name.
         name: String,
@@ -247,7 +231,6 @@ pub enum QualificationRefusal {
         actual: String,
     },
     /// A workspace dependency requirement is not an exact `=` pin.
-    #[error("workspace package {package} dependency {dependency} uses non-exact requirement {requirement}")]
     NonExactDependencyPin {
         /// Workspace package containing the dependency.
         package: String,
@@ -257,7 +240,6 @@ pub enum QualificationRefusal {
         requirement: String,
     },
     /// A non-workspace package comes from a git or unknown registry source.
-    #[error("package {name} {version} uses non-registry source {offending_source}")]
     NonRegistrySource {
         /// Package name.
         name: String,
@@ -267,7 +249,6 @@ pub enum QualificationRefusal {
         offending_source: String,
     },
     /// A non-workspace package has no registry source and is therefore a path override.
-    #[error("package {name} {version} is an external path override")]
     ExternalPathOverride {
         /// Package name.
         name: String,
@@ -275,7 +256,6 @@ pub enum QualificationRefusal {
         version: String,
     },
     /// A registry package has no checksum in `Cargo.lock`.
-    #[error("registry package {name} {version} has no sha256 checksum")]
     MissingChecksum {
         /// Package name.
         name: String,
@@ -283,7 +263,6 @@ pub enum QualificationRefusal {
         version: String,
     },
     /// A checksum is present but is not lowercase sha256 hex.
-    #[error("registry package {name} {version} checksum is not sha256 hex: {checksum}")]
     InvalidChecksum {
         /// Package name.
         name: String,
@@ -293,7 +272,6 @@ pub enum QualificationRefusal {
         checksum: String,
     },
     /// A checksum does not equal the approved checksum.
-    #[error("registry package {name} {version} checksum does not match the approved pin")]
     MutatedChecksum {
         /// Package name.
         name: String,
@@ -301,7 +279,6 @@ pub enum QualificationRefusal {
         version: String,
     },
     /// A workspace package unexpectedly carries a registry checksum.
-    #[error("workspace package {name} {version} unexpectedly has a checksum")]
     UnexpectedChecksum {
         /// Package name.
         name: String,
@@ -309,7 +286,6 @@ pub enum QualificationRefusal {
         version: String,
     },
     /// A package has no SPDX license expression in metadata.
-    #[error("package {name} {version} has no license expression")]
     MissingLicense {
         /// Package name.
         name: String,
@@ -317,7 +293,6 @@ pub enum QualificationRefusal {
         version: String,
     },
     /// A license expression does not satisfy the approved SPDX allowlist.
-    #[error("package {name} {version} license is not approved: {license}")]
     UnapprovedLicense {
         /// Package name.
         name: String,
@@ -327,7 +302,6 @@ pub enum QualificationRefusal {
         license: String,
     },
     /// A license is admissible but differs from the exact approved evidence.
-    #[error("package {name} {version} license differs from approved policy: actual {actual}, approved {expected}")]
     LicenseMismatch {
         /// Package name.
         name: String,
@@ -339,7 +313,6 @@ pub enum QualificationRefusal {
         expected: String,
     },
     /// An enabled feature is outside the package's approved feature allowlist.
-    #[error("package {package} {version} enables disallowed feature {feature}")]
     DisallowedFeature {
         /// Package name.
         package: String,
@@ -349,7 +322,6 @@ pub enum QualificationRefusal {
         feature: String,
     },
     /// The policy names a feature the resolved package does not declare.
-    #[error("approved policy names undeclared feature {feature} on {package}")]
     PolicyFeatureNotDeclared {
         /// Package name.
         package: String,
@@ -357,7 +329,6 @@ pub enum QualificationRefusal {
         feature: String,
     },
     /// The approved crypto provider is absent.
-    #[error("approved crypto provider {package} {expected} is missing")]
     MissingCryptoProvider {
         /// Provider package name.
         package: String,
@@ -365,7 +336,6 @@ pub enum QualificationRefusal {
         expected: String,
     },
     /// The approved crypto provider resolved at the wrong version.
-    #[error("crypto provider {package} resolved at {actual}, not approved {expected}")]
     CryptoProviderVersion {
         /// Provider package name.
         package: String,
@@ -375,7 +345,6 @@ pub enum QualificationRefusal {
         actual: String,
     },
     /// More than one instance of an approved crypto provider resolved.
-    #[error("crypto provider {package} is not a singleton: {instances:?}")]
     DuplicateCryptoProvider {
         /// Provider package name.
         package: String,
@@ -383,7 +352,6 @@ pub enum QualificationRefusal {
         instances: Vec<String>,
     },
     /// A banned secondary cryptography crate is present in the resolved graph.
-    #[error("secondary cryptography crate {package} {version} is present")]
     SecondaryCrypto {
         /// Package name.
         package: String,
@@ -391,7 +359,6 @@ pub enum QualificationRefusal {
         version: String,
     },
     /// Policy license IDs do not exactly match `[licenses].allow` in `deny.toml`.
-    #[error("license policy mismatch: policy-only {policy_only:?}, deny-only {deny_only:?}")]
     LicensePolicyMismatch {
         /// Licenses present only in the approved policy.
         policy_only: Vec<String>,
@@ -399,7 +366,6 @@ pub enum QualificationRefusal {
         deny_only: Vec<String>,
     },
     /// A package pin remains in policy after disappearing from the resolved graph.
-    #[error("approved package {name} {version} is not in the resolved graph")]
     UnconsumedApprovedPackage {
         /// Package name.
         name: String,
@@ -407,6 +373,173 @@ pub enum QualificationRefusal {
         version: String,
     },
 }
+
+impl fmt::Display for QualificationRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MalformedLock { line, kind } => write!(f, "Cargo.lock line {line}: {kind}"),
+            Self::MalformedPolicy { line, kind } => {
+                write!(f, "approved dependency policy line {line}: {kind}")
+            }
+            Self::MalformedDenyToml { line, kind } => write!(f, "deny.toml line {line}: {kind}"),
+            Self::MetadataJson { offset, kind } => {
+                write!(f, "cargo metadata JSON error at byte {offset}: {kind}")
+            }
+            Self::MetadataShape { path, expected } => {
+                write!(f, "cargo metadata field {path} is not {expected}")
+            }
+            Self::MetadataInput { detail } => write!(f, "cargo metadata input error: {detail}"),
+            Self::LockfileVersion { actual } => write!(f, "Cargo.lock version {actual} is not 4"),
+            Self::DuplicateLockedPackage { name, version } => {
+                write!(f, "Cargo.lock contains duplicate package {name} {version}")
+            }
+            Self::DuplicateResolvedPackage { name, version } => write!(
+                f,
+                "cargo metadata resolve graph contains duplicate package {name} {version}"
+            ),
+            Self::MissingLockPackage { name, version } => {
+                write!(f, "resolved package {name} {version} is missing from Cargo.lock")
+            }
+            Self::UnexpectedLockPackage { name, version } => {
+                write!(f, "locked package {name} {version} is absent from cargo metadata")
+            }
+            Self::LockMetadataMismatch {
+                name,
+                version,
+                field,
+                lock,
+                metadata,
+            } => write!(
+                f,
+                "{name} {version} lock/metadata {field} mismatch: lock={lock}, metadata={metadata}"
+            ),
+            Self::LockEdgeMismatch {
+                name,
+                version,
+                lock_only,
+                metadata_only,
+            } => write!(
+                f,
+                "{name} {version} lock/metadata dependency edge mismatch: lock-only {lock_only:?}, metadata-only {metadata_only:?}"
+            ),
+            Self::AdvisoryDenial {
+                line,
+                field,
+                actual,
+                expected,
+            } => write!(
+                f,
+                "deny.toml line {line}: advisory field {field} is {actual}, required {expected}"
+            ),
+            Self::UnapprovedPackage { name, version } => {
+                write!(f, "package {name} {version} has no approved dependency pin")
+            }
+            Self::UnapprovedVersion {
+                name,
+                approved,
+                actual,
+            } => write!(
+                f,
+                "package {name} {actual} is not an approved version (approved: {approved:?})"
+            ),
+            Self::NonExactDependencyPin {
+                package,
+                dependency,
+                requirement,
+            } => write!(
+                f,
+                "workspace package {package} dependency {dependency} uses non-exact requirement {requirement}"
+            ),
+            Self::NonRegistrySource {
+                name,
+                version,
+                offending_source,
+            } => write!(
+                f,
+                "package {name} {version} uses non-registry source {offending_source}"
+            ),
+            Self::ExternalPathOverride { name, version } => {
+                write!(f, "package {name} {version} is an external path override")
+            }
+            Self::MissingChecksum { name, version } => {
+                write!(f, "registry package {name} {version} has no sha256 checksum")
+            }
+            Self::InvalidChecksum {
+                name,
+                version,
+                checksum,
+            } => write!(
+                f,
+                "registry package {name} {version} checksum is not sha256 hex: {checksum}"
+            ),
+            Self::MutatedChecksum { name, version } => write!(
+                f,
+                "registry package {name} {version} checksum does not match the approved pin"
+            ),
+            Self::UnexpectedChecksum { name, version } => {
+                write!(f, "workspace package {name} {version} unexpectedly has a checksum")
+            }
+            Self::MissingLicense { name, version } => {
+                write!(f, "package {name} {version} has no license expression")
+            }
+            Self::UnapprovedLicense {
+                name,
+                version,
+                license,
+            } => write!(f, "package {name} {version} license is not approved: {license}"),
+            Self::LicenseMismatch {
+                name,
+                version,
+                actual,
+                expected,
+            } => write!(
+                f,
+                "package {name} {version} license differs from approved policy: actual {actual}, approved {expected}"
+            ),
+            Self::DisallowedFeature {
+                package,
+                version,
+                feature,
+            } => write!(
+                f,
+                "package {package} {version} enables disallowed feature {feature}"
+            ),
+            Self::PolicyFeatureNotDeclared { package, feature } => write!(
+                f,
+                "approved policy names undeclared feature {feature} on {package}"
+            ),
+            Self::MissingCryptoProvider { package, expected } => {
+                write!(f, "approved crypto provider {package} {expected} is missing")
+            }
+            Self::CryptoProviderVersion {
+                package,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "crypto provider {package} resolved at {actual}, not approved {expected}"
+            ),
+            Self::DuplicateCryptoProvider { package, instances } => {
+                write!(f, "crypto provider {package} is not a singleton: {instances:?}")
+            }
+            Self::SecondaryCrypto { package, version } => {
+                write!(f, "secondary cryptography crate {package} {version} is present")
+            }
+            Self::LicensePolicyMismatch {
+                policy_only,
+                deny_only,
+            } => write!(
+                f,
+                "license policy mismatch: policy-only {policy_only:?}, deny-only {deny_only:?}"
+            ),
+            Self::UnconsumedApprovedPackage { name, version } => {
+                write!(f, "approved package {name} {version} is not in the resolved graph")
+            }
+        }
+    }
+}
+
+impl std::error::Error for QualificationRefusal {}
 
 impl QualificationRefusal {
     /// Stable machine-readable refusal code.

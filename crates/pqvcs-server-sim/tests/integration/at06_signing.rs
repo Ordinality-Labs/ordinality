@@ -1,6 +1,4 @@
-mod common;
-
-use common::{checkpoint, composite_key, digest, hss_key, receipt};
+use crate::common::{checkpoint, composite_key, digest, hss_key, receipt};
 use pqvcs_server_core::{
     BackendError, BackendErrorKind, CompositeRootSecret, Digest48, HssL1RootSecret, LogSigner,
     RefusalReason, Remaining, RootKeyType, RootSigner, RootSignerV2, Scheduler, SchedulerLimits,

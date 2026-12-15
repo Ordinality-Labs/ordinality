@@ -1,8 +1,6 @@
 //! AT-C02 closure-and-backup verification coverage (M4 task 3.5).
 
-mod common;
-
-use common::closure_backup::*;
+use crate::common::closure_backup::*;
 use pqvcs_server_core::land_receipt::LandReceiptV1;
 use pqvcs_server_core::object_role_closure::{
     MarkerSignatureVerifier, ObjectClosureErrorKind, VerifiedObjectRole,

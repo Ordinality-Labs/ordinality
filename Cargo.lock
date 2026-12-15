@@ -445,7 +445,6 @@ name = "pqvcs-build-firewall"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
- "thiserror",
 ]
 
 [[package]]
@@ -470,6 +469,14 @@ dependencies = [
 
 [[package]]
 name = "pqvcs-e5-test-adapter"
+version = "0.1.0"
+dependencies = [
+ "pqvcs-server-core",
+ "serde_json",
+]
+
+[[package]]
+name = "pqvcs-evidence-gate-adapter"
 version = "0.1.0"
 dependencies = [
  "pqvcs-server-core",

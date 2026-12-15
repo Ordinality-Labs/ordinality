@@ -387,3 +387,530 @@ impl<T: StorageFs> StorageFs for BoundedStorageFs<T> {
         self.inner.sync_dir(path)
     }
 }
+
+/// How [`StorageFailure::OutOfRange`] is treated during [`read_bounded_object`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OutOfRangePolicy {
+    /// Propagate `StorageFailure::OutOfRange` as an error.
+    Error,
+    /// Treat `StorageFailure::OutOfRange` as EOF only after at least one byte
+    /// has been read (`offset != options.start_offset`).
+    EofAfterStart,
+    /// Treat `StorageFailure::OutOfRange` as EOF at any offset.
+    EofAlways,
+}
+
+/// Explicit configuration for [`read_bounded_object`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BoundedReadOptions {
+    /// Byte offset to begin reading from.
+    pub(crate) start_offset: u64,
+    /// Optional maximum total bytes to read from `start_offset`.
+    pub(crate) max_bytes: Option<usize>,
+    /// Preferred per-call chunk size in bytes.
+    pub(crate) chunk_bytes: usize,
+    /// Whether to clamp `chunk_bytes` to `storage.max_read_bytes()`.
+    pub(crate) clamp_to_adapter_max: bool,
+    /// When `true` and `max_bytes` is `Some(limit)`, stop cleanly once `limit`
+    /// bytes have been read instead of treating additional bytes as an error.
+    pub(crate) stop_at_limit: bool,
+    /// When `true`, treat a short read (`0 < count < chunk.len()`) as EOF.
+    pub(crate) stop_on_short_read: bool,
+    /// How `StorageFailure::OutOfRange` is handled.
+    pub(crate) out_of_range: OutOfRangePolicy,
+    /// When `true`, halve the chunk size (down to 1) and retry on
+    /// `StorageFailure::BoundsExceeded`.
+    pub(crate) halve_on_bounds_exceeded: bool,
+}
+
+impl BoundedReadOptions {
+    /// Constructs standard options starting at offset 0 with `chunk_bytes` and
+    /// `max_bytes`, stopping only on `count == 0`, with no adapter clamping,
+    /// prefix stop, `OutOfRange` EOF, or halving retry.
+    pub(crate) const fn new(chunk_bytes: usize, max_bytes: Option<usize>) -> Self {
+        Self {
+            start_offset: 0,
+            max_bytes,
+            chunk_bytes,
+            clamp_to_adapter_max: false,
+            stop_at_limit: false,
+            stop_on_short_read: false,
+            out_of_range: OutOfRangePolicy::Error,
+            halve_on_bounds_exceeded: false,
+        }
+    }
+}
+
+/// Successful output of [`read_bounded_object`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BoundedReadOutput {
+    /// Bytes read from the object.
+    pub(crate) bytes: Vec<u8>,
+    /// Effective chunk size in bytes after any `BoundsExceeded` halving retry.
+    pub(crate) effective_chunk_bytes: usize,
+}
+
+/// Typed failure returned by [`read_bounded_object`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BoundedReadError {
+    /// `StorageFailure::NotFound` occurred at the initial read (`bytes.is_empty()`
+    /// and `offset == options.start_offset`).
+    NotFoundAtStart,
+    /// `StorageFailure::NotFound` occurred after one or more bytes were already read.
+    NotFoundMidRead,
+    /// Effective read chunk size was zero (`chunk_bytes == 0` or clamped adapter
+    /// `max_read_bytes() == 0`).
+    ZeroReadBound,
+    /// Object exceeded `max_bytes` or total length addition overflowed `usize`.
+    SizeLimitExceeded {
+        /// Bytes accumulated before the overflowing read.
+        bytes_read: usize,
+    },
+    /// Byte offset arithmetic overflowed `u64` or read count could not convert to `u64`.
+    OffsetOverflow {
+        /// Offset prior to the overflowing addition.
+        offset: u64,
+    },
+    /// Adapter returned a byte count greater than the supplied buffer length.
+    ProtocolCountViolation {
+        /// Bytes accumulated before the invalid read.
+        bytes_read: usize,
+    },
+    /// Underlying storage failure.
+    Storage(StorageFailure),
+}
+
+/// Reads an object (or bounded prefix/tail) from `storage` using chunked
+/// [`StorageFs::read_at`] calls configured by `options`.
+pub(crate) fn read_bounded_object<S: StorageFs + ?Sized>(
+    storage: &mut S,
+    path: &StoragePath,
+    options: BoundedReadOptions,
+) -> Result<BoundedReadOutput, BoundedReadError> {
+    let mut bytes = Vec::new();
+    let mut offset = options.start_offset;
+    let mut chunk_size = options.chunk_bytes;
+    let mut chunk = Vec::new();
+
+    loop {
+        if options.stop_at_limit {
+            if let Some(limit) = options.max_bytes {
+                if bytes.len() >= limit {
+                    return Ok(BoundedReadOutput {
+                        bytes,
+                        effective_chunk_bytes: chunk_size,
+                    });
+                }
+            }
+        }
+
+        let mut buf_len = if options.clamp_to_adapter_max {
+            chunk_size.min(storage.max_read_bytes())
+        } else {
+            chunk_size
+        };
+        if options.stop_at_limit {
+            if let Some(limit) = options.max_bytes {
+                buf_len = buf_len.min(limit.saturating_sub(bytes.len()));
+            }
+        }
+        if buf_len == 0 {
+            return Err(BoundedReadError::ZeroReadBound);
+        }
+
+        chunk.resize(buf_len, 0);
+        let count = match storage.read_at(path, offset, &mut chunk) {
+            Ok(count) => count,
+            Err(StorageFailure::BoundsExceeded)
+                if options.halve_on_bounds_exceeded && chunk_size > 1 =>
+            {
+                chunk_size = chunk_size.saturating_div(2).max(1);
+                continue;
+            }
+            Err(StorageFailure::NotFound) if offset == options.start_offset && bytes.is_empty() => {
+                return Err(BoundedReadError::NotFoundAtStart);
+            }
+            Err(StorageFailure::NotFound) => return Err(BoundedReadError::NotFoundMidRead),
+            Err(StorageFailure::OutOfRange) => match options.out_of_range {
+                OutOfRangePolicy::EofAlways => {
+                    return Ok(BoundedReadOutput {
+                        bytes,
+                        effective_chunk_bytes: chunk_size,
+                    });
+                }
+                OutOfRangePolicy::EofAfterStart if offset != options.start_offset => {
+                    return Ok(BoundedReadOutput {
+                        bytes,
+                        effective_chunk_bytes: chunk_size,
+                    });
+                }
+                OutOfRangePolicy::Error | OutOfRangePolicy::EofAfterStart => {
+                    return Err(BoundedReadError::Storage(StorageFailure::OutOfRange));
+                }
+            },
+            Err(failure) => return Err(BoundedReadError::Storage(failure)),
+        };
+
+        if count > chunk.len() {
+            return Err(BoundedReadError::ProtocolCountViolation {
+                bytes_read: bytes.len(),
+            });
+        }
+        if count == 0 {
+            return Ok(BoundedReadOutput {
+                bytes,
+                effective_chunk_bytes: chunk_size,
+            });
+        }
+        if let Some(limit) = options.max_bytes {
+            let next_len =
+                bytes
+                    .len()
+                    .checked_add(count)
+                    .ok_or(BoundedReadError::SizeLimitExceeded {
+                        bytes_read: bytes.len(),
+                    })?;
+            if next_len > limit {
+                return Err(BoundedReadError::SizeLimitExceeded {
+                    bytes_read: bytes.len(),
+                });
+            }
+        }
+        let Some(source) = chunk.get(..count) else {
+            return Err(BoundedReadError::ProtocolCountViolation {
+                bytes_read: bytes.len(),
+            });
+        };
+        let count_u64 =
+            u64::try_from(count).map_err(|_| BoundedReadError::OffsetOverflow { offset })?;
+        let next_offset = offset
+            .checked_add(count_u64)
+            .ok_or(BoundedReadError::OffsetOverflow { offset })?;
+
+        bytes
+            .try_reserve(count)
+            .map_err(|_| BoundedReadError::Storage(StorageFailure::BoundsExceeded))?;
+        bytes.extend_from_slice(source);
+        offset = next_offset;
+
+        if options.stop_on_short_read && count < chunk.len() {
+            return Ok(BoundedReadOutput {
+                bytes,
+                effective_chunk_bytes: chunk_size,
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type ScriptedStep = Box<dyn FnMut(u64, &mut [u8]) -> Result<usize, StorageFailure>>;
+
+    struct ScriptedStorage {
+        max_read: usize,
+        steps: std::collections::VecDeque<ScriptedStep>,
+        seen_calls: Vec<(u64, usize)>,
+    }
+
+    impl ScriptedStorage {
+        fn new(max_read: usize) -> Self {
+            Self {
+                max_read,
+                steps: std::collections::VecDeque::new(),
+                seen_calls: Vec::new(),
+            }
+        }
+
+        fn push_step<F>(&mut self, step: F)
+        where
+            F: FnMut(u64, &mut [u8]) -> Result<usize, StorageFailure> + 'static,
+        {
+            self.steps.push_back(Box::new(step));
+        }
+
+        fn push_bytes(&mut self, data: &'static [u8]) {
+            self.push_step(move |_offset, buf| {
+                let n = data.len().min(buf.len());
+                buf[..n].copy_from_slice(&data[..n]);
+                Ok(n)
+            });
+        }
+
+        fn push_err(&mut self, err: StorageFailure) {
+            self.push_step(move |_offset, _buf| Err(err));
+        }
+    }
+
+    impl StorageFs for ScriptedStorage {
+        fn max_read_bytes(&self) -> usize {
+            self.max_read
+        }
+
+        fn read_at(
+            &mut self,
+            _path: &StoragePath,
+            offset: u64,
+            buf: &mut [u8],
+        ) -> Result<usize, StorageFailure> {
+            self.seen_calls.push((offset, buf.len()));
+            match self.steps.pop_front() {
+                Some(mut step) => step(offset, buf),
+                None => Ok(0),
+            }
+        }
+
+        fn stat(&mut self, _path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
+            Err(StorageFailure::NotFound)
+        }
+
+        fn create_exclusive(
+            &mut self,
+            _path: &StoragePath,
+            _bytes: &[u8],
+        ) -> Result<(), StorageFailure> {
+            Ok(())
+        }
+
+        fn publish(
+            &mut self,
+            _path: &StoragePath,
+            _bytes: &[u8],
+            _mode: PublishMode,
+        ) -> Result<PublishReceipt, StorageFailure> {
+            Ok(PublishReceipt {
+                generation: 1,
+                fence: FenceToken::new(1),
+            })
+        }
+
+        fn sync_dir(&mut self, _path: &StoragePath) -> Result<(), StorageFailure> {
+            Ok(())
+        }
+    }
+
+    fn test_path() -> StoragePath {
+        StoragePath::parse(b"test/object").unwrap()
+    }
+
+    #[test]
+    fn reads_multi_chunk_with_start_offset_and_unbounded() {
+        let mut storage = ScriptedStorage::new(usize::MAX);
+        storage.push_bytes(b"abcd");
+        storage.push_bytes(b"ef");
+        storage.push_bytes(b"");
+
+        let mut opts = BoundedReadOptions::new(4, None);
+        opts.start_offset = 10;
+        let out = read_bounded_object(&mut storage, &test_path(), opts).unwrap();
+        assert_eq!(out.bytes, b"abcdef");
+        assert_eq!(out.effective_chunk_bytes, 4);
+        assert_eq!(storage.seen_calls, vec![(10, 4), (14, 4), (16, 4)]);
+    }
+
+    #[test]
+    fn stop_on_short_read_terminates_without_trailing_zero_read() {
+        let mut storage = ScriptedStorage::new(usize::MAX);
+        storage.push_bytes(b"abcd");
+        storage.push_bytes(b"ef");
+        storage.push_err(StorageFailure::Busy);
+
+        let mut opts = BoundedReadOptions::new(4, Some(10));
+        opts.stop_on_short_read = true;
+        let out = read_bounded_object(&mut storage, &test_path(), opts).unwrap();
+        assert_eq!(out.bytes, b"abcdef");
+        assert_eq!(storage.seen_calls, vec![(0, 4), (4, 4)]);
+    }
+
+    #[test]
+    fn clamp_to_adapter_max_and_zero_read_bound() {
+        let mut storage = ScriptedStorage::new(3);
+        storage.push_bytes(b"abc");
+        storage.push_bytes(b"de");
+
+        let mut opts = BoundedReadOptions::new(8, Some(10));
+        opts.clamp_to_adapter_max = true;
+        opts.stop_on_short_read = true;
+        let out = read_bounded_object(&mut storage, &test_path(), opts).unwrap();
+        assert_eq!(out.bytes, b"abcde");
+        assert_eq!(storage.seen_calls, vec![(0, 3), (3, 3)]);
+
+        let mut zero_storage = ScriptedStorage::new(0);
+        let err = read_bounded_object(&mut zero_storage, &test_path(), opts).unwrap_err();
+        assert_eq!(err, BoundedReadError::ZeroReadBound);
+
+        let mut zero_chunk_storage = ScriptedStorage::new(8);
+        let err = read_bounded_object(
+            &mut zero_chunk_storage,
+            &test_path(),
+            BoundedReadOptions::new(0, Some(10)),
+        )
+        .unwrap_err();
+        assert_eq!(err, BoundedReadError::ZeroReadBound);
+    }
+
+    #[test]
+    fn stop_at_limit_caps_reads_and_handles_zero_limit() {
+        let mut storage = ScriptedStorage::new(usize::MAX);
+        storage.push_bytes(b"abcd");
+        storage.push_bytes(b"ef");
+        storage.push_err(StorageFailure::Busy);
+
+        let mut opts = BoundedReadOptions::new(4, Some(6));
+        opts.stop_at_limit = true;
+        let out = read_bounded_object(&mut storage, &test_path(), opts).unwrap();
+        assert_eq!(out.bytes, b"abcdef");
+        assert_eq!(storage.seen_calls, vec![(0, 4), (4, 2)]);
+
+        let mut empty_storage = ScriptedStorage::new(0);
+        let mut zero_opts = BoundedReadOptions::new(4, Some(0));
+        zero_opts.clamp_to_adapter_max = true;
+        zero_opts.stop_at_limit = true;
+        let out = read_bounded_object(&mut empty_storage, &test_path(), zero_opts).unwrap();
+        assert!(out.bytes.is_empty());
+        assert!(empty_storage.seen_calls.is_empty());
+    }
+
+    #[test]
+    fn out_of_range_policies() {
+        // Error policy propagates OutOfRange.
+        let mut storage = ScriptedStorage::new(usize::MAX);
+        storage.push_err(StorageFailure::OutOfRange);
+        let opts = BoundedReadOptions::new(4, Some(10));
+        assert_eq!(
+            read_bounded_object(&mut storage, &test_path(), opts).unwrap_err(),
+            BoundedReadError::Storage(StorageFailure::OutOfRange)
+        );
+
+        // EofAfterStart errors at offset 0, succeeds after reading bytes.
+        let mut storage = ScriptedStorage::new(usize::MAX);
+        storage.push_err(StorageFailure::OutOfRange);
+        let mut opts = BoundedReadOptions::new(4, Some(10));
+        opts.out_of_range = OutOfRangePolicy::EofAfterStart;
+        assert_eq!(
+            read_bounded_object(&mut storage, &test_path(), opts).unwrap_err(),
+            BoundedReadError::Storage(StorageFailure::OutOfRange)
+        );
+
+        let mut storage = ScriptedStorage::new(usize::MAX);
+        storage.push_bytes(b"abcd");
+        storage.push_err(StorageFailure::OutOfRange);
+        let out = read_bounded_object(&mut storage, &test_path(), opts).unwrap();
+        assert_eq!(out.bytes, b"abcd");
+
+        // EofAlways succeeds even at offset 0.
+        let mut storage = ScriptedStorage::new(usize::MAX);
+        storage.push_err(StorageFailure::OutOfRange);
+        opts.out_of_range = OutOfRangePolicy::EofAlways;
+        let out = read_bounded_object(&mut storage, &test_path(), opts).unwrap();
+        assert!(out.bytes.is_empty());
+    }
+
+    #[test]
+    fn halve_on_bounds_exceeded_retries_and_returns_effective_chunk() {
+        let mut storage = ScriptedStorage::new(usize::MAX);
+        storage.push_step(|_offset, buf| {
+            if buf.len() > 2 {
+                Err(StorageFailure::BoundsExceeded)
+            } else {
+                buf[..2].copy_from_slice(b"ab");
+                Ok(2)
+            }
+        });
+        storage.push_step(|_offset, buf| {
+            if buf.len() > 2 {
+                Err(StorageFailure::BoundsExceeded)
+            } else {
+                buf[..2].copy_from_slice(b"ab");
+                Ok(2)
+            }
+        });
+        storage.push_bytes(b"ab");
+        storage.push_bytes(b"c");
+        storage.push_bytes(b"");
+
+        let mut opts = BoundedReadOptions::new(8, Some(10));
+        opts.halve_on_bounds_exceeded = true;
+        let out = read_bounded_object(&mut storage, &test_path(), opts).unwrap();
+        assert_eq!(out.bytes, b"abc");
+        assert_eq!(out.effective_chunk_bytes, 2);
+        assert_eq!(
+            storage.seen_calls,
+            vec![(0, 8), (0, 4), (0, 2), (2, 2), (3, 2)]
+        );
+
+        // Fails with Storage(BoundsExceeded) once chunk_size reaches 1.
+        let mut storage = ScriptedStorage::new(usize::MAX);
+        storage.push_err(StorageFailure::BoundsExceeded);
+        storage.push_err(StorageFailure::BoundsExceeded);
+        let mut opts = BoundedReadOptions::new(2, Some(10));
+        opts.halve_on_bounds_exceeded = true;
+        assert_eq!(
+            read_bounded_object(&mut storage, &test_path(), opts).unwrap_err(),
+            BoundedReadError::Storage(StorageFailure::BoundsExceeded)
+        );
+    }
+
+    #[test]
+    fn distinguishes_not_found_at_start_and_mid_read() {
+        let mut storage = ScriptedStorage::new(usize::MAX);
+        storage.push_err(StorageFailure::NotFound);
+        let opts = BoundedReadOptions::new(4, Some(10));
+        assert_eq!(
+            read_bounded_object(&mut storage, &test_path(), opts).unwrap_err(),
+            BoundedReadError::NotFoundAtStart
+        );
+
+        let mut storage = ScriptedStorage::new(usize::MAX);
+        storage.push_bytes(b"abcd");
+        storage.push_err(StorageFailure::NotFound);
+        assert_eq!(
+            read_bounded_object(&mut storage, &test_path(), opts).unwrap_err(),
+            BoundedReadError::NotFoundMidRead
+        );
+    }
+
+    #[test]
+    fn detects_size_limit_offset_overflow_and_protocol_violation() {
+        // SizeLimitExceeded
+        let mut storage = ScriptedStorage::new(usize::MAX);
+        storage.push_bytes(b"abcd");
+        storage.push_bytes(b"ef");
+        let opts = BoundedReadOptions::new(4, Some(5));
+        assert_eq!(
+            read_bounded_object(&mut storage, &test_path(), opts).unwrap_err(),
+            BoundedReadError::SizeLimitExceeded { bytes_read: 4 }
+        );
+
+        // OffsetOverflow
+        let mut storage = ScriptedStorage::new(usize::MAX);
+        storage.push_bytes(b"ab");
+        let mut opts = BoundedReadOptions::new(4, None);
+        opts.start_offset = u64::MAX - 1;
+        assert_eq!(
+            read_bounded_object(&mut storage, &test_path(), opts).unwrap_err(),
+            BoundedReadError::OffsetOverflow {
+                offset: u64::MAX - 1,
+            }
+        );
+
+        // ProtocolCountViolation
+        let mut storage = ScriptedStorage::new(usize::MAX);
+        storage.push_bytes(b"abcd");
+        storage.push_step(|_offset, buf| Ok(buf.len() + 1));
+        let opts = BoundedReadOptions::new(4, Some(16));
+        assert_eq!(
+            read_bounded_object(&mut storage, &test_path(), opts).unwrap_err(),
+            BoundedReadError::ProtocolCountViolation { bytes_read: 4 }
+        );
+
+        // Generic Storage failure
+        let mut storage = ScriptedStorage::new(usize::MAX);
+        storage.push_err(StorageFailure::Busy);
+        assert_eq!(
+            read_bounded_object(&mut storage, &test_path(), opts).unwrap_err(),
+            BoundedReadError::Storage(StorageFailure::Busy)
+        );
+    }
+}

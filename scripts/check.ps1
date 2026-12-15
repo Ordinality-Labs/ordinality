@@ -1,4 +1,4 @@
-﻿# Runs every static check and test for the workspace. Exits non-zero on the
+# Runs every static check and test for the workspace. Exits non-zero on the
 # first failure. Usage (from anywhere):  pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-CiShard <1-4>]
 #
 #   -Features   extra Cargo features for pqvcs-kernel (for example "mldsa-context")
@@ -158,6 +158,22 @@ function Get-CargoConfiguredRustcWrapper {
     return @{ State = "none"; Value = $null; BaseDir = $null }
 }
 
+function Test-SccacheLive([string]$ExePath) {
+    try {
+        $statsOutput = & {
+            $PSNativeCommandUseErrorActionPreference = $false
+            & $ExePath --show-stats --stats-format=json 2>$null
+        }
+        if ($LASTEXITCODE -ne 0 -or -not $statsOutput) {
+            return $false
+        }
+        $statsJson = ($statsOutput -join "`n") | ConvertFrom-Json -ErrorAction Stop
+        return ($statsJson.effective_cache_mode -is [string] -and -not [string]::IsNullOrEmpty($statsJson.effective_cache_mode))
+    } catch {
+        return $false
+    }
+}
+
 try {
     if ($Quick -and -not $env:PROPTEST_CASES) { $env:PROPTEST_CASES = "16" }
     if ($env:CI -and $null -eq $originalIncremental) { $env:CARGO_INCREMENTAL = "0" }
@@ -234,24 +250,23 @@ try {
             }
             $sccacheReady = $false
             if ($sccacheExe) {
-                try {
-                    $startup = & {
-                        $PSNativeCommandUseErrorActionPreference = $false
-                        & $sccacheExe --start-server 2>&1
-                    }
-                    $startedSccache = $LASTEXITCODE -eq 0
-                } catch {
-                    # Windows PowerShell can throw on stderr, and SSH can refuse to launch a resolved exe.
-                    $startup = $_.ToString()
-                }
-                $sccacheReady = $startedSccache
-                if (-not $startedSccache -and ($startup -match 'Address in use')) {
+                if (Test-SccacheLive $sccacheExe) {
+                    $sccacheReady = $true
+                } else {
+                    $startExit = $null
                     try {
-                        # A server may already be listening. Check that it speaks sccache.
-                        & $sccacheExe --show-stats *> $null
-                        $sccacheReady = $LASTEXITCODE -eq 0
+                        $null = & {
+                            $PSNativeCommandUseErrorActionPreference = $false
+                            & $sccacheExe --start-server 2>&1
+                        }
+                        $startExit = $LASTEXITCODE
                     } catch {
-                        $sccacheReady = $false
+                        # Windows PowerShell can throw on stderr, and SSH can refuse to launch a resolved exe.
+                        $startExit = 1
+                    }
+                    if (Test-SccacheLive $sccacheExe) {
+                        $sccacheReady = $true
+                        $startedSccache = ($startExit -eq 0)
                     }
                 }
             }
@@ -290,12 +305,11 @@ try {
     $ciStepShard = @{
         Format = 1
         BuildFirewall = 2
-        CheckDefault = 4
-        CheckNoDefault = 3
         ClippyDefault = 4
         ClippyFault = 2
         ClippyNoDefault = 3
         E5 = 3
+        EvidenceGate = 1
         DocTests = 3
         NoDefaultTests = 3
         FaultTests = 2
@@ -361,16 +375,10 @@ try {
         Step "cargo fmt --check" { cargo fmt --all -- --check }
     }
     if (Test-StepInShard "BuildFirewall") {
-        Step "locked dependency qualification and build firewall" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-build-firewall -- . }
-    }
-    if (Test-StepInShard "CheckDefault") {
-        Step "cargo check (default features)" { cargo check @cargoWrapperArgs --locked --workspace @featureArgs }
+        Step "locked dependency qualification and build firewall" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-build-firewall --no-default-features -- . }
     }
     # Check all four interim-backend packages in one invocation to unify dependencies.
     $interim = @("-p", "pqvcs-kernel", "-p", "pqvcs-sign", "-p", "pqvcs-cli", "-p", "pqvcs-keystore", "--no-default-features")
-    if (Test-StepInShard "CheckNoDefault") {
-        Step "cargo check (no default features)" { cargo check @cargoWrapperArgs --locked @interim }
-    }
     if (Test-StepInShard "ClippyDefault") {
         Step "cargo clippy" { cargo clippy @cargoWrapperArgs --locked --workspace --all-targets @featureArgs -- -D warnings }
     }
@@ -395,10 +403,10 @@ try {
         # lane: Quick skips the feature-qualification adapter below, and shards
         # hash-partition that lane instead of running the unpartitioned adapter.
         if ($CiShard -ne 0 -or $Quick -or $featureArgs.Count -gt 0) {
-            Step-TestRun "cargo nextest run$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @nextestPartitionArgs --workspace @featureArgs }
+            Step-TestRun "cargo nextest run$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @nextestPartitionArgs --workspace --exclude pqvcs-server-core @featureArgs }
         }
         if (Test-StepInShard "E5") {
-            Step "E5 qualified-test execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-e5-test-adapter -- @cargoWrapperArgs }
+            Step "E5 qualified-test execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-e5-test-adapter -- @cargoWrapperArgs @featureArgs }
         }
         if (Test-StepInShard "DocTests") {
             Step "cargo test --doc" { cargo test @cargoWrapperArgs --locked --doc --workspace @featureArgs }
@@ -422,6 +430,9 @@ try {
             if (Test-StepInShard "FaultTests") {
                 Step-TestRun "cargo nextest run (checkout, bridge and export fault injection)" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs -p pqvcs-cli --features fault-injection -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env) | test(fault::process)' }
             }
+        }
+        if ($env:EVIDENCE_GATE_ARTIFACTS -and (Test-StepInShard "EvidenceGate")) {
+            Step "evidence-only gate artifact validation" { ./scripts/evidence-gate.ps1 -ArtifactDir $env:EVIDENCE_GATE_ARTIFACTS }
         }
     } else {
         Step-TestRun "cargo test (no default features, backend_ tests)" { cargo test @cargoWrapperArgs --locked @interim backend_ }

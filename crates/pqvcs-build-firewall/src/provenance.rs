@@ -13,6 +13,7 @@
 //! claim: reproducibility remains outside Task 1.68's scope.
 
 use std::collections::BTreeSet;
+use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -258,10 +259,9 @@ impl GraphAttestation {
 }
 
 /// A typed refusal of offline locked-graph provenance.
-#[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProvenanceRefusal {
     /// A checked-in provenance input could not be read or parsed.
-    #[error("provenance input {input} could not be read or parsed: {detail}")]
     Input {
         /// Input role.
         input: &'static str,
@@ -269,13 +269,11 @@ pub enum ProvenanceRefusal {
         detail: String,
     },
     /// Lockfile and approved-graph package sets or scalar facts disagree.
-    #[error("locked closure is inconsistent: {detail}")]
     InconsistentClosure {
         /// Inconsistency detail.
         detail: String,
     },
     /// The pure closure input contains the same name/version twice.
-    #[error("duplicate package {name} {version} in provenance closure")]
     DuplicatePackage {
         /// Package name.
         name: String,
@@ -283,9 +281,6 @@ pub enum ProvenanceRefusal {
         version: String,
     },
     /// A required crate archive is absent.
-    #[error(
-        "registry package {name} {version} source archive is missing (expected sha256 {expected})"
-    )]
     MissingSource {
         /// Package name.
         name: String,
@@ -295,7 +290,6 @@ pub enum ProvenanceRefusal {
         expected: String,
     },
     /// A required crate archive exists but cannot be read.
-    #[error("registry package {name} {version} source archive is unreadable (expected sha256 {expected}): {error}")]
     UnreadableSource {
         /// Package name.
         name: String,
@@ -307,7 +301,6 @@ pub enum ProvenanceRefusal {
         error: String,
     },
     /// A required crate archive path is a symlink.
-    #[error("registry package {name} {version} source archive is a symlink (expected sha256 {expected})")]
     SymlinkSource {
         /// Package name.
         name: String,
@@ -317,7 +310,6 @@ pub enum ProvenanceRefusal {
         expected: String,
     },
     /// Archive bytes do not match the approved checksum.
-    #[error("registry package {name} {version} source sha256 mismatch: expected {expected}, actual {actual}")]
     SourceChecksumMismatch {
         /// Package name.
         name: String,
@@ -329,7 +321,6 @@ pub enum ProvenanceRefusal {
         actual: String,
     },
     /// `Cargo.lock` and the approved graph record different checksums.
-    #[error("registry package {name} {version} Cargo.lock sha256 {actual} differs from approved graph sha256 {expected}")]
     LockApprovedChecksumMismatch {
         /// Package name.
         name: String,
@@ -341,12 +332,75 @@ pub enum ProvenanceRefusal {
         actual: String,
     },
     /// The source directory inventory needed for unused-archive evidence failed.
-    #[error("source archive inventory failed: {error}")]
     SourceInventory {
         /// I/O error detail.
         error: String,
     },
 }
+
+impl fmt::Display for ProvenanceRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Input { input, detail } => {
+                write!(f, "provenance input {input} could not be read or parsed: {detail}")
+            }
+            Self::InconsistentClosure { detail } => {
+                write!(f, "locked closure is inconsistent: {detail}")
+            }
+            Self::DuplicatePackage { name, version } => {
+                write!(f, "duplicate package {name} {version} in provenance closure")
+            }
+            Self::MissingSource {
+                name,
+                version,
+                expected,
+            } => write!(
+                f,
+                "registry package {name} {version} source archive is missing (expected sha256 {expected})"
+            ),
+            Self::UnreadableSource {
+                name,
+                version,
+                expected,
+                error,
+            } => write!(
+                f,
+                "registry package {name} {version} source archive is unreadable (expected sha256 {expected}): {error}"
+            ),
+            Self::SymlinkSource {
+                name,
+                version,
+                expected,
+            } => write!(
+                f,
+                "registry package {name} {version} source archive is a symlink (expected sha256 {expected})"
+            ),
+            Self::SourceChecksumMismatch {
+                name,
+                version,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "registry package {name} {version} source sha256 mismatch: expected {expected}, actual {actual}"
+            ),
+            Self::LockApprovedChecksumMismatch {
+                name,
+                version,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "registry package {name} {version} Cargo.lock sha256 {actual} differs from approved graph sha256 {expected}"
+            ),
+            Self::SourceInventory { error } => {
+                write!(f, "source archive inventory failed: {error}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ProvenanceRefusal {}
 
 impl ProvenanceRefusal {
     /// Stable machine-readable refusal code.

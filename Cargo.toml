@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/pqvcs-kernel", "crates/pqvcs-bench", "crates/pqvcs-sign", "crates/pqvcs-cli", "crates/pqvcs-keystore", "crates/pqvcs-build-firewall", "crates/pqvcs-server-core", "crates/pqvcs-server-sim", "crates/pqvcs-e5-test-adapter", "crates/pqvcs-feature-qualification-adapter"]
+members = ["crates/pqvcs-kernel", "crates/pqvcs-bench", "crates/pqvcs-sign", "crates/pqvcs-cli", "crates/pqvcs-keystore", "crates/pqvcs-build-firewall", "crates/pqvcs-server-core", "crates/pqvcs-server-sim", "crates/pqvcs-e5-test-adapter", "crates/pqvcs-feature-qualification-adapter", "crates/pqvcs-evidence-gate-adapter"]
 
 [workspace.package]
 version = "0.1.0"
@@ -39,19 +39,28 @@ pqvcs-server-core = { path = "crates/pqvcs-server-core" }
 [profile.release]
 debug = 1
 
-# Test and check builds compile every dependency with optimizations, including
-# AWS-LC's C code. Property tests sign and verify thousands of times, and an
-# unoptimized AWS-LC made them about 10x slower (prop_no_panic: 220 s to 22 s
-# on the Windows laptop). Our own crates stay at the dev profile, so their
-# debug assertions and overflow checks still run. No output bytes change.
+# Test and check builds skip debuginfo for external crates and optimize only the
+# hot crypto, chunking, and checksum dependencies, including AWS-LC's C code.
+# Property tests sign and verify thousands of times, and an unoptimized AWS-LC
+# made them about 10x slower (prop_no_panic: 220 s to 22 s on the Windows
+# laptop). Other dependencies (including proptest, whose nested generators
+# overflowed the 2 MiB test-thread stack when optimized) and our own crates stay
+# at the dev profile, so debug assertions and overflow checks still run. No
+# output bytes change.
 [profile.dev.package."*"]
-opt-level = 3
 debug = 0
 
-# proptest stays unoptimized: inlining its nested generators into one frame
-# overflowed the 2 MiB test-thread stack in prop_onramp_formats (Property 4).
-[profile.dev.package.proptest]
-opt-level = 0
+[profile.dev.package.aws-lc-sys]
+opt-level = 3
+
+[profile.dev.package.aws-lc-rs]
+opt-level = 3
+
+[profile.dev.package.fastcdc]
+opt-level = 3
+
+[profile.dev.package.crc32c]
+opt-level = 3
 
 # Test binaries keep file/line tables for panic backtraces while skipping full
 # DWARF variable info, cutting link time and target/ disk usage.

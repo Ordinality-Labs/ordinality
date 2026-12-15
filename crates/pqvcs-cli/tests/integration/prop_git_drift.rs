@@ -24,11 +24,9 @@ use proptest::prelude::*;
 use crate::cli_verify::fixture::copy_dir;
 use crate::common::Sor;
 use crate::git_common::{git, init_git, isolate_git};
-
-#[path = "../reference/drift_model.rs"]
-mod drift_model;
-
-use drift_model::{branch_for_ref, Commit, CommitGraph, Head, Input, State};
+use crate::reference::drift_model::{
+    self, branch_for_ref, Commit, CommitGraph, Head, Input, State,
+};
 
 const CASES: u32 = 100;
 const BASE: Commit = 1;

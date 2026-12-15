@@ -186,7 +186,7 @@ pub const PRODUCTION_REFUSAL_TESTS: &[PinnedRefusalTest] = &[
         kind: RefusalEvidenceKind::Feature,
     },
     PinnedRefusalTest {
-        test_id: "pqvcs-server-sim::at19_determinism_seams$at19_positive_production_profile_refuses_every_simulation_adapter_before_use",
+        test_id: "pqvcs-server-sim::integration$at19_determinism_seams::at19_positive_production_profile_refuses_every_simulation_adapter_before_use",
         kind: RefusalEvidenceKind::Feature,
     },
     PinnedRefusalTest {

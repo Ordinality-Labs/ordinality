@@ -748,31 +748,26 @@ fn read_object<S: StorageFs>(
     path: &StoragePath,
     maximum: usize,
 ) -> Result<Vec<u8>, FloorCustodyError> {
-    let mut out = Vec::new();
-    let mut offset = 0u64;
-    let mut chunk_len = 8192.min(maximum.saturating_add(1)).max(1);
-    loop {
-        let mut chunk = vec![0u8; chunk_len];
-        let read = match storage.read_at(path, offset, &mut chunk) {
-            Ok(read) => read,
-            Err(StorageFailure::BoundsExceeded) if chunk_len > 1 => {
-                chunk_len = chunk_len.saturating_div(2).max(1);
-                continue;
-            }
-            Err(error) => return Err(error.into()),
-        };
-        if read == 0 {
-            break;
+    use crate::storage::{read_bounded_object, BoundedReadError, BoundedReadOptions};
+    let chunk_len = 8192.min(maximum.saturating_add(1)).max(1);
+    let mut options = BoundedReadOptions::new(chunk_len, Some(maximum));
+    options.halve_on_bounds_exceeded = true;
+    match read_bounded_object(storage, path, options) {
+        Ok(output) => Ok(output.bytes),
+        Err(BoundedReadError::NotFoundAtStart | BoundedReadError::NotFoundMidRead) => {
+            Err(StorageFailure::NotFound.into())
         }
-        if out.len().saturating_add(read) > maximum {
-            return Err(FloorCustodyError::MalformedInput("oversized stored object"));
+        Err(BoundedReadError::SizeLimitExceeded { .. }) => {
+            Err(FloorCustodyError::MalformedInput("oversized stored object"))
         }
-        out.extend_from_slice(chunk.get(..read).ok_or(FloorCustodyError::Internal)?);
-        offset = offset
-            .checked_add(u64::try_from(read).map_err(|_| FloorCustodyError::Internal)?)
-            .ok_or(FloorCustodyError::MalformedInput("stored object offset"))?;
+        Err(BoundedReadError::OffsetOverflow { .. }) => {
+            Err(FloorCustodyError::MalformedInput("stored object offset"))
+        }
+        Err(BoundedReadError::ZeroReadBound | BoundedReadError::ProtocolCountViolation { .. }) => {
+            Err(FloorCustodyError::Internal)
+        }
+        Err(BoundedReadError::Storage(error)) => Err(error.into()),
     }
-    Ok(out)
 }
 
 fn object_metadata_if_exists<S: FloorStorageFs>(

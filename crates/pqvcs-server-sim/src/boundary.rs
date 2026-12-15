@@ -18,8 +18,6 @@ pub enum HardwareAttestation {
     StrictHardware,
     /// Hardware exists but does not meet the strict profile.
     NonStrictHardware,
-    /// No hardware attestation was produced.
-    Unattested,
 }
 
 /// Policy applied before a real signing adapter may be entered.

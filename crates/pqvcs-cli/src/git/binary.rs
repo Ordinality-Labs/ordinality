@@ -174,9 +174,8 @@ impl Git {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        let mut child = command
-            .spawn()
-            .map_err(|e| git_error(&name, None, e.to_string()))?;
+        let mut child =
+            spawn_command(&mut command).map_err(|e| git_error(&name, None, e.to_string()))?;
         let Some(stdin) = child.stdin.take() else {
             let _ = child.kill();
             let _ = child.wait();
@@ -283,11 +282,32 @@ pub(crate) fn parse_version(output: &[u8]) -> Option<(u32, u32, u32)> {
     Some((major, minor, patch))
 }
 
+/// Spawns `command`, retrying `ETXTBSY` briefly during parallel Unix unit tests
+/// where another thread's `fork()` can transiently inherit a newly written
+/// fake-Git script's writable file descriptor until its child calls `execve()`.
+#[cfg(all(test, unix))]
+fn spawn_command(command: &mut Command) -> io::Result<Child> {
+    for attempt in 0..8 {
+        match command.spawn() {
+            Ok(child) => return Ok(child),
+            Err(e) if e.kind() == io::ErrorKind::ExecutableFileBusy && attempt < 7 => {
+                std::thread::sleep(std::time::Duration::from_millis(2 << attempt.min(3)));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    command.spawn()
+}
+
+#[cfg(not(all(test, unix)))]
+fn spawn_command(command: &mut Command) -> io::Result<Child> {
+    command.spawn()
+}
+
 /// Runs a configured command with input on its stdin and returns stdout.
 fn execute(mut command: Command, name: &str, stdin: &[u8]) -> Result<Vec<u8>, CliError> {
-    let mut child = command
-        .spawn()
-        .map_err(|e| git_error(name, None, e.to_string()))?;
+    let mut child =
+        spawn_command(&mut command).map_err(|e| git_error(name, None, e.to_string()))?;
     let input = child.stdin.take();
     let (output_result, write_result) = match input {
         Some(mut input) => std::thread::scope(|scope| {
@@ -514,6 +534,29 @@ pub(crate) mod test_support {
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 
+    /// Repository- and config-directing variables cleared for isolated test
+    /// Git invocations.
+    const ISOLATED_REMOVED_VARS: &[&str] = &[
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_NAMESPACE",
+        "GIT_CEILING_DIRECTORIES",
+        "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_NO_REPLACE_OBJECTS",
+        "GIT_CONFIG",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_SYSTEM",
+        "GIT_DEFAULT_HASH",
+        "GIT_DEFAULT_REF_FORMAT",
+        "GIT_TEMPLATE_DIR",
+    ];
     /// A temporary directory, removed on drop.
     #[derive(Debug)]
     pub(crate) struct TestDir(PathBuf);
@@ -570,32 +613,13 @@ pub(crate) mod test_support {
         env.set("GIT_AUTHOR_EMAIL", "author@ord.invalid");
         env.set("GIT_COMMITTER_NAME", "Sor Test Committer");
         env.set("GIT_COMMITTER_EMAIL", "committer@ord.invalid");
-        for variable in [
-            "GIT_DIR",
-            "GIT_WORK_TREE",
-            "GIT_COMMON_DIR",
-            "GIT_INDEX_FILE",
-            "GIT_OBJECT_DIRECTORY",
-            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-            "GIT_NAMESPACE",
-            "GIT_CEILING_DIRECTORIES",
-            "GIT_DISCOVERY_ACROSS_FILESYSTEM",
-            "GIT_REPLACE_REF_BASE",
-            "GIT_NO_REPLACE_OBJECTS",
-            "GIT_CONFIG",
-            "GIT_CONFIG_COUNT",
-            "GIT_CONFIG_PARAMETERS",
-            "GIT_CONFIG_GLOBAL",
-            "GIT_CONFIG_SYSTEM",
-            "GIT_DEFAULT_HASH",
-            "GIT_DEFAULT_REF_FORMAT",
-            "GIT_TEMPLATE_DIR",
-        ] {
+        for variable in ISOLATED_REMOVED_VARS {
             env.remove(variable);
         }
     }
 
-    /// Runs the real Git binary in a scratch repository.
+    /// Runs the real Git binary in a scratch repository, applying any active
+    /// thread-local environment overrides.
     pub(crate) fn real_git(dir: &Path, args: &[&str]) -> Output {
         let mut command = Command::new("git");
         crate::env::apply_to_command(&mut command);

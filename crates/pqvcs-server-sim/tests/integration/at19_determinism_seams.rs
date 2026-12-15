@@ -1,8 +1,6 @@
-mod common;
-
 use std::collections::BTreeMap;
 
-use common::checkpoint;
+use crate::common::checkpoint;
 use pqvcs_server_core::{
     ensure_adapter_profile, AdapterPolicyError, AdapterProfile, Clock, ClockError, Entropy,
     EntropyError, FenceToken, LogSigner, OutboundMessage, PublishMode, ScheduledTask,

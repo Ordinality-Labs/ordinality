@@ -68,6 +68,7 @@ pub mod enrollment_pins;
 pub mod envelope_v2;
 pub mod epoch_zero_policy;
 pub mod error;
+pub mod evidence_gate;
 pub mod evidence_manifest;
 pub mod external_pin;
 pub mod feature_qualification;

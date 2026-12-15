@@ -322,38 +322,24 @@ where
     H: ObjectHasher,
 {
     fn read_object(&mut self, path: &StoragePath) -> Result<Vec<u8>, CasError> {
-        let mut bytes = Vec::new();
-        let mut offset = 0u64;
-        let mut chunk = vec![0u8; self.limits.read_chunk_bytes()];
-        loop {
-            let count = self
-                .storage
-                .read_at(path, offset, &mut chunk)
-                .map_err(CasError::Storage)?;
-            if count > chunk.len() {
-                return Err(protocol_violation());
+        use crate::storage::{read_bounded_object, BoundedReadError, BoundedReadOptions};
+        let mut options = BoundedReadOptions::new(
+            self.limits.read_chunk_bytes(),
+            Some(self.limits.max_object_bytes()),
+        );
+        options.stop_on_short_read = true;
+        match read_bounded_object(&mut self.storage, path, options) {
+            Ok(output) => Ok(output.bytes),
+            Err(BoundedReadError::NotFoundAtStart | BoundedReadError::NotFoundMidRead) => {
+                Err(CasError::Storage(StorageFailure::NotFound))
             }
-            if count == 0 {
-                return Ok(bytes);
-            }
-            let next_len = bytes
-                .len()
-                .checked_add(count)
-                .ok_or(CasError::BoundsExceeded)?;
-            if next_len > self.limits.max_object_bytes() {
-                return Err(CasError::BoundsExceeded);
-            }
-            let Some(source) = chunk.get(..count) else {
-                return Err(protocol_violation());
-            };
-            bytes.extend_from_slice(source);
-            let count_u64 = u64::try_from(count).map_err(|_| CasError::BoundsExceeded)?;
-            offset = offset
-                .checked_add(count_u64)
-                .ok_or(CasError::BoundsExceeded)?;
-            if count < chunk.len() {
-                return Ok(bytes);
-            }
+            Err(
+                BoundedReadError::ZeroReadBound
+                | BoundedReadError::SizeLimitExceeded { .. }
+                | BoundedReadError::OffsetOverflow { .. },
+            ) => Err(CasError::BoundsExceeded),
+            Err(BoundedReadError::ProtocolCountViolation { .. }) => Err(protocol_violation()),
+            Err(BoundedReadError::Storage(error)) => Err(CasError::Storage(error)),
         }
     }
 

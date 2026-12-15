@@ -59,10 +59,6 @@ pub const MAX_BACKUP_BUNDLE_BYTES: usize = 16_777_216;
 pub const MAX_BACKUP_HEAD_BYTES: usize = 4096;
 const READ_CHUNK_BYTES: usize = 65_536;
 
-fn usize_to_u64(value: usize) -> u64 {
-    u64::try_from(value).unwrap_or(u64::MAX)
-}
-
 fn native_hash(alg: HashAlg) -> NativeHash {
     match alg {
         HashAlg::Sha384 => NativeHash::Sha384,
@@ -1320,51 +1316,27 @@ impl<S: StorageFs> ClosureBackupStore<S> {
         path: &StoragePath,
         max_bytes: usize,
     ) -> Result<Option<Vec<u8>>, ClosureBackupError> {
-        let adapter_max = self.storage.max_read_bytes();
-        if adapter_max == 0 {
-            return Err(ClosureBackupError::Storage(StorageFailure::BoundsExceeded));
-        }
-        let probe_limit = max_bytes.saturating_add(1);
-        let mut out = Vec::new();
-        let mut offset = 0u64;
-        loop {
-            if out.len() > max_bytes {
-                return Err(ClosureBackupError::Corrupt("object.tooLarge"));
+        use crate::storage::{
+            read_bounded_object, BoundedReadError, BoundedReadOptions, OutOfRangePolicy,
+        };
+        let chunk_bytes = READ_CHUNK_BYTES.min(max_bytes.saturating_add(1)).max(1);
+        let mut options = BoundedReadOptions::new(chunk_bytes, Some(max_bytes));
+        options.clamp_to_adapter_max = true;
+        options.out_of_range = OutOfRangePolicy::EofAfterStart;
+        match read_bounded_object(&mut self.storage, path, options) {
+            Ok(output) => Ok(Some(output.bytes)),
+            Err(BoundedReadError::NotFoundAtStart | BoundedReadError::NotFoundMidRead) => Ok(None),
+            Err(BoundedReadError::ZeroReadBound) => {
+                Err(ClosureBackupError::Storage(StorageFailure::BoundsExceeded))
             }
-            let remaining = probe_limit
-                .saturating_sub(out.len())
-                .min(READ_CHUNK_BYTES)
-                .min(adapter_max);
-            if remaining == 0 {
-                return Err(ClosureBackupError::Corrupt("object.tooLarge"));
+            Err(BoundedReadError::SizeLimitExceeded { .. }) => {
+                Err(ClosureBackupError::Corrupt("object.tooLarge"))
             }
-            let mut chunk = vec![0u8; remaining];
-            match self.storage.read_at(path, offset, &mut chunk) {
-                Ok(0) => {
-                    if out.len() > max_bytes {
-                        return Err(ClosureBackupError::Corrupt("object.tooLarge"));
-                    }
-                    return Ok(Some(out));
-                }
-                Ok(read) => {
-                    if read > remaining {
-                        return Err(ClosureBackupError::Storage(StorageFailure::Corrupted));
-                    }
-                    let bytes = chunk
-                        .get(..read)
-                        .ok_or(ClosureBackupError::Storage(StorageFailure::Corrupted))?;
-                    out.extend_from_slice(bytes);
-                    offset = offset.saturating_add(usize_to_u64(read));
-                }
-                Err(StorageFailure::NotFound) => return Ok(None),
-                Err(StorageFailure::OutOfRange) if offset != 0 => {
-                    if out.len() > max_bytes {
-                        return Err(ClosureBackupError::Corrupt("object.tooLarge"));
-                    }
-                    return Ok(Some(out));
-                }
-                Err(error) => return Err(ClosureBackupError::Storage(error)),
-            }
+            Err(
+                BoundedReadError::ProtocolCountViolation { .. }
+                | BoundedReadError::OffsetOverflow { .. },
+            ) => Err(ClosureBackupError::Storage(StorageFailure::Corrupted)),
+            Err(BoundedReadError::Storage(error)) => Err(ClosureBackupError::Storage(error)),
         }
     }
 }
