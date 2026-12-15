@@ -148,6 +148,7 @@ pub mod tier2_replay;
 pub mod time;
 pub mod transport_negotiation;
 pub mod trusted_workflow;
+pub mod unpublished_work;
 pub mod verify;
 pub mod wire;
 
@@ -414,6 +415,17 @@ pub use tier2_replay::{
     ResultTreeHash, Tier2ReplayInput, Tier2ReplaySuccess, TrustedReplayContext,
 };
 pub use time::TimeIntervalMs;
+pub use unpublished_work::{
+    FiniteHistoryUsage, FiniteResource, HeadroomCharge, HorizonStatus, LaneResource, ObligationId,
+    ObligationInput, ObligationKind, ResolutionOutcome, UnpublishedRecoveryReport,
+    UnpublishedWorkError, UnpublishedWorkLedger, UnpublishedWorkLimits, WorkCharge, WorkLane,
+    WorkReservation, WorkResolution, HARD_MAX_COLD_BUNDLE_BYTES, HARD_MAX_JOURNAL_EVENTS,
+    HARD_MAX_MONITOR_TICKETS_ACCOUNT, HARD_MAX_MONITOR_TICKETS_DOMAIN,
+    HARD_MAX_MONITOR_TICKET_BYTES, HARD_MAX_ORDINARY_GROUP_BYTES, HARD_MAX_ORDINARY_GROUP_FRAMES,
+    HARD_MAX_SAFETY_BYTES, HARD_MAX_SAFETY_FRAMES, HARD_MAX_UNPUBLISHED_ORDINARY_BYTES,
+    HARD_MAX_UNPUBLISHED_ORDINARY_FRAMES, HISTORY_HARD_PERCENT, HISTORY_WARNING_PERCENT,
+    ORDINARY_INHIBIT_PERCENT,
+};
 pub use verify::{
     AuthorizationStatus, FreshnessStatus, IntegrityStatus, LegacyUnbound, OrderStatus,
     RedactionStatus, SignedTimeTier, StrictWitnessStatus, TimeTier, TimeTierDeclaration,

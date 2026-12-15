@@ -15,10 +15,27 @@ use crate::id::{hex_lower, Digest48, OperationId, RepoLogId, SignRequestId};
 use crate::scheduler::ScheduledTaskKind;
 use crate::sign::{CheckpointStatement, LandReceipt, SignPurpose, VerifiedPackage};
 use crate::storage::{PublishMode, PublishReceipt, StoragePath};
+use crate::unpublished_work::{
+    ObligationId, ObligationInput, ObligationKind, UnpublishedWorkError, WorkReservation,
+};
 
 /// A typed effect the adapter is asked to perform.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
+    /// Reserve the complete land budget durably before staging or scheduling.
+    ReserveUnpublishedWork {
+        /// Operation bound to the reservation.
+        operation: OperationId,
+        /// Exact admission charges, including all required headroom.
+        input: ObligationInput,
+    },
+    /// Check that the operation's durable reservation is still active before signing.
+    CheckUnpublishedWork {
+        /// Operation bound to the reservation.
+        operation: OperationId,
+        /// Reservation to check with the ledger signing gate.
+        id: ObligationId,
+    },
     /// Random-access storage read.
     StorageRead {
         /// Operation that owns the effect.
@@ -217,11 +234,20 @@ pub struct LandBegin {
     pub envelope_hash: Digest48,
     /// Entry bytes to store before signing and publication.
     pub entry_bytes: Vec<u8>,
+    /// Complete worst-case land charges. The ID must equal request_id, generation
+    /// must equal the operation number, and domain must match the configured log.
+    pub unpublished_work: Box<ObligationInput>,
 }
 
 /// Adapter completion for the active effect.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EffectOutcome {
+    /// The ledger completed its durable reserve before any land effects.
+    UnpublishedWorkReserved(WorkReservation),
+    /// The ledger signing gate confirmed this reservation is still active.
+    UnpublishedWorkChecked(ObligationId),
+    /// Reservation admission, durability or signing-gate validation failed.
+    UnpublishedWorkFailed(UnpublishedWorkError),
     /// Exclusive create completed.
     StorageCreated,
     /// Land-receipt signing completed with a verified package.
@@ -277,7 +303,9 @@ enum TerminalOutcome {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum LandStage {
+    Reserving,
     Storing,
+    CheckingReservation,
     Signing,
     Publishing,
     Syncing,
@@ -290,6 +318,8 @@ struct ActiveOperation {
     receipt: LandReceipt,
     deadline_ms: u64,
     stage: LandStage,
+    unpublished_work: ObligationInput,
+    entry_bytes: Option<Vec<u8>>,
 }
 
 /// The sans-I/O core reducer.
@@ -368,6 +398,10 @@ impl Core {
         begin: LandBegin,
         effects: &mut BoundedEffects,
     ) -> Result<(), DomainError> {
+        // The post-reservation staging batch must fit before durable work is accepted.
+        if effects.capacity() < 2 {
+            return Err(DomainError::refused(RefusalReason::BoundExceeded));
+        }
         if self.active.is_some() {
             return Err(DomainError::Busy);
         }
@@ -384,6 +418,18 @@ impl Core {
             .logs
             .get_by_repo_kind_era(begin.repo_log_id, LogKind::Repo, begin.authority_era)
             .ok_or(DomainError::refused(RefusalReason::UnknownLog))?;
+        let entry_len = u64::try_from(begin.entry_bytes.len())
+            .map_err(|_| DomainError::refused(RefusalReason::BoundExceeded))?;
+        if begin.unpublished_work.id.as_bytes() != begin.request_id.as_bytes()
+            || begin.unpublished_work.generation != begin.operation.get()
+            || begin.unpublished_work.domain != config.authority_domain().to_array()
+            || begin.unpublished_work.kind != ObligationKind::OrdinaryGroup
+            || begin.unpublished_work.direct.journal_frames == 0
+            || begin.unpublished_work.direct.event_bytes < entry_len
+            || begin.unpublished_work.direct.history_bytes < entry_len
+        {
+            return Err(DomainError::refused(RefusalReason::MalformedInput));
+        }
         let receipt = LandReceipt::new(
             begin.repo_log_id,
             config.log_id(),
@@ -396,25 +442,18 @@ impl Core {
             .logical_now_ms
             .checked_add(self.limits.operation_timeout_ms())
             .ok_or(DomainError::refused(RefusalReason::BoundExceeded))?;
-        let entry_path = entry_path(&receipt)?;
-        effects.push_all(vec![
-            Effect::Schedule {
-                operation: begin.operation,
-                delay_ms: self.limits.operation_timeout_ms(),
-                kind: ScheduledTaskKind::OperationTimeout,
-            },
-            Effect::StorageCreate {
-                operation: begin.operation,
-                path: entry_path,
-                bytes: begin.entry_bytes,
-            },
-        ])?;
+        effects.push(Effect::ReserveUnpublishedWork {
+            operation: begin.operation,
+            input: *begin.unpublished_work.clone(),
+        })?;
         self.active = Some(ActiveOperation {
             id: begin.operation,
             request_id: begin.request_id,
             receipt,
             deadline_ms,
-            stage: LandStage::Storing,
+            stage: LandStage::Reserving,
+            unpublished_work: *begin.unpublished_work,
+            entry_bytes: Some(begin.entry_bytes),
         });
         Ok(())
     }
@@ -476,6 +515,17 @@ impl Core {
         }
 
         match outcome {
+            EffectOutcome::UnpublishedWorkReserved(reservation) => {
+                self.work_reserved(operation, reservation, effects)
+            }
+            EffectOutcome::UnpublishedWorkChecked(id) => self.work_checked(operation, id, effects),
+            EffectOutcome::UnpublishedWorkFailed(error) => {
+                self.active = None;
+                Err(match error {
+                    UnpublishedWorkError::Storage(failure) => DomainError::Storage(failure),
+                    _ => DomainError::refused(RefusalReason::BoundExceeded),
+                })
+            }
             EffectOutcome::Busy => {
                 self.active = None;
                 Err(DomainError::Busy)
@@ -516,6 +566,77 @@ impl Core {
             return Err(DomainError::refused(RefusalReason::UnknownOperation));
         };
         if active.id != operation || active.stage != LandStage::Storing {
+            return Err(DomainError::refused(RefusalReason::EffectOutcomeMismatch));
+        }
+        effects.push(Effect::CheckUnpublishedWork {
+            operation,
+            id: active.unpublished_work.id,
+        })?;
+        if let Some(active) = self.active.as_mut() {
+            active.stage = LandStage::CheckingReservation;
+        }
+        Ok(())
+    }
+
+    fn work_reserved(
+        &mut self,
+        operation: OperationId,
+        reservation: WorkReservation,
+        effects: &mut BoundedEffects,
+    ) -> Result<(), DomainError> {
+        let active = self
+            .active
+            .as_ref()
+            .ok_or(DomainError::refused(RefusalReason::UnknownOperation))?;
+        let input = &active.unpublished_work;
+        if active.id != operation
+            || active.stage != LandStage::Reserving
+            || reservation.id != input.id
+            || reservation.kind != input.kind
+            || reservation.lane != input.kind.lane()
+            || reservation.direct != input.direct
+            || reservation.headroom != input.headroom
+        {
+            return Err(DomainError::refused(RefusalReason::EffectOutcomeMismatch));
+        }
+        let bytes = active
+            .entry_bytes
+            .as_ref()
+            .ok_or(DomainError::refused(RefusalReason::EffectOutcomeMismatch))?
+            .clone();
+        effects.push_all(vec![
+            Effect::Schedule {
+                operation,
+                delay_ms: self.limits.operation_timeout_ms(),
+                kind: ScheduledTaskKind::OperationTimeout,
+            },
+            Effect::StorageCreate {
+                operation,
+                path: entry_path(&active.receipt)?,
+                bytes,
+            },
+        ])?;
+        if let Some(active) = self.active.as_mut() {
+            active.entry_bytes = None;
+            active.stage = LandStage::Storing;
+        }
+        Ok(())
+    }
+
+    fn work_checked(
+        &mut self,
+        operation: OperationId,
+        id: ObligationId,
+        effects: &mut BoundedEffects,
+    ) -> Result<(), DomainError> {
+        let active = self
+            .active
+            .as_ref()
+            .ok_or(DomainError::refused(RefusalReason::UnknownOperation))?;
+        if active.id != operation
+            || active.stage != LandStage::CheckingReservation
+            || active.unpublished_work.id != id
+        {
             return Err(DomainError::refused(RefusalReason::EffectOutcomeMismatch));
         }
         effects.push(Effect::SignLandReceipt {
