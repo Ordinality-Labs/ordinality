@@ -40,7 +40,7 @@ use crate::rec_codec::{
     put_b, put_id, put_id_list, put_n, put_u64, HashAlg, RecordError, RecordErrorKind, TypedId,
     MAX_LIST_ITEMS,
 };
-use crate::redacted::{CapsuleItem, CapsuleVariant, Redacted};
+use crate::redacted::{CapsuleItem, CapsuleItemRef, CapsuleVariant, Redacted};
 use crate::sign::MAX_SIGNATURE_BYTES;
 use crate::wire::{Reader, WireError, WireErrorKind};
 
@@ -990,6 +990,38 @@ pub(crate) fn decode_capsule_section12(
         out.push(CapsuleItem::decode(item).map_err(lift_record)?);
     }
     validate_section12_items(&out)?;
+    Ok(out)
+}
+
+/// Borrows raw section-12 payloads while retaining decoded marker fields.
+pub(crate) fn decode_capsule_section12_borrowed<'a>(
+    section: Option<&'a crate::capsule::Section<'a>>,
+) -> Result<Vec<CapsuleItemRef<'a>>, PreimageError> {
+    let section = section.ok_or_else(|| {
+        PreimageError::with_ref(PreimageErrorKind::Incomplete, InputRef::Section(12))
+    })?;
+    if section.items.len() > MAX_LIST_ITEMS {
+        return Err(malformed());
+    }
+    let mut out = Vec::with_capacity(section.items.len());
+    let mut previous: Option<Vec<u8>> = None;
+    for bytes in &section.items {
+        let item = CapsuleItemRef::decode(bytes).map_err(lift_record)?;
+        validate_typed_id(&item.original)?;
+        if let crate::redacted::CapsuleVariantRef::Marker(marker) = &item.variant {
+            let owned = CapsuleItem {
+                original: item.original.clone(),
+                variant: marker.clone(),
+            };
+            validate_marker(&owned)?;
+        }
+        let encoded = encoded_typed_id(&item.original)?;
+        if previous.as_ref().is_some_and(|prior| *prior >= encoded) {
+            return Err(invalid());
+        }
+        previous = Some(encoded);
+        out.push(item);
+    }
     Ok(out)
 }
 

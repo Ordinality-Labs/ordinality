@@ -23,11 +23,11 @@ use crate::capsule::Capsule;
 use crate::config::ProfileSet;
 use crate::native_role_paths::HistoricalPathNeed;
 use crate::proof_preimage::{
-    capsule_typed_id, decode_capsule_section12, validate_manifest_ids, InputRef, NativeHasher,
-    PreimageError, PreimageErrorKind,
+    capsule_typed_id, decode_capsule_section12_borrowed, validate_manifest_ids, InputRef,
+    NativeHasher, PreimageError, PreimageErrorKind,
 };
 use crate::rec_codec::{HashAlg, RecordError, RecordErrorKind, TypedId};
-use crate::redacted::{CapsuleItem, CapsuleVariant, Redacted};
+use crate::redacted::{CapsuleVariant, CapsuleVariantRef, Redacted};
 
 /// Capsule section carrying raw CAS bytes or redacted-object markers.
 pub const OBJECT_SECTION: u64 = 12;
@@ -182,6 +182,8 @@ pub struct ObjectClosurePins<'a> {
     pub regional_markers_enabled: bool,
     /// Covering authority-journal cut size (`lastStatusJSeq` must be below it).
     pub journal_cut_size: u64,
+    /// Payload ID of the verified journal checkpoint that defines the cut.
+    pub journal_checkpoint: TypedId,
 }
 
 /// Exact caller-established replay and authorization facts for one marker.
@@ -288,12 +290,12 @@ pub struct ObjectClosureInput<'a> {
 impl fmt::Debug for ObjectClosureInput<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ObjectClosureInput")
-            .field("capsule", &self.capsule)
+            .field("section_count", &self.capsule.sections.len())
             .field("profiles", &self.profiles)
             .field("pins", &self.pins)
             .field("export_permitted", &self.export_permitted)
             .field("marker_facts", &self.marker_facts)
-            .field("historical_paths", &self.historical_paths)
+            .field("historical_path_count", &self.historical_paths.len())
             .finish_non_exhaustive()
     }
 }
@@ -393,31 +395,28 @@ fn compare_u64(actual: u64, expected: u64, field: &'static str) -> Result<(), Ob
     }
 }
 
-fn inclusion_covers(
+fn inclusion_index(
     paths: &[HistoricalPathNeed<'_>],
     journal_log: [u8; 16],
-    index: u64,
     journal_cut_size: u64,
-) -> bool {
-    paths.iter().any(|need| match need {
-        HistoricalPathNeed::Inclusion(inclusion) => {
-            inclusion.log == journal_log
-                && inclusion.index == index
+    checkpoint: &TypedId,
+) -> BTreeSet<u64> {
+    paths
+        .iter()
+        .filter_map(|need| match need {
+            HistoricalPathNeed::Inclusion(inclusion) => (inclusion.log == journal_log
+                && inclusion.head_payload == *checkpoint
                 && inclusion.index < inclusion.size
                 && inclusion.size <= journal_cut_size
-                && !inclusion.leaf.is_empty()
-        }
-        HistoricalPathNeed::Extension(_) => false,
-    })
+                && !inclusion.leaf.is_empty())
+            .then_some(inclusion.index),
+            HistoricalPathNeed::Extension(_) => None,
+        })
+        .collect()
 }
 
-fn require_inclusion(
-    paths: &[HistoricalPathNeed<'_>],
-    journal_log: [u8; 16],
-    index: u64,
-    journal_cut_size: u64,
-) -> Result<(), ObjectClosureError> {
-    if inclusion_covers(paths, journal_log, index, journal_cut_size) {
+fn require_inclusion(inclusions: &BTreeSet<u64>, index: u64) -> Result<(), ObjectClosureError> {
+    if inclusions.contains(&index) {
         Ok(())
     } else {
         Err(err(ObjectClosureErrorKind::Incomplete, "witness"))
@@ -427,7 +426,7 @@ fn require_inclusion(
 #[allow(clippy::too_many_arguments)]
 fn verify_marker(
     input: &ObjectClosureInput<'_>,
-    item: &CapsuleItem,
+    original: &TypedId,
     marker: &[u8],
     sig_alg: &[u8],
     sig: &[u8],
@@ -435,6 +434,7 @@ fn verify_marker(
     auth_jseq: u64,
     last_status_jseq: u64,
     facts: &BTreeMap<TypedId, &MarkerProofFacts>,
+    inclusions: &BTreeSet<u64>,
     consumed_facts: &mut BTreeSet<TypedId>,
 ) -> Result<VerifiedObject, ObjectClosureError> {
     if !input.pins.regional_markers_enabled {
@@ -465,10 +465,10 @@ fn verify_marker(
     require_fact(sig_alg == decoded.header.algorithm.as_slice(), "sigAlg")?;
 
     let fact = facts
-        .get(&item.original)
+        .get(original)
         .copied()
         .ok_or_else(|| err(ObjectClosureErrorKind::Incomplete, "markerFacts"))?;
-    compare_typed_id(&fact.original, &item.original, "markerFacts.original")?;
+    compare_typed_id(&fact.original, original, "markerFacts.original")?;
     compare_u64(
         fact.original_jseq,
         original_jseq,
@@ -523,24 +523,9 @@ fn verify_marker(
     require_fact(fact.purge_events_replayed, "purgeReplay")?;
     require_fact(fact.purpose_acl_permitted, "purposeAcl")?;
 
-    require_inclusion(
-        input.historical_paths,
-        input.pins.journal_log,
-        original_jseq,
-        input.pins.journal_cut_size,
-    )?;
-    require_inclusion(
-        input.historical_paths,
-        input.pins.journal_log,
-        auth_jseq,
-        input.pins.journal_cut_size,
-    )?;
-    require_inclusion(
-        input.historical_paths,
-        input.pins.journal_log,
-        last_status_jseq,
-        input.pins.journal_cut_size,
-    )?;
+    require_inclusion(inclusions, original_jseq)?;
+    require_inclusion(inclusions, auth_jseq)?;
+    require_inclusion(inclusions, last_status_jseq)?;
 
     match input
         .marker_signatures
@@ -549,9 +534,9 @@ fn verify_marker(
         None => Err(err(ObjectClosureErrorKind::NotEnabled, "sigAlg")),
         Some(false) => Err(err(ObjectClosureErrorKind::ScopeMismatch, "sig")),
         Some(true) => {
-            consumed_facts.insert(item.original.clone());
+            consumed_facts.insert(original.clone());
             Ok(VerifiedObject {
-                original: item.original.clone(),
+                original: original.clone(),
                 role: VerifiedObjectRole::RedactedCommitment,
                 redaction_status: Some(decoded.status),
                 tombstone_generation: Some(decoded.tombstone_generation),
@@ -562,16 +547,16 @@ fn verify_marker(
 
 fn verify_raw(
     hasher: &dyn NativeHasher,
-    item: &CapsuleItem,
+    original: &TypedId,
     bytes: &[u8],
 ) -> Result<VerifiedObject, ObjectClosureError> {
     let digest = hasher
-        .hash(item.original.alg, bytes)
-        .filter(|digest| digest.len() == item.original.alg.width())
+        .hash(original.alg, bytes)
+        .filter(|digest| digest.len() == original.alg.width())
         .ok_or_else(|| err(ObjectClosureErrorKind::NotEnabled, "hash"))?;
-    require_fact(digest == item.original.digest, "object")?;
+    require_fact(digest == original.digest, "object")?;
     Ok(VerifiedObject {
-        original: item.original.clone(),
+        original: original.clone(),
         role: VerifiedObjectRole::RawContent,
         redaction_status: None,
         tombstone_generation: None,
@@ -596,8 +581,14 @@ pub fn verify_object_role_closure(
         "nativeHash",
     )?;
 
-    let items =
-        decode_capsule_section12(input.capsule.section(OBJECT_SECTION)).map_err(lift_preimage)?;
+    let items = decode_capsule_section12_borrowed(input.capsule.section(OBJECT_SECTION))
+        .map_err(lift_preimage)?;
+    let inclusions = inclusion_index(
+        input.historical_paths,
+        input.pins.journal_log,
+        input.pins.journal_cut_size,
+        &input.pins.journal_checkpoint,
+    );
     let mut actual_ids = BTreeSet::new();
     for item in &items {
         if item.original.digest.len() != item.original.alg.width() {
@@ -626,22 +617,22 @@ pub fn verify_object_role_closure(
 
     for item in &items {
         let verified = match &item.variant {
-            CapsuleVariant::CasBytes(bytes) => {
+            CapsuleVariantRef::CasBytes(bytes) => {
                 raw_count = raw_count.saturating_add(1);
-                verify_raw(input.hasher, item, bytes)?
+                verify_raw(input.hasher, &item.original, bytes)?
             }
-            CapsuleVariant::Marker {
+            CapsuleVariantRef::Marker(crate::redacted::CapsuleVariant::Marker {
                 marker,
                 sig_alg,
                 sig,
                 original_jseq,
                 auth_jseq,
                 last_status_jseq,
-            } => {
+            }) => {
                 redacted_count = redacted_count.saturating_add(1);
                 verify_marker(
                     input,
-                    item,
+                    &item.original,
                     marker,
                     sig_alg,
                     sig,
@@ -649,8 +640,12 @@ pub fn verify_object_role_closure(
                     *auth_jseq,
                     *last_status_jseq,
                     &facts,
+                    &inclusions,
                     &mut consumed_facts,
                 )?
+            }
+            CapsuleVariantRef::Marker(CapsuleVariant::CasBytes(_)) => {
+                unreachable!("borrowed decoder only wraps valid marker content as a marker variant")
             }
         };
         objects.push(verified);

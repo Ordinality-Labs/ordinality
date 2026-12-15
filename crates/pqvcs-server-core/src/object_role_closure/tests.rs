@@ -4,6 +4,7 @@ use crate::capsule::{Manifest, Section, SubjectKind};
 use crate::config::Profile;
 use crate::native_role_paths::HistoricalInclusionNeed;
 use crate::rec_codec::testenc as e;
+use crate::redacted::{CapsuleItem, CapsuleVariant};
 
 const DOMAIN: [u8; 16] = [1; 16];
 const JOURNAL_LOG: [u8; 16] = [2; 16];
@@ -15,6 +16,7 @@ const ORIGINAL_JSEQ: u64 = 10;
 const AUTH_JSEQ: u64 = 20;
 const LAST_STATUS_JSEQ: u64 = 30;
 const JOURNAL_CUT: u64 = 64;
+const JOURNAL_CHECKPOINT_FILL: u8 = 0x90;
 const GENERATION: u64 = 7;
 const STATUS: u64 = 3;
 const REASON: u64 = 1;
@@ -323,7 +325,7 @@ fn marker_fixture() -> MarkerFixture {
 fn inclusion(index: u64, leaf: &[u8]) -> HistoricalPathNeed<'_> {
     HistoricalPathNeed::Inclusion(HistoricalInclusionNeed {
         log: JOURNAL_LOG,
-        head_payload: fill_id(0x90),
+        head_payload: fill_id(JOURNAL_CHECKPOINT_FILL),
         index,
         size: JOURNAL_CUT,
         leaf,
@@ -346,6 +348,7 @@ fn pins() -> ObjectClosurePins<'static> {
         region: REGION,
         regional_markers_enabled: true,
         journal_cut_size: JOURNAL_CUT,
+        journal_checkpoint: fill_id(JOURNAL_CHECKPOINT_FILL),
     }
 }
 
@@ -825,6 +828,37 @@ fn witness_paths_must_be_inclusions_inside_the_covering_journal_cut() {
         ObjectClosureErrorKind::Incomplete,
         "journalCut",
     );
+}
+
+#[test]
+fn marker_witness_under_another_signed_checkpoint_does_not_cover_the_cut() {
+    let fixture = marker_fixture();
+    let raw = encode_items(std::slice::from_ref(&fixture.item));
+    let manifest = manifest_for(std::slice::from_ref(&fixture.item));
+    let capsule = capsule_for(manifest, &raw);
+    let mut paths = witnesses(&fixture.leaves);
+    if let HistoricalPathNeed::Inclusion(inclusion) = &mut paths[0] {
+        inclusion.head_payload = fill_id(0x91);
+    }
+    expect_error(
+        verify(&capsule, &fixture.facts, &paths),
+        ObjectClosureErrorKind::Incomplete,
+        "witness",
+    );
+}
+
+#[test]
+fn debug_summary_does_not_render_capsule_bytes_or_historical_leaves() {
+    let raw = raw_item(b"secret raw object payload");
+    let encoded = encode_items(std::slice::from_ref(&raw));
+    let capsule = capsule_for(manifest_for(std::slice::from_ref(&raw)), &encoded);
+    let paths = [inclusion(0, b"secret historical journal leaf")];
+    let profiles = ProfileSet::singleton(Profile::Strict);
+    let input = make_input(&capsule, &profiles, &[], &paths);
+
+    let debug = format!("{input:?}");
+    assert!(!debug.contains("secret raw object payload"));
+    assert!(!debug.contains("secret historical journal leaf"));
 }
 
 #[test]
