@@ -23,6 +23,7 @@ use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use proptest::prelude::*;
+use proptest::test_runner::RngSeed;
 
 use crate::common::TestDir;
 
@@ -83,24 +84,35 @@ fn case_input() -> impl Strategy<Value = CaseInput> {
     )
 }
 
-fn disk_config() -> ProptestConfig {
+const CASES: u32 = 100;
+const UNMATERIALIZED_SHARD_SEEDS: [u64; 4] = [
+    0x4b91_2e7a_d308_c51f,
+    0xa73e_8c15_60f4_b29d,
+    0x1d68_f04b_9e23_7a5c,
+    0x8c24_59d1_0a7e_3f6b,
+];
+
+fn disk_config(shard: usize, test_name: &'static str) -> ProptestConfig {
     // Disk- and signature-touching properties use 100 cases (design.md,
     // "Testing Strategy"). The generated seed is part of every printed case.
-    ProptestConfig::with_cases(crate::common::cases(100))
+    let mut config = ProptestConfig::with_cases(crate::common::cases(CASES).div_ceil(4));
+    config.rng_seed = RngSeed::Fixed(UNMATERIALIZED_SHARD_SEEDS[shard]);
+    config.source_file = Some(file!());
+    config.test_name = Some(test_name);
+    config
 }
 
-struct Fixture {
+struct Fixture<'a> {
     _dir: TestDir,
     repo: Repo,
     idx: OpIndex,
-    signer: Signer,
+    signer: &'a Signer,
 }
 
-fn fixture() -> Fixture {
+fn fixture(signer: &Signer) -> Fixture<'_> {
     let dir = TestDir::new("prop-unmaterialized");
     let repo = Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap();
     let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    let signer = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
 
     let store = repo.store();
     let tree = store.put(&Tree::empty().encode().unwrap()).unwrap();
@@ -114,7 +126,7 @@ fn fixture() -> Fixture {
     };
     let rev = store.put(&change.encode().unwrap()).unwrap();
     let view = View::new(rev.clone(), vec![]).unwrap();
-    record(&repo, &mut idx, &signer, op_type::INIT, &view, &[rev], None).unwrap();
+    record(&repo, &mut idx, signer, op_type::INIT, &view, &[rev], None).unwrap();
 
     Fixture {
         _dir: dir,
@@ -124,7 +136,7 @@ fn fixture() -> Fixture {
     }
 }
 
-fn blob(f: &Fixture, bytes: &[u8]) -> ObjectId {
+fn blob(f: &Fixture<'_>, bytes: &[u8]) -> ObjectId {
     store_file(
         f.repo.store(),
         f.repo.config().hash,
@@ -134,7 +146,7 @@ fn blob(f: &Fixture, bytes: &[u8]) -> ObjectId {
     .unwrap()
 }
 
-fn file_entry(f: &Fixture, bytes: &[u8]) -> Entry {
+fn file_entry(f: &Fixture<'_>, bytes: &[u8]) -> Entry {
     Entry {
         kind: EntryKind::File,
         target: blob(f, bytes),
@@ -173,7 +185,7 @@ fn flatten(
     }
 }
 
-fn current_tree(f: &Fixture) -> ObjectId {
+fn current_tree(f: &Fixture<'_>) -> ObjectId {
     let store = f.repo.store();
     let view = View::decode(&store.get(f.idx.current_view().unwrap()).unwrap()).unwrap();
     Change::decode(&store.get(&view.working_copy).unwrap())
@@ -181,7 +193,7 @@ fn current_tree(f: &Fixture) -> ObjectId {
         .tree
 }
 
-fn current_flat(f: &Fixture) -> BTreeMap<Vec<u8>, Entry> {
+fn current_flat(f: &Fixture<'_>) -> BTreeMap<Vec<u8>, Entry> {
     let store = f.repo.store();
     let root = Tree::decode(&store.get(&current_tree(f)).unwrap()).unwrap();
     let mut flat = BTreeMap::new();
@@ -191,7 +203,7 @@ fn current_flat(f: &Fixture) -> BTreeMap<Vec<u8>, Entry> {
 
 /// What a restore command does before Checkout: the marker, then a restore
 /// Operation whose Working_Copy_Change has the Tree `to`.
-fn checkout_tree(f: &mut Fixture, to: &ObjectId) -> CheckoutReport {
+fn checkout_tree(f: &mut Fixture<'_>, to: &ObjectId) -> CheckoutReport {
     let from = current_tree(f);
     begin(&f.repo, &from, to).unwrap();
     let store = f.repo.store();
@@ -209,17 +221,17 @@ fn checkout_tree(f: &mut Fixture, to: &ObjectId) -> CheckoutReport {
     record(
         &f.repo,
         &mut f.idx,
-        &f.signer,
+        f.signer,
         op_type::RESTORE,
         &v,
         &[rev],
         None,
     )
     .unwrap();
-    checkout(&f.repo, &mut f.idx, &f.signer, &from, to).unwrap()
+    checkout(&f.repo, &mut f.idx, f.signer, &from, to).unwrap()
 }
 
-fn write_unknown_object(f: &Fixture, encoded: &[u8]) -> ObjectId {
+fn write_unknown_object(f: &Fixture<'_>, encoded: &[u8]) -> ObjectId {
     let id = ObjectId::of_encoded(f.repo.config().hash, encoded);
     let path = f.repo.store().object_path(&id);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -259,7 +271,7 @@ struct Special {
     expect: Expect,
 }
 
-fn assert_pending(f: &Fixture, path: &[u8], wanted: &Entry, disk: &ObjectId, seed: u64) {
+fn assert_pending(f: &Fixture<'_>, path: &[u8], wanted: &Entry, disk: &ObjectId, seed: u64) {
     let state = WcState::load(&f.repo).unwrap();
     assert!(
         matches!(
@@ -275,7 +287,7 @@ fn assert_pending(f: &Fixture, path: &[u8], wanted: &Entry, disk: &ObjectId, see
     );
 }
 
-fn assert_specials(f: &Fixture, specials: &[Special], seed: u64) {
+fn assert_specials(f: &Fixture<'_>, specials: &[Special], seed: u64) {
     let flat = current_flat(f);
     let state = WcState::load(&f.repo).unwrap();
     for special in specials {
@@ -339,9 +351,9 @@ fn add_special(
     });
 }
 
-fn run_case(case: CaseInput) {
+fn run_case(case: CaseInput, signer: &Signer) {
     let (seed, names, with_clash, with_alias, nest, with_unreadable, edits) = case;
-    let mut f = fixture();
+    let mut f = fixture(signer);
     let mut map = BTreeMap::new();
     let mut specials = Vec::new();
 
@@ -526,7 +538,7 @@ fn run_case(case: CaseInput) {
 
     // The first Snapshot after Checkout is already the exact target Tree:
     // the unwritable paths are kept, not deleted, and writable ones read back.
-    let first = snapshot_with(&f.repo, &mut f.idx, &f.signer, &[]).unwrap();
+    let first = snapshot_with(&f.repo, &mut f.idx, f.signer, &[]).unwrap();
     assert_eq!(
         first.op, None,
         "seed {seed:016x}: first snapshot changed the tree"
@@ -553,7 +565,7 @@ fn run_case(case: CaseInput) {
         "seed {seed:016x}: read-only replacement pending paths"
     );
     assert_pending(&f, &pending_path, &pending_new, &pending_old.target, seed);
-    let pending_snap = snapshot_with(&f.repo, &mut f.idx, &f.signer, &[]).unwrap();
+    let pending_snap = snapshot_with(&f.repo, &mut f.idx, f.signer, &[]).unwrap();
     assert_eq!(
         pending_snap.op, None,
         "seed {seed:016x}: snapshot replaced or deleted a pending path"
@@ -572,7 +584,7 @@ fn run_case(case: CaseInput) {
     )
     .unwrap();
     fs::create_dir(nested_abs.join(".git")).unwrap();
-    let hidden = snapshot_with(&f.repo, &mut f.idx, &f.signer, &[]).unwrap();
+    let hidden = snapshot_with(&f.repo, &mut f.idx, f.signer, &[]).unwrap();
     assert_eq!(
         hidden.op, None,
         "seed {seed:016x}: nested repository contents changed the tree"
@@ -583,7 +595,7 @@ fn run_case(case: CaseInput) {
         "seed {seed:016x}: nested repository path changed in the tree"
     );
     fs::remove_dir(nested_abs.join(".git")).unwrap();
-    let visible = snapshot_with(&f.repo, &mut f.idx, &f.signer, &[]).unwrap();
+    let visible = snapshot_with(&f.repo, &mut f.idx, f.signer, &[]).unwrap();
     assert!(
         visible.op.is_some(),
         "seed {seed:016x}: edit did not appear after the nested repository marker left"
@@ -610,14 +622,14 @@ fn run_case(case: CaseInput) {
                 .unwrap();
             handle.write_all(&vec![b'x'; len]).unwrap();
             handle.flush().unwrap();
-            let hidden = snapshot_with(&f.repo, &mut f.idx, &f.signer, &[]).unwrap();
+            let hidden = snapshot_with(&f.repo, &mut f.idx, f.signer, &[]).unwrap();
             assert_eq!(
                 hidden.op, None,
                 "seed {seed:016x}: unreadable file changed the tree"
             );
             assert_eq!(current_flat(&f).get(&locked_path), Some(&locked_old));
             drop(handle);
-            let visible = snapshot_with(&f.repo, &mut f.idx, &f.signer, &[]).unwrap();
+            let visible = snapshot_with(&f.repo, &mut f.idx, f.signer, &[]).unwrap();
             assert!(
                 visible.op.is_some(),
                 "seed {seed:016x}: unlocked edit was not snapshotted"
@@ -631,14 +643,14 @@ fn run_case(case: CaseInput) {
             if fs::read(&locked_abs).is_ok() {
                 fs::set_permissions(&locked_abs, fs::Permissions::from_mode(0o644)).unwrap();
             } else {
-                let hidden = snapshot_with(&f.repo, &mut f.idx, &f.signer, &[]).unwrap();
+                let hidden = snapshot_with(&f.repo, &mut f.idx, f.signer, &[]).unwrap();
                 assert_eq!(
                     hidden.op, None,
                     "seed {seed:016x}: unreadable file changed the tree"
                 );
                 assert_eq!(current_flat(&f).get(&locked_path), Some(&locked_old));
                 fs::set_permissions(&locked_abs, fs::Permissions::from_mode(0o644)).unwrap();
-                let visible = snapshot_with(&f.repo, &mut f.idx, &f.signer, &[]).unwrap();
+                let visible = snapshot_with(&f.repo, &mut f.idx, f.signer, &[]).unwrap();
                 assert!(
                     visible.op.is_some(),
                     "seed {seed:016x}: readable edit was not snapshotted"
@@ -671,7 +683,7 @@ fn run_case(case: CaseInput) {
                 present[*which] = false;
             }
         }
-        let snap = snapshot_with(&f.repo, &mut f.idx, &f.signer, &[]).unwrap();
+        let snap = snapshot_with(&f.repo, &mut f.idx, f.signer, &[]).unwrap();
         assert!(
             snap.op.is_some(),
             "seed {seed:016x}: edit {step} was not snapshotted"
@@ -680,7 +692,7 @@ fn run_case(case: CaseInput) {
         assert_pending(&f, &pending_path, &pending_new, &pending_old.target, seed);
     }
 
-    let last = snapshot_with(&f.repo, &mut f.idx, &f.signer, &[]).unwrap();
+    let last = snapshot_with(&f.repo, &mut f.idx, f.signer, &[]).unwrap();
     assert_eq!(last.op, None, "seed {seed:016x}: final clean snapshot");
     assert_specials(&f, &specials, seed);
     assert_pending(&f, &pending_path, &pending_new, &pending_old.target, seed);
@@ -694,12 +706,67 @@ fn run_case(case: CaseInput) {
     }
 }
 
-proptest! {
-    #![proptest_config(disk_config())]
+fn paths_the_disk_cant_hold_are_never_recorded_as_deleted_shard(
+    shard: usize,
+    test_name: &'static str,
+) {
+    let signer = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
+    let mut runner = prop::test_runner::TestRunner::new(disk_config(shard, test_name));
+    runner
+        .run(&case_input(), |case| {
+            run_case(case, &signer);
+            Ok(())
+        })
+        .unwrap();
+}
 
-    // Feature: m2-local-daily-driver, Property 11: Paths the disk can't hold are never recorded as deleted
-    #[test]
-    fn paths_the_disk_cant_hold_are_never_recorded_as_deleted(case in case_input()) {
-        run_case(case);
-    }
+#[test]
+fn disk_config_carries_the_forked_test_name() {
+    let config = disk_config(0, "forked-test");
+    assert_eq!(config.test_name, Some("forked-test"));
+}
+
+// Feature: m2-local-daily-driver, Property 11: Paths the disk can't hold are never recorded as deleted
+#[test]
+fn paths_the_disk_cant_hold_are_never_recorded_as_deleted_shard_0() {
+    paths_the_disk_cant_hold_are_never_recorded_as_deleted_shard(
+        0,
+        concat!(
+            module_path!(),
+            "::paths_the_disk_cant_hold_are_never_recorded_as_deleted_shard_0"
+        ),
+    );
+}
+
+#[test]
+fn paths_the_disk_cant_hold_are_never_recorded_as_deleted_shard_1() {
+    paths_the_disk_cant_hold_are_never_recorded_as_deleted_shard(
+        1,
+        concat!(
+            module_path!(),
+            "::paths_the_disk_cant_hold_are_never_recorded_as_deleted_shard_1"
+        ),
+    );
+}
+
+#[test]
+fn paths_the_disk_cant_hold_are_never_recorded_as_deleted_shard_2() {
+    paths_the_disk_cant_hold_are_never_recorded_as_deleted_shard(
+        2,
+        concat!(
+            module_path!(),
+            "::paths_the_disk_cant_hold_are_never_recorded_as_deleted_shard_2"
+        ),
+    );
+}
+
+#[test]
+fn paths_the_disk_cant_hold_are_never_recorded_as_deleted_shard_3() {
+    paths_the_disk_cant_hold_are_never_recorded_as_deleted_shard(
+        3,
+        concat!(
+            module_path!(),
+            "::paths_the_disk_cant_hold_are_never_recorded_as_deleted_shard_3"
+        ),
+    );
 }

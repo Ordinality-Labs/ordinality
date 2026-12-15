@@ -15,18 +15,59 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// A directory under the system temp dir, unique to this process and call,
+/// A directory under the test temp root, unique to this process and call,
 /// removed on drop.
 pub struct TestDir(PathBuf);
 
+#[cfg(any(target_os = "linux", test))]
+fn disk_tmp_disabled(value: Option<&OsStr>) -> bool {
+    value.is_some_and(|raw| {
+        let text = raw.to_string_lossy();
+        let trimmed = text.trim();
+        !trimmed.is_empty() && trimmed != "0"
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn disk_tmp_requested() -> bool {
+    disk_tmp_disabled(std::env::var_os("ORD_TEST_DISK_TMP").as_deref())
+}
+
 impl TestDir {
-    /// Creates `<temp>/pqvcs-cli-<name>-<pid>-<n>`.
+    /// Creates a unique directory removed on drop. On Linux, places it under
+    /// `/dev/shm` when `/dev/shm` exists and is writable unless
+    /// `ORD_TEST_DISK_TMP` is set, falling back to [`std::env::temp_dir`].
     pub fn new(name: &str) -> Self {
+        #[cfg(target_os = "linux")]
+        if !disk_tmp_requested() {
+            let shm = Path::new("/dev/shm");
+            if shm.is_dir() {
+                let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+                let p = shm.join(format!("pqvcs-cli-{name}-{}-{n}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&p);
+                if std::fs::create_dir_all(&p).is_ok() {
+                    return Self(p);
+                }
+            }
+        }
+        Self::new_on_disk(name)
+    }
+
+    /// Creates `<temp>/pqvcs-cli-<name>-<pid>-<n>` under
+    /// [`std::env::temp_dir`], opting out of Linux `/dev/shm` tmpfs storage.
+    pub fn new_on_disk(name: &str) -> Self {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let p = std::env::temp_dir().join(format!("pqvcs-cli-{name}-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).unwrap();
         Self(p)
+    }
+
+    /// Creates a directory for fixture files the test or its child processes
+    /// execute. These use the traditional system temp root rather than
+    /// `/dev/shm`, which Linux systems may mount `noexec`.
+    pub fn new_executable(name: &str) -> Self {
+        Self::new_on_disk(name)
     }
 
     /// The directory.
@@ -67,7 +108,16 @@ pub struct Sor {
 impl Sor {
     /// A fresh isolated environment.
     pub fn new(name: &str) -> Self {
-        let dir = TestDir::new(name);
+        Self::with_dir(TestDir::new(name))
+    }
+
+    /// A fresh isolated environment for a test whose child processes execute
+    /// fixture files from it.
+    pub fn new_executable(name: &str) -> Self {
+        Self::with_dir(TestDir::new_executable(name))
+    }
+
+    fn with_dir(dir: TestDir) -> Self {
         for sub in ["device-keys", "sign-keys", "work"] {
             let path = dir.path().join(sub);
             std::fs::create_dir_all(&path).unwrap();
@@ -357,4 +407,65 @@ where
             run(&case).map_err(|error| format!("{error}\ncase: {case:#?}"))
         },
     )
+}
+
+#[cfg(test)]
+mod test_dir_tests {
+    use super::*;
+
+    #[test]
+    fn disk_tmp_override_parses_truthy_and_falsy_values() {
+        assert!(!disk_tmp_disabled(None));
+        assert!(!disk_tmp_disabled(Some(OsStr::new(""))));
+        assert!(!disk_tmp_disabled(Some(OsStr::new("0"))));
+        assert!(!disk_tmp_disabled(Some(OsStr::new(" 0 "))));
+        assert!(disk_tmp_disabled(Some(OsStr::new("1"))));
+        assert!(disk_tmp_disabled(Some(OsStr::new("true"))));
+    }
+
+    #[test]
+    fn test_dir_new_on_disk_uses_temp_dir_and_cleans_up_on_drop() {
+        let dir = TestDir::new_on_disk("disk-check");
+        let path = dir.path().to_path_buf();
+        assert!(path.starts_with(std::env::temp_dir()));
+        assert!(path.is_dir());
+        std::fs::write(path.join("probe"), b"ok").unwrap();
+        drop(dir);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn executable_fixture_dirs_use_temp_dir_and_clean_up_on_drop() {
+        let dir = TestDir::new_executable("executable-check");
+        let path = dir.path().to_path_buf();
+        assert!(path.starts_with(std::env::temp_dir()));
+        assert!(path.is_dir());
+        std::fs::write(path.join("probe"), b"ok").unwrap();
+        drop(dir);
+        assert!(!path.exists());
+
+        let sor = Sor::new_executable("sor-executable-check");
+        let sor_path = sor.dir().to_path_buf();
+        assert!(sor_path.starts_with(std::env::temp_dir()));
+        drop(sor);
+        assert!(!sor_path.exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_dir_new_uses_dev_shm_when_available_and_cleans_up_on_drop() {
+        let dir = TestDir::new("shm-check");
+        let path = dir.path().to_path_buf();
+        assert!(path.is_dir());
+        if disk_tmp_requested() {
+            assert!(path.starts_with(std::env::temp_dir()));
+        } else if Path::new("/dev/shm").is_dir() {
+            assert!(
+                path.starts_with(Path::new("/dev/shm")) || path.starts_with(std::env::temp_dir())
+            );
+        }
+        std::fs::write(path.join("probe"), b"ok").unwrap();
+        drop(dir);
+        assert!(!path.exists());
+    }
 }

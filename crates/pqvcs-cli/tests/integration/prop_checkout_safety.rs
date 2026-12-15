@@ -28,7 +28,7 @@ use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::common::TestDir;
+use crate::common::{self, TestDir};
 
 /// SplitMix64 state, using the milestone's seeded property-test convention:
 /// case `n` is replayed with `Rng::new(n)`, and a failure reports `n`.
@@ -64,18 +64,17 @@ impl Rng {
     }
 }
 
-struct Fixture {
+struct Fixture<'a> {
     _dir: TestDir,
     repo: Repo,
     idx: OpIndex,
-    device: Signer,
+    device: &'a Signer,
 }
 
-fn fixture() -> Fixture {
+fn fixture(device: &Signer) -> Fixture<'_> {
     let dir = TestDir::new("checkout-safety");
     let repo = Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap();
     let (idx, _) = OpIndex::open(&repo).unwrap();
-    let device = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
     Fixture {
         _dir: dir,
         repo,
@@ -175,7 +174,7 @@ fn write_working(root: &Path, path: &[u8], bytes: &[u8]) {
     fs::write(abs, bytes).unwrap();
 }
 
-fn init(f: &mut Fixture) {
+fn init(f: &mut Fixture<'_>) {
     let store = f.repo.store();
     let tree = store.put(&Tree::empty().encode().unwrap()).unwrap();
     let change = Change {
@@ -191,7 +190,7 @@ fn init(f: &mut Fixture) {
     record(
         &f.repo,
         &mut f.idx,
-        &f.device,
+        f.device,
         op_type::INIT,
         &view,
         std::slice::from_ref(&rev),
@@ -200,7 +199,7 @@ fn init(f: &mut Fixture) {
     .unwrap();
 }
 
-fn current_tree(f: &Fixture) -> ObjectId {
+fn current_tree(f: &Fixture<'_>) -> ObjectId {
     let store = f.repo.store();
     let view_id = f.idx.current_view().unwrap();
     let view = View::decode(&store.get(view_id).unwrap()).unwrap();
@@ -209,7 +208,7 @@ fn current_tree(f: &Fixture) -> ObjectId {
         .tree
 }
 
-fn file_entry(f: &Fixture, bytes: &[u8]) -> Entry {
+fn file_entry(f: &Fixture<'_>, bytes: &[u8]) -> Entry {
     Entry {
         kind: EntryKind::File,
         target: store_file(
@@ -222,17 +221,17 @@ fn file_entry(f: &Fixture, bytes: &[u8]) -> Entry {
     }
 }
 
-fn put_file(f: &Fixture, map: &mut BTreeMap<Vec<u8>, Entry>, path: &[u8], bytes: &[u8]) {
+fn put_file(f: &Fixture<'_>, map: &mut BTreeMap<Vec<u8>, Entry>, path: &[u8], bytes: &[u8]) {
     let entry = file_entry(f, bytes);
     put_path(map, path.to_vec(), entry);
 }
 
-fn begin_restore(f: &Fixture, to: &ObjectId) -> Result<ObjectId, CliError> {
+fn begin_restore(f: &Fixture<'_>, to: &ObjectId) -> Result<ObjectId, CliError> {
     let from = current_tree(f);
     begin(&f.repo, &from, to).map(|()| from)
 }
 
-fn record_restore_after_begin(f: &mut Fixture, to: &ObjectId) {
+fn record_restore_after_begin(f: &mut Fixture<'_>, to: &ObjectId) {
     let store = f.repo.store();
     let view = View::decode(&store.get(f.idx.current_view().unwrap()).unwrap()).unwrap();
     let change = Change {
@@ -248,7 +247,7 @@ fn record_restore_after_begin(f: &mut Fixture, to: &ObjectId) {
     record(
         &f.repo,
         &mut f.idx,
-        &f.device,
+        f.device,
         op_type::RESTORE,
         &v,
         std::slice::from_ref(&rev),
@@ -257,10 +256,10 @@ fn record_restore_after_begin(f: &mut Fixture, to: &ObjectId) {
     .unwrap();
 }
 
-fn restore_and_checkout(f: &mut Fixture, to: &ObjectId) -> CheckoutReport {
+fn restore_and_checkout(f: &mut Fixture<'_>, to: &ObjectId) -> CheckoutReport {
     let from = begin_restore(f, to).unwrap();
     record_restore_after_begin(f, to);
-    let report = checkout(&f.repo, &mut f.idx, &f.device, &from, to).unwrap();
+    let report = checkout(&f.repo, &mut f.idx, f.device, &from, to).unwrap();
     assert!(!marker_path(&f.repo).exists());
     report
 }
@@ -321,13 +320,13 @@ fn tree_payloads(store: &dyn ObjectStore, tree: &ObjectId) -> BTreeMap<Vec<u8>, 
         .collect()
 }
 
-fn assert_disk_matches_current(f: &Fixture) {
+fn assert_disk_matches_current(f: &Fixture<'_>) {
     let want = tree_payloads(f.repo.store(), &current_tree(f));
     let got = collect_disk_files(f.repo.root());
     assert_eq!(got, want);
 }
 
-fn payloads_in_operations(f: &Fixture, rescue_only: bool) -> BTreeSet<(Vec<u8>, Vec<u8>)> {
+fn payloads_in_operations(f: &Fixture<'_>, rescue_only: bool) -> BTreeSet<(Vec<u8>, Vec<u8>)> {
     let mut out = BTreeSet::new();
     let store = f.repo.store();
     for op in f.idx.ops() {
@@ -343,7 +342,7 @@ fn payloads_in_operations(f: &Fixture, rescue_only: bool) -> BTreeSet<(Vec<u8>, 
 }
 
 fn assert_precious_safe(
-    f: &Fixture,
+    f: &Fixture<'_>,
     precious: &[(Vec<u8>, Vec<u8>)],
     rescue_only: bool,
     phase: &str,
@@ -492,9 +491,9 @@ fn hold_closed(_path: &Path) -> Option<fs::File> {
     None
 }
 
-fn run_case(case: u64) {
+fn run_case(case: u64, device: &Signer) {
     let mut rng = Rng::new(case);
-    let mut f = fixture();
+    let mut f = fixture(device);
     init(&mut f);
     let root = f.repo.root().to_path_buf();
     let (crash, pending_mode) = crash_and_pending(case);
@@ -511,7 +510,7 @@ fn run_case(case: u64) {
         let bytes = unique_bytes(&mut rng, "initial", serial);
         write_working(&root, path, &bytes);
     }
-    assert!(snapshot_with(&f.repo, &mut f.idx, &f.device, &[])
+    assert!(snapshot_with(&f.repo, &mut f.idx, f.device, &[])
         .unwrap()
         .op
         .is_some());
@@ -689,13 +688,7 @@ fn run_case(case: u64) {
         if crash != CrashKind::MarkerWritten {
             let from = result.as_ref().unwrap().clone();
             record_restore_after_begin(&mut f, &target_tree);
-            checkout_result = Some(checkout(
-                &f.repo,
-                &mut f.idx,
-                &f.device,
-                &from,
-                &target_tree,
-            ));
+            checkout_result = Some(checkout(&f.repo, &mut f.idx, f.device, &from, &target_tree));
         }
         begin_result = Some(result);
     }
@@ -728,7 +721,7 @@ fn run_case(case: u64) {
     let completion = if crash == CrashKind::MarkerWritten {
         // The Operation was never appended, so recovery only removes the
         // marker. The retried command then performs the checkout normally.
-        assert!(resume_report(&f.repo, &mut f.idx, &f.device)
+        assert!(resume_report(&f.repo, &mut f.idx, f.device)
             .unwrap()
             .is_none());
         assert!(!marker_path(&f.repo).exists());
@@ -737,7 +730,7 @@ fn run_case(case: u64) {
         // The restore Operation is the commit point. Rescue Operations keep
         // the same View, so the target Tree is the current one before resume.
         assert_eq!(current_tree(&f), target_tree);
-        resume_report(&f.repo, &mut f.idx, &f.device)
+        resume_report(&f.repo, &mut f.idx, f.device)
             .unwrap()
             .unwrap()
     };
@@ -764,7 +757,7 @@ fn run_case(case: u64) {
     }
     drop(held.take());
     if expect_pending {
-        let retried = retry_pending_report(&f.repo, &mut f.idx, &f.device).unwrap();
+        let retried = retry_pending_report(&f.repo, &mut f.idx, f.device).unwrap();
         if target.contains_key(&pending_path) {
             assert!(
                 retried.written.contains(&pending_path),
@@ -781,14 +774,14 @@ fn run_case(case: u64) {
     // The rest of the new command: Snapshot records any user edit recovery
     // deliberately left on disk. Afterwards the materialized disk is exactly
     // the current View's Tree.
-    snapshot_with(&f.repo, &mut f.idx, &f.device, &[]).unwrap();
+    snapshot_with(&f.repo, &mut f.idx, f.device, &[]).unwrap();
     assert_disk_matches_current(&f);
     assert_no_temp_files(&root);
 
     // A second checkout, back to the Tree the first command started from,
     // must not strand bytes rescued or snapshotted during recovery either.
     restore_and_checkout(&mut f, &source_tree);
-    let second_snapshot = snapshot_with(&f.repo, &mut f.idx, &f.device, &[]).unwrap();
+    let second_snapshot = snapshot_with(&f.repo, &mut f.idx, f.device, &[]).unwrap();
     assert!(
         second_snapshot.op.is_none(),
         "second checkout left the disk different from its View: {second_snapshot:?}"
@@ -802,17 +795,15 @@ fn run_case(case: u64) {
 // Feature: m2-local-daily-driver, Property 12: Checkout never loses bytes that aren't stored
 #[test]
 fn checkout_never_loses_bytes_that_arent_stored() {
-    for case in 0..100u64 {
-        let result = std::panic::catch_unwind(|| run_case(case));
-        if let Err(payload) = result {
-            let message = if let Some(s) = payload.downcast_ref::<&str>() {
-                (*s).to_string()
-            } else if let Some(s) = payload.downcast_ref::<String>() {
-                s.clone()
-            } else {
-                "unknown panic".to_string()
-            };
-            panic!("checkout safety case seed {case} failed: {message}");
-        }
-    }
+    let cases: Vec<u64> = (0..u64::from(common::cases(100))).collect();
+    let device = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
+    common::run_parallel(
+        &cases,
+        |case| format!("checkout safety case seed {case} failed"),
+        |&case| {
+            run_case(case, &device);
+            Ok(())
+        },
+    )
+    .unwrap_or_else(|failure| panic!("{failure}"));
 }
