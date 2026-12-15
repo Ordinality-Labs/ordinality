@@ -114,6 +114,7 @@ pub mod policy;
 pub mod policy_receipt;
 pub mod prepare;
 pub mod projected_carrier;
+pub mod proof_composition;
 pub mod proof_preimage;
 pub mod publication_pair;
 pub mod publication_roles;
@@ -350,6 +351,12 @@ pub use prepare::{
     PrepareLimits, PreparePrestate, PrepareScheduler, PreparedCandidate, QuotaCondition,
     UsageCondition, DEFAULT_PREPARE_MAX_CANDIDATE_BYTES, DEFAULT_PREPARE_MAX_DEPENDENT_LINEAGES,
     MAX_HEAD_ENTRY_BYTES, PRECONDITION_FAILED_HTTP_STATUS,
+};
+pub use proof_composition::{
+    compose_proof, ProofCompletion, ProofComposition, ProofCompositionError,
+    ProofCompositionErrorKind, ProofCompositionInput, ProofCompositionObservations,
+    ProofCompositionRequirements, ProofDependency, ProofSection, ProofSubjectPin,
+    ValidatedProofSection,
 };
 pub use publication_pair::{
     PublicationCadence, PublicationCause, PublicationCut, PublicationHead, PublicationOutcome,

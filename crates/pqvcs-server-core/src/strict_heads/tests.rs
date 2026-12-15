@@ -473,6 +473,11 @@ fn at07_at18_strict_target_and_journal_heads_verify_with_independent_operators()
     }
     assert_eq!(verified.heads[0].role, NativeHeadRole::TargetCover);
     assert_eq!(verified.heads[1].role, NativeHeadRole::JournalCover);
+    let capsule = capsule_for(&items);
+    assert_eq!(
+        verified.capsule_binding,
+        Some(capsule_binding_for(&capsule))
+    );
 }
 
 #[test]
@@ -800,6 +805,7 @@ fn ordinary_capsule_with_no_strict_requirement_or_evidence_is_not_required() {
     assert_eq!(verified.status, StrictWitnessStatus::NotRequired);
     assert!(verified.heads.is_empty());
     assert!(verified.unsatisfied.is_empty());
+    assert_eq!(verified.capsule_binding, None);
 }
 
 #[test]

@@ -662,6 +662,21 @@ fn land_positive_replays_receipt_and_adjacent_seal() {
     assert_eq!(replayed.kind, SubjectKind::Land);
     assert_eq!(replayed.carrier, CarrierKind::Repo);
     assert!(replayed.receipt_envelope.is_some());
+    assert_eq!(
+        replayed.land_result.as_ref().map(|result| &result.digest),
+        Some(&vec![0x21; 48])
+    );
+
+    use crate::proof_composition::{ProofSubjectPin, ValidatedProofSection};
+    let pin = ProofSubjectPin::from_manifest(&capsule.manifest, JOURNAL, REPO_LOG)
+        .expect("fixture manifest pin");
+    assert!(replayed.subject_matches(&pin));
+    let mut wrong_result = pin.clone();
+    wrong_result.result = TypedId {
+        alg: HashAlg::Sha384,
+        digest: vec![0x22; 48],
+    };
+    assert!(!replayed.subject_matches(&wrong_result));
 }
 
 #[test]
