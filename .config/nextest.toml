@@ -17,6 +17,12 @@ path = "junit.xml"
 store-success-output = false
 store-failure-output = true
 
+# Start the longest disk properties before the short tests so they don't
+# occupy the last runner slots alone. The CI profile inherits this priority.
+[[profile.default.overrides]]
+filter = 'package(=pqvcs-cli) & test(/^prop_(roundtrip|unmaterialized|verify|checkout_safety)::/)'
+priority = 90
+
 # Property tests in pqvcs-cli spawn hundreds of `ord` and `git` subprocesses,
 # which legitimately take several minutes on Windows. Warn every 60s and allow
 # up to 20m before terminating so valid Windows checks are never cut short.

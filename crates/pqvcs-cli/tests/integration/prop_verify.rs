@@ -15,7 +15,6 @@
 //! neither is removing the last Operation; agent Operations are Property 16.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 
 use pqvcs_cli::commands::verify::Summary;
 use pqvcs_cli::keys::signer_path;
@@ -256,13 +255,6 @@ fn failure(r: Result<Summary, CliError>, what: &str) -> u64 {
     }
 }
 
-/// A copy of the repository at `root` in `dir/<name>`.
-fn copy(root: &Path, dir: &Path, name: &str) -> std::path::PathBuf {
-    let to = dir.join(name);
-    copy_dir(root, &to);
-    to
-}
-
 fn decode(body: &[u8]) -> (SignedRecord<LocalOperationRecord>, LocalOperationRecord) {
     let signed = StoredRecord::decode(body)
         .unwrap()
@@ -331,6 +323,12 @@ fn run_case(case: &Case) {
         }
     }
 
+    // verify_at opens read-only. Reuse one private copy per history, replacing
+    // the entire log for each variant and restoring each other file after use.
+    let to = dir.path().join("tampered");
+    copy_dir(&root, &to);
+    let log = to.join(".sor/oplog");
+
     // 1. One changed byte in one Operation's payload.
     {
         let k = p.flip_op.index(n);
@@ -339,8 +337,7 @@ fn run_case(case: &Case) {
         let i = p.flip_byte.index(stored.payload.len());
         stored.payload[i] ^= 1 << p.flip_bit;
         b[k] = stored.encode().unwrap();
-        let to = copy(&root, dir.path(), "flip");
-        write_frames(&to.join(".sor/oplog"), &b);
+        write_frames(&log, &b);
         assert_eq!(
             failure(verify_at(&to), "payload byte"),
             k as u64,
@@ -354,8 +351,7 @@ fn run_case(case: &Case) {
         let j = i + 1 + p.swap_j.index(n - 1 - i);
         let mut b = bodies.clone();
         b.swap(i, j);
-        let to = copy(&root, dir.path(), "swap");
-        write_frames(&to.join(".sor/oplog"), &b);
+        write_frames(&log, &b);
         assert_eq!(
             failure(verify_at(&to), "swap"),
             i as u64,
@@ -368,8 +364,7 @@ fn run_case(case: &Case) {
         let k = p.remove.index(n - 1);
         let mut b = bodies.clone();
         b.remove(k);
-        let to = copy(&root, dir.path(), "remove");
-        write_frames(&to.join(".sor/oplog"), &b);
+        write_frames(&log, &b);
         assert_eq!(
             failure(verify_at(&to), "removed op"),
             k as u64,
@@ -380,7 +375,7 @@ fn run_case(case: &Case) {
     // 4. The signer file changed: another key, cut short, one byte flipped,
     // or removed. Its first Operation is init.
     {
-        let to = copy(&root, dir.path(), "signer");
+        std::fs::copy(&oplog, &log).unwrap();
         let repo = pqvcs_cli::repo::Repo::open(&to, pqvcs_cli::repo::LockMode::Read).unwrap();
         let path = signer_path(&repo, &device_id);
         drop(repo);
@@ -408,6 +403,7 @@ fn run_case(case: &Case) {
             0,
             "signer change {how}"
         );
+        std::fs::write(&path, good).unwrap();
     }
 
     // 5. A reachable object changed or removed: fails at the first
@@ -417,7 +413,6 @@ fn run_case(case: &Case) {
         ids.sort_by_key(|id| id.render());
         let id = (*p.object.get(&ids)).clone();
         let expected = first_reach[&id] as u64;
-        let to = copy(&root, dir.path(), "object");
         let store = FsStore::new(to.join(".sor"), hash);
         let path = store.object_path(&id);
         if p.object_remove {
@@ -434,6 +429,8 @@ fn run_case(case: &Case) {
             "object {}",
             id.render()
         );
+        let original = FsStore::new(root.join(".sor"), hash);
+        std::fs::copy(original.object_path(&id), &path).unwrap();
     }
 
     // 6. Another valid signature on the same payload still passes (E1).
@@ -444,8 +441,7 @@ fn run_case(case: &Case) {
         assert_eq!(again.payload, signed.payload);
         let mut b = bodies.clone();
         b[k] = StoredRecord::from_signed(&again).encode().unwrap();
-        let to = copy(&root, dir.path(), "resign");
-        write_frames(&to.join(".sor/oplog"), &b);
+        write_frames(&log, &b);
         let s = verify_at(&to).unwrap_or_else(|e| panic!("re-signed op {k} fails: {e}"));
         assert_eq!(s.operations as usize, n);
     }

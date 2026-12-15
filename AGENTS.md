@@ -36,3 +36,9 @@ Enable the repository's tracked Git hooks once per clone (`core.hooksPath=.githo
 - Windows (PowerShell 7): `pwsh scripts/install-hooks.ps1`
 
 `.githooks/pre-commit` enforces `cargo fmt --all -- --check`, `pqvcs-build-firewall`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, and `cargo deny --locked --all-features check`. `.githooks/pre-push` runs `scripts/check.sh` on POSIX hosts or `pwsh scripts/check.ps1` on Windows hosts.
+
+For local worker tasks requesting Cargo checks, Clippy and relevant tests, run
+`bash scripts/check.sh --worker -p <package> -E '<nextest filter>'` (Git Bash
+on Windows). This runs format, build firewall, both checks, all three Clippy
+configurations and the selected tests. Do not repeat them on unchanged code.
+Use the regular check scripts when full validation is requested.
