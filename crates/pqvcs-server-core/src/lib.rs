@@ -160,6 +160,7 @@ pub mod scan_evidence;
 pub mod scan_input;
 pub mod scheduler;
 pub mod sealed_install;
+pub mod sealed_recovery;
 pub mod seams;
 pub mod sign;
 pub mod signed_rule_loader;
