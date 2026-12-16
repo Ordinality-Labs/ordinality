@@ -21,9 +21,8 @@ use pqvcs_kernel::history::{check_entry_name, Change, ChangeId, EntryKind, Tree,
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use proptest::prelude::*;
-use proptest::test_runner::RngSeed;
 
-use crate::common::TestDir;
+use crate::common::{self, TestDir};
 
 /// Windows-absolute forms. None is a format violation: the danger is the
 /// platform's path parser, so every one must remain just one component or be
@@ -160,17 +159,6 @@ const NO_ESCAPE_SHARD_SEEDS: [u64; 4] = [
     0x90ce_5713_a2d4_8b06,
     0x64b7_e083_1fca_9352,
 ];
-
-fn no_escape_config(shard: usize) -> ProptestConfig {
-    // The same case count and proptest seed/replay convention as the adjacent
-    // property tests, prop_portable.rs in particular. `source_file` lets a
-    // failing case print and persist its seed even though this test builds its
-    // runner explicitly (to reuse one exportable test key across cases).
-    let mut config = ProptestConfig::with_cases(crate::common::cases(CASES).div_ceil(4));
-    config.rng_seed = RngSeed::Fixed(NO_ESCAPE_SHARD_SEEDS[shard]);
-    config.source_file = Some(file!());
-    config
-}
 
 #[derive(Debug, Clone)]
 enum LinkTarget {
@@ -594,18 +582,151 @@ fn create_file_symlink(target: &Path, link: &Path) -> io::Result<()> {
 
 #[cfg(windows)]
 fn create_junction(target: &Path, link: &Path) -> io::Result<()> {
-    let command = format!("mklink /J \"{}\" \"{}\"", link.display(), target.display());
-    let out = std::process::Command::new("cmd")
-        .args(["/c", &command])
-        .output()?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!("mklink /J exited with {}", out.status),
-        ))
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr::{null, null_mut};
+
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, MAXIMUM_REPARSE_DATA_BUFFER_SIZE, OPEN_EXISTING,
+    };
+    use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+
+    const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+    const VERBATIM_PREFIX: [u16; 4] = [b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16];
+    const NT_PREFIX: [u16; 4] = [b'\\' as u16, b'?' as u16, b'?' as u16, b'\\' as u16];
+    const UNC_PREFIX: [u16; 4] = [b'U' as u16, b'N' as u16, b'C' as u16, b'\\' as u16];
+
+    struct HandleGuard(HANDLE);
+
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` is a valid, open Win32 handle returned by `CreateFileW`
+            // and is closed exactly once when this guard is dropped.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
     }
+
+    let canonical = fs::canonicalize(target)?;
+    let target_wide: Vec<u16> = canonical.as_os_str().encode_wide().collect();
+    let (substitute_name, print_name) =
+        if let Some(rest) = target_wide.strip_prefix(&VERBATIM_PREFIX) {
+            let mut sub = Vec::with_capacity(NT_PREFIX.len() + rest.len());
+            sub.extend_from_slice(&NT_PREFIX);
+            sub.extend_from_slice(rest);
+            let print = if let Some(unc_rest) = rest.strip_prefix(&UNC_PREFIX) {
+                let mut unc = Vec::with_capacity(2 + unc_rest.len());
+                unc.extend_from_slice(&[b'\\' as u16, b'\\' as u16]);
+                unc.extend_from_slice(unc_rest);
+                unc
+            } else {
+                rest.to_vec()
+            };
+            (sub, print)
+        } else {
+            let mut sub = Vec::with_capacity(NT_PREFIX.len() + target_wide.len());
+            sub.extend_from_slice(&NT_PREFIX);
+            sub.extend_from_slice(&target_wide);
+            (sub, target_wide)
+        };
+
+    // Build MS-FSCC 2.1.2.5 REPARSE_DATA_BUFFER (MountPointReparseBuffer):
+    // 8-byte header + 8-byte mount-point offsets/lengths + UTF-16LE PathBuffer
+    // containing SubstituteName, NUL, PrintName, NUL.
+    let sub_len = u16::try_from(substitute_name.len().saturating_mul(2))
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "junction target too long"))?;
+    let print_offset = u16::try_from((substitute_name.len() + 1).saturating_mul(2))
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "junction target too long"))?;
+    let print_len = u16::try_from(print_name.len().saturating_mul(2))
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "junction target too long"))?;
+    let path_buffer_len = (substitute_name.len() + 1 + print_name.len() + 1).saturating_mul(2);
+    let reparse_data_len = u16::try_from(8usize.saturating_add(path_buffer_len))
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "junction target too long"))?;
+    let total_len = 8usize.saturating_add(usize::from(reparse_data_len));
+    if total_len > MAXIMUM_REPARSE_DATA_BUFFER_SIZE as usize {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "junction reparse buffer exceeds MAXIMUM_REPARSE_DATA_BUFFER_SIZE",
+        ));
+    }
+
+    let mut buffer = Vec::with_capacity(total_len);
+    buffer.extend_from_slice(&IO_REPARSE_TAG_MOUNT_POINT.to_le_bytes());
+    buffer.extend_from_slice(&reparse_data_len.to_le_bytes());
+    buffer.extend_from_slice(&0u16.to_le_bytes()); // Reserved
+    buffer.extend_from_slice(&0u16.to_le_bytes()); // SubstituteNameOffset
+    buffer.extend_from_slice(&sub_len.to_le_bytes());
+    buffer.extend_from_slice(&print_offset.to_le_bytes());
+    buffer.extend_from_slice(&print_len.to_le_bytes());
+    for unit in &substitute_name {
+        buffer.extend_from_slice(&unit.to_le_bytes());
+    }
+    buffer.extend_from_slice(&0u16.to_le_bytes());
+    for unit in &print_name {
+        buffer.extend_from_slice(&unit.to_le_bytes());
+    }
+    buffer.extend_from_slice(&0u16.to_le_bytes());
+    debug_assert_eq!(buffer.len(), total_len);
+
+    let link_wide: Vec<u16> = link
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    fs::create_dir(link)?;
+
+    // SAFETY: `link_wide` is a valid NUL-terminated UTF-16 path pointing to the
+    // newly created directory. `CreateFileW` returns either `INVALID_HANDLE_VALUE`
+    // or a valid handle that we immediately wrap in `HandleGuard`.
+    let raw_handle = unsafe {
+        CreateFileW(
+            link_wide.as_ptr(),
+            GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            null_mut(),
+        )
+    };
+    if raw_handle == INVALID_HANDLE_VALUE {
+        let err = io::Error::last_os_error();
+        let _ = fs::remove_dir(link);
+        return Err(err);
+    }
+    let handle = HandleGuard(raw_handle);
+
+    let mut bytes_returned: u32 = 0;
+    let in_len =
+        u32::try_from(buffer.len()).expect("validated against MAXIMUM_REPARSE_DATA_BUFFER_SIZE");
+    // SAFETY: `handle.0` is an open directory handle with `GENERIC_WRITE`, `buffer`
+    // contains a valid `REPARSE_DATA_BUFFER` of length `in_len`, and `bytes_returned`
+    // is a valid mutable `u32` out-parameter. Synchronous I/O passes null `lpOverlapped`.
+    let ok = unsafe {
+        DeviceIoControl(
+            handle.0,
+            FSCTL_SET_REPARSE_POINT,
+            buffer.as_ptr().cast(),
+            in_len,
+            null_mut(),
+            0,
+            &mut bytes_returned,
+            null_mut(),
+        )
+    };
+    if ok == 0 {
+        let err = io::Error::last_os_error();
+        drop(handle);
+        let _ = fs::remove_dir(link);
+        return Err(err);
+    }
+    Ok(())
 }
 
 #[cfg(not(windows))]
@@ -728,21 +849,21 @@ fn assert_invalid_names_rejected(f: &Fixture, case: &HostileCase) {
     }
 }
 
-fn run_case(case: HostileCase, secret: &SecretKey) -> Result<(), TestCaseError> {
+fn run_case(case: &HostileCase, secret: &SecretKey) -> Result<(), TestCaseError> {
     let mut f = fixture("no-escape", secret);
-    assert_invalid_names_rejected(&f, &case);
+    assert_invalid_names_rejected(&f, case);
 
     let before = sentinel_hash(&f.sentinel);
-    let first = build_tree(f.repo.store(), &materialize(&f, &first_spec(&case))).unwrap();
+    let first = build_tree(f.repo.store(), &materialize(&f, &first_spec(case))).unwrap();
     checkout_to(&mut f, &first);
 
-    place_disk_links(&f, &case);
+    place_disk_links(&f, case);
     let untracked = format!("untracked-{}", case.payload).into_bytes();
     if case.leave_untracked {
         fs::write(f.repo.root().join("hold").join("untracked.txt"), &untracked).unwrap();
     }
 
-    let target = build_tree(f.repo.store(), &materialize(&f, &target_spec(&case))).unwrap();
+    let target = build_tree(f.repo.store(), &materialize(&f, &target_spec(case))).unwrap();
     checkout_to(&mut f, &target);
 
     prop_assert_eq!(
@@ -770,10 +891,13 @@ fn run_case(case: HostileCase, secret: &SecretKey) -> Result<(), TestCaseError> 
 
 fn checkout_never_writes_outside_the_working_copy_shard(shard: usize) {
     let (_, secret) = KeyPair::generate_exportable(Profile::Default).unwrap();
-    let mut runner = prop::test_runner::TestRunner::new(no_escape_config(shard));
-    runner
-        .run(&hostile_case(), |case| run_case(case, &secret))
-        .unwrap();
+    common::run_property_shard(
+        common::cases(CASES).div_ceil(4),
+        NO_ESCAPE_SHARD_SEEDS[shard],
+        hostile_case,
+        |case| run_case(case, &secret),
+    )
+    .unwrap_or_else(|failure| panic!("{failure}"));
 }
 
 // Feature: m2-local-daily-driver, Property 13: Checkout never writes outside the working copy

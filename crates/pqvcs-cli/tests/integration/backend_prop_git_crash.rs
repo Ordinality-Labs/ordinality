@@ -469,8 +469,7 @@ fn assert_commits_preserved(
 /// Runs one seeded crash case. The fault hook simulates the crash by making
 /// export stop at the write point; dropping and reopening the repository then
 /// exercises the same recovery path a fresh command takes.
-fn run_case(seed: u64) {
-    let sor = Sor::new("git-crash-property");
+fn run_case(seed: u64, sor: Sor) {
     let _env = isolate_process_environment(&sor);
 
     initialize_case_history(&sor, seed);
@@ -501,12 +500,13 @@ fn run_case(seed: u64) {
 }
 
 fn bridge_crash_loses_nothing_on_either_side_shard(shard: usize) {
+    let keys = Sor::key_holder("git-crash-keys");
     let cases = common::shard_indices(common::cases(100), shard, 4);
     common::run_parallel(
         &cases,
         |case| format!("bridge crash safety case seed {case} failed"),
         |&case| {
-            run_case(case);
+            run_case(case, Sor::sharing_keys("git-crash-property", &keys));
             Ok(())
         },
     )

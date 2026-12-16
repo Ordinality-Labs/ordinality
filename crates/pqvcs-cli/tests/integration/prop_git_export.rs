@@ -910,17 +910,28 @@ fn crlf_only_edit_after_save_and_restore_is_clean() {
     run_case(8_475_185_118_070_501_896, Sor::new("git-export"));
 }
 
-const EXPORT_SHARD_SEEDS: [u64; 4] = [
+const EXPORT_SHARD_SEEDS: [u64; 8] = [
     0xbf38_126d_e450_97ca,
     0x45c9_fea0_8361_d27b,
     0x81e4_5a30_69cf_0b28,
     0x2a70_d693_ce18_5bf4,
+    0x7c19_4e82_b50a_3d6f,
+    0xd3a6_08f1_942e_75c1,
+    0x59b2_e74c_018d_f63a,
+    0x1e84_c35b_7a90_42ed,
 ];
 
 fn exported_history_is_what_git_expects_shard(shard: usize) {
+    let count = u32::try_from(
+        common::shard_indices(common::cases(100), shard, EXPORT_SHARD_SEEDS.len()).len(),
+    )
+    .expect("shard case count fits in u32");
+    if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
+        return;
+    }
     let keys = Sor::key_holder("git-export-keys");
     common::run_property_shard(
-        common::cases(100).div_ceil(4),
+        count,
         EXPORT_SHARD_SEEDS[shard],
         || any::<u64>().no_shrink(),
         |&seed| {
@@ -933,7 +944,7 @@ fn exported_history_is_what_git_expects_shard(shard: usize) {
 
 // Feature: m3-colocated-git, Property 7: Exported history is what Git expects
 //
-// 100 cases, sharing one Device_Key per shard and run in parallel.
+// 100 cases across 8 shards, sharing one Device_Key per shard and run in parallel.
 #[test]
 fn exported_history_is_what_git_expects_shard_0() {
     exported_history_is_what_git_expects_shard(0);
@@ -952,4 +963,24 @@ fn exported_history_is_what_git_expects_shard_2() {
 #[test]
 fn exported_history_is_what_git_expects_shard_3() {
     exported_history_is_what_git_expects_shard(3);
+}
+
+#[test]
+fn exported_history_is_what_git_expects_shard_4() {
+    exported_history_is_what_git_expects_shard(4);
+}
+
+#[test]
+fn exported_history_is_what_git_expects_shard_5() {
+    exported_history_is_what_git_expects_shard(5);
+}
+
+#[test]
+fn exported_history_is_what_git_expects_shard_6() {
+    exported_history_is_what_git_expects_shard(6);
+}
+
+#[test]
+fn exported_history_is_what_git_expects_shard_7() {
+    exported_history_is_what_git_expects_shard(7);
 }
