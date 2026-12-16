@@ -88,6 +88,7 @@ pub mod git_closure_privacy;
 pub mod group_boundary;
 pub mod group_install;
 pub mod hard_authorization;
+pub mod history_checker;
 pub mod history_horizon;
 pub mod hold_approval;
 pub mod hold_lifecycle;
