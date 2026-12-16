@@ -171,6 +171,28 @@ pub struct RealOsFaultRunInput {
     pub fence: Option<RealOsFenceEvidence>,
 }
 
+/// Borrowed real-OS fault-run evidence used by matrix verifiers inside this crate.
+///
+/// The borrowed form avoids quadratic copies when one canonical version sequence is
+/// shared by every row of a closed crash matrix.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RealOsFaultRunParts<'a> {
+    /// Canonical versions in exact write order.
+    pub versions: &'a [RealOsCanonicalVersion],
+    /// Version targeted by the write containing the selected crash boundary.
+    pub target_version: usize,
+    /// Selected write boundary.
+    pub stage: RealOsWriteStage,
+    /// Volatile-process or durable-crash oracle view.
+    pub view: RealOsRecoveryView,
+    /// Logical object recovered after the process exit, if any.
+    pub recovered: Option<&'a RealOsRecoveredObject>,
+    /// Read-only recovery evidence.
+    pub read_only: RealOsReadOnlyEvidence,
+    /// Direct fence evidence when this run exercises the fence lane.
+    pub fence: Option<RealOsFenceEvidence>,
+}
+
 /// Accepted real-OS crash-oracle comparison.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RealOsCrashOracleReport {
@@ -430,7 +452,22 @@ fn target_visibility(stage: RealOsWriteStage, view: RealOsRecoveryView) -> (bool
 pub fn evaluate_real_os_fault_run(
     input: &RealOsFaultRunInput,
 ) -> Result<RealOsCrashOracleReport, RealOsFaultError> {
-    let records = validate_canonical_sequence(&input.versions)?;
+    evaluate_real_os_fault_run_parts(&RealOsFaultRunParts {
+        versions: input.versions.as_slice(),
+        target_version: input.target_version,
+        stage: input.stage,
+        view: input.view,
+        recovered: input.recovered.as_ref(),
+        read_only: input.read_only,
+        fence: input.fence,
+    })
+}
+
+/// Compares borrowed real-OS recovery evidence with the atomic-publication oracle.
+pub(crate) fn evaluate_real_os_fault_run_parts(
+    input: &RealOsFaultRunParts<'_>,
+) -> Result<RealOsCrashOracleReport, RealOsFaultError> {
+    let records = validate_canonical_sequence(input.versions)?;
     if input.target_version >= input.versions.len() {
         return Err(malformed("target_version", input.target_version));
     }
@@ -453,23 +490,25 @@ pub fn evaluate_real_os_fault_run(
         allowed.push(input.target_version);
     }
 
-    let recovered_version = match (&input.recovered, allowed.as_slice()) {
-        (None, [usize::MAX]) => usize::MAX,
-        (None, _) => {
+    let absence_allowed = allowed.contains(&usize::MAX);
+    let object_version_allowed = allowed.iter().any(|index| *index != usize::MAX);
+    let recovered_version = match input.recovered {
+        None if absence_allowed => usize::MAX,
+        None => {
             return Err(RealOsFaultError::new(
                 RealOsFaultErrorKind::MissingObject,
                 "recovered",
                 input.target_version,
             ))
         }
-        (Some(_), [usize::MAX]) => {
+        Some(_) if !object_version_allowed => {
             return Err(RealOsFaultError::new(
                 RealOsFaultErrorKind::UnexpectedObject,
                 "recovered",
                 input.target_version,
             ))
         }
-        (Some(recovered), _) => {
+        Some(recovered) => {
             let mut matched = None;
             for version_index in allowed.iter().copied().filter(|index| *index != usize::MAX) {
                 let Some(version) = input.versions.get(version_index) else {
@@ -918,6 +957,30 @@ mod tests {
             .expect("either side of uncertain durable rename");
             assert_eq!(report.recovered_version, version);
         }
+    }
+
+    #[test]
+    fn positive_durable_initial_create_rename_window_accepts_absent_or_candidate() {
+        let versions = canonical_versions();
+        let absent = evaluate_real_os_fault_run(&input_at(
+            &versions,
+            0,
+            RealOsWriteStage::Renamed,
+            RealOsRecoveryView::DurableCrash,
+            None,
+        ))
+        .expect("initial object may be absent before its durable publication");
+        assert_eq!(absent.recovered_version, usize::MAX);
+
+        let candidate = evaluate_real_os_fault_run(&input_at(
+            &versions,
+            0,
+            RealOsWriteStage::Renamed,
+            RealOsRecoveryView::DurableCrash,
+            Some(0),
+        ))
+        .expect("initial object may be visible after its rename");
+        assert_eq!(candidate.recovered_version, 0);
     }
 
     #[test]
