@@ -813,12 +813,37 @@ impl fmt::Display for RealProcessRecorderError {
 
 impl Error for RealProcessRecorderError {}
 
+/// Checked canonical real-process history decoded from exact recorder bytes.
+///
+/// This representation is the input preferred by the task-6.2 history checker:
+/// decoding revalidates the closed record grammar, exact digest bindings,
+/// sequence/request/restart linkage, actor/domain consistency and configured
+/// bounds. `completion` must be [`RealProcessCompletion::Complete`] before the
+/// history can qualify as passing evidence.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct HistoryRecord {
-    metadata: RealProcessRunMetadata,
-    limits: RealProcessRecorderLimits,
-    completion: Option<RealProcessCompletion>,
-    events: Vec<RealProcessEvent>,
+pub struct RealProcessHistory {
+    /// Immutable run metadata and fixture/version pins.
+    pub metadata: RealProcessRunMetadata,
+    /// Bounds encoded with the canonical record.
+    pub limits: RealProcessRecorderLimits,
+    /// Completion statement; absent while recording, present after sealing.
+    pub completion: Option<RealProcessCompletion>,
+    /// Canonical events in exact recorder sequence order.
+    pub events: Vec<RealProcessEvent>,
+}
+
+type HistoryRecord = RealProcessHistory;
+
+/// Decodes and fully validates one canonical real-process history object.
+///
+/// The function performs no I/O and does not trust a caller-supplied digest or
+/// witness in place of the exact bytes. Malformed trailing bytes, digest
+/// mismatches, sequence gaps, duplicate request IDs and invalid bindings are
+/// exact recorder errors.
+pub fn decode_real_process_history(
+    bytes: &[u8],
+) -> Result<RealProcessHistory, RealProcessRecorderError> {
+    decode_record(bytes)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
