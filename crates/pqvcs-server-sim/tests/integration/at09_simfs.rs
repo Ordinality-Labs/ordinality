@@ -290,3 +290,93 @@ fn at12_mutant_crash_plan_counts_refused_calls_as_storage_operations() {
         .expect("enumeration includes the refused operation");
     assert_eq!(runs.len(), 8);
 }
+
+#[test]
+fn at09_positive_list_prefix_is_sorted_bounded_and_crash_counted() {
+    use pqvcs_server_sim::SimStorageFs;
+
+    let mut sim_storage = SimStorageFs::new();
+    let mut sim_fs = SimFs::new();
+    for name in [
+        "unpublished/ledger/0000000000000002",
+        "unpublished/ledger/0000000000000000",
+        "unpublished/ledger/0000000000000001",
+        "unpublished/ledger2/0000000000000000",
+        "other/file",
+    ] {
+        sim_storage
+            .create_exclusive(&path(name), b"v")
+            .expect("create in SimStorageFs");
+        sim_fs
+            .create_exclusive(&path(name), b"v")
+            .expect("create in SimFs");
+    }
+
+    let prefix = path("unpublished/ledger");
+    let expected = vec![
+        path("unpublished/ledger/0000000000000000"),
+        path("unpublished/ledger/0000000000000001"),
+        path("unpublished/ledger/0000000000000002"),
+    ];
+
+    // Deterministic sorted output respecting segment boundaries (excludes ledger2).
+    assert_eq!(
+        sim_storage.list_prefix(&prefix, 3),
+        Ok(Some(expected.clone()))
+    );
+    assert_eq!(sim_fs.list_prefix(&prefix, 3), Ok(Some(expected)));
+    assert_eq!(sim_storage.counts().list_prefix, 1);
+    assert_eq!(sim_fs.counts().list_prefix, 1);
+
+    // Root prefix returns all 5 entries in deterministic StoragePath order.
+    assert_eq!(
+        sim_storage
+            .list_prefix(&StoragePath::root(), 5)
+            .expect("root list")
+            .map(|v| v.len()),
+        Some(5)
+    );
+    assert_eq!(
+        sim_fs
+            .list_prefix(&StoragePath::root(), 5)
+            .expect("root list")
+            .map(|v| v.len()),
+        Some(5)
+    );
+
+    // Exceeding max_entries returns BoundsExceeded.
+    assert_eq!(
+        sim_storage.list_prefix(&prefix, 2),
+        Err(StorageFailure::BoundsExceeded)
+    );
+    assert_eq!(
+        sim_fs.list_prefix(&prefix, 2),
+        Err(StorageFailure::BoundsExceeded)
+    );
+    assert_eq!(
+        sim_fs.list_prefix(&prefix, 0),
+        Err(StorageFailure::BoundsExceeded)
+    );
+    assert_eq!(sim_fs.list_prefix(&path("missing"), 0), Ok(Some(vec![])));
+
+    // list_prefix on SimFs reads volatile view only and never flushes durability.
+    assert!(sim_fs.durable_snapshot().is_empty());
+
+    // Fault injection works on both SimStorageFs and SimFs.
+    let fault = StorageFailure::Backend(BackendError::new(BackendErrorKind::Unavailable));
+    sim_storage.inject_failure(SimStorageOperation::ListPrefix, fault);
+    sim_fs.inject_failure(SimStorageOperation::ListPrefix, fault);
+    assert_eq!(sim_storage.list_prefix(&prefix, 8), Err(fault));
+    assert_eq!(sim_fs.list_prefix(&prefix, 8), Err(fault));
+    sim_fs.clear_failure(SimStorageOperation::ListPrefix);
+
+    // SimFs crash-plan enumeration counts list_prefix calls.
+    let runs = sim_fs
+        .enumerate_crashes(|fs| {
+            let _ = fs.list_prefix(&path("unpublished/ledger"), 8);
+        })
+        .expect("crash-plan enumeration counts list_prefix");
+    assert_eq!(runs.len(), 2);
+    assert_eq!(runs[0].plan(), CrashPlan::before(1));
+    assert_eq!(runs[1].plan(), CrashPlan::after(1));
+}

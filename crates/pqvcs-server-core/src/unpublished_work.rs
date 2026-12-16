@@ -103,6 +103,54 @@ fn event_path(sequence: u64) -> Result<StoragePath, UnpublishedWorkError> {
     StoragePath::parse(text.as_bytes()).map_err(|_| UnpublishedWorkError::Internal)
 }
 
+fn parse_event_sequence(path: &StoragePath, max_events: u64) -> Result<u64, UnpublishedWorkError> {
+    let mut segments = path.segments();
+    let Some(first) = segments.next() else {
+        return Err(UnpublishedWorkError::LedgerCorrupted(
+            "unexpected ledger path",
+        ));
+    };
+    let Some(second) = segments.next() else {
+        return Err(UnpublishedWorkError::LedgerCorrupted(
+            "unexpected ledger path",
+        ));
+    };
+    let Some(name) = segments.next() else {
+        return Err(UnpublishedWorkError::LedgerCorrupted(
+            "unexpected ledger path",
+        ));
+    };
+    if first != b"unpublished" || second != b"ledger" || segments.next().is_some() {
+        return Err(UnpublishedWorkError::LedgerCorrupted(
+            "unexpected ledger path",
+        ));
+    }
+    if name.len() != 16 {
+        return Err(UnpublishedWorkError::LedgerCorrupted(
+            "unexpected ledger path",
+        ));
+    }
+    let mut sequence = 0u64;
+    for &byte in name {
+        let digit = match byte {
+            b'0'..=b'9' => u64::from(byte.wrapping_sub(b'0')),
+            b'a'..=b'f' => u64::from(byte.wrapping_sub(b'a')).saturating_add(10),
+            _ => {
+                return Err(UnpublishedWorkError::LedgerCorrupted(
+                    "unexpected ledger path",
+                ));
+            }
+        };
+        sequence = sequence.wrapping_shl(4) | digit;
+    }
+    if sequence > max_events {
+        return Err(UnpublishedWorkError::LedgerCorrupted(
+            "sequence out of bounds",
+        ));
+    }
+    Ok(sequence)
+}
+
 /// A 16-byte idempotent obligation identifier supplied by admission/scheduler.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ObligationId([u8; 16]);
@@ -1264,6 +1312,15 @@ impl<S: StorageFs> UnpublishedWorkLedger<S> {
         limits: UnpublishedWorkLimits,
         baselines: BTreeMap<[u8; 16], FiniteHistoryUsage>,
     ) -> Result<(Self, UnpublishedRecoveryReport), UnpublishedWorkError> {
+        Self::recover_with_max_events(storage, limits, baselines, MAX_LEDGER_EVENTS)
+    }
+
+    fn recover_with_max_events(
+        storage: S,
+        limits: UnpublishedWorkLimits,
+        baselines: BTreeMap<[u8; 16], FiniteHistoryUsage>,
+        max_events: u64,
+    ) -> Result<(Self, UnpublishedRecoveryReport), UnpublishedWorkError> {
         limits.validate()?;
         let mut ledger = Self {
             storage,
@@ -1284,33 +1341,87 @@ impl<S: StorageFs> UnpublishedWorkLedger<S> {
             next_sequence: 0,
         };
         let mut report = UnpublishedRecoveryReport::default();
-        // StorageFs has no directory listing API. Probe the entire finite namespace,
-        // including the overflow sentinel, so any surviving suffix fails closed.
-        let mut gap = false;
-        for sequence in 0..=MAX_LEDGER_EVENTS {
-            let path = event_path(sequence)?;
-            let Some(bytes) = read_optional_object(&mut ledger.storage, &path)? else {
-                gap = true;
-                continue;
-            };
-            if gap {
-                return Err(UnpublishedWorkError::LedgerCorrupted(
-                    "non-prefix event sequence",
-                ));
+        let ledger_dir = ledger_dir_path()?;
+        let max_listed = usize::try_from(max_events)
+            .ok()
+            .and_then(|limit| limit.checked_add(1))
+            .ok_or(UnpublishedWorkError::Internal)?;
+        let mut scratch = Vec::new();
+
+        if let Some(paths) = ledger.storage.list_prefix(&ledger_dir, max_listed)? {
+            let mut listed = BTreeMap::new();
+            for path in paths {
+                let sequence = parse_event_sequence(&path, max_events)?;
+                if listed.insert(sequence, path).is_some() {
+                    return Err(UnpublishedWorkError::LedgerCorrupted(
+                        "duplicate event path",
+                    ));
+                }
             }
-            if sequence == MAX_LEDGER_EVENTS {
-                return Err(UnpublishedWorkError::LedgerFull);
+            let mut expected_sequence = 0u64;
+            for (sequence, path) in listed {
+                if sequence != expected_sequence {
+                    return Err(UnpublishedWorkError::LedgerCorrupted(
+                        "non-prefix event sequence",
+                    ));
+                }
+                if sequence == max_events {
+                    return Err(UnpublishedWorkError::LedgerFull);
+                }
+                let Some(bytes) =
+                    read_optional_object_with_scratch(&mut ledger.storage, &path, &mut scratch)?
+                else {
+                    return Err(UnpublishedWorkError::Storage(StorageFailure::NotFound));
+                };
+                let event = decode_event(&bytes)?;
+                if event.sequence() != sequence {
+                    return Err(UnpublishedWorkError::LedgerCorrupted("sequence mismatch"));
+                }
+                ledger.apply_event(event)?;
+                report.events_replayed = checked_add_u64(report.events_replayed, 1)?;
+                expected_sequence = checked_add_u64(sequence, 1)?;
+                ledger.next_sequence = expected_sequence;
             }
-            let event = decode_event(&bytes)?;
-            if event.sequence() != sequence {
-                return Err(UnpublishedWorkError::LedgerCorrupted("sequence mismatch"));
+        } else {
+            // Adapter does not support bounded prefix listing. Probe the entire finite
+            // namespace, including the overflow sentinel, using `stat` before reading
+            // so missing paths do not allocate read buffers and any surviving suffix
+            // still fails closed.
+            let mut gap = false;
+            for sequence in 0..=max_events {
+                let path = event_path(sequence)?;
+                match ledger.storage.stat(&path) {
+                    Ok(_) => {}
+                    Err(StorageFailure::NotFound) => {
+                        gap = true;
+                        continue;
+                    }
+                    Err(failure) => return Err(UnpublishedWorkError::Storage(failure)),
+                }
+                if gap {
+                    return Err(UnpublishedWorkError::LedgerCorrupted(
+                        "non-prefix event sequence",
+                    ));
+                }
+                if sequence == max_events {
+                    return Err(UnpublishedWorkError::LedgerFull);
+                }
+                let Some(bytes) =
+                    read_optional_object_with_scratch(&mut ledger.storage, &path, &mut scratch)?
+                else {
+                    return Err(UnpublishedWorkError::Storage(StorageFailure::NotFound));
+                };
+                let event = decode_event(&bytes)?;
+                if event.sequence() != sequence {
+                    return Err(UnpublishedWorkError::LedgerCorrupted("sequence mismatch"));
+                }
+                ledger.apply_event(event)?;
+                report.events_replayed = checked_add_u64(report.events_replayed, 1)?;
+                ledger.next_sequence = checked_add_u64(sequence, 1)?;
             }
-            ledger.apply_event(event)?;
-            report.events_replayed = checked_add_u64(report.events_replayed, 1)?;
-            ledger.next_sequence = checked_add_u64(sequence, 1)?;
         }
         if report.events_replayed > 0 {
-            ledger.storage.sync_dir(&ledger_dir_path()?)?;
+            ledger.storage.sync_dir(&ledger_dir)?;
         }
         report.active_obligations = ledger.active_by_sequence();
         for (id, record) in &ledger.records {
@@ -2048,11 +2159,20 @@ fn read_optional_object<S: StorageFs>(
     storage: &mut S,
     path: &StoragePath,
 ) -> Result<Option<Vec<u8>>, UnpublishedWorkError> {
-    use crate::storage::{read_bounded_object, BoundedReadError, BoundedReadOptions};
+    let mut scratch = Vec::new();
+    read_optional_object_with_scratch(storage, path, &mut scratch)
+}
+
+fn read_optional_object_with_scratch<S: StorageFs>(
+    storage: &mut S,
+    path: &StoragePath,
+    scratch: &mut Vec<u8>,
+) -> Result<Option<Vec<u8>>, UnpublishedWorkError> {
+    use crate::storage::{read_bounded_object_with_scratch, BoundedReadError, BoundedReadOptions};
     let mut options =
         BoundedReadOptions::new(LEDGER_READ_CHUNK_BYTES, Some(MAX_LEDGER_EVENT_BYTES));
     options.stop_on_short_read = true;
-    match read_bounded_object(storage, path, options) {
+    match read_bounded_object_with_scratch(storage, path, options, scratch) {
         Ok(output) => Ok(Some(output.bytes)),
         Err(BoundedReadError::NotFoundAtStart) => Ok(None),
         Err(BoundedReadError::NotFoundMidRead) => {
@@ -2203,5 +2323,383 @@ mod tests {
             ledger.apply_event(oversized),
             Err(UnpublishedWorkError::LedgerCorrupted("reserve accounting")),
         ));
+    }
+
+    struct FallbackMemoryStorage {
+        files: BTreeMap<StoragePath, Vec<u8>>,
+        stat_calls: u64,
+        read_calls: u64,
+    }
+
+    impl FallbackMemoryStorage {
+        fn new() -> Self {
+            Self {
+                files: BTreeMap::new(),
+                stat_calls: 0,
+                read_calls: 0,
+            }
+        }
+    }
+
+    impl StorageFs for FallbackMemoryStorage {
+        fn read_at(
+            &mut self,
+            path: &StoragePath,
+            offset: u64,
+            buf: &mut [u8],
+        ) -> Result<usize, StorageFailure> {
+            self.read_calls += 1;
+            let Some(bytes) = self.files.get(path) else {
+                return Err(StorageFailure::NotFound);
+            };
+            let start = usize::try_from(offset).map_err(|_| StorageFailure::OutOfRange)?;
+            if start > bytes.len() {
+                return Err(StorageFailure::OutOfRange);
+            }
+            let count = (bytes.len() - start).min(buf.len());
+            buf[..count].copy_from_slice(&bytes[start..start + count]);
+            Ok(count)
+        }
+
+        fn stat(
+            &mut self,
+            path: &StoragePath,
+        ) -> Result<crate::storage::StorageObjectMetadata, StorageFailure> {
+            self.stat_calls += 1;
+            if self.files.contains_key(path) {
+                Ok(crate::storage::StorageObjectMetadata {
+                    generation: 0,
+                    fence: crate::storage::FenceToken::new(0),
+                })
+            } else {
+                Err(StorageFailure::NotFound)
+            }
+        }
+
+        fn create_exclusive(
+            &mut self,
+            path: &StoragePath,
+            bytes: &[u8],
+        ) -> Result<(), StorageFailure> {
+            if self.files.contains_key(path) {
+                return Err(StorageFailure::AlreadyExists);
+            }
+            self.files.insert(path.clone(), bytes.to_vec());
+            Ok(())
+        }
+
+        fn publish(
+            &mut self,
+            _path: &StoragePath,
+            _bytes: &[u8],
+            _mode: PublishMode,
+        ) -> Result<PublishReceipt, StorageFailure> {
+            Err(StorageFailure::NotFound)
+        }
+
+        fn sync_dir(&mut self, _path: &StoragePath) -> Result<(), StorageFailure> {
+            Ok(())
+        }
+        // Intentionally uses default StorageFs::list_prefix -> Ok(None).
+    }
+
+    fn encoded_latch_reserve(sequence: u64) -> Vec<u8> {
+        let stored = StoredObligation::from_input(&ObligationInput {
+            id: ObligationId::from_u64(1),
+            domain: [1; 16],
+            account: [2; 16],
+            generation: 1,
+            kind: ObligationKind::ClosedLatch,
+            direct: WorkCharge {
+                journal_frames: 1,
+                event_bytes: 1,
+                referenced_bytes: 0,
+                proof_replay_bytes: 0,
+                history_bytes: 1,
+            },
+            headroom: HeadroomCharge::ZERO,
+        });
+        encode_event(&LedgerEvent::Reserve {
+            sequence,
+            stored: Box::new(stored),
+        })
+        .expect("encode latch reserve")
+    }
+
+    #[test]
+    fn recover_fallback_uses_stat_precheck_without_reading_missing_paths() {
+        let storage = FallbackMemoryStorage::new();
+        let (ledger, report) = UnpublishedWorkLedger::recover(
+            storage,
+            UnpublishedWorkLimits::finite_domain(),
+            BTreeMap::new(),
+        )
+        .expect("empty fallback ledger recovers");
+        assert_eq!(report.events_replayed, 0);
+        assert_eq!(ledger.storage().stat_calls, MAX_LEDGER_EVENTS + 1);
+        assert_eq!(ledger.storage().read_calls, 0);
+
+        // Single valid event at sequence 0: only 1 read_at across entire scan.
+        let mut storage = FallbackMemoryStorage::new();
+        storage
+            .create_exclusive(&super::event_path(0).unwrap(), &encoded_latch_reserve(0))
+            .unwrap();
+        let (ledger, report) = UnpublishedWorkLedger::recover(
+            storage,
+            UnpublishedWorkLimits::finite_domain(),
+            BTreeMap::new(),
+        )
+        .expect("single-event fallback ledger recovers");
+        assert_eq!(report.events_replayed, 1);
+        assert_eq!(ledger.storage().stat_calls, MAX_LEDGER_EVENTS + 1);
+        assert_eq!(ledger.storage().read_calls, 1);
+
+        // Missing sequence 0 with sequence 1 present still fails closed.
+        let mut storage = FallbackMemoryStorage::new();
+        storage
+            .create_exclusive(&super::event_path(1).unwrap(), &encoded_latch_reserve(1))
+            .unwrap();
+        assert_eq!(
+            UnpublishedWorkLedger::recover(
+                storage,
+                UnpublishedWorkLimits::finite_domain(),
+                BTreeMap::new(),
+            )
+            .err(),
+            Some(UnpublishedWorkError::LedgerCorrupted(
+                "non-prefix event sequence"
+            ))
+        );
+    }
+
+    struct ListedMemoryStorage {
+        files: BTreeMap<StoragePath, Vec<u8>>,
+        list_calls: u64,
+        read_calls: u64,
+    }
+
+    impl ListedMemoryStorage {
+        fn new() -> Self {
+            Self {
+                files: BTreeMap::new(),
+                list_calls: 0,
+                read_calls: 0,
+            }
+        }
+    }
+
+    impl StorageFs for ListedMemoryStorage {
+        fn read_at(
+            &mut self,
+            path: &StoragePath,
+            offset: u64,
+            buf: &mut [u8],
+        ) -> Result<usize, StorageFailure> {
+            self.read_calls += 1;
+            let Some(bytes) = self.files.get(path) else {
+                return Err(StorageFailure::NotFound);
+            };
+            let start = usize::try_from(offset).map_err(|_| StorageFailure::OutOfRange)?;
+            if start > bytes.len() {
+                return Err(StorageFailure::OutOfRange);
+            }
+            let count = (bytes.len() - start).min(buf.len());
+            buf[..count].copy_from_slice(&bytes[start..start + count]);
+            Ok(count)
+        }
+
+        fn stat(
+            &mut self,
+            path: &StoragePath,
+        ) -> Result<crate::storage::StorageObjectMetadata, StorageFailure> {
+            if self.files.contains_key(path) {
+                Ok(crate::storage::StorageObjectMetadata {
+                    generation: 0,
+                    fence: crate::storage::FenceToken::new(0),
+                })
+            } else {
+                Err(StorageFailure::NotFound)
+            }
+        }
+
+        fn create_exclusive(
+            &mut self,
+            path: &StoragePath,
+            bytes: &[u8],
+        ) -> Result<(), StorageFailure> {
+            self.files.insert(path.clone(), bytes.to_vec());
+            Ok(())
+        }
+
+        fn publish(
+            &mut self,
+            _path: &StoragePath,
+            _bytes: &[u8],
+            _mode: PublishMode,
+        ) -> Result<PublishReceipt, StorageFailure> {
+            Err(StorageFailure::NotFound)
+        }
+
+        fn sync_dir(&mut self, _path: &StoragePath) -> Result<(), StorageFailure> {
+            Ok(())
+        }
+
+        fn list_prefix(
+            &mut self,
+            prefix: &StoragePath,
+            max_entries: usize,
+        ) -> Result<Option<Vec<StoragePath>>, StorageFailure> {
+            self.list_calls += 1;
+            let mut out = Vec::new();
+            for path in self.files.range(prefix..).map(|(p, _)| p) {
+                if !path.starts_with(prefix) {
+                    break;
+                }
+                if out.len() >= max_entries {
+                    return Err(StorageFailure::BoundsExceeded);
+                }
+                out.push(path.clone());
+            }
+            Ok(Some(out))
+        }
+    }
+
+    #[test]
+    fn recover_with_list_prefix_rejects_unexpected_paths_and_sequence_mismatch() {
+        for bad_path in [
+            "unpublished/ledger/junk",
+            "unpublished/ledger/000000000000000A",
+            "unpublished/ledger/sub/0000000000000000",
+            "unpublished/ledger",
+        ] {
+            let mut storage = ListedMemoryStorage::new();
+            storage
+                .create_exclusive(&StoragePath::parse(bad_path.as_bytes()).unwrap(), b"x")
+                .unwrap();
+            assert_eq!(
+                UnpublishedWorkLedger::recover(
+                    storage,
+                    UnpublishedWorkLimits::finite_domain(),
+                    BTreeMap::new(),
+                )
+                .err(),
+                Some(UnpublishedWorkError::LedgerCorrupted(
+                    "unexpected ledger path"
+                )),
+                "path {bad_path} must be rejected"
+            );
+        }
+
+        // Sequence above MAX_LEDGER_EVENTS.
+        let mut storage = ListedMemoryStorage::new();
+        storage
+            .create_exclusive(
+                &super::event_path(MAX_LEDGER_EVENTS + 1).unwrap(),
+                b"overflow",
+            )
+            .unwrap();
+        assert_eq!(
+            UnpublishedWorkLedger::recover(
+                storage,
+                UnpublishedWorkLimits::finite_domain(),
+                BTreeMap::new(),
+            )
+            .err(),
+            Some(UnpublishedWorkError::LedgerCorrupted(
+                "sequence out of bounds"
+            ))
+        );
+
+        // Payload sequence mismatch at path 0.
+        let mut storage = ListedMemoryStorage::new();
+        storage
+            .create_exclusive(&super::event_path(0).unwrap(), &encoded_latch_reserve(1))
+            .unwrap();
+        assert_eq!(
+            UnpublishedWorkLedger::recover(
+                storage,
+                UnpublishedWorkLimits::finite_domain(),
+                BTreeMap::new(),
+            )
+            .err(),
+            Some(UnpublishedWorkError::LedgerCorrupted("sequence mismatch"))
+        );
+    }
+
+    #[test]
+    fn recover_rejects_contiguous_max_ledger_events_sentinel_as_ledger_full() {
+        let latch_commit = encode_event(&LedgerEvent::Resolve {
+            sequence: 1,
+            id: ObligationId::from_u64(1),
+            generation: 1,
+            outcome: ResolutionOutcome::Committed,
+            consumed: HeadroomCharge::ZERO,
+        })
+        .expect("encode latch commit");
+
+        // Listed path: contiguous 0, 1 plus sentinel at max_events=2 -> LedgerFull.
+        let mut listed = ListedMemoryStorage::new();
+        listed
+            .create_exclusive(&super::event_path(0).unwrap(), &encoded_latch_reserve(0))
+            .unwrap();
+        listed
+            .create_exclusive(&super::event_path(1).unwrap(), &latch_commit)
+            .unwrap();
+        listed
+            .create_exclusive(&super::event_path(2).unwrap(), b"sentinel")
+            .unwrap();
+        assert_eq!(
+            UnpublishedWorkLedger::recover_with_max_events(
+                listed,
+                UnpublishedWorkLimits::finite_domain(),
+                BTreeMap::new(),
+                2,
+            )
+            .err(),
+            Some(UnpublishedWorkError::LedgerFull)
+        );
+
+        // Listed path with gap before sentinel -> LedgerCorrupted("non-prefix event sequence").
+        let mut gapped = ListedMemoryStorage::new();
+        gapped
+            .create_exclusive(&super::event_path(0).unwrap(), &encoded_latch_reserve(0))
+            .unwrap();
+        gapped
+            .create_exclusive(&super::event_path(2).unwrap(), b"sentinel")
+            .unwrap();
+        assert_eq!(
+            UnpublishedWorkLedger::recover_with_max_events(
+                gapped,
+                UnpublishedWorkLimits::finite_domain(),
+                BTreeMap::new(),
+                2,
+            )
+            .err(),
+            Some(UnpublishedWorkError::LedgerCorrupted(
+                "non-prefix event sequence"
+            ))
+        );
+
+        // Fallback (stat-precheck) path: contiguous 0, 1 plus sentinel at max_events=2 -> LedgerFull.
+        let mut fallback = FallbackMemoryStorage::new();
+        fallback
+            .create_exclusive(&super::event_path(0).unwrap(), &encoded_latch_reserve(0))
+            .unwrap();
+        fallback
+            .create_exclusive(&super::event_path(1).unwrap(), &latch_commit)
+            .unwrap();
+        fallback
+            .create_exclusive(&super::event_path(2).unwrap(), b"sentinel")
+            .unwrap();
+        assert_eq!(
+            UnpublishedWorkLedger::recover_with_max_events(
+                fallback,
+                UnpublishedWorkLimits::finite_domain(),
+                BTreeMap::new(),
+                2,
+            )
+            .err(),
+            Some(UnpublishedWorkError::LedgerFull)
+        );
     }
 }
