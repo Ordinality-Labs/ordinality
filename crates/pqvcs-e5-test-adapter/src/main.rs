@@ -1,16 +1,21 @@
 #![forbid(unsafe_code)]
 
-use pqvcs_e5_test_adapter::verify_execution;
+use pqvcs_e5_test_adapter::{parse_cli_args, verify_execution_with_options};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
+    if args
+        .iter()
+        .take_while(|arg| arg.as_str() != "--")
+        .any(|arg| arg == "--help" || arg == "-h")
+    {
         println!(
-            "Usage: pqvcs-e5-test-adapter [CARGO-ARG]...\n\nList, run and compare unfiltered pqvcs-server-core nextest evidence directly on the workspace build. Arguments are forwarded to cargo nextest list and run."
+            "Usage: pqvcs-e5-test-adapter [--workspace-build] [--e5-only] [CARGO-ARG]...\n\nList, run and compare pqvcs-server-core nextest evidence (defaults to `-p pqvcs-server-core`).\n\nOptions:\n  --workspace-build  Pass `--workspace` instead of `-p pqvcs-server-core` to keep workspace build fingerprints aligned.\n  --e5-only          Keep `nextest list` unfiltered, but narrow `nextest run` to the E5 inventory modules.\n\nRemaining arguments are forwarded to cargo nextest list and run."
         );
         return;
     }
-    match verify_execution(&args) {
+    let (options, cargo_args) = parse_cli_args(&args);
+    match verify_execution_with_options(options, &cargo_args) {
         Ok(verified) => println!(
             "E5 execution verified: modules={} selectors={} cases={} positive={} mutants={} at_c19={}",
             verified.modules,
