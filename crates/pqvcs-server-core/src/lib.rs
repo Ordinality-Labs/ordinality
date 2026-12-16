@@ -116,6 +116,7 @@ pub mod locator;
 pub mod log_bootstrap;
 pub mod logkeycert_v2;
 pub mod m4_experiment2;
+pub mod m5_handoff;
 pub mod machine;
 pub mod manifest_subject_replay;
 pub mod marker_verifier;

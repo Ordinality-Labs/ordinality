@@ -18,6 +18,7 @@ use pqvcs_server_core::evidence_gate::{
 use serde_json::Value;
 
 pub mod contract_vector;
+pub mod m5_handoff;
 pub mod public_release;
 pub mod verifier_admission;
 
@@ -38,6 +39,8 @@ pub enum AdapterError {
     VerifierAdmissionCheckpoint(
         pqvcs_server_core::verifier_admission_checkpoint::VerifierAdmissionCheckpointError,
     ),
+    /// The sans-I/O M5 handoff checker refused closure.
+    M5Handoff(pqvcs_server_core::m5_handoff::M5HandoffError),
 }
 
 impl fmt::Display for AdapterError {
@@ -48,6 +51,7 @@ impl fmt::Display for AdapterError {
             Self::PublicReleaseGate(error) => write!(f, "{error}"),
             Self::Checkpoint(error) => write!(f, "{error}"),
             Self::VerifierAdmissionCheckpoint(error) => write!(f, "{error}"),
+            Self::M5Handoff(error) => write!(f, "{error}"),
         }
     }
 }
