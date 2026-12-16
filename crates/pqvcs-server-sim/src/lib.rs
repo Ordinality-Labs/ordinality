@@ -27,6 +27,7 @@ compile_error!("pqvcs-server-sim is dev-only and must never be compiled into a r
 pub mod boundary;
 pub mod netfault;
 pub mod real_os_scenario;
+pub mod real_process_matrix;
 pub mod realfs;
 pub mod scheduler;
 pub mod seams;
