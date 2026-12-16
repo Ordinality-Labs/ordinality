@@ -56,6 +56,7 @@ mod atc02_merkle_projections;
 mod atc03_tombstones;
 mod atc04_at08_client_land_sync;
 mod atc04_enrollment_pins;
+mod atc07_atc09_at16_atc18_conditional_companion;
 mod atc08_concealment_acl;
 mod atc10_git_closure_privacy;
 mod atc13_git_closure_privacy;
