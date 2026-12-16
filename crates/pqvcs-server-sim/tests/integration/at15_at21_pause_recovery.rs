@@ -81,7 +81,7 @@ fn latch_input(domain: [u8; 16]) -> ObligationInput {
     )
 }
 
-fn open_latched(domain: [u8; 16]) -> UnpublishedWorkLedger<SimFs> {
+pub(crate) fn open_latched(domain: [u8; 16]) -> UnpublishedWorkLedger<SimFs> {
     open_latched_with_limits(domain, UnpublishedWorkLimits::finite_domain())
 }
 

@@ -50,6 +50,7 @@ mod at20_budget_races;
 mod at20_persistence_checkpoint;
 mod at20_quota_physical_accounting;
 mod at20_unpublished_work_accounting;
+mod at21_protected_admission_checkpoint;
 mod atc01_log_bootstrap;
 mod atc02_atc12_operations_automation;
 mod atc02_closure_backup;
