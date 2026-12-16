@@ -44,7 +44,10 @@ impl Drop for TestDir {
 
 /// The `pqvcs-sign` binary Cargo built for this test run.
 pub fn binary() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_pqvcs-sign"))
+    std::env::var_os("NEXTEST_BIN_EXE_pqvcs-sign")
+        .or_else(|| std::env::var_os("CARGO_BIN_EXE_pqvcs-sign"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_pqvcs-sign")))
 }
 
 /// Runs `pqvcs-sign` in an isolated environment inside one [`TestDir`]:

@@ -20,7 +20,11 @@ fn out_dir() -> PathBuf {
 #[test]
 fn small_run_writes_all_three_files_with_every_metric() {
     let dir = out_dir();
-    let output = Command::new(env!("CARGO_BIN_EXE_pqvcs-bench"))
+    let bench_bin = std::env::var_os("NEXTEST_BIN_EXE_pqvcs-bench")
+        .or_else(|| std::env::var_os("CARGO_BIN_EXE_pqvcs-bench"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_BIN_EXE_pqvcs-bench")));
+    let output = Command::new(bench_bin)
         .args(["--writers", &WRITERS.join(",")])
         .args(["--sizes", &SIZES.join(",")])
         .args(["--actions-per-config", ACTIONS])

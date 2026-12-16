@@ -236,7 +236,10 @@ fn copy_template(template: &Template, seed: u64) -> Sor {
 }
 
 fn race_git() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_race_git"))
+    env::var_os("NEXTEST_BIN_EXE_race_git")
+        .or_else(|| env::var_os("CARGO_BIN_EXE_race_git"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_race_git")))
 }
 
 fn real_git() -> PathBuf {

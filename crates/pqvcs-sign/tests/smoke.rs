@@ -26,7 +26,10 @@ use common::TestDir;
 fn binary() -> PathBuf {
     match std::env::var_os("PQVCS_SIGN_BIN") {
         Some(p) if !p.is_empty() => PathBuf::from(p),
-        _ => PathBuf::from(env!("CARGO_BIN_EXE_pqvcs-sign")),
+        _ => std::env::var_os("NEXTEST_BIN_EXE_pqvcs-sign")
+            .or_else(|| std::env::var_os("CARGO_BIN_EXE_pqvcs-sign"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_pqvcs-sign"))),
     }
 }
 
