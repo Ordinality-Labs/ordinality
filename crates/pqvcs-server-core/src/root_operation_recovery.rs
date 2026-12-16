@@ -205,6 +205,7 @@ fn purpose_code(p: SignPurpose) -> u64 {
         SignPurpose::WitnessConfiguration => 2,
         SignPurpose::AuthorityEraTransition => 3,
         SignPurpose::RootRevocation => 4,
+        SignPurpose::ReleaseManifest => 5,
         SignPurpose::Checkpoint => 101,
         SignPurpose::LandReceipt => 102,
     }
@@ -216,6 +217,7 @@ fn purpose_decode(v: u64) -> Option<SignPurpose> {
         2 => Some(SignPurpose::WitnessConfiguration),
         3 => Some(SignPurpose::AuthorityEraTransition),
         4 => Some(SignPurpose::RootRevocation),
+        5 => Some(SignPurpose::ReleaseManifest),
         101 => Some(SignPurpose::Checkpoint),
         102 => Some(SignPurpose::LandReceipt),
         _ => None,

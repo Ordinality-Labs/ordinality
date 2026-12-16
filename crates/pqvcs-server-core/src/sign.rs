@@ -182,6 +182,8 @@ pub enum SignPurpose {
     RootRevocation,
     /// Root signature over a witness-configuration digest.
     WitnessConfiguration,
+    /// Root signature over the purpose-separated release-manifest digest.
+    ReleaseManifest,
     /// Log-key signature over a typed checkpoint statement.
     Checkpoint,
     /// Log-key signature over a typed land receipt.
@@ -196,6 +198,7 @@ impl SignPurpose {
             Self::AuthorityEraTransition => b"pqvcs-sign-purpose-era-transition-v1",
             Self::RootRevocation => b"pqvcs-sign-purpose-root-revocation-v1",
             Self::WitnessConfiguration => b"pqvcs-sign-purpose-witness-config-v1",
+            Self::ReleaseManifest => b"pqvcs-sign-purpose-release-manifest-v1",
             Self::Checkpoint => b"pqvcs-sign-purpose-checkpoint-v1",
             Self::LandReceipt => b"pqvcs-sign-purpose-land-receipt-v1",
         }
@@ -209,6 +212,7 @@ impl SignPurpose {
                 | Self::AuthorityEraTransition
                 | Self::RootRevocation
                 | Self::WitnessConfiguration
+                | Self::ReleaseManifest
         )
     }
 
