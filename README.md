@@ -260,6 +260,7 @@ installer script does not apply.
 - [Git bridge formats](docs/m3/format.md)
 - [Signing artifact and key formats](docs/onramp/format.md)
 - [GitHub Action source and usage](actions/sign/README.md)
+- [Isolated Sentry telemetry sidecar](sidecars/sentry-telemetry/README.md)
 
 The golden test vectors under `crates/pqvcs-kernel/vectors/` are part of the
 format evidence. Private keys appearing in those vectors or fixtures are
