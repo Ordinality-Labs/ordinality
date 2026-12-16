@@ -72,6 +72,7 @@ pub mod epoch_zero_policy;
 pub mod error;
 pub mod evidence_gate;
 pub mod evidence_manifest;
+pub mod export_parity;
 pub mod external_pin;
 pub mod feature_qualification;
 mod field_wire;
