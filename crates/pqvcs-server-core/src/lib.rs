@@ -433,10 +433,13 @@ pub use proof_serving::{
     PublicationProofRequest, PublicationProofResponse, ServedPublicationNote,
 };
 pub use publication_pair::{
-    PublicationCadence, PublicationCause, PublicationCut, PublicationHead, PublicationOutcome,
-    PublicationPairError, PublicationPairInput, PublicationPairPublisher, PublicationPaths,
-    PublicationPins, PublicationReport, DEFAULT_COVERAGE_DELTA_MS, MAX_FRONTIER_HASHES,
-    MAX_PUBLICATION_HEAD_BYTES, MAX_PUBLICATION_LEAF_BYTES, MAX_PUBLICATION_STATE_BYTES,
+    PublicationCadence, PublicationCause, PublicationClockPins, PublicationCut, PublicationHead,
+    PublicationHeadRecovery, PublicationLeafRecovery, PublicationOutcome, PublicationPairError,
+    PublicationPairInput, PublicationPairPublisher, PublicationPaths, PublicationPins,
+    PublicationRecoveryReport, PublicationRecoveryStatus, PublicationReport,
+    PublicationReservationStage, PublicationReservedRecovery, DEFAULT_COVERAGE_DELTA_MS,
+    MAX_FRONTIER_HASHES, MAX_PUBLICATION_HEAD_BYTES, MAX_PUBLICATION_LEAF_BYTES,
+    MAX_PUBLICATION_STATE_BYTES,
 };
 pub use publication_roles::{
     verify_publication_roles, AuthorizedPublicationLog, NamedExtensionNeed, NamedLeafNeed,

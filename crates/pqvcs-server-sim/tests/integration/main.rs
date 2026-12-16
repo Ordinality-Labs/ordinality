@@ -1,5 +1,6 @@
 //! Consolidated integration tests for `pqvcs-server-sim`.
 
+mod at02_at18_at19_publication_recovery;
 mod at02_independent_stop_observation;
 mod at02_publication_pairs;
 mod at03_closure_backup_restore;

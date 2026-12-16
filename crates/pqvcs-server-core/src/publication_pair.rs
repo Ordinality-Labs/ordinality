@@ -684,6 +684,32 @@ impl State {
                 return Err(PublicationPairError::InvalidState("reservation.position"));
             }
         }
+        if !self.tree_size.is_multiple_of(2) {
+            return Err(PublicationPairError::InvalidState("treeSize.pair"));
+        }
+        if self.tree_size == 0 {
+            if self.completed_head.is_some() || self.last_pair.is_some() {
+                return Err(PublicationPairError::InvalidState("completed.genesis"));
+            }
+        } else {
+            let dependent_position = self
+                .tree_size
+                .checked_sub(1)
+                .ok_or(PublicationPairError::InvalidState("treeSize.pair"))?;
+            let anchor_position = self
+                .tree_size
+                .checked_sub(2)
+                .ok_or(PublicationPairError::InvalidState("treeSize.pair"))?;
+            let Some(pair) = &self.last_pair else {
+                return Err(PublicationPairError::InvalidState("lastPair.missing"));
+            };
+            if pair.anchor_position != anchor_position
+                || pair.dependent_position != dependent_position
+                || self.completed_head.is_none()
+            {
+                return Err(PublicationPairError::InvalidState("completed.position"));
+            }
+        }
         if u64::try_from(self.frontier.len()).unwrap_or(u64::MAX) > 64 {
             return Err(PublicationPairError::InvalidState("frontier"));
         }
@@ -855,6 +881,109 @@ pub enum PublicationOutcome {
     Duplicate,
 }
 
+/// Durable clock pins derived only from a complete adjacent publication pair.
+///
+/// These are the sole publisher facts a witness/intake reconciliation loop may
+/// use to refresh coverage, heartbeat or intake clocks. A persisted reservation,
+/// a lone anchor leaf, a missing dependent leaf and re-serving an old head all
+/// leave every field at the last completed pair's value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublicationClockPins {
+    /// Tree size after the last complete pair; zero before the first pair.
+    pub complete_tree_size: u64,
+    /// RFC 9162 root after the last complete pair.
+    pub complete_tree_root: Vec<u8>,
+    /// Durable sampled HWM watermark committed by the last complete pair.
+    pub covered_through_ms: u64,
+    /// Checkpoint time of the last complete pair, when one exists.
+    pub checkpoint_ms: Option<u64>,
+    /// Heartbeat serial of the last complete pair, when one exists.
+    pub heartbeat_serial: Option<u64>,
+    /// Next fixed idle tick. A reserved idle pair does not advance this clock
+    /// until the pair is complete and the final state is durable.
+    pub next_idle_tick_ms: u64,
+}
+
+/// Recovery state of one immutable leaf occupied by a reservation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PublicationLeafRecovery {
+    /// No bytes survive at the reserved exact position.
+    Missing,
+    /// Bytes at the reserved exact position hash to the reserved payload ID.
+    Exact,
+    /// Different bytes occupy the reserved exact position.
+    Conflict,
+}
+
+/// Recovery state of the mutable advertised head object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PublicationHeadRecovery {
+    /// No advertised head exists and none is required yet.
+    Missing,
+    /// The advertised head is exactly the last completed head.
+    Prior,
+    /// The advertised head is exactly the persisted ready-to-advertise head of
+    /// the incomplete reservation.
+    Ready,
+    /// The advertised head is required but absent, or well-formed bytes conflict
+    /// with both the completed head and the ready reservation head.
+    Conflict,
+    /// The advertised head bytes are malformed for this pinned publication tree.
+    Malformed,
+}
+
+/// Durable stage of a reserved pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PublicationReservationStage {
+    /// Leaf and subtree objects are still being completed before head advertisement.
+    Appending,
+    /// The exact head has been persisted in the reservation and may be advertised.
+    ReadyToAdvertise,
+}
+
+/// Inspection of one reserved adjacent pair after a write/crash interruption.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublicationReservedRecovery {
+    /// Persisted recovery stage.
+    pub stage: PublicationReservationStage,
+    /// Reserved anchor position.
+    pub anchor_position: u64,
+    /// Reserved dependent position.
+    pub dependent_position: u64,
+    /// State of the anchor leaf at `anchor_position`.
+    pub anchor_leaf: PublicationLeafRecovery,
+    /// State of the dependent leaf at `dependent_position`.
+    pub dependent_leaf: PublicationLeafRecovery,
+}
+
+/// Overall publication recovery classification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PublicationRecoveryStatus {
+    /// No incomplete pair reservation is durable.
+    Complete,
+    /// A reserved position may be retried only with its exact reserved payload.
+    ResumeReserved,
+    /// Conflicting or malformed publication evidence requires a halt.
+    ForkHalt,
+}
+
+/// Non-mutating publication recovery inspection.
+///
+/// This report deliberately separates recovery classification from clock pins:
+/// callers can repair or halt the reserved lane without ever treating a partial
+/// pair as a qualifying coverage or intake-clock event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublicationRecoveryReport {
+    /// Overall recovery classification.
+    pub status: PublicationRecoveryStatus,
+    /// Clocks pinned by the last complete pair only.
+    pub clocks: PublicationClockPins,
+    /// Reserved-pair inspection, when a reservation is durable.
+    pub reservation: Option<PublicationReservedRecovery>,
+    /// Advertised-head inspection.
+    pub head: PublicationHeadRecovery,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SubtreeNode {
     start: u64,
@@ -918,6 +1047,71 @@ impl<S: FloorStorageFs> PublicationPairPublisher<S> {
         self.storage
     }
 
+    /// Inspects durable publication recovery state without mutating storage.
+    ///
+    /// The returned clock projection is intentionally narrower than the durable
+    /// state: `reservation.next_idle_tick_ms` and the checkpoint watermark in a
+    /// half-written pair are never copied into it. Only completion of the whole
+    /// adjacent pair produces a qualifying clock event. Conflicting bytes at a
+    /// reserved position or in the advertised head classify the lane as
+    /// [`PublicationRecoveryStatus::ForkHalt`]; callers must repair externally
+    /// rather than overwrite the evidence.
+    pub fn inspect_recovery(
+        &mut self,
+        hasher: &dyn NativeHasher,
+    ) -> Result<PublicationRecoveryReport, PublicationPairError> {
+        let state = match self.read_state()? {
+            Some(state) => state,
+            None => self.initial_state()?,
+        };
+        state.validate_invariants()?;
+        let clocks = self.clock_pins(&state)?;
+        let head = self.inspect_head_recovery(&state)?;
+        let head_fault = matches!(
+            head,
+            PublicationHeadRecovery::Conflict | PublicationHeadRecovery::Malformed
+        );
+        let mut leaf_fault = false;
+        let mut reservation_report = None;
+        if let Some(reservation) = &state.reservation {
+            let anchor_leaf = self.inspect_reserved_leaf(
+                reservation.pair.anchor_position,
+                &reservation.pair.anchor_id,
+                hasher,
+            )?;
+            let dependent_leaf = self.inspect_reserved_leaf(
+                reservation.pair.dependent_position,
+                &reservation.pair.dependent_id,
+                hasher,
+            )?;
+            leaf_fault = matches!(anchor_leaf, PublicationLeafRecovery::Conflict)
+                || matches!(dependent_leaf, PublicationLeafRecovery::Conflict);
+            reservation_report = Some(PublicationReservedRecovery {
+                stage: match reservation.stage {
+                    Stage::Appending => PublicationReservationStage::Appending,
+                    Stage::ReadyToAdvertise => PublicationReservationStage::ReadyToAdvertise,
+                },
+                anchor_position: reservation.pair.anchor_position,
+                dependent_position: reservation.pair.dependent_position,
+                anchor_leaf,
+                dependent_leaf,
+            });
+        }
+        let status = if head_fault || leaf_fault {
+            PublicationRecoveryStatus::ForkHalt
+        } else if reservation_report.is_some() {
+            PublicationRecoveryStatus::ResumeReserved
+        } else {
+            PublicationRecoveryStatus::Complete
+        };
+        Ok(PublicationRecoveryReport {
+            status,
+            clocks,
+            reservation: reservation_report,
+            head,
+        })
+    }
+
     /// Publishes or exactly resumes one adjacent anchor/dependent pair.
     ///
     /// The fixed idle schedule is enforced only for [`PublicationCause::IdleTick`].
@@ -952,6 +1146,9 @@ impl<S: FloorStorageFs> PublicationPairPublisher<S> {
                 return Err(PublicationPairError::ConflictingReservation);
             }
         } else {
+            self.preflight_completed_head(&state)?;
+            self.preflight_leaf(validated.pair.anchor_position, input.anchor_payload)?;
+            self.preflight_leaf(validated.pair.dependent_position, input.dependent_payload)?;
             let next_idle_tick_ms = if cause == PublicationCause::IdleTick {
                 Some(
                     now_ms
@@ -1390,6 +1587,112 @@ impl<S: FloorStorageFs> PublicationPairPublisher<S> {
             state.next_idle_tick_ms = next_idle_tick_ms;
         }
         Ok(())
+    }
+
+    fn preflight_completed_head(&mut self, state: &State) -> Result<(), PublicationPairError> {
+        let head_path = self.paths.head().clone();
+        let existing = self.read_object(&head_path, MAX_PUBLICATION_HEAD_BYTES)?;
+        match (state.completed_head.as_deref(), existing.as_deref()) {
+            (None, None) => Ok(()),
+            (Some(expected), Some(actual)) if expected == actual => Ok(()),
+            _ => Err(PublicationPairError::ForkHaltConflictingHead),
+        }
+    }
+
+    fn preflight_leaf(
+        &mut self,
+        position: u64,
+        payload: &[u8],
+    ) -> Result<(), PublicationPairError> {
+        let path = self.paths.leaf_path(position)?;
+        let existing = read_object_probe(&mut self.storage, &path, payload.len().saturating_add(1))
+            .map_err(PublicationPairError::Storage)?;
+        if existing.as_deref() == Some(payload) || existing.is_none() {
+            Ok(())
+        } else {
+            Err(PublicationPairError::ForkHaltOccupiedLeaf { position })
+        }
+    }
+
+    fn clock_pins(&self, state: &State) -> Result<PublicationClockPins, PublicationPairError> {
+        let mut checkpoint_ms = None;
+        let mut heartbeat_serial = None;
+        if let Some(bytes) = &state.completed_head {
+            let head = PublicationHead::decode(bytes, &self.pins)?;
+            if head.tree_size != state.tree_size
+                || head.tree_root != state.tree_root
+                || head.frontier != state.frontier
+                || head.covered_through_ms != state.coverage_ms
+            {
+                return Err(PublicationPairError::InvalidState("completedHead"));
+            }
+            checkpoint_ms = Some(head.checkpoint_ms);
+            heartbeat_serial = Some(head.heartbeat_serial);
+        }
+        Ok(PublicationClockPins {
+            complete_tree_size: state.tree_size,
+            complete_tree_root: state.tree_root.clone(),
+            covered_through_ms: state.coverage_ms,
+            checkpoint_ms,
+            heartbeat_serial,
+            next_idle_tick_ms: state.next_idle_tick_ms,
+        })
+    }
+
+    fn inspect_head_recovery(
+        &mut self,
+        state: &State,
+    ) -> Result<PublicationHeadRecovery, PublicationPairError> {
+        let head_path = self.paths.head().clone();
+        let Some(existing) = self.read_object(&head_path, MAX_PUBLICATION_HEAD_BYTES)? else {
+            return Ok(if state.completed_head.is_some() {
+                PublicationHeadRecovery::Conflict
+            } else {
+                PublicationHeadRecovery::Missing
+            });
+        };
+        if state.completed_head.as_deref() == Some(existing.as_slice()) {
+            return Ok(PublicationHeadRecovery::Prior);
+        }
+        let ready = state.reservation.as_ref().and_then(|reservation| {
+            if reservation.stage == Stage::ReadyToAdvertise {
+                Some(reservation.ready_head.as_slice())
+            } else {
+                None
+            }
+        });
+        if ready == Some(existing.as_slice()) {
+            return Ok(PublicationHeadRecovery::Ready);
+        }
+        if PublicationHead::decode(&existing, &self.pins).is_err() {
+            Ok(PublicationHeadRecovery::Malformed)
+        } else {
+            Ok(PublicationHeadRecovery::Conflict)
+        }
+    }
+
+    fn inspect_reserved_leaf(
+        &mut self,
+        position: u64,
+        expected: &TypedId,
+        hasher: &dyn NativeHasher,
+    ) -> Result<PublicationLeafRecovery, PublicationPairError> {
+        let path = self.paths.leaf_path(position)?;
+        let Some(bytes) = read_object_probe(
+            &mut self.storage,
+            &path,
+            MAX_PUBLICATION_LEAF_BYTES.saturating_add(1),
+        )
+        .map_err(PublicationPairError::Storage)?
+        else {
+            return Ok(PublicationLeafRecovery::Missing);
+        };
+        let digest = self.hash(hasher, &bytes, "recovery.leaf")?;
+        if digest == expected.digest {
+            Ok(PublicationLeafRecovery::Exact)
+        } else {
+            Ok(PublicationLeafRecovery::Conflict)
+        }
     }
 
     fn read_object(
