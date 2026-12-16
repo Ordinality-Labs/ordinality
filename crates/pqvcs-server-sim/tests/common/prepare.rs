@@ -168,6 +168,8 @@ pub fn fixture() -> PrepareFixture {
     };
     let usage_reservation = WorkReservation {
         id: usage_input.id,
+        domain: usage_input.domain,
+        account: usage_input.account,
         kind: ObligationKind::OrdinaryGroup,
         lane: WorkLane::Ordinary,
         sequence: 7,

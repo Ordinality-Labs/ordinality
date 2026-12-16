@@ -260,7 +260,7 @@ pub struct ClosedRunAgentFacts {
 }
 
 /// Inputs for one closed-run admission transition.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ClosedRunAdmissionInput<'a> {
     /// Device-signed candidate `action/v2` Land.
     pub action: &'a ActionV2,

@@ -931,18 +931,11 @@ impl<S: FloorStorageFs> StopPriorityIntake<S> {
         Ok(())
     }
 
-    /// Installs ordinary work only when the exact prepared HWM tuple and deny
-    /// generation still win the one compare-and-published fence. No stale
-    /// generation is rebased: either this CAS or a concurrent stop wins.
-    pub fn install_ordinary_land(
-        &mut self,
+    fn check_ordinary_fence(
+        &self,
         fence: &OrdinaryInstallFence,
-        new_hwm: Tuple,
-    ) -> Result<PublishReceipt, StopPriorityError> {
-        self.ensure_usable()?;
-        if !self.ordinary_open {
-            return Err(StopPriorityError::Closed);
-        }
+        new_hwm: &Tuple,
+    ) -> Result<(), StopPriorityError> {
         if fence.old_hwm != self.head.state.hwm
             || fence.deny_generation != self.head.state.deny_next
         {
@@ -956,9 +949,55 @@ impl<S: FloorStorageFs> StopPriorityIntake<S> {
                 });
             }
         }
-        if !tuple_shape(&new_hwm, &self.quorum) || !tuple_advances(&fence.old_hwm, &new_hwm) {
+        if !tuple_shape(new_hwm, &self.quorum) || !tuple_advances(&fence.old_hwm, new_hwm) {
             return Err(StopPriorityError::MalformedInput("ordinary land HWM"));
         }
+        Ok(())
+    }
+
+    /// Purely checks ordinary admission for one exact fence transition. This
+    /// performs the same openness, usability, HWM, deny-generation and
+    /// dependent-stop comparisons as [`Self::install_ordinary_land`] without
+    /// publishing the fence.
+    pub fn check_ordinary_land_admission(
+        &self,
+        fence: &OrdinaryInstallFence,
+        new_hwm: &Tuple,
+    ) -> Result<(), StopPriorityError> {
+        self.ensure_usable()?;
+        if !self.ordinary_open {
+            return Err(StopPriorityError::Closed);
+        }
+        self.check_ordinary_fence(fence, new_hwm)
+    }
+
+    /// Installs ordinary work only when the exact prepared HWM tuple and deny
+    /// generation still win the one compare-and-published fence. No stale
+    /// generation is rebased: either this CAS or a concurrent stop wins.
+    pub fn install_ordinary_land(
+        &mut self,
+        fence: &OrdinaryInstallFence,
+        new_hwm: Tuple,
+    ) -> Result<PublishReceipt, StopPriorityError> {
+        self.check_ordinary_land_admission(fence, &new_hwm)?;
+        let mut state = self.head.state.clone();
+        state.hwm = new_hwm;
+        self.publish_state_with_retry(state, false)
+    }
+
+    /// Completes the stop-fence half of an ordinary install whose exact group
+    /// the caller has already revalidated as durable. Restart recovery keeps
+    /// ordinary admission closed, so this method deliberately does not use the
+    /// open-for-new-work latch; it still performs every semantic fence check
+    /// before the same compare-and-publish transition. It must never be used
+    /// for a group that has not already been proven installed.
+    pub fn complete_interrupted_ordinary_land(
+        &mut self,
+        fence: &OrdinaryInstallFence,
+        new_hwm: Tuple,
+    ) -> Result<PublishReceipt, StopPriorityError> {
+        self.ensure_usable()?;
+        self.check_ordinary_fence(fence, &new_hwm)?;
         let mut state = self.head.state.clone();
         state.hwm = new_hwm;
         self.publish_state_with_retry(state, false)

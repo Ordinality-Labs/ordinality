@@ -15,6 +15,7 @@ mod at08_prepare_conditional_cas;
 mod at08_preseal_issuance;
 mod at08_request_index;
 mod at08_verifier_status;
+mod at09_at15_atc19_fenced_sealed_install;
 mod at09_group_hwm;
 mod at09_simfs;
 mod at12_durable_cas;

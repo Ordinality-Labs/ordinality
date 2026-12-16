@@ -281,7 +281,7 @@ pub struct RetainedBytes {
     pub closure_preimage_bytes: u64,
     /// Receipt and seal bytes.
     pub receipt_seal_bytes: u64,
-    /// Descriptor bytes.
+    /// Descriptor and immutable install-binding bytes.
     pub descriptor_bytes: u64,
     /// Signed deny, monitor ticket and acknowledgement reserve bytes.
     pub deny_ticket_ack_bytes: u64,
@@ -918,6 +918,7 @@ pub struct Reservation {
     generations: QuotaGenerations,
     closure: ClosureAccounting,
     totals: ReservationTotals,
+    retained: RetainedBytes,
 }
 
 impl Reservation {
@@ -962,6 +963,11 @@ impl Reservation {
     /// Checked physical and work totals.
     pub const fn totals(&self) -> ReservationTotals {
         self.totals
+    }
+
+    /// Exact non-CAS retained-byte components covered by this reservation.
+    pub const fn retained(&self) -> &RetainedBytes {
+        &self.retained
     }
 }
 
@@ -1344,6 +1350,13 @@ fn terminal_event_len(id: ReservationId) -> Result<u64, QuotaError> {
     u64::try_from(bytes.len()).map_err(|_| QuotaError::AccountingOverflow)
 }
 
+fn has_terminal_event_capacity(next_sequence: u64, active_reservations: u64) -> bool {
+    next_sequence
+        .checked_add(active_reservations)
+        .and_then(|occupied| occupied.checked_add(2))
+        .is_some_and(|required_end| required_end <= MAX_LEDGER_EVENTS)
+}
+
 /// Current accounted usage for one quota dimension.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct QuotaUsage {
@@ -1634,6 +1647,9 @@ impl<S: StorageFs> QuotaLedger<S> {
                 return Err(QuotaError::LedgerFull);
             }
         }
+        if report.events_replayed > 0 {
+            ledger.storage.sync_dir(&ledger_dir_path()?)?;
+        }
         for (id, record) in &ledger.records {
             match record.status {
                 ReservationStatus::Active => report.active_reservations.push(*id),
@@ -1695,6 +1711,138 @@ impl<S: StorageFs> QuotaLedger<S> {
                 .copied()
                 .unwrap_or(0),
         }
+    }
+
+    /// Read-only exact terminal commit recognition for idempotent fenced-install retries.
+    ///
+    /// The supplied reservation must be the exact recovered reservation object.
+    /// A terminal record is intentionally independent of the current scoped
+    /// budget generations: later reservations may advance those generations
+    /// without making this reservation's already durable commit nonterminal.
+    pub fn is_exact_terminal_commit(
+        &self,
+        reservation: &Reservation,
+        terminal_generation: u64,
+    ) -> Result<bool, QuotaError> {
+        let Some(record) = self.records.get(&reservation.id) else {
+            return Err(QuotaError::UnknownReservation(reservation.id));
+        };
+        if record.reservation != *reservation {
+            return Err(QuotaError::ReservationConflict(reservation.id));
+        }
+        Ok(record.status == ReservationStatus::Committed
+            && record.terminal_generation == Some(terminal_generation))
+    }
+
+    /// Read-only validation of the exact final quota commit.
+    ///
+    /// Active reservations must still match both scoped budget generations and
+    /// have capacity for their terminal event. Exact terminal retries are
+    /// accepted only when `require_active` is false; first publication requires
+    /// an active reservation because a terminal record can only belong to a
+    /// group that already became durable.
+    pub fn check_commit_at_final_cas_preflight(
+        &self,
+        reservation: &Reservation,
+        terminal_generation: u64,
+        require_active: bool,
+    ) -> Result<(), QuotaError> {
+        let Some(record) = self.records.get(&reservation.id) else {
+            return Err(QuotaError::UnknownReservation(reservation.id));
+        };
+        if record.reservation != *reservation {
+            return Err(QuotaError::ReservationConflict(reservation.id));
+        }
+        match record.status {
+            ReservationStatus::Active => {}
+            ReservationStatus::Committed
+                if !require_active && record.terminal_generation == Some(terminal_generation) =>
+            {
+                return Ok(());
+            }
+            ReservationStatus::Committed | ReservationStatus::Aborted if require_active => {
+                return Err(QuotaError::TerminalReservation(reservation.id));
+            }
+            ReservationStatus::Committed | ReservationStatus::Aborted => {
+                return Err(QuotaError::ReservationConflict(reservation.id));
+            }
+        }
+        let current = self.scoped_generations(&record.stored.scope);
+        if current.account != reservation.generations.account {
+            return Err(QuotaError::GenerationMismatch {
+                dimension: QuotaGenerationDimension::Account,
+                expected: reservation.generations.account,
+                actual: current.account,
+            });
+        }
+        if current.tenant != reservation.generations.tenant {
+            return Err(QuotaError::GenerationMismatch {
+                dimension: QuotaGenerationDimension::Tenant,
+                expected: reservation.generations.tenant,
+                actual: current.tenant,
+            });
+        }
+        if self.next_sequence >= MAX_LEDGER_EVENTS {
+            return Err(QuotaError::LedgerFull);
+        }
+        Ok(())
+    }
+
+    /// Read-only validation for settling the reservation of an already durable install.
+    ///
+    /// Unlike first publication, this recovery path deliberately does not compare
+    /// current scoped budget generations. The group is already durable, so the
+    /// reservation must be terminally settled rather than stranded active merely
+    /// because later reservations advanced the scope. An active reservation needs
+    /// only exact object equality and terminal-event capacity; an exact committed
+    /// record remains idempotent and every other terminal state is a conflict.
+    pub fn check_installed_commit_recovery_preflight(
+        &self,
+        reservation: &Reservation,
+        terminal_generation: u64,
+    ) -> Result<(), QuotaError> {
+        let Some(record) = self.records.get(&reservation.id) else {
+            return Err(QuotaError::UnknownReservation(reservation.id));
+        };
+        if record.reservation != *reservation {
+            return Err(QuotaError::ReservationConflict(reservation.id));
+        }
+        match record.status {
+            ReservationStatus::Active => {
+                if self.next_sequence >= MAX_LEDGER_EVENTS {
+                    return Err(QuotaError::LedgerFull);
+                }
+                Ok(())
+            }
+            ReservationStatus::Committed
+                if record.terminal_generation == Some(terminal_generation) =>
+            {
+                Ok(())
+            }
+            ReservationStatus::Committed | ReservationStatus::Aborted => {
+                Err(QuotaError::ReservationConflict(reservation.id))
+            }
+        }
+    }
+
+    /// Settles the exact reservation belonging to an already durable install.
+    ///
+    /// First publication must use [`QuotaLedger::commit_at_final_cas`] so stale
+    /// budget generations refuse the install. Once the group itself is durable,
+    /// however, committing the reservation is recovery of already-published
+    /// retained state and must not depend on generations advanced by later work.
+    pub fn commit_installed_reservation(
+        &mut self,
+        reservation: &Reservation,
+        terminal_generation: u64,
+    ) -> Result<QuotaCommit, QuotaError> {
+        let Some(record) = self.records.get(&reservation.id) else {
+            return Err(QuotaError::UnknownReservation(reservation.id));
+        };
+        if record.reservation != *reservation {
+            return Err(QuotaError::ReservationConflict(reservation.id));
+        }
+        self.commit(reservation.id, terminal_generation)
     }
 
     /// Rechecks both reservation budget generations immediately before the
@@ -1805,7 +1953,14 @@ impl<S: StorageFs> QuotaLedger<S> {
             }
             return Err(QuotaError::ReservationConflict(id));
         }
-        if self.next_sequence >= MAX_LEDGER_EVENTS {
+        let active_reservations = u64::try_from(
+            self.records
+                .values()
+                .filter(|record| matches!(record.status, ReservationStatus::Active))
+                .count(),
+        )
+        .map_err(|_| QuotaError::AccountingOverflow)?;
+        if !has_terminal_event_capacity(self.next_sequence, active_reservations) {
             return Err(QuotaError::LedgerFull);
         }
 
@@ -1834,6 +1989,7 @@ impl<S: StorageFs> QuotaLedger<S> {
             generations,
             closure: closure_accounting,
             totals: total,
+            retained: stored.charge.retained,
         };
         self.records.insert(
             id,
@@ -2124,6 +2280,7 @@ impl<S: StorageFs> QuotaLedger<S> {
                     generations,
                     closure,
                     totals: total,
+                    retained: stored.charge.retained,
                 };
                 self.records.insert(
                     stored.id,
@@ -2244,6 +2401,15 @@ mod tests {
         assert_eq!(derived.reused_objects, vec![first]);
         assert_eq!(derived.new_cas_bytes, 200);
         assert_eq!(derived.reused_cas_bytes, 100);
+    }
+
+    #[test]
+    fn reserve_capacity_includes_terminal_events_for_all_active_reservations() {
+        assert!(has_terminal_event_capacity(MAX_LEDGER_EVENTS - 2, 0));
+        assert!(!has_terminal_event_capacity(MAX_LEDGER_EVENTS - 1, 0));
+        assert!(has_terminal_event_capacity(MAX_LEDGER_EVENTS - 3, 1));
+        assert!(!has_terminal_event_capacity(MAX_LEDGER_EVENTS - 2, 1));
+        assert!(!has_terminal_event_capacity(MAX_LEDGER_EVENTS, u64::MAX));
     }
 
     #[test]

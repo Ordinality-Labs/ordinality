@@ -476,6 +476,10 @@ fn at20_positive_commit_consumes_headroom_releases_unused_and_terminal_ids_never
     overuse.safety = charge(2, 20, 0, 0, 50);
     let operations_before = ledger.storage().operation_count();
     assert!(matches!(
+        ledger.check_commit_preflight(&reservation, 20, overuse),
+        Err(UnpublishedWorkError::HeadroomExceeded { .. })
+    ));
+    assert!(matches!(
         ledger.commit(reservation.id, 20, overuse),
         Err(UnpublishedWorkError::HeadroomExceeded { .. })
     ));
@@ -483,6 +487,12 @@ fn at20_positive_commit_consumes_headroom_releases_unused_and_terminal_ids_never
 
     let mut consumed = HeadroomCharge::ZERO;
     consumed.safety = charge(1, 20, 0, 0, 50);
+    ledger
+        .check_commit_preflight(&reservation, 20, consumed)
+        .expect("valid active commit preflight");
+    ledger
+        .check_first_commit_preflight(&reservation, 20, consumed)
+        .expect("active reservation may publish a first group");
     let resolution = ledger
         .commit(reservation.id, 20, consumed)
         .expect("commit consumes only used headroom");
@@ -498,6 +508,18 @@ fn at20_positive_commit_consumes_headroom_releases_unused_and_terminal_ids_never
     );
 
     let operations_before = ledger.storage().operation_count();
+    ledger
+        .check_commit_preflight(&reservation, 20, consumed)
+        .expect("exact terminal commit preflight");
+    assert_eq!(
+        ledger.check_first_commit_preflight(&reservation, 20, consumed),
+        Err(UnpublishedWorkError::TerminalObligation(reservation.id)),
+        "a terminal obligation cannot be reused for a first publication"
+    );
+    assert!(matches!(
+        ledger.check_commit_preflight(&reservation, 21, consumed),
+        Err(UnpublishedWorkError::ObligationConflict(_))
+    ));
     let retry = ledger
         .commit(reservation.id, 20, consumed)
         .expect("exact commit retry converges");

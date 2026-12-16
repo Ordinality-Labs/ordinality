@@ -829,6 +829,10 @@ pub struct ObligationInput {
 pub struct WorkReservation {
     /// Obligation identifier.
     pub id: ObligationId,
+    /// Authority domain durably bound to the obligation.
+    pub domain: [u8; 16],
+    /// Account durably bound to the obligation.
+    pub account: [u8; 16],
     /// Obligation kind.
     pub kind: ObligationKind,
     /// Lane charged by the direct work.
@@ -1336,6 +1340,72 @@ impl<S: StorageFs> UnpublishedWorkLedger<S> {
         self.records.get(&id).map(|record| &record.reservation)
     }
 
+    /// Read-only validation of the exact commit the caller intends to persist.
+    ///
+    /// This performs the reservation, headroom and terminal-idempotence checks
+    /// of [`UnpublishedWorkLedger::commit`] without accounting or storage
+    /// mutation. Active reservations remain subject to the later durable CAS;
+    /// exact terminal retries are accepted before that final idempotent write.
+    pub fn check_commit_preflight(
+        &self,
+        reservation: &WorkReservation,
+        generation: u64,
+        consumed: HeadroomCharge,
+    ) -> Result<(), UnpublishedWorkError> {
+        self.check_commit_preflight_inner(reservation, generation, consumed, false)
+    }
+
+    /// Read-only validation of a commit whose group has not yet published.
+    ///
+    /// Unlike an exact retry, first publication may not reuse a terminal
+    /// obligation: the terminal record can only belong to a group that already
+    /// became durable. The reservation must therefore still be active.
+    pub fn check_first_commit_preflight(
+        &self,
+        reservation: &WorkReservation,
+        generation: u64,
+        consumed: HeadroomCharge,
+    ) -> Result<(), UnpublishedWorkError> {
+        self.check_commit_preflight_inner(reservation, generation, consumed, true)
+    }
+
+    fn check_commit_preflight_inner(
+        &self,
+        reservation: &WorkReservation,
+        generation: u64,
+        consumed: HeadroomCharge,
+        require_active: bool,
+    ) -> Result<(), UnpublishedWorkError> {
+        consumed.validate()?;
+        let Some(record) = self.records.get(&reservation.id) else {
+            return Err(UnpublishedWorkError::UnknownObligation(reservation.id));
+        };
+        if record.reservation != *reservation {
+            return Err(UnpublishedWorkError::ObligationConflict(reservation.id));
+        }
+        if let Some(field) = consumed.excess(&record.stored.headroom) {
+            return Err(UnpublishedWorkError::HeadroomExceeded {
+                id: reservation.id,
+                field,
+            });
+        }
+        match record.status {
+            ObligationStatus::Active => Ok(()),
+            ObligationStatus::Committed | ObligationStatus::Aborted if require_active => {
+                Err(UnpublishedWorkError::TerminalObligation(reservation.id))
+            }
+            ObligationStatus::Committed
+                if record.terminal_generation == Some(generation)
+                    && record.consumed == Some(consumed) =>
+            {
+                Ok(())
+            }
+            ObligationStatus::Committed | ObligationStatus::Aborted => {
+                Err(UnpublishedWorkError::ObligationConflict(reservation.id))
+            }
+        }
+    }
+
     /// Whether any domain has a completed durable latch allocation.
     pub fn latch_present(&self) -> bool {
         self.records.values().any(|record| {
@@ -1451,6 +1521,8 @@ impl<S: StorageFs> UnpublishedWorkLedger<S> {
         self.accounting.insert(stored.domain, projected_accounting);
         let reservation = WorkReservation {
             id: input.id,
+            domain: input.domain,
+            account: input.account,
             kind: input.kind,
             lane: input.kind.lane(),
             sequence: event.sequence(),
@@ -1847,6 +1919,8 @@ impl<S: StorageFs> UnpublishedWorkLedger<S> {
                 self.accounting.insert(stored.domain, accounting);
                 let reservation = WorkReservation {
                     id: stored.id,
+                    domain: stored.domain,
+                    account: stored.account,
                     kind: stored.kind,
                     lane: stored.kind.lane(),
                     sequence,
