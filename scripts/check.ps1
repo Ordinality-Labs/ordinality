@@ -475,7 +475,8 @@ try {
         }
     } elseif ($CiLane -ne "") {
         if (Test-StepEnabled "E5") {
-            $e5AdapterArgs = @("--workspace-build")
+            $e5AdapterArgs = @()
+            $e5AdapterArgs += $nextestProfileArgs
             Step "E5 qualified-test execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-e5-test-adapter -- @e5AdapterArgs @cargoWrapperArgs @featureArgs }
         }
         if (Test-StepEnabled "NoDefaultTests") {
@@ -509,6 +510,7 @@ try {
             if (-not $Quick -and $featureArgs.Count -eq 0) {
                 $e5AdapterArgs += "--e5-only"
             }
+            $e5AdapterArgs += $nextestProfileArgs
             Step "E5 qualified-test execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-e5-test-adapter -- @e5AdapterArgs @cargoWrapperArgs @featureArgs }
         }
         if (Test-StepEnabled "DocTests") {
