@@ -81,6 +81,7 @@ pub fn receipt(byte: u8) -> LandReceipt {
     )
 }
 
+pub mod client_freshness;
 pub mod closure_backup;
 pub mod monitor_f3;
 
