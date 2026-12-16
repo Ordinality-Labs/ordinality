@@ -148,6 +148,7 @@ pub mod proof_composition;
 pub mod proof_preimage;
 pub mod proof_serving;
 pub mod protected_admission;
+pub mod protected_admission_checkpoint;
 pub mod public_release_gate;
 pub mod publication_pair;
 pub mod publication_roles;
