@@ -28,6 +28,7 @@ mod at15_stop_priority;
 mod at18_monitor_f3;
 mod at18_network_faults;
 mod at18_proof_serving;
+mod at19_client_freshness;
 mod at19_determinism_seams;
 mod at19_independent_stop_observation;
 mod at19_monitor_f3;
