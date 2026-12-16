@@ -145,6 +145,7 @@ pub mod redacted;
 pub mod redaction;
 pub mod regional_status_proof;
 pub mod release_manifest;
+pub mod release_monotonicity;
 pub mod repo_binding;
 pub mod request_auth;
 pub mod request_index;
