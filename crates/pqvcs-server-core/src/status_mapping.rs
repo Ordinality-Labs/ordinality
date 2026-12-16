@@ -23,6 +23,7 @@
 
 use std::fmt;
 
+use crate::client_land_sync::LandNextAction;
 use crate::concealment_acl::{ConcealmentAclError, ConcealmentAclErrorKind};
 use crate::delivery_predicate::VerifiedFinalityCursor;
 use crate::error::{BackendErrorKind, DomainError, StorageFailure};
@@ -287,6 +288,11 @@ pub enum CliNextAction {
         /// Authorized status link copied from the status DTO.
         status_link: Vec<u8>,
     },
+    /// Re-prepare on the actual remote head using the already durable intent.
+    ReprepareOnActualHead {
+        /// Always true: no new client signature is created for this retry lane.
+        without_new_client_signature: bool,
+    },
     /// Retry the byte-exact durable intent after the bounded delay.
     RetryExactIntent {
         /// Bounded retry delay.
@@ -470,6 +476,86 @@ pub fn cli_result_for_landing_response(
                 CliNextAction::Stop,
             ))
         }
+    }
+}
+
+/// Projects a requirement-14.4 client land retry decision into one CLI result.
+///
+/// The classifier in task 4.13 decides the action; this projection only gives
+/// that action a stable public code, exit status and machine-readable next
+/// action. `RetryExactIntent` requires an explicit bounded retry delay from the
+/// caller so the CLI contract never fabricates timing evidence. Re-prepare on
+/// the moved head is refused unless the input explicitly preserves the rule
+/// that no new client signature is created.
+pub fn cli_result_for_land_next_action(
+    action: LandNextAction,
+    retry_after_ms: Option<BoundedRetryAfter>,
+) -> Result<CliResult, StatusMappingError> {
+    match action {
+        LandNextAction::Complete => Ok(CliResult::new(
+            true,
+            None,
+            None,
+            CLI_EXIT_SUCCESS,
+            CliNextAction::None,
+        )),
+        LandNextAction::ReprepareOnActualHead {
+            without_new_client_signature,
+        } => {
+            if !without_new_client_signature {
+                return Err(StatusMappingError::InvalidInput(
+                    "withoutNewClientSignature",
+                ));
+            }
+            Ok(CliResult::new(
+                false,
+                None,
+                Some("ERR_PRECONDITION_FAILED"),
+                CLI_EXIT_CONFLICT,
+                CliNextAction::ReprepareOnActualHead {
+                    without_new_client_signature,
+                },
+            ))
+        }
+        LandNextAction::StopPreconditionFailed => Ok(CliResult::new(
+            false,
+            None,
+            Some("ERR_PRECONDITION_FAILED"),
+            CLI_EXIT_CONFLICT,
+            CliNextAction::Stop,
+        )),
+        LandNextAction::StopTokenPayloadMismatch => Ok(CliResult::new(
+            false,
+            None,
+            Some("ERR_CLIENT_TOKEN_PAYLOAD_MISMATCH"),
+            CLI_EXIT_USAGE,
+            CliNextAction::Stop,
+        )),
+        LandNextAction::StopAuthorityLost => Ok(CliResult::new(
+            false,
+            None,
+            Some("ERR_CLIENT_AUTHORITY_LOST"),
+            CLI_EXIT_AUTH,
+            CliNextAction::Stop,
+        )),
+        LandNextAction::RetryExactIntent => {
+            let retry_after_ms =
+                retry_after_ms.ok_or(StatusMappingError::InvalidInput("retryAfterMs"))?;
+            Ok(CliResult::new(
+                false,
+                None,
+                Some("ERR_CLIENT_RETRY_EXACT_INTENT"),
+                CLI_EXIT_TRANSIENT,
+                CliNextAction::RetryExactIntent { retry_after_ms },
+            ))
+        }
+        LandNextAction::StopRetryExhausted => Ok(CliResult::new(
+            false,
+            None,
+            Some("ERR_CLIENT_RETRY_EXHAUSTED"),
+            CLI_EXIT_TRANSIENT,
+            CliNextAction::Stop,
+        )),
     }
 }
 
