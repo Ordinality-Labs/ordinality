@@ -76,6 +76,7 @@ mod tests {
     struct PausedExport {
         child: Option<Running>,
         release: PathBuf,
+        _probe: GitProbe,
     }
 
     impl PausedExport {
@@ -91,6 +92,7 @@ mod tests {
             let mut paused = Self {
                 child: Some(Running::start(command)),
                 release,
+                _probe: probe,
             };
             let start = Instant::now();
             while !ready.exists() {

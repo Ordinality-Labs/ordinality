@@ -34,8 +34,23 @@ use crate::cli_verify::fixture::{copy_dir, frames, verify_at, write_frames, Hist
 use crate::common::TestDir;
 use proptest::prelude::*;
 use proptest::sample::Index;
+use proptest::test_runner::RngSeed;
 
 const CASES: u32 = 100;
+const VERIFY_SHARD_SEEDS: [u64; 4] = [
+    0x2e7b_94c1_58a3_f06d,
+    0xd510_6f8e_b249_3c7a,
+    0x7a39_c1e5_04d8_6b2f,
+    0xb864_02a7_e91c_5d38,
+];
+
+fn verify_config(shard: usize, test_name: &'static str) -> ProptestConfig {
+    let mut config = ProptestConfig::with_cases(crate::common::cases(CASES).div_ceil(4));
+    config.rng_seed = RngSeed::Fixed(VERIFY_SHARD_SEEDS[shard]);
+    config.source_file = Some(file!());
+    config.test_name = Some(test_name);
+    config
+}
 
 /// Every object reachable from `roots` that isn't in `seen` yet, added to it.
 /// Panics if one is missing or doesn't hash to its ID. An independent walk:
@@ -439,12 +454,66 @@ fn run_case(case: &Case) {
     verify_at(&root).unwrap();
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(crate::common::cases(CASES)))]
+fn prop_operation_histories_verify_and_pinpoint_tampering_shard(
+    shard: usize,
+    test_name: &'static str,
+) {
+    let mut runner = prop::test_runner::TestRunner::new(verify_config(shard, test_name));
+    runner
+        .run(&case(), |c| {
+            run_case(&c);
+            Ok(())
+        })
+        .unwrap();
+}
 
-    // Feature: m2-local-daily-driver, Property 14: Operation histories verify and pinpoint tampering
-    #[test]
-    fn prop_operation_histories_verify_and_pinpoint_tampering(c in case()) {
-        run_case(&c);
-    }
+#[test]
+fn verify_config_carries_the_forked_test_name() {
+    let config = verify_config(0, "forked-test");
+    assert_eq!(config.test_name, Some("forked-test"));
+}
+
+// Feature: m2-local-daily-driver, Property 14: Operation histories verify and pinpoint tampering
+#[test]
+fn prop_operation_histories_verify_and_pinpoint_tampering_shard_0() {
+    prop_operation_histories_verify_and_pinpoint_tampering_shard(
+        0,
+        concat!(
+            module_path!(),
+            "::prop_operation_histories_verify_and_pinpoint_tampering_shard_0"
+        ),
+    );
+}
+
+#[test]
+fn prop_operation_histories_verify_and_pinpoint_tampering_shard_1() {
+    prop_operation_histories_verify_and_pinpoint_tampering_shard(
+        1,
+        concat!(
+            module_path!(),
+            "::prop_operation_histories_verify_and_pinpoint_tampering_shard_1"
+        ),
+    );
+}
+
+#[test]
+fn prop_operation_histories_verify_and_pinpoint_tampering_shard_2() {
+    prop_operation_histories_verify_and_pinpoint_tampering_shard(
+        2,
+        concat!(
+            module_path!(),
+            "::prop_operation_histories_verify_and_pinpoint_tampering_shard_2"
+        ),
+    );
+}
+
+#[test]
+fn prop_operation_histories_verify_and_pinpoint_tampering_shard_3() {
+    prop_operation_histories_verify_and_pinpoint_tampering_shard(
+        3,
+        concat!(
+            module_path!(),
+            "::prop_operation_histories_verify_and_pinpoint_tampering_shard_3"
+        ),
+    );
 }

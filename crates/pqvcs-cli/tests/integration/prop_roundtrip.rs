@@ -2,12 +2,12 @@
 //!
 //! Requirements 8.2, 8.3, 8.4, 8.6, 8.7, 9.1, 9.9.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::{self, Metadata};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use pqvcs_cli::keys::Signer;
 use pqvcs_cli::ops::{record, OpIndex};
@@ -26,6 +26,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
+use proptest::test_runner::RngSeed;
 
 use crate::common::TestDir;
 
@@ -347,11 +348,11 @@ fn clear_working_copy(root: &Path) {
     }
 }
 
-struct Fixture {
+struct Fixture<'a> {
     _dir: TestDir,
     repo: Repo,
     idx: OpIndex,
-    device: Signer,
+    device: &'a Signer,
     empty_tree: ObjectId,
 }
 
@@ -367,13 +368,13 @@ fn store_change(repo: &Repo, tree: &ObjectId, predecessor: Option<&ObjectId>) ->
     repo.store().put(&change.encode().unwrap()).unwrap()
 }
 
-fn record_init(f: &mut Fixture) {
+fn record_init(f: &mut Fixture<'_>) {
     let rev = store_change(&f.repo, &f.empty_tree.clone(), None);
     let view = View::new(rev.clone(), vec![]).unwrap();
     record(
         &f.repo,
         &mut f.idx,
-        &f.device,
+        f.device,
         op_type::INIT,
         &view,
         std::slice::from_ref(&rev),
@@ -382,12 +383,11 @@ fn record_init(f: &mut Fixture) {
     .unwrap();
 }
 
-fn fixture(name: &str) -> Fixture {
+fn fixture<'a>(name: &str, device: &'a Signer) -> Fixture<'a> {
     let dir = TestDir::new(name);
     let repo = Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap();
     let empty_tree = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
     let (idx, _) = OpIndex::open(&repo).unwrap();
-    let device = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
     let mut f = Fixture {
         _dir: dir,
         repo,
@@ -399,12 +399,12 @@ fn fixture(name: &str) -> Fixture {
     f
 }
 
-fn current_view(f: &Fixture) -> View {
+fn current_view(f: &Fixture<'_>) -> View {
     let id = f.idx.current_view().unwrap();
     View::decode(&f.repo.store().get(id).unwrap()).unwrap()
 }
 
-fn current_tree(f: &Fixture) -> ObjectId {
+fn current_tree(f: &Fixture<'_>) -> ObjectId {
     let view = current_view(f);
     Change::decode(&f.repo.store().get(&view.working_copy).unwrap())
         .unwrap()
@@ -414,14 +414,14 @@ fn current_tree(f: &Fixture) -> ObjectId {
 /// Records a restore-like fixture Operation whose Working_Copy_Change has the
 /// Tree `to`. The caller writes `.sor/checkout-pending` first when a Checkout
 /// will run, exactly as the restore command does.
-fn record_tree_operation(f: &mut Fixture, to: &ObjectId) {
+fn record_tree_operation(f: &mut Fixture<'_>, to: &ObjectId) {
     let predecessor = current_view(f).working_copy;
     let rev = store_change(&f.repo, to, Some(&predecessor));
     let view = View::new(rev.clone(), vec![]).unwrap();
     record(
         &f.repo,
         &mut f.idx,
-        &f.device,
+        f.device,
         op_type::RESTORE,
         &view,
         std::slice::from_ref(&rev),
@@ -430,10 +430,10 @@ fn record_tree_operation(f: &mut Fixture, to: &ObjectId) {
     .unwrap();
 }
 
-fn restore_and_checkout(f: &mut Fixture, from: &ObjectId, to: &ObjectId) -> CheckoutReport {
+fn restore_and_checkout(f: &mut Fixture<'_>, from: &ObjectId, to: &ObjectId) -> CheckoutReport {
     begin(&f.repo, from, to).unwrap();
     record_tree_operation(f, to);
-    let report = checkout(&f.repo, &mut f.idx, &f.device, from, to).unwrap();
+    let report = checkout(&f.repo, &mut f.idx, f.device, from, to).unwrap();
     assert!(!marker_path(&f.repo).exists());
     report
 }
@@ -673,45 +673,90 @@ fn apply_mutation(root: &Path, expected: &mut LogicalTree, spec: MutationSpec) -
     }
 }
 
-static LARGE_CASES: AtomicUsize = AtomicUsize::new(0);
-static EMPTY_FILE_CASES: AtomicUsize = AtomicUsize::new(0);
-static EXECUTABLE_CASES: AtomicUsize = AtomicUsize::new(0);
-static SYMLINK_CASES: AtomicUsize = AtomicUsize::new(0);
-static NESTED_CASES: AtomicUsize = AtomicUsize::new(0);
+#[derive(Default)]
+struct Coverage {
+    large: Cell<usize>,
+    empty_file: Cell<usize>,
+    executable: Cell<usize>,
+    symlink: Cell<usize>,
+    nested: Cell<usize>,
+}
 
-fn note_coverage(expected: &LogicalTree, large_count: usize) {
-    if large_count > 0 {
-        LARGE_CASES.fetch_add(1, Ordering::Relaxed);
+impl Coverage {
+    fn note(&self, expected: &LogicalTree, large_count: usize) {
+        if large_count > 0 {
+            self.large.set(self.large.get() + 1);
+        }
+        if expected.values().any(|(_, bytes)| bytes.is_empty()) {
+            self.empty_file.set(self.empty_file.get() + 1);
+        }
+        if expected
+            .values()
+            .any(|(kind, _)| *kind == EntryKind::Executable)
+        {
+            self.executable.set(self.executable.get() + 1);
+        }
+        if expected
+            .values()
+            .any(|(kind, _)| *kind == EntryKind::Symlink)
+        {
+            self.symlink.set(self.symlink.get() + 1);
+        }
+        if expected.keys().any(|p| p.contains(&b'/')) {
+            self.nested.set(self.nested.get() + 1);
+        }
     }
-    if expected.values().any(|(_, bytes)| bytes.is_empty()) {
-        EMPTY_FILE_CASES.fetch_add(1, Ordering::Relaxed);
-    }
-    if expected
-        .values()
-        .any(|(kind, _)| *kind == EntryKind::Executable)
-    {
-        EXECUTABLE_CASES.fetch_add(1, Ordering::Relaxed);
-    }
-    if expected
-        .values()
-        .any(|(kind, _)| *kind == EntryKind::Symlink)
-    {
-        SYMLINK_CASES.fetch_add(1, Ordering::Relaxed);
-    }
-    if expected.keys().any(|p| p.contains(&b'/')) {
-        NESTED_CASES.fetch_add(1, Ordering::Relaxed);
+
+    fn assert_shard_thresholds(&self, shard: usize) {
+        assert!(
+            self.large.get() >= 5,
+            "shard {shard}: too few cases with a manifest file ({})",
+            self.large.get()
+        );
+        assert!(
+            self.empty_file.get() >= 3,
+            "shard {shard}: too few cases with an empty file ({})",
+            self.empty_file.get()
+        );
+        assert!(
+            self.nested.get() >= 5,
+            "shard {shard}: too few cases with nested directories ({})",
+            self.nested.get()
+        );
+        #[cfg(unix)]
+        {
+            assert!(
+                self.executable.get() >= 3,
+                "shard {shard}: too few cases with an executable file ({})",
+                self.executable.get()
+            );
+            assert!(
+                self.symlink.get() >= 3,
+                "shard {shard}: too few cases with a symlink ({})",
+                self.symlink.get()
+            );
+        }
     }
 }
 
 /// The full case count; the coverage checks below assume it.
 const ROUNDTRIP_CASES: u32 = 100;
+const ROUNDTRIP_SHARD_SEEDS: [u64; 4] = [
+    0x61c8_8647_e5b3_a209,
+    0x9f4d_20a8_7c15_e36b,
+    0x37a2_c951_0e84_d6bf,
+    0xc4e9_1730_8b26_5fa4,
+];
 
-fn roundtrip_config() -> ProptestConfig {
-    ProptestConfig::with_cases(crate::common::cases(ROUNDTRIP_CASES))
+fn roundtrip_config(shard: usize) -> ProptestConfig {
+    let mut config = ProptestConfig::with_cases(crate::common::cases(ROUNDTRIP_CASES).div_ceil(4));
+    config.rng_seed = RngSeed::Fixed(ROUNDTRIP_SHARD_SEEDS[shard]);
+    config.source_file = Some(file!());
+    config
 }
 
-fn run_roundtrip_case(case: RoundtripCase) {
-    let mut f = fixture(&format!("roundtrip-{:x}", case.seed));
+fn run_roundtrip_case(case: RoundtripCase, device: &Signer, coverage: &Coverage) {
+    let mut f = fixture(&format!("roundtrip-{:x}", case.seed), device);
     let root = f.repo.root().to_path_buf();
     let mut expected = write_working_copy(&root, &case);
     let empty_dirs: Vec<Vec<u8>> = case
@@ -731,7 +776,7 @@ fn run_roundtrip_case(case: RoundtripCase) {
         })
         .map(|file| file.path.as_bytes().to_vec())
         .collect();
-    let first = snapshot_with(&f.repo, &mut f.idx, &f.device, &include).unwrap();
+    let first = snapshot_with(&f.repo, &mut f.idx, f.device, &include).unwrap();
     assert!(
         first.op.is_some(),
         "the initial snapshot records an Operation"
@@ -745,7 +790,7 @@ fn run_roundtrip_case(case: RoundtripCase) {
 
     // Input regular files have an old mtime, so this second scan uses the
     // WC_State fast path and must still find no change (Requirement 8.7).
-    let cached = snapshot_with(&f.repo, &mut f.idx, &f.device, &[]).unwrap();
+    let cached = snapshot_with(&f.repo, &mut f.idx, f.device, &[]).unwrap();
     assert_eq!(cached.op, None, "cached repeat scan recorded an Operation");
     assert!(
         cached.warnings.is_empty(),
@@ -757,7 +802,7 @@ fn run_roundtrip_case(case: RoundtripCase) {
     let initial_observed = flatten_tree(f.repo.store(), &target_tree);
     assert_tree_matches(&initial_observed, &expected, &empty_dirs);
     let large_count = assert_large_files_read_back(f.repo.store(), &initial_observed);
-    note_coverage(&expected, large_count);
+    coverage.note(&expected, large_count);
 
     // Make the working copy and WC_State fresh, while keeping the immutable
     // objects. The Operation history is put back at the empty Tree first so
@@ -791,7 +836,7 @@ fn run_roundtrip_case(case: RoundtripCase) {
 
     // Taking a Snapshot of the checked-out Tree records no Operation.
     let ops_before = f.idx.ops().len();
-    let second = snapshot_with(&f.repo, &mut f.idx, &f.device, &[]).unwrap();
+    let second = snapshot_with(&f.repo, &mut f.idx, f.device, &[]).unwrap();
     assert_eq!(second.op, None, "round-trip snapshot recorded an Operation");
     assert_eq!(f.idx.ops().len(), ops_before);
     assert!(
@@ -812,7 +857,7 @@ fn run_roundtrip_case(case: RoundtripCase) {
     let before_logical = logical(&initial_observed);
     let mutation_path = apply_mutation(&root, &mut expected, case.mutation);
     let ops_before = f.idx.ops().len();
-    let changed = snapshot_with(&f.repo, &mut f.idx, &f.device, &[]).unwrap();
+    let changed = snapshot_with(&f.repo, &mut f.idx, f.device, &[]).unwrap();
     assert!(changed.op.is_some(), "one-file change recorded no Snapshot");
     assert!(
         changed.warnings.is_empty(),
@@ -848,7 +893,7 @@ fn run_roundtrip_case(case: RoundtripCase) {
         BTreeSet::from([mutation_path]),
         "checkout changed more than the differing path"
     );
-    let final_scan = snapshot_with(&f.repo, &mut f.idx, &f.device, &[]).unwrap();
+    let final_scan = snapshot_with(&f.repo, &mut f.idx, f.device, &[]).unwrap();
     assert_eq!(final_scan.op, None);
     assert_eq!(current_tree(&f), target_tree);
 }
@@ -877,13 +922,13 @@ fn generated_paths_reject_windows_device_names() {
     }
 }
 
-// Feature: m2-local-daily-driver, Property 10: Snapshot and checkout round trip
-#[test]
-fn snapshot_and_checkout_round_trip() {
-    let mut runner = prop::test_runner::TestRunner::new(roundtrip_config());
+fn snapshot_and_checkout_round_trip_shard(shard: usize) {
+    let device = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
+    let coverage = Coverage::default();
+    let mut runner = prop::test_runner::TestRunner::new(roundtrip_config(shard));
     runner
         .run(&roundtrip_case(), |case| {
-            run_roundtrip_case(case);
+            run_roundtrip_case(case, &device, &coverage);
             Ok(())
         })
         .unwrap();
@@ -892,30 +937,28 @@ fn snapshot_and_checkout_round_trip() {
     // passing because they vanished from the distribution. The thresholds
     // assume the full count, so a quick run (PROPTEST_CASES below it) skips
     // them; CI and checkpoint runs use the full count.
-    if crate::common::cases(ROUNDTRIP_CASES) < ROUNDTRIP_CASES {
-        return;
+    if crate::common::cases(ROUNDTRIP_CASES) == ROUNDTRIP_CASES {
+        coverage.assert_shard_thresholds(shard);
     }
-    assert!(
-        LARGE_CASES.load(Ordering::Relaxed) >= 20,
-        "too few cases with a manifest file"
-    );
-    assert!(
-        EMPTY_FILE_CASES.load(Ordering::Relaxed) >= 10,
-        "too few cases with an empty file"
-    );
-    assert!(
-        NESTED_CASES.load(Ordering::Relaxed) >= 20,
-        "too few cases with nested directories"
-    );
-    #[cfg(unix)]
-    {
-        assert!(
-            EXECUTABLE_CASES.load(Ordering::Relaxed) >= 10,
-            "too few cases with an executable file"
-        );
-        assert!(
-            SYMLINK_CASES.load(Ordering::Relaxed) >= 10,
-            "too few cases with a symlink"
-        );
-    }
+}
+
+// Feature: m2-local-daily-driver, Property 10: Snapshot and checkout round trip
+#[test]
+fn snapshot_and_checkout_round_trip_shard_0() {
+    snapshot_and_checkout_round_trip_shard(0);
+}
+
+#[test]
+fn snapshot_and_checkout_round_trip_shard_1() {
+    snapshot_and_checkout_round_trip_shard(1);
+}
+
+#[test]
+fn snapshot_and_checkout_round_trip_shard_2() {
+    snapshot_and_checkout_round_trip_shard(2);
+}
+
+#[test]
+fn snapshot_and_checkout_round_trip_shard_3() {
+    snapshot_and_checkout_round_trip_shard(3);
 }

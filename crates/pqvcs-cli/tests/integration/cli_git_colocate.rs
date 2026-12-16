@@ -9,7 +9,7 @@ use pqvcs_cli::ops::OpIndex;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::record::{op_type, LocalOperationRecord};
 
-use crate::common::Sor;
+use crate::common::{Sor, TestDir};
 use crate::git_common::{git, isolate_git};
 
 pub(super) fn sor_command(sor: &Sor, args: &[&str]) -> Command {
@@ -55,6 +55,7 @@ pub(super) struct GitProbe {
     exe: PathBuf,
     real_git: PathBuf,
     trace: PathBuf,
+    _exe_dir: TestDir,
 }
 
 impl GitProbe {
@@ -68,7 +69,8 @@ impl GitProbe {
             .find(|path| path.is_file())
             .expect("Git on PATH");
         let real_git = std::path::absolute(real_git).unwrap();
-        let bin = sor.dir().join("probe bin");
+        let exe_dir = TestDir::new_executable("git-probe");
+        let bin = exe_dir.path().join("probe bin");
         fs::create_dir(&bin).unwrap();
         #[cfg(windows)]
         let exe = bin.join("git.bat");
@@ -89,6 +91,7 @@ impl GitProbe {
             exe,
             real_git,
             trace,
+            _exe_dir: exe_dir,
         }
     }
 
@@ -283,6 +286,17 @@ mod tests {
         let (index, _) = OpIndex::open_read_only(&repo).unwrap();
         assert_eq!(git_sync_ids(&index).len(), 1, "expected the first sync");
         assert_eq!(index.ops().last().unwrap().op_type, op_type::GIT_EXPORT);
+    }
+
+    #[test]
+    fn git_probe_executable_uses_disk_temp_storage() {
+        let sor = Sor::new("colocate-probe-storage");
+        let probe = GitProbe::new(&sor);
+        assert!(
+            probe.exe.starts_with(std::env::temp_dir()),
+            "probe executable left system temp storage: {:?}",
+            probe.exe
+        );
     }
 
     #[test]
@@ -642,7 +656,7 @@ mod tests {
 
     #[test]
     fn bridge_does_not_run_hooks_or_rewrite_hooks_and_config() {
-        let sor = Sor::new("colocate-hooks");
+        let sor = Sor::new_executable("colocate-hooks");
         init_git(&sor, "false");
         let dot_git = sor.work().join(".git");
         let hooks = dot_git.join("hooks");
@@ -688,7 +702,7 @@ mod tests {
     fn first_status_export_ignores_hooks_in_legacy_directory() {
         use std::os::unix::fs::PermissionsExt;
 
-        let sor = Sor::new("colocate-legacy-hooks");
+        let sor = Sor::new_executable("colocate-legacy-hooks");
         let root = sor.work();
         init_git(&sor, "false");
         git_ok(&sor, &["symbolic-ref", "HEAD", "refs/heads/main"]);
