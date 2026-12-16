@@ -88,6 +88,7 @@ pub mod hold_subject;
 pub mod http_export;
 pub mod http_request;
 pub mod id;
+pub mod idempotent_status;
 pub mod identity_replay;
 pub mod identity_v2;
 pub mod intake_fence;
@@ -295,6 +296,12 @@ pub use id::{
     AuthorityDomainId, Digest48, GenesisPin, LogId, OperationId, RepoLogId, SignRequestId,
     AUTHORITY_DOMAIN_ID_LEN, DIGEST48_LEN, GENESIS_PIN_LEN, LOG_ID_LEN, REPO_LOG_ID_LEN,
     SIGN_REQUEST_ID_LEN,
+};
+pub use idempotent_status::{
+    IdempotentStatusError, IdempotentStatusIndex, IdempotentStatusLimits, IdempotentStatusOutcome,
+    InstalledGroupPin, InstalledGroupPinVerifier, StoredStatusOutcome,
+    DEFAULT_IDEMPOTENT_STATUS_MAX_RESPONSE_BYTES,
+    IDEMPOTENT_STATUS_TOKEN_PAYLOAD_MISMATCH_HTTP_STATUS,
 };
 pub use intake_fence::{
     signing_role, verify_causal_disposition, verify_floor_read_response, verify_inclusion,

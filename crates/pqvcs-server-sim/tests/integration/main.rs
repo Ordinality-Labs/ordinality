@@ -11,6 +11,7 @@ mod at07_default_root_signer_recovery;
 mod at07_root_operation_recovery;
 mod at07_strict_readiness;
 mod at07_witness_quorum;
+mod at08_atc08_idempotent_status;
 mod at08_prepare_conditional_cas;
 mod at08_preseal_issuance;
 mod at08_request_index;
