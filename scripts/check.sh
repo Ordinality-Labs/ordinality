@@ -30,27 +30,8 @@ if [[ $# -gt 0 && -n "$1" ]]; then
     feature_args=(--features "pqvcs-kernel/$1")
 fi
 
-# Use mold when installed on x86-64 Linux without breaking hosts that lack it.
-# Probe a link through the effective linker driver first: older compilers (for
-# example unpatched GCC 11) reject -fuse-ld=mold, so keep the default linker
-# when the probe fails.
-mold_link_works() {
-    local driver="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER:-cc}" dir rc=0
-    dir="$(mktemp -d)" || return 1
-    printf 'int main(void) { return 0; }\n' >"$dir/probe.c"
-    "$driver" -fuse-ld=mold "$dir/probe.c" -o "$dir/probe" >/dev/null 2>&1 || rc=$?
-    rm -rf "$dir"
-    return "$rc"
-}
-if [[ "$(uname -s)" == Linux && "$(uname -m)" == x86_64 && -z "${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:-}" ]] \
-    && command -v mold >/dev/null 2>&1 && mold_link_works; then
-    export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=mold"
-fi
-
-# sccache bypasses caching when Cargo enables incremental compilation.
-if [[ -z "${CARGO_INCREMENTAL:-}" && "${RUSTC_WRAPPER:-}" == *sccache* ]]; then
-    export CARGO_INCREMENTAL=0
-fi
+# shellcheck source=scripts/cargo-env.sh
+. "./scripts/cargo-env.sh"
 
 if [[ -n "${CI:-}" ]]; then
     nextest+=(--profile ci)

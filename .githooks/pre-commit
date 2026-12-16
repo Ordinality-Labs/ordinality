@@ -1,7 +1,9 @@
 #!/usr/bin/env sh
-# Pre-commit hook: runs fast local formatting, build-firewall, lint, and
-# dependency-policy guardrails before allowing a commit. Exits non-zero on the
-# first failure.
+# Pre-commit hook: classifies staged paths with scripts/ci-scope.sh, loads the
+# shared Cargo environment from scripts/cargo-env.sh, and runs formatting,
+# build-firewall, lint, and dependency-policy guardrails as needed. Fails open
+# on any classification error, initial commit, or detached HEAD. Exits non-zero
+# on the first failure.
 set -eu
 
 repo_root="$(git rev-parse --show-toplevel)"
@@ -17,15 +19,59 @@ step() {
     fi
 }
 
-step "cargo fmt --check" cargo fmt --all -- --check
-step "locked dependency qualification and build firewall" cargo run -q --locked -p pqvcs-build-firewall -- .
-step "cargo clippy" cargo clippy --locked --workspace --all-targets -- -D warnings
+# Fail open by default so initial commits, detached HEAD, or classification
+# errors never silently skip a required guardrail.
+rust=true
+deps=true
 
-if ! command -v cargo-deny >/dev/null 2>&1; then
-    printf 'FAILED [pre-commit]: cargo-deny is required for dependency policy checks but was not found on PATH.\n' >&2
-    printf 'Install the pinned version with:\n' >&2
-    printf '  cargo install --locked cargo-deny --version 0.22.3\n' >&2
-    exit 1
+if git rev-parse --verify HEAD >/dev/null 2>&1 \
+    && git symbolic-ref -q HEAD >/dev/null 2>&1; then
+    if staged_files="$(git diff --cached --name-only --no-renames --diff-filter=ACMRD 2>/dev/null)" \
+        && [ -n "$staged_files" ]; then
+        if scope_out="$(printf '%s\n' "$staged_files" | bash "$repo_root/scripts/ci-scope.sh" --classify-stdin 2>/dev/null | tr -d '\r')"; then
+            parsed_rust=""
+            parsed_deps=""
+            for line in $scope_out; do
+                case "$line" in
+                    rust=true|rust=false) parsed_rust="${line#rust=}" ;;
+                    deps=true|deps=false) parsed_deps="${line#deps=}" ;;
+                esac
+            done
+            if [ -n "$parsed_rust" ] && [ -n "$parsed_deps" ]; then
+                rust="$parsed_rust"
+                deps="$parsed_deps"
+            fi
+        fi
+    fi
 fi
 
-step "cargo deny check" cargo deny --locked --all-features check
+if [ "$rust" = "false" ] && [ "$deps" = "false" ]; then
+    printf '==> [pre-commit] no Rust or dependency files changed; skipping Cargo checks\n'
+    exit 0
+fi
+
+# shellcheck source=scripts/cargo-env.sh
+. "$repo_root/scripts/cargo-env.sh"
+
+if [ "$rust" = "true" ]; then
+    step "cargo fmt --check" cargo fmt --all -- --check
+fi
+
+if [ "$deps" = "true" ]; then
+    step "locked dependency qualification and build firewall" cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .
+fi
+
+if [ "$rust" = "true" ]; then
+    step "cargo clippy" cargo clippy --locked --workspace --all-targets -- -D warnings
+fi
+
+if [ "$deps" = "true" ]; then
+    if ! command -v cargo-deny >/dev/null 2>&1; then
+        printf 'FAILED [pre-commit]: cargo-deny is required for dependency policy checks but was not found on PATH.\n' >&2
+        printf 'Install the pinned version with:\n' >&2
+        printf '  cargo install --locked cargo-deny --version 0.22.3\n' >&2
+        exit 1
+    fi
+
+    step "cargo deny check" cargo deny --locked --all-features check
+fi

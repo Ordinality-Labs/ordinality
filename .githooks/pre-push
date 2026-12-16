@@ -1,10 +1,117 @@
 #!/usr/bin/env sh
-# Pre-push hook: runs the full workspace validation suite matching CI
-# (scripts/check.sh on POSIX hosts, pwsh scripts/check.ps1 on Windows hosts).
+# Pre-push hook: classifies pushed ref ranges with scripts/ci-scope.sh and runs
+# the full workspace validation suite matching CI (scripts/check.sh on POSIX
+# hosts, pwsh scripts/check.ps1 on Windows hosts) unless every non-delete ref
+# update has a resolvable diff affecting only non-Rust paths. Fails open on
+# detached HEAD, ref-resolution errors, empty ranges, or branch creations with
+# no resolvable upstream base.
 set -eu
 
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
+
+remote_name="${1:-}"
+
+is_zero_oid() {
+    case "$1" in
+        ""|*[!0]*) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
+classify_diff_non_rust() {
+    diff_output="$1"
+    if [ -z "$diff_output" ]; then
+        return 1
+    fi
+    scope_out="$(printf '%s\n' "$diff_output" | bash "$repo_root/scripts/ci-scope.sh" --classify-stdin 2>/dev/null | tr -d '\r')" || return 1
+    parsed_rust=""
+    for line in $scope_out; do
+        case "$line" in
+            rust=true|rust=false) parsed_rust="${line#rust=}" ;;
+        esac
+    done
+    [ "$parsed_rust" = "false" ]
+}
+
+resolve_upstream_base() {
+    target_sha="$1"
+    if [ -z "$remote_name" ]; then
+        return 1
+    fi
+    for candidate in \
+        "refs/remotes/${remote_name}/HEAD" \
+        "refs/remotes/${remote_name}/main" \
+        "refs/remotes/${remote_name}/master"; do
+        if git rev-parse --verify -q "$candidate" >/dev/null 2>&1; then
+            base_sha="$(git merge-base "$candidate" "$target_sha" 2>/dev/null || true)"
+            if [ -n "$base_sha" ]; then
+                printf '%s\n' "$base_sha"
+                return 0
+            fi
+        fi
+    done
+    return 1
+}
+
+saw_line=false
+needs_rust=false
+
+if ! git symbolic-ref -q HEAD >/dev/null 2>&1; then
+    needs_rust=true
+else
+    while read -r local_ref local_sha remote_ref remote_sha || [ -n "${local_ref:-}" ]; do
+        if [ -z "${local_ref:-}" ] && [ -z "${local_sha:-}" ]; then
+            continue
+        fi
+        saw_line=true
+
+        remote_sha="$(printf '%s' "${remote_sha:-}" | tr -d '\r')"
+        if [ -z "${local_sha:-}" ] || [ -z "${remote_ref:-}" ] || [ -z "$remote_sha" ]; then
+            needs_rust=true
+            break
+        fi
+
+        # Ref deletion: no new commits are being pushed for this ref.
+        if is_zero_oid "$local_sha"; then
+            continue
+        fi
+
+        if ! git cat-file -e "${local_sha}^{commit}" 2>/dev/null; then
+            needs_rust=true
+            break
+        fi
+
+        if is_zero_oid "$remote_sha"; then
+            base_sha="$(resolve_upstream_base "$local_sha" || true)"
+            if [ -z "$base_sha" ]; then
+                needs_rust=true
+                break
+            fi
+            changed="$(git diff --name-only --no-renames "$base_sha..$local_sha" 2>/dev/null || true)"
+        else
+            if ! git cat-file -e "${remote_sha}^{commit}" 2>/dev/null; then
+                needs_rust=true
+                break
+            fi
+            changed="$(git diff --name-only --no-renames "$remote_sha...$local_sha" 2>/dev/null || true)"
+        fi
+
+        if ! classify_diff_non_rust "$changed"; then
+            needs_rust=true
+            break
+        fi
+    done
+
+    if [ "$saw_line" = "false" ]; then
+        needs_rust=true
+    fi
+fi
+
+if [ "$needs_rust" = "false" ]; then
+    printf '==> [pre-push] no Rust files changed; skipping full check suite\n'
+    exit 0
+fi
 
 case "$(uname -s 2>/dev/null || printf '%s' "${OS:-}")" in
     MINGW*|MSYS*|CYGWIN*|Windows_NT)
