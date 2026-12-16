@@ -26,10 +26,6 @@ jobs:
     timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: 0
-      CARGO_CACHE_PATHS: |
-        ~/.cargo/registry/index/
-        ~/.cargo/registry/cache/
-        ~/.cargo/git/db/
     steps:
       - name: Draft PR fast-exit
         id: gate
@@ -70,36 +66,17 @@ jobs:
       - name: Install pinned Rust toolchain
         if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true'
         run: rustup toolchain install
-      - name: Install sccache
-        if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true' && runner.environment == 'github-hosted'
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-        continue-on-error: true
-        with:
-          version: v0.21.0
       - name: Configure sccache
         id: sccache
-        if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true'
-        env:
-          RUNNER_ENVIRONMENT: ${{ runner.environment }}
-        run: |
-          if [[ "$RUNNER_ENVIRONMENT" == "github-hosted" ]]; then
-            echo "SCCACHE_GHA_ENABLED=on" >> "$GITHUB_ENV"
-            export SCCACHE_GHA_ENABLED=on
-          fi
-          scripts/sccache-probe.sh
-      - name: Restore hosted Cargo cache
-        id: cargo-cache
+        if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true' && runner.environment != 'github-hosted'
+        run: scripts/sccache-probe.sh
+      - name: Cache Rust dependencies and target artifacts
         if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true' && runner.environment == 'github-hosted'
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        timeout-minutes: 3
-        continue-on-error: true
-        env:
-          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          path: ${{ env.CARGO_CACHE_PATHS }}
-          key: ${{ runner.os }}-${{ runner.arch }}-cargo-registry-v1-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-cargo-registry-v1-
+          # Swatinem/rust-cache appends Cargo.lock and rustc hashes to the primary key while falling back on this prefix.
+          shared-key: check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Check preinstalled Cargo tools
         id: preinstalled
         if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true'
@@ -124,19 +101,8 @@ jobs:
       - name: Run scripts/check.sh
         if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true'
         run: scripts/check.sh
-      - name: Save hosted Cargo cache from main
-        if: >-
-          steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true' &&
-          runner.environment == 'github-hosted' && github.event_name == 'push' &&
-          github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        timeout-minutes: 3
-        continue-on-error: true
-        with:
-          path: ${{ env.CARGO_CACHE_PATHS }}
-          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
       - name: sccache stats
-        if: always() && steps.sccache.outputs.enabled == 'true'
+        if: always() && runner.environment != 'github-hosted' && steps.sccache.outputs.enabled == 'true'
         continue-on-error: true
         run: sccache --show-stats
 
@@ -149,10 +115,7 @@ jobs:
       rust: ${{ steps.scope.outputs.rust }}
     env:
       CARGO_INCREMENTAL: 0
-      CARGO_CACHE_PATHS: |
-        ~/.cargo/registry/index/
-        ~/.cargo/registry/cache/
-        ~/.cargo/git/db/
+      RUSTC_WRAPPER: ""
     steps:
       - name: Draft PR fast-exit
         id: gate
@@ -237,33 +200,13 @@ jobs:
           } else {
             Write-Host "lld-link and rust-lld are unavailable; using the default MSVC linker"
           }
-      - name: Install sccache
-        if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true'
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-        continue-on-error: true
-        with:
-          version: v0.21.0
-      - name: Configure sccache
-        id: sccache
-        if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true'
-        shell: bash
-        run: |
-          echo "SCCACHE_GHA_ENABLED=on" >> "$GITHUB_ENV"
-          export SCCACHE_GHA_ENABLED=on
-          scripts/sccache-probe.sh
-      - name: Restore hosted Cargo cache
-        id: cargo-cache
+      - name: Cache Rust dependencies and target artifacts
         if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true' && runner.environment == 'github-hosted'
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        timeout-minutes: 3
-        continue-on-error: true
-        env:
-          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          path: ${{ env.CARGO_CACHE_PATHS }}
-          key: ${{ runner.os }}-${{ runner.arch }}-cargo-registry-v1-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-cargo-registry-v1-
+          # Swatinem/rust-cache appends Cargo.lock and rustc hashes to the primary key while falling back on this prefix.
+          shared-key: check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Check preinstalled Cargo tools
         id: preinstalled
         if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true'
@@ -290,22 +233,6 @@ jobs:
           path: ${{ runner.temp }}/windows-nextest-archive.tar.zst
           retention-days: 1
           if-no-files-found: error
-      - name: Save hosted Cargo cache from main
-        if: >-
-          steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true' &&
-          runner.environment == 'github-hosted' && github.event_name == 'push' &&
-          github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        timeout-minutes: 3
-        continue-on-error: true
-        with:
-          path: ${{ env.CARGO_CACHE_PATHS }}
-          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
-      - name: sccache stats
-        if: always() && steps.sccache.outputs.enabled == 'true'
-        continue-on-error: true
-        shell: bash
-        run: sccache --show-stats
 
   windows_shard:
     name: check (windows shard ${{ matrix.shard }})
@@ -319,10 +246,7 @@ jobs:
         shard: [1, 2, 3, 4]
     env:
       CARGO_INCREMENTAL: 0
-      CARGO_CACHE_PATHS: |
-        ~/.cargo/registry/index/
-        ~/.cargo/registry/cache/
-        ~/.cargo/git/db/
+      RUSTC_WRAPPER: ""
     steps:
       - name: Disable Defender real-time scanning
         shell: pwsh
@@ -379,31 +303,13 @@ jobs:
           } else {
             Write-Host "lld-link and rust-lld are unavailable; using the default MSVC linker"
           }
-      - name: Install sccache
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-        continue-on-error: true
-        with:
-          version: v0.21.0
-      - name: Configure sccache
-        id: sccache
-        shell: bash
-        run: |
-          echo "SCCACHE_GHA_ENABLED=on" >> "$GITHUB_ENV"
-          export SCCACHE_GHA_ENABLED=on
-          scripts/sccache-probe.sh
-      - name: Restore hosted Cargo cache
-        id: cargo-cache
+      - name: Cache Rust dependencies and target artifacts
         if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        timeout-minutes: 3
-        continue-on-error: true
-        env:
-          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          path: ${{ env.CARGO_CACHE_PATHS }}
-          key: ${{ runner.os }}-${{ runner.arch }}-cargo-registry-v1-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-cargo-registry-v1-
+          # Restore the shared Windows cache populated by windows_build on main without writing from shards.
+          shared-key: check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          save-if: false
       - name: Check preinstalled cargo-nextest
         id: preinstalled
         shell: bash
@@ -424,11 +330,6 @@ jobs:
       - name: Run scripts/check.ps1
         shell: pwsh
         run: ./scripts/check.ps1 -CiShard ${{ matrix.shard }} -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst"
-      - name: sccache stats
-        if: always() && steps.sccache.outputs.enabled == 'true'
-        continue-on-error: true
-        shell: bash
-        run: sccache --show-stats
 
   windows:
     name: check (windows)
