@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ordinality.local/artifacts/verifier-admission-checkpoint/verifier-admission-packet.schema.json",
+  "title": "M4 verifier and admission checkpoint evidence packet",
+  "type": "object",
+  "required": ["schema_version", "inventory_schema_version", "freeze", "cases"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"const": "m4-verifier-admission-packet/v1"},
+    "inventory_schema_version": {"const": "m4-verifier-admission-inventory/v1"},
+    "freeze": {
+      "type": "object",
+      "required": ["commit", "tree"],
+      "additionalProperties": false,
+      "properties": {
+        "commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+        "tree": {"type": "string", "pattern": "^[0-9a-f]{40}$"}
+      }
+    },
+    "cases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["case_id", "positive", "mutants"],
+        "additionalProperties": false,
+        "properties": {
+          "case_id": {"type": "string", "pattern": "^[a-z0-9-]+$"},
+          "positive": {"$ref": "#/$defs/positive"},
+          "mutants": {
+            "type": "array",
+            "items": {"$ref": "#/$defs/mutant"}
+          },
+          "cross_platform_comparison": {"$ref": "#/$defs/crossPlatform"}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "selector": {"type": "string", "minLength": 1, "maxLength": 512, "pattern": "^[!-~]+$"},
+    "errorToken": {"type": "string", "minLength": 1, "maxLength": 512, "pattern": "^[ -~]+$"},
+    "positive": {
+      "type": "object",
+      "required": ["selector", "platform", "comparison", "assertions", "artifact_sha256"],
+      "additionalProperties": false,
+      "properties": {
+        "selector": {"$ref": "#/$defs/selector"},
+        "platform": {"enum": ["linux", "windows"]},
+        "comparison": {"const": "exact-pass"},
+        "assertions": {"type": "integer", "minimum": 0},
+        "artifact_sha256": {"$ref": "#/$defs/sha256"}
+      }
+    },
+    "mutant": {
+      "type": "object",
+      "required": ["mutant_id", "selector", "platform", "detected", "expected_error", "actual_error", "expected_position", "actual_position", "durable_state_before_sha256", "durable_state_after_sha256", "artifact_sha256"],
+      "additionalProperties": false,
+      "properties": {
+        "mutant_id": {"type": "string", "pattern": "^[a-z0-9-]+$"},
+        "selector": {"$ref": "#/$defs/selector"},
+        "platform": {"enum": ["linux", "windows"]},
+        "detected": {"type": "boolean"},
+        "expected_error": {"$ref": "#/$defs/errorToken"},
+        "actual_error": {"$ref": "#/$defs/errorToken"},
+        "expected_position": {"type": "integer", "minimum": 0},
+        "actual_position": {"type": "integer", "minimum": 0},
+        "durable_state_before_sha256": {"$ref": "#/$defs/sha256"},
+        "durable_state_after_sha256": {"$ref": "#/$defs/sha256"},
+        "artifact_sha256": {"$ref": "#/$defs/sha256"}
+      }
+    },
+    "crossPlatform": {
+      "type": "object",
+      "required": ["linux_artifact_sha256", "windows_artifact_sha256", "linux_output_sha256", "windows_output_sha256", "comparison"],
+      "additionalProperties": false,
+      "properties": {
+        "linux_artifact_sha256": {"$ref": "#/$defs/sha256"},
+        "windows_artifact_sha256": {"$ref": "#/$defs/sha256"},
+        "linux_output_sha256": {"$ref": "#/$defs/sha256"},
+        "windows_output_sha256": {"$ref": "#/$defs/sha256"},
+        "comparison": {"const": "exact-pass"}
+      }
+    }
+  }
+}
