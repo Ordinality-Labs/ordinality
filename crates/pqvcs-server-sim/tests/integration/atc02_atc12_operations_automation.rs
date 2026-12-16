@@ -451,7 +451,7 @@ fn atc02_preflight_predicate_mutant_fails_exactly_before_probe_or_writes() {
     assert_eq!(mutation_delta(scratch_base, scratch.counts()), 0);
 }
 
-const EXPORT_SOURCE: &[u8] = b"operations-export-source/v1";
+pub(crate) const EXPORT_SOURCE: &[u8] = b"operations-export-source/v1";
 
 fn u64be(value: u64) -> Vec<u8> {
     value.to_be_bytes().to_vec()
@@ -541,14 +541,14 @@ fn read_export_index(bytes: &[u8]) -> pqvcs_server_core::offline_bundle::Offline
     .expect("offline export independently rereads")
 }
 
-fn export_digests() -> ([u8; 48], [u8; 48], u64) {
+pub(crate) fn export_digests() -> ([u8; 48], [u8; 48], u64) {
     let bytes = export_bytes();
     let index = read_export_index(&bytes);
     (index.manifest_hash, index.bundle_digest, index.byte_len)
 }
 
 #[derive(Debug)]
-struct FileExportOperation {
+pub(crate) struct FileExportOperation {
     source: StoragePath,
     destination: StoragePath,
     forbidden_probe: StoragePath,
@@ -557,7 +557,7 @@ struct FileExportOperation {
 }
 
 impl FileExportOperation {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             source: StoragePath::parse(b"export/input.bin").expect("source"),
             destination: StoragePath::parse(b"export/output.bin").expect("destination"),
@@ -657,7 +657,7 @@ impl ExportOperation for FileExportOperation {
     }
 }
 
-fn export_floor() -> CertainFloor {
+pub(crate) fn export_floor() -> CertainFloor {
     CertainFloor {
         floor_fence: 9,
         pinned_hwm: pqvcs_server_core::group_boundary::Tuple {
