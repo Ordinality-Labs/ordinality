@@ -1,0 +1,343 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ordinality.local/artifacts/m5-handoff/m5-handoff-packet.schema.json",
+  "title": "M5 handoff packet v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "freeze",
+    "evidence_manifest_sha256",
+    "df07_pairs",
+    "experiment1_rows",
+    "hot_main",
+    "reviews"
+  ],
+  "properties": {
+    "schema_version": {"const": "m5-handoff-packet/v1"},
+    "freeze": {"$ref": "#/$defs/freeze"},
+    "evidence_manifest_sha256": {"$ref": "#/$defs/sha256"},
+    "df07_pairs": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {"$ref": "#/$defs/timing_pair"}
+    },
+    "experiment1_rows": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {"$ref": "#/$defs/experiment1_row"}
+    },
+    "hot_main": {"$ref": "#/$defs/hot_main"},
+    "reviews": {"$ref": "#/$defs/reviews"}
+  },
+  "$defs": {
+    "sha1": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "freeze": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["commit", "tree"],
+      "properties": {
+        "commit": {"$ref": "#/$defs/sha1"},
+        "tree": {"$ref": "#/$defs/sha1"}
+      }
+    },
+    "pins": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "host_fingerprint_sha256",
+        "environment_sha256",
+        "input_sha256",
+        "executable_sha256",
+        "dependency_sha256",
+        "command_trace_sha256",
+        "output_artifact_sha256"
+      ],
+      "properties": {
+        "host_fingerprint_sha256": {"$ref": "#/$defs/sha256"},
+        "environment_sha256": {"$ref": "#/$defs/sha256"},
+        "input_sha256": {"$ref": "#/$defs/sha256"},
+        "executable_sha256": {"$ref": "#/$defs/sha256"},
+        "dependency_sha256": {"$ref": "#/$defs/sha256"},
+        "command_trace_sha256": {"$ref": "#/$defs/sha256"},
+        "output_artifact_sha256": {"$ref": "#/$defs/sha256"}
+      }
+    },
+    "measurement_scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "includes_signing",
+        "includes_verification",
+        "includes_fsync",
+        "includes_network",
+        "includes_witness_coverage"
+      ],
+      "properties": {
+        "includes_signing": {"type": "boolean"},
+        "includes_verification": {"type": "boolean"},
+        "includes_fsync": {"type": "boolean"},
+        "includes_network": {"type": "boolean"},
+        "includes_witness_coverage": {"type": "boolean"}
+      }
+    },
+    "distribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "span",
+        "sample_count",
+        "censored_count",
+        "denominator",
+        "min_ns",
+        "median_ns",
+        "p95_ns",
+        "p99_ns",
+        "max_ns",
+        "samples_artifact_sha256"
+      ],
+      "properties": {
+        "span": {"type": "string", "minLength": 1},
+        "sample_count": {"type": "integer", "minimum": 0},
+        "censored_count": {"type": "integer", "minimum": 0},
+        "denominator": {"type": "integer", "minimum": 0},
+        "min_ns": {"type": "integer", "minimum": 0},
+        "median_ns": {"type": "integer", "minimum": 0},
+        "p95_ns": {"type": "integer", "minimum": 0},
+        "p99_ns": {"type": "integer", "minimum": 0},
+        "max_ns": {"type": "integer", "minimum": 0},
+        "samples_artifact_sha256": {"$ref": "#/$defs/sha256"}
+      }
+    },
+    "timing_run": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "platform",
+        "workload",
+        "measurement_label",
+        "measurement_scope",
+        "pins",
+        "clean_idle_verified",
+        "spans",
+        "overlapping_span_accounting",
+        "censored_tail_accounting"
+      ],
+      "properties": {
+        "schema_version": {"const": "m4-df07-timing-run/v1"},
+        "platform": {"enum": ["linux", "windows"]},
+        "workload": {"enum": ["time-to-first-saved-change", "hot-main-1000-writers"]},
+        "measurement_label": {
+          "enum": [
+            "[MEASURED - CLEAN]",
+            "[MEASURED - LOAD UPPER BOUND]",
+            "[ESTIMATE]",
+            "[UNRUN]"
+          ]
+        },
+        "measurement_scope": {"$ref": "#/$defs/measurement_scope"},
+        "pins": {"$ref": "#/$defs/pins"},
+        "clean_idle_verified": {"type": "boolean"},
+        "spans": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {"$ref": "#/$defs/distribution"}
+        },
+        "overlapping_span_accounting": {"type": "boolean"},
+        "censored_tail_accounting": {"type": "boolean"}
+      }
+    },
+    "timing_pair": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "original",
+        "rerun",
+        "rerun_original_artifact_sha256",
+        "comparison_artifact_sha256",
+        "original_artifacts_preserved",
+        "independent_rerun_verified"
+      ],
+      "properties": {
+        "original": {"$ref": "#/$defs/timing_run"},
+        "rerun": {"$ref": "#/$defs/timing_run"},
+        "rerun_original_artifact_sha256": {"$ref": "#/$defs/sha256"},
+        "comparison_artifact_sha256": {"$ref": "#/$defs/sha256"},
+        "original_artifacts_preserved": {"type": "boolean"},
+        "independent_rerun_verified": {"type": "boolean"}
+      }
+    },
+    "log_metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "append_time_median_ns",
+        "append_time_p99_ns",
+        "bytes_per_action_median",
+        "bytes_per_action_max",
+        "checkpoint_sign_time_median_ns",
+        "checkpoint_sign_time_p99_ns",
+        "full_log_verify_time_ns",
+        "log_verification_passed"
+      ],
+      "properties": {
+        "append_time_median_ns": {"type": "integer", "minimum": 0},
+        "append_time_p99_ns": {"type": "integer", "minimum": 0},
+        "bytes_per_action_median": {"type": "integer", "minimum": 0},
+        "bytes_per_action_max": {"type": "integer", "minimum": 0},
+        "checkpoint_sign_time_median_ns": {"type": "integer", "minimum": 0},
+        "checkpoint_sign_time_p99_ns": {"type": "integer", "minimum": 0},
+        "full_log_verify_time_ns": {"type": "integer", "minimum": 0},
+        "log_verification_passed": {"type": "boolean"}
+      }
+    },
+    "experiment1_measurement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pins",
+        "sign_time_median_ns",
+        "sign_time_p99_ns",
+        "verify_time_median_ns",
+        "verify_time_p99_ns",
+        "throughput_milli_actions_per_second",
+        "log_metrics"
+      ],
+      "properties": {
+        "pins": {"$ref": "#/$defs/pins"},
+        "sign_time_median_ns": {"type": "integer", "minimum": 0},
+        "sign_time_p99_ns": {"type": "integer", "minimum": 0},
+        "verify_time_median_ns": {"type": "integer", "minimum": 0},
+        "verify_time_p99_ns": {"type": "integer", "minimum": 0},
+        "throughput_milli_actions_per_second": {"type": "integer", "minimum": 0},
+        "log_metrics": {"anyOf": [{"$ref": "#/$defs/log_metrics"}, {"type": "null"}]}
+      }
+    },
+    "experiment1_row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "algorithm",
+        "writers",
+        "change_size_bytes",
+        "actions",
+        "batch_size",
+        "original",
+        "rerun",
+        "rerun_original_artifact_sha256",
+        "comparison_artifact_sha256",
+        "original_artifacts_preserved",
+        "independent_rerun_verified"
+      ],
+      "properties": {
+        "algorithm": {"enum": ["composite", "ml-dsa-87", "ecdsa-p384"]},
+        "writers": {"enum": [1, 16, 128, 1024]},
+        "change_size_bytes": {"enum": [500, 2048, 10240, 51200]},
+        "actions": {"const": 1000},
+        "batch_size": {"const": 100},
+        "original": {"$ref": "#/$defs/experiment1_measurement"},
+        "rerun": {"$ref": "#/$defs/experiment1_measurement"},
+        "rerun_original_artifact_sha256": {"$ref": "#/$defs/sha256"},
+        "comparison_artifact_sha256": {"$ref": "#/$defs/sha256"},
+        "original_artifacts_preserved": {"type": "boolean"},
+        "independent_rerun_verified": {"type": "boolean"}
+      }
+    },
+    "pass_bar": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "median_land_ms_1000_writers",
+        "bytes_per_signed_action_cap",
+        "signing_time_published",
+        "verification_time_published",
+        "tier1_additional_fetch_basis_points",
+        "tier2_audit_entries",
+        "tier2_audit_elapsed_ms"
+      ],
+      "properties": {
+        "median_land_ms_1000_writers": {"type": "integer", "minimum": 0},
+        "bytes_per_signed_action_cap": {"type": ["integer", "null"], "minimum": 0},
+        "signing_time_published": {"type": "boolean"},
+        "verification_time_published": {"type": "boolean"},
+        "tier1_additional_fetch_basis_points": {"type": "integer", "minimum": 0},
+        "tier2_audit_entries": {"type": "integer", "minimum": 0},
+        "tier2_audit_elapsed_ms": {"type": "integer", "minimum": 0}
+      }
+    },
+    "hot_main": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "writers",
+        "max_in_flight",
+        "pass_bar",
+        "df02_matrix_report_sha256",
+        "df07_evidence_manifest_sha256"
+      ],
+      "properties": {
+        "writers": {"const": 1000},
+        "max_in_flight": {"type": "integer", "minimum": 0},
+        "pass_bar": {"$ref": "#/$defs/pass_bar"},
+        "df02_matrix_report_sha256": {"$ref": "#/$defs/sha256"},
+        "df07_evidence_manifest_sha256": {"$ref": "#/$defs/sha256"}
+      }
+    },
+    "topic_review": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "disposition",
+        "owner",
+        "review_artifact_sha256",
+        "positive_artifact_sha256",
+        "intended_mutant_artifact_sha256",
+        "mutant_error_position",
+        "unchanged_state_verified"
+      ],
+      "properties": {
+        "disposition": {"enum": ["accepted-for-m5", "deferred-to-m5", "rejected-for-m5"]},
+        "owner": {"type": "string", "minLength": 1},
+        "review_artifact_sha256": {"$ref": "#/$defs/sha256"},
+        "positive_artifact_sha256": {"$ref": "#/$defs/sha256"},
+        "intended_mutant_artifact_sha256": {"$ref": "#/$defs/sha256"},
+        "mutant_error_position": {"type": "string", "minLength": 1},
+        "unchanged_state_verified": {"type": "boolean"}
+      }
+    },
+    "storage_packing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "review",
+        "garbage_collection_explicitly_excluded",
+        "object_reclamation_verified_absent",
+        "history_rewrite_verified_absent"
+      ],
+      "properties": {
+        "review": {"$ref": "#/$defs/topic_review"},
+        "garbage_collection_explicitly_excluded": {"type": "boolean"},
+        "object_reclamation_verified_absent": {"type": "boolean"},
+        "history_rewrite_verified_absent": {"type": "boolean"}
+      }
+    },
+    "reviews": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "performance_ledger_artifact_sha256",
+        "branches",
+        "workspaces",
+        "storage_packing"
+      ],
+      "properties": {
+        "performance_ledger_artifact_sha256": {"$ref": "#/$defs/sha256"},
+        "branches": {"$ref": "#/$defs/topic_review"},
+        "workspaces": {"$ref": "#/$defs/topic_review"},
+        "storage_packing": {"$ref": "#/$defs/storage_packing"}
+      }
+    }
+  }
+}

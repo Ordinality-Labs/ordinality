@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 use pqvcs_evidence_gate_adapter::contract_vector::verify_checkpoint_packet;
+use pqvcs_evidence_gate_adapter::m5_handoff::verify_m5_handoff_packet;
 use pqvcs_evidence_gate_adapter::public_release::verify_public_release_packet;
 use pqvcs_evidence_gate_adapter::verifier_admission::verify_verifier_admission_packet;
 use pqvcs_evidence_gate_adapter::{verify_artifact_dir, AdapterError};
@@ -8,7 +9,7 @@ use pqvcs_server_core::public_release_gate::PublicReleaseError;
 use std::path::PathBuf;
 
 fn usage(exit: i32) -> ! {
-    eprintln!("Usage:\n  pqvcs-evidence-gate-adapter verify --commit <git-commit-sha1> --tree <git-tree-sha1> <artifact-dir>\n  pqvcs-evidence-gate-adapter verify-contract-vector --commit <git-commit-sha1> --tree <git-tree-sha1> <packet.json>\n  pqvcs-evidence-gate-adapter verify-public-release --commit <git-commit-sha1> --tree <git-tree-sha1> <packet.json>\n  pqvcs-evidence-gate-adapter verify-verifier-admission --commit <git-commit-sha1> --tree <git-tree-sha1> <packet.json>\n\nArtifacts are immutable runner outputs; this adapter never infers evidence from process success. Public-release verification never grants or implies publication rights.");
+    eprintln!("Usage:\n  pqvcs-evidence-gate-adapter verify --commit <git-commit-sha1> --tree <git-tree-sha1> <artifact-dir>\n  pqvcs-evidence-gate-adapter verify-contract-vector --commit <git-commit-sha1> --tree <git-tree-sha1> <packet.json>\n  pqvcs-evidence-gate-adapter verify-public-release --commit <git-commit-sha1> --tree <git-tree-sha1> <packet.json>\n  pqvcs-evidence-gate-adapter verify-verifier-admission --commit <git-commit-sha1> --tree <git-tree-sha1> <packet.json>\n  pqvcs-evidence-gate-adapter verify-m5-handoff --commit <git-commit-sha1> --tree <git-tree-sha1> <packet.json>\n\nArtifacts are immutable runner outputs; this adapter never infers evidence from process success. Public-release verification never grants or implies publication rights; M5 handoff closure never authorizes M5.");
     std::process::exit(exit);
 }
 fn freeze_args(args: &[String]) -> Option<(String, String, PathBuf)> {
@@ -89,6 +90,24 @@ fn main() {
                         eprintln!("required external sign-off or naming-hold disposition is pending; this is not publication authorization");
                     }
                     std::process::exit(if pending { 7 } else { 1 });
+                }
+            }
+        }
+        Some("verify-m5-handoff") => {
+            let Some((commit, tree, packet)) = freeze_args(&args) else {
+                usage(2);
+            };
+            match verify_m5_handoff_packet(&packet, &commit, &tree) {
+                Ok(verified) => println!(
+                    "M5 handoff evidence closed: df07_rows={} experiment1_rows={} review_topics={} hot_main={:?}; M5 authorization is not implied",
+                    verified.df07_rows,
+                    verified.experiment1_rows,
+                    verified.review_topics,
+                    verified.hot_main_qualification
+                ),
+                Err(error) => {
+                    eprintln!("{error}");
+                    std::process::exit(1);
                 }
             }
         }
