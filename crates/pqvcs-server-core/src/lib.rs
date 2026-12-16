@@ -181,6 +181,7 @@ pub mod seams;
 pub mod sign;
 pub mod signed_rule_loader;
 pub mod signer_roster;
+pub mod status_mapping;
 pub mod stop_observation;
 pub mod stop_priority;
 pub mod storage;
