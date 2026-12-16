@@ -129,6 +129,9 @@ if command -v cargo-nextest >/dev/null 2>&1; then
         step "cargo nextest run (compile only, fault injection)" "${nextest[@]}" -p pqvcs-cli --features fault-injection -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env) | test(fault::process)'
     else
         e5_adapter_args=(--workspace-build)
+        if [[ -n "${CI:-}" ]]; then
+            e5_adapter_args+=(--profile ci)
+        fi
         # Extra caller-selected features are outside the canonical qualification matrix.
         if [[ ${#feature_args[@]} -gt 0 ]]; then
             step_tests "cargo nextest run (extra features)" "${nextest[@]}" --workspace --exclude pqvcs-server-core ${feature_args[@]+"${feature_args[@]}"}

@@ -22,7 +22,7 @@ use serde_json::Value;
 const PACKAGE: &str = "pqvcs-server-core";
 
 /// Execution scope and filter options for the E5 test adapter.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ExecutionOptions {
     /// Pass `--workspace` instead of `-p pqvcs-server-core` to `cargo nextest`
     /// so callers sharing a workspace build keep feature-unification
@@ -31,18 +31,24 @@ pub struct ExecutionOptions {
     /// Keep `cargo nextest list` unfiltered across `pqvcs-server-core`, but
     /// narrow `cargo nextest run` to the E5 inventory module prefixes.
     pub e5_only: bool,
+    /// Optional nextest profile name to pass via `--profile <name>` to
+    /// `cargo nextest run`. When `None`, `verify_execution_with_options` falls
+    /// back to `NEXTEST_PROFILE` if non-empty, or `"ci"` when `CI` is non-empty.
+    pub nextest_profile: Option<String>,
 }
 
-/// Parse adapter flags (`--workspace-build`, `--e5-only`) and return the
-/// remaining arguments to forward to `cargo nextest`.
+/// Parse adapter flags (`--workspace-build`, `--e5-only`, `--profile <name>`,
+/// `--profile=<name>`) and return the remaining arguments to forward to
+/// `cargo nextest`.
 ///
 /// Any arguments after a literal `--` delimiter are forwarded verbatim to Cargo.
-pub fn parse_cli_args(args: &[String]) -> (ExecutionOptions, Vec<String>) {
+pub fn parse_cli_args(args: &[String]) -> Result<(ExecutionOptions, Vec<String>), AdapterError> {
     let mut options = ExecutionOptions::default();
     let mut cargo_args = Vec::new();
     let mut passthrough = false;
+    let mut iter = args.iter();
 
-    for arg in args {
+    while let Some(arg) = iter.next() {
         if passthrough {
             cargo_args.push(arg.clone());
             continue;
@@ -50,12 +56,63 @@ pub fn parse_cli_args(args: &[String]) -> (ExecutionOptions, Vec<String>) {
         match arg.as_str() {
             "--workspace-build" => options.workspace_build = true,
             "--e5-only" => options.e5_only = true,
+            "--profile" => {
+                let value = iter.next().ok_or_else(|| {
+                    AdapterError::InvalidArgs("--profile requires a profile name".to_owned())
+                })?;
+                if value.is_empty() || value.starts_with('-') {
+                    return Err(AdapterError::InvalidArgs(format!(
+                        "--profile requires a valid profile name, got {value:?}"
+                    )));
+                }
+                options.nextest_profile = Some(value.clone());
+            }
             "--" => passthrough = true,
-            _ => cargo_args.push(arg.clone()),
+            _ => {
+                if let Some(value) = arg.strip_prefix("--profile=") {
+                    if value.is_empty() || value.starts_with('-') {
+                        return Err(AdapterError::InvalidArgs(format!(
+                            "--profile= requires a valid profile name, got {value:?}"
+                        )));
+                    }
+                    options.nextest_profile = Some(value.to_owned());
+                } else {
+                    cargo_args.push(arg.clone());
+                }
+            }
         }
     }
 
-    (options, cargo_args)
+    Ok((options, cargo_args))
+}
+
+/// Resolve the effective nextest profile from explicit options and environment
+/// values (`NEXTEST_PROFILE`, then `CI`).
+pub fn resolve_nextest_profile(
+    explicit: Option<&str>,
+    nextest_profile_env: Option<&str>,
+    ci_env: Option<&str>,
+) -> Option<String> {
+    if let Some(profile) = explicit.filter(|value| !value.is_empty()) {
+        return Some(profile.to_owned());
+    }
+    if let Some(profile) = nextest_profile_env.filter(|value| !value.is_empty()) {
+        return Some(profile.to_owned());
+    }
+    if ci_env.is_some_and(|value| !value.is_empty()) {
+        return Some("ci".to_owned());
+    }
+    None
+}
+
+fn resolve_nextest_profile_from_env(explicit: Option<&str>) -> Option<String> {
+    let nextest_profile_env = std::env::var("NEXTEST_PROFILE").ok();
+    let ci_env = std::env::var_os("CI").filter(|value| !value.is_empty());
+    resolve_nextest_profile(
+        explicit,
+        nextest_profile_env.as_deref(),
+        ci_env.as_ref().map(|_| "1"),
+    )
 }
 
 /// One parsed final test execution.
@@ -70,6 +127,8 @@ pub struct ParsedExecution {
 /// Adapter failure before or during execution comparison.
 #[derive(Debug)]
 pub enum AdapterError {
+    /// Invalid adapter CLI arguments.
+    InvalidArgs(String),
     /// Launching a cargo/nextest subprocess failed.
     Io {
         /// Operation being performed.
@@ -100,6 +159,9 @@ pub enum AdapterError {
 impl fmt::Display for AdapterError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::InvalidArgs(detail) => {
+                write!(f, "E5 test adapter invalid arguments: {detail}")
+            }
             Self::Io { action, source } => {
                 write!(f, "E5 test adapter I/O error during {action}: {source}")
             }
@@ -275,7 +337,7 @@ pub fn parse_execution_results(input: &str) -> Result<Vec<ParsedExecution>, Adap
 /// The listing command always keeps `--ignore-default-filter` unfiltered so
 /// `compare_execution` still catches any uninventoried test added to an E5
 /// module.
-pub fn build_list_args(options: ExecutionOptions, cargo_args: &[String]) -> Vec<OsString> {
+pub fn build_list_args(options: &ExecutionOptions, cargo_args: &[String]) -> Vec<OsString> {
     let mut list_args = os_args(&["nextest", "list", "--locked"]);
     if options.workspace_build {
         list_args.push(OsString::from("--workspace"));
@@ -297,7 +359,7 @@ pub fn build_list_args(options: ExecutionOptions, cargo_args: &[String]) -> Vec<
 /// selected. When `options.e5_only` is true, selection narrows to the union of
 /// the module prefixes declared in `inventory.features()` within
 /// `pqvcs-server-core`.
-pub fn build_run_filter(options: ExecutionOptions, inventory: &FeatureInventory) -> String {
+pub fn build_run_filter(options: &ExecutionOptions, inventory: &FeatureInventory) -> String {
     if !options.e5_only {
         return format!("package({PACKAGE})");
     }
@@ -317,11 +379,19 @@ pub fn build_run_filter(options: ExecutionOptions, inventory: &FeatureInventory)
 
 /// Build the `cargo` argument vector for `cargo nextest run`.
 pub fn build_run_args(
-    options: ExecutionOptions,
+    options: &ExecutionOptions,
     inventory: &FeatureInventory,
     cargo_args: &[String],
 ) -> Vec<OsString> {
     let mut run_args = os_args(&["nextest", "run", "--locked"]);
+    if let Some(profile) = options
+        .nextest_profile
+        .as_deref()
+        .filter(|value| !value.is_empty())
+    {
+        run_args.push(OsString::from("--profile"));
+        run_args.push(OsString::from(profile));
+    }
     if options.workspace_build {
         run_args.push(OsString::from("--workspace"));
     } else {
@@ -350,19 +420,22 @@ pub fn build_run_args(
 /// check scripts' `--config` and `--features` flags keep build fingerprints
 /// aligned.
 pub fn verify_execution_with_options(
-    options: ExecutionOptions,
+    options: &ExecutionOptions,
     cargo_args: &[String],
 ) -> Result<ExecutionVerification, AdapterError> {
     let inventory = m4_e5_test_inventory()?;
+    let mut effective_options = options.clone();
+    effective_options.nextest_profile =
+        resolve_nextest_profile_from_env(options.nextest_profile.as_deref());
 
-    let list_args = build_list_args(options, cargo_args);
+    let list_args = build_list_args(&effective_options, cargo_args);
     let list_output = run_cargo(list_args, false)?;
     require_success(&list_output, "test list")?;
     let list_json = String::from_utf8(list_output.stdout)
         .map_err(|error| evidence_error("test-list", format!("not UTF-8: {error}")))?;
     let listing = parse_test_list(&list_json)?;
 
-    let run_args = build_run_args(options, &inventory, cargo_args);
+    let run_args = build_run_args(&effective_options, &inventory, cargo_args);
     let run_output = run_cargo(run_args, true)?;
     let run_status = run_output.status;
     let run_json = String::from_utf8(run_output.stdout)
@@ -392,7 +465,7 @@ pub fn verify_execution_with_options(
 /// package-scoped options (`-p pqvcs-server-core`, all `pqvcs-server-core`
 /// tests).
 pub fn verify_execution(cargo_args: &[String]) -> Result<ExecutionVerification, AdapterError> {
-    verify_execution_with_options(ExecutionOptions::default(), cargo_args)
+    verify_execution_with_options(&ExecutionOptions::default(), cargo_args)
 }
 
 #[cfg(test)]
@@ -411,12 +484,13 @@ mod tests {
 
     #[test]
     fn parse_cli_args_defaults_to_package_scope_and_all_server_core_tests() {
-        let (options, cargo_args) = parse_cli_args(&[]);
+        let (options, cargo_args) = parse_cli_args(&[]).unwrap();
         assert_eq!(
             options,
             ExecutionOptions {
                 workspace_build: false,
                 e5_only: false,
+                nextest_profile: None,
             }
         );
         assert!(cargo_args.is_empty());
@@ -427,17 +501,20 @@ mod tests {
         let input = strings(&[
             "--workspace-build",
             "--e5-only",
+            "--profile",
+            "ci",
             "--config",
             "build.rustc-wrapper=''",
             "--features",
             "pqvcs-kernel/mldsa-context",
         ]);
-        let (options, cargo_args) = parse_cli_args(&input);
+        let (options, cargo_args) = parse_cli_args(&input).unwrap();
         assert_eq!(
             options,
             ExecutionOptions {
                 workspace_build: true,
                 e5_only: true,
+                nextest_profile: Some("ci".to_owned()),
             }
         );
         assert_eq!(
@@ -452,19 +529,64 @@ mod tests {
     }
 
     #[test]
+    fn parse_cli_args_parses_equals_profile_flag() {
+        let input = strings(&["--profile=ci", "--features", "pqvcs-kernel/mldsa-context"]);
+        let (options, cargo_args) = parse_cli_args(&input).unwrap();
+        assert_eq!(
+            options,
+            ExecutionOptions {
+                workspace_build: false,
+                e5_only: false,
+                nextest_profile: Some("ci".to_owned()),
+            }
+        );
+        assert_eq!(
+            cargo_args,
+            strings(&["--features", "pqvcs-kernel/mldsa-context"])
+        );
+    }
+
+    #[test]
+    fn parse_cli_args_rejects_missing_or_empty_profile_value() {
+        assert!(parse_cli_args(&strings(&["--profile"])).is_err());
+        assert!(parse_cli_args(&strings(&["--profile", ""])).is_err());
+        assert!(parse_cli_args(&strings(&["--profile", "--", "--features", "x"])).is_err());
+        assert!(parse_cli_args(&strings(&["--profile", "--e5-only"])).is_err());
+        assert!(parse_cli_args(&strings(&["--profile="])).is_err());
+        assert!(parse_cli_args(&strings(&["--profile=-bad"])).is_err());
+    }
+
+    #[test]
     fn parse_cli_args_stops_parsing_adapter_flags_after_double_dash() {
-        let input = strings(&["--e5-only", "--", "--workspace-build", "--features", "x"]);
-        let (options, cargo_args) = parse_cli_args(&input);
+        let input = strings(&[
+            "--e5-only",
+            "--",
+            "--workspace-build",
+            "--profile",
+            "ci",
+            "--profile=other",
+            "--features",
+            "x",
+        ]);
+        let (options, cargo_args) = parse_cli_args(&input).unwrap();
         assert_eq!(
             options,
             ExecutionOptions {
                 workspace_build: false,
                 e5_only: true,
+                nextest_profile: None,
             }
         );
         assert_eq!(
             cargo_args,
-            strings(&["--workspace-build", "--features", "x"])
+            strings(&[
+                "--workspace-build",
+                "--profile",
+                "ci",
+                "--profile=other",
+                "--features",
+                "x",
+            ])
         );
     }
 
@@ -475,7 +597,7 @@ mod tests {
         let options = ExecutionOptions::default();
 
         assert_eq!(
-            as_str_vec(&build_list_args(options, &cargo_args)),
+            as_str_vec(&build_list_args(&options, &cargo_args)),
             strings(&[
                 "nextest",
                 "list",
@@ -490,7 +612,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            as_str_vec(&build_run_args(options, &inventory, &cargo_args)),
+            as_str_vec(&build_run_args(&options, &inventory, &cargo_args)),
             strings(&[
                 "nextest",
                 "run",
@@ -514,18 +636,78 @@ mod tests {
     }
 
     #[test]
+    fn build_args_profile_is_emitted_only_for_run_and_keeps_explicit_retry_flags() {
+        let inventory = m4_e5_test_inventory().unwrap();
+        let options = ExecutionOptions {
+            workspace_build: false,
+            e5_only: false,
+            nextest_profile: Some("ci".to_owned()),
+        };
+
+        let list_args = as_str_vec(&build_list_args(&options, &[]));
+        assert!(!list_args.contains(&"--profile".to_owned()));
+        assert!(!list_args.contains(&"ci".to_owned()));
+
+        assert_eq!(
+            as_str_vec(&build_run_args(&options, &inventory, &[])),
+            strings(&[
+                "nextest",
+                "run",
+                "--locked",
+                "--profile",
+                "ci",
+                "-p",
+                "pqvcs-server-core",
+                "--ignore-default-filter",
+                "-E",
+                "package(pqvcs-server-core)",
+                "--retries",
+                "0",
+                "--no-fail-fast",
+                "--message-format",
+                "libtest-json-plus",
+                "--message-format-version",
+                "0.1",
+            ])
+        );
+    }
+
+    #[test]
+    fn resolve_nextest_profile_follows_explicit_then_nextest_profile_then_ci() {
+        assert_eq!(
+            resolve_nextest_profile(Some("custom"), Some("env-profile"), Some("true")),
+            Some("custom".to_owned())
+        );
+        assert_eq!(
+            resolve_nextest_profile(None, Some("env-profile"), Some("true")),
+            Some("env-profile".to_owned())
+        );
+        assert_eq!(
+            resolve_nextest_profile(Some(""), Some(""), Some("true")),
+            Some("ci".to_owned())
+        );
+        assert_eq!(
+            resolve_nextest_profile(None, None, Some("1")),
+            Some("ci".to_owned())
+        );
+        assert_eq!(resolve_nextest_profile(None, None, Some("")), None);
+        assert_eq!(resolve_nextest_profile(None, None, None), None);
+    }
+
+    #[test]
     fn build_args_workspace_build_uses_workspace_flag_for_list_and_run() {
         let inventory = m4_e5_test_inventory().unwrap();
         let options = ExecutionOptions {
             workspace_build: true,
             e5_only: false,
+            nextest_profile: None,
         };
 
-        let list_args = as_str_vec(&build_list_args(options, &[]));
+        let list_args = as_str_vec(&build_list_args(&options, &[]));
         assert!(list_args.contains(&"--workspace".to_owned()));
         assert!(!list_args.contains(&"-p".to_owned()));
 
-        let run_args = as_str_vec(&build_run_args(options, &inventory, &[]));
+        let run_args = as_str_vec(&build_run_args(&options, &inventory, &[]));
         assert!(run_args.contains(&"--workspace".to_owned()));
         assert!(!run_args.contains(&"-p".to_owned()));
         assert!(run_args.contains(&"package(pqvcs-server-core)".to_owned()));
@@ -537,13 +719,14 @@ mod tests {
         let options = ExecutionOptions {
             workspace_build: true,
             e5_only: true,
+            nextest_profile: None,
         };
 
-        let list_args = as_str_vec(&build_list_args(options, &[]));
+        let list_args = as_str_vec(&build_list_args(&options, &[]));
         assert!(list_args.contains(&"--ignore-default-filter".to_owned()));
         assert!(!list_args.contains(&"-E".to_owned()));
 
-        let filter = build_run_filter(options, &inventory);
+        let filter = build_run_filter(&options, &inventory);
         let modules: Vec<&str> = inventory
             .features()
             .map(|(_, feature)| feature.module)
@@ -561,7 +744,7 @@ mod tests {
             )
         );
 
-        let run_args = as_str_vec(&build_run_args(options, &inventory, &[]));
+        let run_args = as_str_vec(&build_run_args(&options, &inventory, &[]));
         let filter_index = run_args
             .iter()
             .position(|arg| arg == "-E")

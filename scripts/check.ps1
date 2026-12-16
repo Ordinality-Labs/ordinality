@@ -469,10 +469,14 @@ try {
             }
         }
         if (Test-StepInShard "E5") {
-            $e5AdapterArgs = @("--workspace-build")
-            if ($CiShard -eq 0 -and -not $Quick -and $featureArgs.Count -eq 0) {
-                $e5AdapterArgs += "--e5-only"
+            $e5AdapterArgs = @()
+            if ($CiShard -eq 0) {
+                $e5AdapterArgs += "--workspace-build"
+                if (-not $Quick -and $featureArgs.Count -eq 0) {
+                    $e5AdapterArgs += "--e5-only"
+                }
             }
+            $e5AdapterArgs += $nextestProfileArgs
             Step "E5 qualified-test execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-e5-test-adapter -- @e5AdapterArgs @cargoWrapperArgs @featureArgs }
         }
         if (Test-StepInShard "DocTests") {
