@@ -66,7 +66,7 @@ pub const MAX_LEDGER_EVENTS: u64 = 65_536;
 /// Maximum encoded bytes of one reserve-ledger event.
 pub const MAX_LEDGER_EVENT_BYTES: usize = 65_536;
 /// Read chunk used while replaying reserve-ledger events.
-pub const LEDGER_READ_CHUNK_BYTES: usize = 65_536;
+pub const LEDGER_READ_CHUNK_BYTES: usize = 512;
 
 const LEDGER_MAGIC: &[u8] = b"PQVCSUW1";
 const EVENT_RESERVE: u64 = 1;

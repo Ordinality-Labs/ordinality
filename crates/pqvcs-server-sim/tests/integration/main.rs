@@ -31,6 +31,7 @@ mod at19_determinism_seams;
 mod at19_independent_stop_observation;
 mod at19_monitor_f3;
 mod at19_unpublished_work_determinism;
+mod at20_atc18_history_horizon;
 mod at20_budget_races;
 mod at20_quota_physical_accounting;
 mod at20_unpublished_work_accounting;
