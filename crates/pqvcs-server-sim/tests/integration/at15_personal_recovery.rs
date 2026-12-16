@@ -48,7 +48,7 @@ fn id(key: &KeyPair) -> [u8; 48] {
     *key.key_id().as_bytes()
 }
 
-fn derive_key(algorithm: &[u8], public: &[u8]) -> Option<[u8; 48]> {
+pub(crate) fn derive_key(algorithm: &[u8], public: &[u8]) -> Option<[u8; 48]> {
     typed_key_ids(algorithm, public).ok().map(|ids| ids.0)
 }
 
@@ -56,15 +56,15 @@ fn edge(issuer: [u8; 16], target: [u8; 16]) -> ClaimEdge {
     ClaimEdge { issuer, target }
 }
 
-struct Fixture {
+pub(crate) struct Fixture {
     old_recovery: KeyPair,
     new_recovery: KeyPair,
     replacement_device: KeyPair,
     notice: KeyPair,
-    input: PersonalRecoveryInput,
+    pub(crate) input: PersonalRecoveryInput,
 }
 
-fn fixture() -> Fixture {
+pub(crate) fn fixture() -> Fixture {
     let old_recovery = KeyPair::generate(Profile::Strict).unwrap();
     let new_recovery = KeyPair::generate(Profile::Strict).unwrap();
     let replacement_device = KeyPair::generate(Profile::Strict).unwrap();
@@ -167,7 +167,7 @@ fn fixture() -> Fixture {
     }
 }
 
-fn sign_challenges(
+pub(crate) fn sign_challenges(
     fixture: &Fixture,
     challenge: &pqvcs_server_core::personal_recovery::PersonalRecoveryChallenge,
 ) -> Vec<Package> {
@@ -196,7 +196,7 @@ fn sign_challenges(
         .collect()
 }
 
-fn authorization_input<'a>(
+pub(crate) fn authorization_input<'a>(
     state: &'a ReplayedRecoveryState,
     credential: &'a RecoveryCredential,
     challenge: &'a pqvcs_server_core::personal_recovery::PersonalRecoveryChallenge,
@@ -231,7 +231,7 @@ fn authorization_input<'a>(
     }
 }
 
-fn verified_signatures<'a>(
+pub(crate) fn verified_signatures<'a>(
     challenge: &'a pqvcs_server_core::personal_recovery::PersonalRecoveryChallenge,
 ) -> Vec<VerifiedRecoverySignature<'a>> {
     challenge

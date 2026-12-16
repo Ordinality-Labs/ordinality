@@ -28,6 +28,7 @@ mod at09_simfs;
 mod at12_durable_cas;
 mod at13_atc10_object_transfer;
 mod at14_enrollment_notices;
+mod at15_at21_pause_recovery;
 mod at15_floor_custody;
 mod at15_personal_recovery;
 mod at15_stop_priority;
