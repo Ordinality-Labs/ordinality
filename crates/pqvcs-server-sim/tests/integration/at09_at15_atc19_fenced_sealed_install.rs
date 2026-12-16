@@ -51,11 +51,11 @@ fn record_lane(step: &'static str) {
     LANE_ORDER.with(|order| order.borrow_mut().push(step));
 }
 
-fn lane_order() -> Vec<&'static str> {
+pub(crate) fn lane_order() -> Vec<&'static str> {
     LANE_ORDER.with(|order| order.borrow().clone())
 }
 
-fn clear_lane_order() {
+pub(crate) fn clear_lane_order() {
     LANE_ORDER.with(|order| order.borrow_mut().clear());
 }
 
@@ -71,11 +71,11 @@ impl ObjectHasher for Sha384 {
 }
 
 #[derive(Default)]
-struct FakeGroup {
-    calls: Vec<&'static str>,
-    installed: bool,
-    checkpoint_calls: Vec<Vec<Tuple>>,
-    binding_calls: Vec<Option<Vec<u8>>>,
+pub(crate) struct FakeGroup {
+    pub(crate) calls: Vec<&'static str>,
+    pub(crate) installed: bool,
+    pub(crate) checkpoint_calls: Vec<Vec<Tuple>>,
+    pub(crate) binding_calls: Vec<Option<Vec<u8>>>,
 }
 impl GroupInstallLane for FakeGroup {
     fn validate_sealed_group_installed(
@@ -118,12 +118,12 @@ impl GroupInstallLane for FakeGroup {
     }
 }
 
-struct FakeStop {
-    calls: Vec<&'static str>,
-    hwm: Tuple,
-    deny: u64,
-    conflict: bool,
-    closed: bool,
+pub(crate) struct FakeStop {
+    pub(crate) calls: Vec<&'static str>,
+    pub(crate) hwm: Tuple,
+    pub(crate) deny: u64,
+    pub(crate) conflict: bool,
+    pub(crate) closed: bool,
 }
 impl StopFenceLane for FakeStop {
     fn current_hwm(&self) -> &Tuple {
@@ -182,8 +182,8 @@ impl StopFenceLane for FakeStop {
     }
 }
 
-struct FakeQuota {
-    calls: Vec<&'static str>,
+pub(crate) struct FakeQuota {
+    pub(crate) calls: Vec<&'static str>,
 }
 impl QuotaCommitLane for FakeQuota {
     fn is_exact_terminal_commit(
@@ -303,8 +303,8 @@ fn headroom_excess(consumed: &HeadroomCharge, limit: &HeadroomCharge) -> Option<
     None
 }
 
-struct FakeUsage {
-    calls: Vec<&'static str>,
+pub(crate) struct FakeUsage {
+    pub(crate) calls: Vec<&'static str>,
 }
 impl UsageCommitLane for FakeUsage {
     fn check_usage_before_group(
@@ -346,7 +346,7 @@ impl UsageCommitLane for FakeUsage {
     }
 }
 
-fn tuple(count: u64, end: u64, fill: u8) -> Tuple {
+pub(crate) fn tuple(count: u64, end: u64, fill: u8) -> Tuple {
     Tuple {
         count,
         end,
@@ -422,7 +422,7 @@ fn committed_tip_header(native: NativeHash, old_count: u64) -> Option<Vec<u8>> {
     (old_count != 0).then(|| event_native(native, 3, old_count - 1))
 }
 
-fn group_input(old: Tuple, payloads: &[Vec<u8>], deny: u64) -> GroupInstallInput {
+pub(crate) fn group_input(old: Tuple, payloads: &[Vec<u8>], deny: u64) -> GroupInstallInput {
     let linked = link_payloads(old.count, payloads);
     let mut bytes = Vec::new();
     for payload in &linked {
@@ -547,19 +547,19 @@ fn limits() -> QuotaLimits {
     }
 }
 
-struct Fixture {
-    prepared: pqvcs_server_core::PreparedCandidate,
-    prestate: PreparePrestate,
-    quota: Reservation,
-    usage: WorkReservation,
-    group: GroupInstallInput,
+pub(crate) struct Fixture {
+    pub(crate) prepared: pqvcs_server_core::PreparedCandidate,
+    pub(crate) prestate: PreparePrestate,
+    pub(crate) quota: Reservation,
+    pub(crate) usage: WorkReservation,
+    pub(crate) group: GroupInstallInput,
 }
 
 fn fixture() -> Fixture {
     fixture_native(NativeHash::Sha384)
 }
 
-fn fixture_native(native: NativeHash) -> Fixture {
+pub(crate) fn fixture_native(native: NativeHash) -> Fixture {
     fixture_native_with_retained(native, test_retained_bytes())
 }
 
@@ -859,19 +859,19 @@ fn seal_event(native: NativeHash, stored: &StoredPreseal, land_hash: &[u8]) -> V
     out
 }
 
-struct LandFixture {
-    stored: StoredPreseal,
-    frames: Vec<Vec<u8>>,
-    envelope_bytes: Vec<u8>,
-    prefix_root: Vec<u8>,
-    repo_log: [u8; 16],
+pub(crate) struct LandFixture {
+    pub(crate) stored: StoredPreseal,
+    pub(crate) frames: Vec<Vec<u8>>,
+    pub(crate) envelope_bytes: Vec<u8>,
+    pub(crate) prefix_root: Vec<u8>,
+    pub(crate) repo_log: [u8; 16],
 }
 
 fn land_preseal_and_frames(candidate: &[u8]) -> LandFixture {
     land_preseal_and_frames_native(NativeHash::Sha384, candidate)
 }
 
-fn land_preseal_and_frames_native(native: NativeHash, candidate: &[u8]) -> LandFixture {
+pub(crate) fn land_preseal_and_frames_native(native: NativeHash, candidate: &[u8]) -> LandFixture {
     let envelope = land_envelope_native(native);
     let envelope_bytes = encode_envelope(&envelope);
     let land_hash = native_vec(native, &envelope_bytes);
@@ -922,7 +922,7 @@ fn land_preseal_and_frames_native(native: NativeHash, candidate: &[u8]) -> LandF
     }
 }
 
-fn attach_land_seal<'a>(input: &mut SealedInstallInput<'a>, land: &'a LandFixture) {
+pub(crate) fn attach_land_seal<'a>(input: &mut SealedInstallInput<'a>, land: &'a LandFixture) {
     input.land_seal = Some(LandSealInput {
         preseal: &land.stored,
         land_envelope_bytes: &land.envelope_bytes,
@@ -935,7 +935,7 @@ fn install_input(f: &Fixture, kind: SealedInstallKind) -> SealedInstallInput<'_>
     install_input_native(f, kind, NativeHash::Sha384)
 }
 
-fn install_input_native(
+pub(crate) fn install_input_native(
     f: &Fixture,
     kind: SealedInstallKind,
     native: NativeHash,
@@ -957,7 +957,7 @@ fn install_input_native(
     }
 }
 
-fn lanes<'a>(
+pub(crate) fn lanes<'a>(
     group: &'a mut FakeGroup,
     stop: &'a mut FakeStop,
     quota: &'a mut FakeQuota,
