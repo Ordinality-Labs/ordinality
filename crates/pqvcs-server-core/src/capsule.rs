@@ -187,7 +187,7 @@ fn manifest_id_list(
     Ok(out)
 }
 
-fn decode_manifest(bytes: &[u8], base: usize) -> Result<Manifest, WireError> {
+pub(crate) fn decode_manifest(bytes: &[u8], base: usize) -> Result<Manifest, WireError> {
     let mut r = Reader::nested(bytes, base);
     let subject_kind = match r.u("subjectKind")? {
         1 => SubjectKind::Land,
