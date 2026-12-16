@@ -45,6 +45,7 @@ mod atc04_enrollment_pins;
 mod atc08_concealment_acl;
 mod atc10_git_closure_privacy;
 mod atc13_git_closure_privacy;
+mod atc18_http_export;
 mod atc18_offline_bundle_io;
 mod atc18_prepare_conditional_cas;
 #[path = "../common/mod.rs"]
