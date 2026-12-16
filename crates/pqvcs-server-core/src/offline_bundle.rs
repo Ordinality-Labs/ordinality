@@ -905,7 +905,7 @@ fn checked_add(total: u64, add: u64) -> Result<u64, OfflineBundleError> {
         })
 }
 
-fn validate_export_input(
+pub(crate) fn validate_export_input(
     input: &OfflineBundleInput<'_>,
     budget: &OfflineBundleBudget,
 ) -> Result<(Manifest, u64), OfflineBundleError> {
