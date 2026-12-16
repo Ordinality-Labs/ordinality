@@ -1,24 +1,62 @@
 //! Runner-side adapter for the sans-I/O E5 qualified-test inventory.
 //!
 //! The adapter owns process effects that `pqvcs-server-core` deliberately does
-//! not: it lists and runs `pqvcs-server-core` directly on the workspace nextest
-//! build, parses the machine-readable evidence, and passes the evidence to the
-//! core comparator.
+//! not: it lists and runs `pqvcs-server-core` tests via `cargo nextest`, parses
+//! the machine-readable evidence, and passes the evidence to the core
+//! comparator.
 
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fmt;
 use std::io;
 use std::process::{Command, Output, Stdio};
 
 use pqvcs_server_core::e5_test_inventory::{
-    m4_e5_test_inventory, ExecutionError, ExecutionVerification, InventoryError, TestExecution,
-    TestStatus, EXECUTION_SCHEMA_VERSION,
+    m4_e5_test_inventory, ExecutionError, ExecutionVerification, FeatureInventory, InventoryError,
+    TestExecution, TestStatus, EXECUTION_SCHEMA_VERSION,
 };
 use serde_json::Value;
 
 const PACKAGE: &str = "pqvcs-server-core";
+
+/// Execution scope and filter options for the E5 test adapter.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ExecutionOptions {
+    /// Pass `--workspace` instead of `-p pqvcs-server-core` to `cargo nextest`
+    /// so callers sharing a workspace build keep feature-unification
+    /// fingerprints aligned.
+    pub workspace_build: bool,
+    /// Keep `cargo nextest list` unfiltered across `pqvcs-server-core`, but
+    /// narrow `cargo nextest run` to the E5 inventory module prefixes.
+    pub e5_only: bool,
+}
+
+/// Parse adapter flags (`--workspace-build`, `--e5-only`) and return the
+/// remaining arguments to forward to `cargo nextest`.
+///
+/// Any arguments after a literal `--` delimiter are forwarded verbatim to Cargo.
+pub fn parse_cli_args(args: &[String]) -> (ExecutionOptions, Vec<String>) {
+    let mut options = ExecutionOptions::default();
+    let mut cargo_args = Vec::new();
+    let mut passthrough = false;
+
+    for arg in args {
+        if passthrough {
+            cargo_args.push(arg.clone());
+            continue;
+        }
+        match arg.as_str() {
+            "--workspace-build" => options.workspace_build = true,
+            "--e5-only" => options.e5_only = true,
+            "--" => passthrough = true,
+            _ => cargo_args.push(arg.clone()),
+        }
+    }
+
+    (options, cargo_args)
+}
 
 /// One parsed final test execution.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -232,37 +270,67 @@ pub fn parse_execution_results(input: &str) -> Result<Vec<ParsedExecution>, Adap
     Ok(executions)
 }
 
-/// List, run and compare the unfiltered server-core test evidence directly on
-/// the workspace build.
+/// Build the `cargo` argument vector for `cargo nextest list`.
 ///
-/// `cargo_args` are forwarded to both `nextest list` and `nextest run` so
-/// check scripts' `--config` and `--features` flags keep workspace build
-/// fingerprints aligned.
-pub fn verify_execution(cargo_args: &[String]) -> Result<ExecutionVerification, AdapterError> {
-    let mut list_args = os_args(&[
-        "nextest",
-        "list",
-        "--locked",
-        "--workspace",
+/// The listing command always keeps `--ignore-default-filter` unfiltered so
+/// `compare_execution` still catches any uninventoried test added to an E5
+/// module.
+pub fn build_list_args(options: ExecutionOptions, cargo_args: &[String]) -> Vec<OsString> {
+    let mut list_args = os_args(&["nextest", "list", "--locked"]);
+    if options.workspace_build {
+        list_args.push(OsString::from("--workspace"));
+    } else {
+        list_args.extend(os_args(&["-p", PACKAGE]));
+    }
+    list_args.extend(os_args(&[
         "--ignore-default-filter",
         "--message-format",
         "json",
-    ]);
+    ]));
     list_args.extend(cargo_args.iter().map(OsString::from));
-    let list_output = run_cargo(list_args, false)?;
-    require_success(&list_output, "test list")?;
-    let list_json = String::from_utf8(list_output.stdout)
-        .map_err(|error| evidence_error("test-list", format!("not UTF-8: {error}")))?;
-    let listing = parse_test_list(&list_json)?;
+    list_args
+}
 
-    let mut run_args = os_args(&[
-        "nextest",
-        "run",
-        "--locked",
-        "--workspace",
-        "--ignore-default-filter",
-        "-E",
-        "package(pqvcs-server-core)",
+/// Build the nextest filterset expression for `cargo nextest run`.
+///
+/// When `options.e5_only` is false, all tests in `pqvcs-server-core` are
+/// selected. When `options.e5_only` is true, selection narrows to the union of
+/// the module prefixes declared in `inventory.features()` within
+/// `pqvcs-server-core`.
+pub fn build_run_filter(options: ExecutionOptions, inventory: &FeatureInventory) -> String {
+    if !options.e5_only {
+        return format!("package({PACKAGE})");
+    }
+    let mut seen = BTreeSet::new();
+    let mut clauses = Vec::new();
+    for (_, feature) in inventory.features() {
+        if seen.insert(feature.module) {
+            clauses.push(format!("test(/^{}::/)", feature.module));
+        }
+    }
+    if clauses.is_empty() {
+        format!("package({PACKAGE})")
+    } else {
+        format!("package({PACKAGE}) & ({})", clauses.join(" | "))
+    }
+}
+
+/// Build the `cargo` argument vector for `cargo nextest run`.
+pub fn build_run_args(
+    options: ExecutionOptions,
+    inventory: &FeatureInventory,
+    cargo_args: &[String],
+) -> Vec<OsString> {
+    let mut run_args = os_args(&["nextest", "run", "--locked"]);
+    if options.workspace_build {
+        run_args.push(OsString::from("--workspace"));
+    } else {
+        run_args.extend(os_args(&["-p", PACKAGE]));
+    }
+    let filter = build_run_filter(options, inventory);
+    run_args.extend(os_args(&["--ignore-default-filter", "-E"]));
+    run_args.push(OsString::from(filter));
+    run_args.extend(os_args(&[
         "--retries",
         "0",
         "--no-fail-fast",
@@ -270,15 +338,37 @@ pub fn verify_execution(cargo_args: &[String]) -> Result<ExecutionVerification, 
         "libtest-json-plus",
         "--message-format-version",
         "0.1",
-    ]);
+    ]));
     run_args.extend(cargo_args.iter().map(OsString::from));
+    run_args
+}
+
+/// List, run and compare `pqvcs-server-core` test evidence with explicit
+/// build-scope and filter options.
+///
+/// `cargo_args` are forwarded to both `nextest list` and `nextest run` so
+/// check scripts' `--config` and `--features` flags keep build fingerprints
+/// aligned.
+pub fn verify_execution_with_options(
+    options: ExecutionOptions,
+    cargo_args: &[String],
+) -> Result<ExecutionVerification, AdapterError> {
+    let inventory = m4_e5_test_inventory()?;
+
+    let list_args = build_list_args(options, cargo_args);
+    let list_output = run_cargo(list_args, false)?;
+    require_success(&list_output, "test list")?;
+    let list_json = String::from_utf8(list_output.stdout)
+        .map_err(|error| evidence_error("test-list", format!("not UTF-8: {error}")))?;
+    let listing = parse_test_list(&list_json)?;
+
+    let run_args = build_run_args(options, &inventory, cargo_args);
     let run_output = run_cargo(run_args, true)?;
     let run_status = run_output.status;
     let run_json = String::from_utf8(run_output.stdout)
         .map_err(|error| evidence_error("execution", format!("not UTF-8: {error}")))?;
     let parsed = parse_execution_results(&run_json)?;
 
-    let inventory = m4_e5_test_inventory()?;
     let listing_refs: Vec<&str> = listing.iter().map(String::as_str).collect();
     let executions: Vec<TestExecution<'_>> = parsed
         .iter()
@@ -298,9 +388,186 @@ pub fn verify_execution(cargo_args: &[String]) -> Result<ExecutionVerification, 
     Ok(verification)
 }
 
+/// List, run and compare `pqvcs-server-core` test evidence using the default
+/// package-scoped options (`-p pqvcs-server-core`, all `pqvcs-server-core`
+/// tests).
+pub fn verify_execution(cargo_args: &[String]) -> Result<ExecutionVerification, AdapterError> {
+    verify_execution_with_options(ExecutionOptions::default(), cargo_args)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn strings(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| (*item).to_owned()).collect()
+    }
+
+    fn as_str_vec(args: &[OsString]) -> Vec<String> {
+        args.iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn parse_cli_args_defaults_to_package_scope_and_all_server_core_tests() {
+        let (options, cargo_args) = parse_cli_args(&[]);
+        assert_eq!(
+            options,
+            ExecutionOptions {
+                workspace_build: false,
+                e5_only: false,
+            }
+        );
+        assert!(cargo_args.is_empty());
+    }
+
+    #[test]
+    fn parse_cli_args_extracts_adapter_flags_and_preserves_cargo_args() {
+        let input = strings(&[
+            "--workspace-build",
+            "--e5-only",
+            "--config",
+            "build.rustc-wrapper=''",
+            "--features",
+            "pqvcs-kernel/mldsa-context",
+        ]);
+        let (options, cargo_args) = parse_cli_args(&input);
+        assert_eq!(
+            options,
+            ExecutionOptions {
+                workspace_build: true,
+                e5_only: true,
+            }
+        );
+        assert_eq!(
+            cargo_args,
+            strings(&[
+                "--config",
+                "build.rustc-wrapper=''",
+                "--features",
+                "pqvcs-kernel/mldsa-context",
+            ])
+        );
+    }
+
+    #[test]
+    fn parse_cli_args_stops_parsing_adapter_flags_after_double_dash() {
+        let input = strings(&["--e5-only", "--", "--workspace-build", "--features", "x"]);
+        let (options, cargo_args) = parse_cli_args(&input);
+        assert_eq!(
+            options,
+            ExecutionOptions {
+                workspace_build: false,
+                e5_only: true,
+            }
+        );
+        assert_eq!(
+            cargo_args,
+            strings(&["--workspace-build", "--features", "x"])
+        );
+    }
+
+    #[test]
+    fn build_args_default_uses_package_scope_for_list_and_run() {
+        let inventory = m4_e5_test_inventory().unwrap();
+        let cargo_args = strings(&["--features", "pqvcs-kernel/mldsa-context"]);
+        let options = ExecutionOptions::default();
+
+        assert_eq!(
+            as_str_vec(&build_list_args(options, &cargo_args)),
+            strings(&[
+                "nextest",
+                "list",
+                "--locked",
+                "-p",
+                "pqvcs-server-core",
+                "--ignore-default-filter",
+                "--message-format",
+                "json",
+                "--features",
+                "pqvcs-kernel/mldsa-context",
+            ])
+        );
+        assert_eq!(
+            as_str_vec(&build_run_args(options, &inventory, &cargo_args)),
+            strings(&[
+                "nextest",
+                "run",
+                "--locked",
+                "-p",
+                "pqvcs-server-core",
+                "--ignore-default-filter",
+                "-E",
+                "package(pqvcs-server-core)",
+                "--retries",
+                "0",
+                "--no-fail-fast",
+                "--message-format",
+                "libtest-json-plus",
+                "--message-format-version",
+                "0.1",
+                "--features",
+                "pqvcs-kernel/mldsa-context",
+            ])
+        );
+    }
+
+    #[test]
+    fn build_args_workspace_build_uses_workspace_flag_for_list_and_run() {
+        let inventory = m4_e5_test_inventory().unwrap();
+        let options = ExecutionOptions {
+            workspace_build: true,
+            e5_only: false,
+        };
+
+        let list_args = as_str_vec(&build_list_args(options, &[]));
+        assert!(list_args.contains(&"--workspace".to_owned()));
+        assert!(!list_args.contains(&"-p".to_owned()));
+
+        let run_args = as_str_vec(&build_run_args(options, &inventory, &[]));
+        assert!(run_args.contains(&"--workspace".to_owned()));
+        assert!(!run_args.contains(&"-p".to_owned()));
+        assert!(run_args.contains(&"package(pqvcs-server-core)".to_owned()));
+    }
+
+    #[test]
+    fn build_run_filter_e5_only_unions_all_inventory_feature_modules_and_keeps_list_unfiltered() {
+        let inventory = m4_e5_test_inventory().unwrap();
+        let options = ExecutionOptions {
+            workspace_build: true,
+            e5_only: true,
+        };
+
+        let list_args = as_str_vec(&build_list_args(options, &[]));
+        assert!(list_args.contains(&"--ignore-default-filter".to_owned()));
+        assert!(!list_args.contains(&"-E".to_owned()));
+
+        let filter = build_run_filter(options, &inventory);
+        let modules: Vec<&str> = inventory
+            .features()
+            .map(|(_, feature)| feature.module)
+            .collect();
+        assert_eq!(modules.len(), 7);
+        let expected_clauses: Vec<String> = modules
+            .iter()
+            .map(|module| format!("test(/^{module}::/)"))
+            .collect();
+        assert_eq!(
+            filter,
+            format!(
+                "package(pqvcs-server-core) & ({})",
+                expected_clauses.join(" | ")
+            )
+        );
+
+        let run_args = as_str_vec(&build_run_args(options, &inventory, &[]));
+        let filter_index = run_args
+            .iter()
+            .position(|arg| arg == "-E")
+            .expect("run args must include -E");
+        assert_eq!(run_args[filter_index + 1], filter);
+    }
 
     #[test]
     fn test_list_parser_extracts_exact_server_core_testcase_names() {
