@@ -193,6 +193,10 @@ pub const PRODUCTION_REFUSAL_TESTS: &[PinnedRefusalTest] = &[
         test_id: "pqvcs-build-firewall::pqvcs_build_firewall$capability::tests::at_c20_release_test_doubles_are_refused_at_startup",
         kind: RefusalEvidenceKind::Startup,
     },
+    PinnedRefusalTest {
+        test_id: "pqvcs-server-sim::integration$atc21_atc11_profile_promotion::atc21_wrong_profile_predecessor_refuses_before_startup_and_never_enables_production",
+        kind: RefusalEvidenceKind::Startup,
+    },
 ];
 
 fn parse_test_id(test_id: &str) -> Option<(&str, &str, &str)> {
@@ -1090,7 +1094,7 @@ mod tests {
     fn canonical_plan_compiles_exact_selector_matrix() {
         let qualification = qualification();
         assert_eq!(qualification.run_count(), 4);
-        assert_eq!(qualification.pinned_refusal_count(), 10);
+        assert_eq!(qualification.pinned_refusal_count(), 11);
         for kind in RunKind::all() {
             assert!(qualification.plan(kind).is_some(), "{}", kind.id());
         }
@@ -1160,11 +1164,11 @@ mod tests {
             .evaluate_execution(QUALIFICATION_EXECUTION_SCHEMA_VERSION, &evidence)
             .unwrap();
         assert_eq!(verified.runs, 4);
-        assert_eq!(verified.selectors, 14);
-        assert_eq!(verified.executable_tests, 13);
+        assert_eq!(verified.selectors, 15);
+        assert_eq!(verified.executable_tests, 14);
         assert_eq!(verified.ignored_tests, 1);
         assert_eq!(verified.feature_refusals, 9);
-        assert_eq!(verified.startup_refusals, 1);
+        assert_eq!(verified.startup_refusals, 2);
     }
 
     #[test]

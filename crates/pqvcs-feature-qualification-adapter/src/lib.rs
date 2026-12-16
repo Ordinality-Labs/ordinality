@@ -980,11 +980,11 @@ mod tests {
         let (verification, calls) = run_mock_verification(&cargo_args, false);
 
         assert_eq!(verification.runs, 4);
-        assert_eq!(verification.selectors, 13);
-        assert_eq!(verification.executable_tests, 13);
+        assert_eq!(verification.selectors, 14);
+        assert_eq!(verification.executable_tests, 14);
         assert_eq!(verification.ignored_tests, 0);
         assert_eq!(verification.feature_refusals, 9);
-        assert_eq!(verification.startup_refusals, 1);
+        assert_eq!(verification.startup_refusals, 2);
 
         let commands: Vec<&str> = calls.iter().map(|call| call[1].as_str()).collect();
         assert_eq!(

@@ -144,6 +144,7 @@ pub mod policy;
 pub mod policy_receipt;
 pub mod prepare;
 pub mod preseal;
+pub mod profile_promotion;
 pub mod projected_carrier;
 pub mod proof_checkpoints;
 pub mod proof_composition;

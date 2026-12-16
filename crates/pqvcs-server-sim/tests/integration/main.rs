@@ -71,6 +71,7 @@ mod atc18_http_export;
 mod atc18_offline_bundle_io;
 mod atc18_prepare_conditional_cas;
 mod atc21_at13_operations_guide;
+mod atc21_atc11_profile_promotion;
 #[path = "../common/mod.rs"]
 mod common;
 mod core_storage;
