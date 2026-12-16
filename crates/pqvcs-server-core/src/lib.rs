@@ -156,6 +156,7 @@ pub mod publication_pair;
 pub mod publication_roles;
 pub mod quarantine_triggers;
 pub mod quota;
+pub mod real_os_fault_runner;
 pub mod real_process_recorder;
 pub mod rec_codec;
 pub mod recovery_authorization;
@@ -497,6 +498,12 @@ pub use quota::{
     QuotaResource, QuotaScope, QuotaUsage, RecoveryReport, Reservation, ReservationId,
     ReservationStatus, ReservationTotals, RetainedBytes, RetentionVerification, ScopedUsage,
     LEDGER_READ_CHUNK_BYTES, MAX_ENCODED_OBJECT_BYTES, MAX_LEDGER_EVENTS, MAX_LEDGER_EVENT_BYTES,
+};
+pub use real_os_fault_runner::{
+    evaluate_real_os_fault_run, RealOsArtifactObservation, RealOsCanonicalVersion,
+    RealOsCrashOracleReport, RealOsFaultError, RealOsFaultErrorKind, RealOsFaultRunInput,
+    RealOsFenceEvidence, RealOsReadOnlyEvidence, RealOsRecoveredObject, RealOsRecoveryView,
+    RealOsWriteStage, MAX_REAL_OS_CANONICAL_VERSIONS, REAL_OS_FAULT_RUNNER_SCHEMA,
 };
 pub use request_auth::{
     ChallengeBinding, IssuedChallenge, RequestAuth, RequestAuthError, RequestAuthInput,
