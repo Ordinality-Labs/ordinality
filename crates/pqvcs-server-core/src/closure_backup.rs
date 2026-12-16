@@ -1037,6 +1037,25 @@ pub enum RestoreOutcome {
     AlreadyRestored(RestoreReport),
 }
 
+/// Read-only restore preflight facts for the currently selected backup.
+///
+/// The semantic object, receipt, tombstone and closure predicates are verified
+/// before this value is returned. No restore object, receipt or head mutation
+/// is performed while constructing it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestorePreflight {
+    /// Selected backup generation.
+    pub generation: u64,
+    /// Immutable backup bundle selected by the durable backup head.
+    pub bundle: TypedId,
+    /// Objects the exact restore must materialize.
+    pub object_count: usize,
+    /// Non-target receipts the exact restore must materialize.
+    pub receipt_count: usize,
+    /// Verified object-closure digest pinned into the restore head.
+    pub object_closure: Vec<u8>,
+}
+
 /// Compare-and-publish closure backup storage primitive.
 #[derive(Debug)]
 pub struct ClosureBackupStore<S> {
@@ -1156,6 +1175,48 @@ impl<S: StorageFs> ClosureBackupStore<S> {
             head_receipt: Some(receipt),
             bundle,
         }))
+    }
+
+    /// Verifies the currently selected backup and returns the exact restore
+    /// plan facts without performing any restore mutation.
+    ///
+    /// This is the semantic preflight used by operations automation. It reads
+    /// the durable backup head, authenticates the selected immutable bundle,
+    /// validates manifest pin equality and verifies object, receipt, tombstone
+    /// and dependency closure through [`verify_backup_closure`]. The restore
+    /// area is not created, replaced or synchronized.
+    pub fn preflight_restore(
+        &mut self,
+        input: &ClosureVerificationInput<'_>,
+    ) -> Result<RestorePreflight, ClosureBackupError> {
+        let backup_head_path = self.paths.backup_head().clone();
+        let backup_head_bytes = self
+            .read_optional(&backup_head_path, MAX_BACKUP_HEAD_BYTES)?
+            .ok_or(ClosureBackupError::Missing("backupHead"))?;
+        let backup_head = BackupHead::decode(&backup_head_bytes)?;
+        if backup_head.generation != input.pin.generation {
+            return Err(ClosureBackupError::PinMismatch);
+        }
+        let bundle_path = self.paths.bundle_path(&backup_head.bundle)?;
+        let bundle_bytes = self
+            .read_optional(&bundle_path, MAX_BACKUP_BUNDLE_BYTES)?
+            .ok_or(ClosureBackupError::Missing("bundle"))?;
+        let bundle_check = typed_id_for(input.hasher, backup_head.bundle.alg, &bundle_bytes)?;
+        if bundle_check != backup_head.bundle {
+            return Err(ClosureBackupError::Corrupt("bundle.digest"));
+        }
+        let (stored_pin, capsule_bytes) = decode_backup_bundle(&bundle_bytes)?;
+        if stored_pin != *input.pin {
+            return Err(ClosureBackupError::PinMismatch);
+        }
+        let verified = verify_backup_closure(input, &capsule_bytes)?;
+        Ok(RestorePreflight {
+            generation: input.pin.generation,
+            bundle: backup_head.bundle,
+            object_count: verified.dictionary.objects.len(),
+            receipt_count: verified.receipt_count,
+            object_closure: input.pin.object_closure.clone(),
+        })
     }
 
     /// Restores the currently selected backup into the exclusive restore area.
