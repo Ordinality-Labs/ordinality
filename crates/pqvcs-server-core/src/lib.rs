@@ -138,6 +138,7 @@ pub mod proof_checkpoints;
 pub mod proof_composition;
 pub mod proof_preimage;
 pub mod proof_serving;
+pub mod public_release_gate;
 pub mod publication_pair;
 pub mod publication_roles;
 pub mod quarantine_triggers;

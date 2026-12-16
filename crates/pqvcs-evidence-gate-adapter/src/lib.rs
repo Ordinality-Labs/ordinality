@@ -17,6 +17,8 @@ use pqvcs_server_core::evidence_gate::{
 };
 use serde_json::Value;
 
+pub mod public_release;
+
 /// Adapter failure.
 #[derive(Debug)]
 pub enum AdapterError {
@@ -26,6 +28,8 @@ pub enum AdapterError {
     Shape(String),
     /// The sans-I/O evidence gate refused promotion.
     Gate(EvidenceGateError),
+    /// The sans-I/O public release gate refused closure.
+    PublicReleaseGate(pqvcs_server_core::public_release_gate::PublicReleaseError),
 }
 
 impl fmt::Display for AdapterError {
@@ -33,15 +37,16 @@ impl fmt::Display for AdapterError {
         match self {
             Self::Input(message) | Self::Shape(message) => write!(f, "{message}"),
             Self::Gate(error) => write!(f, "{error}"),
+            Self::PublicReleaseGate(error) => write!(f, "{error}"),
         }
     }
 }
 impl std::error::Error for AdapterError {}
 
-fn input(path: &Path, error: impl fmt::Display) -> AdapterError {
+pub(crate) fn input(path: &Path, error: impl fmt::Display) -> AdapterError {
     AdapterError::Input(format!("{}: {error}", path.display()))
 }
-fn shape(path: &str, message: impl fmt::Display) -> AdapterError {
+pub(crate) fn shape(path: &str, message: impl fmt::Display) -> AdapterError {
     AdapterError::Shape(format!("{path}: {message}"))
 }
 fn text<'a>(value: &'a Value, path: &str, key: &str) -> Result<&'a str, AdapterError> {
@@ -50,14 +55,14 @@ fn text<'a>(value: &'a Value, path: &str, key: &str) -> Result<&'a str, AdapterE
         .and_then(Value::as_str)
         .ok_or_else(|| shape(path, format!("missing string field {key}")))
 }
-fn count(value: &Value, path: &str, key: &str) -> Result<usize, AdapterError> {
+pub(crate) fn count(value: &Value, path: &str, key: &str) -> Result<usize, AdapterError> {
     value
         .get(key)
         .and_then(Value::as_u64)
         .and_then(|n| usize::try_from(n).ok())
         .ok_or_else(|| shape(path, format!("missing nonnegative integer field {key}")))
 }
-fn boolean(value: &Value, path: &str, key: &str) -> Result<bool, AdapterError> {
+pub(crate) fn boolean(value: &Value, path: &str, key: &str) -> Result<bool, AdapterError> {
     value
         .get(key)
         .and_then(Value::as_bool)
