@@ -7,6 +7,7 @@ mod at03_closure_backup_restore;
 mod at04_at06_artifact_ingest;
 mod at04_log_config;
 mod at04_request_auth;
+mod at06_atc13_release_closure;
 mod at06_atc13_release_monotonicity;
 mod at06_atc18_artifact_export;
 mod at06_signing;
