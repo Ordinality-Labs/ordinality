@@ -202,6 +202,7 @@ pub mod trace_oracle;
 pub mod transport_negotiation;
 pub mod trusted_workflow;
 pub mod unpublished_work;
+pub mod verifier_admission_checkpoint;
 pub mod verify;
 pub mod wire;
 pub mod witness_intake_reconciliation;
