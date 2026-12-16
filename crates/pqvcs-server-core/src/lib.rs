@@ -45,6 +45,7 @@ pub mod checkpoint_v2;
 pub mod ci_coordinator;
 pub mod ci_retries;
 pub mod client_freshness;
+pub mod client_land_sync;
 pub mod closed_run_admission;
 pub mod closure_backup;
 pub mod cold_trust;

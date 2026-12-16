@@ -54,6 +54,7 @@ mod atc02_atc12_operations_automation;
 mod atc02_closure_backup;
 mod atc02_merkle_projections;
 mod atc03_tombstones;
+mod atc04_at08_client_land_sync;
 mod atc04_enrollment_pins;
 mod atc08_concealment_acl;
 mod atc10_git_closure_privacy;
