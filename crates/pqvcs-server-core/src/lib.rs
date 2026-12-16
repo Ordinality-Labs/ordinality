@@ -50,6 +50,7 @@ pub mod closed_run_admission;
 pub mod closure_backup;
 pub mod cold_trust;
 pub mod concealment_acl;
+pub mod conditional_companion;
 pub mod conditional_strict_adapter;
 pub mod config;
 pub mod conflict_resolution;
