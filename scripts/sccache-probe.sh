@@ -14,7 +14,7 @@ sccache_live() {
 if command -v sccache >/dev/null 2>&1 &&
     { sccache_live || { sccache --start-server >/dev/null 2>&1 && sccache_live; }; }; then
     echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
-    if [[ -z "${CC:-}" ]] && { [[ -n "${SCCACHE_DIR:-}" ]] || [[ "${SCCACHE_GHA_ENABLED:-}" == "on" && "$(uname -s)" == "Linux" ]]; }; then
+    if [[ -z "${CC:-}" && -n "${SCCACHE_DIR:-}" ]]; then
         echo "CC=sccache cc" >> "$GITHUB_ENV"
     fi
     echo "enabled=true" >> "$GITHUB_OUTPUT"
