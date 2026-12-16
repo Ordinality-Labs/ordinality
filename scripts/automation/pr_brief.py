@@ -8,6 +8,8 @@ import subprocess
 import sys
 from itertools import combinations
 
+from installed_tool import installed_tool
+
 
 FIELDS = """
 fragment Brief on PullRequest {
@@ -40,7 +42,7 @@ def fetch(numbers, *, context=False):
         + fields + "} } " + FIELDS.replace("...CommentContext", "bodyText diffHunk" if context else "")
     )
     result = subprocess.run(
-        ["gh", "api", "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-f", "query=" + query],
+        [installed_tool("gh"), "api", "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-f", "query=" + query],
         stdout=subprocess.PIPE, timeout=30, check=True,
     )
     response = json.loads(result.stdout)
@@ -99,7 +101,7 @@ def clean_pairs(pairs):
     lines = "".join(f"{a['headRefOid']} {b['headRefOid']}\n" for a, b in pairs)
     try:
         result = subprocess.run(
-            ["git", "merge-tree", "--stdin", "--name-only", "--no-messages"],
+            [installed_tool("git"), "merge-tree", "--stdin", "--name-only", "--no-messages"],
             input=lines.encode(), capture_output=True, timeout=15, check=True,
         )
     except (OSError, subprocess.SubprocessError):
@@ -151,15 +153,16 @@ def failed_tests(item):
         try:
             # Check URLs are supplied by integrations. Bind the job to the
             # current repository, workflow run and exact revision before reading logs.
+            gh = installed_tool("gh")
             job = json.loads(subprocess.check_output(
-                ["gh", "api", "repos/{owner}/{repo}/actions/jobs/" + job_id], timeout=15,
+                [gh, "api", "repos/{owner}/{repo}/actions/jobs/" + job_id], timeout=15,
             ))
             if (not isinstance(job, dict) or str(job.get("id")) != job_id
                     or str(job.get("run_id")) != run_id or job.get("head_sha") != item["head"]
                     or job.get("html_url") != failure["url"] or job.get("name") != failure["check"]):
                 continue
             result = subprocess.run(
-                ["gh", "run", "view", "--job", job_id, "--log-failed"],
+                [gh, "run", "view", "--job", job_id, "--log-failed"],
                 stdout=subprocess.PIPE, timeout=45, check=True,
             )
         except (ValueError, subprocess.SubprocessError):
@@ -175,7 +178,7 @@ def failed_tests(item):
 def conflict_paths(base, head):
     """Preview the exact PR pair without touching the index or working copy."""
     result = subprocess.run(
-        ["git", "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", base, head],
+        [installed_tool("git"), "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", base, head],
         capture_output=True, timeout=20,
     )
     # A stale checkout may lack either commit. Never report that as conflict-free.

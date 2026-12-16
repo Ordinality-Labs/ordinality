@@ -21,6 +21,7 @@ def pull(number, path, **updates):
 
 class PreflightTest(unittest.TestCase):
     @patch("pr_brief.subprocess.run")
+    @patch("pr_brief.installed_tool", new=lambda name: name)
     @patch("pr_brief.subprocess.check_output")
     def test_failed_logs_require_same_head_run_and_repository(self, metadata, logs):
         url = "https://github.com/example/repo/actions/runs/42/job/123"

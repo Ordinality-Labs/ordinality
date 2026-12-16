@@ -7,6 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from installed_tool import installed_tool
+
 
 REGISTRY = "crates/pqvcs-server-core/src/lib.rs"
 HEADER_END = "#![warn(missing_docs, missing_debug_implementations)]\n\n"
@@ -85,7 +87,7 @@ def main():
         tool = {"program": Path(sys.executable).as_posix(), "merge-args": args}
         config = ", ".join(f"{key} = {json.dumps(value)}" for key, value in tool.items())
         return subprocess.run([
-            "jj", "resolve", "--config", "merge-tools.registry={" + config + "}",
+            installed_tool("jj"), "resolve", "--config", "merge-tools.registry={" + config + "}",
             "--tool", "registry", REGISTRY,
         ]).returncode
     if len(sys.argv) != 5:

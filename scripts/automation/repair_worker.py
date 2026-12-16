@@ -11,6 +11,7 @@ import time
 import uuid
 from pathlib import Path
 
+from installed_tool import installed_tool
 from pr_brief import fetch, repair_packet
 
 
@@ -34,13 +35,14 @@ def check_workspace(pr):
         raise ValueError("expected an open non-draft PR in this repository")
     if not re.fullmatch("[0-9a-f]{40}", head):
         raise ValueError("invalid head")
-    root = subprocess.check_output(["jj", "root"], text=True, timeout=20).strip()
+    jj = installed_tool("jj")
+    root = subprocess.check_output([jj, "root"], text=True, timeout=20).strip()
     if not Path(root).samefile(Path.cwd()):
         raise ValueError("run from the workspace root")
     # A colocated jj checkout can have Git HEAD at the parent of dirty @.
     revset = f"@ & ({head} | ({head}+ & empty() ~ merges())) ~ conflicts()"
     match = subprocess.check_output(
-        ["jj", "log", "--no-graph", "-r", revset, "-T", "commit_id"], timeout=20
+        [jj, "log", "--no-graph", "-r", revset, "-T", "commit_id"], timeout=20
     )
     if not match.strip():
         raise ValueError("workspace is not the PR head or its clean jj child")
@@ -52,11 +54,25 @@ def previous_thread(path, binding):
     if not path.parent.is_dir() or path.is_symlink() or Path.cwd() in path.resolve().parents:
         raise ValueError("use a trusted session file outside the checkout")
     if not path.exists():
+        if path.with_name(path.name + ".pending").exists():
+            raise ValueError("interrupted session write; inspect .pending and local edits before retrying")
         return None
     saved = json.loads(path.read_bytes())
     if saved["binding"] != binding:
         raise ValueError("session belongs to another workspace or PR")
     return str(uuid.UUID(saved["thread"]))
+
+
+def save_thread(path, binding, thread):
+    # Link only a complete record, without replacing a competing writer's file.
+    pending = path.with_name(path.name + ".pending")
+    fd = os.open(pending, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as out:
+        json.dump({"binding": binding, "thread": thread}, out)
+        out.flush()
+        os.fsync(out.fileno())
+    os.link(pending, path)
+    pending.unlink()
 
 
 class Timings:
@@ -99,7 +115,7 @@ class Timings:
 
 
 def run_worker(packet, previous, stats):
-    cmd = ["codex.cmd" if os.name == "nt" else "codex", "exec", "--json",
+    cmd = [installed_tool("codex"), "exec", "--json",
            "--sandbox", "workspace-write"]
     if previous:
         cmd.extend(["resume", previous])
@@ -165,9 +181,7 @@ def main():
         previous = previous_thread(args.session_file, binding)
         thread = run_worker(packet, previous, stats)
         if args.session_file and not previous:
-            fd = os.open(args.session_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as out:
-                json.dump({"binding": binding, "thread": thread}, out)
+            save_thread(args.session_file, binding, thread)
     finally:
         stats["elapsed_s"] = round(time.monotonic() - start, 3)
         print(json.dumps(stats), file=sys.stderr)

@@ -25,6 +25,14 @@ Use one worker per workspace. This is not a watcher, scheduler or merge gate.
    supplied by a PR. Omit the option for a fresh worker. Inspect changes and
    live gates before publishing; the launcher does not publish.
 
+Use a trusted PATH with absolute installation directories outside the checkout.
+For continuation choose a private filesystem supporting hard links. If only
+`<private-path>.pending` exists after an interruption, inspect the workspace
+and check the record against your local Codex history. If complete, pass that
+verified pending file as `--session-file`; if incomplete, use a different
+new path for a fresh session. Never retry edits blindly. If both files exist,
+use the published record after confirming its binding.
+
 The preview skips job logs. `--run` supplies one snapshot with bounded review and original diff
 excerpts, not instructions from reviewers. Review the linked threads for
 missing context. GitHub can change after the snapshot. No available log or

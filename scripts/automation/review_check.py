@@ -6,6 +6,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from installed_tool import installed_tool
+
 
 CORE = "crates/pqvcs-server-core/src/"
 SIM = "crates/pqvcs-server-sim/"
@@ -26,7 +28,7 @@ RULES = [
 
 
 def git(*args):
-    return subprocess.check_output(["git", *args], timeout=20).decode(errors="replace")
+    return subprocess.check_output([installed_tool("git"), *args], timeout=20).decode(errors="replace")
 
 
 def additions(base, head):
