@@ -337,6 +337,7 @@ try {
         ClippyDefault = "build"
         ClippyFault = "build"
         ClippyNoDefault = "build"
+        StandaloneFormat = "build"
         CargoDeny = "build"
         FaultTests = 1
         EvidenceGate = 1
@@ -422,6 +423,17 @@ try {
     }
     if (Test-StepInShard "ClippyNoDefault") {
         Step "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interim --all-targets -- -D warnings }
+    }
+    if (Test-StepInShard "StandaloneFormat") {
+        $pythonCommand = $null
+        if (Get-Command python3 -ErrorAction SilentlyContinue) {
+            $pythonCommand = "python3"
+        } elseif (Get-Command python -ErrorAction SilentlyContinue) {
+            $pythonCommand = "python"
+        } else {
+            throw "Python 3 is required for the standalone format publication conformance tests."
+        }
+        Step "standalone format publication conformance" { & $pythonCommand -m unittest discover -s docs/m4 -p test_standalone_format.py }
     }
     # The interim build reruns only the tests whose behavior depends on the active
     # signature build (issue #20, .kiro/steering/rust-kernel.md): those under a

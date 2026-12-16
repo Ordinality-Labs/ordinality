@@ -1,0 +1,136 @@
+{
+  "canonicalErrors": [
+    {
+      "domain_error": "Malformed{field:\"tag\",offset:0}; reserved name: Refused{reason:ReservedValue}",
+      "name": "UnknownRecord",
+      "position": "offset 0",
+      "when": "tag is not registered or is unallocated, or a v1 tag is offered as v2 authority; a reserved name uses Refused{ReservedValue}"
+    },
+    {
+      "domain_error": "Refused{reason:InactiveProfile} (profile/era) or Refused{reason:DisabledCapability} (companion off)",
+      "name": "NotEnabled",
+      "position": "offset 0 (tag) or the decisive byte of the offending discriminant",
+      "when": "tag is registered but its capability, era, carrier, purpose or profile is not enabled (G5)"
+    },
+    {
+      "domain_error": "Malformed{field,offset}",
+      "name": "Truncated",
+      "position": "offset = length of the input",
+      "when": "input ends inside a field"
+    },
+    {
+      "domain_error": "Malformed{field:\"trailing\",offset}",
+      "name": "TrailingBytes",
+      "position": "offset of the first unconsumed byte",
+      "when": "bytes remain after the last field"
+    },
+    {
+      "domain_error": "Malformed{field,offset}; a stated size bound: ResourceLimit{resource,limit,actual}",
+      "name": "Malformed",
+      "position": "offset of the first byte of the N prefix",
+      "when": "an N count or B length exceeds the remaining input or a stated bound (G3)"
+    },
+    {
+      "domain_error": "NonCanonical{field,offset}",
+      "name": "InvalidValue",
+      "position": "see 3.1a",
+      "when": "a field value is outside its closed set, range or canonical form (unknown discriminant, unsorted or duplicate list item, nonzero reserved field, non-canonical text)"
+    },
+    {
+      "domain_error": "ScopeMismatch{expected,actual}; pin file/genesis mismatch: PinMismatch{pin}",
+      "name": "ScopeMismatch",
+      "position": "first content byte of the mismatching D/K/B field (after its N prefix), or the decisive byte of a U field",
+      "when": "a bound identifier (domain, log, repo, purpose, epoch) differs from the expected pin"
+    },
+    {
+      "domain_error": "Conflict{kind}",
+      "name": "MonotonicityViolation",
+      "position": "decisive byte of the offending field",
+      "when": "a counter, serial, epoch, size or cut moves backward or repeats"
+    },
+    {
+      "domain_error": "WrongPredecessor{expected,actual}",
+      "name": "BaseOrdering",
+      "position": "decisive byte of the index field",
+      "when": "a base or predecessor reference is empty with nonzero index, or does not precede in the same log"
+    },
+    {
+      "domain_error": "WrongPredecessor{expected,actual}",
+      "name": "NonAdjacentSeal",
+      "position": "decisive byte of landSeq",
+      "when": "IssuanceSealed is not at landSeq + 1"
+    },
+    {
+      "domain_error": "Duplicate{key} (reuse) or Expired{object,not_after_ms}",
+      "name": "StaleNonce",
+      "position": "decisive byte of the nonce / expiresMs field",
+      "when": "http-request nonce or token already consumed or expired"
+    },
+    {
+      "domain_error": "Conflict{kind}",
+      "name": "StaleResolution",
+      "position": "first content byte of the conflict ID",
+      "when": "merge-resolution does not match the recomputed conflict"
+    },
+    {
+      "domain_error": "Conflict{kind}",
+      "name": "RunAlreadyConsumed",
+      "position": "none (state error)",
+      "when": "a closed-run consumption key already exists with a different action (HTTP 409)"
+    },
+    {
+      "domain_error": "Incomplete{missing}",
+      "name": "Incomplete",
+      "position": "none (proof state)",
+      "when": "a required preimage, sidecar or section is missing"
+    },
+    {
+      "domain_error": "Crypto(CryptoErrorClass)",
+      "name": "EcdsaFailed / HssFailed / MlDsaFailed",
+      "position": "offset 0 of the signature slot",
+      "when": "cryptographic verification failed (spelling follows `crates/pqvcs-kernel/src/error.rs`)"
+    }
+  ],
+  "positionRule": "3.1a Position rule for InvalidValue and ScopeMismatch. This is the FD-15 checker convention (`check_vectors.py`): for a U field the position is the LAST (least significant) byte of the 8; for a B, D or K field it is the first content byte after the N prefix; for an N count it is its first byte. Examples: rootdigest purpose field at 20..27 -> 27; capsule kind at 17..24 -> 24; foreign-domain action -> the first domain content byte. Corpus rows that predate this rule and disagree are listed in section 7.",
+  "proofErrorNamespaces": [
+    {
+      "family": "sections 1/2 subject replay",
+      "prefix": "ERR_SUBJECT_REPLAY_"
+    },
+    {
+      "family": "sections 3/4 native roles",
+      "prefix": "ERR_NATIVE_ROLE_"
+    },
+    {
+      "family": "sections 5/6 journal history",
+      "prefix": "ERR_HISTORY_"
+    },
+    {
+      "family": "section 6/12 preimage census",
+      "prefix": "ERR_PREIMAGE_"
+    },
+    {
+      "family": "section 8 note/time",
+      "prefix": "ERR_NOTE_TIME_"
+    },
+    {
+      "family": "sections 9/10 publication roles",
+      "prefix": "ERR_PUBLICATION_ROLE_"
+    },
+    {
+      "family": "section 11 strict heads",
+      "prefix": "ERR_STRICT_HEAD_"
+    },
+    {
+      "family": "section 12 object closure",
+      "prefix": "ERR_OBJECT_CLOSURE_"
+    }
+  ],
+  "schema": "m4-standalone-error-map/v1",
+  "sourceWireTable": {
+    "path": "docs/m4/approved-wire-table.json",
+    "sha256": "eacf7f10b847d69400ae4ccaf3a3ed56906da7a4f3dd644ef5f139a5ede5ca38"
+  },
+  "stateErrorRule": "semantic/state refusals without an authenticated byte offset use offset 0 and a stable field/predicate name; they never carry payload bytes",
+  "status": "private-candidate"
+}
