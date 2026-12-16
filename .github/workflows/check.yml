@@ -70,6 +70,27 @@ jobs:
         id: sccache
         if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true' && runner.environment != 'github-hosted'
         run: scripts/sccache-probe.sh
+      - name: Check preinstalled mold
+        id: preinstalled_mold
+        if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true' && runner.environment == 'github-hosted'
+        run: |
+          if command -v mold >/dev/null 2>&1; then
+            echo "mold=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install mold
+        if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true' && runner.environment == 'github-hosted' && steps.preinstalled_mold.outputs.mold != 'true'
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        with:
+          tool: mold
+      - name: Configure mold
+        if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true' && runner.environment == 'github-hosted'
+        run: |
+          if mold_path="$(command -v mold 2>/dev/null)"; then
+            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+            echo "using linker: $mold_path"
+          else
+            echo "mold unavailable; using the default linker"
+          fi
       - name: Cache Rust dependencies and target artifacts
         if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true' && runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -85,19 +106,11 @@ jobs:
              [[ "$(cargo deny --version 2>/dev/null)" == "cargo-deny 0.22.3" ]]; then
             echo "tools=true" >> "$GITHUB_OUTPUT"
           fi
-      - name: Install cargo-deny, cargo-nextest, and mold
+      - name: Install cargo-deny and cargo-nextest
         if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true' && steps.preinstalled.outputs.tools != 'true'
         uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
         with:
-          tool: cargo-deny@0.22.3,nextest@0.9.152,mold
-      - name: Configure mold
-        if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true' && runner.environment == 'github-hosted'
-        run: |
-          if command -v mold >/dev/null 2>&1; then
-            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-          else
-            echo "mold unavailable; using the default linker"
-          fi
+          tool: cargo-deny@0.22.3,nextest@0.9.152
       - name: Run scripts/check.sh
         if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true'
         run: scripts/check.sh
