@@ -1,0 +1,188 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ordinality.local/artifacts/public-release-gate/public-release-packet.schema.json",
+  "title": "M4 public release evidence packet",
+  "type": "object",
+  "required": ["schema_version", "publication_rights", "freeze", "evidence_manifest_sha256", "source_archive_sha256", "platform_provenance", "source_sanitization", "signoffs", "naming_hold"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"const": "m4-public-release-packet/v1"},
+    "publication_rights": {"const": "none-implied"},
+    "freeze": {"$ref": "#/$defs/freeze"},
+    "evidence_manifest_sha256": {"$ref": "#/$defs/sha256"},
+    "source_archive_sha256": {"$ref": "#/$defs/sha256"},
+    "platform_provenance": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {"$ref": "#/$defs/platformProvenance"}
+    },
+    "source_sanitization": {"$ref": "#/$defs/sourceSanitization"},
+    "signoffs": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {"$ref": "#/$defs/signoff"}
+    },
+    "naming_hold": {"$ref": "#/$defs/namingHold"}
+  },
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "machineIdentity": {"type": "string", "pattern": "^[A-Za-z0-9._:@/-]{1,128}$"},
+    "freeze": {
+      "type": "object",
+      "required": ["commit", "tree"],
+      "additionalProperties": false,
+      "properties": {
+        "commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+        "tree": {"type": "string", "pattern": "^[0-9a-f]{40}$"}
+      }
+    },
+    "platformProvenance": {
+      "type": "object",
+      "required": ["schema_version", "platform", "freeze", "producer_identity", "producer_key_id", "independence_verified", "artifact_sha256", "source_archive_sha256", "evidence_gate", "full_verifier"],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {"const": "m4-public-release-platform-provenance/v1"},
+        "platform": {"enum": ["linux", "windows"]},
+        "freeze": {"$ref": "#/$defs/freeze"},
+        "producer_identity": {"$ref": "#/$defs/machineIdentity"},
+        "producer_key_id": {"$ref": "#/$defs/sha256"},
+        "independence_verified": {"type": "boolean"},
+        "artifact_sha256": {"$ref": "#/$defs/sha256"},
+        "source_archive_sha256": {"$ref": "#/$defs/sha256"},
+        "evidence_gate": {
+          "type": "object",
+          "required": ["artifact_sha256", "report_sha256", "comparison", "hosts", "tests", "mutations"],
+          "additionalProperties": false,
+          "properties": {
+            "artifact_sha256": {"$ref": "#/$defs/sha256"},
+            "report_sha256": {"$ref": "#/$defs/sha256"},
+            "comparison": {"const": "exact-pass"},
+            "hosts": {"type": "integer", "minimum": 0},
+            "tests": {"type": "integer", "minimum": 0},
+            "mutations": {"type": "integer", "minimum": 0}
+          }
+        },
+        "full_verifier": {
+          "type": "object",
+          "required": ["manifest_sha256", "report_sha256", "status", "positive_vectors", "negative_vectors"],
+          "additionalProperties": false,
+          "properties": {
+            "manifest_sha256": {"$ref": "#/$defs/sha256"},
+            "report_sha256": {"$ref": "#/$defs/sha256"},
+            "status": {"const": "verified"},
+            "positive_vectors": {"type": "integer", "minimum": 0},
+            "negative_vectors": {"type": "integer", "minimum": 0}
+          }
+        }
+      }
+    },
+    "sourceSanitization": {
+      "type": "object",
+      "required": ["schema_version", "freeze", "source_archive_sha256", "scanner_identity", "scanner_key_id", "scanner_independence_verified", "rule_manifest_sha256", "report_sha256", "verdict", "coverage", "scanned_bytes", "skipped_bytes", "tier1_findings", "tier2_findings"],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {"const": "m4-public-release-source-sanitization/v1"},
+        "freeze": {"$ref": "#/$defs/freeze"},
+        "source_archive_sha256": {"$ref": "#/$defs/sha256"},
+        "scanner_identity": {"$ref": "#/$defs/machineIdentity"},
+        "scanner_key_id": {"$ref": "#/$defs/sha256"},
+        "scanner_independence_verified": {"type": "boolean"},
+        "rule_manifest_sha256": {"$ref": "#/$defs/sha256"},
+        "report_sha256": {"$ref": "#/$defs/sha256"},
+        "verdict": {"const": "clean"},
+        "coverage": {"const": "complete"},
+        "scanned_bytes": {"type": "integer", "minimum": 0},
+        "skipped_bytes": {"type": "integer", "minimum": 0},
+        "tier1_findings": {"type": "integer", "minimum": 0},
+        "tier2_findings": {"type": "integer", "minimum": 0}
+      }
+    },
+    "signoff": {
+      "type": "object",
+      "required": ["schema_version", "kind", "freeze", "evidence_manifest_sha256", "artifact_sha256", "decision"],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {"const": "m4-public-release-signoff/v1"},
+        "kind": {"enum": ["legal-counsel", "release-clearance"]},
+        "freeze": {"$ref": "#/$defs/freeze"},
+        "evidence_manifest_sha256": {"$ref": "#/$defs/sha256"},
+        "artifact_sha256": {"$ref": "#/$defs/sha256"},
+        "decision": {
+          "oneOf": [
+            {"$ref": "#/$defs/pendingDecision"},
+            {"$ref": "#/$defs/refusedDecision"},
+            {"$ref": "#/$defs/approvedDecision"}
+          ]
+        }
+      }
+    },
+    "pendingDecision": {
+      "type": "object",
+      "required": ["status"],
+      "additionalProperties": false,
+      "properties": {"status": {"const": "pending"}}
+    },
+    "refusedDecision": {
+      "type": "object",
+      "required": ["status", "signer_identity", "decision_sha256"],
+      "additionalProperties": false,
+      "properties": {
+        "status": {"const": "refused"},
+        "signer_identity": {"$ref": "#/$defs/machineIdentity"},
+        "decision_sha256": {"$ref": "#/$defs/sha256"}
+      }
+    },
+    "approvedDecision": {
+      "type": "object",
+      "required": ["status", "signer_identity", "signer_key_id", "decision_sha256", "human_signer_verified", "exact_scope_verified", "independent_of_release_producers"],
+      "additionalProperties": false,
+      "properties": {
+        "status": {"const": "approved"},
+        "signer_identity": {"$ref": "#/$defs/machineIdentity"},
+        "signer_key_id": {"$ref": "#/$defs/sha256"},
+        "decision_sha256": {"$ref": "#/$defs/sha256"},
+        "human_signer_verified": {"type": "boolean"},
+        "exact_scope_verified": {"type": "boolean"},
+        "independent_of_release_producers": {"type": "boolean"}
+      }
+    },
+    "namingHold": {
+      "type": "object",
+      "required": ["schema_version", "freeze", "evidence_manifest_sha256", "artifact_sha256", "state"],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {"const": "m4-public-release-naming-hold/v1"},
+        "freeze": {"$ref": "#/$defs/freeze"},
+        "evidence_manifest_sha256": {"$ref": "#/$defs/sha256"},
+        "artifact_sha256": {"$ref": "#/$defs/sha256"},
+        "state": {
+          "oneOf": [
+            {"$ref": "#/$defs/activeNamingHold"},
+            {"$ref": "#/$defs/liftedNamingHold"}
+          ]
+        }
+      }
+    },
+    "activeNamingHold": {
+      "type": "object",
+      "required": ["status"],
+      "additionalProperties": false,
+      "properties": {"status": {"const": "active"}}
+    },
+    "liftedNamingHold": {
+      "type": "object",
+      "required": ["status", "decision_sha256", "legal_counsel_decision_sha256", "lifted_by", "human_signoff_verified", "exact_scope_verified"],
+      "additionalProperties": false,
+      "properties": {
+        "status": {"const": "lifted"},
+        "decision_sha256": {"$ref": "#/$defs/sha256"},
+        "legal_counsel_decision_sha256": {"$ref": "#/$defs/sha256"},
+        "lifted_by": {"$ref": "#/$defs/machineIdentity"},
+        "human_signoff_verified": {"type": "boolean"},
+        "exact_scope_verified": {"type": "boolean"}
+      }
+    }
+  }
+}

@@ -1,6 +1,6 @@
 [package]
 name = "pqvcs-evidence-gate-adapter"
-description = "Runner-side adapter validating immutable Linux/Windows artifacts for the M4 evidence-only gate"
+description = "Runner-side adapter validating immutable M4 evidence-gate and public-release artifacts"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

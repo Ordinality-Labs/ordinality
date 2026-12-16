@@ -1,41 +1,76 @@
 #![forbid(unsafe_code)]
 
-use pqvcs_evidence_gate_adapter::verify_artifact_dir;
+use pqvcs_evidence_gate_adapter::public_release::verify_public_release_packet;
+use pqvcs_evidence_gate_adapter::{verify_artifact_dir, AdapterError};
+use pqvcs_server_core::public_release_gate::PublicReleaseError;
 use std::path::PathBuf;
 
-fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|arg| arg == "--help" || arg == "-h")
-        || args.len() != 6
-        || args.first().map(String::as_str) != Some("verify")
+fn usage(exit: i32) -> ! {
+    eprintln!("Usage:\n  pqvcs-evidence-gate-adapter verify --commit <git-commit-sha1> --tree <git-tree-sha1> <artifact-dir>\n  pqvcs-evidence-gate-adapter verify-public-release --commit <git-commit-sha1> --tree <git-tree-sha1> <packet.json>\n\nArtifacts are immutable runner outputs; this adapter never infers evidence from process success. Public-release verification never grants or implies publication rights.");
+    std::process::exit(exit);
+}
+fn freeze_args(args: &[String]) -> Option<(String, String, PathBuf)> {
+    if args.len() != 6
         || args.get(1).map(String::as_str) != Some("--commit")
         || args.get(3).map(String::as_str) != Some("--tree")
     {
-        eprintln!("Usage: pqvcs-evidence-gate-adapter verify --commit <git-commit-sha1> --tree <git-tree-sha1> <artifact-dir>\n\nValidates linux.json and windows.json evidence artifacts against the exact freeze tree. Artifacts are immutable runner outputs; this adapter never infers evidence from process success.");
-        std::process::exit(if args.iter().any(|arg| arg == "--help" || arg == "-h") {
-            0
-        } else {
-            2
-        });
+        return None;
     }
-    let commit = args.get(2).cloned().unwrap_or_default();
-    let tree = args.get(4).cloned().unwrap_or_default();
-    let Some(dir) = args.get(5).map(PathBuf::from) else {
-        eprintln!("missing artifact directory");
-        std::process::exit(2);
-    };
-    match verify_artifact_dir(&dir, &commit, &tree) {
-        Ok(verified) => println!(
-            "evidence-only gate verified: hosts={} lanes={} tests={} fuzz_targets={} mutations={}",
-            verified.hosts,
-            verified.lanes,
-            verified.tests,
-            verified.fuzz_targets,
-            verified.mutations
-        ),
-        Err(error) => {
-            eprintln!("{error}");
-            std::process::exit(1);
+    Some((
+        args.get(2)?.clone(),
+        args.get(4)?.clone(),
+        PathBuf::from(args.get(5)?),
+    ))
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
+        usage(0);
+    }
+    match args.first().map(String::as_str) {
+        Some("verify") => {
+            let Some((commit, tree, dir)) = freeze_args(&args) else {
+                usage(2);
+            };
+            match verify_artifact_dir(&dir, &commit, &tree) {
+                Ok(verified) => println!(
+                    "evidence-only gate verified: hosts={} lanes={} tests={} fuzz_targets={} mutations={}",
+                    verified.hosts, verified.lanes, verified.tests, verified.fuzz_targets, verified.mutations
+                ),
+                Err(error) => {
+                    eprintln!("{error}");
+                    std::process::exit(1);
+                }
+            }
         }
+        Some("verify-public-release") => {
+            let Some((commit, tree, packet)) = freeze_args(&args) else {
+                usage(2);
+            };
+            match verify_public_release_packet(&packet, &commit, &tree) {
+                Ok(verified) => println!(
+                    "automated public-release evidence closed: platforms={} evidence_gate_tests={} full_verifier_cases={} sanitized_bytes={} signoffs={}; publication rights are not implied and separate explicit authority is required",
+                    verified.platforms(),
+                    verified.evidence_gate_tests(),
+                    verified.full_verifier_cases(),
+                    verified.sanitized_bytes(),
+                    verified.external_signoffs()
+                ),
+                Err(error) => {
+                    let pending = matches!(
+                        &error,
+                        AdapterError::PublicReleaseGate(PublicReleaseError::Incomplete(report))
+                            if report.is_only_external_pending()
+                    );
+                    eprintln!("{error}");
+                    if pending {
+                        eprintln!("required external sign-off or naming-hold disposition is pending; this is not publication authorization");
+                    }
+                    std::process::exit(if pending { 7 } else { 1 });
+                }
+            }
+        }
+        _ => usage(2),
     }
 }
