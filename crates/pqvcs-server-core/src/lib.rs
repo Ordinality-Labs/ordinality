@@ -56,6 +56,7 @@ pub mod conditional_strict_adapter;
 pub mod config;
 pub mod conflict_resolution;
 pub mod conformance_index;
+pub mod contract_vector_checkpoint;
 pub mod dag_bases;
 pub mod decoder_corpus;
 pub mod default_root_signer;

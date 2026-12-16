@@ -1,0 +1,244 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pqvcs.invalid/artifacts/contract-vector-checkpoint/contract-vector-checkpoint.schema.json",
+  "title": "M4 contract and vector checkpoint packet",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "freeze",
+    "conformance",
+    "corpus",
+    "supply_chain",
+    "windows_repro",
+    "error_matrix",
+    "split_review"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": "m4-contract-vector-checkpoint/v1" },
+    "freeze": { "$ref": "#/$defs/freeze" },
+    "conformance": {
+      "type": "object",
+      "required": ["schema_version", "freeze", "artifact_sha256", "registry_schema_version", "registry_rows", "supported_tags", "canonical_errors", "feature_floors", "positive_vector_hashes", "negative_mutations", "producer"],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": { "const": "m4-contract-conformance-evidence/v1" },
+        "freeze": { "$ref": "#/$defs/freeze" },
+        "artifact_sha256": { "$ref": "#/$defs/sha256" },
+        "registry_schema_version": { "const": "m4-conformance-index/v1" },
+        "registry_rows": { "type": "integer", "minimum": 1 },
+        "supported_tags": { "type": "integer", "minimum": 1 },
+        "canonical_errors": { "type": "integer", "minimum": 1 },
+        "feature_floors": { "type": "integer", "minimum": 1 },
+        "positive_vector_hashes": { "type": "integer", "minimum": 1 },
+        "negative_mutations": { "type": "integer", "minimum": 1 },
+        "producer": { "$ref": "#/$defs/producer" }
+      }
+    },
+    "corpus": {
+      "type": "object",
+      "required": ["schema_version", "freeze", "artifact_sha256", "ballot", "header", "header_hex", "operational_contexts", "generator_command", "output_sha256", "corpus_sha256", "mutation_manifest_sha256", "polarity_check_sha256", "generator", "key_references", "positive_cases", "negative_cases", "reserved_name_refusals", "unallocated_name_refusals", "record_coverage", "family_coverage"],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": { "const": "m4-fd15-corpus-evidence/v1" },
+        "freeze": { "$ref": "#/$defs/freeze" },
+        "artifact_sha256": { "$ref": "#/$defs/sha256" },
+        "ballot": { "const": "1A" },
+        "header": { "const": "native-a" },
+        "header_hex": { "const": "50515643534c000100000000cb027352" },
+        "operational_contexts": {
+          "type": "array",
+          "minItems": 7,
+          "maxItems": 7,
+          "items": {
+            "enum": [
+              "ord/ticket/1\u0000",
+              "ord/intake/1\u0000",
+              "ord/floor/1\u0000",
+              "ord/floor-read/1\u0000",
+              "ord/f3-ack/1\u0000",
+              "ord/copy/1\u0000",
+              "ord/auth/1\u0000"
+            ]
+          }
+        },
+        "generator_command": { "type": "string", "minLength": 1 },
+        "output_sha256": { "$ref": "#/$defs/sha256" },
+        "corpus_sha256": { "$ref": "#/$defs/sha256" },
+        "mutation_manifest_sha256": { "$ref": "#/$defs/sha256" },
+        "polarity_check_sha256": { "$ref": "#/$defs/sha256" },
+        "generator": { "$ref": "#/$defs/producer" },
+        "key_references": { "type": "integer", "minimum": 1 },
+        "positive_cases": { "type": "integer", "minimum": 1 },
+        "negative_cases": { "type": "integer", "minimum": 1 },
+        "reserved_name_refusals": { "const": 11 },
+        "unallocated_name_refusals": { "const": 3 },
+        "record_coverage": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/recordCoverage" }
+        },
+        "family_coverage": {
+          "type": "array",
+          "minItems": 12,
+          "maxItems": 12,
+          "items": { "$ref": "#/$defs/familyCoverage" }
+        }
+      }
+    },
+    "supply_chain": {
+      "type": "object",
+      "required": ["schema_version", "freeze", "build_firewall_report_sha256", "qualification_report_sha256", "provenance_attestation_sha256", "sbom_sha256", "cargo_deny_report_sha256", "cargo_vet_report_sha256", "offline_source_archive_sha256", "cargo_lock_sha256", "approved_graph_sha256", "registry_packages", "workspace_packages", "crypto_provider", "crypto_provider_version", "crypto_sys", "crypto_sys_version", "crypto_provider_count", "test_signer_free_release_dag", "substitute_source_negative_detected", "comparison"],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": { "const": "m4-supply-chain-evidence/v1" },
+        "freeze": { "$ref": "#/$defs/freeze" },
+        "build_firewall_report_sha256": { "$ref": "#/$defs/sha256" },
+        "qualification_report_sha256": { "$ref": "#/$defs/sha256" },
+        "provenance_attestation_sha256": { "$ref": "#/$defs/sha256" },
+        "sbom_sha256": { "$ref": "#/$defs/sha256" },
+        "cargo_deny_report_sha256": { "$ref": "#/$defs/sha256" },
+        "cargo_vet_report_sha256": { "$ref": "#/$defs/sha256" },
+        "offline_source_archive_sha256": { "$ref": "#/$defs/sha256" },
+        "cargo_lock_sha256": { "$ref": "#/$defs/sha256" },
+        "approved_graph_sha256": { "$ref": "#/$defs/sha256" },
+        "registry_packages": { "type": "integer", "minimum": 1 },
+        "workspace_packages": { "type": "integer", "minimum": 1 },
+        "crypto_provider": { "const": "aws-lc-rs" },
+        "crypto_provider_version": { "const": "1.19.0" },
+        "crypto_sys": { "const": "aws-lc-sys" },
+        "crypto_sys_version": { "const": "0.47.0" },
+        "crypto_provider_count": { "const": 1 },
+        "test_signer_free_release_dag": { "type": "boolean" },
+        "substitute_source_negative_detected": { "type": "boolean" },
+        "comparison": { "const": "exact-pass" }
+      }
+    },
+    "windows_repro": {
+      "type": "object",
+      "required": ["schema_version", "freeze", "platform", "left_environment", "right_environment", "left_record_sha256", "right_record_sha256", "report_sha256", "artifact_count", "comparison", "source_date_epoch_pinned", "brepro_used", "path_remapping_used", "toolchain_inputs_match", "artifact_digests_match"],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": { "const": "m4-windows-repro-evidence/v1" },
+        "freeze": { "$ref": "#/$defs/freeze" },
+        "platform": { "const": "windows" },
+        "left_environment": { "type": "string", "minLength": 1 },
+        "right_environment": { "type": "string", "minLength": 1 },
+        "left_record_sha256": { "$ref": "#/$defs/sha256" },
+        "right_record_sha256": { "$ref": "#/$defs/sha256" },
+        "report_sha256": { "$ref": "#/$defs/sha256" },
+        "artifact_count": { "type": "integer", "minimum": 1 },
+        "comparison": { "const": "exact-pass" },
+        "source_date_epoch_pinned": { "type": "boolean" },
+        "brepro_used": { "type": "boolean" },
+        "path_remapping_used": { "type": "boolean" },
+        "toolchain_inputs_match": { "type": "boolean" },
+        "artifact_digests_match": { "type": "boolean" }
+      }
+    },
+    "error_matrix": {
+      "type": "object",
+      "required": ["schema_version", "freeze", "artifact_sha256", "position_rule", "rows"],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": { "const": "m4-error-position-matrix/v1" },
+        "freeze": { "$ref": "#/$defs/freeze" },
+        "artifact_sha256": { "$ref": "#/$defs/sha256" },
+        "position_rule": { "const": "fd15-checker/3.1a" },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["case_id", "error", "field", "offset", "artifact_sha256"],
+            "additionalProperties": false,
+            "properties": {
+              "case_id": { "type": "string", "minLength": 1 },
+              "error": {
+                "enum": ["UnknownRecord", "NotEnabled", "Truncated", "TrailingBytes", "Malformed", "InvalidValue", "ScopeMismatch", "MonotonicityViolation", "BaseOrdering", "NonAdjacentSeal", "StaleNonce", "StaleResolution", "RunAlreadyConsumed", "Incomplete", "EcdsaFailed", "HssFailed", "MlDsaFailed"]
+              },
+              "field": { "type": "string", "minLength": 1 },
+              "offset": { "type": ["integer", "null"], "minimum": 0 },
+              "artifact_sha256": { "$ref": "#/$defs/sha256" }
+            }
+          }
+        }
+      }
+    },
+    "split_review": {
+      "type": "object",
+      "required": ["schema_version", "freeze", "reviewer_identity", "reviewer_key_id", "producer_identity", "consumer_identity", "artifact_sha256", "decision", "reviewed_cases", "human_reviewer_verified", "exact_scope_verified", "independent_of_producer", "independent_of_consumer", "production_parser_reuse_absent", "production_encoder_reuse_absent"],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": { "const": "m4-producer-consumer-split-review/v1" },
+        "freeze": { "$ref": "#/$defs/freeze" },
+        "reviewer_identity": { "type": "string", "minLength": 1 },
+        "reviewer_key_id": { "$ref": "#/$defs/sha256" },
+        "producer_identity": { "type": "string", "minLength": 1 },
+        "consumer_identity": { "type": "string", "minLength": 1 },
+        "artifact_sha256": { "$ref": "#/$defs/sha256" },
+        "decision": { "enum": ["approved", "pending", "refused"] },
+        "reviewed_cases": { "type": "integer", "minimum": 0 },
+        "human_reviewer_verified": { "type": "boolean" },
+        "exact_scope_verified": { "type": "boolean" },
+        "independent_of_producer": { "type": "boolean" },
+        "independent_of_consumer": { "type": "boolean" },
+        "production_parser_reuse_absent": { "type": "boolean" },
+        "production_encoder_reuse_absent": { "type": "boolean" }
+      }
+    }
+  },
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "freeze": {
+      "type": "object",
+      "required": ["commit", "tree"],
+      "additionalProperties": false,
+      "properties": {
+        "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+        "tree": { "type": "string", "pattern": "^[0-9a-f]{40}$" }
+      }
+    },
+    "producer": {
+      "type": "object",
+      "required": ["identity", "version", "implementation_sha256", "input_manifest_sha256", "independence_verified", "no_production_parser_reuse_verified", "no_production_encoder_reuse_verified"],
+      "additionalProperties": false,
+      "properties": {
+        "identity": { "type": "string", "minLength": 1 },
+        "version": { "type": "string", "minLength": 1 },
+        "implementation_sha256": { "$ref": "#/$defs/sha256" },
+        "input_manifest_sha256": { "$ref": "#/$defs/sha256" },
+        "independence_verified": { "type": "boolean" },
+        "no_production_parser_reuse_verified": { "type": "boolean" },
+        "no_production_encoder_reuse_verified": { "type": "boolean" }
+      }
+    },
+    "recordCoverage": {
+      "type": "object",
+      "required": ["record_type", "positive_cases", "negative_cases", "single_field_mutations", "valid_prefix_truncations", "artifact_sha256"],
+      "additionalProperties": false,
+      "properties": {
+        "record_type": { "type": "string", "minLength": 1 },
+        "positive_cases": { "type": "integer", "minimum": 0 },
+        "negative_cases": { "type": "integer", "minimum": 0 },
+        "single_field_mutations": { "type": "integer", "minimum": 0 },
+        "valid_prefix_truncations": { "type": "integer", "minimum": 0 },
+        "artifact_sha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "familyCoverage": {
+      "type": "object",
+      "required": ["family", "positive_cases", "negative_cases", "single_field_mutations", "valid_prefix_truncations", "artifact_sha256"],
+      "additionalProperties": false,
+      "properties": {
+        "family": {
+          "enum": ["hdr-a-hwm-h48-h64", "authority-event-v1", "genesis-container", "logkeycert-rootdigest", "strict-hss", "envelope-action", "merge-triples", "land-receipt-issuance-seal", "stop-floor-intake-contexts", "monitor-fork-evidence", "reserved-names-capsule", "locator"]
+        },
+        "positive_cases": { "type": "integer", "minimum": 0 },
+        "negative_cases": { "type": "integer", "minimum": 0 },
+        "single_field_mutations": { "type": "integer", "minimum": 0 },
+        "valid_prefix_truncations": { "type": "integer", "minimum": 0 },
+        "artifact_sha256": { "$ref": "#/$defs/sha256" }
+      }
+    }
+  }
+}
