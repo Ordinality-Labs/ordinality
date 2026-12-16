@@ -56,6 +56,7 @@ pub mod decoder_corpus;
 pub mod default_root_signer;
 pub mod delegation_revocation;
 pub mod delegation_v2;
+pub mod delivery_predicate;
 pub mod detector_engine;
 pub mod detector_promotion;
 pub mod detector_provider_adapter;
@@ -253,6 +254,11 @@ pub use default_root_signer::{
     DefaultRootSigner, COMPOSITE_ECDSA_P384_PUBLIC_KEY_LEN, COMPOSITE_LABEL,
     COMPOSITE_MLDSA87_PUBLIC_KEY_LEN, COMPOSITE_MLDSA87_SIGNATURE_LEN, COMPOSITE_PREFIX,
     COMPOSITE_PUBLIC_KEY_LEN, MAX_COMPOSITE_ECDSA_DER_LEN,
+};
+pub use delivery_predicate::{
+    project_delivery, DeliveryAttempt, DeliveryAttemptKey, DeliveryCompletion, DeliveryInput,
+    DeliveryPredicate, DeliveryPredicateError, DeliveryReadKind, DeliveryVisibility,
+    PublicDeliveryDto, StoredDeliveryPromise, VerifiedFinalityCursor,
 };
 pub use earliest_error::{
     scan_framed_prefix, CertifiedPrefix, CheckOutcome, DiagnosticBudget, DiagnosticCheck,

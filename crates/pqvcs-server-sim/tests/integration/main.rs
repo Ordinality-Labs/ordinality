@@ -14,6 +14,7 @@ mod at07_root_operation_recovery;
 mod at07_strict_readiness;
 mod at07_witness_quorum;
 mod at08_at21_trace_oracle;
+mod at08_atc08_delivery_predicate;
 mod at08_atc08_idempotent_status;
 mod at08_prepare_conditional_cas;
 mod at08_preseal_issuance;
