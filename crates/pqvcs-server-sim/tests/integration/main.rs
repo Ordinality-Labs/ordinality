@@ -24,6 +24,7 @@ mod at15_floor_custody;
 mod at15_personal_recovery;
 mod at15_stop_priority;
 mod at18_network_faults;
+mod at18_proof_serving;
 mod at19_determinism_seams;
 mod at19_independent_stop_observation;
 mod at19_unpublished_work_determinism;

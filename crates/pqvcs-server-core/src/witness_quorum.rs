@@ -406,10 +406,91 @@ impl State {
 }
 
 #[derive(Debug)]
-struct Target {
-    checkpoint: CheckpointV2,
-    payload_id: TypedId,
-    position: u64,
+pub(crate) struct StrictTarget {
+    pub(crate) checkpoint: CheckpointV2,
+    pub(crate) payload_id: TypedId,
+    pub(crate) position: u64,
+}
+
+pub(crate) fn validate_strict_items(
+    pins: &WitnessQuorumPins,
+    items: &[&[u8]],
+    note: &ParsedPublicationNote,
+    targets: &[&StrictTarget],
+    native: &dyn NativeHasher,
+    keys: &dyn KeyIdDerivation,
+    strict_signatures: &dyn StrictWitnessSignatureVerifier,
+) -> Result<Vec<WitnessStrictHead>, WitnessQuorumError> {
+    if items.is_empty() {
+        return Err(WitnessQuorumError::StrictRequired("missing"));
+    }
+    if items.len() > MAX_STRICT_ITEMS {
+        return Err(WitnessQuorumError::StrictRequired("tooMany"));
+    }
+    let native_alg = alg(pins.publication.native);
+    let note_digest = native
+        .hash(native_alg, &note.note_text)
+        .ok_or(WitnessQuorumError::StrictRequired("noteDigestUnavailable"))?;
+    if note_digest.len() != native_alg.width() {
+        return Err(WitnessQuorumError::StrictRequired("noteDigestWidth"));
+    }
+    let operator_keys = strict_operator_keys(&pins.roster, keys)?;
+    let target_index: BTreeMap<TypedId, &StrictTarget> = targets
+        .iter()
+        .map(|target| (target.payload_id.clone(), *target))
+        .collect();
+    let mut by_head: BTreeMap<TypedId, BTreeSet<[u8; 16]>> = BTreeMap::new();
+    let mut used = BTreeSet::new();
+    for (position, item) in items.iter().enumerate() {
+        if !used.insert(*item) {
+            return Err(strict_error("duplicate", position));
+        }
+        let (decoded, payload, algorithm, signature) = strict_item(item, position)?;
+        let statement = &decoded.statement;
+        let head_id = statement_head_id(statement, native_alg)
+            .ok_or_else(|| strict_error("nativeHeadPayload", position))?;
+        let Some(target) = target_index.get(&head_id) else {
+            return Err(strict_error("target", position));
+        };
+        check_statement(statement, target, &note_digest, &note.origin)
+            .map_err(|field| strict_error(field, position))?;
+        let witness_pin = WitnessPin {
+            operators: &operator_keys,
+            roster_epoch: pins.roster.epoch,
+            domain: target.checkpoint.domain,
+            log: target.checkpoint.log,
+            kind: kind_code(&target.checkpoint),
+            native_hash: native_alg.name(),
+        };
+        strict_witness::validate_unpinned(&decoded, &witness_pin)
+            .map_err(|_| strict_error("pin", position))?;
+        match strict_signatures
+            .verify_strict_witness_signature(statement, payload, algorithm, signature)
+        {
+            Some(true) => {}
+            Some(false) => return Err(strict_error("sig", position)),
+            None => return Err(strict_error("sigAlg", position)),
+        }
+        if !by_head
+            .entry(head_id)
+            .or_default()
+            .insert(statement.operator)
+        {
+            return Err(strict_error("duplicateOperator", position));
+        }
+    }
+    let mut out = Vec::with_capacity(targets.len());
+    for target in targets {
+        let operators = by_head.get(&target.payload_id).cloned().unwrap_or_default();
+        if u64::try_from(operators.len()).unwrap_or(u64::MAX) < pins.roster.q {
+            return Err(WitnessQuorumError::StrictRequired("quorum"));
+        }
+        out.push(WitnessStrictHead {
+            payload: target.payload_id.clone(),
+            operators,
+        });
+    }
+    Ok(out)
 }
 
 /// Sans-I/O durable witness-quorum publisher.
@@ -633,7 +714,7 @@ impl<S: FloorStorageFs> WitnessQuorumPublisher<S> {
         position: u64,
         expected: &TypedId,
         native: &dyn NativeHasher,
-    ) -> Result<Target, WitnessQuorumError> {
+    ) -> Result<StrictTarget, WitnessQuorumError> {
         let checkpoint = checkpoint_v2::decode(payload, &self.pins.publication.profiles, pin)
             .map_err(|_| WitnessQuorumError::Checkpoint("decode"))?;
         if checkpoint.publication_position != position {
@@ -655,7 +736,7 @@ impl<S: FloorStorageFs> WitnessQuorumPublisher<S> {
         if &payload_id != expected {
             return Err(WitnessQuorumError::Checkpoint("payloadId"));
         }
-        Ok(Target {
+        Ok(StrictTarget {
             checkpoint,
             payload_id,
             position,
@@ -666,81 +747,18 @@ impl<S: FloorStorageFs> WitnessQuorumPublisher<S> {
         &self,
         items: &[&[u8]],
         note: &ParsedPublicationNote,
-        targets: &[&Target],
+        targets: &[&StrictTarget],
         verifiers: &WitnessQuorumVerifiers<'_>,
     ) -> Result<Vec<WitnessStrictHead>, WitnessQuorumError> {
-        if items.is_empty() {
-            return Err(WitnessQuorumError::StrictRequired("missing"));
-        }
-        if items.len() > MAX_STRICT_ITEMS {
-            return Err(WitnessQuorumError::StrictRequired("tooMany"));
-        }
-        let native_alg = alg(self.pins.publication.native);
-        let note_digest = verifiers
-            .native
-            .hash(native_alg, &note.note_text)
-            .ok_or(WitnessQuorumError::StrictRequired("noteDigestUnavailable"))?;
-        if note_digest.len() != native_alg.width() {
-            return Err(WitnessQuorumError::StrictRequired("noteDigestWidth"));
-        }
-        let operator_keys = strict_operator_keys(&self.pins.roster, verifiers.keys)?;
-        let target_index: BTreeMap<TypedId, &Target> = targets
-            .iter()
-            .map(|target| (target.payload_id.clone(), *target))
-            .collect();
-        let mut by_head: BTreeMap<TypedId, BTreeSet<[u8; 16]>> = BTreeMap::new();
-        let mut used = BTreeSet::new();
-        for (position, item) in items.iter().enumerate() {
-            if !used.insert(*item) {
-                return Err(strict_error("duplicate", position));
-            }
-            let (decoded, payload, algorithm, signature) = strict_item(item, position)?;
-            let statement = &decoded.statement;
-            let head_id = statement_head_id(statement, native_alg)
-                .ok_or_else(|| strict_error("nativeHeadPayload", position))?;
-            let Some(target) = target_index.get(&head_id) else {
-                return Err(strict_error("target", position));
-            };
-            check_statement(statement, target, &note_digest, &note.origin)
-                .map_err(|field| strict_error(field, position))?;
-            let witness_pin = WitnessPin {
-                operators: &operator_keys,
-                roster_epoch: self.pins.roster.epoch,
-                domain: target.checkpoint.domain,
-                log: target.checkpoint.log,
-                kind: kind_code(&target.checkpoint),
-                native_hash: native_alg.name(),
-            };
-            strict_witness::validate_unpinned(&decoded, &witness_pin)
-                .map_err(|_| strict_error("pin", position))?;
-            match verifiers
-                .strict_signatures
-                .verify_strict_witness_signature(statement, payload, algorithm, signature)
-            {
-                Some(true) => {}
-                Some(false) => return Err(strict_error("sig", position)),
-                None => return Err(strict_error("sigAlg", position)),
-            }
-            if !by_head
-                .entry(head_id)
-                .or_default()
-                .insert(statement.operator)
-            {
-                return Err(strict_error("duplicateOperator", position));
-            }
-        }
-        let mut out = Vec::with_capacity(targets.len());
-        for target in targets {
-            let operators = by_head.get(&target.payload_id).cloned().unwrap_or_default();
-            if u64::try_from(operators.len()).unwrap_or(u64::MAX) < self.pins.roster.q {
-                return Err(WitnessQuorumError::StrictRequired("quorum"));
-            }
-            out.push(WitnessStrictHead {
-                payload: target.payload_id.clone(),
-                operators,
-            });
-        }
-        Ok(out)
+        validate_strict_items(
+            &self.pins,
+            items,
+            note,
+            targets,
+            verifiers.native,
+            verifiers.keys,
+            verifiers.strict_signatures,
+        )
     }
 
     fn read_state(&mut self) -> Result<Option<State>, WitnessQuorumError> {
@@ -915,7 +933,7 @@ fn kind_code(checkpoint: &CheckpointV2) -> u64 {
 
 fn check_statement(
     statement: &StrictWitnessV1,
-    target: &Target,
+    target: &StrictTarget,
     note_digest: &[u8],
     note_origin: &[u8],
 ) -> Result<(), &'static str> {

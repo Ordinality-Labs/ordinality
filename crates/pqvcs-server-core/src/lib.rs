@@ -125,6 +125,7 @@ pub mod projected_carrier;
 pub mod proof_checkpoints;
 pub mod proof_composition;
 pub mod proof_preimage;
+pub mod proof_serving;
 pub mod publication_pair;
 pub mod publication_roles;
 pub mod quarantine_triggers;
@@ -398,6 +399,11 @@ pub use proof_composition::{
     ProofCompositionErrorKind, ProofCompositionInput, ProofCompositionObservations,
     ProofCompositionRequirements, ProofDependency, ProofSection, ProofSubjectPin,
     ValidatedProofSection,
+};
+pub use proof_serving::{
+    CheckpointSignature, CheckpointSignatureSource, ConflictingSignedNotes, ObservedNoteComparison,
+    PriorPublicationNotePin, ProofServingEntitlement, ProofServingError, ProofServingServer,
+    PublicationProofRequest, PublicationProofResponse, ServedPublicationNote,
 };
 pub use publication_pair::{
     PublicationCadence, PublicationCause, PublicationCut, PublicationHead, PublicationOutcome,

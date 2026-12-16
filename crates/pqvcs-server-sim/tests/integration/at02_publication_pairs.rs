@@ -347,7 +347,11 @@ fn at18_duplicate_retry_is_exactly_idempotent_not_a_fresh_head() {
         fs.volatile_bytes(paths().head()).expect("head"),
         head_before.as_slice()
     );
-    assert_eq!(fs.operation_count(), operation_count_before + 1);
+    assert_eq!(
+        fs.operation_count(),
+        operation_count_before + 2,
+        "exact retry re-reads the immutable subtree sidecar but writes nothing"
+    );
     assert!(paths()
         .leaf_path(2)
         .is_ok_and(|p| fs.volatile_bytes(&p).is_none()));
@@ -392,7 +396,10 @@ fn atc17_crash_matrix_retries_identical_pair_without_double_leaf_or_old_head() {
         let leaf_count = crashed
             .volatile_snapshot()
             .keys()
-            .filter(|path| path.as_bytes().starts_with(b"pub/leaves/"))
+            .filter(|path| {
+                path.as_bytes().starts_with(b"pub/leaves/")
+                    && !path.as_bytes().starts_with(b"pub/leaves/nodes/")
+            })
             .count();
         assert_eq!(leaf_count, 2, "crash {:?} duplicated a leaf", plan);
         assert_eq!(
