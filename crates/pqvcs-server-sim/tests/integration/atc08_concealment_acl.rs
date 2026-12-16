@@ -8,6 +8,11 @@ use pqvcs_server_core::http_request::{
 use pqvcs_server_core::identity_replay::{ReplayedKey, PURPOSE_LAND};
 use pqvcs_server_core::identity_v2::PRINCIPAL_HUMAN;
 use pqvcs_server_core::policy::{Policy, Rule, Voter};
+use pqvcs_server_core::request_auth::RequestAuthError;
+use pqvcs_server_core::status_mapping::{
+    map_concealment_acl_error, map_request_auth_error, PUBLIC_ACTION_FORBIDDEN_CODE,
+    PUBLIC_AUTHENTICATE_HEADER, PUBLIC_AUTHENTICATE_VALUE, PUBLIC_AUTH_ERROR_CODE,
+};
 use pqvcs_server_core::{
     evaluate_concealment_acl, ConcealedScope, ConcealmentAclError, ConcealmentAclErrorKind,
     ConcealmentAclInput, Profile, ScopePermit, ScopedExistenceCache, StoragePath,
@@ -622,4 +627,71 @@ fn atc18_mismatched_storage_identity_never_probes_storage() {
         b"objects/private/secret.txt",
     )));
     assert_counts_unchanged(before, storage.counts());
+}
+
+#[test]
+fn atc08_concealed_error_public_mapping_is_uniform_403_action_forbidden() {
+    let policy = base_policy();
+    let roster = make_roster(vec![facts(ACCOUNT, KEY)]);
+    let request = make_request(KEY, scope());
+    let forbidden = concealed_error(evaluate_concealment_acl(input(
+        &request,
+        &roster,
+        &policy,
+        b"other/secret.txt",
+        b"objects/src/secret.txt",
+    )));
+    let mismatched_identity = concealed_error(evaluate_concealment_acl(input(
+        &request,
+        &roster,
+        &policy,
+        b"src/secret.txt",
+        b"objects/private/secret.txt",
+    )));
+
+    let first = map_concealment_acl_error(&forbidden);
+    let second = map_concealment_acl_error(&mismatched_identity);
+    assert_eq!(first, second);
+    assert_eq!(first.http_status(), 403);
+    assert_eq!(first.code(), PUBLIC_ACTION_FORBIDDEN_CODE);
+    assert_eq!(first.authenticate_challenge(), None);
+    assert_eq!(first.body_bytes(), br#"{"code":"ERR_ACTION_FORBIDDEN"}"#);
+}
+
+#[test]
+fn atc08_authentication_failure_mapping_is_uniform_401_and_distinct_from_concealed_403() {
+    let errors = [
+        RequestAuthError::UnknownChallenge,
+        RequestAuthError::ChallengeExpired,
+        RequestAuthError::EarlyData,
+        RequestAuthError::BindingMismatch("route"),
+        RequestAuthError::TokenConsumed,
+        RequestAuthError::NonceReused,
+    ];
+    let first = map_request_auth_error(&errors[0]);
+    for error in &errors[1..] {
+        assert_eq!(map_request_auth_error(error), first);
+    }
+    assert_eq!(first.http_status(), 401);
+    assert_eq!(first.code(), PUBLIC_AUTH_ERROR_CODE);
+    assert_eq!(
+        first.authenticate_challenge(),
+        Some((PUBLIC_AUTHENTICATE_HEADER, PUBLIC_AUTHENTICATE_VALUE))
+    );
+    assert_eq!(first.body_bytes(), br#"{"code":"ERR_AUTH_SIGNATURE"}"#);
+
+    let policy = base_policy();
+    let roster = make_roster(vec![facts(ACCOUNT, KEY)]);
+    let request = make_request(KEY, scope());
+    let concealed = concealed_error(evaluate_concealment_acl(input(
+        &request,
+        &roster,
+        &policy,
+        b"other/secret.txt",
+        b"objects/src/secret.txt",
+    )));
+    let concealed = map_concealment_acl_error(&concealed);
+    assert_eq!(concealed.http_status(), 403);
+    assert_ne!(concealed.body_bytes(), first.body_bytes());
+    assert_eq!(concealed.authenticate_challenge(), None);
 }
