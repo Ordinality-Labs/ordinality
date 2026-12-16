@@ -27,12 +27,12 @@ const TARGET_KEY: [u8; 48] = [0x52; 48];
 const TARGET_TWO_KEY: [u8; 48] = [0x53; 48];
 
 #[derive(Clone)]
-struct SharedStorage {
+pub(crate) struct SharedStorage {
     inner: Rc<RefCell<SimStorageFs>>,
 }
 
 impl SharedStorage {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             inner: Rc::new(RefCell::new(SimStorageFs::new())),
         }
@@ -87,7 +87,7 @@ fn hash64(seed: u64, bytes: &[u8]) -> u64 {
     hasher.finish()
 }
 
-fn native_digest(algorithm: &[u8], bytes: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn native_digest(algorithm: &[u8], bytes: &[u8]) -> Option<Vec<u8>> {
     let width = match algorithm {
         b"sha384" => 48,
         b"sha512" => 64,
@@ -108,7 +108,7 @@ fn signature(payload: &[u8]) -> Vec<u8> {
     [b"sim-stop-floor".as_slice(), digest.as_slice()].concat()
 }
 
-fn verify(payload: &[u8], _algorithm: &[u8], signature_bytes: &[u8]) -> bool {
+pub(crate) fn verify(payload: &[u8], _algorithm: &[u8], signature_bytes: &[u8]) -> bool {
     signature_bytes == signature(payload)
 }
 
@@ -121,7 +121,7 @@ fn operator(number: u8) -> FloorOperatorPin {
     }
 }
 
-fn quorum() -> FloorQuorum {
+pub(crate) fn quorum() -> FloorQuorum {
     FloorQuorum {
         domain: DOMAIN,
         native_hash: HashAlg::Sha384,
@@ -133,7 +133,7 @@ fn quorum() -> FloorQuorum {
     }
 }
 
-fn empty_hwm() -> Tuple {
+pub(crate) fn empty_hwm() -> Tuple {
     Tuple {
         count: 0,
         end: StorageRole::A.header_len(),
@@ -141,7 +141,7 @@ fn empty_hwm() -> Tuple {
     }
 }
 
-fn hwm(count: u64) -> Tuple {
+pub(crate) fn hwm(count: u64) -> Tuple {
     Tuple {
         count,
         end: StorageRole::A
@@ -171,7 +171,7 @@ fn issuer() -> StopLineage {
     lineage(ISSUER, ISSUER_KEY, 3, LineageStatus::Active)
 }
 
-fn target() -> StopLineage {
+pub(crate) fn target() -> StopLineage {
     lineage(TARGET, TARGET_KEY, 7, LineageStatus::Active)
 }
 
@@ -200,7 +200,7 @@ fn package(marker: u8) -> DenyPackage {
     }
 }
 
-fn request(marker: u8, target: StopLineage, expected: u64) -> StopPriorityRequest {
+pub(crate) fn request(marker: u8, target: StopLineage, expected: u64) -> StopPriorityRequest {
     StopPriorityRequest {
         issuer: issuer(),
         target,
@@ -215,7 +215,7 @@ fn request(marker: u8, target: StopLineage, expected: u64) -> StopPriorityReques
     }
 }
 
-fn bootstrap_sim() -> StopPriorityIntake<SimFs> {
+pub(crate) fn bootstrap_sim() -> StopPriorityIntake<SimFs> {
     StopPriorityIntake::bootstrap(
         SimFs::new(),
         quorum(),
@@ -226,7 +226,7 @@ fn bootstrap_sim() -> StopPriorityIntake<SimFs> {
     .expect("bootstrap intake")
 }
 
-fn reopen_sim(fs: SimFs) -> StopPriorityIntake<SimFs> {
+pub(crate) fn reopen_sim(fs: SimFs) -> StopPriorityIntake<SimFs> {
     StopPriorityIntake::open(fs, quorum(), LineageStops::default(), &native_digest)
         .expect("reopen intake")
 }
@@ -283,7 +283,7 @@ fn signed_empty_read(pin: &FloorOperatorPin, nonce: [u8; 16]) -> Signed<FloorRea
     .expect("decode signed empty read")
 }
 
-fn empty_evidence<S: FloorStorageFs>(
+pub(crate) fn empty_evidence<S: FloorStorageFs>(
     intake: &StopPriorityIntake<S>,
 ) -> pqvcs_server_core::VerifiedStopFloor {
     let nonce = fresh_nonce();
@@ -320,7 +320,7 @@ fn signed_floor_read(
     .expect("decode signed floor read")
 }
 
-fn recovered_evidence<S: FloorStorageFs>(
+pub(crate) fn recovered_evidence<S: FloorStorageFs>(
     intake: &StopPriorityIntake<S>,
     entry: &pqvcs_server_core::DenyEntry,
     signed_count: usize,
@@ -367,7 +367,9 @@ fn floor_quorum(entry: &pqvcs_server_core::DenyEntry, count: usize) -> Vec<Signe
         .collect()
 }
 
-fn install_first(intake: &mut StopPriorityIntake<SimFs>) -> pqvcs_server_core::StopIntakeReceipt {
+pub(crate) fn install_first(
+    intake: &mut StopPriorityIntake<SimFs>,
+) -> pqvcs_server_core::StopIntakeReceipt {
     intake
         .submit_stop(&request(1, target(), 7), &native_digest)
         .expect("install first stop")

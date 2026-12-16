@@ -19,7 +19,7 @@ fn path(text: &str) -> StoragePath {
     StoragePath::parse(text.as_bytes()).expect("valid test path")
 }
 
-fn paths() -> GroupPaths {
+pub(crate) fn paths() -> GroupPaths {
     GroupPaths::new(
         path("authority/test/journal.log"),
         path("authority/test/hwm.bin"),
@@ -29,7 +29,7 @@ fn paths() -> GroupPaths {
     .expect("valid group paths")
 }
 
-fn bootstrap_fs() -> SimFs {
+pub(crate) fn bootstrap_fs() -> SimFs {
     let boot_paths =
         LogBootstrapPaths::new(&path("authority/test"), &path("staging/test-bootstrap"))
             .expect("bootstrap paths");
@@ -39,7 +39,7 @@ fn bootstrap_fs() -> SimFs {
 }
 
 #[derive(Default)]
-struct Rfc9162Roots {
+pub(crate) struct Rfc9162Roots {
     leaves: Vec<Vec<u8>>,
 }
 
@@ -96,7 +96,7 @@ fn frame(payload: &[u8]) -> Vec<u8> {
     out
 }
 
-fn installer(fs: SimFs) -> GroupInstaller<SimFs, Rfc9162Roots> {
+pub(crate) fn installer(fs: SimFs) -> GroupInstaller<SimFs, Rfc9162Roots> {
     GroupInstaller::new(
         fs,
         paths(),
@@ -106,7 +106,7 @@ fn installer(fs: SimFs) -> GroupInstaller<SimFs, Rfc9162Roots> {
     )
 }
 
-fn recovery(fs: SimFs) -> SealedGroupRecovery<SimFs, Rfc9162Roots> {
+pub(crate) fn recovery(fs: SimFs) -> SealedGroupRecovery<SimFs, Rfc9162Roots> {
     SealedGroupRecovery::new(installer(fs))
 }
 
@@ -128,14 +128,14 @@ fn first_input() -> GroupInstallInput {
     GroupInstallInput::new(descriptor, frame_bytes, 1)
 }
 
-fn install_first(fs: SimFs) -> (GroupInstaller<SimFs, Rfc9162Roots>, GroupInstallInput) {
+pub(crate) fn install_first(fs: SimFs) -> (GroupInstaller<SimFs, Rfc9162Roots>, GroupInstallInput) {
     let input = first_input();
     let mut installer = installer(fs);
     installer.install(&input).expect("install first group");
     (installer, input)
 }
 
-fn candidate_input(old: Tuple, with_checkpoint: bool) -> (GroupInstallInput, Tuple) {
+pub(crate) fn candidate_input(old: Tuple, with_checkpoint: bool) -> (GroupInstallInput, Tuple) {
     let land = frame(b"protected land payload");
     let seal = frame(b"adjacent issuance seal payload");
     let mut frame_bytes = land.clone();
@@ -166,7 +166,7 @@ fn candidate_input(old: Tuple, with_checkpoint: bool) -> (GroupInstallInput, Tup
     (input, land_prefix)
 }
 
-fn hwm_tuple(fs: &SimFs) -> Tuple {
+pub(crate) fn hwm_tuple(fs: &SimFs) -> Tuple {
     Hwm::decode(
         fs.volatile_bytes(paths().hwm()).expect("hwm"),
         StorageRole::A,
@@ -189,14 +189,14 @@ fn overwrite(path: &StoragePath, fs: &mut SimFs, bytes: &[u8]) {
     .expect("overwrite test object");
 }
 
-fn stage_tail(fs: &mut SimFs, tail: &[u8]) {
+pub(crate) fn stage_tail(fs: &mut SimFs, tail: &[u8]) {
     let journal = paths().journal().clone();
     let mut image = fs.volatile_bytes(&journal).expect("journal").to_vec();
     image.extend_from_slice(tail);
     overwrite(&journal, fs, &image);
 }
 
-fn input_for<'a>(
+pub(crate) fn input_for<'a>(
     group: &'a GroupInstallInput,
     deny: DenyRecoveryFacts,
     known_receipt: Option<KnownReceiptFloor>,
