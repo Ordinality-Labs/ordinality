@@ -144,6 +144,7 @@ pub mod proof_checkpoints;
 pub mod proof_composition;
 pub mod proof_preimage;
 pub mod proof_serving;
+pub mod protected_admission;
 pub mod public_release_gate;
 pub mod publication_pair;
 pub mod publication_roles;
@@ -453,6 +454,11 @@ pub use proof_serving::{
     CheckpointSignature, CheckpointSignatureSource, ConflictingSignedNotes, ObservedNoteComparison,
     PriorPublicationNotePin, ProofServingEntitlement, ProofServingError, ProofServingServer,
     PublicationProofRequest, PublicationProofResponse, ServedPublicationNote,
+};
+pub use protected_admission::{
+    admit_protected_write, LiveWriteAdmissionEvidence, ObservedStopEvidence,
+    ProtectedAdmissionError, ProtectedAdmissionInput, ProtectedAdmissionPins,
+    ProtectedAdmissionReport,
 };
 pub use publication_pair::{
     PublicationCadence, PublicationCause, PublicationClockPins, PublicationCut, PublicationHead,
