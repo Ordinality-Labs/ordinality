@@ -100,6 +100,14 @@ impl<T: StorageFs + ?Sized> StorageFs for &mut T {
     fn sync_dir(&mut self, path: &StoragePath) -> Result<(), StorageFailure> {
         (**self).sync_dir(path)
     }
+
+    fn list_prefix(
+        &mut self,
+        prefix: &StoragePath,
+        max_entries: usize,
+    ) -> Result<Option<Vec<StoragePath>>, StorageFailure> {
+        (**self).list_prefix(prefix, max_entries)
+    }
 }
 
 impl<T: FloorStorageFs + ?Sized> FloorStorageFs for &mut T {

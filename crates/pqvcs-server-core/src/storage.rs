@@ -102,6 +102,11 @@ impl StoragePath {
         Self::from_valid_segments(segments)
     }
 
+    /// Whether `self` begins with all segments of `prefix`.
+    pub fn starts_with(&self, prefix: &Self) -> bool {
+        self.segments.starts_with(&prefix.segments)
+    }
+
     /// Encodes the path with `/` separators. The root encodes as empty bytes.
     pub fn as_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.encoded_len);
@@ -221,6 +226,22 @@ pub trait StorageFs {
     /// Durably synchronizes the named directory. [`StoragePath::root`] names
     /// the adapter root.
     fn sync_dir(&mut self, path: &StoragePath) -> Result<(), StorageFailure>;
+
+    /// Lists stored object paths matching `prefix` (all stored paths when
+    /// `prefix` is [`StoragePath::root`]), returning at most `max_entries`
+    /// paths in deterministic [`StoragePath`] order.
+    ///
+    /// Adapters that do not support prefix listing return `Ok(None)` so callers
+    /// can fall back to explicit probing. Adapters that do support prefix
+    /// listing must return [`StorageFailure::BoundsExceeded`] if more than
+    /// `max_entries` paths match `prefix`.
+    fn list_prefix(
+        &mut self,
+        _prefix: &StoragePath,
+        _max_entries: usize,
+    ) -> Result<Option<Vec<StoragePath>>, StorageFailure> {
+        Ok(None)
+    }
 }
 
 /// Byte and path limits enforced before any storage backend is invoked.
@@ -386,6 +407,23 @@ impl<T: StorageFs> StorageFs for BoundedStorageFs<T> {
         self.check_path(path)?;
         self.inner.sync_dir(path)
     }
+
+    fn list_prefix(
+        &mut self,
+        prefix: &StoragePath,
+        max_entries: usize,
+    ) -> Result<Option<Vec<StoragePath>>, StorageFailure> {
+        self.check_path(prefix)?;
+        let Some(entries) = self.inner.list_prefix(prefix, max_entries)? else {
+            return Ok(None);
+        };
+        if entries.len() > max_entries {
+            return Err(StorageFailure::Backend(BackendError::new(
+                BackendErrorKind::ProtocolViolation,
+            )));
+        }
+        Ok(Some(entries))
+    }
 }
 
 /// How [`StorageFailure::OutOfRange`] is treated during [`read_bounded_object`].
@@ -487,10 +525,22 @@ pub(crate) fn read_bounded_object<S: StorageFs + ?Sized>(
     path: &StoragePath,
     options: BoundedReadOptions,
 ) -> Result<BoundedReadOutput, BoundedReadError> {
+    let mut scratch = Vec::new();
+    read_bounded_object_with_scratch(storage, path, options, &mut scratch)
+}
+
+/// Reads an object (or bounded prefix/tail) from `storage` using chunked
+/// [`StorageFs::read_at`] calls configured by `options`, reusing `scratch` as
+/// the per-chunk read buffer across calls.
+pub(crate) fn read_bounded_object_with_scratch<S: StorageFs + ?Sized>(
+    storage: &mut S,
+    path: &StoragePath,
+    options: BoundedReadOptions,
+    scratch: &mut Vec<u8>,
+) -> Result<BoundedReadOutput, BoundedReadError> {
     let mut bytes = Vec::new();
     let mut offset = options.start_offset;
     let mut chunk_size = options.chunk_bytes;
-    let mut chunk = Vec::new();
 
     loop {
         if options.stop_at_limit {
@@ -518,8 +568,13 @@ pub(crate) fn read_bounded_object<S: StorageFs + ?Sized>(
             return Err(BoundedReadError::ZeroReadBound);
         }
 
-        chunk.resize(buf_len, 0);
-        let count = match storage.read_at(path, offset, &mut chunk) {
+        if scratch.len() < buf_len {
+            scratch.resize(buf_len, 0);
+        }
+        let Some(chunk) = scratch.get_mut(..buf_len) else {
+            return Err(BoundedReadError::ZeroReadBound);
+        };
+        let count = match storage.read_at(path, offset, chunk) {
             Ok(count) => count,
             Err(StorageFailure::BoundsExceeded)
                 if options.halve_on_bounds_exceeded && chunk_size > 1 =>
@@ -551,7 +606,7 @@ pub(crate) fn read_bounded_object<S: StorageFs + ?Sized>(
             Err(failure) => return Err(BoundedReadError::Storage(failure)),
         };
 
-        if count > chunk.len() {
+        if count > buf_len {
             return Err(BoundedReadError::ProtocolCountViolation {
                 bytes_read: bytes.len(),
             });
@@ -576,7 +631,7 @@ pub(crate) fn read_bounded_object<S: StorageFs + ?Sized>(
                 });
             }
         }
-        let Some(source) = chunk.get(..count) else {
+        let Some(source) = scratch.get(..count) else {
             return Err(BoundedReadError::ProtocolCountViolation {
                 bytes_read: bytes.len(),
             });
@@ -593,7 +648,7 @@ pub(crate) fn read_bounded_object<S: StorageFs + ?Sized>(
         bytes.extend_from_slice(source);
         offset = next_offset;
 
-        if options.stop_on_short_read && count < chunk.len() {
+        if options.stop_on_short_read && count < buf_len {
             return Ok(BoundedReadOutput {
                 bytes,
                 effective_chunk_bytes: chunk_size,
@@ -912,5 +967,150 @@ mod tests {
             read_bounded_object(&mut storage, &test_path(), opts).unwrap_err(),
             BoundedReadError::Storage(StorageFailure::Busy)
         );
+    }
+
+    #[test]
+    fn storage_path_starts_with_checks_segment_boundaries() {
+        let root = StoragePath::root();
+        let prefix = StoragePath::parse(b"unpublished/ledger").unwrap();
+        let child = StoragePath::parse(b"unpublished/ledger/0000000000000000").unwrap();
+        let nested = StoragePath::parse(b"unpublished/ledger/sub/item").unwrap();
+        let sibling = StoragePath::parse(b"unpublished/ledger2/0000000000000000").unwrap();
+
+        assert!(prefix.starts_with(&root));
+        assert!(child.starts_with(&root));
+        assert!(prefix.starts_with(&prefix));
+        assert!(child.starts_with(&prefix));
+        assert!(nested.starts_with(&prefix));
+        assert!(!sibling.starts_with(&prefix));
+        assert!(!root.starts_with(&prefix));
+    }
+
+    struct StubListStorage {
+        response: Result<Option<Vec<StoragePath>>, StorageFailure>,
+    }
+
+    impl StorageFs for StubListStorage {
+        fn read_at(
+            &mut self,
+            _path: &StoragePath,
+            _offset: u64,
+            _buf: &mut [u8],
+        ) -> Result<usize, StorageFailure> {
+            Err(StorageFailure::NotFound)
+        }
+
+        fn stat(&mut self, _path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
+            Err(StorageFailure::NotFound)
+        }
+
+        fn create_exclusive(
+            &mut self,
+            _path: &StoragePath,
+            _bytes: &[u8],
+        ) -> Result<(), StorageFailure> {
+            Ok(())
+        }
+
+        fn publish(
+            &mut self,
+            _path: &StoragePath,
+            _bytes: &[u8],
+            _mode: PublishMode,
+        ) -> Result<PublishReceipt, StorageFailure> {
+            Ok(PublishReceipt {
+                generation: 1,
+                fence: FenceToken::new(1),
+            })
+        }
+
+        fn sync_dir(&mut self, _path: &StoragePath) -> Result<(), StorageFailure> {
+            Ok(())
+        }
+
+        fn list_prefix(
+            &mut self,
+            _prefix: &StoragePath,
+            _max_entries: usize,
+        ) -> Result<Option<Vec<StoragePath>>, StorageFailure> {
+            self.response.clone()
+        }
+    }
+
+    #[test]
+    fn list_prefix_default_returns_none_and_bounded_enforces_limits() {
+        let prefix = StoragePath::parse(b"a/b").unwrap();
+        let p0 = StoragePath::parse(b"a/b/0").unwrap();
+        let p1 = StoragePath::parse(b"a/b/1").unwrap();
+
+        // Default implementation returns Ok(None).
+        let mut scripted = ScriptedStorage::new(usize::MAX);
+        assert_eq!(scripted.list_prefix(&prefix, 8), Ok(None));
+
+        // BoundedStorageFs enforces max_path_bytes on prefix.
+        let tight_bounds = StorageBounds::new(64, 64, 2).unwrap();
+        let mut bounded = BoundedStorageFs::new(
+            StubListStorage {
+                response: Ok(Some(vec![p0.clone()])),
+            },
+            tight_bounds,
+        );
+        assert_eq!(
+            bounded.list_prefix(&prefix, 8),
+            Err(StorageFailure::BoundsExceeded)
+        );
+        // Root prefix has encoded_len 0 and is allowed.
+        assert_eq!(
+            bounded.list_prefix(&StoragePath::root(), 1),
+            Ok(Some(vec![p0.clone()]))
+        );
+
+        // BoundedStorageFs rejects inner returning more than max_entries as ProtocolViolation.
+        let mut violating = BoundedStorageFs::new(
+            StubListStorage {
+                response: Ok(Some(vec![p0.clone(), p1.clone()])),
+            },
+            StorageBounds::interface_default(),
+        );
+        assert_eq!(
+            violating.list_prefix(&prefix, 1),
+            Err(StorageFailure::Backend(BackendError::new(
+                BackendErrorKind::ProtocolViolation
+            )))
+        );
+
+        // &mut T blanket impl forwards list_prefix.
+        let mut inner = StubListStorage {
+            response: Ok(Some(vec![p0, p1])),
+        };
+        let mut_ref: &mut StubListStorage = &mut inner;
+        let listed = StorageFs::list_prefix(&mut &mut *mut_ref, &prefix, 2).unwrap();
+        assert_eq!(listed.as_ref().map(Vec::len), Some(2));
+    }
+
+    #[test]
+    fn read_bounded_object_with_scratch_reuses_buffer_across_reads() {
+        let mut storage = ScriptedStorage::new(usize::MAX);
+        storage.push_bytes(b"hello");
+        storage.push_bytes(b"world!");
+
+        let mut opts = BoundedReadOptions::new(16, Some(64));
+        opts.stop_on_short_read = true;
+
+        let mut scratch = Vec::new();
+        let first =
+            read_bounded_object_with_scratch(&mut storage, &test_path(), opts, &mut scratch)
+                .unwrap();
+        assert_eq!(first.bytes, b"hello");
+        let ptr_after_first = scratch.as_ptr();
+        let cap_after_first = scratch.capacity();
+        assert_eq!(scratch.len(), 16);
+
+        let second =
+            read_bounded_object_with_scratch(&mut storage, &test_path(), opts, &mut scratch)
+                .unwrap();
+        assert_eq!(second.bytes, b"world!");
+        assert_eq!(scratch.as_ptr(), ptr_after_first);
+        assert_eq!(scratch.capacity(), cap_after_first);
     }
 }

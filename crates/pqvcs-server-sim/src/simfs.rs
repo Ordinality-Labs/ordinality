@@ -61,7 +61,7 @@ pub enum CrashPosition {
 
 /// A one-based storage-operation crash position.
 ///
-/// Every call to `read_at`, `stat`, `create_exclusive`, `publish`, `sync_dir` and `unlink_expected` after
+/// Every call to `read_at`, `stat`, `create_exclusive`, `publish`, `sync_dir`, `list_prefix` and `unlink_expected` after
 /// the plan is installed is counted, including refused and fault-injected
 /// calls. Operation zero is invalid because there is no zeroth operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -736,6 +736,27 @@ impl SimFs {
         self.synced_dirs.insert(path.clone());
         Ok(())
     }
+
+    fn list_prefix_impl(
+        &mut self,
+        prefix: &StoragePath,
+        max_entries: usize,
+    ) -> Result<Option<Vec<StoragePath>>, StorageFailure> {
+        self.fault(SimStorageOperation::ListPrefix)?;
+        Self::increment(&mut self.counts.list_prefix);
+        let mut out = Vec::new();
+        for path in self.volatile.range(prefix..).map(|(path, _)| path) {
+            if !path.starts_with(prefix) {
+                break;
+            }
+            if out.len() >= max_entries {
+                return Err(StorageFailure::BoundsExceeded);
+            }
+            out.push(path.clone());
+        }
+        Ok(Some(out))
+    }
+
     fn unlink_expected_impl(
         &mut self,
         path: &StoragePath,
@@ -811,6 +832,17 @@ impl StorageFs for SimFs {
     fn sync_dir(&mut self, path: &StoragePath) -> Result<(), StorageFailure> {
         self.begin_operation();
         let result = self.sync_dir_impl(path);
+        self.end_operation();
+        result
+    }
+
+    fn list_prefix(
+        &mut self,
+        prefix: &StoragePath,
+        max_entries: usize,
+    ) -> Result<Option<Vec<StoragePath>>, StorageFailure> {
+        self.begin_operation();
+        let result = self.list_prefix_impl(prefix, max_entries);
         self.end_operation();
         result
     }

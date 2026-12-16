@@ -969,3 +969,83 @@ fn at20_negative_active_latch_cannot_be_aborted_while_dependents_exist() {
         .abort(latch.id, 4, HeadroomCharge::ZERO)
         .expect("latch can be retired after its dependents");
 }
+
+#[test]
+fn at20_positive_recovery_uses_bounded_list_prefix_and_reads_only_existing_events() {
+    // Empty ledger recovery: 1 list_prefix, 0 read_at.
+    let (ledger, report) = UnpublishedWorkLedger::recover(
+        SimFs::new(),
+        UnpublishedWorkLimits::finite_domain(),
+        BTreeMap::new(),
+    )
+    .expect("empty ledger recovers");
+    assert_eq!(report.events_replayed, 0);
+    assert_eq!(ledger.storage().counts().list_prefix, 1);
+    assert_eq!(ledger.storage().counts().read_at, 0);
+
+    // Build an 8-event ledger (4 reserve + 4 commit/abort).
+    let mut ledger = ledger;
+    let latch = ledger.reserve(latch_input()).expect("latch");
+    ledger
+        .commit(latch.id, 10, HeadroomCharge::ZERO)
+        .expect("commit latch");
+    for idx in 2..=4 {
+        let work = ledger
+            .reserve(input(
+                idx,
+                ObligationKind::OrdinaryGroup,
+                charge(1, 10, 0, 0, 10),
+                HeadroomCharge::ZERO,
+            ))
+            .expect("reserve work");
+        ledger
+            .commit(work.id, 10 + idx, HeadroomCharge::ZERO)
+            .expect("commit work");
+    }
+
+    let fs = ledger.into_storage();
+    let counts_before = fs.counts();
+    let (recovered, report) =
+        UnpublishedWorkLedger::recover(fs, UnpublishedWorkLimits::finite_domain(), BTreeMap::new())
+            .expect("8-event ledger recovers");
+    assert_eq!(report.events_replayed, 8);
+    let counts_after = recovered.storage().counts();
+    assert_eq!(counts_after.list_prefix - counts_before.list_prefix, 1);
+    assert!(
+        counts_after.read_at - counts_before.read_at <= 8,
+        "expected at most 1 read_at per existing event, got {}",
+        counts_after.read_at - counts_before.read_at
+    );
+    assert_eq!(counts_after.read_at - counts_before.read_at, 8);
+}
+
+#[test]
+fn at20_negative_recovery_rejects_unexpected_filenames_and_list_prefix_faults() {
+    use pqvcs_server_core::{BackendError, BackendErrorKind, StorageFailure};
+    use pqvcs_server_sim::SimStorageOperation;
+
+    // Unexpected filename under unpublished/ledger/.
+    let mut fs = SimFs::new();
+    fs.create_exclusive(&path("unpublished/ledger/unexpected"), b"garbage")
+        .expect("fixture write");
+    fs.sync_dir(&path("unpublished/ledger"))
+        .expect("fixture sync");
+    assert_eq!(
+        UnpublishedWorkLedger::recover(fs, UnpublishedWorkLimits::finite_domain(), BTreeMap::new())
+            .err(),
+        Some(UnpublishedWorkError::LedgerCorrupted(
+            "unexpected ledger path"
+        ))
+    );
+
+    // Fault injected on ListPrefix propagates as Storage error.
+    let mut fs = open_latched().into_storage();
+    fs.inject_failure(
+        SimStorageOperation::ListPrefix,
+        StorageFailure::Backend(BackendError::new(BackendErrorKind::Unavailable)),
+    );
+    assert!(matches!(
+        UnpublishedWorkLedger::recover(fs, UnpublishedWorkLimits::finite_domain(), BTreeMap::new()),
+        Err(UnpublishedWorkError::Storage(_))
+    ));
+}

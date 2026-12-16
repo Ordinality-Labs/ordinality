@@ -21,6 +21,8 @@ pub enum SimStorageOperation {
     Publish,
     /// Directory synchronization.
     SyncDir,
+    /// Bounded prefix listing.
+    ListPrefix,
     /// Atomic compare-and-unlink used only by the physical-disposal owner.
     Unlink,
 }
@@ -38,6 +40,8 @@ pub struct SimStorageCounts {
     pub publish: u64,
     /// `sync_dir` calls that reached the simulator.
     pub sync_dir: u64,
+    /// `list_prefix` calls that reached the simulator.
+    pub list_prefix: u64,
     /// `unlink_expected` calls that reached the simulator.
     pub unlink: u64,
 }
@@ -277,6 +281,26 @@ impl StorageFs for SimStorageFs {
         Self::increment(&mut self.counts.sync_dir);
         self.synced_dirs.insert(path.clone());
         Ok(())
+    }
+
+    fn list_prefix(
+        &mut self,
+        prefix: &StoragePath,
+        max_entries: usize,
+    ) -> Result<Option<Vec<StoragePath>>, StorageFailure> {
+        self.fault(SimStorageOperation::ListPrefix)?;
+        Self::increment(&mut self.counts.list_prefix);
+        let mut out = Vec::new();
+        for path in self.files.range(prefix..).map(|(path, _)| path) {
+            if !path.starts_with(prefix) {
+                break;
+            }
+            if out.len() >= max_entries {
+                return Err(StorageFailure::BoundsExceeded);
+            }
+            out.push(path.clone());
+        }
+        Ok(Some(out))
     }
 }
 
