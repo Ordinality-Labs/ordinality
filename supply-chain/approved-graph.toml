@@ -818,7 +818,7 @@ version = "0.101.0"
 kind = "registry"
 checksum = "eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c"
 license = "MIT OR Apache-2.0"
-features = ["Win32", "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage", "Win32_Storage_FileSystem", "Win32_System", "Win32_System_Console", "Win32_System_Threading", "default"]
+features = ["Win32", "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage", "Win32_Storage_FileSystem", "Win32_System", "Win32_System_Console", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Threading", "default"]
 
 [[package]]
 name = "windows-sys"
