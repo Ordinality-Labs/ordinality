@@ -6,7 +6,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!(
-            "Usage: pqvcs-feature-qualification-adapter [--config build.rustc-wrapper='']\n\nArchive, list, run and compare exact nextest evidence for the default, no-default/backend, fault-injection, and production-refusal release selectors. The optional Cargo override is forwarded only to the archiving compilations."
+            "Usage: pqvcs-feature-qualification-adapter [--config build.rustc-wrapper='']\n\nList, run and compare exact nextest evidence directly on the workspace build for the default, no-default/backend, fault-injection, and production-refusal release selectors. The optional Cargo override is forwarded to every nextest list and run invocation."
         );
         return;
     }
