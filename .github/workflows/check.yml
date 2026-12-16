@@ -47,7 +47,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.gate.outputs.skip != 'true'
         with:
-          fetch-depth: ${{ github.event_name != 'pull_request' && 1 || 0 }}
+          fetch-depth: 1
       - name: Classify changed paths
         id: scope
         if: steps.gate.outputs.skip != 'true'
@@ -56,6 +56,8 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_REPO: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: scripts/ci-scope.sh
       - name: Install pinned Rust toolchain
         if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true'
@@ -63,8 +65,12 @@ jobs:
       - name: Install mold
         if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true' && runner.environment == 'github-hosted'
         run: |
-          command -v mold || (sudo apt-get update && sudo apt-get install -y --no-install-recommends mold)
-          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+          if ! command -v mold >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends mold || echo "mold unavailable; using the default linker"
+          fi
+          if command -v mold >/dev/null 2>&1; then
+            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+          fi
       - name: Install sccache
         if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true' && runner.environment == 'github-hosted'
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
@@ -166,12 +172,16 @@ jobs:
             Write-Warning "Could not disable Windows Defender real-time monitoring; adding path exclusions instead. $($_.Exception.Message)"
             $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
             $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+            $sccacheLocal = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "Mozilla\sccache" } else { $null }
             $paths = @(
               $env:TEMP,
+              $env:TMP,
               $env:RUNNER_TEMP,
               $env:GITHUB_WORKSPACE,
               $cargoHome,
-              $rustupHome
+              $rustupHome,
+              $env:SCCACHE_DIR,
+              $sccacheLocal
             ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique
             foreach ($path in $paths) {
               try {
@@ -185,7 +195,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.gate.outputs.skip != 'true'
         with:
-          fetch-depth: ${{ github.event_name != 'pull_request' && 1 || 0 }}
+          fetch-depth: 1
       - name: Classify changed paths
         id: scope
         if: steps.gate.outputs.skip != 'true'
@@ -194,6 +204,8 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_REPO: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: scripts/ci-scope.sh
       - name: Install pinned Rust toolchain
         if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true'

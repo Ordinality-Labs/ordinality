@@ -28,6 +28,35 @@ jobs:
       matrix:
         env: [a, b]
     steps:
+      - name: Disable Defender real-time scanning
+        shell: pwsh
+        run: |
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+            Write-Host "Windows Defender real-time monitoring disabled for this ephemeral runner."
+          } catch {
+            Write-Warning "Could not disable Windows Defender real-time monitoring; adding path exclusions instead. $($_.Exception.Message)"
+            $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+            $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+            $paths = @(
+              $env:GITHUB_WORKSPACE,
+              $cargoHome,
+              $rustupHome,
+              $env:RUNNER_TEMP,
+              $env:TEMP,
+              $env:TMP,
+              'C:\repro-a',
+              'D:\repro-b'
+            ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique
+            foreach ($path in $paths) {
+              try {
+                Add-MpPreference -ExclusionPath $path -ErrorAction Stop
+                Write-Host "Defender exclusion added: $path"
+              } catch {
+                Write-Warning "Could not add Windows Defender path exclusion '$path'. $($_.Exception.Message)"
+              }
+            }
+          }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
@@ -48,17 +77,17 @@ jobs:
   compare:
     name: compare records
     needs: build
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
       - name: Install pinned Rust toolchain
-        shell: pwsh
         run: rustup toolchain install
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: records
           merge-multiple: true
       - name: Compare
-        shell: pwsh
         run: cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- compare-builds records/record-a.txt records/record-b.txt
