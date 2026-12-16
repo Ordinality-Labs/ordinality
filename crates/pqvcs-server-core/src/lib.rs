@@ -83,6 +83,7 @@ pub mod hard_authorization;
 pub mod hold_approval;
 pub mod hold_lifecycle;
 pub mod hold_subject;
+pub mod http_export;
 pub mod http_request;
 pub mod id;
 pub mod identity_replay;
@@ -280,6 +281,12 @@ pub use git_closure_privacy::{
     admit_git_closure_privacy, GitBodyMode, GitClosureAdmission, GitClosureObject,
     GitClosureObjectKind, GitClosurePrivacyError, GitClosurePrivacyErrorKind,
     GitClosurePrivacyInput, RegionalPrivacyFacts,
+};
+pub use http_export::{
+    authorize_http_export, stream_http_export, HttpExportAuthorizationInput, HttpExportEntitlement,
+    HttpExportError, HttpExportEvidence, HttpExportPermit, HttpExportReceipt, HttpExportScope,
+    HttpExportSelector, HttpExportSource, HTTP_EXPORT_METHOD, HTTP_EXPORT_ROUTE,
+    MAX_HTTP_EXPORT_BODY_BYTES,
 };
 pub use id::{
     AuthorityDomainId, Digest48, GenesisPin, LogId, OperationId, RepoLogId, SignRequestId,
