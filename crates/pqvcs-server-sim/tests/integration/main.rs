@@ -74,4 +74,5 @@ mod atc21_at13_operations_guide;
 #[path = "../common/mod.rs"]
 mod common;
 mod core_storage;
+mod df02_storage_performance;
 mod m4_experiment2_concurrent_ide;

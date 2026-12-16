@@ -196,6 +196,7 @@ pub mod status_mapping;
 pub mod stop_observation;
 pub mod stop_priority;
 pub mod storage;
+pub mod storage_performance;
 pub mod strict_cert_fixtures;
 pub mod strict_heads;
 pub mod strict_hss_l1;
