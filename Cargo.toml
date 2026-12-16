@@ -36,14 +36,33 @@ pqvcs-server-core = { path = "crates/pqvcs-server-core" }
 [profile.release]
 debug = 1
 
+# Workspace dev builds keep debug assertions and overflow checks active while
+# compiling CLI and crypto hot-path crates at opt-level = 1 so integration
+# subprocesses do not burn unoptimized debug CPU.
+[profile.dev]
+debug-assertions = true
+overflow-checks = true
+
+[profile.dev.package.pqvcs-cli]
+opt-level = 1
+
+[profile.dev.package.pqvcs-kernel]
+opt-level = 1
+
+[profile.dev.package.pqvcs-keystore]
+opt-level = 1
+
+[profile.dev.package.pqvcs-sign]
+opt-level = 1
+
 # Test and check builds skip debuginfo for external crates and optimize only the
 # hot crypto, chunking, and checksum dependencies, including AWS-LC's C code.
 # Property tests sign and verify thousands of times, and an unoptimized AWS-LC
 # made them about 10x slower (prop_no_panic: 220 s to 22 s on the Windows
-# laptop). Other dependencies (including proptest, whose nested generators
-# overflowed the 2 MiB test-thread stack when optimized) and our own crates stay
-# at the dev profile, so debug assertions and overflow checks still run. No
-# output bytes change.
+# laptop). Other external dependencies (including proptest, whose nested
+# generators overflowed the 2 MiB test-thread stack when optimized) stay at the
+# dev profile, while debug assertions and overflow checks still run for our own
+# crates. No output bytes change.
 [profile.dev.package."*"]
 debug = 0
 

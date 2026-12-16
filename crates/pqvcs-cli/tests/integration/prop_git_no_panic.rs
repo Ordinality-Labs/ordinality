@@ -37,7 +37,6 @@ use crate::cli_verify::fixture;
 use crate::common::Sor;
 use crate::git_common::{git, init_git, isolate_git};
 
-const WORKERS: u64 = 4;
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 
 /// SplitMix64, the deterministic generator used by the repository's property
@@ -842,16 +841,18 @@ fn run_case(seed: u64, template: &Template, helper: &Path) {
 fn arbitrary_git_data_does_not_panic_the_bridge() {
     let template = Template::build();
     let helper = compile_fake_git(&template.sor);
+    let total = cases();
+    let worker_count = crate::common::workers().min(total as usize).max(1) as u64;
     thread::scope(|scope| {
         let mut workers = Vec::new();
-        for worker in 0..WORKERS {
+        for worker in 0..worker_count {
             let template = &template;
             let helper = helper.as_path();
             workers.push(scope.spawn(move || {
                 let mut seed = worker;
-                while seed < cases() {
+                while seed < total {
                     run_case(seed, template, helper);
-                    seed += WORKERS;
+                    seed += worker_count;
                 }
             }));
         }

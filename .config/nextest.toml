@@ -23,6 +23,7 @@ store-failure-output = true
 [[profile.default.overrides]]
 filter = 'package(pqvcs-cli) & test(/prop_/)'
 slow-timeout = { period = "60s", terminate-after = 20, grace-period = "10s" }
+threads-required = 2
 
 [profile.ci]
 status-level = "retry"
@@ -34,6 +35,7 @@ leak-timeout = "500ms"
 [[profile.ci.overrides]]
 filter = 'package(pqvcs-cli) & test(/prop_/)'
 slow-timeout = { period = "60s", terminate-after = 20, grace-period = "10s" }
+threads-required = 2
 
 [profile.ci.junit]
 path = "junit.xml"

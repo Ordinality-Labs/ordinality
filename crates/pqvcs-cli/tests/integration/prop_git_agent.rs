@@ -846,31 +846,29 @@ fn agent_runs_cover_git_commits_shard(shard: u64) {
         return;
     }
     let cases: Vec<u64> = (start..end).collect();
-    let mut failures = Vec::new();
-    for chunk in cases.chunks(3) {
-        let results = std::thread::scope(|scope| {
-            let handles: Vec<_> = chunk
-                .iter()
-                .map(|&case| {
-                    scope.spawn(move || {
-                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            run_case(case, template_ref)
-                        }));
-                        (case, result)
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|handle| handle.join().unwrap())
-                .collect::<Vec<_>>()
-        });
-        for (case, result) in results {
-            if let Err(payload) = result {
-                failures.push((case, panic_message(payload.as_ref())));
-            }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let failures = std::sync::Mutex::new(Vec::new());
+    let worker_count = crate::common::workers().min(cases.len());
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count {
+            scope.spawn(|| loop {
+                let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(&case) = cases.get(index) else {
+                    break;
+                };
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    run_case(case, template_ref)
+                }));
+                if let Err(payload) = result {
+                    failures
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push((case, panic_message(payload.as_ref())));
+                }
+            });
         }
-    }
+    });
+    let mut failures = failures.into_inner().unwrap_or_else(|e| e.into_inner());
     failures.sort_by_key(|(case, _)| *case);
     if let Some((case, message)) = failures.into_iter().next() {
         panic!("agent Git property case seed {case} failed: {message}");

@@ -743,20 +743,27 @@ fn run_case(seed: u64) {
 // Feature: m2-local-daily-driver, Property 4: No panic on arbitrary M2 bytes
 #[test]
 fn arbitrary_bytes_do_not_panic_in_m2_decoders_or_commands() {
-    // Four worker threads keep the hundred process-level cases deterministic
-    // while avoiding a serial process-start bottleneck on Windows. Each chunk
-    // owns disjoint seeds and repositories, so replay remains `Rng::new(seed)`.
-    let mut workers = Vec::new();
-    for start in (0..cases()).step_by(25) {
-        workers.push(std::thread::spawn(move || {
-            for seed in start..start.saturating_add(25).min(cases()) {
-                run_case(seed);
-            }
-        }));
-    }
-    for worker in workers {
-        worker.join().unwrap();
-    }
+    // Worker threads keep the hundred process-level cases deterministic while
+    // respecting `ORD_TEST_WORKERS` and `NEXTEST` concurrency coordination.
+    // Each worker owns disjoint seeds and repositories, so replay remains
+    // `Rng::new(seed)`.
+    let total = cases();
+    let worker_count = crate::common::workers().min(total as usize).max(1) as u64;
+    std::thread::scope(|scope| {
+        let mut workers = Vec::new();
+        for worker in 0..worker_count {
+            workers.push(scope.spawn(move || {
+                let mut seed = worker;
+                while seed < total {
+                    run_case(seed);
+                    seed += worker_count;
+                }
+            }));
+        }
+        for worker in workers {
+            worker.join().unwrap();
+        }
+    });
 }
 
 /// 100 cases, or fewer under `PROPTEST_CASES` (see `common::cases`).

@@ -8,7 +8,7 @@ use std::time::UNIX_EPOCH;
 
 use pqvcs_kernel::git::ObjectFormat;
 
-use super::binary::{parse_version, Git};
+use super::binary::Git;
 use crate::display::escape;
 use crate::repo::Repo;
 use crate::CliError;
@@ -88,9 +88,7 @@ pub fn read(git: &Git, repo: &Repo) -> Result<GitConfig, CliError> {
     // A fresh reading first lets Git discover the repository itself, so its
     // ownership check can refuse a repository owned by someone else.
     git.check_discovery()?;
-    let version_output = git.run(&[OsStr::new("version")], b"")?;
-    let version =
-        parse_version(&version_output).ok_or(CliError::GitData("unrecognized git version"))?;
+    let version = git.version();
     let output = git.run(
         &[
             OsStr::new("config"),

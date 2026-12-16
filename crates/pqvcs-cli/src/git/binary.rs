@@ -1,10 +1,12 @@
 //! Git executable discovery and plumbing commands.
 
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::{Mutex, OnceLock};
 
 use crate::CliError;
 
@@ -96,13 +98,39 @@ impl Drop for Batch {
     }
 }
 
+type GitVersion = (u32, u32, u32);
+type VersionCache = BTreeMap<PathBuf, GitVersion>;
+
+/// Verified Git versions cached per resolved executable path for this process.
+static VERIFIED_VERSIONS: OnceLock<Mutex<VersionCache>> = OnceLock::new();
+
+fn process_version_cache() -> &'static Mutex<VersionCache> {
+    VERIFIED_VERSIONS.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+fn cached_process_version(exe: &Path) -> Option<GitVersion> {
+    process_version_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(exe)
+        .copied()
+}
+
+fn cache_process_version(exe: PathBuf, version: GitVersion) {
+    process_version_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(exe, version);
+}
+
 impl Git {
     /// Finds a supported Git binary for the repository at `root`.
     pub fn find(root: &Path) -> Result<Git, Unavailable> {
         let root =
             std::path::absolute(root).map_err(|_| Unavailable("repository root unavailable"))?;
         let exe = selected_executable().ok_or(Unavailable("git not found"))?;
-        let cached_version = crate::git::config::cached_version(&root, &exe);
+        let cached_version = cached_process_version(&exe)
+            .or_else(|| crate::git::config::cached_version(&root, &exe));
         let git = Git {
             exe,
             version: (0, 0, 0),
@@ -111,6 +139,7 @@ impl Git {
         };
         if let Some(version) = cached_version {
             if version >= MINIMUM_VERSION {
+                cache_process_version(git.exe.clone(), version);
                 return Ok(Git { version, ..git });
             }
         }
@@ -121,6 +150,7 @@ impl Git {
         if version < MINIMUM_VERSION {
             return Err(Unavailable("git older than 2.34"));
         }
+        cache_process_version(git.exe.clone(), version);
         Ok(Git { version, ..git })
     }
 
@@ -406,8 +436,9 @@ fn select_executable() -> Option<PathBuf> {
     find_on_path()
 }
 
-/// Finds `git` on PATH, with Windows executable extensions when needed.
-fn find_on_path() -> Option<PathBuf> {
+/// Finds `git` on PATH, with Windows executable extensions and `Git\cmd\git.exe`
+/// trampoline unwrapping when needed.
+pub fn find_on_path() -> Option<PathBuf> {
     let path = crate::env::var_os("PATH")?;
     for directory in std::env::split_paths(&path) {
         for name in executable_names() {
@@ -883,6 +914,58 @@ if [ "${ORD_AGENT_KEY+x}" = x ]; then echo ORD_AGENT_KEY=present; else echo ORD_
         let mut answer = vec![0; expected.len()];
         batch.read_exact(&mut answer).unwrap();
         assert_eq!(answer, expected.as_bytes());
+    }
+
+    #[test]
+    fn find_caches_verified_version_per_resolved_executable() {
+        let dir = TestDir::new("find-version-cache");
+        let root = dir.path().join("repo");
+        fs::create_dir(&root).unwrap();
+        let count_a = dir.path().join("count-a");
+        let count_b = dir.path().join("count-b");
+        #[cfg(not(windows))]
+        let make_counting_git = |name: &str, version: &str, log: &Path| {
+            let log_quoted = super::test_support::shell_quote(log);
+            fake_git(
+                dir.path(),
+                name,
+                &format!("#!/bin/sh\necho x >> {log_quoted}\necho 'git version {version}'\n"),
+                "",
+            )
+        };
+        #[cfg(windows)]
+        let make_counting_git = |name: &str, version: &str, log: &Path| {
+            let log_str = log.to_string_lossy();
+            fake_git(
+                dir.path(),
+                name,
+                "",
+                &format!("@echo off\r\necho x>>\"{log_str}\"\r\necho git version {version}\r\n"),
+            )
+        };
+        let git_a = make_counting_git("git-a", "2.41.0", &count_a);
+        let git_b = make_counting_git("git-b", "2.42.1", &count_b);
+
+        let mut env = EnvGuard::new();
+        env.set("ORD_GIT", &git_a);
+        let first = Git::find(&root).unwrap();
+        let second = Git::find(&root).unwrap();
+        assert_eq!(first.version(), (2, 41, 0));
+        assert_eq!(second.version(), (2, 41, 0));
+        assert_eq!(
+            fs::read_to_string(&count_a).unwrap().lines().count(),
+            1,
+            "second Git::find for the same executable should hit the in-process cache"
+        );
+
+        env.set("ORD_GIT", &git_b);
+        let other = Git::find(&root).unwrap();
+        assert_eq!(other.version(), (2, 42, 1));
+        assert_eq!(
+            fs::read_to_string(&count_b).unwrap().lines().count(),
+            1,
+            "switching ORD_GIT to a different executable must probe the new binary"
+        );
     }
 
     #[cfg(windows)]
