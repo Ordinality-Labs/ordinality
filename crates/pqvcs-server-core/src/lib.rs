@@ -128,6 +128,7 @@ pub mod observed_run_recorder;
 pub mod offline_bundle;
 pub mod operations_automation;
 mod path;
+pub mod pause_recovery;
 pub mod personal_recovery;
 pub mod physical_disposal;
 pub mod policy;
