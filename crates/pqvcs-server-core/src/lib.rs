@@ -29,6 +29,7 @@ pub mod agentrun;
 pub mod agentrun_boundary;
 pub mod approval_basis;
 pub mod approval_v2;
+pub mod artifact_ingest;
 pub mod authority_event;
 pub mod bootstrap_validator;
 pub mod bound_time;
