@@ -21,7 +21,7 @@ Run the repository's local validation suite before finishing edits or opening a 
 When iterating on a targeted change, you can run the individual guardrails directly:
 
 - Formatting: `cargo fmt --all -- --check`
-- Build firewall and locked dependency qualification: `cargo run -q --locked -p pqvcs-build-firewall -- .`
+- Build firewall and locked dependency qualification: `cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .`
 - Lint (workspace): `cargo clippy --locked --workspace --all-targets -- -D warnings`
 - Lint (fault injection): `cargo clippy --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings`
 - Lint (no default features): `cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --all-targets --no-default-features -- -D warnings`
@@ -35,7 +35,7 @@ Enable the repository's tracked Git hooks once per clone (`core.hooksPath=.githo
 - Linux / POSIX: `scripts/install-hooks.sh`
 - Windows (PowerShell 7): `pwsh scripts/install-hooks.ps1`
 
-`.githooks/pre-commit` enforces `cargo fmt --all -- --check`, `pqvcs-build-firewall`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, and `cargo deny --locked --all-features check`. `.githooks/pre-push` runs `scripts/check.sh` on POSIX hosts or `pwsh scripts/check.ps1` on Windows hosts.
+`.githooks/pre-commit` classifies staged paths with `scripts/ci-scope.sh` and loads `scripts/cargo-env.sh`: it skips Cargo when no Rust or dependency files changed, runs `cargo fmt --all -- --check` and `cargo clippy --locked --workspace --all-targets -- -D warnings` for Rust changes, and additionally runs `cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .` and `cargo deny --locked --all-features check` when manifest, lockfile, firewall, or policy files change (failing open if classification fails). `.githooks/pre-push` classifies pushed ref ranges with `scripts/ci-scope.sh` and runs `scripts/check.sh` on POSIX hosts or `pwsh scripts/check.ps1` on Windows hosts unless all pushed changes are non-Rust (failing open on unresolvable ranges).
 
 ## Targeted worker iteration
 
