@@ -1,0 +1,140 @@
+{
+  "artifacts": [
+    {
+      "byteLength": 1829,
+      "path": "docs/m4/standalone-format/README.md",
+      "sha256": "eab4d137df2c9b8b4885a11095af89e6974251cf79232ad42dcf398698a8cc05"
+    },
+    {
+      "byteLength": 5660,
+      "path": "docs/m4/standalone-format/error-mapping.json",
+      "sha256": "1476aa8206968be419060630d352e873ef0c105cd9bf6df112e0c6c4cab05ff5"
+    },
+    {
+      "byteLength": 2406,
+      "path": "docs/m4/standalone-format/independent-fixtures.json",
+      "sha256": "d610e953a37692cc2da8816c2d4a4343b5fa1e73857df68bc5c5324a23106db2"
+    },
+    {
+      "byteLength": 7373,
+      "path": "docs/m4/standalone-format/proof-sections.json",
+      "sha256": "04fabfce4e00aef51dfebd54725ac4662df508b04d32b449e2a75f0bd94e96cf"
+    },
+    {
+      "byteLength": 5213,
+      "path": "docs/m4/standalone-format/proof-sections.md",
+      "sha256": "c73eabf1361dc9a73dac7e140248cc8265f42ecf2f8bdf2ca31c3af71fa2bf77"
+    },
+    {
+      "byteLength": 23957,
+      "path": "docs/m4/standalone-format/registry.json",
+      "sha256": "628b2ad315d2994d477ef22ad1d21a0af9b88a7c41f0f2031cd4a25a4a868ed2"
+    }
+  ],
+  "byteChapters": [
+    {
+      "byteLength": 9117,
+      "endByte": 9117,
+      "id": "primitives-rules",
+      "sha256": "fadec099bf97fc4f80ebd6f2d1fdd4cd427e94070a4b7027ddee11f69ed51754",
+      "sourcePath": "docs/m4/approved-wire-table.md",
+      "startByte": 0
+    },
+    {
+      "byteLength": 45810,
+      "endByte": 54927,
+      "id": "record-formats",
+      "sha256": "37059633160ed054b9be42c7bdb81135bac3e6b0fc980ea857a3d6c82a0760df",
+      "sourcePath": "docs/m4/approved-wire-table.md",
+      "startByte": 9117
+    },
+    {
+      "byteLength": 3860,
+      "endByte": 58787,
+      "id": "supporting-proof-formats",
+      "sha256": "828c247d0ac31c5f4a7919c0dba8adc46be905acf9eee0346964233ca0fb3f7f",
+      "sourcePath": "docs/m4/approved-wire-table.md",
+      "startByte": 54927
+    },
+    {
+      "byteLength": 5934,
+      "endByte": 64721,
+      "id": "decisions-open-items",
+      "sha256": "253294c9569bb1b72fd58d13aa0f2cb8a257f3ae9c6c8b906b7d184c7e74cfed",
+      "sourcePath": "docs/m4/approved-wire-table.md",
+      "startByte": 58787
+    }
+  ],
+  "canonicalErrorCount": 15,
+  "evidence": [
+    "AT-C21",
+    "AT-13"
+  ],
+  "independentFixtureCaseCount": 144,
+  "notAuthorizedFor": [
+    "public-release",
+    "profile-activation",
+    "df10-closure",
+    "deployment"
+  ],
+  "prerequisites": {
+    "note": "input evidence only; exact source hashes pin the prerequisite registry, offline bundle and warm-artifact implementations without naming a self-referential publication commit",
+    "sources": [
+      {
+        "byteLength": 59395,
+        "path": "crates/pqvcs-server-core/src/conformance_index.rs",
+        "sha256": "904a2be9c1a8da00c1d5822e9b65242215f3149622a84e264b420a63dab42426",
+        "task": "1.48"
+      },
+      {
+        "byteLength": 47215,
+        "path": "crates/pqvcs-server-core/src/offline_bundle.rs",
+        "sha256": "490c4b1d2123470ee7f7a16b35b65c22dcf10dc4f1ce02065b2c02dc59e0f3a0",
+        "task": "4.11"
+      },
+      {
+        "byteLength": 31667,
+        "path": "crates/pqvcs-server-core/src/artifact_warm.rs",
+        "sha256": "56af8e0abc4951fe687eeac968c7d6557c0dc517df95588c99647929f2addac3",
+        "task": "4.32"
+      },
+      {
+        "byteLength": 34046,
+        "path": "crates/pqvcs-server-sim/tests/integration/at06_at18_warm_artifact.rs",
+        "sha256": "8c302c5caa82ac50bf2e060c524c9c23c0507780e67afd29d37e2593fc00dbac",
+        "task": "4.32-test"
+      }
+    ],
+    "tasks": [
+      "1.48",
+      "4.11",
+      "4.32"
+    ]
+  },
+  "proofSectionCount": 12,
+  "publicationDigest": "e76d47801d619e0a59753149ebda729895594a5f276033c6abbedb964304392e",
+  "requirements": [
+    "2.6",
+    "14.3"
+  ],
+  "schema": "m4-standalone-format-manifest/v1",
+  "sourceArtifacts": {
+    "independentFixtureManifest": {
+      "byteLength": 440797,
+      "path": "docs/m4/df09-vectors/manifest.json",
+      "sha256": "b2515721cc3bde31e12fd1f4625d2e43dffaa35d9db78982933fbd9d0bba070f"
+    },
+    "wireTableJson": {
+      "byteLength": 105484,
+      "path": "docs/m4/approved-wire-table.json",
+      "sha256": "eacf7f10b847d69400ae4ccaf3a3ed56906da7a4f3dd644ef5f139a5ede5ca38"
+    },
+    "wireTableMarkdown": {
+      "byteLength": 64721,
+      "path": "docs/m4/approved-wire-table.md",
+      "sha256": "63776d8e2e47350adeeb4dce0c842480d3dc18dfe6dfc6e0798cc4dcbb50d811"
+    }
+  },
+  "status": "private-candidate",
+  "task": "6.7"
+}

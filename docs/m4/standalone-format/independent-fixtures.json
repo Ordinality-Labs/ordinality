@@ -1,0 +1,90 @@
+{
+  "caseCount": 144,
+  "conformance": {
+    "canonicalErrors": [
+      "UnknownRecord",
+      "NotEnabled",
+      "Truncated",
+      "TrailingBytes",
+      "Malformed",
+      "InvalidValue",
+      "ScopeMismatch",
+      "MonotonicityViolation",
+      "BaseOrdering",
+      "NonAdjacentSeal",
+      "StaleNonce",
+      "StaleResolution",
+      "RunAlreadyConsumed",
+      "Incomplete",
+      "EcdsaFailed / HssFailed / MlDsaFailed"
+    ],
+    "reservedNames": [
+      "tag/v1",
+      "coauthorattestation/v1",
+      "deppointer/v1",
+      "logfreeze/v1",
+      "segmentgenesis/v1",
+      "hashtranslation/v1",
+      "hashmigration/v1",
+      "workspace/v1",
+      "workattempt/v1",
+      "workcheckpoint/v1",
+      "localop/v2"
+    ],
+    "supportedTagCount": 35,
+    "unallocatedNames": [
+      "review-comments",
+      "artifact-provenance-ref",
+      "namespace-event"
+    ],
+    "vectorHashAlgorithm": "SHA-384(canonical-case-json)",
+    "wireTableSha256": "eacf7f10b847d69400ae4ccaf3a3ed56906da7a4f3dd644ef5f139a5ede5ca38"
+  },
+  "decodePositiveRecordTypeCount": 35,
+  "familyCounts": {
+    "admission-refusal": 9,
+    "certificate-package": 2,
+    "checkpoint": 2,
+    "decode-negative": 72,
+    "decode-positive": 35,
+    "identity": 2,
+    "merge": 2,
+    "prefix": 2,
+    "redaction": 2,
+    "reserved-refusal": 14,
+    "signed-record": 2
+  },
+  "fixtureManifest": {
+    "byteLength": 440797,
+    "path": "docs/m4/df09-vectors/manifest.json",
+    "schema": "m4-df09-verifier-manifest/v1",
+    "sha256": "b2515721cc3bde31e12fd1f4625d2e43dffaa35d9db78982933fbd9d0bba070f"
+  },
+  "generator": {
+    "implementation": "independent Python; no production Rust parser, encoder or replay code",
+    "name": "docs/m4/df09_vector_generator.py",
+    "primitiveBoundary": {
+      "algorithms": [
+        "ML-DSA-87",
+        "id-MLDSA87-ECDSA-P384-SHA512",
+        "pqvcs-interim-MLDSA87-ECDSA-P384-SHA512"
+      ],
+      "backend": "aws-lc-sys-context",
+      "digests": [
+        "sha256",
+        "sha384",
+        "sha512"
+      ],
+      "hss": "HSS-L1-LMS-SHA256-M32-H15-W8",
+      "provider": "aws-lc-rs",
+      "providerVersion": "1.19.0",
+      "sysVersion": "0.47.0"
+    },
+    "replaySeed": "m4-df09-replay-v1",
+    "structuralSeed": "m4-df09-structural-v1"
+  },
+  "keyReferenceCount": 3,
+  "negativeMutationCount": 102,
+  "schema": "m4-standalone-fixture-pin/v1",
+  "status": "private-candidate"
+}

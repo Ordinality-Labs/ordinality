@@ -1,0 +1,582 @@
+{
+  "activationCounts": {
+    "companion-gated": 7,
+    "core": 24,
+    "core (execution refused, D-03)": 2,
+    "core (kind 2 only)": 1,
+    "core kind 3; extended kinds companion-gated": 1
+  },
+  "bounds": [
+    {
+      "applies_to": "authority-event payload (one journal event, without frame)",
+      "bound": "<= 1,048,568 bytes (the 1 MiB frame cap of R: 2.7 minus N(len) and N(CRC))",
+      "id": "W1",
+      "source": "R: 2.7; decision DW-02"
+    },
+    {
+      "applies_to": "any other single record payload",
+      "bound": "<= 262,144 bytes",
+      "id": "W2",
+      "source": "decision DW-02"
+    },
+    {
+      "applies_to": "path / path-pattern",
+      "bound": "<= 4,096 bytes, segment `[A-Za-z0-9._-]{1,255}` (pattern segment `**` or `[A-Za-z0-9._*?-]{1,255}`)",
+      "id": "W3",
+      "source": "D: Privacy and locator"
+    },
+    {
+      "applies_to": "list count",
+      "bound": "<= remaining input / 4 and <= 65,536 items unless a format states less",
+      "id": "W4",
+      "source": "decision DW-02"
+    },
+    {
+      "applies_to": "opaque text (intent, note, reason)",
+      "bound": "UTF-8, no NUL, <= 4,096 bytes",
+      "id": "W5",
+      "source": "decision DW-02"
+    },
+    {
+      "applies_to": "role-package list per event",
+      "bound": "<= 64 packages",
+      "id": "W6",
+      "source": "decision DW-02"
+    },
+    {
+      "applies_to": "capsule/v1 kind 2 cold bundle",
+      "bound": "<= 268,435,456 bytes (256 MiB), <= 65,536 events, nesting <= 32, proof paths <= 64 nodes; same limits for a warm boundary; stream over a local spool; resource refusal is not success",
+      "id": "W7",
+      "source": "D: Capsule roles / Cold cap per bundle; R: 2.7"
+    }
+  ],
+  "globalRules": [
+    {
+      "id": "G1",
+      "rule": "Tag grammar: exact bytes `pqvcs/<type>/v<version>` + NUL; type is `[a-z][a-z0-9]*` or one of the enumerated hyphenated names; version is `[1-9][0-9]*`. Exact lookup only: no case folding, no punctuation stripping, no unknown version inference.",
+      "source": "R: 2.1"
+    },
+    {
+      "id": "G2",
+      "rule": "Every field is read in the stated order from the stated offset. No trailing bytes, no alternate encodings, encode(decode(b)) == b for every accepted input.",
+      "source": "R: 2.1, 2.2"
+    },
+    {
+      "id": "G3",
+      "rule": "Allocation bound: every N count and B length is checked against the remaining input with checked arithmetic BEFORE allocating. Heap allocation never exceeds 8 x input length. A count whose minimum item size times the count exceeds the remaining input is `Malformed`.",
+      "source": "R: 2.2; D: Wire contracts"
+    },
+    {
+      "id": "G4",
+      "rule": "Signatures never enter an identifier. Entry_ID and every object ID is the hash of the canonical signed payload only. Only envelope/v2 commits to signature bytes (signature hash) and J events commit to the detached package list (authDigest).",
+      "source": "R: 2.3; rust-kernel E1/E2"
+    },
+    {
+      "id": "G5",
+      "rule": "A registered tag that is not enabled for the (era, tag, carrier, log kind, purpose, profile, signer-at-prestate) tuple is refused before any state change, on append and on verify.",
+      "source": "R: 2.1; D: Admission registry"
+    },
+    {
+      "id": "G6",
+      "rule": "Reserved names (R: 2.5) and unallocated names (review-comments, artifact-provenance-ref, namespace-event) are never executable formats. A reserved or unallocated name is refused with `UnknownRecord` at offset 0.",
+      "source": "R: 2.1, 2.5"
+    },
+    {
+      "id": "G7",
+      "rule": "v1 verification stays unchanged forever. A v1 tag, or v1-shaped bytes under a v2 tag, is never admitted as new authority.",
+      "source": "R: 2.4"
+    }
+  ],
+  "reservedRefused": [
+    {
+      "names": "tag/v1, coauthorattestation/v1",
+      "task": "1.42"
+    },
+    {
+      "names": "deppointer/v1 and inactive capsule kinds",
+      "task": "1.43"
+    },
+    {
+      "names": "logfreeze/v1, segmentgenesis/v1",
+      "task": "1.44"
+    },
+    {
+      "names": "hashtranslation/v1, hashmigration/v1",
+      "task": "1.45"
+    },
+    {
+      "names": "workspace/v1, workattempt/v1",
+      "task": "1.46"
+    },
+    {
+      "names": "workcheckpoint/v1, localop/v2",
+      "task": "1.47"
+    }
+  ],
+  "rowCount": 35,
+  "rows": [
+    {
+      "activation": "core",
+      "byteLayoutChapter": "record-formats",
+      "carrier": "journal event payload (frame = N(len) || payload || N(CRC32C(payload)); the leaf is the payload only)",
+      "id": "authority-event/v1",
+      "rowClass": "format",
+      "signer": "No ordinary signature. Genesis: root via rootdigest/v2 purpose 2. All other authority is detached role packages bound by authDigest or by projection evidence.",
+      "source": "D: Genesis and pinned trust \u00b7 RC-05; D: Event bodies and endorsements; D: Bootstrap package; D: Non-circular commitments; D: Root activation; R: 2.1, 2.3, 4.1",
+      "sourceRowSha256": "a5496d2e794ef36526984c1801da0264aceca2316382febdf52354ea1acc6996",
+      "tag": "pqvcs/authority-event/v1\\0",
+      "tagBytes": 25,
+      "task": "1.10"
+    },
+    {
+      "activation": "core",
+      "byteLayoutChapter": "record-formats",
+      "carrier": "envelope field stored with R/I/Flog frames, anchored in J",
+      "id": "envelope/v2",
+      "rowClass": "format",
+      "signer": "None. Not client-signed; commits the signature hash.",
+      "source": "D: Checkpoint, merge and E5 evidence; D: Sealed groups; docs/format-spec/05-logs.md 5.1; FD15: structural-land.txt; decision DW-05",
+      "sourceRowSha256": "f2d511df83679da2256b39774b8aaa9f4debb2e67de1fdfb0002807887849427",
+      "tag": "pqvcs/envelope/v2\\0",
+      "tagBytes": 18,
+      "task": "1.11"
+    },
+    {
+      "activation": "core",
+      "byteLayoutChapter": "record-formats",
+      "carrier": "certificate object plus detached package",
+      "id": "logkeycert/v2",
+      "rowClass": "format",
+      "signer": "Root, over rootdigest/v2 purpose 1",
+      "source": "D: Strict root, certificates and scope \u00b7 B-03 / RC-02; D: Root lifecycle; R: 6.1-6.5",
+      "sourceRowSha256": "30dd89cd68d72692942e69252dc417248c3d30a22ebd9a3184c6cc2aa6d0990c",
+      "tag": "pqvcs/logkeycert/v2\\0",
+      "tagBytes": 20,
+      "task": "1.12"
+    },
+    {
+      "activation": "core",
+      "byteLayoutChapter": "record-formats",
+      "carrier": "signature-input field (never stored as an entry)",
+      "id": "rootdigest/v2",
+      "rowClass": "format",
+      "signer": "Root signs SHA-384 of these whole bytes",
+      "source": "D: Strict root, certificates and scope; R: 6.1, 12.3",
+      "sourceRowSha256": "fee087d98f42c87396c3667810af15f6cfdd12f15eef0f4eed74ce6643a19c41",
+      "tag": "pqvcs/rootdigest/v2\\0",
+      "tagBytes": 20,
+      "task": "1.13"
+    },
+    {
+      "activation": "core",
+      "byteLayoutChapter": "record-formats",
+      "carrier": "checkpoint object; payload is the publication leaf",
+      "id": "checkpoint/v2",
+      "rowClass": "format",
+      "signer": "Log key with usage bit 0 (S(payload))",
+      "source": "D: Checkpoint, merge and E5 evidence; D: Cut-qualified watermark; R: 7.x",
+      "sourceRowSha256": "f8a8f4f65ac685da3f18c94497cf14ba3ece0b195bbea43f430d04099f5def07",
+      "tag": "pqvcs/checkpoint/v2\\0",
+      "tagBytes": 20,
+      "task": "1.14"
+    },
+    {
+      "activation": "core",
+      "byteLayoutChapter": "record-formats",
+      "carrier": "detached statement object",
+      "id": "strict-witness/v1",
+      "rowClass": "format",
+      "signer": "Independent strict witness, ML-DSA-87 purpose key only",
+      "source": "D: Proof transport \u00b7 kind 2 (Type 11 strict payload); R: 7.x",
+      "sourceRowSha256": "c92ac668e9b9e70a191faeb50473f0dc9143dfd06d71d07a047eafa1b4c53155",
+      "tag": "pqvcs/strict-witness/v1\\0",
+      "tagBytes": 24,
+      "task": "1.15"
+    },
+    {
+      "activation": "core",
+      "byteLayoutChapter": "record-formats",
+      "carrier": "entry (IdentityCommitted -> I)",
+      "id": "identity/v2",
+      "rowClass": "format",
+      "signer": "H (active or stop-only), Rec, Adm as authorized; detached PoP for every new key",
+      "source": "D: Identity bytes and ownership; D: Recovery transaction; FD15: identity-org-suffix.txt; R: 5.x",
+      "sourceRowSha256": "8ee43b0635bc2c96bb2104bf273e6594a1d689ddeff38d8b5dc62560ff1eee7e",
+      "tag": "pqvcs/identity/v2\\0",
+      "tagBytes": 18,
+      "task": "1.16"
+    },
+    {
+      "activation": "core",
+      "byteLayoutChapter": "record-formats",
+      "carrier": "entry before its target (IdentityCommitted -> I only)",
+      "id": "approval/v2",
+      "rowClass": "format",
+      "signer": "H, Adm or Rec per exact identity role",
+      "source": "D: Identity bytes and ownership; R: 5.x, 10.x",
+      "sourceRowSha256": "fe710a2325886322f40fd6b5bf46834c89c213833a57d40cce0cbbdffa3c8549",
+      "tag": "pqvcs/approval/v2\\0",
+      "tagBytes": 18,
+      "task": "1.17"
+    },
+    {
+      "activation": "core",
+      "byteLayoutChapter": "record-formats",
+      "carrier": "entry before the first agent action (RepoAccepted -> R)",
+      "id": "delegation/v2",
+      "rowClass": "format",
+      "signer": "H delegator, never A",
+      "source": "D: Event bodies and endorsements (scoped native delegation/v2); docs/format-spec/04-signed-records.md 4.6; R: 11.1; decision DW-06",
+      "sourceRowSha256": "7660afb96b2e31d8a74eeb7c167852bdfe8eaae52d66a986731b640b02dde06f",
+      "tag": "pqvcs/delegation/v2\\0",
+      "tagBytes": 20,
+      "task": "1.18"
+    },
+    {
+      "activation": "core",
+      "byteLayoutChapter": "record-formats",
+      "carrier": "entry (RepoAccepted -> R, invalidates only the named grant)",
+      "id": "delegation-revocation/v1",
+      "rowClass": "format",
+      "signer": "role 2 delegator primary (reason 1) or old-policy proposer + exact threshold (reason 2); no SH",
+      "source": "D: Core dictionary (table row 2); R: 11.1",
+      "sourceRowSha256": "386f773de5d28268e17cda135dfe9c6067aa920e5199bbc06fbb7756bd1f5fb1",
+      "tag": "pqvcs/delegation-revocation/v1\\0",
+      "tagBytes": 31,
+      "task": "1.19"
+    },
+    {
+      "activation": "core",
+      "byteLayoutChapter": "record-formats",
+      "carrier": "inline payload of RepoBound (authority-event type 8)",
+      "id": "repo-binding/v1",
+      "rowClass": "format",
+      "signer": "H owner + eligible domain Adm, detached packages bound by authDigest",
+      "source": "D: Event bodies (type 8 row); R: 3.2, 3.3",
+      "sourceRowSha256": "4858171c7a6bb9f95e20e27b7b0e216dc03fc5303739230acefa9db384af7fad",
+      "tag": "pqvcs/repo-binding/v1\\0",
+      "tagBytes": 22,
+      "task": "1.20"
+    },
+    {
+      "activation": "core",
+      "byteLayoutChapter": "record-formats",
+      "carrier": "API request authentication only; never a log record",
+      "id": "http-request/v1",
+      "rowClass": "format",
+      "signer": "exactly one S(payload) by H, scoped A, S or F with an allowed API purpose; recovery-specific intake requires Rec",
+      "source": "D: Core dictionary (http-request row); D: Admission registry",
+      "sourceRowSha256": "df7f21496dd4d36273d7a8a88651bb92505a12a5ece4df4bb575608258e07c9d",
+      "tag": "pqvcs/http-request/v1\\0",
+      "tagBytes": 22,
+      "task": "1.21"
+    },
+    {
+      "activation": "core",
+      "byteLayoutChapter": "record-formats",
+      "carrier": "inline envelope/v2 mergeRecord field, successful merge only",
+      "id": "merge-record/v1",
+      "rowClass": "format",
+      "signer": "none (covered by the signed land)",
+      "source": "D: Checkpoint, merge and E5 evidence (Merge carrier and event); R: 8.x",
+      "sourceRowSha256": "bad8e4c69786c309b19c4f1f2465b89ca825a764132d1bc271f387a5ed8d8ca6",
+      "tag": "pqvcs/merge-record/v1\\0",
+      "tagBytes": 22,
+      "task": "1.22"
+    },
+    {
+      "activation": "core",
+      "byteLayoutChapter": "record-formats",
+      "carrier": "object in a rejected API result; never a log entry",
+      "id": "merge-conflict/v1",
+      "rowClass": "format",
+      "signer": "none",
+      "source": "D: Core dictionary (table row 3); R: 8.x",
+      "sourceRowSha256": "0e7cd6ffc2fcf93b55a2bc33275cd568270dad3ba1d8e5d0bc489cabb1da3f40",
+      "tag": "pqvcs/merge-conflict/v1\\0",
+      "tagBytes": 24,
+      "task": "1.23"
+    },
+    {
+      "activation": "core",
+      "byteLayoutChapter": "record-formats",
+      "carrier": "signed object referenced by change/evidence (form 3)",
+      "id": "merge-resolution/v1",
+      "rowClass": "format",
+      "signer": "role 1: exactly one eligible H or scoped A at this pre-state",
+      "source": "D: Core dictionary (table row 4)",
+      "sourceRowSha256": "ad121b3f21611f051ee6e7ae831f639dd47558ccb212a2eea2576761ef667dfa",
+      "tag": "pqvcs/merge-resolution/v1\\0",
+      "tagBytes": 26,
+      "task": "1.24"
+    },
+    {
+      "activation": "core",
+      "byteLayoutChapter": "record-formats",
+      "carrier": "local derived index object; never exported authority",
+      "id": "monitor-state/v1",
+      "rowClass": "format",
+      "signer": "none",
+      "source": "D: Core dictionary (monitor-state row)",
+      "sourceRowSha256": "fa4984400bee44db592a21a780543ec79fd11c1fc7f076d5f45aead11c6e78e7",
+      "tag": "pqvcs/monitor-state/v1\\0",
+      "tagBytes": 23,
+      "task": "1.25"
+    },
+    {
+      "activation": "core",
+      "byteLayoutChapter": "record-formats",
+      "carrier": "signed export/API object",
+      "id": "fork-evidence/v1",
+      "rowClass": "format",
+      "signer": "S(payload) by an enrolled human reporter or monitor service",
+      "source": "D: Core dictionary (fork-evidence row)",
+      "sourceRowSha256": "8feaa33dc3580e03cd34fcb06497f591ca42ef852d5073decdbfc67776bbf1cc",
+      "tag": "pqvcs/fork-evidence/v1\\0",
+      "tagBytes": 23,
+      "task": "1.26"
+    },
+    {
+      "activation": "core",
+      "byteLayoutChapter": "record-formats",
+      "carrier": "governance payload (genesis template, PolicyCommitted)",
+      "id": "policy/v1",
+      "rowClass": "format",
+      "signer": "role 2 proposer + role 3 old-policy threshold, or role 5 personal recovery; genesis covered by the root",
+      "source": "D: Bootstrap package (governance template); D: Core dictionary (policy row and rule variants); R: 10.1",
+      "sourceRowSha256": "3bc405fc9af4e13af3f5963c62f9242c1771f0ec56652a1b36b0b4c2ca5f6044",
+      "tag": "pqvcs/policy/v1\\0",
+      "tagBytes": 16,
+      "task": "1.27"
+    },
+    {
+      "activation": "core",
+      "byteLayoutChapter": "record-formats",
+      "carrier": "generated projected PB subject only; never client-supplied",
+      "id": "policyreceipt/v1",
+      "rowClass": "format",
+      "signer": "none; no SH, package list empty, actor K(0), signature_hash = B(empty)",
+      "source": "D: Core dictionary; R: 10.1",
+      "sourceRowSha256": "b4cc71b16fd037e946f738a251fc2f9a62f6d21165b73c450acb9c61c6994cab",
+      "tag": "pqvcs/policyreceipt/v1\\0",
+      "tagBytes": 23,
+      "task": "1.28"
+    },
+    {
+      "activation": "core",
+      "byteLayoutChapter": "record-formats",
+      "carrier": "object or event field; no direct entry",
+      "id": "holdsubject/v1",
+      "rowClass": "format",
+      "signer": "none (authenticated server subject), no SH",
+      "source": "D: Core dictionary; D: Attempt and gate states \u00b7 B-04; R: 10.3",
+      "sourceRowSha256": "aee618f83a8bf13def4a0eec3c60717ac2ca714057a7d03d742adf27112d07f5",
+      "tag": "pqvcs/holdsubject/v1\\0",
+      "tagBytes": 21,
+      "task": "1.29"
+    },
+    {
+      "activation": "core",
+      "byteLayoutChapter": "record-formats",
+      "carrier": "entry (RepoAccepted -> R, no main change)",
+      "id": "holdapproval/v1",
+      "rowClass": "format",
+      "signer": "role 1 eligible current human key; never the proposer, subject or relevant delegator",
+      "source": "D: Core dictionary; D: Event bodies (action-code rule); R: 10.3",
+      "sourceRowSha256": "fba9b703da6c88b64fff371dfe273a026f17c311a254836a4c4fde7c64028b8c",
+      "tag": "pqvcs/holdapproval/v1\\0",
+      "tagBytes": 22,
+      "task": "1.30"
+    },
+    {
+      "activation": "companion-gated",
+      "byteLayoutChapter": "record-formats",
+      "carrier": "signed object inside an ArtifactAccepted event",
+      "id": "release-manifest/v1",
+      "rowClass": "format",
+      "signer": "enrolled F with release purpose (role 1) + separate detached release-root signature over rootdigest/v2 purpose 4 + required independent release approvals",
+      "source": "R: 12.3; D: Release and channel authentication; decision DW-04",
+      "sourceRowSha256": "1c2c80988e9e63d5e383014896a9de1e63ffa8a663d1b6a04e3e38f74f3c7d99",
+      "tag": "pqvcs/release-manifest/v1\\0",
+      "tagBytes": 26,
+      "task": "1.31"
+    },
+    {
+      "activation": "companion-gated",
+      "byteLayoutChapter": "record-formats",
+      "carrier": "entry (RepoAccepted -> R, no main change)",
+      "id": "review-verdict/v1",
+      "rowClass": "format",
+      "signer": "role 1 eligible human only",
+      "source": "R: 10.5; D-04 (14-day TTL); decision DW-04",
+      "sourceRowSha256": "175fc22cc73a2b130b7d18be74605fe948aa5874c24ba276208a993688ff8db5",
+      "tag": "pqvcs/review-verdict/v1\\0",
+      "tagBytes": 24,
+      "task": "1.32"
+    },
+    {
+      "activation": "companion-gated",
+      "byteLayoutChapter": "record-formats",
+      "carrier": "signed evidence object, referenced by the R evidence set",
+      "id": "checkstmt/v1",
+      "rowClass": "format",
+      "signer": "S with signed runner purpose; never counts as an approval",
+      "source": "R: 11.4; decision DW-04",
+      "sourceRowSha256": "6e3743ce06bb5d29decb9eec93bc658325ad1f76c339d7fb72af66c78111839f",
+      "tag": "pqvcs/checkstmt/v1\\0",
+      "tagBytes": 19,
+      "task": "1.33"
+    },
+    {
+      "activation": "companion-gated",
+      "byteLayoutChapter": "record-formats",
+      "carrier": "signed object, referenced by the R evidence set",
+      "id": "evidencemanifest/v1",
+      "rowClass": "format",
+      "signer": "S evidence coordinator",
+      "source": "R: 11.4; decision DW-04",
+      "sourceRowSha256": "8137d77d4130612f041ae14e2af65d4dede9b1920188b67516023ff4545d3c0e",
+      "tag": "pqvcs/evidencemanifest/v1\\0",
+      "tagBytes": 26,
+      "task": "1.34"
+    },
+    {
+      "activation": "companion-gated",
+      "byteLayoutChapter": "record-formats",
+      "carrier": "object; exact hash authorized by a signed policy rule (k=5)",
+      "id": "rulemanifest/v1",
+      "rowClass": "format",
+      "signer": "none",
+      "source": "R: 10.4, 10.6; D: Core dictionary (rule k=5); decision DW-04",
+      "sourceRowSha256": "5add8b7d3968537f1e285d48eb4bc1f3b8f3e4bcdb37208caa60d55912dd8fd8",
+      "tag": "pqvcs/rulemanifest/v1\\0",
+      "tagBytes": 22,
+      "task": "1.35"
+    },
+    {
+      "activation": "companion-gated",
+      "byteLayoutChapter": "record-formats",
+      "carrier": "object, deterministic scanner output bound by policyreceipt",
+      "id": "scanevidence/v1",
+      "rowClass": "format",
+      "signer": "none",
+      "source": "R: 10.4, 10.6; decision DW-04",
+      "sourceRowSha256": "449b6f18ca458293ad73be3bd9ad63f839dc6d59424842549f01481c75a249d8",
+      "tag": "pqvcs/scanevidence/v1\\0",
+      "tagBytes": 22,
+      "task": "1.36"
+    },
+    {
+      "activation": "core (execution refused, D-03)",
+      "byteLayoutChapter": "record-formats",
+      "carrier": "entry (RedactionCommitted -> R)",
+      "id": "redaction/v1",
+      "rowClass": "format",
+      "signer": "phase 1: role 1 human + distinct role 3 old-policy threshold; later phases: regional status service in role 1",
+      "source": "D: Regional deletion; R: 13.2-13.4; D-03",
+      "sourceRowSha256": "3e4d5c529a3a4260bae5b8936be695c103096a8a586bdaf7b20a76c15e6d4b8b",
+      "tag": "pqvcs/redaction/v1\\0",
+      "tagBytes": 19,
+      "task": "1.37"
+    },
+    {
+      "activation": "core (execution refused, D-03)",
+      "byteLayoutChapter": "record-formats",
+      "carrier": "signed object or API field in place of bytes",
+      "id": "redacted/v1",
+      "rowClass": "format",
+      "signer": "Log key with usage bit 2 (redacted marker)",
+      "source": "D: Regional deletion; R: 13.2-13.4",
+      "sourceRowSha256": "3b6cf1bf628f45c0ae7d8f4b190f6f08ada3fa08bbbe39d7862b4b24466cace7",
+      "tag": "pqvcs/redacted/v1\\0",
+      "tagBytes": 18,
+      "task": "1.38"
+    },
+    {
+      "activation": "core",
+      "byteLayoutChapter": "record-formats",
+      "carrier": "entry (LegalHoldCommitted -> R)",
+      "id": "legalhold/v1",
+      "rowClass": "format",
+      "signer": "role 1 authorized human + role 3 old-policy threshold excluding the proposer",
+      "source": "D: Regional deletion (type 6)",
+      "sourceRowSha256": "96e38efca91f04b4eb29bbda1fa0faedd607a631262db1dfc14ece8c177462b7",
+      "tag": "pqvcs/legalhold/v1\\0",
+      "tagBytes": 19,
+      "task": "1.39"
+    },
+    {
+      "activation": "companion-gated",
+      "byteLayoutChapter": "record-formats",
+      "carrier": "object referenced by the action's intent field (field 10)",
+      "id": "intent/v1",
+      "rowClass": "format",
+      "signer": "none; the author's action signature binds its ID",
+      "source": "D: Admission registry (intent row); docs/format-spec/04-signed-records.md 4.5 field 10; decision DW-04",
+      "sourceRowSha256": "b3b27485d6167e921d2ce0945a6ebc44354a92124eb2e33f57e2746de6eb8819",
+      "tag": "pqvcs/intent/v1\\0",
+      "tagBytes": 16,
+      "task": "1.40"
+    },
+    {
+      "activation": "core kind 3; extended kinds companion-gated",
+      "byteLayoutChapter": "record-formats",
+      "carrier": "kind 3: signed summary attachment (never an entry); extended: companion-only entries",
+      "id": "agentrun/v1",
+      "rowClass": "format",
+      "signer": "kind 3: enrolled observer device only (role 1)",
+      "source": "D: Checkpoint, merge and E5 evidence; D: Closed-run consumption; R: 11.2, 11.3, 11.6",
+      "sourceRowSha256": "96abd1a5148ce46f8c9d39b0b8432f8d2765085bd725fb3cc1facdff8ad5b073",
+      "tag": "pqvcs/agentrun/v1\\0",
+      "tagBytes": 18,
+      "task": "1.41"
+    },
+    {
+      "activation": "core",
+      "byteLayoutChapter": "supporting-proof-formats",
+      "carrier": null,
+      "id": "action/v2",
+      "rowClass": "supporting",
+      "signer": null,
+      "source": "D: Admission registry; docs/format-spec/04-signed-records.md 4.5; FD15: envelope-action.txt; R: 3.1",
+      "sourceRowSha256": "3b139b7f8b5f1fac9d6c2d443057e7a89935565e74efecd77c9e981576b7cd2b",
+      "tag": "pqvcs/action/v2\\0",
+      "tagBytes": 16,
+      "task": "3.1 / 1.10-1.11 dependency"
+    },
+    {
+      "activation": "core",
+      "byteLayoutChapter": "supporting-proof-formats",
+      "carrier": null,
+      "id": "land-receipt/v1",
+      "rowClass": "supporting",
+      "signer": null,
+      "source": "D: Receipt \u00b7 B-04 / RC-01 (Worked offsets); FD15: land-receipt-seal.txt",
+      "sourceRowSha256": "418c16c6468b13c874f586f1a32bff7e01dac353ed688a82285d210c5ed5c754",
+      "tag": "pqvcs/land-receipt/v1\\0",
+      "tagBytes": 22,
+      "task": "supports 1.11, 1.14"
+    },
+    {
+      "activation": "core (kind 2 only)",
+      "byteLayoutChapter": "supporting-proof-formats",
+      "carrier": null,
+      "id": "capsule/v1 (kind 2 only)",
+      "rowClass": "supporting",
+      "signer": null,
+      "source": "D: Proof transport \u00b7 kind 2; D: Capsule roles and verifier order",
+      "sourceRowSha256": "2b35a14293b519168784c1b1e96cee05e309086c2dafb7eb6b827ebecf0f6902",
+      "tag": "pqvcs/capsule/v1\\0",
+      "tagBytes": 17,
+      "task": "supports 1.48-1.49"
+    }
+  ],
+  "schema": "m4-standalone-registry/v1",
+  "sourceWireTable": {
+    "path": "docs/m4/approved-wire-table.json",
+    "schema": "m4-approved-wire-table/v1",
+    "sha256": "eacf7f10b847d69400ae4ccaf3a3ed56906da7a4f3dd644ef5f139a5ede5ca38",
+    "specRevision": "f54ac66424d770302dee747409e1f2048fa5d5e9"
+  },
+  "status": "private-candidate"
+}

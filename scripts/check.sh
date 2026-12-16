@@ -98,6 +98,9 @@ step "cargo clippy (fault injection)" cargo clippy --locked -p pqvcs-cli --all-t
 # Run all four packages in one Cargo invocation so dependency features unify
 # instead of rebuilding aws-lc-sys and syn per crate.
 step "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --all-targets --no-default-features -- -D warnings
+python=python3
+if ! command -v python3 >/dev/null 2>&1; then python=python; fi
+step "standalone format publication conformance" "$python" -m unittest discover -s docs/m4 -p 'test_standalone_format.py'
 if (( ${#worker_tests[@]} )); then
     step_tests "worker: targeted nextest" "${nextest[@]}" "${worker_tests[@]}"
     # Separate selection so a misspelled worker filter still fails on its own.
