@@ -182,6 +182,7 @@ pub mod suffix_preimages;
 pub mod tier2_replay;
 pub mod time;
 pub mod tombstones;
+pub mod trace_oracle;
 pub mod transport_negotiation;
 pub mod trusted_workflow;
 pub mod unpublished_work;
