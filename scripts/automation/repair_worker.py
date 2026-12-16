@@ -11,7 +11,7 @@ import time
 import uuid
 from pathlib import Path
 
-from installed_tool import installed_tool
+from installed_tool import codex_command, installed_tool
 from pr_brief import fetch, repair_packet
 
 
@@ -115,8 +115,7 @@ class Timings:
 
 
 def run_worker(packet, previous, stats):
-    cmd = [installed_tool("codex"), "exec", "--json",
-           "--sandbox", "workspace-write"]
+    cmd = [*codex_command(), "exec", "--json", "--sandbox", "workspace-write"]
     if previous:
         cmd.extend(["resume", previous])
     cmd.append("-")

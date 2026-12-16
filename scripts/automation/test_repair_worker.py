@@ -71,7 +71,7 @@ class WorkerTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     worker.previous_thread(record, {**binding, **diff})
 
-    @patch("repair_worker.installed_tool", new=lambda name: name)
+    @patch("repair_worker.codex_command", new=lambda: ["codex"])
     @patch("repair_worker.subprocess.Popen")
     def test_one_resume_with_all_fixes_and_no_silent_thread_fallback(self, popen):
         thread = str(uuid.uuid4())
