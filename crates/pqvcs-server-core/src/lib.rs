@@ -31,6 +31,7 @@ pub mod approval_basis;
 pub mod approval_v2;
 pub mod artifact_export;
 pub mod artifact_ingest;
+pub mod artifact_warm;
 pub mod authority_event;
 pub mod bootstrap_validator;
 pub mod bound_time;
