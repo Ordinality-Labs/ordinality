@@ -99,6 +99,7 @@ pub mod intent;
 pub mod intent_binding;
 pub mod issuance_seal;
 pub mod land_receipt;
+pub mod landing_status_routing;
 pub mod legacy_fence;
 pub mod legal_hold;
 pub mod legal_hold_order;

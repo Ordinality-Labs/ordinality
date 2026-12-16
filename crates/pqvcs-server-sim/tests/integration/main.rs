@@ -17,6 +17,7 @@ mod at07_witness_quorum;
 mod at08_at21_trace_oracle;
 mod at08_atc08_delivery_predicate;
 mod at08_atc08_idempotent_status;
+mod at08_atc08_landing_status_routing;
 mod at08_prepare_conditional_cas;
 mod at08_preseal_issuance;
 mod at08_request_index;
