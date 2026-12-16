@@ -3,17 +3,12 @@
 //! Uses real Git checkouts as the oracle for imported file bytes, and checks
 //! that unchanged Git entries reuse the parent Revision's Tree_Entry exactly.
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
-use std::thread;
 
 use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
@@ -25,9 +20,8 @@ use pqvcs_kernel::history::{Change, EntryKind, Tree, TreeEntry};
 use pqvcs_kernel::record::{op_type, LocalOperationRecord};
 use pqvcs_kernel::store::ObjectStore;
 use proptest::prelude::*;
-use proptest::test_runner::{RngSeed, TestRunner};
 
-use crate::common::Sor;
+use crate::common::{self, Sor};
 use crate::git_common::{init_git, isolate_git};
 
 const CASES: u32 = 100;
@@ -856,116 +850,16 @@ fn run_case(case: &Case, key_dir: &Path, template: &Path) -> Result<(), TestCase
     Ok(())
 }
 
-fn smudge_config() -> ProptestConfig {
-    let mut config = ProptestConfig::with_cases(crate::common::cases(CASES));
-    config.source_file = Some(file!());
-    config
-}
+const SMUDGE_SHARD_SEEDS: [u64; 4] = [
+    0x51a3_c908_7d4e_2b6f,
+    0xe842_07b5_19cf_63a1,
+    0x3f6d_b214_a850_9ce7,
+    0xa097_4e3c_651b_d824,
+];
 
-fn generated_seeds() -> Vec<u64> {
-    if let Ok(seed_text) = std::env::var("ORD_TEST_SMUDGE_SEEDS") {
-        let seeds: Vec<u64> = seed_text
-            .split(',')
-            .filter(|seed| !seed.trim().is_empty())
-            .map(|seed| {
-                seed.trim()
-                    .parse()
-                    .expect("ORD_TEST_SMUDGE_SEEDS holds comma-separated u64 seeds")
-            })
-            .collect();
-        assert!(!seeds.is_empty(), "ORD_TEST_SMUDGE_SEEDS is empty");
-        return seeds;
-    }
-    let seeds = RefCell::new(Vec::new());
-    let mut runner = TestRunner::new(smudge_config());
-    runner
-        .run(&any::<u64>().no_shrink(), |seed| {
-            seeds.borrow_mut().push(seed);
-            Ok(())
-        })
-        .unwrap();
-    seeds.into_inner()
-}
-
-fn case_from_seed(seed: u64) -> Case {
-    let mut config = ProptestConfig::with_cases(crate::common::cases(1));
-    config.rng_seed = RngSeed::Fixed(seed);
-    config.source_file = Some(file!());
-    let generated = RefCell::new(None);
-    let mut runner = TestRunner::new(config);
-    runner
-        .run(&case_input(), |case| {
-            *generated.borrow_mut() = Some(case);
-            Ok(())
-        })
-        .unwrap();
-    generated.into_inner().expect("one seeded case")
-}
-
-fn record_failure(failure: &Mutex<Option<String>>, message: String) {
-    let mut guard = failure.lock().unwrap_or_else(|error| error.into_inner());
-    if guard.is_none() {
-        *guard = Some(message);
-    }
-}
-
-fn failure_is_set(failure: &Mutex<Option<String>>) -> bool {
-    failure
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .is_some()
-}
-
-fn run_seeds_parallel(seeds: &[u64], key_dir: &Path, template: &Path) -> Result<(), TestCaseError> {
-    let next = AtomicUsize::new(0);
-    let failure = Mutex::new(None::<String>);
-    let worker_count = crate::common::workers().min(seeds.len());
-    thread::scope(|scope| {
-        for _ in 0..worker_count {
-            scope.spawn(|| loop {
-                if failure_is_set(&failure) {
-                    break;
-                }
-                let index = next.fetch_add(1, Ordering::Relaxed);
-                let Some(&seed) = seeds.get(index) else {
-                    break;
-                };
-                let case = case_from_seed(seed);
-                let outcome = catch_unwind(AssertUnwindSafe(|| run_case(&case, key_dir, template)));
-                let message = match outcome {
-                    Ok(Ok(())) => None,
-                    Ok(Err(error)) => Some(format!("seed {seed}: {error:?}\ncase: {case:?}")),
-                    Err(payload) => {
-                        let detail = payload
-                            .downcast_ref::<&str>()
-                            .copied()
-                            .or_else(|| payload.downcast_ref::<String>().map(String::as_str));
-                        Some(format!(
-                            "seed {seed}: panic{}\ncase: {case:?}",
-                            detail.map_or_else(String::new, |text| format!(": {text}"))
-                        ))
-                    }
-                };
-                if let Some(message) = message {
-                    record_failure(&failure, message);
-                    break;
-                }
-            });
-        }
-    });
-    match failure.into_inner() {
-        Ok(Some(message)) => Err(TestCaseError::fail(message)),
-        Ok(None) => Ok(()),
-        Err(error) => Err(TestCaseError::fail(format!(
-            "failure mutex poisoned: {}",
-            error.into_inner().unwrap_or_default()
-        ))),
-    }
-}
-
-// Feature: m3-colocated-git, Property 6: Import writes what `git checkout` writes
-#[test]
-fn import_writes_what_git_checkout_writes() {
+/// Runs one deterministic shard of Property 6. Individual failing seeds can be
+/// replayed with `ORD_TEST_SEEDS=<seed>` via [`common::run_property_shard`].
+fn import_writes_what_git_checkout_writes_shard(shard: usize) {
     let key_holder = Sor::new("git-smudge-keys");
     let key_dir = key_holder.key_dir();
     let template_repo = Sor::new("git-smudge-template");
@@ -977,6 +871,32 @@ fn import_writes_what_git_checkout_writes() {
         "initialize template repository",
     );
     let template = template_repo.work().join(".sor");
-    let seeds = generated_seeds();
-    run_seeds_parallel(&seeds, &key_dir, &template).unwrap();
+    common::run_property_shard(
+        common::cases(CASES).div_ceil(4),
+        SMUDGE_SHARD_SEEDS[shard],
+        case_input,
+        |case| run_case(case, &key_dir, &template),
+    )
+    .unwrap_or_else(|failure| panic!("{failure}"));
+}
+
+// Feature: m3-colocated-git, Property 6: Import writes what `git checkout` writes
+#[test]
+fn import_writes_what_git_checkout_writes_shard_0() {
+    import_writes_what_git_checkout_writes_shard(0);
+}
+
+#[test]
+fn import_writes_what_git_checkout_writes_shard_1() {
+    import_writes_what_git_checkout_writes_shard(1);
+}
+
+#[test]
+fn import_writes_what_git_checkout_writes_shard_2() {
+    import_writes_what_git_checkout_writes_shard(2);
+}
+
+#[test]
+fn import_writes_what_git_checkout_writes_shard_3() {
+    import_writes_what_git_checkout_writes_shard(3);
 }

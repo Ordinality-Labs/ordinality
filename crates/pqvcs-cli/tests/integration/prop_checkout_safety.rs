@@ -792,10 +792,11 @@ fn run_case(case: u64, device: &Signer) {
     assert_precious_safe(&f, &precious, false, "after the second checkout");
 }
 
-// Feature: m2-local-daily-driver, Property 12: Checkout never loses bytes that aren't stored
-#[test]
-fn checkout_never_loses_bytes_that_arent_stored() {
-    let cases: Vec<u64> = (0..u64::from(common::cases(100))).collect();
+fn checkout_never_loses_bytes_that_arent_stored_shard(shard: usize) {
+    let cases = common::shard_indices(common::cases(100), shard, 4);
+    if cases.is_empty() {
+        return;
+    }
     let device = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
     common::run_parallel(
         &cases,
@@ -806,4 +807,25 @@ fn checkout_never_loses_bytes_that_arent_stored() {
         },
     )
     .unwrap_or_else(|failure| panic!("{failure}"));
+}
+
+// Feature: m2-local-daily-driver, Property 12: Checkout never loses bytes that aren't stored
+#[test]
+fn checkout_never_loses_bytes_that_arent_stored_shard_0() {
+    checkout_never_loses_bytes_that_arent_stored_shard(0);
+}
+
+#[test]
+fn checkout_never_loses_bytes_that_arent_stored_shard_1() {
+    checkout_never_loses_bytes_that_arent_stored_shard(1);
+}
+
+#[test]
+fn checkout_never_loses_bytes_that_arent_stored_shard_2() {
+    checkout_never_loses_bytes_that_arent_stored_shard(2);
+}
+
+#[test]
+fn checkout_never_loses_bytes_that_arent_stored_shard_3() {
+    checkout_never_loses_bytes_that_arent_stored_shard(3);
 }

@@ -230,6 +230,18 @@ pub fn cases(default: u32) -> u32 {
         .map_or(default, |count| count.min(default))
 }
 
+/// Partitions sequential `0..total` case indices into `shards` disjoint
+/// deterministic shards without dropping or duplicating any index.
+pub fn shard_indices(total: u32, shard: usize, shards: usize) -> Vec<u64> {
+    assert!(shards > 0, "shard count must be positive");
+    assert!(
+        shard < shards,
+        "shard index {shard} out of range for {shards} shards"
+    );
+    let start = u64::try_from(shard).expect("shard index fits in u64");
+    (start..u64::from(total)).step_by(shards).collect()
+}
+
 /// Threads [`run_parallel`] and property test worker pools use:
 /// `ORD_TEST_WORKERS` when set, else at most 2 under `cargo-nextest` (matching
 /// `threads-required = 2` in `.config/nextest.toml` so sharded tests do not
@@ -477,5 +489,27 @@ mod test_dir_tests {
         std::fs::write(path.join("probe"), b"ok").unwrap();
         drop(dir);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn shard_indices_partitions_range_without_drops_or_duplicates() {
+        for total in [0u32, 1, 3, 4, 10, 100] {
+            let mut combined = Vec::new();
+            for shard in 0..4 {
+                let indices = shard_indices(total, shard, 4);
+                combined.extend(indices);
+            }
+            combined.sort_unstable();
+            let expected: Vec<u64> = (0..u64::from(total)).collect();
+            assert_eq!(combined, expected, "total={total}");
+        }
+        for shard in 0..4 {
+            assert_eq!(shard_indices(100, shard, 4).len(), 25);
+            assert_eq!(shard_indices(4, shard, 4).len(), 1);
+        }
+        assert_eq!(shard_indices(1, 0, 4), vec![0]);
+        assert!(shard_indices(1, 1, 4).is_empty());
+        assert!(shard_indices(1, 2, 4).is_empty());
+        assert!(shard_indices(1, 3, 4).is_empty());
     }
 }

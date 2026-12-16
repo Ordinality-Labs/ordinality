@@ -553,23 +553,26 @@ fn is_under(path: &str, dir: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
-// Feature: m3-colocated-git, Property 17: Ignore rules match Git's
-//
-// Properties that touch the key store use 100 cases (design.md, "Testing
-// Strategy"). The cases share one Device_Key and run in parallel.
-#[test]
-fn ignore_rules_match_git() {
+const IGNORE_SHARD_SEEDS: [u64; 4] = [
+    0x7c14_a892_e305_d6bf,
+    0x2e9b_5137_8f4c_a06d,
+    0xd406_f821_3a7e_95c3,
+    0x9b53_1e80_c624_7fa1,
+];
+
+fn ignore_rules_match_git_shard(shard: usize) {
     let keys = Sor::key_holder("git-ignore-keys");
-    let count = common::cases(CASES);
+    let count = common::cases(CASES).div_ceil(4);
     let ignored = AtomicUsize::new(0);
     let recorded = AtomicUsize::new(0);
-    common::run_property(count, case, |case| {
+    common::run_property_shard(count, IGNORE_SHARD_SEEDS[shard], case, |case| {
         run_case(case, &keys, &ignored, &recorded)
     })
     .unwrap_or_else(|failure| panic!("{failure}"));
     // The generator must reach both answers often, so that neither half of the
-    // property is vacuous. A replay of chosen seeds is too small to judge.
-    if std::env::var_os("ORD_TEST_SEEDS").is_none() {
+    // property is vacuous. A replay of chosen seeds or a 1-case quick shard is
+    // too small to judge.
+    if std::env::var_os("ORD_TEST_SEEDS").is_none() && count >= 2 {
         let floor = usize::try_from(count / 2).unwrap_or(usize::MAX);
         let ignored = ignored.into_inner();
         let recorded = recorded.into_inner();
@@ -578,4 +581,28 @@ fn ignore_rules_match_git() {
             "the generator reached both answers too rarely for Property 17 to mean anything"
         );
     }
+}
+
+// Feature: m3-colocated-git, Property 17: Ignore rules match Git's
+//
+// Properties that touch the key store use 100 cases (design.md, "Testing
+// Strategy"). The cases share one Device_Key per shard and run in parallel.
+#[test]
+fn ignore_rules_match_git_shard_0() {
+    ignore_rules_match_git_shard(0);
+}
+
+#[test]
+fn ignore_rules_match_git_shard_1() {
+    ignore_rules_match_git_shard(1);
+}
+
+#[test]
+fn ignore_rules_match_git_shard_2() {
+    ignore_rules_match_git_shard(2);
+}
+
+#[test]
+fn ignore_rules_match_git_shard_3() {
+    ignore_rules_match_git_shard(3);
 }
