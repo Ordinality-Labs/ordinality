@@ -60,6 +60,7 @@ mod atc04_enrollment_pins;
 mod atc07_atc09_at16_atc18_conditional_companion;
 mod atc08_concealment_acl;
 mod atc10_git_closure_privacy;
+mod atc12_at09_real_process_recorder;
 mod atc13_git_closure_privacy;
 mod atc18_export_parity;
 mod atc18_http_export;
