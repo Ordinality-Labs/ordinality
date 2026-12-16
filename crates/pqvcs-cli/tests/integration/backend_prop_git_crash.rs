@@ -16,10 +16,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::process::Output;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Mutex;
 
-use crate::common::Sor;
+use crate::common::{self, Sor};
 use crate::git_common::{git, isolate_git};
 use pqvcs_cli::git::{colocate, mapping, sync};
 use pqvcs_cli::keys::device_signer;
@@ -502,55 +500,36 @@ fn run_case(seed: u64) {
     sor_ok(&sor, &["verify"]);
 }
 
+fn bridge_crash_loses_nothing_on_either_side_shard(shard: usize) {
+    let cases = common::shard_indices(common::cases(100), shard, 4);
+    common::run_parallel(
+        &cases,
+        |case| format!("bridge crash safety case seed {case} failed"),
+        |&case| {
+            run_case(case);
+            Ok(())
+        },
+    )
+    .unwrap_or_else(|failure| panic!("{failure}"));
+}
+
 // Feature: m3-colocated-git, Property 10: A crash in the bridge loses nothing on either side
 #[test]
-fn bridge_crash_loses_nothing_on_either_side() {
-    let next = AtomicUsize::new(0);
-    let failed = AtomicBool::new(false);
-    let failures = Mutex::new(Vec::new());
-    let workers = crate::common::workers().min(cases() as usize).max(1);
-
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| loop {
-                if failed.load(Ordering::Relaxed) {
-                    break;
-                }
-                let case = next.fetch_add(1, Ordering::Relaxed) as u64;
-                if case >= cases() {
-                    break;
-                }
-                let result = std::panic::catch_unwind(|| run_case(case));
-                if let Err(payload) = result {
-                    failed.store(true, Ordering::Relaxed);
-                    let message = panic_message(payload);
-                    failures
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push((case, message));
-                }
-            });
-        }
-    });
-
-    let mut failures = failures.into_inner().unwrap_or_else(|e| e.into_inner());
-    failures.sort_unstable_by_key(|(case, _)| *case);
-    if let Some((case, message)) = failures.into_iter().next() {
-        panic!("bridge crash safety case seed {case} failed: {message}");
-    }
+fn bridge_crash_loses_nothing_on_either_side_shard_0() {
+    bridge_crash_loses_nothing_on_either_side_shard(0);
 }
 
-fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
-    if let Some(s) = payload.downcast_ref::<&str>() {
-        (*s).to_string()
-    } else if let Some(s) = payload.downcast_ref::<String>() {
-        s.clone()
-    } else {
-        "unknown panic".to_string()
-    }
+#[test]
+fn bridge_crash_loses_nothing_on_either_side_shard_1() {
+    bridge_crash_loses_nothing_on_either_side_shard(1);
 }
 
-/// 100 cases, or fewer under `PROPTEST_CASES` (see `common::cases`).
-fn cases() -> u64 {
-    u64::from(crate::common::cases(100))
+#[test]
+fn bridge_crash_loses_nothing_on_either_side_shard_2() {
+    bridge_crash_loses_nothing_on_either_side_shard(2);
+}
+
+#[test]
+fn bridge_crash_loses_nothing_on_either_side_shard_3() {
+    bridge_crash_loses_nothing_on_either_side_shard(3);
 }

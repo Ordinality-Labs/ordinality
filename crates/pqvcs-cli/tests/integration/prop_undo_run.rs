@@ -725,9 +725,8 @@ fn run_case(case: u64) {
     }
 }
 
-#[test]
-fn undo_by_agent_run_reverts_exactly_the_run() {
-    let cases: Vec<u64> = (0..u64::from(common::cases(100))).collect();
+fn undo_by_agent_run_reverts_exactly_the_run_shard(shard: usize) {
+    let cases = common::shard_indices(common::cases(100), shard, 4);
     common::run_parallel(
         &cases,
         |case| format!("undo-by-run property case seed {case} failed"),
@@ -737,4 +736,24 @@ fn undo_by_agent_run_reverts_exactly_the_run() {
         },
     )
     .unwrap_or_else(|failure| panic!("{failure}"));
+}
+
+#[test]
+fn undo_by_agent_run_reverts_exactly_the_run_shard_0() {
+    undo_by_agent_run_reverts_exactly_the_run_shard(0);
+}
+
+#[test]
+fn undo_by_agent_run_reverts_exactly_the_run_shard_1() {
+    undo_by_agent_run_reverts_exactly_the_run_shard(1);
+}
+
+#[test]
+fn undo_by_agent_run_reverts_exactly_the_run_shard_2() {
+    undo_by_agent_run_reverts_exactly_the_run_shard(2);
+}
+
+#[test]
+fn undo_by_agent_run_reverts_exactly_the_run_shard_3() {
+    undo_by_agent_run_reverts_exactly_the_run_shard(3);
 }

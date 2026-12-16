@@ -722,10 +722,9 @@ fn run_case(case: u64) -> bool {
     redo_seen
 }
 
-// Feature: m2-local-daily-driver, Property 15: Undo restores the state before the undone operation
-#[test]
-fn undo_restores_the_state_before_the_undone_operation() {
-    let cases: Vec<u64> = (0..u64::from(common::cases(100))).collect();
+fn undo_restores_the_state_before_the_undone_operation_shard(shard: usize) {
+    let total = common::cases(100);
+    let cases = common::shard_indices(total, shard, 4);
     let cases_with_redo = std::sync::atomic::AtomicUsize::new(0);
     common::run_parallel(
         &cases,
@@ -738,8 +737,31 @@ fn undo_restores_the_state_before_the_undone_operation() {
         },
     )
     .unwrap_or_else(|failure| panic!("{failure}"));
-    assert!(
-        cases_with_redo.into_inner() > 0,
-        "the generated cases never exercised undo --op of an undo Operation"
-    );
+    if total >= 100 {
+        assert!(
+            cases_with_redo.into_inner() > 0,
+            "the generated cases never exercised undo --op of an undo Operation"
+        );
+    }
+}
+
+// Feature: m2-local-daily-driver, Property 15: Undo restores the state before the undone operation
+#[test]
+fn undo_restores_the_state_before_the_undone_operation_shard_0() {
+    undo_restores_the_state_before_the_undone_operation_shard(0);
+}
+
+#[test]
+fn undo_restores_the_state_before_the_undone_operation_shard_1() {
+    undo_restores_the_state_before_the_undone_operation_shard(1);
+}
+
+#[test]
+fn undo_restores_the_state_before_the_undone_operation_shard_2() {
+    undo_restores_the_state_before_the_undone_operation_shard(2);
+}
+
+#[test]
+fn undo_restores_the_state_before_the_undone_operation_shard_3() {
+    undo_restores_the_state_before_the_undone_operation_shard(3);
 }

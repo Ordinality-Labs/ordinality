@@ -20,7 +20,7 @@ store-failure-output = true
 # Start the longest disk properties before the short tests so they don't
 # occupy the last runner slots alone. The CI profile inherits this priority.
 [[profile.default.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^prop_(roundtrip|unmaterialized|verify|checkout_safety|no_escape|undo_run)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(backend_)?prop_.*::/)'
 priority = 90
 
 # Property tests in pqvcs-cli spawn hundreds of `ord` and `git` subprocesses,
