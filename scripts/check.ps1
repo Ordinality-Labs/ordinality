@@ -376,6 +376,10 @@ try {
     }
     if (Test-StepInShard "BuildFirewall") {
         Step "locked dependency qualification and build firewall" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-build-firewall --no-default-features -- . }
+    } elseif ($CiShard -ne 0) {
+        # The offline AT-C20 test reads the full lock graph, including non-Windows
+        # crates. Other runners don't share the firewall step's metadata cache.
+        Step "fetch locked dependencies for offline tests" { cargo fetch @cargoWrapperArgs --locked }
     }
     # Check all four interim-backend packages in one invocation to unify dependencies.
     $interim = @("-p", "pqvcs-kernel", "-p", "pqvcs-sign", "-p", "pqvcs-cli", "-p", "pqvcs-keystore", "--no-default-features")

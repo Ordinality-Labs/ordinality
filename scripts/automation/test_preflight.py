@@ -37,9 +37,11 @@ class PreflightTest(unittest.TestCase):
         pr_brief.failed_tests(packet)
         logs.assert_not_called()
         failure["check_run"] = True
-        logs.return_value.stdout = b"FAIL [ 0.032s] (1/2) pkg test::example\n"
+        logs.return_value.stdout = (b"FAIL [ 0.032s] (1/2) pkg test::example\n"
+                                    b"job\tstep\tdate ^[[31;1m FAIL [ 0.102s] ( 25/463) "
+                                    b"pkg::integration test_offline^[[0m\r\n")
         pr_brief.failed_tests(packet)
-        self.assertEqual(failure["tests"], ["pkg test::example"])
+        self.assertEqual(failure["tests"], ["pkg test::example", "pkg::integration test_offline"])
 
     @patch("pr_brief.subprocess.run")
     def test_independent_registry_additions_share_a_wave(self, run):

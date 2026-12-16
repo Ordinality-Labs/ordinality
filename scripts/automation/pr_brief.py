@@ -164,7 +164,8 @@ def failed_tests(item):
             )
         except (ValueError, subprocess.SubprocessError):
             continue
-        log = re.sub(r"\x1b\[[0-9;]*m", "", result.stdout.decode(errors="replace"))
+        # gh can render ESC as literal ^[ in PowerShell job logs.
+        log = re.sub(r"(?:\x1b|\^\[)\[[0-9;]*m", "", result.stdout.decode(errors="replace"))
         failure["tests"] = sorted(set(re.findall(
             r"\bFAIL[ \t]+\[[^\]\n]*\][ \t]+(?:\( *\d+/\d+\)[ \t]+)?([\w:-]+ [\w:]+)[ \t]*\r?$",
             log, re.MULTILINE,
