@@ -109,6 +109,7 @@ pub mod merge_record;
 pub mod merge_resolution;
 pub mod merkle_projection;
 pub mod metadata_admission;
+pub mod monitor_f3;
 pub mod monitor_state;
 pub mod native_role_paths;
 pub mod note_time;
@@ -572,6 +573,13 @@ pub use concealment_acl::{
     ScopedExistenceCache, CONCEALMENT_ACL_CONCEALED_STATUS, CONCEALMENT_ACL_INVALID_POLICY_STATUS,
     CONCEALMENT_ACL_MALFORMED_STATUS, CONCEALMENT_ACL_STORAGE_STATUS,
     DEFAULT_CONCEALMENT_CACHE_ENTRIES, MAX_CONCEALED_TARGET_BYTES,
+};
+
+pub use monitor_f3::{
+    F3Ack, F3Alert, F3AlertStatus, F3ClearanceReport, F3ForkReport, F3ObservationReport,
+    F3RecoveryVerifier, F3SignatureVerifier, IndependentMonitorF3, KeyUseObservation,
+    MonitorF3Error, MonitorF3Paths, MonitorF3Pin, ObservedKey, F3_ACK_CONTEXT, MAX_F3_ALERTS,
+    MAX_F3_CLEARANCE_BYTES, MAX_F3_EVIDENCE_BYTES,
 };
 
 pub use object_transfer::{
