@@ -29,6 +29,7 @@ mod at14_enrollment_notices;
 mod at15_floor_custody;
 mod at15_personal_recovery;
 mod at15_stop_priority;
+mod at18_at19_witness_intake_reconciliation;
 mod at18_monitor_f3;
 mod at18_network_faults;
 mod at18_proof_serving;
