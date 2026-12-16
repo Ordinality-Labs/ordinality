@@ -65,6 +65,7 @@ mod atc10_git_closure_privacy;
 mod atc12_at09_history_checker;
 mod atc12_at09_real_os_fault_runner;
 mod atc12_at09_real_process_recorder;
+mod atc12_at09_windows_history_matrix;
 mod atc13_git_closure_privacy;
 mod atc18_export_parity;
 mod atc18_http_export;

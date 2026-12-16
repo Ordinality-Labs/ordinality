@@ -212,6 +212,7 @@ pub mod trusted_workflow;
 pub mod unpublished_work;
 pub mod verifier_admission_checkpoint;
 pub mod verify;
+pub mod windows_history_matrix;
 pub mod wire;
 pub mod witness_intake_reconciliation;
 pub mod witness_quorum;
