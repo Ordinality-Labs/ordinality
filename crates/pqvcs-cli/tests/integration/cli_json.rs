@@ -88,3 +88,54 @@ fn json_and_usage_failures_keep_their_distinct_exit_codes() {
     let usage = sor.run(["verify", "--json", "--no-such-flag"]);
     assert_eq!(usage.status.code(), Some(2));
 }
+
+#[test]
+fn json_output_is_byte_stable_when_color_is_forced() {
+    let sor = Sor::new("json-no-color");
+    let plain = sor.run(["version", "--json"]);
+    let mut forced_command = sor.command(["version", "--json"]);
+    forced_command
+        .env("CLICOLOR_FORCE", "1")
+        .env("TERM", "xterm-256color")
+        .env_remove("NO_COLOR");
+    let forced = forced_command.output().unwrap();
+    assert_eq!(forced.status.code(), Some(0));
+    assert_eq!(forced.stdout, plain.stdout);
+    assert!(!forced.stdout.contains(&0x1b));
+    assert!(forced.stderr.is_empty());
+
+    let plain_error = sor.run(["verify", "--json"]);
+    let mut forced_error_command = sor.command(["verify", "--json"]);
+    forced_error_command
+        .env("CLICOLOR_FORCE", "1")
+        .env("TERM", "xterm-256color")
+        .env_remove("NO_COLOR");
+    let forced_error = forced_error_command.output().unwrap();
+    assert_eq!(forced_error.status.code(), Some(1));
+    assert_eq!(forced_error.stdout, plain_error.stdout);
+    assert_eq!(forced_error.stderr, plain_error.stderr);
+    assert!(!forced_error.stderr.contains(&0x1b));
+}
+
+#[test]
+fn verbs_without_stable_json_do_not_advertise_or_accept_it() {
+    let sor = Sor::new("json-inactive-verbs");
+    for args in [
+        vec!["status", "--help"],
+        vec!["save", "--help"],
+        vec!["log", "--help"],
+    ] {
+        let help = sor.run(args);
+        assert_eq!(help.status.code(), Some(0));
+        assert!(
+            !String::from_utf8_lossy(&help.stdout).contains("--json"),
+            "help unexpectedly advertises JSON: {}",
+            String::from_utf8_lossy(&help.stdout)
+        );
+    }
+
+    let out = sor.run(["status", "--json"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.stdout, b"");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--json"));
+}

@@ -58,6 +58,7 @@ mod atc03_tombstones;
 mod atc04_at08_client_land_sync;
 mod atc04_enrollment_pins;
 mod atc08_concealment_acl;
+mod atc08_json_cli_parity;
 mod atc10_git_closure_privacy;
 mod atc13_git_closure_privacy;
 mod atc18_export_parity;
