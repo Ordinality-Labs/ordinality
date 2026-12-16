@@ -660,7 +660,10 @@ impl<S: GroupStorageFs, V: JournalRootVerifier> GroupInstaller<S, V> {
         }))
     }
 
-    fn validate_input(&self, input: &GroupInstallInput) -> Result<(), GroupInstallError> {
+    pub(crate) fn validate_input(
+        &self,
+        input: &GroupInstallInput,
+    ) -> Result<(), GroupInstallError> {
         let descriptor = input.descriptor();
         descriptor
             .encode(self.role, self.native_hash)
@@ -736,7 +739,7 @@ impl<S: GroupStorageFs, V: JournalRootVerifier> GroupInstaller<S, V> {
         Ok(())
     }
 
-    fn read_valid_hwm(&mut self) -> Result<Hwm, GroupInstallError> {
+    pub(crate) fn read_valid_hwm(&mut self) -> Result<Hwm, GroupInstallError> {
         use crate::storage::{read_bounded_object, BoundedReadError, BoundedReadOptions};
         let mut options = BoundedReadOptions::new(HWM_PROBE_BYTES, Some(HWM_PROBE_BYTES));
         options.clamp_to_adapter_max = true;
@@ -769,7 +772,10 @@ impl<S: GroupStorageFs, V: JournalRootVerifier> GroupInstaller<S, V> {
         Ok(hwm)
     }
 
-    fn read_group_range(&mut self, descriptor: &Descriptor) -> Result<Vec<u8>, GroupInstallError> {
+    pub(crate) fn read_group_range(
+        &mut self,
+        descriptor: &Descriptor,
+    ) -> Result<Vec<u8>, GroupInstallError> {
         let start = usize::try_from(descriptor.old.end)
             .map_err(|_| GroupInstallError::InvalidInput("tuple.endTooLarge"))?;
         let end = usize::try_from(descriptor.new.end)
@@ -808,7 +814,10 @@ impl<S: GroupStorageFs, V: JournalRootVerifier> GroupInstaller<S, V> {
         Ok(())
     }
 
-    fn read_valid_committed_prefix(&mut self, tuple: &Tuple) -> Result<Vec<u8>, GroupInstallError> {
+    pub(crate) fn read_valid_committed_prefix(
+        &mut self,
+        tuple: &Tuple,
+    ) -> Result<Vec<u8>, GroupInstallError> {
         let len = usize::try_from(tuple.end)
             .map_err(|_| GroupInstallError::InvalidInput("tuple.endTooLarge"))?;
         let bytes = match read_exact_len(&mut self.storage, self.paths.journal(), len) {
@@ -831,7 +840,7 @@ impl<S: GroupStorageFs, V: JournalRootVerifier> GroupInstaller<S, V> {
         Ok(bytes)
     }
 
-    fn abort_staged_tail(
+    pub(crate) fn abort_staged_tail(
         &mut self,
         tuple: &Tuple,
         committed_prefix: &[u8],
@@ -949,7 +958,7 @@ impl<S: GroupStorageFs, V: JournalRootVerifier> GroupInstaller<S, V> {
         Ok(true)
     }
 
-    fn validate_installed_group(
+    pub(crate) fn validate_installed_group(
         &mut self,
         input: &GroupInstallInput,
         require_tip: bool,
