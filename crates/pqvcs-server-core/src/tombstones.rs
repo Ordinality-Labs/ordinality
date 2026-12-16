@@ -824,44 +824,55 @@ fn frame_suffix(bytes: &[u8], start: usize) -> Result<Vec<(u64, Vec<u8>)>, Tombs
 /// a pin or a publication receipt alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncedTombstone {
-    object: TypedId,
-    generation: u64,
-    phase: u64,
-    observed_cut: u64,
+    redaction: Redaction,
+    payload_id: TypedId,
     entry_index: u64,
     pin: TombstonePin,
 }
 
 impl SyncedTombstone {
-    fn new(redaction: &Redaction, entry_index: u64, pin: TombstonePin) -> Self {
+    fn new(
+        redaction: &Redaction,
+        payload_id: TypedId,
+        entry_index: u64,
+        pin: TombstonePin,
+    ) -> Self {
         Self {
-            object: redaction.original.clone(),
-            generation: redaction.generation,
-            phase: redaction.phase,
-            observed_cut: redaction.observed_cut,
+            redaction: redaction.clone(),
+            payload_id,
             entry_index,
             pin,
         }
     }
 
+    /// Exact decoded redaction whose synchronization completed.
+    pub fn redaction(&self) -> &Redaction {
+        &self.redaction
+    }
+
+    /// Typed digest of the exact canonical synchronized payload.
+    pub fn payload_id(&self) -> &TypedId {
+        &self.payload_id
+    }
+
     /// Tombstoned object.
     pub fn object(&self) -> &TypedId {
-        &self.object
+        &self.redaction.original
     }
 
     /// Tombstone generation.
-    pub const fn generation(&self) -> u64 {
-        self.generation
+    pub fn generation(&self) -> u64 {
+        self.redaction.generation
     }
 
     /// Phase of the synchronized redaction record.
-    pub const fn phase(&self) -> u64 {
-        self.phase
+    pub fn phase(&self) -> u64 {
+        self.redaction.phase
     }
 
     /// Observed journal cut carried by the synchronized record.
-    pub const fn observed_cut(&self) -> u64 {
-        self.observed_cut
+    pub fn observed_cut(&self) -> u64 {
+        self.redaction.observed_cut
     }
 
     /// Zero-based entry index in the regional tombstone log.
@@ -877,8 +888,8 @@ impl SyncedTombstone {
     /// Anti-resurrection fence represented by this synchronized tombstone.
     pub fn fence(&self) -> RedactionFence {
         RedactionFence {
-            object: self.object.clone(),
-            tombstone_generation: self.generation,
+            object: self.redaction.original.clone(),
+            tombstone_generation: self.redaction.generation,
         }
     }
 }
@@ -1096,12 +1107,16 @@ impl<S: StorageFs> TombstoneStore<S> {
         if let Some(index) = replay.contains_payload(payload) {
             self.sync_parent()?;
             let redaction = Redaction::decode(payload)?;
+            let payload_id = TypedId {
+                alg: self.native_hash,
+                digest: digest_payload(hasher, self.native_hash, payload)?,
+            };
             return Ok(TombstoneAppendReport {
                 published: false,
                 publication: None,
                 entry_index: index,
                 pin: replay.pin().clone(),
-                synced: SyncedTombstone::new(&redaction, index, replay.pin().clone()),
+                synced: SyncedTombstone::new(&redaction, payload_id, index, replay.pin().clone()),
             });
         }
 
@@ -1142,12 +1157,16 @@ impl<S: StorageFs> TombstoneStore<S> {
         };
         self.verify_exact(&image)?;
         self.sync_parent()?;
+        let payload_id = TypedId {
+            alg: self.native_hash,
+            digest: digest_payload(hasher, self.native_hash, payload)?,
+        };
         Ok(TombstoneAppendReport {
             published: publication.is_some(),
             publication,
             entry_index: index,
             pin: pin.clone(),
-            synced: SyncedTombstone::new(&redaction, index, pin),
+            synced: SyncedTombstone::new(&redaction, payload_id, index, pin),
         })
     }
 }

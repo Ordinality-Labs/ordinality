@@ -3,8 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use pqvcs_server_core::{
-    AdapterKind, BackendError, BackendErrorKind, FenceToken, FloorStorageFs, PublishMode,
-    PublishReceipt, SeamAdapter, StorageFailure, StorageFs, StorageObjectMetadata, StoragePath,
+    AdapterKind, BackendError, BackendErrorKind, FenceToken, FloorStorageFs, PhysicalDisposalFs,
+    PublishMode, PublishReceipt, SeamAdapter, StorageFailure, StorageFs, StorageObjectMetadata,
+    StoragePath,
 };
 
 /// Storage operation selector used for deterministic fault injection.
@@ -20,6 +21,8 @@ pub enum SimStorageOperation {
     Publish,
     /// Directory synchronization.
     SyncDir,
+    /// Atomic compare-and-unlink used only by the physical-disposal owner.
+    Unlink,
 }
 
 /// Operation counters exposed for negative tests that must prove no dispatch happened.
@@ -35,6 +38,8 @@ pub struct SimStorageCounts {
     pub publish: u64,
     /// `sync_dir` calls that reached the simulator.
     pub sync_dir: u64,
+    /// `unlink_expected` calls that reached the simulator.
+    pub unlink: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +57,7 @@ pub struct SimStorageFs {
     synced_dirs: BTreeSet<StoragePath>,
     faults: BTreeMap<SimStorageOperation, StorageFailure>,
     counts: SimStorageCounts,
+    next_create_fences: BTreeMap<StoragePath, u64>,
 }
 
 impl SimStorageFs {
@@ -92,6 +98,18 @@ impl SimStorageFs {
     /// Whether a directory has been synchronized.
     pub fn dir_was_synced(&self, path: &StoragePath) -> bool {
         self.synced_dirs.contains(path)
+    }
+
+    fn fresh_create_fence(&mut self, path: &StoragePath) -> Result<FenceToken, StorageFailure> {
+        let next = self.next_create_fences.get(path).copied().unwrap_or(0);
+        let fence = FenceToken::new(next);
+        let incremented = next
+            .checked_add(1)
+            .ok_or(StorageFailure::Backend(BackendError::new(
+                BackendErrorKind::CapacityExceeded,
+            )))?;
+        self.next_create_fences.insert(path.clone(), incremented);
+        Ok(fence)
     }
 
     fn fault(&self, operation: SimStorageOperation) -> Result<(), StorageFailure> {
@@ -171,12 +189,13 @@ impl StorageFs for SimStorageFs {
         if self.files.contains_key(path) {
             return Err(StorageFailure::AlreadyExists);
         }
+        let fence = self.fresh_create_fence(path)?;
         self.files.insert(
             path.clone(),
             SimFile {
                 bytes: bytes.to_vec(),
                 generation: 0,
-                fence: FenceToken::new(0),
+                fence,
             },
         );
         Ok(())
@@ -198,7 +217,7 @@ impl StorageFs for SimStorageFs {
                 }
                 let receipt = PublishReceipt {
                     generation: 0,
-                    fence: FenceToken::new(0),
+                    fence: self.fresh_create_fence(path)?,
                 };
                 self.files.insert(
                     path.clone(),
@@ -238,7 +257,7 @@ impl StorageFs for SimStorageFs {
                 // after losing the object, even if it retries the exact request.
                 let receipt = PublishReceipt {
                     generation: next_generation,
-                    fence: FenceToken::new(next_generation),
+                    fence: self.fresh_create_fence(path)?,
                 };
                 self.files.insert(
                     path.clone(),
@@ -257,6 +276,36 @@ impl StorageFs for SimStorageFs {
         self.fault(SimStorageOperation::SyncDir)?;
         Self::increment(&mut self.counts.sync_dir);
         self.synced_dirs.insert(path.clone());
+        Ok(())
+    }
+}
+
+impl PhysicalDisposalFs for SimStorageFs {
+    fn unlink_expected(
+        &mut self,
+        path: &StoragePath,
+        generation: u64,
+        fence: FenceToken,
+    ) -> Result<(), StorageFailure> {
+        self.fault(SimStorageOperation::Unlink)?;
+        Self::increment(&mut self.counts.unlink);
+        Self::check_file_path(path)?;
+        let Some(current) = self.files.get(path) else {
+            return Err(StorageFailure::NotFound);
+        };
+        if current.generation != generation {
+            return Err(StorageFailure::GenerationMismatch {
+                expected: generation,
+                actual: current.generation,
+            });
+        }
+        if current.fence != fence {
+            return Err(StorageFailure::FenceMismatch {
+                expected: fence.get(),
+                actual: current.fence.get(),
+            });
+        }
+        self.files.remove(path);
         Ok(())
     }
 }

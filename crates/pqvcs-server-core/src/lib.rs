@@ -117,6 +117,7 @@ pub mod object_transfer;
 pub mod observed_run_recorder;
 mod path;
 pub mod personal_recovery;
+pub mod physical_disposal;
 pub mod policy;
 pub mod policy_receipt;
 pub mod prepare;
@@ -381,6 +382,12 @@ pub use personal_recovery::{
     build_personal_recovery, PersonalRecoveryChallenge, PersonalRecoveryError,
     PersonalRecoveryInput, PersonalRecoveryPins, PersonalRecoverySubmission,
     RecoveryChallengeInput,
+};
+pub use physical_disposal::{
+    CopyAcknowledgementSigner, CopyDisposalReport, CopyDisposalRequest, ObjectFenceHold,
+    PhysicalDisposalError, PhysicalDisposalFs, PhysicalDisposalJournal, PhysicalDisposalStore,
+    MAX_COPY_ACK_BYTES, MAX_PHYSICAL_DISPOSAL_ATTEMPTS, MAX_PHYSICAL_DISPOSAL_JOURNAL_BYTES,
+    MAX_PHYSICAL_DISPOSAL_RECORDS, PHYSICAL_DISPOSAL_JOURNAL_TAG,
 };
 pub use prepare::{
     ConditionalCasInputs, HeadPosition, IfMatch, PreconditionDimension, PrepareError, PrepareInput,
