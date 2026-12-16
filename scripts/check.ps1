@@ -1,6 +1,6 @@
 # Runs every static check and test for the workspace. Exits non-zero on the
 # first failure. Usage (from anywhere):
-#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-CiBuild] [-CiShard <1-4>] [-ArchiveFile <path>]
+#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-CiBuild] [-CiStatic] [-CiLane <FaultTests|NoDefaultTests|E5>] [-CiShard <1-4>] [-ArchiveFile <path>]
 #
 #   -Features     extra Cargo features for pqvcs-kernel (for example "mldsa-context")
 #   -Quick        skip the no-default-features test runs (they still compile and
@@ -8,12 +8,16 @@
 #                 runs those tests on every check; checkpoint tasks use the full run.
 #                 Also runs at most 16 cases per property test (PROPTEST_CASES),
 #                 since Linux CI runs the full counts on every PR.
-#   -CiBuild      run the single-owner Windows CI static checks (fmt, build
-#                 firewall, all three Clippy lanes, cargo-deny) and, when
-#                 -ArchiveFile is given, build the workspace nextest archive.
-#   -CiShard      run this Windows CI shard's assigned test lane plus its
-#                 balanced quarter of the main nextest suite. The default 0 runs
-#                 everything locally.
+#   -CiBuild      build the workspace nextest archive at -ArchiveFile for
+#                 Windows CI shards.
+#   -CiStatic     run the Windows CI static checks (fmt, build firewall, all
+#                 three Clippy passes, standalone format conformance, doctests,
+#                 and cargo-deny).
+#   -CiLane       run a single Windows CI secondary test suite (FaultTests,
+#                 NoDefaultTests, or E5).
+#   -CiShard      run this Windows CI shard's balanced quarter of the main
+#                 nextest suite (plus EvidenceGate on shard 1 when configured).
+#                 The default 0 runs everything locally.
 #   -ArchiveFile  path to the nextest .tar.zst archive to write (with -CiBuild)
 #                 or execute via --archive-file and --workspace-remap (with -CiShard).
 
@@ -21,19 +25,30 @@ param(
     [string]$Features = "",
     [switch]$Quick,
     [switch]$CiBuild,
+    [switch]$CiStatic,
+    [ValidateSet("", "FaultTests", "NoDefaultTests", "E5")]
+    [string]$CiLane = "",
     [ValidateRange(0, 4)]
     [int]$CiShard = 0,
     [string]$ArchiveFile = ""
 )
 
-if ($CiBuild -and $CiShard -ne 0) {
-    throw "-CiBuild and -CiShard cannot be used together."
+$ciModeCount = 0
+if ($CiBuild) { $ciModeCount++ }
+if ($CiStatic) { $ciModeCount++ }
+if ($CiLane -ne "") { $ciModeCount++ }
+if ($CiShard -ne 0) { $ciModeCount++ }
+if ($ciModeCount -gt 1) {
+    throw "-CiBuild, -CiStatic, -CiLane, and -CiShard cannot be combined."
 }
-if ($CiBuild -and $Quick) {
-    throw "-CiBuild and -Quick cannot be used together."
+if ($Quick -and ($CiBuild -or $CiStatic -or $CiLane -ne "")) {
+    throw "-Quick cannot be used with -CiBuild, -CiStatic, or -CiLane."
 }
 if ($ArchiveFile -ne "" -and -not $CiBuild -and $CiShard -eq 0) {
     throw "-ArchiveFile requires -CiBuild or -CiShard <1-4>."
+}
+if ($CiBuild -and $ArchiveFile -eq "") {
+    throw "-CiBuild requires -ArchiveFile <path>."
 }
 if ($ArchiveFile -ne "" -and $CiShard -ne 0 -and $Features -ne "") {
     throw "-Features cannot be combined with -ArchiveFile when running a shard; pass -Features to -CiBuild instead."
@@ -328,31 +343,35 @@ try {
         $nextestShardSuffix = " (shard $CiShard/4)"
     }
 
-    # Single-owner static checks run once in windows_build (-CiBuild). Each
-    # Windows shard owns one secondary test lane alongside its quarter of the
-    # prebuilt workspace nextest archive.
+    # Single-owner Windows CI step assignments:
+    # - windows_static (-CiStatic) runs static checks and doctests.
+    # - windows_secondary (-CiLane <lane>) runs FaultTests, NoDefaultTests, and E5.
+    # - windows_shard (-CiShard <1-4>) runs archive partitions (and EvidenceGate on shard 1).
     $ciStepOwner = @{
-        Format = "build"
-        BuildFirewall = "build"
-        ClippyDefault = "build"
-        ClippyFault = "build"
-        ClippyNoDefault = "build"
-        StandaloneFormat = "build"
-        CargoDeny = "build"
-        FaultTests = 1
+        Format = "static"
+        BuildFirewall = "static"
+        ClippyDefault = "static"
+        ClippyFault = "static"
+        ClippyNoDefault = "static"
+        StandaloneFormat = "static"
+        DocTests = "static"
+        CargoDeny = "static"
+        FaultTests = "lane:FaultTests"
+        NoDefaultTests = "lane:NoDefaultTests"
+        E5 = "lane:E5"
         EvidenceGate = 1
-        DocTests = 2
-        NoDefaultTests = 3
-        E5 = 4
     }
-    function Test-StepInShard([string]$name) {
-        if (-not $CiBuild -and $CiShard -eq 0) { return $true }
+    $isCiMode = $CiBuild -or $CiStatic -or $CiLane -ne "" -or $CiShard -ne 0
+    function Test-StepEnabled([string]$name) {
+        if (-not $isCiMode) { return $true }
         if (-not $ciStepOwner.ContainsKey($name)) {
             throw "No Windows CI owner assignment for check step '$name'."
         }
         $owner = $ciStepOwner[$name]
-        if ($CiBuild) { return ($owner -eq "build") }
-        return ($owner -eq $CiShard)
+        if ($CiStatic) { return ($owner -eq "static") }
+        if ($CiLane -ne "") { return ($owner -eq "lane:$CiLane") }
+        if ($CiShard -ne 0) { return ($owner -eq $CiShard) }
+        return $false
     }
 
     function Step([string]$name, [scriptblock]$cmd) {
@@ -403,10 +422,10 @@ try {
         }
     }
 
-    if (Test-StepInShard "Format") {
+    if (Test-StepEnabled "Format") {
         Step "cargo fmt --check" { cargo fmt --all -- --check }
     }
-    if (Test-StepInShard "BuildFirewall") {
+    if (Test-StepEnabled "BuildFirewall") {
         Step "locked dependency qualification and build firewall" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-build-firewall --no-default-features -- . }
     } elseif ($CiShard -ne 0) {
         # The offline AT-C20 test reads the full lock graph, including non-Windows
@@ -415,16 +434,16 @@ try {
     }
     # Check all four interim-backend packages in one invocation to unify dependencies.
     $interim = @("-p", "pqvcs-kernel", "-p", "pqvcs-sign", "-p", "pqvcs-cli", "-p", "pqvcs-keystore", "--no-default-features")
-    if (Test-StepInShard "ClippyDefault") {
+    if (Test-StepEnabled "ClippyDefault") {
         Step "cargo clippy" { cargo clippy @cargoWrapperArgs --locked --workspace --all-targets @featureArgs -- -D warnings }
     }
-    if (Test-StepInShard "ClippyFault") {
+    if (Test-StepEnabled "ClippyFault") {
         Step "cargo clippy (fault injection)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings }
     }
-    if (Test-StepInShard "ClippyNoDefault") {
+    if (Test-StepEnabled "ClippyNoDefault") {
         Step "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interim --all-targets -- -D warnings }
     }
-    if (Test-StepInShard "StandaloneFormat") {
+    if (Test-StepEnabled "StandaloneFormat") {
         $pythonCommand = $null
         if (Get-Command python3 -ErrorAction SilentlyContinue) {
             $pythonCommand = "python3"
@@ -441,76 +460,85 @@ try {
     # tests/integration/main.rs). Both runners match `backend_` anywhere in the
     # test's path.
     $hasNextest = [bool](Get-Command cargo-nextest -ErrorAction SilentlyContinue)
-    if (($CiShard -ne 0 -or ($CiBuild -and $ArchiveFile -ne "")) -and -not $hasNextest) {
-        throw "cargo-nextest is required for Windows CI build/shard execution."
+    if (($CiShard -ne 0 -or $CiBuild -or $CiLane -ne "") -and -not $hasNextest) {
+        throw "cargo-nextest is required for Windows CI build, lane, and shard execution."
     }
     if ($CiBuild) {
+        $archiveParent = Split-Path -Parent $ArchiveFile
+        if ($archiveParent -and -not (Test-Path -LiteralPath $archiveParent)) {
+            New-Item -ItemType Directory -Force -Path $archiveParent | Out-Null
+        }
+        Step "cargo nextest archive" { cargo nextest archive --archive-file $ArchiveFile --locked @cargoWrapperArgs --workspace --exclude pqvcs-server-core @featureArgs }
+    } elseif ($CiStatic) {
+        if (Test-StepEnabled "DocTests") {
+            Step "cargo test --doc" { cargo test @cargoWrapperArgs --locked --doc --workspace @featureArgs }
+        }
+    } elseif ($CiLane -ne "") {
+        if (Test-StepEnabled "E5") {
+            $e5AdapterArgs = @("--workspace-build")
+            Step "E5 qualified-test execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-e5-test-adapter -- @e5AdapterArgs @cargoWrapperArgs @featureArgs }
+        }
+        if (Test-StepEnabled "NoDefaultTests") {
+            Step-TestRun "cargo nextest run (no default features, backend_ tests)" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @interim -E 'test(backend_)' }
+        }
+        if (Test-StepEnabled "FaultTests") {
+            Step-TestRun "cargo nextest run (checkout, bridge and export fault injection)" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs -p pqvcs-cli --features fault-injection -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env) | test(fault::process)' }
+        }
+    } elseif ($CiShard -ne 0) {
         if ($ArchiveFile -ne "") {
-            $archiveParent = Split-Path -Parent $ArchiveFile
-            if ($archiveParent -and -not (Test-Path -LiteralPath $archiveParent)) {
-                New-Item -ItemType Directory -Force -Path $archiveParent | Out-Null
+            if (-not (Test-Path -LiteralPath $ArchiveFile -PathType Leaf)) {
+                throw "Nextest archive not found: $ArchiveFile"
             }
-            Step "cargo nextest archive" { cargo nextest archive --archive-file $ArchiveFile --locked @cargoWrapperArgs --workspace --exclude pqvcs-server-core @featureArgs }
+            $workspaceRoot = (Get-Location).Path
+            Step-TestRun "cargo nextest run (archive)$nextestShardSuffix" { cargo nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @nextestPartitionArgs }
+        } else {
+            Step-TestRun "cargo nextest run$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @nextestPartitionArgs --workspace --exclude pqvcs-server-core @featureArgs }
+        }
+        if ($env:EVIDENCE_GATE_ARTIFACTS -and (Test-StepEnabled "EvidenceGate")) {
+            Step "evidence-only gate artifact validation" { ./scripts/evidence-gate.ps1 -ArtifactDir $env:EVIDENCE_GATE_ARTIFACTS }
         }
     } elseif ($hasNextest) {
         # Extra caller-selected features are outside the canonical qualification
-        # matrix. Quick mode and Windows CI shards also keep a direct workspace
-        # lane: Quick skips the feature-qualification adapter below, and shards
-        # partition that lane instead of running the unpartitioned adapter.
-        if ($CiShard -ne 0 -or $Quick -or $featureArgs.Count -gt 0) {
-            if ($ArchiveFile -ne "") {
-                if (-not (Test-Path -LiteralPath $ArchiveFile -PathType Leaf)) {
-                    throw "Nextest archive not found: $ArchiveFile"
-                }
-                $workspaceRoot = (Get-Location).Path
-                Step-TestRun "cargo nextest run (archive)$nextestShardSuffix" { cargo nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @nextestPartitionArgs }
-            } else {
-                Step-TestRun "cargo nextest run$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @nextestPartitionArgs --workspace --exclude pqvcs-server-core @featureArgs }
-            }
+        # matrix. Quick mode also keeps a direct workspace lane because Quick
+        # skips the feature-qualification adapter below.
+        if ($Quick -or $featureArgs.Count -gt 0) {
+            Step-TestRun "cargo nextest run" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs --workspace --exclude pqvcs-server-core @featureArgs }
         }
-        if (Test-StepInShard "E5") {
+        if (Test-StepEnabled "E5") {
             $e5AdapterArgs = @("--workspace-build")
-            if ($CiShard -eq 0 -and -not $Quick -and $featureArgs.Count -eq 0) {
+            if (-not $Quick -and $featureArgs.Count -eq 0) {
                 $e5AdapterArgs += "--e5-only"
             }
             Step "E5 qualified-test execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-e5-test-adapter -- @e5AdapterArgs @cargoWrapperArgs @featureArgs }
         }
-        if (Test-StepInShard "DocTests") {
+        if (Test-StepEnabled "DocTests") {
             Step "cargo test --doc" { cargo test @cargoWrapperArgs --locked --doc --workspace @featureArgs }
         }
-    } else {
-        Write-Host "==> cargo-nextest not found; falling back to cargo test" -ForegroundColor Yellow
-        Step-TestRun "cargo test" { cargo test @cargoWrapperArgs --locked --workspace @featureArgs }
-    }
-    if ($CiBuild) {
-        # Secondary test lanes execute in windows_shard jobs.
-    } elseif ($Quick) {
-        Write-Host "==> skipping the no-default-features and checkout crash-safety test runs (-Quick)" -ForegroundColor Yellow
-    } elseif ($hasNextest) {
-        if ($CiShard -eq 0) {
+        if ($Quick) {
+            Write-Host "==> skipping the no-default-features and checkout crash-safety test runs (-Quick)" -ForegroundColor Yellow
+        } else {
             # The adapter is the execution lane for the canonical default, backend,
             # fault-injection and production-refusal selectors; running those lanes
             # separately would duplicate the full test matrix.
             Step "feature qualification exact-selector execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-feature-qualification-adapter -- @cargoWrapperArgs }
-        } else {
-            if (Test-StepInShard "NoDefaultTests") {
-                Step-TestRun "cargo nextest run (no default features, backend_ tests)" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @interim -E 'test(backend_)' }
-            }
-            if (Test-StepInShard "FaultTests") {
-                Step-TestRun "cargo nextest run (checkout, bridge and export fault injection)" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs -p pqvcs-cli --features fault-injection -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env) | test(fault::process)' }
-            }
         }
-        if ($env:EVIDENCE_GATE_ARTIFACTS -and (Test-StepInShard "EvidenceGate")) {
+        if ($env:EVIDENCE_GATE_ARTIFACTS -and (Test-StepEnabled "EvidenceGate")) {
             Step "evidence-only gate artifact validation" { ./scripts/evidence-gate.ps1 -ArtifactDir $env:EVIDENCE_GATE_ARTIFACTS }
         }
     } else {
-        Step-TestRun "cargo test (no default features, backend_ tests)" { cargo test @cargoWrapperArgs --locked @interim backend_ }
-        Step-TestRun "cargo test (checkout crash safety)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --test integration prop_checkout_safety }
-        Step-TestRun "cargo test (bridge crash safety)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --test integration backend_prop_git_crash }
-        Step-TestRun "cargo test (export fault injection)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --test integration export_fault_env }
-        Step-TestRun "cargo test (export fault points)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --lib fault::process }
+        Write-Host "==> cargo-nextest not found; falling back to cargo test" -ForegroundColor Yellow
+        Step-TestRun "cargo test" { cargo test @cargoWrapperArgs --locked --workspace @featureArgs }
+        if ($Quick) {
+            Write-Host "==> skipping the no-default-features and checkout crash-safety test runs (-Quick)" -ForegroundColor Yellow
+        } else {
+            Step-TestRun "cargo test (no default features, backend_ tests)" { cargo test @cargoWrapperArgs --locked @interim backend_ }
+            Step-TestRun "cargo test (checkout crash safety)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --test integration prop_checkout_safety }
+            Step-TestRun "cargo test (bridge crash safety)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --test integration backend_prop_git_crash }
+            Step-TestRun "cargo test (export fault injection)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --test integration export_fault_env }
+            Step-TestRun "cargo test (export fault points)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --lib fault::process }
+        }
     }
-    if (Test-StepInShard "CargoDeny") {
+    if (Test-StepEnabled "CargoDeny") {
         if ($cargoWrapperArgs.Count -gt 0) {
             # cargo-deny runs its own `cargo metadata`, which would still use the
             # unavailable config wrapper (PowerShell < 7.5 drops the empty env vars).
@@ -529,6 +557,10 @@ try {
 
     if ($CiBuild) {
         Write-Host "Windows CI build checks passed." -ForegroundColor Green
+    } elseif ($CiStatic) {
+        Write-Host "Windows CI static checks passed." -ForegroundColor Green
+    } elseif ($CiLane -ne "") {
+        Write-Host "Windows CI lane $CiLane checks passed." -ForegroundColor Green
     } elseif ($CiShard -eq 0) {
         Write-Host "All checks passed." -ForegroundColor Green
     } else {
