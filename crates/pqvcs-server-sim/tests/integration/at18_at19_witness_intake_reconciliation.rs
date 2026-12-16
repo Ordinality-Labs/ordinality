@@ -42,7 +42,7 @@ fn paths() -> ReconciliationPaths {
     ReconciliationPaths::new(path("m4/at18-at19-witness-intake/state.bin")).expect("paths")
 }
 
-fn pin() -> WitnessIntakeReconciliationPin {
+pub(crate) fn pin() -> WitnessIntakeReconciliationPin {
     WitnessIntakeReconciliationPin {
         domain: DOMAIN,
         account: ACCOUNT,
@@ -58,7 +58,7 @@ fn pin() -> WitnessIntakeReconciliationPin {
     }
 }
 
-fn head(serial: u64, fill: u8) -> WitnessedPairHead {
+pub(crate) fn head(serial: u64, fill: u8) -> WitnessedPairHead {
     let anchor_position = serial.saturating_sub(1).saturating_mul(2);
     let dependent_position = anchor_position.saturating_add(1);
     let checkpoint_ms = serial.saturating_mul(1_000);
@@ -156,7 +156,7 @@ fn check_for(
     }
 }
 
-fn obligation() -> IntakeObligation {
+pub(crate) fn obligation() -> IntakeObligation {
     IntakeObligation {
         domain: DOMAIN,
         account: ACCOUNT,
@@ -170,7 +170,7 @@ fn obligation() -> IntakeObligation {
     }
 }
 
-fn coverage(head: &WitnessedPairHead) -> ObligationCoverage {
+pub(crate) fn coverage(head: &WitnessedPairHead) -> ObligationCoverage {
     ObligationCoverage {
         domain: DOMAIN,
         account: ACCOUNT,
@@ -180,7 +180,7 @@ fn coverage(head: &WitnessedPairHead) -> ObligationCoverage {
     }
 }
 
-fn state_bytes(client: &mut WitnessIntakeReconciliation<&mut SimFs>) -> Vec<u8> {
+pub(crate) fn state_bytes(client: &mut WitnessIntakeReconciliation<&mut SimFs>) -> Vec<u8> {
     client
         .storage_mut()
         .volatile_bytes(&path("m4/at18-at19-witness-intake/state.bin"))
@@ -202,7 +202,7 @@ fn open<'a>(
     WitnessIntakeReconciliation::open(fs, paths(), pin.clone()).expect("open")
 }
 
-fn ready_client<'a>(
+pub(crate) fn ready_client<'a>(
     fs: &'a mut SimFs,
     pin: &WitnessIntakeReconciliationPin,
     head: &WitnessedPairHead,

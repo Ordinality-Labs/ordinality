@@ -628,17 +628,17 @@ fn warm_pin() -> ProofCheckpointPin {
     }
 }
 
-struct Fixture {
+pub(crate) struct Fixture {
     key: Key,
-    artifact: TypedId,
+    pub(crate) artifact: TypedId,
     subject_id: TypedId,
     destination: ArtifactDestination,
-    preimage_item: Vec<u8>,
-    manifest: Vec<u8>,
+    pub(crate) preimage_item: Vec<u8>,
+    pub(crate) manifest: Vec<u8>,
     pin: PinFile,
     locator: Locator,
     composition: ProofComposition,
-    replayed: ReplayedSubject,
+    pub(crate) replayed: ReplayedSubject,
     native: VerifiedNativeRolePaths,
     history: VerifiedHistory,
     note_time: VerifiedNoteTime,
@@ -648,7 +648,7 @@ struct Fixture {
     warm_pin: ProofCheckpointPin,
 }
 
-fn fixture() -> Fixture {
+pub(crate) fn fixture() -> Fixture {
     let key = Key::new();
     let artifact = typed_digest(hash(b"artifact-content"));
     let payload = statement(&key, &artifact);
@@ -837,7 +837,7 @@ fn scope() -> ArtifactExportScope {
     }
 }
 
-fn run(f: &Fixture) -> Result<WarmArtifactAuditReport, WarmArtifactError> {
+pub(crate) fn run(f: &Fixture) -> Result<WarmArtifactAuditReport, WarmArtifactError> {
     let selector = selector(f);
     let sections = (1..=12u64)
         .map(

@@ -141,7 +141,7 @@ impl OperationsFloorProbe for Probe {
     }
 }
 
-fn certain_floor(fixture: &ClosureFixture) -> CertainFloor {
+pub(crate) fn certain_floor(fixture: &ClosureFixture) -> CertainFloor {
     CertainFloor {
         floor_fence: 9,
         pinned_hwm: fixture.pin.selected_tuple().clone(),
@@ -150,14 +150,14 @@ fn certain_floor(fixture: &ClosureFixture) -> CertainFloor {
     }
 }
 
-struct RealRestoreOperation {
+pub(crate) struct RealRestoreOperation {
     fixture: ClosureFixture,
     receipts: FixtureReceipts,
     invalidate_closure_predicate: bool,
 }
 
 impl RealRestoreOperation {
-    fn new(fixture: ClosureFixture) -> Self {
+    pub(crate) fn new(fixture: ClosureFixture) -> Self {
         let receipts = receipt_verifier(&fixture);
         Self {
             fixture,
@@ -269,7 +269,7 @@ fn copy_backup_to_scratch(live: &SimStorageFs, scratch: &mut SimStorageFs, bundl
         .expect("scratch bundle");
 }
 
-fn restore_fixture() -> (
+pub(crate) fn restore_fixture() -> (
     ClosureFixture,
     SimStorageFs,
     SimStorageFs,

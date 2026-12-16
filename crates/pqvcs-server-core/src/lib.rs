@@ -129,6 +129,7 @@ pub mod object_transfer;
 pub mod observed_run_recorder;
 pub mod offline_bundle;
 pub mod operations_automation;
+pub mod operations_guide;
 mod path;
 pub mod pause_recovery;
 pub mod personal_recovery;
