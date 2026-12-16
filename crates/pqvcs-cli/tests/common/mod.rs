@@ -84,7 +84,10 @@ impl Drop for TestDir {
 
 /// The `ord` binary Cargo built for this test run.
 pub fn binary() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_ord"))
+    std::env::var_os("NEXTEST_BIN_EXE_ord")
+        .or_else(|| std::env::var_os("CARGO_BIN_EXE_ord"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_ord")))
 }
 
 /// Runs `ord` in an isolated environment inside one [`TestDir`], on every

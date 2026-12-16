@@ -1,21 +1,46 @@
 # Runs every static check and test for the workspace. Exits non-zero on the
-# first failure. Usage (from anywhere):  pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-CiShard <1-4>]
+# first failure. Usage (from anywhere):
+#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-CiBuild] [-CiShard <1-4>] [-ArchiveFile <path>]
 #
-#   -Features   extra Cargo features for pqvcs-kernel (for example "mldsa-context")
-#   -Quick      skip the no-default-features test runs (they still compile and
-#               lint). The interim backend is platform-independent and Linux
-#               runs those tests on every check; checkpoint tasks use the full run.
-#               Also runs at most 16 cases per property test (PROPTEST_CASES),
-#               since Linux CI runs the full counts on every PR.
-#   -CiShard    run this Windows CI shard's assigned checks plus its round-robin
-#               quarter of the main nextest suite. The default 0 runs everything.
+#   -Features     extra Cargo features for pqvcs-kernel (for example "mldsa-context")
+#   -Quick        skip the no-default-features test runs (they still compile and
+#                 lint). The interim backend is platform-independent and Linux
+#                 runs those tests on every check; checkpoint tasks use the full run.
+#                 Also runs at most 16 cases per property test (PROPTEST_CASES),
+#                 since Linux CI runs the full counts on every PR.
+#   -CiBuild      run the single-owner Windows CI static checks (fmt, build
+#                 firewall, all three Clippy lanes, cargo-deny) and, when
+#                 -ArchiveFile is given, build the workspace nextest archive.
+#   -CiShard      run this Windows CI shard's assigned test lane plus its
+#                 balanced quarter of the main nextest suite. The default 0 runs
+#                 everything locally.
+#   -ArchiveFile  path to the nextest .tar.zst archive to write (with -CiBuild)
+#                 or execute via --archive-file and --workspace-remap (with -CiShard).
 
 param(
     [string]$Features = "",
     [switch]$Quick,
+    [switch]$CiBuild,
     [ValidateRange(0, 4)]
-    [int]$CiShard = 0
+    [int]$CiShard = 0,
+    [string]$ArchiveFile = ""
 )
+
+if ($CiBuild -and $CiShard -ne 0) {
+    throw "-CiBuild and -CiShard cannot be used together."
+}
+if ($CiBuild -and $Quick) {
+    throw "-CiBuild and -Quick cannot be used together."
+}
+if ($ArchiveFile -ne "" -and -not $CiBuild -and $CiShard -eq 0) {
+    throw "-ArchiveFile requires -CiBuild or -CiShard <1-4>."
+}
+if ($ArchiveFile -ne "" -and $CiShard -ne 0 -and $Features -ne "") {
+    throw "-Features cannot be combined with -ArchiveFile when running a shard; pass -Features to -CiBuild instead."
+}
+if ($ArchiveFile -ne "" -and -not [IO.Path]::IsPathRooted($ArchiveFile)) {
+    $ArchiveFile = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $ArchiveFile))
+}
 
 $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot "..")
@@ -295,32 +320,38 @@ try {
     $nextestPartitionArgs = @()
     $nextestShardSuffix = ""
     if ($CiShard -ne 0) {
-        # Consecutive _shard_0 through _shard_3 properties land on distinct runners.
+        # Round-robin count partitioning spreads consecutive _shard_0 through
+        # _shard_3 tests (prop_unmaterialized, prop_git_export, prop_git_index,
+        # prop_roundtrip, prop_verify, prop_checkout_safety) across distinct
+        # runners and balances the remaining workspace tests.
         $nextestPartitionArgs = @("--partition", "count:${CiShard}/4")
         $nextestShardSuffix = " (shard $CiShard/4)"
     }
 
-    # Keep fault tests off the undo_run shard (2), and put the other test
-    # builds on separate runners. Recheck these owners if the inventory shifts.
-    $ciStepShard = @{
-        Format = 2
-        BuildFirewall = 2
-        ClippyDefault = 2
-        ClippyFault = 1
-        ClippyNoDefault = 3
-        E5 = 4
-        EvidenceGate = 1
-        DocTests = 4
-        NoDefaultTests = 3
+    # Single-owner static checks run once in windows_build (-CiBuild). Each
+    # Windows shard owns one secondary test lane alongside its quarter of the
+    # prebuilt workspace nextest archive.
+    $ciStepOwner = @{
+        Format = "build"
+        BuildFirewall = "build"
+        ClippyDefault = "build"
+        ClippyFault = "build"
+        ClippyNoDefault = "build"
+        CargoDeny = "build"
         FaultTests = 1
-        CargoDeny = 4
+        EvidenceGate = 1
+        DocTests = 2
+        NoDefaultTests = 3
+        E5 = 4
     }
     function Test-StepInShard([string]$name) {
-        if ($CiShard -eq 0) { return $true }
-        if (-not $ciStepShard.ContainsKey($name)) {
-            throw "No Windows CI shard assignment for check step '$name'."
+        if (-not $CiBuild -and $CiShard -eq 0) { return $true }
+        if (-not $ciStepOwner.ContainsKey($name)) {
+            throw "No Windows CI owner assignment for check step '$name'."
         }
-        return ($ciStepShard[$name] -eq $CiShard)
+        $owner = $ciStepOwner[$name]
+        if ($CiBuild) { return ($owner -eq "build") }
+        return ($owner -eq $CiShard)
     }
 
     function Step([string]$name, [scriptblock]$cmd) {
@@ -398,16 +429,32 @@ try {
     # tests/integration/main.rs). Both runners match `backend_` anywhere in the
     # test's path.
     $hasNextest = [bool](Get-Command cargo-nextest -ErrorAction SilentlyContinue)
-    if ($CiShard -ne 0 -and -not $hasNextest) {
-        throw "cargo-nextest is required to run Windows CI shard $CiShard."
+    if (($CiShard -ne 0 -or ($CiBuild -and $ArchiveFile -ne "")) -and -not $hasNextest) {
+        throw "cargo-nextest is required for Windows CI build/shard execution."
     }
-    if ($hasNextest) {
+    if ($CiBuild) {
+        if ($ArchiveFile -ne "") {
+            $archiveParent = Split-Path -Parent $ArchiveFile
+            if ($archiveParent -and -not (Test-Path -LiteralPath $archiveParent)) {
+                New-Item -ItemType Directory -Force -Path $archiveParent | Out-Null
+            }
+            Step "cargo nextest archive" { cargo nextest archive --archive-file $ArchiveFile --locked @cargoWrapperArgs --workspace --exclude pqvcs-server-core @featureArgs }
+        }
+    } elseif ($hasNextest) {
         # Extra caller-selected features are outside the canonical qualification
         # matrix. Quick mode and Windows CI shards also keep a direct workspace
         # lane: Quick skips the feature-qualification adapter below, and shards
         # partition that lane instead of running the unpartitioned adapter.
         if ($CiShard -ne 0 -or $Quick -or $featureArgs.Count -gt 0) {
-            Step-TestRun "cargo nextest run$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @nextestPartitionArgs --workspace --exclude pqvcs-server-core @featureArgs }
+            if ($ArchiveFile -ne "") {
+                if (-not (Test-Path -LiteralPath $ArchiveFile -PathType Leaf)) {
+                    throw "Nextest archive not found: $ArchiveFile"
+                }
+                $workspaceRoot = (Get-Location).Path
+                Step-TestRun "cargo nextest run (archive)$nextestShardSuffix" { cargo nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @nextestPartitionArgs }
+            } else {
+                Step-TestRun "cargo nextest run$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @nextestPartitionArgs --workspace --exclude pqvcs-server-core @featureArgs }
+            }
         }
         if (Test-StepInShard "E5") {
             Step "E5 qualified-test execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-e5-test-adapter -- @cargoWrapperArgs @featureArgs }
@@ -419,7 +466,9 @@ try {
         Write-Host "==> cargo-nextest not found; falling back to cargo test" -ForegroundColor Yellow
         Step-TestRun "cargo test" { cargo test @cargoWrapperArgs --locked --workspace @featureArgs }
     }
-    if ($Quick) {
+    if ($CiBuild) {
+        # Secondary test lanes execute in windows_shard jobs.
+    } elseif ($Quick) {
         Write-Host "==> skipping the no-default-features and checkout crash-safety test runs (-Quick)" -ForegroundColor Yellow
     } elseif ($hasNextest) {
         if ($CiShard -eq 0) {
@@ -462,7 +511,9 @@ try {
         }
     }
 
-    if ($CiShard -eq 0) {
+    if ($CiBuild) {
+        Write-Host "Windows CI build checks passed." -ForegroundColor Green
+    } elseif ($CiShard -eq 0) {
         Write-Host "All checks passed." -ForegroundColor Green
     } else {
         Write-Host "Windows CI shard $CiShard/4 checks passed." -ForegroundColor Green
