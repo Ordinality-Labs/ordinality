@@ -1,32 +1,31 @@
 //! Runner-side feature-qualification evidence adapter (task 6.10).
 //!
-//! The adapter archives the exact Cargo feature/package selections used by the
-//! release check lanes, reuses each sealed archive for list and run, parses
+//! The adapter lists and runs the exact Cargo feature/package selections used
+//! by the release check lanes directly on the workspace build, parses
 //! nextest's machine-readable output, and submits canonical
 //! `package::binary$test` IDs to the sans-I/O comparator in
 //! `pqvcs-server-core`. It never treats a zero process status, a substring
 //! selector, an ignored test, or E5 inventory evidence as a substitute for an
 //! exact listed/outcome match.
 //!
-//! Archive compilation shares Cargo's ambient target directory as a compilation
-//! cache. That directory is not evidence: each sealed archive file is the
-//! evidence boundary, and the adapter lists and runs it before starting the next
-//! compilation so compile-time `CARGO_BIN_EXE` paths cannot be replaced while
-//! the archived tests that reference them are still executing.
+//! Compilation phases execute sequentially against Cargo's ambient target
+//! directory so each feature selection finishes all `list` and `run` calls
+//! before the next feature set compiles, keeping compile-time `CARGO_BIN_EXE`
+//! paths stable until every test in that phase finishes.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Output};
+use std::process::{Command, ExitStatus, Output, Stdio};
 
 use pqvcs_server_core::feature_qualification::{
     compile_qualification, feature_qualification_plan, m4_feature_qualification, FeatureSelection,
     ListedTest, OutcomeStatus, PackageScope, QualificationVerification, RunEvidence, RunKind,
-    TestOutcome, QUALIFICATION_EXECUTION_SCHEMA_VERSION, QUALIFICATION_SCHEMA_VERSION,
+    RunPlan, TestOutcome, QUALIFICATION_EXECUTION_SCHEMA_VERSION, QUALIFICATION_SCHEMA_VERSION,
 };
 use serde_json::Value;
 
@@ -53,14 +52,14 @@ pub enum AdapterError {
     CommandFailed {
         /// Qualification phase.
         phase: &'static str,
-        /// Archive selection or exact selector being executed.
+        /// Run selection and exact selector being executed.
         context: String,
         /// Process exit status.
         status: String,
         /// Captured subprocess diagnostic output.
         diagnostic: String,
     },
-    /// Caller-supplied Cargo archive arguments are outside the supported override.
+    /// Caller-supplied Cargo arguments are outside the supported override.
     UnsupportedCargoArgs,
     /// Machine-readable evidence was malformed.
     Evidence {
@@ -84,7 +83,10 @@ impl fmt::Display for AdapterError {
                 status,
                 diagnostic,
             } => {
-                write!(f, "{phase} command failed for {context} with status {status}")?;
+                write!(
+                    f,
+                    "{phase} command failed for {context} with status {status}"
+                )?;
                 if diagnostic.is_empty() {
                     Ok(())
                 } else {
@@ -92,7 +94,7 @@ impl fmt::Display for AdapterError {
                 }
             }
             Self::UnsupportedCargoArgs => f.write_str(
-                "unsupported cargo archive arguments; only `--config build.rustc-wrapper=''` is accepted",
+                "unsupported cargo arguments; only `--config build.rustc-wrapper=''` is accepted",
             ),
             Self::Evidence { stream, detail } => write!(f, "invalid {stream} evidence: {detail}"),
             Self::Qualification(detail) => f.write_str(detail),
@@ -113,46 +115,20 @@ fn evidence_error(stream: &'static str, detail: impl Into<String>) -> AdapterErr
     }
 }
 
-struct TempDir {
-    path: PathBuf,
-}
-
-impl TempDir {
-    fn new() -> Result<Self, AdapterError> {
-        let current_dir =
-            std::env::current_dir().map_err(io_error("resolve current working directory"))?;
-        let path = current_dir
-            .join("target")
-            .join("feature-qualification")
-            .join(format!("{}-{}", std::process::id(), unique_suffix()));
-        fs::create_dir_all(&path).map_err(io_error("create temporary archive directory"))?;
-        Ok(Self { path })
-    }
-
-    fn join(&self, name: &str) -> PathBuf {
-        self.path.join(name)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
-
-fn unique_suffix() -> u128 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_nanos())
-}
-
 fn os_args(args: &[&str]) -> Vec<OsString> {
     args.iter().map(OsString::from).collect()
 }
 
+fn ci_profile_enabled() -> bool {
+    std::env::var_os("CI").is_some_and(|value| !value.is_empty())
+}
+
 fn run_cargo(args: Vec<OsString>, libtest_json: bool) -> Result<Output, AdapterError> {
     let mut command = Command::new("cargo");
-    command.args(args);
+    command
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit());
     if libtest_json {
         command.env(LIBTEST_JSON_ENV, "1");
     }
@@ -432,61 +408,23 @@ fn feature_args(selection: FeatureSelection) -> Vec<String> {
     }
 }
 
-struct ArchiveSpec {
-    name: &'static str,
-    package_scope: PackageScope,
-    feature_selection: FeatureSelection,
-}
+const PHASE_RUN_ORDER: &[RunKind] = &[
+    RunKind::DefaultWorkspace,
+    RunKind::ProductionRefusals,
+    RunKind::NoDefaultBackend,
+    RunKind::FaultInjection,
+];
 
-fn workspace_archive_spec() -> ArchiveSpec {
-    ArchiveSpec {
-        name: "default-workspace",
-        package_scope: PackageScope::Workspace,
-        feature_selection: FeatureSelection::Default,
-    }
-}
-
-fn archive_specs() -> Vec<ArchiveSpec> {
-    let mut specs = vec![workspace_archive_spec()];
-    for plan in feature_qualification_plan() {
-        if matches!(
-            plan.kind,
-            RunKind::DefaultWorkspace | RunKind::ProductionRefusals
-        ) {
-            continue;
-        }
-        specs.push(ArchiveSpec {
-            name: plan.kind.id(),
-            package_scope: plan.package_scope,
-            feature_selection: plan.feature_selection,
-        });
-    }
-    specs
-}
-
-fn archive_command(spec: &ArchiveSpec, path: &Path, cargo_args: &[String]) -> Vec<OsString> {
-    let mut args = os_args(&["nextest", "archive", "--locked"]);
-    args.extend(
-        package_args(spec.package_scope)
-            .into_iter()
-            .map(OsString::from),
-    );
-    args.extend(
-        feature_args(spec.feature_selection)
-            .into_iter()
-            .map(OsString::from),
-    );
+fn list_command(
+    scope: PackageScope,
+    features: FeatureSelection,
+    selector: &str,
+    cargo_args: &[String],
+) -> Vec<OsString> {
+    let mut args = os_args(&["nextest", "list", "--locked"]);
+    args.extend(package_args(scope).into_iter().map(OsString::from));
+    args.extend(feature_args(features).into_iter().map(OsString::from));
     args.extend(cargo_args.iter().map(OsString::from));
-    args.push(OsString::from("--archive-file"));
-    args.push(path.as_os_str().to_owned());
-    args
-}
-
-fn list_command(archive: &Path, selector: &str, extract_dir: &Path) -> Vec<OsString> {
-    let mut args = os_args(&["nextest", "list", "--archive-file"]);
-    args.push(archive.as_os_str().to_owned());
-    args.push(OsString::from("--extract-to"));
-    args.push(extract_dir.as_os_str().to_owned());
     args.extend(os_args(&[
         "--run-ignored",
         "all",
@@ -498,11 +436,20 @@ fn list_command(archive: &Path, selector: &str, extract_dir: &Path) -> Vec<OsStr
     args
 }
 
-fn run_command(archive: &Path, selector: &str, extract_dir: &Path) -> Vec<OsString> {
-    let mut args = os_args(&["nextest", "run", "--archive-file"]);
-    args.push(archive.as_os_str().to_owned());
-    args.push(OsString::from("--extract-to"));
-    args.push(extract_dir.as_os_str().to_owned());
+fn run_command(
+    scope: PackageScope,
+    features: FeatureSelection,
+    selector: &str,
+    cargo_args: &[String],
+    ci_profile: bool,
+) -> Vec<OsString> {
+    let mut args = os_args(&["nextest", "run", "--locked"]);
+    if ci_profile {
+        args.extend(os_args(&["--profile", "ci"]));
+    }
+    args.extend(package_args(scope).into_iter().map(OsString::from));
+    args.extend(feature_args(features).into_iter().map(OsString::from));
+    args.extend(cargo_args.iter().map(OsString::from));
     args.extend(os_args(&[
         "--run-ignored",
         "default",
@@ -517,13 +464,6 @@ fn run_command(archive: &Path, selector: &str, extract_dir: &Path) -> Vec<OsStri
         "0.1",
     ]));
     args
-}
-
-fn archive_path_map(temp: &TempDir) -> BTreeMap<&'static str, PathBuf> {
-    archive_specs()
-        .iter()
-        .map(|spec| (spec.name, temp.join(&format!("{}.tar.zst", spec.name))))
-        .collect()
 }
 
 fn write_debug_evidence(
@@ -552,26 +492,39 @@ struct ExecutedRun {
 }
 
 fn execute_run(
-    kind: RunKind,
-    selector: String,
-    archive: &Path,
+    plan: &RunPlan,
+    cargo_args: &[String],
+    ci_profile: bool,
     debug_evidence_dir: Option<&Path>,
-    temp_root: &Path,
     runner: &mut CargoRunner<'_>,
 ) -> Result<ExecutedRun, AdapterError> {
+    let kind = plan.kind;
+    let selector = plan.filter_expression();
     let context = format!("{} selector {}", kind.id(), selector);
-    let list_extract = temp_root.join(format!("{}-list-extract", kind.id()));
-    fs::create_dir_all(&list_extract).map_err(io_error("create list extraction directory"))?;
-    let list_output = runner(list_command(archive, &selector, &list_extract), false)?;
+    let list_output = runner(
+        list_command(
+            plan.package_scope,
+            plan.feature_selection,
+            &selector,
+            cargo_args,
+        ),
+        false,
+    )?;
     require_success(&list_output, "test list", &context)?;
     write_debug_evidence(debug_evidence_dir, kind, "list.json", &list_output.stdout)?;
     let list_json = utf8(&list_output.stdout, "test-list")?;
     let listing = parse_test_list(&list_json)?;
-    let _ = fs::remove_dir_all(&list_extract);
 
-    let run_extract = temp_root.join(format!("{}-run-extract", kind.id()));
-    fs::create_dir_all(&run_extract).map_err(io_error("create run extraction directory"))?;
-    let run_output = runner(run_command(archive, &selector, &run_extract), true)?;
+    let run_output = runner(
+        run_command(
+            plan.package_scope,
+            plan.feature_selection,
+            &selector,
+            cargo_args,
+            ci_profile,
+        ),
+        true,
+    )?;
     let status: ExitStatus = run_output.status;
     let diagnostic = output_diagnostic(&run_output);
     write_debug_evidence(
@@ -583,7 +536,6 @@ fn execute_run(
     let run_json = utf8(&run_output.stdout, "execution")?;
     let events = parse_execution_events(&run_json)?;
     let outcomes = complete_ignored_outcomes(&listing, events);
-    let _ = fs::remove_dir_all(&run_extract);
     Ok(ExecutedRun {
         kind,
         selector,
@@ -594,19 +546,22 @@ fn execute_run(
     })
 }
 
-/// Archive, list, execute and compare the exact release feature-qualification matrix.
+/// List, execute and compare the exact release feature-qualification matrix
+/// directly on the workspace build.
 ///
-/// `cargo_args` are forwarded to the archiving compilations only. They must be
-/// empty or exactly `--config build.rustc-wrapper=''`, so callers cannot replace
-/// the adapter's planned package, feature or archive selection. A failing test
-/// is still parsed as outcome evidence first; promotion is refused by the
-/// sans-I/O comparator before the nonzero runner status is reported.
+/// `cargo_args` are forwarded to every `nextest list` and `nextest run`
+/// invocation. They must be empty or exactly `--config build.rustc-wrapper=''`,
+/// so callers cannot replace the adapter's planned package or feature
+/// selection. A failing test is still parsed as outcome evidence first;
+/// promotion is refused by the sans-I/O comparator before the nonzero runner
+/// status is reported.
 pub fn verify_execution(cargo_args: &[String]) -> Result<QualificationVerification, AdapterError> {
-    verify_execution_with_runner(cargo_args, &mut run_cargo)
+    verify_execution_with_runner(cargo_args, ci_profile_enabled(), &mut run_cargo)
 }
 
 fn verify_execution_with_runner(
     cargo_args: &[String],
+    ci_profile: bool,
     runner: &mut CargoRunner<'_>,
 ) -> Result<QualificationVerification, AdapterError> {
     validate_cargo_args(cargo_args)?;
@@ -615,42 +570,23 @@ fn verify_execution_with_runner(
     compile_qualification(QUALIFICATION_SCHEMA_VERSION, &feature_qualification_plan())
         .map_err(|error| AdapterError::Qualification(error.to_string()))?;
 
-    let temp = TempDir::new()?;
     let debug_evidence_dir =
         std::env::var_os("PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR").map(PathBuf::from);
-    let archives = archive_path_map(&temp);
     let mut owned_evidence = Vec::new();
-    for spec in archive_specs() {
-        let path = archives.get(spec.name).ok_or_else(|| {
-            evidence_error("archive", format!("missing archive path for {}", spec.name))
+    for kind in PHASE_RUN_ORDER {
+        let plan = qualification.plan(*kind).ok_or_else(|| {
+            evidence_error(
+                "qualification",
+                format!("missing canonical plan {}", kind.id()),
+            )
         })?;
-        let output = runner(archive_command(&spec, path, cargo_args), false)?;
-        let archive_context = format!("archive selection {}", spec.name);
-        require_success(&output, "archive", &archive_context)?;
-
-        let kinds: &[RunKind] = match spec.name {
-            "default-workspace" => &[RunKind::DefaultWorkspace, RunKind::ProductionRefusals],
-            "no-default-backend" => &[RunKind::NoDefaultBackend],
-            "fault-injection" => &[RunKind::FaultInjection],
-            _ => &[],
-        };
-        for kind in kinds {
-            let plan = qualification.plan(*kind).ok_or_else(|| {
-                evidence_error(
-                    "qualification",
-                    format!("missing canonical plan {}", kind.id()),
-                )
-            })?;
-            owned_evidence.push(execute_run(
-                *kind,
-                plan.filter_expression(),
-                path,
-                debug_evidence_dir.as_deref(),
-                &temp.path,
-                runner,
-            )?);
-        }
-        let _ = fs::remove_file(path);
+        owned_evidence.push(execute_run(
+            plan,
+            cargo_args,
+            ci_profile,
+            debug_evidence_dir.as_deref(),
+            runner,
+        )?);
     }
 
     let mut evidence = Vec::new();
@@ -707,6 +643,8 @@ fn verify_execution_with_runner(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
 
     #[test]
@@ -859,28 +797,67 @@ mod tests {
     }
 
     #[test]
-    fn archive_and_runner_commands_pin_ignore_modes_and_share_cargo_target_cache() {
-        let spec = workspace_archive_spec();
-        let archive = Path::new("archive.tar.zst");
-        let args = archive_command(&spec, archive, &[]);
-        assert!(!args.iter().any(|arg| arg == "--target-dir"));
-
+    fn direct_commands_pin_flags_ignore_modes_and_ci_profile() {
+        let cargo_args = vec!["--config".to_owned(), RUSTC_WRAPPER_OVERRIDE.to_owned()];
         let selector = "default()";
-        let extract = Path::new("extract");
-        let list = list_command(archive, selector, extract);
+
+        let list = list_command(
+            PackageScope::Workspace,
+            FeatureSelection::Default,
+            selector,
+            &cargo_args,
+        );
+        assert_eq!(list[0], "nextest");
+        assert_eq!(list[1], "list");
+        assert!(list.iter().any(|arg| arg == "--locked"));
+        assert!(list.iter().any(|arg| arg == "--workspace"));
+        assert!(!list.iter().any(|arg| arg == "--target-dir"));
+        assert!(!list.iter().any(|arg| arg == "--archive-file"));
+        assert!(!list.iter().any(|arg| arg == "--extract-to"));
+        assert!(!list.iter().any(|arg| arg == "--profile"));
+        assert!(list
+            .windows(2)
+            .any(|window| window[0] == "--config" && window[1] == RUSTC_WRAPPER_OVERRIDE));
         assert!(list
             .windows(2)
             .any(|window| window[0] == "--run-ignored" && window[1] == "all"));
-        assert!(list
+
+        let run_local = run_command(
+            PackageScope::Workspace,
+            FeatureSelection::Default,
+            selector,
+            &cargo_args,
+            false,
+        );
+        assert_eq!(run_local[0], "nextest");
+        assert_eq!(run_local[1], "run");
+        assert!(run_local.iter().any(|arg| arg == "--locked"));
+        assert!(run_local.iter().any(|arg| arg == "--workspace"));
+        assert!(!run_local.iter().any(|arg| arg == "--target-dir"));
+        assert!(!run_local.iter().any(|arg| arg == "--archive-file"));
+        assert!(!run_local.iter().any(|arg| arg == "--extract-to"));
+        assert!(!run_local.iter().any(|arg| arg == "--profile"));
+        assert!(run_local
             .windows(2)
-            .any(|window| window[0] == "--extract-to" && window[1] == extract.as_os_str()));
-        let run = run_command(archive, selector, extract);
-        assert!(run
+            .any(|window| window[0] == "--config" && window[1] == RUSTC_WRAPPER_OVERRIDE));
+        assert!(run_local
             .windows(2)
             .any(|window| window[0] == "--run-ignored" && window[1] == "default"));
-        assert!(run
+        assert!(run_local
             .windows(2)
-            .any(|window| window[0] == "--extract-to" && window[1] == extract.as_os_str()));
+            .any(|window| window[0] == "--retries" && window[1] == "0"));
+        assert!(run_local.iter().any(|arg| arg == "--no-fail-fast"));
+
+        let run_ci = run_command(
+            PackageScope::Workspace,
+            FeatureSelection::Default,
+            selector,
+            &cargo_args,
+            true,
+        );
+        assert!(run_ci
+            .windows(2)
+            .any(|window| window[0] == "--profile" && window[1] == "ci"));
     }
 
     fn selector_tests(selector: &str) -> Vec<&'static str> {
@@ -951,23 +928,25 @@ mod tests {
         output
     }
 
-    #[test]
-    fn archived_runs_finish_before_the_next_compile_and_reuse_cargo_target_cache() {
+    fn run_mock_verification(
+        cargo_args: &[String],
+        ci_profile: bool,
+    ) -> (QualificationVerification, Vec<Vec<String>>) {
         let status = Command::new("cargo")
             .arg("--version")
             .output()
             .unwrap()
             .status;
         let mut calls = Vec::new();
-        let mut runner = |args: Vec<OsString>, _libtest_json: bool| {
+        let mut runner = |args: Vec<OsString>, libtest_json: bool| {
             let strings: Vec<String> = args
                 .iter()
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect();
             calls.push(strings.clone());
             let stdout = match strings.get(1).map(String::as_str) {
-                Some("archive") => String::new(),
                 Some("list") | Some("run") => {
+                    assert_eq!(libtest_json, strings[1] == "run");
                     let selector = strings
                         .windows(2)
                         .find(|window| window[0] == "-E")
@@ -989,8 +968,16 @@ mod tests {
             })
         };
 
-        let verification = verify_execution_with_runner(&[], &mut runner).unwrap();
+        let verification =
+            verify_execution_with_runner(cargo_args, ci_profile, &mut runner).unwrap();
         drop(runner);
+        (verification, calls)
+    }
+
+    #[test]
+    fn direct_workspace_runs_execute_sequential_phases_without_archives() {
+        let cargo_args = vec!["--config".to_owned(), RUSTC_WRAPPER_OVERRIDE.to_owned()];
+        let (verification, calls) = run_mock_verification(&cargo_args, false);
 
         assert_eq!(verification.runs, 4);
         assert_eq!(verification.selectors, 13);
@@ -1002,34 +989,60 @@ mod tests {
         let commands: Vec<&str> = calls.iter().map(|call| call[1].as_str()).collect();
         assert_eq!(
             commands,
-            [
-                "archive", "list", "run", "list", "run", "archive", "list", "run", "archive",
-                "list", "run",
-            ]
+            ["list", "run", "list", "run", "list", "run", "list", "run"]
         );
 
-        let mut archive_paths = BTreeSet::new();
-        for archive in calls.iter().filter(|call| call[1] == "archive") {
-            assert!(!archive.iter().any(|arg| arg == "--target-dir"));
-            let path = archive
+        for call in &calls {
+            assert_ne!(call[1], "archive");
+            assert!(call.iter().any(|arg| arg == "--locked"));
+            assert!(!call.iter().any(|arg| arg == "--archive-file"));
+            assert!(!call.iter().any(|arg| arg == "--extract-to"));
+            assert!(!call.iter().any(|arg| arg == "--target-dir"));
+            assert!(!call.iter().any(|arg| arg == "--profile"));
+            assert!(call
                 .windows(2)
-                .find(|window| window[0] == "--archive-file")
-                .map(|window| window[1].clone())
-                .expect("archive output path");
-            archive_paths.insert(path);
+                .any(|window| window[0] == "--config" && window[1] == RUSTC_WRAPPER_OVERRIDE));
         }
-        assert_eq!(archive_paths.len(), 3);
 
-        let extraction_dirs: BTreeSet<String> = calls
-            .iter()
-            .filter(|call| matches!(call[1].as_str(), "list" | "run"))
-            .map(|call| {
-                call.windows(2)
-                    .find(|window| window[0] == "--extract-to")
-                    .map(|window| window[1].clone())
-                    .expect("extraction directory")
-            })
-            .collect();
-        assert_eq!(extraction_dirs.len(), 8);
+        // Phase 1: DefaultWorkspace and ProductionRefusals share default workspace features.
+        for call in &calls[0..4] {
+            assert!(call.iter().any(|arg| arg == "--workspace"));
+            assert!(!call.iter().any(|arg| arg == "--no-default-features"));
+            assert!(!call.iter().any(|arg| arg == "--features"));
+        }
+        // Phase 2: NoDefaultBackend.
+        for call in &calls[4..6] {
+            assert!(!call.iter().any(|arg| arg == "--workspace"));
+            assert!(call.iter().any(|arg| arg == "--no-default-features"));
+            assert!(call
+                .windows(2)
+                .any(|window| window[0] == "-p" && window[1] == "pqvcs-kernel"));
+        }
+        // Phase 3: FaultInjection.
+        for call in &calls[6..8] {
+            assert!(!call.iter().any(|arg| arg == "--workspace"));
+            assert!(call
+                .windows(2)
+                .any(|window| window[0] == "-p" && window[1] == "pqvcs-cli"));
+            assert!(call
+                .windows(2)
+                .any(|window| window[0] == "--features" && window[1] == "fault-injection"));
+        }
+    }
+
+    #[test]
+    fn ci_profile_is_propagated_only_to_nextest_run_invocations() {
+        let (_verification, calls) = run_mock_verification(&[], true);
+        assert_eq!(calls.len(), 8);
+        for call in &calls {
+            let has_ci_profile = call
+                .windows(2)
+                .any(|window| window[0] == "--profile" && window[1] == "ci");
+            if call[1] == "run" {
+                assert!(has_ci_profile, "expected --profile ci in {call:?}");
+            } else {
+                assert!(!has_ci_profile, "unexpected --profile ci in {call:?}");
+            }
+        }
     }
 }
