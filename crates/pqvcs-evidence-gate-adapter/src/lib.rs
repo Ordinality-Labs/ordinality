@@ -17,6 +17,7 @@ use pqvcs_server_core::evidence_gate::{
 };
 use serde_json::Value;
 
+pub mod contract_vector;
 pub mod public_release;
 pub mod verifier_admission;
 
@@ -31,6 +32,8 @@ pub enum AdapterError {
     Gate(EvidenceGateError),
     /// The sans-I/O public release gate refused closure.
     PublicReleaseGate(pqvcs_server_core::public_release_gate::PublicReleaseError),
+    /// The sans-I/O contract/vector checkpoint refused closure.
+    Checkpoint(pqvcs_server_core::contract_vector_checkpoint::CheckpointError),
     /// The sans-I/O verifier/admission checkpoint gate refused closure.
     VerifierAdmissionCheckpoint(
         pqvcs_server_core::verifier_admission_checkpoint::VerifierAdmissionCheckpointError,
@@ -43,6 +46,7 @@ impl fmt::Display for AdapterError {
             Self::Input(message) | Self::Shape(message) => write!(f, "{message}"),
             Self::Gate(error) => write!(f, "{error}"),
             Self::PublicReleaseGate(error) => write!(f, "{error}"),
+            Self::Checkpoint(error) => write!(f, "{error}"),
             Self::VerifierAdmissionCheckpoint(error) => write!(f, "{error}"),
         }
     }
