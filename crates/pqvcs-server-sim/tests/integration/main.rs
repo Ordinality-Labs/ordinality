@@ -4,6 +4,7 @@ mod at02_at18_at19_publication_recovery;
 mod at02_independent_stop_observation;
 mod at02_publication_pairs;
 mod at03_closure_backup_restore;
+mod at04_at06_artifact_ingest;
 mod at04_log_config;
 mod at04_request_auth;
 mod at06_signing;
