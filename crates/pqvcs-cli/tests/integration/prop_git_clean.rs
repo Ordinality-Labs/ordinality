@@ -604,11 +604,15 @@ fn run_case(case: &CaseInput) -> Result<(), TestCaseError> {
     Ok(())
 }
 
-const CLEAN_SHARD_SEEDS: [u64; 4] = [
+const CLEAN_SHARD_SEEDS: [u64; 8] = [
     0x9b41_27ce_6a08_d5f3,
     0x306d_c8a1_5fe9_47b2,
     0xd758_02ac_49b6_e130,
     0x68e3_b195_0cd7_82af,
+    0x42a9_f60b_813e_c57d,
+    0xb51c_7842_d09a_3ef6,
+    0x1e84_53d7_a6c0_9b25,
+    0x8c70_e91f_34b2_60d8,
 ];
 const CLEAN_PARENT_SEED: u64 = 0xa5a5_3c3c_9696_0f0f;
 
@@ -629,7 +633,14 @@ fn run_clean_cases(crlf_parent: bool, cases: u32, seed: u64) {
 }
 
 fn clean_conversion_matches_git_add_shard(shard: usize) {
-    let cases = crate::common::cases(CASES).div_ceil(4);
+    let cases = u32::try_from(
+        crate::common::shard_indices(crate::common::cases(CASES), shard, CLEAN_SHARD_SEEDS.len())
+            .len(),
+    )
+    .expect("shard case count fits in u32");
+    if cases == 0 {
+        return;
+    }
     let parent_cases = cases / 2;
     let plain_cases = cases - parent_cases;
     let seed = CLEAN_SHARD_SEEDS[shard];
@@ -656,4 +667,24 @@ fn clean_conversion_matches_git_add_shard_2() {
 #[test]
 fn clean_conversion_matches_git_add_shard_3() {
     clean_conversion_matches_git_add_shard(3);
+}
+
+#[test]
+fn clean_conversion_matches_git_add_shard_4() {
+    clean_conversion_matches_git_add_shard(4);
+}
+
+#[test]
+fn clean_conversion_matches_git_add_shard_5() {
+    clean_conversion_matches_git_add_shard(5);
+}
+
+#[test]
+fn clean_conversion_matches_git_add_shard_6() {
+    clean_conversion_matches_git_add_shard(6);
+}
+
+#[test]
+fn clean_conversion_matches_git_add_shard_7() {
+    clean_conversion_matches_git_add_shard(7);
 }

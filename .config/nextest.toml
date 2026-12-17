@@ -97,3 +97,13 @@ status-level = "pass"
 [[profile.ci-fault.overrides]]
 filter = 'package(=pqvcs-cli) & binary(=fault_integration)'
 threads-required = 1
+
+# Dedicated CI profile for Windows heavy property shards, which set
+# ORD_TEST_WORKERS=1 so 4-CPU runners execute 4 property shards concurrently
+# instead of serializing into 2-thread waves.
+[profile.ci-windows-shard]
+inherits = "ci"
+
+[[profile.ci-windows-shard.overrides]]
+filter = 'package(=pqvcs-cli) & test(/^(backend_)?prop_.*::/)'
+threads-required = 1

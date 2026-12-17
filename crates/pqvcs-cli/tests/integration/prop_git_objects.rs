@@ -624,28 +624,47 @@ fn run_blob_edge_examples(repos: &ScratchRepos) {
     }
 }
 
-const OBJECT_SHARD_SEEDS: [u64; 4] = [
+const OBJECT_SHARD_SEEDS: [u64; 8] = [
     0xea60_91c4_275b_83df,
     0x519c_a806_e4f2_7b39,
     0xbd28_43e1_9a05_c67e,
     0x237f_d5b8_604e_ac91,
+    0x78c3_1e92_4f0a_b56d,
+    0xc409_67ab_d138_2e54,
+    0x3f5e_82d0_7c91_4a8b,
+    0x96b1_04f7_5e2c_d830,
 ];
 
-fn git_objects_config(shard: usize) -> ProptestConfig {
+fn shard_case_count(shard: usize) -> u32 {
+    u32::try_from(
+        crate::common::shard_indices(crate::common::cases(100), shard, OBJECT_SHARD_SEEDS.len())
+            .len(),
+    )
+    .expect("shard case count fits in u32")
+}
+
+fn git_objects_config(shard: usize, cases: u32) -> ProptestConfig {
     // `source_file` preserves proptest's failing-seed replay record even
     // though the runner is explicit so the two scratch repositories are reused.
-    let mut config = ProptestConfig::with_cases(crate::common::cases(100).div_ceil(4));
+    let mut config = ProptestConfig::with_cases(cases);
     config.rng_seed = RngSeed::Fixed(OBJECT_SHARD_SEEDS[shard]);
     config.source_file = Some(file!());
     config
 }
 
 fn git_object_ids_and_loose_objects_match_git_shard(shard: usize) {
+    let cases = shard_case_count(shard);
+    if cases == 0 && shard != 0 {
+        return;
+    }
     let repos = ScratchRepos::new();
     if shard == 0 {
         run_blob_edge_examples(&repos);
     }
-    let mut runner = prop::test_runner::TestRunner::new(git_objects_config(shard));
+    if cases == 0 {
+        return;
+    }
+    let mut runner = prop::test_runner::TestRunner::new(git_objects_config(shard, cases));
     runner
         .run(&object_case(), |case| run_case(&repos, case))
         .unwrap();
@@ -670,4 +689,24 @@ fn git_object_ids_and_loose_objects_match_git_shard_2() {
 #[test]
 fn git_object_ids_and_loose_objects_match_git_shard_3() {
     git_object_ids_and_loose_objects_match_git_shard(3);
+}
+
+#[test]
+fn git_object_ids_and_loose_objects_match_git_shard_4() {
+    git_object_ids_and_loose_objects_match_git_shard(4);
+}
+
+#[test]
+fn git_object_ids_and_loose_objects_match_git_shard_5() {
+    git_object_ids_and_loose_objects_match_git_shard(5);
+}
+
+#[test]
+fn git_object_ids_and_loose_objects_match_git_shard_6() {
+    git_object_ids_and_loose_objects_match_git_shard(6);
+}
+
+#[test]
+fn git_object_ids_and_loose_objects_match_git_shard_7() {
+    git_object_ids_and_loose_objects_match_git_shard(7);
 }

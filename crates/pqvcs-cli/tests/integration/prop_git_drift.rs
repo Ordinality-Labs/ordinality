@@ -885,21 +885,30 @@ fn run_case(template: &Template, case: &CaseInput) -> Result<(), TestCaseError> 
     verify_repository(&ctx, &state)
 }
 
-const DRIFT_SHARD_SEEDS: [u64; 4] = [
+const DRIFT_SHARD_SEEDS: [u64; 8] = [
     0x6d29_7a41_c85e_1307,
     0xa153_88d2_4f6b_9c01,
     0x33c7_e5a9_02bd_481f,
     0xd842_6f17_bba5_39e0,
+    0x4f8e_12b5_7a30_c6d9,
+    0x92c1_d407_e83a_5f14,
+    0x1b65_83f0_9c4d_2e78,
+    0xe730_4a9c_15b2_8d63,
 ];
 
 fn drift_never_loses_a_commit_shard(shard: usize) {
-    let template = template();
-    crate::common::run_property_shard(
-        crate::common::cases(CASES).div_ceil(4),
-        DRIFT_SHARD_SEEDS[shard],
-        case_input,
-        |case| run_case(&template, case),
+    let count = u32::try_from(
+        crate::common::shard_indices(crate::common::cases(CASES), shard, DRIFT_SHARD_SEEDS.len())
+            .len(),
     )
+    .expect("shard case count fits in u32");
+    if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
+        return;
+    }
+    let template = template();
+    crate::common::run_property_shard(count, DRIFT_SHARD_SEEDS[shard], case_input, |case| {
+        run_case(&template, case)
+    })
     .unwrap_or_else(|failure| panic!("{failure}"));
 }
 
@@ -922,6 +931,26 @@ fn drift_never_loses_a_commit_shard_2() {
 #[test]
 fn drift_never_loses_a_commit_shard_3() {
     drift_never_loses_a_commit_shard(3);
+}
+
+#[test]
+fn drift_never_loses_a_commit_shard_4() {
+    drift_never_loses_a_commit_shard(4);
+}
+
+#[test]
+fn drift_never_loses_a_commit_shard_5() {
+    drift_never_loses_a_commit_shard(5);
+}
+
+#[test]
+fn drift_never_loses_a_commit_shard_6() {
+    drift_never_loses_a_commit_shard(6);
+}
+
+#[test]
+fn drift_never_loses_a_commit_shard_7() {
+    drift_never_loses_a_commit_shard(7);
 }
 
 fn run_shim_update(race: &RaceGit, input: RaceEnv<'_>) -> Output {

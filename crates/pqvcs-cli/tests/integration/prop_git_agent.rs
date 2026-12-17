@@ -834,18 +834,14 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     }
 }
 
-fn agent_runs_cover_git_commits_shard(shard: u64) {
+fn agent_runs_cover_git_commits_shard(shard: usize) {
+    let cases = crate::common::shard_indices(crate::common::cases(100), shard, 8);
+    if cases.is_empty() {
+        return;
+    }
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let template = template();
     let template_ref = &template;
-    let total = u64::from(crate::common::cases(100));
-    let shard_cases = total.div_ceil(4);
-    let start = shard * shard_cases;
-    let end = (start + shard_cases).min(total);
-    if start >= end {
-        return;
-    }
-    let cases: Vec<u64> = (start..end).collect();
     let next = std::sync::atomic::AtomicUsize::new(0);
     let failures = std::sync::Mutex::new(Vec::new());
     let worker_count = crate::common::workers().min(cases.len());
@@ -894,4 +890,24 @@ fn agent_runs_cover_git_commits_shard_2() {
 #[test]
 fn agent_runs_cover_git_commits_shard_3() {
     agent_runs_cover_git_commits_shard(3);
+}
+
+#[test]
+fn agent_runs_cover_git_commits_shard_4() {
+    agent_runs_cover_git_commits_shard(4);
+}
+
+#[test]
+fn agent_runs_cover_git_commits_shard_5() {
+    agent_runs_cover_git_commits_shard(5);
+}
+
+#[test]
+fn agent_runs_cover_git_commits_shard_6() {
+    agent_runs_cover_git_commits_shard(6);
+}
+
+#[test]
+fn agent_runs_cover_git_commits_shard_7() {
+    agent_runs_cover_git_commits_shard(7);
 }
