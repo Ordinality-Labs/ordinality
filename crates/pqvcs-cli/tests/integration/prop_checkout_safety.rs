@@ -792,8 +792,10 @@ fn run_case(case: u64, device: &Signer) {
     assert_precious_safe(&f, &precious, false, "after the second checkout");
 }
 
+const CHECKOUT_SAFETY_SHARDS: usize = 8;
+
 fn checkout_never_loses_bytes_that_arent_stored_shard(shard: usize) {
-    let cases = common::shard_indices(common::cases(100), shard, 4);
+    let cases = common::shard_indices(common::cases(100), shard, CHECKOUT_SAFETY_SHARDS);
     if cases.is_empty() {
         return;
     }
@@ -828,4 +830,24 @@ fn checkout_never_loses_bytes_that_arent_stored_shard_2() {
 #[test]
 fn checkout_never_loses_bytes_that_arent_stored_shard_3() {
     checkout_never_loses_bytes_that_arent_stored_shard(3);
+}
+
+#[test]
+fn checkout_never_loses_bytes_that_arent_stored_shard_4() {
+    checkout_never_loses_bytes_that_arent_stored_shard(4);
+}
+
+#[test]
+fn checkout_never_loses_bytes_that_arent_stored_shard_5() {
+    checkout_never_loses_bytes_that_arent_stored_shard(5);
+}
+
+#[test]
+fn checkout_never_loses_bytes_that_arent_stored_shard_6() {
+    checkout_never_loses_bytes_that_arent_stored_shard(6);
+}
+
+#[test]
+fn checkout_never_loses_bytes_that_arent_stored_shard_7() {
+    checkout_never_loses_bytes_that_arent_stored_shard(7);
 }
