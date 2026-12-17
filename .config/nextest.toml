@@ -92,6 +92,7 @@ store-failure-output = true
 # concurrently instead of serializing into 2-thread waves.
 [profile.ci-fault]
 inherits = "ci"
+status-level = "pass"
 
 [[profile.ci-fault.overrides]]
 filter = 'package(=pqvcs-cli) & binary(=fault_integration)'

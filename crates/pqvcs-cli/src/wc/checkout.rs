@@ -33,6 +33,7 @@ use std::fs::{self, File, Metadata};
 use std::io::{self, Write};
 use std::ops::Bound::{Excluded, Included};
 use std::path::{Path, PathBuf};
+#[cfg(any(test, not(feature = "fault-injection")))]
 use std::time::Duration;
 
 use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
@@ -64,14 +65,15 @@ pub const RESCUE_DESCRIPTION: &[u8] = b"rescued by ord before checkout";
 /// denied or a sharing violation (Requirement 9.5).
 pub const BACKOFF_MS: [u64; 5] = [50, 100, 200, 400, 800];
 
-/// Waits between checkout retry attempts in production; unit tests skip the
-/// wall-clock delay while keeping the retry schedule and fault hooks intact.
-#[cfg(not(test))]
+/// Waits between checkout retry attempts in production; unit tests and
+/// fault-injection builds skip the wall-clock delay while keeping the retry
+/// schedule and fault hooks intact.
+#[cfg(not(any(test, feature = "fault-injection")))]
 fn wait_for_retry(ms: u64) {
     std::thread::sleep(Duration::from_millis(ms));
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "fault-injection"))]
 fn wait_for_retry(_ms: u64) {}
 
 /// Reasons this module records besides those in [`state::reason`] and
