@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 use pqvcs_evidence_gate_adapter::contract_vector::verify_checkpoint_packet;
+use pqvcs_evidence_gate_adapter::independent_acceptance::verify_independent_acceptance_packet;
 use pqvcs_evidence_gate_adapter::m5_handoff::verify_m5_handoff_packet;
 use pqvcs_evidence_gate_adapter::public_release::verify_public_release_packet;
 use pqvcs_evidence_gate_adapter::verifier_admission::verify_verifier_admission_packet;
@@ -9,7 +10,7 @@ use pqvcs_server_core::public_release_gate::PublicReleaseError;
 use std::path::PathBuf;
 
 fn usage(exit: i32) -> ! {
-    eprintln!("Usage:\n  pqvcs-evidence-gate-adapter verify --commit <git-commit-sha1> --tree <git-tree-sha1> <artifact-dir>\n  pqvcs-evidence-gate-adapter verify-contract-vector --commit <git-commit-sha1> --tree <git-tree-sha1> <packet.json>\n  pqvcs-evidence-gate-adapter verify-public-release --commit <git-commit-sha1> --tree <git-tree-sha1> <packet.json>\n  pqvcs-evidence-gate-adapter verify-verifier-admission --commit <git-commit-sha1> --tree <git-tree-sha1> <packet.json>\n  pqvcs-evidence-gate-adapter verify-m5-handoff --commit <git-commit-sha1> --tree <git-tree-sha1> <packet.json>\n\nArtifacts are immutable runner outputs; this adapter never infers evidence from process success. Public-release verification never grants or implies publication rights; M5 handoff closure never authorizes M5.");
+    eprintln!("Usage:\n  pqvcs-evidence-gate-adapter verify --commit <git-commit-sha1> --tree <git-tree-sha1> <artifact-dir>\n  pqvcs-evidence-gate-adapter verify-contract-vector --commit <git-commit-sha1> --tree <git-tree-sha1> <packet.json>\n  pqvcs-evidence-gate-adapter verify-public-release --commit <git-commit-sha1> --tree <git-tree-sha1> <packet.json>\n  pqvcs-evidence-gate-adapter verify-verifier-admission --commit <git-commit-sha1> --tree <git-tree-sha1> <packet.json>\n  pqvcs-evidence-gate-adapter verify-m5-handoff --commit <git-commit-sha1> --tree <git-tree-sha1> <packet.json>\n  pqvcs-evidence-gate-adapter verify-independent-acceptance --commit <git-commit-sha1> --tree <git-tree-sha1> <packet.json>\n\nArtifacts are immutable runner outputs; this adapter never infers evidence from process success. Public-release verification never grants or implies publication rights; M5 handoff closure never authorizes M5; independent acceptance closure never authorizes public release.");
     std::process::exit(exit);
 }
 fn freeze_args(args: &[String]) -> Option<(String, String, PathBuf)> {
@@ -104,6 +105,28 @@ fn main() {
                     verified.experiment1_rows,
                     verified.review_topics,
                     verified.hot_main_qualification
+                ),
+                Err(error) => {
+                    eprintln!("{error}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        Some("verify-independent-acceptance") => {
+            let Some((commit, tree, packet)) = freeze_args(&args) else {
+                usage(2);
+            };
+            match verify_independent_acceptance_packet(&packet, &commit, &tree) {
+                Ok(verified) => println!(
+                    "independent acceptance evidence closed: requirements={} prerequisites={} vector_families={} positive_cases={} negative_cases={} mutant_cases={} platform_runs={} reopened_items={}; public release is not authorized",
+                    verified.requirements,
+                    verified.prerequisite_tasks,
+                    verified.vector_families,
+                    verified.positive_cases,
+                    verified.negative_cases,
+                    verified.mutant_cases,
+                    verified.platform_runs,
+                    verified.reopened_items
                 ),
                 Err(error) => {
                     eprintln!("{error}");
