@@ -35,8 +35,19 @@ use std::fmt;
 
 use aws_lc_rs::digest;
 
+use crate::hard_authorization::PolicyDecision;
+use crate::merge::MergeOutcome;
 use crate::path::valid_wire_path;
+use crate::proof_composition::{
+    compose_proof, ProofCompositionInput, ProofCompositionObservations,
+    ProofCompositionRequirements, ProofDependency, ProofSubjectPin, ValidatedProofSection,
+};
 use crate::rec_codec::{put_b, put_n, put_u64, Reader, RecordError, RecordErrorKind};
+use crate::verify::{
+    ApprovalAssurance, AuthorizationStatus, FreshnessStatus, IntegrityStatus, LegacyUnbound,
+    OrderStatus, RedactionStatus, StrictWitnessStatus, TimeTier, VerifierStatus,
+    WitnessQuorumStatus,
+};
 
 /// Canonical schema identifier, without the terminating NUL.
 pub const CHANGE_PROOF_SCHEMA: &[u8] = b"pqvcs/change-proof/v1";
@@ -600,8 +611,14 @@ pub enum MissingDependency {
     DurabilityEvidence,
     /// Publication evidence is absent.
     PublicationEvidence,
+    /// Deterministic integration evidence is absent.
+    IntegrationEvidence,
+    /// Warrant or explicit human-signer evidence is absent.
+    WarrantEvidence,
     /// Required witness evidence is absent.
     WitnessEvidence,
+    /// A dependent M4 proof-composition input is absent.
+    ProofComposition(ProofDependency),
 }
 
 impl MissingDependency {
@@ -614,7 +631,10 @@ impl MissingDependency {
             Self::AuthorizationEvidence => "authorization-evidence",
             Self::DurabilityEvidence => "durability-evidence",
             Self::PublicationEvidence => "publication-evidence",
+            Self::IntegrationEvidence => "integration-evidence",
+            Self::WarrantEvidence => "warrant-evidence",
             Self::WitnessEvidence => "witness-evidence",
+            Self::ProofComposition(_) => "proof-composition",
         }
     }
 }
@@ -643,6 +663,322 @@ pub enum ProofVerdict {
     Refused(PccRefusal),
     /// Verification cannot yet be affirmative because dependent evidence is absent.
     Incomplete(IncompleteProof),
+}
+
+/// One of the eight semantic PCC evidence decisions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PccEvidenceCategory {
+    /// Repository and previous-state binding.
+    Repository,
+    /// Proposed-change binding.
+    Proposal,
+    /// Policy evidence and replayed policy outcome.
+    Policy,
+    /// Agent-change warrant or explicit human-signer evidence.
+    Warrant,
+    /// Signed action, delegation and authorization outcome.
+    Authorization,
+    /// Deterministic integration evidence.
+    Integration,
+    /// Durable-acceptance evidence.
+    Durability,
+    /// Publication-assurance evidence.
+    Publication,
+}
+
+impl PccEvidenceCategory {
+    /// The eight categories in schema-test-plan order.
+    pub const ORDER: [Self; 8] = [
+        Self::Repository,
+        Self::Proposal,
+        Self::Policy,
+        Self::Warrant,
+        Self::Authorization,
+        Self::Integration,
+        Self::Durability,
+        Self::Publication,
+    ];
+
+    /// Stable machine-readable category name.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Repository => "repository",
+            Self::Proposal => "proposal",
+            Self::Policy => "policy",
+            Self::Warrant => "warrant",
+            Self::Authorization => "authorization",
+            Self::Integration => "integration",
+            Self::Durability => "durability",
+            Self::Publication => "publication",
+        }
+    }
+
+    fn evaluation_rank(self) -> u8 {
+        match self {
+            Self::Repository => 2,
+            Self::Policy => 3,
+            Self::Warrant => 4,
+            Self::Proposal | Self::Integration => 5,
+            Self::Authorization => 6,
+            Self::Durability => 7,
+            Self::Publication => 8,
+        }
+    }
+}
+
+/// Outcome of one semantic PCC evidence decision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PccDecisionOutcome {
+    /// The evidence evaluated affirmatively.
+    Passed,
+    /// The decision cannot be affirmative because dependent evidence is absent.
+    Incomplete(BTreeSet<MissingDependency>),
+    /// The decision has a hard contradiction.
+    Refused(PccRefusal),
+    /// Evaluation stopped at an earlier hard contradiction.
+    NotEvaluated,
+}
+
+/// One of the eight composed decisions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PccDecision {
+    /// Evidence category.
+    pub category: PccEvidenceCategory,
+    /// Category outcome.
+    pub outcome: PccDecisionOutcome,
+}
+
+/// Typed policy evidence and its replayed land decision.
+#[derive(Debug, Clone, Copy)]
+pub struct PccPolicyEvaluation<'a> {
+    /// Exact decoded policy being replayed.
+    pub policy: &'a crate::policy::Policy,
+    /// Decision produced from that exact policy and proposed delta.
+    pub decision: &'a PolicyDecision,
+    /// Whether that policy requires an ACW for this actor and change.
+    pub warrant_required: bool,
+}
+
+/// Typed signed-action authorization facts supplied by the authorization verifier.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PccAuthorizationFacts {
+    /// Whether the canonical action signature and profile verified.
+    pub action_signature_valid: bool,
+    /// Whether the referenced delegation verified for an agent action. `None`
+    /// means the evidence was not supplied and is therefore incomplete.
+    pub delegation_valid: Option<bool>,
+    /// Whether the replayed authorization decision allows this exact action.
+    pub decision_allow: bool,
+}
+
+/// Typed warrant-enforcement decision supplied by the kernel boundary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PccWarrantDecision {
+    /// The device-signed ACW admitted this exact new change.
+    Admitted,
+    /// The exact warrant/action pair was already accepted and this is its exact retry.
+    ExactRetry {
+        /// Original durable receipt returned by warrant enforcement.
+        receipt: Vec<u8>,
+    },
+    /// Warrant enforcement rejected the change with a stable PCC/ACW refusal.
+    Refused(PccRefusal),
+    /// No ACW is present because a human/device signer explicitly authorized the change.
+    HumanWithoutWarrant,
+}
+
+/// Typed deterministic-integration facts supplied by the merge owner.
+#[derive(Debug, Clone)]
+pub struct PccIntegrationEvaluation<'a> {
+    /// Merge engine identifier.
+    pub engine_id: Vec<u8>,
+    /// Merge engine version.
+    pub engine_version: u64,
+    /// Exact maximal base identifiers used by the merge.
+    pub maximal_bases: Vec<Vec<u8>>,
+    /// Base tree used by deterministic integration.
+    pub base_tree: Vec<u8>,
+    /// Main input tree.
+    pub main_tree: Vec<u8>,
+    /// Source input tree.
+    pub source_tree: Vec<u8>,
+    /// Object/tree identifier of the complete integrated tree when merged.
+    pub integrated_tree: Vec<u8>,
+    /// Change/result identifier of the integrated result when merged.
+    pub integrated_result_id: Vec<u8>,
+    /// Typed merge outcome replayed by the merge owner.
+    pub outcome: &'a MergeOutcome,
+}
+
+/// Typed durable-acceptance outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PccDurabilityOutcome {
+    /// The operation and objects became durable for the first time.
+    Durable,
+    /// The exact operation was retried and the original durable facts were reread.
+    ExactRetry,
+    /// The writer lost the compare-and-publish generation/fence race.
+    StaleWriter,
+    /// The storage owner cannot determine whether every write completed.
+    Indeterminate,
+}
+
+/// Typed durable-acceptance facts supplied by the storage owner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PccDurabilityFacts {
+    /// Owner outcome after replaying the durable acceptance seam.
+    pub outcome: PccDurabilityOutcome,
+    /// Accepted operation identifier.
+    pub operation_id: Vec<u8>,
+    /// Accepted operation/log position.
+    pub operation_position: u64,
+    /// Objects written for the operation.
+    pub object_ids: Vec<Vec<u8>>,
+    /// Operation identifier independently reread from the append receipt.
+    pub append_operation_id: Vec<u8>,
+    /// Journal sequence in the append receipt.
+    pub append_journal_sequence: u64,
+    /// Reread append-receipt digest or bytes digest.
+    pub append_reread: Vec<u8>,
+    /// Stable append status token.
+    pub append_status: Vec<u8>,
+    /// Generation/fence writer identifier.
+    pub generation_writer: Vec<u8>,
+    /// Compare-and-publish generation.
+    pub generation: u64,
+    /// Compare-and-publish fence.
+    pub fence: u64,
+    /// Whether the generation/fence comparison was performed and won.
+    pub compared: bool,
+    /// Whether data synchronization completed.
+    pub data_sync: bool,
+    /// Whether parent/directory synchronization completed.
+    pub directory_sync: bool,
+    /// Staged-object reread digest.
+    pub staged_reread: Vec<u8>,
+    /// Published-object reread digest.
+    pub published_reread: Vec<u8>,
+}
+
+/// Typed publication outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PccPublicationOutcome {
+    /// The publication was written, synchronized and independently reread.
+    Published,
+    /// The no-replace target or observed head changed underneath the writer.
+    Race,
+    /// Publication may have completed, but final synchronization or reread failed.
+    Indeterminate,
+}
+
+/// Typed publication-assurance facts supplied by the publication owner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PccPublicationFacts {
+    /// Owner outcome after replaying publication.
+    pub outcome: PccPublicationOutcome,
+    /// Publication kind.
+    pub kind: Vec<u8>,
+    /// Target reference or local-head path.
+    pub target_ref: Vec<u8>,
+    /// Observed pre-publication Git head, empty when not applicable.
+    pub before_git_head: Vec<u8>,
+    /// Published Git commit, empty when not applicable.
+    pub after_git_commit: Vec<u8>,
+    /// Published Git tree, empty when not applicable.
+    pub git_tree: Vec<u8>,
+    /// Accepted Ordinality head/result.
+    pub ordinal_head: Vec<u8>,
+    /// Ordinality-to-Git mapping record identifier or bytes digest.
+    pub mapping_record: Vec<u8>,
+    /// Exact publication receipt evidence.
+    pub publication_receipt: Vec<u8>,
+    /// Whether the publication was independently reread.
+    pub publication_reread: bool,
+    /// Stable publication status token.
+    pub publication_status: Vec<u8>,
+    /// Whether policy requires witness evidence.
+    pub witness_required: bool,
+    /// Whether policy requires strict-witness evidence.
+    pub strict_witness_required: bool,
+    /// Portable witness evidence results.
+    pub witness_results: Vec<Vec<u8>>,
+}
+
+/// Complete sans-I/O input to the M5 PCC decision composer.
+///
+/// Every typed fact must already have been produced by its owning M4/M5
+/// verifier.  This composer never performs I/O, reads a clock, mints evidence,
+/// or treats a producer projection as authority.
+pub struct PccEvaluationInput<'a> {
+    /// Decoded canonical PCC envelope.
+    pub envelope: &'a ProofEnvelope,
+    /// Caller-supplied logical evaluation time.
+    pub evaluation_time: Option<u64>,
+    /// Object identifiers available through explicit read-only inputs.
+    pub available_objects: &'a BTreeSet<Vec<u8>>,
+    /// Independently validated typed M4 proof-section outputs.
+    pub proof_sections: &'a [&'a dyn ValidatedProofSection],
+    /// Caller-required M4 assurance dimensions.
+    pub composition_requirements: ProofCompositionRequirements,
+    /// Orthogonal facts observed outside the capsule sections.
+    pub composition_observations: ProofCompositionObservations,
+    /// Typed policy evidence and replayed result.
+    pub policy: Option<PccPolicyEvaluation<'a>>,
+    /// Typed signed-action authorization facts.
+    pub authorization: Option<PccAuthorizationFacts>,
+    /// Typed deterministic integration result.
+    pub integration: Option<PccIntegrationEvaluation<'a>>,
+    /// Typed warrant-enforcement decision.
+    pub warrant: Option<&'a PccWarrantDecision>,
+    /// Typed durable-acceptance facts.
+    pub durability: Option<PccDurabilityFacts>,
+    /// Typed publication facts.
+    pub publication: Option<PccPublicationFacts>,
+}
+
+impl fmt::Debug for PccEvaluationInput<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PccEvaluationInput")
+            .field("envelope", self.envelope)
+            .field("evaluation_time", &self.evaluation_time)
+            .field("available_object_count", &self.available_objects.len())
+            .field("proof_section_count", &self.proof_sections.len())
+            .field("composition_requirements", &self.composition_requirements)
+            .field("composition_observations", &self.composition_observations)
+            .field("policy_present", &self.policy.is_some())
+            .field("authorization_present", &self.authorization.is_some())
+            .field("integration_present", &self.integration.is_some())
+            .field("warrant_present", &self.warrant.is_some())
+            .field("durability_present", &self.durability.is_some())
+            .field("publication_present", &self.publication.is_some())
+            .finish()
+    }
+}
+
+/// Complete M5 decision-composition output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PccEvaluation {
+    /// First hard refusal, acceptance, or incomplete verdict.
+    pub verdict: ProofVerdict,
+    /// Orthogonal M4 verifier status composed from independently validated sections.
+    pub verifier_status: VerifierStatus,
+    /// The eight semantic PCC decisions in [`PccEvidenceCategory::ORDER`].
+    pub decisions: Vec<PccDecision>,
+}
+
+impl PccEvaluation {
+    /// Returns the first hard mismatch, if the verdict is a refusal.
+    pub fn first_mismatch(&self) -> Option<&PccRefusal> {
+        match &self.verdict {
+            ProofVerdict::Refused(refusal) => Some(refusal),
+            ProofVerdict::Accepted(_) | ProofVerdict::Incomplete(_) => None,
+        }
+    }
+
+    /// Whether the complete proof is affirmatively accepted.
+    pub fn accepted(&self) -> bool {
+        matches!(self.verdict, ProofVerdict::Accepted(_))
+    }
 }
 
 /// The canonical record kind.
@@ -1732,9 +2068,23 @@ fn compute_evidence_digest(
     envelope: &ProofEnvelope,
     kind: RecordKind,
 ) -> Result<Digest384, PccRefusal> {
+    compute_evidence_digest_with_policy(envelope, kind, None)
+}
+
+fn compute_evidence_digest_with_policy(
+    envelope: &ProofEnvelope,
+    kind: RecordKind,
+    policy_bytes_override: Option<&[u8]>,
+) -> Result<Digest384, PccRefusal> {
     match kind {
         RecordKind::Policy => {
-            let bytes = bytes_field(envelope, kind, POLICY_BYTES, "policy.bytes")?;
+            let inline = bytes_field(envelope, kind, POLICY_BYTES, "policy.bytes")?;
+            let bytes = if inline.is_empty() {
+                policy_bytes_override
+                    .ok_or_else(|| refusal(RefusalCode::PccPolicyMissing, "policy.bytes"))?
+            } else {
+                inline
+            };
             Ok(domain_digest(DigestDomain::Policy, bytes))
         }
         RecordKind::Warrant => {
@@ -1804,14 +2154,35 @@ fn compute_evidence_digest(
     }
 }
 
-fn evidence_digest(
+fn check_evidence_digest(
     envelope: &ProofEnvelope,
     kind: RecordKind,
     domain: DigestDomain,
     digest_field: u64,
     logical_field: &'static str,
+    mismatch_code: RefusalCode,
 ) -> Result<Digest384, PccRefusal> {
-    let actual = compute_evidence_digest(envelope, kind)?;
+    check_evidence_digest_with_policy(
+        envelope,
+        kind,
+        domain,
+        digest_field,
+        logical_field,
+        mismatch_code,
+        None,
+    )
+}
+
+fn check_evidence_digest_with_policy(
+    envelope: &ProofEnvelope,
+    kind: RecordKind,
+    domain: DigestDomain,
+    digest_field: u64,
+    logical_field: &'static str,
+    mismatch_code: RefusalCode,
+    policy_bytes_override: Option<&[u8]>,
+) -> Result<Digest384, PccRefusal> {
+    let actual = compute_evidence_digest_with_policy(envelope, kind, policy_bytes_override)?;
     let stored = stored_digest(envelope, kind, digest_field, logical_field)?;
     let expected_domain = match kind {
         RecordKind::Proposal => DigestDomain::Proposal,
@@ -1830,25 +2201,8 @@ fn evidence_digest(
     if actual == stored {
         Ok(actual)
     } else {
-        Err(refusal(RefusalCode::PccDigestMismatch, logical_field))
+        Err(refusal(mismatch_code, logical_field))
     }
-}
-
-fn check_evidence_digest(
-    envelope: &ProofEnvelope,
-    kind: RecordKind,
-    domain: DigestDomain,
-    digest_field: u64,
-    logical_field: &'static str,
-    mismatch_code: RefusalCode,
-) -> Result<Digest384, PccRefusal> {
-    evidence_digest(envelope, kind, domain, digest_field, logical_field).map_err(|error| {
-        if error.code == RefusalCode::PccDigestMismatch {
-            refusal(mismatch_code, logical_field)
-        } else {
-            error
-        }
-    })
 }
 
 fn use_key(repository: &[u8], warrant_id: &[u8], proposal_digest: &[u8]) -> Digest384 {
@@ -2035,6 +2389,15 @@ fn evaluate_inner(
     envelope: &ProofEnvelope,
     evaluation_time: Option<u64>,
 ) -> Result<AcceptedProof, EvalFailure> {
+    evaluate_inner_impl(envelope, evaluation_time, false, None)
+}
+
+fn evaluate_inner_impl(
+    envelope: &ProofEnvelope,
+    evaluation_time: Option<u64>,
+    permit_explicit_human_warrant_absence: bool,
+    policy_bytes_override: Option<&[u8]>,
+) -> Result<AcceptedProof, EvalFailure> {
     // Header and repository scope precede all evidence predicates.
     let header_schema = bytes_field(envelope, RecordKind::Header, H_SCHEMA, "header.schema")?;
     if header_schema != CHANGE_PROOF_SCHEMA {
@@ -2098,13 +2461,14 @@ fn evaluate_inner(
 
     // Policy bytes and policy digest are verified before warrant and
     // integration semantics, matching the required first-failure order.
-    let policy_digest = check_evidence_digest(
+    let policy_digest = check_evidence_digest_with_policy(
         envelope,
         RecordKind::Policy,
         DigestDomain::Policy,
         POLICY_DIGEST,
         "policy.bytes",
         RefusalCode::PccPolicyMismatch,
+        policy_bytes_override,
     )?;
 
     // Canonical proposal evidence is domain-separated from all other evidence.
@@ -2122,22 +2486,9 @@ fn evaluate_inner(
     // Warrant structure is already closed.  These comparisons are the M5-1.2
     // bindings; cryptographic signature and delegation enforcement belongs to
     // M5-1.3 and is deliberately not faked here.
-    if !bool_field(envelope, RecordKind::Warrant, W_PRESENT, "warrant.present")? {
+    let warrant_present = bool_field(envelope, RecordKind::Warrant, W_PRESENT, "warrant.present")?;
+    if !warrant_present && !permit_explicit_human_warrant_absence {
         return Err(refusal(RefusalCode::AcwRequired, "warrant").into());
-    }
-    if bytes_field(envelope, RecordKind::Warrant, W_SCHEMA, "warrant.schema")?
-        != AGENT_CHANGE_WARRANT_SCHEMA
-    {
-        return Err(refusal(RefusalCode::AcwSchemaUnsupported, "warrant.schema").into());
-    }
-    if bytes_field(
-        envelope,
-        RecordKind::Warrant,
-        W_REPOSITORY_ID,
-        "warrant.repositoryId",
-    )? != header_repo
-    {
-        return Err(refusal(RefusalCode::AcwRepositoryMismatch, "warrant.repositoryId").into());
     }
     let proposal_run = bytes_field(
         envelope,
@@ -2145,117 +2496,150 @@ fn evaluate_inner(
         P_AGENT_RUN_ID,
         "proposal.agentRunId",
     )?;
-    if bytes_field(envelope, RecordKind::Warrant, W_RUN_ID, "warrant.runId")? != proposal_run {
-        return Err(refusal(RefusalCode::AcwRunMismatch, "warrant.runId").into());
-    }
     let proposal_delegation = bytes_field(
         envelope,
         RecordKind::Proposal,
         P_DELEGATION_ID,
         "proposal.delegationId",
     )?;
-    if bytes_field(
-        envelope,
-        RecordKind::Warrant,
-        W_DELEGATION_ID,
-        "warrant.delegationId",
-    )? != proposal_delegation
-    {
-        return Err(refusal(RefusalCode::AcwDelegationMismatch, "warrant.delegationId").into());
-    }
-    let warrant_action = bytes_field(envelope, RecordKind::Warrant, W_ACTION, "warrant.action")?;
+    let proposal_paths = list_field(envelope, RecordKind::Proposal, P_PATHS, "proposal.paths")?;
     let authorization_action = bytes_field(
         envelope,
         RecordKind::Authorization,
         A_ACTION_TYPE,
         "authorization.action.actionType",
     )?;
-    if warrant_action != b"Land" || authorization_action != warrant_action {
+    if authorization_action != b"Land" {
         return Err(refusal(
             RefusalCode::AcwActionMismatch,
             "authorization.action.actionType",
         )
         .into());
     }
-    let proposal_paths = list_field(envelope, RecordKind::Proposal, P_PATHS, "proposal.paths")?;
-    let warrant_paths = list_field(envelope, RecordKind::Warrant, W_PATHS, "warrant.paths")?;
-    let mut uncovered = proposal_paths
-        .iter()
-        .filter(|path| !warrant_paths.iter().any(|covered| covered == *path))
-        .collect::<Vec<_>>();
-    uncovered.sort();
-    if let Some(path) = uncovered.first() {
-        return Err(PccRefusal::at_path(RefusalCode::AcwScope, "warrant.paths", path).into());
-    }
-    if warrant_paths.len() != proposal_paths.len() {
-        return Err(refusal(RefusalCode::AcwPathSetMismatch, "warrant.paths").into());
-    }
-    if bytes_field(
-        envelope,
-        RecordKind::Warrant,
-        W_PREVIOUS_REVISION,
-        "warrant.previousRevision",
-    )? != previous_revision
-        || bytes_field(
-            envelope,
-            RecordKind::Warrant,
-            W_PREVIOUS_TREE,
-            "warrant.previousTree",
-        )? != bytes_field(
-            envelope,
-            RecordKind::Repository,
-            R_PREVIOUS_TREE,
-            "repository.previous.tree",
-        )?
-    {
-        return Err(refusal(RefusalCode::AcwPreviousMismatch, "warrant.previous").into());
-    }
-    if bytes_field(
-        envelope,
-        RecordKind::Warrant,
-        W_POLICY_DIGEST,
-        "warrant.policyDigest",
-    )? != policy_digest.as_slice()
-        || uint_field(
-            envelope,
-            RecordKind::Warrant,
-            W_POLICY_EPOCH,
-            "warrant.policyEpoch",
-        )? != uint_field(envelope, RecordKind::Policy, POLICY_EPOCH, "policy.epoch")?
-    {
-        return Err(refusal(RefusalCode::AcwPolicyMismatch, "warrant.policy").into());
-    }
-    if bytes_field(
-        envelope,
-        RecordKind::Warrant,
-        W_PROPOSAL_DIGEST,
-        "warrant.proposalDigest",
-    )? != proposal_digest.as_slice()
-    {
-        return Err(refusal(RefusalCode::AcwResultMismatch, "warrant.proposal").into());
-    }
-    let warrant_id = bytes_field(envelope, RecordKind::Warrant, W_ID, "warrant.warrantId")?;
-    if bytes_field(envelope, RecordKind::Warrant, W_USE_KEY, "warrant.useKeyId")?
-        != use_key(header_repo, warrant_id, &proposal_digest).as_slice()
-    {
-        return Err(refusal(RefusalCode::AcwUseKeyMismatch, "warrant.useKey").into());
-    }
-    let not_before = uint_field(
-        envelope,
-        RecordKind::Warrant,
-        W_NOT_BEFORE,
-        "warrant.notBefore",
-    )?;
-    let expiry = uint_field(envelope, RecordKind::Warrant, W_EXPIRY, "warrant.expiry")?;
-    if not_before > expiry {
-        return Err(refusal(RefusalCode::AcwWindowInvalid, "warrant.notBefore").into());
-    }
-    if let Some(time) = evaluation_time {
-        if time < not_before {
-            return Err(refusal(RefusalCode::AcwNotYetValid, "warrant.notBefore").into());
+    if warrant_present {
+        if bytes_field(envelope, RecordKind::Warrant, W_SCHEMA, "warrant.schema")?
+            != AGENT_CHANGE_WARRANT_SCHEMA
+        {
+            return Err(refusal(RefusalCode::AcwSchemaUnsupported, "warrant.schema").into());
         }
-        if time > expiry {
-            return Err(refusal(RefusalCode::AcwExpired, "warrant.expiry").into());
+        if bytes_field(
+            envelope,
+            RecordKind::Warrant,
+            W_REPOSITORY_ID,
+            "warrant.repositoryId",
+        )? != header_repo
+        {
+            return Err(refusal(RefusalCode::AcwRepositoryMismatch, "warrant.repositoryId").into());
+        }
+        if bytes_field(envelope, RecordKind::Warrant, W_RUN_ID, "warrant.runId")? != proposal_run {
+            return Err(refusal(RefusalCode::AcwRunMismatch, "warrant.runId").into());
+        }
+        if bytes_field(
+            envelope,
+            RecordKind::Warrant,
+            W_DELEGATION_ID,
+            "warrant.delegationId",
+        )? != proposal_delegation
+        {
+            return Err(refusal(RefusalCode::AcwDelegationMismatch, "warrant.delegationId").into());
+        }
+        let warrant_action =
+            bytes_field(envelope, RecordKind::Warrant, W_ACTION, "warrant.action")?;
+        if warrant_action != authorization_action {
+            return Err(refusal(
+                RefusalCode::AcwActionMismatch,
+                "authorization.action.actionType",
+            )
+            .into());
+        }
+        let warrant_paths = list_field(envelope, RecordKind::Warrant, W_PATHS, "warrant.paths")?;
+        let mut uncovered = proposal_paths
+            .iter()
+            .filter(|path| !warrant_paths.iter().any(|covered| covered == *path))
+            .collect::<Vec<_>>();
+        uncovered.sort();
+        if let Some(path) = uncovered.first() {
+            return Err(PccRefusal::at_path(RefusalCode::AcwScope, "warrant.paths", path).into());
+        }
+        if warrant_paths.len() != proposal_paths.len() {
+            return Err(refusal(RefusalCode::AcwPathSetMismatch, "warrant.paths").into());
+        }
+        if bytes_field(
+            envelope,
+            RecordKind::Warrant,
+            W_PREVIOUS_REVISION,
+            "warrant.previousRevision",
+        )? != previous_revision
+            || bytes_field(
+                envelope,
+                RecordKind::Warrant,
+                W_PREVIOUS_TREE,
+                "warrant.previousTree",
+            )? != bytes_field(
+                envelope,
+                RecordKind::Repository,
+                R_PREVIOUS_TREE,
+                "repository.previous.tree",
+            )?
+        {
+            return Err(refusal(RefusalCode::AcwPreviousMismatch, "warrant.previous").into());
+        }
+        if bytes_field(
+            envelope,
+            RecordKind::Warrant,
+            W_POLICY_DIGEST,
+            "warrant.policyDigest",
+        )? != policy_digest.as_slice()
+            || uint_field(
+                envelope,
+                RecordKind::Warrant,
+                W_POLICY_EPOCH,
+                "warrant.policyEpoch",
+            )? != uint_field(envelope, RecordKind::Policy, POLICY_EPOCH, "policy.epoch")?
+        {
+            return Err(refusal(RefusalCode::AcwPolicyMismatch, "warrant.policy").into());
+        }
+        if bytes_field(
+            envelope,
+            RecordKind::Warrant,
+            W_PROPOSAL_DIGEST,
+            "warrant.proposalDigest",
+        )? != proposal_digest.as_slice()
+        {
+            return Err(refusal(RefusalCode::AcwResultMismatch, "warrant.proposal").into());
+        }
+        let warrant_id = bytes_field(envelope, RecordKind::Warrant, W_ID, "warrant.warrantId")?;
+        if bytes_field(envelope, RecordKind::Warrant, W_USE_KEY, "warrant.useKeyId")?
+            != use_key(header_repo, warrant_id, &proposal_digest).as_slice()
+        {
+            return Err(refusal(RefusalCode::AcwUseKeyMismatch, "warrant.useKey").into());
+        }
+        let not_before = uint_field(
+            envelope,
+            RecordKind::Warrant,
+            W_NOT_BEFORE,
+            "warrant.notBefore",
+        )?;
+        let expiry = uint_field(envelope, RecordKind::Warrant, W_EXPIRY, "warrant.expiry")?;
+        let maximum_window = uint_field(
+            envelope,
+            RecordKind::Warrant,
+            21,
+            "warrant.maximumOneUseWindow",
+        )?;
+        if not_before > expiry
+            || maximum_window == 0
+            || expiry.saturating_sub(not_before) > maximum_window
+        {
+            return Err(refusal(RefusalCode::AcwWindowInvalid, "warrant.notBefore").into());
+        }
+        if let Some(time) = evaluation_time {
+            if time < not_before {
+                return Err(refusal(RefusalCode::AcwNotYetValid, "warrant.notBefore").into());
+            }
+            if time > expiry {
+                return Err(refusal(RefusalCode::AcwExpired, "warrant.expiry").into());
+            }
         }
     }
     let warrant_digest = check_evidence_digest(
@@ -2302,6 +2686,69 @@ fn evaluate_inner(
         )
         .into());
     }
+    if warrant_present
+        && bytes_field(
+            envelope,
+            RecordKind::Authorization,
+            4,
+            "authorization.action.actorKeyId",
+        )? != bytes_field(envelope, RecordKind::Warrant, 9, "warrant.agentKeyId")?
+    {
+        return Err(refusal(
+            RefusalCode::PccAuthorizationMismatch,
+            "authorization.action.actorKeyId",
+        )
+        .into());
+    }
+    if warrant_present
+        && bytes_field(
+            envelope,
+            RecordKind::Authorization,
+            10,
+            "authorization.signerKeyId",
+        )? != bytes_field(envelope, RecordKind::Warrant, 9, "warrant.agentKeyId")?
+    {
+        return Err(refusal(
+            RefusalCode::PccAuthorizationMismatch,
+            "authorization.signerKeyId",
+        )
+        .into());
+    }
+    if list_field(
+        envelope,
+        RecordKind::Authorization,
+        7,
+        "authorization.action.paths",
+    )? != proposal_paths
+        || list_field(
+            envelope,
+            RecordKind::Authorization,
+            8,
+            "authorization.action.inputObjectIds",
+        )? != list_field(
+            envelope,
+            RecordKind::Proposal,
+            P_INPUT_OBJECTS,
+            "proposal.inputObjectIds",
+        )?
+        || list_field(
+            envelope,
+            RecordKind::Authorization,
+            9,
+            "authorization.action.outputObjectIds",
+        )? != list_field(
+            envelope,
+            RecordKind::Proposal,
+            P_OUTPUT_OBJECTS,
+            "proposal.outputObjectIds",
+        )?
+    {
+        return Err(refusal(
+            RefusalCode::PccAuthorizationMismatch,
+            "authorization.action.paths",
+        )
+        .into());
+    }
     if bytes_field(
         envelope,
         RecordKind::Authorization,
@@ -2343,6 +2790,41 @@ fn evaluate_inner(
     )? {
         return Err(refusal(RefusalCode::PccIntegrationMismatch, "integration.baseTree").into());
     }
+    if bytes_field(envelope, RecordKind::Integration, 5, "integration.mainTree")?
+        != bytes_field(
+            envelope,
+            RecordKind::Repository,
+            R_PREVIOUS_TREE,
+            "repository.previous.tree",
+        )?
+    {
+        return Err(refusal(RefusalCode::PccIntegrationMismatch, "integration.mainTree").into());
+    }
+    if list_field(
+        envelope,
+        RecordKind::Integration,
+        3,
+        "integration.maximalBases",
+    )?
+    .len()
+        != 1
+    {
+        return Err(refusal(
+            RefusalCode::PccMergeBaseAmbiguous,
+            "integration.maximalBases",
+        )
+        .into());
+    }
+    if !list_field(
+        envelope,
+        RecordKind::Integration,
+        7,
+        "integration.conflictSet",
+    )?
+    .is_empty()
+    {
+        return Err(refusal(RefusalCode::PccMergeConflict, "integration.conflictSet").into());
+    }
     if bytes_field(
         envelope,
         RecordKind::Integration,
@@ -2360,15 +2842,29 @@ fn evaluate_inner(
         )
         .into());
     }
+    let integrated_tree = bytes_field(
+        envelope,
+        RecordKind::Integration,
+        I_INTEGRATED_TREE,
+        "integration.integratedTree",
+    )?;
+    if !list_field(
+        envelope,
+        RecordKind::Proposal,
+        P_OUTPUT_OBJECTS,
+        "proposal.outputObjectIds",
+    )?
+    .iter()
+    .any(|object| object.as_slice() == integrated_tree)
+    {
+        return Err(refusal(
+            RefusalCode::PccIntegrationMismatch,
+            "integration.integratedTree",
+        )
+        .into());
+    }
     if let Some(capsule) = decoded_capsule.as_ref() {
-        if capsule.manifest.result.1
-            != bytes_field(
-                envelope,
-                RecordKind::Integration,
-                I_INTEGRATED_TREE,
-                "integration.integratedTree",
-            )?
-        {
+        if capsule.manifest.result.1 != integrated_tree {
             return Err(refusal(
                 RefusalCode::PccIntegrationMismatch,
                 "integration.integratedTree",
@@ -2385,6 +2881,18 @@ fn evaluate_inner(
         RefusalCode::PccIntegrationMismatch,
     )?;
 
+    let durable_objects = list_field(envelope, RecordKind::Durability, 3, "durability.objectIds")?;
+    if list_field(
+        envelope,
+        RecordKind::Proposal,
+        P_OUTPUT_OBJECTS,
+        "proposal.outputObjectIds",
+    )?
+    .iter()
+    .any(|object| !durable_objects.iter().any(|durable| durable == object))
+    {
+        return Err(refusal(RefusalCode::PccDurabilityMismatch, "durability.objectIds").into());
+    }
     if bytes_field(
         envelope,
         RecordKind::Durability,
@@ -2421,6 +2929,31 @@ fn evaluate_inner(
         RefusalCode::PccDurabilityMismatch,
     )?;
 
+    if git_present
+        && (bytes_field(
+            envelope,
+            RecordKind::Publication,
+            2,
+            "publication.targetRef",
+        )? != bytes_field(
+            envelope,
+            RecordKind::Repository,
+            11,
+            "repository.gitObservation.ref",
+        )? || bytes_field(
+            envelope,
+            RecordKind::Publication,
+            3,
+            "publication.beforeGitHead",
+        )? != bytes_field(
+            envelope,
+            RecordKind::Repository,
+            12,
+            "repository.gitObservation.head",
+        )?)
+    {
+        return Err(refusal(RefusalCode::PccPublicationMismatch, "publication.targetRef").into());
+    }
     if bytes_field(
         envelope,
         RecordKind::Publication,
@@ -2478,6 +3011,34 @@ fn evaluate_inner(
     let Some(capsule) = decoded_capsule else {
         return Err(refusal(RefusalCode::PccCapsuleMalformed, "capsule.bytes").into());
     };
+    if capsule.manifest_bytes
+        != bytes_field(envelope, RecordKind::Capsule, 2, "capsule.manifestBytes")?
+        || capsule.manifest_hash.as_slice()
+            != bytes_field(envelope, RecordKind::Capsule, 3, "capsule.manifestHash")?
+    {
+        return Err(refusal(RefusalCode::PccCapsuleMismatch, "capsule.manifestBytes").into());
+    }
+    if capsule.manifest.domain.as_slice()
+        != bytes_field(
+            envelope,
+            RecordKind::Repository,
+            1,
+            "repository.authorityDomain",
+        )?
+        || capsule.manifest.repo.as_slice() != repository_id
+    {
+        return Err(refusal(RefusalCode::PccCapsuleMismatch, "capsule.manifest").into());
+    }
+    if capsule.manifest.subject.1
+        != bytes_field(
+            envelope,
+            RecordKind::Proposal,
+            P_CHANGE_ID,
+            "proposal.changeId",
+        )?
+    {
+        return Err(refusal(RefusalCode::PccCapsuleMismatch, "capsule.manifest.subject").into());
+    }
     if sha384(capsule_bytes)
         != stored_digest(
             envelope,
@@ -2525,6 +3086,1127 @@ pub fn evaluate_at(bytes: &[u8], evaluation_time: Option<u64>) -> ProofVerdict {
     match decode(bytes) {
         Ok(envelope) => evaluate_decoded(&envelope, evaluation_time),
         Err(error) => ProofVerdict::Refused(error),
+    }
+}
+
+fn conservative_verifier_status() -> VerifierStatus {
+    VerifierStatus {
+        integrity: IntegrityStatus::NotChecked,
+        order: OrderStatus::NotChecked,
+        authorization: AuthorizationStatus::NotChecked,
+        witness_quorum: WitnessQuorumStatus::Unknown,
+        strict_witness: StrictWitnessStatus::Missing,
+        freshness: FreshnessStatus::Unknown,
+        time_interval_ms: None,
+        time_tier: TimeTier::Unknown,
+        approval_assurance: ApprovalAssurance::Unknown,
+        legacy_unbound: LegacyUnbound::NotLegacy,
+        redaction_status: RedactionStatus::Unknown,
+        flags: BTreeSet::new(),
+    }
+}
+
+fn fixed16(bytes: &[u8]) -> [u8; 16] {
+    let mut out = [0u8; 16];
+    for (target, source) in out.iter_mut().zip(bytes.iter().copied()) {
+        *target = source;
+    }
+    out
+}
+
+struct ComposedM4 {
+    status: VerifierStatus,
+    missing: BTreeSet<MissingDependency>,
+    failure: Option<PccRefusal>,
+}
+
+fn compose_m4_sections(envelope: &ProofEnvelope, input: &PccEvaluationInput<'_>) -> ComposedM4 {
+    let mut missing = BTreeSet::new();
+    let mut failure = None;
+    let mut status = conservative_verifier_status();
+
+    let capsule_bytes = match bytes_field(envelope, RecordKind::Capsule, C_BYTES, "capsule.bytes") {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            return ComposedM4 {
+                status,
+                missing,
+                failure: Some(error),
+            };
+        }
+    };
+    match crate::capsule::decode(capsule_bytes) {
+        Ok(capsule) => {
+            let repository_domain = bytes_field(
+                envelope,
+                RecordKind::Repository,
+                1,
+                "repository.authorityDomain",
+            );
+            let repository_id = bytes_field(
+                envelope,
+                RecordKind::Repository,
+                R_REPOSITORY_ID,
+                "repository.repositoryId",
+            );
+            let journal_log = bytes_field(
+                envelope,
+                RecordKind::Repository,
+                3,
+                "repository.authorityJournalId",
+            );
+            let target_log = bytes_field(
+                envelope,
+                RecordKind::Repository,
+                4,
+                "repository.targetLogId",
+            );
+            let proposal_change = bytes_field(
+                envelope,
+                RecordKind::Proposal,
+                P_CHANGE_ID,
+                "proposal.changeId",
+            );
+            let integrated_tree = bytes_field(
+                envelope,
+                RecordKind::Integration,
+                I_INTEGRATED_TREE,
+                "integration.integratedTree",
+            );
+            let manifest_bound = match (
+                repository_domain,
+                repository_id,
+                journal_log,
+                target_log,
+                proposal_change,
+                integrated_tree,
+            ) {
+                (Ok(domain), Ok(repo), Ok(journal), Ok(target), Ok(change), Ok(result_tree)) => {
+                    if capsule.manifest.domain.as_slice() != domain
+                        || capsule.manifest.repo.as_slice() != repo
+                    {
+                        Err(refusal(RefusalCode::PccCapsuleMismatch, "capsule.manifest"))
+                    } else if capsule.manifest.subject.1 != change {
+                        Err(refusal(
+                            RefusalCode::PccCapsuleMismatch,
+                            "capsule.manifest.subject",
+                        ))
+                    } else if capsule.manifest.result.1 != result_tree {
+                        Err(refusal(
+                            RefusalCode::PccCapsuleMismatch,
+                            "capsule.manifest.result",
+                        ))
+                    } else {
+                        ProofSubjectPin::from_manifest(
+                            &capsule.manifest,
+                            fixed16(journal),
+                            fixed16(target),
+                        )
+                        .map_err(|_| refusal(RefusalCode::PccCapsuleMismatch, "capsule.manifest"))
+                    }
+                }
+                (Err(error), _, _, _, _, _)
+                | (_, Err(error), _, _, _, _)
+                | (_, _, Err(error), _, _, _)
+                | (_, _, _, Err(error), _, _)
+                | (_, _, _, _, Err(error), _)
+                | (_, _, _, _, _, Err(error)) => Err(error),
+            };
+
+            match manifest_bound {
+                Ok(pin) => {
+                    let composition_input = ProofCompositionInput {
+                        subject: &pin,
+                        sections: input.proof_sections,
+                        requirements: input.composition_requirements,
+                        observations: input.composition_observations.clone(),
+                    };
+                    match compose_proof(&composition_input) {
+                        Ok(composition) => {
+                            status = composition.status.clone();
+                            for dependency in composition.missing_dependencies {
+                                missing.insert(MissingDependency::ProofComposition(dependency));
+                            }
+                        }
+                        Err(_) => {
+                            failure = Some(refusal(
+                                RefusalCode::PccCapsuleMismatch,
+                                "capsule.proofSections",
+                            ));
+                        }
+                    }
+                }
+                Err(error) => failure = Some(error),
+            }
+        }
+        Err(_) => {
+            failure = Some(refusal(RefusalCode::PccCapsuleMalformed, "capsule.bytes"));
+        }
+    }
+
+    ComposedM4 {
+        status,
+        missing,
+        failure,
+    }
+}
+
+fn recompute_proof_digests(
+    envelope: &ProofEnvelope,
+    policy_bytes_override: Option<&[u8]>,
+) -> Result<ProofDigests, PccRefusal> {
+    Ok(ProofDigests {
+        change_proof_envelope: envelope.transport_digest,
+        proposal: compute_evidence_digest(envelope, RecordKind::Proposal)?,
+        policy: compute_evidence_digest_with_policy(
+            envelope,
+            RecordKind::Policy,
+            policy_bytes_override,
+        )?,
+        warrant: compute_evidence_digest(envelope, RecordKind::Warrant)?,
+        authorization: compute_evidence_digest(envelope, RecordKind::Authorization)?,
+        integration: compute_evidence_digest(envelope, RecordKind::Integration)?,
+        durability: compute_evidence_digest(envelope, RecordKind::Durability)?,
+        publication: compute_evidence_digest(envelope, RecordKind::Publication)?,
+        capsule: sha384(bytes_field(
+            envelope,
+            RecordKind::Capsule,
+            C_BYTES,
+            "capsule.bytes",
+        )?),
+    })
+}
+
+fn refusal_rank(refusal: &PccRefusal) -> u8 {
+    let code = refusal.code.as_str();
+    if matches!(
+        refusal.code,
+        RefusalCode::PccSchemaUnsupported
+            | RefusalCode::PccUnknownField
+            | RefusalCode::PccNoncanonical
+            | RefusalCode::PccTruncated
+            | RefusalCode::PccTrailingBytes
+            | RefusalCode::PccResourceLimit
+    ) {
+        1
+    } else if refusal.code == RefusalCode::PccActionSignatureInvalid
+        || refusal.field.starts_with("authorization.action.")
+        || refusal.field.starts_with("authorization.signature")
+        || refusal.field.starts_with("authorization.delegation")
+        || code.starts_with("ERR_ACW_")
+    {
+        4
+    } else if code.starts_with("ERR_PCC_CAPSULE_") {
+        9
+    } else if code.starts_with("ERR_PCC_WITNESS_") || code.starts_with("ERR_PCC_PUBLICATION_") {
+        8
+    } else if code.starts_with("ERR_PCC_DURABILITY_") || refusal.code == RefusalCode::PccStaleWriter
+    {
+        7
+    } else if code.starts_with("ERR_PCC_AUTHORIZATION_")
+        || refusal.code == RefusalCode::PccActionSignatureInvalid
+    {
+        6
+    } else if code.starts_with("ERR_PCC_MERGE_")
+        || code.starts_with("ERR_PCC_INTEGRATION_")
+        || refusal.code == RefusalCode::PccProposalMismatch
+    {
+        5
+    } else if code.starts_with("ERR_PCC_POLICY_") {
+        3
+    } else if code.starts_with("ERR_PCC_REPOSITORY_")
+        || refusal.code == RefusalCode::PccStalePrevious
+    {
+        2
+    } else if refusal.field.starts_with("capsule.") {
+        9
+    } else if refusal.field.starts_with("publication.") {
+        8
+    } else if refusal.field.starts_with("durability.") {
+        7
+    } else if refusal.field.starts_with("authorization.") {
+        6
+    } else if refusal.field.starts_with("integration.") || refusal.field.starts_with("proposal.") {
+        5
+    } else if refusal.field.starts_with("warrant.") {
+        4
+    } else if refusal.field.starts_with("policy.") {
+        3
+    } else if refusal.field.starts_with("repository.") {
+        2
+    } else {
+        1
+    }
+}
+
+fn refusal_category(refusal: &PccRefusal) -> PccEvidenceCategory {
+    let field = refusal.field;
+    let code = refusal.code.as_str();
+    if code.starts_with("ERR_ACW_") || field.starts_with("warrant.") {
+        PccEvidenceCategory::Warrant
+    } else if field.starts_with("policy.") || code.starts_with("ERR_PCC_POLICY_") {
+        PccEvidenceCategory::Policy
+    } else if field.starts_with("integration.")
+        || code.starts_with("ERR_PCC_MERGE_")
+        || code.starts_with("ERR_PCC_INTEGRATION_")
+    {
+        PccEvidenceCategory::Integration
+    } else if field.starts_with("proposal.") {
+        PccEvidenceCategory::Proposal
+    } else if field.starts_with("authorization.")
+        || code.starts_with("ERR_PCC_AUTHORIZATION_")
+        || refusal.code == RefusalCode::PccActionSignatureInvalid
+    {
+        PccEvidenceCategory::Authorization
+    } else if field.starts_with("durability.")
+        || code.starts_with("ERR_PCC_DURABILITY_")
+        || refusal.code == RefusalCode::PccStaleWriter
+    {
+        PccEvidenceCategory::Durability
+    } else if field.starts_with("publication.")
+        || code.starts_with("ERR_PCC_PUBLICATION_")
+        || code.starts_with("ERR_PCC_WITNESS_")
+    {
+        PccEvidenceCategory::Publication
+    } else {
+        PccEvidenceCategory::Repository
+    }
+}
+
+fn missing_for_incomplete_refusal(code: RefusalCode) -> Option<MissingDependency> {
+    match code {
+        RefusalCode::PccPolicyMissing => Some(MissingDependency::PolicyEvidence),
+        RefusalCode::PccAuthorizationIncomplete => Some(MissingDependency::AuthorizationEvidence),
+        RefusalCode::PccDurabilityIncomplete => Some(MissingDependency::DurabilityEvidence),
+        RefusalCode::PccPublicationMissing => Some(MissingDependency::PublicationEvidence),
+        RefusalCode::PccWitnessRequired => Some(MissingDependency::WitnessEvidence),
+        RefusalCode::PccCapsuleIncomplete => Some(MissingDependency::CapsuleSection(0)),
+        _ => None,
+    }
+}
+
+fn check_policy_facts(
+    envelope: &ProofEnvelope,
+    facts: PccPolicyEvaluation<'_>,
+) -> Result<(), PccRefusal> {
+    let canonical = facts
+        .policy
+        .encode()
+        .map_err(|_| refusal(RefusalCode::PccPolicyMismatch, "policy.bytes"))?;
+    let domain = bytes_field(
+        envelope,
+        RecordKind::Repository,
+        1,
+        "repository.authorityDomain",
+    )?;
+    let repository = bytes_field(
+        envelope,
+        RecordKind::Repository,
+        R_REPOSITORY_ID,
+        "repository.repositoryId",
+    )?;
+    if facts.policy.domain != fixed16(domain) || facts.policy.repo != Some(fixed16(repository)) {
+        return Err(refusal(RefusalCode::PccPolicyMismatch, "policy.policyId"));
+    }
+    if facts.policy.epoch != uint_field(envelope, RecordKind::Policy, POLICY_EPOCH, "policy.epoch")?
+    {
+        return Err(refusal(RefusalCode::PccPolicyMismatch, "policy.epoch"));
+    }
+    let envelope_bytes = bytes_field(envelope, RecordKind::Policy, POLICY_BYTES, "policy.bytes")?;
+    if envelope_bytes.is_empty() {
+        let evidence_object =
+            bytes_field(envelope, RecordKind::Policy, 5, "policy.evidenceObjectId")?;
+        if evidence_object != sha384(&canonical).as_slice() {
+            return Err(refusal(
+                RefusalCode::PccPolicyMismatch,
+                "policy.evidenceObjectId",
+            ));
+        }
+    } else if envelope_bytes != canonical.as_slice() {
+        return Err(refusal(RefusalCode::PccPolicyMismatch, "policy.bytes"));
+    }
+    if domain_digest(DigestDomain::Policy, &canonical)
+        != stored_digest(
+            envelope,
+            RecordKind::Policy,
+            POLICY_DIGEST,
+            "policy.policyDigest",
+        )?
+    {
+        return Err(refusal(
+            RefusalCode::PccPolicyMismatch,
+            "policy.policyDigest",
+        ));
+    }
+    if !matches!(facts.decision, PolicyDecision::Allowed { .. }) {
+        return Err(refusal(
+            RefusalCode::PccPolicyDenied,
+            "policy.ruleDecisions",
+        ));
+    }
+    Ok(())
+}
+
+fn check_warrant_decision(
+    envelope: &ProofEnvelope,
+    decision: &PccWarrantDecision,
+    warrant_required: Option<bool>,
+) -> Result<(), PccRefusal> {
+    if let PccWarrantDecision::Refused(error) = decision {
+        return Err(error.clone());
+    }
+    let present = bool_field(envelope, RecordKind::Warrant, W_PRESENT, "warrant.present")?;
+    match (present, decision) {
+        (true, PccWarrantDecision::Admitted | PccWarrantDecision::ExactRetry { .. }) => Ok(()),
+        (false, PccWarrantDecision::HumanWithoutWarrant) => {
+            if warrant_required == Some(true) {
+                Err(refusal(RefusalCode::AcwRequired, "warrant.present"))
+            } else {
+                Ok(())
+            }
+        }
+        (true, PccWarrantDecision::HumanWithoutWarrant) => Err(refusal(
+            RefusalCode::PccAuthorizationMismatch,
+            "warrant.present",
+        )),
+        (false, PccWarrantDecision::Admitted | PccWarrantDecision::ExactRetry { .. }) => {
+            Err(refusal(RefusalCode::AcwRequired, "warrant.present"))
+        }
+        (_, PccWarrantDecision::Refused(_)) => unreachable!(),
+    }
+}
+
+fn check_authorization_facts(facts: &PccAuthorizationFacts) -> Result<(), PccRefusal> {
+    if !facts.action_signature_valid {
+        return Err(refusal(
+            RefusalCode::PccActionSignatureInvalid,
+            "authorization.signature",
+        ));
+    }
+    if facts.delegation_valid == Some(false) {
+        return Err(refusal(
+            RefusalCode::PccAuthorizationDenied,
+            "authorization.delegation",
+        ));
+    }
+    if !facts.decision_allow {
+        return Err(refusal(
+            RefusalCode::PccAuthorizationDenied,
+            "authorization.decision",
+        ));
+    }
+    Ok(())
+}
+
+fn check_integration_facts(
+    envelope: &ProofEnvelope,
+    facts: &PccIntegrationEvaluation<'_>,
+) -> Result<(), PccRefusal> {
+    if facts.engine_id
+        != bytes_field(
+            envelope,
+            RecordKind::Integration,
+            1,
+            "integration.mergeEngineId",
+        )?
+        || facts.engine_version
+            != uint_field(
+                envelope,
+                RecordKind::Integration,
+                2,
+                "integration.mergeEngineVersion",
+            )?
+    {
+        return Err(refusal(
+            RefusalCode::PccMergeEngineMismatch,
+            "integration.mergeEngineId",
+        ));
+    }
+    if facts.maximal_bases
+        != list_field(
+            envelope,
+            RecordKind::Integration,
+            3,
+            "integration.maximalBases",
+        )?
+        || facts.base_tree
+            != bytes_field(
+                envelope,
+                RecordKind::Integration,
+                I_BASE_TREE,
+                "integration.baseTree",
+            )?
+        || facts.main_tree
+            != bytes_field(envelope, RecordKind::Integration, 5, "integration.mainTree")?
+        || facts.source_tree
+            != bytes_field(
+                envelope,
+                RecordKind::Integration,
+                6,
+                "integration.sourceTree",
+            )?
+    {
+        return Err(refusal(
+            RefusalCode::PccIntegrationMismatch,
+            "integration.baseTree",
+        ));
+    }
+    if list_field(
+        envelope,
+        RecordKind::Integration,
+        3,
+        "integration.maximalBases",
+    )?
+    .len()
+        != 1
+    {
+        return Err(refusal(
+            RefusalCode::PccMergeBaseAmbiguous,
+            "integration.maximalBases",
+        ));
+    }
+    if !list_field(
+        envelope,
+        RecordKind::Integration,
+        7,
+        "integration.conflictSet",
+    )?
+    .is_empty()
+    {
+        return Err(refusal(
+            RefusalCode::PccMergeConflict,
+            "integration.conflictSet",
+        ));
+    }
+    match facts.outcome {
+        MergeOutcome::Conflict(_) => Err(refusal(
+            RefusalCode::PccMergeConflict,
+            "integration.conflictSet",
+        )),
+        MergeOutcome::Merged(_) => {
+            if facts.integrated_tree
+                != bytes_field(
+                    envelope,
+                    RecordKind::Integration,
+                    I_INTEGRATED_TREE,
+                    "integration.integratedTree",
+                )?
+                || facts.integrated_result_id
+                    != bytes_field(
+                        envelope,
+                        RecordKind::Integration,
+                        I_INTEGRATED_RESULT_ID,
+                        "integration.integratedResultId",
+                    )?
+            {
+                return Err(refusal(
+                    RefusalCode::PccIntegrationMismatch,
+                    "integration.integratedTree",
+                ));
+            }
+            Ok(())
+        }
+    }
+}
+
+fn check_durability_facts(
+    envelope: &ProofEnvelope,
+    facts: &PccDurabilityFacts,
+) -> Result<(), PccRefusal> {
+    match facts.outcome {
+        PccDurabilityOutcome::Durable | PccDurabilityOutcome::ExactRetry => {}
+        PccDurabilityOutcome::StaleWriter => {
+            return Err(refusal(
+                RefusalCode::PccStaleWriter,
+                "durability.generationReceipt",
+            ));
+        }
+        PccDurabilityOutcome::Indeterminate => {
+            return Err(refusal(
+                RefusalCode::PccDurabilityIncomplete,
+                "durability.appendReceipt",
+            ));
+        }
+    }
+    if facts.operation_id
+        != bytes_field(
+            envelope,
+            RecordKind::Durability,
+            D_OPERATION_ID,
+            "durability.operationId",
+        )?
+        || facts.operation_position
+            != uint_field(
+                envelope,
+                RecordKind::Durability,
+                2,
+                "durability.operationPosition",
+            )?
+        || facts.object_ids.as_slice()
+            != list_field(envelope, RecordKind::Durability, 3, "durability.objectIds")?
+    {
+        return Err(refusal(
+            RefusalCode::PccDurabilityMismatch,
+            "durability.operationId",
+        ));
+    }
+    if facts.append_operation_id
+        != bytes_field(
+            envelope,
+            RecordKind::Durability,
+            D_APPEND_OPERATION_ID,
+            "durability.appendReceipt.operationId",
+        )?
+        || facts.append_journal_sequence
+            != uint_field(
+                envelope,
+                RecordKind::Durability,
+                5,
+                "durability.appendReceipt.journalSequence",
+            )?
+        || facts.append_reread
+            != bytes_field(
+                envelope,
+                RecordKind::Durability,
+                6,
+                "durability.appendReceipt.reread",
+            )?
+        || facts.append_status
+            != bytes_field(
+                envelope,
+                RecordKind::Durability,
+                7,
+                "durability.appendReceipt.status",
+            )?
+    {
+        return Err(refusal(
+            RefusalCode::PccDurabilityMismatch,
+            "durability.appendReceipt",
+        ));
+    }
+    if facts.generation_writer
+        != bytes_field(
+            envelope,
+            RecordKind::Durability,
+            8,
+            "durability.generationReceipt.writer",
+        )?
+        || facts.generation
+            != uint_field(
+                envelope,
+                RecordKind::Durability,
+                9,
+                "durability.generationReceipt.generation",
+            )?
+        || facts.fence
+            != uint_field(
+                envelope,
+                RecordKind::Durability,
+                10,
+                "durability.generationReceipt.fence",
+            )?
+    {
+        return Err(refusal(
+            RefusalCode::PccDurabilityMismatch,
+            "durability.generationReceipt",
+        ));
+    }
+    if facts.compared
+        != bool_field(
+            envelope,
+            RecordKind::Durability,
+            11,
+            "durability.generationReceipt.compared",
+        )?
+        || facts.data_sync
+            != bool_field(envelope, RecordKind::Durability, 12, "durability.dataSync")?
+        || facts.directory_sync
+            != bool_field(
+                envelope,
+                RecordKind::Durability,
+                13,
+                "durability.directorySync",
+            )?
+    {
+        return Err(refusal(
+            RefusalCode::PccDurabilityMismatch,
+            "durability.generationReceipt",
+        ));
+    }
+    if !facts.compared {
+        return Err(refusal(
+            RefusalCode::PccStaleWriter,
+            "durability.generationReceipt.compared",
+        ));
+    }
+    if !facts.data_sync || !facts.directory_sync {
+        return Err(refusal(
+            RefusalCode::PccDurabilityIncomplete,
+            "durability.sync",
+        ));
+    }
+    if facts.staged_reread
+        != bytes_field(
+            envelope,
+            RecordKind::Durability,
+            14,
+            "durability.stagedReread",
+        )?
+        || facts.published_reread
+            != bytes_field(
+                envelope,
+                RecordKind::Durability,
+                15,
+                "durability.publishedReread",
+            )?
+    {
+        return Err(refusal(
+            RefusalCode::PccDurabilityMismatch,
+            "durability.publishedReread",
+        ));
+    }
+    Ok(())
+}
+
+fn check_publication_facts(
+    envelope: &ProofEnvelope,
+    facts: &PccPublicationFacts,
+) -> Result<(), PccRefusal> {
+    match facts.outcome {
+        PccPublicationOutcome::Published => {}
+        PccPublicationOutcome::Race => {
+            return Err(refusal(
+                RefusalCode::PccPublicationRace,
+                "publication.targetRef",
+            ));
+        }
+        PccPublicationOutcome::Indeterminate => {
+            return Err(refusal(
+                RefusalCode::PccPublicationIndeterminate,
+                "publication.publicationReceipt",
+            ));
+        }
+    }
+    if facts.kind != bytes_field(envelope, RecordKind::Publication, 1, "publication.kind")?
+        || facts.target_ref
+            != bytes_field(
+                envelope,
+                RecordKind::Publication,
+                2,
+                "publication.targetRef",
+            )?
+        || facts.before_git_head
+            != bytes_field(
+                envelope,
+                RecordKind::Publication,
+                3,
+                "publication.beforeGitHead",
+            )?
+        || facts.after_git_commit
+            != bytes_field(
+                envelope,
+                RecordKind::Publication,
+                4,
+                "publication.afterGitCommit",
+            )?
+        || facts.git_tree
+            != bytes_field(envelope, RecordKind::Publication, 5, "publication.gitTree")?
+    {
+        return Err(refusal(
+            RefusalCode::PccPublicationMismatch,
+            "publication.kind",
+        ));
+    }
+    if facts.ordinal_head
+        != bytes_field(
+            envelope,
+            RecordKind::Publication,
+            PUB_ORDINAL_HEAD,
+            "publication.ordinalHead",
+        )?
+        || facts.mapping_record
+            != bytes_field(
+                envelope,
+                RecordKind::Publication,
+                PUB_MAPPING_RECORD,
+                "publication.mappingRecord",
+            )?
+    {
+        return Err(refusal(
+            RefusalCode::PccPublicationMismatch,
+            "publication.ordinalHead",
+        ));
+    }
+    if facts.publication_receipt
+        != bytes_field(
+            envelope,
+            RecordKind::Publication,
+            8,
+            "publication.publicationReceipt",
+        )?
+        || facts.publication_status
+            != bytes_field(
+                envelope,
+                RecordKind::Publication,
+                10,
+                "publication.publicationStatus",
+            )?
+    {
+        return Err(refusal(
+            RefusalCode::PccPublicationMismatch,
+            "publication.publicationReceipt",
+        ));
+    }
+    if facts.publication_reread
+        != bool_field(
+            envelope,
+            RecordKind::Publication,
+            9,
+            "publication.publicationReread",
+        )?
+    {
+        return Err(refusal(
+            RefusalCode::PccPublicationMismatch,
+            "publication.publicationReread",
+        ));
+    }
+    if !facts.publication_reread {
+        return Err(refusal(
+            RefusalCode::PccPublicationMissing,
+            "publication.publicationReread",
+        ));
+    }
+    if facts.witness_required
+        != bool_field(
+            envelope,
+            RecordKind::Publication,
+            11,
+            "publication.witnessRequirement.required",
+        )?
+        || facts.strict_witness_required
+            != bool_field(
+                envelope,
+                RecordKind::Publication,
+                12,
+                "publication.witnessRequirement.strictRequired",
+            )?
+        || facts.witness_results.as_slice()
+            != list_field(
+                envelope,
+                RecordKind::Publication,
+                13,
+                "publication.witnessResults",
+            )?
+    {
+        return Err(refusal(
+            RefusalCode::PccWitnessMismatch,
+            "publication.witnessResults",
+        ));
+    }
+    Ok(())
+}
+
+fn check_warrant_durability_binding(
+    warrant: &PccWarrantDecision,
+    durability: &PccDurabilityFacts,
+) -> Result<(), PccRefusal> {
+    let coherent = match (warrant, durability.outcome) {
+        (PccWarrantDecision::Admitted, PccDurabilityOutcome::Durable)
+        | (PccWarrantDecision::ExactRetry { .. }, PccDurabilityOutcome::ExactRetry)
+        | (PccWarrantDecision::HumanWithoutWarrant, _) => true,
+        (PccWarrantDecision::Admitted, PccDurabilityOutcome::ExactRetry)
+        | (PccWarrantDecision::ExactRetry { .. }, PccDurabilityOutcome::Durable) => false,
+        (PccWarrantDecision::Refused(_), _)
+        | (
+            PccWarrantDecision::Admitted | PccWarrantDecision::ExactRetry { .. },
+            PccDurabilityOutcome::StaleWriter | PccDurabilityOutcome::Indeterminate,
+        ) => true,
+    };
+    if coherent {
+        Ok(())
+    } else {
+        Err(refusal(
+            RefusalCode::PccDurabilityMismatch,
+            "durability.operationId",
+        ))
+    }
+}
+
+fn push_hard_or_missing(
+    hard: &mut Vec<(u8, PccEvidenceCategory, PccRefusal)>,
+    missing: &mut BTreeSet<MissingDependency>,
+    category: PccEvidenceCategory,
+    error: PccRefusal,
+) {
+    if let Some(dependency) = missing_for_incomplete_refusal(error.code) {
+        missing.insert(dependency);
+    } else {
+        hard.push((refusal_rank(&error), category, error));
+    }
+}
+
+fn dependency_owner(dependency: &MissingDependency) -> Option<PccEvidenceCategory> {
+    match dependency {
+        MissingDependency::Object { field, .. } => {
+            if field.starts_with("proposal.") {
+                Some(PccEvidenceCategory::Proposal)
+            } else if field.starts_with("policy.") {
+                Some(PccEvidenceCategory::Policy)
+            } else {
+                None
+            }
+        }
+        MissingDependency::PolicyEvidence => Some(PccEvidenceCategory::Policy),
+        MissingDependency::AuthorizationEvidence => Some(PccEvidenceCategory::Authorization),
+        MissingDependency::DurabilityEvidence => Some(PccEvidenceCategory::Durability),
+        MissingDependency::PublicationEvidence | MissingDependency::WitnessEvidence => {
+            Some(PccEvidenceCategory::Publication)
+        }
+        MissingDependency::IntegrationEvidence => Some(PccEvidenceCategory::Integration),
+        MissingDependency::WarrantEvidence => Some(PccEvidenceCategory::Warrant),
+        MissingDependency::CapsuleSection(_) | MissingDependency::ProofComposition(_) => None,
+    }
+}
+
+/// Evaluates the eight PCC decisions against independently typed evidence.
+///
+/// This is the M5 core composition boundary.  The envelope supplies the exact
+/// canonical claims; the caller supplies validated M4 proof sections and typed
+/// policy, warrant, integration, durability, publication, and authorization
+/// facts from their owning verifiers.  The result preserves the first hard
+/// mismatch in the design-order and keeps the orthogonal M4 verifier status
+/// independent of acceptance.  Absent evidence yields [`ProofVerdict::Incomplete`]
+/// and can never become an affirmative acceptance.
+pub fn evaluate_pcc(input: &PccEvaluationInput<'_>) -> PccEvaluation {
+    let envelope = input.envelope;
+    let typed_policy_bytes = input
+        .policy
+        .and_then(|evaluation| evaluation.policy.encode().ok());
+    let composed = compose_m4_sections(envelope, input);
+    let mut missing = missing_dependencies(envelope, input.available_objects);
+    missing.extend(composed.missing.iter().cloned());
+    if let Some(canonical) = typed_policy_bytes.as_deref() {
+        let inline = bytes_field(envelope, RecordKind::Policy, POLICY_BYTES, "policy.bytes");
+        let evidence_object =
+            bytes_field(envelope, RecordKind::Policy, 5, "policy.evidenceObjectId");
+        if let (Ok(inline), Ok(object_id)) = (inline, evidence_object) {
+            if inline.is_empty() && object_id == sha384(canonical).as_slice() {
+                missing.remove(&MissingDependency::Object {
+                    field: "policy.evidenceObjectId",
+                    object_id: object_id.to_vec(),
+                });
+            }
+        }
+    }
+
+    if input.policy.is_none() {
+        missing.insert(MissingDependency::PolicyEvidence);
+    }
+    if input.authorization.is_none()
+        || input
+            .authorization
+            .as_ref()
+            .is_some_and(|facts| facts.delegation_valid.is_none())
+    {
+        missing.insert(MissingDependency::AuthorizationEvidence);
+    }
+    if input.integration.is_none() {
+        missing.insert(MissingDependency::IntegrationEvidence);
+    }
+    if input.warrant.is_none() {
+        missing.insert(MissingDependency::WarrantEvidence);
+    }
+    if input.durability.is_none() {
+        missing.insert(MissingDependency::DurabilityEvidence);
+    }
+    if input.publication.is_none() {
+        missing.insert(MissingDependency::PublicationEvidence);
+    }
+
+    let mut hard: Vec<(u8, PccEvidenceCategory, PccRefusal)> = Vec::new();
+    match evaluate_inner_impl(
+        envelope,
+        input.evaluation_time,
+        true,
+        typed_policy_bytes.as_deref(),
+    ) {
+        Ok(_) => {}
+        Err(EvalFailure::Incomplete(dependencies)) => {
+            missing.extend(dependencies);
+        }
+        Err(EvalFailure::Refusal(error)) => {
+            let category = refusal_category(&error);
+            push_hard_or_missing(&mut hard, &mut missing, category, error);
+        }
+    }
+    if let Some(error) = composed.failure {
+        let category = refusal_category(&error);
+        push_hard_or_missing(&mut hard, &mut missing, category, error);
+    }
+
+    if let Some(policy) = input.policy {
+        if let Err(error) = check_policy_facts(envelope, policy) {
+            push_hard_or_missing(&mut hard, &mut missing, PccEvidenceCategory::Policy, error);
+        }
+    }
+    if let Some(warrant) = input.warrant {
+        let warrant_required = input.policy.map(|policy| policy.warrant_required);
+        if let Err(error) = check_warrant_decision(envelope, warrant, warrant_required) {
+            push_hard_or_missing(&mut hard, &mut missing, PccEvidenceCategory::Warrant, error);
+        }
+    }
+    if let Some(ref authorization) = input.authorization {
+        if let Err(error) = check_authorization_facts(authorization) {
+            push_hard_or_missing(
+                &mut hard,
+                &mut missing,
+                PccEvidenceCategory::Authorization,
+                error,
+            );
+        }
+    }
+    if let Some(ref integration) = input.integration {
+        if let Err(error) = check_integration_facts(envelope, integration) {
+            push_hard_or_missing(
+                &mut hard,
+                &mut missing,
+                PccEvidenceCategory::Integration,
+                error,
+            );
+        }
+    }
+    if let Some(ref durability) = input.durability {
+        if let Err(error) = check_durability_facts(envelope, durability) {
+            push_hard_or_missing(
+                &mut hard,
+                &mut missing,
+                PccEvidenceCategory::Durability,
+                error,
+            );
+        }
+    }
+    if let Some(ref publication) = input.publication {
+        if let Err(error) = check_publication_facts(envelope, publication) {
+            push_hard_or_missing(
+                &mut hard,
+                &mut missing,
+                PccEvidenceCategory::Publication,
+                error,
+            );
+        }
+    }
+    if let (Some(warrant), Some(durability)) = (input.warrant, input.durability.as_ref()) {
+        if let Err(error) = check_warrant_durability_binding(warrant, durability) {
+            push_hard_or_missing(
+                &mut hard,
+                &mut missing,
+                PccEvidenceCategory::Durability,
+                error,
+            );
+        }
+    }
+
+    let witness_required = bool_field(
+        envelope,
+        RecordKind::Publication,
+        11,
+        "publication.witnessRequirement.required",
+    )
+    .ok()
+        == Some(true);
+    let strict_required = bool_field(
+        envelope,
+        RecordKind::Publication,
+        12,
+        "publication.witnessRequirement.strictRequired",
+    )
+    .ok()
+        == Some(true);
+    if witness_required {
+        match composed.status.witness_quorum {
+            WitnessQuorumStatus::NotMet { .. } => hard.push((
+                8,
+                PccEvidenceCategory::Publication,
+                refusal(
+                    RefusalCode::PccWitnessQuorumInsufficient,
+                    "publication.witnessResults",
+                ),
+            )),
+            WitnessQuorumStatus::Unknown | WitnessQuorumStatus::NotRequired => {
+                missing.insert(MissingDependency::WitnessEvidence);
+            }
+            WitnessQuorumStatus::Met { .. } => {}
+        }
+    }
+    if strict_required {
+        match composed.status.strict_witness {
+            StrictWitnessStatus::Failed => hard.push((
+                8,
+                PccEvidenceCategory::Publication,
+                refusal(
+                    RefusalCode::PccWitnessMismatch,
+                    "publication.witnessResults",
+                ),
+            )),
+            StrictWitnessStatus::Missing | StrictWitnessStatus::NotRequired => {
+                missing.insert(MissingDependency::WitnessEvidence);
+            }
+            StrictWitnessStatus::Verified => {}
+        }
+    }
+    if witness_required && composed.status.freshness == FreshnessStatus::Stale {
+        hard.push((
+            8,
+            PccEvidenceCategory::Publication,
+            refusal(RefusalCode::PccWitnessStale, "publication.witnessResults"),
+        ));
+    }
+
+    hard.sort_by_key(|(rank, category, _)| (*rank, *category));
+    let first = hard.into_iter().next();
+    let verdict = if let Some((_, _, error)) = first.as_ref() {
+        ProofVerdict::Refused(error.clone())
+    } else if !missing.is_empty() {
+        ProofVerdict::Incomplete(IncompleteProof {
+            missing: missing.clone(),
+        })
+    } else {
+        match recompute_proof_digests(envelope, typed_policy_bytes.as_deref()) {
+            Ok(digests) => ProofVerdict::Accepted(Box::new(AcceptedProof { digests })),
+            Err(error) => ProofVerdict::Refused(error),
+        }
+    };
+
+    let first_rank = first.as_ref().map(|(rank, _, _)| *rank);
+    let first_category = first.as_ref().map(|(_, category, _)| *category);
+    let decisions = PccEvidenceCategory::ORDER
+        .into_iter()
+        .map(|category| {
+            let category_missing = missing
+                .iter()
+                .filter(|dependency| dependency_owner(dependency) == Some(category))
+                .cloned()
+                .collect::<BTreeSet<_>>();
+            let outcome = if Some(category) == first_category {
+                match first.as_ref() {
+                    Some((_, _, error)) => PccDecisionOutcome::Refused(error.clone()),
+                    None => PccDecisionOutcome::NotEvaluated,
+                }
+            } else if first_rank.is_some_and(|rank| category.evaluation_rank() >= rank) {
+                PccDecisionOutcome::NotEvaluated
+            } else if category_missing.is_empty() {
+                PccDecisionOutcome::Passed
+            } else {
+                PccDecisionOutcome::Incomplete(category_missing)
+            };
+            PccDecision { category, outcome }
+        })
+        .collect();
+
+    PccEvaluation {
+        verdict,
+        verifier_status: composed.status,
+        decisions,
     }
 }
 
@@ -2636,6 +4318,20 @@ mod tests {
             .find(|field| field.id == id)
             .unwrap();
         field.value = PccValue::Bytes(value);
+    }
+
+    fn replace_bool(envelope: &mut ProofEnvelope, kind: RecordKind, id: u64, value: bool) {
+        let record = envelope
+            .records
+            .iter_mut()
+            .find(|record| record.kind == kind)
+            .unwrap();
+        let field = record
+            .fields
+            .iter_mut()
+            .find(|field| field.id == id)
+            .unwrap();
+        field.value = PccValue::Bool(value);
     }
 
     fn replace_list(envelope: &mut ProofEnvelope, kind: RecordKind, id: u64, value: Vec<Vec<u8>>) {
@@ -2896,7 +4592,7 @@ mod tests {
                         list(7, paths.clone()),
                         list(8, vec![input_object.clone()]),
                         list(9, vec![integrated_tree.clone()]),
-                        bytes(10, id48(0x4b)),
+                        bytes(10, id48(0x46)),
                         bytes(11, b"ML-DSA-87"),
                         bytes(12, patterned(0x4c, 96)),
                         bytes(A_DELEGATION_BYTES, patterned(0x4d, 80)),
@@ -2911,8 +4607,8 @@ mod tests {
                         bytes(1, b"deterministic-merge"),
                         uint(2, 1),
                         list(3, vec![id48(0x4e)]),
-                        bytes(I_BASE_TREE, previous_tree),
-                        bytes(5, id48(0x4f)),
+                        bytes(I_BASE_TREE, previous_tree.clone()),
+                        bytes(5, previous_tree),
                         bytes(6, id48(0x50)),
                         list(7, Vec::new()),
                         bytes(I_INTEGRATED_TREE, integrated_tree.clone()),
@@ -3027,6 +4723,479 @@ mod tests {
             ProofVerdict::Refused(error) => error,
             other => panic!("expected refusal, got {other:?}"),
         }
+    }
+
+    #[derive(Debug)]
+    struct PositiveM4Section {
+        section: crate::proof_composition::ProofSection,
+    }
+
+    impl ValidatedProofSection for PositiveM4Section {
+        fn section(&self) -> crate::proof_composition::ProofSection {
+            self.section
+        }
+
+        fn subject_occurrence_present(&self, _pin: &ProofSubjectPin) -> bool {
+            self.section == crate::proof_composition::ProofSection::History
+        }
+
+        fn journal_coverage(&self) -> Option<(u64, u64)> {
+            (self.section == crate::proof_composition::ProofSection::History).then_some((1, 100))
+        }
+
+        fn witness_quorum(&self) -> Option<WitnessQuorumStatus> {
+            (self.section == crate::proof_composition::ProofSection::NoteTime)
+                .then_some(WitnessQuorumStatus::NotRequired)
+        }
+
+        fn freshness(&self) -> Option<FreshnessStatus> {
+            (self.section == crate::proof_composition::ProofSection::NoteTime)
+                .then_some(FreshnessStatus::Fresh)
+        }
+
+        fn time_tier(&self) -> Option<TimeTier> {
+            (self.section == crate::proof_composition::ProofSection::NoteTime)
+                .then_some(TimeTier::OperatorBoundedTime)
+        }
+
+        fn strict_witness(&self) -> Option<StrictWitnessStatus> {
+            (self.section == crate::proof_composition::ProofSection::StrictHeads)
+                .then_some(StrictWitnessStatus::NotRequired)
+        }
+    }
+
+    fn positive_typed_policy(envelope: &ProofEnvelope) -> crate::policy::Policy {
+        crate::policy::Policy {
+            domain: fixed16(&record_bytes(envelope, RecordKind::Repository, 1)),
+            repo: Some(fixed16(&record_bytes(
+                envelope,
+                RecordKind::Repository,
+                R_REPOSITORY_ID,
+            ))),
+            epoch: 7,
+            previous: Vec::new(),
+            proposer_account: fixed16(&patterned(0x81, 16)),
+            proposer_key: id48(0x82).try_into().unwrap(),
+            update_threshold: 1,
+            voters: Vec::new(),
+            e5_human: 4,
+            e5_agent: 4,
+            wait_enabled: false,
+            max_requests: 1,
+            request_lifetime_ms: 1,
+            rules: Vec::new(),
+        }
+    }
+
+    fn positive_typed_envelope() -> (ProofEnvelope, crate::policy::Policy) {
+        let mut envelope = positive_envelope();
+        let policy = positive_typed_policy(&envelope);
+        replace_bytes(
+            &mut envelope,
+            RecordKind::Policy,
+            POLICY_BYTES,
+            policy.encode().unwrap(),
+        );
+        refresh_fixture_digests(&mut envelope);
+        let encoded = encode(&envelope).unwrap();
+        (decode(&encoded).unwrap(), policy)
+    }
+
+    fn positive_m4_sections() -> Vec<PositiveM4Section> {
+        [
+            crate::proof_composition::ProofSection::SubjectReplay,
+            crate::proof_composition::ProofSection::NativeRolePaths,
+            crate::proof_composition::ProofSection::History,
+            crate::proof_composition::ProofSection::ColdTrust,
+            crate::proof_composition::ProofSection::NoteTime,
+            crate::proof_composition::ProofSection::PublicationRoles,
+            crate::proof_composition::ProofSection::StrictHeads,
+            crate::proof_composition::ProofSection::ObjectClosure,
+        ]
+        .into_iter()
+        .map(|section| PositiveM4Section { section })
+        .collect()
+    }
+
+    fn available_fixture_objects(envelope: &ProofEnvelope) -> BTreeSet<Vec<u8>> {
+        let mut available = BTreeSet::new();
+        for field in [P_INPUT_OBJECTS, P_OUTPUT_OBJECTS] {
+            if let Some(objects) = record_field(envelope, RecordKind::Proposal)
+                .ok()
+                .and_then(|record| record.bytes_list(field))
+            {
+                available.extend(objects.iter().cloned());
+            }
+        }
+        available
+    }
+
+    fn positive_evaluation<'a>(
+        envelope: &'a ProofEnvelope,
+        policy: &'a crate::policy::Policy,
+        policy_decision: &'a PolicyDecision,
+        sections: &'a [&'a dyn ValidatedProofSection],
+        available: &'a BTreeSet<Vec<u8>>,
+        warrant: &'a PccWarrantDecision,
+        integration_outcome: &'a MergeOutcome,
+    ) -> PccEvaluationInput<'a> {
+        let maximal_bases = record_field(envelope, RecordKind::Integration)
+            .unwrap()
+            .bytes_list(3)
+            .unwrap()
+            .to_vec();
+        let object_ids = record_field(envelope, RecordKind::Durability)
+            .unwrap()
+            .bytes_list(3)
+            .unwrap()
+            .to_vec();
+        let witness_results = record_field(envelope, RecordKind::Publication)
+            .unwrap()
+            .bytes_list(13)
+            .unwrap()
+            .to_vec();
+        let integration = PccIntegrationEvaluation {
+            engine_id: record_bytes(envelope, RecordKind::Integration, 1),
+            engine_version: 1,
+            maximal_bases,
+            base_tree: record_bytes(envelope, RecordKind::Integration, I_BASE_TREE),
+            main_tree: record_bytes(envelope, RecordKind::Integration, 5),
+            source_tree: record_bytes(envelope, RecordKind::Integration, 6),
+            integrated_tree: record_bytes(envelope, RecordKind::Integration, I_INTEGRATED_TREE),
+            integrated_result_id: record_bytes(
+                envelope,
+                RecordKind::Integration,
+                I_INTEGRATED_RESULT_ID,
+            ),
+            outcome: integration_outcome,
+        };
+        PccEvaluationInput {
+            envelope,
+            evaluation_time: Some(150),
+            available_objects: available,
+            proof_sections: sections,
+            composition_requirements: ProofCompositionRequirements::structural(),
+            composition_observations: ProofCompositionObservations::default(),
+            policy: Some(PccPolicyEvaluation {
+                policy,
+                decision: policy_decision,
+                warrant_required: true,
+            }),
+            authorization: Some(PccAuthorizationFacts {
+                action_signature_valid: true,
+                delegation_valid: Some(true),
+                decision_allow: true,
+            }),
+            integration: Some(integration),
+            warrant: Some(warrant),
+            durability: Some(PccDurabilityFacts {
+                operation_id: record_bytes(envelope, RecordKind::Durability, D_OPERATION_ID),
+                operation_position: 184,
+                object_ids,
+                append_operation_id: record_bytes(
+                    envelope,
+                    RecordKind::Durability,
+                    D_APPEND_OPERATION_ID,
+                ),
+                append_journal_sequence: 184,
+                append_reread: record_bytes(envelope, RecordKind::Durability, 6),
+                append_status: record_bytes(envelope, RecordKind::Durability, 7),
+                generation_writer: record_bytes(envelope, RecordKind::Durability, 8),
+                generation: 7,
+                fence: 7,
+                compared: true,
+                data_sync: true,
+                directory_sync: true,
+                staged_reread: record_bytes(envelope, RecordKind::Durability, 14),
+                published_reread: record_bytes(envelope, RecordKind::Durability, 15),
+                outcome: PccDurabilityOutcome::Durable,
+            }),
+            publication: Some(PccPublicationFacts {
+                kind: record_bytes(envelope, RecordKind::Publication, 1),
+                target_ref: record_bytes(envelope, RecordKind::Publication, 2),
+                before_git_head: record_bytes(envelope, RecordKind::Publication, 3),
+                after_git_commit: record_bytes(envelope, RecordKind::Publication, 4),
+                git_tree: record_bytes(envelope, RecordKind::Publication, 5),
+                ordinal_head: record_bytes(envelope, RecordKind::Publication, PUB_ORDINAL_HEAD),
+                mapping_record: record_bytes(envelope, RecordKind::Publication, PUB_MAPPING_RECORD),
+                publication_receipt: record_bytes(envelope, RecordKind::Publication, 8),
+                publication_reread: true,
+                publication_status: record_bytes(envelope, RecordKind::Publication, 10),
+                witness_required: false,
+                strict_witness_required: false,
+                witness_results,
+                outcome: PccPublicationOutcome::Published,
+            }),
+        }
+    }
+
+    #[test]
+    fn composed_pcc_accepts_matching_typed_evidence() {
+        let (envelope, policy) = positive_typed_envelope();
+        let owned_sections = positive_m4_sections();
+        let section_refs = owned_sections
+            .iter()
+            .map(|section| section as &dyn ValidatedProofSection)
+            .collect::<Vec<_>>();
+        let available = available_fixture_objects(&envelope);
+        let policy_decision = PolicyDecision::Allowed {
+            merge_modes: Vec::new(),
+        };
+        let warrant = PccWarrantDecision::Admitted;
+        let outcome =
+            MergeOutcome::Merged(crate::merge::MergedTree::new(Default::default()).unwrap());
+        let input = positive_evaluation(
+            &envelope,
+            &policy,
+            &policy_decision,
+            &section_refs,
+            &available,
+            &warrant,
+            &outcome,
+        );
+        let evaluation = evaluate_pcc(&input);
+        assert!(
+            matches!(evaluation.verdict, ProofVerdict::Accepted(_)),
+            "{:?}",
+            evaluation.verdict
+        );
+        assert_eq!(evaluation.decisions.len(), 8);
+        assert!(evaluation
+            .decisions
+            .iter()
+            .all(|decision| decision.outcome == PccDecisionOutcome::Passed));
+        assert_eq!(
+            evaluation.verifier_status.integrity,
+            IntegrityStatus::Passed
+        );
+    }
+
+    #[test]
+    fn composed_pcc_accepts_explicit_human_warrant_absence_when_policy_permits() {
+        let (mut envelope, policy) = positive_typed_envelope();
+        replace_bool(&mut envelope, RecordKind::Warrant, W_PRESENT, false);
+        refresh_fixture_digests(&mut envelope);
+        let envelope = decode(&encode(&envelope).unwrap()).unwrap();
+        let owned_sections = positive_m4_sections();
+        let section_refs = owned_sections
+            .iter()
+            .map(|section| section as &dyn ValidatedProofSection)
+            .collect::<Vec<_>>();
+        let available = available_fixture_objects(&envelope);
+        let policy_decision = PolicyDecision::Allowed {
+            merge_modes: Vec::new(),
+        };
+        let agent_warrant = PccWarrantDecision::Admitted;
+        let outcome =
+            MergeOutcome::Merged(crate::merge::MergedTree::new(Default::default()).unwrap());
+        let mut input = positive_evaluation(
+            &envelope,
+            &policy,
+            &policy_decision,
+            &section_refs,
+            &available,
+            &agent_warrant,
+            &outcome,
+        );
+        let human_warrant = PccWarrantDecision::HumanWithoutWarrant;
+        input.warrant = Some(&human_warrant);
+        input.policy = Some(PccPolicyEvaluation {
+            policy: &policy,
+            decision: &policy_decision,
+            warrant_required: false,
+        });
+        let evaluation = evaluate_pcc(&input);
+        assert!(
+            matches!(evaluation.verdict, ProofVerdict::Accepted(_)),
+            "{:?}",
+            evaluation.verdict
+        );
+    }
+
+    #[test]
+    fn composed_pcc_resolves_policy_evidence_object_from_typed_bytes() {
+        let (mut envelope, policy) = positive_typed_envelope();
+        let canonical_policy = policy.encode().unwrap();
+        let evidence_object = sha384(&canonical_policy);
+        replace_bytes(&mut envelope, RecordKind::Policy, POLICY_BYTES, Vec::new());
+        replace_bytes(
+            &mut envelope,
+            RecordKind::Policy,
+            5,
+            evidence_object.to_vec(),
+        );
+        replace_bytes(
+            &mut envelope,
+            RecordKind::Policy,
+            POLICY_DIGEST,
+            domain_digest(DigestDomain::Policy, &canonical_policy).to_vec(),
+        );
+        replace_bytes(
+            &mut envelope,
+            RecordKind::Warrant,
+            W_POLICY_DIGEST,
+            domain_digest(DigestDomain::Policy, &canonical_policy).to_vec(),
+        );
+        refresh_record_digest(
+            &mut envelope,
+            RecordKind::Warrant,
+            W_DIGEST,
+            DigestDomain::Warrant,
+        );
+        let envelope = decode(&encode(&envelope).unwrap()).unwrap();
+        let owned_sections = positive_m4_sections();
+        let section_refs = owned_sections
+            .iter()
+            .map(|section| section as &dyn ValidatedProofSection)
+            .collect::<Vec<_>>();
+        let available = available_fixture_objects(&envelope);
+        let policy_decision = PolicyDecision::Allowed {
+            merge_modes: Vec::new(),
+        };
+        let warrant = PccWarrantDecision::Admitted;
+        let outcome =
+            MergeOutcome::Merged(crate::merge::MergedTree::new(Default::default()).unwrap());
+        let input = positive_evaluation(
+            &envelope,
+            &policy,
+            &policy_decision,
+            &section_refs,
+            &available,
+            &warrant,
+            &outcome,
+        );
+        let evaluation = evaluate_pcc(&input);
+        assert!(
+            matches!(evaluation.verdict, ProofVerdict::Accepted(_)),
+            "{:?}",
+            evaluation.verdict
+        );
+    }
+
+    #[test]
+    fn composed_pcc_missing_typed_evidence_is_incomplete_never_accepted() {
+        let (envelope, policy) = positive_typed_envelope();
+        let owned_sections = positive_m4_sections();
+        let section_refs = owned_sections
+            .iter()
+            .map(|section| section as &dyn ValidatedProofSection)
+            .collect::<Vec<_>>();
+        let available = available_fixture_objects(&envelope);
+        let policy_decision = PolicyDecision::Allowed {
+            merge_modes: Vec::new(),
+        };
+        let warrant = PccWarrantDecision::Admitted;
+        let outcome =
+            MergeOutcome::Merged(crate::merge::MergedTree::new(Default::default()).unwrap());
+        let mut input = positive_evaluation(
+            &envelope,
+            &policy,
+            &policy_decision,
+            &section_refs,
+            &available,
+            &warrant,
+            &outcome,
+        );
+        input.policy = None;
+        input.durability = None;
+        let evaluation = evaluate_pcc(&input);
+        let ProofVerdict::Incomplete(incomplete) = evaluation.verdict else {
+            panic!("expected incomplete proof");
+        };
+        assert!(incomplete
+            .missing
+            .contains(&MissingDependency::PolicyEvidence));
+        assert!(incomplete
+            .missing
+            .contains(&MissingDependency::DurabilityEvidence));
+        assert!(evaluation
+            .decisions
+            .iter()
+            .any(|decision| matches!(decision.outcome, PccDecisionOutcome::Incomplete(_))));
+    }
+
+    #[test]
+    fn composed_pcc_reports_first_hard_mismatch_in_design_order() {
+        let (envelope, policy) = positive_typed_envelope();
+        let owned_sections = positive_m4_sections();
+        let section_refs = owned_sections
+            .iter()
+            .map(|section| section as &dyn ValidatedProofSection)
+            .collect::<Vec<_>>();
+        let available = available_fixture_objects(&envelope);
+        let policy_decision = PolicyDecision::Allowed {
+            merge_modes: Vec::new(),
+        };
+        let warrant = PccWarrantDecision::Admitted;
+        let outcome =
+            MergeOutcome::Merged(crate::merge::MergedTree::new(Default::default()).unwrap());
+        let mut input = positive_evaluation(
+            &envelope,
+            &policy,
+            &policy_decision,
+            &section_refs,
+            &available,
+            &warrant,
+            &outcome,
+        );
+        input.authorization = Some(PccAuthorizationFacts {
+            action_signature_valid: true,
+            delegation_valid: Some(true),
+            decision_allow: false,
+        });
+        if let Some(integration) = input.integration.as_mut() {
+            integration.engine_id = b"wrong-engine".to_vec();
+        }
+        let evaluation = evaluate_pcc(&input);
+        let ProofVerdict::Refused(error) = evaluation.verdict else {
+            panic!("expected refusal");
+        };
+        assert_eq!(error.code, RefusalCode::PccMergeEngineMismatch);
+    }
+
+    #[test]
+    fn composed_pcc_binds_exact_retry_warrant_to_exact_retry_durability() {
+        let (envelope, policy) = positive_typed_envelope();
+        let owned_sections = positive_m4_sections();
+        let section_refs = owned_sections
+            .iter()
+            .map(|section| section as &dyn ValidatedProofSection)
+            .collect::<Vec<_>>();
+        let available = available_fixture_objects(&envelope);
+        let policy_decision = PolicyDecision::Allowed {
+            merge_modes: Vec::new(),
+        };
+        let warrant = PccWarrantDecision::Admitted;
+        let outcome =
+            MergeOutcome::Merged(crate::merge::MergedTree::new(Default::default()).unwrap());
+        let mut input = positive_evaluation(
+            &envelope,
+            &policy,
+            &policy_decision,
+            &section_refs,
+            &available,
+            &warrant,
+            &outcome,
+        );
+        if let Some(durability) = input.durability.as_mut() {
+            durability.outcome = PccDurabilityOutcome::ExactRetry;
+        }
+        let evaluation = evaluate_pcc(&input);
+        let ProofVerdict::Refused(error) = evaluation.verdict else {
+            panic!("expected refusal");
+        };
+        assert_eq!(error.code, RefusalCode::PccDurabilityMismatch);
+
+        let retry_warrant = PccWarrantDecision::ExactRetry {
+            receipt: b"original-receipt".to_vec(),
+        };
+        input.warrant = Some(&retry_warrant);
+        let evaluation = evaluate_pcc(&input);
+        assert!(
+            matches!(evaluation.verdict, ProofVerdict::Accepted(_)),
+            "{:?}",
+            evaluation.verdict
+        );
     }
 
     #[test]
