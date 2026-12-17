@@ -49,6 +49,7 @@ pub mod client_freshness;
 pub mod client_land_sync;
 pub mod closed_run_admission;
 pub mod closure_backup;
+pub mod closure_checkpoint;
 pub mod cold_trust;
 pub mod concealment_acl;
 pub mod conditional_companion;
