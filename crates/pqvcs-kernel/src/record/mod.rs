@@ -23,6 +23,7 @@ pub mod delegation;
 pub mod identity;
 pub mod localop;
 pub mod stored;
+pub mod warrant_enforcement;
 
 pub use action::{ActionRecord, ActionScope, ActionType, Base};
 pub use agent_change_warrant::{
@@ -33,6 +34,10 @@ pub use delegation::{DelegationRecord, DelegationScope};
 pub use identity::{ApprovalRecord, ApproverRole, IdentityChange, IdentityRecord};
 pub use localop::{op_id, op_type, previous_operation_hash, LocalOperationRecord};
 pub use stored::{PublicKeyFile, StoredRecord};
+pub use warrant_enforcement::{
+    enforce_warrant, AcceptedWarrantUse, WarrantContext, WarrantEnforcementError,
+    WarrantEnforcementResult, WarrantUseState,
+};
 
 use crate::crypto::{
     verify_signature, KeyId, KeyPair, Profile, PublicKey, SigAlgorithm, Signature,
