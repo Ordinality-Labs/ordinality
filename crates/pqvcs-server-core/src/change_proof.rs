@@ -2083,6 +2083,124 @@ const DURABILITY_FIELDS: &[FieldSpec] = &[
     bytes_spec(D_DIGEST, Width::Exact(48), "durability.durabilityDigest"),
 ];
 
+/// Logical durability-record fields in the canonical M5-1.2 schema.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DurabilityRecordFields {
+    /// Accepted operation identifier.
+    pub operation_id: Vec<u8>,
+    /// Operation position in the owning journal.
+    pub operation_position: u64,
+    /// Immutable object identifiers written for the operation, in canonical order.
+    pub object_ids: Vec<Vec<u8>>,
+    /// Operation identifier reread from the durable append receipt.
+    pub append_operation_id: Vec<u8>,
+    /// Journal sequence reread from the durable append receipt.
+    pub append_journal_sequence: u64,
+    /// Digest of the independently reread append bytes.
+    pub append_reread: Vec<u8>,
+    /// Owning storage adapter's append status bytes.
+    pub append_status: Vec<u8>,
+    /// Fixed-width writer identity captured with the generation/fence receipt.
+    pub generation_writer: Vec<u8>,
+    /// Compare-and-publish generation returned by storage.
+    pub generation: u64,
+    /// Compare-and-publish fence returned by storage.
+    pub fence: u64,
+    /// Whether generation and fence comparisons were performed before publication.
+    pub compared: bool,
+    /// Whether all pre-publication data writes completed and were reread.
+    pub data_sync: bool,
+    /// Whether required directory synchronization completed.
+    pub directory_sync: bool,
+    /// Digest of the independently reread staged acceptance bytes.
+    pub staged_reread: Vec<u8>,
+    /// Digest of the independently reread published acceptance bytes.
+    pub published_reread: Vec<u8>,
+    /// Canonical durability digest. Supply zero bytes to compute it, then rebuild.
+    pub durability_digest: Vec<u8>,
+}
+
+impl DurabilityRecordFields {
+    /// Copies typed durability facts into canonical record fields, dropping the
+    /// local outcome because the outcome is evaluator input rather than wire data.
+    pub fn from_facts(facts: &PccDurabilityFacts, durability_digest: Vec<u8>) -> Self {
+        Self {
+            operation_id: facts.operation_id.clone(),
+            operation_position: facts.operation_position,
+            object_ids: facts.object_ids.clone(),
+            append_operation_id: facts.append_operation_id.clone(),
+            append_journal_sequence: facts.append_journal_sequence,
+            append_reread: facts.append_reread.clone(),
+            append_status: facts.append_status.clone(),
+            generation_writer: facts.generation_writer.clone(),
+            generation: facts.generation,
+            fence: facts.fence,
+            compared: facts.compared,
+            data_sync: facts.data_sync,
+            directory_sync: facts.directory_sync,
+            staged_reread: facts.staged_reread.clone(),
+            published_reread: facts.published_reread.clone(),
+            durability_digest,
+        }
+    }
+}
+
+/// Builds and validates the canonical durability record from logical fields.
+pub fn durability_record(fields: DurabilityRecordFields) -> Result<ProofRecord, PccRefusal> {
+    validate_constructed(ProofRecord {
+        kind: RecordKind::Durability,
+        fields: vec![
+            bytes_field_value(D_OPERATION_ID, fields.operation_id),
+            PccField {
+                id: 2,
+                value: PccValue::Uint(fields.operation_position),
+            },
+            list_field_value(3, fields.object_ids),
+            bytes_field_value(D_APPEND_OPERATION_ID, fields.append_operation_id),
+            PccField {
+                id: 5,
+                value: PccValue::Uint(fields.append_journal_sequence),
+            },
+            bytes_field_value(6, fields.append_reread),
+            bytes_field_value(7, fields.append_status),
+            bytes_field_value(8, fields.generation_writer),
+            PccField {
+                id: 9,
+                value: PccValue::Uint(fields.generation),
+            },
+            PccField {
+                id: 10,
+                value: PccValue::Uint(fields.fence),
+            },
+            PccField {
+                id: 11,
+                value: PccValue::Bool(fields.compared),
+            },
+            PccField {
+                id: 12,
+                value: PccValue::Bool(fields.data_sync),
+            },
+            PccField {
+                id: 13,
+                value: PccValue::Bool(fields.directory_sync),
+            },
+            bytes_field_value(14, fields.staged_reread),
+            bytes_field_value(15, fields.published_reread),
+            bytes_field_value(D_DIGEST, fields.durability_digest),
+        ],
+    })
+}
+
+/// Computes the canonical domain-separated digest of a durability record.
+pub fn durability_digest(record: &ProofRecord) -> Result<Digest384, PccRefusal> {
+    if record.kind != RecordKind::Durability {
+        return Err(refusal(RefusalCode::PccNoncanonical, "durability"));
+    }
+    validate_record(record)?;
+    let preimage = digest_preimage(record, D_DIGEST)?;
+    Ok(domain_digest(DigestDomain::Durability, &preimage))
+}
+
 const PUB_MAPPING_RECORD: u64 = 7;
 const PUB_ORDINAL_HEAD: u64 = 6;
 const PUB_DIGEST: u64 = 14;
@@ -5419,6 +5537,64 @@ mod tests {
         };
         let error = check_integration_facts(&envelope, &facts).unwrap_err();
         assert_eq!(error.code, RefusalCode::PccMergeBaseAmbiguous);
+    }
+
+    #[test]
+    fn storage_durable_acceptance_record_digest_is_canonical() {
+        let fields = DurabilityRecordFields {
+            operation_id: id48(0x21),
+            operation_position: 184,
+            object_ids: vec![vec![0x31; 48], vec![0x32; 48]],
+            append_operation_id: id48(0x21),
+            append_journal_sequence: 184,
+            append_reread: id48(0x41),
+            append_status: b"durable".to_vec(),
+            generation_writer: id48(0x51),
+            generation: 9,
+            fence: 9,
+            compared: true,
+            data_sync: true,
+            directory_sync: true,
+            staged_reread: id48(0x61),
+            published_reread: id48(0x62),
+            durability_digest: vec![0; 48],
+        };
+        let unsigned = durability_record(fields.clone()).unwrap();
+        assert_eq!(unsigned.kind, RecordKind::Durability);
+        assert_eq!(unsigned.fields.len(), DURABILITY_FIELDS.len());
+        let digest = durability_digest(&unsigned).unwrap();
+        assert_ne!(digest, [0; 48]);
+
+        let mut signed_fields = fields;
+        signed_fields.durability_digest = digest.to_vec();
+        let signed = durability_record(signed_fields).unwrap();
+        assert_eq!(durability_digest(&signed).unwrap(), digest);
+
+        let facts = PccDurabilityFacts {
+            outcome: PccDurabilityOutcome::Durable,
+            operation_id: id48(0x21),
+            operation_position: 184,
+            object_ids: vec![vec![0x31; 48], vec![0x32; 48]],
+            append_operation_id: id48(0x21),
+            append_journal_sequence: 184,
+            append_reread: id48(0x41),
+            append_status: b"durable".to_vec(),
+            generation_writer: id48(0x51),
+            generation: 9,
+            fence: 9,
+            compared: true,
+            data_sync: true,
+            directory_sync: true,
+            staged_reread: id48(0x61),
+            published_reread: id48(0x62),
+        };
+        let from_facts =
+            durability_record(DurabilityRecordFields::from_facts(&facts, digest.to_vec())).unwrap();
+        assert_eq!(from_facts, signed);
+
+        let mut reordered = signed.clone();
+        reordered.fields.reverse();
+        assert!(durability_digest(&reordered).is_err());
     }
 
     fn capsule_parts(

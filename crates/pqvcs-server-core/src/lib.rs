@@ -69,6 +69,7 @@ pub mod detector_engine;
 pub mod detector_promotion;
 pub mod detector_provider_adapter;
 pub mod differential_harness;
+pub mod durable_acceptance;
 pub mod e5_attachment;
 pub use pqvcs_server_qualification::e5_test_inventory;
 pub mod earliest_error;
