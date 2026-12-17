@@ -1009,9 +1009,19 @@ const IMPORT_SHARD_SEEDS: [u64; 8] = [
     0xe52c_0983_47a6_1fb4,
 ];
 
+// Stagger the 13-case remainder onto shards 4..7 so it complements
+// prop_git_export (shards 0..3) and prop_git_index (shards 2..5).
+const IMPORT_SHARD_OFFSET: usize = 4;
+
 fn import_then_export_changes_nothing_in_git_shard(shard: usize) {
     let count = u32::try_from(
-        common::shard_indices(common::cases(100), shard, IMPORT_SHARD_SEEDS.len()).len(),
+        common::shard_indices_with_offset(
+            common::cases(100),
+            shard,
+            IMPORT_SHARD_SEEDS.len(),
+            IMPORT_SHARD_OFFSET,
+        )
+        .len(),
     )
     .expect("shard case count fits in u32");
     if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
