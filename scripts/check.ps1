@@ -4,8 +4,9 @@
 #
 #   -Features     extra Cargo features for pqvcs-kernel (for example "mldsa-context")
 #   -Quick        skip the no-default-features test runs (they still compile and
-#                 lint). The interim backend is platform-independent and Linux
-#                 runs those tests on every check; checkpoint tasks use the full run.
+#                 lint) and the Python runtime conformance/corpus suites. The
+#                 interim backend is platform-independent and Linux runs those
+#                 tests on every check; checkpoint tasks use the full run.
 #                 Also runs at most 16 cases per property test (PROPTEST_CASES),
 #                 since Linux CI runs the full counts on every PR.
 #   -CiBuild      build the workspace nextest archive at -ArchiveFile for
@@ -379,7 +380,12 @@ try {
     }
     $isCiMode = $CiBuild -or $CiStatic -or $CiLane -ne "" -or $CiShard -ne 0
     function Test-StepEnabled([string]$name) {
-        if (-not $isCiMode) { return $true }
+        if (-not $isCiMode) {
+            if ($Quick -and ($name -eq "StandaloneFormat" -or $name -eq "M5Corpus")) {
+                return $false
+            }
+            return $true
+        }
         if (-not $ciStepOwner.ContainsKey($name)) {
             throw "No Windows CI owner assignment for check step '$name'."
         }
@@ -388,6 +394,16 @@ try {
         if ($CiLane -ne "") { return ($owner -eq "lane:$CiLane") }
         if ($CiShard -ne 0) { return ($owner -eq $CiShard) }
         return $false
+    }
+
+    function Resolve-PythonCommand([string]$purpose) {
+        if (Get-Command python3 -ErrorAction SilentlyContinue) {
+            return "python3"
+        }
+        if (Get-Command python -ErrorAction SilentlyContinue) {
+            return "python"
+        }
+        throw "Python 3 is required for $purpose."
     }
 
     function Step([string]$name, [scriptblock]$cmd) {
@@ -509,17 +525,11 @@ try {
         Step "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interim --all-targets -- -D warnings }
     }
     if (Test-StepEnabled "StandaloneFormat") {
-        $pythonCommand = $null
-        if (Get-Command python3 -ErrorAction SilentlyContinue) {
-            $pythonCommand = "python3"
-        } elseif (Get-Command python -ErrorAction SilentlyContinue) {
-            $pythonCommand = "python"
-        } else {
-            throw "Python 3 is required for the standalone format publication conformance tests."
-        }
+        $pythonCommand = Resolve-PythonCommand "the standalone format publication conformance tests"
         Step "standalone format publication conformance" { & $pythonCommand -m unittest discover -s docs/m4 -p test_standalone_format.py }
     }
     if (Test-StepEnabled "M5Corpus") {
+        $pythonCommand = Resolve-PythonCommand "the M5 mutation and refusal corpus tests"
         Step "M5 mutation and refusal corpus" { & $pythonCommand -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py }
     }
     # The interim build reruns only the tests whose behavior depends on the active
