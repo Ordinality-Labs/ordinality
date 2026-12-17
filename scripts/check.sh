@@ -303,6 +303,7 @@ if [[ -n "$ci_static" ]]; then
     step "cargo clippy (fault injection)" cargo clippy --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings
     step "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --all-targets --no-default-features -- -D warnings
     step "standalone format publication conformance" "$python" -m unittest discover -s docs/m4 -p 'test_standalone_format.py'
+    step "M5 mutation and refusal corpus" "$python" -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py
     step "cargo test --doc" run_doctests
     step "experiment-2 harness self-test" bash scripts/experiment-2/selftest.sh
     step "cargo deny check" cargo deny --locked --all-features check
@@ -383,6 +384,7 @@ step "cargo clippy (fault injection)" cargo clippy --locked -p pqvcs-cli --all-t
 # instead of rebuilding aws-lc-sys and syn per crate.
 step "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --all-targets --no-default-features -- -D warnings
 step "standalone format publication conformance" "$python" -m unittest discover -s docs/m4 -p 'test_standalone_format.py'
+step "M5 mutation and refusal corpus" "$python" -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py
 if (( ${#worker_tests[@]} )); then
     step_tests "worker: targeted nextest" "${nextest[@]}" "${worker_tests[@]}"
     # Separate selection so a misspelled worker filter still fails on its own.
