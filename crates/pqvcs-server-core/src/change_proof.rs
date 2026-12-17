@@ -1858,6 +1858,254 @@ pub fn proposal_digest(record: &ProofRecord) -> Result<Digest384, PccRefusal> {
     Ok(domain_digest(DigestDomain::Proposal, &preimage))
 }
 
+/// Computes the canonical domain-separated digest of exact canonical policy bytes.
+pub fn canonical_policy_digest(policy_bytes: &[u8]) -> Digest384 {
+    domain_digest(DigestDomain::Policy, policy_bytes)
+}
+
+/// Logical policy-record fields in the canonical M5-1.2 schema.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PolicyRecordFields {
+    /// Policy identifier.
+    pub policy_id: Vec<u8>,
+    /// Policy epoch.
+    pub epoch: u64,
+    /// Policy version within its epoch.
+    pub version: u64,
+    /// Exact canonical policy bytes, or empty when evidence is object-backed.
+    pub bytes: Vec<u8>,
+    /// Content-addressed retained policy evidence object, or empty when inline.
+    pub evidence_object_id: Vec<u8>,
+    /// Canonical machine-readable per-rule decision frames.
+    pub rule_decisions: Vec<Vec<u8>>,
+    /// Canonical domain-separated policy digest. Supply zero bytes to compute it, then rebuild.
+    pub policy_digest: Vec<u8>,
+}
+
+/// Builds and validates the canonical policy record from logical fields.
+pub fn policy_record(fields: PolicyRecordFields) -> Result<ProofRecord, PccRefusal> {
+    validate_constructed(ProofRecord {
+        kind: RecordKind::Policy,
+        fields: vec![
+            bytes_field_value(1, fields.policy_id),
+            PccField {
+                id: POLICY_EPOCH,
+                value: PccValue::Uint(fields.epoch),
+            },
+            PccField {
+                id: 3,
+                value: PccValue::Uint(fields.version),
+            },
+            bytes_field_value(POLICY_BYTES, fields.bytes),
+            bytes_field_value(5, fields.evidence_object_id),
+            list_field_value(6, fields.rule_decisions),
+            bytes_field_value(POLICY_DIGEST, fields.policy_digest),
+        ],
+    })
+}
+
+/// Logical warrant-record fields in the canonical M5-1.2 schema.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WarrantRecordFields {
+    /// Whether an agent-change warrant is present.
+    pub present: bool,
+    /// Warrant schema identifier, empty when absent.
+    pub schema: Vec<u8>,
+    /// Raw warrant identifier digest.
+    pub warrant_id: Vec<u8>,
+    /// Warrant nonce.
+    pub nonce: Vec<u8>,
+    /// Repository identifier.
+    pub repository_id: Vec<u8>,
+    /// Branch or target bytes.
+    pub branch_or_target: Vec<u8>,
+    /// Agent run identifier.
+    pub run_id: Vec<u8>,
+    /// Raw delegation entry digest.
+    pub delegation_id: Vec<u8>,
+    /// Agent key identifier.
+    pub agent_key_id: Vec<u8>,
+    /// Delegator device key identifier.
+    pub delegator_key_id: Vec<u8>,
+    /// Action type name bytes.
+    pub action: Vec<u8>,
+    /// Stable action code.
+    pub action_code: u64,
+    /// Exact warranted paths.
+    pub paths: Vec<Vec<u8>>,
+    /// Previous authoritative revision digest.
+    pub previous_revision: Vec<u8>,
+    /// Previous authoritative tree digest.
+    pub previous_tree: Vec<u8>,
+    /// Canonical proposal digest.
+    pub proposal_digest: Vec<u8>,
+    /// Canonical policy digest.
+    pub policy_digest: Vec<u8>,
+    /// Policy epoch.
+    pub policy_epoch: u64,
+    /// Inclusive warrant not-before time.
+    pub not_before: u64,
+    /// Inclusive warrant expiry time.
+    pub expiry: u64,
+    /// Maximum one-use window.
+    pub maximum_one_use_window: u64,
+    /// One-use key digest.
+    pub use_key_id: Vec<u8>,
+    /// Canonical signed ACW payload bytes. Excluded from the warrant digest.
+    pub signed_acw_bytes: Vec<u8>,
+    /// Device signature bytes. Excluded from the warrant digest.
+    pub device_signature_bytes: Vec<u8>,
+    /// Canonical domain-separated warrant digest. Supply zero bytes to compute it, then rebuild.
+    pub warrant_digest: Vec<u8>,
+}
+
+/// Builds and validates the canonical warrant record from logical fields.
+pub fn warrant_record(fields: WarrantRecordFields) -> Result<ProofRecord, PccRefusal> {
+    validate_constructed(ProofRecord {
+        kind: RecordKind::Warrant,
+        fields: vec![
+            PccField {
+                id: W_PRESENT,
+                value: PccValue::Bool(fields.present),
+            },
+            bytes_field_value(W_SCHEMA, fields.schema),
+            bytes_field_value(W_ID, fields.warrant_id),
+            bytes_field_value(4, fields.nonce),
+            bytes_field_value(W_REPOSITORY_ID, fields.repository_id),
+            bytes_field_value(6, fields.branch_or_target),
+            bytes_field_value(W_RUN_ID, fields.run_id),
+            bytes_field_value(W_DELEGATION_ID, fields.delegation_id),
+            bytes_field_value(9, fields.agent_key_id),
+            bytes_field_value(10, fields.delegator_key_id),
+            bytes_field_value(W_ACTION, fields.action),
+            PccField {
+                id: 12,
+                value: PccValue::Uint(fields.action_code),
+            },
+            list_field_value(W_PATHS, fields.paths),
+            bytes_field_value(W_PREVIOUS_REVISION, fields.previous_revision),
+            bytes_field_value(W_PREVIOUS_TREE, fields.previous_tree),
+            bytes_field_value(W_PROPOSAL_DIGEST, fields.proposal_digest),
+            bytes_field_value(W_POLICY_DIGEST, fields.policy_digest),
+            PccField {
+                id: W_POLICY_EPOCH,
+                value: PccValue::Uint(fields.policy_epoch),
+            },
+            PccField {
+                id: W_NOT_BEFORE,
+                value: PccValue::Uint(fields.not_before),
+            },
+            PccField {
+                id: W_EXPIRY,
+                value: PccValue::Uint(fields.expiry),
+            },
+            PccField {
+                id: 21,
+                value: PccValue::Uint(fields.maximum_one_use_window),
+            },
+            bytes_field_value(W_USE_KEY, fields.use_key_id),
+            bytes_field_value(23, fields.signed_acw_bytes),
+            bytes_field_value(24, fields.device_signature_bytes),
+            bytes_field_value(W_DIGEST, fields.warrant_digest),
+        ],
+    })
+}
+
+/// Computes the canonical domain-separated digest of a warrant record.
+pub fn warrant_digest(record: &ProofRecord) -> Result<Digest384, PccRefusal> {
+    if record.kind != RecordKind::Warrant {
+        return Err(refusal(RefusalCode::PccNoncanonical, "warrant"));
+    }
+    validate_record(record)?;
+    let preimage = digest_preimage_filtered(record, &[23, 24, W_DIGEST])?;
+    Ok(domain_digest(DigestDomain::Warrant, &preimage))
+}
+
+/// Logical authorization-record fields in the canonical M5-1.2 schema.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthorizationRecordFields {
+    /// Canonical signed `ActionRecord` payload bytes.
+    pub signed_action_bytes: Vec<u8>,
+    /// Action type name bytes.
+    pub action_type: Vec<u8>,
+    /// Stable action code.
+    pub action_code: u64,
+    /// Actor key identifier.
+    pub actor_key_id: Vec<u8>,
+    /// Agent run identifier, empty for a person.
+    pub agent_run_id: Vec<u8>,
+    /// Raw delegation entry digest, zero-filled for a person.
+    pub delegation_id: Vec<u8>,
+    /// Exact action paths.
+    pub paths: Vec<Vec<u8>>,
+    /// Exact action input object digests.
+    pub input_object_ids: Vec<Vec<u8>>,
+    /// Exact action output object digests.
+    pub output_object_ids: Vec<Vec<u8>>,
+    /// Key identifier of the action signer.
+    pub signer_key_id: Vec<u8>,
+    /// Signature algorithm identifier.
+    pub signature_algorithm: Vec<u8>,
+    /// Signature bytes.
+    pub signature_bytes: Vec<u8>,
+    /// Exact stored delegation bytes, empty for a person.
+    pub delegation_bytes: Vec<u8>,
+    /// Machine-readable authorization decision bytes.
+    pub decision: Vec<u8>,
+    /// Canonical machine-readable reason frames.
+    pub reason_set: Vec<Vec<u8>>,
+    /// Canonical domain-separated authorization digest. Supply zero bytes to compute it, then rebuild.
+    pub authorization_digest: Vec<u8>,
+}
+
+/// Builds and validates the canonical authorization record from logical fields.
+pub fn authorization_record(fields: AuthorizationRecordFields) -> Result<ProofRecord, PccRefusal> {
+    validate_constructed(ProofRecord {
+        kind: RecordKind::Authorization,
+        fields: vec![
+            bytes_field_value(1, fields.signed_action_bytes),
+            bytes_field_value(A_ACTION_TYPE, fields.action_type),
+            PccField {
+                id: 3,
+                value: PccValue::Uint(fields.action_code),
+            },
+            bytes_field_value(4, fields.actor_key_id),
+            bytes_field_value(A_AGENT_RUN_ID, fields.agent_run_id),
+            bytes_field_value(A_DELEGATION_ID, fields.delegation_id),
+            list_field_value(7, fields.paths),
+            list_field_value(8, fields.input_object_ids),
+            list_field_value(9, fields.output_object_ids),
+            bytes_field_value(10, fields.signer_key_id),
+            bytes_field_value(11, fields.signature_algorithm),
+            bytes_field_value(12, fields.signature_bytes),
+            bytes_field_value(A_DELEGATION_BYTES, fields.delegation_bytes),
+            bytes_field_value(A_DECISION, fields.decision),
+            list_field_value(15, fields.reason_set),
+            bytes_field_value(A_DIGEST, fields.authorization_digest),
+        ],
+    })
+}
+
+/// Computes the canonical domain-separated digest of an authorization record.
+pub fn authorization_digest(record: &ProofRecord) -> Result<Digest384, PccRefusal> {
+    if record.kind != RecordKind::Authorization {
+        return Err(refusal(RefusalCode::PccNoncanonical, "authorization"));
+    }
+    validate_record(record)?;
+    let mut preimage = Vec::new();
+    for (id, field) in [
+        (1, "authorization.signedActionBytes"),
+        (A_DELEGATION_ID, "authorization.delegationId"),
+        (A_DELEGATION_BYTES, "authorization.delegationBytes"),
+    ] {
+        let bytes = record
+            .bytes(id)
+            .ok_or_else(|| refusal(RefusalCode::PccNoncanonical, field))?;
+        put_b(&mut preimage, bytes).map_err(|_| refusal(RefusalCode::PccResourceLimit, field))?;
+    }
+    Ok(domain_digest(DigestDomain::Authorization, &preimage))
+}
+
 /// Logical integration-record fields in the canonical M5-1.2 schema.
 ///
 /// Tree and entry identifiers are raw SHA-384 object digest bytes.  The
