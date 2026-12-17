@@ -1,0 +1,817 @@
+//! M5 proof snapshot capture from the local repository state.
+//!
+//! The capture is pre-acceptance evidence only: it reads the exact operation-log
+//! position and working-copy scan result, but never appends an operation, saves
+//! WC_State or writes to Git. Callers must pass the same [`OpIndex`] they passed
+//! to [`scan_revision`], before any mutation of either.
+//!
+//! Paths are the flattened tree entries whose presence, kind or target differs
+//! between the previous root tree and the scan output. Input objects are the
+//! previous view, revision and root tree plus every target or directory-tree
+//! object at those paths; output objects are the same projection of the
+//! proposed view, revision and tree. They are exact affected-object sets, not
+//! full object closures.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::git::{HeadState, ObjectFormat};
+use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+use pqvcs_kernel::history::{Change, EntryKind, Tree, View};
+use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::KernelError;
+use pqvcs_server_core::change_proof::{
+    proposal_digest as canonical_proposal_digest, proposal_record as build_proposal_record,
+    repository_record as build_repository_record, PccRefusal, ProofRecord, ProposalRecordFields,
+    RepositoryRecordFields, PCC_MAX_OBJECTS, PCC_MAX_PATHS,
+};
+
+use crate::git::{binary::Git, colocate, config, mapping, refs};
+use crate::keys::Signer;
+use crate::ops::OpIndex;
+use crate::repo::Repo;
+use crate::wc::scan::{scan_revision, RevisionScan};
+use crate::wc::state::Entry;
+use crate::wc::tree::{flatten, EmptyDirs};
+use crate::CliError;
+
+const DIGEST_LEN: usize = 48;
+const ZERO_DELEGATION: [u8; DIGEST_LEN] = [0; DIGEST_LEN];
+const GIT_CONVERSION: &[u8] = b"ord-git-sync/v1";
+
+/// A proof snapshot capture failure.
+#[derive(Debug, thiserror::Error)]
+pub enum ProofSnapshotError {
+    /// A repository, object or Git operation failed.
+    #[error(transparent)]
+    Cli(#[from] CliError),
+    /// Canonical PCC record construction failed closed.
+    #[error(transparent)]
+    Pcc(#[from] PccRefusal),
+    /// The scan contained no proposed change.
+    #[error("proof snapshot requires a changed working-copy scan")]
+    UnchangedScan,
+    /// The operation log has no current view.
+    #[error("proof snapshot requires an initialized operation log")]
+    NoCurrentView,
+    /// PCC evidence is fixed to SHA-384 object digests.
+    #[error("proof snapshot requires SHA-384 repository object IDs")]
+    UnsupportedHash,
+    /// A canonical object list repeated an object.
+    #[error("proof snapshot object list is not duplicate-free")]
+    DuplicateObject,
+    /// A canonical object list exceeds the PCC object bound.
+    #[error("proof snapshot object list exceeds the PCC object bound")]
+    TooManyObjects,
+    /// The changed-path list exceeds the PCC path bound.
+    #[error("proof snapshot path list exceeds the PCC path bound")]
+    TooManyPaths,
+    /// The scan output does not decode to the expected tree.
+    #[error("working-copy scan output is internally inconsistent")]
+    InconsistentScan,
+    /// A colocated Git repository could not be observed.
+    #[error("colocated Git is unavailable: {0}")]
+    GitUnavailable(&'static str),
+    /// Live Git and the bridge disagree about the object format.
+    #[error("colocated Git object format differs from the bridge configuration")]
+    GitFormatMismatch,
+}
+
+impl From<KernelError> for ProofSnapshotError {
+    fn from(error: KernelError) -> Self {
+        Self::Cli(CliError::from(error))
+    }
+}
+
+/// Authority scope identifiers supplied by the caller.
+///
+/// A local M2 repository does not yet persist these M4/M5 identifiers, so the
+/// proof orchestration layer must pin them explicitly instead of inventing them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AuthorityScope {
+    /// Authority domain identifier.
+    pub authority_domain: [u8; 16],
+    /// Authority journal identifier.
+    pub authority_journal_id: [u8; 16],
+    /// Target log identifier.
+    pub target_log_id: [u8; 16],
+}
+
+/// Exact previous Ordinality state used by the proof.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepositorySnapshot {
+    /// Local repository identifier.
+    pub repository_id: [u8; 16],
+    /// Repository format number.
+    pub repository_format: u64,
+    /// Repository object hash algorithm name.
+    pub hash_algorithm: Vec<u8>,
+    /// Repository signature profile identifier.
+    pub profile: Vec<u8>,
+    /// Previous working-copy revision object digest.
+    pub previous_revision: [u8; DIGEST_LEN],
+    /// Previous view object digest.
+    pub previous_view: [u8; DIGEST_LEN],
+    /// Previous root tree object digest.
+    pub previous_tree: [u8; DIGEST_LEN],
+    /// Zero-based position of the previous operation.
+    pub previous_log_position: u64,
+    /// Point-in-time colocated Git observation.
+    pub git: GitObservationSnapshot,
+}
+
+/// Canonical projection of the colocated Git observation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitObservationSnapshot {
+    /// Whether the repository is colocated with Git.
+    pub present: bool,
+    /// `sha1` or `sha256` when present; empty otherwise.
+    pub object_format: Vec<u8>,
+    /// Full branch ref when attached or unborn; empty when detached or absent.
+    pub branch: Vec<u8>,
+    /// Raw Git head object ID bytes; empty when unborn or absent.
+    pub head: Vec<u8>,
+    /// Latest Git sync record object digest; empty when no sync exists.
+    pub mapping_record: Vec<u8>,
+    /// Ordinality revision mapped to the observed head; empty when unborn or absent.
+    pub ordinal_revision: Vec<u8>,
+    /// Conversion settings identifier.
+    pub conversion: Vec<u8>,
+}
+
+impl GitObservationSnapshot {
+    fn absent() -> Self {
+        Self {
+            present: false,
+            object_format: Vec::new(),
+            branch: Vec::new(),
+            head: Vec::new(),
+            mapping_record: Vec::new(),
+            ordinal_revision: Vec::new(),
+            conversion: Vec::new(),
+        }
+    }
+}
+
+/// Canonical proposal evidence captured from one working-copy scan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProposalSnapshot {
+    /// Proposed change object digest.
+    pub change_id: [u8; DIGEST_LEN],
+    /// Parent object digests in byte-wise canonical order.
+    pub parent_ids: Vec<[u8; DIGEST_LEN]>,
+    /// Byte-wise sorted unique changed repository-relative paths.
+    pub paths: Vec<Vec<u8>>,
+    /// Input object digests in byte-wise canonical order.
+    pub input_object_ids: Vec<[u8; DIGEST_LEN]>,
+    /// Output object digests in byte-wise canonical order.
+    pub output_object_ids: Vec<[u8; DIGEST_LEN]>,
+    /// Plain SHA-384 digest of the exact caller-supplied intent bytes.
+    pub intent_digest: [u8; DIGEST_LEN],
+    /// Agent run identifier, or `None` for a person.
+    pub agent_run_id: Option<[u8; 16]>,
+    /// Delegation entry digest, or `None` for a person.
+    pub delegation_id: Option<[u8; DIGEST_LEN]>,
+    /// Canonical domain-separated PCC proposal digest.
+    pub proposal_digest: [u8; DIGEST_LEN],
+}
+
+impl ProposalSnapshot {
+    fn record_fields(&self, digest: [u8; DIGEST_LEN]) -> ProposalRecordFields {
+        ProposalRecordFields {
+            change_id: self.change_id.to_vec(),
+            parent_ids: self.parent_ids.iter().map(|id| id.to_vec()).collect(),
+            paths: self.paths.clone(),
+            input_object_ids: self.input_object_ids.iter().map(|id| id.to_vec()).collect(),
+            output_object_ids: self
+                .output_object_ids
+                .iter()
+                .map(|id| id.to_vec())
+                .collect(),
+            intent_digest: self.intent_digest.to_vec(),
+            agent_run_id: self.agent_run_id.map_or_else(Vec::new, |run| run.to_vec()),
+            delegation_id: self.delegation_id.unwrap_or(ZERO_DELEGATION).to_vec(),
+            proposal_digest: digest.to_vec(),
+        }
+    }
+
+    /// Builds the canonical PCC proposal record for this snapshot.
+    pub fn record(&self) -> Result<ProofRecord, ProofSnapshotError> {
+        Ok(build_proposal_record(
+            self.record_fields(self.proposal_digest),
+        )?)
+    }
+}
+
+/// One exact pre-acceptance proof snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProofSnapshot {
+    /// Explicit authority scope pinned by the caller.
+    pub authority: AuthorityScope,
+    /// Repository and previous-state evidence.
+    pub repository: RepositorySnapshot,
+    /// Proposal evidence.
+    pub proposal: ProposalSnapshot,
+}
+
+impl ProofSnapshot {
+    /// Builds the canonical PCC repository record for this snapshot.
+    pub fn repository_record(&self) -> Result<ProofRecord, ProofSnapshotError> {
+        let git = &self.repository.git;
+        Ok(build_repository_record(RepositoryRecordFields {
+            authority_domain: self.authority.authority_domain.to_vec(),
+            repository_id: self.repository.repository_id.to_vec(),
+            authority_journal_id: self.authority.authority_journal_id.to_vec(),
+            target_log_id: self.authority.target_log_id.to_vec(),
+            previous_revision: self.repository.previous_revision.to_vec(),
+            previous_view: self.repository.previous_view.to_vec(),
+            previous_tree: self.repository.previous_tree.to_vec(),
+            previous_log_position: self.repository.previous_log_position,
+            git_present: git.present,
+            git_object_format: git.object_format.clone(),
+            git_branch: git.branch.clone(),
+            git_head: git.head.clone(),
+            git_mapping_record: git.mapping_record.clone(),
+            git_ordinal_revision: git.ordinal_revision.clone(),
+            git_conversion: git.conversion.clone(),
+        })?)
+    }
+
+    /// Builds the canonical PCC proposal record for this snapshot.
+    pub fn proposal_record(&self) -> Result<ProofRecord, ProofSnapshotError> {
+        self.proposal.record()
+    }
+}
+
+/// Inputs that cannot be derived from the repository alone.
+#[derive(Debug, Clone, Copy)]
+pub struct CaptureInput<'a> {
+    /// Authority scope pinned by the proof orchestrator.
+    pub authority: AuthorityScope,
+    /// Signer selected through the existing CLI key/agent path.
+    pub signer: &'a Signer,
+    /// Exact canonical intent bytes to digest.
+    pub intent: &'a [u8],
+}
+
+/// The scan and the proof snapshot captured from it.
+#[derive(Debug)]
+pub struct CapturedSnapshot {
+    /// The working-copy scan. Its WC_State remains unsaved.
+    pub scan: RevisionScan,
+    /// Captured typed proof snapshot.
+    pub snapshot: ProofSnapshot,
+}
+
+fn array48(bytes: &[u8]) -> Result<[u8; DIGEST_LEN], ProofSnapshotError> {
+    if bytes.len() != DIGEST_LEN {
+        return Err(ProofSnapshotError::UnsupportedHash);
+    }
+    let mut out = [0; DIGEST_LEN];
+    out.copy_from_slice(bytes);
+    Ok(out)
+}
+
+fn object48(id: &ObjectId) -> Result<[u8; DIGEST_LEN], ProofSnapshotError> {
+    if id.alg() != HashAlgorithm::Sha384 {
+        return Err(ProofSnapshotError::UnsupportedHash);
+    }
+    array48(id.digest())
+}
+
+fn decode_tree(store: &dyn ObjectStore, id: &ObjectId) -> Result<Tree, ProofSnapshotError> {
+    Ok(Tree::decode(&store.get(id)?).map_err(KernelError::from)?)
+}
+
+fn decode_change(store: &dyn ObjectStore, id: &ObjectId) -> Result<Change, ProofSnapshotError> {
+    Ok(Change::decode(&store.get(id)?).map_err(KernelError::from)?)
+}
+
+fn flatten_root(
+    store: &dyn ObjectStore,
+    id: &ObjectId,
+) -> Result<(Tree, BTreeMap<Vec<u8>, Entry>), ProofSnapshotError> {
+    let tree = decode_tree(store, id)?;
+    let mut flat = BTreeMap::new();
+    flatten(store, &tree, &mut flat, None, EmptyDirs::Keep)?;
+    Ok((tree, flat))
+}
+
+fn insert_object(
+    store: &dyn ObjectStore,
+    set: &mut BTreeSet<[u8; DIGEST_LEN]>,
+    id: &ObjectId,
+) -> Result<(), ProofSnapshotError> {
+    let _ = store.get(id)?;
+    set.insert(object48(id)?);
+    if set.len() > PCC_MAX_OBJECTS {
+        return Err(ProofSnapshotError::TooManyObjects);
+    }
+    Ok(())
+}
+
+fn at_or_under(path: &[u8], prefix: &[u8]) -> bool {
+    path == prefix
+        || (path.len() > prefix.len()
+            && path.starts_with(prefix)
+            && path.get(prefix.len()) == Some(&b'/'))
+}
+
+fn collect_tree_objects_at(
+    store: &dyn ObjectStore,
+    tree_id: &ObjectId,
+    prefix: &[u8],
+    paths: &[Vec<u8>],
+    out: &mut BTreeSet<[u8; DIGEST_LEN]>,
+) -> Result<(), ProofSnapshotError> {
+    insert_object(store, out, tree_id)?;
+    let tree = decode_tree(store, tree_id)?;
+    for entry in tree.entries() {
+        if entry.kind != EntryKind::Directory {
+            continue;
+        }
+        let mut child = prefix.to_vec();
+        if !child.is_empty() {
+            child.push(b'/');
+        }
+        child.extend_from_slice(&entry.name);
+        if paths.iter().any(|path| at_or_under(path, &child)) {
+            collect_tree_objects_at(store, &entry.target, &child, paths, out)?;
+        }
+    }
+    Ok(())
+}
+
+fn object_set(
+    store: &dyn ObjectStore,
+    root: &ObjectId,
+    flat: &BTreeMap<Vec<u8>, Entry>,
+    paths: &[Vec<u8>],
+    fixed: &[ObjectId],
+) -> Result<Vec<[u8; DIGEST_LEN]>, ProofSnapshotError> {
+    let mut set = BTreeSet::new();
+    for id in fixed {
+        insert_object(store, &mut set, id)?;
+    }
+    for path in paths {
+        if let Some(entry) = flat.get(path) {
+            insert_object(store, &mut set, &entry.target)?;
+        }
+    }
+    collect_tree_objects_at(store, root, b"", paths, &mut set)?;
+    Ok(set.into_iter().collect())
+}
+
+fn changed_paths(old: &BTreeMap<Vec<u8>, Entry>, new: &BTreeMap<Vec<u8>, Entry>) -> Vec<Vec<u8>> {
+    old.keys()
+        .chain(new.keys())
+        .filter(|path| old.get(*path) != new.get(*path))
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+fn canonical_object_list(ids: &[ObjectId]) -> Result<Vec<[u8; DIGEST_LEN]>, ProofSnapshotError> {
+    let mut set = BTreeSet::new();
+    for id in ids {
+        if !set.insert(object48(id)?) {
+            return Err(ProofSnapshotError::DuplicateObject);
+        }
+    }
+    Ok(set.into_iter().collect())
+}
+
+fn object_format_name(format: ObjectFormat) -> &'static [u8] {
+    match format {
+        ObjectFormat::Sha1 => b"sha1",
+        ObjectFormat::Sha256 => b"sha256",
+    }
+}
+
+fn observe_git(repo: &Repo, idx: &OpIndex) -> Result<GitObservationSnapshot, ProofSnapshotError> {
+    let Some(bridge) = colocate::read_config(repo)? else {
+        return Ok(GitObservationSnapshot::absent());
+    };
+    let git = Git::find(repo.root()).map_err(|e| ProofSnapshotError::GitUnavailable(e.0))?;
+    let git_config = config::read_uncached(&git)?;
+    if git_config.object_format != bridge.object_format {
+        return Err(ProofSnapshotError::GitFormatMismatch);
+    }
+    let state = refs::read_state(git.git_dir(), &git_config, &git)?;
+    let head_id = match &state.head {
+        HeadState::Attached(name) => Some(
+            state
+                .refs
+                .get(name)
+                .cloned()
+                .ok_or(CliError::GitData("Git HEAD ref is missing"))?,
+        ),
+        HeadState::Detached(id) => Some(id.clone()),
+        HeadState::Unborn(_) => None,
+    };
+    let branch = match &state.head {
+        HeadState::Attached(name) | HeadState::Unborn(name) => name.clone(),
+        HeadState::Detached(_) => Vec::new(),
+    };
+    let mapping = mapping::load(repo, idx)?;
+    if mapping
+        .sync_point()
+        .is_some_and(|sync| sync.format != git_config.object_format)
+    {
+        return Err(ProofSnapshotError::GitFormatMismatch);
+    }
+    let mapping_record = idx
+        .git_syncs()
+        .last()
+        .map(object48)
+        .transpose()?
+        .map_or_else(Vec::new, |digest| digest.to_vec());
+    let mut head = Vec::new();
+    let mut ordinal_revision = Vec::new();
+    if let Some(head_id) = head_id {
+        if head_id.format() != git_config.object_format {
+            return Err(ProofSnapshotError::GitFormatMismatch);
+        }
+        head = head_id.bytes().to_vec();
+        ordinal_revision = mapping
+            .revision_for_git(&head_id)
+            .map(object48)
+            .transpose()?
+            .map_or_else(Vec::new, |digest| digest.to_vec());
+    }
+    Ok(GitObservationSnapshot {
+        present: true,
+        object_format: object_format_name(git_config.object_format).to_vec(),
+        branch,
+        head,
+        mapping_record,
+        ordinal_revision,
+        conversion: GIT_CONVERSION.to_vec(),
+    })
+}
+
+/// Captures a typed proof snapshot from an already computed scan.
+///
+/// `idx` must be the unmutated index passed to [`scan_revision`]. The scan's
+/// WC_State is left unsaved and no operation is appended.
+pub fn capture_scan(
+    repo: &Repo,
+    idx: &OpIndex,
+    scan: &RevisionScan,
+    input: CaptureInput<'_>,
+) -> Result<ProofSnapshot, ProofSnapshotError> {
+    if repo.config().hash != HashAlgorithm::Sha384 {
+        return Err(ProofSnapshotError::UnsupportedHash);
+    }
+    let store = repo.store();
+    let view_id = idx
+        .current_view()
+        .cloned()
+        .ok_or(ProofSnapshotError::NoCurrentView)?;
+    let view = View::decode(&store.get(&view_id)?).map_err(KernelError::from)?;
+    let previous_change = decode_change(store, &view.working_copy)?;
+    let previous_revision = view.working_copy.clone();
+    let previous_tree = previous_change.tree.clone();
+    let last = idx.ops().last().ok_or(ProofSnapshotError::NoCurrentView)?;
+    let previous_log_position =
+        u64::try_from(last.position).map_err(|_| ProofSnapshotError::InconsistentScan)?;
+
+    let Some((new_view, new_revision_id)) = &scan.changed else {
+        return Err(ProofSnapshotError::UnchangedScan);
+    };
+    let new_change = decode_change(store, new_revision_id)?;
+    let new_view_bytes = new_view.encode()?;
+    let new_view_id = ObjectId::of_encoded(repo.config().hash, &new_view_bytes);
+    if store.get(&new_view_id)? != new_view_bytes {
+        return Err(ProofSnapshotError::InconsistentScan);
+    }
+    let (_old_tree, old_flat) = flatten_root(store, &previous_tree)?;
+    let (_new_tree, new_flat) = flatten_root(store, &new_change.tree)?;
+    let paths = changed_paths(&old_flat, &new_flat);
+    if paths.len() > PCC_MAX_PATHS {
+        return Err(ProofSnapshotError::TooManyPaths);
+    }
+    let input_objects = object_set(
+        store,
+        &previous_tree,
+        &old_flat,
+        &paths,
+        &[
+            view_id.clone(),
+            previous_revision.clone(),
+            previous_tree.clone(),
+        ],
+    )?;
+    let output_objects = object_set(
+        store,
+        &new_change.tree,
+        &new_flat,
+        &paths,
+        &[
+            new_view_id.clone(),
+            new_revision_id.clone(),
+            new_change.tree.clone(),
+        ],
+    )?;
+
+    let intent = array48(&HashAlgorithm::Sha384.digest(input.intent))?;
+    let (agent_run_id, delegation_id) = match input.signer {
+        Signer::Device(_) => (None, None),
+        Signer::Agent {
+            run, delegation_id, ..
+        } => (Some(*run), Some(array48(delegation_id)?)),
+    };
+
+    let mut proposal = ProposalSnapshot {
+        change_id: object48(new_revision_id)?,
+        parent_ids: canonical_object_list(&new_change.parents)?,
+        paths,
+        input_object_ids: input_objects,
+        output_object_ids: output_objects,
+        intent_digest: intent,
+        agent_run_id,
+        delegation_id,
+        proposal_digest: [0; DIGEST_LEN],
+    };
+    let unsigned = build_proposal_record(proposal.record_fields([0; DIGEST_LEN]))?;
+    proposal.proposal_digest = canonical_proposal_digest(&unsigned)?;
+    // Rebuild once with the digest so the exact evidence record is validated too.
+    let _ = build_proposal_record(proposal.record_fields(proposal.proposal_digest))?;
+
+    let repository = RepositorySnapshot {
+        repository_id: repo.config().repository,
+        repository_format: repo.config().format,
+        hash_algorithm: repo.config().hash.name().as_bytes().to_vec(),
+        profile: repo.config().profile.id().to_vec(),
+        previous_revision: object48(&previous_revision)?,
+        previous_view: object48(&view_id)?,
+        previous_tree: object48(&previous_tree)?,
+        previous_log_position,
+        git: observe_git(repo, idx)?,
+    };
+    let snapshot = ProofSnapshot {
+        authority: input.authority,
+        repository,
+        proposal,
+    };
+    // Validate the complete repository projection at capture time.
+    let _ = snapshot.repository_record()?;
+    Ok(snapshot)
+}
+
+/// Scans the working copy and captures the resulting proposal snapshot.
+///
+/// This is a proof-specific preparation primitive. It deliberately does not
+/// perform the normal command prepare/finish lifecycle and never records the
+/// scan operation.
+pub fn capture_working_copy(
+    repo: &Repo,
+    idx: &OpIndex,
+    include: &[Vec<u8>],
+    input: CaptureInput<'_>,
+) -> Result<CapturedSnapshot, ProofSnapshotError> {
+    let scan = scan_revision(repo, idx, include)?;
+    let snapshot = capture_scan(repo, idx, &scan, input)?;
+    Ok(CapturedSnapshot { scan, snapshot })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use pqvcs_kernel::crypto::{KeyPair, Profile};
+    use pqvcs_kernel::record::{ActionType, DelegationRecord, DelegationScope, SignedRecord};
+
+    use super::*;
+    use crate::git::binary::test_support::{isolate_git_env, real_git, EnvGuard};
+    use crate::ops::test_support::{fixture, init, Fixture};
+
+    fn scope() -> AuthorityScope {
+        AuthorityScope {
+            authority_domain: [1; 16],
+            authority_journal_id: [2; 16],
+            target_log_id: [3; 16],
+        }
+    }
+
+    fn input<'a>(signer: &'a Signer) -> CaptureInput<'a> {
+        CaptureInput {
+            authority: scope(),
+            signer,
+            intent: b"land the proof snapshot",
+        }
+    }
+
+    fn agent(f: &Fixture, run: [u8; 16]) -> Signer {
+        let key = KeyPair::generate(Profile::Default).unwrap();
+        let record = DelegationRecord {
+            delegator: f.device.key().key_id(),
+            agent_public_key: key.public().clone(),
+            workload: b"local:proof".to_vec(),
+            agent_run: run.to_vec(),
+            scopes: vec![DelegationScope {
+                repository: f.repo.config().repository.to_vec(),
+                patterns: vec![b"**".to_vec()],
+                actions: vec![ActionType::Land],
+            }],
+            not_before: 0,
+            expiry: u64::MAX,
+        };
+        let delegation = SignedRecord::sign(&record, f.device.key(), Profile::Default).unwrap();
+        let delegation_id = delegation.entry_id(f.repo.config().hash);
+        Signer::Agent {
+            key,
+            delegation,
+            delegation_id,
+            run,
+        }
+    }
+
+    #[test]
+    fn proof_snapshot_captures_exact_previous_state_and_proposal() {
+        let mut f = fixture();
+        let initial = init(&mut f);
+        fs::write(f.repo.root().join("proof.txt"), b"proof evidence\n").unwrap();
+        let captured = capture_working_copy(&f.repo, &f.idx, &[], input(&f.device)).unwrap();
+        let snapshot = captured.snapshot;
+
+        assert_eq!(snapshot.repository.previous_log_position, 0);
+        assert_eq!(snapshot.repository.repository_format, 1);
+        assert_eq!(snapshot.repository.hash_algorithm, b"sha384");
+        assert_eq!(snapshot.repository.profile, Profile::Default.id().to_vec());
+        assert_eq!(
+            snapshot.repository.previous_revision,
+            object48(&initial).unwrap()
+        );
+        assert_eq!(
+            snapshot.repository.previous_view,
+            object48(f.idx.current_view().unwrap()).unwrap()
+        );
+        let initial_change = Change::decode(&f.repo.store().get(&initial).unwrap()).unwrap();
+        assert_eq!(
+            snapshot.repository.previous_tree,
+            object48(&initial_change.tree).unwrap()
+        );
+        assert!(!snapshot.repository.git.present);
+        assert_eq!(snapshot.proposal.paths, vec![b"proof.txt".to_vec()]);
+        assert_eq!(
+            snapshot.proposal.intent_digest,
+            array48(&HashAlgorithm::Sha384.digest(b"land the proof snapshot")).unwrap()
+        );
+        assert!(snapshot.proposal.parent_ids.is_empty());
+        assert!(snapshot
+            .proposal
+            .input_object_ids
+            .contains(&snapshot.repository.previous_revision));
+        assert!(snapshot
+            .proposal
+            .input_object_ids
+            .contains(&snapshot.repository.previous_tree));
+        assert!(snapshot
+            .proposal
+            .output_object_ids
+            .contains(&snapshot.proposal.change_id));
+        assert!(snapshot
+            .proposal
+            .paths
+            .windows(2)
+            .all(|pair| pair.first() < pair.get(1)));
+        assert!(snapshot
+            .proposal
+            .input_object_ids
+            .windows(2)
+            .all(|pair| pair.first() < pair.get(1)));
+        assert!(snapshot
+            .proposal
+            .output_object_ids
+            .windows(2)
+            .all(|pair| pair.first() < pair.get(1)));
+
+        let record = snapshot.proposal_record().unwrap();
+        assert_eq!(
+            canonical_proposal_digest(&record).unwrap(),
+            snapshot.proposal.proposal_digest
+        );
+        snapshot.repository_record().unwrap();
+
+        // The scan is not committed by capture.
+        assert_eq!(f.idx.ops().len(), 1);
+        let bytes = f.repo.store().get(f.idx.current_view().unwrap()).unwrap();
+        let view = View::decode(&bytes).unwrap();
+        assert_eq!(view.working_copy, initial);
+        assert!(captured.scan.changed.is_some());
+    }
+
+    #[test]
+    fn proof_snapshot_captures_agent_run_and_delegation_references() {
+        let mut f = fixture();
+        init(&mut f);
+        let agent = agent(&f, [9; 16]);
+        let expected_delegation = match &agent {
+            Signer::Agent { delegation_id, .. } => array48(delegation_id).unwrap(),
+            Signer::Device(_) => unreachable!(),
+        };
+        fs::write(f.repo.root().join("agent.txt"), b"agent change\n").unwrap();
+        let scan = scan_revision(&f.repo, &f.idx, &[]).unwrap();
+        let snapshot = capture_scan(&f.repo, &f.idx, &scan, input(&agent)).unwrap();
+
+        assert_eq!(snapshot.proposal.agent_run_id, Some([9; 16]));
+        assert_eq!(snapshot.proposal.delegation_id, Some(expected_delegation));
+        let record = snapshot.proposal_record().unwrap();
+        assert_eq!(record.bytes(7), Some([9; 16].as_slice()));
+        assert_eq!(record.bytes(8), Some(expected_delegation.as_slice()));
+    }
+
+    #[test]
+    fn proof_git_observation_captures_an_unborn_colocated_head() {
+        let mut env = EnvGuard::new();
+        let mut f = fixture();
+        let home = f.repo.dir().join("proof-git-home");
+        fs::create_dir(&home).unwrap();
+        isolate_git_env(&mut env, &home);
+        init(&mut f);
+        let out = real_git(f.repo.root(), &["init", "--template=", "-qb", "main"]);
+        assert!(out.status.success(), "git init: {out:?}");
+        colocate::colocate(&f.repo).unwrap();
+        fs::write(f.repo.root().join("proof.txt"), b"proof\n").unwrap();
+
+        let scan = scan_revision(&f.repo, &f.idx, &[]).unwrap();
+        let snapshot = capture_scan(&f.repo, &f.idx, &scan, input(&f.device)).unwrap();
+        let git = snapshot.repository.git.clone();
+        assert!(git.present);
+        assert_eq!(git.object_format, b"sha1");
+        assert_eq!(git.branch, b"refs/heads/main");
+        assert!(git.head.is_empty());
+        assert!(git.mapping_record.is_empty());
+        assert!(git.ordinal_revision.is_empty());
+        assert_eq!(git.conversion, GIT_CONVERSION);
+        snapshot.repository_record().unwrap();
+    }
+
+    #[test]
+    fn proof_git_observation_captures_an_unmapped_attached_head() {
+        let mut env = EnvGuard::new();
+        let mut f = fixture();
+        let home = f.repo.dir().join("proof-git-home");
+        fs::create_dir(&home).unwrap();
+        isolate_git_env(&mut env, &home);
+        init(&mut f);
+        let out = real_git(f.repo.root(), &["init", "--template=", "-qb", "main"]);
+        assert!(out.status.success(), "git init: {out:?}");
+        colocate::colocate(&f.repo).unwrap();
+        fs::write(f.repo.root().join("side.txt"), b"git-side\n").unwrap();
+        let out = real_git(f.repo.root(), &["add", "side.txt"]);
+        assert!(out.status.success(), "git add: {out:?}");
+        let out = real_git(
+            f.repo.root(),
+            &[
+                "-c",
+                "user.name=Proof",
+                "-c",
+                "user.email=proof@example.com",
+                "commit",
+                "-q",
+                "-m",
+                "git side",
+            ],
+        );
+        assert!(out.status.success(), "git commit: {out:?}");
+        fs::write(f.repo.root().join("proof.txt"), b"proof\n").unwrap();
+
+        let scan = scan_revision(&f.repo, &f.idx, &[]).unwrap();
+        let snapshot = capture_scan(&f.repo, &f.idx, &scan, input(&f.device)).unwrap();
+        let git = snapshot.repository.git.clone();
+        assert!(git.present);
+        assert_eq!(git.branch, b"refs/heads/main");
+        assert_eq!(git.head.len(), 20);
+        assert!(git.ordinal_revision.is_empty());
+        snapshot.repository_record().unwrap();
+    }
+
+    #[test]
+    fn proof_snapshot_refuses_an_unchanged_scan() {
+        let mut f = fixture();
+        init(&mut f);
+        let scan = scan_revision(&f.repo, &f.idx, &[]).unwrap();
+        assert!(scan.changed.is_none());
+        assert!(matches!(
+            capture_scan(&f.repo, &f.idx, &scan, input(&f.device)),
+            Err(ProofSnapshotError::UnchangedScan)
+        ));
+    }
+
+    #[test]
+    fn proof_snapshot_digest_is_stable_for_identical_evidence() {
+        let mut f = fixture();
+        init(&mut f);
+        fs::create_dir_all(f.repo.root().join("docs")).unwrap();
+        fs::write(f.repo.root().join("docs/proof.txt"), b"proof\n").unwrap();
+        let scan = scan_revision(&f.repo, &f.idx, &[]).unwrap();
+        let first = capture_scan(&f.repo, &f.idx, &scan, input(&f.device)).unwrap();
+        let second = capture_scan(&f.repo, &f.idx, &scan, input(&f.device)).unwrap();
+        assert_eq!(first.proposal.input_object_ids.len(), 3);
+        assert_eq!(first.proposal.output_object_ids.len(), 5);
+        assert_eq!(first, second);
+    }
+}

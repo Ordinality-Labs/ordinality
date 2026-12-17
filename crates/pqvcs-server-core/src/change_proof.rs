@@ -1003,6 +1003,141 @@ const PROPOSAL_FIELDS: &[FieldSpec] = &[
     bytes_spec(P_DIGEST, Width::Exact(48), "proposal.proposalDigest"),
 ];
 
+/// Logical repository-record fields in the canonical M5-1.2 schema.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepositoryRecordFields {
+    /// Authority domain identifier.
+    pub authority_domain: Vec<u8>,
+    /// Repository identifier.
+    pub repository_id: Vec<u8>,
+    /// Authority journal identifier.
+    pub authority_journal_id: Vec<u8>,
+    /// Target log identifier.
+    pub target_log_id: Vec<u8>,
+    /// Previous authoritative revision object digest.
+    pub previous_revision: Vec<u8>,
+    /// Previous authoritative view object digest.
+    pub previous_view: Vec<u8>,
+    /// Previous authoritative root tree object digest.
+    pub previous_tree: Vec<u8>,
+    /// Zero-based position of the previous authoritative operation.
+    pub previous_log_position: u64,
+    /// Whether a colocated Git observation is present.
+    pub git_present: bool,
+    /// Observed Git object-format name, or empty when absent.
+    pub git_object_format: Vec<u8>,
+    /// Observed full Git branch ref, or empty for detached or absent Git.
+    pub git_branch: Vec<u8>,
+    /// Observed Git head object bytes, or empty for unborn or absent Git.
+    pub git_head: Vec<u8>,
+    /// Latest Git mapping record object digest, or empty when absent.
+    pub git_mapping_record: Vec<u8>,
+    /// Ordinality revision mapped to the observed Git head, or empty when unmapped or absent.
+    pub git_ordinal_revision: Vec<u8>,
+    /// Git conversion settings identifier, or empty when absent.
+    pub git_conversion: Vec<u8>,
+}
+
+/// Logical proposal-record fields in the canonical M5-1.2 schema.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProposalRecordFields {
+    /// Proposed change object digest.
+    pub change_id: Vec<u8>,
+    /// Proposed change parent object digests.
+    pub parent_ids: Vec<Vec<u8>>,
+    /// Byte-wise sorted unique repository-relative paths.
+    pub paths: Vec<Vec<u8>>,
+    /// Input object digests in byte-wise canonical order.
+    pub input_object_ids: Vec<Vec<u8>>,
+    /// Output object digests in byte-wise canonical order.
+    pub output_object_ids: Vec<Vec<u8>>,
+    /// SHA-384 digest of the supplied intent bytes.
+    pub intent_digest: Vec<u8>,
+    /// Agent run identifier, empty for a person.
+    pub agent_run_id: Vec<u8>,
+    /// Delegation entry digest, or the 48-byte zero digest for a person.
+    pub delegation_id: Vec<u8>,
+    /// Canonical proposal digest. Supply zero bytes to compute it, then rebuild.
+    pub proposal_digest: Vec<u8>,
+}
+
+fn bytes_field_value(id: u64, bytes: Vec<u8>) -> PccField {
+    PccField {
+        id,
+        value: PccValue::Bytes(bytes),
+    }
+}
+
+fn list_field_value(id: u64, items: Vec<Vec<u8>>) -> PccField {
+    PccField {
+        id,
+        value: PccValue::BytesList(items),
+    }
+}
+
+fn validate_constructed(record: ProofRecord) -> Result<ProofRecord, PccRefusal> {
+    validate_record(&record)?;
+    Ok(record)
+}
+
+/// Builds and validates the canonical repository record from logical fields.
+pub fn repository_record(fields: RepositoryRecordFields) -> Result<ProofRecord, PccRefusal> {
+    validate_constructed(ProofRecord {
+        kind: RecordKind::Repository,
+        fields: vec![
+            bytes_field_value(1, fields.authority_domain),
+            bytes_field_value(R_REPOSITORY_ID, fields.repository_id),
+            bytes_field_value(3, fields.authority_journal_id),
+            bytes_field_value(4, fields.target_log_id),
+            bytes_field_value(R_PREVIOUS_REVISION, fields.previous_revision),
+            bytes_field_value(6, fields.previous_view),
+            bytes_field_value(R_PREVIOUS_TREE, fields.previous_tree),
+            PccField {
+                id: 8,
+                value: PccValue::Uint(fields.previous_log_position),
+            },
+            PccField {
+                id: R_GIT_PRESENT,
+                value: PccValue::Bool(fields.git_present),
+            },
+            bytes_field_value(10, fields.git_object_format),
+            bytes_field_value(11, fields.git_branch),
+            bytes_field_value(12, fields.git_head),
+            bytes_field_value(R_GIT_MAPPING, fields.git_mapping_record),
+            bytes_field_value(R_GIT_ORDINAL_REVISION, fields.git_ordinal_revision),
+            bytes_field_value(15, fields.git_conversion),
+        ],
+    })
+}
+
+/// Builds and validates the canonical proposal record from logical fields.
+pub fn proposal_record(fields: ProposalRecordFields) -> Result<ProofRecord, PccRefusal> {
+    validate_constructed(ProofRecord {
+        kind: RecordKind::Proposal,
+        fields: vec![
+            bytes_field_value(P_CHANGE_ID, fields.change_id),
+            list_field_value(2, fields.parent_ids),
+            list_field_value(P_PATHS, fields.paths),
+            list_field_value(P_INPUT_OBJECTS, fields.input_object_ids),
+            list_field_value(P_OUTPUT_OBJECTS, fields.output_object_ids),
+            bytes_field_value(6, fields.intent_digest),
+            bytes_field_value(P_AGENT_RUN_ID, fields.agent_run_id),
+            bytes_field_value(P_DELEGATION_ID, fields.delegation_id),
+            bytes_field_value(P_DIGEST, fields.proposal_digest),
+        ],
+    })
+}
+
+/// Computes the canonical domain-separated digest of a proposal record.
+pub fn proposal_digest(record: &ProofRecord) -> Result<Digest384, PccRefusal> {
+    if record.kind != RecordKind::Proposal {
+        return Err(refusal(RefusalCode::PccNoncanonical, "proposal"));
+    }
+    validate_record(record)?;
+    let preimage = digest_preimage(record, P_DIGEST)?;
+    Ok(domain_digest(DigestDomain::Proposal, &preimage))
+}
+
 const POLICY_EPOCH: u64 = 2;
 const POLICY_BYTES: u64 = 4;
 const POLICY_DIGEST: u64 = 7;
@@ -2579,6 +2714,56 @@ mod tests {
             alg: HashAlg::Sha384,
             digest,
         }
+    }
+
+    #[test]
+    fn constructed_proposal_digest_is_canonical_and_excludes_the_digest_field() {
+        let fields = ProposalRecordFields {
+            change_id: id48(0x11),
+            parent_ids: vec![id48(0x21)],
+            paths: vec![b"docs/proof.txt".to_vec()],
+            input_object_ids: vec![id48(0x31)],
+            output_object_ids: vec![id48(0x41)],
+            intent_digest: id48(0x51),
+            agent_run_id: vec![7; 16],
+            delegation_id: id48(0x61),
+            proposal_digest: vec![0; 48],
+        };
+        let unsigned = proposal_record(fields.clone()).unwrap();
+        let digest = proposal_digest(&unsigned).unwrap();
+        assert_ne!(digest, [0; 48]);
+        let mut signed_fields = fields;
+        signed_fields.proposal_digest = digest.to_vec();
+        let signed = proposal_record(signed_fields).unwrap();
+        assert_eq!(proposal_digest(&signed).unwrap(), digest);
+
+        let mut reordered = signed.clone();
+        reordered.fields.reverse();
+        assert!(proposal_digest(&reordered).is_err());
+    }
+
+    #[test]
+    fn constructed_repository_record_uses_the_closed_field_schema() {
+        let record = repository_record(RepositoryRecordFields {
+            authority_domain: vec![1; 16],
+            repository_id: vec![2; 16],
+            authority_journal_id: vec![3; 16],
+            target_log_id: vec![4; 16],
+            previous_revision: id48(0x11),
+            previous_view: id48(0x12),
+            previous_tree: id48(0x13),
+            previous_log_position: 41,
+            git_present: false,
+            git_object_format: Vec::new(),
+            git_branch: Vec::new(),
+            git_head: Vec::new(),
+            git_mapping_record: Vec::new(),
+            git_ordinal_revision: Vec::new(),
+            git_conversion: Vec::new(),
+        })
+        .unwrap();
+        assert_eq!(record.kind, RecordKind::Repository);
+        assert_eq!(record.fields.len(), REPOSITORY_FIELDS.len());
     }
 
     fn capsule_parts(
