@@ -850,16 +850,27 @@ fn run_case(case: &Case, key_dir: &Path, template: &Path) -> Result<(), TestCase
     Ok(())
 }
 
-const SMUDGE_SHARD_SEEDS: [u64; 4] = [
+const SMUDGE_SHARD_SEEDS: [u64; 8] = [
     0x51a3_c908_7d4e_2b6f,
     0xe842_07b5_19cf_63a1,
     0x3f6d_b214_a850_9ce7,
     0xa097_4e3c_651b_d824,
+    0x6c35_91da_4e82_0f5b,
+    0xd718_2a6f_b304_c9e2,
+    0x19e4_75c0_8a63_4bd8,
+    0x84b6_d029_f175_36ac,
 ];
 
 /// Runs one deterministic shard of Property 6. Individual failing seeds can be
 /// replayed with `ORD_TEST_SEEDS=<seed>` via [`common::run_property_shard`].
 fn import_writes_what_git_checkout_writes_shard(shard: usize) {
+    let count = u32::try_from(
+        common::shard_indices(common::cases(CASES), shard, SMUDGE_SHARD_SEEDS.len()).len(),
+    )
+    .expect("shard case count fits in u32");
+    if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
+        return;
+    }
     let key_holder = Sor::new("git-smudge-keys");
     let key_dir = key_holder.key_dir();
     let template_repo = Sor::new("git-smudge-template");
@@ -871,12 +882,9 @@ fn import_writes_what_git_checkout_writes_shard(shard: usize) {
         "initialize template repository",
     );
     let template = template_repo.work().join(".sor");
-    common::run_property_shard(
-        common::cases(CASES).div_ceil(4),
-        SMUDGE_SHARD_SEEDS[shard],
-        case_input,
-        |case| run_case(case, &key_dir, &template),
-    )
+    common::run_property_shard(count, SMUDGE_SHARD_SEEDS[shard], case_input, |case| {
+        run_case(case, &key_dir, &template)
+    })
     .unwrap_or_else(|failure| panic!("{failure}"));
 }
 
@@ -899,4 +907,24 @@ fn import_writes_what_git_checkout_writes_shard_2() {
 #[test]
 fn import_writes_what_git_checkout_writes_shard_3() {
     import_writes_what_git_checkout_writes_shard(3);
+}
+
+#[test]
+fn import_writes_what_git_checkout_writes_shard_4() {
+    import_writes_what_git_checkout_writes_shard(4);
+}
+
+#[test]
+fn import_writes_what_git_checkout_writes_shard_5() {
+    import_writes_what_git_checkout_writes_shard(5);
+}
+
+#[test]
+fn import_writes_what_git_checkout_writes_shard_6() {
+    import_writes_what_git_checkout_writes_shard(6);
+}
+
+#[test]
+fn import_writes_what_git_checkout_writes_shard_7() {
+    import_writes_what_git_checkout_writes_shard(7);
 }

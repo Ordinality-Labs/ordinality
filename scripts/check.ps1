@@ -569,6 +569,8 @@ try {
             }
         }
     } elseif ($CiShard -ne 0) {
+        $hadOrdTestWorkers = Test-Path Env:ORD_TEST_WORKERS
+        $originalOrdTestWorkers = $env:ORD_TEST_WORKERS
         if ($ArchiveFile -ne "") {
             if (-not (Test-Path -LiteralPath $ArchiveFile -PathType Leaf)) {
                 throw "Nextest archive not found: $ArchiveFile"
@@ -578,7 +580,16 @@ try {
             $extractDir = Join-Path $extractBase ("nextest-extract-" + [Guid]::NewGuid().ToString("N"))
             New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
             try {
-                Step-TestRun "cargo nextest run (archive, heavy properties)$nextestShardSuffix" { cargo nextest run --archive-file $ArchiveFile --extract-to $extractDir --workspace-remap $workspaceRoot @nextestProfileArgs @nextestHeavyPartitionArgs -E $nextestHeavyPropertyFilter }
+                try {
+                    $env:ORD_TEST_WORKERS = "1"
+                    Step-TestRun "cargo nextest run (archive, heavy properties)$nextestShardSuffix" { cargo nextest run --archive-file $ArchiveFile --extract-to $extractDir --workspace-remap $workspaceRoot --profile ci-windows-shard @nextestHeavyPartitionArgs -E $nextestHeavyPropertyFilter }
+                } finally {
+                    if ($hadOrdTestWorkers) {
+                        $env:ORD_TEST_WORKERS = $originalOrdTestWorkers
+                    } else {
+                        Remove-Item Env:ORD_TEST_WORKERS -ErrorAction SilentlyContinue
+                    }
+                }
                 $extractedTargetDir = Join-Path $extractDir "target"
                 $extractedNextestDir = Join-Path $extractedTargetDir "nextest"
                 $cargoMetadataPath = Join-Path $extractedNextestDir "cargo-metadata.json"
@@ -588,7 +599,16 @@ try {
                 Remove-Item -LiteralPath $extractDir -Recurse -Force -ErrorAction SilentlyContinue
             }
         } else {
-            Step-TestRun "cargo nextest run (heavy properties)$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @nextestHeavyPartitionArgs --workspace --exclude pqvcs-server-core @featureArgs -E $nextestHeavyPropertyFilter }
+            try {
+                $env:ORD_TEST_WORKERS = "1"
+                Step-TestRun "cargo nextest run (heavy properties)$nextestShardSuffix" { cargo nextest run --locked --profile ci-windows-shard @cargoWrapperArgs @nextestHeavyPartitionArgs --workspace --exclude pqvcs-server-core @featureArgs -E $nextestHeavyPropertyFilter }
+            } finally {
+                if ($hadOrdTestWorkers) {
+                    $env:ORD_TEST_WORKERS = $originalOrdTestWorkers
+                } else {
+                    Remove-Item Env:ORD_TEST_WORKERS -ErrorAction SilentlyContinue
+                }
+            }
             Step-TestRun "cargo nextest run (remaining workspace)$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @nextestRemainingPartitionArgs --workspace --exclude pqvcs-server-core @featureArgs -E $nextestRemainingFilter }
         }
         if ($env:EVIDENCE_GATE_ARTIFACTS -and (Test-StepEnabled "EvidenceGate")) {

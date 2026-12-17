@@ -700,28 +700,40 @@ fn run_case(template: &FixtureTemplate, key_dir: &Path, case: &Case) -> Result<(
     Ok(())
 }
 
-const WC_SHARD_SEEDS: [u64; 4] = [
+const WC_SHARD_SEEDS: [u64; 8] = [
     0x2491_ab37_ce58_d0f6,
     0x77fe_05c1_9a38_b42d,
     0xbc63_d81e_50a7_2914,
     0x4095_e6cb_73f1_8a52,
+    0xd318_47a2_6e9c_50fb,
+    0x58a4_91df_2b60_c73e,
+    0xef07_3c64_81d5_a928,
+    0x16bc_70e9_4f23_d581,
 ];
 
-fn wc_config(shard: usize) -> ProptestConfig {
-    let mut config = ProptestConfig::with_cases(crate::common::cases(CASES).div_ceil(4));
+fn wc_config(shard: usize, cases: u32) -> ProptestConfig {
+    let mut config = ProptestConfig::with_cases(cases);
     config.rng_seed = RngSeed::Fixed(WC_SHARD_SEEDS[shard]);
     config.source_file = Some(file!());
     config
 }
 
 fn git_working_copy_states_are_never_recorded_as_changes_shard(shard: usize) {
+    let cases = u32::try_from(
+        crate::common::shard_indices(crate::common::cases(CASES), shard, WC_SHARD_SEEDS.len())
+            .len(),
+    )
+    .expect("shard case count fits in u32");
+    if cases == 0 {
+        return;
+    }
     // The fixture is built once per shard, with the same environment lock and
     // scratch isolation as the cases. Every later Git operation still runs real
     // Git in the case's own copied scratch repository.
     let key_root = TestDir::new("git-wc-keys");
     let key_dir = key_root.path().join("device-keys");
     let template = make_fixture(&key_dir);
-    let mut runner = TestRunner::new(wc_config(shard));
+    let mut runner = TestRunner::new(wc_config(shard, cases));
     runner
         .run(&case_input(), |case| run_case(&template, &key_dir, &case))
         .unwrap();
@@ -746,4 +758,24 @@ fn git_working_copy_states_are_never_recorded_as_changes_shard_2() {
 #[test]
 fn git_working_copy_states_are_never_recorded_as_changes_shard_3() {
     git_working_copy_states_are_never_recorded_as_changes_shard(3);
+}
+
+#[test]
+fn git_working_copy_states_are_never_recorded_as_changes_shard_4() {
+    git_working_copy_states_are_never_recorded_as_changes_shard(4);
+}
+
+#[test]
+fn git_working_copy_states_are_never_recorded_as_changes_shard_5() {
+    git_working_copy_states_are_never_recorded_as_changes_shard(5);
+}
+
+#[test]
+fn git_working_copy_states_are_never_recorded_as_changes_shard_6() {
+    git_working_copy_states_are_never_recorded_as_changes_shard(6);
+}
+
+#[test]
+fn git_working_copy_states_are_never_recorded_as_changes_shard_7() {
+    git_working_copy_states_are_never_recorded_as_changes_shard(7);
 }

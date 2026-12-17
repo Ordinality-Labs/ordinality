@@ -510,21 +510,29 @@ fn rescue_order_child() {
     println!("rescue order checked");
 }
 
-const INDEX_SHARD_SEEDS: [u64; 4] = [
+const INDEX_SHARD_SEEDS: [u64; 8] = [
     0x74be_18c3_5ad0_962f,
     0xc905_3e7a_481b_d682,
     0x2861_fab4_07ce_593d,
     0xae53_790c_d2f6_4180,
+    0x5d19_a648_c3b7_20e5,
+    0xf084_2c5e_916a_b739,
+    0x3a72_85df_6e04_c19b,
+    0x86cf_4017_b5d2_e846,
 ];
 
 fn index_follows_head_and_staged_work_is_rescued_shard(shard: usize) {
-    let keys = Sor::key_holder("git-index-keys");
-    common::run_property_shard(
-        common::cases(100).div_ceil(4),
-        INDEX_SHARD_SEEDS[shard],
-        case_input,
-        |case| run_case(case, &keys),
+    let count = u32::try_from(
+        common::shard_indices(common::cases(100), shard, INDEX_SHARD_SEEDS.len()).len(),
     )
+    .expect("shard case count fits in u32");
+    if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
+        return;
+    }
+    let keys = Sor::key_holder("git-index-keys");
+    common::run_property_shard(count, INDEX_SHARD_SEEDS[shard], case_input, |case| {
+        run_case(case, &keys)
+    })
     .unwrap_or_else(|failure| panic!("{failure}"));
 }
 
@@ -549,4 +557,24 @@ fn index_follows_head_and_staged_work_is_rescued_shard_2() {
 #[test]
 fn index_follows_head_and_staged_work_is_rescued_shard_3() {
     index_follows_head_and_staged_work_is_rescued_shard(3);
+}
+
+#[test]
+fn index_follows_head_and_staged_work_is_rescued_shard_4() {
+    index_follows_head_and_staged_work_is_rescued_shard(4);
+}
+
+#[test]
+fn index_follows_head_and_staged_work_is_rescued_shard_5() {
+    index_follows_head_and_staged_work_is_rescued_shard(5);
+}
+
+#[test]
+fn index_follows_head_and_staged_work_is_rescued_shard_6() {
+    index_follows_head_and_staged_work_is_rescued_shard(6);
+}
+
+#[test]
+fn index_follows_head_and_staged_work_is_rescued_shard_7() {
+    index_follows_head_and_staged_work_is_rescued_shard(7);
 }

@@ -806,24 +806,36 @@ fn template(key: &KeyPair) -> (TestDir, PathBuf, Vec<u8>) {
     (dir, sor_dir, repository)
 }
 
-const VERIFY_SHARD_SEEDS: [u64; 4] = [
+const VERIFY_SHARD_SEEDS: [u64; 8] = [
     0x0b45_91ac_27de_3681,
     0x8c32_5fe0_a714_bd96,
     0x51d9_c2b8_04ea_673f,
     0xee70_1396_5acb_824d,
+    0x3a64_8d1f_b902_75ce,
+    0xc518_e74a_32f6_90b3,
+    0x74ab_09c5_d831_e62a,
+    0x9f2e_6381_4c7d_0a59,
 ];
 
-fn verify_config(shard: usize) -> ProptestConfig {
-    let mut config = ProptestConfig::with_cases(crate::common::cases(CASES).div_ceil(4));
+fn verify_config(shard: usize, cases: u32) -> ProptestConfig {
+    let mut config = ProptestConfig::with_cases(cases);
     config.rng_seed = RngSeed::Fixed(VERIFY_SHARD_SEEDS[shard]);
     config
 }
 
 fn verify_catches_tampered_bridge_records_shard(shard: usize) {
+    let cases = u32::try_from(
+        crate::common::shard_indices(crate::common::cases(CASES), shard, VERIFY_SHARD_SEEDS.len())
+            .len(),
+    )
+    .expect("shard case count fits in u32");
+    if cases == 0 {
+        return;
+    }
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let key = KeyPair::generate(PROFILE).unwrap();
     let (_template_dir, template_sor, repository) = template(&key);
-    let mut runner = TestRunner::new(verify_config(shard));
+    let mut runner = TestRunner::new(verify_config(shard, cases));
     runner
         .run(&case_input(), |case| {
             run_case(&case, &key, &template_sor, &repository)
@@ -849,4 +861,24 @@ fn verify_catches_tampered_bridge_records_shard_2() {
 #[test]
 fn verify_catches_tampered_bridge_records_shard_3() {
     verify_catches_tampered_bridge_records_shard(3);
+}
+
+#[test]
+fn verify_catches_tampered_bridge_records_shard_4() {
+    verify_catches_tampered_bridge_records_shard(4);
+}
+
+#[test]
+fn verify_catches_tampered_bridge_records_shard_5() {
+    verify_catches_tampered_bridge_records_shard(5);
+}
+
+#[test]
+fn verify_catches_tampered_bridge_records_shard_6() {
+    verify_catches_tampered_bridge_records_shard(6);
+}
+
+#[test]
+fn verify_catches_tampered_bridge_records_shard_7() {
+    verify_catches_tampered_bridge_records_shard(7);
 }

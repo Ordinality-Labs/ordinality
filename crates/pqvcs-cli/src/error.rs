@@ -51,6 +51,9 @@ pub enum CliError {
     /// `ord save` found no change against the parent Revision.
     #[error("nothing to save")]
     NothingToSave,
+    /// A local proof artifact could not be constructed.
+    #[error("proof creation failed: {0}")]
+    Proof(String),
     /// `ord undo` found no Operation that can be undone.
     #[error("nothing to undo")]
     NothingToUndo,
@@ -97,6 +100,9 @@ pub enum CliError {
         /// Why it failed.
         reason: String,
     },
+    /// A proof bundle could not be decoded for diagnostic display.
+    #[error("invalid proof bundle: {0}")]
+    ProofShowInvalid(String),
     /// A command failed after it appended an Operation (Requirement 18.4).
     #[error("recorded operation {op}; run 'ord undo' to take it back: {source}")]
     RecordedThenFailed {
@@ -176,6 +182,7 @@ impl CliError {
             Self::KeyStore(_) => "key_store_error",
             Self::KeyStoreInWorkingCopy { .. } => "key_store_in_working_copy",
             Self::NothingToSave => "nothing_to_save",
+            Self::Proof(_) => "proof_error",
             Self::NothingToUndo => "nothing_to_undo",
             Self::UnknownRevision(_) => "unknown_revision",
             Self::AmbiguousRevision { .. } => "ambiguous_revision",
@@ -187,6 +194,7 @@ impl CliError {
             Self::BadAgentArgs(_) => "invalid_agent_arguments",
             Self::NeedsYes => "confirmation_required",
             Self::Verify { .. } => "verification_failed",
+            Self::ProofShowInvalid(_) => "invalid_proof_bundle",
             Self::RecordedThenFailed { .. } => "recorded_then_failed",
             Self::Git { .. } => "git_command_failed",
             Self::GitOwnershipRefused(_) => "git_ownership_refused",
