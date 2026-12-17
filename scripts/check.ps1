@@ -466,6 +466,19 @@ try {
     if (Test-StepEnabled "BuildFirewall") {
         Step "locked dependency qualification and build firewall" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-build-firewall --no-default-features -- . }
     } elseif ($CiShard -ne 0 -and $CiLane -eq "") {
+        # Swatinem/rust-cache removes config.json from sparse registry indices.
+        # Restore it before probing offline metadata so warm shard caches skip fetching.
+        $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+        $registryIndexRoot = Join-Path $cargoHome "registry\index"
+        if (Test-Path -LiteralPath $registryIndexRoot -PathType Container) {
+            foreach ($indexDir in (Get-ChildItem -LiteralPath $registryIndexRoot -Directory -Filter "index.crates.io-*" -ErrorAction SilentlyContinue)) {
+                $cacheDir = Join-Path $indexDir.FullName ".cache"
+                $configPath = Join-Path $indexDir.FullName "config.json"
+                if ((Test-Path -LiteralPath $cacheDir -PathType Container) -and -not (Test-Path -LiteralPath $configPath -PathType Leaf)) {
+                    [IO.File]::WriteAllText($configPath, '{"dl":"https://static.crates.io/crates","api":"https://crates.io"}', [Text.UTF8Encoding]::new($false))
+                }
+            }
+        }
         # The offline AT-C20 test reads the full lock graph, including non-Windows
         # crates. Probe offline metadata first so warm shard caches skip fetching.
         $offlineMetadataReady = $false
@@ -563,17 +576,28 @@ try {
                 throw "Nextest archive not found: $ArchiveFile"
             }
             $workspaceRoot = (Get-Location).Path
+            $extractBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
+            $extractDir = Join-Path $extractBase ("nextest-extract-" + [Guid]::NewGuid().ToString("N"))
+            New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
             try {
-                $env:ORD_TEST_WORKERS = "1"
-                Step-TestRun "cargo nextest run (archive, heavy properties)$nextestShardSuffix" { cargo nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot --profile ci-windows-shard @nextestHeavyPartitionArgs -E $nextestHeavyPropertyFilter }
-            } finally {
-                if ($hadOrdTestWorkers) {
-                    $env:ORD_TEST_WORKERS = $originalOrdTestWorkers
-                } else {
-                    Remove-Item Env:ORD_TEST_WORKERS -ErrorAction SilentlyContinue
+                try {
+                    $env:ORD_TEST_WORKERS = "1"
+                    Step-TestRun "cargo nextest run (archive, heavy properties)$nextestShardSuffix" { cargo nextest run --archive-file $ArchiveFile --extract-to $extractDir --workspace-remap $workspaceRoot --profile ci-windows-shard @nextestHeavyPartitionArgs -E $nextestHeavyPropertyFilter }
+                } finally {
+                    if ($hadOrdTestWorkers) {
+                        $env:ORD_TEST_WORKERS = $originalOrdTestWorkers
+                    } else {
+                        Remove-Item Env:ORD_TEST_WORKERS -ErrorAction SilentlyContinue
+                    }
                 }
+                $extractedTargetDir = Join-Path $extractDir "target"
+                $extractedNextestDir = Join-Path $extractedTargetDir "nextest"
+                $cargoMetadataPath = Join-Path $extractedNextestDir "cargo-metadata.json"
+                $binariesMetadataPath = Join-Path $extractedNextestDir "binaries-metadata.json"
+                Step-TestRun "cargo nextest run (archive, remaining workspace)$nextestShardSuffix" { cargo nextest run --cargo-metadata $cargoMetadataPath --binaries-metadata $binariesMetadataPath --target-dir-remap $extractedTargetDir --workspace-remap $workspaceRoot @nextestProfileArgs @nextestRemainingPartitionArgs -E $nextestRemainingFilter }
+            } finally {
+                Remove-Item -LiteralPath $extractDir -Recurse -Force -ErrorAction SilentlyContinue
             }
-            Step-TestRun "cargo nextest run (archive, remaining workspace)$nextestShardSuffix" { cargo nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @nextestRemainingPartitionArgs -E $nextestRemainingFilter }
         } else {
             try {
                 $env:ORD_TEST_WORKERS = "1"
