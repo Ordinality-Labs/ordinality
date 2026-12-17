@@ -26,6 +26,7 @@ pub mod decoder_corpus;
 pub mod e5_test_inventory;
 pub mod evidence_gate;
 pub mod feature_qualification;
+pub mod final_unresolved_register;
 pub mod independent_acceptance;
 pub mod m4_experiment2;
 pub mod m5_handoff;

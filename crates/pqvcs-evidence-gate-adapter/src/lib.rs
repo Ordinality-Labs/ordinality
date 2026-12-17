@@ -18,6 +18,7 @@ use pqvcs_server_qualification::evidence_gate::{
 use serde_json::Value;
 
 pub mod contract_vector;
+pub mod final_unresolved_register;
 pub mod independent_acceptance;
 pub mod m5_handoff;
 pub mod public_release;
@@ -46,6 +47,10 @@ pub enum AdapterError {
     IndependentAcceptance(
         pqvcs_server_qualification::independent_acceptance::IndependentAcceptanceError,
     ),
+    /// The sans-I/O final unresolved-items register checker refused closure.
+    FinalUnresolvedRegister(
+        pqvcs_server_qualification::final_unresolved_register::FinalUnresolvedRegisterError,
+    ),
 }
 
 impl fmt::Display for AdapterError {
@@ -58,6 +63,7 @@ impl fmt::Display for AdapterError {
             Self::VerifierAdmissionCheckpoint(error) => write!(f, "{error}"),
             Self::M5Handoff(error) => write!(f, "{error}"),
             Self::IndependentAcceptance(error) => write!(f, "{error}"),
+            Self::FinalUnresolvedRegister(error) => write!(f, "{error}"),
         }
     }
 }

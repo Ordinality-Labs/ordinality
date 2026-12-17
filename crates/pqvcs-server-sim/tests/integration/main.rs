@@ -82,3 +82,4 @@ mod df02_storage_performance;
 mod independent_acceptance;
 mod m4_experiment2_concurrent_ide;
 mod m5_handoff;
+mod measurement_checkpoint;
