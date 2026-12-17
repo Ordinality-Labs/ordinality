@@ -70,19 +70,30 @@ mod test_dir_tests {
 
     #[test]
     fn shard_indices_partitions_range_without_drops_or_duplicates() {
-        for total in [0u32, 1, 3, 4, 10, 100] {
-            let mut combined = Vec::new();
-            for shard in 0..4 {
-                let indices = shard_indices(total, shard, 4);
-                combined.extend(indices);
+        for shards in [4usize, 8] {
+            for total in [0u32, 1, 3, 4, 8, 10, 100, 256] {
+                let mut combined = Vec::new();
+                for shard in 0..shards {
+                    let indices = shard_indices(total, shard, shards);
+                    combined.extend(indices);
+                }
+                combined.sort_unstable();
+                let expected: Vec<u64> = (0..u64::from(total)).collect();
+                assert_eq!(combined, expected, "shards={shards}, total={total}");
             }
-            combined.sort_unstable();
-            let expected: Vec<u64> = (0..u64::from(total)).collect();
-            assert_eq!(combined, expected, "total={total}");
         }
         for shard in 0..4 {
             assert_eq!(shard_indices(100, shard, 4).len(), 25);
             assert_eq!(shard_indices(4, shard, 4).len(), 1);
+        }
+        for shard in 0..4 {
+            assert_eq!(shard_indices(100, shard, 8).len(), 13);
+        }
+        for shard in 4..8 {
+            assert_eq!(shard_indices(100, shard, 8).len(), 12);
+        }
+        for shard in 0..8 {
+            assert_eq!(shard_indices(256, shard, 8).len(), 32);
         }
         assert_eq!(shard_indices(1, 0, 4), vec![0]);
         assert!(shard_indices(1, 1, 4).is_empty());

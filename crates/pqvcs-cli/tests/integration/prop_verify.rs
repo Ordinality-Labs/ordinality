@@ -36,15 +36,27 @@ use proptest::sample::Index;
 use proptest::test_runner::RngSeed;
 
 const CASES: u32 = 100;
-const VERIFY_SHARD_SEEDS: [u64; 4] = [
+const VERIFY_SHARD_SEEDS: [u64; 8] = [
     0x2e7b_94c1_58a3_f06d,
     0xd510_6f8e_b249_3c7a,
     0x7a39_c1e5_04d8_6b2f,
     0xb864_02a7_e91c_5d38,
+    0x4c92_a50f_71d6_e83b,
+    0x93f8_1d4c_60a5_2b7e,
+    0x0a5d_e381_c947_f263,
+    0x61b4_892e_3f0a_c75d,
 ];
 
+fn shard_case_count(shard: usize) -> u32 {
+    u32::try_from(
+        crate::common::shard_indices(crate::common::cases(CASES), shard, VERIFY_SHARD_SEEDS.len())
+            .len(),
+    )
+    .expect("shard case count fits in u32")
+}
+
 fn verify_config(shard: usize, test_name: &'static str) -> ProptestConfig {
-    let mut config = ProptestConfig::with_cases(crate::common::cases(CASES).div_ceil(4));
+    let mut config = ProptestConfig::with_cases(shard_case_count(shard));
     config.rng_seed = RngSeed::Fixed(VERIFY_SHARD_SEEDS[shard]);
     config.source_file = Some(file!());
     config.test_name = Some(test_name);
@@ -454,6 +466,9 @@ fn prop_operation_histories_verify_and_pinpoint_tampering_shard(
     shard: usize,
     test_name: &'static str,
 ) {
+    if shard_case_count(shard) == 0 {
+        return;
+    }
     let mut runner = prop::test_runner::TestRunner::new(verify_config(shard, test_name));
     runner
         .run(&case(), |c| {
@@ -510,6 +525,50 @@ fn prop_operation_histories_verify_and_pinpoint_tampering_shard_3() {
         concat!(
             module_path!(),
             "::prop_operation_histories_verify_and_pinpoint_tampering_shard_3"
+        ),
+    );
+}
+
+#[test]
+fn prop_operation_histories_verify_and_pinpoint_tampering_shard_4() {
+    prop_operation_histories_verify_and_pinpoint_tampering_shard(
+        4,
+        concat!(
+            module_path!(),
+            "::prop_operation_histories_verify_and_pinpoint_tampering_shard_4"
+        ),
+    );
+}
+
+#[test]
+fn prop_operation_histories_verify_and_pinpoint_tampering_shard_5() {
+    prop_operation_histories_verify_and_pinpoint_tampering_shard(
+        5,
+        concat!(
+            module_path!(),
+            "::prop_operation_histories_verify_and_pinpoint_tampering_shard_5"
+        ),
+    );
+}
+
+#[test]
+fn prop_operation_histories_verify_and_pinpoint_tampering_shard_6() {
+    prop_operation_histories_verify_and_pinpoint_tampering_shard(
+        6,
+        concat!(
+            module_path!(),
+            "::prop_operation_histories_verify_and_pinpoint_tampering_shard_6"
+        ),
+    );
+}
+
+#[test]
+fn prop_operation_histories_verify_and_pinpoint_tampering_shard_7() {
+    prop_operation_histories_verify_and_pinpoint_tampering_shard(
+        7,
+        concat!(
+            module_path!(),
+            "::prop_operation_histories_verify_and_pinpoint_tampering_shard_7"
         ),
     );
 }

@@ -55,6 +55,7 @@ mod atc01_log_bootstrap;
 mod atc02_atc12_operations_automation;
 mod atc02_closure_backup;
 mod atc02_merkle_projections;
+mod atc03_physical_disposal;
 mod atc03_tombstones;
 mod atc04_at08_client_land_sync;
 mod atc04_enrollment_pins;

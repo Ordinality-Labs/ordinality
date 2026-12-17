@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
   schedule:
     - cron: '27 5 * * 1'
   workflow_dispatch:
@@ -19,20 +20,203 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  analyze:
-    name: CodeQL (${{ matrix.language }})
+  codeql_scope:
+    name: CodeQL (scope)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      skip: ${{ steps.gate.outputs.skip }}
+      rust: ${{ steps.scope.outputs.rust }}
+      actions: ${{ steps.scope.outputs.actions }}
+    steps:
+      - name: Draft PR fast-exit
+        id: gate
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          IS_DRAFT: ${{ github.event.pull_request.draft }}
+        run: |
+          if [[ "$EVENT_NAME" == "pull_request" && "$IS_DRAFT" == "true" ]]; then
+            echo "Draft PR: skipping CodeQL until marked ready for review."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.gate.outputs.skip != 'true'
+        with:
+          fetch-depth: 1
+      - name: Classify changed paths
+        id: scope
+        if: steps.gate.outputs.skip != 'true'
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_FORCED: ${{ github.event.forced }}
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          GH_REPO: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: scripts/ci-scope.sh --mode codeql
+
+  analyze_actions:
+    name: CodeQL (actions)
+    needs: [codeql_scope]
+    if: needs.codeql_scope.outputs.skip != 'true' && needs.codeql_scope.outputs.actions == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        language: [actions, rust]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
-          languages: ${{ matrix.language }}
+          languages: actions
           build-mode: none
       - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
-          category: "/language:${{ matrix.language }}"
+          category: "/language:actions"
+
+  analyze_rust:
+    name: CodeQL (rust)
+    needs: [codeql_scope]
+    if: needs.codeql_scope.outputs.skip != 'true' && needs.codeql_scope.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET_DIR: ${{ runner.temp }}/codeql-rust-target
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Resolve pinned Rust toolchain cache path
+        id: rust_toolchain
+        shell: bash
+        run: |
+          rustup_home="${RUSTUP_HOME:-$HOME/.rustup}"
+          channel="$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml | head -n 1)"
+          host="$(cd "${RUNNER_TEMP:-/tmp}" && rustc -vV 2>/dev/null | sed -n 's/^host: //p' || true)"
+          if [[ -z "$host" ]]; then
+            host="x86_64-unknown-linux-gnu"
+          fi
+          if [[ -n "$channel" ]]; then
+            echo "toolchain_dir=${rustup_home}/toolchains/${channel}-${host}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Restore pinned Rust toolchain cache
+        id: rust_toolchain_cache
+        if: steps.rust_toolchain.outputs.toolchain_dir != ''
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ steps.rust_toolchain.outputs.toolchain_dir }}
+          key: codeql-rust-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+      - name: Install pinned Rust toolchain
+        shell: bash
+        run: |
+          if [[ "${{ steps.rust_toolchain_cache.outputs.cache-hit }}" != "true" ]] || ! rustc --version >/dev/null 2>&1; then
+            rustup toolchain install
+          fi
+          rustc --version
+          cargo --version
+      - name: Save pinned Rust toolchain cache
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          steps.rust_toolchain.outputs.toolchain_dir != '' &&
+          steps.rust_toolchain_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        continue-on-error: true
+        with:
+          path: ${{ steps.rust_toolchain.outputs.toolchain_dir }}
+          key: ${{ steps.rust_toolchain_cache.outputs.cache-primary-key }}
+      - name: Cache Cargo registry and git dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: codeql-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          workspaces: |
+            .
+            sidecars/sentry-telemetry
+          cache-targets: false
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Restore CodeQL Rust extraction target cache
+        id: codeql_rust_target_cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/codeql-rust-target
+          key: codeql-rust-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'sidecars/sentry-telemetry/Cargo.lock') }}
+          restore-keys: |
+            codeql-rust-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+            codeql-rust-target-${{ runner.os }}-${{ runner.arch }}-
+      - name: Prepare CodeQL Rust extraction target directory
+        shell: bash
+        run: |
+          mkdir -p "$CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET_DIR"
+          echo "CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET_DIR=$CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET_DIR"
+      - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          languages: rust
+          build-mode: none
+      - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          category: "/language:rust"
+      - name: Save CodeQL Rust extraction target cache
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          steps.codeql_rust_target_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/codeql-rust-target
+          key: ${{ steps.codeql_rust_target_cache.outputs.cache-primary-key }}
+
+  codeql:
+    name: CodeQL
+    needs: [codeql_scope, analyze_actions, analyze_rust]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Require active CodeQL checks to pass
+        shell: bash
+        env:
+          CODEQL_SCOPE_RESULT: ${{ needs.codeql_scope.result }}
+          CODEQL_SCOPE_SKIP: ${{ needs.codeql_scope.outputs.skip }}
+          CODEQL_SCOPE_ACTIONS: ${{ needs.codeql_scope.outputs.actions }}
+          CODEQL_SCOPE_RUST: ${{ needs.codeql_scope.outputs.rust }}
+          ANALYZE_ACTIONS_RESULT: ${{ needs.analyze_actions.result }}
+          ANALYZE_RUST_RESULT: ${{ needs.analyze_rust.result }}
+        run: |
+          echo "codeql_scope result: $CODEQL_SCOPE_RESULT (skip=$CODEQL_SCOPE_SKIP, actions=$CODEQL_SCOPE_ACTIONS, rust=$CODEQL_SCOPE_RUST)"
+          echo "analyze_actions result: $ANALYZE_ACTIONS_RESULT"
+          echo "analyze_rust result: $ANALYZE_RUST_RESULT"
+          if [[ "$CODEQL_SCOPE_RESULT" != "success" ]]; then
+            echo "CodeQL scope classification failed, was cancelled, or did not complete."
+            exit 1
+          fi
+          if [[ "$CODEQL_SCOPE_SKIP" == "true" ]]; then
+            if [[ ( "$ANALYZE_ACTIONS_RESULT" == "skipped" || "$ANALYZE_ACTIONS_RESULT" == "success" ) &&
+                  ( "$ANALYZE_RUST_RESULT" == "skipped" || "$ANALYZE_RUST_RESULT" == "success" ) ]]; then
+              echo "CodeQL checks were skipped because this pull request is a draft."
+              exit 0
+            fi
+            echo "CodeQL jobs had an unexpected state for a skipped draft pull request."
+            exit 1
+          fi
+          failed=0
+          if [[ "$CODEQL_SCOPE_ACTIONS" == "false" ]]; then
+            if [[ "$ANALYZE_ACTIONS_RESULT" != "skipped" && "$ANALYZE_ACTIONS_RESULT" != "success" ]]; then
+              echo "analyze_actions had unexpected result=$ANALYZE_ACTIONS_RESULT when actions=false."
+              failed=1
+            fi
+          elif [[ "$ANALYZE_ACTIONS_RESULT" != "success" ]]; then
+            echo "analyze_actions failed, was cancelled, or did not complete (result=$ANALYZE_ACTIONS_RESULT)."
+            failed=1
+          fi
+          if [[ "$CODEQL_SCOPE_RUST" == "false" ]]; then
+            if [[ "$ANALYZE_RUST_RESULT" != "skipped" && "$ANALYZE_RUST_RESULT" != "success" ]]; then
+              echo "analyze_rust had unexpected result=$ANALYZE_RUST_RESULT when rust=false."
+              failed=1
+            fi
+          elif [[ "$ANALYZE_RUST_RESULT" != "success" ]]; then
+            echo "analyze_rust failed, was cancelled, or did not complete (result=$ANALYZE_RUST_RESULT)."
+            failed=1
+          fi
+          exit "$failed"

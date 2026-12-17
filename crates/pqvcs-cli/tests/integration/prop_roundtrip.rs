@@ -709,29 +709,29 @@ impl Coverage {
 
     fn assert_shard_thresholds(&self, shard: usize) {
         assert!(
-            self.large.get() >= 5,
+            self.large.get() >= 2,
             "shard {shard}: too few cases with a manifest file ({})",
             self.large.get()
         );
         assert!(
-            self.empty_file.get() >= 3,
+            self.empty_file.get() >= 1,
             "shard {shard}: too few cases with an empty file ({})",
             self.empty_file.get()
         );
         assert!(
-            self.nested.get() >= 5,
+            self.nested.get() >= 2,
             "shard {shard}: too few cases with nested directories ({})",
             self.nested.get()
         );
         #[cfg(unix)]
         {
             assert!(
-                self.executable.get() >= 3,
+                self.executable.get() >= 1,
                 "shard {shard}: too few cases with an executable file ({})",
                 self.executable.get()
             );
             assert!(
-                self.symlink.get() >= 3,
+                self.symlink.get() >= 1,
                 "shard {shard}: too few cases with a symlink ({})",
                 self.symlink.get()
             );
@@ -741,15 +741,31 @@ impl Coverage {
 
 /// The full case count; the coverage checks below assume it.
 const ROUNDTRIP_CASES: u32 = 100;
-const ROUNDTRIP_SHARD_SEEDS: [u64; 4] = [
+const ROUNDTRIP_SHARD_SEEDS: [u64; 8] = [
     0x61c8_8647_e5b3_a209,
     0x9f4d_20a8_7c15_e36b,
     0x37a2_c951_0e84_d6bf,
     0xc4e9_1730_8b26_5fa4,
+    0x5a73_d21e_49c0_8b37,
+    0xe128_64b9_f305_a7cd,
+    0x0d94_f862_51be_3c71,
+    0x83b6_4a0d_c7e2_9158,
 ];
 
+fn shard_case_count(shard: usize) -> u32 {
+    u32::try_from(
+        crate::common::shard_indices(
+            crate::common::cases(ROUNDTRIP_CASES),
+            shard,
+            ROUNDTRIP_SHARD_SEEDS.len(),
+        )
+        .len(),
+    )
+    .expect("shard case count fits in u32")
+}
+
 fn roundtrip_config(shard: usize) -> ProptestConfig {
-    let mut config = ProptestConfig::with_cases(crate::common::cases(ROUNDTRIP_CASES).div_ceil(4));
+    let mut config = ProptestConfig::with_cases(shard_case_count(shard));
     config.rng_seed = RngSeed::Fixed(ROUNDTRIP_SHARD_SEEDS[shard]);
     config.source_file = Some(file!());
     config
@@ -923,6 +939,9 @@ fn generated_paths_reject_windows_device_names() {
 }
 
 fn snapshot_and_checkout_round_trip_shard(shard: usize) {
+    if shard_case_count(shard) == 0 {
+        return;
+    }
     let device = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
     let coverage = Coverage::default();
     let mut runner = prop::test_runner::TestRunner::new(roundtrip_config(shard));
@@ -961,4 +980,24 @@ fn snapshot_and_checkout_round_trip_shard_2() {
 #[test]
 fn snapshot_and_checkout_round_trip_shard_3() {
     snapshot_and_checkout_round_trip_shard(3);
+}
+
+#[test]
+fn snapshot_and_checkout_round_trip_shard_4() {
+    snapshot_and_checkout_round_trip_shard(4);
+}
+
+#[test]
+fn snapshot_and_checkout_round_trip_shard_5() {
+    snapshot_and_checkout_round_trip_shard(5);
+}
+
+#[test]
+fn snapshot_and_checkout_round_trip_shard_6() {
+    snapshot_and_checkout_round_trip_shard(6);
+}
+
+#[test]
+fn snapshot_and_checkout_round_trip_shard_7() {
+    snapshot_and_checkout_round_trip_shard(7);
 }
