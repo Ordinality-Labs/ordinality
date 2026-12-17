@@ -2,11 +2,11 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
-use pqvcs_server_core::conformance_index::{
+use pqvcs_server_qualification::conformance_index::{
     m4_conformance_manifest, FD15_GENERATOR_IDENTITY, FD15_GENERATOR_SHA256,
     FD15_GENERATOR_VERSION, FD15_INPUTS_SHA256, REGISTRY_SCHEMA_VERSION,
 };
-use pqvcs_server_core::contract_vector_checkpoint::{
+use pqvcs_server_qualification::contract_vector_checkpoint::{
     CANONICAL_VECTOR_ERRORS, CHECKPOINT_SCHEMA_VERSION, CONFORMANCE_EVIDENCE_SCHEMA_VERSION,
     CORPUS_EVIDENCE_SCHEMA_VERSION, ERROR_MATRIX_SCHEMA_VERSION, POSITION_RULE_ID,
     REPRO_EVIDENCE_SCHEMA_VERSION, REQUIRED_CRYPTO_PROVIDER, REQUIRED_CRYPTO_PROVIDER_VERSION,
@@ -15,7 +15,7 @@ use pqvcs_server_core::contract_vector_checkpoint::{
     SELECTED_BALLOT, SELECTED_HEADER, SELECTED_HEADER_HEX, SPLIT_REVIEW_SCHEMA_VERSION,
     SUPPLY_CHAIN_EVIDENCE_SCHEMA_VERSION,
 };
-use pqvcs_server_core::decoder_corpus::m4_decoder_corpus;
+use pqvcs_server_qualification::decoder_corpus::m4_decoder_corpus;
 use serde_json::{json, Value};
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";

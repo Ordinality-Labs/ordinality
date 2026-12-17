@@ -1,0 +1,935 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ordinality.local/artifacts/independent-acceptance/independent-acceptance-packet.schema.json",
+  "title": "M4 independent acceptance packet v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "freeze",
+    "evidence_manifest_sha256",
+    "guide",
+    "dossier",
+    "corpus",
+    "prerequisites",
+    "platforms",
+    "design_change",
+    "release_abstention"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "m4-independent-acceptance/v1"
+    },
+    "freeze": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "commit",
+        "tree"
+      ],
+      "properties": {
+        "commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "tree": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        }
+      }
+    },
+    "evidence_manifest_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "guide": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "freeze",
+        "artifact_sha256",
+        "publisher",
+        "audience",
+        "distribution",
+        "sections",
+        "immutable_artifact_verified",
+        "exact_scope_verified",
+        "no_public_release_action_verified"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "m4-independent-acceptance-guide/v1"
+        },
+        "freeze": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "commit",
+            "tree"
+          ],
+          "properties": {
+            "commit": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            },
+            "tree": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            }
+          }
+        },
+        "artifact_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "publisher": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "identity",
+            "key_id_sha256",
+            "human_verified",
+            "independence_verified"
+          ],
+          "properties": {
+            "identity": {
+              "type": "string",
+              "minLength": 1
+            },
+            "key_id_sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "human_verified": {
+              "type": "boolean"
+            },
+            "independence_verified": {
+              "type": "boolean"
+            }
+          }
+        },
+        "audience": {
+          "const": "private-acceptance-reviewers"
+        },
+        "distribution": {
+          "const": "private"
+        },
+        "sections": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "maxItems": 128
+        },
+        "immutable_artifact_verified": {
+          "type": "boolean"
+        },
+        "exact_scope_verified": {
+          "type": "boolean"
+        },
+        "no_public_release_action_verified": {
+          "type": "boolean"
+        }
+      }
+    },
+    "dossier": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "freeze",
+        "artifact_sha256",
+        "publisher",
+        "audience",
+        "distribution",
+        "immutable_artifact_verified",
+        "exact_scope_verified",
+        "requirements"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "m4-independent-acceptance-dossier/v1"
+        },
+        "freeze": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "commit",
+            "tree"
+          ],
+          "properties": {
+            "commit": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            },
+            "tree": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            }
+          }
+        },
+        "artifact_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "requirements": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "requirement",
+              "positive_cases",
+              "intended_mutant_cases",
+              "exact_error_positions",
+              "unchanged_state_checks",
+              "artifact_sha256"
+            ],
+            "properties": {
+              "requirement": {
+                "enum": [
+                  "14.5",
+                  "16.1",
+                  "16.2",
+                  "16.3",
+                  "16.4",
+                  "16.5"
+                ]
+              },
+              "positive_cases": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "intended_mutant_cases": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "exact_error_positions": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "unchanged_state_checks": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "artifact_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
+          },
+          "maxItems": 32
+        },
+        "publisher": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "identity",
+            "key_id_sha256",
+            "human_verified",
+            "independence_verified"
+          ],
+          "properties": {
+            "identity": {
+              "type": "string",
+              "minLength": 1
+            },
+            "key_id_sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "human_verified": {
+              "type": "boolean"
+            },
+            "independence_verified": {
+              "type": "boolean"
+            }
+          }
+        },
+        "audience": {
+          "const": "private-acceptance-reviewers"
+        },
+        "distribution": {
+          "const": "private"
+        },
+        "immutable_artifact_verified": {
+          "type": "boolean"
+        },
+        "exact_scope_verified": {
+          "type": "boolean"
+        }
+      }
+    },
+    "corpus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "freeze",
+        "artifact_sha256",
+        "conformance_manifest_sha256",
+        "registry_validation_sha256",
+        "corpus_sha256",
+        "mutation_manifest_sha256",
+        "exact_command_sha256",
+        "key_references_sha256",
+        "polarity_check_sha256",
+        "df09_report_sha256",
+        "generator_script",
+        "selected_header",
+        "producer",
+        "positive_cases",
+        "negative_cases",
+        "mutation_manifest_rows",
+        "registry_rows",
+        "supported_tags",
+        "vector_families",
+        "header_rows",
+        "registry_manifest_validated",
+        "mutation_manifest_complete",
+        "byte_lengths_complete",
+        "error_positions_complete",
+        "independent_polarity_check",
+        "df09_verified"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "m4-independent-corpus-acceptance/v1"
+        },
+        "freeze": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "commit",
+            "tree"
+          ],
+          "properties": {
+            "commit": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            },
+            "tree": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            }
+          }
+        },
+        "artifact_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "conformance_manifest_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "registry_validation_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "corpus_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "mutation_manifest_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "polarity_check_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "df09_report_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "producer": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "identity",
+            "version",
+            "implementation_sha256",
+            "input_manifest_sha256",
+            "independence_verified",
+            "no_production_parser_reuse_verified",
+            "no_production_encoder_reuse_verified"
+          ],
+          "properties": {
+            "identity": {
+              "type": "string",
+              "minLength": 1
+            },
+            "version": {
+              "type": "string",
+              "minLength": 1
+            },
+            "implementation_sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "input_manifest_sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "independence_verified": {
+              "type": "boolean"
+            },
+            "no_production_parser_reuse_verified": {
+              "type": "boolean"
+            },
+            "no_production_encoder_reuse_verified": {
+              "type": "boolean"
+            }
+          }
+        },
+        "positive_cases": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "negative_cases": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "mutation_manifest_rows": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "registry_rows": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "supported_tags": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "vector_families": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "family",
+              "positive_cases",
+              "negative_cases",
+              "single_field_mutations",
+              "valid_prefix_truncations",
+              "artifact_sha256"
+            ],
+            "properties": {
+              "family": {
+                "type": "string",
+                "minLength": 1
+              },
+              "positive_cases": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "negative_cases": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "single_field_mutations": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "valid_prefix_truncations": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "artifact_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
+          },
+          "maxItems": 64
+        },
+        "header_rows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "role",
+              "positive_cases",
+              "negative_cases",
+              "cross_role_refusals",
+              "crc_cases",
+              "artifact_sha256"
+            ],
+            "properties": {
+              "role": {
+                "enum": [
+                  "native-a",
+                  "native-b"
+                ]
+              },
+              "positive_cases": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "negative_cases": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "cross_role_refusals": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "crc_cases": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "artifact_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
+          },
+          "maxItems": 8
+        },
+        "df09_verified": {
+          "type": "boolean"
+        },
+        "exact_command_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "key_references_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "generator_script": {
+          "const": "docs/research/pre-m4/fd15-vectors/encode_vectors.py"
+        },
+        "selected_header": {
+          "const": "native-a"
+        },
+        "registry_manifest_validated": {
+          "type": "boolean"
+        },
+        "mutation_manifest_complete": {
+          "type": "boolean"
+        },
+        "byte_lengths_complete": {
+          "type": "boolean"
+        },
+        "error_positions_complete": {
+          "type": "boolean"
+        },
+        "independent_polarity_check": {
+          "type": "boolean"
+        }
+      }
+    },
+    "prerequisites": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "task",
+          "freeze",
+          "artifact_sha256",
+          "permit_or_report_sha256",
+          "positive_cases",
+          "intended_mutant_cases",
+          "exact_error_positions",
+          "unchanged_state_verified"
+        ],
+        "properties": {
+          "task": {
+            "enum": [
+              "6.11",
+              "7.1",
+              "7.2",
+              "7.3",
+              "7.4"
+            ]
+          },
+          "artifact_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "permit_or_report_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "positive_cases": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "intended_mutant_cases": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "exact_error_positions": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unchanged_state_verified": {
+            "type": "boolean"
+          },
+          "freeze": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "commit",
+              "tree"
+            ],
+            "properties": {
+              "commit": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{40}$"
+              },
+              "tree": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{40}$"
+              }
+            }
+          }
+        }
+      },
+      "maxItems": 16
+    },
+    "platforms": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema_version",
+          "freeze",
+          "platform",
+          "artifact_sha256",
+          "guide_sha256",
+          "dossier_sha256",
+          "corpus_sha256",
+          "runner",
+          "positive_cases",
+          "intended_mutant_cases",
+          "exact_error_positions",
+          "unchanged_state_checks",
+          "list_execute_compare_exact",
+          "production_adapter_absent_verified"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "m4-independent-acceptance-run/v1"
+          },
+          "freeze": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "commit",
+              "tree"
+            ],
+            "properties": {
+              "commit": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{40}$"
+              },
+              "tree": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{40}$"
+              }
+            }
+          },
+          "platform": {
+            "enum": [
+              "linux",
+              "windows"
+            ]
+          },
+          "artifact_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "guide_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "dossier_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "corpus_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "runner": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "identity",
+              "key_id_sha256",
+              "human_verified",
+              "independence_verified"
+            ],
+            "properties": {
+              "identity": {
+                "type": "string",
+                "minLength": 1
+              },
+              "key_id_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "human_verified": {
+                "type": "boolean"
+              },
+              "independence_verified": {
+                "type": "boolean"
+              }
+            }
+          },
+          "positive_cases": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "intended_mutant_cases": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "exact_error_positions": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unchanged_state_checks": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "list_execute_compare_exact": {
+            "type": "boolean"
+          },
+          "production_adapter_absent_verified": {
+            "type": "boolean"
+          }
+        }
+      },
+      "maxItems": 8
+    },
+    "design_change": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "freeze",
+        "approved_requirements_sha256",
+        "approved_design_sha256",
+        "approved_tasks_sha256",
+        "current_requirements_sha256",
+        "current_design_sha256",
+        "current_tasks_sha256",
+        "impact_assessment_sha256",
+        "design_changed",
+        "impact_rows",
+        "unchanged_scope_verified",
+        "stale_evidence_invalidated"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "m4-design-change-reopen/v1"
+        },
+        "freeze": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "commit",
+            "tree"
+          ],
+          "properties": {
+            "commit": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            },
+            "tree": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            }
+          }
+        },
+        "approved_requirements_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "approved_design_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "approved_tasks_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "current_requirements_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "current_design_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "current_tasks_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "impact_assessment_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "design_changed": {
+          "type": "boolean"
+        },
+        "impact_rows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "artifact",
+              "affected",
+              "action",
+              "artifact_sha256",
+              "evidence_sha256",
+              "reviewer"
+            ],
+            "properties": {
+              "artifact": {
+                "enum": [
+                  "M-ID",
+                  "M-ORD",
+                  "M-LAND",
+                  "M-POL",
+                  "independent-review"
+                ]
+              },
+              "affected": {
+                "type": "boolean"
+              },
+              "action": {
+                "enum": [
+                  "not-affected",
+                  "reopened",
+                  "revalidated"
+                ]
+              },
+              "artifact_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "evidence_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "reviewer": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "identity",
+                  "key_id_sha256",
+                  "human_verified",
+                  "independence_verified"
+                ],
+                "properties": {
+                  "identity": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "key_id_sha256": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "human_verified": {
+                    "type": "boolean"
+                  },
+                  "independence_verified": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          },
+          "maxItems": 16
+        },
+        "unchanged_scope_verified": {
+          "type": "boolean"
+        },
+        "stale_evidence_invalidated": {
+          "type": "boolean"
+        }
+      }
+    },
+    "release_abstention": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "freeze",
+        "artifact_sha256",
+        "publication_rights",
+        "distribution",
+        "public_release_action",
+        "public_artifact_count",
+        "no_public_release_action_verified",
+        "release_gate_not_invoked_verified"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "m4-independent-release-abstention/v1"
+        },
+        "freeze": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "commit",
+            "tree"
+          ],
+          "properties": {
+            "commit": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            },
+            "tree": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            }
+          }
+        },
+        "artifact_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "publication_rights": {
+          "const": "none-implied"
+        },
+        "distribution": {
+          "const": "private"
+        },
+        "public_release_action": {
+          "const": "none"
+        },
+        "public_artifact_count": {
+          "const": 0
+        },
+        "no_public_release_action_verified": {
+          "type": "boolean"
+        },
+        "release_gate_not_invoked_verified": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "sha1": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}

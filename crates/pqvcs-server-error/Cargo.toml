@@ -1,0 +1,9 @@
+[package]
+name = "pqvcs-server-error"
+description = "M4 sans-I/O shared server error types"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]

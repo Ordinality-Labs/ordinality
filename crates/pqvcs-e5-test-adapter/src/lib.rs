@@ -13,13 +13,29 @@ use std::fmt;
 use std::io;
 use std::process::{Command, Output, Stdio};
 
-use pqvcs_server_core::e5_test_inventory::{
+use pqvcs_server_qualification::e5_test_inventory::{
     m4_e5_test_inventory, ExecutionError, ExecutionVerification, FeatureInventory, InventoryError,
     TestExecution, TestStatus, EXECUTION_SCHEMA_VERSION,
 };
 use serde_json::Value;
 
-const PACKAGE: &str = "pqvcs-server-core";
+const PACKAGES: &[&str] = &["pqvcs-server-core", "pqvcs-server-qualification"];
+
+fn is_expected_binary(binary: &str) -> bool {
+    PACKAGES.iter().any(|package| {
+        binary
+            .strip_prefix(package)
+            .is_some_and(|rest| rest.starts_with("::"))
+    })
+}
+
+fn package_filter() -> String {
+    PACKAGES
+        .iter()
+        .map(|package| format!("package({package})"))
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
 
 /// Execution scope and filter options for the E5 test adapter.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -244,7 +260,7 @@ pub fn parse_test_list(input: &str) -> Result<Vec<String>, AdapterError> {
 
     let mut tests = Vec::new();
     let mut total_testcases = 0u64;
-    let mut matched_suites = 0usize;
+    let mut matched_packages = BTreeSet::new();
     for (binary_id, suite) in suites {
         let package_name = suite
             .get("package-name")
@@ -259,8 +275,8 @@ pub fn parse_test_list(input: &str) -> Result<Vec<String>, AdapterError> {
                 evidence_error("test-list", format!("suite {binary_id} lacks testcases"))
             })?;
         total_testcases = total_testcases.saturating_add(testcases.len() as u64);
-        if package_name == PACKAGE {
-            matched_suites = matched_suites.saturating_add(1);
+        if let Some(&expected_package) = PACKAGES.iter().find(|&&pkg| pkg == package_name) {
+            matched_packages.insert(expected_package);
             tests.extend(testcases.keys().cloned());
         }
     }
@@ -270,11 +286,13 @@ pub fn parse_test_list(input: &str) -> Result<Vec<String>, AdapterError> {
             format!("test-count {expected_count} differs from {total_testcases} testcase entries"),
         ));
     }
-    if matched_suites == 0 {
-        return Err(evidence_error(
-            "test-list",
-            format!("no rust-suites entry for package {PACKAGE}"),
-        ));
+    for &package in PACKAGES {
+        if !matched_packages.contains(package) {
+            return Err(evidence_error(
+                "test-list",
+                format!("no rust-suites entry for package {package}"),
+            ));
+        }
     }
     Ok(tests)
 }
@@ -318,7 +336,7 @@ pub fn parse_execution_results(input: &str) -> Result<Vec<ParsedExecution>, Adap
                 format!("line {line_number}: name lacks nextest binary separator"),
             )
         })?;
-        if !binary.starts_with("pqvcs-server-core::") {
+        if !is_expected_binary(binary) {
             return Err(evidence_error(
                 "execution",
                 format!("line {line_number}: unexpected test binary {binary}"),
@@ -342,7 +360,9 @@ pub fn build_list_args(options: &ExecutionOptions, cargo_args: &[String]) -> Vec
     if options.workspace_build {
         list_args.push(OsString::from("--workspace"));
     } else {
-        list_args.extend(os_args(&["-p", PACKAGE]));
+        for package in PACKAGES {
+            list_args.extend(os_args(&["-p", package]));
+        }
     }
     list_args.extend(os_args(&[
         "--ignore-default-filter",
@@ -360,8 +380,9 @@ pub fn build_list_args(options: &ExecutionOptions, cargo_args: &[String]) -> Vec
 /// the module prefixes declared in `inventory.features()` within
 /// `pqvcs-server-core`.
 pub fn build_run_filter(options: &ExecutionOptions, inventory: &FeatureInventory) -> String {
+    let packages = package_filter();
     if !options.e5_only {
-        return format!("package({PACKAGE})");
+        return packages;
     }
     let mut seen = BTreeSet::new();
     let mut clauses = Vec::new();
@@ -371,9 +392,9 @@ pub fn build_run_filter(options: &ExecutionOptions, inventory: &FeatureInventory
         }
     }
     if clauses.is_empty() {
-        format!("package({PACKAGE})")
+        packages
     } else {
-        format!("package({PACKAGE}) & ({})", clauses.join(" | "))
+        format!("({packages}) & ({})", clauses.join(" | "))
     }
 }
 
@@ -395,7 +416,9 @@ pub fn build_run_args(
     if options.workspace_build {
         run_args.push(OsString::from("--workspace"));
     } else {
-        run_args.extend(os_args(&["-p", PACKAGE]));
+        for package in PACKAGES {
+            run_args.extend(os_args(&["-p", package]));
+        }
     }
     let filter = build_run_filter(options, inventory);
     run_args.extend(os_args(&["--ignore-default-filter", "-E"]));
@@ -604,6 +627,8 @@ mod tests {
                 "--locked",
                 "-p",
                 "pqvcs-server-core",
+                "-p",
+                "pqvcs-server-qualification",
                 "--ignore-default-filter",
                 "--message-format",
                 "json",
@@ -619,9 +644,11 @@ mod tests {
                 "--locked",
                 "-p",
                 "pqvcs-server-core",
+                "-p",
+                "pqvcs-server-qualification",
                 "--ignore-default-filter",
                 "-E",
-                "package(pqvcs-server-core)",
+                "package(pqvcs-server-core) | package(pqvcs-server-qualification)",
                 "--retries",
                 "0",
                 "--no-fail-fast",
@@ -658,9 +685,11 @@ mod tests {
                 "ci",
                 "-p",
                 "pqvcs-server-core",
+                "-p",
+                "pqvcs-server-qualification",
                 "--ignore-default-filter",
                 "-E",
-                "package(pqvcs-server-core)",
+                "package(pqvcs-server-core) | package(pqvcs-server-qualification)",
                 "--retries",
                 "0",
                 "--no-fail-fast",
@@ -710,7 +739,9 @@ mod tests {
         let run_args = as_str_vec(&build_run_args(&options, &inventory, &[]));
         assert!(run_args.contains(&"--workspace".to_owned()));
         assert!(!run_args.contains(&"-p".to_owned()));
-        assert!(run_args.contains(&"package(pqvcs-server-core)".to_owned()));
+        assert!(run_args.contains(
+            &"package(pqvcs-server-core) | package(pqvcs-server-qualification)".to_owned()
+        ));
     }
 
     #[test]
@@ -739,7 +770,7 @@ mod tests {
         assert_eq!(
             filter,
             format!(
-                "package(pqvcs-server-core) & ({})",
+                "(package(pqvcs-server-core) | package(pqvcs-server-qualification)) & ({})",
                 expected_clauses.join(" | ")
             )
         );
@@ -754,24 +785,26 @@ mod tests {
 
     #[test]
     fn test_list_parser_extracts_exact_server_core_testcase_names() {
-        let input = r#"{"test-count":2,"rust-suites":{"pqvcs-server-core":{"package-name":"pqvcs-server-core","testcases":{"agentrun::tests::kinds_roundtrip":{"ignored":false},"agentrun_boundary::tests::order_preimage_keeps_execution_order":{"ignored":false}}}}}"#;
+        let input = r#"{"test-count":3,"rust-suites":{"pqvcs-server-core":{"package-name":"pqvcs-server-core","testcases":{"agentrun::tests::kinds_roundtrip":{"ignored":false},"agentrun_boundary::tests::order_preimage_keeps_execution_order":{"ignored":false}}},"pqvcs-server-qualification":{"package-name":"pqvcs-server-qualification","testcases":{"decoder_corpus::tests::at13_inventory_compiles_every_m4_decoder_target":{"ignored":false}}}}}"#;
         assert_eq!(
             parse_test_list(input).unwrap(),
             vec![
                 "agentrun::tests::kinds_roundtrip",
-                "agentrun_boundary::tests::order_preimage_keeps_execution_order"
+                "agentrun_boundary::tests::order_preimage_keeps_execution_order",
+                "decoder_corpus::tests::at13_inventory_compiles_every_m4_decoder_target",
             ]
         );
     }
 
     #[test]
     fn test_list_parser_extracts_server_core_from_multi_package_workspace_listing() {
-        let input = r#"{"test-count":4,"rust-suites":{"pqvcs-kernel":{"package-name":"pqvcs-kernel","testcases":{"kernel::tests::alpha":{"ignored":false},"kernel::tests::beta":{"ignored":false}}},"pqvcs-server-core":{"package-name":"pqvcs-server-core","testcases":{"agentrun::tests::kinds_roundtrip":{"ignored":false},"agentrun_boundary::tests::order_preimage_keeps_execution_order":{"ignored":false}}}}}"#;
+        let input = r#"{"test-count":5,"rust-suites":{"pqvcs-kernel":{"package-name":"pqvcs-kernel","testcases":{"kernel::tests::alpha":{"ignored":false},"kernel::tests::beta":{"ignored":false}}},"pqvcs-server-core":{"package-name":"pqvcs-server-core","testcases":{"agentrun::tests::kinds_roundtrip":{"ignored":false},"agentrun_boundary::tests::order_preimage_keeps_execution_order":{"ignored":false}}},"pqvcs-server-qualification":{"package-name":"pqvcs-server-qualification","testcases":{"decoder_corpus::tests::at13_inventory_compiles_every_m4_decoder_target":{"ignored":false}}}}}"#;
         assert_eq!(
             parse_test_list(input).unwrap(),
             vec![
                 "agentrun::tests::kinds_roundtrip",
-                "agentrun_boundary::tests::order_preimage_keeps_execution_order"
+                "agentrun_boundary::tests::order_preimage_keeps_execution_order",
+                "decoder_corpus::tests::at13_inventory_compiles_every_m4_decoder_target",
             ]
         );
     }
@@ -780,18 +813,22 @@ mod tests {
     fn test_list_parser_rejects_missing_server_core_suite_and_count_mismatch() {
         let missing_package = r#"{"test-count":1,"rust-suites":{"x":{"package-name":"other","testcases":{"x::tests::y":{}}}}}"#;
         assert!(parse_test_list(missing_package).is_err());
+        let missing_qualification = r#"{"test-count":1,"rust-suites":{"x":{"package-name":"pqvcs-server-core","testcases":{"x::tests::y":{}}}}}"#;
+        assert!(parse_test_list(missing_qualification).is_err());
+        let missing_core = r#"{"test-count":1,"rust-suites":{"x":{"package-name":"pqvcs-server-qualification","testcases":{"x::tests::y":{}}}}}"#;
+        assert!(parse_test_list(missing_core).is_err());
         let empty_suites = r#"{"test-count":0,"rust-suites":{}}"#;
         assert!(parse_test_list(empty_suites).is_err());
-        let count_mismatch = r#"{"test-count":2,"rust-suites":{"x":{"package-name":"pqvcs-server-core","testcases":{"x::tests::y":{}}}}}"#;
+        let count_mismatch = r#"{"test-count":3,"rust-suites":{"x":{"package-name":"pqvcs-server-core","testcases":{"x::tests::y":{}}},"q":{"package-name":"pqvcs-server-qualification","testcases":{"q::tests::z":{}}}}}"#;
         assert!(parse_test_list(count_mismatch).is_err());
-        let workspace_count_mismatch = r#"{"test-count":1,"rust-suites":{"other":{"package-name":"other","testcases":{"o::tests::a":{}}},"pqvcs-server-core":{"package-name":"pqvcs-server-core","testcases":{"x::tests::y":{}}}}}"#;
+        let workspace_count_mismatch = r#"{"test-count":2,"rust-suites":{"other":{"package-name":"other","testcases":{"o::tests::a":{}}},"pqvcs-server-core":{"package-name":"pqvcs-server-core","testcases":{"x::tests::y":{}}},"pqvcs-server-qualification":{"package-name":"pqvcs-server-qualification","testcases":{"q::tests::z":{}}}}}"#;
         assert!(parse_test_list(workspace_count_mismatch).is_err());
     }
 
     #[test]
     fn execution_parser_maps_terminal_events_and_strips_binary_prefix() {
         let input = concat!(
-            r#"{"type":"suite","event":"started","test_count":4}"#,
+            r#"{"type":"suite","event":"started","test_count":5}"#,
             "\n",
             r#"{"type":"test","event":"started","name":"pqvcs-server-core::pqvcs_server_core$agentrun::tests::a"}"#,
             "\n",
@@ -802,6 +839,8 @@ mod tests {
             r#"{"type":"test","event":"ignored","name":"pqvcs-server-core::pqvcs_server_core$agentrun::tests::c"}"#,
             "\n",
             r#"{"type":"test","event":"timeout","name":"pqvcs-server-core::pqvcs_server_core$agentrun::tests::d"}"#,
+            "\n",
+            r#"{"type":"test","event":"ok","name":"pqvcs-server-qualification::pqvcs_server_qualification$decoder_corpus::tests::e"}"#,
             "\n"
         );
         let parsed = parse_execution_results(input).unwrap();
@@ -823,6 +862,10 @@ mod tests {
                 ParsedExecution {
                     selector: "agentrun::tests::d".to_owned(),
                     status: TestStatus::Failed
+                },
+                ParsedExecution {
+                    selector: "decoder_corpus::tests::e".to_owned(),
+                    status: TestStatus::Passed
                 },
             ]
         );

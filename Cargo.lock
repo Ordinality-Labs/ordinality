@@ -463,7 +463,7 @@ dependencies = [
 name = "pqvcs-e5-test-adapter"
 version = "0.1.0"
 dependencies = [
- "pqvcs-server-core",
+ "pqvcs-server-qualification",
  "serde_json",
 ]
 
@@ -471,7 +471,7 @@ dependencies = [
 name = "pqvcs-evidence-gate-adapter"
 version = "0.1.0"
 dependencies = [
- "pqvcs-server-core",
+ "pqvcs-server-qualification",
  "serde_json",
 ]
 
@@ -479,7 +479,7 @@ dependencies = [
 name = "pqvcs-feature-qualification-adapter"
 version = "0.1.0"
 dependencies = [
- "pqvcs-server-core",
+ "pqvcs-server-qualification",
  "serde_json",
 ]
 
@@ -517,7 +517,20 @@ version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "pqvcs-kernel",
+ "pqvcs-server-error",
+ "pqvcs-server-qualification",
  "zeroize",
+]
+
+[[package]]
+name = "pqvcs-server-error"
+version = "0.1.0"
+
+[[package]]
+name = "pqvcs-server-qualification"
+version = "0.1.0"
+dependencies = [
+ "pqvcs-server-error",
 ]
 
 [[package]]
