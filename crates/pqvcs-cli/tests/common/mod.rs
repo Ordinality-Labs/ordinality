@@ -8,6 +8,9 @@
 
 #![allow(dead_code)]
 
+pub mod fixture;
+pub mod git;
+
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -20,7 +23,7 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 pub struct TestDir(PathBuf);
 
 #[cfg(any(target_os = "linux", test))]
-fn disk_tmp_disabled(value: Option<&OsStr>) -> bool {
+pub fn disk_tmp_disabled(value: Option<&OsStr>) -> bool {
     value.is_some_and(|raw| {
         let text = raw.to_string_lossy();
         let trimmed = text.trim();
@@ -29,7 +32,7 @@ fn disk_tmp_disabled(value: Option<&OsStr>) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn disk_tmp_requested() -> bool {
+pub fn disk_tmp_requested() -> bool {
     disk_tmp_disabled(std::env::var_os("ORD_TEST_DISK_TMP").as_deref())
 }
 
@@ -429,87 +432,4 @@ where
             run(&case).map_err(|error| format!("{error}\ncase: {case:#?}"))
         },
     )
-}
-
-#[cfg(test)]
-mod test_dir_tests {
-    use super::*;
-
-    #[test]
-    fn disk_tmp_override_parses_truthy_and_falsy_values() {
-        assert!(!disk_tmp_disabled(None));
-        assert!(!disk_tmp_disabled(Some(OsStr::new(""))));
-        assert!(!disk_tmp_disabled(Some(OsStr::new("0"))));
-        assert!(!disk_tmp_disabled(Some(OsStr::new(" 0 "))));
-        assert!(disk_tmp_disabled(Some(OsStr::new("1"))));
-        assert!(disk_tmp_disabled(Some(OsStr::new("true"))));
-    }
-
-    #[test]
-    fn test_dir_new_on_disk_uses_temp_dir_and_cleans_up_on_drop() {
-        let dir = TestDir::new_on_disk("disk-check");
-        let path = dir.path().to_path_buf();
-        assert!(path.starts_with(std::env::temp_dir()));
-        assert!(path.is_dir());
-        std::fs::write(path.join("probe"), b"ok").unwrap();
-        drop(dir);
-        assert!(!path.exists());
-    }
-
-    #[test]
-    fn executable_fixture_dirs_use_temp_dir_and_clean_up_on_drop() {
-        let dir = TestDir::new_executable("executable-check");
-        let path = dir.path().to_path_buf();
-        assert!(path.starts_with(std::env::temp_dir()));
-        assert!(path.is_dir());
-        std::fs::write(path.join("probe"), b"ok").unwrap();
-        drop(dir);
-        assert!(!path.exists());
-
-        let sor = Sor::new_executable("sor-executable-check");
-        let sor_path = sor.dir().to_path_buf();
-        assert!(sor_path.starts_with(std::env::temp_dir()));
-        drop(sor);
-        assert!(!sor_path.exists());
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn test_dir_new_uses_dev_shm_when_available_and_cleans_up_on_drop() {
-        let dir = TestDir::new("shm-check");
-        let path = dir.path().to_path_buf();
-        assert!(path.is_dir());
-        if disk_tmp_requested() {
-            assert!(path.starts_with(std::env::temp_dir()));
-        } else if Path::new("/dev/shm").is_dir() {
-            assert!(
-                path.starts_with(Path::new("/dev/shm")) || path.starts_with(std::env::temp_dir())
-            );
-        }
-        std::fs::write(path.join("probe"), b"ok").unwrap();
-        drop(dir);
-        assert!(!path.exists());
-    }
-
-    #[test]
-    fn shard_indices_partitions_range_without_drops_or_duplicates() {
-        for total in [0u32, 1, 3, 4, 10, 100] {
-            let mut combined = Vec::new();
-            for shard in 0..4 {
-                let indices = shard_indices(total, shard, 4);
-                combined.extend(indices);
-            }
-            combined.sort_unstable();
-            let expected: Vec<u64> = (0..u64::from(total)).collect();
-            assert_eq!(combined, expected, "total={total}");
-        }
-        for shard in 0..4 {
-            assert_eq!(shard_indices(100, shard, 4).len(), 25);
-            assert_eq!(shard_indices(4, shard, 4).len(), 1);
-        }
-        assert_eq!(shard_indices(1, 0, 4), vec![0]);
-        assert!(shard_indices(1, 1, 4).is_empty());
-        assert!(shard_indices(1, 2, 4).is_empty());
-        assert!(shard_indices(1, 3, 4).is_empty());
-    }
 }

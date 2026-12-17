@@ -3,33 +3,15 @@
 use std::env;
 use std::fs;
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::Command;
 
 use pqvcs_cli::ops::OpIndex;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::record::{op_type, LocalOperationRecord};
 
 use crate::common::{Sor, TestDir};
-use crate::git_common::{git, isolate_git};
 
-pub(super) fn sor_command(sor: &Sor, args: &[&str]) -> Command {
-    let mut command = sor.command(args);
-    isolate_git(&mut command, sor);
-    command.env_remove("ORD_GIT");
-    command
-}
-
-pub(super) fn ok(mut command: Command) -> Output {
-    let out = command.output().unwrap();
-    assert!(out.status.success(), "{command:?}: {out:?}");
-    out
-}
-
-pub(super) fn git_ok(sor: &Sor, args: &[&str]) -> Vec<u8> {
-    let out = git(sor, args);
-    assert!(out.status.success(), "git {args:?}: {out:?}");
-    out.stdout
-}
+pub(super) use crate::common::git::{git_ok, ok, sor_command};
 
 pub(super) fn git_sync_ids(index: &OpIndex) -> Vec<ObjectId> {
     index

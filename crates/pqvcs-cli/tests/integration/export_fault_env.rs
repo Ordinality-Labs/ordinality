@@ -6,9 +6,8 @@ use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::cli_git_colocate::{git_ok, ok, sor_command};
+use crate::common::git::{git, git_ok, init_git, ok, sor_command};
 use crate::common::Sor;
-use crate::git_common::{git, init_git};
 
 const FAULT_EXIT: i32 = 86;
 const MARKER: &str = ".sor/git/export-pending";

@@ -13,6 +13,7 @@ default-run = "ord"
 # name-neutral, so a rename touches only this line.
 name = "ord"
 path = "src/main.rs"
+test = false
 
 # Test-only Git shim for the drift property. `required-features` keeps it out
 # of normal builds and installs; the self dev-dependency below enables that
@@ -23,6 +24,19 @@ path = "tests/bin/race_git.rs"
 test = false
 bench = false
 required-features = ["test-utils"]
+
+[[test]]
+name = "cli_integration"
+path = "tests/integration/cli_integration.rs"
+
+[[test]]
+name = "backend_integration"
+path = "tests/integration/backend_integration.rs"
+
+[[test]]
+name = "fault_integration"
+path = "tests/integration/fault_integration.rs"
+required-features = ["fault-injection"]
 
 [features]
 # Default_Build: composite keys and signatures use the RFC 10073 algorithm ID.
