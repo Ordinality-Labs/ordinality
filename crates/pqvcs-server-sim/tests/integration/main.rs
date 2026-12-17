@@ -63,6 +63,7 @@ mod atc08_concealment_acl;
 mod atc08_json_cli_parity;
 mod atc10_git_closure_privacy;
 mod atc12_at09_history_checker;
+mod atc12_at09_real_crash_matrix;
 mod atc12_at09_real_os_fault_runner;
 mod atc12_at09_real_process_recorder;
 mod atc12_at09_windows_history_matrix;

@@ -159,6 +159,7 @@ pub mod publication_pair;
 pub mod publication_roles;
 pub mod quarantine_triggers;
 pub mod quota;
+pub mod real_crash_matrix;
 pub mod real_os_fault_runner;
 pub mod real_process_recorder;
 pub mod rec_codec;
