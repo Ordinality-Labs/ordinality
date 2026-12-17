@@ -1500,13 +1500,52 @@ pub fn verify_evidence_dir(evidence_dir: &Path) -> Result<QualificationVerificat
         let first = ordered_shards.next().expect("at least one shard");
         let selector = first.selector;
         let listing = first.listing;
-        let mut merged_outcomes = first.events.outcomes;
-        let mut merged_started = first.events.started_test_ids;
-        let mut first_failure: Option<(String, String)> = if first.exit_success {
-            None
-        } else {
-            Some((first.exit_status, first.diagnostic))
+        let ignored_listed_ids: BTreeSet<&str> = listing
+            .iter()
+            .filter(|listed| listed.ignored)
+            .map(|listed| listed.test_id.as_str())
+            .collect();
+        let mut merged_outcomes = Vec::new();
+        let mut merged_started = BTreeSet::new();
+        let mut seen_ignored_skips: BTreeSet<String> = BTreeSet::new();
+        let mut first_failure: Option<(String, String)> = None;
+
+        let mut ingest_shard = |shard_events: ExecutionEvents,
+                                exit_success: bool,
+                                exit_status: String,
+                                diagnostic: String| {
+            // Under `--partition count:<k>/<n> --run-ignored default`, nextest
+            // emits `ignored` (Skipped) events for compile-time `#[ignore]`
+            // tests on every shard rather than partitioning them. Collapse at
+            // most one `Skipped` per shard for listed compile-time ignored
+            // tests across shards, while never deduplicating executable
+            // (`Passed`/`Failed`) outcomes, non-ignored `Skipped` outcomes, or
+            // duplicate `Skipped` outcomes within the same shard.
+            let mut shard_ignored_skips: BTreeSet<String> = BTreeSet::new();
+            for outcome in shard_events.outcomes {
+                if outcome.status == OutcomeStatus::Skipped
+                    && ignored_listed_ids.contains(outcome.test_id.as_str())
+                {
+                    let first_in_shard = shard_ignored_skips.insert(outcome.test_id.clone());
+                    if !first_in_shard || seen_ignored_skips.insert(outcome.test_id.clone()) {
+                        merged_outcomes.push(outcome);
+                    }
+                } else {
+                    merged_outcomes.push(outcome);
+                }
+            }
+            merged_started.extend(shard_events.started_test_ids);
+            if !exit_success && first_failure.is_none() {
+                first_failure = Some((exit_status, diagnostic));
+            }
         };
+
+        ingest_shard(
+            first.events,
+            first.exit_success,
+            first.exit_status,
+            first.diagnostic,
+        );
 
         for shard in ordered_shards {
             if shard.selector != selector {
@@ -1526,11 +1565,12 @@ pub fn verify_evidence_dir(evidence_dir: &Path) -> Result<QualificationVerificat
                     format!("{} listed_tests mismatch across shards", kind.id()),
                 ));
             }
-            merged_outcomes.extend(shard.events.outcomes);
-            merged_started.extend(shard.events.started_test_ids);
-            if !shard.exit_success && first_failure.is_none() {
-                first_failure = Some((shard.exit_status, shard.diagnostic));
-            }
+            ingest_shard(
+                shard.events,
+                shard.exit_success,
+                shard.exit_status,
+                shard.diagnostic,
+            );
         }
 
         let outcomes = complete_ignored_outcomes(
@@ -2461,6 +2501,74 @@ mod tests {
         fs::write(&shard1_path, serde_json::to_vec_pretty(&shard1).unwrap()).unwrap();
         let err = verify_evidence_dir(&dir).unwrap_err();
         assert!(matches!(err, AdapterError::CommandFailed { .. }));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sharded_compile_time_ignored_skips_collapse_across_shards_while_preserving_faults() {
+        let ignored_id = "pqvcs-server-core::pqvcs_server_core$sharded::ignored_t5";
+
+        // 1. All 4 shards emit `skipped` for a compile-time `#[ignore]` test
+        // (matching real `cargo nextest run --partition count:<k>/4 --run-ignored default`).
+        let dir = temp_evidence_dir("ignored-all-shards");
+        emit_full_sharded_evidence(&dir);
+        for shard_index in 1..=4u32 {
+            let shard_path = dir.join(format!("default-workspace-shard-{shard_index}-of-4.json"));
+            let mut shard: Value =
+                serde_json::from_str(&fs::read_to_string(&shard_path).unwrap()).unwrap();
+            shard["outcomes"].as_array_mut().unwrap().push(json!({
+                "test_id": ignored_id,
+                "status": "skipped",
+            }));
+            shard["started_test_ids"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(ignored_id));
+            fs::write(&shard_path, serde_json::to_vec_pretty(&shard).unwrap()).unwrap();
+        }
+        let verified = verify_evidence_dir(&dir).unwrap();
+        assert_eq!(verified.runs, 4);
+        assert_eq!(verified.ignored_tests, 1);
+        assert_eq!(verified.executable_tests, 17);
+
+        // 2. If a shard reports `passed` for the compile-time ignored test while
+        // other shards report `skipped`, promotion must still be refused.
+        let shard2_path = dir.join("default-workspace-shard-2-of-4.json");
+        let mut shard2: Value =
+            serde_json::from_str(&fs::read_to_string(&shard2_path).unwrap()).unwrap();
+        shard2["outcomes"].as_array_mut().unwrap().push(json!({
+            "test_id": ignored_id,
+            "status": "passed",
+        }));
+        fs::write(&shard2_path, serde_json::to_vec_pretty(&shard2).unwrap()).unwrap();
+        let err = verify_evidence_dir(&dir).unwrap_err();
+        assert!(
+            matches!(err, AdapterError::Qualification(_))
+                && err.to_string().contains("duplicate_outcomes=1"),
+            "unexpected error: {err}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+
+        // 3. Duplicate `skipped` for the compile-time ignored test within a single
+        // shard must still be refused.
+        let dir = temp_evidence_dir("ignored-dup-in-shard");
+        emit_full_sharded_evidence(&dir);
+        let shard1_path = dir.join("default-workspace-shard-1-of-4.json");
+        let mut shard1: Value =
+            serde_json::from_str(&fs::read_to_string(&shard1_path).unwrap()).unwrap();
+        for _ in 0..2 {
+            shard1["outcomes"].as_array_mut().unwrap().push(json!({
+                "test_id": ignored_id,
+                "status": "skipped",
+            }));
+        }
+        fs::write(&shard1_path, serde_json::to_vec_pretty(&shard1).unwrap()).unwrap();
+        let err = verify_evidence_dir(&dir).unwrap_err();
+        assert!(
+            matches!(err, AdapterError::Qualification(_))
+                && err.to_string().contains("duplicate_outcomes=1"),
+            "unexpected error: {err}"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }
