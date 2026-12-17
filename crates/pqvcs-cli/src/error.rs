@@ -150,6 +150,14 @@ pub enum CliError {
         /// The underlying error.
         source: std::io::Error,
     },
+    /// A proof verifier verdict that carries its stable JSON projection.
+    #[error("proof verification failed")]
+    ProofVerify {
+        /// Stable verifier output to print.
+        output: String,
+        /// Verifier contract exit status.
+        exit_code: u8,
+    },
 }
 
 impl CliError {
@@ -187,6 +195,7 @@ impl CliError {
             Self::GitInProgress(_) => "git_in_progress",
             Self::NotColocatable(_) => "not_colocatable",
             Self::Io { .. } => "io_error",
+            Self::ProofVerify { .. } => "proof_verification_failed",
         }
     }
 }
