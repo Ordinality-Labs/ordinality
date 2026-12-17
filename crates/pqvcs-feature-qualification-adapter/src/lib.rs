@@ -21,6 +21,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Output, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use pqvcs_server_qualification::feature_qualification::{
     compile_qualification, feature_qualification_plan, m4_feature_qualification, FeatureSelection,
@@ -95,6 +96,11 @@ pub enum CliCommand {
         lane: RunKind,
         /// Optional prebuilt nextest `.tar.zst` archive.
         archive_file: Option<PathBuf>,
+        /// Optional destination directory for extracting `archive_file` so
+        /// subsequent invocations can reuse it via `--extracted-archive-dir`.
+        extract_to: Option<PathBuf>,
+        /// Optional directory containing an already-extracted nextest archive.
+        extracted_archive_dir: Option<PathBuf>,
         /// Optional count-based partition for `DefaultWorkspace`.
         partition: Option<PartitionSpec>,
         /// Destination directory for the serialized evidence JSON file.
@@ -568,6 +574,8 @@ fn take_flag_value<'a>(
 pub fn parse_cli_args(args: &[String]) -> Result<CliCommand, AdapterError> {
     let mut lane: Option<RunKind> = None;
     let mut archive_file: Option<PathBuf> = None;
+    let mut extract_to: Option<PathBuf> = None;
+    let mut extracted_archive_dir: Option<PathBuf> = None;
     let mut partition: Option<PartitionSpec> = None;
     let mut write_evidence: Option<PathBuf> = None;
     let mut verify_evidence: Option<PathBuf> = None;
@@ -604,6 +612,48 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliCommand, AdapterError> {
             if archive_file.replace(PathBuf::from(value)).is_some() {
                 return Err(AdapterError::InvalidArgs(
                     "--archive-file cannot be specified more than once".to_owned(),
+                ));
+            }
+        } else if arg == "--extract-to" {
+            let value = take_flag_value("--extract-to", &mut iter)?;
+            if extract_to.replace(PathBuf::from(value)).is_some() {
+                return Err(AdapterError::InvalidArgs(
+                    "--extract-to cannot be specified more than once".to_owned(),
+                ));
+            }
+        } else if let Some(value) = arg.strip_prefix("--extract-to=") {
+            if value.is_empty() {
+                return Err(AdapterError::InvalidArgs(
+                    "--extract-to requires a non-empty directory path".to_owned(),
+                ));
+            }
+            if extract_to.replace(PathBuf::from(value)).is_some() {
+                return Err(AdapterError::InvalidArgs(
+                    "--extract-to cannot be specified more than once".to_owned(),
+                ));
+            }
+        } else if arg == "--extracted-archive-dir" {
+            let value = take_flag_value("--extracted-archive-dir", &mut iter)?;
+            if extracted_archive_dir
+                .replace(PathBuf::from(value))
+                .is_some()
+            {
+                return Err(AdapterError::InvalidArgs(
+                    "--extracted-archive-dir cannot be specified more than once".to_owned(),
+                ));
+            }
+        } else if let Some(value) = arg.strip_prefix("--extracted-archive-dir=") {
+            if value.is_empty() {
+                return Err(AdapterError::InvalidArgs(
+                    "--extracted-archive-dir requires a non-empty directory path".to_owned(),
+                ));
+            }
+            if extracted_archive_dir
+                .replace(PathBuf::from(value))
+                .is_some()
+            {
+                return Err(AdapterError::InvalidArgs(
+                    "--extracted-archive-dir cannot be specified more than once".to_owned(),
                 ));
             }
         } else if arg == "--partition" {
@@ -663,12 +713,14 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliCommand, AdapterError> {
     if let Some(evidence_dir) = verify_evidence {
         if lane.is_some()
             || archive_file.is_some()
+            || extract_to.is_some()
+            || extracted_archive_dir.is_some()
             || partition.is_some()
             || write_evidence.is_some()
             || !cargo_args.is_empty()
         {
             return Err(AdapterError::InvalidArgs(
-                "--verify-evidence cannot be combined with --lane, --archive-file, --partition, --write-evidence, or Cargo overrides".to_owned(),
+                "--verify-evidence cannot be combined with --lane, --archive-file, --extract-to, --extracted-archive-dir, --partition, --write-evidence, or Cargo overrides".to_owned(),
             ));
         }
         return Ok(CliCommand::VerifyEvidenceDir { evidence_dir });
@@ -676,29 +728,46 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliCommand, AdapterError> {
 
     validate_cargo_args(&cargo_args)?;
 
-    if lane.is_some() || write_evidence.is_some() || archive_file.is_some() || partition.is_some() {
+    if lane.is_some()
+        || write_evidence.is_some()
+        || archive_file.is_some()
+        || extract_to.is_some()
+        || extracted_archive_dir.is_some()
+        || partition.is_some()
+    {
         let lane = lane.ok_or_else(|| {
             AdapterError::InvalidArgs(
-                "--write-evidence, --archive-file, and --partition require --lane <id>".to_owned(),
+                "--write-evidence, --archive-file, --extract-to, --extracted-archive-dir, and --partition require --lane <id>".to_owned(),
             )
         })?;
         let evidence_dir = write_evidence.ok_or_else(|| {
             AdapterError::InvalidArgs("--lane requires --write-evidence <dir>".to_owned())
         })?;
-        if archive_file.is_some()
+        if archive_file.is_some() && extracted_archive_dir.is_some() {
+            return Err(AdapterError::InvalidArgs(
+                "--archive-file and --extracted-archive-dir are mutually exclusive".to_owned(),
+            ));
+        }
+        if extract_to.is_some() && archive_file.is_none() {
+            return Err(AdapterError::InvalidArgs(
+                "--extract-to requires --archive-file <path>".to_owned(),
+            ));
+        }
+        let uses_archive = archive_file.is_some() || extracted_archive_dir.is_some();
+        if uses_archive
             && !matches!(
                 lane,
                 RunKind::DefaultWorkspace | RunKind::ProductionRefusals
             )
         {
             return Err(AdapterError::InvalidArgs(format!(
-                "--archive-file is only supported for default-workspace and production-refusals, not {}",
+                "--archive-file and --extracted-archive-dir are only supported for default-workspace and production-refusals, not {}",
                 lane.id()
             )));
         }
-        if archive_file.is_some() && !cargo_args.is_empty() {
+        if uses_archive && !cargo_args.is_empty() {
             return Err(AdapterError::InvalidArgs(
-                "--archive-file cannot be combined with Cargo --config overrides".to_owned(),
+                "--archive-file and --extracted-archive-dir cannot be combined with Cargo --config overrides".to_owned(),
             ));
         }
         if partition.is_some() && lane != RunKind::DefaultWorkspace {
@@ -710,6 +779,8 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliCommand, AdapterError> {
         return Ok(CliCommand::WriteLaneEvidence {
             lane,
             archive_file,
+            extract_to,
+            extracted_archive_dir,
             partition,
             evidence_dir,
             cargo_args,
@@ -717,6 +788,114 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliCommand, AdapterError> {
     }
 
     Ok(CliCommand::VerifyAll { cargo_args })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArchiveSource<'a> {
+    Extract {
+        archive_file: &'a Path,
+        extract_to: &'a Path,
+        workspace_root: &'a Path,
+    },
+    Extracted {
+        extracted_dir: &'a Path,
+        workspace_root: &'a Path,
+    },
+}
+
+impl<'a> ArchiveSource<'a> {
+    fn into_reused(self) -> Self {
+        match self {
+            Self::Extract {
+                extract_to,
+                workspace_root,
+                ..
+            } => Self::Extracted {
+                extracted_dir: extract_to,
+                workspace_root,
+            },
+            Self::Extracted {
+                extracted_dir,
+                workspace_root,
+            } => Self::Extracted {
+                extracted_dir,
+                workspace_root,
+            },
+        }
+    }
+}
+
+struct TempDirGuard(PathBuf);
+
+impl TempDirGuard {
+    fn create(prefix: &str) -> Result<Self, AdapterError> {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let base = std::env::temp_dir();
+        let pid = std::process::id();
+        for _ in 0..64 {
+            let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let candidate = base.join(format!("{prefix}-{pid}-{seq}"));
+            match fs::create_dir(&candidate) {
+                Ok(()) => return Ok(Self(candidate)),
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(err) => {
+                    return Err(AdapterError::Io {
+                        operation: "create temporary archive extraction directory",
+                        source: err,
+                    });
+                }
+            }
+        }
+        Err(AdapterError::Io {
+            operation: "create temporary archive extraction directory",
+            source: io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "exhausted temporary directory candidates",
+            ),
+        })
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn push_archive_source_args(args: &mut Vec<OsString>, source: ArchiveSource<'_>) {
+    match source {
+        ArchiveSource::Extract {
+            archive_file,
+            extract_to,
+            workspace_root,
+        } => {
+            args.push(OsString::from("--archive-file"));
+            args.push(archive_file.as_os_str().to_os_string());
+            args.push(OsString::from("--extract-to"));
+            args.push(extract_to.as_os_str().to_os_string());
+            args.push(OsString::from("--workspace-remap"));
+            args.push(workspace_root.as_os_str().to_os_string());
+        }
+        ArchiveSource::Extracted {
+            extracted_dir,
+            workspace_root,
+        } => {
+            let target_dir = extracted_dir.join("target");
+            let nextest_dir = target_dir.join("nextest");
+            args.push(OsString::from("--cargo-metadata"));
+            args.push(nextest_dir.join("cargo-metadata.json").into_os_string());
+            args.push(OsString::from("--binaries-metadata"));
+            args.push(nextest_dir.join("binaries-metadata.json").into_os_string());
+            args.push(OsString::from("--target-dir-remap"));
+            args.push(target_dir.into_os_string());
+            args.push(OsString::from("--workspace-remap"));
+            args.push(workspace_root.as_os_str().to_os_string());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -736,14 +915,11 @@ fn list_command_with_archive(
     features: FeatureSelection,
     selector: &str,
     cargo_args: &[String],
-    archive: Option<(&Path, &Path)>,
+    archive: Option<ArchiveSource<'_>>,
 ) -> Vec<OsString> {
     let mut args = os_args(&["nextest", "list"]);
-    if let Some((archive_file, workspace_root)) = archive {
-        args.push(OsString::from("--archive-file"));
-        args.push(archive_file.as_os_str().to_os_string());
-        args.push(OsString::from("--workspace-remap"));
-        args.push(workspace_root.as_os_str().to_os_string());
+    if let Some(source) = archive {
+        push_archive_source_args(&mut args, source);
     } else {
         args.push(OsString::from("--locked"));
         args.extend(package_args(scope).into_iter().map(OsString::from));
@@ -784,18 +960,15 @@ fn run_command_with_options(
     selector: &str,
     cargo_args: &[String],
     ci_profile: bool,
-    archive: Option<(&Path, &Path)>,
+    archive: Option<ArchiveSource<'_>>,
     partition: Option<PartitionSpec>,
 ) -> Vec<OsString> {
     let mut args = os_args(&["nextest", "run"]);
-    if let Some((archive_file, workspace_root)) = archive {
+    if let Some(source) = archive {
         if ci_profile {
             args.extend(os_args(&["--profile", "ci"]));
         }
-        args.push(OsString::from("--archive-file"));
-        args.push(archive_file.as_os_str().to_os_string());
-        args.push(OsString::from("--workspace-remap"));
-        args.push(workspace_root.as_os_str().to_os_string());
+        push_archive_source_args(&mut args, source);
     } else {
         args.push(OsString::from("--locked"));
         if ci_profile {
@@ -868,7 +1041,7 @@ fn execute_lane_raw(
     plan: &RunPlan,
     cargo_args: &[String],
     ci_profile: bool,
-    archive: Option<(&Path, &Path)>,
+    archive: Option<ArchiveSource<'_>>,
     partition: Option<PartitionSpec>,
     debug_evidence_dir: Option<&Path>,
     runner: &mut CargoRunner<'_>,
@@ -895,6 +1068,7 @@ fn execute_lane_raw(
     let list_json = utf8(&list_output.stdout, "test-list")?;
     let listing = parse_test_list(&list_json)?;
 
+    let run_archive = archive.map(ArchiveSource::into_reused);
     let run_output = runner(
         run_command_with_options(
             kind,
@@ -903,7 +1077,7 @@ fn execute_lane_raw(
             &selector,
             cargo_args,
             ci_profile,
-            archive,
+            run_archive,
             partition,
         ),
         true,
@@ -1303,20 +1477,57 @@ pub fn verify_execution(cargo_args: &[String]) -> Result<QualificationVerificati
     verify_execution_with_runner(cargo_args, ci_profile_enabled(), &mut run_cargo)
 }
 
-/// Execute a single qualification lane (optionally from a prebuilt nextest
-/// archive and/or count-based partition) and write its machine-readable
-/// evidence JSON to `evidence_dir`.
+/// Execute a single qualification lane (optionally from a prebuilt or
+/// already-extracted nextest archive and/or count-based partition) and write
+/// its machine-readable evidence JSON to `evidence_dir`.
 pub fn write_lane_evidence(
     lane: RunKind,
     archive_file: Option<&Path>,
+    extract_to: Option<&Path>,
+    extracted_archive_dir: Option<&Path>,
     partition: Option<PartitionSpec>,
     evidence_dir: &Path,
     cargo_args: &[String],
 ) -> Result<LaneEvidenceSummary, AdapterError> {
+    if archive_file.is_some() && extracted_archive_dir.is_some() {
+        return Err(AdapterError::InvalidArgs(
+            "--archive-file and --extracted-archive-dir are mutually exclusive".to_owned(),
+        ));
+    }
+    if extract_to.is_some() && archive_file.is_none() {
+        return Err(AdapterError::InvalidArgs(
+            "--extract-to requires --archive-file <path>".to_owned(),
+        ));
+    }
     let workspace_root = std::env::current_dir().map_err(io_error("resolve workspace root"))?;
+    let owned_extract_dir = match (archive_file, extract_to) {
+        (Some(_), None) => Some(TempDirGuard::create("pqvcs-nextest-extract")?),
+        _ => None,
+    };
+    let archive = match (archive_file, extract_to, extracted_archive_dir) {
+        (Some(archive_file), Some(extract_to), None) => Some(ArchiveSource::Extract {
+            archive_file,
+            extract_to,
+            workspace_root: workspace_root.as_path(),
+        }),
+        (Some(archive_file), None, None) => Some(ArchiveSource::Extract {
+            archive_file,
+            extract_to: owned_extract_dir
+                .as_ref()
+                .expect("temporary extraction directory created")
+                .path(),
+            workspace_root: workspace_root.as_path(),
+        }),
+        (None, None, Some(extracted_dir)) => Some(ArchiveSource::Extracted {
+            extracted_dir,
+            workspace_root: workspace_root.as_path(),
+        }),
+        (None, None, None) => None,
+        _ => unreachable!("invalid archive flag combinations rejected above"),
+    };
     write_lane_evidence_with_runner(
         lane,
-        archive_file.map(|archive| (archive, workspace_root.as_path())),
+        archive,
         partition,
         evidence_dir,
         cargo_args,
@@ -1327,7 +1538,7 @@ pub fn write_lane_evidence(
 
 fn write_lane_evidence_with_runner(
     lane: RunKind,
-    archive: Option<(&Path, &Path)>,
+    archive: Option<ArchiveSource<'_>>,
     partition: Option<PartitionSpec>,
     evidence_dir: &Path,
     cargo_args: &[String],
@@ -1342,13 +1553,13 @@ fn write_lane_evidence_with_runner(
         )
     {
         return Err(AdapterError::InvalidArgs(format!(
-            "--archive-file is only supported for default-workspace and production-refusals, not {}",
+            "--archive-file and --extracted-archive-dir are only supported for default-workspace and production-refusals, not {}",
             lane.id()
         )));
     }
     if archive.is_some() && !cargo_args.is_empty() {
         return Err(AdapterError::InvalidArgs(
-            "--archive-file cannot be combined with Cargo --config overrides".to_owned(),
+            "--archive-file and --extracted-archive-dir cannot be combined with Cargo --config overrides".to_owned(),
         ));
     }
     if partition.is_some() && lane != RunKind::DefaultWorkspace {
@@ -1630,12 +1841,16 @@ pub fn run_cli(args: &[String]) -> Result<CliOutcome, AdapterError> {
         CliCommand::WriteLaneEvidence {
             lane,
             archive_file,
+            extract_to,
+            extracted_archive_dir,
             partition,
             evidence_dir,
             cargo_args,
         } => write_lane_evidence(
             lane,
             archive_file.as_deref(),
+            extract_to.as_deref(),
+            extracted_archive_dir.as_deref(),
             partition,
             &evidence_dir,
             &cargo_args,
@@ -2149,7 +2364,50 @@ mod tests {
             CliCommand::WriteLaneEvidence {
                 lane: RunKind::DefaultWorkspace,
                 archive_file: Some(PathBuf::from("/tmp/archive.tar.zst")),
+                extract_to: None,
+                extracted_archive_dir: None,
                 partition: Some(PartitionSpec { index: 2, total: 4 }),
+                evidence_dir: PathBuf::from("/tmp/evidence"),
+                cargo_args: Vec::new(),
+            }
+        );
+        assert_eq!(
+            parse_cli_args(&strings(&[
+                "--lane",
+                "DefaultWorkspace",
+                "--archive-file",
+                "/tmp/archive.tar.zst",
+                "--extract-to",
+                "/tmp/extracted",
+                "--partition",
+                "count:1/4",
+                "--write-evidence",
+                "/tmp/evidence",
+            ]))
+            .unwrap(),
+            CliCommand::WriteLaneEvidence {
+                lane: RunKind::DefaultWorkspace,
+                archive_file: Some(PathBuf::from("/tmp/archive.tar.zst")),
+                extract_to: Some(PathBuf::from("/tmp/extracted")),
+                extracted_archive_dir: None,
+                partition: Some(PartitionSpec { index: 1, total: 4 }),
+                evidence_dir: PathBuf::from("/tmp/evidence"),
+                cargo_args: Vec::new(),
+            }
+        );
+        assert_eq!(
+            parse_cli_args(&strings(&[
+                "--lane=ProductionRefusals",
+                "--extracted-archive-dir=/tmp/extracted",
+                "--write-evidence=/tmp/evidence",
+            ]))
+            .unwrap(),
+            CliCommand::WriteLaneEvidence {
+                lane: RunKind::ProductionRefusals,
+                archive_file: None,
+                extract_to: None,
+                extracted_archive_dir: Some(PathBuf::from("/tmp/extracted")),
+                partition: None,
                 evidence_dir: PathBuf::from("/tmp/evidence"),
                 cargo_args: Vec::new(),
             }
@@ -2165,6 +2423,8 @@ mod tests {
             CliCommand::WriteLaneEvidence {
                 lane: RunKind::NoDefaultBackend,
                 archive_file: None,
+                extract_to: None,
+                extracted_archive_dir: None,
                 partition: None,
                 evidence_dir: PathBuf::from("/tmp/evidence"),
                 cargo_args: strings(&["--config", RUSTC_WRAPPER_OVERRIDE]),
@@ -2247,6 +2507,48 @@ mod tests {
                 "--config",
                 RUSTC_WRAPPER_OVERRIDE,
             ]),
+            strings(&[
+                "--lane",
+                "DefaultWorkspace",
+                "--archive-file",
+                "/tmp/a.tar.zst",
+                "--extracted-archive-dir",
+                "/tmp/extracted",
+                "--write-evidence",
+                "/tmp/evidence",
+            ]),
+            strings(&[
+                "--lane",
+                "ProductionRefusals",
+                "--extracted-archive-dir",
+                "/tmp/extracted",
+                "--write-evidence",
+                "/tmp/evidence",
+                "--config",
+                RUSTC_WRAPPER_OVERRIDE,
+            ]),
+            strings(&[
+                "--lane",
+                "NoDefaultBackend",
+                "--extracted-archive-dir",
+                "/tmp/extracted",
+                "--write-evidence",
+                "/tmp/evidence",
+            ]),
+            strings(&[
+                "--lane",
+                "DefaultWorkspace",
+                "--extract-to",
+                "/tmp/extracted",
+                "--write-evidence",
+                "/tmp/evidence",
+            ]),
+            strings(&[
+                "--verify-evidence",
+                "/tmp/evidence",
+                "--extracted-archive-dir",
+                "/tmp/extracted",
+            ]),
         ] {
             assert!(
                 matches!(parse_cli_args(&bad), Err(AdapterError::InvalidArgs(_))),
@@ -2258,26 +2560,64 @@ mod tests {
     #[test]
     fn archive_and_partition_commands_remap_workspace_and_scope_partition_to_run() {
         let archive = Path::new("/tmp/linux-nextest-archive.tar.zst");
+        let extract_dir = Path::new("/tmp/extracted-archive");
         let workspace = Path::new("/workspace");
         let partition = PartitionSpec { index: 3, total: 4 };
 
+        let extract_source = ArchiveSource::Extract {
+            archive_file: archive,
+            extract_to: extract_dir,
+            workspace_root: workspace,
+        };
         let list = list_command_with_archive(
             RunKind::DefaultWorkspace,
             PackageScope::Workspace,
             FeatureSelection::Default,
             "default()",
             &[],
-            Some((archive, workspace)),
+            Some(extract_source),
         );
         assert!(list
             .windows(2)
             .any(|w| w[0] == "--archive-file" && w[1] == archive));
         assert!(list
             .windows(2)
+            .any(|w| w[0] == "--extract-to" && w[1] == extract_dir));
+        assert!(list
+            .windows(2)
             .any(|w| w[0] == "--workspace-remap" && w[1] == workspace));
         assert!(!list.iter().any(|arg| arg == "--locked"));
         assert!(!list.iter().any(|arg| arg == "--workspace"));
         assert!(!list.iter().any(|arg| arg == "--partition"));
+
+        let reused_source = extract_source.into_reused();
+        let expected_cargo_meta = extract_dir.join("target/nextest/cargo-metadata.json");
+        let expected_bin_meta = extract_dir.join("target/nextest/binaries-metadata.json");
+        let expected_target_dir = extract_dir.join("target");
+
+        let reused_list = list_command_with_archive(
+            RunKind::ProductionRefusals,
+            PackageScope::Workspace,
+            FeatureSelection::Default,
+            "default()",
+            &[],
+            Some(reused_source),
+        );
+        assert!(!reused_list.iter().any(|arg| arg == "--archive-file"));
+        assert!(!reused_list.iter().any(|arg| arg == "--extract-to"));
+        assert!(reused_list
+            .windows(2)
+            .any(|w| w[0] == "--cargo-metadata" && w[1] == expected_cargo_meta));
+        assert!(reused_list
+            .windows(2)
+            .any(|w| w[0] == "--binaries-metadata" && w[1] == expected_bin_meta));
+        assert!(reused_list
+            .windows(2)
+            .any(|w| w[0] == "--target-dir-remap" && w[1] == expected_target_dir));
+        assert!(reused_list
+            .windows(2)
+            .any(|w| w[0] == "--workspace-remap" && w[1] == workspace));
+        assert!(!reused_list.iter().any(|arg| arg == "--locked"));
 
         let run = run_command_with_options(
             RunKind::DefaultWorkspace,
@@ -2286,13 +2626,21 @@ mod tests {
             "default()",
             &[],
             true,
-            Some((archive, workspace)),
+            Some(reused_source),
             Some(partition),
         );
         assert!(run.windows(2).any(|w| w[0] == "--profile" && w[1] == "ci"));
+        assert!(!run.iter().any(|arg| arg == "--archive-file"));
+        assert!(!run.iter().any(|arg| arg == "--extract-to"));
         assert!(run
             .windows(2)
-            .any(|w| w[0] == "--archive-file" && w[1] == archive));
+            .any(|w| w[0] == "--cargo-metadata" && w[1] == expected_cargo_meta));
+        assert!(run
+            .windows(2)
+            .any(|w| w[0] == "--binaries-metadata" && w[1] == expected_bin_meta));
+        assert!(run
+            .windows(2)
+            .any(|w| w[0] == "--target-dir-remap" && w[1] == expected_target_dir));
         assert!(run
             .windows(2)
             .any(|w| w[0] == "--workspace-remap" && w[1] == workspace));
@@ -2301,6 +2649,77 @@ mod tests {
             .any(|w| w[0] == "--partition" && w[1] == "count:3/4"));
         assert!(!run.iter().any(|arg| arg == "--locked"));
         assert!(!run.iter().any(|arg| arg == "--workspace"));
+    }
+
+    #[test]
+    fn archive_lane_extracts_on_list_and_reuses_metadata_on_run() {
+        let dir = temp_evidence_dir("extract-once");
+        let status = Command::new("cargo")
+            .arg("--version")
+            .output()
+            .unwrap()
+            .status;
+        let entries = [("pqvcs-server-core::pqvcs_server_core$sharded::t1", false)];
+        let mut seen_cmds: Vec<Vec<String>> = Vec::new();
+        let mut runner = |args: Vec<OsString>, libtest_json: bool| {
+            let cmd: Vec<String> = args
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            let stdout = if cmd[1] == "list" {
+                assert!(!libtest_json);
+                list_json_with_ignored(&entries)
+            } else {
+                assert!(libtest_json);
+                execution_json(&[entries[0].0])
+            };
+            seen_cmds.push(cmd);
+            Ok(Output {
+                status,
+                stdout: stdout.into_bytes(),
+                stderr: Vec::new(),
+            })
+        };
+
+        let archive = ArchiveSource::Extract {
+            archive_file: Path::new("/tmp/a.tar.zst"),
+            extract_to: Path::new("/tmp/extracted"),
+            workspace_root: Path::new("/workspace"),
+        };
+        let summary = write_lane_evidence_with_runner(
+            RunKind::DefaultWorkspace,
+            Some(archive),
+            Some(PartitionSpec { index: 1, total: 4 }),
+            &dir,
+            &[],
+            true,
+            &mut runner,
+        )
+        .unwrap();
+        assert!(summary.output_path.exists());
+        assert_eq!(seen_cmds.len(), 2);
+
+        let list_cmd = &seen_cmds[0];
+        assert_eq!(list_cmd[1], "list");
+        assert!(list_cmd
+            .windows(2)
+            .any(|w| w[0] == "--archive-file" && w[1] == "/tmp/a.tar.zst"));
+        assert!(list_cmd
+            .windows(2)
+            .any(|w| w[0] == "--extract-to" && w[1] == "/tmp/extracted"));
+
+        let run_cmd = &seen_cmds[1];
+        assert_eq!(run_cmd[1], "run");
+        assert!(!run_cmd.iter().any(|arg| arg == "--archive-file"));
+        assert!(!run_cmd.iter().any(|arg| arg == "--extract-to"));
+        assert!(run_cmd.iter().any(|arg| arg == "--cargo-metadata"));
+        assert!(run_cmd.iter().any(|arg| arg == "--binaries-metadata"));
+        assert!(run_cmd.iter().any(|arg| arg == "--target-dir-remap"));
+        assert!(run_cmd
+            .windows(2)
+            .any(|w| w[0] == "--workspace-remap" && w[1] == "/workspace"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     fn list_json_with_ignored(entries: &[(&str, bool)]) -> String {
@@ -2388,7 +2807,11 @@ mod tests {
             };
             let summary = write_lane_evidence_with_runner(
                 RunKind::DefaultWorkspace,
-                Some((Path::new("/tmp/a.tar.zst"), Path::new("/workspace"))),
+                Some(ArchiveSource::Extract {
+                    archive_file: Path::new("/tmp/a.tar.zst"),
+                    extract_to: Path::new("/tmp/extracted"),
+                    workspace_root: Path::new("/workspace"),
+                }),
                 Some(PartitionSpec {
                     index: shard_index,
                     total: 4,
@@ -2432,7 +2855,10 @@ mod tests {
                 })
             };
             let archive = if lane == RunKind::ProductionRefusals {
-                Some((Path::new("/tmp/a.tar.zst"), Path::new("/workspace")))
+                Some(ArchiveSource::Extracted {
+                    extracted_dir: Path::new("/tmp/extracted"),
+                    workspace_root: Path::new("/workspace"),
+                })
             } else {
                 None
             };

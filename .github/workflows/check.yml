@@ -88,13 +88,17 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: |
-            ~/.cargo/bin/mold
-            ~/.cargo/bin/ld.mold
+            ~/.install-action/bin/mold
+            ~/.install-action/bin/ld.mold
           key: mold-${{ runner.os }}-${{ runner.arch }}-3.0.0
       - name: Check preinstalled mold
         id: preinstalled_mold
         if: runner.environment == 'github-hosted'
         run: |
+          if [[ -x "$HOME/.install-action/bin/mold" ]]; then
+            export PATH="$HOME/.install-action/bin:$PATH"
+            echo "$HOME/.install-action/bin" >> "$GITHUB_PATH"
+          fi
           if [[ "$(mold --version 2>/dev/null)" == "mold 3.0.0"* ]]; then
             echo "mold=true" >> "$GITHUB_OUTPUT"
           fi
@@ -176,13 +180,17 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: |
-            ~/.cargo/bin/mold
-            ~/.cargo/bin/ld.mold
+            ~/.install-action/bin/mold
+            ~/.install-action/bin/ld.mold
           key: mold-${{ runner.os }}-${{ runner.arch }}-3.0.0
       - name: Check preinstalled mold
         id: preinstalled_mold
         if: runner.environment == 'github-hosted'
         run: |
+          if [[ -x "$HOME/.install-action/bin/mold" ]]; then
+            export PATH="$HOME/.install-action/bin:$PATH"
+            echo "$HOME/.install-action/bin" >> "$GITHUB_PATH"
+          fi
           if [[ "$(mold --version 2>/dev/null)" == "mold 3.0.0"* ]]; then
             echo "mold=true" >> "$GITHUB_OUTPUT"
           fi
@@ -258,13 +266,17 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: |
-            ~/.cargo/bin/mold
-            ~/.cargo/bin/ld.mold
+            ~/.install-action/bin/mold
+            ~/.install-action/bin/ld.mold
           key: mold-${{ runner.os }}-${{ runner.arch }}-3.0.0
       - name: Check preinstalled mold
         id: preinstalled_mold
         if: runner.environment == 'github-hosted'
         run: |
+          if [[ -x "$HOME/.install-action/bin/mold" ]]; then
+            export PATH="$HOME/.install-action/bin:$PATH"
+            echo "$HOME/.install-action/bin" >> "$GITHUB_PATH"
+          fi
           if [[ "$(mold --version 2>/dev/null)" == "mold 3.0.0"* ]]; then
             echo "mold=true" >> "$GITHUB_OUTPUT"
           fi
