@@ -10,9 +10,9 @@ use std::path::Path;
 use pqvcs_server_qualification::evidence_gate::{FreezeTree, HostPlatform};
 use pqvcs_server_qualification::m4_experiment2::PassBarMeasurement;
 use pqvcs_server_qualification::m5_handoff::{
-    evaluate_m5_handoff, ArtifactPins, Experiment1Algorithm, Experiment1LogMetrics,
-    Experiment1Measurement, Experiment1Row, HandoffReviews, HotMainEvidence, M5HandoffPacket,
-    M5HandoffReport, MatchedTimingPair, ReviewDisposition, StoragePackingReview,
+    evaluate_m5_handoff_capability, ArtifactPins, Experiment1Algorithm, Experiment1LogMetrics,
+    Experiment1Measurement, Experiment1Row, HandoffReviews, HotMainEvidence, M5BuildEvidenceInput,
+    M5HandoffPacket, M5HandoffReport, MatchedTimingPair, ReviewDisposition, StoragePackingReview,
     TimingDistribution, TimingRun, TimingWorkload, TopicReview,
 };
 use pqvcs_server_qualification::storage_performance::{MeasurementScope, PerformanceResultLabel};
@@ -546,16 +546,31 @@ fn parse_packet<'a>(value: &'a Value) -> Result<M5HandoffPacket<'a>, AdapterErro
 }
 
 /// Parses and evaluates one immutable M5 handoff packet against exact
+/// externally supplied freeze object IDs, returning the build/evidence
+/// capability input derived from that validated packet.
+///
+/// The returned input is producer-build provenance and performance evidence
+/// only. It does not authorize any individual M5 change.
+pub fn verify_m5_handoff_capability(
+    path: &Path,
+    commit: &str,
+    tree: &str,
+) -> Result<M5BuildEvidenceInput, AdapterError> {
+    let bytes = fs::read(path).map_err(|error| input(path, error))?;
+    let value: Value = serde_json::from_slice(&bytes).map_err(|error| input(path, error))?;
+    let packet = parse_packet(&value)?;
+    evaluate_m5_handoff_capability(FreezeTree { commit, tree }, &packet)
+        .map_err(AdapterError::M5Handoff)
+}
+
+/// Parses and evaluates one immutable M5 handoff packet against exact
 /// externally supplied freeze object IDs.
 pub fn verify_m5_handoff_packet(
     path: &Path,
     commit: &str,
     tree: &str,
 ) -> Result<M5HandoffReport, AdapterError> {
-    let bytes = fs::read(path).map_err(|error| input(path, error))?;
-    let value: Value = serde_json::from_slice(&bytes).map_err(|error| input(path, error))?;
-    let packet = parse_packet(&value)?;
-    evaluate_m5_handoff(FreezeTree { commit, tree }, &packet).map_err(AdapterError::M5Handoff)
+    verify_m5_handoff_capability(path, commit, tree).map(|capability| capability.report)
 }
 
 #[cfg(test)]
@@ -755,7 +770,10 @@ mod tests {
         })
     }
 
-    fn verify_json(packet: &Value) -> Result<M5HandoffReport, AdapterError> {
+    fn with_packet_file<T>(
+        packet: &Value,
+        verify: impl FnOnce(&Path) -> Result<T, AdapterError>,
+    ) -> Result<T, AdapterError> {
         static NEXT_FILE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let unique = NEXT_FILE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
@@ -767,9 +785,17 @@ mod tests {
             serde_json::to_vec(packet).expect("test packet serializes"),
         )
         .expect("test packet writes");
-        let result = verify_m5_handoff_packet(&path, A40, B40);
+        let result = verify(&path);
         let _ = fs::remove_file(&path);
         result
+    }
+
+    fn verify_json(packet: &Value) -> Result<M5HandoffReport, AdapterError> {
+        with_packet_file(packet, |path| verify_m5_handoff_packet(path, A40, B40))
+    }
+
+    fn verify_capability_json(packet: &Value) -> Result<M5BuildEvidenceInput, AdapterError> {
+        with_packet_file(packet, |path| verify_m5_handoff_capability(path, A40, B40))
     }
 
     #[test]
@@ -781,6 +807,38 @@ mod tests {
             report.hot_main_qualification,
             HotMainQualification::Qualified
         );
+    }
+
+    #[test]
+    fn closed_packet_produces_build_evidence_input_without_change_authorization() {
+        let capability = verify_capability_json(&valid_packet()).expect("valid strict packet");
+        assert_eq!(capability.freeze_commit, A40);
+        assert_eq!(capability.freeze_tree, B40);
+        assert_eq!(capability.evidence_manifest_sha256, hex64('c'));
+        assert_eq!(capability.report.df07_rows, 2);
+        assert_eq!(capability.report.experiment1_rows, 48);
+        assert_eq!(
+            capability.performance_qualification(),
+            HotMainQualification::Qualified
+        );
+        assert_eq!(
+            capability.producer_build_id(),
+            format!("m5-handoff-evidence/sha256/{}", hex64('c'))
+        );
+        assert!(!capability.authorizes_per_change());
+    }
+
+    #[test]
+    fn not_qualified_performance_is_evidence_not_change_authorization() {
+        let mut packet = valid_packet();
+        packet["hot_main"]["pass_bar"]["signing_time_published"] = json!(false);
+        let capability = verify_capability_json(&packet).expect("exact failed target is evidence");
+        assert_eq!(
+            capability.performance_qualification(),
+            HotMainQualification::NotQualified
+        );
+        assert!(!capability.report.pass_bar.all_passed);
+        assert!(!capability.authorizes_per_change());
     }
 
     #[test]

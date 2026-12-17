@@ -927,6 +927,69 @@ pub struct M5HandoffReport {
     pub review_topics: usize,
 }
 
+/// Build/evidence capability input derived from one validated M5 handoff packet.
+///
+/// This value is producer-build provenance and performance evidence. It is not
+/// a permit, does not authorize any individual change, and must not be embedded
+/// in every proof-carrying change. The exact freeze and evidence-manifest pins
+/// are copied so downstream proof producers can bind `header.producerBuildId`
+/// to the immutable handoff evidence without retaining borrowed packet bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct M5BuildEvidenceInput {
+    /// Successful sans-I/O handoff evaluation report.
+    pub report: M5HandoffReport,
+    /// Exact freeze commit object ID validated against externally supplied IDs.
+    pub freeze_commit: String,
+    /// Exact freeze tree object ID validated against externally supplied IDs.
+    pub freeze_tree: String,
+    /// SHA-256 of the immutable evidence manifest validated by the handoff packet.
+    pub evidence_manifest_sha256: String,
+}
+
+impl M5BuildEvidenceInput {
+    /// Stable producer-build identifier suitable for `header.producerBuildId`.
+    ///
+    /// The identifier names the validated handoff evidence manifest. It is
+    /// provenance for the producing build/evidence lane only; it is neither a
+    /// performance-success claim by itself nor per-change authorization.
+    pub fn producer_build_id(&self) -> String {
+        format!(
+            "m5-handoff-evidence/sha256/{}",
+            self.evidence_manifest_sha256
+        )
+    }
+
+    /// Exact requirement-15.5 qualification outcome carried as performance evidence.
+    pub fn performance_qualification(&self) -> HotMainQualification {
+        self.report.hot_main_qualification
+    }
+
+    /// Build/evidence capability input never authorizes a change. Authorization
+    /// remains the per-change policy, warrant, action, integration, durability,
+    /// and publication evidence evaluated by the PCC verifier.
+    pub fn authorizes_per_change(&self) -> bool {
+        false
+    }
+}
+
+/// Evaluates the immutable M5 handoff packet and returns the exact build/
+/// evidence capability input derived from that successful evaluation.
+///
+/// A returned value can qualify or fail to qualify hot-main performance; both
+/// outcomes are evidence. Neither outcome grants per-change authorization.
+pub fn evaluate_m5_handoff_capability(
+    expected_freeze: FreezeTree<'_>,
+    packet: &M5HandoffPacket<'_>,
+) -> Result<M5BuildEvidenceInput, M5HandoffError> {
+    let report = evaluate_m5_handoff(expected_freeze, packet)?;
+    Ok(M5BuildEvidenceInput {
+        report,
+        freeze_commit: packet.freeze.commit.to_owned(),
+        freeze_tree: packet.freeze.tree.to_owned(),
+        evidence_manifest_sha256: packet.evidence_manifest_sha256.to_owned(),
+    })
+}
+
 /// Validates one immutable M5 handoff packet against exact externally supplied
 /// freeze object IDs. Windows timing rows are validated when supplied, but the
 /// DF-07 closure owned by this task is the exact Linux matrix; missing Linux
