@@ -84,6 +84,7 @@ pub mod export_parity;
 pub mod external_pin;
 pub mod feature_qualification;
 mod field_wire;
+pub mod final_unresolved_register;
 pub mod floor_custody;
 pub mod fork_evidence;
 pub mod genesis_container;

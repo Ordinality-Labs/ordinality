@@ -1,0 +1,625 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ordinality.local/artifacts/final-unresolved-items-register/final-unresolved-items-packet.schema.json",
+  "title": "M4 final unresolved-items register packet",
+  "description": "Strict coordination format for the G-23 exact-hash approval packet, NH-11 evidence coordinates, explicit refusal evidence, and the final hash-pinned unresolved-items register. narrative consensus is not closure evidence; live mutable references are distinguished only so they can be refused.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "freeze",
+    "evidence_manifest_sha256",
+    "exact_hash_approval",
+    "coding_authorization",
+    "prerequisites",
+    "register"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "m4-final-unresolved-items-packet/v1"
+    },
+    "freeze": {
+      "$ref": "#/$defs/freeze"
+    },
+    "evidence_manifest_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "exact_hash_approval": {
+      "$ref": "#/$defs/exactHashApproval"
+    },
+    "coding_authorization": {
+      "$ref": "#/$defs/codingAuthorization"
+    },
+    "prerequisites": {
+      "type": "array",
+      "minItems": 8,
+      "maxItems": 8,
+      "items": {
+        "$ref": "#/$defs/prerequisite"
+      }
+    },
+    "register": {
+      "$ref": "#/$defs/finalRegister"
+    }
+  },
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "objectId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "machineIdentity": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:@/-]{1,256}$"
+    },
+    "boundedText": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "repoPath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "description": "Repository-relative forward-slash path. The adapter enforces no leading slash, no backslash, no NUL, no empty segment, and no parent traversal segment."
+    },
+    "freeze": {
+      "type": "object",
+      "required": [
+        "commit",
+        "tree"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "commit": {
+          "$ref": "#/$defs/objectId"
+        },
+        "tree": {
+          "$ref": "#/$defs/objectId"
+        }
+      }
+    },
+    "scopeDisposition": {
+      "type": "object",
+      "required": [
+        "scope",
+        "disposition"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "scope": {
+          "enum": [
+            "research-text",
+            "candidate-spec-freeze",
+            "implementation-authorization",
+            "deployment-qualification"
+          ]
+        },
+        "disposition": {
+          "enum": [
+            "approved",
+            "not-approved"
+          ]
+        }
+      }
+    },
+    "exactHashApproval": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "freeze",
+        "independent_review_artifact_sha256",
+        "reviewer_identity",
+        "reviewer_key_sha256",
+        "reviewer_independence_verified",
+        "review_exact_scope_verified",
+        "review_precedes_approval_verified",
+        "approval_artifact_sha256",
+        "founder_identity",
+        "founder_key_sha256",
+        "founder_human_verified",
+        "approval_exact_scope_verified",
+        "requirements_sha256",
+        "design_sha256",
+        "tasks_sha256",
+        "decision_log_sha256",
+        "evidence_manifest_sha256",
+        "capability_dag_sha256",
+        "unresolved_decision_register_sha256",
+        "scope_dispositions",
+        "silent_edits_invalidate_approval",
+        "input_digest_changes_reopen_dependents"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": "m4-exact-hash-approval/v1"
+        },
+        "freeze": {
+          "$ref": "#/$defs/freeze"
+        },
+        "independent_review_artifact_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "reviewer_identity": {
+          "$ref": "#/$defs/machineIdentity"
+        },
+        "reviewer_key_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "reviewer_independence_verified": {
+          "type": "boolean"
+        },
+        "review_exact_scope_verified": {
+          "type": "boolean"
+        },
+        "review_precedes_approval_verified": {
+          "type": "boolean"
+        },
+        "approval_artifact_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "founder_identity": {
+          "$ref": "#/$defs/machineIdentity"
+        },
+        "founder_key_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "founder_human_verified": {
+          "type": "boolean"
+        },
+        "approval_exact_scope_verified": {
+          "type": "boolean"
+        },
+        "requirements_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "design_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "tasks_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "decision_log_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "evidence_manifest_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "capability_dag_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "unresolved_decision_register_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "scope_dispositions": {
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": {
+            "$ref": "#/$defs/scopeDisposition"
+          },
+          "description": "All four scopes must be explicit. Candidate spec freeze may be approved; implementation authorization and deployment qualification must be not-approved here because coding authorization is a separate act and deployment is outside this packet."
+        },
+        "silent_edits_invalidate_approval": {
+          "type": "boolean"
+        },
+        "input_digest_changes_reopen_dependents": {
+          "type": "boolean"
+        }
+      }
+    },
+    "codingAuthorization": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "freeze",
+        "artifact_sha256",
+        "authorization_sha256",
+        "authorizer_identity",
+        "authorizer_key_sha256",
+        "human_authorizer_verified",
+        "exact_scope_verified",
+        "separate_from_founder_approval_verified",
+        "after_preconditions_verified",
+        "implementation_authorization_granted",
+        "deployment_qualification_granted",
+        "public_release_granted"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": "m4-coding-authorization/v1"
+        },
+        "freeze": {
+          "$ref": "#/$defs/freeze"
+        },
+        "artifact_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "authorization_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "authorizer_identity": {
+          "$ref": "#/$defs/machineIdentity"
+        },
+        "authorizer_key_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "human_authorizer_verified": {
+          "type": "boolean"
+        },
+        "exact_scope_verified": {
+          "type": "boolean"
+        },
+        "separate_from_founder_approval_verified": {
+          "type": "boolean"
+        },
+        "after_preconditions_verified": {
+          "type": "boolean"
+        },
+        "implementation_authorization_granted": {
+          "type": "boolean"
+        },
+        "deployment_qualification_granted": {
+          "type": "boolean"
+        },
+        "public_release_granted": {
+          "type": "boolean"
+        }
+      }
+    },
+    "prerequisite": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "task",
+        "freeze",
+        "status",
+        "artifact_sha256",
+        "report_sha256",
+        "positive_cases",
+        "intended_mutant_cases",
+        "exact_error_positions",
+        "unchanged_state_verified"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": "m4-final-register-prerequisite/v1"
+        },
+        "task": {
+          "enum": [
+            "0.5",
+            "0.6",
+            "6.11",
+            "7.5",
+            "8.1",
+            "8.2",
+            "8.3",
+            "8.4"
+          ]
+        },
+        "freeze": {
+          "$ref": "#/$defs/freeze"
+        },
+        "status": {
+          "const": "closed"
+        },
+        "artifact_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "report_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "positive_cases": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "intended_mutant_cases": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "exact_error_positions": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "unchanged_state_verified": {
+          "type": "boolean"
+        }
+      }
+    },
+    "coordinate": {
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "oneOf": [
+        {
+          "required": [
+            "kind",
+            "object_sha256"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "immutable-object"
+            },
+            "object_sha256": {
+              "$ref": "#/$defs/sha256"
+            }
+          }
+        },
+        {
+          "required": [
+            "kind",
+            "commit",
+            "path",
+            "object_sha256"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "repository-commit-path"
+            },
+            "commit": {
+              "$ref": "#/$defs/objectId"
+            },
+            "path": {
+              "$ref": "#/$defs/repoPath"
+            },
+            "object_sha256": {
+              "$ref": "#/$defs/sha256"
+            }
+          }
+        },
+        {
+          "required": [
+            "kind",
+            "replacement_text_sha256",
+            "generator_sha256",
+            "input_manifest_sha256",
+            "reproduction_evidence_sha256"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "generated-replacement"
+            },
+            "replacement_text_sha256": {
+              "$ref": "#/$defs/sha256"
+            },
+            "generator_sha256": {
+              "$ref": "#/$defs/sha256"
+            },
+            "input_manifest_sha256": {
+              "$ref": "#/$defs/sha256"
+            },
+            "reproduction_evidence_sha256": {
+              "$ref": "#/$defs/sha256"
+            }
+          }
+        },
+        {
+          "required": [
+            "kind",
+            "source_object_sha256",
+            "start_line",
+            "end_line",
+            "extracted_text_sha256"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "extracted-line-range"
+            },
+            "source_object_sha256": {
+              "$ref": "#/$defs/sha256"
+            },
+            "start_line": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "end_line": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "extracted_text_sha256": {
+              "$ref": "#/$defs/sha256"
+            }
+          }
+        },
+        {
+          "required": [
+            "kind",
+            "unavailability_declaration_sha256",
+            "replacement"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "unavailable-original"
+            },
+            "unavailability_declaration_sha256": {
+              "$ref": "#/$defs/sha256"
+            },
+            "replacement": {
+              "$ref": "#/$defs/coordinate"
+            }
+          }
+        },
+        {
+          "required": [
+            "kind",
+            "reference"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "live-mutable-reference"
+            },
+            "reference": {
+              "$ref": "#/$defs/boundedText"
+            }
+          },
+          "description": "A live mutable reference is never sufficient final evidence; the checker refuses it."
+        }
+      ]
+    },
+    "explicitRefusal": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "dependent_claim",
+        "artifact_sha256",
+        "startup_refusal_cases",
+        "profile_refusal_cases",
+        "exact_error_positions",
+        "unchanged_state_verified",
+        "explicit_refusal_verified",
+        "not_represented_as_qualified"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": "m4-explicit-refusal-evidence/v1"
+        },
+        "dependent_claim": {
+          "$ref": "#/$defs/boundedText"
+        },
+        "artifact_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "startup_refusal_cases": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "profile_refusal_cases": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "exact_error_positions": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "unchanged_state_verified": {
+          "type": "boolean"
+        },
+        "explicit_refusal_verified": {
+          "type": "boolean"
+        },
+        "not_represented_as_qualified": {
+          "type": "boolean"
+        }
+      }
+    },
+    "item": {
+      "type": "object",
+      "required": [
+        "id",
+        "owner",
+        "gate",
+        "evidence_sha256",
+        "founder_dependency",
+        "closing_evidence",
+        "invalidation_rule",
+        "coordinate",
+        "coordinate_provenance_independently_verified",
+        "status",
+        "refusal"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/boundedText"
+        },
+        "owner": {
+          "$ref": "#/$defs/boundedText"
+        },
+        "gate": {
+          "$ref": "#/$defs/boundedText"
+        },
+        "evidence_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "founder_dependency": {
+          "$ref": "#/$defs/boundedText"
+        },
+        "closing_evidence": {
+          "$ref": "#/$defs/boundedText",
+          "description": "Must name exact evidence or decision; narrative consensus is not closure evidence."
+        },
+        "invalidation_rule": {
+          "$ref": "#/$defs/boundedText"
+        },
+        "coordinate": {
+          "$ref": "#/$defs/coordinate"
+        },
+        "coordinate_provenance_independently_verified": {
+          "type": "boolean"
+        },
+        "status": {
+          "enum": [
+            "open",
+            "refused"
+          ]
+        },
+        "refusal": {
+          "$ref": "#/$defs/explicitRefusal"
+        }
+      }
+    },
+    "finalRegister": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "freeze",
+        "register_sha256",
+        "review_artifact_sha256",
+        "reviewer_identity",
+        "reviewer_key_sha256",
+        "reviewer_independence_verified",
+        "exact_register_hash_reviewed",
+        "items"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": "m4-final-unresolved-items-register/v1"
+        },
+        "freeze": {
+          "$ref": "#/$defs/freeze"
+        },
+        "register_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "review_artifact_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "reviewer_identity": {
+          "$ref": "#/$defs/machineIdentity"
+        },
+        "reviewer_key_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "reviewer_independence_verified": {
+          "type": "boolean"
+        },
+        "exact_register_hash_reviewed": {
+          "type": "boolean"
+        },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4096,
+          "items": {
+            "$ref": "#/$defs/item"
+          }
+        }
+      }
+    }
+  }
+}
