@@ -51,6 +51,9 @@ pub enum CliError {
     /// `ord save` found no change against the parent Revision.
     #[error("nothing to save")]
     NothingToSave,
+    /// A local proof artifact could not be constructed.
+    #[error("proof creation failed: {0}")]
+    Proof(String),
     /// `ord undo` found no Operation that can be undone.
     #[error("nothing to undo")]
     NothingToUndo,
@@ -168,6 +171,7 @@ impl CliError {
             Self::KeyStore(_) => "key_store_error",
             Self::KeyStoreInWorkingCopy { .. } => "key_store_in_working_copy",
             Self::NothingToSave => "nothing_to_save",
+            Self::Proof(_) => "proof_error",
             Self::NothingToUndo => "nothing_to_undo",
             Self::UnknownRevision(_) => "unknown_revision",
             Self::AmbiguousRevision { .. } => "ambiguous_revision",

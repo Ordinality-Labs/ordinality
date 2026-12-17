@@ -1235,7 +1235,13 @@ fn children(kind: Option<ObjectKind>, bytes: &[u8]) -> Result<Vec<(ObjectId, Exp
             let commit = GitCommitRecord::decode(bytes).map_err(decode_failed)?;
             vec![(commit.revision, Expect::Change)]
         }
-        Some(ObjectKind::Blob | ObjectKind::Chunk | ObjectKind::GitLink) | None => Vec::new(),
+        Some(
+            ObjectKind::Blob
+            | ObjectKind::Chunk
+            | ObjectKind::GitLink
+            | ObjectKind::AgentChangeWarrant,
+        )
+        | None => Vec::new(),
     })
 }
 

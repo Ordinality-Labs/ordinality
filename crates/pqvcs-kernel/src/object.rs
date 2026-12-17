@@ -20,6 +20,7 @@ use crate::error::{DecodeError, KernelError};
 use crate::git::{GitCommitRecord, GitLink, GitSyncRecord};
 use crate::hash::ObjectId;
 use crate::history::{Change, Conflict, Tree, View};
+use crate::record::{AgentChangeWarrant, Payload, Signable};
 
 /// A whole small file (under the 1 MiB chunking threshold).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,6 +158,8 @@ pub enum ObjectKind {
     GitSync,
     /// An M3 [`GitLink`].
     GitLink,
+    /// An M5 device-signed agent change warrant.
+    AgentChangeWarrant,
 }
 
 /// Checks that `encoded` is a complete, valid object of a known kind, and returns its kind.
@@ -189,6 +192,8 @@ pub fn check_object(encoded: &[u8]) -> Result<ObjectKind, DecodeError> {
         GitSyncRecord::decode(encoded).map(|_| ObjectKind::GitSync)
     } else if has_tag(GitLink::TAG) {
         GitLink::decode(encoded).map(|_| ObjectKind::GitLink)
+    } else if has_tag(AgentChangeWarrant::TAG) {
+        Payload::<AgentChangeWarrant>::decode(encoded).map(|_| ObjectKind::AgentChangeWarrant)
     } else {
         Blob::decode(encoded).map(|_| ObjectKind::Blob)
     }
