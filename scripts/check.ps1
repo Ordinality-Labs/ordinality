@@ -14,9 +14,11 @@
 #                 three Clippy passes, standalone format conformance, doctests,
 #                 and cargo-deny).
 #   -CiLane       run a single Windows CI secondary test suite (FaultTests,
-#                 NoDefaultTests, or E5).
+#                 NoDefaultTests, or E5). FaultTests may also be combined with
+#                 -CiShard and -CiShardCount to run a balanced partition.
 #   -CiShard      run this Windows CI shard's balanced partition of the main
-#                 nextest suite (plus EvidenceGate on shard 1 when configured).
+#                 nextest suite (plus EvidenceGate on shard 1 when configured),
+#                 or of FaultTests when combined with -CiLane FaultTests.
 #                 The default 0 runs everything locally.
 #   -CiShardCount total number of Windows CI shards (default 4, minimum 1).
 #   -ArchiveFile  path to the nextest .tar.zst archive to write (with -CiBuild)
@@ -36,13 +38,14 @@ param(
     [string]$ArchiveFile = ""
 )
 
+$isShardedFaultLane = ($CiLane -eq "FaultTests" -and $CiShard -ne 0)
 $ciModeCount = 0
 if ($CiBuild) { $ciModeCount++ }
 if ($CiStatic) { $ciModeCount++ }
 if ($CiLane -ne "") { $ciModeCount++ }
-if ($CiShard -ne 0) { $ciModeCount++ }
+if ($CiShard -ne 0 -and -not $isShardedFaultLane) { $ciModeCount++ }
 if ($ciModeCount -gt 1) {
-    throw "-CiBuild, -CiStatic, -CiLane, and -CiShard cannot be combined."
+    throw "-CiBuild, -CiStatic, -CiLane, and -CiShard cannot be combined (except -CiLane FaultTests with -CiShard)."
 }
 if ($CiShard -ne 0 -and $CiShard -gt $CiShardCount) {
     throw "-CiShard ($CiShard) cannot exceed -CiShardCount ($CiShardCount)."
@@ -50,8 +53,8 @@ if ($CiShard -ne 0 -and $CiShard -gt $CiShardCount) {
 if ($Quick -and ($CiBuild -or $CiStatic -or $CiLane -ne "")) {
     throw "-Quick cannot be used with -CiBuild, -CiStatic, or -CiLane."
 }
-if ($ArchiveFile -ne "" -and -not $CiBuild -and $CiShard -eq 0) {
-    throw "-ArchiveFile requires -CiBuild or -CiShard <1-N> (with optional -CiShardCount <N>)."
+if ($ArchiveFile -ne "" -and -not $CiBuild -and ($CiShard -eq 0 -or $CiLane -ne "")) {
+    throw "-ArchiveFile requires -CiBuild or -CiShard <1-N> (with optional -CiShardCount <N>, without -CiLane)."
 }
 if ($CiBuild -and $ArchiveFile -eq "") {
     throw "-CiBuild requires -ArchiveFile <path>."
@@ -356,7 +359,8 @@ try {
 
     # Single-owner Windows CI step assignments:
     # - windows_static (-CiStatic) runs static checks and doctests.
-    # - windows_secondary (-CiLane <lane>) runs FaultTests, NoDefaultTests, and E5.
+    # - windows_secondary (-CiLane <lane>) runs NoDefaultTests and E5.
+    # - windows_fault (-CiLane FaultTests -CiShard <1-N> -CiShardCount <N>) runs sharded FaultTests.
     # - windows_shard (-CiShard <1-N> -CiShardCount <N>) runs archive partitions (and EvidenceGate on shard 1).
     $ciStepOwner = @{
         Format = "static"
@@ -461,7 +465,7 @@ try {
     }
     if (Test-StepEnabled "BuildFirewall") {
         Step "locked dependency qualification and build firewall" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-build-firewall --no-default-features -- . }
-    } elseif ($CiShard -ne 0) {
+    } elseif ($CiShard -ne 0 -and $CiLane -eq "") {
         # The offline AT-C20 test reads the full lock graph, including non-Windows
         # crates. Probe offline metadata first so warm shard caches skip fetching.
         $offlineMetadataReady = $false
@@ -536,9 +540,13 @@ try {
         if (Test-StepEnabled "FaultTests") {
             $hadOrdTestWorkers = Test-Path Env:ORD_TEST_WORKERS
             $originalOrdTestWorkers = $env:ORD_TEST_WORKERS
+            $faultPartitionArgs = @()
+            if ($CiShard -ne 0) {
+                $faultPartitionArgs = @("--partition", "count:${CiShard}/${CiShardCount}")
+            }
             try {
                 $env:ORD_TEST_WORKERS = "1"
-                Step-TestRun "cargo nextest run (checkout, bridge and export fault injection)" { cargo nextest run --locked --profile ci-fault @cargoWrapperArgs -p pqvcs-cli --features fault-injection --lib --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env) | test(fault::process)' }
+                Step-TestRun "cargo nextest run (checkout, bridge and export fault injection)$nextestShardSuffix" { cargo nextest run --locked --profile ci-fault @cargoWrapperArgs @faultPartitionArgs -p pqvcs-cli --features fault-injection --lib --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env) | test(fault::process)' }
             } finally {
                 if ($hadOrdTestWorkers) {
                     $env:ORD_TEST_WORKERS = $originalOrdTestWorkers
@@ -626,7 +634,7 @@ try {
     } elseif ($CiStatic) {
         Write-Host "Windows CI static checks passed." -ForegroundColor Green
     } elseif ($CiLane -ne "") {
-        Write-Host "Windows CI lane $CiLane checks passed." -ForegroundColor Green
+        Write-Host "Windows CI lane $CiLane$nextestShardSuffix checks passed." -ForegroundColor Green
     } elseif ($CiShard -eq 0) {
         Write-Host "All checks passed." -ForegroundColor Green
     } else {
