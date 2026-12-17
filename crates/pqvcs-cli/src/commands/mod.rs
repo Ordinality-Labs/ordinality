@@ -5,6 +5,7 @@ pub mod agent;
 pub mod git;
 pub mod init;
 pub mod log;
+pub mod proof_verify;
 pub mod restore;
 pub mod save;
 pub mod status;
