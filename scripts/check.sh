@@ -387,8 +387,8 @@ interim=(-p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --no-defau
 if command -v cargo-nextest >/dev/null 2>&1; then
     if [[ -n "$compile_only" ]]; then
         step "cargo nextest run (compile only)" "${nextest[@]}" --workspace ${feature_args[@]+"${feature_args[@]}"}
-        step "cargo nextest run (compile only, no default features)" "${nextest[@]}" "${interim[@]}" -E 'test(backend_)'
-        step "cargo nextest run (compile only, fault injection)" "${nextest[@]}" -p pqvcs-cli --features fault-injection -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env) | test(fault::process)'
+        step "cargo nextest run (compile only, no default features)" "${nextest[@]}" "${interim[@]}" --lib --test integration --test backend_integration -E 'test(backend_)'
+        step "cargo nextest run (compile only, fault injection)" "${nextest[@]}" -p pqvcs-cli --features fault-injection --lib --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env) | test(fault::process)'
     else
         e5_adapter_args=(--workspace-build)
         if [[ -n "${CI:-}" ]]; then
@@ -412,15 +412,15 @@ if command -v cargo-nextest >/dev/null 2>&1; then
     fi
 elif [[ -n "$compile_only" ]]; then
     step "cargo test --no-run" cargo test --locked --no-run --workspace ${feature_args[@]+"${feature_args[@]}"}
-    step "cargo test --no-run (no default features)" cargo test --locked --no-run "${interim[@]}"
-    step "cargo test --no-run (fault injection)" cargo test --locked --no-run -p pqvcs-cli --features fault-injection
+    step "cargo test --no-run (no default features)" cargo test --locked --no-run "${interim[@]}" --lib --test integration --test backend_integration
+    step "cargo test --no-run (fault injection)" cargo test --locked --no-run -p pqvcs-cli --features fault-injection --lib --test fault_integration
 else
     printf '\033[33m==> cargo-nextest not found; falling back to cargo test\033[0m\n'
     step_tests "cargo test" cargo test --locked --workspace ${feature_args[@]+"${feature_args[@]}"}
-    step_tests "cargo test (no default features, backend_ tests)" cargo test --locked "${interim[@]}" backend_
-    step_tests "cargo test (checkout crash safety)" cargo test --locked -p pqvcs-cli --features fault-injection --test integration prop_checkout_safety
-    step_tests "cargo test (bridge crash safety)" cargo test --locked -p pqvcs-cli --features fault-injection --test integration backend_prop_git_crash
-    step_tests "cargo test (export fault injection)" cargo test --locked -p pqvcs-cli --features fault-injection --test integration export_fault_env
+    step_tests "cargo test (no default features, backend_ tests)" cargo test --locked "${interim[@]}" --lib --test integration --test backend_integration backend_
+    step_tests "cargo test (checkout crash safety)" cargo test --locked -p pqvcs-cli --features fault-injection --test fault_integration prop_checkout_safety
+    step_tests "cargo test (bridge crash safety)" cargo test --locked -p pqvcs-cli --features fault-injection --test fault_integration backend_prop_git_crash
+    step_tests "cargo test (export fault injection)" cargo test --locked -p pqvcs-cli --features fault-injection --test fault_integration export_fault_env
     step_tests "cargo test (export fault points)" cargo test --locked -p pqvcs-cli --features fault-injection --lib fault::process
 fi
 if [[ -n "$compile_only" ]]; then

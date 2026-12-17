@@ -514,6 +514,20 @@ fn feature_args(selection: FeatureSelection) -> Vec<String> {
     }
 }
 
+fn target_args(kind: RunKind) -> &'static [&'static str] {
+    match kind {
+        RunKind::NoDefaultBackend => &[
+            "--lib",
+            "--test",
+            "integration",
+            "--test",
+            "backend_integration",
+        ],
+        RunKind::FaultInjection => &["--lib", "--test", "fault_integration"],
+        RunKind::DefaultWorkspace | RunKind::ProductionRefusals => &[],
+    }
+}
+
 const PHASE_RUN_ORDER: &[RunKind] = &[
     RunKind::DefaultWorkspace,
     RunKind::ProductionRefusals,
@@ -707,15 +721,17 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliCommand, AdapterError> {
 
 #[cfg(test)]
 fn list_command(
+    kind: RunKind,
     scope: PackageScope,
     features: FeatureSelection,
     selector: &str,
     cargo_args: &[String],
 ) -> Vec<OsString> {
-    list_command_with_archive(scope, features, selector, cargo_args, None)
+    list_command_with_archive(kind, scope, features, selector, cargo_args, None)
 }
 
 fn list_command_with_archive(
+    kind: RunKind,
     scope: PackageScope,
     features: FeatureSelection,
     selector: &str,
@@ -732,6 +748,7 @@ fn list_command_with_archive(
         args.push(OsString::from("--locked"));
         args.extend(package_args(scope).into_iter().map(OsString::from));
         args.extend(feature_args(features).into_iter().map(OsString::from));
+        args.extend(os_args(target_args(kind)));
         args.extend(cargo_args.iter().map(OsString::from));
     }
     args.extend(os_args(&[
@@ -747,6 +764,7 @@ fn list_command_with_archive(
 
 #[cfg(test)]
 fn run_command(
+    kind: RunKind,
     scope: PackageScope,
     features: FeatureSelection,
     selector: &str,
@@ -754,11 +772,13 @@ fn run_command(
     ci_profile: bool,
 ) -> Vec<OsString> {
     run_command_with_options(
-        scope, features, selector, cargo_args, ci_profile, None, None,
+        kind, scope, features, selector, cargo_args, ci_profile, None, None,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_command_with_options(
+    kind: RunKind,
     scope: PackageScope,
     features: FeatureSelection,
     selector: &str,
@@ -783,6 +803,7 @@ fn run_command_with_options(
         }
         args.extend(package_args(scope).into_iter().map(OsString::from));
         args.extend(feature_args(features).into_iter().map(OsString::from));
+        args.extend(os_args(target_args(kind)));
         args.extend(cargo_args.iter().map(OsString::from));
     }
     if let Some(spec) = partition {
@@ -860,6 +881,7 @@ fn execute_lane_raw(
     };
     let list_output = runner(
         list_command_with_archive(
+            kind,
             plan.package_scope,
             plan.feature_selection,
             &selector,
@@ -875,6 +897,7 @@ fn execute_lane_raw(
 
     let run_output = runner(
         run_command_with_options(
+            kind,
             plan.package_scope,
             plan.feature_selection,
             &selector,
@@ -1818,6 +1841,7 @@ mod tests {
         let selector = "default()";
 
         let list = list_command(
+            RunKind::DefaultWorkspace,
             PackageScope::Workspace,
             FeatureSelection::Default,
             selector,
@@ -1827,6 +1851,8 @@ mod tests {
         assert_eq!(list[1], "list");
         assert!(list.iter().any(|arg| arg == "--locked"));
         assert!(list.iter().any(|arg| arg == "--workspace"));
+        assert!(!list.iter().any(|arg| arg == "--lib"));
+        assert!(!list.iter().any(|arg| arg == "--test"));
         assert!(!list.iter().any(|arg| arg == "--target-dir"));
         assert!(!list.iter().any(|arg| arg == "--archive-file"));
         assert!(!list.iter().any(|arg| arg == "--extract-to"));
@@ -1839,6 +1865,7 @@ mod tests {
             .any(|window| window[0] == "--run-ignored" && window[1] == "all"));
 
         let run_local = run_command(
+            RunKind::DefaultWorkspace,
             PackageScope::Workspace,
             FeatureSelection::Default,
             selector,
@@ -1849,6 +1876,8 @@ mod tests {
         assert_eq!(run_local[1], "run");
         assert!(run_local.iter().any(|arg| arg == "--locked"));
         assert!(run_local.iter().any(|arg| arg == "--workspace"));
+        assert!(!run_local.iter().any(|arg| arg == "--lib"));
+        assert!(!run_local.iter().any(|arg| arg == "--test"));
         assert!(!run_local.iter().any(|arg| arg == "--target-dir"));
         assert!(!run_local.iter().any(|arg| arg == "--archive-file"));
         assert!(!run_local.iter().any(|arg| arg == "--extract-to"));
@@ -1865,6 +1894,7 @@ mod tests {
         assert!(run_local.iter().any(|arg| arg == "--no-fail-fast"));
 
         let run_ci = run_command(
+            RunKind::DefaultWorkspace,
             PackageScope::Workspace,
             FeatureSelection::Default,
             selector,
@@ -2025,6 +2055,8 @@ mod tests {
             assert!(call.iter().any(|arg| arg == "--workspace"));
             assert!(!call.iter().any(|arg| arg == "--no-default-features"));
             assert!(!call.iter().any(|arg| arg == "--features"));
+            assert!(!call.iter().any(|arg| arg == "--lib"));
+            assert!(!call.iter().any(|arg| arg == "--test"));
         }
         // Phase 2: NoDefaultBackend.
         for call in &calls[4..6] {
@@ -2033,6 +2065,13 @@ mod tests {
             assert!(call
                 .windows(2)
                 .any(|window| window[0] == "-p" && window[1] == "pqvcs-kernel"));
+            assert!(call.iter().any(|arg| arg == "--lib"));
+            assert!(call
+                .windows(2)
+                .any(|window| window[0] == "--test" && window[1] == "integration"));
+            assert!(call
+                .windows(2)
+                .any(|window| window[0] == "--test" && window[1] == "backend_integration"));
         }
         // Phase 3: FaultInjection.
         for call in &calls[6..8] {
@@ -2043,6 +2082,13 @@ mod tests {
             assert!(call
                 .windows(2)
                 .any(|window| window[0] == "--features" && window[1] == "fault-injection"));
+            assert!(call.iter().any(|arg| arg == "--lib"));
+            assert!(call
+                .windows(2)
+                .any(|window| window[0] == "--test" && window[1] == "fault_integration"));
+            assert!(!call
+                .windows(2)
+                .any(|window| window[0] == "--test" && window[1] == "integration"));
         }
     }
 
@@ -2216,6 +2262,7 @@ mod tests {
         let partition = PartitionSpec { index: 3, total: 4 };
 
         let list = list_command_with_archive(
+            RunKind::DefaultWorkspace,
             PackageScope::Workspace,
             FeatureSelection::Default,
             "default()",
@@ -2233,6 +2280,7 @@ mod tests {
         assert!(!list.iter().any(|arg| arg == "--partition"));
 
         let run = run_command_with_options(
+            RunKind::DefaultWorkspace,
             PackageScope::Workspace,
             FeatureSelection::Default,
             "default()",

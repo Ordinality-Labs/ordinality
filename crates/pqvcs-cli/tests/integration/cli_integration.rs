@@ -1,12 +1,5 @@
-//! Consolidated integration tests for `pqvcs-cli`.
+//! Default-only CLI integration tests for `pqvcs-cli`.
 
-#[path = "cli_agent.rs"]
-mod backend_agent;
-mod backend_prop_agent;
-mod backend_prop_git_crash;
-mod backend_prop_no_panic;
-mod backend_verify;
-mod cli_backend_smoke;
 mod cli_git_colocate;
 mod cli_git_export;
 mod cli_git_import;
@@ -23,13 +16,11 @@ mod cli_usage;
 mod cli_verify;
 #[path = "../common/mod.rs"]
 mod common;
-#[cfg(feature = "fault-injection")]
-mod export_fault_env;
+mod common_tests;
 mod git_commands;
 mod git_common;
 #[cfg(windows)]
 mod git_windows;
-mod prop_checkout_safety;
 mod prop_display;
 mod prop_git_agent;
 mod prop_git_clean;

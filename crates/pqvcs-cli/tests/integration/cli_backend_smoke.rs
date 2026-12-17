@@ -8,9 +8,8 @@
 use std::fs;
 use std::process::Output;
 
-use crate::cli_git_colocate::{git_ok, ok, sor_command};
+use crate::common::git::{git_ok, init_git, ok, sor_command};
 use crate::common::Sor;
-use crate::git_common::init_git;
 
 fn success(out: Output) -> Output {
     assert_eq!(

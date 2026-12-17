@@ -17,8 +17,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::process::Output;
 
+use crate::common::git::{git, isolate_git};
 use crate::common::{self, Sor};
-use crate::git_common::{git, isolate_git};
 use pqvcs_cli::git::{colocate, mapping, sync};
 use pqvcs_cli::keys::device_signer;
 use pqvcs_cli::ops::OpIndex;
