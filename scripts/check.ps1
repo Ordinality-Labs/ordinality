@@ -389,6 +389,28 @@ try {
         }
     }
 
+    # `cargo test --doc --workspace` runs rustdoc even for crates with
+    # `[lib] doctest = false`, so resolve the doctest-enabled workspace packages
+    # from Cargo metadata and pass them explicitly.
+    function Invoke-DocTests {
+        $metadataJson = (cargo metadata --locked --no-deps --format-version 1 | Out-String)
+        if ($LASTEXITCODE -ne 0) {
+            return
+        }
+        $metadata = $metadataJson | ConvertFrom-Json
+        $doctestPkgArgs = @()
+        foreach ($pkg in $metadata.packages) {
+            if (@($pkg.targets | Where-Object { $_.doctest -eq $true }).Count -gt 0) {
+                $doctestPkgArgs += "-p"
+                $doctestPkgArgs += $pkg.name
+            }
+        }
+        if ($doctestPkgArgs.Count -eq 0) {
+            throw "No workspace packages have doctests enabled."
+        }
+        cargo test @cargoWrapperArgs --locked --doc @doctestPkgArgs @featureArgs
+    }
+
     # Runs a test command while proving at least one test passed. `cargo test`
     # exits zero for a mistyped filter that matches nothing, and older nextest
     # configurations could be told to pass empty selections; neither may become
@@ -491,7 +513,7 @@ try {
         Step "cargo nextest archive" { cargo nextest archive --archive-file $ArchiveFile --locked @cargoWrapperArgs --workspace --exclude pqvcs-server-core @featureArgs }
     } elseif ($CiStatic) {
         if (Test-StepEnabled "DocTests") {
-            Step "cargo test --doc" { cargo test @cargoWrapperArgs --locked --doc --workspace @featureArgs }
+            Step "cargo test --doc" { Invoke-DocTests }
         }
     } elseif ($CiLane -ne "") {
         if (Test-StepEnabled "E5") {
@@ -534,7 +556,7 @@ try {
             Step "E5 qualified-test execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-e5-test-adapter -- @e5AdapterArgs @cargoWrapperArgs @featureArgs }
         }
         if (Test-StepEnabled "DocTests") {
-            Step "cargo test --doc" { cargo test @cargoWrapperArgs --locked --doc --workspace @featureArgs }
+            Step "cargo test --doc" { Invoke-DocTests }
         }
         if ($Quick) {
             Write-Host "==> skipping the no-default-features and checkout crash-safety test runs (-Quick)" -ForegroundColor Yellow

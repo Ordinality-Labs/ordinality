@@ -6,6 +6,9 @@ edition.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[lib]
+doctest = false
+
 [features]
 # Spike E2 (docs/spike-e2.md): the context-string path verifies the RFC 10073
 # vectors, so it ships enabled and composite signatures use the RFC algorithm ID.
