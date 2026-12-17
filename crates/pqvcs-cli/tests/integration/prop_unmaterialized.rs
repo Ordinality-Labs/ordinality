@@ -85,17 +85,33 @@ fn case_input() -> impl Strategy<Value = CaseInput> {
 }
 
 const CASES: u32 = 100;
-const UNMATERIALIZED_SHARD_SEEDS: [u64; 4] = [
+const UNMATERIALIZED_SHARD_SEEDS: [u64; 8] = [
     0x4b91_2e7a_d308_c51f,
     0xa73e_8c15_60f4_b29d,
     0x1d68_f04b_9e23_7a5c,
     0x8c24_59d1_0a7e_3f6b,
+    0x6e41_b832_c590_4d7a,
+    0xf207_3a6e_18d5_9c43,
+    0x39b5_c480_7e12_6a8f,
+    0xd05c_71f9_4b3a_e826,
 ];
+
+fn shard_case_count(shard: usize) -> u32 {
+    u32::try_from(
+        crate::common::shard_indices(
+            crate::common::cases(CASES),
+            shard,
+            UNMATERIALIZED_SHARD_SEEDS.len(),
+        )
+        .len(),
+    )
+    .expect("shard case count fits in u32")
+}
 
 fn disk_config(shard: usize, test_name: &'static str) -> ProptestConfig {
     // Disk- and signature-touching properties use 100 cases (design.md,
     // "Testing Strategy"). The generated seed is part of every printed case.
-    let mut config = ProptestConfig::with_cases(crate::common::cases(CASES).div_ceil(4));
+    let mut config = ProptestConfig::with_cases(shard_case_count(shard));
     config.rng_seed = RngSeed::Fixed(UNMATERIALIZED_SHARD_SEEDS[shard]);
     config.source_file = Some(file!());
     config.test_name = Some(test_name);
@@ -710,6 +726,9 @@ fn paths_the_disk_cant_hold_are_never_recorded_as_deleted_shard(
     shard: usize,
     test_name: &'static str,
 ) {
+    if shard_case_count(shard) == 0 {
+        return;
+    }
     let signer = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
     let mut runner = prop::test_runner::TestRunner::new(disk_config(shard, test_name));
     runner
@@ -767,6 +786,50 @@ fn paths_the_disk_cant_hold_are_never_recorded_as_deleted_shard_3() {
         concat!(
             module_path!(),
             "::paths_the_disk_cant_hold_are_never_recorded_as_deleted_shard_3"
+        ),
+    );
+}
+
+#[test]
+fn paths_the_disk_cant_hold_are_never_recorded_as_deleted_shard_4() {
+    paths_the_disk_cant_hold_are_never_recorded_as_deleted_shard(
+        4,
+        concat!(
+            module_path!(),
+            "::paths_the_disk_cant_hold_are_never_recorded_as_deleted_shard_4"
+        ),
+    );
+}
+
+#[test]
+fn paths_the_disk_cant_hold_are_never_recorded_as_deleted_shard_5() {
+    paths_the_disk_cant_hold_are_never_recorded_as_deleted_shard(
+        5,
+        concat!(
+            module_path!(),
+            "::paths_the_disk_cant_hold_are_never_recorded_as_deleted_shard_5"
+        ),
+    );
+}
+
+#[test]
+fn paths_the_disk_cant_hold_are_never_recorded_as_deleted_shard_6() {
+    paths_the_disk_cant_hold_are_never_recorded_as_deleted_shard(
+        6,
+        concat!(
+            module_path!(),
+            "::paths_the_disk_cant_hold_are_never_recorded_as_deleted_shard_6"
+        ),
+    );
+}
+
+#[test]
+fn paths_the_disk_cant_hold_are_never_recorded_as_deleted_shard_7() {
+    paths_the_disk_cant_hold_are_never_recorded_as_deleted_shard(
+        7,
+        concat!(
+            module_path!(),
+            "::paths_the_disk_cant_hold_are_never_recorded_as_deleted_shard_7"
         ),
     );
 }

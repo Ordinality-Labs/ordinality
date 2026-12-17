@@ -17,8 +17,17 @@ path = "junit.xml"
 store-success-output = false
 store-failure-output = true
 
-# Start the longest disk properties before the short tests so they don't
-# occupy the last runner slots alone. The CI profile inherits this priority.
+# Start the longest disk properties before shorter tests so late-sorting
+# modules like `prop_unmaterialized` never occupy the last runner slots alone.
+# Overrides are evaluated in order (first match wins).
+[[profile.default.overrides]]
+filter = 'package(=pqvcs-cli) & test(/^(prop_unmaterialized|prop_roundtrip|prop_no_escape|prop_verify)::/)'
+priority = 100
+
+[[profile.default.overrides]]
+filter = 'package(=pqvcs-cli) & test(/^prop_git_(agent|clean|drift|export|ignore|import|index|objects|smudge|undo|verify|wc)::/)'
+priority = 95
+
 [[profile.default.overrides]]
 filter = 'package(=pqvcs-cli) & test(/^(backend_)?prop_.*::/)'
 priority = 90
@@ -30,11 +39,17 @@ priority = 90
 filter = 'package(pqvcs-cli) & test(/prop_/)'
 slow-timeout = { period = "60s", terminate-after = 20, grace-period = "10s" }
 
-# Only the 15 pqvcs-cli property modules that fan out across worker threads
-# need two nextest slots; single-threaded property modules reserve one thread.
+# Explicit thread accounting across all 26 pqvcs-cli `prop_*` and `backend_prop_*`
+# modules: the 15 worker-pool modules that call `common::workers()` reserve 2
+# nextest slots, and the 11 single-threaded `TestRunner` / `proptest!` modules
+# explicitly reserve 1 slot.
 [[profile.default.overrides]]
 filter = 'package(pqvcs-cli) & test(/^(backend_prop_git_crash|backend_prop_no_panic|prop_checkout_safety|prop_git_agent|prop_git_drift|prop_git_export|prop_git_ignore|prop_git_import|prop_git_index|prop_git_no_panic|prop_git_smudge|prop_git_undo|prop_no_escape|prop_undo|prop_undo_run)::/)'
 threads-required = 2
+
+[[profile.default.overrides]]
+filter = 'package(pqvcs-cli) & test(/^(backend_prop_agent|prop_display|prop_git_clean|prop_git_objects|prop_git_verify|prop_git_wc|prop_ignore|prop_portable|prop_roundtrip|prop_unmaterialized|prop_verify)::/)'
+threads-required = 1
 
 [profile.ci]
 status-level = "retry"
@@ -44,6 +59,18 @@ slow-timeout = { period = "30s", terminate-after = 10, grace-period = "10s" }
 leak-timeout = "500ms"
 
 [[profile.ci.overrides]]
+filter = 'package(=pqvcs-cli) & test(/^(prop_unmaterialized|prop_roundtrip|prop_no_escape|prop_verify)::/)'
+priority = 100
+
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-cli) & test(/^prop_git_(agent|clean|drift|export|ignore|import|index|objects|smudge|undo|verify|wc)::/)'
+priority = 95
+
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-cli) & test(/^(backend_)?prop_.*::/)'
+priority = 90
+
+[[profile.ci.overrides]]
 filter = 'package(pqvcs-cli) & test(/prop_/)'
 slow-timeout = { period = "60s", terminate-after = 20, grace-period = "10s" }
 
@@ -51,7 +78,21 @@ slow-timeout = { period = "60s", terminate-after = 20, grace-period = "10s" }
 filter = 'package(pqvcs-cli) & test(/^(backend_prop_git_crash|backend_prop_no_panic|prop_checkout_safety|prop_git_agent|prop_git_drift|prop_git_export|prop_git_ignore|prop_git_import|prop_git_index|prop_git_no_panic|prop_git_smudge|prop_git_undo|prop_no_escape|prop_undo|prop_undo_run)::/)'
 threads-required = 2
 
+[[profile.ci.overrides]]
+filter = 'package(pqvcs-cli) & test(/^(backend_prop_agent|prop_display|prop_git_clean|prop_git_objects|prop_git_verify|prop_git_wc|prop_ignore|prop_portable|prop_roundtrip|prop_unmaterialized|prop_verify)::/)'
+threads-required = 1
+
 [profile.ci.junit]
 path = "junit.xml"
 store-success-output = false
 store-failure-output = true
+
+# Dedicated CI profile for the Windows FaultTests lane, which sets
+# ORD_TEST_WORKERS=1 so 4-CPU runners execute 4 fault_integration shards
+# concurrently instead of serializing into 2-thread waves.
+[profile.ci-fault]
+inherits = "ci"
+
+[[profile.ci-fault.overrides]]
+filter = 'package(=pqvcs-cli) & binary(=fault_integration)'
+threads-required = 1

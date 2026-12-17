@@ -499,9 +499,14 @@ fn run_case(seed: u64, sor: Sor) {
     sor_ok(&sor, &["verify"]);
 }
 
+const CRASH_SHARDS: usize = 8;
+
 fn bridge_crash_loses_nothing_on_either_side_shard(shard: usize) {
+    let cases = common::shard_indices(common::cases(100), shard, CRASH_SHARDS);
+    if cases.is_empty() {
+        return;
+    }
     let keys = Sor::key_holder("git-crash-keys");
-    let cases = common::shard_indices(common::cases(100), shard, 4);
     common::run_parallel(
         &cases,
         |case| format!("bridge crash safety case seed {case} failed"),
@@ -532,4 +537,24 @@ fn bridge_crash_loses_nothing_on_either_side_shard_2() {
 #[test]
 fn bridge_crash_loses_nothing_on_either_side_shard_3() {
     bridge_crash_loses_nothing_on_either_side_shard(3);
+}
+
+#[test]
+fn bridge_crash_loses_nothing_on_either_side_shard_4() {
+    bridge_crash_loses_nothing_on_either_side_shard(4);
+}
+
+#[test]
+fn bridge_crash_loses_nothing_on_either_side_shard_5() {
+    bridge_crash_loses_nothing_on_either_side_shard(5);
+}
+
+#[test]
+fn bridge_crash_loses_nothing_on_either_side_shard_6() {
+    bridge_crash_loses_nothing_on_either_side_shard(6);
+}
+
+#[test]
+fn bridge_crash_loses_nothing_on_either_side_shard_7() {
+    bridge_crash_loses_nothing_on_either_side_shard(7);
 }

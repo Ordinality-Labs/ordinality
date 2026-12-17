@@ -153,11 +153,15 @@ fn hostile_case() -> impl Strategy<Value = HostileCase> {
 }
 
 const CASES: u32 = 256;
-const NO_ESCAPE_SHARD_SEEDS: [u64; 4] = [
+const NO_ESCAPE_SHARD_SEEDS: [u64; 8] = [
     0xf142_9e6a_c738_50bd,
     0x3a85_d04c_1bf9_627e,
     0x90ce_5713_a2d4_8b06,
     0x64b7_e083_1fca_9352,
+    0x27d1_4a9f_8530_c6be,
+    0xb80e_63c5_49a7_1d42,
+    0x5c39_f178_e064_a92b,
+    0x7e60_2bd4_9381_5f0a,
 ];
 
 #[derive(Debug, Clone)]
@@ -890,13 +894,17 @@ fn run_case(case: &HostileCase, secret: &SecretKey) -> Result<(), TestCaseError>
 }
 
 fn checkout_never_writes_outside_the_working_copy_shard(shard: usize) {
-    let (_, secret) = KeyPair::generate_exportable(Profile::Default).unwrap();
-    common::run_property_shard(
-        common::cases(CASES).div_ceil(4),
-        NO_ESCAPE_SHARD_SEEDS[shard],
-        hostile_case,
-        |case| run_case(case, &secret),
+    let count = u32::try_from(
+        common::shard_indices(common::cases(CASES), shard, NO_ESCAPE_SHARD_SEEDS.len()).len(),
     )
+    .expect("shard case count fits in u32");
+    if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
+        return;
+    }
+    let (_, secret) = KeyPair::generate_exportable(Profile::Default).unwrap();
+    common::run_property_shard(count, NO_ESCAPE_SHARD_SEEDS[shard], hostile_case, |case| {
+        run_case(case, &secret)
+    })
     .unwrap_or_else(|failure| panic!("{failure}"));
 }
 
@@ -919,4 +927,24 @@ fn checkout_never_writes_outside_the_working_copy_shard_2() {
 #[test]
 fn checkout_never_writes_outside_the_working_copy_shard_3() {
     checkout_never_writes_outside_the_working_copy_shard(3);
+}
+
+#[test]
+fn checkout_never_writes_outside_the_working_copy_shard_4() {
+    checkout_never_writes_outside_the_working_copy_shard(4);
+}
+
+#[test]
+fn checkout_never_writes_outside_the_working_copy_shard_5() {
+    checkout_never_writes_outside_the_working_copy_shard(5);
+}
+
+#[test]
+fn checkout_never_writes_outside_the_working_copy_shard_6() {
+    checkout_never_writes_outside_the_working_copy_shard(6);
+}
+
+#[test]
+fn checkout_never_writes_outside_the_working_copy_shard_7() {
+    checkout_never_writes_outside_the_working_copy_shard(7);
 }
