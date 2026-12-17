@@ -139,8 +139,12 @@ class NetworkDisabledError(RuntimeError):
 
 def disable_network() -> None:
     """Fail closed if any dependency or future edit attempts network use."""
+    if getattr(socket.socket, "_pqvcs_network_disabled", False):
+        return
 
     class DeniedSocket(socket.socket):
+        _pqvcs_network_disabled = True
+
         def __init__(self, *_args: Any, **_kwargs: Any) -> None:
             raise NetworkDisabledError("read-only verifier network access is disabled")
 

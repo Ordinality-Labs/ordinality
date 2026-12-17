@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -26,6 +28,16 @@ import proof_fixture_reader  # noqa: E402
 import verifier_contract  # noqa: E402
 
 
+_SOCKET_GUARD_ATTRS = (
+    "socket",
+    "create_connection",
+    "getaddrinfo",
+    "gethostbyname",
+    "gethostbyname_ex",
+    "gethostbyaddr",
+)
+
+
 def run_verifier(*args: str, cwd: Path | None = None, script: Path = SCRIPT) -> subprocess.CompletedProcess[bytes]:
     env = dict(os.environ)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -36,6 +48,48 @@ def run_verifier(*args: str, cwd: Path | None = None, script: Path = SCRIPT) -> 
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         check=False,
+    )
+
+
+def run_verifier_in_process(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[bytes]:
+    saved_socket = {name: getattr(socket, name) for name in _SOCKET_GUARD_ATTRS}
+    saved_stdout = sys.stdout
+    saved_stderr = sys.stderr
+    saved_cwd = Path.cwd() if cwd is not None else None
+    stdout_bytes = io.BytesIO()
+    stdout_stream = io.TextIOWrapper(stdout_bytes, encoding="utf-8", write_through=True)
+    stderr_stream = io.StringIO()
+    try:
+        if cwd is not None:
+            os.chdir(cwd)
+        sys.stdout = stdout_stream
+        sys.stderr = stderr_stream
+        try:
+            returncode = verifier_contract.main(list(args))
+        except SystemExit as exc:
+            if exc.code is None:
+                returncode = 0
+            elif isinstance(exc.code, int):
+                returncode = exc.code
+            else:
+                stderr_stream.write(f"{exc.code}\n")
+                returncode = 1
+        stdout_stream.flush()
+        raw_stdout = stdout_bytes.getvalue()
+        raw_stderr = stderr_stream.getvalue().encode("utf-8")
+    finally:
+        sys.stdout = saved_stdout
+        sys.stderr = saved_stderr
+        stdout_stream.detach()
+        if saved_cwd is not None:
+            os.chdir(saved_cwd)
+        for name, value in saved_socket.items():
+            setattr(socket, name, value)
+    return subprocess.CompletedProcess(
+        args=[str(SCRIPT), *args],
+        returncode=returncode,
+        stdout=raw_stdout,
+        stderr=raw_stderr,
     )
 
 
@@ -62,7 +116,7 @@ def tree_snapshot(root: Path) -> dict[str, bytes]:
 
 class VerifierContractTest(unittest.TestCase):
     def verify(self, fixture: Path, *args: str, cwd: Path | None = None) -> tuple[int, dict, bytes]:
-        process = run_verifier("verify-fixture", str(fixture), *args, cwd=cwd)
+        process = run_verifier_in_process("verify-fixture", str(fixture), *args, cwd=cwd)
         return process.returncode, output(process), process.stdout
 
     def test_positive_fixture_accepted_in_fresh_process(self) -> None:
@@ -350,7 +404,7 @@ class VerifierContractTest(unittest.TestCase):
                 mutate(data)
                 mutant = root / f"wrong-type-{index}.json"
                 write_projection(mutant, data)
-                process = run_verifier("verify-fixture", str(mutant))
+                process = run_verifier_in_process("verify-fixture", str(mutant))
                 with self.subTest(index=index):
                     self.assertEqual(process.returncode, 1)
                     self.assertEqual(process.stderr, b"")
@@ -501,7 +555,7 @@ class VerifierContractTest(unittest.TestCase):
             self.assertEqual(result["evidence"]["publication"], {"status": "not_checked"})
 
     def test_negative_evaluation_time_is_usage_error(self) -> None:
-        process = run_verifier(
+        process = run_verifier_in_process(
             "verify-fixture",
             str(FIXTURES / "positive-agent-change.json"),
             "--evaluation-time",
@@ -511,7 +565,7 @@ class VerifierContractTest(unittest.TestCase):
         self.assertEqual(process.stdout, b"")
 
     def test_input_io_error_is_not_a_verdict(self) -> None:
-        process = run_verifier("verify-fixture", "does-not-exist.json")
+        process = run_verifier_in_process("verify-fixture", "does-not-exist.json")
         self.assertEqual(process.returncode, 74)
         self.assertEqual(process.stdout, b"")
         self.assertNotEqual(process.stderr, b"")
@@ -532,7 +586,7 @@ class VerifierContractTest(unittest.TestCase):
         self.assertEqual(verifier_contract.NEXT_ACTIONS, planned)
 
     def test_usage_error_is_not_a_verdict(self) -> None:
-        process = run_verifier()
+        process = run_verifier_in_process()
         self.assertEqual(process.returncode, 64)
         self.assertEqual(process.stdout, b"")
         self.assertIn(b"usage:", process.stderr)
