@@ -36,6 +36,7 @@ use std::fmt;
 use aws_lc_rs::digest;
 
 use crate::hard_authorization::PolicyDecision;
+use crate::m5_handoff::M5BuildEvidenceInput;
 use crate::merge::{
     merge_base_set, MergeConflictSet, MergeError, MergeErrorKind, MergeInput, MergeOutcome,
     MergedTree, TreeSnapshot, MERGE_ENGINE_ID, MERGE_ENGINE_VERSION,
@@ -1298,6 +1299,12 @@ pub struct PccEvaluationInput<'a> {
     pub composition_requirements: ProofCompositionRequirements,
     /// Orthogonal facts observed outside the capsule sections.
     pub composition_observations: ProofCompositionObservations,
+    /// Optional validated M4 handoff build/evidence input for producer-build
+    /// provenance. When supplied it must match `header.producerBuildId`; when
+    /// absent the proof is still evaluated solely on its per-change evidence.
+    /// This input never authorizes a change and its performance qualification
+    /// is not an authorization predicate.
+    pub build_evidence: Option<&'a M5BuildEvidenceInput>,
     /// Typed policy evidence and replayed result.
     pub policy: Option<PccPolicyEvaluation<'a>>,
     /// Typed signed-action authorization facts.
@@ -1321,6 +1328,7 @@ impl fmt::Debug for PccEvaluationInput<'_> {
             .field("proof_section_count", &self.proof_sections.len())
             .field("composition_requirements", &self.composition_requirements)
             .field("composition_observations", &self.composition_observations)
+            .field("build_evidence_present", &self.build_evidence.is_some())
             .field("policy_present", &self.policy.is_some())
             .field("authorization_present", &self.authorization.is_some())
             .field("integration_present", &self.integration.is_some())
@@ -3979,6 +3987,20 @@ fn missing_for_incomplete_refusal(code: RefusalCode) -> Option<MissingDependency
     }
 }
 
+fn check_build_evidence(
+    envelope: &ProofEnvelope,
+    capability: &M5BuildEvidenceInput,
+) -> Result<(), PccRefusal> {
+    let recorded = bytes_field(envelope, RecordKind::Header, 8, "header.producerBuildId")?;
+    if recorded != capability.producer_build_id().as_bytes() {
+        return Err(refusal(
+            RefusalCode::PccDigestMismatch,
+            "header.producerBuildId",
+        ));
+    }
+    Ok(())
+}
+
 fn check_policy_facts(
     envelope: &ProofEnvelope,
     facts: PccPolicyEvaluation<'_>,
@@ -4658,6 +4680,17 @@ pub fn evaluate_pcc(input: &PccEvaluationInput<'_>) -> PccEvaluation {
     if let Some(error) = composed.failure {
         let category = refusal_category(&error);
         push_hard_or_missing(&mut hard, &mut missing, category, error);
+    }
+
+    if let Some(capability) = input.build_evidence {
+        if let Err(error) = check_build_evidence(envelope, capability) {
+            push_hard_or_missing(
+                &mut hard,
+                &mut missing,
+                PccEvidenceCategory::Repository,
+                error,
+            );
+        }
     }
 
     if let Some(policy) = input.policy {
@@ -6006,6 +6039,7 @@ mod tests {
             proof_sections: sections,
             composition_requirements: ProofCompositionRequirements::structural(),
             composition_observations: ProofCompositionObservations::default(),
+            build_evidence: None,
             policy: Some(PccPolicyEvaluation {
                 policy,
                 decision: policy_decision,
@@ -6059,6 +6093,37 @@ mod tests {
         }
     }
 
+    fn handoff_build_evidence(median_land_ms: u64) -> M5BuildEvidenceInput {
+        let pass_bar =
+            crate::m4_experiment2::evaluate_pass_bar(crate::m4_experiment2::PassBarMeasurement {
+                median_land_ms_1000_writers: median_land_ms,
+                bytes_per_signed_action_cap: None,
+                signing_time_published: true,
+                verification_time_published: true,
+                tier1_additional_fetch_basis_points: 999,
+                tier2_audit_entries: 30_000,
+                tier2_audit_elapsed_ms: 59_999,
+            });
+        let hot_main_qualification = if pass_bar.all_passed {
+            crate::m5_handoff::HotMainQualification::Qualified
+        } else {
+            crate::m5_handoff::HotMainQualification::NotQualified
+        };
+        M5BuildEvidenceInput {
+            report: crate::m5_handoff::M5HandoffReport {
+                schema: crate::m5_handoff::M5_HANDOFF_PACKET_SCHEMA,
+                df07_rows: 2,
+                experiment1_rows: 48,
+                pass_bar,
+                hot_main_qualification,
+                review_topics: 3,
+            },
+            freeze_commit: "a".repeat(40),
+            freeze_tree: "b".repeat(40),
+            evidence_manifest_sha256: "c".repeat(64),
+        }
+    }
+
     #[test]
     fn composed_pcc_accepts_matching_typed_evidence() {
         let (envelope, policy) = positive_typed_envelope();
@@ -6098,6 +6163,86 @@ mod tests {
             evaluation.verifier_status.integrity,
             IntegrityStatus::Passed
         );
+    }
+
+    #[test]
+    fn composed_pcc_binds_optional_handoff_capability_without_authorizing_change() {
+        let capability = handoff_build_evidence(1_000);
+        assert_eq!(
+            capability.performance_qualification(),
+            crate::m5_handoff::HotMainQualification::NotQualified
+        );
+        assert!(!capability.authorizes_per_change());
+        let (mut envelope, policy) = positive_typed_envelope();
+        replace_bytes(
+            &mut envelope,
+            RecordKind::Header,
+            8,
+            capability.producer_build_id().into_bytes(),
+        );
+        let envelope = decode(&encode(&envelope).unwrap()).unwrap();
+        let owned_sections = positive_m4_sections();
+        let section_refs = owned_sections
+            .iter()
+            .map(|section| section as &dyn ValidatedProofSection)
+            .collect::<Vec<_>>();
+        let available = available_fixture_objects(&envelope);
+        let policy_decision = PolicyDecision::Allowed {
+            merge_modes: Vec::new(),
+        };
+        let warrant = PccWarrantDecision::Admitted;
+        let outcome =
+            MergeOutcome::Merged(crate::merge::MergedTree::new(Default::default()).unwrap());
+        let mut input = positive_evaluation(
+            &envelope,
+            &policy,
+            &policy_decision,
+            &section_refs,
+            &available,
+            &warrant,
+            &outcome,
+        );
+        input.build_evidence = Some(&capability);
+        let evaluation = evaluate_pcc(&input);
+        assert!(
+            matches!(evaluation.verdict, ProofVerdict::Accepted(_)),
+            "not-qualified performance evidence must not decide per-change authorization: {:?}",
+            evaluation.verdict
+        );
+    }
+
+    #[test]
+    fn composed_pcc_refuses_contradictory_handoff_producer_build_binding() {
+        let capability = handoff_build_evidence(800);
+        let (envelope, policy) = positive_typed_envelope();
+        let owned_sections = positive_m4_sections();
+        let section_refs = owned_sections
+            .iter()
+            .map(|section| section as &dyn ValidatedProofSection)
+            .collect::<Vec<_>>();
+        let available = available_fixture_objects(&envelope);
+        let policy_decision = PolicyDecision::Allowed {
+            merge_modes: Vec::new(),
+        };
+        let warrant = PccWarrantDecision::Admitted;
+        let outcome =
+            MergeOutcome::Merged(crate::merge::MergedTree::new(Default::default()).unwrap());
+        let mut input = positive_evaluation(
+            &envelope,
+            &policy,
+            &policy_decision,
+            &section_refs,
+            &available,
+            &warrant,
+            &outcome,
+        );
+        input.build_evidence = Some(&capability);
+        let evaluation = evaluate_pcc(&input);
+        let ProofVerdict::Refused(error) = evaluation.verdict else {
+            panic!("expected producer-build binding refusal");
+        };
+        assert_eq!(error.code, RefusalCode::PccDigestMismatch);
+        assert_eq!(error.field, "header.producerBuildId");
     }
 
     #[test]
