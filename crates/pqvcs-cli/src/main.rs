@@ -108,8 +108,7 @@ fn main() -> ExitCode {
     match run(&cli.command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            if let CliError::ProofCreate { output, exit_code } = &e {
-                print!("{output}");
+            if let CliError::ProofCreate { exit_code } = &e {
                 return ExitCode::from(*exit_code);
             }
             if let CliError::ProofVerify { output, exit_code } = &e {

@@ -122,10 +122,8 @@ fn refusal_json(refusal: &PccRefusal, expected_scope: &[Vec<u8>]) -> String {
 }
 
 fn refused(output: String) -> CliError {
-    CliError::ProofCreate {
-        output,
-        exit_code: 1,
-    }
+    print!("{output}");
+    CliError::ProofCreate { exit_code: 1 }
 }
 
 fn id48(digest: &[u8]) -> Result<ObjectId, CliError> {

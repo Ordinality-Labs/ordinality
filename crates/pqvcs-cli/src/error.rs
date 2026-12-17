@@ -156,11 +156,9 @@ pub enum CliError {
         /// The underlying error.
         source: std::io::Error,
     },
-    /// A proof creation refusal or failure that carries its stable JSON projection.
+    /// A proof creation refusal that carries its process exit status.
     #[error("proof creation failed")]
     ProofCreate {
-        /// Stable proof-create output to print.
-        output: String,
         /// Proof-create exit status.
         exit_code: u8,
     },
