@@ -21,6 +21,7 @@ mod git_commands;
 mod git_common;
 #[cfg(windows)]
 mod git_windows;
+mod proof_verify;
 mod prop_display;
 mod prop_git_agent;
 mod prop_git_clean;
