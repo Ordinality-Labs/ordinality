@@ -1,0 +1,155 @@
+{
+  "baseFixture": "positive-agent-change",
+  "digestAlgorithm": "SHA-384",
+  "digestDomains": [
+    "changeProofEnvelopeDigest",
+    "proposalDigest",
+    "policyDigest",
+    "warrantDigest",
+    "authorizationDigest",
+    "integrationDigest",
+    "durabilityDigest",
+    "publicationDigest",
+    "capsuleDigest"
+  ],
+  "fixtures": [
+    {
+      "expectedCode": "OK",
+      "id": "positive-agent-change",
+      "kind": "positive",
+      "mutationField": null,
+      "path": "positive-agent-change.json"
+    },
+    {
+      "expectedCode": "ERR_PCC_REPOSITORY_MISMATCH",
+      "id": "mutant-repository-id",
+      "kind": "one-field-mutant",
+      "mutationField": "bundle.repository.repositoryIdHex",
+      "path": "mutant-repository-id.json"
+    },
+    {
+      "expectedCode": "ERR_PCC_STALE_PREVIOUS",
+      "id": "mutant-previous-state",
+      "kind": "one-field-mutant",
+      "mutationField": "bundle.repository.previous.revisionHex",
+      "path": "mutant-previous-state.json"
+    },
+    {
+      "expectedCode": "ERR_PCC_POLICY_MISMATCH",
+      "id": "mutant-policy-bytes",
+      "kind": "one-field-mutant",
+      "mutationField": "bundle.policy.bytesHex",
+      "path": "mutant-policy-bytes.json"
+    },
+    {
+      "expectedCode": "ERR_ACW_SCOPE",
+      "id": "mutant-warrant-scope",
+      "kind": "one-field-mutant",
+      "mutationField": "bundle.warrant.paths[1]",
+      "path": "mutant-warrant-scope.json"
+    },
+    {
+      "expectedCode": "ERR_ACW_ACTION_MISMATCH",
+      "id": "mutant-action-type",
+      "kind": "one-field-mutant",
+      "mutationField": "bundle.authorization.action.actionType",
+      "path": "mutant-action-type.json"
+    },
+    {
+      "expectedCode": "ERR_PCC_INTEGRATION_MISMATCH",
+      "id": "mutant-integration-result",
+      "kind": "one-field-mutant",
+      "mutationField": "bundle.integration.integratedTreeHex",
+      "path": "mutant-integration-result.json"
+    },
+    {
+      "expectedCode": "ERR_PCC_DURABILITY_MISMATCH",
+      "id": "mutant-durability-receipt",
+      "kind": "one-field-mutant",
+      "mutationField": "bundle.durability.appendReceipt.operationIdHex",
+      "path": "mutant-durability-receipt.json"
+    },
+    {
+      "expectedCode": "ERR_PCC_PUBLICATION_MISMATCH",
+      "id": "mutant-publication-mapping",
+      "kind": "one-field-mutant",
+      "mutationField": "bundle.publication.mappingRecordHex",
+      "path": "mutant-publication-mapping.json"
+    },
+    {
+      "expectedCode": "ERR_PCC_CAPSULE_MISMATCH",
+      "id": "mutant-capsule-bytes",
+      "kind": "one-field-mutant",
+      "mutationField": "bundle.capsule.bytesHex",
+      "path": "mutant-capsule-bytes.json"
+    }
+  ],
+  "proofSchema": "pqvcs/change-proof/v1",
+  "recordOrder": [
+    "header",
+    "repository",
+    "proposal",
+    "policy",
+    "warrant",
+    "authorization",
+    "integration",
+    "durability",
+    "publication",
+    "capsule",
+    "result"
+  ],
+  "refusalCodes": {
+    "ERR_ACW_ACTION_MISMATCH": {
+      "field": "authorization.action.actionType",
+      "nextAction": "use a Land action that exactly matches the warrant",
+      "path": null
+    },
+    "ERR_ACW_SCOPE": {
+      "field": "warrant.paths",
+      "nextAction": "narrow the change or obtain a warrant covering the first uncovered path",
+      "path": "src/main.rs"
+    },
+    "ERR_PCC_CAPSULE_MISMATCH": {
+      "field": "capsule.bytes",
+      "nextAction": "re-encode the kind-2 capsule and compare its transport digest",
+      "path": null
+    },
+    "ERR_PCC_DURABILITY_MISMATCH": {
+      "field": "durability.appendReceipt.operationId",
+      "nextAction": "redo durable acceptance and capture the owning adapter receipt",
+      "path": null
+    },
+    "ERR_PCC_INTEGRATION_MISMATCH": {
+      "field": "integration.integratedTree",
+      "nextAction": "rerun deterministic integration and bind the resulting tree",
+      "path": null
+    },
+    "ERR_PCC_POLICY_MISMATCH": {
+      "field": "policy.bytes",
+      "nextAction": "supply the policy bytes selected by the policy ID and epoch",
+      "path": null
+    },
+    "ERR_PCC_PUBLICATION_MISMATCH": {
+      "field": "publication.mappingRecord",
+      "nextAction": "republish through the owning Git bridge and reread the mapping",
+      "path": null
+    },
+    "ERR_PCC_REPOSITORY_MISMATCH": {
+      "field": "repository.repositoryId",
+      "nextAction": "regenerate or verify the proof for the repository named by its repository binding",
+      "path": null
+    },
+    "ERR_PCC_STALE_PREVIOUS": {
+      "field": "repository.previous.revision",
+      "nextAction": "prepare the change again from the current authoritative previous state",
+      "path": null
+    }
+  },
+  "resourceBounds": {
+    "maxBytes": 268435456,
+    "maxFramedItems": 65536
+  },
+  "schema": "m5-proof-fixture-manifest/v1",
+  "status": "wave0-semantic-adapter-corpus",
+  "warrantSchema": "pqvcs/agent-change-warrant/v1"
+}

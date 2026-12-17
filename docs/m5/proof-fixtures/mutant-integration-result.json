@@ -1,0 +1,348 @@
+{
+  "bundle": {
+    "authorization": {
+      "action": {
+        "actionCode": 1,
+        "actionType": "Land",
+        "actorKeyIdHex": "4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f70",
+        "agentRunIdHex": "6d352d6167656e742d72756e2d303030316d352d6167656e742d72756e2d3030",
+        "baseEntryIdHex": "a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7",
+        "baseLogIndex": 183,
+        "clientTime": 1765920100,
+        "delegationIdHex": "7778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6",
+        "inputObjectIdsHex": [
+          "737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2"
+        ],
+        "intentAttachmentIdHex": "9192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0",
+        "outputObjectIdsHex": [
+          "52bacef746415712ef24a63740e2e4b00323723848629d3b2cee07199c29c90aadc0e5baca5ab478b9e8fd1379ca54da"
+        ],
+        "paths": [
+          "docs/agent-note.md",
+          "src/main.rs"
+        ],
+        "repositoryIdHex": "1112131415161718191a1b1c1d1e1f20",
+        "workloadId": "m5-fixture-agent"
+      },
+      "authorizationDigestHex": "f474a6601a706f9cb66efb39a2e8eee26379c337a9bc7e4fe6dde21020cc2785728270ec099dc070a492bd7f32ac8ff1",
+      "decision": "allow",
+      "delegationBytesHex": "6d352073796e7468657469632064656c65676174696f6e2062797465733b20616461707465722066697874757265206f6e6c793b6d352073796e7468657469632064656c65676174696f6e2062797465733b20616461707465722066697874757265206f6e6c793b6d352073796e7468657469632064656c65676174696f6e2062797465733b20616461707465722066697874757265206f6e6c793b6d352073796e7468657469632064656c65676174696f6e2062797465733b20616461707465722066697874757265206f6e6c793b6d352073796e7468657469632064656c65676174696f6e2062797465733b20616461707465722066697874757265206f6e6c793b6d352073796e7468657469632064656c65676174696f6e2062797465733b20616461707465722066697874757265206f6e6c793b6d352073796e7468657469632064656c65676174696f6e2062797465733b20616461707465722066697874757265206f6e6c793b6d352073796e7468657469632064656c65676174",
+      "delegationIdHex": "7778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6",
+      "reasonSet": [
+        {
+          "code": "ALLOW_ACW_EXACT_MATCH",
+          "path": null,
+          "rule": "agent-change-warrant"
+        }
+      ],
+      "signature": {
+        "algorithm": "ML-DSA-87",
+        "bytesHex": "6d352073796e74686574696320616374696f6e207369676e61747572653b206e6f74206b6579206d6174657269616c3b6d352073796e74686574696320616374",
+        "profile": "pqvcs-profile-strict-v1"
+      },
+      "signedActionBytesHex": "6d352073796e746865746963207369676e656420616374696f6e2062797465733b20616461707465722066697874757265206f6e6c793b6d352073796e746865746963207369676e656420616374696f6e2062797465733b20616461707465722066697874757265206f6e6c793b6d352073796e746865746963207369676e656420616374696f6e2062797465733b20616461707465722066697874757265206f6e6c793b6d352073796e746865746963207369676e656420616374696f6e2062797465733b20616461707465722066697874757265206f6e6c793b6d352073796e746865746963207369676e656420616374696f6e2062797465733b20616461707465722066697874757265206f6e6c793b6d352073796e746865746963207369676e656420616374696f6e2062797465733b206164617074657220666978",
+      "signerKeyIdHex": "4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f70"
+    },
+    "capsule": {
+      "bytesHex": "70717663732f63617073756c652f7631000000000000000002000001020000000000000001000000100102030405060708090a0b0c0d0e0f10000000101112131415161718191a1b1c1d1e1f200000000673686133383400000030a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd00000000673686133383400000030a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d100000000000000b8000000000000002a00000001000000067368613338340000003052bacef746415712ef24a63740e2e4b00323723848629d3b2cee07199c29c90aadc0e5baca5ab478b9e8fd1379ca54da0000000000000030190ffec673cdb69ad439e5afbf869be9c710a4f2f71cd3933005767d156d9ed1d4139421917796277d472443bee1018f0000000c00000000000000010000002a00000001000000226d352066697874757265206c616e6420726563656970742070726f6a656374696f6e000000000000000200000026000000010000001e6d3520666978747572652073656374696f6e2030322065766964656e6365000000000000000300000026000000010000001e6d3520666978747572652073656374696f6e2030332065766964656e6365000000000000000400000026000000010000001e6d3520666978747572652073656374696f6e2030342065766964656e6365000000000000000500000026000000010000001e6d3520666978747572652073656374696f6e2030352065766964656e6365000000000000000600000026000000010000001e6d3520666978747572652073656374696f6e2030362065766964656e6365000000000000000700000026000000010000001e6d3520666978747572652073656374696f6e2030372065766964656e6365000000000000000800000026000000010000001e6d3520666978747572652073656374696f6e2030382065766964656e6365000000000000000900000026000000010000001e6d3520666978747572652073656374696f6e2030392065766964656e6365000000000000000a00000026000000010000001e6d3520666978747572652073656374696f6e2031302065766964656e6365000000000000000b00000026000000010000001e6d3520666978747572652073656374696f6e2031312065766964656e6365000000000000000c000000990000000100000091000000067368613338340000003052bacef746415712ef24a63740e2e4b00323723848629d3b2cee07199c29c90aadc0e5baca5ab478b9e8fd1379ca54da00000000000000010000004770717663732f626c6f622f7631000000003523204d352066697874757265206e6f74650a0a53796e746865746963207075626c6963206669787475726520636f6e74656e742e0a",
+      "capsuleDigestHex": "6896cd6e0e98151c82d70616d80085783968627ecaa94d6f6562493f43b540d997f2484ce415fc416a6421761a47913f",
+      "kind": 2,
+      "manifestBytesHex": "0000000000000001000000100102030405060708090a0b0c0d0e0f10000000101112131415161718191a1b1c1d1e1f200000000673686133383400000030a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd00000000673686133383400000030a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d100000000000000b8000000000000002a00000001000000067368613338340000003052bacef746415712ef24a63740e2e4b00323723848629d3b2cee07199c29c90aadc0e5baca5ab478b9e8fd1379ca54da00000000",
+      "manifestHashHex": "190ffec673cdb69ad439e5afbf869be9c710a4f2f71cd3933005767d156d9ed1d4139421917796277d472443bee1018f",
+      "requestedProfile": "pqvcs-profile-strict-v1",
+      "sections": [
+        {
+          "itemsHex": [
+            "6d352066697874757265206c616e6420726563656970742070726f6a656374696f6e"
+          ],
+          "name": "subject receipt",
+          "section": 1
+        },
+        {
+          "itemsHex": [
+            "6d3520666978747572652073656374696f6e2030322065766964656e6365"
+          ],
+          "name": "subject projection",
+          "section": 2
+        },
+        {
+          "itemsHex": [
+            "6d3520666978747572652073656374696f6e2030332065766964656e6365"
+          ],
+          "name": "native signed heads",
+          "section": 3
+        },
+        {
+          "itemsHex": [
+            "6d3520666978747572652073656374696f6e2030342065766964656e6365"
+          ],
+          "name": "native inclusion and consistency paths",
+          "section": 4
+        },
+        {
+          "itemsHex": [
+            "6d3520666978747572652073656374696f6e2030352065766964656e6365"
+          ],
+          "name": "authority journal suffix",
+          "section": 5
+        },
+        {
+          "itemsHex": [
+            "6d3520666978747572652073656374696f6e2030362065766964656e6365"
+          ],
+          "name": "proof preimage dictionary",
+          "section": 6
+        },
+        {
+          "itemsHex": [
+            "6d3520666978747572652073656374696f6e2030372065766964656e6365"
+          ],
+          "name": "cold trust chain",
+          "section": 7
+        },
+        {
+          "itemsHex": [
+            "6d3520666978747572652073656374696f6e2030382065766964656e6365"
+          ],
+          "name": "notes, witness and time material",
+          "section": 8
+        },
+        {
+          "itemsHex": [
+            "6d3520666978747572652073656374696f6e2030392065766964656e6365"
+          ],
+          "name": "publication suffix",
+          "section": 9
+        },
+        {
+          "itemsHex": [
+            "6d3520666978747572652073656374696f6e2031302065766964656e6365"
+          ],
+          "name": "publication leaf and extension proofs",
+          "section": 10
+        },
+        {
+          "itemsHex": [
+            "6d3520666978747572652073656374696f6e2031312065766964656e6365"
+          ],
+          "name": "strict native-head witness statements",
+          "section": 11
+        },
+        {
+          "itemsHex": [
+            "000000067368613338340000003052bacef746415712ef24a63740e2e4b00323723848629d3b2cee07199c29c90aadc0e5baca5ab478b9e8fd1379ca54da00000000000000010000004770717663732f626c6f622f7631000000003523204d352066697874757265206e6f74650a0a53796e746865746963207075626c6963206669787475726520636f6e74656e742e0a"
+          ],
+          "name": "raw and redacted object closure",
+          "section": 12
+        }
+      ]
+    },
+    "durability": {
+      "appendReceipt": {
+        "journalSequence": 184,
+        "operationIdHex": "a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0",
+        "rereadHex": "a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3",
+        "status": "durable"
+      },
+      "dataSync": true,
+      "directorySync": true,
+      "durabilityDigestHex": "a1cad0d97e0d91f421c8adbacfcc380cb32439ee9fa89d463d006d7334a4f30e6cb125bf882ec88257ab8e6c22f18f9d",
+      "generationReceipt": {
+        "compared": true,
+        "fence": 9,
+        "generation": 9,
+        "writerHex": "5152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f80"
+      },
+      "objectIdsHex": [
+        "52bacef746415712ef24a63740e2e4b00323723848629d3b2cee07199c29c90aadc0e5baca5ab478b9e8fd1379ca54da",
+        "9192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0"
+      ],
+      "operationIdHex": "a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0",
+      "operationPosition": 184,
+      "publishedRereadHex": "a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5",
+      "stagedRereadHex": "a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4"
+    },
+    "header": {
+      "bundleIdHex": "b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0",
+      "createdAtClaim": 1765920000,
+      "format": 1,
+      "hashAlgorithm": "sha384",
+      "producerBuildId": "m5-wave0-fixture/1",
+      "profile": "pqvcs-profile-strict-v1",
+      "repositoryIdHex": "1112131415161718191a1b1c1d1e1f20",
+      "schema": "pqvcs/change-proof/v1"
+    },
+    "integration": {
+      "baseTreeHex": "636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192",
+      "conflictSet": [],
+      "integratedResultIdHex": "7172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0",
+      "integratedTreeHex": "a3a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1",
+      "integrationDigestHex": "d1f28437ee8aaec564a6fc140bd38f1e4aeceb4e925964631ba119a4e0b272b7a20b65a889908a46b48015acc941c9ab",
+      "mainTreeHex": "636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192",
+      "maximalBasesHex": [
+        "72737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1"
+      ],
+      "mergeEngineId": "pqvcs-merge",
+      "mergeEngineVersion": "m4-deterministic/v1",
+      "sourceTreeHex": "a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2"
+    },
+    "policy": {
+      "bytesHex": "6d35206669787475726520706f6c6963792062797465733a20616c6c6f77206578616374204c616e6420706174687320646f63732f6167656e742d6e6f74652e6d6420616e64207372632f6d61696e2e72730a",
+      "epoch": 7,
+      "evidenceObjectIdHex": null,
+      "policyDigestHex": "7eabb91dbb45eca82b20be834fae4efb1bf5a85ec2aec0eae74f5417fd62f53143173270f133979adb19cfc5dadc7f85",
+      "policyIdHex": "8182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0",
+      "ruleDecisions": [
+        {
+          "decision": "allow",
+          "reason": "exact ACW attached",
+          "rule": "automated-actor-warrant"
+        },
+        {
+          "decision": "allow",
+          "reason": "every proposed path is warrant-covered",
+          "rule": "path-scope"
+        }
+      ],
+      "version": 3
+    },
+    "proposal": {
+      "agentRunIdHex": "6d352d6167656e742d72756e2d303030316d352d6167656e742d72756e2d3030",
+      "changeIdHex": "7172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0",
+      "delegationIdHex": "7778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6",
+      "inputObjectIdsHex": [
+        "737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2"
+      ],
+      "intentDigestHex": "75767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4",
+      "outputObjectIdsHex": [
+        "52bacef746415712ef24a63740e2e4b00323723848629d3b2cee07199c29c90aadc0e5baca5ab478b9e8fd1379ca54da"
+      ],
+      "parentIdsHex": [
+        "72737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1"
+      ],
+      "paths": [
+        "docs/agent-note.md",
+        "src/main.rs"
+      ],
+      "proposalDigestHex": "767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5"
+    },
+    "publication": {
+      "afterGitCommitHex": "c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1",
+      "beforeGitHeadHex": "c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0",
+      "gitTreeHex": "c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2",
+      "kind": "git-colocation",
+      "mappingRecordHex": "a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6",
+      "ordinalHeadHex": "7172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0",
+      "publicationDigestHex": "3afd7822b7e461fbd1f58a8f91ccabb3821fdde856f5ee176d24ee95db949f3b1871f1dd64d7768cdd6cfab938240f12",
+      "publicationReceipt": {
+        "receiptHex": "c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3",
+        "reread": true,
+        "status": "published"
+      },
+      "targetRef": "refs/heads/main",
+      "witnessRequirement": {
+        "required": false,
+        "strictRequired": false
+      },
+      "witnessResults": []
+    },
+    "repository": {
+      "authorityDomainHex": "0102030405060708090a0b0c0d0e0f10",
+      "authorityJournalIdHex": "2122232425262728292a2b2c2d2e2f30",
+      "gitObservation": {
+        "branch": "refs/heads/main",
+        "conversion": "ord-git-sync/v1",
+        "headHex": "c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0",
+        "mappingRecordHex": "a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6",
+        "objectFormat": "sha256",
+        "ordinalRevisionHex": "6162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f90",
+        "present": true
+      },
+      "previous": {
+        "logPosition": 183,
+        "revisionHex": "6162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f90",
+        "treeHex": "636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192",
+        "viewHex": "62636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f9091"
+      },
+      "repositoryIdHex": "1112131415161718191a1b1c1d1e1f20",
+      "targetLogIdHex": "3132333435363738393a3b3c3d3e3f40"
+    },
+    "result": {
+      "accepted": true,
+      "code": "OK",
+      "digests": {
+        "authorizationDigest": "f474a6601a706f9cb66efb39a2e8eee26379c337a9bc7e4fe6dde21020cc2785728270ec099dc070a492bd7f32ac8ff1",
+        "capsuleDigest": "6896cd6e0e98151c82d70616d80085783968627ecaa94d6f6562493f43b540d997f2484ce415fc416a6421761a47913f",
+        "changeProofEnvelopeDigest": "19d7a2e8ce166f8d5683dbf8c2a42328c2bd42a22eee4d4f55475810a4783f62906d77370e3bf4ceab1b8b395e020c4c",
+        "durabilityDigest": "a1cad0d97e0d91f421c8adbacfcc380cb32439ee9fa89d463d006d7334a4f30e6cb125bf882ec88257ab8e6c22f18f9d",
+        "integrationDigest": "d1f28437ee8aaec564a6fc140bd38f1e4aeceb4e925964631ba119a4e0b272b7a20b65a889908a46b48015acc941c9ab",
+        "policyDigest": "7eabb91dbb45eca82b20be834fae4efb1bf5a85ec2aec0eae74f5417fd62f53143173270f133979adb19cfc5dadc7f85",
+        "proposalDigest": "8ce485237515b60390c4ce766b3fdb63cddee8f03eadda797d804bb2ead2700f78bde39b4e61b6afdd24c794f00511e2",
+        "publicationDigest": "3afd7822b7e461fbd1f58a8f91ccabb3821fdde856f5ee176d24ee95db949f3b1871f1dd64d7768cdd6cfab938240f12",
+        "warrantDigest": "401114c8ecfebe19ef8d12aa620bc6864d6f858f766bce414f377eb6f0b4e87f1796ab0b0113b1c594f562907df504bc"
+      },
+      "firstFailedField": null,
+      "missingDependencies": [],
+      "orthogonalVerifierStatus": {
+        "approvalAssurance": "NotRequired",
+        "authorization": "Authorized",
+        "flags": [],
+        "freshness": "Fresh",
+        "integrity": "Passed",
+        "legacyUnbound": "NotLegacy",
+        "order": "Ordered",
+        "redactionStatus": "NotRedacted",
+        "strictWitness": "NotRequired",
+        "timeTier": "OperatorBoundedTime",
+        "witnessQuorum": "NotRequired"
+      }
+    },
+    "warrant": {
+      "action": "Land",
+      "actionCode": 1,
+      "agentKeyIdHex": "4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f70",
+      "branchOrTarget": "refs/heads/main",
+      "delegationIdHex": "7778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6",
+      "delegatorKeyIdHex": "5152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f80",
+      "deviceSignatureBytesHex": "6d352073796e74686574696320646576696365207369676e61747572653b206e6f74206b6579206d6174657269616c3b6d352073796e74686574696320646576",
+      "expiry": 1765920300,
+      "maximumOneUseWindow": 300,
+      "nonceHex": "6d352d77617665302d7075626c69632d666978747572652d6e6f6e63656d352d",
+      "notBefore": 1765920000,
+      "paths": [
+        "docs/agent-note.md",
+        "src/main.rs"
+      ],
+      "policyDigestHex": "7eabb91dbb45eca82b20be834fae4efb1bf5a85ec2aec0eae74f5417fd62f53143173270f133979adb19cfc5dadc7f85",
+      "policyEpoch": 7,
+      "present": true,
+      "previousRevisionHex": "6162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f90",
+      "previousTreeHex": "636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192",
+      "proposalDigestHex": "767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5",
+      "repositoryIdHex": "1112131415161718191a1b1c1d1e1f20",
+      "runIdHex": "6d352d6167656e742d72756e2d303030316d352d6167656e742d72756e2d3030",
+      "schema": "pqvcs/agent-change-warrant/v1",
+      "signedAcwBytesHex": "6d352073796e746865746963206163772062797465733b20616461707465722066697874757265206f6e6c793b6d352073796e746865746963206163772062797465733b20616461707465722066697874757265206f6e6c793b6d352073796e746865746963206163772062797465733b20616461707465722066697874757265206f6e6c793b6d352073796e746865746963206163772062797465733b20616461707465722066697874757265206f6e6c793b6d352073796e746865746963206163772062797465733b20616461707465722066697874757265206f6e6c793b6d352073796e746865746963206163772062797465733b2061646170746572",
+      "useKeyIdHex": "b918c4bec8796ac1f816ec08fa0473e7527eb8e49275830466e63133674921838abe8e11fb9eb937b95ce14fc72eec56",
+      "warrantDigestHex": "401114c8ecfebe19ef8d12aa620bc6864d6f858f766bce414f377eb6f0b4e87f1796ab0b0113b1c594f562907df504bc",
+      "warrantIdHex": "9192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0"
+    }
+  },
+  "fixture": {
+    "base": "positive-agent-change",
+    "expected": {
+      "accepted": false,
+      "code": "ERR_PCC_INTEGRATION_MISMATCH",
+      "field": "integration.integratedTree",
+      "nextAction": "rerun deterministic integration and bind the resulting tree",
+      "path": null
+    },
+    "id": "mutant-integration-result",
+    "kind": "one-field-mutant",
+    "mutation": {
+      "field": "bundle.integration.integratedTreeHex",
+      "reason": "one-field mutation of the canonical positive fixture"
+    }
+  },
+  "schema": "m5-proof-fixture/v1"
+}
