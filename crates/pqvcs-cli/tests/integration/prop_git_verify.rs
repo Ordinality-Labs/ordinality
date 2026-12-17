@@ -25,7 +25,7 @@ use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::Mutex;
+use std::sync::OnceLock;
 
 use pqvcs_cli::repo::Repo;
 use pqvcs_cli::CliError;
@@ -52,11 +52,6 @@ const CASES: u32 = 100;
 const ALG: HashAlgorithm = HashAlgorithm::Sha384;
 const PROFILE: Profile = Profile::Default;
 const MAIN_REF: &[u8] = b"refs/heads/main";
-
-/// Serializes this Git-spawning test, as the lane requires. The isolation is
-/// command-scoped (`git_common` never touches the process environment), so
-/// nothing else in the integration binary races with it.
-static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 /// The tampering applied to the copy, one class per case.
 #[derive(Debug, Clone, Copy)]
@@ -785,25 +780,29 @@ fn run_case(
     Ok(())
 }
 
-/// A `.sor` skeleton and matching signer file made once per run: copies of it
-/// are byte-identical to what `Repo::init` and the first recorded Operation
-/// would persist, without repeating the durable-write cost a hundred times.
-fn template(key: &KeyPair) -> (TestDir, PathBuf, Vec<u8>) {
-    let dir = TestDir::new("prop-git-verify-template");
-    let sor_dir = dir.path().join(".sor");
-    let repository = {
-        let repo = Repo::init(dir.path(), ALG, PROFILE).unwrap();
-        repo.config().repository.to_vec()
-    };
-    let signers = sor_dir.join("signers");
-    fs::create_dir_all(&signers).unwrap();
-    let encoded = PublicKeyFile {
-        key: key.public().clone(),
-    }
-    .encode()
-    .unwrap();
-    fs::write(signers.join(hex::encode(key.key_id().as_bytes())), encoded).unwrap();
-    (dir, sor_dir, repository)
+/// A keypair and `.sor` skeleton made once per test binary: copies of it are
+/// byte-identical to what `Repo::init` and the first recorded Operation would
+/// persist, without repeating key generation or durable-write cost per shard.
+fn shared_fixture() -> &'static (KeyPair, TestDir, PathBuf, Vec<u8>) {
+    static FIXTURE: OnceLock<(KeyPair, TestDir, PathBuf, Vec<u8>)> = OnceLock::new();
+    FIXTURE.get_or_init(|| {
+        let key = KeyPair::generate(PROFILE).unwrap();
+        let dir = TestDir::new("prop-git-verify-template");
+        let sor_dir = dir.path().join(".sor");
+        let repository = {
+            let repo = Repo::init(dir.path(), ALG, PROFILE).unwrap();
+            repo.config().repository.to_vec()
+        };
+        let signers = sor_dir.join("signers");
+        fs::create_dir_all(&signers).unwrap();
+        let encoded = PublicKeyFile {
+            key: key.public().clone(),
+        }
+        .encode()
+        .unwrap();
+        fs::write(signers.join(hex::encode(key.key_id().as_bytes())), encoded).unwrap();
+        (key, dir, sor_dir, repository)
+    })
 }
 
 const VERIFY_SHARD_SEEDS: [u64; 8] = [
@@ -832,13 +831,11 @@ fn verify_catches_tampered_bridge_records_shard(shard: usize) {
     if cases == 0 {
         return;
     }
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let key = KeyPair::generate(PROFILE).unwrap();
-    let (_template_dir, template_sor, repository) = template(&key);
+    let (key, _template_dir, template_sor, repository) = shared_fixture();
     let mut runner = TestRunner::new(verify_config(shard, cases));
     runner
         .run(&case_input(), |case| {
-            run_case(&case, &key, &template_sor, &repository)
+            run_case(&case, key, template_sor, repository)
         })
         .unwrap();
 }

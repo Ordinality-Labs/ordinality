@@ -6,11 +6,7 @@ mod tests {
 
     use crate::cli_git_colocate::{git_ok, ok, sor_command};
     use crate::common::Sor;
-    use crate::git_common::{git, init_git, isolate_git, ENV_LOCK};
-
-    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
-        ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
-    }
+    use crate::git_common::{git, init_git, isolate_git};
 
     fn stdout(out: &Output) -> String {
         String::from_utf8_lossy(&out.stdout).into_owned()
@@ -33,7 +29,6 @@ mod tests {
 
     #[test]
     fn status_labels_a_crlf_only_change_git_sees_as_unchanged() {
-        let _lock = env_lock();
         let sor = Sor::new("git-status-crlf-only");
         init_git(&sor, "true");
         ok(sor_command(&sor, &["init"]));
@@ -55,7 +50,6 @@ mod tests {
 
     #[test]
     fn status_shows_branch_detached_head_and_a_bridge_off_reason() {
-        let _lock = env_lock();
         let sor = Sor::new("git-status-head-state");
         ok(sor_command(&sor, &["init"]));
         save(&sor, "base.txt", b"base\n", "base");
@@ -89,7 +83,6 @@ mod tests {
 
     #[test]
     fn status_escapes_git_ref_names() {
-        let _lock = env_lock();
         let sor = Sor::new("git-status-escaped-ref");
         ok(sor_command(&sor, &["init"]));
         save(&sor, "base.txt", b"base\n", "base");
@@ -104,20 +97,23 @@ mod tests {
 
     #[test]
     fn status_shows_a_pending_index_update() {
-        let _lock = env_lock();
         let sor = Sor::new("git-status-pending-index");
         ok(sor_command(&sor, &["init"]));
         save(&sor, "note.txt", b"first\n", "first");
         let lock = sor.work().join(".git/index.lock");
         fs::write(&lock, b"held by another Git process\n").unwrap();
         fs::write(sor.work().join("note.txt"), b"second\n").unwrap();
-        let saved = ok(sor_command(&sor, &["save", "-m", "second"]));
+        let mut save_cmd = sor_command(&sor, &["save", "-m", "second"]);
+        save_cmd.env(pqvcs_cli::git::sync::INDEX_RETRY_DELAY_ENV, "0");
+        let saved = ok(save_cmd);
         assert!(
             stderr(&saved).contains("Git index update is pending"),
             "{saved:?}"
         );
 
-        let status = ok(sor_command(&sor, &["status"]));
+        let mut status_cmd = sor_command(&sor, &["status"]);
+        status_cmd.env(pqvcs_cli::git::sync::INDEX_RETRY_DELAY_ENV, "0");
+        let status = ok(status_cmd);
         let text = stdout(&status);
         assert!(
             text.contains(
@@ -131,7 +127,6 @@ mod tests {
 
     #[test]
     fn status_lists_git_sparse_checkout_paths_without_deleting_them() {
-        let _lock = env_lock();
         let sor = Sor::new("git-status-sparse-paths");
         ok(sor_command(&sor, &["init"]));
         save(&sor, "keep.txt", b"keep\n", "keep");
@@ -169,7 +164,6 @@ mod tests {
 
     #[test]
     fn status_and_log_ops_show_parked_branches_and_sync_ref_changes() {
-        let _lock = env_lock();
         let sor = Sor::new("git-status-parked-log-ops");
         make_drift(&sor);
         let prefix = git_prefix(&sor, "refs/sor/parked/main/1");
@@ -194,7 +188,6 @@ mod tests {
 
     #[test]
     fn log_and_who_show_git_ids_and_unverified_git_identities_escaped() {
-        let _lock = env_lock();
         let sor = Sor::new("git-log-unverified");
         ok(sor_command(&sor, &["init"]));
         save(&sor, "base.txt", b"base\n", "base");
