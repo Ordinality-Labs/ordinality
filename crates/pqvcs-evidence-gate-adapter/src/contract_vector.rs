@@ -7,13 +7,13 @@
 use std::fs;
 use std::path::Path;
 
-use pqvcs_server_core::contract_vector_checkpoint::{
+use pqvcs_server_qualification::contract_vector_checkpoint::{
     evaluate_checkpoint, CheckpointError, CheckpointVerification, ConformanceEvidence,
     ContractVectorCheckpoint, CorpusEvidence, ErrorMatrixEvidence, ErrorPositionRow,
     IndependentProducer, RecordCoverage, SplitReviewEvidence, SupplyChainEvidence,
     VectorFamilyCoverage, WindowsReproEvidence,
 };
-use pqvcs_server_core::evidence_gate::FreezeTree;
+use pqvcs_server_qualification::evidence_gate::FreezeTree;
 use serde_json::Value;
 
 use crate::{array, boolean, count, input, shape, text, AdapterError};
@@ -60,10 +60,10 @@ fn parse_freeze<'a>(value: &'a Value, path: &str) -> Result<FreezeTree<'a>, Adap
 fn parse_platform(
     value: &Value,
     path: &str,
-) -> Result<pqvcs_server_core::evidence_gate::HostPlatform, AdapterError> {
+) -> Result<pqvcs_server_qualification::evidence_gate::HostPlatform, AdapterError> {
     match text(value, path, "platform")? {
-        "linux" => Ok(pqvcs_server_core::evidence_gate::HostPlatform::Linux),
-        "windows" => Ok(pqvcs_server_core::evidence_gate::HostPlatform::Windows),
+        "linux" => Ok(pqvcs_server_qualification::evidence_gate::HostPlatform::Linux),
+        "windows" => Ok(pqvcs_server_qualification::evidence_gate::HostPlatform::Windows),
         other => Err(shape(path, format!("unsupported platform {other}"))),
     }
 }

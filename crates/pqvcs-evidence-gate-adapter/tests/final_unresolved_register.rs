@@ -2,7 +2,7 @@
 
 use pqvcs_evidence_gate_adapter::final_unresolved_register::verify_final_unresolved_register_packet;
 use pqvcs_evidence_gate_adapter::AdapterError;
-use pqvcs_server_core::final_unresolved_register::{
+use pqvcs_server_qualification::final_unresolved_register::{
     canonical_final_unresolved_items_sha256, EvidenceCoordinate, ExplicitRefusalEvidence,
     FinalItemStatus, FinalUnresolvedItem, EXPLICIT_REFUSAL_EVIDENCE_SCHEMA,
 };
@@ -247,7 +247,7 @@ fn missing_prerequisite_mutant_preserves_exact_refusal_position() {
     let path = write_packet("missing-prerequisite", &mutant);
     let error = verify_final_unresolved_register_packet(&path, COMMIT, TREE).unwrap_err();
     let AdapterError::FinalUnresolvedRegister(
-        pqvcs_server_core::final_unresolved_register::FinalUnresolvedRegisterError::Incomplete(
+        pqvcs_server_qualification::final_unresolved_register::FinalUnresolvedRegisterError::Incomplete(
             report,
         ),
     ) = error

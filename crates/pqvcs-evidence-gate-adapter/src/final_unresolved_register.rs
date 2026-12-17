@@ -7,8 +7,8 @@
 use std::fs;
 use std::path::Path;
 
-use pqvcs_server_core::evidence_gate::FreezeTree;
-use pqvcs_server_core::final_unresolved_register::{
+use pqvcs_server_qualification::evidence_gate::FreezeTree;
+use pqvcs_server_qualification::final_unresolved_register::{
     evaluate_final_unresolved_register, ApprovalDisposition, ApprovalScope, CodingAuthorization,
     EvidenceCoordinate, ExactHashApproval, ExplicitRefusalEvidence, FinalItemStatus,
     FinalUnresolvedItem, FinalUnresolvedItemsRegister, FinalUnresolvedPacket,

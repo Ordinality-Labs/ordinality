@@ -10,6 +10,9 @@ from installed_tool import installed_tool
 
 
 CORE = "crates/pqvcs-server-core/src/"
+ERROR = "crates/pqvcs-server-error/src/"
+QUALIFICATION = "crates/pqvcs-server-qualification/src/"
+CORE_PATHS = (CORE, ERROR, QUALIFICATION)
 SIM = "crates/pqvcs-server-sim/"
 RULES = [
     (r"pin|subject|binding|evidence|signature|checkpoint",
@@ -33,7 +36,7 @@ def git(*args):
 
 def additions(base, head):
     start = git("merge-base", base, head or "HEAD").strip()
-    paths = [CORE, SIM]
+    paths = [*CORE_PATHS, SIM]
     diff = git("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--unified=0",
                "--src-prefix=a/", "--dst-prefix=b/", start,
                *([head] if head else []), "--", *paths)
@@ -69,7 +72,7 @@ def review(lines):
             tests.append(text[3:].split("(")[0])
         if not text.startswith("#["):
             marked = False
-        if path.startswith(CORE) and "/tests/" not in path and not path.endswith("/tests.rs"):
+        if path.startswith(CORE_PATHS) and "/tests/" not in path and not path.endswith("/tests.rs"):
             production.append(text)
     code = "\n".join(production).lower()
     names = "\n".join(tests).lower()

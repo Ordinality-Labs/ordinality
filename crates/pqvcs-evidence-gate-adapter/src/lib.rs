@@ -10,7 +10,7 @@ use std::fmt;
 use std::fs;
 use std::path::Path;
 
-use pqvcs_server_core::evidence_gate::{
+use pqvcs_server_qualification::evidence_gate::{
     evaluate_gate, EvidenceGateError, FreezeTree, FuzzFact, GateVerification, HostPlatform,
     LaneFact, LintFact, MutationArchive, MutationOutcome, NegativeCapabilityFact, PlatformEvidence,
     SelectorLane, GATE_SCHEMA_VERSION,
@@ -34,20 +34,22 @@ pub enum AdapterError {
     /// The sans-I/O evidence gate refused promotion.
     Gate(EvidenceGateError),
     /// The sans-I/O public release gate refused closure.
-    PublicReleaseGate(pqvcs_server_core::public_release_gate::PublicReleaseError),
+    PublicReleaseGate(pqvcs_server_qualification::public_release_gate::PublicReleaseError),
     /// The sans-I/O contract/vector checkpoint refused closure.
-    Checkpoint(pqvcs_server_core::contract_vector_checkpoint::CheckpointError),
+    Checkpoint(pqvcs_server_qualification::contract_vector_checkpoint::CheckpointError),
     /// The sans-I/O verifier/admission checkpoint gate refused closure.
     VerifierAdmissionCheckpoint(
-        pqvcs_server_core::verifier_admission_checkpoint::VerifierAdmissionCheckpointError,
+        pqvcs_server_qualification::verifier_admission_checkpoint::VerifierAdmissionCheckpointError,
     ),
     /// The sans-I/O M5 handoff checker refused closure.
-    M5Handoff(pqvcs_server_core::m5_handoff::M5HandoffError),
+    M5Handoff(pqvcs_server_qualification::m5_handoff::M5HandoffError),
     /// The sans-I/O independent acceptance checker refused closure.
-    IndependentAcceptance(pqvcs_server_core::independent_acceptance::IndependentAcceptanceError),
+    IndependentAcceptance(
+        pqvcs_server_qualification::independent_acceptance::IndependentAcceptanceError,
+    ),
     /// The sans-I/O final unresolved-items register checker refused closure.
     FinalUnresolvedRegister(
-        pqvcs_server_core::final_unresolved_register::FinalUnresolvedRegisterError,
+        pqvcs_server_qualification::final_unresolved_register::FinalUnresolvedRegisterError,
     ),
 }
 
@@ -267,8 +269,8 @@ pub fn verify_artifact_dir(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pqvcs_server_core::decoder_corpus::m4_decoder_corpus;
-    use pqvcs_server_core::e5_test_inventory::m4_e5_test_inventory;
+    use pqvcs_server_qualification::decoder_corpus::m4_decoder_corpus;
+    use pqvcs_server_qualification::e5_test_inventory::m4_e5_test_inventory;
     use serde_json::json;
 
     const SHA40A: &str = "0123456789abcdef0123456789abcdef01234567";

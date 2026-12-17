@@ -7,5 +7,5 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-pqvcs-server-core.workspace = true
+pqvcs-server-qualification.workspace = true
 serde_json.workspace = true

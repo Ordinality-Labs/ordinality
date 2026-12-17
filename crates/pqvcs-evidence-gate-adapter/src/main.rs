@@ -7,7 +7,7 @@ use pqvcs_evidence_gate_adapter::m5_handoff::verify_m5_handoff_packet;
 use pqvcs_evidence_gate_adapter::public_release::verify_public_release_packet;
 use pqvcs_evidence_gate_adapter::verifier_admission::verify_verifier_admission_packet;
 use pqvcs_evidence_gate_adapter::{verify_artifact_dir, AdapterError};
-use pqvcs_server_core::public_release_gate::PublicReleaseError;
+use pqvcs_server_qualification::public_release_gate::PublicReleaseError;
 use std::path::PathBuf;
 
 fn usage(exit: i32) -> ! {

@@ -7,8 +7,8 @@
 use std::fs;
 use std::path::Path;
 
-use pqvcs_server_core::evidence_gate::{FreezeTree, HostPlatform};
-use pqvcs_server_core::public_release_gate::{
+use pqvcs_server_qualification::evidence_gate::{FreezeTree, HostPlatform};
+use pqvcs_server_qualification::public_release_gate::{
     evaluate_public_release_gate, ApprovedSignoff, EvidenceGateCompletion, FullVerifierCompletion,
     NamingHoldEvidence, NamingHoldState, NamingLift, PlatformProvenance, PublicReleasePacket,
     PublicReleaseVerification, SignoffDecision, SignoffEvidence, SignoffKind, SourceSanitization,

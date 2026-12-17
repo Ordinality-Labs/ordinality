@@ -503,6 +503,20 @@ license = "Apache-2.0"
 features = []
 
 [[package]]
+name = "pqvcs-server-error"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
+name = "pqvcs-server-qualification"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
 name = "pqvcs-server-sim"
 version = "0.1.0"
 kind = "workspace"

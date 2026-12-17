@@ -1,0 +1,10 @@
+[package]
+name = "pqvcs-server-qualification"
+description = "M4 sans-I/O qualification inventories, checkpoints, evidence gates and handoff comparators"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+pqvcs-server-error.workspace = true
