@@ -156,6 +156,12 @@ pub enum CliError {
         /// The underlying error.
         source: std::io::Error,
     },
+    /// A proof creation refusal that carries its process exit status.
+    #[error("proof creation failed")]
+    ProofCreate {
+        /// Proof-create exit status.
+        exit_code: u8,
+    },
     /// A proof verifier verdict that carries its stable JSON projection.
     #[error("proof verification failed")]
     ProofVerify {
@@ -203,6 +209,7 @@ impl CliError {
             Self::GitInProgress(_) => "git_in_progress",
             Self::NotColocatable(_) => "not_colocatable",
             Self::Io { .. } => "io_error",
+            Self::ProofCreate { .. } => "proof_creation_failed",
             Self::ProofVerify { .. } => "proof_verification_failed",
         }
     }

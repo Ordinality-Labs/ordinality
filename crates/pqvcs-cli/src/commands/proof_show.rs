@@ -15,6 +15,8 @@ use crate::CliError;
 /// Commands for inspecting a proof bundle.
 #[derive(Debug, Subcommand)]
 pub enum ProofCommand {
+    /// Create a proof-carrying change from the working copy.
+    Create(super::proof_create::ProofCreateArgs),
     /// Verify one portable proof bundle without repository or network access.
     Verify(super::proof_verify::ProofVerifyArgs),
     /// Show IDs and producer-reported evidence without verifying acceptance.
@@ -34,6 +36,7 @@ pub struct ShowArgs {
 /// Runs a proof inspection command.
 pub fn proof(command: &ProofCommand) -> Result<(), CliError> {
     match command {
+        ProofCommand::Create(args) => super::proof_create::create(args),
         ProofCommand::Verify(args) => super::proof_verify::verify(args),
         ProofCommand::Show(args) => show(args),
     }

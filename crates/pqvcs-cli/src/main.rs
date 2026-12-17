@@ -95,6 +95,7 @@ fn json_command(command: &Command) -> Option<&'static str> {
     match command {
         Command::Version(args) if args.json => Some("version"),
         Command::Verify(args) if args.json => Some("verify"),
+        Command::Proof(ProofCommand::Create(args)) if args.json => Some("proof create"),
         Command::Proof(ProofCommand::Verify(args)) if args.json => Some("proof verify"),
         Command::Proof(ProofCommand::Show(args)) if args.json => Some("proof show"),
         Command::Git(GitCommand::Mapping(args)) if args.json => Some("git mapping"),
@@ -107,6 +108,9 @@ fn main() -> ExitCode {
     match run(&cli.command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
+            if let CliError::ProofCreate { exit_code } = &e {
+                return ExitCode::from(*exit_code);
+            }
             if let CliError::ProofVerify { output, exit_code } = &e {
                 print!("{output}");
                 return ExitCode::from(*exit_code);
