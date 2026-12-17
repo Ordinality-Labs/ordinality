@@ -2733,9 +2733,10 @@ fn decode_payload(
     declared: u64,
     payload: &[u8],
     work: &mut usize,
+    work_limit: usize,
 ) -> Result<PccValue, PccRefusal> {
     *work = work.saturating_add(1);
-    if *work > PCC_MAX_PROOF_WORK {
+    if *work > work_limit {
         return Err(refusal(RefusalCode::PccResourceLimit, "envelope.proofWork"));
     }
     let Some(declared_kind) = ValueKind::from_wire(declared) else {
@@ -2754,9 +2755,10 @@ fn decode_payload(
             _ => Err(structural_refusal(kind, spec.name, false)),
         },
         ValueKind::Bytes => {
-            let value = PccValue::Bytes(payload.to_vec());
-            validate_value(kind, spec, &value)?;
-            Ok(value)
+            if !width_valid(spec.width, payload.len()) {
+                return Err(structural_refusal(kind, spec.name, false));
+            }
+            Ok(PccValue::Bytes(payload.to_vec()))
         }
         ValueKind::BytesList => {
             let mut reader = Reader::new(payload);
@@ -2766,23 +2768,31 @@ fn decode_payload(
             if count > spec.max_items {
                 return Err(refusal(RefusalCode::PccResourceLimit, spec.name));
             }
+            // Charge the entire framed list before allocating its slots or
+            // copying any payload. Many individually valid lists must not
+            // evade the aggregate proof-work budget.
+            *work = work.saturating_add(count);
+            if *work > work_limit {
+                return Err(refusal(RefusalCode::PccResourceLimit, "envelope.proofWork"));
+            }
             let mut items = Vec::with_capacity(count);
+            let mut previous: Option<&[u8]> = None;
             for _ in 0..count {
                 let item = reader
                     .b()
                     .map_err(|error| map_length_error(error, kind, spec.name))?;
-                items.push(item.bytes.to_vec());
-                *work = work.saturating_add(1);
-                if *work > PCC_MAX_PROOF_WORK {
-                    return Err(refusal(RefusalCode::PccResourceLimit, "envelope.proofWork"));
+                if previous.is_some_and(|prior| prior >= item.bytes)
+                    || (spec.path_list && !valid_wire_path(item.bytes))
+                {
+                    return Err(structural_refusal(kind, spec.name, false));
                 }
+                previous = Some(item.bytes);
+                items.push(item.bytes.to_vec());
             }
             reader
                 .finish()
                 .map_err(|error| map_record_error(error, kind, spec.name))?;
-            let value = PccValue::BytesList(items);
-            validate_value(kind, spec, &value)?;
-            Ok(value)
+            Ok(PccValue::BytesList(items))
         }
     }
 }
@@ -2791,6 +2801,7 @@ fn decode_field_set(
     kind: RecordKind,
     bytes: &[u8],
     work: &mut usize,
+    work_limit: usize,
 ) -> Result<Vec<PccField>, PccRefusal> {
     let mut reader = Reader::new(bytes);
     let count = reader
@@ -2799,8 +2810,13 @@ fn decode_field_set(
     if count > PCC_MAX_FRAMED_ITEMS {
         return Err(refusal(RefusalCode::PccResourceLimit, kind.as_str()));
     }
+    if count > work_limit.saturating_sub(*work) {
+        return Err(refusal(RefusalCode::PccResourceLimit, "envelope.proofWork"));
+    }
     let specs = schema(kind);
-    let mut fields = Vec::with_capacity(count);
+    // A record can contain only the closed schema's fields. Unknown or
+    // duplicate identifiers refuse before a push can exceed this capacity.
+    let mut fields = Vec::with_capacity(count.min(specs.len()));
     let mut previous = 0u64;
     for index in 0..count {
         let id = reader
@@ -2819,7 +2835,7 @@ fn decode_field_set(
         let Some(spec) = field_spec(kind, id) else {
             return Err(structural_refusal(kind, kind.as_str(), true));
         };
-        let value = decode_payload(kind, spec, declared, payload.bytes, work)?;
+        let value = decode_payload(kind, spec, declared, payload.bytes, work, work_limit)?;
         fields.push(PccField { id, value });
     }
     reader
@@ -2839,8 +2855,21 @@ fn decode_field_set(
 /// Decodes the canonical envelope.  All structural failures are fail-closed
 /// and are returned before any semantic evaluation can observe the evidence.
 pub fn decode(bytes: &[u8]) -> Result<ProofEnvelope, PccRefusal> {
+    decode_with_work_limit(bytes, PCC_MAX_PROOF_WORK)
+}
+
+/// Decodes the canonical envelope while applying a caller-selected cap to
+/// structural field and list-item work. A lower limit never changes wire
+/// semantics; it only refuses inputs before allocating their decoded values.
+pub fn decode_with_work_limit(
+    bytes: &[u8],
+    work_limit: usize,
+) -> Result<ProofEnvelope, PccRefusal> {
     if bytes.len() > PCC_MAX_BYTES {
         return Err(refusal(RefusalCode::PccResourceLimit, "envelope.bytes"));
+    }
+    if work_limit == 0 || work_limit > PCC_MAX_PROOF_WORK {
+        return Err(refusal(RefusalCode::PccResourceLimit, "envelope.proofWork"));
     }
     let mut reader = Reader::new(bytes);
     reader
@@ -2884,7 +2913,7 @@ pub fn decode(bytes: &[u8]) -> Result<ProofEnvelope, PccRefusal> {
         record_reader
             .finish()
             .map_err(|error| map_record_error(error, kind, kind.as_str()))?;
-        let fields = decode_field_set(kind, field_span.bytes, &mut work)?;
+        let fields = decode_field_set(kind, field_span.bytes, &mut work, work_limit)?;
         records.push(ProofRecord { kind, fields });
         if kind == RecordKind::Capsule {
             evidence_digest_end = reader.pos();
@@ -7094,6 +7123,70 @@ pub(crate) mod tests {
         let error = refusal(&bad_digest);
         assert_eq!(error.code, RefusalCode::PccDigestMismatch);
         assert_eq!(error.field, "header.transportDigest");
+    }
+
+    #[test]
+    fn offline_bundle_reader_preserves_canonical_refusal_corpus() {
+        use crate::offline_bundle::{
+            read_change_proof_bundle, OfflineBundleBudget, OfflineBundleError, SliceBundleBytes,
+        };
+        let mut cases = Vec::new();
+        let mut reordered_records = positive_envelope();
+        reordered_records.records.swap(1, 2);
+        cases.push((
+            reordered_records,
+            RefusalCode::PccNoncanonical,
+            "envelope.recordOrder",
+        ));
+        let mut duplicate_record = positive_envelope();
+        duplicate_record.records[2] = duplicate_record.records[1].clone();
+        cases.push((
+            duplicate_record,
+            RefusalCode::PccNoncanonical,
+            "envelope.recordOrder",
+        ));
+        let mut unknown_field = positive_envelope();
+        unknown_field.records[0].fields.push(bytes(99, b"unknown"));
+        cases.push((unknown_field, RefusalCode::PccUnknownField, "header"));
+        let mut reordered_fields = positive_envelope();
+        reordered_fields.records[0].fields.swap(0, 1);
+        cases.push((reordered_fields, RefusalCode::PccNoncanonical, "header"));
+        let mut duplicate_field = positive_envelope();
+        duplicate_field.records[0].fields[1] = duplicate_field.records[0].fields[0].clone();
+        cases.push((duplicate_field, RefusalCode::PccNoncanonical, "header"));
+        for paths in [
+            vec![b"src/z.rs".to_vec(), b"src/a.rs".to_vec()],
+            vec![b"src/a.rs".to_vec(), b"src/a.rs".to_vec()],
+            vec![b"../escape".to_vec()],
+            vec![br"src\host.rs".to_vec()],
+        ] {
+            let mut envelope = positive_envelope();
+            replace_list(&mut envelope, RecordKind::Proposal, P_PATHS, paths);
+            cases.push((envelope, RefusalCode::PccNoncanonical, "proposal.paths"));
+        }
+        for (envelope, code, field) in cases {
+            let encoded = encode_unvalidated(&envelope.records);
+            let mut source = SliceBundleBytes::new(&encoded);
+            let error = read_change_proof_bundle(&mut source, &OfflineBundleBudget::default())
+                .expect_err(field);
+            assert!(matches!(error, OfflineBundleError::Proof(refusal)
+                if refusal.code == code && refusal.field == field));
+        }
+    }
+
+    #[test]
+    fn offline_bundle_reader_does_not_trust_or_evaluate_producer_acceptance() {
+        use crate::offline_bundle::{
+            read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes,
+        };
+        let mut envelope = positive_envelope();
+        replace_bool(&mut envelope, RecordKind::Result, 1, false);
+        let bytes = encode(&envelope).unwrap();
+        let mut source = SliceBundleBytes::new(&bytes);
+        let index = read_change_proof_bundle(&mut source, &OfflineBundleBudget::default())
+            .expect("canonical evidence remains readable without store or policy lookup");
+        assert_eq!(index.envelope, decode(&bytes).unwrap());
+        assert!(matches!(evaluate(&bytes), ProofVerdict::Accepted(_)));
     }
 
     #[test]
