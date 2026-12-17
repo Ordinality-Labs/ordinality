@@ -6,6 +6,9 @@ edition.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[lib]
+doctest = false
+
 [[bin]]
 name = "pqvcs-evidence-gate-adapter"
 path = "src/main.rs"

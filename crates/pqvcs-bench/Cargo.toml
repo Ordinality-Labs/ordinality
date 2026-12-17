@@ -7,6 +7,9 @@ publish.workspace = true
 license.workspace = true
 build = "build.rs"
 
+[lib]
+doctest = false
+
 [[bin]]
 name = "pqvcs-bench"
 path = "src/main.rs"

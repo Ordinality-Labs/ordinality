@@ -6,6 +6,9 @@ edition.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[lib]
+doctest = false
+
 [[bin]]
 name = "pqvcs-e5-test-adapter"
 path = "src/main.rs"

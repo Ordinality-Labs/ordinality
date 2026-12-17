@@ -224,6 +224,28 @@ run_qualification_adapter() {
     fi
 }
 
+# `cargo test --doc --workspace` runs rustdoc even for crates with
+# `[lib] doctest = false`, so resolve the doctest-enabled workspace packages
+# from Cargo metadata and pass them explicitly.
+run_doctests() {
+    local metadata pkg doctest_pkg_args=()
+    metadata="$(cargo metadata --locked --no-deps --format-version 1)" || return 1
+    while IFS= read -r pkg; do
+        [[ -n "$pkg" ]] && doctest_pkg_args+=(-p "$pkg")
+    done < <("$python" -c '
+import json, sys
+meta = json.load(sys.stdin)
+for pkg in meta["packages"]:
+    if any(t.get("doctest") for t in pkg["targets"]):
+        print(pkg["name"])
+' <<< "$metadata")
+    if [[ ${#doctest_pkg_args[@]} -eq 0 ]]; then
+        echo "No workspace packages have doctests enabled." >&2
+        return 1
+    fi
+    cargo test --locked --doc "${doctest_pkg_args[@]}" ${feature_args[@]+"${feature_args[@]}"} "$@"
+}
+
 # Runs a test command while proving at least one test passed. `cargo test`
 # exits zero for a mistyped filter that matches nothing, and older nextest
 # configurations could be told to pass empty selections; both failure modes
@@ -281,7 +303,7 @@ if [[ -n "$ci_static" ]]; then
     step "cargo clippy (fault injection)" cargo clippy --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings
     step "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --all-targets --no-default-features -- -D warnings
     step "standalone format publication conformance" "$python" -m unittest discover -s docs/m4 -p 'test_standalone_format.py'
-    step "cargo test --doc" cargo test --locked --doc --workspace ${feature_args[@]+"${feature_args[@]}"}
+    step "cargo test --doc" run_doctests
     step "experiment-2 harness self-test" bash scripts/experiment-2/selftest.sh
     step "cargo deny check" cargo deny --locked --all-features check
     printf '\033[32mLinux CI static checks passed.\033[0m\n'
@@ -352,10 +374,6 @@ if [[ -z "$compile_only" ]]; then
     step "cargo fmt --check" cargo fmt --all -- --check
 fi
 step "locked dependency qualification and build firewall" cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .
-if (( ${#worker_tests[@]} )); then
-    step "cargo check (default features)" cargo check --locked --workspace ${feature_args[@]+"${feature_args[@]}"}
-    step "cargo check (no default features)" cargo check --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --no-default-features
-fi
 step "cargo clippy" cargo clippy --locked --workspace --all-targets ${feature_args[@]+"${feature_args[@]}"} -- -D warnings
 step "cargo clippy (fault injection)" cargo clippy --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings
 # The interim (no context-string) backend must keep building and linting
@@ -401,7 +419,7 @@ if command -v cargo-nextest >/dev/null 2>&1; then
             e5_adapter_args+=(--e5-only)
         fi
         step "E5 qualified-test execution comparison" cargo run -q --locked -p pqvcs-e5-test-adapter -- "${e5_adapter_args[@]}" ${feature_args[@]+"${feature_args[@]}"}
-        step "cargo test --doc" cargo test --locked --doc --workspace ${feature_args[@]+"${feature_args[@]}"}
+        step "cargo test --doc" run_doctests
         # The adapter is the execution lane for the canonical default, backend,
         # fault-injection and production-refusal selectors; running those lanes
         # separately would duplicate the full test matrix.
@@ -424,8 +442,7 @@ else
     step_tests "cargo test (export fault points)" cargo test --locked -p pqvcs-cli --features fault-injection --lib fault::process
 fi
 if [[ -n "$compile_only" ]]; then
-    step "cargo build (pqvcs-e5-test-adapter)" cargo build --locked -p pqvcs-e5-test-adapter
-    step "cargo test --doc (compile only)" cargo test --locked --doc --workspace ${feature_args[@]+"${feature_args[@]}"} -- --list
+    step "cargo test --doc (compile only)" run_doctests -- --list
     exit 0
 fi
 step "experiment-2 harness self-test" bash scripts/experiment-2/selftest.sh

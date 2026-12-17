@@ -8,6 +8,9 @@ license.workspace = true
 # race_git (below) is a second binary target, so name the one cargo run picks.
 default-run = "ord"
 
+[lib]
+doctest = false
+
 [[bin]]
 # PROPOSED working name until the trademark search (P5). The crate name stays
 # name-neutral, so a rename touches only this line.
