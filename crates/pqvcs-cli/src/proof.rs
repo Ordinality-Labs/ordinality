@@ -16,7 +16,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pqvcs_kernel::crypto::Profile;
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::git::{HeadState, ObjectFormat};
+use pqvcs_kernel::git::{
+    parse_commit_body, GitId, GitObjectType, GitSyncRecord, HeadState, ObjectFormat,
+};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, EntryKind, Tree, View};
 use pqvcs_kernel::record::{ActionRecord, AgentChangeWarrant, SignedRecord, StoredRecord};
@@ -26,11 +28,12 @@ use pqvcs_server_core::change_proof::{
     authorization_digest as canonical_authorization_digest,
     authorization_record as build_authorization_record, canonical_policy_digest,
     policy_record as build_policy_record, proposal_digest as canonical_proposal_digest,
-    proposal_record as build_proposal_record, repository_record as build_repository_record,
+    proposal_record as build_proposal_record, publication_digest as canonical_publication_digest,
+    publication_record as build_publication_record, repository_record as build_repository_record,
     warrant_digest as canonical_warrant_digest, warrant_record as build_warrant_record,
-    AuthorizationRecordFields, PccAuthorizationFacts, PccRefusal, PolicyRecordFields, ProofRecord,
-    ProposalRecordFields, RefusalCode, RepositoryRecordFields, WarrantRecordFields,
-    PCC_MAX_OBJECTS, PCC_MAX_PATHS,
+    AuthorizationRecordFields, PccAuthorizationFacts, PccPublicationFacts, PccPublicationOutcome,
+    PccRefusal, PolicyRecordFields, ProofRecord, ProposalRecordFields, PublicationRecordFields,
+    RefusalCode, RepositoryRecordFields, WarrantRecordFields, PCC_MAX_OBJECTS, PCC_MAX_PATHS,
 };
 
 use crate::git::{binary::Git, colocate, config, mapping, refs};
@@ -82,6 +85,9 @@ pub enum ProofSnapshotError {
     /// Live Git and the bridge disagree about the object format.
     #[error("colocated Git object format differs from the bridge configuration")]
     GitFormatMismatch,
+    /// Required post-acceptance Git publication evidence is absent.
+    #[error("colocated Git publication evidence is unavailable: {0}")]
+    GitPublicationUnavailable(&'static str),
 }
 
 impl From<KernelError> for ProofSnapshotError {
@@ -703,6 +709,203 @@ pub fn capture_authorization(
     Ok(snapshot)
 }
 
+/// Input binding the post-acceptance Git publication to the pre-publication
+/// observation and the accepted Ordinality result.
+#[derive(Debug, Clone, Copy)]
+pub struct GitPublicationInput<'a> {
+    /// Git observation captured before the accepted mutation.
+    pub before: &'a GitObservationSnapshot,
+    /// Accepted Ordinality change/result object digest.
+    pub ordinal_head: [u8; DIGEST_LEN],
+}
+
+/// Canonical publication evidence captured after the Git export operation is
+/// durable. The exact `GitSyncRecord` bytes are the publication receipt; the
+/// record digest is the mapping-record binding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublicationSnapshot {
+    /// Canonical publication record fields.
+    pub fields: PublicationRecordFields,
+    /// Typed facts consumed by PCC composition.
+    pub facts: PccPublicationFacts,
+    /// Decoded sync record after durable acceptance.
+    pub sync_record: GitSyncRecord,
+    /// Object digest of `sync_record`.
+    pub sync_record_id: [u8; DIGEST_LEN],
+}
+
+impl PublicationSnapshot {
+    /// Builds the canonical PCC publication record.
+    pub fn record(&self) -> Result<ProofRecord, ProofSnapshotError> {
+        Ok(build_publication_record(self.fields.clone())?)
+    }
+}
+
+fn sync_ref_map(sync: &GitSyncRecord) -> BTreeMap<Vec<u8>, GitId> {
+    sync.refs().iter().cloned().collect()
+}
+
+fn publication_head_commit(head: &HeadState, refs: &BTreeMap<Vec<u8>, GitId>) -> Option<GitId> {
+    match head {
+        HeadState::Attached(name) => refs.get(name).cloned(),
+        HeadState::Detached(id) => Some(id.clone()),
+        HeadState::Unborn(_) => None,
+    }
+}
+
+fn sync_matches_state(sync: &GitSyncRecord, state: &refs::GitState) -> bool {
+    sync.head == state.head && sync_ref_map(sync) == state.refs
+}
+
+fn publication_refusal(code: RefusalCode, field: &'static str) -> ProofSnapshotError {
+    ProofSnapshotError::Pcc(PccRefusal::new(code, field))
+}
+
+/// Captures Git colocation publication assurance after the bridge's export
+/// operation has been appended durably.
+///
+/// This function is observation-only: it never writes refs, objects, markers,
+/// WC_State, or operations. It rereads the exact stored `GitSyncRecord`, the
+/// live Git ref/HEAD state, the published commit object, and the bridge mapping.
+/// A post-export drift is represented as a typed race outcome rather than as a
+/// successful publication; the existing Git recovery owner remains unchanged.
+pub fn capture_git_publication(
+    repo: &Repo,
+    idx: &OpIndex,
+    input: GitPublicationInput<'_>,
+) -> Result<PublicationSnapshot, ProofSnapshotError> {
+    if !input.before.present {
+        return Err(publication_refusal(
+            RefusalCode::PccPublicationMissing,
+            "publication.kind",
+        ));
+    }
+    let Some(bridge) = colocate::read_config(repo)? else {
+        return Err(ProofSnapshotError::GitPublicationUnavailable(
+            "repository is not colocated",
+        ));
+    };
+    let git = Git::find(repo.root()).map_err(|e| ProofSnapshotError::GitUnavailable(e.0))?;
+    let git_config = config::read_uncached(&git)?;
+    if git_config.object_format != bridge.object_format {
+        return Err(ProofSnapshotError::GitFormatMismatch);
+    }
+
+    let Some(sync_id) = idx.git_syncs().last().cloned() else {
+        return Err(ProofSnapshotError::GitPublicationUnavailable(
+            "no durable Git sync operation",
+        ));
+    };
+    let sync_bytes = repo.store().get(&sync_id)?;
+    if ObjectId::of_encoded(repo.config().hash, &sync_bytes) != sync_id {
+        return Err(ProofSnapshotError::InconsistentScan);
+    }
+    let sync = GitSyncRecord::decode(&sync_bytes).map_err(KernelError::from)?;
+    if sync.format != git_config.object_format {
+        return Err(ProofSnapshotError::GitFormatMismatch);
+    }
+    let state = refs::read_state(git.git_dir(), &git_config, &git)?;
+    let sync_refs = sync_ref_map(&sync);
+    let state_matches = sync_matches_state(&sync, &state);
+    let mut outcome = if state_matches {
+        PccPublicationOutcome::Published
+    } else {
+        PccPublicationOutcome::Race
+    };
+
+    let target_ref = match &sync.head {
+        HeadState::Attached(name) | HeadState::Unborn(name) => name.clone(),
+        HeadState::Detached(_) => Vec::new(),
+    };
+    let head_commit = publication_head_commit(&sync.head, &sync_refs);
+    let mut after_git_commit = Vec::new();
+    let mut git_tree = Vec::new();
+    if let Some(commit) = &head_commit {
+        if commit.format() != git_config.object_format {
+            return Err(ProofSnapshotError::GitFormatMismatch);
+        }
+        after_git_commit = commit.bytes().to_vec();
+        let mut reader = crate::git::objects::CatFile::start(&git)?;
+        let object = reader.read(commit)?;
+        let Some((GitObjectType::Commit, body)) = object else {
+            return Err(publication_refusal(
+                RefusalCode::PccPublicationIndeterminate,
+                "publication.afterGitCommit",
+            ));
+        };
+        let parsed =
+            parse_commit_body(git_config.object_format, &body).map_err(KernelError::from)?;
+        git_tree = parsed.tree.bytes().to_vec();
+        if let HeadState::Attached(name) = &sync.head {
+            if sync_refs.get(name) != Some(commit) {
+                return Err(publication_refusal(
+                    RefusalCode::PccPublicationMismatch,
+                    "publication.targetRef",
+                ));
+            }
+        }
+    }
+
+    if state_matches {
+        if let Some(commit) = &head_commit {
+            let mapping = mapping::load(repo, idx)?;
+            let mapped = mapping.revision_for_git(commit).ok_or_else(|| {
+                publication_refusal(
+                    RefusalCode::PccPublicationMismatch,
+                    "publication.ordinalHead",
+                )
+            })?;
+            if object48(mapped)? != input.ordinal_head {
+                return Err(publication_refusal(
+                    RefusalCode::PccPublicationMismatch,
+                    "publication.ordinalHead",
+                ));
+            }
+        }
+    }
+    if outcome == PccPublicationOutcome::Race && head_commit.is_none() {
+        outcome = PccPublicationOutcome::Indeterminate;
+    }
+
+    let mapping_record = object48(&sync_id)?.to_vec();
+    let publication_reread = true;
+    let publication_status = match outcome {
+        PccPublicationOutcome::Published => b"published".to_vec(),
+        PccPublicationOutcome::Race => b"race".to_vec(),
+        PccPublicationOutcome::Indeterminate => b"indeterminate".to_vec(),
+    };
+    let facts = PccPublicationFacts {
+        outcome,
+        kind: b"git-colocation".to_vec(),
+        target_ref,
+        before_git_head: input.before.head.clone(),
+        after_git_commit,
+        git_tree,
+        ordinal_head: input.ordinal_head.to_vec(),
+        mapping_record,
+        publication_receipt: sync_bytes,
+        publication_reread,
+        publication_status,
+        witness_required: false,
+        strict_witness_required: false,
+        witness_results: Vec::new(),
+        witness_intake_reconciliation_evidence: Vec::new(),
+        witness_intake_reconciliation: None,
+    };
+    let mut fields = PublicationRecordFields::from_facts(&facts, vec![0; DIGEST_LEN]);
+    let unsigned = build_publication_record(fields.clone())?;
+    let digest = canonical_publication_digest(&unsigned)?;
+    fields.publication_digest = digest.to_vec();
+    let _ = build_publication_record(fields.clone())?;
+    let sync_record_id = object48(&sync_id)?;
+    Ok(PublicationSnapshot {
+        fields,
+        facts,
+        sync_record: sync,
+        sync_record_id,
+    })
+}
+
 /// Inputs that cannot be derived from the repository alone.
 #[derive(Debug, Clone, Copy)]
 pub struct CaptureInput<'a> {
@@ -1048,7 +1251,9 @@ mod tests {
 
     use super::*;
     use crate::git::binary::test_support::{isolate_git_env, real_git, EnvGuard};
+    use crate::ops::record;
     use crate::ops::test_support::{fixture, init, Fixture};
+    use pqvcs_kernel::record::op_type;
 
     fn scope() -> AuthorityScope {
         AuthorityScope {
@@ -1250,6 +1455,132 @@ mod tests {
         assert_eq!(git.head.len(), 20);
         assert!(git.ordinal_revision.is_empty());
         snapshot.repository_record().unwrap();
+    }
+
+    #[test]
+    fn proof_git_publication_capture_binds_sync_record_after_durable_acceptance() {
+        let mut env = EnvGuard::new();
+        let mut f = fixture();
+        let home = f.repo.dir().join("proof-git-home");
+        fs::create_dir(&home).unwrap();
+        isolate_git_env(&mut env, &home);
+        init(&mut f);
+        let out = real_git(f.repo.root(), &["init", "--template=", "-qb", "main"]);
+        assert!(out.status.success(), "git init: {out:?}");
+        colocate::colocate(&f.repo).unwrap();
+        fs::write(f.repo.root().join("proof.txt"), b"proof\n").unwrap();
+
+        let captured = capture_working_copy(&f.repo, &f.idx, &[], input(&f.device)).unwrap();
+        let before = captured.snapshot.repository.git.clone();
+        assert!(before.present);
+        assert!(before.head.is_empty());
+        assert!(before.mapping_record.is_empty());
+        let (view, revision) = captured.scan.changed.clone().unwrap();
+        record(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            op_type::SNAPSHOT,
+            &view,
+            std::slice::from_ref(&revision),
+            None,
+        )
+        .unwrap();
+        captured.scan.state.save(&f.repo).unwrap();
+
+        // A snapshot records the mutable working-copy change; a save describes
+        // it and starts the successor whose parent Git publishes. Mirror the
+        // save operation without reopening the fixture's repository lock.
+        let current: Change = Change::decode(&f.repo.store().get(&revision).unwrap()).unwrap();
+        let now = <pqvcs_kernel::clock::SystemClock as pqvcs_kernel::clock::Clock>::now(
+            &pqvcs_kernel::clock::SystemClock,
+        );
+        let described_change = Change {
+            id: current.id,
+            parents: current.parents.clone(),
+            predecessors: vec![view.working_copy.clone()],
+            tree: current.tree.clone(),
+            description: b"proof publication".to_vec(),
+            time: now,
+        };
+        let described = f
+            .repo
+            .store()
+            .put(&described_change.encode().unwrap())
+            .unwrap();
+        let next_change = Change {
+            id: pqvcs_kernel::history::ChangeId::random().unwrap(),
+            parents: vec![described.clone()],
+            predecessors: Vec::new(),
+            tree: current.tree.clone(),
+            description: Vec::new(),
+            time: now,
+        };
+        let next = f.repo.store().put(&next_change.encode().unwrap()).unwrap();
+        let next_view =
+            View::new(next.clone(), vec![(b"main".to_vec(), described.clone())]).unwrap();
+        record(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            op_type::SAVE,
+            &next_view,
+            &[described.clone(), next],
+            None,
+        )
+        .unwrap();
+        crate::commands::finish(&f.repo, &mut f.idx, &f.device).unwrap();
+
+        let sync_id = f.idx.git_syncs().last().cloned().unwrap();
+        let operation_count = f.idx.ops().len();
+        let publication = capture_git_publication(
+            &f.repo,
+            &f.idx,
+            GitPublicationInput {
+                before: &before,
+                ordinal_head: object48(&described).unwrap(),
+            },
+        )
+        .unwrap();
+
+        assert_eq!(publication.facts.outcome, PccPublicationOutcome::Published);
+        assert_eq!(publication.fields.kind, b"git-colocation");
+        assert_eq!(publication.fields.target_ref, b"refs/heads/main");
+        assert_eq!(publication.fields.before_git_head, before.head);
+        assert_eq!(publication.fields.after_git_commit.len(), 20);
+        assert_eq!(publication.fields.git_tree.len(), 20);
+        assert_eq!(
+            publication.fields.ordinal_head,
+            object48(&described).unwrap()
+        );
+        assert_eq!(
+            publication.fields.mapping_record,
+            object48(&sync_id).unwrap()
+        );
+        assert_eq!(
+            publication.fields.publication_receipt,
+            f.repo.store().get(&sync_id).unwrap()
+        );
+        assert!(publication.fields.publication_reread);
+        assert_eq!(publication.fields.publication_status, b"published");
+        assert_eq!(publication.sync_record_id, object48(&sync_id).unwrap());
+        assert!(!publication.sync_record.commits.is_empty());
+        assert!(publication
+            .sync_record
+            .refs()
+            .iter()
+            .any(|(name, id)| name == b"refs/heads/main"
+                && id.bytes() == publication.fields.after_git_commit.as_slice()));
+        let record = publication.record().unwrap();
+        assert_eq!(
+            canonical_publication_digest(&record).unwrap().as_slice(),
+            publication.fields.publication_digest.as_slice()
+        );
+
+        // The capture is observation-only: neither the operation log nor the
+        // bridge recovery state is advanced or rewritten.
+        assert_eq!(f.idx.ops().len(), operation_count);
+        assert!(!f.repo.dir().join("git/export-pending").exists());
     }
 
     #[test]

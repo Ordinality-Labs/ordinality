@@ -2461,6 +2461,108 @@ pub fn durability_digest(record: &ProofRecord) -> Result<Digest384, PccRefusal> 
     Ok(domain_digest(DigestDomain::Durability, &preimage))
 }
 
+/// Logical publication-record fields in the canonical M5-1.2 schema.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublicationRecordFields {
+    /// Publication kind.
+    pub kind: Vec<u8>,
+    /// Target reference or local-head path.
+    pub target_ref: Vec<u8>,
+    /// Observed pre-publication Git head, empty when not applicable.
+    pub before_git_head: Vec<u8>,
+    /// Published Git commit, empty when not applicable.
+    pub after_git_commit: Vec<u8>,
+    /// Published Git tree, empty when not applicable.
+    pub git_tree: Vec<u8>,
+    /// Accepted Ordinality head/result.
+    pub ordinal_head: Vec<u8>,
+    /// Ordinality-to-Git mapping record identifier.
+    pub mapping_record: Vec<u8>,
+    /// Exact publication receipt evidence.
+    pub publication_receipt: Vec<u8>,
+    /// Whether the publication was independently reread.
+    pub publication_reread: bool,
+    /// Stable publication status token.
+    pub publication_status: Vec<u8>,
+    /// Whether policy requires witness evidence.
+    pub witness_required: bool,
+    /// Whether policy requires strict-witness evidence.
+    pub strict_witness_required: bool,
+    /// Portable witness evidence results.
+    pub witness_results: Vec<Vec<u8>>,
+    /// Canonical publication digest. Supply zero bytes to compute it, then rebuild.
+    pub publication_digest: Vec<u8>,
+    /// Exact canonical witness-intake reconciliation state/evidence bytes.
+    pub witness_intake_reconciliation: Vec<u8>,
+}
+
+impl PublicationRecordFields {
+    /// Copies typed publication facts into canonical record fields, dropping the
+    /// local outcome because the outcome is evaluator input rather than wire data.
+    pub fn from_facts(facts: &PccPublicationFacts, publication_digest: Vec<u8>) -> Self {
+        Self {
+            kind: facts.kind.clone(),
+            target_ref: facts.target_ref.clone(),
+            before_git_head: facts.before_git_head.clone(),
+            after_git_commit: facts.after_git_commit.clone(),
+            git_tree: facts.git_tree.clone(),
+            ordinal_head: facts.ordinal_head.clone(),
+            mapping_record: facts.mapping_record.clone(),
+            publication_receipt: facts.publication_receipt.clone(),
+            publication_reread: facts.publication_reread,
+            publication_status: facts.publication_status.clone(),
+            witness_required: facts.witness_required,
+            strict_witness_required: facts.strict_witness_required,
+            witness_results: facts.witness_results.clone(),
+            publication_digest,
+            witness_intake_reconciliation: facts.witness_intake_reconciliation_evidence.clone(),
+        }
+    }
+}
+
+/// Builds and validates the canonical publication record from logical fields.
+pub fn publication_record(fields: PublicationRecordFields) -> Result<ProofRecord, PccRefusal> {
+    validate_constructed(ProofRecord {
+        kind: RecordKind::Publication,
+        fields: vec![
+            bytes_field_value(1, fields.kind),
+            bytes_field_value(2, fields.target_ref),
+            bytes_field_value(3, fields.before_git_head),
+            bytes_field_value(4, fields.after_git_commit),
+            bytes_field_value(5, fields.git_tree),
+            bytes_field_value(PUB_ORDINAL_HEAD, fields.ordinal_head),
+            bytes_field_value(PUB_MAPPING_RECORD, fields.mapping_record),
+            bytes_field_value(8, fields.publication_receipt),
+            PccField {
+                id: 9,
+                value: PccValue::Bool(fields.publication_reread),
+            },
+            bytes_field_value(10, fields.publication_status),
+            PccField {
+                id: 11,
+                value: PccValue::Bool(fields.witness_required),
+            },
+            PccField {
+                id: 12,
+                value: PccValue::Bool(fields.strict_witness_required),
+            },
+            list_field_value(13, fields.witness_results),
+            bytes_field_value(PUB_DIGEST, fields.publication_digest),
+            bytes_field_value(15, fields.witness_intake_reconciliation),
+        ],
+    })
+}
+
+/// Computes the canonical domain-separated digest of a publication record.
+pub fn publication_digest(record: &ProofRecord) -> Result<Digest384, PccRefusal> {
+    if record.kind != RecordKind::Publication {
+        return Err(refusal(RefusalCode::PccNoncanonical, "publication"));
+    }
+    validate_record(record)?;
+    let preimage = digest_preimage(record, PUB_DIGEST)?;
+    Ok(domain_digest(DigestDomain::Publication, &preimage))
+}
+
 const PUB_MAPPING_RECORD: u64 = 7;
 const PUB_ORDINAL_HEAD: u64 = 6;
 const PUB_DIGEST: u64 = 14;
@@ -6002,6 +6104,49 @@ pub(crate) mod tests {
         let mut reordered = signed.clone();
         reordered.fields.reverse();
         assert!(durability_digest(&reordered).is_err());
+    }
+
+    #[test]
+    fn git_publication_record_digest_is_canonical() {
+        let facts = PccPublicationFacts {
+            outcome: PccPublicationOutcome::Published,
+            kind: b"git-colocation".to_vec(),
+            target_ref: b"refs/heads/main".to_vec(),
+            before_git_head: patterned(0x21, 32),
+            after_git_commit: patterned(0x22, 32),
+            git_tree: patterned(0x23, 32),
+            ordinal_head: id48(0x31),
+            mapping_record: id48(0x32),
+            publication_receipt: patterned(0x33, 96),
+            publication_reread: true,
+            publication_status: b"published".to_vec(),
+            witness_required: false,
+            strict_witness_required: false,
+            witness_results: Vec::new(),
+            witness_intake_reconciliation_evidence: Vec::new(),
+            witness_intake_reconciliation: None,
+        };
+        let unsigned =
+            publication_record(PublicationRecordFields::from_facts(&facts, vec![0; 48])).unwrap();
+        assert_eq!(unsigned.kind, RecordKind::Publication);
+        assert_eq!(unsigned.fields.len(), PUBLICATION_FIELDS.len());
+        let digest = publication_digest(&unsigned).unwrap();
+        assert_ne!(digest, [0; 48]);
+
+        let signed =
+            publication_record(PublicationRecordFields::from_facts(&facts, digest.to_vec()))
+                .unwrap();
+        assert_eq!(publication_digest(&signed).unwrap(), digest);
+        assert_eq!(signed.bytes(2), Some(b"refs/heads/main".as_slice()));
+        assert_eq!(
+            signed.bytes(PUB_MAPPING_RECORD),
+            Some(id48(0x32).as_slice())
+        );
+        assert_eq!(signed.bytes(8), Some(patterned(0x33, 96).as_slice()));
+
+        let mut reordered = signed.clone();
+        reordered.fields.reverse();
+        assert!(publication_digest(&reordered).is_err());
     }
 
     fn capsule_parts(
