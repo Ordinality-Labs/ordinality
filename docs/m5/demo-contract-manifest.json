@@ -1,0 +1,239 @@
+{
+  "schema": "pqvcs/m5-demo-contract/v1",
+  "task": "M5-0.1",
+  "status": "frozen-review-oracle",
+  "timeBudgetSeconds": 300,
+  "wireContracts": {
+    "proofBundle": "pqvcs/change-proof/v1",
+    "agentChangeWarrant": "pqvcs/agent-change-warrant/v1",
+    "proofCreateResult": "pqvcs/proof-create-result/v1",
+    "proofRefusal": "pqvcs/proof-refusal/v1",
+    "proofVerifyResult": "pqvcs/proof-verify-result/v1",
+    "harnessResult": "pqvcs/m5-demo-contract-result/v1"
+  },
+  "actor": {
+    "agentName": "demo",
+    "positivePath": "demo/allowed.txt",
+    "outOfScopePath": "demo/out-of-scope.txt",
+    "positiveContent": "accepted Ordinality Proof demo change\n",
+    "negativeContent": "refused Ordinality Proof demo change\n"
+  },
+  "steps": [
+    {
+      "id": 1,
+      "name": "fresh repository and disposable key store",
+      "required": true,
+      "commands": [
+        "git init --quiet --template= -b main repo",
+        "git config user.name 'Ordinality Demo'",
+        "git config user.email demo@ord.invalid",
+        "ord init --git"
+      ],
+      "environment": {
+        "PQVCS_KEY_DIR": "<temporary-run-root>/keys",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": "<temporary-run-root>/empty-gitconfig",
+        "GIT_TERMINAL_PROMPT": "0",
+        "ORD_AGENT_KEY": "<cleared before ord agent starts>",
+        "ORD_AGENT_RUN": "<cleared before ord agent starts>"
+      },
+      "assertions": [
+        "the repository is created below a fresh temporary root",
+        "the key store is created below the same fresh temporary root",
+        "no secret or key material is embedded in the harness or transcript",
+        "the repository ID is read from the fresh .sor/config and retained for comparison with proof evidence",
+        "the pre-change authoritative revision/tree and policy digest must be recorded in positive evidence as the exact step-1 boundary"
+      ]
+    },
+    {
+      "id": 2,
+      "name": "positive in-scope agent change",
+      "required": true,
+      "command": "ord agent --name demo -- python3 <temporary-agent-action>",
+      "assertions": [
+        "the first in-run agent action writes exactly demo/allowed.txt",
+        "the positive proof-create attempt exits zero",
+        "the agent run remains active for the independently measured negative attempt"
+      ]
+    },
+    {
+      "id": 3,
+      "name": "proof-producing save/sync flow",
+      "required": true,
+      "commandInsideAgent": "ord proof create --json",
+      "outputSchema": "pqvcs/proof-create-result/v1",
+      "requiredOutputFields": [
+        "accepted",
+        "code",
+        "warrant_id",
+        "warrant_path",
+        "proof_path",
+        "proof_digest",
+        "capsule_digest",
+        "durable_receipt",
+        "git_mapping",
+        "evidence"
+      ],
+      "assertions": [
+        "accepted is true and code is OK",
+        "proof_path is a repository-relative forward-slash .ocp path below .sor/proofs",
+        "warrant_path is a repository-relative forward-slash .acw path below .sor/proofs/warrants",
+        "proof_digest is sha384:<96 lowercase hex digits>",
+        "capsule_digest is sha384:<96 lowercase hex digits>",
+        "durable_receipt and git_mapping are non-empty objects",
+        "evidence contains exactly the eight frozen categories, each with status verified",
+        "evidence.repository contains repository_id plus SHA-384 authoritative_revision and authoritative_tree strings",
+        "evidence.repository.repository_id equals the repository ID recorded at initialization",
+        "evidence.policy contains policy_id, non-negative policy_epoch, and SHA-384 policy_digest"
+      ]
+    },
+    {
+      "id": 4,
+      "name": "fresh-process proof verification",
+      "required": true,
+      "command": "ord proof verify <positive proof_path> --json",
+      "outputSchema": "pqvcs/proof-verify-result/v1",
+      "assertions": [
+        "the command runs in a fresh process and exits zero",
+        "accepted is true and code is OK",
+        "proof_digest and capsule_digest are SHA-384 digest strings",
+        "exactly eight evidence categories are present and each has status verified",
+        "verifier_status is a non-empty object"
+      ],
+      "evidenceCategories": [
+        "repository",
+        "proposal",
+        "policy",
+        "warrant",
+        "authorization",
+        "integration",
+        "durability",
+        "publication"
+      ]
+    },
+    {
+      "id": 5,
+      "name": "out-of-scope refusal with zero mutations",
+      "required": true,
+      "command": "second proof-create attempt inside the same active demo agent run",
+      "commandInsideAgent": "ord proof create --json --warrant <positive warrant_path>",
+      "negativeMechanism": "the positive warrant object is reused only as a scope oracle inside the same exact agent run; a fresh ord agent invocation would fail run binding before path coverage and could not isolate ERR_ACW_SCOPE. Path coverage must be evaluated before proposal, one-use, or state predicates so the first refusal is ERR_ACW_SCOPE",
+      "expectedRefusal": {
+        "schema": "pqvcs/proof-refusal/v1",
+        "accepted": false,
+        "code": "ERR_ACW_SCOPE",
+        "field": "warrant.paths",
+        "path": "demo/out-of-scope.txt",
+        "rule": "canonical-path-coverage",
+        "expected_scope": [
+          "demo/allowed.txt"
+        ],
+        "evidence": {
+          "repository": {
+            "status": "verified"
+          },
+          "proposal": {
+            "status": "verified"
+          },
+          "policy": {
+            "status": "verified"
+          },
+          "warrant": {
+            "status": "refused"
+          },
+          "authorization": {
+            "status": "not_checked"
+          },
+          "integration": {
+            "status": "not_checked"
+          },
+          "durability": {
+            "status": "not_checked"
+          },
+          "publication": {
+            "status": "not_checked"
+          }
+        }
+      },
+      "assertions": [
+        "the agent command exits nonzero",
+        "next_action names demo/out-of-scope.txt",
+        "the refusal carries no proof_path or proof_digest success field",
+        "refusal evidence statuses are repository/proposal/policy verified, warrant refused, and authorization/integration/durability/publication not_checked",
+        "ordinal_head_revision is unchanged",
+        "save operation count delta is zero",
+        ".sor/proofs tree digest is unchanged",
+        ".sor/objects tree digest is unchanged",
+        "git HEAD object is unchanged",
+        "git refs digest is unchanged",
+        "git commit count delta is zero",
+        "ord git mapping output digest is unchanged",
+        "git export operation count delta is zero",
+        "no new operation log entries except the agent lifecycle run end record explicitly excluded by the oracle"
+      ],
+      "permittedNoise": [
+        "agent run end telemetry may be appended; because the harness removes the refused path before shutdown, no end snapshot operation is permitted",
+        "the harness removes demo/out-of-scope.txt after the refused proof-create attempt so agent shutdown cannot hide an object mutation",
+        "unreferenced working-copy snapshot objects may exist but must not be referenced by an accepted proof, durable receipt, or Git publication"
+      ]
+    },
+    {
+      "id": 6,
+      "name": "copied-bundle verification with network unavailable",
+      "required": true,
+      "commands": [
+        "copy <positive proof_path> verifier-only/copied-proof.ocp",
+        "ord proof verify verifier-only/copied-proof.ocp --json"
+      ],
+      "assertions": [
+        "only the proof bundle is copied; keys, repository object roots, and policy/config state are not copied",
+        "verification runs in a fresh process with network access actually removed",
+        "the command exits zero",
+        "the resulting JSON object is exactly equal to the step-4 verification object",
+        "if strong network isolation is unavailable the harness fails closed rather than weakening the offline predicate"
+      ],
+      "linuxDefaultIsolation": "unshare --user --map-root-user --net, with unshare --net fallback",
+      "windowsIsolation": "caller supplies --offline-runner or ORD_M5_OFFLINE_RUNNER"
+    }
+  ],
+  "zeroMutationFields": {
+    "durableAcceptance": [
+      "ordinal_head_revision",
+      "save_operations",
+      "proof_tree_digest",
+      "object_tree_digest"
+    ],
+    "gitPublication": [
+      "git_head",
+      "git_refs_digest",
+      "git_commit_count",
+      "git_mapping_digest",
+      "git_export_operations"
+    ]
+  },
+  "harness": {
+    "linux": "scripts/m5-demo-contract.sh",
+    "powershell": "scripts/m5-demo-contract.ps1",
+    "runner": "docs/m5/demo_contract.py",
+    "manifest": "docs/m5/demo-contract-manifest.json",
+    "documentation": "docs/m5/demo-contract.md",
+    "tests": "docs/m5/test_demo_contract.py"
+  },
+  "resourceCeilings": {
+    "canonicalSerializationBytes": 268435456,
+    "canonicalSerializationItems": 65536
+  },
+  "boundaries": {
+    "m4WireAndCapsuleContracts": "unchanged",
+    "m4RefusalBehavior": "not weakened",
+    "scratchFiles": ".m5* files are local-only and must never be staged",
+    "cryptographicMaterial": "keys and nonces are generated per run; no key or nonce literal is committed"
+  },
+  "agentRunOrchestration": {
+    "invocations": 1,
+    "reason": "the ACW binds exact run/delegation/agent key before path coverage, so the positive and negative proof-create attempts must share the run to isolate ERR_ACW_SCOPE",
+    "synchronization": "the generated agent action pauses after positive proof creation; the harness performs fresh-process verification and captures pre-negative state, then releases the negative attempt",
+    "positiveAttempts": 1,
+    "negativeAttempts": 1
+  }
+}
