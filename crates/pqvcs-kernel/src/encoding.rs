@@ -82,9 +82,11 @@ impl DomainTag {
     pub const GIT_SYNC: Self = Self("pqvcs/gitsync/v1");
     /// `pqvcs/gitlink/v1`: an M3 Git_Link object.
     pub const GIT_LINK: Self = Self("pqvcs/gitlink/v1");
+    /// `pqvcs/agent-change-warrant/v1`: an M5 Agent_Change_Warrant signed payload.
+    pub const AGENT_CHANGE_WARRANT: Self = Self("pqvcs/agent-change-warrant/v1");
 
     /// Every tag the kernel defines.
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 27] = [
         Self::BLOB,
         Self::CHUNK,
         Self::FILE_MANIFEST,
@@ -111,6 +113,7 @@ impl DomainTag {
         Self::GIT_COMMIT,
         Self::GIT_SYNC,
         Self::GIT_LINK,
+        Self::AGENT_CHANGE_WARRANT,
     ];
 
     /// The tag text without the terminating zero byte, for example `pqvcs/blob/v1`.
@@ -334,9 +337,36 @@ impl<'a> Decoder<'a> {
     pub fn list<T>(
         &mut self,
         min_item_len: usize,
-        mut f: impl FnMut(&mut Self) -> Result<T, DecodeError>,
+        f: impl FnMut(&mut Self) -> Result<T, DecodeError>,
     ) -> Result<Vec<T>, DecodeError> {
         let count = usize::try_from(self.prefix()?).map_err(|_| DecodeError::CountExceedsInput)?;
+        self.list_items(count, min_item_len, f)
+    }
+
+    /// Reads a list like [`list`](Self::list), but rejects a count above
+    /// `max_count` before allocating for it. The offending value is reported as
+    /// [`DecodeError::InvalidValue`] in `field`.
+    pub fn list_bounded<T>(
+        &mut self,
+        max_count: usize,
+        field: &'static str,
+        min_item_len: usize,
+        f: impl FnMut(&mut Self) -> Result<T, DecodeError>,
+    ) -> Result<Vec<T>, DecodeError> {
+        let count = usize::try_from(self.prefix()?).map_err(|_| DecodeError::CountExceedsInput)?;
+        if count > max_count {
+            return Err(DecodeError::InvalidValue { field });
+        }
+        self.list_items(count, min_item_len, f)
+    }
+
+    /// Reads `count` already-decoded list items after the input-fit check.
+    fn list_items<T>(
+        &mut self,
+        count: usize,
+        min_item_len: usize,
+        mut f: impl FnMut(&mut Self) -> Result<T, DecodeError>,
+    ) -> Result<Vec<T>, DecodeError> {
         let needed = count
             .checked_mul(min_item_len.max(1))
             .ok_or(DecodeError::CountExceedsInput)?;
@@ -414,6 +444,10 @@ mod tests {
             (DomainTag::GIT_COMMIT, "pqvcs/gitcommit/v1"),
             (DomainTag::GIT_SYNC, "pqvcs/gitsync/v1"),
             (DomainTag::GIT_LINK, "pqvcs/gitlink/v1"),
+            (
+                DomainTag::AGENT_CHANGE_WARRANT,
+                "pqvcs/agent-change-warrant/v1",
+            ),
         ];
         assert_eq!(DomainTag::ALL.len(), expected.len());
         for ((tag, name), listed) in expected.iter().zip(DomainTag::ALL) {
