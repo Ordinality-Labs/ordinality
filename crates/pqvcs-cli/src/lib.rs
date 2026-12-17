@@ -29,6 +29,7 @@ pub mod git;
 pub mod json;
 pub mod keys;
 pub mod ops;
+pub mod proof;
 pub mod repo;
 pub mod revset;
 #[cfg(any(test, feature = "test-utils"))]
