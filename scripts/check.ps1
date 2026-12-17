@@ -10,20 +10,24 @@
 #                 Also runs at most 16 cases per property test (PROPTEST_CASES),
 #                 since Linux CI runs the full counts on every PR.
 #   -CiBuild      build the workspace nextest archive at -ArchiveFile for
-#                 Windows CI shards.
+#                 Windows CI shards (or the FaultTests archive when combined
+#                 with -CiLane FaultTests).
 #   -CiStatic     run the Windows CI static checks (fmt, build firewall, all
 #                 three Clippy passes, standalone format conformance, doctests,
 #                 and cargo-deny).
 #   -CiLane       run a single Windows CI secondary test suite (FaultTests,
 #                 NoDefaultTests, or E5). FaultTests may also be combined with
-#                 -CiShard and -CiShardCount to run a balanced partition.
+#                 -CiBuild and -ArchiveFile to build a shared fault archive, or
+#                 with -CiShard, -CiShardCount, and optional -ArchiveFile to run
+#                 a balanced partition.
 #   -CiShard      run this Windows CI shard's balanced partition of the main
 #                 nextest suite (plus EvidenceGate on shard 1 when configured),
 #                 or of FaultTests when combined with -CiLane FaultTests.
 #                 The default 0 runs everything locally.
 #   -CiShardCount total number of Windows CI shards (default 4, minimum 1).
 #   -ArchiveFile  path to the nextest .tar.zst archive to write (with -CiBuild)
-#                 or execute via --archive-file and --workspace-remap (with -CiShard).
+#                 or execute via --archive-file and --workspace-remap (with
+#                 -CiShard, optionally combined with -CiLane FaultTests).
 
 param(
     [string]$Features = "",
@@ -39,14 +43,18 @@ param(
     [string]$ArchiveFile = ""
 )
 
+$isFaultBuild = ($CiBuild -and $CiLane -eq "FaultTests")
 $isShardedFaultLane = ($CiLane -eq "FaultTests" -and $CiShard -ne 0)
+if ($CiBuild -and $CiShard -ne 0) {
+    throw "-CiBuild cannot be combined with -CiShard."
+}
 $ciModeCount = 0
 if ($CiBuild) { $ciModeCount++ }
 if ($CiStatic) { $ciModeCount++ }
-if ($CiLane -ne "") { $ciModeCount++ }
+if ($CiLane -ne "" -and -not $isFaultBuild) { $ciModeCount++ }
 if ($CiShard -ne 0 -and -not $isShardedFaultLane) { $ciModeCount++ }
 if ($ciModeCount -gt 1) {
-    throw "-CiBuild, -CiStatic, -CiLane, and -CiShard cannot be combined (except -CiLane FaultTests with -CiShard)."
+    throw "-CiBuild, -CiStatic, -CiLane, and -CiShard cannot be combined (except -CiLane FaultTests with -CiBuild or -CiShard)."
 }
 if ($CiShard -ne 0 -and $CiShard -gt $CiShardCount) {
     throw "-CiShard ($CiShard) cannot exceed -CiShardCount ($CiShardCount)."
@@ -54,8 +62,11 @@ if ($CiShard -ne 0 -and $CiShard -gt $CiShardCount) {
 if ($Quick -and ($CiBuild -or $CiStatic -or $CiLane -ne "")) {
     throw "-Quick cannot be used with -CiBuild, -CiStatic, or -CiLane."
 }
-if ($ArchiveFile -ne "" -and -not $CiBuild -and ($CiShard -eq 0 -or $CiLane -ne "")) {
-    throw "-ArchiveFile requires -CiBuild or -CiShard <1-N> (with optional -CiShardCount <N>, without -CiLane)."
+if ($ArchiveFile -ne "" -and -not $CiBuild -and $CiShard -eq 0) {
+    throw "-ArchiveFile requires -CiBuild (optionally with -CiLane FaultTests) or -CiShard <1-N> (optionally with -CiLane FaultTests and -CiShardCount <N>)."
+}
+if ($ArchiveFile -ne "" -and $CiLane -ne "" -and $CiLane -ne "FaultTests") {
+    throw "-ArchiveFile cannot be combined with -CiLane $CiLane."
 }
 if ($CiBuild -and $ArchiveFile -eq "") {
     throw "-CiBuild requires -ArchiveFile <path>."
@@ -361,8 +372,9 @@ try {
     # Single-owner Windows CI step assignments:
     # - windows_static (-CiStatic) runs static checks and doctests.
     # - windows_secondary (-CiLane <lane>) runs NoDefaultTests and E5.
-    # - windows_fault (-CiLane FaultTests -CiShard <1-N> -CiShardCount <N>) runs sharded FaultTests.
-    # - windows_shard (-CiShard <1-N> -CiShardCount <N>) runs archive partitions (and EvidenceGate on shard 1).
+    # - windows_fault_build (-CiBuild -CiLane FaultTests -ArchiveFile <path>) builds the FaultTests archive.
+    # - windows_fault (-CiLane FaultTests -CiShard <1-N> -CiShardCount <N> -ArchiveFile <path>) runs sharded FaultTests from the archive.
+    # - windows_shard (-CiShard <1-N> -CiShardCount <N> -ArchiveFile <path>) runs archive partitions (and EvidenceGate on shard 1).
     $ciStepOwner = @{
         Format = "static"
         BuildFirewall = "static"
@@ -390,6 +402,7 @@ try {
             throw "No Windows CI owner assignment for check step '$name'."
         }
         $owner = $ciStepOwner[$name]
+        if ($CiBuild) { return $false }
         if ($CiStatic) { return ($owner -eq "static") }
         if ($CiLane -ne "") { return ($owner -eq "lane:$CiLane") }
         if ($CiShard -ne 0) { return ($owner -eq $CiShard) }
@@ -546,7 +559,11 @@ try {
         if ($archiveParent -and -not (Test-Path -LiteralPath $archiveParent)) {
             New-Item -ItemType Directory -Force -Path $archiveParent | Out-Null
         }
-        Step "cargo nextest archive" { cargo nextest archive --archive-file $ArchiveFile --locked @cargoWrapperArgs --workspace --exclude pqvcs-server-core @featureArgs }
+        if ($CiLane -eq "FaultTests") {
+            Step "cargo nextest archive (fault injection)" { cargo nextest archive --archive-file $ArchiveFile --locked @cargoWrapperArgs -p pqvcs-cli --features fault-injection --lib --test fault_integration }
+        } else {
+            Step "cargo nextest archive" { cargo nextest archive --archive-file $ArchiveFile --locked @cargoWrapperArgs --workspace --exclude pqvcs-server-core @featureArgs }
+        }
     } elseif ($CiStatic) {
         if (Test-StepEnabled "DocTests") {
             Step "cargo test --doc" { Invoke-DocTests }
@@ -567,14 +584,31 @@ try {
             if ($CiShard -ne 0) {
                 $faultPartitionArgs = @("--partition", "count:${CiShard}/${CiShardCount}")
             }
-            try {
-                $env:ORD_TEST_WORKERS = "1"
-                Step-TestRun "cargo nextest run (checkout, bridge and export fault injection)$nextestShardSuffix" { cargo nextest run --locked --profile ci-fault @cargoWrapperArgs @faultPartitionArgs -p pqvcs-cli --features fault-injection --lib --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env) | test(fault::process)' }
-            } finally {
-                if ($hadOrdTestWorkers) {
-                    $env:ORD_TEST_WORKERS = $originalOrdTestWorkers
-                } else {
-                    Remove-Item Env:ORD_TEST_WORKERS -ErrorAction SilentlyContinue
+            if ($ArchiveFile -ne "") {
+                if (-not (Test-Path -LiteralPath $ArchiveFile -PathType Leaf)) {
+                    throw "Nextest archive not found: $ArchiveFile"
+                }
+                $workspaceRoot = (Get-Location).Path
+                try {
+                    $env:ORD_TEST_WORKERS = "1"
+                    Step-TestRun "cargo nextest run (archive, checkout, bridge and export fault injection)$nextestShardSuffix" { cargo nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot --profile ci-fault @faultPartitionArgs -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env) | test(fault::process)' }
+                } finally {
+                    if ($hadOrdTestWorkers) {
+                        $env:ORD_TEST_WORKERS = $originalOrdTestWorkers
+                    } else {
+                        Remove-Item Env:ORD_TEST_WORKERS -ErrorAction SilentlyContinue
+                    }
+                }
+            } else {
+                try {
+                    $env:ORD_TEST_WORKERS = "1"
+                    Step-TestRun "cargo nextest run (checkout, bridge and export fault injection)$nextestShardSuffix" { cargo nextest run --locked --profile ci-fault @cargoWrapperArgs @faultPartitionArgs -p pqvcs-cli --features fault-injection --lib --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env) | test(fault::process)' }
+                } finally {
+                    if ($hadOrdTestWorkers) {
+                        $env:ORD_TEST_WORKERS = $originalOrdTestWorkers
+                    } else {
+                        Remove-Item Env:ORD_TEST_WORKERS -ErrorAction SilentlyContinue
+                    }
                 }
             }
         }
