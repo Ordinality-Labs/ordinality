@@ -3,6 +3,13 @@ Read .entire/agent-guide.md for this repository's workflow, source inspection, a
 @.entire/agent-guide.md
 <!-- entire-agent:end -->
 
+## Turn-Start Context Index
+
+- [Workspace architecture](docs/agent-context/architecture.md)
+- [Conventions and local checks](docs/agent-context/conventions.md)
+- [M5 document and code map](docs/agent-context/m5-map.md)
+- `past` MCP (`past.dev`) is available for dated recall of past decisions and sessions.
+
 ## Local validation and CI parity
 
 Run the repository's local validation suite before finishing edits or opening a pull request. These scripts match the Linux and Windows CI jobs in `.github/workflows/check.yml`:
