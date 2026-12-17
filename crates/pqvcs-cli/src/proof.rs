@@ -432,6 +432,45 @@ pub fn capture_warrant(
     Ok(snapshot)
 }
 
+/// Captures the canonical absent-warrant evidence for a device-signed human
+/// change. The warrant record remains present in the PCC envelope so the
+/// eight evidence categories retain their fixed shape, but every ACW binding
+/// is empty or zero-filled and no signed ACW bytes are claimed.
+pub fn capture_human_warrant() -> Result<WarrantSnapshot, ProofSnapshotError> {
+    let mut fields = WarrantRecordFields {
+        present: false,
+        schema: Vec::new(),
+        warrant_id: vec![0; DIGEST_LEN],
+        nonce: vec![0; 16],
+        repository_id: vec![0; 16],
+        branch_or_target: Vec::new(),
+        run_id: Vec::new(),
+        delegation_id: vec![0; DIGEST_LEN],
+        agent_key_id: vec![0; DIGEST_LEN],
+        delegator_key_id: vec![0; DIGEST_LEN],
+        action: Vec::new(),
+        action_code: 0,
+        paths: Vec::new(),
+        previous_revision: vec![0; DIGEST_LEN],
+        previous_tree: vec![0; DIGEST_LEN],
+        proposal_digest: vec![0; DIGEST_LEN],
+        policy_digest: vec![0; DIGEST_LEN],
+        policy_epoch: 0,
+        not_before: 0,
+        expiry: 0,
+        maximum_one_use_window: 0,
+        use_key_id: vec![0; DIGEST_LEN],
+        signed_acw_bytes: Vec::new(),
+        device_signature_bytes: Vec::new(),
+        warrant_digest: vec![0; DIGEST_LEN],
+    };
+    fields.warrant_digest =
+        canonical_warrant_digest(&build_warrant_record(fields.clone())?)?.to_vec();
+    let snapshot = WarrantSnapshot { fields };
+    let _ = snapshot.record()?;
+    Ok(snapshot)
+}
+
 /// Checks exact pre-mutation warrant bindings and returns the first stable refusal.
 pub fn validate_warrant_binding(
     warrant: &WarrantSnapshot,
@@ -1482,6 +1521,38 @@ mod tests {
         assert_eq!(denied.fields.decision, b"deny");
         assert!(!denied.signer_status.decision_allow);
         assert_eq!(denied.fields.reason_set.len(), 1);
+    }
+
+    #[test]
+    fn device_signed_human_authorization_has_no_delegation_or_acw() {
+        let mut f = fixture();
+        init(&mut f);
+        fs::write(f.repo.root().join("proof.txt"), b"proof evidence\n").unwrap();
+        let scan = scan_revision(&f.repo, &f.idx, &[]).unwrap();
+        let snap = capture_scan(&f.repo, &f.idx, &scan, input(&f.device)).unwrap();
+        let action_record = action_for(&snap, &f.device);
+        let signed = SignedRecord::sign(&action_record, f.device.key(), Profile::Default).unwrap();
+        let auth = capture_authorization(
+            &snap.proposal,
+            AuthorizationEvidenceInput {
+                action: &signed,
+                signer: &f.device,
+                profile: Profile::Default,
+                decision: AuthorizationDecision::Allow,
+                reasons: &reasons(),
+            },
+        )
+        .unwrap();
+        assert!(auth.fields.agent_run_id.is_empty());
+        assert_eq!(auth.fields.delegation_id, ZERO_DELEGATION);
+        assert!(auth.fields.delegation_bytes.is_empty());
+        assert_eq!(auth.signer_status.delegation_valid, None);
+
+        let warrant = capture_human_warrant().unwrap();
+        assert!(!warrant.fields.present);
+        assert!(warrant.fields.signed_acw_bytes.is_empty());
+        assert!(warrant.fields.device_signature_bytes.is_empty());
+        warrant.record().unwrap();
     }
 
     const A_DIGEST_FOR_TEST: u64 = 16;
