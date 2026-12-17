@@ -1,0 +1,3416 @@
+//! `pqvcs/change-proof/v1`: the sans-I/O Proof-Carrying Change envelope.
+//!
+//! This module fixes the Wave 1 envelope model before any transport or store
+//! exists.  The canonical byte form is deliberately small and closed:
+//!
+//! ```text
+//! envelope = tag || N(11) || record[1] || ... || record[11] || K(transportDigest)
+//! record   = B( U(recordKind) || B(fieldSet) )
+//! fieldSet = N(fieldCount) || field[1] || ... || field[n]
+//! field    = U(fieldId) || U(valueType) || B(valuePayload)
+//! ```
+//!
+//! Record kinds are exactly header, repository, proposal, policy, warrant,
+//! authorization, integration, durability, publication, capsule and result, in
+//! that order.  Field identifiers form a closed schema per record and are
+//! strictly ascending.  Integers are fixed-width big-endian values, lists have
+//! fixed-width counts, path lists use the W3 repository-relative grammar, and
+//! byte-wise list ordering is strict.  Unknown fields, missing fields, field
+//! reordering, truncation and trailing bytes are therefore structural refusals
+//! that occur before any semantic predicate is evaluated.  The trailing
+//! transport digest is SHA-384 over the canonical evidence-bearing prefix
+//! (records 1 through 10).  The result record is a producer projection outside
+//! that digest root so it can carry the envelope digest without a circular
+//! definition, and it is never verification authority.
+//!
+//! The M5 diagnostic JSON fixtures are projections of this logical shape; they
+//! are never accepted as canonical proof bytes.  Warrant semantics whose
+//! enforcement belongs to M5-1.3 (cryptographic signature verification,
+//! delegation replay, and one-use consumption) are represented here as typed
+//! evidence fields and stable refusal codes, but are not implemented by this
+//! module.
+
+use std::collections::BTreeSet;
+use std::fmt;
+
+use aws_lc_rs::digest;
+
+use crate::path::valid_wire_path;
+use crate::rec_codec::{put_b, put_n, put_u64, Reader, RecordError, RecordErrorKind};
+
+/// Canonical schema identifier, without the terminating NUL.
+pub const CHANGE_PROOF_SCHEMA: &[u8] = b"pqvcs/change-proof/v1";
+/// Canonical wire tag, including the terminating NUL.
+pub const CHANGE_PROOF_TAG: &[u8] = b"pqvcs/change-proof/v1\0";
+/// Agent-change warrant schema identifier carried by warrant evidence.
+pub const AGENT_CHANGE_WARRANT_SCHEMA: &[u8] = b"pqvcs/agent-change-warrant/v1";
+/// Strict profile required by the M5 positive fixture shape.
+pub const STRICT_PROFILE: &[u8] = b"pqvcs-profile-strict-v1";
+/// Largest canonical envelope accepted before parsing.
+pub const PCC_MAX_BYTES: usize = 268_435_456;
+/// Largest number of framed items in one count.
+pub const PCC_MAX_FRAMED_ITEMS: usize = 65_536;
+/// Largest number of proposal or warrant paths.
+pub const PCC_MAX_PATHS: usize = 4_096;
+/// Largest number of input/output object references in one record.
+pub const PCC_MAX_OBJECTS: usize = 4_096;
+/// Largest structural proof-decoding work units before allocation.
+pub const PCC_MAX_PROOF_WORK: usize = 65_536;
+/// Number of records in the canonical envelope.
+pub const PCC_RECORD_COUNT: usize = 11;
+
+const TYPE_UINT: u64 = 1;
+const TYPE_BOOL: u64 = 2;
+const TYPE_BYTES: u64 = 3;
+const TYPE_BYTES_LIST: u64 = 4;
+
+/// A stable PCC or ACW refusal code.
+///
+/// The spellings and next-action tokens are the Wave 1 contract.  More
+/// specific evidence codes are distinct from generic structural codes so an
+/// implementation can report the first failure without rewriting nested M4
+/// causes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RefusalCode {
+    /// Outer or required record schema is unsupported.
+    PccSchemaUnsupported,
+    /// A strict PCC field is unknown or unexpected.
+    PccUnknownField,
+    /// A PCC canonical-form rule is violated.
+    PccNoncanonical,
+    /// Input ends inside the envelope or a length-delimited field.
+    PccTruncated,
+    /// Bytes remain after the exact envelope.
+    PccTrailingBytes,
+    /// A byte, count, path, object or work budget is exceeded.
+    PccResourceLimit,
+    /// A transport or digest-domain value mismatches with no more specific owner.
+    PccDigestMismatch,
+    /// A named content-addressed object was not supplied.
+    PccMissingObject,
+    /// The inner capsule cannot be canonically decoded.
+    PccCapsuleMalformed,
+    /// Required capsule evidence is absent.
+    PccCapsuleIncomplete,
+    /// Capsule bytes or pins contradict the envelope.
+    PccCapsuleMismatch,
+    /// Repository scope evidence belongs to another scope.
+    PccRepositoryMismatch,
+    /// Previous-state evidence is stale or contradictory.
+    PccStalePrevious,
+    /// Proposal evidence does not match the canonical proposal.
+    PccProposalMismatch,
+    /// Required policy evidence is absent.
+    PccPolicyMissing,
+    /// Policy bytes or policy pins are contradictory.
+    PccPolicyMismatch,
+    /// Correct policy replay denies the change.
+    PccPolicyDenied,
+    /// Required authorization evidence is absent.
+    PccAuthorizationIncomplete,
+    /// The signed action signature is invalid.
+    PccActionSignatureInvalid,
+    /// Authorization evidence contradicts the verified action or delegation.
+    PccAuthorizationMismatch,
+    /// Correct authorization semantics deny the action.
+    PccAuthorizationDenied,
+    /// Recorded merge engine identity is not the required engine.
+    PccMergeEngineMismatch,
+    /// Maximal merge bases are missing or ambiguous.
+    PccMergeBaseAmbiguous,
+    /// Deterministic integration reports a conflict.
+    PccMergeConflict,
+    /// Integration evidence does not reproduce or contradicts its pins.
+    PccIntegrationMismatch,
+    /// Required durability evidence is absent.
+    PccDurabilityIncomplete,
+    /// Durability evidence contradicts the durable operation.
+    PccDurabilityMismatch,
+    /// A writer lost the compare-and-publish generation race.
+    PccStaleWriter,
+    /// Required publication evidence is absent.
+    PccPublicationMissing,
+    /// Publication evidence contradicts the durable result.
+    PccPublicationMismatch,
+    /// Publication lost a no-replace race.
+    PccPublicationRace,
+    /// Publication completion is indeterminate pending reconciliation.
+    PccPublicationIndeterminate,
+    /// Required witness evidence is absent.
+    PccWitnessRequired,
+    /// Witness evidence does not establish quorum.
+    PccWitnessQuorumInsufficient,
+    /// Witness evidence is stale.
+    PccWitnessStale,
+    /// Witness evidence contradicts the bound publication.
+    PccWitnessMismatch,
+    /// Warrant schema is unsupported.
+    AcwSchemaUnsupported,
+    /// A strict warrant field is unknown or unexpected.
+    AcwUnknownField,
+    /// A warrant canonical-form rule is violated.
+    AcwNoncanonical,
+    /// Framed warrant bytes are malformed.
+    AcwMalformed,
+    /// The warrant device signature is invalid.
+    AcwSignatureInvalid,
+    /// The warrant uses the wrong signature profile.
+    AcwProfileMismatch,
+    /// The warrant repository differs from the PCC repository.
+    AcwRepositoryMismatch,
+    /// The warrant branch or target differs from the proof target.
+    AcwBranchMismatch,
+    /// The warrant run differs from the proposal or action run.
+    AcwRunMismatch,
+    /// The warrant delegation binding differs from the evidence.
+    AcwDelegationMismatch,
+    /// Delegation semantics reject the warranted action.
+    AcwDelegationRejected,
+    /// Warrant keys differ from the bound action or delegation keys.
+    AcwKeyMismatch,
+    /// The warrant action is not the exact allowed action.
+    AcwActionMismatch,
+    /// A proposed path is outside the warrant or delegation scope.
+    AcwScope,
+    /// The warrant path set is not exactly the proposed path set.
+    AcwPathSetMismatch,
+    /// The warrant previous-state binding differs from the prepared state.
+    AcwPreviousMismatch,
+    /// The warrant policy binding differs from policy evidence.
+    AcwPolicyMismatch,
+    /// The warrant proposed-result binding differs from the proposal.
+    AcwResultMismatch,
+    /// The warrant one-use key does not match its exact preimage.
+    AcwUseKeyMismatch,
+    /// The warrant validity window is internally invalid.
+    AcwWindowInvalid,
+    /// Evaluation is before the inclusive warrant not-before time.
+    AcwNotYetValid,
+    /// Evaluation is after the inclusive warrant expiry.
+    AcwExpired,
+    /// The warrant one-use key was already consumed.
+    AcwAlreadyUsed,
+    /// Policy requires a warrant and none is present.
+    AcwRequired,
+}
+
+impl RefusalCode {
+    /// Every stable Wave 1 refusal code.
+    pub const ALL: [Self; 60] = [
+        Self::PccSchemaUnsupported,
+        Self::PccUnknownField,
+        Self::PccNoncanonical,
+        Self::PccTruncated,
+        Self::PccTrailingBytes,
+        Self::PccResourceLimit,
+        Self::PccDigestMismatch,
+        Self::PccMissingObject,
+        Self::PccCapsuleMalformed,
+        Self::PccCapsuleIncomplete,
+        Self::PccCapsuleMismatch,
+        Self::PccRepositoryMismatch,
+        Self::PccStalePrevious,
+        Self::PccProposalMismatch,
+        Self::PccPolicyMissing,
+        Self::PccPolicyMismatch,
+        Self::PccPolicyDenied,
+        Self::PccAuthorizationIncomplete,
+        Self::PccActionSignatureInvalid,
+        Self::PccAuthorizationMismatch,
+        Self::PccAuthorizationDenied,
+        Self::PccMergeEngineMismatch,
+        Self::PccMergeBaseAmbiguous,
+        Self::PccMergeConflict,
+        Self::PccIntegrationMismatch,
+        Self::PccDurabilityIncomplete,
+        Self::PccDurabilityMismatch,
+        Self::PccStaleWriter,
+        Self::PccPublicationMissing,
+        Self::PccPublicationMismatch,
+        Self::PccPublicationRace,
+        Self::PccPublicationIndeterminate,
+        Self::PccWitnessRequired,
+        Self::PccWitnessQuorumInsufficient,
+        Self::PccWitnessStale,
+        Self::PccWitnessMismatch,
+        Self::AcwSchemaUnsupported,
+        Self::AcwUnknownField,
+        Self::AcwNoncanonical,
+        Self::AcwMalformed,
+        Self::AcwSignatureInvalid,
+        Self::AcwProfileMismatch,
+        Self::AcwRepositoryMismatch,
+        Self::AcwBranchMismatch,
+        Self::AcwRunMismatch,
+        Self::AcwDelegationMismatch,
+        Self::AcwDelegationRejected,
+        Self::AcwKeyMismatch,
+        Self::AcwActionMismatch,
+        Self::AcwScope,
+        Self::AcwPathSetMismatch,
+        Self::AcwPreviousMismatch,
+        Self::AcwPolicyMismatch,
+        Self::AcwResultMismatch,
+        Self::AcwUseKeyMismatch,
+        Self::AcwWindowInvalid,
+        Self::AcwNotYetValid,
+        Self::AcwExpired,
+        Self::AcwAlreadyUsed,
+        Self::AcwRequired,
+    ];
+
+    /// Stable machine-readable spelling.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::PccSchemaUnsupported => "ERR_PCC_SCHEMA_UNSUPPORTED",
+            Self::PccUnknownField => "ERR_PCC_UNKNOWN_FIELD",
+            Self::PccNoncanonical => "ERR_PCC_NONCANONICAL",
+            Self::PccTruncated => "ERR_PCC_TRUNCATED",
+            Self::PccTrailingBytes => "ERR_PCC_TRAILING_BYTES",
+            Self::PccResourceLimit => "ERR_PCC_RESOURCE_LIMIT",
+            Self::PccDigestMismatch => "ERR_PCC_DIGEST_MISMATCH",
+            Self::PccMissingObject => "ERR_PCC_MISSING_OBJECT",
+            Self::PccCapsuleMalformed => "ERR_PCC_CAPSULE_MALFORMED",
+            Self::PccCapsuleIncomplete => "ERR_PCC_CAPSULE_INCOMPLETE",
+            Self::PccCapsuleMismatch => "ERR_PCC_CAPSULE_MISMATCH",
+            Self::PccRepositoryMismatch => "ERR_PCC_REPOSITORY_MISMATCH",
+            Self::PccStalePrevious => "ERR_PCC_STALE_PREVIOUS",
+            Self::PccProposalMismatch => "ERR_PCC_PROPOSAL_MISMATCH",
+            Self::PccPolicyMissing => "ERR_PCC_POLICY_MISSING",
+            Self::PccPolicyMismatch => "ERR_PCC_POLICY_MISMATCH",
+            Self::PccPolicyDenied => "ERR_PCC_POLICY_DENIED",
+            Self::PccAuthorizationIncomplete => "ERR_PCC_AUTHORIZATION_INCOMPLETE",
+            Self::PccActionSignatureInvalid => "ERR_PCC_ACTION_SIGNATURE_INVALID",
+            Self::PccAuthorizationMismatch => "ERR_PCC_AUTHORIZATION_MISMATCH",
+            Self::PccAuthorizationDenied => "ERR_PCC_AUTHORIZATION_DENIED",
+            Self::PccMergeEngineMismatch => "ERR_PCC_MERGE_ENGINE_MISMATCH",
+            Self::PccMergeBaseAmbiguous => "ERR_PCC_MERGE_BASE_AMBIGUOUS",
+            Self::PccMergeConflict => "ERR_PCC_MERGE_CONFLICT",
+            Self::PccIntegrationMismatch => "ERR_PCC_INTEGRATION_MISMATCH",
+            Self::PccDurabilityIncomplete => "ERR_PCC_DURABILITY_INCOMPLETE",
+            Self::PccDurabilityMismatch => "ERR_PCC_DURABILITY_MISMATCH",
+            Self::PccStaleWriter => "ERR_PCC_STALE_WRITER",
+            Self::PccPublicationMissing => "ERR_PCC_PUBLICATION_MISSING",
+            Self::PccPublicationMismatch => "ERR_PCC_PUBLICATION_MISMATCH",
+            Self::PccPublicationRace => "ERR_PCC_PUBLICATION_RACE",
+            Self::PccPublicationIndeterminate => "ERR_PCC_PUBLICATION_INDETERMINATE",
+            Self::PccWitnessRequired => "ERR_PCC_WITNESS_REQUIRED",
+            Self::PccWitnessQuorumInsufficient => "ERR_PCC_WITNESS_QUORUM_INSUFFICIENT",
+            Self::PccWitnessStale => "ERR_PCC_WITNESS_STALE",
+            Self::PccWitnessMismatch => "ERR_PCC_WITNESS_MISMATCH",
+            Self::AcwSchemaUnsupported => "ERR_ACW_SCHEMA_UNSUPPORTED",
+            Self::AcwUnknownField => "ERR_ACW_UNKNOWN_FIELD",
+            Self::AcwNoncanonical => "ERR_ACW_NONCANONICAL",
+            Self::AcwMalformed => "ERR_ACW_MALFORMED",
+            Self::AcwSignatureInvalid => "ERR_ACW_SIGNATURE_INVALID",
+            Self::AcwProfileMismatch => "ERR_ACW_PROFILE_MISMATCH",
+            Self::AcwRepositoryMismatch => "ERR_ACW_REPOSITORY_MISMATCH",
+            Self::AcwBranchMismatch => "ERR_ACW_BRANCH_MISMATCH",
+            Self::AcwRunMismatch => "ERR_ACW_RUN_MISMATCH",
+            Self::AcwDelegationMismatch => "ERR_ACW_DELEGATION_MISMATCH",
+            Self::AcwDelegationRejected => "ERR_ACW_DELEGATION_REJECTED",
+            Self::AcwKeyMismatch => "ERR_ACW_KEY_MISMATCH",
+            Self::AcwActionMismatch => "ERR_ACW_ACTION_MISMATCH",
+            Self::AcwScope => "ERR_ACW_SCOPE",
+            Self::AcwPathSetMismatch => "ERR_ACW_PATH_SET_MISMATCH",
+            Self::AcwPreviousMismatch => "ERR_ACW_PREVIOUS_MISMATCH",
+            Self::AcwPolicyMismatch => "ERR_ACW_POLICY_MISMATCH",
+            Self::AcwResultMismatch => "ERR_ACW_RESULT_MISMATCH",
+            Self::AcwUseKeyMismatch => "ERR_ACW_USE_KEY_MISMATCH",
+            Self::AcwWindowInvalid => "ERR_ACW_WINDOW_INVALID",
+            Self::AcwNotYetValid => "ERR_ACW_NOT_YET_VALID",
+            Self::AcwExpired => "ERR_ACW_EXPIRED",
+            Self::AcwAlreadyUsed => "ERR_ACW_ALREADY_USED",
+            Self::AcwRequired => "ERR_ACW_REQUIRED",
+        }
+    }
+
+    /// Stable machine next-action token.  Prose may be added by callers, but
+    /// this token is compared exactly by the schema tests.
+    pub const fn next_action(self) -> &'static str {
+        match self {
+            Self::PccSchemaUnsupported => "use-canonical-schema",
+            Self::PccUnknownField | Self::AcwUnknownField => "remove-unknown-field",
+            Self::PccNoncanonical | Self::AcwNoncanonical => "reencode-canonical",
+            Self::PccTruncated => "supply-complete-bytes",
+            Self::PccTrailingBytes => "remove-trailing-bytes",
+            Self::PccResourceLimit => "reduce-input-or-budget",
+            Self::PccDigestMismatch => "supply-matching-bytes",
+            Self::PccMissingObject => "supply-evidence-object",
+            Self::PccCapsuleMalformed => "supply-valid-capsule",
+            Self::PccCapsuleIncomplete => "supply-complete-capsule",
+            Self::PccCapsuleMismatch => "rebind-capsule",
+            Self::PccRepositoryMismatch => "verify-correct-repository",
+            Self::PccStalePrevious => "refresh-previous-state",
+            Self::PccProposalMismatch => "rebuild-proposal",
+            Self::PccPolicyMissing => "supply-policy-evidence",
+            Self::PccPolicyMismatch => "rebind-policy",
+            Self::PccPolicyDenied => "change-policy-or-proposal",
+            Self::PccAuthorizationIncomplete => "supply-authorization-evidence",
+            Self::PccActionSignatureInvalid => "resign-action",
+            Self::PccAuthorizationMismatch => "rebind-authorization",
+            Self::PccAuthorizationDenied => "obtain-authorization",
+            Self::PccMergeEngineMismatch => "use-recorded-engine",
+            Self::PccMergeBaseAmbiguous => "recompute-merge-bases",
+            Self::PccMergeConflict => "resolve-conflict",
+            Self::PccIntegrationMismatch => "rebind-integration",
+            Self::PccDurabilityIncomplete => "complete-durability-evidence",
+            Self::PccDurabilityMismatch => "rebind-durability",
+            Self::PccStaleWriter => "retry-from-current-state",
+            Self::PccPublicationMissing => "complete-publication-evidence",
+            Self::PccPublicationMismatch => "rebind-publication",
+            Self::PccPublicationRace => "refresh-and-retry",
+            Self::PccPublicationIndeterminate => "reconcile-publication",
+            Self::PccWitnessRequired => "supply-required-witness",
+            Self::PccWitnessQuorumInsufficient => "obtain-witness-quorum",
+            Self::PccWitnessStale => "refresh-witness-evidence",
+            Self::PccWitnessMismatch => "rebind-witness-evidence",
+            Self::AcwSchemaUnsupported => "use-supported-warrant",
+            Self::AcwMalformed => "supply-complete-warrant",
+            Self::AcwSignatureInvalid | Self::AcwUseKeyMismatch | Self::AcwExpired => {
+                "reissue-warrant"
+            }
+            Self::AcwProfileMismatch => "use-device-profile",
+            Self::AcwRepositoryMismatch => "issue-for-repository",
+            Self::AcwBranchMismatch => "issue-for-target",
+            Self::AcwRunMismatch => "issue-for-run",
+            Self::AcwDelegationMismatch => "rebind-delegation",
+            Self::AcwDelegationRejected => "repair-delegation",
+            Self::AcwKeyMismatch => "use-bound-keys",
+            Self::AcwActionMismatch => "issue-land-warrant",
+            Self::AcwScope => "narrow-change-or-reissue",
+            Self::AcwPathSetMismatch => "reissue-exact-warrant",
+            Self::AcwPreviousMismatch => "reissue-for-previous",
+            Self::AcwPolicyMismatch => "reissue-for-policy",
+            Self::AcwResultMismatch => "reissue-for-result",
+            Self::AcwWindowInvalid => "reissue-valid-window",
+            Self::AcwNotYetValid => "wait-or-reissue",
+            Self::AcwAlreadyUsed => "issue-new-warrant",
+            Self::AcwRequired => "issue-warrant",
+        }
+    }
+}
+
+impl fmt::Display for RefusalCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A typed refusal.  `field` is the exact stable logical field path owned by
+/// the first failure; `path` is present for path-scope failures.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PccRefusal {
+    /// Stable primary refusal code.
+    pub code: RefusalCode,
+    /// Logical field path in the proof bundle.
+    pub field: &'static str,
+    /// First offending repository-relative path, when applicable.
+    pub path: Option<Vec<u8>>,
+    /// Canonical byte offset for structural failures, when known.
+    pub offset: Option<usize>,
+}
+
+impl PccRefusal {
+    /// Builds a refusal without a byte offset or repository path.
+    pub const fn new(code: RefusalCode, field: &'static str) -> Self {
+        Self {
+            code,
+            field,
+            path: None,
+            offset: None,
+        }
+    }
+
+    /// Builds a refusal at a canonical byte offset.
+    pub const fn at_offset(code: RefusalCode, field: &'static str, offset: usize) -> Self {
+        Self {
+            code,
+            field,
+            path: None,
+            offset: Some(offset),
+        }
+    }
+
+    /// Builds a path-scoped refusal.
+    pub fn at_path(code: RefusalCode, field: &'static str, path: &[u8]) -> Self {
+        Self {
+            code,
+            field,
+            path: Some(path.to_vec()),
+            offset: None,
+        }
+    }
+
+    /// Stable machine-readable code spelling.
+    pub const fn code_str(&self) -> &'static str {
+        self.code.as_str()
+    }
+
+    /// Stable machine next-action token.
+    pub const fn next_action(&self) -> &'static str {
+        self.code.next_action()
+    }
+}
+
+impl fmt::Display for PccRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} at {}", self.code.as_str(), self.field)
+    }
+}
+
+impl std::error::Error for PccRefusal {}
+
+/// One digest domain in the proof result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum DigestDomain {
+    /// Canonical outer-envelope transport digest.
+    ChangeProofEnvelope,
+    /// Canonical proposal evidence.
+    Proposal,
+    /// Canonical policy evidence.
+    Policy,
+    /// Canonical warrant evidence.
+    Warrant,
+    /// Canonical authorization evidence.
+    Authorization,
+    /// Canonical integration evidence.
+    Integration,
+    /// Canonical durability evidence.
+    Durability,
+    /// Canonical publication evidence.
+    Publication,
+    /// Inner capsule transport bytes.
+    Capsule,
+}
+
+impl DigestDomain {
+    /// The nine non-envelope evidence domains in canonical order.
+    pub const EVIDENCE: [Self; 8] = [
+        Self::Proposal,
+        Self::Policy,
+        Self::Warrant,
+        Self::Authorization,
+        Self::Integration,
+        Self::Durability,
+        Self::Publication,
+        Self::Capsule,
+    ];
+
+    /// Stable diagnostic-projection key.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ChangeProofEnvelope => "changeProofEnvelopeDigest",
+            Self::Proposal => "proposalDigest",
+            Self::Policy => "policyDigest",
+            Self::Warrant => "warrantDigest",
+            Self::Authorization => "authorizationDigest",
+            Self::Integration => "integrationDigest",
+            Self::Durability => "durabilityDigest",
+            Self::Publication => "publicationDigest",
+            Self::Capsule => "capsuleDigest",
+        }
+    }
+
+    /// Domain-separation prefix used for canonical evidence digests.  The
+    /// capsule transport digest intentionally remains the capsule byte digest
+    /// inherited from M4 and does not use this prefix.
+    pub const fn separation_prefix(self) -> &'static [u8] {
+        match self {
+            Self::ChangeProofEnvelope => b"pqvcs/change-proof/envelope-digest/v1\0",
+            Self::Proposal => b"pqvcs/change-proof/proposal-digest/v1\0",
+            Self::Policy => b"pqvcs/change-proof/policy-digest/v1\0",
+            Self::Warrant => b"pqvcs/change-proof/warrant-digest/v1\0",
+            Self::Authorization => b"pqvcs/change-proof/authorization-digest/v1\0",
+            Self::Integration => b"pqvcs/change-proof/integration-digest/v1\0",
+            Self::Durability => b"pqvcs/change-proof/durability-digest/v1\0",
+            Self::Publication => b"pqvcs/change-proof/publication-digest/v1\0",
+            Self::Capsule => b"pqvcs/change-proof/capsule-digest/v1\0",
+        }
+    }
+}
+
+/// SHA-384 digest bytes used throughout the envelope.
+pub type Digest384 = [u8; 48];
+
+/// Computes a domain-separated SHA-384 evidence digest.
+pub fn domain_digest(domain: DigestDomain, preimage: &[u8]) -> Digest384 {
+    let mut input = Vec::with_capacity(
+        domain
+            .separation_prefix()
+            .len()
+            .saturating_add(preimage.len()),
+    );
+    input.extend_from_slice(domain.separation_prefix());
+    input.extend_from_slice(preimage);
+    sha384(&input)
+}
+
+/// Computes plain SHA-384.  This is used only where M5 inherits an existing
+/// transport-digest definition, such as capsule bytes and the envelope trailer.
+pub fn sha384(bytes: &[u8]) -> Digest384 {
+    let digest = digest::digest(&digest::SHA384, bytes);
+    let mut out = [0u8; 48];
+    out.copy_from_slice(digest.as_ref());
+    out
+}
+
+/// The nine digest values projected by the result record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProofDigests {
+    /// Canonical outer-envelope transport digest.
+    pub change_proof_envelope: Digest384,
+    /// Canonical proposal evidence digest.
+    pub proposal: Digest384,
+    /// Canonical policy evidence digest.
+    pub policy: Digest384,
+    /// Canonical warrant evidence digest.
+    pub warrant: Digest384,
+    /// Canonical authorization evidence digest.
+    pub authorization: Digest384,
+    /// Canonical integration evidence digest.
+    pub integration: Digest384,
+    /// Canonical durability evidence digest.
+    pub durability: Digest384,
+    /// Canonical publication evidence digest.
+    pub publication: Digest384,
+    /// Capsule transport-byte digest.
+    pub capsule: Digest384,
+}
+
+/// A dependent piece of proof evidence that is absent.  A missing dependency
+/// is a proof state, never an affirmative verification and never silently an
+/// acceptance.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum MissingDependency {
+    /// A required content-addressed object is absent.
+    Object {
+        /// Owning logical field.
+        field: &'static str,
+        /// Referenced object bytes.
+        object_id: Vec<u8>,
+    },
+    /// A required capsule section is absent or empty.
+    CapsuleSection(u64),
+    /// Policy evidence bytes or an evidence object are absent.
+    PolicyEvidence,
+    /// Signed-action or delegation evidence is absent.
+    AuthorizationEvidence,
+    /// Durable-operation evidence is absent.
+    DurabilityEvidence,
+    /// Publication evidence is absent.
+    PublicationEvidence,
+    /// Required witness evidence is absent.
+    WitnessEvidence,
+}
+
+impl MissingDependency {
+    /// Stable machine-readable dependency category.
+    pub const fn category(&self) -> &'static str {
+        match self {
+            Self::Object { .. } => "object",
+            Self::CapsuleSection(_) => "capsule-section",
+            Self::PolicyEvidence => "policy-evidence",
+            Self::AuthorizationEvidence => "authorization-evidence",
+            Self::DurabilityEvidence => "durability-evidence",
+            Self::PublicationEvidence => "publication-evidence",
+            Self::WitnessEvidence => "witness-evidence",
+        }
+    }
+}
+
+/// A complete accepted proof evaluation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcceptedProof {
+    /// Recomputed digest domains.  These are facts about the evidence, not a
+    /// copy of the result record's claim.
+    pub digests: ProofDigests,
+}
+
+/// An incomplete proof evaluation and the exact evidence required to finish it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IncompleteProof {
+    /// Missing dependencies in deterministic order.
+    pub missing: BTreeSet<MissingDependency>,
+}
+
+/// Typed result of evaluating a proof envelope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProofVerdict {
+    /// Every evaluated predicate passed and required dependencies are present.
+    Accepted(Box<AcceptedProof>),
+    /// The first failure is a stable refusal.
+    Refused(PccRefusal),
+    /// Verification cannot yet be affirmative because dependent evidence is absent.
+    Incomplete(IncompleteProof),
+}
+
+/// The canonical record kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RecordKind {
+    /// Record 1: envelope header.
+    Header,
+    /// Record 2: repository and previous-state binding.
+    Repository,
+    /// Record 3: proposed change.
+    Proposal,
+    /// Record 4: policy evidence.
+    Policy,
+    /// Record 5: agent-change warrant evidence.
+    Warrant,
+    /// Record 6: signed action and authorization evidence.
+    Authorization,
+    /// Record 7: deterministic integration evidence.
+    Integration,
+    /// Record 8: durable-acceptance evidence.
+    Durability,
+    /// Record 9: publication evidence.
+    Publication,
+    /// Record 10: inner proof capsule evidence.
+    Capsule,
+    /// Record 11: producer result projection.
+    Result,
+}
+
+impl RecordKind {
+    /// Canonical records in wire order.
+    pub const ORDER: [Self; PCC_RECORD_COUNT] = [
+        Self::Header,
+        Self::Repository,
+        Self::Proposal,
+        Self::Policy,
+        Self::Warrant,
+        Self::Authorization,
+        Self::Integration,
+        Self::Durability,
+        Self::Publication,
+        Self::Capsule,
+        Self::Result,
+    ];
+
+    /// Stable record name.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Header => "header",
+            Self::Repository => "repository",
+            Self::Proposal => "proposal",
+            Self::Policy => "policy",
+            Self::Warrant => "warrant",
+            Self::Authorization => "authorization",
+            Self::Integration => "integration",
+            Self::Durability => "durability",
+            Self::Publication => "publication",
+            Self::Capsule => "capsule",
+            Self::Result => "result",
+        }
+    }
+
+    /// Canonical numeric record kind.
+    pub const fn number(self) -> u64 {
+        match self {
+            Self::Header => 1,
+            Self::Repository => 2,
+            Self::Proposal => 3,
+            Self::Policy => 4,
+            Self::Warrant => 5,
+            Self::Authorization => 6,
+            Self::Integration => 7,
+            Self::Durability => 8,
+            Self::Publication => 9,
+            Self::Capsule => 10,
+            Self::Result => 11,
+        }
+    }
+
+    fn from_number(value: u64) -> Option<Self> {
+        Self::ORDER.into_iter().find(|kind| kind.number() == value)
+    }
+}
+
+/// Type of a canonical field value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ValueKind {
+    /// Unsigned fixed-width big-endian integer.
+    Uint,
+    /// Boolean encoded as integer zero or one.
+    Bool,
+    /// Opaque bytes.
+    Bytes,
+    /// Strictly ascending byte-wise unique list of byte strings.
+    BytesList,
+}
+
+impl ValueKind {
+    fn wire(self) -> u64 {
+        match self {
+            Self::Uint => TYPE_UINT,
+            Self::Bool => TYPE_BOOL,
+            Self::Bytes => TYPE_BYTES,
+            Self::BytesList => TYPE_BYTES_LIST,
+        }
+    }
+
+    fn from_wire(value: u64) -> Option<Self> {
+        match value {
+            TYPE_UINT => Some(Self::Uint),
+            TYPE_BOOL => Some(Self::Bool),
+            TYPE_BYTES => Some(Self::Bytes),
+            TYPE_BYTES_LIST => Some(Self::BytesList),
+            _ => None,
+        }
+    }
+}
+
+/// A canonical field value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PccValue {
+    /// Unsigned integer.
+    Uint(u64),
+    /// Boolean.
+    Bool(bool),
+    /// Byte string.
+    Bytes(Vec<u8>),
+    /// Canonical byte-string list.
+    BytesList(Vec<Vec<u8>>),
+}
+
+impl PccValue {
+    /// Value kind.
+    pub const fn kind(&self) -> ValueKind {
+        match self {
+            Self::Uint(_) => ValueKind::Uint,
+            Self::Bool(_) => ValueKind::Bool,
+            Self::Bytes(_) => ValueKind::Bytes,
+            Self::BytesList(_) => ValueKind::BytesList,
+        }
+    }
+}
+
+/// One canonical field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PccField {
+    /// Closed-schema numeric field identifier.
+    pub id: u64,
+    /// Field value.
+    pub value: PccValue,
+}
+
+/// One canonical record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProofRecord {
+    /// Record kind.
+    pub kind: RecordKind,
+    /// Fields in strictly ascending numeric order.
+    pub fields: Vec<PccField>,
+}
+
+impl ProofRecord {
+    /// Finds one field by numeric identifier.
+    pub fn field(&self, id: u64) -> Option<&PccField> {
+        self.fields.iter().find(|field| field.id == id)
+    }
+
+    /// Returns a byte field, if present and correctly typed.
+    pub fn bytes(&self, id: u64) -> Option<&[u8]> {
+        match self.field(id).map(|field| &field.value) {
+            Some(PccValue::Bytes(bytes)) => Some(bytes),
+            _ => None,
+        }
+    }
+
+    /// Returns a list field, if present and correctly typed.
+    pub fn bytes_list(&self, id: u64) -> Option<&[Vec<u8>]> {
+        match self.field(id).map(|field| &field.value) {
+            Some(PccValue::BytesList(items)) => Some(items),
+            _ => None,
+        }
+    }
+
+    /// Returns an integer field, if present and correctly typed.
+    pub fn uint(&self, id: u64) -> Option<u64> {
+        match self.field(id).map(|field| &field.value) {
+            Some(PccValue::Uint(value)) => Some(*value),
+            _ => None,
+        }
+    }
+
+    /// Returns a boolean field, if present and correctly typed.
+    pub fn bool(&self, id: u64) -> Option<bool> {
+        match self.field(id).map(|field| &field.value) {
+            Some(PccValue::Bool(value)) => Some(*value),
+            _ => None,
+        }
+    }
+}
+
+/// The decoded canonical proof envelope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProofEnvelope {
+    /// Records in canonical order.
+    pub records: Vec<ProofRecord>,
+    /// Verified trailing transport digest.
+    pub transport_digest: Digest384,
+}
+
+impl ProofEnvelope {
+    /// Finds one canonical record.
+    pub fn record(&self, kind: RecordKind) -> Option<&ProofRecord> {
+        self.records.iter().find(|record| record.kind == kind)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Width {
+    Any,
+    Exact(usize),
+    Range(usize, usize),
+}
+
+#[derive(Debug, Clone, Copy)]
+struct FieldSpec {
+    id: u64,
+    kind: ValueKind,
+    width: Width,
+    path_list: bool,
+    max_items: usize,
+    name: &'static str,
+}
+
+const fn spec(
+    id: u64,
+    kind: ValueKind,
+    width: Width,
+    path_list: bool,
+    max_items: usize,
+    name: &'static str,
+) -> FieldSpec {
+    FieldSpec {
+        id,
+        kind,
+        width,
+        path_list,
+        max_items,
+        name,
+    }
+}
+
+const fn bytes_spec(id: u64, width: Width, name: &'static str) -> FieldSpec {
+    spec(id, ValueKind::Bytes, width, false, 0, name)
+}
+
+const fn uint_spec(id: u64, name: &'static str) -> FieldSpec {
+    spec(id, ValueKind::Uint, Width::Any, false, 0, name)
+}
+
+const fn bool_spec(id: u64, name: &'static str) -> FieldSpec {
+    spec(id, ValueKind::Bool, Width::Any, false, 0, name)
+}
+
+const fn list_spec(id: u64, max_items: usize, name: &'static str) -> FieldSpec {
+    spec(id, ValueKind::BytesList, Width::Any, false, max_items, name)
+}
+
+const fn path_list_spec(id: u64, name: &'static str) -> FieldSpec {
+    spec(
+        id,
+        ValueKind::BytesList,
+        Width::Any,
+        true,
+        PCC_MAX_PATHS,
+        name,
+    )
+}
+
+const H_SCHEMA: u64 = 1;
+const H_REPOSITORY_ID: u64 = 3;
+const H_FORMAT: u64 = 4;
+const H_HASH_ALGORITHM: u64 = 5;
+const H_PROFILE: u64 = 6;
+
+const HEADER_FIELDS: &[FieldSpec] = &[
+    bytes_spec(H_SCHEMA, Width::Any, "header.schema"),
+    bytes_spec(2, Width::Exact(48), "header.bundleId"),
+    bytes_spec(H_REPOSITORY_ID, Width::Exact(16), "header.repositoryId"),
+    uint_spec(H_FORMAT, "header.format"),
+    bytes_spec(H_HASH_ALGORITHM, Width::Any, "header.hashAlgorithm"),
+    bytes_spec(H_PROFILE, Width::Any, "header.profile"),
+    uint_spec(7, "header.createdAtClaim"),
+    bytes_spec(8, Width::Any, "header.producerBuildId"),
+];
+
+const R_REPOSITORY_ID: u64 = 2;
+const R_PREVIOUS_REVISION: u64 = 5;
+const R_PREVIOUS_TREE: u64 = 7;
+const R_GIT_PRESENT: u64 = 9;
+const R_GIT_MAPPING: u64 = 13;
+const R_GIT_ORDINAL_REVISION: u64 = 14;
+
+const REPOSITORY_FIELDS: &[FieldSpec] = &[
+    bytes_spec(1, Width::Exact(16), "repository.authorityDomain"),
+    bytes_spec(R_REPOSITORY_ID, Width::Exact(16), "repository.repositoryId"),
+    bytes_spec(3, Width::Exact(16), "repository.authorityJournalId"),
+    bytes_spec(4, Width::Exact(16), "repository.targetLogId"),
+    bytes_spec(
+        R_PREVIOUS_REVISION,
+        Width::Exact(48),
+        "repository.previous.revision",
+    ),
+    bytes_spec(6, Width::Exact(48), "repository.previous.view"),
+    bytes_spec(
+        R_PREVIOUS_TREE,
+        Width::Exact(48),
+        "repository.previous.tree",
+    ),
+    uint_spec(8, "repository.previous.logPosition"),
+    bool_spec(R_GIT_PRESENT, "repository.gitObservation.present"),
+    bytes_spec(10, Width::Any, "repository.gitObservation.objectFormat"),
+    bytes_spec(11, Width::Any, "repository.gitObservation.branch"),
+    bytes_spec(12, Width::Any, "repository.gitObservation.head"),
+    bytes_spec(
+        R_GIT_MAPPING,
+        Width::Any,
+        "repository.gitObservation.mappingRecord",
+    ),
+    bytes_spec(
+        R_GIT_ORDINAL_REVISION,
+        Width::Any,
+        "repository.gitObservation.ordinalRevision",
+    ),
+    bytes_spec(15, Width::Any, "repository.gitObservation.conversion"),
+];
+
+const P_CHANGE_ID: u64 = 1;
+const P_PATHS: u64 = 3;
+const P_INPUT_OBJECTS: u64 = 4;
+const P_OUTPUT_OBJECTS: u64 = 5;
+const P_AGENT_RUN_ID: u64 = 7;
+const P_DELEGATION_ID: u64 = 8;
+const P_DIGEST: u64 = 9;
+
+const PROPOSAL_FIELDS: &[FieldSpec] = &[
+    bytes_spec(P_CHANGE_ID, Width::Exact(48), "proposal.changeId"),
+    list_spec(2, PCC_MAX_OBJECTS, "proposal.parentIds"),
+    path_list_spec(P_PATHS, "proposal.paths"),
+    list_spec(P_INPUT_OBJECTS, PCC_MAX_OBJECTS, "proposal.inputObjectIds"),
+    list_spec(
+        P_OUTPUT_OBJECTS,
+        PCC_MAX_OBJECTS,
+        "proposal.outputObjectIds",
+    ),
+    bytes_spec(6, Width::Exact(48), "proposal.intentDigest"),
+    bytes_spec(P_AGENT_RUN_ID, Width::Any, "proposal.agentRunId"),
+    bytes_spec(P_DELEGATION_ID, Width::Exact(48), "proposal.delegationId"),
+    bytes_spec(P_DIGEST, Width::Exact(48), "proposal.proposalDigest"),
+];
+
+const POLICY_EPOCH: u64 = 2;
+const POLICY_BYTES: u64 = 4;
+const POLICY_DIGEST: u64 = 7;
+
+const POLICY_FIELDS: &[FieldSpec] = &[
+    bytes_spec(1, Width::Exact(48), "policy.policyId"),
+    uint_spec(POLICY_EPOCH, "policy.epoch"),
+    uint_spec(3, "policy.version"),
+    bytes_spec(POLICY_BYTES, Width::Any, "policy.bytes"),
+    bytes_spec(5, Width::Any, "policy.evidenceObjectId"),
+    list_spec(6, PCC_MAX_FRAMED_ITEMS, "policy.ruleDecisions"),
+    bytes_spec(POLICY_DIGEST, Width::Exact(48), "policy.policyDigest"),
+];
+
+const W_PRESENT: u64 = 1;
+const W_SCHEMA: u64 = 2;
+const W_ID: u64 = 3;
+const W_REPOSITORY_ID: u64 = 5;
+const W_RUN_ID: u64 = 7;
+const W_DELEGATION_ID: u64 = 8;
+const W_ACTION: u64 = 11;
+const W_PATHS: u64 = 13;
+const W_PREVIOUS_REVISION: u64 = 14;
+const W_PREVIOUS_TREE: u64 = 15;
+const W_PROPOSAL_DIGEST: u64 = 16;
+const W_POLICY_DIGEST: u64 = 17;
+const W_POLICY_EPOCH: u64 = 18;
+const W_NOT_BEFORE: u64 = 19;
+const W_EXPIRY: u64 = 20;
+const W_USE_KEY: u64 = 22;
+const W_DIGEST: u64 = 25;
+
+const WARRANT_FIELDS: &[FieldSpec] = &[
+    bool_spec(W_PRESENT, "warrant.present"),
+    bytes_spec(W_SCHEMA, Width::Any, "warrant.schema"),
+    bytes_spec(W_ID, Width::Exact(48), "warrant.warrantId"),
+    bytes_spec(4, Width::Range(16, 64), "warrant.nonce"),
+    bytes_spec(W_REPOSITORY_ID, Width::Exact(16), "warrant.repositoryId"),
+    bytes_spec(6, Width::Any, "warrant.branchOrTarget"),
+    bytes_spec(W_RUN_ID, Width::Any, "warrant.runId"),
+    bytes_spec(W_DELEGATION_ID, Width::Exact(48), "warrant.delegationId"),
+    bytes_spec(9, Width::Exact(48), "warrant.agentKeyId"),
+    bytes_spec(10, Width::Exact(48), "warrant.delegatorKeyId"),
+    bytes_spec(W_ACTION, Width::Any, "warrant.action"),
+    uint_spec(12, "warrant.actionCode"),
+    path_list_spec(W_PATHS, "warrant.paths"),
+    bytes_spec(
+        W_PREVIOUS_REVISION,
+        Width::Exact(48),
+        "warrant.previousRevision",
+    ),
+    bytes_spec(W_PREVIOUS_TREE, Width::Exact(48), "warrant.previousTree"),
+    bytes_spec(
+        W_PROPOSAL_DIGEST,
+        Width::Exact(48),
+        "warrant.proposalDigest",
+    ),
+    bytes_spec(W_POLICY_DIGEST, Width::Exact(48), "warrant.policyDigest"),
+    uint_spec(W_POLICY_EPOCH, "warrant.policyEpoch"),
+    uint_spec(W_NOT_BEFORE, "warrant.notBefore"),
+    uint_spec(W_EXPIRY, "warrant.expiry"),
+    uint_spec(21, "warrant.maximumOneUseWindow"),
+    bytes_spec(W_USE_KEY, Width::Exact(48), "warrant.useKeyId"),
+    bytes_spec(23, Width::Any, "warrant.signedAcwBytes"),
+    bytes_spec(24, Width::Any, "warrant.deviceSignatureBytes"),
+    bytes_spec(W_DIGEST, Width::Exact(48), "warrant.warrantDigest"),
+];
+
+const A_ACTION_TYPE: u64 = 2;
+const A_AGENT_RUN_ID: u64 = 5;
+const A_DELEGATION_ID: u64 = 6;
+const A_DELEGATION_BYTES: u64 = 13;
+const A_DECISION: u64 = 14;
+const A_DIGEST: u64 = 16;
+
+const AUTHORIZATION_FIELDS: &[FieldSpec] = &[
+    bytes_spec(1, Width::Any, "authorization.signedActionBytes"),
+    bytes_spec(A_ACTION_TYPE, Width::Any, "authorization.action.actionType"),
+    uint_spec(3, "authorization.action.actionCode"),
+    bytes_spec(4, Width::Exact(48), "authorization.action.actorKeyId"),
+    bytes_spec(
+        A_AGENT_RUN_ID,
+        Width::Any,
+        "authorization.action.agentRunId",
+    ),
+    bytes_spec(
+        A_DELEGATION_ID,
+        Width::Exact(48),
+        "authorization.delegationId",
+    ),
+    path_list_spec(7, "authorization.action.paths"),
+    list_spec(8, PCC_MAX_OBJECTS, "authorization.action.inputObjectIds"),
+    list_spec(9, PCC_MAX_OBJECTS, "authorization.action.outputObjectIds"),
+    bytes_spec(10, Width::Exact(48), "authorization.signerKeyId"),
+    bytes_spec(11, Width::Any, "authorization.signature.algorithm"),
+    bytes_spec(12, Width::Any, "authorization.signature.bytes"),
+    bytes_spec(
+        A_DELEGATION_BYTES,
+        Width::Any,
+        "authorization.delegationBytes",
+    ),
+    bytes_spec(A_DECISION, Width::Any, "authorization.decision"),
+    list_spec(15, PCC_MAX_FRAMED_ITEMS, "authorization.reasonSet"),
+    bytes_spec(
+        A_DIGEST,
+        Width::Exact(48),
+        "authorization.authorizationDigest",
+    ),
+];
+
+const I_BASE_TREE: u64 = 4;
+const I_INTEGRATED_TREE: u64 = 8;
+const I_INTEGRATED_RESULT_ID: u64 = 9;
+const I_DIGEST: u64 = 10;
+
+const INTEGRATION_FIELDS: &[FieldSpec] = &[
+    bytes_spec(1, Width::Any, "integration.mergeEngineId"),
+    uint_spec(2, "integration.mergeEngineVersion"),
+    list_spec(3, PCC_MAX_OBJECTS, "integration.maximalBases"),
+    bytes_spec(I_BASE_TREE, Width::Exact(48), "integration.baseTree"),
+    bytes_spec(5, Width::Exact(48), "integration.mainTree"),
+    bytes_spec(6, Width::Exact(48), "integration.sourceTree"),
+    list_spec(7, PCC_MAX_FRAMED_ITEMS, "integration.conflictSet"),
+    bytes_spec(
+        I_INTEGRATED_TREE,
+        Width::Exact(48),
+        "integration.integratedTree",
+    ),
+    bytes_spec(
+        I_INTEGRATED_RESULT_ID,
+        Width::Exact(48),
+        "integration.integratedResultId",
+    ),
+    bytes_spec(I_DIGEST, Width::Exact(48), "integration.integrationDigest"),
+];
+
+const D_OPERATION_ID: u64 = 1;
+const D_APPEND_OPERATION_ID: u64 = 4;
+const D_DIGEST: u64 = 16;
+
+const DURABILITY_FIELDS: &[FieldSpec] = &[
+    bytes_spec(D_OPERATION_ID, Width::Exact(48), "durability.operationId"),
+    uint_spec(2, "durability.operationPosition"),
+    list_spec(3, PCC_MAX_OBJECTS, "durability.objectIds"),
+    bytes_spec(
+        D_APPEND_OPERATION_ID,
+        Width::Exact(48),
+        "durability.appendReceipt.operationId",
+    ),
+    uint_spec(5, "durability.appendReceipt.journalSequence"),
+    bytes_spec(6, Width::Exact(48), "durability.appendReceipt.reread"),
+    bytes_spec(7, Width::Any, "durability.appendReceipt.status"),
+    bytes_spec(8, Width::Exact(48), "durability.generationReceipt.writer"),
+    uint_spec(9, "durability.generationReceipt.generation"),
+    uint_spec(10, "durability.generationReceipt.fence"),
+    bool_spec(11, "durability.generationReceipt.compared"),
+    bool_spec(12, "durability.dataSync"),
+    bool_spec(13, "durability.directorySync"),
+    bytes_spec(14, Width::Exact(48), "durability.stagedReread"),
+    bytes_spec(15, Width::Exact(48), "durability.publishedReread"),
+    bytes_spec(D_DIGEST, Width::Exact(48), "durability.durabilityDigest"),
+];
+
+const PUB_MAPPING_RECORD: u64 = 7;
+const PUB_ORDINAL_HEAD: u64 = 6;
+const PUB_DIGEST: u64 = 14;
+
+const PUBLICATION_FIELDS: &[FieldSpec] = &[
+    bytes_spec(1, Width::Any, "publication.kind"),
+    bytes_spec(2, Width::Any, "publication.targetRef"),
+    bytes_spec(3, Width::Any, "publication.beforeGitHead"),
+    bytes_spec(4, Width::Any, "publication.afterGitCommit"),
+    bytes_spec(5, Width::Any, "publication.gitTree"),
+    bytes_spec(
+        PUB_ORDINAL_HEAD,
+        Width::Exact(48),
+        "publication.ordinalHead",
+    ),
+    bytes_spec(
+        PUB_MAPPING_RECORD,
+        Width::Exact(48),
+        "publication.mappingRecord",
+    ),
+    bytes_spec(8, Width::Any, "publication.publicationReceipt"),
+    bool_spec(9, "publication.publicationReread"),
+    bytes_spec(10, Width::Any, "publication.publicationStatus"),
+    bool_spec(11, "publication.witnessRequirement.required"),
+    bool_spec(12, "publication.witnessRequirement.strictRequired"),
+    list_spec(13, PCC_MAX_FRAMED_ITEMS, "publication.witnessResults"),
+    bytes_spec(
+        PUB_DIGEST,
+        Width::Exact(48),
+        "publication.publicationDigest",
+    ),
+];
+
+const C_KIND: u64 = 1;
+const C_BYTES: u64 = 4;
+const C_CAPSULE_DIGEST: u64 = 5;
+const C_REQUESTED_PROFILE: u64 = 6;
+
+const CAPSULE_FIELDS: &[FieldSpec] = &[
+    uint_spec(C_KIND, "capsule.kind"),
+    bytes_spec(2, Width::Any, "capsule.manifestBytes"),
+    bytes_spec(3, Width::Exact(48), "capsule.manifestHash"),
+    bytes_spec(C_BYTES, Width::Any, "capsule.bytes"),
+    bytes_spec(C_CAPSULE_DIGEST, Width::Exact(48), "capsule.capsuleDigest"),
+    bytes_spec(C_REQUESTED_PROFILE, Width::Any, "capsule.requestedProfile"),
+];
+
+const RESULT_FIELDS: &[FieldSpec] = &[
+    bool_spec(1, "result.accepted"),
+    bytes_spec(2, Width::Any, "result.code"),
+    bytes_spec(3, Width::Any, "result.firstFailedField"),
+    list_spec(4, PCC_MAX_FRAMED_ITEMS, "result.missingDependencies"),
+    bytes_spec(5, Width::Any, "result.orthogonalVerifierStatus"),
+    bytes_spec(
+        6,
+        Width::Exact(48),
+        "result.digests.changeProofEnvelopeDigest",
+    ),
+    bytes_spec(7, Width::Exact(48), "result.digests.proposalDigest"),
+    bytes_spec(8, Width::Exact(48), "result.digests.policyDigest"),
+    bytes_spec(9, Width::Exact(48), "result.digests.warrantDigest"),
+    bytes_spec(10, Width::Exact(48), "result.digests.authorizationDigest"),
+    bytes_spec(11, Width::Exact(48), "result.digests.integrationDigest"),
+    bytes_spec(12, Width::Exact(48), "result.digests.durabilityDigest"),
+    bytes_spec(13, Width::Exact(48), "result.digests.publicationDigest"),
+    bytes_spec(14, Width::Exact(48), "result.digests.capsuleDigest"),
+];
+
+fn schema(kind: RecordKind) -> &'static [FieldSpec] {
+    match kind {
+        RecordKind::Header => HEADER_FIELDS,
+        RecordKind::Repository => REPOSITORY_FIELDS,
+        RecordKind::Proposal => PROPOSAL_FIELDS,
+        RecordKind::Policy => POLICY_FIELDS,
+        RecordKind::Warrant => WARRANT_FIELDS,
+        RecordKind::Authorization => AUTHORIZATION_FIELDS,
+        RecordKind::Integration => INTEGRATION_FIELDS,
+        RecordKind::Durability => DURABILITY_FIELDS,
+        RecordKind::Publication => PUBLICATION_FIELDS,
+        RecordKind::Capsule => CAPSULE_FIELDS,
+        RecordKind::Result => RESULT_FIELDS,
+    }
+}
+
+fn field_spec(kind: RecordKind, id: u64) -> Option<&'static FieldSpec> {
+    schema(kind).iter().find(|spec| spec.id == id)
+}
+
+fn structural_code(kind: RecordKind, unknown: bool) -> RefusalCode {
+    match (kind, unknown) {
+        (RecordKind::Warrant, true) => RefusalCode::AcwUnknownField,
+        (RecordKind::Warrant, false) => RefusalCode::AcwNoncanonical,
+        (_, true) => RefusalCode::PccUnknownField,
+        (_, false) => RefusalCode::PccNoncanonical,
+    }
+}
+
+fn refusal(code: RefusalCode, field: &'static str) -> PccRefusal {
+    PccRefusal::new(code, field)
+}
+
+fn structural_refusal(kind: RecordKind, field: &'static str, unknown: bool) -> PccRefusal {
+    refusal(structural_code(kind, unknown), field)
+}
+
+fn map_length_error(error: RecordError, kind: RecordKind, field: &'static str) -> PccRefusal {
+    if error.kind == RecordErrorKind::Malformed {
+        PccRefusal::at_offset(RefusalCode::PccTruncated, field, error.offset)
+    } else {
+        map_record_error(error, kind, field)
+    }
+}
+
+fn map_record_error(error: RecordError, kind: RecordKind, field: &'static str) -> PccRefusal {
+    let code = match error.kind {
+        RecordErrorKind::UnknownRecord => RefusalCode::PccSchemaUnsupported,
+        RecordErrorKind::Truncated => RefusalCode::PccTruncated,
+        RecordErrorKind::TrailingBytes => RefusalCode::PccTrailingBytes,
+        RecordErrorKind::Malformed | RecordErrorKind::InvalidValue => structural_code(kind, false),
+        _ => structural_code(kind, false),
+    };
+    PccRefusal::at_offset(code, field, error.offset)
+}
+
+fn encode_payload(value: &PccValue) -> Result<Vec<u8>, PccRefusal> {
+    let mut out = Vec::new();
+    match value {
+        PccValue::Uint(v) => put_u64(&mut out, *v),
+        PccValue::Bool(v) => put_u64(&mut out, u64::from(*v)),
+        PccValue::Bytes(bytes) => out.extend_from_slice(bytes),
+        PccValue::BytesList(items) => {
+            put_n(&mut out, items.len())
+                .map_err(|_| refusal(RefusalCode::PccResourceLimit, "field.listCount"))?;
+            for item in items {
+                put_b(&mut out, item)
+                    .map_err(|_| refusal(RefusalCode::PccResourceLimit, "field.listItem"))?;
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn encode_field(field: &PccField, out: &mut Vec<u8>) -> Result<(), PccRefusal> {
+    put_u64(out, field.id);
+    put_u64(out, field.value.kind().wire());
+    let payload = encode_payload(&field.value)?;
+    put_b(out, &payload).map_err(|_| refusal(RefusalCode::PccResourceLimit, "field.value"))?;
+    Ok(())
+}
+
+fn encode_field_set(fields: &[PccField]) -> Result<Vec<u8>, PccRefusal> {
+    let mut out = Vec::new();
+    put_n(&mut out, fields.len())
+        .map_err(|_| refusal(RefusalCode::PccResourceLimit, "field.count"))?;
+    for field in fields {
+        encode_field(field, &mut out)?;
+    }
+    Ok(out)
+}
+
+fn encode_record_body(record: &ProofRecord) -> Result<Vec<u8>, PccRefusal> {
+    let mut out = Vec::new();
+    put_u64(&mut out, record.kind.number());
+    let field_set = encode_field_set(&record.fields)?;
+    put_b(&mut out, &field_set)
+        .map_err(|_| refusal(RefusalCode::PccResourceLimit, record.kind.as_str()))?;
+    Ok(out)
+}
+
+fn width_valid(width: Width, len: usize) -> bool {
+    match width {
+        Width::Any => true,
+        Width::Exact(want) => len == want,
+        Width::Range(min, max) => len >= min && len <= max,
+    }
+}
+
+fn validate_value(kind: RecordKind, spec: &FieldSpec, value: &PccValue) -> Result<(), PccRefusal> {
+    if value.kind() != spec.kind {
+        return Err(structural_refusal(kind, spec.name, false));
+    }
+    match value {
+        PccValue::Bytes(bytes) if !width_valid(spec.width, bytes.len()) => {
+            Err(structural_refusal(kind, spec.name, false))
+        }
+        PccValue::BytesList(items) => {
+            if items.len() > spec.max_items {
+                return Err(refusal(RefusalCode::PccResourceLimit, spec.name));
+            }
+            let mut previous: Option<&[u8]> = None;
+            for item in items {
+                if previous.is_some_and(|prior| prior >= item.as_slice()) {
+                    return Err(structural_refusal(kind, spec.name, false));
+                }
+                if spec.path_list && !valid_wire_path(item) {
+                    return Err(structural_refusal(kind, spec.name, false));
+                }
+                previous = Some(item);
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn validate_record(record: &ProofRecord) -> Result<(), PccRefusal> {
+    let specs = schema(record.kind);
+    let mut previous = 0u64;
+    for (index, field) in record.fields.iter().enumerate() {
+        if index != 0 && field.id <= previous {
+            return Err(structural_refusal(record.kind, record.kind.as_str(), false));
+        }
+        previous = field.id;
+        let Some(spec) = field_spec(record.kind, field.id) else {
+            return Err(structural_refusal(record.kind, record.kind.as_str(), true));
+        };
+        validate_value(record.kind, spec, &field.value)?;
+    }
+    if record.fields.len() != specs.len() {
+        return Err(structural_refusal(record.kind, record.kind.as_str(), false));
+    }
+    for spec in specs {
+        if record.field(spec.id).is_none() {
+            return Err(structural_refusal(record.kind, spec.name, false));
+        }
+    }
+    Ok(())
+}
+
+fn validate_envelope(envelope: &ProofEnvelope) -> Result<(), PccRefusal> {
+    if envelope.records.len() != PCC_RECORD_COUNT {
+        return Err(refusal(RefusalCode::PccNoncanonical, "envelope.records"));
+    }
+    for (record, expected) in envelope.records.iter().zip(RecordKind::ORDER) {
+        if record.kind != expected {
+            return Err(refusal(
+                RefusalCode::PccNoncanonical,
+                "envelope.recordOrder",
+            ));
+        }
+        validate_record(record)?;
+    }
+    Ok(())
+}
+
+/// Encodes a validated envelope and appends its transport digest.
+pub fn encode(envelope: &ProofEnvelope) -> Result<Vec<u8>, PccRefusal> {
+    validate_envelope(envelope)?;
+    let mut out = Vec::new();
+    out.extend_from_slice(CHANGE_PROOF_TAG);
+    put_n(&mut out, PCC_RECORD_COUNT)
+        .map_err(|_| refusal(RefusalCode::PccResourceLimit, "envelope.recordCount"))?;
+    let mut digest = [0u8; 48];
+    for record in &envelope.records {
+        let body = encode_record_body(record)?;
+        put_b(&mut out, &body)
+            .map_err(|_| refusal(RefusalCode::PccResourceLimit, record.kind.as_str()))?;
+        if record.kind == RecordKind::Capsule {
+            digest = sha384(&out);
+        }
+    }
+    put_b(&mut out, &digest)
+        .map_err(|_| refusal(RefusalCode::PccResourceLimit, "envelope.transportDigest"))?;
+    if out.len() > PCC_MAX_BYTES {
+        return Err(refusal(RefusalCode::PccResourceLimit, "envelope.bytes"));
+    }
+    Ok(out)
+}
+
+fn decode_uint_payload(bytes: &[u8]) -> Option<u64> {
+    if bytes.len() != 8 {
+        return None;
+    }
+    let mut raw = [0u8; 8];
+    raw.copy_from_slice(bytes);
+    Some(u64::from_be_bytes(raw))
+}
+
+fn decode_payload(
+    kind: RecordKind,
+    spec: &FieldSpec,
+    declared: u64,
+    payload: &[u8],
+    work: &mut usize,
+) -> Result<PccValue, PccRefusal> {
+    *work = work.saturating_add(1);
+    if *work > PCC_MAX_PROOF_WORK {
+        return Err(refusal(RefusalCode::PccResourceLimit, "envelope.proofWork"));
+    }
+    let Some(declared_kind) = ValueKind::from_wire(declared) else {
+        return Err(structural_refusal(kind, spec.name, false));
+    };
+    if declared_kind != spec.kind {
+        return Err(structural_refusal(kind, spec.name, false));
+    }
+    match spec.kind {
+        ValueKind::Uint => decode_uint_payload(payload)
+            .map(PccValue::Uint)
+            .ok_or_else(|| structural_refusal(kind, spec.name, false)),
+        ValueKind::Bool => match decode_uint_payload(payload) {
+            Some(0) => Ok(PccValue::Bool(false)),
+            Some(1) => Ok(PccValue::Bool(true)),
+            _ => Err(structural_refusal(kind, spec.name, false)),
+        },
+        ValueKind::Bytes => {
+            let value = PccValue::Bytes(payload.to_vec());
+            validate_value(kind, spec, &value)?;
+            Ok(value)
+        }
+        ValueKind::BytesList => {
+            let mut reader = Reader::new(payload);
+            let count = reader
+                .count(4)
+                .map_err(|error| map_record_error(error, kind, spec.name))?;
+            if count > spec.max_items {
+                return Err(refusal(RefusalCode::PccResourceLimit, spec.name));
+            }
+            let mut items = Vec::with_capacity(count);
+            for _ in 0..count {
+                let item = reader
+                    .b()
+                    .map_err(|error| map_length_error(error, kind, spec.name))?;
+                items.push(item.bytes.to_vec());
+                *work = work.saturating_add(1);
+                if *work > PCC_MAX_PROOF_WORK {
+                    return Err(refusal(RefusalCode::PccResourceLimit, "envelope.proofWork"));
+                }
+            }
+            reader
+                .finish()
+                .map_err(|error| map_record_error(error, kind, spec.name))?;
+            let value = PccValue::BytesList(items);
+            validate_value(kind, spec, &value)?;
+            Ok(value)
+        }
+    }
+}
+
+fn decode_field_set(
+    kind: RecordKind,
+    bytes: &[u8],
+    work: &mut usize,
+) -> Result<Vec<PccField>, PccRefusal> {
+    let mut reader = Reader::new(bytes);
+    let count = reader
+        .count(20)
+        .map_err(|error| map_record_error(error, kind, kind.as_str()))?;
+    if count > PCC_MAX_FRAMED_ITEMS {
+        return Err(refusal(RefusalCode::PccResourceLimit, kind.as_str()));
+    }
+    let specs = schema(kind);
+    let mut fields = Vec::with_capacity(count);
+    let mut previous = 0u64;
+    for index in 0..count {
+        let id = reader
+            .u64()
+            .map_err(|error| map_record_error(error, kind, kind.as_str()))?;
+        let declared = reader
+            .u64()
+            .map_err(|error| map_record_error(error, kind, kind.as_str()))?;
+        let payload = reader
+            .b()
+            .map_err(|error| map_length_error(error, kind, kind.as_str()))?;
+        if index != 0 && id <= previous {
+            return Err(structural_refusal(kind, kind.as_str(), false));
+        }
+        previous = id;
+        let Some(spec) = field_spec(kind, id) else {
+            return Err(structural_refusal(kind, kind.as_str(), true));
+        };
+        let value = decode_payload(kind, spec, declared, payload.bytes, work)?;
+        fields.push(PccField { id, value });
+    }
+    reader
+        .finish()
+        .map_err(|error| map_record_error(error, kind, kind.as_str()))?;
+    if fields.len() != specs.len() {
+        return Err(structural_refusal(kind, kind.as_str(), false));
+    }
+    for spec in specs {
+        if fields.iter().all(|field| field.id != spec.id) {
+            return Err(structural_refusal(kind, spec.name, false));
+        }
+    }
+    Ok(fields)
+}
+
+/// Decodes the canonical envelope.  All structural failures are fail-closed
+/// and are returned before any semantic evaluation can observe the evidence.
+pub fn decode(bytes: &[u8]) -> Result<ProofEnvelope, PccRefusal> {
+    if bytes.len() > PCC_MAX_BYTES {
+        return Err(refusal(RefusalCode::PccResourceLimit, "envelope.bytes"));
+    }
+    let mut reader = Reader::new(bytes);
+    reader
+        .tag(CHANGE_PROOF_TAG)
+        .map_err(|error| map_record_error(error, RecordKind::Header, "header.schema"))?;
+    let count = reader
+        .count(1)
+        .map_err(|error| map_record_error(error, RecordKind::Header, "envelope.recordCount"))?;
+    if count != PCC_RECORD_COUNT {
+        return Err(refusal(
+            RefusalCode::PccSchemaUnsupported,
+            "envelope.recordCount",
+        ));
+    }
+    let mut records = Vec::with_capacity(PCC_RECORD_COUNT);
+    let mut work = 0usize;
+    let mut evidence_digest_end = 0usize;
+    for expected in RecordKind::ORDER {
+        let span = reader
+            .b()
+            .map_err(|error| map_length_error(error, expected, expected.as_str()))?;
+        let mut record_reader = Reader::within(span);
+        let number = record_reader
+            .u64()
+            .map_err(|error| map_record_error(error, expected, expected.as_str()))?;
+        let Some(kind) = RecordKind::from_number(number) else {
+            return Err(refusal(
+                RefusalCode::PccSchemaUnsupported,
+                "envelope.recordKind",
+            ));
+        };
+        if kind != expected {
+            return Err(refusal(
+                RefusalCode::PccNoncanonical,
+                "envelope.recordOrder",
+            ));
+        }
+        let field_span = record_reader
+            .b()
+            .map_err(|error| map_length_error(error, kind, kind.as_str()))?;
+        record_reader
+            .finish()
+            .map_err(|error| map_record_error(error, kind, kind.as_str()))?;
+        let fields = decode_field_set(kind, field_span.bytes, &mut work)?;
+        records.push(ProofRecord { kind, fields });
+        if kind == RecordKind::Capsule {
+            evidence_digest_end = reader.pos();
+        }
+    }
+    let digest_span = reader
+        .b()
+        .map_err(|error| map_length_error(error, RecordKind::Header, "header.transportDigest"))?;
+    if digest_span.bytes.len() != 48 {
+        return Err(PccRefusal::at_offset(
+            RefusalCode::PccNoncanonical,
+            "header.transportDigest",
+            digest_span.prefix(),
+        ));
+    }
+    let digest_prefix = digest_span.prefix();
+    reader
+        .finish()
+        .map_err(|error| map_record_error(error, RecordKind::Header, "envelope.trailingBytes"))?;
+    let covered = bytes
+        .get(..evidence_digest_end)
+        .ok_or_else(|| refusal(RefusalCode::PccTruncated, "header.transportDigest"))?;
+    let expected_digest = sha384(covered);
+    let mut transport_digest = [0u8; 48];
+    transport_digest.copy_from_slice(digest_span.bytes);
+    if transport_digest != expected_digest {
+        return Err(PccRefusal::at_offset(
+            RefusalCode::PccDigestMismatch,
+            "header.transportDigest",
+            digest_prefix,
+        ));
+    }
+    Ok(ProofEnvelope {
+        records,
+        transport_digest,
+    })
+}
+
+fn record_field(envelope: &ProofEnvelope, kind: RecordKind) -> Result<&ProofRecord, PccRefusal> {
+    envelope
+        .record(kind)
+        .ok_or_else(|| refusal(RefusalCode::PccNoncanonical, kind.as_str()))
+}
+
+fn bytes_field<'a>(
+    envelope: &'a ProofEnvelope,
+    kind: RecordKind,
+    id: u64,
+    field: &'static str,
+) -> Result<&'a [u8], PccRefusal> {
+    record_field(envelope, kind)?
+        .bytes(id)
+        .ok_or_else(|| refusal(RefusalCode::PccNoncanonical, field))
+}
+
+fn uint_field(
+    envelope: &ProofEnvelope,
+    kind: RecordKind,
+    id: u64,
+    field: &'static str,
+) -> Result<u64, PccRefusal> {
+    record_field(envelope, kind)?
+        .uint(id)
+        .ok_or_else(|| refusal(RefusalCode::PccNoncanonical, field))
+}
+
+fn bool_field(
+    envelope: &ProofEnvelope,
+    kind: RecordKind,
+    id: u64,
+    field: &'static str,
+) -> Result<bool, PccRefusal> {
+    record_field(envelope, kind)?
+        .bool(id)
+        .ok_or_else(|| refusal(RefusalCode::PccNoncanonical, field))
+}
+
+fn list_field<'a>(
+    envelope: &'a ProofEnvelope,
+    kind: RecordKind,
+    id: u64,
+    field: &'static str,
+) -> Result<&'a [Vec<u8>], PccRefusal> {
+    record_field(envelope, kind)?
+        .bytes_list(id)
+        .ok_or_else(|| refusal(RefusalCode::PccNoncanonical, field))
+}
+
+fn digest_preimage_filtered(
+    record: &ProofRecord,
+    excluded_fields: &[u64],
+) -> Result<Vec<u8>, PccRefusal> {
+    let fields = record
+        .fields
+        .iter()
+        .filter(|field| !excluded_fields.contains(&field.id))
+        .cloned()
+        .collect::<Vec<_>>();
+    let reduced = ProofRecord {
+        kind: record.kind,
+        fields,
+    };
+    encode_record_body(&reduced)
+}
+
+fn digest_preimage(record: &ProofRecord, digest_field: u64) -> Result<Vec<u8>, PccRefusal> {
+    digest_preimage_filtered(record, &[digest_field])
+}
+
+fn stored_digest(
+    envelope: &ProofEnvelope,
+    kind: RecordKind,
+    digest_field: u64,
+    logical_field: &'static str,
+) -> Result<Digest384, PccRefusal> {
+    let bytes = bytes_field(envelope, kind, digest_field, logical_field)?;
+    let mut out = [0u8; 48];
+    out.copy_from_slice(bytes);
+    Ok(out)
+}
+
+/// Computes the domain preimage specified by the M5 design rather than a
+/// generic hash of the whole record projection.  In particular, policy hashes
+/// the canonical policy bytes, warrant hashes the warrant body but neither
+/// signature byte string, and authorization hashes the signed action plus the
+/// referenced delegation evidence.
+fn compute_evidence_digest(
+    envelope: &ProofEnvelope,
+    kind: RecordKind,
+) -> Result<Digest384, PccRefusal> {
+    match kind {
+        RecordKind::Policy => {
+            let bytes = bytes_field(envelope, kind, POLICY_BYTES, "policy.bytes")?;
+            Ok(domain_digest(DigestDomain::Policy, bytes))
+        }
+        RecordKind::Warrant => {
+            let record = record_field(envelope, kind)?;
+            let preimage = digest_preimage_filtered(record, &[23, 24, W_DIGEST])?;
+            Ok(domain_digest(DigestDomain::Warrant, &preimage))
+        }
+        RecordKind::Authorization => {
+            let mut preimage = Vec::new();
+            put_b(
+                &mut preimage,
+                bytes_field(envelope, kind, 1, "authorization.signedActionBytes")?,
+            )
+            .map_err(|_| {
+                refusal(
+                    RefusalCode::PccResourceLimit,
+                    "authorization.signedActionBytes",
+                )
+            })?;
+            put_b(
+                &mut preimage,
+                bytes_field(
+                    envelope,
+                    kind,
+                    A_DELEGATION_ID,
+                    "authorization.delegationId",
+                )?,
+            )
+            .map_err(|_| refusal(RefusalCode::PccResourceLimit, "authorization.delegationId"))?;
+            put_b(
+                &mut preimage,
+                bytes_field(
+                    envelope,
+                    kind,
+                    A_DELEGATION_BYTES,
+                    "authorization.delegationBytes",
+                )?,
+            )
+            .map_err(|_| {
+                refusal(
+                    RefusalCode::PccResourceLimit,
+                    "authorization.delegationBytes",
+                )
+            })?;
+            Ok(domain_digest(DigestDomain::Authorization, &preimage))
+        }
+        RecordKind::Proposal
+        | RecordKind::Integration
+        | RecordKind::Durability
+        | RecordKind::Publication => {
+            let (domain, digest_field) = match kind {
+                RecordKind::Proposal => (DigestDomain::Proposal, P_DIGEST),
+                RecordKind::Integration => (DigestDomain::Integration, I_DIGEST),
+                RecordKind::Durability => (DigestDomain::Durability, D_DIGEST),
+                RecordKind::Publication => (DigestDomain::Publication, PUB_DIGEST),
+                _ => return Err(refusal(RefusalCode::PccNoncanonical, kind.as_str())),
+            };
+            let record = record_field(envelope, kind)?;
+            let preimage = digest_preimage(record, digest_field)?;
+            Ok(domain_digest(domain, &preimage))
+        }
+        RecordKind::Capsule => {
+            let bytes = bytes_field(envelope, kind, C_BYTES, "capsule.bytes")?;
+            Ok(sha384(bytes))
+        }
+        _ => Err(refusal(RefusalCode::PccNoncanonical, kind.as_str())),
+    }
+}
+
+fn evidence_digest(
+    envelope: &ProofEnvelope,
+    kind: RecordKind,
+    domain: DigestDomain,
+    digest_field: u64,
+    logical_field: &'static str,
+) -> Result<Digest384, PccRefusal> {
+    let actual = compute_evidence_digest(envelope, kind)?;
+    let stored = stored_digest(envelope, kind, digest_field, logical_field)?;
+    let expected_domain = match kind {
+        RecordKind::Proposal => DigestDomain::Proposal,
+        RecordKind::Policy => DigestDomain::Policy,
+        RecordKind::Warrant => DigestDomain::Warrant,
+        RecordKind::Authorization => DigestDomain::Authorization,
+        RecordKind::Integration => DigestDomain::Integration,
+        RecordKind::Durability => DigestDomain::Durability,
+        RecordKind::Publication => DigestDomain::Publication,
+        RecordKind::Capsule => DigestDomain::Capsule,
+        _ => domain,
+    };
+    if domain != expected_domain {
+        return Err(refusal(RefusalCode::PccNoncanonical, logical_field));
+    }
+    if actual == stored {
+        Ok(actual)
+    } else {
+        Err(refusal(RefusalCode::PccDigestMismatch, logical_field))
+    }
+}
+
+fn check_evidence_digest(
+    envelope: &ProofEnvelope,
+    kind: RecordKind,
+    domain: DigestDomain,
+    digest_field: u64,
+    logical_field: &'static str,
+    mismatch_code: RefusalCode,
+) -> Result<Digest384, PccRefusal> {
+    evidence_digest(envelope, kind, domain, digest_field, logical_field).map_err(|error| {
+        if error.code == RefusalCode::PccDigestMismatch {
+            refusal(mismatch_code, logical_field)
+        } else {
+            error
+        }
+    })
+}
+
+fn use_key(repository: &[u8], warrant_id: &[u8], proposal_digest: &[u8]) -> Digest384 {
+    let mut preimage = Vec::with_capacity(
+        repository
+            .len()
+            .saturating_add(warrant_id.len())
+            .saturating_add(proposal_digest.len()),
+    );
+    preimage.extend_from_slice(repository);
+    preimage.extend_from_slice(warrant_id);
+    preimage.extend_from_slice(proposal_digest);
+    sha384(&preimage)
+}
+
+fn capsule_section_dependencies(
+    envelope: &ProofEnvelope,
+    missing: &mut BTreeSet<MissingDependency>,
+) {
+    let Some(bytes) = record_field(envelope, RecordKind::Capsule)
+        .ok()
+        .and_then(|record| record.bytes(C_BYTES))
+    else {
+        return;
+    };
+    let Ok(capsule) = crate::capsule::decode(bytes) else {
+        return;
+    };
+    for section in 1..=crate::capsule::SECTION_COUNT {
+        let Ok(kind) = u64::try_from(section) else {
+            continue;
+        };
+        if capsule
+            .section(kind)
+            .is_none_or(|section| section.items.is_empty())
+        {
+            missing.insert(MissingDependency::CapsuleSection(kind));
+        }
+    }
+}
+
+fn intrinsic_missing_dependencies(envelope: &ProofEnvelope) -> BTreeSet<MissingDependency> {
+    let mut missing = BTreeSet::new();
+    let policy = record_field(envelope, RecordKind::Policy).ok();
+    let policy_bytes_empty = policy
+        .and_then(|record| record.bytes(POLICY_BYTES))
+        .is_none_or(|bytes| bytes.is_empty());
+    let policy_object_empty = policy
+        .and_then(|record| record.bytes(5))
+        .is_none_or(|bytes| bytes.is_empty());
+    if policy_bytes_empty && policy_object_empty {
+        missing.insert(MissingDependency::PolicyEvidence);
+    }
+    if let Ok(authorization) = record_field(envelope, RecordKind::Authorization) {
+        if authorization.bytes(1).is_none_or(|bytes| bytes.is_empty())
+            || authorization
+                .bytes(A_DELEGATION_BYTES)
+                .is_none_or(|bytes| bytes.is_empty())
+        {
+            missing.insert(MissingDependency::AuthorizationEvidence);
+        }
+    }
+    if let Ok(durability) = record_field(envelope, RecordKind::Durability) {
+        if durability.bytes(7).is_none_or(|bytes| bytes.is_empty())
+            || durability.bool(12) != Some(true)
+            || durability.bool(13) != Some(true)
+        {
+            missing.insert(MissingDependency::DurabilityEvidence);
+        }
+    }
+    if let Ok(publication) = record_field(envelope, RecordKind::Publication) {
+        if publication.bytes(8).is_none_or(|bytes| bytes.is_empty())
+            || publication.bool(9) != Some(true)
+        {
+            missing.insert(MissingDependency::PublicationEvidence);
+        }
+        if publication.bool(11) == Some(true)
+            && publication
+                .bytes_list(13)
+                .is_none_or(|items| items.is_empty())
+        {
+            missing.insert(MissingDependency::WitnessEvidence);
+        }
+    }
+    capsule_section_dependencies(envelope, &mut missing);
+    missing
+}
+
+fn insert_missing_object_list(
+    envelope: &ProofEnvelope,
+    kind: RecordKind,
+    field_id: u64,
+    field: &'static str,
+    available_objects: &BTreeSet<Vec<u8>>,
+    missing: &mut BTreeSet<MissingDependency>,
+) {
+    if let Some(items) = record_field(envelope, kind)
+        .ok()
+        .and_then(|record| record.bytes_list(field_id))
+    {
+        for object_id in items {
+            if !available_objects.contains(object_id.as_slice()) {
+                missing.insert(MissingDependency::Object {
+                    field,
+                    object_id: object_id.clone(),
+                });
+            }
+        }
+    }
+}
+
+/// Computes the typed missing-dependency state for a decoded envelope and a
+/// caller-supplied set of locally available object identifiers.
+///
+/// The core performs no object-store I/O.  Callers provide the exact object
+/// IDs their read-only object root can supply; every named but unavailable
+/// proposal input/output becomes an [`MissingDependency::Object`].  Intrinsic
+/// absent evidence (for example an empty capsule section or missing policy
+/// bytes) is included independently of that external registry.
+pub fn missing_dependencies(
+    envelope: &ProofEnvelope,
+    available_objects: &BTreeSet<Vec<u8>>,
+) -> BTreeSet<MissingDependency> {
+    let mut missing = intrinsic_missing_dependencies(envelope);
+    insert_missing_object_list(
+        envelope,
+        RecordKind::Proposal,
+        P_INPUT_OBJECTS,
+        "proposal.inputObjectIds",
+        available_objects,
+        &mut missing,
+    );
+    insert_missing_object_list(
+        envelope,
+        RecordKind::Proposal,
+        P_OUTPUT_OBJECTS,
+        "proposal.outputObjectIds",
+        available_objects,
+        &mut missing,
+    );
+    let policy_needs_object = record_field(envelope, RecordKind::Policy)
+        .ok()
+        .and_then(|record| record.bytes(POLICY_BYTES))
+        .is_none_or(|bytes| bytes.is_empty());
+    if policy_needs_object {
+        if let Some(object_id) = record_field(envelope, RecordKind::Policy)
+            .ok()
+            .and_then(|record| record.bytes(5))
+            .filter(|object_id| !object_id.is_empty())
+        {
+            if !available_objects.contains(object_id) {
+                missing.insert(MissingDependency::Object {
+                    field: "policy.evidenceObjectId",
+                    object_id: object_id.to_vec(),
+                });
+            }
+        }
+    }
+    missing
+}
+
+fn evaluate_decoded(envelope: &ProofEnvelope, evaluation_time: Option<u64>) -> ProofVerdict {
+    match evaluate_inner(envelope, evaluation_time) {
+        Ok(accepted) => ProofVerdict::Accepted(Box::new(accepted)),
+        Err(EvalFailure::Refusal(error)) => ProofVerdict::Refused(error),
+        Err(EvalFailure::Incomplete(missing)) => {
+            ProofVerdict::Incomplete(IncompleteProof { missing })
+        }
+    }
+}
+
+enum EvalFailure {
+    Refusal(PccRefusal),
+    Incomplete(BTreeSet<MissingDependency>),
+}
+
+impl From<PccRefusal> for EvalFailure {
+    fn from(value: PccRefusal) -> Self {
+        Self::Refusal(value)
+    }
+}
+
+fn evaluate_inner(
+    envelope: &ProofEnvelope,
+    evaluation_time: Option<u64>,
+) -> Result<AcceptedProof, EvalFailure> {
+    // Header and repository scope precede all evidence predicates.
+    let header_schema = bytes_field(envelope, RecordKind::Header, H_SCHEMA, "header.schema")?;
+    if header_schema != CHANGE_PROOF_SCHEMA {
+        return Err(refusal(RefusalCode::PccSchemaUnsupported, "header.schema").into());
+    }
+    if uint_field(envelope, RecordKind::Header, H_FORMAT, "header.format")? != 1
+        || bytes_field(
+            envelope,
+            RecordKind::Header,
+            H_HASH_ALGORITHM,
+            "header.hashAlgorithm",
+        )? != b"sha384"
+        || bytes_field(envelope, RecordKind::Header, H_PROFILE, "header.profile")? != STRICT_PROFILE
+    {
+        return Err(refusal(RefusalCode::PccSchemaUnsupported, "header.schema").into());
+    }
+    let header_repo = bytes_field(
+        envelope,
+        RecordKind::Header,
+        H_REPOSITORY_ID,
+        "header.repositoryId",
+    )?;
+    let repository_id = bytes_field(
+        envelope,
+        RecordKind::Repository,
+        R_REPOSITORY_ID,
+        "repository.repositoryId",
+    )?;
+    if repository_id != header_repo {
+        return Err(refusal(
+            RefusalCode::PccRepositoryMismatch,
+            "repository.repositoryId",
+        )
+        .into());
+    }
+    let previous_revision = bytes_field(
+        envelope,
+        RecordKind::Repository,
+        R_PREVIOUS_REVISION,
+        "repository.previous.revision",
+    )?;
+    let git_present = bool_field(
+        envelope,
+        RecordKind::Repository,
+        R_GIT_PRESENT,
+        "repository.gitObservation.present",
+    )?;
+    let git_ordinal = bytes_field(
+        envelope,
+        RecordKind::Repository,
+        R_GIT_ORDINAL_REVISION,
+        "repository.gitObservation.ordinalRevision",
+    )?;
+    if git_present && previous_revision != git_ordinal {
+        return Err(refusal(
+            RefusalCode::PccStalePrevious,
+            "repository.previous.revision",
+        )
+        .into());
+    }
+
+    // Policy bytes and policy digest are verified before warrant and
+    // integration semantics, matching the required first-failure order.
+    let policy_digest = check_evidence_digest(
+        envelope,
+        RecordKind::Policy,
+        DigestDomain::Policy,
+        POLICY_DIGEST,
+        "policy.bytes",
+        RefusalCode::PccPolicyMismatch,
+    )?;
+
+    // Canonical proposal evidence is domain-separated from all other evidence.
+    // Its independent input/output object evaluation belongs to M5-1.4; the
+    // digest is needed here because the warrant exactly pins it.
+    let proposal_digest = check_evidence_digest(
+        envelope,
+        RecordKind::Proposal,
+        DigestDomain::Proposal,
+        P_DIGEST,
+        "proposal.proposalDigest",
+        RefusalCode::PccProposalMismatch,
+    )?;
+
+    // Warrant structure is already closed.  These comparisons are the M5-1.2
+    // bindings; cryptographic signature and delegation enforcement belongs to
+    // M5-1.3 and is deliberately not faked here.
+    if !bool_field(envelope, RecordKind::Warrant, W_PRESENT, "warrant.present")? {
+        return Err(refusal(RefusalCode::AcwRequired, "warrant").into());
+    }
+    if bytes_field(envelope, RecordKind::Warrant, W_SCHEMA, "warrant.schema")?
+        != AGENT_CHANGE_WARRANT_SCHEMA
+    {
+        return Err(refusal(RefusalCode::AcwSchemaUnsupported, "warrant.schema").into());
+    }
+    if bytes_field(
+        envelope,
+        RecordKind::Warrant,
+        W_REPOSITORY_ID,
+        "warrant.repositoryId",
+    )? != header_repo
+    {
+        return Err(refusal(RefusalCode::AcwRepositoryMismatch, "warrant.repositoryId").into());
+    }
+    let proposal_run = bytes_field(
+        envelope,
+        RecordKind::Proposal,
+        P_AGENT_RUN_ID,
+        "proposal.agentRunId",
+    )?;
+    if bytes_field(envelope, RecordKind::Warrant, W_RUN_ID, "warrant.runId")? != proposal_run {
+        return Err(refusal(RefusalCode::AcwRunMismatch, "warrant.runId").into());
+    }
+    let proposal_delegation = bytes_field(
+        envelope,
+        RecordKind::Proposal,
+        P_DELEGATION_ID,
+        "proposal.delegationId",
+    )?;
+    if bytes_field(
+        envelope,
+        RecordKind::Warrant,
+        W_DELEGATION_ID,
+        "warrant.delegationId",
+    )? != proposal_delegation
+    {
+        return Err(refusal(RefusalCode::AcwDelegationMismatch, "warrant.delegationId").into());
+    }
+    let warrant_action = bytes_field(envelope, RecordKind::Warrant, W_ACTION, "warrant.action")?;
+    let authorization_action = bytes_field(
+        envelope,
+        RecordKind::Authorization,
+        A_ACTION_TYPE,
+        "authorization.action.actionType",
+    )?;
+    if warrant_action != b"Land" || authorization_action != warrant_action {
+        return Err(refusal(
+            RefusalCode::AcwActionMismatch,
+            "authorization.action.actionType",
+        )
+        .into());
+    }
+    let proposal_paths = list_field(envelope, RecordKind::Proposal, P_PATHS, "proposal.paths")?;
+    let warrant_paths = list_field(envelope, RecordKind::Warrant, W_PATHS, "warrant.paths")?;
+    let mut uncovered = proposal_paths
+        .iter()
+        .filter(|path| !warrant_paths.iter().any(|covered| covered == *path))
+        .collect::<Vec<_>>();
+    uncovered.sort();
+    if let Some(path) = uncovered.first() {
+        return Err(PccRefusal::at_path(RefusalCode::AcwScope, "warrant.paths", path).into());
+    }
+    if warrant_paths.len() != proposal_paths.len() {
+        return Err(refusal(RefusalCode::AcwPathSetMismatch, "warrant.paths").into());
+    }
+    if bytes_field(
+        envelope,
+        RecordKind::Warrant,
+        W_PREVIOUS_REVISION,
+        "warrant.previousRevision",
+    )? != previous_revision
+        || bytes_field(
+            envelope,
+            RecordKind::Warrant,
+            W_PREVIOUS_TREE,
+            "warrant.previousTree",
+        )? != bytes_field(
+            envelope,
+            RecordKind::Repository,
+            R_PREVIOUS_TREE,
+            "repository.previous.tree",
+        )?
+    {
+        return Err(refusal(RefusalCode::AcwPreviousMismatch, "warrant.previous").into());
+    }
+    if bytes_field(
+        envelope,
+        RecordKind::Warrant,
+        W_POLICY_DIGEST,
+        "warrant.policyDigest",
+    )? != policy_digest.as_slice()
+        || uint_field(
+            envelope,
+            RecordKind::Warrant,
+            W_POLICY_EPOCH,
+            "warrant.policyEpoch",
+        )? != uint_field(envelope, RecordKind::Policy, POLICY_EPOCH, "policy.epoch")?
+    {
+        return Err(refusal(RefusalCode::AcwPolicyMismatch, "warrant.policy").into());
+    }
+    if bytes_field(
+        envelope,
+        RecordKind::Warrant,
+        W_PROPOSAL_DIGEST,
+        "warrant.proposalDigest",
+    )? != proposal_digest.as_slice()
+    {
+        return Err(refusal(RefusalCode::AcwResultMismatch, "warrant.proposal").into());
+    }
+    let warrant_id = bytes_field(envelope, RecordKind::Warrant, W_ID, "warrant.warrantId")?;
+    if bytes_field(envelope, RecordKind::Warrant, W_USE_KEY, "warrant.useKeyId")?
+        != use_key(header_repo, warrant_id, &proposal_digest).as_slice()
+    {
+        return Err(refusal(RefusalCode::AcwUseKeyMismatch, "warrant.useKey").into());
+    }
+    let not_before = uint_field(
+        envelope,
+        RecordKind::Warrant,
+        W_NOT_BEFORE,
+        "warrant.notBefore",
+    )?;
+    let expiry = uint_field(envelope, RecordKind::Warrant, W_EXPIRY, "warrant.expiry")?;
+    if not_before > expiry {
+        return Err(refusal(RefusalCode::AcwWindowInvalid, "warrant.notBefore").into());
+    }
+    if let Some(time) = evaluation_time {
+        if time < not_before {
+            return Err(refusal(RefusalCode::AcwNotYetValid, "warrant.notBefore").into());
+        }
+        if time > expiry {
+            return Err(refusal(RefusalCode::AcwExpired, "warrant.expiry").into());
+        }
+    }
+    let warrant_digest = check_evidence_digest(
+        envelope,
+        RecordKind::Warrant,
+        DigestDomain::Warrant,
+        W_DIGEST,
+        "warrant.warrantDigest",
+        RefusalCode::PccDigestMismatch,
+    )?;
+
+    // Signed-action evidence.  Cryptographic verification is M5-1.3; the
+    // envelope still fixes completeness and exact binding predicates.
+    if bytes_field(
+        envelope,
+        RecordKind::Authorization,
+        A_DELEGATION_BYTES,
+        "authorization.delegationBytes",
+    )?
+    .is_empty()
+    {
+        return Err(refusal(
+            RefusalCode::PccAuthorizationIncomplete,
+            "authorization.delegationBytes",
+        )
+        .into());
+    }
+    if bytes_field(
+        envelope,
+        RecordKind::Authorization,
+        A_DELEGATION_ID,
+        "authorization.delegationId",
+    )? != proposal_delegation
+        || bytes_field(
+            envelope,
+            RecordKind::Authorization,
+            A_AGENT_RUN_ID,
+            "authorization.action.agentRunId",
+        )? != proposal_run
+    {
+        return Err(refusal(
+            RefusalCode::PccAuthorizationMismatch,
+            "authorization.delegation",
+        )
+        .into());
+    }
+    if bytes_field(
+        envelope,
+        RecordKind::Authorization,
+        A_DECISION,
+        "authorization.decision",
+    )? != b"allow"
+    {
+        return Err(refusal(
+            RefusalCode::PccAuthorizationDenied,
+            "authorization.decision",
+        )
+        .into());
+    }
+    let authorization_digest = check_evidence_digest(
+        envelope,
+        RecordKind::Authorization,
+        DigestDomain::Authorization,
+        A_DIGEST,
+        "authorization.authorizationDigest",
+        RefusalCode::PccAuthorizationMismatch,
+    )?;
+
+    // Decode the capsule once so integration can compare the recorded result
+    // tree with the subject pin.  A decode error is reported only at the
+    // capsule stage, preserving the required first-failure order.
+    let capsule_bytes = bytes_field(envelope, RecordKind::Capsule, C_BYTES, "capsule.bytes")?;
+    let decoded_capsule = crate::capsule::decode(capsule_bytes).ok();
+
+    if bytes_field(
+        envelope,
+        RecordKind::Integration,
+        I_BASE_TREE,
+        "integration.baseTree",
+    )? != bytes_field(
+        envelope,
+        RecordKind::Repository,
+        R_PREVIOUS_TREE,
+        "repository.previous.tree",
+    )? {
+        return Err(refusal(RefusalCode::PccIntegrationMismatch, "integration.baseTree").into());
+    }
+    if bytes_field(
+        envelope,
+        RecordKind::Integration,
+        I_INTEGRATED_RESULT_ID,
+        "integration.integratedResultId",
+    )? != bytes_field(
+        envelope,
+        RecordKind::Proposal,
+        P_CHANGE_ID,
+        "proposal.changeId",
+    )? {
+        return Err(refusal(
+            RefusalCode::PccIntegrationMismatch,
+            "integration.integratedResultId",
+        )
+        .into());
+    }
+    if let Some(capsule) = decoded_capsule.as_ref() {
+        if capsule.manifest.result.1
+            != bytes_field(
+                envelope,
+                RecordKind::Integration,
+                I_INTEGRATED_TREE,
+                "integration.integratedTree",
+            )?
+        {
+            return Err(refusal(
+                RefusalCode::PccIntegrationMismatch,
+                "integration.integratedTree",
+            )
+            .into());
+        }
+    }
+    let integration_digest = check_evidence_digest(
+        envelope,
+        RecordKind::Integration,
+        DigestDomain::Integration,
+        I_DIGEST,
+        "integration.integrationDigest",
+        RefusalCode::PccIntegrationMismatch,
+    )?;
+
+    if bytes_field(
+        envelope,
+        RecordKind::Durability,
+        D_APPEND_OPERATION_ID,
+        "durability.appendReceipt.operationId",
+    )? != bytes_field(
+        envelope,
+        RecordKind::Durability,
+        D_OPERATION_ID,
+        "durability.operationId",
+    )? {
+        return Err(refusal(
+            RefusalCode::PccDurabilityMismatch,
+            "durability.appendReceipt.operationId",
+        )
+        .into());
+    }
+    if !bool_field(envelope, RecordKind::Durability, 12, "durability.dataSync")?
+        || !bool_field(
+            envelope,
+            RecordKind::Durability,
+            13,
+            "durability.directorySync",
+        )?
+    {
+        return Err(refusal(RefusalCode::PccDurabilityIncomplete, "durability.sync").into());
+    }
+    let durability_digest = check_evidence_digest(
+        envelope,
+        RecordKind::Durability,
+        DigestDomain::Durability,
+        D_DIGEST,
+        "durability.durabilityDigest",
+        RefusalCode::PccDurabilityMismatch,
+    )?;
+
+    if bytes_field(
+        envelope,
+        RecordKind::Publication,
+        PUB_ORDINAL_HEAD,
+        "publication.ordinalHead",
+    )? != bytes_field(
+        envelope,
+        RecordKind::Integration,
+        I_INTEGRATED_RESULT_ID,
+        "integration.integratedResultId",
+    )? {
+        return Err(refusal(
+            RefusalCode::PccPublicationMismatch,
+            "publication.ordinalHead",
+        )
+        .into());
+    }
+    if bytes_field(
+        envelope,
+        RecordKind::Publication,
+        PUB_MAPPING_RECORD,
+        "publication.mappingRecord",
+    )? != bytes_field(
+        envelope,
+        RecordKind::Repository,
+        R_GIT_MAPPING,
+        "repository.gitObservation.mappingRecord",
+    )? {
+        return Err(refusal(
+            RefusalCode::PccPublicationMismatch,
+            "publication.mappingRecord",
+        )
+        .into());
+    }
+    let publication_digest = check_evidence_digest(
+        envelope,
+        RecordKind::Publication,
+        DigestDomain::Publication,
+        PUB_DIGEST,
+        "publication.publicationDigest",
+        RefusalCode::PccPublicationMismatch,
+    )?;
+
+    if uint_field(envelope, RecordKind::Capsule, C_KIND, "capsule.kind")?
+        != crate::capsule::KIND_PROVENANCE_RECEIPT
+        || bytes_field(
+            envelope,
+            RecordKind::Capsule,
+            C_REQUESTED_PROFILE,
+            "capsule.requestedProfile",
+        )? != STRICT_PROFILE
+    {
+        return Err(refusal(RefusalCode::PccCapsuleMismatch, "capsule.kind").into());
+    }
+    let Some(capsule) = decoded_capsule else {
+        return Err(refusal(RefusalCode::PccCapsuleMalformed, "capsule.bytes").into());
+    };
+    if sha384(capsule_bytes)
+        != stored_digest(
+            envelope,
+            RecordKind::Capsule,
+            C_CAPSULE_DIGEST,
+            "capsule.bytes",
+        )?
+    {
+        return Err(refusal(RefusalCode::PccCapsuleMismatch, "capsule.bytes").into());
+    }
+    if sha384(capsule.manifest_bytes) != capsule.manifest_hash {
+        return Err(refusal(RefusalCode::PccCapsuleMismatch, "capsule.manifestHash").into());
+    }
+    let missing = intrinsic_missing_dependencies(envelope);
+    if !missing.is_empty() {
+        return Err(EvalFailure::Incomplete(missing));
+    }
+    let capsule_digest = sha384(capsule_bytes);
+
+    Ok(AcceptedProof {
+        digests: ProofDigests {
+            change_proof_envelope: envelope.transport_digest,
+            proposal: proposal_digest,
+            policy: policy_digest,
+            warrant: warrant_digest,
+            authorization: authorization_digest,
+            integration: integration_digest,
+            durability: durability_digest,
+            publication: publication_digest,
+            capsule: capsule_digest,
+        },
+    })
+}
+
+/// Evaluates a canonical envelope without a supplied evaluation time.  The
+/// producer result record is deliberately ignored as authority: it cannot
+/// upgrade a refusal or incomplete proof into acceptance.
+pub fn evaluate(bytes: &[u8]) -> ProofVerdict {
+    evaluate_at(bytes, None)
+}
+
+/// Evaluates a canonical envelope at a caller-supplied logical evaluation
+/// time.  Time is an input, never read from a clock by this sans-I/O core.
+pub fn evaluate_at(bytes: &[u8], evaluation_time: Option<u64>) -> ProofVerdict {
+    match decode(bytes) {
+        Ok(envelope) => evaluate_decoded(&envelope, evaluation_time),
+        Err(error) => ProofVerdict::Refused(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rec_codec::{put_id, HashAlg, TypedId};
+
+    fn patterned(seed: u8, len: usize) -> Vec<u8> {
+        (0..len)
+            .map(|index| {
+                let mixer = (index as u8).wrapping_mul(31).wrapping_add(7);
+                seed ^ mixer
+            })
+            .collect()
+    }
+
+    fn id48(seed: u8) -> Vec<u8> {
+        patterned(seed, 48)
+    }
+
+    fn uint(id: u64, value: u64) -> PccField {
+        PccField {
+            id,
+            value: PccValue::Uint(value),
+        }
+    }
+
+    fn boolean(id: u64, value: bool) -> PccField {
+        PccField {
+            id,
+            value: PccValue::Bool(value),
+        }
+    }
+
+    fn bytes(id: u64, value: impl Into<Vec<u8>>) -> PccField {
+        PccField {
+            id,
+            value: PccValue::Bytes(value.into()),
+        }
+    }
+
+    fn list(id: u64, value: Vec<Vec<u8>>) -> PccField {
+        PccField {
+            id,
+            value: PccValue::BytesList(value),
+        }
+    }
+
+    fn typed_id(digest: Vec<u8>) -> TypedId {
+        TypedId {
+            alg: HashAlg::Sha384,
+            digest,
+        }
+    }
+
+    fn capsule_parts(
+        domain: &[u8],
+        repo: &[u8],
+        subject: &[u8],
+        result: &[u8],
+        empty_section: Option<u64>,
+    ) -> (Vec<u8>, Vec<u8>, Digest384) {
+        let mut manifest = Vec::new();
+        put_u64(&mut manifest, 1);
+        put_b(&mut manifest, domain).unwrap();
+        put_b(&mut manifest, repo).unwrap();
+        put_id(&mut manifest, &typed_id(subject.to_vec())).unwrap();
+        put_id(&mut manifest, &typed_id(result.to_vec())).unwrap();
+        put_u64(&mut manifest, 41);
+        put_u64(&mut manifest, 6);
+        put_n(&mut manifest, 1).unwrap();
+        put_id(&mut manifest, &typed_id(id48(0x61))).unwrap();
+        put_n(&mut manifest, 1).unwrap();
+        put_id(&mut manifest, &typed_id(id48(0x62))).unwrap();
+        let manifest_hash = sha384(&manifest);
+
+        let mut capsule = Vec::new();
+        capsule.extend_from_slice(crate::capsule::TAG);
+        put_u64(&mut capsule, crate::capsule::KIND_PROVENANCE_RECEIPT);
+        put_b(&mut capsule, &manifest).unwrap();
+        put_b(&mut capsule, &manifest_hash).unwrap();
+        put_n(&mut capsule, crate::capsule::SECTION_COUNT).unwrap();
+        for section in 1..=crate::capsule::SECTION_COUNT {
+            let kind = u64::try_from(section).unwrap();
+            put_u64(&mut capsule, kind);
+            let mut body = Vec::new();
+            if empty_section != Some(kind) {
+                put_n(&mut body, 1).unwrap();
+                let item = patterned(kind as u8, 24);
+                put_b(&mut body, &item).unwrap();
+            } else {
+                put_n(&mut body, 0).unwrap();
+            }
+            put_b(&mut capsule, &body).unwrap();
+        }
+        (capsule, manifest, manifest_hash)
+    }
+
+    fn replace_bytes(envelope: &mut ProofEnvelope, kind: RecordKind, id: u64, value: Vec<u8>) {
+        let record = envelope
+            .records
+            .iter_mut()
+            .find(|record| record.kind == kind)
+            .unwrap();
+        let field = record
+            .fields
+            .iter_mut()
+            .find(|field| field.id == id)
+            .unwrap();
+        field.value = PccValue::Bytes(value);
+    }
+
+    fn replace_list(envelope: &mut ProofEnvelope, kind: RecordKind, id: u64, value: Vec<Vec<u8>>) {
+        let record = envelope
+            .records
+            .iter_mut()
+            .find(|record| record.kind == kind)
+            .unwrap();
+        let field = record
+            .fields
+            .iter_mut()
+            .find(|field| field.id == id)
+            .unwrap();
+        field.value = PccValue::BytesList(value);
+    }
+
+    fn record_bytes(envelope: &ProofEnvelope, kind: RecordKind, id: u64) -> Vec<u8> {
+        record_field(envelope, kind)
+            .unwrap()
+            .bytes(id)
+            .unwrap()
+            .to_vec()
+    }
+
+    fn refresh_record_digest(
+        envelope: &mut ProofEnvelope,
+        kind: RecordKind,
+        digest_field: u64,
+        domain: DigestDomain,
+    ) {
+        let _ = domain;
+        let digest = compute_evidence_digest(envelope, kind).unwrap();
+        replace_bytes(envelope, kind, digest_field, digest.to_vec());
+    }
+
+    fn refresh_fixture_digests(envelope: &mut ProofEnvelope) {
+        refresh_record_digest(
+            envelope,
+            RecordKind::Proposal,
+            P_DIGEST,
+            DigestDomain::Proposal,
+        );
+        refresh_record_digest(
+            envelope,
+            RecordKind::Policy,
+            POLICY_DIGEST,
+            DigestDomain::Policy,
+        );
+
+        let repository = record_bytes(envelope, RecordKind::Header, H_REPOSITORY_ID);
+        let warrant_id = record_bytes(envelope, RecordKind::Warrant, W_ID);
+        let proposal_digest = record_bytes(envelope, RecordKind::Proposal, P_DIGEST);
+        let use_key = use_key(&repository, &warrant_id, &proposal_digest);
+        replace_bytes(envelope, RecordKind::Warrant, W_USE_KEY, use_key.to_vec());
+        let policy_digest = record_bytes(envelope, RecordKind::Policy, POLICY_DIGEST);
+        replace_bytes(
+            envelope,
+            RecordKind::Warrant,
+            W_POLICY_DIGEST,
+            policy_digest.clone(),
+        );
+        replace_bytes(
+            envelope,
+            RecordKind::Warrant,
+            W_PROPOSAL_DIGEST,
+            proposal_digest,
+        );
+
+        refresh_record_digest(
+            envelope,
+            RecordKind::Warrant,
+            W_DIGEST,
+            DigestDomain::Warrant,
+        );
+        refresh_record_digest(
+            envelope,
+            RecordKind::Authorization,
+            A_DIGEST,
+            DigestDomain::Authorization,
+        );
+        refresh_record_digest(
+            envelope,
+            RecordKind::Integration,
+            I_DIGEST,
+            DigestDomain::Integration,
+        );
+        refresh_record_digest(
+            envelope,
+            RecordKind::Durability,
+            D_DIGEST,
+            DigestDomain::Durability,
+        );
+        refresh_record_digest(
+            envelope,
+            RecordKind::Publication,
+            PUB_DIGEST,
+            DigestDomain::Publication,
+        );
+        let capsule_bytes = record_bytes(envelope, RecordKind::Capsule, C_BYTES);
+        let capsule_digest = sha384(&capsule_bytes);
+        replace_bytes(
+            envelope,
+            RecordKind::Capsule,
+            C_CAPSULE_DIGEST,
+            capsule_digest.to_vec(),
+        );
+
+        let provisional = encode(envelope).unwrap();
+        let envelope_digest = decode(&provisional).unwrap().transport_digest;
+        let digests = [
+            (6, envelope_digest.to_vec()),
+            (7, record_bytes(envelope, RecordKind::Proposal, P_DIGEST)),
+            (8, policy_digest),
+            (9, record_bytes(envelope, RecordKind::Warrant, W_DIGEST)),
+            (
+                10,
+                record_bytes(envelope, RecordKind::Authorization, A_DIGEST),
+            ),
+            (
+                11,
+                record_bytes(envelope, RecordKind::Integration, I_DIGEST),
+            ),
+            (12, record_bytes(envelope, RecordKind::Durability, D_DIGEST)),
+            (
+                13,
+                record_bytes(envelope, RecordKind::Publication, PUB_DIGEST),
+            ),
+            (
+                14,
+                record_bytes(envelope, RecordKind::Capsule, C_CAPSULE_DIGEST),
+            ),
+        ];
+        for (field, digest) in digests {
+            replace_bytes(envelope, RecordKind::Result, field, digest);
+        }
+    }
+
+    fn positive_envelope() -> ProofEnvelope {
+        let domain = patterned(0x11, 16);
+        let repository = patterned(0x12, 16);
+        let journal = patterned(0x13, 16);
+        let target_log = patterned(0x14, 16);
+        let previous_revision = id48(0x21);
+        let previous_view = id48(0x22);
+        let previous_tree = id48(0x23);
+        let git_head = patterned(0x24, 32);
+        let mapping = id48(0x25);
+        let change_id = id48(0x31);
+        let integrated_tree = id48(0x32);
+        let run_id = patterned(0x33, 16);
+        let delegation = id48(0x34);
+        let input_object = id48(0x35);
+        let paths = vec![b"docs/agent-note.md".to_vec(), b"src/main.rs".to_vec()];
+        let (capsule_bytes, manifest_bytes, manifest_hash) =
+            capsule_parts(&domain, &repository, &change_id, &integrated_tree, None);
+
+        let mut envelope = ProofEnvelope {
+            transport_digest: [0; 48],
+            records: vec![
+                ProofRecord {
+                    kind: RecordKind::Header,
+                    fields: vec![
+                        bytes(H_SCHEMA, CHANGE_PROOF_SCHEMA),
+                        bytes(2, id48(0x40)),
+                        bytes(H_REPOSITORY_ID, repository.clone()),
+                        uint(H_FORMAT, 1),
+                        bytes(H_HASH_ALGORITHM, b"sha384"),
+                        bytes(H_PROFILE, STRICT_PROFILE),
+                        uint(7, 150),
+                        bytes(8, b"m5-test-producer"),
+                    ],
+                },
+                ProofRecord {
+                    kind: RecordKind::Repository,
+                    fields: vec![
+                        bytes(1, domain.clone()),
+                        bytes(R_REPOSITORY_ID, repository.clone()),
+                        bytes(3, journal),
+                        bytes(4, target_log),
+                        bytes(R_PREVIOUS_REVISION, previous_revision.clone()),
+                        bytes(6, previous_view),
+                        bytes(R_PREVIOUS_TREE, previous_tree.clone()),
+                        uint(8, 184),
+                        boolean(R_GIT_PRESENT, true),
+                        bytes(10, b"sha256"),
+                        bytes(11, b"refs/heads/main"),
+                        bytes(12, git_head.clone()),
+                        bytes(R_GIT_MAPPING, mapping.clone()),
+                        bytes(R_GIT_ORDINAL_REVISION, previous_revision.clone()),
+                        bytes(15, b"lossless"),
+                    ],
+                },
+                ProofRecord {
+                    kind: RecordKind::Proposal,
+                    fields: vec![
+                        bytes(P_CHANGE_ID, change_id.clone()),
+                        list(2, vec![id48(0x41)]),
+                        list(P_PATHS, paths.clone()),
+                        list(P_INPUT_OBJECTS, vec![input_object.clone()]),
+                        list(P_OUTPUT_OBJECTS, vec![integrated_tree.clone()]),
+                        bytes(6, id48(0x42)),
+                        bytes(P_AGENT_RUN_ID, run_id.clone()),
+                        bytes(P_DELEGATION_ID, delegation.clone()),
+                        bytes(P_DIGEST, vec![0; 48]),
+                    ],
+                },
+                ProofRecord {
+                    kind: RecordKind::Policy,
+                    fields: vec![
+                        bytes(1, id48(0x43)),
+                        uint(POLICY_EPOCH, 7),
+                        uint(3, 2),
+                        bytes(POLICY_BYTES, b"policy:land-agent"),
+                        bytes(5, Vec::new()),
+                        list(6, vec![b"rule:allow".to_vec()]),
+                        bytes(POLICY_DIGEST, vec![0; 48]),
+                    ],
+                },
+                ProofRecord {
+                    kind: RecordKind::Warrant,
+                    fields: vec![
+                        boolean(W_PRESENT, true),
+                        bytes(W_SCHEMA, AGENT_CHANGE_WARRANT_SCHEMA),
+                        bytes(W_ID, id48(0x44)),
+                        bytes(4, patterned(0x45, 24)),
+                        bytes(W_REPOSITORY_ID, repository.clone()),
+                        bytes(6, b"refs/heads/main"),
+                        bytes(W_RUN_ID, run_id.clone()),
+                        bytes(W_DELEGATION_ID, delegation.clone()),
+                        bytes(9, id48(0x46)),
+                        bytes(10, id48(0x47)),
+                        bytes(W_ACTION, b"Land"),
+                        uint(12, 1),
+                        list(W_PATHS, paths.clone()),
+                        bytes(W_PREVIOUS_REVISION, previous_revision.clone()),
+                        bytes(W_PREVIOUS_TREE, previous_tree.clone()),
+                        bytes(W_PROPOSAL_DIGEST, vec![0; 48]),
+                        bytes(W_POLICY_DIGEST, vec![0; 48]),
+                        uint(W_POLICY_EPOCH, 7),
+                        uint(W_NOT_BEFORE, 100),
+                        uint(W_EXPIRY, 200),
+                        uint(21, 300),
+                        bytes(W_USE_KEY, vec![0; 48]),
+                        bytes(23, patterned(0x48, 96)),
+                        bytes(24, patterned(0x49, 96)),
+                        bytes(W_DIGEST, vec![0; 48]),
+                    ],
+                },
+                ProofRecord {
+                    kind: RecordKind::Authorization,
+                    fields: vec![
+                        bytes(1, patterned(0x4a, 96)),
+                        bytes(A_ACTION_TYPE, b"Land"),
+                        uint(3, 1),
+                        bytes(4, id48(0x46)),
+                        bytes(A_AGENT_RUN_ID, run_id),
+                        bytes(A_DELEGATION_ID, delegation.clone()),
+                        list(7, paths.clone()),
+                        list(8, vec![input_object.clone()]),
+                        list(9, vec![integrated_tree.clone()]),
+                        bytes(10, id48(0x4b)),
+                        bytes(11, b"ML-DSA-87"),
+                        bytes(12, patterned(0x4c, 96)),
+                        bytes(A_DELEGATION_BYTES, patterned(0x4d, 80)),
+                        bytes(A_DECISION, b"allow"),
+                        list(15, Vec::new()),
+                        bytes(A_DIGEST, vec![0; 48]),
+                    ],
+                },
+                ProofRecord {
+                    kind: RecordKind::Integration,
+                    fields: vec![
+                        bytes(1, b"deterministic-merge"),
+                        uint(2, 1),
+                        list(3, vec![id48(0x4e)]),
+                        bytes(I_BASE_TREE, previous_tree),
+                        bytes(5, id48(0x4f)),
+                        bytes(6, id48(0x50)),
+                        list(7, Vec::new()),
+                        bytes(I_INTEGRATED_TREE, integrated_tree.clone()),
+                        bytes(I_INTEGRATED_RESULT_ID, change_id.clone()),
+                        bytes(I_DIGEST, vec![0; 48]),
+                    ],
+                },
+                ProofRecord {
+                    kind: RecordKind::Durability,
+                    fields: vec![
+                        bytes(D_OPERATION_ID, id48(0x51)),
+                        uint(2, 184),
+                        list(3, vec![integrated_tree.clone()]),
+                        bytes(D_APPEND_OPERATION_ID, id48(0x51)),
+                        uint(5, 184),
+                        bytes(6, id48(0x52)),
+                        bytes(7, b"durable"),
+                        bytes(8, id48(0x53)),
+                        uint(9, 7),
+                        uint(10, 7),
+                        boolean(11, true),
+                        boolean(12, true),
+                        boolean(13, true),
+                        bytes(14, id48(0x54)),
+                        bytes(15, id48(0x54)),
+                        bytes(D_DIGEST, vec![0; 48]),
+                    ],
+                },
+                ProofRecord {
+                    kind: RecordKind::Publication,
+                    fields: vec![
+                        bytes(1, b"git-colocation"),
+                        bytes(2, b"refs/heads/main"),
+                        bytes(3, git_head),
+                        bytes(4, patterned(0x55, 32)),
+                        bytes(5, patterned(0x56, 32)),
+                        bytes(PUB_ORDINAL_HEAD, change_id),
+                        bytes(PUB_MAPPING_RECORD, mapping),
+                        bytes(8, patterned(0x57, 64)),
+                        boolean(9, true),
+                        bytes(10, b"published"),
+                        boolean(11, false),
+                        boolean(12, false),
+                        list(13, vec![patterned(0x58, 32)]),
+                        bytes(PUB_DIGEST, vec![0; 48]),
+                    ],
+                },
+                ProofRecord {
+                    kind: RecordKind::Capsule,
+                    fields: vec![
+                        uint(C_KIND, crate::capsule::KIND_PROVENANCE_RECEIPT),
+                        bytes(2, manifest_bytes),
+                        bytes(3, manifest_hash.to_vec()),
+                        bytes(C_BYTES, capsule_bytes),
+                        bytes(C_CAPSULE_DIGEST, vec![0; 48]),
+                        bytes(C_REQUESTED_PROFILE, STRICT_PROFILE),
+                    ],
+                },
+                ProofRecord {
+                    kind: RecordKind::Result,
+                    fields: vec![
+                        boolean(1, true),
+                        bytes(2, b"OK"),
+                        bytes(3, Vec::new()),
+                        list(4, Vec::new()),
+                        bytes(5, b"orthogonal-status-projection"),
+                        bytes(6, vec![0; 48]),
+                        bytes(7, vec![0; 48]),
+                        bytes(8, vec![0; 48]),
+                        bytes(9, vec![0; 48]),
+                        bytes(10, vec![0; 48]),
+                        bytes(11, vec![0; 48]),
+                        bytes(12, vec![0; 48]),
+                        bytes(13, vec![0; 48]),
+                        bytes(14, vec![0; 48]),
+                    ],
+                },
+            ],
+        };
+        refresh_fixture_digests(&mut envelope);
+        envelope
+    }
+
+    fn positive_bytes() -> Vec<u8> {
+        encode(&positive_envelope()).unwrap()
+    }
+
+    fn encode_unvalidated(records: &[ProofRecord]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(CHANGE_PROOF_TAG);
+        put_n(&mut out, records.len()).unwrap();
+        let mut digest = [0; 48];
+        for record in records {
+            let body = encode_record_body(record).unwrap();
+            put_b(&mut out, &body).unwrap();
+            if record.kind == RecordKind::Capsule {
+                digest = sha384(&out);
+            }
+        }
+        put_b(&mut out, &digest).unwrap();
+        out
+    }
+
+    fn mutated_bytes(kind: RecordKind, id: u64, value: Vec<u8>) -> Vec<u8> {
+        let mut envelope = positive_envelope();
+        replace_bytes(&mut envelope, kind, id, value);
+        encode(&envelope).unwrap()
+    }
+
+    fn refusal(bytes: &[u8]) -> PccRefusal {
+        match evaluate(bytes) {
+            ProofVerdict::Refused(error) => error,
+            other => panic!("expected refusal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn positive_fixture_shape_round_trips_byte_exactly_and_accepts() {
+        let bytes = positive_bytes();
+        let decoded = decode(&bytes).unwrap();
+        assert_eq!(encode(&decoded).unwrap(), bytes);
+        match evaluate(&bytes) {
+            ProofVerdict::Accepted(accepted) => {
+                assert_eq!(
+                    accepted.digests.change_proof_envelope,
+                    decoded.transport_digest
+                );
+                assert_ne!(accepted.digests.proposal, [0; 48]);
+                assert_ne!(accepted.digests.capsule, [0; 48]);
+            }
+            other => panic!("expected acceptance, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn wave0_one_field_mutants_map_to_stable_refusals() {
+        let cases = [
+            (
+                mutated_bytes(RecordKind::Repository, R_REPOSITORY_ID, patterned(0x71, 16)),
+                RefusalCode::PccRepositoryMismatch,
+                "repository.repositoryId",
+                None,
+            ),
+            (
+                mutated_bytes(RecordKind::Repository, R_PREVIOUS_REVISION, id48(0x72)),
+                RefusalCode::PccStalePrevious,
+                "repository.previous.revision",
+                None,
+            ),
+            (
+                mutated_bytes(RecordKind::Policy, POLICY_BYTES, b"policy:mutated".to_vec()),
+                RefusalCode::PccPolicyMismatch,
+                "policy.bytes",
+                None,
+            ),
+            (
+                {
+                    let mut envelope = positive_envelope();
+                    replace_list(
+                        &mut envelope,
+                        RecordKind::Warrant,
+                        W_PATHS,
+                        vec![b"docs/agent-note.md".to_vec(), b"src/other.rs".to_vec()],
+                    );
+                    encode(&envelope).unwrap()
+                },
+                RefusalCode::AcwScope,
+                "warrant.paths",
+                Some(b"src/main.rs".to_vec()),
+            ),
+            (
+                mutated_bytes(RecordKind::Authorization, A_ACTION_TYPE, b"Review".to_vec()),
+                RefusalCode::AcwActionMismatch,
+                "authorization.action.actionType",
+                None,
+            ),
+            (
+                mutated_bytes(RecordKind::Integration, I_INTEGRATED_TREE, id48(0x73)),
+                RefusalCode::PccIntegrationMismatch,
+                "integration.integratedTree",
+                None,
+            ),
+            (
+                mutated_bytes(RecordKind::Durability, D_APPEND_OPERATION_ID, id48(0x74)),
+                RefusalCode::PccDurabilityMismatch,
+                "durability.appendReceipt.operationId",
+                None,
+            ),
+            (
+                mutated_bytes(RecordKind::Publication, PUB_MAPPING_RECORD, id48(0x75)),
+                RefusalCode::PccPublicationMismatch,
+                "publication.mappingRecord",
+                None,
+            ),
+            (
+                {
+                    let mut capsule =
+                        record_bytes(&positive_envelope(), RecordKind::Capsule, C_BYTES);
+                    let last = capsule.len() - 1;
+                    capsule[last] ^= 1;
+                    mutated_bytes(RecordKind::Capsule, C_BYTES, capsule)
+                },
+                RefusalCode::PccCapsuleMismatch,
+                "capsule.bytes",
+                None,
+            ),
+        ];
+        for (bytes, code, field, path) in cases {
+            let error = refusal(&bytes);
+            assert_eq!(error.code, code, "{}", code.as_str());
+            assert_eq!(error.field, field);
+            assert_eq!(error.path, path);
+            assert_eq!(error.next_action(), code.next_action());
+        }
+    }
+
+    #[test]
+    fn unknown_fields_refuse_before_semantics() {
+        for (kind, expected) in [
+            (RecordKind::Header, RefusalCode::PccUnknownField),
+            (RecordKind::Proposal, RefusalCode::PccUnknownField),
+            (RecordKind::Warrant, RefusalCode::AcwUnknownField),
+        ] {
+            let mut envelope = positive_envelope();
+            let record = envelope
+                .records
+                .iter_mut()
+                .find(|record| record.kind == kind)
+                .unwrap();
+            record.fields.push(bytes(99, b"unexpected"));
+            let error = refusal(&encode_unvalidated(&envelope.records));
+            assert_eq!(error.code, expected);
+        }
+    }
+
+    #[test]
+    fn noncanonical_field_and_path_order_refuse_before_semantics() {
+        for (kind, expected) in [
+            (RecordKind::Header, RefusalCode::PccNoncanonical),
+            (RecordKind::Warrant, RefusalCode::AcwNoncanonical),
+        ] {
+            let mut envelope = positive_envelope();
+            let record = envelope
+                .records
+                .iter_mut()
+                .find(|record| record.kind == kind)
+                .unwrap();
+            record.fields.swap(0, 1);
+            let error = refusal(&encode_unvalidated(&envelope.records));
+            assert_eq!(error.code, expected);
+        }
+
+        let mut envelope = positive_envelope();
+        replace_list(
+            &mut envelope,
+            RecordKind::Proposal,
+            P_PATHS,
+            vec![b"src/main.rs".to_vec(), b"docs/agent-note.md".to_vec()],
+        );
+        let error = refusal(&encode_unvalidated(&envelope.records));
+        assert_eq!(error.code, RefusalCode::PccNoncanonical);
+    }
+
+    #[test]
+    fn malformed_envelope_shapes_have_stable_structural_codes() {
+        let positive = positive_bytes();
+
+        let mut wrong_schema = positive.clone();
+        wrong_schema[0] = b'{';
+        assert_eq!(
+            refusal(&wrong_schema).code,
+            RefusalCode::PccSchemaUnsupported
+        );
+
+        let mut truncated = positive.clone();
+        truncated.pop();
+        assert_eq!(refusal(&truncated).code, RefusalCode::PccTruncated);
+
+        let mut trailing = positive.clone();
+        trailing.push(0);
+        assert_eq!(refusal(&trailing).code, RefusalCode::PccTrailingBytes);
+
+        let mut bad_digest = positive;
+        let last = bad_digest.len() - 1;
+        bad_digest[last] ^= 1;
+        let error = refusal(&bad_digest);
+        assert_eq!(error.code, RefusalCode::PccDigestMismatch);
+        assert_eq!(error.field, "header.transportDigest");
+    }
+
+    #[test]
+    fn resource_limits_are_enforced_before_allocation() {
+        let mut envelope = positive_envelope();
+        let exact_paths = (0..PCC_MAX_PATHS)
+            .map(|index| format!("p/{index:04x}").into_bytes())
+            .collect::<Vec<_>>();
+        replace_list(&mut envelope, RecordKind::Proposal, P_PATHS, exact_paths);
+        assert!(encode(&envelope).is_ok());
+        let paths = (0..=PCC_MAX_PATHS)
+            .map(|index| format!("p/{index:04x}").into_bytes())
+            .collect::<Vec<_>>();
+        replace_list(&mut envelope, RecordKind::Proposal, P_PATHS, paths);
+        assert_eq!(
+            encode(&envelope).unwrap_err().code,
+            RefusalCode::PccResourceLimit
+        );
+
+        let mut envelope = positive_envelope();
+        let exact_objects = (0..PCC_MAX_OBJECTS)
+            .map(|index| {
+                let mut object = vec![0; 48];
+                object[..8].copy_from_slice(&(index as u64).to_be_bytes());
+                object
+            })
+            .collect::<Vec<_>>();
+        replace_list(
+            &mut envelope,
+            RecordKind::Proposal,
+            P_INPUT_OBJECTS,
+            exact_objects,
+        );
+        assert!(encode(&envelope).is_ok());
+        let objects = (0..=PCC_MAX_OBJECTS)
+            .map(|index| {
+                let mut object = vec![0; 48];
+                object[..8].copy_from_slice(&(index as u64).to_be_bytes());
+                object
+            })
+            .collect::<Vec<_>>();
+        replace_list(
+            &mut envelope,
+            RecordKind::Proposal,
+            P_INPUT_OBJECTS,
+            objects,
+        );
+        assert_eq!(
+            encode(&envelope).unwrap_err().code,
+            RefusalCode::PccResourceLimit
+        );
+    }
+
+    #[test]
+    fn missing_capsule_evidence_is_incomplete_never_accepted() {
+        let positive = positive_envelope();
+        let domain = record_bytes(&positive, RecordKind::Repository, 1);
+        let repository = record_bytes(&positive, RecordKind::Repository, R_REPOSITORY_ID);
+        let change = record_bytes(&positive, RecordKind::Proposal, P_CHANGE_ID);
+        let tree = record_bytes(&positive, RecordKind::Integration, I_INTEGRATED_TREE);
+        let (capsule, _, _) = capsule_parts(&domain, &repository, &change, &tree, Some(8));
+        let mut envelope = positive_envelope();
+        replace_bytes(&mut envelope, RecordKind::Capsule, C_BYTES, capsule.clone());
+        replace_bytes(
+            &mut envelope,
+            RecordKind::Capsule,
+            C_CAPSULE_DIGEST,
+            sha384(&capsule).to_vec(),
+        );
+        let encoded = encode(&envelope).unwrap();
+        match evaluate(&encoded) {
+            ProofVerdict::Incomplete(incomplete) => {
+                assert!(incomplete
+                    .missing
+                    .contains(&MissingDependency::CapsuleSection(8)));
+            }
+            other => panic!("expected incomplete proof, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn result_record_cannot_upgrade_a_refusal() {
+        let bytes = mutated_bytes(RecordKind::Integration, I_INTEGRATED_TREE, id48(0x76));
+        let error = refusal(&bytes);
+        assert_eq!(error.code, RefusalCode::PccIntegrationMismatch);
+        let decoded = decode(&bytes).unwrap();
+        assert_eq!(
+            record_field(&decoded, RecordKind::Result).unwrap().bool(1),
+            Some(true)
+        );
+        assert_eq!(
+            record_field(&decoded, RecordKind::Result).unwrap().bytes(2),
+            Some(b"OK".as_slice())
+        );
+    }
+
+    #[test]
+    fn warrant_time_window_uses_caller_supplied_time() {
+        let bytes = positive_bytes();
+        assert!(matches!(
+            evaluate_at(&bytes, Some(100)),
+            ProofVerdict::Accepted(_)
+        ));
+        assert!(matches!(
+            evaluate_at(&bytes, Some(200)),
+            ProofVerdict::Accepted(_)
+        ));
+        assert_eq!(
+            match evaluate_at(&bytes, Some(99)) {
+                ProofVerdict::Refused(error) => error.code,
+                other => panic!("expected refusal, got {other:?}"),
+            },
+            RefusalCode::AcwNotYetValid
+        );
+        assert_eq!(
+            match evaluate_at(&bytes, Some(201)) {
+                ProofVerdict::Refused(error) => error.code,
+                other => panic!("expected refusal, got {other:?}"),
+            },
+            RefusalCode::AcwExpired
+        );
+    }
+
+    #[test]
+    fn unavailable_objects_are_typed_missing_dependencies() {
+        let envelope = positive_envelope();
+        let input = record_field(&envelope, RecordKind::Proposal)
+            .unwrap()
+            .bytes_list(P_INPUT_OBJECTS)
+            .unwrap()
+            .to_vec();
+        let output = record_field(&envelope, RecordKind::Proposal)
+            .unwrap()
+            .bytes_list(P_OUTPUT_OBJECTS)
+            .unwrap()
+            .to_vec();
+        assert!(!input.is_empty() && !output.is_empty());
+        assert!(input.iter().all(|object| object.len() == 48));
+        let missing = missing_dependencies(&envelope, &BTreeSet::new());
+        assert!(missing.iter().any(|dependency| matches!(
+            dependency,
+            MissingDependency::Object {
+                field: "proposal.inputObjectIds",
+                ..
+            }
+        )));
+        assert!(missing.iter().any(|dependency| matches!(
+            dependency,
+            MissingDependency::Object {
+                field: "proposal.outputObjectIds",
+                ..
+            }
+        )));
+
+        let available = input
+            .iter()
+            .chain(&output)
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        assert!(missing_dependencies(&envelope, &available).is_empty());
+    }
+
+    #[test]
+    fn refusal_inventory_has_stable_spellings_and_actions() {
+        assert_eq!(RefusalCode::ALL.len(), 60);
+        let mut seen = BTreeSet::new();
+        for code in RefusalCode::ALL {
+            assert!(seen.insert(code.as_str()), "duplicate {}", code.as_str());
+            assert!(code.as_str().starts_with("ERR_PCC_") || code.as_str().starts_with("ERR_ACW_"));
+            assert!(!code.next_action().is_empty());
+        }
+        assert_eq!(
+            RefusalCode::PccUnknownField.as_str(),
+            "ERR_PCC_UNKNOWN_FIELD"
+        );
+        assert_eq!(
+            RefusalCode::PccUnknownField.next_action(),
+            "remove-unknown-field"
+        );
+        assert_eq!(RefusalCode::AcwScope.as_str(), "ERR_ACW_SCOPE");
+        assert_eq!(
+            RefusalCode::AcwScope.next_action(),
+            "narrow-change-or-reissue"
+        );
+        assert_eq!(
+            RefusalCode::PccCapsuleMismatch.next_action(),
+            "rebind-capsule"
+        );
+    }
+
+    #[test]
+    fn digest_domains_have_fixture_names_and_distinct_preimages() {
+        assert_eq!(
+            DigestDomain::ChangeProofEnvelope.as_str(),
+            "changeProofEnvelopeDigest"
+        );
+        assert_eq!(DigestDomain::Proposal.as_str(), "proposalDigest");
+        assert_eq!(DigestDomain::Policy.as_str(), "policyDigest");
+        assert_eq!(DigestDomain::Warrant.as_str(), "warrantDigest");
+        assert_eq!(DigestDomain::Authorization.as_str(), "authorizationDigest");
+        assert_eq!(DigestDomain::Integration.as_str(), "integrationDigest");
+        assert_eq!(DigestDomain::Durability.as_str(), "durabilityDigest");
+        assert_eq!(DigestDomain::Publication.as_str(), "publicationDigest");
+        assert_eq!(DigestDomain::Capsule.as_str(), "capsuleDigest");
+        let preimage = b"same-evidence";
+        let digests = DigestDomain::EVIDENCE
+            .into_iter()
+            .filter(|domain| *domain != DigestDomain::Capsule)
+            .map(|domain| domain_digest(domain, preimage))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(digests.len(), DigestDomain::EVIDENCE.len() - 1);
+    }
+}
