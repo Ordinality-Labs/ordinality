@@ -55,6 +55,9 @@ use crate::verify::{
     OrderStatus, RedactionStatus, StrictWitnessStatus, TimeTier, VerifierStatus,
     WitnessQuorumStatus,
 };
+use crate::witness_intake_reconciliation::{
+    ProtectedWriteEvaluation, ProtectedWriteRefusal, ReconciliationClockStatus,
+};
 
 /// Canonical schema identifier, without the terminating NUL.
 pub const CHANGE_PROOF_SCHEMA: &[u8] = b"pqvcs/change-proof/v1";
@@ -162,6 +165,8 @@ pub enum RefusalCode {
     PccWitnessStale,
     /// Witness evidence contradicts the bound publication.
     PccWitnessMismatch,
+    /// Protected-write reconciliation found an insufficient quorum intersection.
+    PccWitnessIntersectionInsufficient,
     /// Warrant schema is unsupported.
     AcwSchemaUnsupported,
     /// A strict warrant field is unknown or unexpected.
@@ -214,7 +219,7 @@ pub enum RefusalCode {
 
 impl RefusalCode {
     /// Every stable Wave 1 refusal code.
-    pub const ALL: [Self; 60] = [
+    pub const ALL: [Self; 61] = [
         Self::PccSchemaUnsupported,
         Self::PccUnknownField,
         Self::PccNoncanonical,
@@ -251,6 +256,7 @@ impl RefusalCode {
         Self::PccWitnessQuorumInsufficient,
         Self::PccWitnessStale,
         Self::PccWitnessMismatch,
+        Self::PccWitnessIntersectionInsufficient,
         Self::AcwSchemaUnsupported,
         Self::AcwUnknownField,
         Self::AcwNoncanonical,
@@ -316,6 +322,7 @@ impl RefusalCode {
             Self::PccWitnessQuorumInsufficient => "ERR_PCC_WITNESS_QUORUM_INSUFFICIENT",
             Self::PccWitnessStale => "ERR_PCC_WITNESS_STALE",
             Self::PccWitnessMismatch => "ERR_PCC_WITNESS_MISMATCH",
+            Self::PccWitnessIntersectionInsufficient => "ERR_PCC_WITNESS_INTERSECTION_INSUFFICIENT",
             Self::AcwSchemaUnsupported => "ERR_ACW_SCHEMA_UNSUPPORTED",
             Self::AcwUnknownField => "ERR_ACW_UNKNOWN_FIELD",
             Self::AcwNoncanonical => "ERR_ACW_NONCANONICAL",
@@ -383,6 +390,7 @@ impl RefusalCode {
             Self::PccWitnessQuorumInsufficient => "obtain-witness-quorum",
             Self::PccWitnessStale => "refresh-witness-evidence",
             Self::PccWitnessMismatch => "rebind-witness-evidence",
+            Self::PccWitnessIntersectionInsufficient => "reconcile-witness-quorum-intersection",
             Self::AcwSchemaUnsupported => "use-supported-warrant",
             Self::AcwMalformed => "supply-complete-warrant",
             Self::AcwSignatureInvalid | Self::AcwUseKeyMismatch | Self::AcwExpired => {
@@ -1279,6 +1287,10 @@ pub struct PccPublicationFacts {
     pub strict_witness_required: bool,
     /// Portable witness evidence results.
     pub witness_results: Vec<Vec<u8>>,
+    /// Exact canonical witness-intake reconciliation state/evidence bytes.
+    pub witness_intake_reconciliation_evidence: Vec<u8>,
+    /// Typed protected-write reconciliation result from the M4 owner.
+    pub witness_intake_reconciliation: Option<ProtectedWriteEvaluation>,
 }
 
 /// Complete sans-I/O input to the M5 PCC decision composer.
@@ -2480,6 +2492,7 @@ const PUBLICATION_FIELDS: &[FieldSpec] = &[
         Width::Exact(48),
         "publication.publicationDigest",
     ),
+    bytes_spec(15, Width::Any, "publication.witnessIntakeReconciliation"),
 ];
 
 const C_KIND: u64 = 1;
@@ -4929,6 +4942,13 @@ fn check_publication_facts(
                 13,
                 "publication.witnessResults",
             )?
+        || facts.witness_intake_reconciliation_evidence.as_slice()
+            != bytes_field(
+                envelope,
+                RecordKind::Publication,
+                15,
+                "publication.witnessIntakeReconciliation",
+            )?
     {
         return Err(refusal(
             RefusalCode::PccWitnessMismatch,
@@ -4962,6 +4982,48 @@ fn check_warrant_durability_binding(
             "durability.operationId",
         ))
     }
+}
+
+fn check_witness_intake_reconciliation(
+    evidence: &[u8],
+    evaluation: Option<&ProtectedWriteEvaluation>,
+) -> Result<(), PccRefusal> {
+    if evidence.is_empty() {
+        return Err(refusal(
+            RefusalCode::PccWitnessRequired,
+            "publication.witnessIntakeReconciliation",
+        ));
+    }
+    let Some(evaluation) = evaluation else {
+        return Err(refusal(
+            RefusalCode::PccWitnessRequired,
+            "publication.witnessIntakeReconciliation",
+        ));
+    };
+    if evaluation.write_allowed() {
+        return Ok(());
+    }
+    if evaluation.pair_clock == ReconciliationClockStatus::Stale
+        || evaluation.check_clock == ReconciliationClockStatus::Stale
+    {
+        return Err(refusal(
+            RefusalCode::PccWitnessStale,
+            "publication.witnessIntakeReconciliation",
+        ));
+    }
+    if evaluation
+        .refusals
+        .contains(&ProtectedWriteRefusal::QuorumIntersectionUnknown)
+    {
+        return Err(refusal(
+            RefusalCode::PccWitnessIntersectionInsufficient,
+            "publication.witnessIntakeReconciliation",
+        ));
+    }
+    Err(refusal(
+        RefusalCode::PccWitnessMismatch,
+        "publication.witnessIntakeReconciliation",
+    ))
 }
 
 fn push_hard_or_missing(
@@ -5177,7 +5239,18 @@ pub fn evaluate_pcc(input: &PccEvaluationInput<'_>) -> PccEvaluation {
     )
     .ok()
         == Some(true);
-    if witness_required {
+    let witness_evidence_required = witness_required || strict_required;
+    if witness_evidence_required {
+        if list_field(
+            envelope,
+            RecordKind::Publication,
+            13,
+            "publication.witnessResults",
+        )
+        .is_ok_and(|results| results.is_empty())
+        {
+            missing.insert(MissingDependency::WitnessEvidence);
+        }
         match composed.status.witness_quorum {
             WitnessQuorumStatus::NotMet { .. } => hard.push((
                 8,
@@ -5191,6 +5264,25 @@ pub fn evaluate_pcc(input: &PccEvaluationInput<'_>) -> PccEvaluation {
                 missing.insert(MissingDependency::WitnessEvidence);
             }
             WitnessQuorumStatus::Met { .. } => {}
+        }
+    }
+    if witness_evidence_required {
+        let result = input.publication.as_ref().map_or_else(
+            || check_witness_intake_reconciliation(&[], None),
+            |facts| {
+                check_witness_intake_reconciliation(
+                    &facts.witness_intake_reconciliation_evidence,
+                    facts.witness_intake_reconciliation.as_ref(),
+                )
+            },
+        );
+        if let Err(error) = result {
+            push_hard_or_missing(
+                &mut hard,
+                &mut missing,
+                PccEvidenceCategory::Publication,
+                error,
+            );
         }
     }
     if strict_required {
@@ -5310,6 +5402,44 @@ pub(crate) mod tests {
             id,
             value: PccValue::BytesList(value),
         }
+    }
+
+    #[test]
+    fn required_witness_reconciliation_missing_and_stale_mutants_fail_closed() {
+        assert_eq!(
+            check_witness_intake_reconciliation(&[], None)
+                .unwrap_err()
+                .code,
+            RefusalCode::PccWitnessRequired
+        );
+
+        let stale = ProtectedWriteEvaluation {
+            decision: crate::witness_intake_reconciliation::ProtectedWriteDecision::Refused,
+            pair_clock: ReconciliationClockStatus::Stale,
+            obligation_clock: ReconciliationClockStatus::Affirmative,
+            check_clock: ReconciliationClockStatus::Affirmative,
+            witness_check_intersection_size: Some(2),
+            refusals: vec![ProtectedWriteRefusal::PairClockStale],
+        };
+        assert_eq!(
+            check_witness_intake_reconciliation(b"exact-state", Some(&stale))
+                .unwrap_err()
+                .code,
+            RefusalCode::PccWitnessStale
+        );
+
+        let insufficient = ProtectedWriteEvaluation {
+            pair_clock: ReconciliationClockStatus::Affirmative,
+            check_clock: ReconciliationClockStatus::Affirmative,
+            refusals: vec![ProtectedWriteRefusal::QuorumIntersectionUnknown],
+            ..stale
+        };
+        assert_eq!(
+            check_witness_intake_reconciliation(b"exact-state", Some(&insufficient))
+                .unwrap_err()
+                .code,
+            RefusalCode::PccWitnessIntersectionInsufficient
+        );
     }
 
     fn typed_id(digest: Vec<u8>) -> TypedId {
@@ -6265,6 +6395,7 @@ pub(crate) mod tests {
                         boolean(12, false),
                         list(13, vec![patterned(0x58, 32)]),
                         bytes(PUB_DIGEST, vec![0; 48]),
+                        bytes(15, Vec::new()),
                     ],
                 },
                 ProofRecord {
@@ -6566,6 +6697,12 @@ pub(crate) mod tests {
                 witness_required: false,
                 strict_witness_required: false,
                 witness_results,
+                witness_intake_reconciliation_evidence: record_bytes(
+                    envelope,
+                    RecordKind::Publication,
+                    15,
+                ),
+                witness_intake_reconciliation: None,
                 outcome: PccPublicationOutcome::Published,
             }),
         }
@@ -7351,7 +7488,7 @@ pub(crate) mod tests {
 
     #[test]
     fn refusal_inventory_has_stable_spellings_and_actions() {
-        assert_eq!(RefusalCode::ALL.len(), 60);
+        assert_eq!(RefusalCode::ALL.len(), 61);
         let mut seen = BTreeSet::new();
         for code in RefusalCode::ALL {
             assert!(seen.insert(code.as_str()), "duplicate {}", code.as_str());

@@ -60,6 +60,9 @@ enum Command {
     Who(WhoArgs),
     /// Check the whole repository offline.
     Verify(VerifyArgs),
+    /// Verify one portable proof bundle without repository or network access.
+    #[command(subcommand)]
+    Proof(ProofCommand),
     /// Identify this Ordinality binary.
     Version(VersionArgs),
     /// Run a command (a coding agent) under its own key.
@@ -67,6 +70,12 @@ enum Command {
     /// Set up or sync a colocated Git repository.
     #[command(subcommand)]
     Git(GitCommand),
+}
+
+#[derive(Debug, Subcommand)]
+enum ProofCommand {
+    /// Verify a canonical proof bundle.
+    Verify(pqvcs_cli::commands::proof_verify::ProofVerifyArgs),
 }
 
 fn run(command: &Command) -> Result<(), CliError> {
@@ -80,6 +89,7 @@ fn run(command: &Command) -> Result<(), CliError> {
         Command::Log(a) => log::log(a),
         Command::Who(a) => who::who(a),
         Command::Verify(a) => verify::verify(a),
+        Command::Proof(ProofCommand::Verify(a)) => pqvcs_cli::commands::proof_verify::verify(a),
         Command::Version(a) => version::version(a),
         Command::Agent(a) => agent::agent(a),
         Command::Git(command) => git::git(command),
@@ -90,6 +100,7 @@ fn json_command(command: &Command) -> Option<&'static str> {
     match command {
         Command::Version(args) if args.json => Some("version"),
         Command::Verify(args) if args.json => Some("verify"),
+        Command::Proof(ProofCommand::Verify(args)) if args.json => Some("proof verify"),
         Command::Git(GitCommand::Mapping(args)) if args.json => Some("git mapping"),
         _ => None,
     }
@@ -100,6 +111,16 @@ fn main() -> ExitCode {
     match run(&cli.command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
+            if let CliError::ProofVerify { output, exit_code } = &e {
+                print!("{output}");
+                return ExitCode::from(*exit_code);
+            }
+            if matches!(&cli.command, Command::Proof(ProofCommand::Verify(_)))
+                && matches!(e, CliError::Io { .. })
+            {
+                eprintln!("ord: {e}");
+                return ExitCode::from(74);
+            }
             if let Some(command) = json_command(&cli.command) {
                 eprintln!("{}", pqvcs_cli::json::error(command, &e).trim_end());
             } else {
