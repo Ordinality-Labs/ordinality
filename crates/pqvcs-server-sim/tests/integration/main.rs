@@ -79,5 +79,6 @@ mod atc21_evidence_operations_checkpoint;
 mod common;
 mod core_storage;
 mod df02_storage_performance;
+mod independent_acceptance;
 mod m4_experiment2_concurrent_ide;
 mod m5_handoff;

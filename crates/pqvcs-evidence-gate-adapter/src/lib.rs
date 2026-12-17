@@ -18,6 +18,7 @@ use pqvcs_server_qualification::evidence_gate::{
 use serde_json::Value;
 
 pub mod contract_vector;
+pub mod independent_acceptance;
 pub mod m5_handoff;
 pub mod public_release;
 pub mod verifier_admission;
@@ -41,6 +42,10 @@ pub enum AdapterError {
     ),
     /// The sans-I/O M5 handoff checker refused closure.
     M5Handoff(pqvcs_server_qualification::m5_handoff::M5HandoffError),
+    /// The sans-I/O independent acceptance checker refused closure.
+    IndependentAcceptance(
+        pqvcs_server_qualification::independent_acceptance::IndependentAcceptanceError,
+    ),
 }
 
 impl fmt::Display for AdapterError {
@@ -52,6 +57,7 @@ impl fmt::Display for AdapterError {
             Self::Checkpoint(error) => write!(f, "{error}"),
             Self::VerifierAdmissionCheckpoint(error) => write!(f, "{error}"),
             Self::M5Handoff(error) => write!(f, "{error}"),
+            Self::IndependentAcceptance(error) => write!(f, "{error}"),
         }
     }
 }

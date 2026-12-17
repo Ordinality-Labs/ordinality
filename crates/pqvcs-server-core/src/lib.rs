@@ -102,6 +102,7 @@ pub mod id;
 pub mod idempotent_status;
 pub mod identity_replay;
 pub mod identity_v2;
+pub use pqvcs_server_qualification::independent_acceptance;
 pub mod intake_fence;
 pub mod intent;
 pub mod intent_binding;
