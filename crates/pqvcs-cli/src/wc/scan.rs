@@ -15,7 +15,7 @@ use pqvcs_kernel::encoding::{Canonical, DomainTag, Encoder};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{check_entry_name, Change, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::store::{FsStoreBatch, ObjectStore};
+use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use crate::display::escape;
@@ -256,6 +256,20 @@ pub fn scan_revision(
     idx: &OpIndex,
     include: &[Vec<u8>],
 ) -> Result<RevisionScan, CliError> {
+    let batch = repo.store().batch();
+    let scan = scan_revision_with_store(repo, idx, include, &batch)?;
+    batch.finish()?;
+    Ok(scan)
+}
+
+/// [`scan_revision`] over a caller-supplied object store. Objects written while
+/// scanning remain the caller's responsibility; no batch is finished here.
+pub(crate) fn scan_revision_with_store(
+    repo: &Repo,
+    idx: &OpIndex,
+    include: &[Vec<u8>],
+    scan_store: &dyn ObjectStore,
+) -> Result<RevisionScan, CliError> {
     let started = SystemClock.now();
     let store = repo.store();
     let view_id = idx
@@ -289,9 +303,8 @@ pub fn scan_revision(
         include.to_vec()
     };
     let git_rules = git_wc_rules(repo)?;
-    let batch = store.batch();
     let mut scan = Scan {
-        batch: &batch,
+        batch: scan_store,
         alg: repo.config().hash,
         params: ChunkerParams::default(),
         max_new: repo.config().max_new_file_size,
@@ -317,7 +330,7 @@ pub fn scan_revision(
     // Step 4.
     scan.add_back(&opaque);
     // Step 5.
-    let root = build_tree(&batch, &scan.new)?;
+    let root = build_tree(scan_store, &scan.new)?;
     let Scan {
         new,
         new_state,
@@ -325,8 +338,8 @@ pub fn scan_revision(
         ..
     } = scan;
     let changed = if root != old_rev.tree {
-        let tree = Tree::decode(&batch.get(&root)?).map_err(KernelError::from)?;
-        validate(&batch, &tree)?;
+        let tree = Tree::decode(&scan_store.get(&root)?).map_err(KernelError::from)?;
+        validate(scan_store, &tree)?;
         let change = Change {
             id: old_rev.id,
             parents: old_rev.parents.clone(),
@@ -335,14 +348,13 @@ pub fn scan_revision(
             description: old_rev.description.clone(),
             time: SystemClock.now(),
         };
-        let rev = batch.put(&change.encode()?)?;
+        let rev = scan_store.put(&change.encode()?)?;
         let new_view = View::new(rev.clone(), view.branches().to_vec())?;
-        batch.put(&new_view.encode()?)?;
+        scan_store.put(&new_view.encode()?)?;
         Some((new_view, rev))
     } else {
         None
     };
-    batch.finish()?;
     // Step 6.
     if new.keys().any(|p| !old.contains_key(p)) {
         let paths: Vec<Vec<u8>> = new.keys().cloned().collect();
@@ -520,7 +532,7 @@ enum Read {
 
 /// One Snapshot's working state.
 struct Scan<'a> {
-    batch: &'a FsStoreBatch<'a>,
+    batch: &'a dyn ObjectStore,
     alg: HashAlgorithm,
     params: ChunkerParams,
     max_new: u64,

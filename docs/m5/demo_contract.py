@@ -610,8 +610,6 @@ class ProductionDriver:
                 "positive.warrant_path",
                 "warrant must be an .acw file published below .sor/proofs/warrants",
             )
-        value["proof_path"] = str(proof.resolve())
-        value["warrant_path"] = str(warrant.resolve())
 
     def output_path(self, raw: Any, field: str) -> Path:
         if not isinstance(raw, str) or not raw:

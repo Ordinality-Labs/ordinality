@@ -29,7 +29,7 @@ use pqvcs_kernel::record::{
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::{device_entry_name, KeyStore};
 
-use crate::common::{binary, Sor};
+use crate::common::{binary, git as git_test, Sor};
 
 #[cfg(unix)]
 fn set_mode(path: &Path, mode: u32) {
@@ -269,6 +269,171 @@ fn sleeping_child() {
     wait_for_file(&release);
 }
 
+/// Digest the names and contents of every regular file below `root`.
+fn tree_digest(root: &Path) -> String {
+    fn collect(root: &Path, directory: &Path, rows: &mut Vec<String>) {
+        if !directory.exists() {
+            return;
+        }
+        for entry in fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            let meta = fs::symlink_metadata(&path).unwrap();
+            if meta.is_dir() {
+                collect(root, &path, rows);
+            } else if meta.is_file() {
+                let bytes = fs::read(&path).unwrap();
+                let relative = path
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                rows.push(format!(
+                    "{relative}:{}",
+                    hex::encode(HashAlgorithm::Sha384.digest(&bytes))
+                ));
+            }
+        }
+    }
+    if !root.exists() {
+        return "absent".to_owned();
+    }
+    let mut rows = Vec::new();
+    collect(root, root, &mut rows);
+    rows.sort();
+    hex::encode(HashAlgorithm::Sha384.digest(rows.join("\n").as_bytes()))
+}
+
+fn git_probe(work: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(work)
+        .output()
+        .unwrap();
+    if out.status.success() {
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    } else {
+        format!("exit:{}", out.status.code().unwrap_or(-1))
+    }
+}
+
+/// The durable and Git publication state the out-of-scope attempt must leave untouched.
+fn mutation_oracle(work: &Path) -> String {
+    let op_types = operation_records(work)
+        .iter()
+        .map(|record| record.operation_type.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    [
+        format!("sor={}", tree_digest(&work.join(".sor"))),
+        format!("ops={op_types}"),
+        format!(
+            "head={}",
+            git_probe(work, &["rev-parse", "--verify", "HEAD"])
+        ),
+        format!(
+            "refs={}",
+            git_probe(work, &["for-each-ref", "--format=%(refname) %(objectname)"])
+        ),
+        format!(
+            "commits={}",
+            git_probe(work, &["rev-list", "--count", "--all"])
+        ),
+    ]
+    .join("\n")
+}
+
+fn json_string_field<'a>(json: &'a str, key: &str) -> Option<&'a str> {
+    let needle = format!("\"{key}\":\"");
+    let start = json.find(&needle)? + needle.len();
+    let rest = &json[start..];
+    let end = rest.find('"')?;
+    Some(&rest[..end])
+}
+
+/// Positive then negative proof creation inside one live agent run. The
+/// negative attempt reuses the positive warrant as the demo contract's scope
+/// oracle and must leave every durable and Git publication byte untouched.
+fn proof_scope_child(work: &Path) {
+    let demo = work.join("demo");
+    fs::create_dir_all(&demo).unwrap();
+    fs::write(demo.join("allowed.txt"), b"accepted proof scope change\n").unwrap();
+    let positive = Command::new(binary())
+        .args(["proof", "create", "--json"])
+        .current_dir(work)
+        .output()
+        .unwrap();
+    assert!(
+        positive.status.success(),
+        "positive proof create failed: {}{}",
+        String::from_utf8_lossy(&positive.stdout),
+        String::from_utf8_lossy(&positive.stderr)
+    );
+    let positive_json = String::from_utf8(positive.stdout).unwrap();
+    let warrant = json_string_field(&positive_json, "warrant_path")
+        .expect("positive proof output carries warrant_path")
+        .to_owned();
+    assert!(work.join(&warrant).is_file());
+    let proof = json_string_field(&positive_json, "proof_path")
+        .expect("positive proof output carries proof_path")
+        .to_owned();
+    let verified = Command::new(binary())
+        .args(["proof", "verify", &proof, "--json"])
+        .current_dir(work)
+        .output()
+        .unwrap();
+    assert!(
+        verified.status.success(),
+        "fresh-process proof verification failed: {}{}",
+        String::from_utf8_lossy(&verified.stdout),
+        String::from_utf8_lossy(&verified.stderr)
+    );
+
+    let before = mutation_oracle(work);
+    fs::write(demo.join("out-of-scope.txt"), b"first refused path\n").unwrap();
+    fs::write(demo.join("zz-scope.txt"), b"second refused path\n").unwrap();
+    let fault_dir = PathBuf::from(std::env::var("ORD_AGENT_CHILD_SCAN").unwrap());
+    let negative = Command::new(binary())
+        .args(["proof", "create", "--json", "--warrant", &warrant])
+        .current_dir(work)
+        // When the binary has fault injection, reaching even the first Git
+        // export fault point would prove the refusal happened too late.
+        .env("ORD_TEST_FAULT", "index-done")
+        .env("ORD_TEST_FAULT_DIR", &fault_dir)
+        .output()
+        .unwrap();
+    let _ = fs::remove_file(demo.join("out-of-scope.txt"));
+    let _ = fs::remove_file(demo.join("zz-scope.txt"));
+    assert!(
+        !negative.status.success(),
+        "out-of-scope proof create unexpectedly succeeded"
+    );
+    let refusal = String::from_utf8(negative.stdout).unwrap();
+    for needle in [
+        "\"schema\":\"pqvcs/proof-refusal/v1\"",
+        "\"accepted\":false",
+        "\"code\":\"ERR_ACW_SCOPE\"",
+        "\"field\":\"warrant.paths\"",
+        "\"path\":\"demo/out-of-scope.txt\"",
+        "\"rule\":\"canonical-path-coverage\"",
+        "\"expected_scope\":[\"demo/allowed.txt\"]",
+        "reissue the agent change warrant with demo/out-of-scope.txt",
+        "\"repository\":{\"status\":\"verified\"",
+        "\"proposal\":{\"status\":\"verified\"",
+        "\"policy\":{\"status\":\"verified\"",
+        "\"warrant\":{\"status\":\"refused\"",
+        "\"authorization\":{\"status\":\"not_checked\"",
+        "\"integration\":{\"status\":\"not_checked\"",
+        "\"durability\":{\"status\":\"not_checked\"",
+        "\"publication\":{\"status\":\"not_checked\"",
+    ] {
+        assert!(refusal.contains(needle), "missing {needle}: {refusal}");
+    }
+    assert!(!refusal.contains("\"proof_path\""), "{refusal}");
+    assert!(!refusal.contains("\"proof_digest\""), "{refusal}");
+    assert_eq!(mutation_oracle(work), before);
+    assert!(!fault_dir.join("index-done.reached").exists());
+}
+
 /// The agent command's child. It is ignored in the outer run; `ord agent`
 /// invokes it through this test binary with `--ignored`.
 #[test]
@@ -284,6 +449,10 @@ fn child_helper() {
         }
         "sleep" => sleeping_child(),
         "idle" => {}
+        "proof-scope" => {
+            let work = PathBuf::from(std::env::var("ORD_AGENT_CHILD_WORK").unwrap());
+            proof_scope_child(&work);
+        }
         other => panic!("unknown child mode {other}"),
     }
     if let Ok(code) = std::env::var("ORD_AGENT_CHILD_EXIT") {
@@ -449,6 +618,35 @@ fn a_live_run_is_left_alone_and_a_dead_run_is_closed_device_signed() {
         "a run closed Operation is Device-signed"
     );
     assert_eq!(closed.created.len(), 1, "the dead child's file is recorded");
+}
+
+#[test]
+fn agent_proof_create_out_of_scope_refuses_before_mutation() {
+    let sor = sor_with_private_key_dir("agent-proof-acw-scope");
+    git_test::init_git(&sor, "false");
+    let init = git_test::sor_command(&sor, &["init"]).output().unwrap();
+    assert!(
+        init.status.success(),
+        "ord init failed: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let mut command = agent_command(&sor, "proof-scope");
+    git_test::isolate_git(&mut command, &sor);
+    let out = command.output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout: {}
+stderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let types: Vec<u64> = indexed_ops(&sor.work())
+        .iter()
+        .map(|op| op.op_type)
+        .collect();
+    assert_eq!(types.last(), Some(&op_type::RUN_END));
+    assert!(types.contains(&op_type::SAVE));
 }
 
 #[test]
