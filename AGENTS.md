@@ -8,7 +8,7 @@ Read .entire/agent-guide.md for this repository's workflow, source inspection, a
 Run the repository's local validation suite before finishing edits or opening a pull request. These scripts match the Linux and Windows CI jobs in `.github/workflows/check.yml`:
 
 - Linux / POSIX: `scripts/check.sh`
-- Windows (PowerShell 7): `pwsh scripts/check.ps1` (add `-Quick` for a shorter local loop; Windows CI splits checks across `-CiBuild -ArchiveFile <path>`, `-CiStatic`, `-CiLane <FaultTests|NoDefaultTests|E5>`, and `-CiShard <1-4> -ArchiveFile <path>`)
+- Windows (PowerShell 7): `pwsh scripts/check.ps1` (add `-Quick` for a shorter local loop; Windows CI splits checks across `-CiBuild -ArchiveFile <path>`, `-CiStatic`, `-CiLane <FaultTests|NoDefaultTests|E5>`, and `-CiShard <1-N> -CiShardCount <N> -ArchiveFile <path>`)
 
 ### Prerequisites
 
