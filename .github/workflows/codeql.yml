@@ -29,6 +29,39 @@ jobs:
         language: [actions, rust]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+      - name: Check PR inputs for ${{ matrix.language }}
+        id: scope
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          LANGUAGE_ID: ${{ matrix.language }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # Only a verified merge result and a clean diff can opt out of analysis.
+          if [[ "$(git show -s --format=%P HEAD)" != "$BASE_SHA $HEAD_SHA" ]]; then
+            echo "Unexpected PR parents; running full analysis."
+            exit 0
+          fi
+          case "$LANGUAGE_ID" in
+            actions)
+              # The published composite action lives outside .github/actions.
+              paths=(.github/workflows/ .github/actions/ actions/ ':(glob)**/action.yml' ':(glob)**/action.yaml')
+              ;;
+            rust)
+              paths=('*.rs' ':(glob)**/Cargo.toml' ':(glob)**/Cargo.lock'
+                     ':(glob)**/.cargo/**' ':(glob)**/rust-toolchain' ':(glob)**/rust-toolchain.toml'
+                     ':(glob)**/rust-project.json' scripts/ci-runner/Containerfile)
+              ;;
+            *) exit 1 ;;
+          esac
+          # Compare complete trees, including deletions and both sides of renames.
+          if git diff --quiet --no-renames "$BASE_SHA" HEAD -- "${paths[@]}"; then
+            echo "No $LANGUAGE_ID inputs changed."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           languages: ${{ matrix.language }}
