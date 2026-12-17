@@ -84,6 +84,8 @@ struct MemorySpool {
     corrupt_after_sync: bool,
     discarded: bool,
     max_read_chunk: Option<usize>,
+    target_path: Option<crate::storage::StoragePath>,
+    temporary_path: Option<crate::storage::StoragePath>,
 }
 
 impl MemorySpool {
@@ -177,6 +179,16 @@ impl OfflineBundleExportSpool for MemorySpool {
     }
 }
 
+impl LocalProofArtifactSpool for MemorySpool {
+    fn target_path(&self) -> &crate::storage::StoragePath {
+        self.target_path.as_ref().expect("local target path")
+    }
+
+    fn temporary_path(&self) -> &crate::storage::StoragePath {
+        self.temporary_path.as_ref().expect("local temporary path")
+    }
+}
+
 #[test]
 fn export_positive_publishes_only_after_sync_and_independent_reread() {
     let manifest = manifest(1);
@@ -247,6 +259,95 @@ fn change_proof_wrapper_binds_capsule_and_receipts_through_publish() {
     assert_eq!(index.envelope_digest, receipt.envelope_digest);
     assert_eq!(index.capsule.bundle_digest, receipt.capsule_digest);
     assert_eq!(index.capsule.manifest_hash, receipt.manifest_hash);
+}
+
+#[test]
+fn local_proof_artifact_identity_and_paths_are_deterministic() {
+    let envelope = crate::change_proof::tests::positive_bytes();
+    let first = prepare_local_proof_artifact(&envelope, 7).expect("valid local artifact");
+    let second = prepare_local_proof_artifact(&envelope, 7).expect("same artifact");
+    assert_eq!(first, second);
+    assert_eq!(first.proof_id, first.proof_digest);
+    assert_eq!(first.proof_id, sha384(&envelope));
+    assert!(first.target_path().as_bytes().starts_with(b".sor/proofs/"));
+    assert!(first.target_path().as_bytes().ends_with(b".ocp"));
+    assert!(first
+        .temporary_path()
+        .as_bytes()
+        .starts_with(b".sor/proofs/."));
+    assert!(first.temporary_path().as_bytes().ends_with(b".7.tmp"));
+    assert_ne!(first.target_path(), first.temporary_path());
+}
+
+#[test]
+fn local_proof_artifact_refuses_before_any_path_or_spool_side_effect() {
+    let error =
+        prepare_local_proof_artifact(b"not-a-proof", 0).expect_err("malformed proof must refuse");
+    assert!(matches!(error, OfflineBundleError::InvalidInput(_)));
+}
+
+#[test]
+fn local_proof_artifact_emission_binds_path_digests_and_durable_receipt() {
+    let envelope = crate::change_proof::tests::positive_bytes();
+    let durable = crate::change_proof::tests::positive_durable_acceptance();
+    let expected = prepare_local_proof_artifact(&envelope, 19).expect("artifact paths");
+    let mut spool = MemorySpool {
+        target_path: Some(expected.target_path().clone()),
+        temporary_path: Some(expected.temporary_path().clone()),
+        ..MemorySpool::default()
+    };
+    let emitted = emit_local_proof_artifact(&mut spool, &envelope, 19, &durable)
+        .expect("accepted proof publishes");
+    assert_eq!(emitted.artifact, expected);
+    assert_eq!(
+        emitted.export.envelope_digest,
+        emitted.artifact.proof_digest
+    );
+    assert_eq!(
+        emitted.export.capsule_digest,
+        emitted.artifact.capsule_digest
+    );
+    assert!(!spool.discarded);
+    assert!(spool.published.is_some());
+}
+
+#[test]
+fn local_proof_artifact_emission_cleans_staged_bytes_on_refusal() {
+    let envelope = crate::change_proof::tests::positive_bytes();
+    let durable = crate::change_proof::tests::positive_durable_acceptance();
+    let expected = prepare_local_proof_artifact(&envelope, 3).expect("artifact paths");
+    let mut spool = MemorySpool {
+        target_path: Some(expected.target_path().clone()),
+        temporary_path: Some(expected.temporary_path().clone()),
+        ..MemorySpool::default()
+    };
+    let error = emit_local_proof_artifact(&mut spool, b"bad proof", 3, &durable)
+        .expect_err("malformed proof is refused");
+    assert!(matches!(error, OfflineBundleError::InvalidInput(_)));
+    assert!(spool.discarded);
+    assert!(spool.staged.is_empty());
+    assert!(spool.published.is_none());
+}
+
+#[test]
+fn local_proof_artifact_emission_rejects_mismatched_spool_paths_and_cleans() {
+    let envelope = crate::change_proof::tests::positive_bytes();
+    let durable = crate::change_proof::tests::positive_durable_acceptance();
+    let wrong_target =
+        crate::storage::StoragePath::parse(b".sor/proofs/wrong.ocp").expect("valid wrong target");
+    let wrong_temporary = crate::storage::StoragePath::parse(b".sor/proofs/.wrong.tmp")
+        .expect("valid wrong temporary");
+    let mut spool = MemorySpool {
+        target_path: Some(wrong_target),
+        temporary_path: Some(wrong_temporary),
+        ..MemorySpool::default()
+    };
+    let error = emit_local_proof_artifact(&mut spool, &envelope, 3, &durable)
+        .expect_err("the caller's path cannot override default placement");
+    assert!(matches!(error, OfflineBundleError::InvalidInput(_)));
+    assert!(spool.discarded);
+    assert!(spool.staged.is_empty());
+    assert!(spool.published.is_none());
 }
 
 #[test]

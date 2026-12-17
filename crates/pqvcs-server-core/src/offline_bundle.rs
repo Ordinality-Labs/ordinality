@@ -192,6 +192,18 @@ pub trait OfflineBundleExportSpool: OfflineBundleChunkSink {
     fn discard_staged(&mut self) -> Result<(), StorageFailure>;
 }
 
+/// A local artifact spool that declares its target and unique temporary path.
+///
+/// Host adapters create the temporary object exclusively, keep it beside the
+/// target, and implement no-replace publication. The core checks both paths
+/// against the deterministic proof identity before writing any bundle bytes.
+pub trait LocalProofArtifactSpool: OfflineBundleExportSpool {
+    /// Repository-relative final artifact path.
+    fn target_path(&self) -> &StoragePath;
+    /// Repository-relative same-directory staging path.
+    fn temporary_path(&self) -> &StoragePath;
+}
+
 /// One input section supplied to the streaming encoder. Items are opaque
 /// canonical section payloads produced by the independent proof tasks.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -320,6 +332,15 @@ pub struct ChangeProofExportReceipt {
     pub publication: PublishReceipt,
 }
 
+/// Receipt for emitting one local OCP artifact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalProofArtifactExportReceipt {
+    /// Deterministic identity, digest and paths used for publication.
+    pub artifact: LocalProofArtifact,
+    /// Durable export receipt, returned only after independent published reread.
+    pub export: ChangeProofExportReceipt,
+}
+
 /// Independently checked view of a canonical outer PCC envelope and its M4
 /// kind-2 capsule. Both are retained as caller-supplied local bytes; no store
 /// or network lookup is performed. Transport decoding establishes framing and
@@ -334,6 +355,49 @@ pub struct ChangeProofBundleIndex {
     pub envelope: crate::change_proof::ProofEnvelope,
     /// Independently scanned inner capsule and manifest facts.
     pub capsule: OfflineCapsuleIndex,
+}
+
+/// Default repository-relative directory for local proof artifacts.
+pub const LOCAL_PROOF_ARTIFACT_DIRECTORY: &[u8] = b".sor/proofs";
+/// File suffix for a self-contained local change-proof artifact.
+pub const LOCAL_PROOF_ARTIFACT_SUFFIX: &[u8] = b".ocp";
+
+/// Deterministic paths and digests for one validated local proof artifact.
+///
+/// The artifact ID is the SHA-384 digest of the exact canonical PCC envelope
+/// bytes. Callers use the target path for no-replace publication and the
+/// temporary path for a same-directory temporary object. The temporary name
+/// includes a caller-supplied attempt number so concurrent producers cannot
+/// accidentally share a staging object.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalProofArtifact {
+    /// SHA-384 digest of the exact canonical PCC envelope bytes.
+    pub proof_id: [u8; 48],
+    /// SHA-384 digest emitted to users as the artifact digest.
+    pub proof_digest: [u8; 48],
+    /// SHA-384 digest of the embedded kind-2 capsule bytes.
+    pub capsule_digest: [u8; 48],
+    /// Default no-replace publication target.
+    target_path: StoragePath,
+    /// Same-directory atomic staging target.
+    temporary_path: StoragePath,
+}
+
+impl LocalProofArtifact {
+    /// Returns the default .sor/proofs/<proof-id>.ocp publication path.
+    pub fn target_path(&self) -> &StoragePath {
+        &self.target_path
+    }
+
+    /// Returns the same-directory temporary path for atomic publication.
+    pub fn temporary_path(&self) -> &StoragePath {
+        &self.temporary_path
+    }
+
+    /// Lowercase hexadecimal SHA-384 digest for stable CLI output.
+    pub fn proof_digest_hex(&self) -> String {
+        artifact_hex(&self.proof_digest)
+    }
 }
 
 /// Offline bundle I/O failure.
@@ -1383,6 +1447,121 @@ fn proof_bundle_integrity(
         ));
     }
     Ok((sha384(bytes), capsule.manifest_hash))
+}
+
+fn artifact_hex(bytes: &[u8]) -> String {
+    fn digit(nibble: u8) -> char {
+        let byte = if nibble < 10 {
+            b'0'.saturating_add(nibble)
+        } else {
+            b'a'.saturating_add(nibble.saturating_sub(10))
+        };
+        char::from(byte)
+    }
+    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
+    for byte in bytes {
+        out.push(digit(byte >> 4));
+        out.push(digit(byte & 0x0f));
+    }
+    out
+}
+
+/// Validates a complete PCC envelope and derives its deterministic local
+/// artifact identity and default publication paths.
+///
+/// This function performs all validation before a caller creates a spool or
+/// writes a byte. It therefore gives refusal paths a simple cleanup rule:
+/// there is no staged artifact to clean up when this function fails.
+pub fn prepare_local_proof_artifact(
+    envelope_bytes: &[u8],
+    attempt: u64,
+) -> Result<LocalProofArtifact, OfflineBundleError> {
+    let envelope = crate::change_proof::decode(envelope_bytes)
+        .map_err(|_| OfflineBundleError::InvalidInput("invalid change-proof envelope"))?;
+    let (proof_digest, _) = proof_bundle_integrity(envelope_bytes, Profile::Strict)?;
+    let capsule_digest = envelope
+        .record(crate::change_proof::RecordKind::Capsule)
+        .and_then(|record| record.bytes(4).map(sha384))
+        .ok_or(OfflineBundleError::InvalidInput("missing capsule bytes"))?;
+    let hex = artifact_hex(&proof_digest);
+    let target_bytes = format!(
+        "{}/{}{}",
+        String::from_utf8_lossy(LOCAL_PROOF_ARTIFACT_DIRECTORY),
+        hex,
+        String::from_utf8_lossy(LOCAL_PROOF_ARTIFACT_SUFFIX)
+    );
+    let temporary_bytes = format!(
+        "{}/.{}.{}.tmp",
+        String::from_utf8_lossy(LOCAL_PROOF_ARTIFACT_DIRECTORY),
+        artifact_hex(&proof_digest),
+        attempt
+    );
+    let target_path = StoragePath::parse(target_bytes.as_bytes())
+        .map_err(|_| OfflineBundleError::InvalidInput("invalid proof artifact target"))?;
+    let temporary_path = StoragePath::parse(temporary_bytes.as_bytes())
+        .map_err(|_| OfflineBundleError::InvalidInput("invalid proof artifact temporary"))?;
+    Ok(LocalProofArtifact {
+        proof_id: proof_digest,
+        proof_digest,
+        capsule_digest,
+        target_path,
+        temporary_path,
+    })
+}
+
+/// Alias emphasizing that the returned digest is the user-visible artifact ID.
+pub fn local_proof_artifact_id(envelope_bytes: &[u8]) -> Result<[u8; 48], OfflineBundleError> {
+    Ok(prepare_local_proof_artifact(envelope_bytes, 0)?.proof_id)
+}
+
+/// Emits one accepted local proof to the default digest-addressed OCP path.
+///
+/// The declared final and temporary paths are checked before any writes. A
+/// refused proof or bundle error triggers staged-object cleanup; publication
+/// uses the existing no-replace, sync, and independent-reread lifecycle.
+pub fn emit_local_proof_artifact<S: LocalProofArtifactSpool + ?Sized>(
+    spool: &mut S,
+    envelope_bytes: &[u8],
+    attempt: u64,
+    durable_acceptance: &crate::durable_acceptance::CapturedDurableAcceptance,
+) -> Result<LocalProofArtifactExportReceipt, OfflineBundleError> {
+    let artifact = match prepare_local_proof_artifact(envelope_bytes, attempt) {
+        Ok(artifact) => artifact,
+        Err(error) => {
+            let _ = spool.discard_staged();
+            return Err(error);
+        }
+    };
+    if spool.target_path() != artifact.target_path()
+        || spool.temporary_path() != artifact.temporary_path()
+    {
+        let _ = spool.discard_staged();
+        return Err(OfflineBundleError::InvalidInput(
+            "proof artifact spool path mismatch",
+        ));
+    }
+    let export = match export_change_proof_bundle(
+        spool,
+        envelope_bytes,
+        Profile::Strict,
+        durable_acceptance,
+    ) {
+        Ok(export) => export,
+        Err(error) => {
+            let _ = spool.discard_staged();
+            return Err(error);
+        }
+    };
+    if export.envelope_digest != artifact.proof_digest
+        || export.capsule_digest != artifact.capsule_digest
+    {
+        let _ = spool.discard_staged();
+        return Err(OfflineBundleError::PublicationIndeterminate {
+            stage: "artifact digest binding",
+            failure: StorageFailure::Corrupted,
+        });
+    }
+    Ok(LocalProofArtifactExportReceipt { artifact, export })
 }
 
 /// Reads and checks a complete M5 proof bundle from explicit caller-owned
