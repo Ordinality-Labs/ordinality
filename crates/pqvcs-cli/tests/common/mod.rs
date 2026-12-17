@@ -236,12 +236,25 @@ pub fn cases(default: u32) -> u32 {
 /// Partitions sequential `0..total` case indices into `shards` disjoint
 /// deterministic shards without dropping or duplicating any index.
 pub fn shard_indices(total: u32, shard: usize, shards: usize) -> Vec<u64> {
+    shard_indices_with_offset(total, shard, shards, 0)
+}
+
+/// Like [`shard_indices`], but rotates the remainder start index by `offset`
+/// (modulo `shards`) so modules with `total % shards != 0` can stagger which
+/// shards receive the extra case without dropping or duplicating any index.
+pub fn shard_indices_with_offset(
+    total: u32,
+    shard: usize,
+    shards: usize,
+    offset: usize,
+) -> Vec<u64> {
     assert!(shards > 0, "shard count must be positive");
     assert!(
         shard < shards,
         "shard index {shard} out of range for {shards} shards"
     );
-    let start = u64::try_from(shard).expect("shard index fits in u64");
+    let rotated = (shard + shards - (offset % shards)) % shards;
+    let start = u64::try_from(rotated).expect("shard index fits in u64");
     (start..u64::from(total)).step_by(shards).collect()
 }
 

@@ -342,17 +342,31 @@ try {
     $nextestProfileArgs = @()
     if ($env:CI) { $nextestProfileArgs = @("--profile", "ci") }
     $nextestHeavyPropertyFilter = 'package(=pqvcs-cli) & test(/^(backend_)?prop_.*::/)'
+    $nextestShardedPropertyFilter = 'package(=pqvcs-cli) & test(/^(backend_)?prop_.*::/) & test(/^(backend_)?prop_.*_shard_[0-7]$/)'
+    $nextestNonShardedPropertyFilter = "($nextestHeavyPropertyFilter) & not ($nextestShardedPropertyFilter)"
     $nextestRemainingFilter = "not ($nextestHeavyPropertyFilter)"
-    $nextestHeavyPartitionArgs = @()
+    $nextestShardedPropertyRunFilter = $nextestShardedPropertyFilter
+    $nextestShardedPartitionArgs = @()
+    $nextestNonShardedPartitionArgs = @()
     $nextestRemainingPartitionArgs = @()
     $nextestShardSuffix = ""
     if ($CiShard -ne 0) {
-        # Partition heavy pqvcs-cli property tests in a dedicated count pool so
-        # each 8-way property module (_shard_0 through _shard_7) lands 1 shard
-        # per runner and adding non-property integration tests never shifts
-        # modulo indices. Hash-partition all remaining workspace tests
-        # independently so every workspace test runs exactly once.
-        $nextestHeavyPartitionArgs = @("--partition", "count:${CiShard}/${CiShardCount}")
+        # Split heavy pqvcs-cli property tests into two disjoint sets:
+        # 1. 8-way sharded tests (_shard_0.._shard_7): assign deterministically
+        #    by suffix (_shard_<k-1> for runner k) when CiShardCount is 8 so
+        #    each runner gets exactly one shard per module without collisions;
+        #    fall back to hash partitioning when CiShardCount is not 8.
+        # 2. Non-sharded property tests: hash-partition independently so adding
+        #    helper tests inside prop_* modules never shifts shard assignments.
+        # 3. Remaining workspace tests: hash-partition independently so the
+        #    union covers 100% of workspace tests with zero overlap or omissions.
+        if ($CiShardCount -eq 8) {
+            $shardIndex = $CiShard - 1
+            $nextestShardedPropertyRunFilter = "($nextestShardedPropertyFilter) & test(/_shard_${shardIndex}`$/)"
+        } else {
+            $nextestShardedPartitionArgs = @("--partition", "hash:${CiShard}/${CiShardCount}")
+        }
+        $nextestNonShardedPartitionArgs = @("--partition", "hash:${CiShard}/${CiShardCount}")
         $nextestRemainingPartitionArgs = @("--partition", "hash:${CiShard}/${CiShardCount}")
         $nextestShardSuffix = " (shard $CiShard/$CiShardCount)"
     }
@@ -580,9 +594,14 @@ try {
             $extractDir = Join-Path $extractBase ("nextest-extract-" + [Guid]::NewGuid().ToString("N"))
             New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
             try {
+                $extractedTargetDir = Join-Path $extractDir "target"
+                $extractedNextestDir = Join-Path $extractedTargetDir "nextest"
+                $cargoMetadataPath = Join-Path $extractedNextestDir "cargo-metadata.json"
+                $binariesMetadataPath = Join-Path $extractedNextestDir "binaries-metadata.json"
                 try {
-                    $env:ORD_TEST_WORKERS = "1"
-                    Step-TestRun "cargo nextest run (archive, heavy properties)$nextestShardSuffix" { cargo nextest run --archive-file $ArchiveFile --extract-to $extractDir --workspace-remap $workspaceRoot --profile ci-windows-shard @nextestHeavyPartitionArgs -E $nextestHeavyPropertyFilter }
+                    $env:ORD_TEST_WORKERS = "2"
+                    Step-TestRun "cargo nextest run (archive, sharded properties)$nextestShardSuffix" { cargo nextest run --archive-file $ArchiveFile --extract-to $extractDir --workspace-remap $workspaceRoot --profile ci-windows-shard @nextestShardedPartitionArgs -E $nextestShardedPropertyRunFilter }
+                    Step-TestRun "cargo nextest run (archive, non-sharded properties)$nextestShardSuffix" { cargo nextest run --cargo-metadata $cargoMetadataPath --binaries-metadata $binariesMetadataPath --target-dir-remap $extractedTargetDir --workspace-remap $workspaceRoot --profile ci-windows-shard @nextestNonShardedPartitionArgs -E $nextestNonShardedPropertyFilter }
                 } finally {
                     if ($hadOrdTestWorkers) {
                         $env:ORD_TEST_WORKERS = $originalOrdTestWorkers
@@ -590,18 +609,15 @@ try {
                         Remove-Item Env:ORD_TEST_WORKERS -ErrorAction SilentlyContinue
                     }
                 }
-                $extractedTargetDir = Join-Path $extractDir "target"
-                $extractedNextestDir = Join-Path $extractedTargetDir "nextest"
-                $cargoMetadataPath = Join-Path $extractedNextestDir "cargo-metadata.json"
-                $binariesMetadataPath = Join-Path $extractedNextestDir "binaries-metadata.json"
                 Step-TestRun "cargo nextest run (archive, remaining workspace)$nextestShardSuffix" { cargo nextest run --cargo-metadata $cargoMetadataPath --binaries-metadata $binariesMetadataPath --target-dir-remap $extractedTargetDir --workspace-remap $workspaceRoot @nextestProfileArgs @nextestRemainingPartitionArgs -E $nextestRemainingFilter }
             } finally {
                 Remove-Item -LiteralPath $extractDir -Recurse -Force -ErrorAction SilentlyContinue
             }
         } else {
             try {
-                $env:ORD_TEST_WORKERS = "1"
-                Step-TestRun "cargo nextest run (heavy properties)$nextestShardSuffix" { cargo nextest run --locked --profile ci-windows-shard @cargoWrapperArgs @nextestHeavyPartitionArgs --workspace --exclude pqvcs-server-core @featureArgs -E $nextestHeavyPropertyFilter }
+                $env:ORD_TEST_WORKERS = "2"
+                Step-TestRun "cargo nextest run (sharded properties)$nextestShardSuffix" { cargo nextest run --locked --profile ci-windows-shard @cargoWrapperArgs @nextestShardedPartitionArgs --workspace --exclude pqvcs-server-core @featureArgs -E $nextestShardedPropertyRunFilter }
+                Step-TestRun "cargo nextest run (non-sharded properties)$nextestShardSuffix" { cargo nextest run --locked --profile ci-windows-shard @cargoWrapperArgs @nextestNonShardedPartitionArgs --workspace --exclude pqvcs-server-core @featureArgs -E $nextestNonShardedPropertyFilter }
             } finally {
                 if ($hadOrdTestWorkers) {
                     $env:ORD_TEST_WORKERS = $originalOrdTestWorkers

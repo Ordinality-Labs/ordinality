@@ -10,7 +10,9 @@ mod test_dir_tests {
 
     #[cfg(target_os = "linux")]
     use crate::common::disk_tmp_requested;
-    use crate::common::{disk_tmp_disabled, shard_indices, Sor, TestDir};
+    use crate::common::{
+        disk_tmp_disabled, shard_indices, shard_indices_with_offset, Sor, TestDir,
+    };
 
     #[test]
     fn disk_tmp_override_parses_truthy_and_falsy_values() {
@@ -99,5 +101,40 @@ mod test_dir_tests {
         assert!(shard_indices(1, 1, 4).is_empty());
         assert!(shard_indices(1, 2, 4).is_empty());
         assert!(shard_indices(1, 3, 4).is_empty());
+    }
+
+    #[test]
+    fn shard_indices_with_offset_rotates_remainder_without_drops_or_duplicates() {
+        for shards in [4usize, 8] {
+            for offset in [0usize, 1, 2, 4, 7, 11] {
+                for total in [0u32, 1, 3, 8, 10, 100] {
+                    let mut combined = Vec::new();
+                    for shard in 0..shards {
+                        combined.extend(shard_indices_with_offset(total, shard, shards, offset));
+                    }
+                    combined.sort_unstable();
+                    let expected: Vec<u64> = (0..u64::from(total)).collect();
+                    assert_eq!(
+                        combined, expected,
+                        "shards={shards}, offset={offset}, total={total}"
+                    );
+                }
+            }
+        }
+        // Offsets 0, 2, and 4 distribute the 13-case remainder of 100 across 8
+        // shards so every shard receives at most two 13-case suites.
+        for shard in 0..8 {
+            let export = shard_indices_with_offset(100, shard, 8, 0).len();
+            let index = shard_indices_with_offset(100, shard, 8, 2).len();
+            let import = shard_indices_with_offset(100, shard, 8, 4).len();
+            let heavy_count = [export, index, import]
+                .into_iter()
+                .filter(|&n| n == 13)
+                .count();
+            assert!(
+                (1..=2).contains(&heavy_count),
+                "shard {shard} got {heavy_count} 13-case suites ({export}, {index}, {import})"
+            );
+        }
     }
 }

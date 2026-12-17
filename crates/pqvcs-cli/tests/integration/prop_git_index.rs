@@ -521,9 +521,20 @@ const INDEX_SHARD_SEEDS: [u64; 8] = [
     0x86cf_4017_b5d2_e846,
 ];
 
+// Stagger the 13-case remainder onto shards 2..5 so no shard carries all three
+// 13-case heavy suites across prop_git_export (0..3), prop_git_import (4..7),
+// and prop_git_index (2..5).
+const INDEX_SHARD_OFFSET: usize = 2;
+
 fn index_follows_head_and_staged_work_is_rescued_shard(shard: usize) {
     let count = u32::try_from(
-        common::shard_indices(common::cases(100), shard, INDEX_SHARD_SEEDS.len()).len(),
+        common::shard_indices_with_offset(
+            common::cases(100),
+            shard,
+            INDEX_SHARD_SEEDS.len(),
+            INDEX_SHARD_OFFSET,
+        )
+        .len(),
     )
     .expect("shard case count fits in u32");
     if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
