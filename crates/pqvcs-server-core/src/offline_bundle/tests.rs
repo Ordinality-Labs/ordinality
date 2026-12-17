@@ -274,6 +274,209 @@ fn change_proof_wrapper_refuses_bad_inputs_before_writing() {
 }
 
 #[test]
+fn change_proof_reader_rejects_malformed_truncated_trailing_and_oversized_inputs() {
+    let good = crate::change_proof::tests::positive_bytes();
+    let budget = OfflineBundleBudget::default();
+
+    let mut malformed = good.clone();
+    malformed[0] ^= 1;
+    let mut source = SliceBundleBytes::new(&malformed);
+    assert!(matches!(
+        read_change_proof_bundle(&mut source, &budget),
+        Err(OfflineBundleError::Proof(refusal))
+            if refusal.code == crate::change_proof::RefusalCode::PccSchemaUnsupported
+    ));
+
+    let truncated = good.get(..good.len().saturating_sub(1)).expect("prefix");
+    let mut source = SliceBundleBytes::new(truncated);
+    assert!(matches!(
+        read_change_proof_bundle(&mut source, &budget),
+        Err(OfflineBundleError::Proof(refusal))
+            if refusal.code == crate::change_proof::RefusalCode::PccTruncated
+    ));
+
+    let mut trailing = good.clone();
+    trailing.push(0);
+    let mut source = SliceBundleBytes::new(&trailing);
+    assert!(matches!(
+        read_change_proof_bundle(&mut source, &budget),
+        Err(OfflineBundleError::Proof(refusal))
+            if refusal.code == crate::change_proof::RefusalCode::PccTrailingBytes
+    ));
+
+    let small_budget = OfflineBundleBudget {
+        max_bytes: good.len().saturating_sub(1),
+        ..budget
+    };
+    let mut source = SliceBundleBytes::new(&good);
+    assert!(matches!(
+        read_change_proof_bundle(&mut source, &small_budget),
+        Err(OfflineBundleError::ResourceLimit {
+            resource: "change-proof bytes",
+            ..
+        })
+    ));
+
+    let small_work_budget = OfflineBundleBudget {
+        max_items: 1,
+        ..budget
+    };
+    let mut source = SliceBundleBytes::new(&good);
+    assert!(matches!(
+        read_change_proof_bundle(&mut source, &small_work_budget),
+        Err(OfflineBundleError::Proof(refusal))
+            if refusal.code == crate::change_proof::RefusalCode::PccResourceLimit
+    ));
+}
+
+#[test]
+fn change_proof_reader_checks_the_local_source_length_boundary() {
+    #[derive(Debug)]
+    struct LyingLength<'a> {
+        bytes: &'a [u8],
+        reported_len: u64,
+    }
+
+    impl OfflineBundleBytes for LyingLength<'_> {
+        fn byte_len(&mut self) -> Result<u64, StorageFailure> {
+            Ok(self.reported_len)
+        }
+
+        fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<usize, StorageFailure> {
+            let mut source = SliceBundleBytes::new(self.bytes);
+            source.read_at(offset, buf)
+        }
+    }
+
+    let mut bytes = crate::change_proof::tests::positive_bytes();
+    let reported_len = u64::try_from(bytes.len()).expect("length");
+    bytes.push(0);
+    let mut source = LyingLength {
+        bytes: &bytes,
+        reported_len,
+    };
+    assert!(matches!(
+        read_change_proof_bundle(&mut source, &OfflineBundleBudget::default()),
+        Err(OfflineBundleError::Proof(refusal))
+            if refusal.code == crate::change_proof::RefusalCode::PccTrailingBytes
+    ));
+}
+
+fn proof_field_mut(
+    envelope: &mut crate::change_proof::ProofEnvelope,
+    kind: crate::change_proof::RecordKind,
+    id: u64,
+) -> &mut crate::change_proof::PccValue {
+    &mut envelope
+        .records
+        .iter_mut()
+        .find(|record| record.kind == kind)
+        .expect("record")
+        .fields
+        .iter_mut()
+        .find(|field| field.id == id)
+        .expect("field")
+        .value
+}
+
+// Recompute only the outer transport projection. Inner mutations must survive
+// the outer checksum so each test actually reaches the capsule reader.
+fn reader_fixture_bytes(mut envelope: crate::change_proof::ProofEnvelope) -> Vec<u8> {
+    use crate::change_proof::{decode, encode, PccValue, RecordKind};
+    let provisional = encode(&envelope).expect("encode");
+    let digest = decode(&provisional).expect("decode").transport_digest;
+    *proof_field_mut(&mut envelope, RecordKind::Result, 6) = PccValue::Bytes(digest.to_vec());
+    encode(&envelope).expect("encode")
+}
+
+#[test]
+fn change_proof_reader_checks_inner_capsule_mutation_corpus() {
+    use crate::change_proof::{decode, PccValue, RecordKind};
+    let envelope = decode(&crate::change_proof::tests::positive_bytes()).expect("fixture");
+    let capsule = envelope.record(RecordKind::Capsule).expect("capsule");
+    let good = capsule.bytes(4).expect("bytes");
+    let manifest_len = capsule.bytes(2).expect("manifest").len();
+    let first_section = TAG.len() + 8 + 4 + manifest_len + 4 + 48 + 4;
+    let mut cases = Vec::new();
+    let mut wrong_tag = good.to_vec();
+    wrong_tag[0] ^= 1;
+    cases.push((wrong_tag, WireErrorKind::UnknownRecord, "tag"));
+    let mut wrong_order = good.to_vec();
+    wrong_order[first_section..first_section + 8].copy_from_slice(&2u64.to_be_bytes());
+    cases.push((wrong_order, WireErrorKind::InvalidValue, "sectionType"));
+    let mut bad_manifest_hash = good.to_vec();
+    bad_manifest_hash[first_section - 5] ^= 1;
+    cases.push((
+        bad_manifest_hash,
+        WireErrorKind::ScopeMismatch,
+        "manifestHash",
+    ));
+    let mut truncated = good.to_vec();
+    truncated.pop();
+    cases.push((truncated, WireErrorKind::Malformed, "sectionBody"));
+    let mut trailing = good.to_vec();
+    trailing.push(0);
+    cases.push((trailing, WireErrorKind::TrailingBytes, "trailing"));
+    let mut oversized_body = good.to_vec();
+    oversized_body[first_section + 8..first_section + 12].copy_from_slice(&u32::MAX.to_be_bytes());
+    cases.push((oversized_body, WireErrorKind::Malformed, "sectionBody"));
+    let mut oversized_items = good.to_vec();
+    oversized_items[first_section + 12..first_section + 16]
+        .copy_from_slice(&u32::MAX.to_be_bytes());
+    // The item count is rejected before allocating its index.
+    cases.push((oversized_items, WireErrorKind::Malformed, "items"));
+
+    for (capsule_bytes, kind, field) in cases {
+        let mut mutant = envelope.clone();
+        *proof_field_mut(&mut mutant, RecordKind::Capsule, 4) = PccValue::Bytes(capsule_bytes);
+        let bytes = reader_fixture_bytes(mutant);
+        let mut source = SliceBundleBytes::new(&bytes);
+        let error = read_change_proof_bundle(&mut source, &OfflineBundleBudget::default())
+            .expect_err(field);
+        assert!(
+            matches!(error, OfflineBundleError::Wire(error)
+            if error.kind == kind && error.field == field),
+            "{field}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn change_proof_reader_binds_each_exact_digest_and_manifest_projection() {
+    use crate::change_proof::{decode, PccValue, RecordKind, RefusalCode};
+    let envelope = decode(&crate::change_proof::tests::positive_bytes()).expect("fixture");
+    for (kind, id, field) in [
+        (RecordKind::Capsule, 2, "capsule.manifestBytes"),
+        (RecordKind::Capsule, 3, "capsule.manifestHash"),
+        (RecordKind::Capsule, 5, "capsule.capsuleDigest"),
+        (RecordKind::Capsule, 6, "capsule.requestedProfile"),
+        (RecordKind::Result, 14, "result.digests.capsuleDigest"),
+    ] {
+        let mut mutant = envelope.clone();
+        let PccValue::Bytes(value) = proof_field_mut(&mut mutant, kind, id) else {
+            panic!("byte field");
+        };
+        value[0] ^= 1;
+        let bytes = reader_fixture_bytes(mutant);
+        let mut source = SliceBundleBytes::new(&bytes);
+        let error = read_change_proof_bundle(&mut source, &OfflineBundleBudget::default())
+            .expect_err(field);
+        assert!(matches!(error, OfflineBundleError::Proof(refusal)
+            if refusal.code == RefusalCode::PccCapsuleMismatch && refusal.field == field));
+    }
+    let mut bytes = crate::change_proof::tests::positive_bytes();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 1;
+    let mut source = SliceBundleBytes::new(&bytes);
+    assert!(matches!(
+        read_change_proof_bundle(&mut source, &OfflineBundleBudget::default()),
+        Err(OfflineBundleError::Proof(refusal))
+            if refusal.code == RefusalCode::PccDigestMismatch
+                && refusal.field == "header.transportDigest"
+    ));
+}
+
+#[test]
 fn streaming_read_reports_item_locations_without_retaining_payloads() {
     let manifest = manifest(1);
     let input = input_for(&manifest, false, Vec::new(), Profile::Default);
