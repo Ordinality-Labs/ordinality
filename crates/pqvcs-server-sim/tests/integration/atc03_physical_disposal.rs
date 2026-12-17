@@ -3,10 +3,8 @@
 //! Keys, hashes and signatures in this fixture are deterministic test artifacts
 //! generated in memory; they are not cryptographic evidence or secret material.
 
-mod common;
-
-use common::closure_backup::HASHER;
-use common::tombstones::{
+use crate::common::closure_backup::HASHER;
+use crate::common::tombstones::{
     authorization, digest, object, pins, redaction_payload, row, successor, successor_with_rows,
     tombstone_path, TOMBSTONE_GENERATION,
 };
