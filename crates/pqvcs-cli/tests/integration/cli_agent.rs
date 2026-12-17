@@ -281,7 +281,11 @@ fn tree_digest(root: &Path) -> String {
             if meta.is_dir() {
                 collect(root, &path, rows);
             } else if meta.is_file() {
-                let bytes = fs::read(&path).unwrap();
+                let bytes = if meta.len() == 0 {
+                    Vec::new()
+                } else {
+                    fs::read(&path).unwrap()
+                };
                 let relative = path
                     .strip_prefix(root)
                     .unwrap()
