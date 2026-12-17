@@ -739,29 +739,25 @@ fn run_case(seed: u64, template: &Sor) -> bool {
     import_undo_count > 0
 }
 
-fn undo_reaches_across_the_bridge_shard(shard: u64) {
-    let template = build_template();
-    let import_undo_cases = AtomicUsize::new(0);
-    let total = cases();
-    let shard_cases = total.div_ceil(4);
-    let start = shard * shard_cases;
-    let end = (start + shard_cases).min(total);
-    if start >= end {
+fn undo_reaches_across_the_bridge_shard(shard: usize) {
+    let cases = crate::common::shard_indices(cases(), shard, 8);
+    if cases.is_empty() {
         return;
     }
-    let worker_count = crate::common::workers().min((end - start) as usize) as u64;
+    let template = build_template();
+    let import_undo_cases = AtomicUsize::new(0);
+    let worker_count = crate::common::workers().min(cases.len());
     thread::scope(|scope| {
         let mut workers = Vec::new();
         for worker in 0..worker_count {
             let template = &template;
             let import_undo_cases = &import_undo_cases;
+            let cases = &cases;
             workers.push(scope.spawn(move || {
-                let mut seed = start + worker;
-                while seed < end {
+                for &seed in cases.iter().skip(worker).step_by(worker_count) {
                     if run_case(seed, template) {
                         import_undo_cases.fetch_add(1, Ordering::Relaxed);
                     }
-                    seed += worker_count;
                 }
             }));
         }
@@ -796,7 +792,27 @@ fn undo_reaches_across_the_bridge_shard_3() {
     undo_reaches_across_the_bridge_shard(3);
 }
 
+#[test]
+fn undo_reaches_across_the_bridge_shard_4() {
+    undo_reaches_across_the_bridge_shard(4);
+}
+
+#[test]
+fn undo_reaches_across_the_bridge_shard_5() {
+    undo_reaches_across_the_bridge_shard(5);
+}
+
+#[test]
+fn undo_reaches_across_the_bridge_shard_6() {
+    undo_reaches_across_the_bridge_shard(6);
+}
+
+#[test]
+fn undo_reaches_across_the_bridge_shard_7() {
+    undo_reaches_across_the_bridge_shard(7);
+}
+
 /// 100 cases, or fewer under `PROPTEST_CASES` (see `common::cases`).
-fn cases() -> u64 {
-    u64::from(crate::common::cases(100))
+fn cases() -> u32 {
+    crate::common::cases(100)
 }

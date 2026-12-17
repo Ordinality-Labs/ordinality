@@ -998,17 +998,28 @@ fn run_case(seed: u64, keys: &Sor) -> Result<(), TestCaseError> {
     Ok(())
 }
 
-const IMPORT_SHARD_SEEDS: [u64; 4] = [
+const IMPORT_SHARD_SEEDS: [u64; 8] = [
     0x1308_ac59_6e24_b7df,
     0x8de4_01b7_5c69_a2f3,
     0x52ab_9e70_d13c_4680,
     0xc671_285f_9a04_e3b5,
+    0x39f4_7c12_85b0_6da8,
+    0xa41d_56e8_2f73_90c1,
+    0x7e80_b34a_c915_d26f,
+    0xe52c_0983_47a6_1fb4,
 ];
 
 fn import_then_export_changes_nothing_in_git_shard(shard: usize) {
+    let count = u32::try_from(
+        common::shard_indices(common::cases(100), shard, IMPORT_SHARD_SEEDS.len()).len(),
+    )
+    .expect("shard case count fits in u32");
+    if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
+        return;
+    }
     let keys = Sor::key_holder("git-import-keys");
     common::run_property_shard(
-        common::cases(100).div_ceil(4),
+        count,
         IMPORT_SHARD_SEEDS[shard],
         || any::<u64>().no_shrink(),
         |&seed| run_case(seed, &keys),
@@ -1038,4 +1049,24 @@ fn import_then_export_changes_nothing_in_git_shard_2() {
 #[test]
 fn import_then_export_changes_nothing_in_git_shard_3() {
     import_then_export_changes_nothing_in_git_shard(3);
+}
+
+#[test]
+fn import_then_export_changes_nothing_in_git_shard_4() {
+    import_then_export_changes_nothing_in_git_shard(4);
+}
+
+#[test]
+fn import_then_export_changes_nothing_in_git_shard_5() {
+    import_then_export_changes_nothing_in_git_shard(5);
+}
+
+#[test]
+fn import_then_export_changes_nothing_in_git_shard_6() {
+    import_then_export_changes_nothing_in_git_shard(6);
+}
+
+#[test]
+fn import_then_export_changes_nothing_in_git_shard_7() {
+    import_then_export_changes_nothing_in_git_shard(7);
 }

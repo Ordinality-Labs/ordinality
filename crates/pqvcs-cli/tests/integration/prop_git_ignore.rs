@@ -553,16 +553,26 @@ fn is_under(path: &str, dir: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
-const IGNORE_SHARD_SEEDS: [u64; 4] = [
+const IGNORE_SHARD_SEEDS: [u64; 8] = [
     0x7c14_a892_e305_d6bf,
     0x2e9b_5137_8f4c_a06d,
     0xd406_f821_3a7e_95c3,
     0x9b53_1e80_c624_7fa1,
+    0x5a82_c319_47de_0b6f,
+    0xf147_6b0e_a925_38c4,
+    0x38d9_04a5_61f7_e2b0,
+    0xc06e_9731_d58b_4a12,
 ];
 
 fn ignore_rules_match_git_shard(shard: usize) {
+    let count = u32::try_from(
+        common::shard_indices(common::cases(CASES), shard, IGNORE_SHARD_SEEDS.len()).len(),
+    )
+    .expect("shard case count fits in u32");
+    if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
+        return;
+    }
     let keys = Sor::key_holder("git-ignore-keys");
-    let count = common::cases(CASES).div_ceil(4);
     let ignored = AtomicUsize::new(0);
     let recorded = AtomicUsize::new(0);
     common::run_property_shard(count, IGNORE_SHARD_SEEDS[shard], case, |case| {
@@ -605,4 +615,24 @@ fn ignore_rules_match_git_shard_2() {
 #[test]
 fn ignore_rules_match_git_shard_3() {
     ignore_rules_match_git_shard(3);
+}
+
+#[test]
+fn ignore_rules_match_git_shard_4() {
+    ignore_rules_match_git_shard(4);
+}
+
+#[test]
+fn ignore_rules_match_git_shard_5() {
+    ignore_rules_match_git_shard(5);
+}
+
+#[test]
+fn ignore_rules_match_git_shard_6() {
+    ignore_rules_match_git_shard(6);
+}
+
+#[test]
+fn ignore_rules_match_git_shard_7() {
+    ignore_rules_match_git_shard(7);
 }

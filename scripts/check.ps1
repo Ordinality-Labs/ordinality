@@ -548,15 +548,35 @@ try {
             }
         }
     } elseif ($CiShard -ne 0) {
+        $hadOrdTestWorkers = Test-Path Env:ORD_TEST_WORKERS
+        $originalOrdTestWorkers = $env:ORD_TEST_WORKERS
         if ($ArchiveFile -ne "") {
             if (-not (Test-Path -LiteralPath $ArchiveFile -PathType Leaf)) {
                 throw "Nextest archive not found: $ArchiveFile"
             }
             $workspaceRoot = (Get-Location).Path
-            Step-TestRun "cargo nextest run (archive, heavy properties)$nextestShardSuffix" { cargo nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @nextestHeavyPartitionArgs -E $nextestHeavyPropertyFilter }
+            try {
+                $env:ORD_TEST_WORKERS = "1"
+                Step-TestRun "cargo nextest run (archive, heavy properties)$nextestShardSuffix" { cargo nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot --profile ci-windows-shard @nextestHeavyPartitionArgs -E $nextestHeavyPropertyFilter }
+            } finally {
+                if ($hadOrdTestWorkers) {
+                    $env:ORD_TEST_WORKERS = $originalOrdTestWorkers
+                } else {
+                    Remove-Item Env:ORD_TEST_WORKERS -ErrorAction SilentlyContinue
+                }
+            }
             Step-TestRun "cargo nextest run (archive, remaining workspace)$nextestShardSuffix" { cargo nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @nextestRemainingPartitionArgs -E $nextestRemainingFilter }
         } else {
-            Step-TestRun "cargo nextest run (heavy properties)$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @nextestHeavyPartitionArgs --workspace --exclude pqvcs-server-core @featureArgs -E $nextestHeavyPropertyFilter }
+            try {
+                $env:ORD_TEST_WORKERS = "1"
+                Step-TestRun "cargo nextest run (heavy properties)$nextestShardSuffix" { cargo nextest run --locked --profile ci-windows-shard @cargoWrapperArgs @nextestHeavyPartitionArgs --workspace --exclude pqvcs-server-core @featureArgs -E $nextestHeavyPropertyFilter }
+            } finally {
+                if ($hadOrdTestWorkers) {
+                    $env:ORD_TEST_WORKERS = $originalOrdTestWorkers
+                } else {
+                    Remove-Item Env:ORD_TEST_WORKERS -ErrorAction SilentlyContinue
+                }
+            }
             Step-TestRun "cargo nextest run (remaining workspace)$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @nextestRemainingPartitionArgs --workspace --exclude pqvcs-server-core @featureArgs -E $nextestRemainingFilter }
         }
         if ($env:EVIDENCE_GATE_ARTIFACTS -and (Test-StepEnabled "EvidenceGate")) {

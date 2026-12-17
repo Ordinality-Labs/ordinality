@@ -724,7 +724,7 @@ fn run_case(case: u64) -> bool {
 
 fn undo_restores_the_state_before_the_undone_operation_shard(shard: usize) {
     let total = common::cases(100);
-    let cases = common::shard_indices(total, shard, 4);
+    let cases = common::shard_indices(total, shard, 8);
     let cases_with_redo = std::sync::atomic::AtomicUsize::new(0);
     common::run_parallel(
         &cases,
@@ -764,4 +764,24 @@ fn undo_restores_the_state_before_the_undone_operation_shard_2() {
 #[test]
 fn undo_restores_the_state_before_the_undone_operation_shard_3() {
     undo_restores_the_state_before_the_undone_operation_shard(3);
+}
+
+#[test]
+fn undo_restores_the_state_before_the_undone_operation_shard_4() {
+    undo_restores_the_state_before_the_undone_operation_shard(4);
+}
+
+#[test]
+fn undo_restores_the_state_before_the_undone_operation_shard_5() {
+    undo_restores_the_state_before_the_undone_operation_shard(5);
+}
+
+#[test]
+fn undo_restores_the_state_before_the_undone_operation_shard_6() {
+    undo_restores_the_state_before_the_undone_operation_shard(6);
+}
+
+#[test]
+fn undo_restores_the_state_before_the_undone_operation_shard_7() {
+    undo_restores_the_state_before_the_undone_operation_shard(7);
 }
