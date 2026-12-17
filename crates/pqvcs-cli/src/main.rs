@@ -24,6 +24,7 @@ use pqvcs_cli::commands::agent::{self, AgentArgs};
 use pqvcs_cli::commands::git::{self, GitCommand};
 use pqvcs_cli::commands::init::{self, InitArgs};
 use pqvcs_cli::commands::log::{self, LogArgs};
+use pqvcs_cli::commands::proof_show::{self, ProofCommand};
 use pqvcs_cli::commands::restore::{self, RestoreArgs};
 use pqvcs_cli::commands::save::{self, SaveArgs};
 use pqvcs_cli::commands::undo::{self, UndoArgs};
@@ -60,7 +61,7 @@ enum Command {
     Who(WhoArgs),
     /// Check the whole repository offline.
     Verify(VerifyArgs),
-    /// Verify one portable proof bundle without repository or network access.
+    /// Inspect or verify a proof bundle.
     #[command(subcommand)]
     Proof(ProofCommand),
     /// Identify this Ordinality binary.
@@ -70,12 +71,6 @@ enum Command {
     /// Set up or sync a colocated Git repository.
     #[command(subcommand)]
     Git(GitCommand),
-}
-
-#[derive(Debug, Subcommand)]
-enum ProofCommand {
-    /// Verify a canonical proof bundle.
-    Verify(pqvcs_cli::commands::proof_verify::ProofVerifyArgs),
 }
 
 fn run(command: &Command) -> Result<(), CliError> {
@@ -89,7 +84,7 @@ fn run(command: &Command) -> Result<(), CliError> {
         Command::Log(a) => log::log(a),
         Command::Who(a) => who::who(a),
         Command::Verify(a) => verify::verify(a),
-        Command::Proof(ProofCommand::Verify(a)) => pqvcs_cli::commands::proof_verify::verify(a),
+        Command::Proof(command) => proof_show::proof(command),
         Command::Version(a) => version::version(a),
         Command::Agent(a) => agent::agent(a),
         Command::Git(command) => git::git(command),
@@ -101,6 +96,7 @@ fn json_command(command: &Command) -> Option<&'static str> {
         Command::Version(args) if args.json => Some("version"),
         Command::Verify(args) if args.json => Some("verify"),
         Command::Proof(ProofCommand::Verify(args)) if args.json => Some("proof verify"),
+        Command::Proof(ProofCommand::Show(args)) if args.json => Some("proof show"),
         Command::Git(GitCommand::Mapping(args)) if args.json => Some("git mapping"),
         _ => None,
     }
