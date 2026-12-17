@@ -50,6 +50,21 @@ The reader is a fixture harness only. It does not implement M5 proof
 verification, does not verify post-quantum signatures, and must not be used as
 an acceptance oracle outside these fixtures.
 
+## Read-only verifier contract harness
+
+`../verifier_contract.py` executes the M5-1.5 read-only verifier contract
+against these diagnostic projections in explicit `verify-fixture` mode. It
+checks stable first-failure ordering, contract-shaped JSON output, exit codes,
+resource-budget pins, no-network behavior, and zero writes in fresh processes:
+
+```sh
+python3 -m unittest docs/m5/test_verifier_contract.py
+```
+
+That harness is also fixture-scoped. It checks the public synthetic signature
+and delegation byte bindings required by this corpus, but it is not canonical
+`.ocp` verification and does not verify post-quantum signatures.
+
 ## Secret-scanning posture
 
 No private keys, seeds, provider tokens, or realistic key files are present.
