@@ -122,6 +122,7 @@ pub mod m5_handoff;
 pub mod machine;
 pub mod manifest_subject_replay;
 pub mod marker_verifier;
+pub mod measurement_checkpoint;
 pub mod merge;
 pub mod merge_conflict;
 pub mod merge_record;
