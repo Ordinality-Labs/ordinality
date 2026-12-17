@@ -18,12 +18,17 @@ use std::fmt;
 use std::marker::PhantomData;
 
 pub mod action;
+pub mod agent_change_warrant;
 pub mod delegation;
 pub mod identity;
 pub mod localop;
 pub mod stored;
 
 pub use action::{ActionRecord, ActionScope, ActionType, Base};
+pub use agent_change_warrant::{
+    compute_use_key, sign_warrant, verify_warrant_device_signature, warrant_object_id,
+    AgentChangeWarrant,
+};
 pub use delegation::{DelegationRecord, DelegationScope};
 pub use identity::{ApprovalRecord, ApproverRole, IdentityChange, IdentityRecord};
 pub use localop::{op_id, op_type, previous_operation_hash, LocalOperationRecord};
