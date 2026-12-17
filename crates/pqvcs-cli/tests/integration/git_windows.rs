@@ -12,11 +12,7 @@ mod tests {
 
     use crate::cli_git_colocate::{git_ok, ok, sor_command};
     use crate::common::Sor;
-    use crate::git_common::{git, init_git, ENV_LOCK};
-
-    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
-        ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
-    }
+    use crate::git_common::{git, init_git};
 
     fn stderr(out: &Output) -> String {
         String::from_utf8_lossy(&out.stderr).into_owned()
@@ -45,7 +41,6 @@ mod tests {
 
     #[test]
     fn autocrlf_true_round_trips_with_a_clean_git_status() {
-        let _lock = env_lock();
         let sor = Sor::new("windows-autocrlf-roundtrip");
         init_git(&sor, "true");
         ok(sor_command(&sor, &["init"]));
@@ -64,7 +59,6 @@ mod tests {
 
     #[test]
     fn filemode_false_keeps_executable_entries() {
-        let _lock = env_lock();
         let sor = Sor::new("windows-filemode-executable");
         init_git(&sor, "false");
         let config = git(&sor, ["config", "--local", "core.filemode", "false"]);
@@ -91,7 +85,6 @@ mod tests {
 
     #[test]
     fn symlinks_git_writes_as_files_stay_symlinks() {
-        let _lock = env_lock();
         let sor = Sor::new("windows-symlink-file");
         init_git(&sor, "false");
         let config = git(&sor, ["config", "--local", "core.symlinks", "false"]);
@@ -119,7 +112,6 @@ mod tests {
 
     #[test]
     fn case_only_git_mv_imports_and_verifies() {
-        let _lock = env_lock();
         let sor = Sor::new("windows-case-only-git-mv");
         init_git(&sor, "false");
         ok(sor_command(&sor, &["init"]));
@@ -137,7 +129,6 @@ mod tests {
 
     #[test]
     fn index_lock_held_by_a_second_process_retries_then_completes() {
-        let _lock = env_lock();
         let sor = Sor::new("windows-index-lock-process");
         init_git(&sor, "false");
         ok(sor_command(&sor, &["init"]));
@@ -191,7 +182,6 @@ mod tests {
 
     #[test]
     fn marker_repo_survives_git_clean_fdx_and_fd_x() {
-        let _lock = env_lock();
         let sor = Sor::new("windows-marker-clean");
         init_git(&sor, "false");
         ok(sor_command(&sor, &["init"]));
@@ -209,7 +199,6 @@ mod tests {
 
     #[test]
     fn git_for_windows_reads_a_loose_object_written_by_sor() {
-        let _lock = env_lock();
         let sor = Sor::new("windows-loose-object");
         init_git(&sor, "false");
         ok(sor_command(&sor, &["init"]));

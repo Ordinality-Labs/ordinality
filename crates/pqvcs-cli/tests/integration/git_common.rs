@@ -1,6 +1,6 @@
 //! Isolated scratch Git repositories for bridge integration tests.
 
-pub(super) use crate::common::git::{git, init_git, isolate_git, ENV_LOCK};
+pub(super) use crate::common::git::{git, init_git, isolate_git};
 
 #[cfg(test)]
 mod tests {

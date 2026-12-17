@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
-use std::sync::Mutex;
+use std::sync::OnceLock;
 
 use pqvcs_cli::ops::{IndexedOp, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
@@ -30,11 +30,6 @@ use crate::git_common::{git, init_git, isolate_git};
 use crate::reference::undo_run_model::{
     Conflict as ModelConflict, FileState, OpKind, ResultTree, Side, UndoRunModel,
 };
-
-/// Serializes this Git-spawning property, as the lane requires. The isolation
-/// is command-scoped (`git_common` never touches the process environment), so
-/// nothing else in the integration binary races with it.
-static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 /// SplitMix64 state, using the milestone's seeded property-test convention:
 /// case `n` is replayed with `run_case(n)`, and a failure reports `n`.
@@ -443,7 +438,7 @@ struct Template {
     base_head: String,
 }
 
-fn template() -> Template {
+fn build_template() -> Template {
     let sor = Sor::new("prop-git-agent-template");
     init_git(&sor, "false");
     git_ok(&sor, &["symbolic-ref", "HEAD", "refs/heads/main"]);
@@ -456,6 +451,11 @@ fn template() -> Template {
     let base_head = String::from_utf8(head).unwrap().trim().to_owned();
     assert_eq!(base_head.len(), 40);
     Template { sor, base_head }
+}
+
+fn template() -> &'static Template {
+    static TEMPLATE: OnceLock<Template> = OnceLock::new();
+    TEMPLATE.get_or_init(build_template)
 }
 
 fn copy_contents(source: &Path, target: &Path) {
@@ -839,9 +839,7 @@ fn agent_runs_cover_git_commits_shard(shard: usize) {
     if cases.is_empty() {
         return;
     }
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let template = template();
-    let template_ref = &template;
+    let template_ref = template();
     let next = std::sync::atomic::AtomicUsize::new(0);
     let failures = std::sync::Mutex::new(Vec::new());
     let worker_count = crate::common::workers().min(cases.len());

@@ -14,11 +14,7 @@ mod tests {
 
     use crate::cli_git_colocate::{ok, sor_command};
     use crate::common::Sor;
-    use crate::git_common::{git, ENV_LOCK};
-
-    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
-        ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
-    }
+    use crate::git_common::git;
 
     fn stdout(out: &Output) -> String {
         String::from_utf8_lossy(&out.stdout).into_owned()
@@ -72,7 +68,6 @@ mod tests {
 
     #[test]
     fn verify_passes_offline_after_git_is_removed() {
-        let _lock = env_lock();
         let sor = Sor::new("git-verify-offline-pass");
         mixed_git_history(&sor);
         let online = ok(sor_command(&sor, &["verify"]));
@@ -86,7 +81,6 @@ mod tests {
 
     #[test]
     fn verify_without_git_fails_at_the_first_operation_naming_a_missing_bridge_object() {
-        let _lock = env_lock();
         let sor = Sor::new("git-verify-missing-object");
         mixed_git_history(&sor);
         let (position, commit_id) = observed_commit(&sor);

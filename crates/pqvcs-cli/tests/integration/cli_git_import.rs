@@ -12,11 +12,7 @@ mod tests {
 
     use crate::cli_git_colocate::{git_ok, git_sync_ids, ok, sor_command};
     use crate::common::Sor;
-    use crate::git_common::{git, ENV_LOCK};
-
-    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
-        ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
-    }
+    use crate::git_common::git;
 
     fn stdout(out: &Output) -> String {
         String::from_utf8_lossy(&out.stdout).into_owned()
@@ -52,7 +48,6 @@ mod tests {
 
     #[test]
     fn sor_alias_paths_import_as_foreign_entries_with_warnings() {
-        let _lock = env_lock();
         let sor = Sor::new("git-import-sor-aliases");
         ok(sor_command(&sor, &["init"]));
         fs::write(sor.work().join("payload.tmp"), b"reserved path payload\n").unwrap();
@@ -107,7 +102,6 @@ mod tests {
 
     #[test]
     fn parked_commit_report_names_branch_ref_message_and_both_recovery_commands() {
-        let _lock = env_lock();
         let sor = Sor::new("git-import-parked-report");
         let message = "git side \u{1b}[31mfirst\nsecond line";
         let out = make_drift(&sor, message);
@@ -139,7 +133,6 @@ mod tests {
 
     #[test]
     fn save_moves_the_feature_branch_head_is_attached_to() {
-        let _lock = env_lock();
         let sor = Sor::new("git-save-feature-branch");
         ok(sor_command(&sor, &["init"]));
         save(&sor, "base.txt", "base\n", "base");
@@ -165,7 +158,6 @@ mod tests {
 
     #[test]
     fn save_with_detached_head_keeps_the_main_branch_rule() {
-        let _lock = env_lock();
         let sor = Sor::new("git-save-detached-head");
         ok(sor_command(&sor, &["init"]));
         save(&sor, "base.txt", "base\n", "base");
@@ -212,7 +204,6 @@ mod tests {
 
     #[test]
     fn save_during_rebase_leaves_head_and_index_and_undo_refuses_without_force() {
-        let _lock = env_lock();
         let sor = Sor::new("git-rebase-in-progress");
         start_conflicting_interactive_rebase(&sor);
 

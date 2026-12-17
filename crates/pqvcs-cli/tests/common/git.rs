@@ -6,14 +6,9 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 
 use super::Sor;
-
-/// Serializes integration tests that spawn Git, as the lane requires. The
-/// isolation is command-scoped (`isolate_git` never touches the process
-/// environment), so the lock only orders process setup and cleanup.
-pub static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 /// Isolates Git configuration for a Git command or a ord command that runs Git.
 pub fn isolate_git(command: &mut Command, sor: &Sor) {
@@ -50,6 +45,7 @@ pub fn isolate_git(command: &mut Command, sor: &Sor) {
         "GIT_TEMPLATE_DIR",
         "ORD_AGENT_KEY",
         "ORD_AGENT_RUN",
+        "ORD_TEST_INDEX_RETRY_MS",
     ] {
         command.env_remove(variable);
     }
