@@ -3247,9 +3247,10 @@ fn intrinsic_missing_dependencies(envelope: &ProofEnvelope) -> BTreeSet<MissingD
     }
     if let Ok(authorization) = record_field(envelope, RecordKind::Authorization) {
         if authorization.bytes(1).is_none_or(|bytes| bytes.is_empty())
-            || authorization
-                .bytes(A_DELEGATION_BYTES)
-                .is_none_or(|bytes| bytes.is_empty())
+            || (!explicit_human_warrant_absence(envelope)
+                && authorization
+                    .bytes(A_DELEGATION_BYTES)
+                    .is_none_or(|bytes| bytes.is_empty()))
         {
             missing.insert(MissingDependency::AuthorizationEvidence);
         }
@@ -3378,7 +3379,52 @@ fn evaluate_inner(
     envelope: &ProofEnvelope,
     evaluation_time: Option<u64>,
 ) -> Result<AcceptedProof, EvalFailure> {
-    evaluate_inner_impl(envelope, evaluation_time, false, None, false)
+    evaluate_inner_impl(
+        envelope,
+        evaluation_time,
+        explicit_human_warrant_absence(envelope),
+        None,
+        false,
+    )
+}
+
+/// Returns whether the envelope carries the closed human/device shape: no
+/// ACW, no agent run or delegation, and no delegation payload. This marker is
+/// structural evidence only; typed PCC evaluation still requires the explicit
+/// HumanWithoutWarrant decision.
+fn explicit_human_warrant_absence(envelope: &ProofEnvelope) -> bool {
+    let Ok(present) = bool_field(envelope, RecordKind::Warrant, W_PRESENT, "warrant.present")
+    else {
+        return false;
+    };
+    if present {
+        return false;
+    }
+    let Ok(run) = bytes_field(
+        envelope,
+        RecordKind::Proposal,
+        P_AGENT_RUN_ID,
+        "proposal.agentRunId",
+    ) else {
+        return false;
+    };
+    let Ok(delegation) = bytes_field(
+        envelope,
+        RecordKind::Proposal,
+        P_DELEGATION_ID,
+        "proposal.delegationId",
+    ) else {
+        return false;
+    };
+    let Ok(delegation_bytes) = bytes_field(
+        envelope,
+        RecordKind::Authorization,
+        A_DELEGATION_BYTES,
+        "authorization.delegationBytes",
+    ) else {
+        return false;
+    };
+    run.is_empty() && delegation == [0; 48] && delegation_bytes.is_empty()
 }
 
 fn evaluate_inner_impl(
@@ -3642,20 +3688,34 @@ fn evaluate_inner_impl(
     )?;
 
     // Signed-action evidence.  Cryptographic verification is M5-1.3; the
-    // envelope still fixes completeness and exact binding predicates.
-    if bytes_field(
-        envelope,
-        RecordKind::Authorization,
-        A_DELEGATION_BYTES,
-        "authorization.delegationBytes",
-    )?
-    .is_empty()
+    // envelope still fixes completeness and exact binding predicates.  A
+    // device-signed human action has no delegation record, so its empty
+    // delegation bytes are valid only when the caller explicitly opted into
+    // the human-without-warrant path.
+    if !permit_explicit_human_warrant_absence
+        && bytes_field(
+            envelope,
+            RecordKind::Authorization,
+            A_DELEGATION_BYTES,
+            "authorization.delegationBytes",
+        )?
+        .is_empty()
     {
         return Err(refusal(
             RefusalCode::PccAuthorizationIncomplete,
             "authorization.delegationBytes",
         )
         .into());
+    }
+    if !warrant_present && permit_explicit_human_warrant_absence {
+        let zero_delegation = [0; 48];
+        if !proposal_run.is_empty() || proposal_delegation != zero_delegation {
+            return Err(refusal(
+                RefusalCode::PccAuthorizationMismatch,
+                "authorization.delegation",
+            )
+            .into());
+        }
     }
     if bytes_field(
         envelope,
@@ -5096,11 +5156,15 @@ pub fn evaluate_pcc(input: &PccEvaluationInput<'_>) -> PccEvaluation {
     if input.policy.is_none() {
         missing.insert(MissingDependency::PolicyEvidence);
     }
+    let permit_explicit_human_warrant_absence = input
+        .warrant
+        .is_some_and(|decision| matches!(decision, PccWarrantDecision::HumanWithoutWarrant));
     if input.authorization.is_none()
-        || input
-            .authorization
-            .as_ref()
-            .is_some_and(|facts| facts.delegation_valid.is_none())
+        || (!permit_explicit_human_warrant_absence
+            && input
+                .authorization
+                .as_ref()
+                .is_some_and(|facts| facts.delegation_valid.is_none()))
     {
         missing.insert(MissingDependency::AuthorizationEvidence);
     }
@@ -5121,7 +5185,7 @@ pub fn evaluate_pcc(input: &PccEvaluationInput<'_>) -> PccEvaluation {
     match evaluate_inner_impl(
         envelope,
         input.evaluation_time,
-        true,
+        permit_explicit_human_warrant_absence,
         typed_policy_bytes.as_deref(),
         true,
     ) {
@@ -6864,8 +6928,40 @@ pub(crate) mod tests {
     fn composed_pcc_accepts_explicit_human_warrant_absence_when_policy_permits() {
         let (mut envelope, policy) = positive_typed_envelope();
         replace_bool(&mut envelope, RecordKind::Warrant, W_PRESENT, false);
+        replace_bytes(
+            &mut envelope,
+            RecordKind::Proposal,
+            P_AGENT_RUN_ID,
+            Vec::new(),
+        );
+        replace_bytes(
+            &mut envelope,
+            RecordKind::Proposal,
+            P_DELEGATION_ID,
+            vec![0; 48],
+        );
+        replace_bytes(
+            &mut envelope,
+            RecordKind::Authorization,
+            A_AGENT_RUN_ID,
+            Vec::new(),
+        );
+        replace_bytes(
+            &mut envelope,
+            RecordKind::Authorization,
+            A_DELEGATION_ID,
+            vec![0; 48],
+        );
+        replace_bytes(
+            &mut envelope,
+            RecordKind::Authorization,
+            A_DELEGATION_BYTES,
+            Vec::new(),
+        );
         refresh_fixture_digests(&mut envelope);
-        let envelope = decode(&encode(&envelope).unwrap()).unwrap();
+        let bytes = encode(&envelope).unwrap();
+        let envelope = decode(&bytes).unwrap();
+        assert!(matches!(evaluate(&bytes), ProofVerdict::Accepted(_)));
         let owned_sections = positive_m4_sections();
         let section_refs = owned_sections
             .iter()
@@ -6900,6 +6996,46 @@ pub(crate) mod tests {
             "{:?}",
             evaluation.verdict
         );
+    }
+
+    #[test]
+    fn composed_pcc_refuses_an_agent_change_without_required_acw() {
+        let (mut envelope, policy) = positive_typed_envelope();
+        replace_bool(&mut envelope, RecordKind::Warrant, W_PRESENT, false);
+        refresh_fixture_digests(&mut envelope);
+        let envelope = decode(&encode(&envelope).unwrap()).unwrap();
+        let owned_sections = positive_m4_sections();
+        let section_refs = owned_sections
+            .iter()
+            .map(|section| section as &dyn ValidatedProofSection)
+            .collect::<Vec<_>>();
+        let available = available_fixture_objects(&envelope);
+        let policy_decision = PolicyDecision::Allowed {
+            merge_modes: Vec::new(),
+        };
+        let human_warrant = PccWarrantDecision::HumanWithoutWarrant;
+        let outcome =
+            MergeOutcome::Merged(crate::merge::MergedTree::new(Default::default()).unwrap());
+        let mut input = positive_evaluation(
+            &envelope,
+            &policy,
+            &policy_decision,
+            &section_refs,
+            &available,
+            &human_warrant,
+            &outcome,
+        );
+        input.policy = Some(PccPolicyEvaluation {
+            policy: &policy,
+            decision: &policy_decision,
+            warrant_required: true,
+        });
+        let evaluation = evaluate_pcc(&input);
+        let ProofVerdict::Refused(error) = evaluation.verdict else {
+            panic!("expected ACW-required refusal");
+        };
+        assert_eq!(error.code, RefusalCode::AcwRequired);
+        assert_eq!(error.field, "warrant.present");
     }
 
     #[test]
