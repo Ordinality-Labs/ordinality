@@ -76,7 +76,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 1
+          fetch-depth: 0
+          filter: blob:none
+      - name: Restore git commit timestamps
+        run: python3 scripts/restore-git-mtime.py
       - name: Install pinned Rust toolchain
         run: rustup toolchain install
       - name: Configure sccache
@@ -116,9 +119,10 @@ jobs:
         if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Swatinem/rust-cache appends Cargo.lock and rustc hashes to the primary key while falling back on this prefix.
+          # Swatinem/rust-cache appends key, Cargo.lock, and rustc hashes to the primary key while falling back on shared-key.
           # Cache external dependencies and workspace crates on GitHub-hosted Linux runs.
           shared-key: check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          key: ${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
           cache-workspace-crates: true
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Check preinstalled cargo-nextest
@@ -164,7 +168,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 1
+          fetch-depth: 0
+          filter: blob:none
+      - name: Restore git commit timestamps
+        run: python3 scripts/restore-git-mtime.py
       - name: Install pinned Rust toolchain
         run: rustup toolchain install
       - name: Configure sccache
@@ -206,6 +213,7 @@ jobs:
         with:
           # Restore the shared Linux cache populated by linux_build on main without writing from static checks.
           shared-key: check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          key: ${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
           save-if: false
       - name: Cache cargo-deny
         if: runner.environment == 'github-hosted'
@@ -246,7 +254,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 1
+          fetch-depth: 0
+          filter: blob:none
+      - name: Restore git commit timestamps
+        run: python3 scripts/restore-git-mtime.py
       - name: Install pinned Rust toolchain
         run: rustup toolchain install
       - name: Configure sccache
@@ -288,6 +299,7 @@ jobs:
         with:
           # Restore the shared Linux cache populated by linux_build on main without writing from secondary lanes.
           shared-key: check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          key: ${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
           save-if: false
       - name: Check preinstalled cargo-nextest
         id: preinstalled
@@ -567,7 +579,11 @@ jobs:
           }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 1
+          fetch-depth: 0
+          filter: blob:none
+      - name: Restore git commit timestamps
+        shell: pwsh
+        run: python scripts/restore-git-mtime.py
       - name: Install pinned Rust toolchain
         shell: pwsh
         run: rustup toolchain install
@@ -594,9 +610,10 @@ jobs:
         if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Swatinem/rust-cache appends Cargo.lock and rustc hashes to the primary key while falling back on this prefix.
+          # Swatinem/rust-cache appends key, Cargo.lock, and rustc hashes to the primary key while falling back on shared-key.
           # Cache external/native dependencies (e.g. aws-lc-sys) and workspace crates together on main.
           shared-key: check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          key: ${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
           cache-workspace-crates: true
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Check preinstalled cargo-nextest
@@ -664,7 +681,11 @@ jobs:
           }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 1
+          fetch-depth: 0
+          filter: blob:none
+      - name: Restore git commit timestamps
+        shell: pwsh
+        run: python scripts/restore-git-mtime.py
       - name: Install pinned Rust toolchain
         shell: pwsh
         run: rustup toolchain install
@@ -691,9 +712,10 @@ jobs:
         if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Swatinem/rust-cache appends Cargo.lock and rustc hashes to the primary key while falling back on this prefix.
+          # Swatinem/rust-cache appends key, Cargo.lock, and rustc hashes to the primary key while falling back on shared-key.
           # Cache external/native dependencies (e.g. aws-lc-sys) and workspace crates for this lane on main.
           shared-key: check-static-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          key: ${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
           cache-workspace-crates: true
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Cache cargo-deny
@@ -764,7 +786,11 @@ jobs:
           }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 1
+          fetch-depth: 0
+          filter: blob:none
+      - name: Restore git commit timestamps
+        shell: pwsh
+        run: python scripts/restore-git-mtime.py
       - name: Install pinned Rust toolchain
         shell: pwsh
         run: rustup toolchain install
@@ -791,9 +817,10 @@ jobs:
         if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Swatinem/rust-cache appends Cargo.lock and rustc hashes to the primary key while falling back on this prefix.
+          # Swatinem/rust-cache appends key, Cargo.lock, and rustc hashes to the primary key while falling back on shared-key.
           # Cache external/native dependencies (e.g. aws-lc-sys) and workspace crates per secondary lane on main.
           shared-key: check-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          key: ${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
           cache-workspace-crates: true
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Check preinstalled cargo-nextest
