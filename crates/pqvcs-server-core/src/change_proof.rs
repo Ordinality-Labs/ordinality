@@ -5237,7 +5237,7 @@ pub fn evaluate_pcc(input: &PccEvaluationInput<'_>) -> PccEvaluation {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::merge::{BaseSnapshot, MergeLimits, TreeEntry, TreeObjectMode};
     use crate::rec_codec::{put_id, HashAlg, TypedId};
@@ -6274,8 +6274,33 @@ mod tests {
         envelope
     }
 
-    fn positive_bytes() -> Vec<u8> {
+    pub(crate) fn positive_bytes() -> Vec<u8> {
         encode(&positive_envelope()).unwrap()
+    }
+
+    pub(crate) fn positive_durable_acceptance(
+    ) -> crate::durable_acceptance::CapturedDurableAcceptance {
+        let envelope = positive_envelope();
+        let record = envelope.record(RecordKind::Durability).unwrap().clone();
+        let facts = PccDurabilityFacts {
+            outcome: PccDurabilityOutcome::Durable,
+            operation_id: record.bytes(1).unwrap().to_vec(),
+            operation_position: record.uint(2).unwrap(),
+            object_ids: record.bytes_list(3).unwrap().to_vec(),
+            append_operation_id: record.bytes(4).unwrap().to_vec(),
+            append_journal_sequence: record.uint(5).unwrap(),
+            append_reread: record.bytes(6).unwrap().to_vec(),
+            append_status: record.bytes(7).unwrap().to_vec(),
+            generation_writer: record.bytes(8).unwrap().to_vec(),
+            generation: record.uint(9).unwrap(),
+            fence: record.uint(10).unwrap(),
+            compared: record.bool(11).unwrap(),
+            data_sync: record.bool(12).unwrap(),
+            directory_sync: record.bool(13).unwrap(),
+            staged_reread: record.bytes(14).unwrap().to_vec(),
+            published_reread: record.bytes(15).unwrap().to_vec(),
+        };
+        crate::durable_acceptance::CapturedDurableAcceptance { record, facts }
     }
 
     fn encode_unvalidated(records: &[ProofRecord]) -> Vec<u8> {

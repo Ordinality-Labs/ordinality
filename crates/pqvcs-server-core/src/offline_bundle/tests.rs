@@ -220,6 +220,60 @@ fn export_positive_publishes_only_after_sync_and_independent_reread() {
 }
 
 #[test]
+fn change_proof_wrapper_binds_capsule_and_receipts_through_publish() {
+    let envelope = crate::change_proof::tests::positive_bytes();
+    let mut spool = MemorySpool::default();
+    let durable = crate::change_proof::tests::positive_durable_acceptance();
+    let receipt = export_change_proof_bundle(&mut spool, &envelope, Profile::Strict, &durable)
+        .expect("canonical PCC wrapper exports");
+    assert_eq!(receipt.envelope_digest, sha384(&envelope));
+    assert_eq!(receipt.byte_len, envelope.len() as u64);
+    assert!(
+        spool.events.iter().position(|event| *event == "sync-data")
+            < spool.events.iter().position(|event| *event == "publish")
+    );
+    assert!(
+        spool.events.iter().position(|event| *event == "publish")
+            < spool
+                .events
+                .iter()
+                .position(|event| *event == "sync-parent")
+    );
+
+    let published = spool.published.as_ref().expect("published proof");
+    let mut source = SliceBundleBytes::new(published);
+    let index = read_change_proof_bundle(&mut source, &OfflineBundleBudget::default())
+        .expect("fresh offline read reconstructs wrapper");
+    assert_eq!(index.envelope_digest, receipt.envelope_digest);
+    assert_eq!(index.capsule.bundle_digest, receipt.capsule_digest);
+    assert_eq!(index.capsule.manifest_hash, receipt.manifest_hash);
+}
+
+#[test]
+fn change_proof_wrapper_refuses_bad_inputs_before_writing() {
+    let mut spool = MemorySpool::default();
+    let durable = crate::change_proof::tests::positive_durable_acceptance();
+    let error = export_change_proof_bundle(&mut spool, b"not-a-proof", Profile::Strict, &durable)
+        .expect_err("malformed envelope is refused");
+    assert!(matches!(error, OfflineBundleError::InvalidInput(_)));
+    assert!(spool.events.is_empty());
+    assert!(spool.staged.is_empty());
+
+    let envelope = crate::change_proof::tests::positive_bytes();
+    let error = export_change_proof_bundle(&mut spool, &envelope, Profile::Default, &durable)
+        .expect_err("M5 envelope cannot be downgraded from strict profile");
+    assert!(matches!(error, OfflineBundleError::InvalidInput(_)));
+    assert!(spool.events.is_empty());
+
+    let mut wrong_durable = durable.clone();
+    wrong_durable.facts.operation_position += 1;
+    let error = export_change_proof_bundle(&mut spool, &envelope, Profile::Strict, &wrong_durable)
+        .expect_err("receipt facts from another operation cannot be paired");
+    assert!(matches!(error, OfflineBundleError::InvalidInput(_)));
+    assert!(spool.events.is_empty());
+}
+
+#[test]
 fn streaming_read_reports_item_locations_without_retaining_payloads() {
     let manifest = manifest(1);
     let input = input_for(&manifest, false, Vec::new(), Profile::Default);

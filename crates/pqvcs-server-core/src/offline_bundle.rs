@@ -303,6 +303,38 @@ pub struct OfflineBundleExportReceipt {
     pub publication: PublishReceipt,
 }
 
+/// Integrity and publication facts for a complete M5 proof bundle. The outer
+/// envelope digest and inner capsule digest are transport checksums only;
+/// semantic trust remains with the PCC and M4 verifiers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChangeProofExportReceipt {
+    /// Encoded outer proof-envelope length.
+    pub byte_len: u64,
+    /// SHA-384 over the exact canonical change-proof envelope bytes.
+    pub envelope_digest: [u8; 48],
+    /// SHA-384 over the inner kind-2 capsule bytes.
+    pub capsule_digest: [u8; 48],
+    /// SHA-384 over the exact inner capsule manifest bytes.
+    pub manifest_hash: [u8; 48],
+    /// Atomic no-replace publication generation and fence.
+    pub publication: PublishReceipt,
+}
+
+/// Independently checked view of a canonical outer PCC envelope and its M4
+/// kind-2 capsule. Both are retained as caller-supplied local bytes; no store
+/// or network lookup is performed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangeProofBundleIndex {
+    /// Exact encoded outer-envelope length.
+    pub byte_len: u64,
+    /// SHA-384 of the complete envelope bytes.
+    pub envelope_digest: [u8; 48],
+    /// Canonically decoded PCC records and verified transport checksum.
+    pub envelope: crate::change_proof::ProofEnvelope,
+    /// Independently scanned inner capsule and manifest facts.
+    pub capsule: OfflineCapsuleIndex,
+}
+
 /// Offline bundle I/O failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OfflineBundleError {
@@ -337,6 +369,16 @@ pub enum OfflineBundleError {
         /// Digest independently read back.
         actual: [u8; 48],
     },
+    /// PCC semantic verification refused the supplied proof.
+    Proof(crate::change_proof::PccRefusal),
+    /// Publication may have completed, but parent synchronization or the
+    /// published reread could not establish a durable, exact artifact.
+    PublicationIndeterminate {
+        /// Stage that could not be proven.
+        stage: &'static str,
+        /// Owning storage or integrity failure.
+        failure: StorageFailure,
+    },
 }
 
 impl OfflineBundleError {
@@ -349,6 +391,8 @@ impl OfflineBundleError {
             Self::InvalidInput(_) => "ERR_WIRE_INVALID_VALUE",
             Self::IncompleteEvidence { .. } => "ERR_INCOMPLETE_EVIDENCE",
             Self::SpoolDigestMismatch { .. } => "ERR_STORAGE_CORRUPTED",
+            Self::Proof(refusal) => refusal.code.as_str(),
+            Self::PublicationIndeterminate { .. } => "ERR_PUBLICATION_INDETERMINATE",
         }
     }
 
@@ -384,6 +428,10 @@ impl fmt::Display for OfflineBundleError {
             }
             Self::SpoolDigestMismatch { .. } => {
                 f.write_str("ERR_STORAGE_CORRUPTED: spool reread digest mismatch")
+            }
+            Self::Proof(refusal) => refusal.fmt(f),
+            Self::PublicationIndeterminate { stage, failure } => {
+                write!(f, "ERR_PUBLICATION_INDETERMINATE at {stage}: {failure}")
             }
         }
     }
@@ -1276,6 +1324,320 @@ pub fn export_offline_bundle<S: OfflineBundleExportSpool + ?Sized>(
         byte_len: encoding.byte_len,
         bundle_digest: encoding.bundle_digest,
         manifest_hash: encoding.manifest_hash,
+        publication,
+    })
+}
+
+fn proof_bundle_integrity(
+    bytes: &[u8],
+    profile: Profile,
+) -> Result<([u8; 48], [u8; 48]), OfflineBundleError> {
+    if profile != Profile::Strict {
+        return Err(OfflineBundleError::InvalidInput(
+            "M5 proof bundles require the strict profile",
+        ));
+    }
+    let envelope = crate::change_proof::decode(bytes)
+        .map_err(|_| OfflineBundleError::InvalidInput("invalid change-proof envelope"))?;
+    match crate::change_proof::evaluate(bytes) {
+        crate::change_proof::ProofVerdict::Accepted(_) => {}
+        crate::change_proof::ProofVerdict::Refused(refusal) => {
+            return Err(OfflineBundleError::Proof(refusal));
+        }
+        crate::change_proof::ProofVerdict::Incomplete(_) => {
+            return Err(OfflineBundleError::IncompleteEvidence {
+                field: "proof.result",
+                offset: 0,
+            });
+        }
+    }
+    let capsule_record = envelope
+        .record(crate::change_proof::RecordKind::Capsule)
+        .ok_or(OfflineBundleError::InvalidInput("missing capsule record"))?;
+    let capsule_bytes = capsule_record
+        .bytes(4)
+        .ok_or(OfflineBundleError::InvalidInput("missing capsule bytes"))?;
+    let mut capsule_source = SliceBundleBytes::new(capsule_bytes);
+    let capsule = read_offline_capsule(
+        &mut capsule_source,
+        profile,
+        &OfflineBundleBudget::default(),
+    )?;
+    let result = envelope
+        .record(crate::change_proof::RecordKind::Result)
+        .ok_or(OfflineBundleError::InvalidInput("missing result record"))?;
+    if capsule_record.bytes(3) != Some(capsule.manifest_hash.as_slice())
+        || capsule_record.bytes(5) != Some(capsule.bundle_digest.as_slice())
+        || capsule_record.uint(1) != Some(KIND_PROVENANCE_RECEIPT)
+        || capsule_record.bytes(2) != Some(capsule.manifest_bytes.as_slice())
+        || capsule_record.bytes(6) != Some(crate::change_proof::STRICT_PROFILE)
+        || result.bytes(6) != Some(envelope.transport_digest.as_slice())
+        || result.bytes(14) != Some(capsule.bundle_digest.as_slice())
+    {
+        return Err(OfflineBundleError::InvalidInput(
+            "capsule integrity binding mismatch",
+        ));
+    }
+    Ok((sha384(bytes), capsule.manifest_hash))
+}
+
+/// Reads and checks a complete M5 proof bundle from explicit caller-owned
+/// bytes. The PCC envelope is checked first, then its exact inner capsule is
+/// independently scanned. No store or network lookup is performed.
+pub fn read_change_proof_bundle<R: OfflineBundleBytes + ?Sized>(
+    bytes: &mut R,
+    budget: &OfflineBundleBudget,
+) -> Result<ChangeProofBundleIndex, OfflineBundleError> {
+    validate_budget(budget)?;
+    let byte_len = bytes.byte_len()?;
+    if byte_len > crate::change_proof::PCC_MAX_BYTES as u64
+        || byte_len > u64::try_from(budget.max_bytes).map_err(|_| StorageFailure::BoundsExceeded)?
+    {
+        return Err(OfflineBundleError::ResourceLimit {
+            resource: "change-proof bytes",
+            limit: u64::try_from(budget.max_bytes).map_err(|_| StorageFailure::BoundsExceeded)?,
+            actual: byte_len,
+        });
+    }
+    let length = usize::try_from(byte_len).map_err(|_| StorageFailure::BoundsExceeded)?;
+    let mut envelope_bytes = vec![0; length];
+    let mut offset = 0usize;
+    while offset < length {
+        let end = offset.saturating_add(budget.chunk_bytes).min(length);
+        let slot = envelope_bytes
+            .get_mut(offset..end)
+            .ok_or(StorageFailure::Corrupted)?;
+        let count = bytes.read_at(
+            u64::try_from(offset).map_err(|_| StorageFailure::BoundsExceeded)?,
+            slot,
+        )?;
+        if count == 0 || count > slot.len() {
+            return Err(OfflineBundleError::Storage(StorageFailure::Corrupted));
+        }
+        offset = offset
+            .checked_add(count)
+            .ok_or(StorageFailure::BoundsExceeded)?;
+    }
+    let envelope = crate::change_proof::decode(&envelope_bytes)
+        .map_err(|_| OfflineBundleError::InvalidInput("invalid change-proof envelope"))?;
+    proof_bundle_integrity(&envelope_bytes, Profile::Strict)?;
+    let capsule_record = envelope
+        .record(crate::change_proof::RecordKind::Capsule)
+        .ok_or(OfflineBundleError::InvalidInput("missing capsule record"))?;
+    let capsule_bytes = capsule_record
+        .bytes(4)
+        .ok_or(OfflineBundleError::InvalidInput("missing capsule bytes"))?;
+    let mut capsule_source = SliceBundleBytes::new(capsule_bytes);
+    let capsule = read_offline_capsule(&mut capsule_source, Profile::Strict, budget)?;
+    if capsule_record.uint(1) != Some(KIND_PROVENANCE_RECEIPT)
+        || capsule_record.bytes(2) != Some(capsule.manifest_bytes.as_slice())
+        || capsule_record.bytes(3) != Some(capsule.manifest_hash.as_slice())
+        || capsule_record.bytes(5) != Some(capsule.bundle_digest.as_slice())
+        || capsule_record.bytes(6) != Some(crate::change_proof::STRICT_PROFILE)
+        || envelope
+            .record(crate::change_proof::RecordKind::Result)
+            .and_then(|result| result.bytes(6))
+            != Some(envelope.transport_digest.as_slice())
+        || envelope
+            .record(crate::change_proof::RecordKind::Result)
+            .and_then(|result| result.bytes(14))
+            != Some(capsule.bundle_digest.as_slice())
+    {
+        return Err(OfflineBundleError::InvalidInput(
+            "capsule integrity binding mismatch",
+        ));
+    }
+    Ok(ChangeProofBundleIndex {
+        byte_len,
+        envelope_digest: sha384(&envelope_bytes),
+        envelope,
+        capsule,
+    })
+}
+
+fn read_spool_exact<S: OfflineBundleExportSpool + ?Sized>(
+    spool: &mut S,
+    byte_len: u64,
+    published: bool,
+) -> Result<Vec<u8>, OfflineBundleError> {
+    let length = usize::try_from(byte_len).map_err(|_| StorageFailure::BoundsExceeded)?;
+    if length > crate::change_proof::PCC_MAX_BYTES {
+        return Err(OfflineBundleError::ResourceLimit {
+            resource: "change-proof bytes",
+            limit: crate::change_proof::PCC_MAX_BYTES as u64,
+            actual: byte_len,
+        });
+    }
+    let mut bytes = vec![0; length];
+    let mut offset = 0usize;
+    while offset < length {
+        let end = offset
+            .saturating_add(DEFAULT_OFFLINE_BUNDLE_CHUNK_BYTES)
+            .min(length);
+        let slot = bytes
+            .get_mut(offset..end)
+            .ok_or(StorageFailure::Corrupted)?;
+        let offset_u64 = u64::try_from(offset).map_err(|_| StorageFailure::BoundsExceeded)?;
+        let count = if published {
+            spool.read_published_at(offset_u64, slot)?
+        } else {
+            spool.read_staged_at(offset_u64, slot)?
+        };
+        if count == 0 || count > slot.len() {
+            return Err(OfflineBundleError::Storage(StorageFailure::Corrupted));
+        }
+        offset = offset
+            .checked_add(count)
+            .ok_or(StorageFailure::BoundsExceeded)?;
+    }
+    if published {
+        let mut trailing = [0u8; 1];
+        match spool.read_published_at(byte_len, &mut trailing) {
+            Ok(0) | Err(StorageFailure::OutOfRange) => {}
+            Ok(_) => return Err(OfflineBundleError::Storage(StorageFailure::Corrupted)),
+            Err(failure) => return Err(OfflineBundleError::Storage(failure)),
+        }
+    }
+    Ok(bytes)
+}
+
+/// Publishes a canonical PCC envelope that embeds and binds a complete M4
+/// kind-2 capsule. The wrapper applies the same durability sequence as the M4
+/// exporter, but validates the PCC framing and capsule bindings on every
+/// staged and published reread.
+pub fn export_change_proof_bundle<S: OfflineBundleExportSpool + ?Sized>(
+    spool: &mut S,
+    envelope_bytes: &[u8],
+    profile: Profile,
+    durable_acceptance: &crate::durable_acceptance::CapturedDurableAcceptance,
+) -> Result<ChangeProofExportReceipt, OfflineBundleError> {
+    if envelope_bytes.len() > crate::change_proof::PCC_MAX_BYTES {
+        return Err(OfflineBundleError::ResourceLimit {
+            resource: "change-proof bytes",
+            limit: crate::change_proof::PCC_MAX_BYTES as u64,
+            actual: u64::try_from(envelope_bytes.len()).unwrap_or(u64::MAX),
+        });
+    }
+    let envelope = crate::change_proof::decode(envelope_bytes)
+        .map_err(|_| OfflineBundleError::InvalidInput("invalid change-proof envelope"))?;
+    let embedded_durability = envelope
+        .record(crate::change_proof::RecordKind::Durability)
+        .ok_or(OfflineBundleError::InvalidInput(
+            "missing durability record",
+        ))?;
+    if embedded_durability != &durable_acceptance.record
+        || durable_acceptance.record.kind != crate::change_proof::RecordKind::Durability
+    {
+        return Err(OfflineBundleError::InvalidInput(
+            "durable acceptance receipt mismatch",
+        ));
+    }
+    let mut facts_record = crate::change_proof::DurabilityRecordFields::from_facts(
+        &durable_acceptance.facts,
+        vec![0; 48],
+    );
+    let unsigned = crate::change_proof::durability_record(facts_record.clone())
+        .map_err(OfflineBundleError::Proof)?;
+    facts_record.durability_digest = crate::change_proof::durability_digest(&unsigned)
+        .map_err(OfflineBundleError::Proof)?
+        .to_vec();
+    let reconstructed =
+        crate::change_proof::durability_record(facts_record).map_err(OfflineBundleError::Proof)?;
+    if reconstructed != durable_acceptance.record {
+        return Err(OfflineBundleError::InvalidInput(
+            "durable receipt facts mismatch",
+        ));
+    }
+    let (envelope_digest, manifest_hash) = proof_bundle_integrity(envelope_bytes, profile)?;
+    let staged_result = (|| {
+        for chunk in envelope_bytes.chunks(DEFAULT_OFFLINE_BUNDLE_CHUNK_BYTES) {
+            spool.write_chunk(chunk)?;
+        }
+        spool.sync_data()?;
+        let staged_len = spool.staged_len()?;
+        if staged_len
+            != u64::try_from(envelope_bytes.len()).map_err(|_| StorageFailure::BoundsExceeded)?
+        {
+            return Err(OfflineBundleError::SpoolDigestMismatch {
+                expected: envelope_digest,
+                actual: [0; 48],
+            });
+        }
+        let staged = read_spool_exact(spool, staged_len, false)?;
+        let (staged_digest, staged_manifest) = proof_bundle_integrity(&staged, profile)?;
+        if staged_digest != envelope_digest
+            || staged_manifest != manifest_hash
+            || staged.as_slice() != envelope_bytes
+        {
+            return Err(OfflineBundleError::SpoolDigestMismatch {
+                expected: envelope_digest,
+                actual: staged_digest,
+            });
+        }
+        Ok(staged_len)
+    })();
+    let staged_len = match staged_result {
+        Ok(length) => length,
+        Err(error) => return Err(discard_after_error(spool, error)),
+    };
+    let publication = match spool.publish_no_replace() {
+        Ok(receipt) => receipt,
+        Err(StorageFailure::AlreadyExists) => {
+            return Err(discard_after_error(
+                spool,
+                OfflineBundleError::Storage(StorageFailure::AlreadyExists),
+            ))
+        }
+        Err(failure) => {
+            return Err(OfflineBundleError::PublicationIndeterminate {
+                stage: "no-replace publish",
+                failure,
+            });
+        }
+    };
+    if let Err(failure) = spool.sync_parent() {
+        return Err(OfflineBundleError::PublicationIndeterminate {
+            stage: "parent sync",
+            failure,
+        });
+    }
+    let published = read_spool_exact(spool, staged_len, true).map_err(|error| {
+        OfflineBundleError::PublicationIndeterminate {
+            stage: "published reread",
+            failure: match error {
+                OfflineBundleError::Storage(failure) => failure,
+                _ => StorageFailure::Corrupted,
+            },
+        }
+    })?;
+    let (published_digest, published_manifest) = proof_bundle_integrity(&published, profile)
+        .map_err(|_| OfflineBundleError::PublicationIndeterminate {
+            stage: "published integrity",
+            failure: StorageFailure::Corrupted,
+        })?;
+    if published_digest != envelope_digest
+        || published_manifest != manifest_hash
+        || published.as_slice() != envelope_bytes
+    {
+        return Err(OfflineBundleError::PublicationIndeterminate {
+            stage: "published reread",
+            failure: StorageFailure::Corrupted,
+        });
+    }
+    let capsule_digest = crate::change_proof::decode(envelope_bytes)
+        .ok()
+        .and_then(|envelope| {
+            envelope
+                .record(crate::change_proof::RecordKind::Capsule)
+                .cloned()
+        })
+        .and_then(|record| record.bytes(4).map(sha384))
+        .ok_or(OfflineBundleError::InvalidInput("missing capsule bytes"))?;
+    Ok(ChangeProofExportReceipt {
+        byte_len: staged_len,
+        envelope_digest,
+        capsule_digest,
+        manifest_hash,
         publication,
     })
 }
