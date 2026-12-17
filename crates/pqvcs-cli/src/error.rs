@@ -97,6 +97,9 @@ pub enum CliError {
         /// Why it failed.
         reason: String,
     },
+    /// A proof bundle could not be decoded for diagnostic display.
+    #[error("invalid proof bundle: {0}")]
+    ProofShowInvalid(String),
     /// A command failed after it appended an Operation (Requirement 18.4).
     #[error("recorded operation {op}; run 'ord undo' to take it back: {source}")]
     RecordedThenFailed {
@@ -187,6 +190,7 @@ impl CliError {
             Self::BadAgentArgs(_) => "invalid_agent_arguments",
             Self::NeedsYes => "confirmation_required",
             Self::Verify { .. } => "verification_failed",
+            Self::ProofShowInvalid(_) => "invalid_proof_bundle",
             Self::RecordedThenFailed { .. } => "recorded_then_failed",
             Self::Git { .. } => "git_command_failed",
             Self::GitOwnershipRefused(_) => "git_ownership_refused",
