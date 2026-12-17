@@ -440,7 +440,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
       CARGO_INCREMENTAL: 0
       RUSTC_WRAPPER: ""
@@ -526,7 +526,7 @@ jobs:
           path: ${{ runner.temp }}
       - name: Run scripts/check.ps1
         shell: pwsh
-        run: ./scripts/check.ps1 -CiShard ${{ matrix.shard }} -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst"
+        run: ./scripts/check.ps1 -CiShard ${{ matrix.shard }} -CiShardCount 8 -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst"
 
   windows:
     name: check (windows)

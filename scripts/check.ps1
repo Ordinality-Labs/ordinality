@@ -1,6 +1,6 @@
 # Runs every static check and test for the workspace. Exits non-zero on the
 # first failure. Usage (from anywhere):
-#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-CiBuild] [-CiStatic] [-CiLane <FaultTests|NoDefaultTests|E5>] [-CiShard <1-4>] [-ArchiveFile <path>]
+#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-CiBuild] [-CiStatic] [-CiLane <FaultTests|NoDefaultTests|E5>] [-CiShard <1-N>] [-CiShardCount <N>] [-ArchiveFile <path>]
 #
 #   -Features     extra Cargo features for pqvcs-kernel (for example "mldsa-context")
 #   -Quick        skip the no-default-features test runs (they still compile and
@@ -15,9 +15,10 @@
 #                 and cargo-deny).
 #   -CiLane       run a single Windows CI secondary test suite (FaultTests,
 #                 NoDefaultTests, or E5).
-#   -CiShard      run this Windows CI shard's balanced quarter of the main
+#   -CiShard      run this Windows CI shard's balanced partition of the main
 #                 nextest suite (plus EvidenceGate on shard 1 when configured).
 #                 The default 0 runs everything locally.
+#   -CiShardCount total number of Windows CI shards (default 4, minimum 1).
 #   -ArchiveFile  path to the nextest .tar.zst archive to write (with -CiBuild)
 #                 or execute via --archive-file and --workspace-remap (with -CiShard).
 
@@ -28,8 +29,10 @@ param(
     [switch]$CiStatic,
     [ValidateSet("", "FaultTests", "NoDefaultTests", "E5")]
     [string]$CiLane = "",
-    [ValidateRange(0, 4)]
+    [ValidateRange(0, [int]::MaxValue)]
     [int]$CiShard = 0,
+    [ValidateRange(1, [int]::MaxValue)]
+    [int]$CiShardCount = 4,
     [string]$ArchiveFile = ""
 )
 
@@ -41,11 +44,14 @@ if ($CiShard -ne 0) { $ciModeCount++ }
 if ($ciModeCount -gt 1) {
     throw "-CiBuild, -CiStatic, -CiLane, and -CiShard cannot be combined."
 }
+if ($CiShard -ne 0 -and $CiShard -gt $CiShardCount) {
+    throw "-CiShard ($CiShard) cannot exceed -CiShardCount ($CiShardCount)."
+}
 if ($Quick -and ($CiBuild -or $CiStatic -or $CiLane -ne "")) {
     throw "-Quick cannot be used with -CiBuild, -CiStatic, or -CiLane."
 }
 if ($ArchiveFile -ne "" -and -not $CiBuild -and $CiShard -eq 0) {
-    throw "-ArchiveFile requires -CiBuild or -CiShard <1-4>."
+    throw "-ArchiveFile requires -CiBuild or -CiShard <1-N> (with optional -CiShardCount <N>)."
 }
 if ($CiBuild -and $ArchiveFile -eq "") {
     throw "-CiBuild requires -ArchiveFile <path>."
@@ -339,14 +345,14 @@ try {
         # _shard_3 tests (prop_unmaterialized, prop_git_export, prop_git_index,
         # prop_roundtrip, prop_verify, prop_checkout_safety) across distinct
         # runners and balances the remaining workspace tests.
-        $nextestPartitionArgs = @("--partition", "count:${CiShard}/4")
-        $nextestShardSuffix = " (shard $CiShard/4)"
+        $nextestPartitionArgs = @("--partition", "count:${CiShard}/${CiShardCount}")
+        $nextestShardSuffix = " (shard $CiShard/$CiShardCount)"
     }
 
     # Single-owner Windows CI step assignments:
     # - windows_static (-CiStatic) runs static checks and doctests.
     # - windows_secondary (-CiLane <lane>) runs FaultTests, NoDefaultTests, and E5.
-    # - windows_shard (-CiShard <1-4>) runs archive partitions (and EvidenceGate on shard 1).
+    # - windows_shard (-CiShard <1-N> -CiShardCount <N>) runs archive partitions (and EvidenceGate on shard 1).
     $ciStepOwner = @{
         Format = "static"
         BuildFirewall = "static"
@@ -566,7 +572,7 @@ try {
     } elseif ($CiShard -eq 0) {
         Write-Host "All checks passed." -ForegroundColor Green
     } else {
-        Write-Host "Windows CI shard $CiShard/4 checks passed." -ForegroundColor Green
+        Write-Host "Windows CI shard $CiShard/$CiShardCount checks passed." -ForegroundColor Green
     }
     exit 0
 } finally {
