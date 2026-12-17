@@ -83,8 +83,6 @@ jobs:
     if: needs.codeql_scope.outputs.skip != 'true' && needs.codeql_scope.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
-      CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET_DIR: ${{ runner.temp }}/codeql-rust-target
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Resolve pinned Rust toolchain cache path
@@ -145,14 +143,20 @@ jobs:
             codeql-rust-target-${{ runner.os }}-${{ runner.arch }}-
       - name: Prepare CodeQL Rust extraction target directory
         shell: bash
+        env:
+          CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET_DIR: ${{ runner.temp }}/codeql-rust-target
         run: |
           mkdir -p "$CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET_DIR"
           echo "CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET_DIR=$CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET_DIR"
       - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        env:
+          CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET_DIR: ${{ runner.temp }}/codeql-rust-target
         with:
           languages: rust
           build-mode: none
       - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        env:
+          CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET_DIR: ${{ runner.temp }}/codeql-rust-target
         with:
           category: "/language:rust"
       - name: Save CodeQL Rust extraction target cache
