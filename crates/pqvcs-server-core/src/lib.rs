@@ -40,6 +40,7 @@ pub mod capsule;
 pub mod carry_forward;
 pub mod cas;
 pub mod certificate_lifecycle;
+pub mod change_proof;
 pub mod check_stmt;
 pub mod checkpoint_v2;
 pub mod ci_coordinator;
