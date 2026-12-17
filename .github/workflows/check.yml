@@ -83,49 +83,26 @@ jobs:
         id: sccache
         if: runner.environment != 'github-hosted'
         run: scripts/sccache-probe.sh
-      - name: Setup sccache
-        id: sccache_gha_setup
-        if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true' && runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - name: Cache mold
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
-          version: "v0.21.0"
-          disable_annotations: true
-      - name: Configure sccache (GitHub Actions cache)
-        id: sccache_gha
-        if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true' && runner.environment == 'github-hosted'
-        shell: bash
-        env:
-          SCCACHE_GHA_ENABLED: "true"
-          SCCACHE_SETUP_OUTCOME: ${{ steps.sccache_gha_setup.outcome }}
-        run: |
-          sccache_live() {
-            sccache --show-stats --stats-format=json 2>/dev/null | grep -q '"effective_cache_mode":"'
-          }
-          if [[ "$SCCACHE_SETUP_OUTCOME" == "success" ]] &&
-             command -v sccache >/dev/null 2>&1 &&
-             { sccache_live || { sccache --start-server >/dev/null 2>&1 && sccache_live; }; }; then
-            echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
-            echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "sccache unavailable on GitHub-hosted runner; building without a compiler cache"
-            echo "RUSTC_WRAPPER=" >> "$GITHUB_ENV"
-            echo "CARGO_BUILD_RUSTC_WRAPPER=" >> "$GITHUB_ENV"
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-          fi
+          path: |
+            ~/.cargo/bin/mold
+            ~/.cargo/bin/ld.mold
+          key: mold-${{ runner.os }}-${{ runner.arch }}-3.0.0
       - name: Check preinstalled mold
         id: preinstalled_mold
         if: runner.environment == 'github-hosted'
         run: |
-          if command -v mold >/dev/null 2>&1; then
+          if [[ "$(mold --version 2>/dev/null)" == "mold 3.0.0"* ]]; then
             echo "mold=true" >> "$GITHUB_OUTPUT"
           fi
       - name: Install mold
         if: runner.environment == 'github-hosted' && steps.preinstalled_mold.outputs.mold != 'true'
         uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
         with:
-          tool: mold
+          tool: mold@3.0.0
       - name: Configure mold
         if: runner.environment == 'github-hosted'
         run: |
@@ -140,9 +117,9 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # Swatinem/rust-cache appends Cargo.lock and rustc hashes to the primary key while falling back on this prefix.
-          # Keep external/native dependencies (e.g. aws-lc-sys) here and leave workspace crate caching to sccache.
+          # Cache external dependencies and workspace crates on GitHub-hosted Linux runs.
           shared-key: check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
-          cache-workspace-crates: false
+          cache-workspace-crates: true
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Check preinstalled cargo-nextest
         id: preinstalled
@@ -172,7 +149,7 @@ jobs:
           retention-days: 1
           if-no-files-found: error
       - name: sccache stats
-        if: always() && ((runner.environment != 'github-hosted' && steps.sccache.outputs.enabled == 'true') || (runner.environment == 'github-hosted' && steps.sccache_gha.outputs.enabled == 'true'))
+        if: always() && runner.environment != 'github-hosted' && steps.sccache.outputs.enabled == 'true'
         continue-on-error: true
         run: sccache --show-stats
 
@@ -194,18 +171,26 @@ jobs:
         id: sccache
         if: runner.environment != 'github-hosted'
         run: scripts/sccache-probe.sh
+      - name: Cache mold
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.cargo/bin/mold
+            ~/.cargo/bin/ld.mold
+          key: mold-${{ runner.os }}-${{ runner.arch }}-3.0.0
       - name: Check preinstalled mold
         id: preinstalled_mold
         if: runner.environment == 'github-hosted'
         run: |
-          if command -v mold >/dev/null 2>&1; then
+          if [[ "$(mold --version 2>/dev/null)" == "mold 3.0.0"* ]]; then
             echo "mold=true" >> "$GITHUB_OUTPUT"
           fi
       - name: Install mold
         if: runner.environment == 'github-hosted' && steps.preinstalled_mold.outputs.mold != 'true'
         uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
         with:
-          tool: mold
+          tool: mold@3.0.0
       - name: Configure mold
         if: runner.environment == 'github-hosted'
         run: |
@@ -222,6 +207,12 @@ jobs:
           # Restore the shared Linux cache populated by linux_build on main without writing from static checks.
           shared-key: check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
           save-if: false
+      - name: Cache cargo-deny
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cargo/bin/cargo-deny*
+          key: cargo-deny-${{ runner.os }}-${{ runner.arch }}-0.22.3
       - name: Check preinstalled cargo-deny
         id: preinstalled
         run: |
@@ -262,18 +253,26 @@ jobs:
         id: sccache
         if: runner.environment != 'github-hosted'
         run: scripts/sccache-probe.sh
+      - name: Cache mold
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.cargo/bin/mold
+            ~/.cargo/bin/ld.mold
+          key: mold-${{ runner.os }}-${{ runner.arch }}-3.0.0
       - name: Check preinstalled mold
         id: preinstalled_mold
         if: runner.environment == 'github-hosted'
         run: |
-          if command -v mold >/dev/null 2>&1; then
+          if [[ "$(mold --version 2>/dev/null)" == "mold 3.0.0"* ]]; then
             echo "mold=true" >> "$GITHUB_OUTPUT"
           fi
       - name: Install mold
         if: runner.environment == 'github-hosted' && steps.preinstalled_mold.outputs.mold != 'true'
         uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
         with:
-          tool: mold
+          tool: mold@3.0.0
       - name: Configure mold
         if: runner.environment == 'github-hosted'
         run: |
@@ -337,8 +336,47 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Install pinned Rust toolchain
-        run: rustup toolchain install
+      - name: Select preinstalled Rust toolchain
+        shell: bash
+        run: |
+          toolchain=""
+          if default_output="$(rustup default 2>/dev/null)" && [[ -n "$default_output" ]]; then
+            default_line="${default_output%%$'\n'*}"
+            candidate="${default_line%%[[:space:]]*}"
+            if [[ -n "$candidate" ]]; then
+              rustc_output="$(rustc "+$candidate" --version 2>/dev/null || true)"
+              rustc_line="${rustc_output%%$'\n'*}"
+              if [[ "$rustc_line" =~ ^rustc[[:space:]]+([0-9]+)\.([0-9]+)\. ]]; then
+                major="${BASH_REMATCH[1]}"
+                minor="${BASH_REMATCH[2]}"
+                if (( major > 1 || (major == 1 && minor >= 78) )); then
+                  if cargo "+$candidate" --version >/dev/null 2>&1; then
+                    toolchain="$candidate"
+                  fi
+                fi
+              fi
+            fi
+          fi
+          if [[ -z "$toolchain" ]]; then
+            toolchain="$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*["'\'']([^"'\'']+)["'\''].*/\1/p' rust-toolchain.toml)"
+            toolchain="${toolchain%%$'\n'*}"
+            if [[ -z "$toolchain" ]]; then
+              echo "Could not determine toolchain channel from rust-toolchain.toml" >&2
+              exit 1
+            fi
+            echo "No compatible preinstalled Rust toolchain found; installing minimal $toolchain."
+            rustup toolchain install "$toolchain" --profile minimal --no-self-update
+          fi
+          echo "RUSTUP_TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"
+          echo "Using Rust toolchain: $toolchain"
+      - name: Cache Cargo registry and tools
+        if: runner.environment == 'github-hosted'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Cache only ~/.cargo/bin and ~/.cargo/registry for archive shards; shard 1 populates on main.
+          cache-targets: false
+          shared-key: shard-${{ runner.os }}-${{ runner.arch }}
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 1 }}
       - name: Check preinstalled cargo-nextest
         id: preinstalled
         run: |
@@ -658,6 +696,12 @@ jobs:
           shared-key: check-static-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
           cache-workspace-crates: true
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Cache cargo-deny
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cargo/bin/cargo-deny*
+          key: cargo-deny-${{ runner.os }}-${{ runner.arch }}-0.22.3
       - name: Check preinstalled cargo-deny
         id: preinstalled
         shell: bash
