@@ -365,6 +365,7 @@ try {
         ClippyFault = "static"
         ClippyNoDefault = "static"
         StandaloneFormat = "static"
+        M5Corpus = "static"
         DocTests = "static"
         CargoDeny = "static"
         FaultTests = "lane:FaultTests"
@@ -500,6 +501,9 @@ try {
             throw "Python 3 is required for the standalone format publication conformance tests."
         }
         Step "standalone format publication conformance" { & $pythonCommand -m unittest discover -s docs/m4 -p test_standalone_format.py }
+    }
+    if (Test-StepEnabled "M5Corpus") {
+        Step "M5 mutation and refusal corpus" { & $pythonCommand -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py }
     }
     # The interim build reruns only the tests whose behavior depends on the active
     # signature build (issue #20, .kiro/steering/rust-kernel.md): those under a

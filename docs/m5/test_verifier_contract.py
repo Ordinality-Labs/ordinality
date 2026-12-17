@@ -141,6 +141,30 @@ class VerifierContractTest(unittest.TestCase):
                 self.assertNotIn("proof_digest", result)
                 self.assertNotIn("capsule_digest", result)
 
+    def test_every_wave0_mutant_refuses_before_publication(self) -> None:
+        """A refusal must leave the verifier directory publication-free."""
+
+        for row in MANIFEST["fixtures"]:
+            if row["kind"] == "positive":
+                continue
+            fixture = FIXTURES / row["path"]
+            expected = json.loads(fixture.read_text(encoding="utf-8"))["fixture"]["expected"]
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                copied = root / fixture.name
+                shutil.copyfile(fixture, copied)
+                before = tree_snapshot(root)
+                code, result, _ = self.verify(copied, cwd=root)
+                after = tree_snapshot(root)
+            with self.subTest(fixture=row["id"]):
+                self.assertEqual(code, 1)
+                self.assertEqual(result["code"], expected["code"])
+                self.assertEqual(result["field"], expected["field"])
+                self.assertFalse(result["accepted"])
+                self.assertEqual(before, after)
+                self.assertNotIn("proof_path", result)
+                self.assertNotIn("proofPath", result)
+
     def test_multi_mutation_failures_follow_contract_order(self) -> None:
         def leaf(value: object, path: str) -> object:
             current = value
