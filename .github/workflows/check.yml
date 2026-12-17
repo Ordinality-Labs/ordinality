@@ -651,6 +651,108 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+  windows_fault_build:
+    name: check (windows fault build)
+    needs: [windows_scope]
+    if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.rust == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: 0
+      RUSTC_WRAPPER: ""
+    steps:
+      - name: Disable Defender real-time scanning
+        shell: pwsh
+        run: |
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+            Write-Host "Windows Defender real-time monitoring disabled for this ephemeral runner."
+          } catch {
+            Write-Warning "Could not disable Windows Defender real-time monitoring; adding path exclusions instead. $($_.Exception.Message)"
+            $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+            $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+            $sccacheLocal = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "Mozilla\sccache" } else { $null }
+            $paths = @(
+              $env:TEMP,
+              $env:TMP,
+              $env:RUNNER_TEMP,
+              $env:GITHUB_WORKSPACE,
+              $cargoHome,
+              $rustupHome,
+              $env:SCCACHE_DIR,
+              $sccacheLocal
+            ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique
+            foreach ($path in $paths) {
+              try {
+                Add-MpPreference -ExclusionPath $path -ErrorAction Stop
+                Write-Host "Defender exclusion added: $path"
+              } catch {
+                Write-Warning "Could not add Windows Defender path exclusion '$path'. $($_.Exception.Message)"
+              }
+            }
+          }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - name: Restore git commit timestamps
+        shell: pwsh
+        run: python scripts/restore-git-mtime.py
+      - name: Install pinned Rust toolchain
+        shell: pwsh
+        run: rustup toolchain install
+      - name: Configure lld-link
+        shell: pwsh
+        run: |
+          $linker = @(Get-Command lld-link.exe -CommandType Application -ErrorAction SilentlyContinue)[0]
+          $linkerPath = $null
+          if ($linker) {
+            $linkerPath = $linker.Source
+          } else {
+            $rustLld = Join-Path (rustc --print sysroot) "lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe"
+            if (Test-Path -LiteralPath $rustLld -PathType Leaf) {
+              $linkerPath = $rustLld
+            }
+          }
+          if ($linkerPath) {
+            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$linkerPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Host "using linker: $linkerPath"
+          } else {
+            Write-Host "lld-link and rust-lld are unavailable; using the default MSVC linker"
+          }
+      - name: Cache Rust dependencies and target artifacts
+        if: runner.environment == 'github-hosted'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Swatinem/rust-cache appends key, Cargo.lock, and rustc hashes to the primary key while falling back on shared-key.
+          # Cache external/native dependencies (e.g. aws-lc-sys) and workspace crates for FaultTests on main.
+          shared-key: check-FaultTests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          key: ${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
+          cache-workspace-crates: true
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Check preinstalled cargo-nextest
+        id: preinstalled
+        shell: bash
+        run: |
+          if [[ "$(cargo nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
+            echo "nextest=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install cargo-nextest
+        if: steps.preinstalled.outputs.nextest != 'true'
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        with:
+          tool: nextest@0.9.152
+      - name: Build Windows fault nextest archive
+        shell: pwsh
+        run: ./scripts/check.ps1 -CiBuild -CiLane FaultTests -ArchiveFile "$env:RUNNER_TEMP\windows-fault-nextest-archive.tar.zst"
+      - name: Upload Windows fault nextest archive
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-fault-nextest-archive
+          path: ${{ runner.temp }}/windows-fault-nextest-archive.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+
   windows_static:
     name: check (windows static)
     needs: [windows_scope]
@@ -853,7 +955,7 @@ jobs:
 
   windows_fault:
     name: check (windows fault shard ${{ matrix.shard }})
-    needs: [windows_scope]
+    needs: [windows_scope, windows_fault_build]
     if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.rust == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
@@ -898,36 +1000,61 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Install pinned Rust toolchain
-        shell: pwsh
-        run: rustup toolchain install
-      - name: Configure lld-link
+      - name: Select preinstalled Rust toolchain
         shell: pwsh
         run: |
-          $linker = @(Get-Command lld-link.exe -CommandType Application -ErrorAction SilentlyContinue)[0]
-          $linkerPath = $null
-          if ($linker) {
-            $linkerPath = $linker.Source
-          } else {
-            $rustLld = Join-Path (rustc --print sysroot) "lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe"
-            if (Test-Path -LiteralPath $rustLld -PathType Leaf) {
-              $linkerPath = $rustLld
+          $toolchain = $null
+          try {
+            $defaultOutput = & {
+              $PSNativeCommandUseErrorActionPreference = $false
+              rustup default 2>$null
             }
+            if ($LASTEXITCODE -eq 0 -and $defaultOutput) {
+              $candidateLine = ($defaultOutput | Select-Object -First 1)
+              if (-not [string]::IsNullOrWhiteSpace($candidateLine)) {
+                $candidate = ($candidateLine.Trim() -split '\s+')[0]
+                $rustcVersion = & {
+                  $PSNativeCommandUseErrorActionPreference = $false
+                  rustc "+$candidate" --version 2>$null
+                }
+                $rustcVersionLine = ($rustcVersion | Select-Object -First 1)
+                if ($LASTEXITCODE -eq 0 -and $rustcVersionLine -match '^rustc\s+(\d+)\.(\d+)\.') {
+                  $major = [int]$Matches[1]
+                  $minor = [int]$Matches[2]
+                  if ($major -gt 1 -or ($major -eq 1 -and $minor -ge 78)) {
+                    $null = & {
+                      $PSNativeCommandUseErrorActionPreference = $false
+                      cargo "+$candidate" --version 2>$null
+                    }
+                    if ($LASTEXITCODE -eq 0) {
+                      $toolchain = $candidate
+                    }
+                  }
+                }
+              }
+            }
+          } catch {
+            $toolchain = $null
           }
-          if ($linkerPath) {
-            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$linkerPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            Write-Host "using linker: $linkerPath"
-          } else {
-            Write-Host "lld-link and rust-lld are unavailable; using the default MSVC linker"
+          if (-not $toolchain) {
+            $channelMatch = [regex]::Match((Get-Content -LiteralPath "rust-toolchain.toml" -Raw), '(?m)^\s*channel\s*=\s*["'']([^"'']+)["'']')
+            if (-not $channelMatch.Success) {
+              throw "Could not determine toolchain channel from rust-toolchain.toml"
+            }
+            $toolchain = $channelMatch.Groups[1].Value
+            Write-Host "No compatible preinstalled Rust toolchain found; installing minimal $toolchain."
+            rustup toolchain install $toolchain --profile minimal --no-self-update
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-      - name: Cache Rust dependencies and target artifacts
+          "RUSTUP_TOOLCHAIN=$toolchain" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Using Rust toolchain: $toolchain"
+      - name: Cache Cargo registry and tools
         if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Swatinem/rust-cache appends Cargo.lock and rustc hashes to the primary key while falling back on this prefix.
-          # Share the FaultTests cache across all 4 shards and save only from shard 1 on main.
-          shared-key: check-FaultTests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
-          cache-workspace-crates: true
+          # Cache only ~/.cargo/bin and ~/.cargo/registry for archive shards; shard 1 populates on main.
+          cache-targets: false
+          shared-key: shard-${{ runner.os }}-${{ runner.arch }}
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 1 }}
       - name: Check preinstalled cargo-nextest
         id: preinstalled
@@ -941,9 +1068,14 @@ jobs:
         uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
         with:
           tool: nextest@0.9.152
+      - name: Download Windows fault nextest archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-fault-nextest-archive
+          path: ${{ runner.temp }}
       - name: Run scripts/check.ps1 (-CiLane FaultTests -CiShard ${{ matrix.shard }} -CiShardCount 4)
         shell: pwsh
-        run: ./scripts/check.ps1 -CiLane FaultTests -CiShard ${{ matrix.shard }} -CiShardCount 4
+        run: ./scripts/check.ps1 -CiLane FaultTests -CiShard ${{ matrix.shard }} -CiShardCount 4 -ArchiveFile "$env:RUNNER_TEMP\windows-fault-nextest-archive.tar.zst"
 
   windows_shard:
     name: check (windows shard ${{ matrix.shard }})
@@ -1071,7 +1203,7 @@ jobs:
 
   windows:
     name: check (windows)
-    needs: [windows_scope, windows_build, windows_static, windows_secondary, windows_fault, windows_shard]
+    needs: [windows_scope, windows_build, windows_fault_build, windows_static, windows_secondary, windows_fault, windows_shard]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1083,6 +1215,7 @@ jobs:
           WINDOWS_SCOPE_SKIP: ${{ needs.windows_scope.outputs.skip }}
           WINDOWS_SCOPE_RUST: ${{ needs.windows_scope.outputs.rust }}
           WINDOWS_BUILD_RESULT: ${{ needs.windows_build.result }}
+          WINDOWS_FAULT_BUILD_RESULT: ${{ needs.windows_fault_build.result }}
           WINDOWS_STATIC_RESULT: ${{ needs.windows_static.result }}
           WINDOWS_SECONDARY_RESULT: ${{ needs.windows_secondary.result }}
           WINDOWS_FAULT_RESULT: ${{ needs.windows_fault.result }}
@@ -1090,6 +1223,7 @@ jobs:
         run: |
           echo "windows_scope result: $WINDOWS_SCOPE_RESULT (skip=$WINDOWS_SCOPE_SKIP, rust=$WINDOWS_SCOPE_RUST)"
           echo "windows_build result: $WINDOWS_BUILD_RESULT"
+          echo "windows_fault_build result: $WINDOWS_FAULT_BUILD_RESULT"
           echo "windows_static result: $WINDOWS_STATIC_RESULT"
           echo "windows_secondary result: $WINDOWS_SECONDARY_RESULT"
           echo "windows_fault result: $WINDOWS_FAULT_RESULT"
@@ -1100,6 +1234,7 @@ jobs:
           fi
           if [[ "$WINDOWS_SCOPE_SKIP" == "true" || "$WINDOWS_SCOPE_RUST" != "true" ]]; then
             if [[ ( "$WINDOWS_BUILD_RESULT" == "skipped" || "$WINDOWS_BUILD_RESULT" == "success" ) &&
+                  ( "$WINDOWS_FAULT_BUILD_RESULT" == "skipped" || "$WINDOWS_FAULT_BUILD_RESULT" == "success" ) &&
                   ( "$WINDOWS_STATIC_RESULT" == "skipped" || "$WINDOWS_STATIC_RESULT" == "success" ) &&
                   ( "$WINDOWS_SECONDARY_RESULT" == "skipped" || "$WINDOWS_SECONDARY_RESULT" == "success" ) &&
                   ( "$WINDOWS_FAULT_RESULT" == "skipped" || "$WINDOWS_FAULT_RESULT" == "success" ) &&
@@ -1111,6 +1246,7 @@ jobs:
           failed=0
           for pair in \
             "windows_build:$WINDOWS_BUILD_RESULT" \
+            "windows_fault_build:$WINDOWS_FAULT_BUILD_RESULT" \
             "windows_static:$WINDOWS_STATIC_RESULT" \
             "windows_secondary:$WINDOWS_SECONDARY_RESULT" \
             "windows_fault:$WINDOWS_FAULT_RESULT" \
