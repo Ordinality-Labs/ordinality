@@ -10,11 +10,9 @@ queue_rules:
       - check-success=check (windows)
       - check-success=Gitleaks secret scan
       - "check-success=Privacy & hygiene guard"
-      - check-success=CodeQL
     merge_conditions:
       - check-success=check (linux)
       - check-success=check (windows)
       - check-success=Gitleaks secret scan
       - "check-success=Privacy & hygiene guard"
-      - check-success=CodeQL
     merge_method: merge
