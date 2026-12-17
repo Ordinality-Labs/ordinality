@@ -9,6 +9,11 @@ license.workspace = true
 [lib]
 doctest = false
 
+[[bin]]
+name = "pqvcs-build-firewall"
+path = "src/main.rs"
+test = false
+
 [features]
 default = ["provenance"]
 provenance = ["dep:aws-lc-rs"]

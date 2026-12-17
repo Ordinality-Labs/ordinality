@@ -338,14 +338,19 @@ try {
     if ($Features -ne "") { $featureArgs = @("--features", "pqvcs-kernel/$Features") }
     $nextestProfileArgs = @()
     if ($env:CI) { $nextestProfileArgs = @("--profile", "ci") }
-    $nextestPartitionArgs = @()
+    $nextestHeavyPropertyFilter = 'package(=pqvcs-cli) & test(/^(backend_)?prop_.*::/)'
+    $nextestRemainingFilter = "not ($nextestHeavyPropertyFilter)"
+    $nextestHeavyPartitionArgs = @()
+    $nextestRemainingPartitionArgs = @()
     $nextestShardSuffix = ""
     if ($CiShard -ne 0) {
-        # Round-robin count partitioning spreads consecutive _shard_0 through
-        # _shard_3 tests (prop_unmaterialized, prop_git_export, prop_git_index,
-        # prop_roundtrip, prop_verify, prop_checkout_safety) across distinct
-        # runners and balances the remaining workspace tests.
-        $nextestPartitionArgs = @("--partition", "count:${CiShard}/${CiShardCount}")
+        # Partition heavy pqvcs-cli property tests in a dedicated count pool so
+        # each 8-way property module (_shard_0 through _shard_7) lands 1 shard
+        # per runner and adding non-property integration tests never shifts
+        # modulo indices. Hash-partition all remaining workspace tests
+        # independently so every workspace test runs exactly once.
+        $nextestHeavyPartitionArgs = @("--partition", "count:${CiShard}/${CiShardCount}")
+        $nextestRemainingPartitionArgs = @("--partition", "hash:${CiShard}/${CiShardCount}")
         $nextestShardSuffix = " (shard $CiShard/$CiShardCount)"
     }
 
@@ -525,7 +530,18 @@ try {
             Step-TestRun "cargo nextest run (no default features, backend_ tests)" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @interim --lib --test integration --test backend_integration -E 'test(backend_)' }
         }
         if (Test-StepEnabled "FaultTests") {
-            Step-TestRun "cargo nextest run (checkout, bridge and export fault injection)" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs -p pqvcs-cli --features fault-injection --lib --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env) | test(fault::process)' }
+            $hadOrdTestWorkers = Test-Path Env:ORD_TEST_WORKERS
+            $originalOrdTestWorkers = $env:ORD_TEST_WORKERS
+            try {
+                $env:ORD_TEST_WORKERS = "1"
+                Step-TestRun "cargo nextest run (checkout, bridge and export fault injection)" { cargo nextest run --locked --profile ci-fault @cargoWrapperArgs -p pqvcs-cli --features fault-injection --lib --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env) | test(fault::process)' }
+            } finally {
+                if ($hadOrdTestWorkers) {
+                    $env:ORD_TEST_WORKERS = $originalOrdTestWorkers
+                } else {
+                    Remove-Item Env:ORD_TEST_WORKERS -ErrorAction SilentlyContinue
+                }
+            }
         }
     } elseif ($CiShard -ne 0) {
         if ($ArchiveFile -ne "") {
@@ -533,9 +549,11 @@ try {
                 throw "Nextest archive not found: $ArchiveFile"
             }
             $workspaceRoot = (Get-Location).Path
-            Step-TestRun "cargo nextest run (archive)$nextestShardSuffix" { cargo nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @nextestPartitionArgs }
+            Step-TestRun "cargo nextest run (archive, heavy properties)$nextestShardSuffix" { cargo nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @nextestHeavyPartitionArgs -E $nextestHeavyPropertyFilter }
+            Step-TestRun "cargo nextest run (archive, remaining workspace)$nextestShardSuffix" { cargo nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @nextestRemainingPartitionArgs -E $nextestRemainingFilter }
         } else {
-            Step-TestRun "cargo nextest run$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @nextestPartitionArgs --workspace --exclude pqvcs-server-core @featureArgs }
+            Step-TestRun "cargo nextest run (heavy properties)$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @nextestHeavyPartitionArgs --workspace --exclude pqvcs-server-core @featureArgs -E $nextestHeavyPropertyFilter }
+            Step-TestRun "cargo nextest run (remaining workspace)$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @nextestRemainingPartitionArgs --workspace --exclude pqvcs-server-core @featureArgs -E $nextestRemainingFilter }
         }
         if ($env:EVIDENCE_GATE_ARTIFACTS -and (Test-StepEnabled "EvidenceGate")) {
             Step "evidence-only gate artifact validation" { ./scripts/evidence-gate.ps1 -ArtifactDir $env:EVIDENCE_GATE_ARTIFACTS }

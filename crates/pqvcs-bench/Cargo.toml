@@ -10,6 +10,11 @@ build = "build.rs"
 [lib]
 doctest = false
 
+[[bin]]
+name = "pqvcs-bench"
+path = "src/main.rs"
+test = false
+
 [dependencies]
 pqvcs-kernel.workspace = true
 aws-lc-rs.workspace = true

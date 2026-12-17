@@ -495,8 +495,7 @@ jobs:
     timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: 0
-      SCCACHE_GHA_ENABLED: "true"
-      RUSTC_WRAPPER: "sccache"
+      RUSTC_WRAPPER: ""
     steps:
       - name: Disable Defender real-time scanning
         shell: pwsh
@@ -553,52 +552,14 @@ jobs:
           } else {
             Write-Host "lld-link and rust-lld are unavailable; using the default MSVC linker"
           }
-      - name: Setup sccache
-        id: sccache_gha_setup
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-        with:
-          version: "v0.21.0"
-          disable_annotations: true
-      - name: Start sccache server
-        id: sccache_gha
-        if: runner.environment == 'github-hosted'
-        shell: pwsh
-        env:
-          SCCACHE_SETUP_OUTCOME: ${{ steps.sccache_gha_setup.outcome }}
-        run: |
-          function Test-SccacheLive {
-            $PSNativeCommandUseErrorActionPreference = $false
-            $out = sccache --show-stats --stats-format=json 2>$null
-            if ($LASTEXITCODE -ne 0 -or -not $out) { return $false }
-            try {
-              $json = ($out -join "`n") | ConvertFrom-Json -ErrorAction Stop
-              return ($json.effective_cache_mode -is [string] -and -not [string]::IsNullOrEmpty($json.effective_cache_mode))
-            } catch {
-              return $false
-            }
-          }
-          if ($env:SCCACHE_SETUP_OUTCOME -eq "success" -and (Get-Command sccache -CommandType Application -ErrorAction SilentlyContinue)) {
-            $PSNativeCommandUseErrorActionPreference = $false
-            if (-not (Test-SccacheLive)) {
-              sccache --start-server 2>&1 | Out-Null
-            }
-            if (Test-SccacheLive) {
-              "enabled=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-              exit 0
-            }
-          }
-          Write-Warning "sccache unavailable on GitHub-hosted runner; building without a compiler cache."
-          "enabled=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
       - name: Cache Rust dependencies and target artifacts
         if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # Swatinem/rust-cache appends Cargo.lock and rustc hashes to the primary key while falling back on this prefix.
-          # Keep external/native dependencies (e.g. aws-lc-sys) here and leave workspace crate caching to sccache.
+          # Cache external/native dependencies (e.g. aws-lc-sys) and workspace crates together on main.
           shared-key: check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
-          cache-workspace-crates: false
+          cache-workspace-crates: true
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Check preinstalled cargo-nextest
         id: preinstalled
@@ -622,11 +583,6 @@ jobs:
           path: ${{ runner.temp }}/windows-nextest-archive.tar.zst
           retention-days: 1
           if-no-files-found: error
-      - name: sccache stats
-        if: always() && runner.environment == 'github-hosted' && steps.sccache_gha.outputs.enabled == 'true'
-        continue-on-error: true
-        shell: pwsh
-        run: sccache --show-stats
 
   windows_static:
     name: check (windows static)
@@ -636,8 +592,7 @@ jobs:
     timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: 0
-      SCCACHE_GHA_ENABLED: "true"
-      RUSTC_WRAPPER: "sccache"
+      RUSTC_WRAPPER: ""
     steps:
       - name: Disable Defender real-time scanning
         shell: pwsh
@@ -694,53 +649,15 @@ jobs:
           } else {
             Write-Host "lld-link and rust-lld are unavailable; using the default MSVC linker"
           }
-      - name: Setup sccache
-        id: sccache_gha_setup
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-        with:
-          version: "v0.21.0"
-          disable_annotations: true
-      - name: Start sccache server
-        id: sccache_gha
-        if: runner.environment == 'github-hosted'
-        shell: pwsh
-        env:
-          SCCACHE_SETUP_OUTCOME: ${{ steps.sccache_gha_setup.outcome }}
-        run: |
-          function Test-SccacheLive {
-            $PSNativeCommandUseErrorActionPreference = $false
-            $out = sccache --show-stats --stats-format=json 2>$null
-            if ($LASTEXITCODE -ne 0 -or -not $out) { return $false }
-            try {
-              $json = ($out -join "`n") | ConvertFrom-Json -ErrorAction Stop
-              return ($json.effective_cache_mode -is [string] -and -not [string]::IsNullOrEmpty($json.effective_cache_mode))
-            } catch {
-              return $false
-            }
-          }
-          if ($env:SCCACHE_SETUP_OUTCOME -eq "success" -and (Get-Command sccache -CommandType Application -ErrorAction SilentlyContinue)) {
-            $PSNativeCommandUseErrorActionPreference = $false
-            if (-not (Test-SccacheLive)) {
-              sccache --start-server 2>&1 | Out-Null
-            }
-            if (Test-SccacheLive) {
-              "enabled=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-              exit 0
-            }
-          }
-          Write-Warning "sccache unavailable on GitHub-hosted runner; building without a compiler cache."
-          "enabled=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
       - name: Cache Rust dependencies and target artifacts
         if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Restore the shared Windows cache populated by windows_build on main without writing from static checks.
-          # Keep external/native dependencies (e.g. aws-lc-sys) here and leave workspace crate caching to sccache.
-          shared-key: check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
-          cache-workspace-crates: false
-          save-if: false
+          # Swatinem/rust-cache appends Cargo.lock and rustc hashes to the primary key while falling back on this prefix.
+          # Cache external/native dependencies (e.g. aws-lc-sys) and workspace crates for this lane on main.
+          shared-key: check-static-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          cache-workspace-crates: true
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Check preinstalled cargo-deny
         id: preinstalled
         shell: bash
@@ -756,11 +673,6 @@ jobs:
       - name: Run Windows static checks and doctests
         shell: pwsh
         run: ./scripts/check.ps1 -CiStatic
-      - name: sccache stats
-        if: always() && runner.environment == 'github-hosted' && steps.sccache_gha.outputs.enabled == 'true'
-        continue-on-error: true
-        shell: pwsh
-        run: sccache --show-stats
 
   windows_secondary:
     name: check (windows ${{ matrix.lane }})
@@ -774,8 +686,7 @@ jobs:
         lane: [FaultTests, NoDefaultTests, E5]
     env:
       CARGO_INCREMENTAL: 0
-      SCCACHE_GHA_ENABLED: "true"
-      RUSTC_WRAPPER: "sccache"
+      RUSTC_WRAPPER: ""
     steps:
       - name: Disable Defender real-time scanning
         shell: pwsh
@@ -832,53 +743,15 @@ jobs:
           } else {
             Write-Host "lld-link and rust-lld are unavailable; using the default MSVC linker"
           }
-      - name: Setup sccache
-        id: sccache_gha_setup
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-        with:
-          version: "v0.21.0"
-          disable_annotations: true
-      - name: Start sccache server
-        id: sccache_gha
-        if: runner.environment == 'github-hosted'
-        shell: pwsh
-        env:
-          SCCACHE_SETUP_OUTCOME: ${{ steps.sccache_gha_setup.outcome }}
-        run: |
-          function Test-SccacheLive {
-            $PSNativeCommandUseErrorActionPreference = $false
-            $out = sccache --show-stats --stats-format=json 2>$null
-            if ($LASTEXITCODE -ne 0 -or -not $out) { return $false }
-            try {
-              $json = ($out -join "`n") | ConvertFrom-Json -ErrorAction Stop
-              return ($json.effective_cache_mode -is [string] -and -not [string]::IsNullOrEmpty($json.effective_cache_mode))
-            } catch {
-              return $false
-            }
-          }
-          if ($env:SCCACHE_SETUP_OUTCOME -eq "success" -and (Get-Command sccache -CommandType Application -ErrorAction SilentlyContinue)) {
-            $PSNativeCommandUseErrorActionPreference = $false
-            if (-not (Test-SccacheLive)) {
-              sccache --start-server 2>&1 | Out-Null
-            }
-            if (Test-SccacheLive) {
-              "enabled=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-              exit 0
-            }
-          }
-          Write-Warning "sccache unavailable on GitHub-hosted runner; building without a compiler cache."
-          "enabled=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
       - name: Cache Rust dependencies and target artifacts
         if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Restore the shared Windows cache populated by windows_build on main without writing from secondary lanes.
-          # Keep external/native dependencies (e.g. aws-lc-sys) here and leave workspace crate caching to sccache.
-          shared-key: check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
-          cache-workspace-crates: false
-          save-if: false
+          # Swatinem/rust-cache appends Cargo.lock and rustc hashes to the primary key while falling back on this prefix.
+          # Cache external/native dependencies (e.g. aws-lc-sys) and workspace crates per secondary lane on main.
+          shared-key: check-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          cache-workspace-crates: true
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Check preinstalled cargo-nextest
         id: preinstalled
         shell: bash
@@ -894,11 +767,6 @@ jobs:
       - name: Run scripts/check.ps1 (-CiLane ${{ matrix.lane }})
         shell: pwsh
         run: ./scripts/check.ps1 -CiLane ${{ matrix.lane }}
-      - name: sccache stats
-        if: always() && runner.environment == 'github-hosted' && steps.sccache_gha.outputs.enabled == 'true'
-        continue-on-error: true
-        shell: pwsh
-        run: sccache --show-stats
 
   windows_shard:
     name: check (windows shard ${{ matrix.shard }})

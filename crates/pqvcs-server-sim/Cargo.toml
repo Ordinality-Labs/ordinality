@@ -7,7 +7,18 @@ publish.workspace = true
 license.workspace = true
 
 [lib]
+test = false
 doctest = false
+
+[[bin]]
+name = "real_os_fault_helper"
+path = "src/bin/real_os_fault_helper.rs"
+test = false
+
+[[bin]]
+name = "real_process_matrix_helper"
+path = "src/bin/real_process_matrix_helper.rs"
+test = false
 
 [dependencies]
 pqvcs-server-core.workspace = true

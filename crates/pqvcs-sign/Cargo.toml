@@ -9,6 +9,11 @@ license.workspace = true
 [lib]
 doctest = false
 
+[[bin]]
+name = "pqvcs-sign"
+path = "src/main.rs"
+test = false
+
 [features]
 # Default_Build: composite keys and signatures use the RFC 10073 algorithm ID.
 # --no-default-features gives the Interim_Build (interim algorithm ID).
