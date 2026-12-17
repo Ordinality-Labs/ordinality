@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -19,6 +21,7 @@ DOC_PATH = REPO / "docs" / "m5" / "demo-contract.md"
 RUNNER_PATH = REPO / "docs" / "m5" / "demo_contract.py"
 SH_PATH = REPO / "scripts" / "m5-demo-contract.sh"
 PS1_PATH = REPO / "scripts" / "m5-demo-contract.ps1"
+DEMAND_KIT_PATH = REPO / "docs" / "m5" / "demand-test-kit.md"
 
 
 def load_manifest() -> dict:
@@ -160,6 +163,34 @@ class HarnessValidationTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, "ERR_M5_ZERO_MUTATION")
 
 
+    def test_windows_offline_runner_command_line_parsing(self) -> None:
+        cases = (
+            (
+                r"C:\tools\isolate.exe --net",
+                [r"C:\tools\isolate.exe", "--net"],
+            ),
+            (
+                r'"C:\Program Files\isolate.exe" --net',
+                [r"C:\Program Files\isolate.exe", "--net"],
+            ),
+            (
+                'runner "a b" plain',
+                ["runner", "a b", "plain"],
+            ),
+            (
+                'runner "a\\"b"',
+                ["runner", 'a"b'],
+            ),
+        )
+        for command_line, expected in cases:
+            self.assertEqual(demo_contract.split_windows_command_line(command_line), expected)
+
+    def test_offline_runner_command_line_parsing(self) -> None:
+        self.assertEqual(
+            demo_contract.split_command_prefix('runner --flag "two words"'),
+            ["runner", "--flag", "two words"],
+        )
+
 class HarnessArtifactTests(unittest.TestCase):
     def test_scripts_exist_and_reference_runner(self) -> None:
         shell = SH_PATH.read_text(encoding="utf-8")
@@ -173,7 +204,7 @@ class HarnessArtifactTests(unittest.TestCase):
         compile(demo_contract.AGENT_HELPER, "agent_action.py", "exec")
 
     def test_text_artifacts_use_lf_and_portable_relative_paths(self) -> None:
-        for path in (MANIFEST_PATH, DOC_PATH, RUNNER_PATH, SH_PATH, PS1_PATH):
+        for path in (MANIFEST_PATH, DOC_PATH, DEMAND_KIT_PATH, RUNNER_PATH, SH_PATH, PS1_PATH):
             data = path.read_bytes()
             self.assertNotIn(b"\r\n", data, path.as_posix())
             self.assertTrue(data.endswith(b"\n"), path.as_posix())
@@ -191,6 +222,23 @@ class HarnessArtifactTests(unittest.TestCase):
             ".m5*",
         ):
             self.assertIn(required, text)
+
+    def test_demand_kit_documents_presenter_output_and_archive(self) -> None:
+        text = DEMAND_KIT_PATH.read_text(encoding="utf-8")
+        normalized = " ".join(text.split())
+        for required in (
+            "--archive-dir",
+            "m5-demo-transcript.txt",
+            "m5-demo-summary.json",
+            "m5-demo-digests.json",
+            "refuses to overwrite",
+            "pwsh scripts/m5-demo-contract.ps1",
+            "--offline-runner $OfflineRunner",
+            "ORD_M5_OFFLINE_RUNNER",
+            "network access actually removed",
+            "never count a self-test run as customer evidence",
+        ):
+            self.assertIn(required, normalized)
 
     def test_self_test_mode_passes_and_is_not_product_evidence(self) -> None:
         proc = subprocess.run(
@@ -215,6 +263,163 @@ class HarnessArtifactTests(unittest.TestCase):
         )
         self.assertEqual([step["step"] for step in result["steps"]], [1, 2, 3, 4, 5, 6])
         self.assertLessEqual(result["elapsed_seconds"], demo_contract.TIME_BUDGET_SECONDS)
+
+    def test_human_output_is_customer_ready_and_host_neutral(self) -> None:
+        proc = subprocess.run(
+            [sys.executable, str(RUNNER_PATH), "--mode", "self-test"],
+            cwd=REPO,
+            text=True,
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        output = proc.stdout
+        for required in (
+            "Ordinality Proof five-minute demand-test transcript",
+            "Evidence mode: harness self-test rehearsal; not production evidence",
+            "1. Fresh repository and disposable key store: passed",
+            "2. Positive in-scope agent change: passed",
+            "3. Proof-producing save/sync flow: passed",
+            "4. Fresh-process proof verification: passed",
+            "5. Out-of-scope refusal with zero mutations: passed",
+            "6. Copied-bundle verification with network unavailable: passed",
+            "Proof fingerprint (SHA-384 digest): sha384:",
+            "Refusal: ERR_ACW_SCOPE at demo/out-of-scope.txt",
+            "Durable acceptance mutations: none",
+            "Git publication mutations: none",
+            "Offline result identical to step 4: true",
+            "Production evidence: false",
+        ):
+            self.assertIn(required, output)
+        self.assertNotIn(str(REPO), output)
+        self.assertNotIn(str(Path(tempfile.gettempdir()).resolve()), output)
+        self.assertNotIn("\r\n", output)
+
+    def test_archive_mode_writes_summary_transcript_and_digests(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_name:
+            archive = Path(temp_name) / "archive"
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(RUNNER_PATH),
+                    "--mode",
+                    "self-test",
+                    "--json",
+                    "--archive-dir",
+                    str(archive),
+                ],
+                cwd=REPO,
+                text=True,
+                capture_output=True,
+                timeout=30,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            stdout_summary = json.loads(proc.stdout)
+            summary_bytes = (archive / demo_contract.ARCHIVE_SUMMARY_FILE).read_bytes()
+            transcript_bytes = (archive / demo_contract.ARCHIVE_TRANSCRIPT_FILE).read_bytes()
+            digests_bytes = (archive / demo_contract.ARCHIVE_DIGESTS_FILE).read_bytes()
+            self.assertEqual(json.loads(summary_bytes), stdout_summary)
+            self.assertEqual(summary_bytes.decode("utf-8"), proc.stdout)
+            transcript = transcript_bytes.decode("utf-8")
+            for required in (
+                "Ordinality Proof five-minute demand-test transcript",
+                "Proof fingerprint (SHA-384 digest): " + stdout_summary["proof_digest"],
+                "Refusal: ERR_ACW_SCOPE at demo/out-of-scope.txt",
+                "Offline result identical to step 4: true",
+            ):
+                self.assertIn(required, transcript)
+            self.assertNotIn(temp_name, transcript)
+            self.assertNotIn(str(REPO), transcript)
+            digests = json.loads(digests_bytes)
+            self.assertEqual(digests["schema"], demo_contract.ARCHIVE_DIGESTS_SCHEMA)
+            self.assertEqual(digests["contract"], demo_contract.CONTRACT_SCHEMA)
+            self.assertEqual(digests["mode"], "self-test")
+            self.assertTrue(digests["passed"])
+            self.assertFalse(digests["production_evidence"])
+            self.assertEqual(digests["repository_id"], stdout_summary["initial_state"]["repository_id"])
+            self.assertEqual(
+                digests["authoritative_revision"],
+                stdout_summary["initial_state"]["authoritative_revision"],
+            )
+            self.assertEqual(
+                digests["authoritative_tree"],
+                stdout_summary["initial_state"]["authoritative_tree"],
+            )
+            self.assertEqual(digests["policy_digest"], stdout_summary["initial_state"]["policy_digest"])
+            self.assertEqual(digests["proof_digest"], stdout_summary["proof_digest"])
+            self.assertEqual(digests["capsule_digest"], stdout_summary["capsule_digest"])
+            self.assertEqual(digests["negative_code"], "ERR_ACW_SCOPE")
+            self.assertEqual(digests["zero_mutations"], stdout_summary["zero_mutations"])
+            self.assertEqual(
+                digests["summary_digest"],
+                "sha384:" + hashlib.sha384(summary_bytes).hexdigest(),
+            )
+            self.assertEqual(
+                digests["transcript_digest"],
+                "sha384:" + hashlib.sha384(transcript_bytes).hexdigest(),
+            )
+            for payload in (summary_bytes, transcript_bytes, digests_bytes):
+                self.assertNotIn(b"\r\n", payload)
+                self.assertTrue(payload.endswith(b"\n"))
+
+    def test_archive_human_output_is_exactly_the_archived_transcript(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_name:
+            archive = Path(temp_name) / "archive"
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(RUNNER_PATH),
+                    "--mode",
+                    "self-test",
+                    "--archive-dir",
+                    str(archive),
+                ],
+                cwd=REPO,
+                text=True,
+                capture_output=True,
+                timeout=30,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            transcript = (archive / demo_contract.ARCHIVE_TRANSCRIPT_FILE).read_text(encoding="utf-8")
+            self.assertEqual(proc.stdout, transcript)
+
+    def test_archive_mode_refuses_to_overwrite_evidence(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_name:
+            archive = Path(temp_name) / "archive"
+            command = [
+                sys.executable,
+                str(RUNNER_PATH),
+                "--mode",
+                "self-test",
+                "--json",
+                "--archive-dir",
+                str(archive),
+            ]
+            first = subprocess.run(
+                command,
+                cwd=REPO,
+                text=True,
+                capture_output=True,
+                timeout=30,
+                check=False,
+            )
+            self.assertEqual(first.returncode, 0, first.stderr)
+            second = subprocess.run(
+                command,
+                cwd=REPO,
+                text=True,
+                capture_output=True,
+                timeout=30,
+                check=False,
+            )
+            self.assertNotEqual(second.returncode, 0)
+            refusal = json.loads(second.stderr)
+            self.assertEqual(refusal["schema"], demo_contract.RESULT_SCHEMA)
+            self.assertFalse(refusal["passed"])
+            self.assertEqual(refusal["code"], "ERR_M5_ARCHIVE_EXISTS")
 
     def test_missing_implementation_fails_closed_with_stable_code(self) -> None:
         proc = subprocess.run(

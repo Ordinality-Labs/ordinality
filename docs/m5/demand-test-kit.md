@@ -118,10 +118,13 @@ replace, or add acceptance steps during a demand-test run.
    bash scripts/m5-demo-contract.sh --ord target/debug/ord
    ```
 
-   On Windows, use the PowerShell wrapper and the Windows binary path:
+   On Windows, first choose an approved isolation tool that executes a
+   supplied command with network access actually removed, and set
+   `$OfflineRunner` to its command prefix (or set `ORD_M5_OFFLINE_RUNNER`).
+   Then use the PowerShell wrapper and the Windows binary path:
 
    ```powershell
-   pwsh scripts/m5-demo-contract.ps1 --ord target\debug\ord.exe
+   pwsh scripts/m5-demo-contract.ps1 --ord target\debug\ord.exe --offline-runner $OfflineRunner
    ```
 
 3. Do not continue if the run reports `ERR_M5_CAPABILITY_MISSING` or
@@ -130,38 +133,44 @@ replace, or add acceptance steps during a demand-test run.
 4. Open a large terminal font, close unrelated windows, and have this script
    visible in a second window. The demo uses a fresh temporary repository and
    disposable local keys; do not use a customer repository or real keys.
-5. Start the visible demo block at minute zero. The second command is the
-   timed oracle; the Python snippet only formats its stable JSON envelope so
-   the prospect can see the six frozen steps:
+5. Start the visible demo block at minute zero. Choose a fresh archive
+   directory outside the checkout, then run the one-command timed oracle. It
+   prints the customer-facing transcript and writes the archive when all six
+   frozen steps pass:
 
    ```sh
-   DEMO_JSON="$(mktemp)"
-   bash scripts/m5-demo-contract.sh --ord target/debug/ord --json > "$DEMO_JSON"
-   python3 - "$DEMO_JSON" <<'PY'
-   import json
-   import sys
-
-   with open(sys.argv[1], encoding="utf-8") as handle:
-       summary = json.load(handle)
-   for step in summary["steps"]:
-       print(f"{step['step']}. {step['name']}: {step['status']}")
-   print(f"production evidence: {str(summary['production_evidence']).lower()}")
-   print(f"fresh repository: {summary['initial_state']['repository_id']}")
-   print(f"proof fingerprint: {summary['proof_digest']}")
-   print(f"negative refusal: {summary['negative_code']}")
-   print("zero durable acceptance mutations: yes")
-   print("zero Git publication mutations: yes")
-   print(f"offline copied-bundle verification identical: {str(summary['offline_identical']).lower()}")
-   print(f"elapsed: {summary['elapsed_seconds']}s of {summary['time_budget_seconds']}s")
-   PY
+   DEMO_ARCHIVE="$(mktemp -d)/m5-demo-archive"
+   bash scripts/m5-demo-contract.sh --ord target/debug/ord --archive-dir "$DEMO_ARCHIVE"
    ```
 
+   On Windows, use the PowerShell wrapper, the Windows binary path, and a fresh
+   archive directory:
+
+   ```powershell
+   $DemoArchive = Join-Path $env:TEMP ("m5-demo-archive-" + [guid]::NewGuid())
+   pwsh scripts/m5-demo-contract.ps1 --ord target\debug\ord.exe --offline-runner $OfflineRunner --archive-dir $DemoArchive
+   ```
+
+   Windows has no built-in `unshare` equivalent, so `$OfflineRunner` or
+   `ORD_M5_OFFLINE_RUNNER` must name the rehearsed isolation command. A proxy
+   variable or loopback-only test is not acceptable. On Linux the harness uses
+   `unshare` automatically when available; `--offline-runner` can still select
+   a stronger site-approved runner.
+
+   A passing run writes three files below the archive directory:
+   `m5-demo-transcript.txt` (the same presenter transcript printed to the
+   terminal), `m5-demo-summary.json` (the stable machine-readable result
+   envelope), and `m5-demo-digests.json` (the proof, evidence-package,
+   transcript, and summary digests). The harness refuses to overwrite an
+   existing archive. Keep all three files with the interview note; they are
+   the archived transcript and digest evidence for the demand test.
+
 The harness performs the frozen six steps and captures intermediate command
-output for the oracle. The formatter is only a presenter display; it does not
-weaken or replace the oracle. Narrate the steps below while the harness runs;
-do not improvise extra product steps inside the timed demo. The minute ranges
-are talk-track targets; the contract's hard limit is 300 seconds for the
-automated sequence.
+output for the oracle. The printed transcript is only a presenter display; it
+does not weaken or replace the oracle. Narrate the steps below while the
+harness runs; do not improvise extra product steps inside the timed demo. The
+minute ranges are talk-track targets; the contract's hard limit is 300 seconds
+for the automated sequence.
 
 ### Step 1 — fresh repository and key store, about 0:00-0:30
 
@@ -173,10 +182,9 @@ on `main`, set only demo-local Git author identity, use a temporary
 `git init --quiet --template= -b main` and `ord init --git` sequence.
 
 **What the prospect sees:** the demo starting from nothing, then a final
-passing summary. When the JSON envelope is captured with `--json`, its
-`initial_state` names the fresh repository ID, starting authoritative state,
-and policy fingerprint. No company repository, account, server, or pre-existing
-key is involved.
+passing transcript. Its first step names the fresh repository ID, starting
+authoritative state, and policy fingerprint. No company repository, account,
+server, or pre-existing key is involved.
 
 **Say:**
 
@@ -193,8 +201,8 @@ action writes exactly `demo/allowed.txt` with
 **What to run:** still the harness. It starts the generated agent action inside
 `ord agent`; do not substitute a live customer agent for the timed oracle.
 
-**What the prospect sees:** `2. positive in-scope agent change: passed` in
-the formatted summary. In plain terms, an agent made one small change inside
+**What the prospect sees:** `2. Positive in-scope agent change: passed` in
+the presenter transcript. In plain terms, an agent made one small change inside
 its assigned lane.
 
 **Say:**
@@ -217,8 +225,8 @@ integration, durability, and publication.
 `.sor/proofs`; the one-time permission slip is an `.acw` file under
 `.sor/proofs/warrants`.
 
-**What the prospect sees:** `3. proof-producing save/sync flow: passed` and
-a proof fingerprint in the formatted summary. Explain that the fingerprint is
+**What the prospect sees:** `3. Proof-producing save/sync flow: passed` and
+a proof fingerprint in the presenter transcript. Explain that the fingerprint is
 derived from the exact receipt bytes: if any important byte changes, the
 fingerprint no longer matches.
 
@@ -239,7 +247,7 @@ report all eight evidence areas as verified.
 **What to run:** still the harness. It starts a fresh verifier process rather
 than trusting memory in the producer process.
 
-**What the prospect sees:** `4. fresh-process proof verification: passed`.
+**What the prospect sees:** `4. Fresh-process proof verification: passed`.
 The same eight parts of the story check out after the producing command has
 finished.
 
@@ -263,12 +271,12 @@ publication.
 a test oracle: it deliberately reuses a permission slip for the wrong path so
 the first checked failure is the path boundary.
 
-**What the prospect sees:** in the formatted summary:
+**What the prospect sees:** in the presenter transcript:
 
-- `5. out-of-scope refusal with zero mutations: passed`
-- `negative refusal: ERR_ACW_SCOPE`
-- `zero durable acceptance mutations: yes`
-- `zero Git publication mutations: yes`
+- `5. Out-of-scope refusal with zero mutations: passed`
+- `Refusal: ERR_ACW_SCOPE at demo/out-of-scope.txt`
+- `Durable acceptance mutations: none`
+- `Git publication mutations: none`
 
 **Say:**
 
@@ -289,10 +297,10 @@ the step-4 result.
 mechanism when available; otherwise the caller must supply a real isolation
 runner. Never describe a proxy variable or loopback-only test as offline proof.
 
-**What the prospect sees:** in the formatted summary:
+**What the prospect sees:** in the presenter transcript:
 
-- `6. copied-bundle verification with network unavailable: passed`
-- `offline copied-bundle verification identical: true`
+- `6. Copied-bundle verification with network unavailable: passed`
+- `Offline result identical to step 4: true`
 
 **Say:**
 
@@ -411,7 +419,7 @@ This does not mean the local M5 work failed. It means the team should improve
 the demo, ergonomics, audience selection, or packaging before spending on
 hosted operations.
 
-Archive the demo JSON or copied output with the interview note. Record whether
+Archive the three demo output files with the interview note. Record whether
 it was implementation evidence, the elapsed time, the offline result, and the
 negative refusal code; never count a self-test run as customer evidence.
 

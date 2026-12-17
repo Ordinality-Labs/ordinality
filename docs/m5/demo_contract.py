@@ -27,6 +27,7 @@ from typing import Any, Iterable
 
 CONTRACT_SCHEMA = "pqvcs/m5-demo-contract/v1"
 RESULT_SCHEMA = "pqvcs/m5-demo-contract-result/v1"
+ARCHIVE_DIGESTS_SCHEMA = "pqvcs/m5-demo-archive-digests/v1"
 CREATE_SCHEMA = "pqvcs/proof-create-result/v1"
 REFUSAL_SCHEMA = "pqvcs/proof-refusal/v1"
 VERIFY_SCHEMA = "pqvcs/proof-verify-result/v1"
@@ -166,6 +167,49 @@ def canonical_json(value: Any) -> bytes:
 
 def sha384_hex(data: bytes) -> str:
     return hashlib.sha384(data).hexdigest()
+
+
+def split_windows_command_line(command_line: str) -> list[str]:
+    args: list[str] = []
+    current: list[str] = []
+    started = False
+    in_quotes = False
+    pending_backslashes = 0
+    for char in command_line:
+        if char == "\\":
+            pending_backslashes += 1
+            continue
+        if char == '"':
+            current.append("\\" * (pending_backslashes // 2))
+            if pending_backslashes % 2:
+                current.append('"')
+            else:
+                in_quotes = not in_quotes
+            started = True
+            pending_backslashes = 0
+            continue
+        if pending_backslashes:
+            current.append("\\" * pending_backslashes)
+            pending_backslashes = 0
+        if char in " \t" and not in_quotes:
+            if started or current:
+                args.append("".join(current))
+                current = []
+                started = False
+            continue
+        current.append(char)
+        started = True
+    if pending_backslashes:
+        current.append("\\" * pending_backslashes)
+    if started or current:
+        args.append("".join(current))
+    return args
+
+
+def split_command_prefix(command_line: str) -> list[str]:
+    if os.name == "nt":
+        return split_windows_command_line(command_line)
+    return shlex.split(command_line)
 
 
 def random_digest(label: str) -> str:
@@ -657,8 +701,15 @@ class ProductionDriver:
 
     def offline_command(self, command: list[str]) -> list[str]:
         if self.offline_runner:
+            prefix = split_command_prefix(self.offline_runner)
+            if not prefix:
+                fail(
+                    "ERR_M5_OFFLINE_RUNNER_EMPTY",
+                    "offline.runner",
+                    "the caller-supplied offline runner did not contain an executable command",
+                )
             self.offline_isolation = "caller-supplied"
-            return [*shlex.split(self.offline_runner), *command]
+            return [*prefix, *command]
         if sys.platform.startswith("linux"):
             unshare = shutil.which("unshare", path=self.env.get("PATH"))
             if unshare:
@@ -961,7 +1012,70 @@ def base_env(root: Path) -> dict[str, str]:
     return env
 
 
-def run_contract(mode: str, ord_bin: str, offline_runner: str) -> dict[str, Any]:
+@dataclass
+class ContractRun:
+    summary: dict[str, Any]
+    transcript: str
+
+
+def render_demand_transcript(
+    summary: dict[str, Any], positive: dict[str, Any], negative: dict[str, Any]
+) -> str:
+    evidence_mode = (
+        "implementation mode; production evidence"
+        if summary["production_evidence"]
+        else "harness self-test rehearsal; not production evidence"
+    )
+    categories = ", ".join(EVIDENCE_CATEGORIES)
+    lines = [
+        "Ordinality Proof five-minute demand-test transcript",
+        "Result: passed",
+        f"Evidence mode: {evidence_mode}",
+        "",
+        "1. Fresh repository and disposable key store: passed",
+        "   Created a fresh Git-colocated repository with disposable keys.",
+        f"   Repository ID: {summary['initial_state']['repository_id']}",
+        f"   Starting authoritative revision: {summary['initial_state']['authoritative_revision']}",
+        f"   Starting authoritative tree: {summary['initial_state']['authoritative_tree']}",
+        f"   Policy fingerprint: {summary['initial_state']['policy_digest']}",
+        "",
+        "2. Positive in-scope agent change: passed",
+        "   Ran: ord agent --name demo -- <agent action>",
+        f"   The agent wrote exactly {ALLOWED_PATH} inside its approved lane.",
+        "",
+        "3. Proof-producing save/sync flow: passed",
+        "   Inside the same agent run: ord proof create --json",
+        f"   Warrant: {positive['warrant_path']}",
+        f"   Proof bundle: {positive['proof_path']}",
+        f"   Proof fingerprint (SHA-384 digest): {summary['proof_digest']}",
+        f"   Evidence package fingerprint (SHA-384 digest): {summary['capsule_digest']}",
+        "   Durable receipt: present",
+        "   Git mapping: present",
+        "",
+        "4. Fresh-process proof verification: passed",
+        "   Ran in a new process: ord proof verify <proof bundle> --json",
+        "   Accepted: true",
+        f"   Evidence categories verified: {categories}",
+        "",
+        "5. Out-of-scope refusal with zero mutations: passed",
+        "   Inside the same active agent run: ord proof create --json --warrant <positive warrant>",
+        f"   Refusal: {negative['code']} at {negative['path']}",
+        "   Durable acceptance mutations: none",
+        "   Git publication mutations: none",
+        "",
+        "6. Copied-bundle verification with network unavailable: passed",
+        "   Copied only the proof bundle to verifier-only/copied-proof.ocp.",
+        "   Ran in a fresh network-isolated process: ord proof verify verifier-only/copied-proof.ocp --json",
+        f"   Network isolation: {summary['offline_isolation']}",
+        f"   Offline result identical to step 4: {str(summary['offline_identical']).lower()}",
+        "",
+        f"Elapsed: {summary['elapsed_seconds']}s of {summary['time_budget_seconds']}s",
+        f"Production evidence: {str(summary['production_evidence']).lower()}",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def run_contract_detailed(mode: str, ord_bin: str, offline_runner: str) -> ContractRun:
     started = time.monotonic()
     events: list[dict[str, Any]] = []
     with tempfile.TemporaryDirectory(prefix="ord-m5-demo-") as temp_name:
@@ -1014,7 +1128,7 @@ def run_contract(mode: str, ord_bin: str, offline_runner: str) -> dict[str, Any]
                 "elapsed_seconds",
                 f"demo took {elapsed:.3f}s, above the {TIME_BUDGET_SECONDS}s budget",
             )
-        return {
+        summary = {
             "schema": RESULT_SCHEMA,
             "contract": CONTRACT_SCHEMA,
             "mode": mode,
@@ -1036,19 +1150,104 @@ def run_contract(mode: str, ord_bin: str, offline_runner: str) -> dict[str, Any]
             "time_budget_seconds": TIME_BUDGET_SECONDS,
             "steps": events,
         }
+        return ContractRun(summary, render_demand_transcript(summary, positive, negative))
 
 
-def render_human(summary: dict[str, Any]) -> str:
-    evidence_note = "production" if summary["production_evidence"] else "harness self-test only; not production evidence"
+ARCHIVE_SUMMARY_FILE = "m5-demo-summary.json"
+ARCHIVE_TRANSCRIPT_FILE = "m5-demo-transcript.txt"
+ARCHIVE_DIGESTS_FILE = "m5-demo-digests.json"
+
+
+def prefixed_sha384_text(text: str) -> str:
+    return f"sha384:{sha384_hex(text.encode('utf-8'))}"
+
+
+def write_archive(archive_dir: Path, run: ContractRun) -> None:
+    try:
+        archive_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        fail(
+            "ERR_M5_ARCHIVE_WRITE",
+            "archive.dir",
+            f"could not create archive directory {archive_dir}: {error}",
+        )
+    if not archive_dir.is_dir():
+        fail(
+            "ERR_M5_ARCHIVE_WRITE",
+            "archive.dir",
+            f"archive path is not a directory: {archive_dir}",
+        )
+
+    summary_text = canonical_json(run.summary).decode("utf-8")
+    transcript_text = run.transcript
+    digests = {
+        "schema": ARCHIVE_DIGESTS_SCHEMA,
+        "contract": CONTRACT_SCHEMA,
+        "mode": run.summary["mode"],
+        "passed": run.summary["passed"],
+        "production_evidence": run.summary["production_evidence"],
+        "repository_id": run.summary["initial_state"]["repository_id"],
+        "authoritative_revision": run.summary["initial_state"]["authoritative_revision"],
+        "authoritative_tree": run.summary["initial_state"]["authoritative_tree"],
+        "policy_digest": run.summary["initial_state"]["policy_digest"],
+        "proof_digest": run.summary["proof_digest"],
+        "capsule_digest": run.summary["capsule_digest"],
+        "negative_code": run.summary["negative_code"],
+        "zero_mutations": run.summary["zero_mutations"],
+        "offline_identical": run.summary["offline_identical"],
+        "offline_isolation": run.summary["offline_isolation"],
+        "elapsed_seconds": run.summary["elapsed_seconds"],
+        "time_budget_seconds": run.summary["time_budget_seconds"],
+        "summary_file": ARCHIVE_SUMMARY_FILE,
+        "summary_digest": prefixed_sha384_text(summary_text),
+        "transcript_file": ARCHIVE_TRANSCRIPT_FILE,
+        "transcript_digest": prefixed_sha384_text(transcript_text),
+    }
+    digests_text = canonical_json(digests).decode("utf-8")
+    files = {
+        ARCHIVE_SUMMARY_FILE: summary_text,
+        ARCHIVE_TRANSCRIPT_FILE: transcript_text,
+        ARCHIVE_DIGESTS_FILE: digests_text,
+    }
+    existing = sorted(name for name in files if (archive_dir / name).exists())
+    if existing:
+        fail(
+            "ERR_M5_ARCHIVE_EXISTS",
+            "archive.dir",
+            "archive files already exist: " + ", ".join(existing),
+            "pass a fresh archive directory so demo evidence cannot be overwritten",
+        )
+    for name, payload in files.items():
+        target = archive_dir / name
+        try:
+            with target.open("x", encoding="utf-8", newline="\n") as handle:
+                handle.write(payload)
+        except OSError as error:
+            fail(
+                "ERR_M5_ARCHIVE_WRITE",
+                f"archive.{name}",
+                f"could not write archive file {target}: {error}",
+            )
+
+
+def run_contract(mode: str, ord_bin: str, offline_runner: str) -> dict[str, Any]:
+    return run_contract_detailed(mode, ord_bin, offline_runner).summary
+
+
+def render_human(summary: dict[str, Any], transcript: str | None = None) -> str:
+    if transcript is not None:
+        return transcript
+    evidence_note = "production evidence" if summary["production_evidence"] else "harness self-test only; not production evidence"
     lines = [
-        f"M5-0.1 demo contract passed ({evidence_note})",
-        f"proof digest: {summary['proof_digest']}",
+        f"Ordinality Proof five-minute demand-test passed ({evidence_note})",
+        f"proof fingerprint (SHA-384 digest): {summary['proof_digest']}",
         f"negative refusal: {summary['negative_code']}",
         "zero durable acceptance mutations: yes",
         "zero Git publication mutations: yes",
-        f"offline copied-bundle verification identical: {summary['offline_identical']}",
-        f"elapsed: {summary['elapsed_seconds']}s of {summary['time_budget_seconds']}s",
+        f"offline copied-bundle verification identical: {str(summary['offline_identical']).lower()}",
     ]
+    lines.extend(f"{step['step']}. {step['name']}: {step['status']}" for step in summary["steps"])
+    lines.append(f"elapsed: {summary['elapsed_seconds']}s of {summary['time_budget_seconds']}s")
     return "\n".join(lines) + "\n"
 
 
@@ -1062,6 +1261,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="command prefix that runs the verifier with network access removed",
     )
     parser.add_argument("--json", action="store_true", help="write the stable JSON result envelope")
+    parser.add_argument(
+        "--archive-dir",
+        "--archive",
+        dest="archive_dir",
+        type=Path,
+        help="write m5-demo-summary.json, m5-demo-transcript.txt, and m5-demo-digests.json to a fresh archive directory",
+    )
     parser.add_argument("--self-test-verify-bundle", type=Path, help=argparse.SUPPRESS)
     return parser
 
@@ -1071,7 +1277,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.self_test_verify_bundle is not None:
         return self_test_verify_bundle(args.self_test_verify_bundle)
     try:
-        summary = run_contract(args.mode, args.ord, args.offline_runner)
+        run = run_contract_detailed(args.mode, args.ord, args.offline_runner)
+        if args.archive_dir is not None:
+            write_archive(args.archive_dir, run)
+        summary = run.summary
     except HarnessFailure as error:
         envelope = {
             "schema": RESULT_SCHEMA,
@@ -1092,7 +1301,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         sys.stdout.write(json.dumps(summary, sort_keys=True, separators=(",", ":")) + "\n")
     else:
-        sys.stdout.write(render_human(summary))
+        sys.stdout.write(render_human(summary, run.transcript))
     return 0
 
 
