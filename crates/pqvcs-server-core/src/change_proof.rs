@@ -36,13 +36,19 @@ use std::fmt;
 use aws_lc_rs::digest;
 
 use crate::hard_authorization::PolicyDecision;
-use crate::merge::MergeOutcome;
+use crate::merge::{
+    merge_base_set, MergeConflictSet, MergeError, MergeErrorKind, MergeInput, MergeOutcome,
+    MergedTree, TreeSnapshot, MERGE_ENGINE_ID, MERGE_ENGINE_VERSION,
+};
+use crate::merge_conflict::MergeConflict as MergeConflictObject;
 use crate::path::valid_wire_path;
 use crate::proof_composition::{
     compose_proof, ProofCompositionInput, ProofCompositionObservations,
     ProofCompositionRequirements, ProofDependency, ProofSubjectPin, ValidatedProofSection,
 };
-use crate::rec_codec::{put_b, put_n, put_u64, Reader, RecordError, RecordErrorKind};
+use crate::rec_codec::{
+    put_b, put_n, put_u64, Ctx, HashAlg, Reader, RecordError, RecordErrorKind, TypedId,
+};
 use crate::verify::{
     ApprovalAssurance, AuthorizationStatus, FreshnessStatus, IntegrityStatus, LegacyUnbound,
     OrderStatus, RedactionStatus, StrictWitnessStatus, TimeTier, VerifierStatus,
@@ -787,6 +793,374 @@ pub enum PccWarrantDecision {
     HumanWithoutWarrant,
 }
 
+/// Canonical tree object hashing boundary used while capturing integration evidence.
+///
+/// Implementations must canonicalize the exact logical tree through the
+/// repository's pinned object layer and return its raw SHA-384 object digest.
+/// Input snapshots and merged output snapshots contain exact bytes already;
+/// implementations must not normalize paths, line endings, Unicode, case,
+/// modes, symlink targets or binary payloads while hashing. Merged-entry
+/// provenance is merge evidence, not tree payload, and therefore is not part
+/// of the logical result tree being hashed.
+pub trait IntegrationTreeHash {
+    /// Returns the raw object digest of an exact input tree snapshot.
+    fn input_tree_digest(&self, tree: &TreeSnapshot) -> Vec<u8>;
+
+    /// Returns the raw object digest of an exact merged result tree.
+    fn merged_tree_digest(&self, tree: &MergedTree) -> Vec<u8>;
+}
+
+/// Repository and object context needed to canonicalize `merge-conflict/v1` evidence.
+///
+/// `main_entry` and `source_entry` are the revision/entry object digests whose
+/// exact trees are the merge inputs. They are distinct from the root-tree
+/// digests carried by the integration record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IntegrationConflictContext {
+    /// Repository-scoped policy context for the conflict object.
+    pub ctx: Ctx,
+    /// Actual-main revision/entry object digest before integration.
+    pub main_entry: Vec<u8>,
+    /// Source revision/entry object digest being integrated.
+    pub source_entry: Vec<u8>,
+}
+
+/// Inputs needed to capture one deterministic integration result.
+///
+/// `recomputed_bases` must come from an independent maximal-base calculation
+/// over the authenticated DAG, not from the producer's proof bytes or from the
+/// base snapshots selected by the producer. Capture compares that list with
+/// the snapshots actually supplied to the merge before running the engine. In
+/// the canonical M5-1.2 integration record, `baseTree` names one exact tree;
+/// zero or multiple maximal bases are therefore ambiguous evidence and are
+/// refused rather than silently collapsed into a virtual base.
+#[derive(Clone)]
+pub struct IntegrationCaptureInput<'a> {
+    /// Exact deterministic merge input, including decoded signed policy and limits.
+    pub merge: MergeInput<'a>,
+    /// Independently recomputed maximal base entry identifiers in canonical order.
+    pub recomputed_bases: &'a [Vec<u8>],
+    /// Integrated change/result object digest assigned outside the merge engine.
+    pub integrated_result_id: &'a [u8],
+    /// Canonical object hashing implementation for input and result trees.
+    pub tree_hash: &'a dyn IntegrationTreeHash,
+    /// Context used to canonicalize conflict evidence when the merge conflicts.
+    pub conflict_context: IntegrationConflictContext,
+}
+
+impl fmt::Debug for IntegrationCaptureInput<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IntegrationCaptureInput")
+            .field("merge", &self.merge)
+            .field("recomputed_bases", &self.recomputed_bases)
+            .field("integrated_result_id", &self.integrated_result_id)
+            .field("tree_hash", &"dyn IntegrationTreeHash")
+            .field("conflict_context", &self.conflict_context)
+            .finish()
+    }
+}
+
+/// Deterministic integration evidence captured by replaying the merge engine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapturedIntegration {
+    /// Canonical integration record with its domain-separated digest populated.
+    pub record: ProofRecord,
+    /// Exact merged outcome produced by the deterministic engine.
+    pub outcome: MergeOutcome,
+    /// Independently recomputed maximal base identifiers bound into the record.
+    pub maximal_bases: Vec<Vec<u8>>,
+    /// Recomputed object digest of the sole maximal-base tree.
+    pub base_tree: Vec<u8>,
+    /// Recomputed object digest of the main input tree.
+    pub main_tree: Vec<u8>,
+    /// Recomputed object digest of the source input tree.
+    pub source_tree: Vec<u8>,
+    /// Recomputed object digest of the complete integrated tree.
+    pub integrated_tree: Vec<u8>,
+    /// Integrated change/result object digest bound into the record.
+    pub integrated_result_id: Vec<u8>,
+}
+
+impl CapturedIntegration {
+    /// Projects the captured evidence into the typed facts consumed by PCC composition.
+    pub fn evaluation(&self) -> PccIntegrationEvaluation<'_> {
+        PccIntegrationEvaluation {
+            engine_id: MERGE_ENGINE_ID.to_vec(),
+            engine_version: u64::from(MERGE_ENGINE_VERSION),
+            maximal_bases: self.maximal_bases.clone(),
+            base_tree: self.base_tree.clone(),
+            main_tree: self.main_tree.clone(),
+            source_tree: self.source_tree.clone(),
+            conflict_set: Vec::new(),
+            integrated_tree: self.integrated_tree.clone(),
+            integrated_result_id: self.integrated_result_id.clone(),
+            outcome: &self.outcome,
+        }
+    }
+}
+
+fn integration_capture_refusal(error: MergeError) -> PccRefusal {
+    let (code, field) = match error.kind() {
+        MergeErrorKind::UnsupportedEngineVersion => (
+            RefusalCode::PccMergeEngineMismatch,
+            "integration.mergeEngineVersion",
+        ),
+        MergeErrorKind::InvalidBaseOrdering => (
+            RefusalCode::PccMergeBaseAmbiguous,
+            "integration.maximalBases",
+        ),
+        MergeErrorKind::PathBudgetExceeded
+        | MergeErrorKind::ByteBudgetExceeded
+        | MergeErrorKind::DiffBudgetExceeded
+        | MergeErrorKind::WorkBudgetExceeded
+        | MergeErrorKind::ConflictBudgetExceeded => {
+            (RefusalCode::PccResourceLimit, "integration.baseTree")
+        }
+        MergeErrorKind::InvalidLimits
+        | MergeErrorKind::InvalidPath
+        | MergeErrorKind::InvalidEntry
+        | MergeErrorKind::InvalidTreeShape
+        | MergeErrorKind::MissingMergeMode
+        | MergeErrorKind::AmbiguousMergeMode
+        | MergeErrorKind::InvalidMergeMode
+        | MergeErrorKind::Internal => (RefusalCode::PccIntegrationMismatch, "integration.baseTree"),
+    };
+    if let Some(path) = error.path() {
+        PccRefusal::at_path(code, field, path)
+    } else {
+        refusal(code, field)
+    }
+}
+
+fn captured_tree_digest(bytes: Vec<u8>, field: &'static str) -> Result<Vec<u8>, PccRefusal> {
+    if bytes.len() != 48 {
+        return Err(refusal(RefusalCode::PccIntegrationMismatch, field));
+    }
+    Ok(bytes)
+}
+
+/// A deterministic-integration capture refusal.
+///
+/// `conflict_set` contains canonical `merge-conflict/v1` byte strings when the
+/// deterministic outcome was a conflict. It is empty for every other refusal.
+/// The presence of this evidence never makes the conflict an accepted result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IntegrationCaptureRefusal {
+    /// Primary stable PCC refusal.
+    pub refusal: PccRefusal,
+    /// Canonical conflict evidence replayed from the structured merge outcome.
+    pub conflict_set: Vec<Vec<u8>>,
+}
+
+impl fmt::Display for IntegrationCaptureRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.refusal.fmt(f)
+    }
+}
+
+impl std::error::Error for IntegrationCaptureRefusal {}
+
+impl From<PccRefusal> for IntegrationCaptureRefusal {
+    fn from(refusal: PccRefusal) -> Self {
+        Self {
+            refusal,
+            conflict_set: Vec::new(),
+        }
+    }
+}
+
+fn conflict_typed_id(bytes: &[u8], field: &'static str) -> Result<TypedId, PccRefusal> {
+    if bytes.len() != 48 {
+        return Err(refusal(RefusalCode::PccIntegrationMismatch, field));
+    }
+    Ok(TypedId {
+        alg: HashAlg::Sha384,
+        digest: bytes.to_vec(),
+    })
+}
+
+fn encode_integration_conflicts(
+    input: &IntegrationCaptureInput<'_>,
+    conflicts: &MergeConflictSet,
+) -> Result<Vec<Vec<u8>>, PccRefusal> {
+    if input.conflict_context.ctx.domain != input.merge.policy.domain
+        || input.conflict_context.ctx.repo != input.merge.policy.repo
+        || input.conflict_context.ctx.policy_epoch != input.merge.policy.epoch
+    {
+        return Err(refusal(
+            RefusalCode::PccIntegrationMismatch,
+            "integration.conflictSet",
+        ));
+    }
+    let policy_bytes = input.merge.policy.encode().map_err(|_| {
+        refusal(
+            RefusalCode::PccIntegrationMismatch,
+            "integration.conflictSet",
+        )
+    })?;
+    let policy = TypedId {
+        alg: HashAlg::Sha384,
+        digest: sha384(&policy_bytes).to_vec(),
+    };
+    let main = conflict_typed_id(&input.conflict_context.main_entry, "integration.mainTree")?;
+    let source = conflict_typed_id(
+        &input.conflict_context.source_entry,
+        "integration.sourceTree",
+    )?;
+    let bases = input
+        .recomputed_bases
+        .iter()
+        .map(|base| conflict_typed_id(base, "integration.maximalBases"))
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut records = Vec::with_capacity(conflicts.len());
+    for conflict in conflicts.conflicts() {
+        let record = MergeConflictObject {
+            ctx: input.conflict_context.ctx.clone(),
+            main: main.clone(),
+            source: source.clone(),
+            bases: bases.clone(),
+            path: conflict.path.clone(),
+            terms: conflict.terms.clone(),
+            policy: policy.clone(),
+        };
+        records.push(record.encode().map_err(|_| {
+            refusal(
+                RefusalCode::PccIntegrationMismatch,
+                "integration.conflictSet",
+            )
+        })?);
+    }
+    records.sort();
+    if records
+        .iter()
+        .zip(records.iter().skip(1))
+        .any(|(left, right)| left == right)
+    {
+        return Err(refusal(
+            RefusalCode::PccIntegrationMismatch,
+            "integration.conflictSet",
+        ));
+    }
+    Ok(records)
+}
+
+/// Captures deterministic integration evidence by independently executing the merge.
+///
+/// A conflict, unsupported engine version, stale/non-maximal base selection,
+/// malformed input, missing or ambiguous merge policy, or resource refusal is
+/// returned before any accepted integration record exists. On success the
+/// returned record binds the exact engine ID/version, maximal bases, before
+/// trees, empty conflict set, integrated tree, integrated result identifier,
+/// and integration digest in the canonical schema.
+pub fn capture_integration(
+    input: IntegrationCaptureInput<'_>,
+) -> Result<CapturedIntegration, IntegrationCaptureRefusal> {
+    if input.merge.engine_version != MERGE_ENGINE_VERSION {
+        return Err(refusal(
+            RefusalCode::PccMergeEngineMismatch,
+            "integration.mergeEngineVersion",
+        )
+        .into());
+    }
+    if input.recomputed_bases.len() != 1
+        || input.recomputed_bases.iter().any(|base| base.len() != 48)
+    {
+        return Err(refusal(
+            RefusalCode::PccMergeBaseAmbiguous,
+            "integration.maximalBases",
+        )
+        .into());
+    }
+    let bases_match = input.merge.bases.len() == input.recomputed_bases.len()
+        && input
+            .merge
+            .bases
+            .iter()
+            .zip(input.recomputed_bases)
+            .all(|(snapshot, recomputed)| snapshot.entry_id == *recomputed);
+    if !bases_match {
+        return Err(refusal(
+            RefusalCode::PccMergeBaseAmbiguous,
+            "integration.maximalBases",
+        )
+        .into());
+    }
+
+    let Some(base_snapshot) = input.merge.bases.first() else {
+        return Err(refusal(
+            RefusalCode::PccMergeBaseAmbiguous,
+            "integration.maximalBases",
+        )
+        .into());
+    };
+    let base_tree = captured_tree_digest(
+        input.tree_hash.input_tree_digest(&base_snapshot.tree),
+        "integration.baseTree",
+    )?;
+    let main_tree = captured_tree_digest(
+        input.tree_hash.input_tree_digest(input.merge.main),
+        "integration.mainTree",
+    )?;
+    let source_tree = captured_tree_digest(
+        input.tree_hash.input_tree_digest(input.merge.source),
+        "integration.sourceTree",
+    )?;
+
+    let outcome = merge_base_set(input.merge).map_err(integration_capture_refusal)?;
+    let tree = match outcome {
+        MergeOutcome::Merged(tree) => tree,
+        MergeOutcome::Conflict(conflicts) => {
+            let conflict_set = encode_integration_conflicts(&input, &conflicts)?;
+            return Err(IntegrationCaptureRefusal {
+                refusal: refusal(RefusalCode::PccMergeConflict, "integration.conflictSet"),
+                conflict_set,
+            });
+        }
+    };
+    let integrated_tree = captured_tree_digest(
+        input.tree_hash.merged_tree_digest(&tree),
+        "integration.integratedTree",
+    )?;
+    if input.integrated_result_id.len() != 48 {
+        return Err(refusal(
+            RefusalCode::PccIntegrationMismatch,
+            "integration.integratedResultId",
+        )
+        .into());
+    }
+
+    let maximal_bases = input.recomputed_bases.to_vec();
+    let integrated_result_id = input.integrated_result_id.to_vec();
+    let mut fields = IntegrationRecordFields {
+        merge_engine_id: MERGE_ENGINE_ID.to_vec(),
+        merge_engine_version: u64::from(MERGE_ENGINE_VERSION),
+        maximal_bases: maximal_bases.clone(),
+        base_tree: base_tree.clone(),
+        main_tree: main_tree.clone(),
+        source_tree: source_tree.clone(),
+        conflict_set: Vec::new(),
+        integrated_tree: integrated_tree.clone(),
+        integrated_result_id: integrated_result_id.clone(),
+        integration_digest: vec![0; 48],
+    };
+    let unsigned = integration_record(fields.clone())?;
+    let digest = integration_digest(&unsigned)?;
+    fields.integration_digest = digest.to_vec();
+    let record = integration_record(fields)?;
+
+    Ok(CapturedIntegration {
+        record,
+        outcome: MergeOutcome::Merged(tree),
+        maximal_bases,
+        base_tree,
+        main_tree,
+        source_tree,
+        integrated_tree,
+        integrated_result_id,
+    })
+}
+
 /// Typed deterministic-integration facts supplied by the merge owner.
 #[derive(Debug, Clone)]
 pub struct PccIntegrationEvaluation<'a> {
@@ -802,6 +1176,8 @@ pub struct PccIntegrationEvaluation<'a> {
     pub main_tree: Vec<u8>,
     /// Source input tree.
     pub source_tree: Vec<u8>,
+    /// Canonical conflict evidence replayed by the merge owner.
+    pub conflict_set: Vec<Vec<u8>>,
     /// Object/tree identifier of the complete integrated tree when merged.
     pub integrated_tree: Vec<u8>,
     /// Change/result identifier of the integrated result when merged.
@@ -1472,6 +1848,68 @@ pub fn proposal_digest(record: &ProofRecord) -> Result<Digest384, PccRefusal> {
     validate_record(record)?;
     let preimage = digest_preimage(record, P_DIGEST)?;
     Ok(domain_digest(DigestDomain::Proposal, &preimage))
+}
+
+/// Logical integration-record fields in the canonical M5-1.2 schema.
+///
+/// Tree and entry identifiers are raw SHA-384 object digest bytes.  The
+/// conflict set carries canonical conflict-evidence byte strings; accepted
+/// proof-carrying changes must have an empty set because a conflict is a hard
+/// refusal rather than an accepted result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IntegrationRecordFields {
+    /// Exact deterministic merge engine identifier.
+    pub merge_engine_id: Vec<u8>,
+    /// Exact deterministic merge engine version.
+    pub merge_engine_version: u64,
+    /// Byte-wise sorted unique maximal base entry identifiers used by the merge.
+    pub maximal_bases: Vec<Vec<u8>>,
+    /// Root tree object digest at the sole accepted maximal base.
+    pub base_tree: Vec<u8>,
+    /// Root tree object digest at actual main before integration.
+    pub main_tree: Vec<u8>,
+    /// Root tree object digest of the source input before integration.
+    pub source_tree: Vec<u8>,
+    /// Canonical conflict evidence. Accepted integration requires an empty list.
+    pub conflict_set: Vec<Vec<u8>>,
+    /// Root tree object digest of the complete integrated result.
+    pub integrated_tree: Vec<u8>,
+    /// Integrated change/result object digest.
+    pub integrated_result_id: Vec<u8>,
+    /// Canonical integration digest. Supply zero bytes to compute it, then rebuild.
+    pub integration_digest: Vec<u8>,
+}
+
+/// Builds and validates the canonical integration record from logical fields.
+pub fn integration_record(fields: IntegrationRecordFields) -> Result<ProofRecord, PccRefusal> {
+    validate_constructed(ProofRecord {
+        kind: RecordKind::Integration,
+        fields: vec![
+            bytes_field_value(1, fields.merge_engine_id),
+            PccField {
+                id: 2,
+                value: PccValue::Uint(fields.merge_engine_version),
+            },
+            list_field_value(3, fields.maximal_bases),
+            bytes_field_value(I_BASE_TREE, fields.base_tree),
+            bytes_field_value(5, fields.main_tree),
+            bytes_field_value(6, fields.source_tree),
+            list_field_value(7, fields.conflict_set),
+            bytes_field_value(I_INTEGRATED_TREE, fields.integrated_tree),
+            bytes_field_value(I_INTEGRATED_RESULT_ID, fields.integrated_result_id),
+            bytes_field_value(I_DIGEST, fields.integration_digest),
+        ],
+    })
+}
+
+/// Computes the canonical domain-separated digest of an integration record.
+pub fn integration_digest(record: &ProofRecord) -> Result<Digest384, PccRefusal> {
+    if record.kind != RecordKind::Integration {
+        return Err(refusal(RefusalCode::PccNoncanonical, "integration"));
+    }
+    validate_record(record)?;
+    let preimage = digest_preimage(record, I_DIGEST)?;
+    Ok(domain_digest(DigestDomain::Integration, &preimage))
 }
 
 const POLICY_EPOCH: u64 = 2;
@@ -2524,7 +2962,7 @@ fn evaluate_inner(
     envelope: &ProofEnvelope,
     evaluation_time: Option<u64>,
 ) -> Result<AcceptedProof, EvalFailure> {
-    evaluate_inner_impl(envelope, evaluation_time, false, None)
+    evaluate_inner_impl(envelope, evaluation_time, false, None, false)
 }
 
 fn evaluate_inner_impl(
@@ -2532,6 +2970,7 @@ fn evaluate_inner_impl(
     evaluation_time: Option<u64>,
     permit_explicit_human_warrant_absence: bool,
     policy_bytes_override: Option<&[u8]>,
+    defer_integration_conflict: bool,
 ) -> Result<AcceptedProof, EvalFailure> {
     // Header and repository scope precede all evidence predicates.
     let header_schema = bytes_field(envelope, RecordKind::Header, H_SCHEMA, "header.schema")?;
@@ -2915,6 +3354,25 @@ fn evaluate_inner_impl(
     if bytes_field(
         envelope,
         RecordKind::Integration,
+        1,
+        "integration.mergeEngineId",
+    )? != MERGE_ENGINE_ID
+        || uint_field(
+            envelope,
+            RecordKind::Integration,
+            2,
+            "integration.mergeEngineVersion",
+        )? != u64::from(MERGE_ENGINE_VERSION)
+    {
+        return Err(refusal(
+            RefusalCode::PccMergeEngineMismatch,
+            "integration.mergeEngineId",
+        )
+        .into());
+    }
+    if bytes_field(
+        envelope,
+        RecordKind::Integration,
         I_BASE_TREE,
         "integration.baseTree",
     )? != bytes_field(
@@ -2950,13 +3408,14 @@ fn evaluate_inner_impl(
         )
         .into());
     }
-    if !list_field(
-        envelope,
-        RecordKind::Integration,
-        7,
-        "integration.conflictSet",
-    )?
-    .is_empty()
+    if !defer_integration_conflict
+        && !list_field(
+            envelope,
+            RecordKind::Integration,
+            7,
+            "integration.conflictSet",
+        )?
+        .is_empty()
     {
         return Err(refusal(RefusalCode::PccMergeConflict, "integration.conflictSet").into());
     }
@@ -3637,13 +4096,15 @@ fn check_integration_facts(
     envelope: &ProofEnvelope,
     facts: &PccIntegrationEvaluation<'_>,
 ) -> Result<(), PccRefusal> {
-    if facts.engine_id
-        != bytes_field(
-            envelope,
-            RecordKind::Integration,
-            1,
-            "integration.mergeEngineId",
-        )?
+    if facts.engine_id != MERGE_ENGINE_ID
+        || facts.engine_version != u64::from(MERGE_ENGINE_VERSION)
+        || facts.engine_id
+            != bytes_field(
+                envelope,
+                RecordKind::Integration,
+                1,
+                "integration.mergeEngineId",
+            )?
         || facts.engine_version
             != uint_field(
                 envelope,
@@ -3664,13 +4125,19 @@ fn check_integration_facts(
             3,
             "integration.maximalBases",
         )?
-        || facts.base_tree
-            != bytes_field(
-                envelope,
-                RecordKind::Integration,
-                I_BASE_TREE,
-                "integration.baseTree",
-            )?
+    {
+        return Err(refusal(
+            RefusalCode::PccMergeBaseAmbiguous,
+            "integration.maximalBases",
+        ));
+    }
+    if facts.base_tree
+        != bytes_field(
+            envelope,
+            RecordKind::Integration,
+            I_BASE_TREE,
+            "integration.baseTree",
+        )?
         || facts.main_tree
             != bytes_field(envelope, RecordKind::Integration, 5, "integration.mainTree")?
         || facts.source_tree
@@ -3700,25 +4167,38 @@ fn check_integration_facts(
             "integration.maximalBases",
         ));
     }
-    if !list_field(
+    let envelope_conflict_set = list_field(
         envelope,
         RecordKind::Integration,
         7,
         "integration.conflictSet",
-    )?
-    .is_empty()
-    {
+    )?;
+    if facts.conflict_set.as_slice() != envelope_conflict_set {
         return Err(refusal(
-            RefusalCode::PccMergeConflict,
+            RefusalCode::PccIntegrationMismatch,
             "integration.conflictSet",
         ));
     }
     match facts.outcome {
-        MergeOutcome::Conflict(_) => Err(refusal(
-            RefusalCode::PccMergeConflict,
-            "integration.conflictSet",
-        )),
+        MergeOutcome::Conflict(_) => {
+            if facts.conflict_set.is_empty() {
+                return Err(refusal(
+                    RefusalCode::PccIntegrationMismatch,
+                    "integration.conflictSet",
+                ));
+            }
+            Err(refusal(
+                RefusalCode::PccMergeConflict,
+                "integration.conflictSet",
+            ))
+        }
         MergeOutcome::Merged(_) => {
+            if !facts.conflict_set.is_empty() {
+                return Err(refusal(
+                    RefusalCode::PccIntegrationMismatch,
+                    "integration.conflictSet",
+                ));
+            }
             if facts.integrated_tree
                 != bytes_field(
                     envelope,
@@ -4164,6 +4644,7 @@ pub fn evaluate_pcc(input: &PccEvaluationInput<'_>) -> PccEvaluation {
         input.evaluation_time,
         true,
         typed_policy_bytes.as_deref(),
+        true,
     ) {
         Ok(_) => {}
         Err(EvalFailure::Incomplete(dependencies)) => {
@@ -4209,6 +4690,17 @@ pub fn evaluate_pcc(input: &PccEvaluationInput<'_>) -> PccEvaluation {
                 error,
             );
         }
+    } else if record_field(envelope, RecordKind::Integration)
+        .ok()
+        .and_then(|record| record.bytes_list(7))
+        .is_some_and(|conflict_set| !conflict_set.is_empty())
+    {
+        push_hard_or_missing(
+            &mut hard,
+            &mut missing,
+            PccEvidenceCategory::Integration,
+            refusal(RefusalCode::PccMergeConflict, "integration.conflictSet"),
+        );
     }
     if let Some(ref durability) = input.durability {
         if let Err(error) = check_durability_facts(envelope, durability) {
@@ -4348,6 +4840,7 @@ pub fn evaluate_pcc(input: &PccEvaluationInput<'_>) -> PccEvaluation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::merge::{BaseSnapshot, MergeLimits, TreeEntry, TreeObjectMode};
     use crate::rec_codec::{put_id, HashAlg, TypedId};
 
     fn patterned(seed: u8, len: usize) -> Vec<u8> {
@@ -4446,6 +4939,453 @@ mod tests {
         .unwrap();
         assert_eq!(record.kind, RecordKind::Repository);
         assert_eq!(record.fields.len(), REPOSITORY_FIELDS.len());
+    }
+
+    #[test]
+    fn constructed_integration_digest_is_canonical_and_excludes_the_digest_field() {
+        let fields = IntegrationRecordFields {
+            merge_engine_id: MERGE_ENGINE_ID.to_vec(),
+            merge_engine_version: u64::from(MERGE_ENGINE_VERSION),
+            maximal_bases: vec![id48(0x21)],
+            base_tree: id48(0x31),
+            main_tree: id48(0x32),
+            source_tree: id48(0x33),
+            conflict_set: Vec::new(),
+            integrated_tree: id48(0x34),
+            integrated_result_id: id48(0x35),
+            integration_digest: vec![0; 48],
+        };
+        let unsigned = integration_record(fields.clone()).unwrap();
+        let digest = integration_digest(&unsigned).unwrap();
+        assert_ne!(digest, [0; 48]);
+        let mut signed_fields = fields;
+        signed_fields.integration_digest = digest.to_vec();
+        let signed = integration_record(signed_fields).unwrap();
+        assert_eq!(integration_digest(&signed).unwrap(), digest);
+
+        let mut reordered = signed.clone();
+        reordered.fields.reverse();
+        assert!(integration_digest(&reordered).is_err());
+    }
+
+    fn integration_mode_tag(mode: TreeObjectMode) -> u8 {
+        match mode {
+            TreeObjectMode::Blob => 1,
+            TreeObjectMode::Executable => 2,
+            TreeObjectMode::Symlink => 3,
+            TreeObjectMode::GitLink => 4,
+            TreeObjectMode::Directory => 5,
+        }
+    }
+
+    fn push_test_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
+        out.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+        out.extend_from_slice(bytes);
+    }
+
+    fn canonical_test_input_tree(tree: &TreeSnapshot) -> Vec<u8> {
+        let mut out = b"integration-test-input-tree".to_vec();
+        for (path, entry) in tree.entries() {
+            push_test_bytes(&mut out, path);
+            out.push(integration_mode_tag(entry.mode));
+            push_test_bytes(&mut out, &entry.object_digest);
+            push_test_bytes(&mut out, &entry.bytes);
+        }
+        out
+    }
+
+    fn canonical_test_merged_tree(tree: &MergedTree) -> Vec<u8> {
+        let mut out = b"integration-test-merged-tree".to_vec();
+        for (path, entry) in tree.entries() {
+            push_test_bytes(&mut out, path);
+            out.push(integration_mode_tag(entry.mode));
+            push_test_bytes(&mut out, &entry.bytes);
+        }
+        out
+    }
+
+    struct TestIntegrationTreeHash;
+
+    impl IntegrationTreeHash for TestIntegrationTreeHash {
+        fn input_tree_digest(&self, tree: &TreeSnapshot) -> Vec<u8> {
+            sha384(&canonical_test_input_tree(tree)).to_vec()
+        }
+
+        fn merged_tree_digest(&self, tree: &MergedTree) -> Vec<u8> {
+            sha384(&canonical_test_merged_tree(tree)).to_vec()
+        }
+    }
+
+    fn integration_blob(seed: u8, bytes: &[u8]) -> TreeEntry {
+        TreeEntry::new(TreeObjectMode::Blob, vec![seed; 48], bytes.to_vec()).unwrap()
+    }
+
+    fn integration_snapshot(entries: Vec<(&[u8], TreeEntry)>) -> TreeSnapshot {
+        TreeSnapshot::new(
+            entries
+                .into_iter()
+                .map(|(path, entry)| (path.to_vec(), entry))
+                .collect(),
+        )
+        .unwrap()
+    }
+
+    fn integration_policy() -> crate::policy::Policy {
+        crate::policy::Policy {
+            domain: [9; 16],
+            repo: Some([8; 16]),
+            epoch: 1,
+            previous: vec![0; 48],
+            proposer_account: [1; 16],
+            proposer_key: [2; 48],
+            update_threshold: 1,
+            voters: Vec::new(),
+            e5_human: 4,
+            e5_agent: 4,
+            wait_enabled: false,
+            max_requests: 1,
+            request_lifetime_ms: 1,
+            rules: vec![crate::policy::Rule::Merge {
+                pattern: b"**".to_vec(),
+                mode: 1,
+            }],
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn integration_capture_input<'a>(
+        bases: &'a [BaseSnapshot],
+        main: &'a TreeSnapshot,
+        source: &'a TreeSnapshot,
+        policy: &'a crate::policy::Policy,
+        recomputed_bases: &'a [Vec<u8>],
+        integrated_result_id: &'a [u8],
+        tree_hash: &'a TestIntegrationTreeHash,
+        engine_version: u32,
+    ) -> IntegrationCaptureInput<'a> {
+        IntegrationCaptureInput {
+            merge: MergeInput {
+                bases,
+                main,
+                source,
+                policy,
+                engine_version,
+                limits: MergeLimits::interface_default(),
+            },
+            recomputed_bases,
+            integrated_result_id,
+            tree_hash,
+            conflict_context: IntegrationConflictContext {
+                ctx: Ctx {
+                    domain: [9; 16],
+                    journal: [10; 16],
+                    repo: Some([8; 16]),
+                    target_log: [11; 16],
+                    policy_epoch: policy.epoch,
+                },
+                main_entry: id48(0x71),
+                source_entry: id48(0x72),
+            },
+        }
+    }
+
+    #[test]
+    fn capture_integration_replays_merge_and_binds_exact_evidence() {
+        let policy = integration_policy();
+        let base_tree = integration_snapshot(vec![(b"a.txt", integration_blob(1, b"base\n"))]);
+        let main_tree = base_tree.clone();
+        let source_tree =
+            integration_snapshot(vec![(b"a.txt", integration_blob(2, b"base\nsource\n"))]);
+        let base_id = id48(0x61);
+        let bases = vec![BaseSnapshot {
+            entry_id: base_id.clone(),
+            tree: base_tree,
+        }];
+        let recomputed = vec![base_id.clone()];
+        let result_id = id48(0x62);
+        let hasher = TestIntegrationTreeHash;
+
+        let captured = capture_integration(integration_capture_input(
+            &bases,
+            &main_tree,
+            &source_tree,
+            &policy,
+            &recomputed,
+            &result_id,
+            &hasher,
+            MERGE_ENGINE_VERSION,
+        ))
+        .unwrap();
+
+        assert_eq!(captured.record.kind, RecordKind::Integration);
+        assert_eq!(captured.record.bytes(1), Some(MERGE_ENGINE_ID));
+        assert_eq!(
+            captured.record.uint(2),
+            Some(u64::from(MERGE_ENGINE_VERSION))
+        );
+        assert_eq!(captured.record.bytes_list(3), Some(recomputed.as_slice()));
+        assert_eq!(captured.record.bytes_list(7), Some(&[][..]));
+        assert_eq!(captured.maximal_bases, recomputed);
+        assert_eq!(captured.base_tree, captured.main_tree);
+        assert_ne!(captured.source_tree, captured.integrated_tree);
+        assert_eq!(captured.integrated_result_id, result_id);
+        assert_eq!(
+            &integration_digest(&captured.record).unwrap()[..],
+            captured.record.bytes(I_DIGEST).unwrap()
+        );
+        let MergeOutcome::Merged(tree) = &captured.outcome else {
+            panic!("expected merged outcome");
+        };
+        assert_eq!(
+            tree.get(b"a.txt").unwrap().bytes,
+            b"base\nsource\n".to_vec()
+        );
+
+        let evaluation = captured.evaluation();
+        assert_eq!(evaluation.maximal_bases, captured.maximal_bases);
+        assert_eq!(evaluation.integrated_tree, captured.integrated_tree);
+        assert!(matches!(evaluation.outcome, MergeOutcome::Merged(_)));
+    }
+
+    #[test]
+    fn capture_integration_refuses_conflict_before_any_accepted_record() {
+        let policy = integration_policy();
+        let base_tree = integration_snapshot(vec![(b"a.txt", integration_blob(1, b"base\n"))]);
+        let main_tree = integration_snapshot(vec![(b"a.txt", integration_blob(2, b"main\n"))]);
+        let source_tree = integration_snapshot(vec![(b"a.txt", integration_blob(3, b"source\n"))]);
+        let base_id = id48(0x63);
+        let bases = vec![BaseSnapshot {
+            entry_id: base_id.clone(),
+            tree: base_tree,
+        }];
+        let recomputed = vec![base_id];
+        let result_id = id48(0x64);
+        let hasher = TestIntegrationTreeHash;
+
+        let error = capture_integration(integration_capture_input(
+            &bases,
+            &main_tree,
+            &source_tree,
+            &policy,
+            &recomputed,
+            &result_id,
+            &hasher,
+            MERGE_ENGINE_VERSION,
+        ))
+        .unwrap_err();
+        assert_eq!(error.refusal.code, RefusalCode::PccMergeConflict);
+        assert_eq!(error.refusal.field, "integration.conflictSet");
+        assert_eq!(error.conflict_set.len(), 1);
+        let conflict = MergeConflictObject::decode(&error.conflict_set[0]).unwrap();
+        assert_eq!(conflict.path, b"a.txt".to_vec());
+        assert_eq!(conflict.bases.len(), 1);
+        assert_eq!(conflict.terms.len(), 3);
+    }
+
+    #[test]
+    fn integration_facts_distinguish_true_and_mutated_conflict_evidence() {
+        let policy = integration_policy();
+        let base_tree = integration_snapshot(vec![(b"a.txt", integration_blob(1, b"base\n"))]);
+        let main_tree = integration_snapshot(vec![(b"a.txt", integration_blob(2, b"main\n"))]);
+        let source_tree = integration_snapshot(vec![(b"a.txt", integration_blob(3, b"source\n"))]);
+        let base_id = id48(0x73);
+        let bases = vec![BaseSnapshot {
+            entry_id: base_id.clone(),
+            tree: base_tree,
+        }];
+        let recomputed = vec![base_id];
+        let result_id = id48(0x74);
+        let hasher = TestIntegrationTreeHash;
+        let capture_input = integration_capture_input(
+            &bases,
+            &main_tree,
+            &source_tree,
+            &policy,
+            &recomputed,
+            &result_id,
+            &hasher,
+            MERGE_ENGINE_VERSION,
+        );
+        let capture_error = capture_integration(capture_input.clone()).unwrap_err();
+        let outcome = merge_base_set(capture_input.merge).unwrap();
+        assert!(matches!(outcome, MergeOutcome::Conflict(_)));
+
+        let mut envelope = positive_envelope();
+        let facts =
+            |envelope: &ProofEnvelope, conflict_set: Vec<Vec<u8>>| PccIntegrationEvaluation {
+                engine_id: MERGE_ENGINE_ID.to_vec(),
+                engine_version: u64::from(MERGE_ENGINE_VERSION),
+                maximal_bases: record_field(envelope, RecordKind::Integration)
+                    .unwrap()
+                    .bytes_list(3)
+                    .unwrap()
+                    .to_vec(),
+                base_tree: record_bytes(envelope, RecordKind::Integration, I_BASE_TREE),
+                main_tree: record_bytes(envelope, RecordKind::Integration, 5),
+                source_tree: record_bytes(envelope, RecordKind::Integration, 6),
+                conflict_set,
+                integrated_tree: record_bytes(envelope, RecordKind::Integration, I_INTEGRATED_TREE),
+                integrated_result_id: record_bytes(
+                    envelope,
+                    RecordKind::Integration,
+                    I_INTEGRATED_RESULT_ID,
+                ),
+                outcome: &outcome,
+            };
+
+        replace_list(
+            &mut envelope,
+            RecordKind::Integration,
+            7,
+            vec![b"mutated-conflict".to_vec()],
+        );
+        let error = check_integration_facts(
+            &envelope,
+            &facts(&envelope, capture_error.conflict_set.clone()),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, RefusalCode::PccIntegrationMismatch);
+        assert_eq!(error.field, "integration.conflictSet");
+
+        replace_list(
+            &mut envelope,
+            RecordKind::Integration,
+            7,
+            capture_error.conflict_set.clone(),
+        );
+        let error =
+            check_integration_facts(&envelope, &facts(&envelope, capture_error.conflict_set))
+                .unwrap_err();
+        assert_eq!(error.code, RefusalCode::PccMergeConflict);
+        assert_eq!(error.field, "integration.conflictSet");
+    }
+
+    #[test]
+    fn capture_integration_refuses_stale_or_ambiguous_base_evidence() {
+        let policy = integration_policy();
+        let tree = integration_snapshot(vec![(b"a.txt", integration_blob(1, b"base\n"))]);
+        let base_id = id48(0x65);
+        let bases = vec![BaseSnapshot {
+            entry_id: base_id,
+            tree: tree.clone(),
+        }];
+        let stale = vec![id48(0x66)];
+        let result_id = id48(0x67);
+        let hasher = TestIntegrationTreeHash;
+
+        let error = capture_integration(integration_capture_input(
+            &bases,
+            &tree,
+            &tree,
+            &policy,
+            &stale,
+            &result_id,
+            &hasher,
+            MERGE_ENGINE_VERSION,
+        ))
+        .unwrap_err();
+        assert_eq!(error.refusal.code, RefusalCode::PccMergeBaseAmbiguous);
+
+        let empty: Vec<Vec<u8>> = Vec::new();
+        let error = capture_integration(integration_capture_input(
+            &[],
+            &tree,
+            &tree,
+            &policy,
+            &empty,
+            &result_id,
+            &hasher,
+            MERGE_ENGINE_VERSION,
+        ))
+        .unwrap_err();
+        assert_eq!(error.refusal.code, RefusalCode::PccMergeBaseAmbiguous);
+    }
+
+    #[test]
+    fn capture_integration_refuses_an_engine_version_mismatch() {
+        let policy = integration_policy();
+        let tree = integration_snapshot(vec![(b"a.txt", integration_blob(1, b"base\n"))]);
+        let base_id = id48(0x68);
+        let bases = vec![BaseSnapshot {
+            entry_id: base_id.clone(),
+            tree: tree.clone(),
+        }];
+        let recomputed = vec![base_id];
+        let result_id = id48(0x69);
+        let hasher = TestIntegrationTreeHash;
+
+        let error = capture_integration(integration_capture_input(
+            &bases,
+            &tree,
+            &tree,
+            &policy,
+            &recomputed,
+            &result_id,
+            &hasher,
+            MERGE_ENGINE_VERSION + 1,
+        ))
+        .unwrap_err();
+        assert_eq!(error.refusal.code, RefusalCode::PccMergeEngineMismatch);
+    }
+
+    #[test]
+    fn integration_facts_reject_a_colluding_wrong_engine_identity() {
+        let mut envelope = positive_envelope();
+        replace_bytes(
+            &mut envelope,
+            RecordKind::Integration,
+            1,
+            b"wrong-engine".to_vec(),
+        );
+        let outcome =
+            MergeOutcome::Merged(crate::merge::MergedTree::new(Default::default()).unwrap());
+        let facts = PccIntegrationEvaluation {
+            engine_id: b"wrong-engine".to_vec(),
+            engine_version: u64::from(MERGE_ENGINE_VERSION),
+            maximal_bases: record_field(&envelope, RecordKind::Integration)
+                .unwrap()
+                .bytes_list(3)
+                .unwrap()
+                .to_vec(),
+            base_tree: record_bytes(&envelope, RecordKind::Integration, I_BASE_TREE),
+            main_tree: record_bytes(&envelope, RecordKind::Integration, 5),
+            source_tree: record_bytes(&envelope, RecordKind::Integration, 6),
+            conflict_set: Vec::new(),
+            integrated_tree: record_bytes(&envelope, RecordKind::Integration, I_INTEGRATED_TREE),
+            integrated_result_id: record_bytes(
+                &envelope,
+                RecordKind::Integration,
+                I_INTEGRATED_RESULT_ID,
+            ),
+            outcome: &outcome,
+        };
+        let error = check_integration_facts(&envelope, &facts).unwrap_err();
+        assert_eq!(error.code, RefusalCode::PccMergeEngineMismatch);
+    }
+
+    #[test]
+    fn integration_facts_classify_stale_base_evidence_as_ambiguous() {
+        let envelope = positive_envelope();
+        let outcome =
+            MergeOutcome::Merged(crate::merge::MergedTree::new(Default::default()).unwrap());
+        let facts = PccIntegrationEvaluation {
+            engine_id: MERGE_ENGINE_ID.to_vec(),
+            engine_version: u64::from(MERGE_ENGINE_VERSION),
+            maximal_bases: vec![id48(0x70)],
+            base_tree: record_bytes(&envelope, RecordKind::Integration, I_BASE_TREE),
+            main_tree: record_bytes(&envelope, RecordKind::Integration, 5),
+            source_tree: record_bytes(&envelope, RecordKind::Integration, 6),
+            conflict_set: Vec::new(),
+            integrated_tree: record_bytes(&envelope, RecordKind::Integration, I_INTEGRATED_TREE),
+            integrated_result_id: record_bytes(
+                &envelope,
+                RecordKind::Integration,
+                I_INTEGRATED_RESULT_ID,
+            ),
+            outcome: &outcome,
+        };
+        let error = check_integration_facts(&envelope, &facts).unwrap_err();
+        assert_eq!(error.code, RefusalCode::PccMergeBaseAmbiguous);
     }
 
     fn capsule_parts(
@@ -4789,7 +5729,7 @@ mod tests {
                 ProofRecord {
                     kind: RecordKind::Integration,
                     fields: vec![
-                        bytes(1, b"deterministic-merge"),
+                        bytes(1, MERGE_ENGINE_ID),
                         uint(2, 1),
                         list(3, vec![id48(0x4e)]),
                         bytes(I_BASE_TREE, previous_tree.clone()),
@@ -5046,6 +5986,11 @@ mod tests {
             base_tree: record_bytes(envelope, RecordKind::Integration, I_BASE_TREE),
             main_tree: record_bytes(envelope, RecordKind::Integration, 5),
             source_tree: record_bytes(envelope, RecordKind::Integration, 6),
+            conflict_set: record_field(envelope, RecordKind::Integration)
+                .unwrap()
+                .bytes_list(7)
+                .unwrap()
+                .to_vec(),
             integrated_tree: record_bytes(envelope, RecordKind::Integration, I_INTEGRATED_TREE),
             integrated_result_id: record_bytes(
                 envelope,
