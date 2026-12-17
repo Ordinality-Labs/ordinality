@@ -1,17 +1,28 @@
 import unittest
+from pathlib import Path
 
-from resolve_registry import HEADER_END, merge
+from resolve_registry import HEADER_END, REGISTRY, merge, parse
 
 
-BASE = HEADER_END + "pub mod a;\npub mod z;\n\npub use a::A;\n"
-LEFT = BASE.replace("pub mod z;", "pub mod b;\npub mod z;") + "pub use b::{B, D};\n"
-RIGHT = BASE.replace("pub mod z;", "pub mod c;\npub mod z;") + "pub use c::C;\n"
+BASE = HEADER_END + "pub mod a;\npub use ext_crate::m;\npub mod z;\n\npub use a::A;\npub use m::M;\n"
+LEFT = BASE.replace("pub use ext_crate::m;", "pub mod b;\npub use ext_crate::m;") + "pub use b::{B, D};\n"
+RIGHT = BASE.replace("pub use ext_crate::m;", "pub mod c;\npub use ext_crate::m;") + "pub use c::C;\n"
 
 
 class RegistryTest(unittest.TestCase):
     def test_adjacent_modules_and_appended_exports(self):
-        expected = LEFT.replace("pub mod z;", "pub mod c;\npub mod z;") + "pub use c::C;\n"
+        expected = LEFT.replace("pub use ext_crate::m;", "pub mod c;\npub use ext_crate::m;") + "pub use c::C;\n"
         self.assertEqual(merge(BASE, LEFT, RIGHT), expected)
+
+    def test_real_server_core_registry_parses(self):
+        repo_root = Path(__file__).resolve().parents[2]
+        source = (repo_root / REGISTRY).read_text(encoding="utf-8")
+        _, modules, _ = parse(source)
+        self.assertEqual(modules["error"], "pub use pqvcs_server_error::error;\n")
+        self.assertEqual(
+            modules["e5_test_inventory"],
+            "pub use pqvcs_server_qualification::e5_test_inventory;\n",
+        )
 
     def test_declines_non_additive_or_ambiguous_changes(self):
         for side in [

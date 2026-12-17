@@ -7,8 +7,8 @@
 use std::fs;
 use std::path::Path;
 
-use pqvcs_server_core::evidence_gate::FreezeTree;
-use pqvcs_server_core::verifier_admission_checkpoint::{
+use pqvcs_server_qualification::evidence_gate::FreezeTree;
+use pqvcs_server_qualification::verifier_admission_checkpoint::{
     evaluate_verifier_admission_checkpoint, CheckpointCaseEvidence, CrossPlatformComparison,
     EvidencePlatform, MutantEvidence, PositiveEvidence, VerifierAdmissionPacket,
     VerifierAdmissionVerification,

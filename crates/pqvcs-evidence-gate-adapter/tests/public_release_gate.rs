@@ -2,7 +2,7 @@
 
 use pqvcs_evidence_gate_adapter::public_release::verify_public_release_packet;
 use pqvcs_evidence_gate_adapter::AdapterError;
-use pqvcs_server_core::public_release_gate::PublicReleaseError;
+use pqvcs_server_qualification::public_release_gate::PublicReleaseError;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::process::Command;

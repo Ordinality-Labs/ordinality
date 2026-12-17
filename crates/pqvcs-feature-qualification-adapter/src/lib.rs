@@ -4,7 +4,7 @@
 //! by the release check lanes directly on the workspace build, parses
 //! nextest's machine-readable output, and submits canonical
 //! `package::binary$test` IDs to the sans-I/O comparator in
-//! `pqvcs-server-core`. It never treats a zero process status, a substring
+//! `pqvcs-server-qualification`. It never treats a zero process status, a substring
 //! selector, an ignored test, or E5 inventory evidence as a substitute for an
 //! exact listed/outcome match.
 //!
@@ -22,7 +22,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Output, Stdio};
 
-use pqvcs_server_core::feature_qualification::{
+use pqvcs_server_qualification::feature_qualification::{
     compile_qualification, feature_qualification_plan, m4_feature_qualification, FeatureSelection,
     ListedTest, OutcomeStatus, PackageScope, QualificationVerification, RunEvidence, RunKind,
     RunPlan, TestOutcome, QUALIFICATION_EXECUTION_SCHEMA_VERSION, QUALIFICATION_SCHEMA_VERSION,
@@ -861,7 +861,7 @@ mod tests {
     }
 
     fn selector_tests(selector: &str) -> Vec<&'static str> {
-        use pqvcs_server_core::feature_qualification::{
+        use pqvcs_server_qualification::feature_qualification::{
             production_refusal_selector, DEFAULT_SELECTOR, FAULT_INJECTION_SELECTOR,
             NO_DEFAULT_BACKEND_SELECTOR, PRODUCTION_REFUSAL_TESTS,
         };

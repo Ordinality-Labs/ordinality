@@ -8,6 +8,8 @@ license.workspace = true
 
 [dependencies]
 aws-lc-rs.workspace = true
+pqvcs-server-error.workspace = true
+pqvcs-server-qualification.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]

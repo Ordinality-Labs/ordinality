@@ -964,6 +964,8 @@ fn is_production_scan_target(name: &str) -> bool {
             | "pqvcs-sign"
             | "pqvcs-cli"
             | "pqvcs-server-core"
+            | "pqvcs-server-error"
+            | "pqvcs-server-qualification"
             | "pqvcs-server"
             | "pqvcs-client"
             | "pqvcs-witness"
@@ -1060,24 +1062,60 @@ fn check_server_sim(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violatio
 
 fn check_server_core(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violation> {
     let mut out = Vec::new();
-    let Some(core) = workspace_package(metadata, "pqvcs-server-core") else {
-        return out;
-    };
-    for (name, _) in reachable_names(metadata, core) {
-        if is_database_or_rpc(&name) {
-            out.push(Violation::ForbiddenDependency {
-                rule: BoundaryRule::AuthoritativePath,
-                dependent: core.name.clone(),
-                dependency: name.clone(),
-                category: "database/HTTP3/gRPC",
-            });
-        } else if let Some(category) = forbidden_server_core_category(&name) {
-            out.push(Violation::ForbiddenDependency {
-                rule: BoundaryRule::ServerCore,
-                dependent: core.name.clone(),
-                dependency: name,
-                category,
-            });
+    for crate_name in [
+        "pqvcs-server-core",
+        "pqvcs-server-error",
+        "pqvcs-server-qualification",
+    ] {
+        let Some(core) = workspace_package(metadata, crate_name) else {
+            continue;
+        };
+        for (name, _) in reachable_names(metadata, core) {
+            if is_database_or_rpc(&name) {
+                out.push(Violation::ForbiddenDependency {
+                    rule: BoundaryRule::AuthoritativePath,
+                    dependent: core.name.clone(),
+                    dependency: name.clone(),
+                    category: "database/HTTP3/gRPC",
+                });
+            } else if let Some(category) = forbidden_server_core_category(&name) {
+                out.push(Violation::ForbiddenDependency {
+                    rule: BoundaryRule::ServerCore,
+                    dependent: core.name.clone(),
+                    dependency: name,
+                    category,
+                });
+            }
+        }
+
+        let mut roots = Vec::new();
+        let core_dir = Path::new(&core.manifest_path)
+            .parent()
+            .map(canonical_or_original);
+        if let Some(dir) = &core_dir {
+            for name in ["lib.rs", "main.rs"] {
+                let path = dir.join("src").join(name);
+                if let Some(source) = sources.iter().find(|source| source.path == path) {
+                    roots.push((path, source));
+                }
+            }
+        }
+        if roots.is_empty() {
+            if let Some(dir) = &core_dir {
+                out.push(Violation::ServerCoreUnsafe {
+                    path: dir.join("src").join("lib.rs"),
+                });
+            }
+        }
+        for (path, source) in roots {
+            let compact: String = source
+                .text
+                .chars()
+                .filter(|ch| !ch.is_whitespace())
+                .collect();
+            if !compact.contains("#![forbid(unsafe_code)]") {
+                out.push(Violation::ServerCoreUnsafe { path });
+            }
         }
     }
     if let Some(server) = workspace_package(metadata, "pqvcs-server") {
@@ -1090,36 +1128,6 @@ fn check_server_core(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violati
                     category: "database/HTTP3/gRPC",
                 });
             }
-        }
-    }
-
-    let mut roots = Vec::new();
-    let core_dir = Path::new(&core.manifest_path)
-        .parent()
-        .map(canonical_or_original);
-    if let Some(dir) = &core_dir {
-        for name in ["lib.rs", "main.rs"] {
-            let path = dir.join("src").join(name);
-            if let Some(source) = sources.iter().find(|source| source.path == path) {
-                roots.push((path, source));
-            }
-        }
-    }
-    if roots.is_empty() {
-        if let Some(dir) = &core_dir {
-            out.push(Violation::ServerCoreUnsafe {
-                path: dir.join("src").join("lib.rs"),
-            });
-        }
-    }
-    for (path, source) in roots {
-        let compact: String = source
-            .text
-            .chars()
-            .filter(|ch| !ch.is_whitespace())
-            .collect();
-        if !compact.contains("#![forbid(unsafe_code)]") {
-            out.push(Violation::ServerCoreUnsafe { path });
         }
     }
     out
@@ -1694,5 +1702,38 @@ mod tests {
                 path: unsafe_root.path.clone(),
             },
         );
+
+        for crate_name in ["pqvcs-server-error", "pqvcs-server-qualification"] {
+            let safe_root = SourceFile {
+                path: PathBuf::from(format!("/workspace/crates/{crate_name}/src/lib.rs")),
+                text: "#![forbid(unsafe_code)]\n".to_owned(),
+            };
+            let mut metadata = fixture();
+            add_workspace(&mut metadata, crate_name);
+            let tokio_id = add_registry(&mut metadata, "tokio", "1.0.0");
+            add_edge(&mut metadata, crate_name, &tokio_id, KIND_NORMAL);
+            assert_has(
+                &analyze(&metadata, std::slice::from_ref(&safe_root)),
+                forbidden(
+                    BoundaryRule::ServerCore,
+                    crate_name,
+                    "tokio",
+                    "Tokio/async runtime",
+                ),
+            );
+
+            let mut metadata = fixture();
+            add_workspace(&mut metadata, crate_name);
+            let unsafe_root = SourceFile {
+                path: PathBuf::from(format!("/workspace/crates/{crate_name}/src/lib.rs")),
+                text: "pub fn helper() {}\n".to_owned(),
+            };
+            assert_has(
+                &analyze(&metadata, std::slice::from_ref(&unsafe_root)),
+                Violation::ServerCoreUnsafe {
+                    path: unsafe_root.path.clone(),
+                },
+            );
+        }
     }
 }

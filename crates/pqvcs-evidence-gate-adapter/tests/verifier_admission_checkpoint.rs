@@ -2,7 +2,7 @@
 
 use pqvcs_evidence_gate_adapter::verifier_admission::verify_verifier_admission_packet;
 use pqvcs_evidence_gate_adapter::AdapterError;
-use pqvcs_server_core::verifier_admission_checkpoint::{
+use pqvcs_server_qualification::verifier_admission_checkpoint::{
     verifier_admission_case_inventory, VerifierAdmissionCheckpointError, EXACT_PASS,
     INVENTORY_SCHEMA_VERSION, PACKET_SCHEMA_VERSION,
 };

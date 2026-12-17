@@ -20,7 +20,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::error::RefusalReason;
+use pqvcs_server_error::error::RefusalReason;
 
 /// Schema/version identifier for this in-core index.
 pub const REGISTRY_SCHEMA_VERSION: &str = "m4-conformance-index/v1";

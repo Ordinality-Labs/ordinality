@@ -29,7 +29,7 @@ WIRE_MD = Path("docs/m4/approved-wire-table.md")
 WIRE_JSON = Path("docs/m4/approved-wire-table.json")
 FIXTURE_MANIFEST = Path("docs/m4/df09-vectors/manifest.json")
 PREREQUISITE_SOURCES: Tuple[Tuple[str, str], ...] = (
-    ("1.48", "crates/pqvcs-server-core/src/conformance_index.rs"),
+    ("1.48", "crates/pqvcs-server-qualification/src/conformance_index.rs"),
     ("4.11", "crates/pqvcs-server-core/src/offline_bundle.rs"),
     ("4.32", "crates/pqvcs-server-core/src/artifact_warm.rs"),
     ("4.32-test", "crates/pqvcs-server-sim/tests/integration/at06_at18_warm_artifact.rs"),
