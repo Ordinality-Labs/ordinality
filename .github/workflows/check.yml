@@ -478,35 +478,62 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Install pinned Rust toolchain
-        shell: pwsh
-        run: rustup toolchain install
-      - name: Configure lld-link
+      - name: Select preinstalled Rust toolchain
         shell: pwsh
         run: |
-          $linker = @(Get-Command lld-link.exe -CommandType Application -ErrorAction SilentlyContinue)[0]
-          $linkerPath = $null
-          if ($linker) {
-            $linkerPath = $linker.Source
-          } else {
-            $rustLld = Join-Path (rustc --print sysroot) "lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe"
-            if (Test-Path -LiteralPath $rustLld -PathType Leaf) {
-              $linkerPath = $rustLld
+          $toolchain = $null
+          try {
+            $defaultOutput = & {
+              $PSNativeCommandUseErrorActionPreference = $false
+              rustup default 2>$null
             }
+            if ($LASTEXITCODE -eq 0 -and $defaultOutput) {
+              $candidateLine = ($defaultOutput | Select-Object -First 1)
+              if (-not [string]::IsNullOrWhiteSpace($candidateLine)) {
+                $candidate = ($candidateLine.Trim() -split '\s+')[0]
+                $rustcVersion = & {
+                  $PSNativeCommandUseErrorActionPreference = $false
+                  rustc "+$candidate" --version 2>$null
+                }
+                $rustcVersionLine = ($rustcVersion | Select-Object -First 1)
+                if ($LASTEXITCODE -eq 0 -and $rustcVersionLine -match '^rustc\s+(\d+)\.(\d+)\.') {
+                  $major = [int]$Matches[1]
+                  $minor = [int]$Matches[2]
+                  if ($major -gt 1 -or ($major -eq 1 -and $minor -ge 78)) {
+                    $null = & {
+                      $PSNativeCommandUseErrorActionPreference = $false
+                      cargo "+$candidate" --version 2>$null
+                    }
+                    if ($LASTEXITCODE -eq 0) {
+                      $toolchain = $candidate
+                    }
+                  }
+                }
+              }
+            }
+          } catch {
+            $toolchain = $null
           }
-          if ($linkerPath) {
-            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$linkerPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            Write-Host "using linker: $linkerPath"
-          } else {
-            Write-Host "lld-link and rust-lld are unavailable; using the default MSVC linker"
+          if (-not $toolchain) {
+            $channelMatch = [regex]::Match((Get-Content -LiteralPath "rust-toolchain.toml" -Raw), '(?m)^\s*channel\s*=\s*["'']([^"'']+)["'']')
+            if (-not $channelMatch.Success) {
+              throw "Could not determine toolchain channel from rust-toolchain.toml"
+            }
+            $toolchain = $channelMatch.Groups[1].Value
+            Write-Host "No compatible preinstalled Rust toolchain found; installing minimal $toolchain."
+            rustup toolchain install $toolchain --profile minimal --no-self-update
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-      - name: Cache Rust dependencies and target artifacts
+          "RUSTUP_TOOLCHAIN=$toolchain" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Using Rust toolchain: $toolchain"
+      - name: Cache Cargo registry and tools
         if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Restore the shared Windows cache populated by windows_build on main without writing from shards.
-          shared-key: check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
-          save-if: false
+          # Cache only ~/.cargo/bin and ~/.cargo/registry for archive shards; shard 1 populates on main.
+          cache-targets: false
+          shared-key: shard-${{ runner.os }}-${{ runner.arch }}
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 1 }}
       - name: Check preinstalled cargo-nextest
         id: preinstalled
         shell: bash
