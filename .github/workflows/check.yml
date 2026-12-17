@@ -20,12 +20,13 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  linux:
-    name: check (linux)
-    runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
-    timeout-minutes: 60
-    env:
-      CARGO_INCREMENTAL: 0
+  linux_scope:
+    name: check (linux scope)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      skip: ${{ steps.gate.outputs.skip }}
+      rust: ${{ steps.scope.outputs.rust }}
     steps:
       - name: Draft PR fast-exit
         id: gate
@@ -63,27 +64,39 @@ jobs:
           GH_REPO: ${{ github.repository }}
           GITHUB_TOKEN: ${{ github.token }}
         run: scripts/ci-scope.sh
+
+  linux_build:
+    name: check (linux build)
+    needs: [linux_scope]
+    if: needs.linux_scope.outputs.skip != 'true' && needs.linux_scope.outputs.rust == 'true'
+    runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
       - name: Install pinned Rust toolchain
-        if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true'
         run: rustup toolchain install
       - name: Configure sccache
         id: sccache
-        if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true' && runner.environment != 'github-hosted'
+        if: runner.environment != 'github-hosted'
         run: scripts/sccache-probe.sh
       - name: Check preinstalled mold
         id: preinstalled_mold
-        if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true' && runner.environment == 'github-hosted'
+        if: runner.environment == 'github-hosted'
         run: |
           if command -v mold >/dev/null 2>&1; then
             echo "mold=true" >> "$GITHUB_OUTPUT"
           fi
       - name: Install mold
-        if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true' && runner.environment == 'github-hosted' && steps.preinstalled_mold.outputs.mold != 'true'
+        if: runner.environment == 'github-hosted' && steps.preinstalled_mold.outputs.mold != 'true'
         uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
         with:
           tool: mold
       - name: Configure mold
-        if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true' && runner.environment == 'github-hosted'
+        if: runner.environment == 'github-hosted'
         run: |
           if mold_path="$(command -v mold 2>/dev/null)"; then
             echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
@@ -92,32 +105,317 @@ jobs:
             echo "mold unavailable; using the default linker"
           fi
       - name: Cache Rust dependencies and target artifacts
-        if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true' && runner.environment == 'github-hosted'
+        if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # Swatinem/rust-cache appends Cargo.lock and rustc hashes to the primary key while falling back on this prefix.
           shared-key: check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - name: Check preinstalled Cargo tools
+      - name: Check preinstalled cargo-nextest
         id: preinstalled
-        if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true'
         run: |
-          if [[ "$(cargo nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]] &&
-             [[ "$(cargo deny --version 2>/dev/null)" == "cargo-deny 0.22.3" ]]; then
-            echo "tools=true" >> "$GITHUB_OUTPUT"
+          if [[ "$(cargo nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
+            echo "nextest=true" >> "$GITHUB_OUTPUT"
           fi
-      - name: Install cargo-deny and cargo-nextest
-        if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true' && steps.preinstalled.outputs.tools != 'true'
+      - name: Install cargo-nextest
+        if: steps.preinstalled.outputs.nextest != 'true'
         uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
         with:
-          tool: cargo-deny@0.22.3,nextest@0.9.152
-      - name: Run scripts/check.sh
-        if: steps.gate.outputs.skip != 'true' && steps.scope.outputs.rust == 'true'
-        run: scripts/check.sh
+          tool: nextest@0.9.152
+      - name: Build Linux nextest archive
+        run: scripts/check.sh --ci-build --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst"
+      - name: Upload Linux nextest archive
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: linux-nextest-archive
+          path: ${{ runner.temp }}/linux-nextest-archive.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+      - name: Upload Linux qualification adapter
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: linux-qualification-adapter
+          path: target/debug/pqvcs-feature-qualification-adapter
+          retention-days: 1
+          if-no-files-found: error
       - name: sccache stats
         if: always() && runner.environment != 'github-hosted' && steps.sccache.outputs.enabled == 'true'
         continue-on-error: true
         run: sccache --show-stats
+
+  linux_static:
+    name: check (linux static)
+    needs: [linux_scope]
+    if: needs.linux_scope.outputs.skip != 'true' && needs.linux_scope.outputs.rust == 'true'
+    runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Configure sccache
+        id: sccache
+        if: runner.environment != 'github-hosted'
+        run: scripts/sccache-probe.sh
+      - name: Check preinstalled mold
+        id: preinstalled_mold
+        if: runner.environment == 'github-hosted'
+        run: |
+          if command -v mold >/dev/null 2>&1; then
+            echo "mold=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install mold
+        if: runner.environment == 'github-hosted' && steps.preinstalled_mold.outputs.mold != 'true'
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        with:
+          tool: mold
+      - name: Configure mold
+        if: runner.environment == 'github-hosted'
+        run: |
+          if mold_path="$(command -v mold 2>/dev/null)"; then
+            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+            echo "using linker: $mold_path"
+          else
+            echo "mold unavailable; using the default linker"
+          fi
+      - name: Cache Rust dependencies and target artifacts
+        if: runner.environment == 'github-hosted'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Restore the shared Linux cache populated by linux_build on main without writing from static checks.
+          shared-key: check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          save-if: false
+      - name: Check preinstalled cargo-deny
+        id: preinstalled
+        run: |
+          if [[ "$(cargo deny --version 2>/dev/null)" == "cargo-deny 0.22.3" ]]; then
+            echo "deny=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install cargo-deny
+        if: steps.preinstalled.outputs.deny != 'true'
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        with:
+          tool: cargo-deny@0.22.3
+      - name: Run Linux static checks and doctests
+        run: scripts/check.sh --ci-static
+      - name: sccache stats
+        if: always() && runner.environment != 'github-hosted' && steps.sccache.outputs.enabled == 'true'
+        continue-on-error: true
+        run: sccache --show-stats
+
+  linux_secondary:
+    name: check (linux ${{ matrix.lane }})
+    needs: [linux_scope]
+    if: needs.linux_scope.outputs.skip != 'true' && needs.linux_scope.outputs.rust == 'true'
+    runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [NoDefaultBackend, FaultInjection, E5]
+    env:
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Configure sccache
+        id: sccache
+        if: runner.environment != 'github-hosted'
+        run: scripts/sccache-probe.sh
+      - name: Check preinstalled mold
+        id: preinstalled_mold
+        if: runner.environment == 'github-hosted'
+        run: |
+          if command -v mold >/dev/null 2>&1; then
+            echo "mold=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install mold
+        if: runner.environment == 'github-hosted' && steps.preinstalled_mold.outputs.mold != 'true'
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        with:
+          tool: mold
+      - name: Configure mold
+        if: runner.environment == 'github-hosted'
+        run: |
+          if mold_path="$(command -v mold 2>/dev/null)"; then
+            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+            echo "using linker: $mold_path"
+          else
+            echo "mold unavailable; using the default linker"
+          fi
+      - name: Cache Rust dependencies and target artifacts
+        if: runner.environment == 'github-hosted'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Restore the shared Linux cache populated by linux_build on main without writing from secondary lanes.
+          shared-key: check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          save-if: false
+      - name: Check preinstalled cargo-nextest
+        id: preinstalled
+        run: |
+          if [[ "$(cargo nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
+            echo "nextest=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install cargo-nextest
+        if: steps.preinstalled.outputs.nextest != 'true'
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        with:
+          tool: nextest@0.9.152
+      - name: Run scripts/check.sh (--ci-lane ${{ matrix.lane }})
+        run: |
+          if [[ "${{ matrix.lane }}" == "E5" ]]; then
+            scripts/check.sh --ci-lane E5
+          else
+            scripts/check.sh --ci-lane "${{ matrix.lane }}" --evidence-dir "${RUNNER_TEMP}/qualification-evidence"
+          fi
+      - name: Upload Linux qualification evidence (${{ matrix.lane }})
+        if: matrix.lane != 'E5'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: linux-qualification-evidence-${{ matrix.lane }}
+          path: ${{ runner.temp }}/qualification-evidence
+          retention-days: 1
+          if-no-files-found: error
+      - name: sccache stats
+        if: always() && runner.environment != 'github-hosted' && steps.sccache.outputs.enabled == 'true'
+        continue-on-error: true
+        run: sccache --show-stats
+
+  linux_shard:
+    name: check (linux shard ${{ matrix.shard }})
+    needs: [linux_scope, linux_build]
+    if: needs.linux_scope.outputs.skip != 'true' && needs.linux_scope.outputs.rust == 'true'
+    runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Check preinstalled cargo-nextest
+        id: preinstalled
+        run: |
+          if [[ "$(cargo nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
+            echo "nextest=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install cargo-nextest
+        if: steps.preinstalled.outputs.nextest != 'true'
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        with:
+          tool: nextest@0.9.152
+      - name: Download Linux nextest archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-nextest-archive
+          path: ${{ runner.temp }}
+      - name: Download Linux qualification adapter
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-qualification-adapter
+          path: ${{ runner.temp }}/adapter
+      - name: Run scripts/check.sh (--ci-shard ${{ matrix.shard }})
+        env:
+          PQVCS_FEATURE_QUALIFICATION_ADAPTER_BIN: ${{ runner.temp }}/adapter/pqvcs-feature-qualification-adapter
+        run: |
+          chmod +x "$PQVCS_FEATURE_QUALIFICATION_ADAPTER_BIN"
+          scripts/check.sh --ci-shard "${{ matrix.shard }}" \
+            --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" \
+            --evidence-dir "${RUNNER_TEMP}/qualification-evidence"
+      - name: Upload Linux qualification evidence (shard ${{ matrix.shard }})
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: linux-qualification-evidence-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/qualification-evidence
+          retention-days: 1
+          if-no-files-found: error
+
+  linux:
+    name: check (linux)
+    needs: [linux_scope, linux_build, linux_static, linux_secondary, linux_shard]
+    if: always()
+    runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    steps:
+      - name: Require Linux checks to pass
+        id: gate
+        shell: bash
+        env:
+          LINUX_SCOPE_RESULT: ${{ needs.linux_scope.result }}
+          LINUX_SCOPE_SKIP: ${{ needs.linux_scope.outputs.skip }}
+          LINUX_SCOPE_RUST: ${{ needs.linux_scope.outputs.rust }}
+          LINUX_BUILD_RESULT: ${{ needs.linux_build.result }}
+          LINUX_STATIC_RESULT: ${{ needs.linux_static.result }}
+          LINUX_SECONDARY_RESULT: ${{ needs.linux_secondary.result }}
+          LINUX_SHARD_RESULT: ${{ needs.linux_shard.result }}
+        run: |
+          echo "linux_scope result: $LINUX_SCOPE_RESULT (skip=$LINUX_SCOPE_SKIP, rust=$LINUX_SCOPE_RUST)"
+          echo "linux_build result: $LINUX_BUILD_RESULT"
+          echo "linux_static result: $LINUX_STATIC_RESULT"
+          echo "linux_secondary result: $LINUX_SECONDARY_RESULT"
+          echo "linux_shard result: $LINUX_SHARD_RESULT"
+          if [[ "$LINUX_SCOPE_RESULT" != "success" ]]; then
+            echo "Linux scope classification failed, was cancelled, or did not complete."
+            exit 1
+          fi
+          if [[ "$LINUX_SCOPE_SKIP" == "true" || "$LINUX_SCOPE_RUST" != "true" ]]; then
+            if [[ ( "$LINUX_BUILD_RESULT" == "skipped" || "$LINUX_BUILD_RESULT" == "success" ) &&
+                  ( "$LINUX_STATIC_RESULT" == "skipped" || "$LINUX_STATIC_RESULT" == "success" ) &&
+                  ( "$LINUX_SECONDARY_RESULT" == "skipped" || "$LINUX_SECONDARY_RESULT" == "success" ) &&
+                  ( "$LINUX_SHARD_RESULT" == "skipped" || "$LINUX_SHARD_RESULT" == "success" ) ]]; then
+              echo "Linux checks were skipped because this run did not require Rust checks."
+              echo "verify=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          failed=0
+          for pair in \
+            "linux_build:$LINUX_BUILD_RESULT" \
+            "linux_static:$LINUX_STATIC_RESULT" \
+            "linux_secondary:$LINUX_SECONDARY_RESULT" \
+            "linux_shard:$LINUX_SHARD_RESULT"; do
+            job="${pair%%:*}"
+            result="${pair#*:}"
+            if [[ "$result" != "success" ]]; then
+              echo "$job failed, was cancelled, or did not complete (result=$result)."
+              failed=1
+            fi
+          done
+          if [[ "$failed" -ne 0 ]]; then
+            exit "$failed"
+          fi
+          echo "verify=true" >> "$GITHUB_OUTPUT"
+      - name: Download Linux qualification evidence
+        if: steps.gate.outputs.verify == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: linux-qualification-evidence-*
+          path: ${{ runner.temp }}/qualification-evidence
+          merge-multiple: true
+      - name: Download Linux qualification adapter
+        if: steps.gate.outputs.verify == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-qualification-adapter
+          path: ${{ runner.temp }}/adapter
+      - name: Verify merged feature qualification evidence
+        if: steps.gate.outputs.verify == 'true'
+        run: |
+          chmod +x "${RUNNER_TEMP}/adapter/pqvcs-feature-qualification-adapter"
+          "${RUNNER_TEMP}/adapter/pqvcs-feature-qualification-adapter" --verify-evidence "${RUNNER_TEMP}/qualification-evidence"
 
   windows_scope:
     name: check (windows scope)

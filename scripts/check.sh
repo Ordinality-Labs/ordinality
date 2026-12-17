@@ -1,17 +1,44 @@
 #!/usr/bin/env bash
 # Runs every static check and test for the workspace. Exits non-zero on the
 # first failure. Linux and macOS counterpart of scripts/check.ps1; keep the two
-# in step. Usage (from anywhere):  scripts/check.sh [--compile-only] [features]
+# in step. Usage (from anywhere):
+#   scripts/check.sh [--compile-only] [features]
+#   scripts/check.sh --worker <nextest args...>
+#   scripts/check.sh --ci-build --archive-file <path> [features]
+#   scripts/check.sh --ci-static [features]
+#   scripts/check.sh --ci-lane <NoDefaultBackend|FaultInjection|E5> [--evidence-dir <dir>] [features]
+#   scripts/check.sh --ci-shard <1-4> [--archive-file <path>] [--evidence-dir <dir>] [features]
 #
-#   features   extra Cargo features for pqvcs-kernel (for example "mldsa-context")
-#   --worker <nextest args...>  local static checks plus targeted tests, not full CI
+#   features        extra Cargo features for pqvcs-kernel (for example "mldsa-context")
+#   --worker        local static checks plus targeted tests, not full CI
+#   --ci-build      build the full workspace nextest archive at --archive-file and the qualification adapter
+#   --ci-static     run Linux CI static checks, doctests, experiment-2 selftest, and cargo-deny
+#   --ci-lane       run a single Linux CI secondary lane (NoDefaultBackend, FaultInjection, or E5)
+#   --ci-shard      run a Linux CI shard (1-4) of DefaultWorkspace (plus ProductionRefusals and optional EvidenceGate on shard 1)
+#   --archive-file  path to the nextest .tar.zst archive for --ci-build or --ci-shard
+#   --evidence-dir  directory for serialized qualification lane evidence JSON files
 
 set -euo pipefail
-cd "$(dirname "$0")/.."
+
+resolve_path() {
+    local p="$1"
+    if [[ "$p" == /* ]]; then
+        printf '%s\n' "$p"
+    else
+        printf '%s/%s\n' "$PWD" "$p"
+    fi
+}
 
 compile_only=
 worker_tests=()
-nextest=(cargo nextest run --locked)
+ci_build=
+ci_static=
+ci_lane=
+ci_shard=
+archive_file=
+evidence_dir=
+positional=()
+
 if [[ "${1:-}" = --worker ]]; then
     shift
     if [[ $# -eq 0 ]] || ! command -v cargo-nextest >/dev/null 2>&1; then
@@ -20,14 +47,152 @@ if [[ "${1:-}" = --worker ]]; then
     fi
     worker_tests=("$@")
     shift "$#"
-elif [[ "${1:-}" = --compile-only ]]; then
-    compile_only=1
+else
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --worker)
+                echo "--worker cannot be combined with other mode flags." >&2
+                exit 2
+                ;;
+            --compile-only)
+                compile_only=1
+                shift
+                ;;
+            --ci-build)
+                ci_build=1
+                shift
+                ;;
+            --ci-static)
+                ci_static=1
+                shift
+                ;;
+            --ci-lane)
+                if [[ $# -lt 2 || -z "${2:-}" ]]; then
+                    echo "--ci-lane requires one of: NoDefaultBackend, FaultInjection, E5." >&2
+                    exit 2
+                fi
+                ci_lane="$2"
+                shift 2
+                ;;
+            --ci-lane=*)
+                ci_lane="${1#--ci-lane=}"
+                shift
+                ;;
+            --ci-shard)
+                if [[ $# -lt 2 || -z "${2:-}" ]]; then
+                    echo "--ci-shard requires a shard index from 1 to 4." >&2
+                    exit 2
+                fi
+                ci_shard="$2"
+                shift 2
+                ;;
+            --ci-shard=*)
+                ci_shard="${1#--ci-shard=}"
+                shift
+                ;;
+            --archive-file)
+                if [[ $# -lt 2 || -z "${2:-}" ]]; then
+                    echo "--archive-file requires a path." >&2
+                    exit 2
+                fi
+                archive_file="$(resolve_path "$2")"
+                shift 2
+                ;;
+            --archive-file=*)
+                val="${1#--archive-file=}"
+                if [[ -z "$val" ]]; then
+                    echo "--archive-file requires a path." >&2
+                    exit 2
+                fi
+                archive_file="$(resolve_path "$val")"
+                shift
+                ;;
+            --evidence-dir)
+                if [[ $# -lt 2 || -z "${2:-}" ]]; then
+                    echo "--evidence-dir requires a directory path." >&2
+                    exit 2
+                fi
+                evidence_dir="$(resolve_path "$2")"
+                shift 2
+                ;;
+            --evidence-dir=*)
+                val="${1#--evidence-dir=}"
+                if [[ -z "$val" ]]; then
+                    echo "--evidence-dir requires a directory path." >&2
+                    exit 2
+                fi
+                evidence_dir="$(resolve_path "$val")"
+                shift
+                ;;
+            -*)
+                echo "Unknown option: $1" >&2
+                exit 2
+                ;;
+            *)
+                positional+=("$1")
+                shift
+                ;;
+        esac
+    done
+fi
+
+ci_mode_count=0
+[[ -n "$ci_build" ]] && ci_mode_count=$((ci_mode_count + 1))
+[[ -n "$ci_static" ]] && ci_mode_count=$((ci_mode_count + 1))
+[[ -n "$ci_lane" ]] && ci_mode_count=$((ci_mode_count + 1))
+[[ -n "$ci_shard" ]] && ci_mode_count=$((ci_mode_count + 1))
+if [[ "$ci_mode_count" -gt 1 ]]; then
+    echo "--ci-build, --ci-static, --ci-lane, and --ci-shard cannot be combined." >&2
+    exit 2
+fi
+if [[ -n "$compile_only" && "$ci_mode_count" -gt 0 ]]; then
+    echo "--compile-only cannot be combined with --ci-build, --ci-static, --ci-lane, or --ci-shard." >&2
+    exit 2
+fi
+if [[ -n "$ci_lane" ]]; then
+    case "$ci_lane" in
+        NoDefaultBackend|FaultInjection|E5) ;;
+        *)
+            echo "Invalid --ci-lane value '$ci_lane'; expected NoDefaultBackend, FaultInjection, or E5." >&2
+            exit 2
+            ;;
+    esac
+fi
+if [[ -n "$ci_shard" ]]; then
+    case "$ci_shard" in
+        1|2|3|4) ;;
+        *)
+            echo "Invalid --ci-shard value '$ci_shard'; expected 1, 2, 3, or 4." >&2
+            exit 2
+            ;;
+    esac
+fi
+if [[ -n "$archive_file" && -z "$ci_build" && -z "$ci_shard" ]]; then
+    echo "--archive-file requires --ci-build or --ci-shard <1-4>." >&2
+    exit 2
+fi
+if [[ -n "$ci_build" && -z "$archive_file" ]]; then
+    echo "--ci-build requires --archive-file <path>." >&2
+    exit 2
+fi
+if [[ -n "$evidence_dir" && -z "$ci_shard" && "$ci_lane" != "NoDefaultBackend" && "$ci_lane" != "FaultInjection" ]]; then
+    echo "--evidence-dir requires --ci-shard <1-4> or --ci-lane <NoDefaultBackend|FaultInjection>." >&2
+    exit 2
+fi
+
+cd "$(dirname "$0")/.."
+
+nextest=(cargo nextest run --locked)
+if [[ -n "$compile_only" ]]; then
     nextest+=(--no-run)
-    shift
 fi
 feature_args=()
-if [[ $# -gt 0 && -n "$1" ]]; then
-    feature_args=(--features "pqvcs-kernel/$1")
+if [[ ${#positional[@]} -gt 0 && -n "${positional[0]}" ]]; then
+    feature_args=(--features "pqvcs-kernel/${positional[0]}")
+fi
+if [[ -n "$archive_file" && -n "$ci_shard" && ${#feature_args[@]} -gt 0 ]]; then
+    echo "Extra features cannot be combined with --archive-file when running a shard; pass features to --ci-build instead." >&2
+    exit 2
 fi
 
 # shellcheck source=scripts/cargo-env.sh
@@ -44,6 +209,18 @@ step() {
     if ! "$@"; then
         printf '\033[31mFAILED: %s\033[0m\n' "$name"
         exit 1
+    fi
+}
+
+run_qualification_adapter() {
+    if [[ -n "${PQVCS_FEATURE_QUALIFICATION_ADAPTER_BIN:-}" ]]; then
+        if [[ ! -x "$PQVCS_FEATURE_QUALIFICATION_ADAPTER_BIN" ]]; then
+            echo "PQVCS_FEATURE_QUALIFICATION_ADAPTER_BIN is not executable: $PQVCS_FEATURE_QUALIFICATION_ADAPTER_BIN" >&2
+            exit 1
+        fi
+        "$PQVCS_FEATURE_QUALIFICATION_ADAPTER_BIN" "$@"
+    else
+        cargo run -q --locked -p pqvcs-feature-qualification-adapter -- "$@"
     fi
 }
 
@@ -82,6 +259,95 @@ step_tests() {
     fi
 }
 
+python=python3
+if ! command -v python3 >/dev/null 2>&1; then python=python; fi
+
+if [[ -n "$ci_build" ]]; then
+    if ! command -v cargo-nextest >/dev/null 2>&1; then
+        echo "cargo-nextest is required for --ci-build." >&2
+        exit 1
+    fi
+    mkdir -p "$(dirname "$archive_file")"
+    step "cargo nextest archive" cargo nextest archive --archive-file "$archive_file" --locked --workspace ${feature_args[@]+"${feature_args[@]}"}
+    step "cargo build (pqvcs-feature-qualification-adapter)" cargo build --locked -p pqvcs-feature-qualification-adapter
+    printf '\033[32mLinux CI build checks passed.\033[0m\n'
+    exit 0
+fi
+
+if [[ -n "$ci_static" ]]; then
+    step "cargo fmt --check" cargo fmt --all -- --check
+    step "locked dependency qualification and build firewall" cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .
+    step "cargo clippy" cargo clippy --locked --workspace --all-targets ${feature_args[@]+"${feature_args[@]}"} -- -D warnings
+    step "cargo clippy (fault injection)" cargo clippy --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings
+    step "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --all-targets --no-default-features -- -D warnings
+    step "standalone format publication conformance" "$python" -m unittest discover -s docs/m4 -p 'test_standalone_format.py'
+    step "cargo test --doc" cargo test --locked --doc --workspace ${feature_args[@]+"${feature_args[@]}"}
+    step "experiment-2 harness self-test" bash scripts/experiment-2/selftest.sh
+    step "cargo deny check" cargo deny --locked --all-features check
+    printf '\033[32mLinux CI static checks passed.\033[0m\n'
+    exit 0
+fi
+
+if [[ -n "$ci_lane" ]]; then
+    if ! command -v cargo-nextest >/dev/null 2>&1; then
+        echo "cargo-nextest is required for --ci-lane." >&2
+        exit 1
+    fi
+    if [[ "$ci_lane" == "E5" ]]; then
+        e5_adapter_args=()
+        if [[ -n "${CI:-}" ]]; then
+            e5_adapter_args+=(--profile ci)
+        fi
+        if [[ ${#feature_args[@]} -eq 0 ]]; then
+            e5_adapter_args+=(--e5-only)
+        fi
+        step "E5 qualified-test execution comparison" cargo run -q --locked -p pqvcs-e5-test-adapter -- ${e5_adapter_args[@]+"${e5_adapter_args[@]}"} ${feature_args[@]+"${feature_args[@]}"}
+    else
+        target_evidence_dir="${evidence_dir:-${PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR:-}}"
+        if [[ -z "$target_evidence_dir" ]]; then
+            echo "--ci-lane $ci_lane requires --evidence-dir <dir> or PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR." >&2
+            exit 2
+        fi
+        step "feature qualification lane ($ci_lane)" run_qualification_adapter --lane "$ci_lane" --write-evidence "$target_evidence_dir"
+    fi
+    printf '\033[32mLinux CI lane %s checks passed.\033[0m\n' "$ci_lane"
+    exit 0
+fi
+
+if [[ -n "$ci_shard" ]]; then
+    if ! command -v cargo-nextest >/dev/null 2>&1; then
+        echo "cargo-nextest is required for --ci-shard." >&2
+        exit 1
+    fi
+    target_evidence_dir="${evidence_dir:-${PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR:-}}"
+    if [[ -z "$target_evidence_dir" ]]; then
+        echo "--ci-shard requires --evidence-dir <dir> or PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR." >&2
+        exit 2
+    fi
+    # Offline AT-C20 firewall tests read the full locked crate graph.
+    step "fetch locked dependencies for offline tests" cargo fetch --locked
+    if [[ -n "$archive_file" ]]; then
+        if [[ ! -f "$archive_file" ]]; then
+            echo "Nextest archive not found: $archive_file" >&2
+            exit 1
+        fi
+        step "feature qualification lane (DefaultWorkspace shard $ci_shard/4)" run_qualification_adapter --lane DefaultWorkspace --archive-file "$archive_file" --partition "count:${ci_shard}/4" --write-evidence "$target_evidence_dir"
+        if [[ "$ci_shard" == "1" ]]; then
+            step "feature qualification lane (ProductionRefusals)" run_qualification_adapter --lane ProductionRefusals --archive-file "$archive_file" --write-evidence "$target_evidence_dir"
+        fi
+    else
+        step "feature qualification lane (DefaultWorkspace shard $ci_shard/4)" run_qualification_adapter --lane DefaultWorkspace --partition "count:${ci_shard}/4" --write-evidence "$target_evidence_dir"
+        if [[ "$ci_shard" == "1" ]]; then
+            step "feature qualification lane (ProductionRefusals)" run_qualification_adapter --lane ProductionRefusals --write-evidence "$target_evidence_dir"
+        fi
+    fi
+    if [[ "$ci_shard" == "1" && -n "${EVIDENCE_GATE_ARTIFACTS:-}" ]]; then
+        step "evidence-only gate artifact validation" bash scripts/evidence-gate.sh "$EVIDENCE_GATE_ARTIFACTS"
+    fi
+    printf '\033[32mLinux CI shard %s/4 checks passed.\033[0m\n' "$ci_shard"
+    exit 0
+fi
+
 if [[ -z "$compile_only" ]]; then
     step "cargo fmt --check" cargo fmt --all -- --check
 fi
@@ -98,14 +364,10 @@ step "cargo clippy (fault injection)" cargo clippy --locked -p pqvcs-cli --all-t
 # Run all four packages in one Cargo invocation so dependency features unify
 # instead of rebuilding aws-lc-sys and syn per crate.
 step "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --all-targets --no-default-features -- -D warnings
-python=python3
-if ! command -v python3 >/dev/null 2>&1; then python=python; fi
 step "standalone format publication conformance" "$python" -m unittest discover -s docs/m4 -p 'test_standalone_format.py'
 if (( ${#worker_tests[@]} )); then
     step_tests "worker: targeted nextest" "${nextest[@]}" "${worker_tests[@]}"
     # Separate selection so a misspelled worker filter still fails on its own.
-    python=python3
-    if ! command -v python3 >/dev/null 2>&1; then python=python; fi
     review=$("$python" scripts/automation/review_check.py)
     if [[ -n "$review" ]]; then
         printf '%s\n' "$review"
