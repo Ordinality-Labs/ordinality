@@ -226,6 +226,9 @@ pub fn read_file(store: &dyn ObjectStore, id: &ObjectId) -> Result<Vec<u8>, Kern
         ObjectKind::GitCommit | ObjectKind::GitSync | ObjectKind::GitLink => Err(
             KernelError::InvalidParams("object is a Git bridge object, not a file"),
         ),
+        ObjectKind::AgentChangeWarrant => Err(KernelError::InvalidParams(
+            "object is a proof object, not a file",
+        )),
         ObjectKind::FileManifest => {
             let manifest = FileManifest::decode(&encoded)?;
             check_manifest(&manifest)?;
