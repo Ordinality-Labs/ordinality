@@ -799,3 +799,137 @@ fn json_commands_exit_cleanly_on_closed_stdout() {
     assert!(tool.dir().join("b.pqsig").is_file());
     assert!(tool.dir().join("new-key").is_file());
 }
+
+#[test]
+fn verify_json_claim_mismatch_and_batch_envelopes() {
+    let tool = Tool::new("json-verify-batch");
+    let (pair, secret) = KeyPair::generate_exportable(Profile::Strict).unwrap();
+    let key_id = hex::encode(pair.key_id().as_bytes());
+    let text = secret.to_text().unwrap();
+    std::fs::write(tool.dir().join("keys.txt"), format!("# keys\n{key_id}\n")).unwrap();
+
+    for (name, data) in [
+        ("a.bin", b"alpha".as_slice()),
+        ("b.bin", b"beta".as_slice()),
+        ("c.bin", b"gamma".as_slice()),
+    ] {
+        std::fs::write(tool.dir().join(name), data).unwrap();
+    }
+    let signed = tool
+        .command([
+            "sign",
+            "--json",
+            "--repo",
+            "https://github.com/octo/repo",
+            "--revision",
+            "0123456789abcdef",
+            "--tag",
+            "v2.0",
+            "--run",
+            "https://github.com/octo/repo/actions/runs/7",
+            "a.bin",
+            "b.bin",
+            "c.bin",
+        ])
+        .env("PQVCS_SIGNING_KEY", text.as_str())
+        .output()
+        .unwrap();
+    assert_json_ok(&signed, "sign");
+
+    // Claim mismatch error kinds in --json mode.
+    assert_json_err(
+        &tool.run([
+            "verify",
+            "--json",
+            "--key-file",
+            "keys.txt",
+            "--repo",
+            "https://github.com/other/repo",
+            "a.bin",
+        ]),
+        "verify",
+        "repo_mismatch",
+    );
+    assert_json_err(
+        &tool.run([
+            "verify",
+            "--json",
+            "--key-file",
+            "keys.txt",
+            "--revision",
+            "ffffffff",
+            "a.bin",
+        ]),
+        "verify",
+        "revision_mismatch",
+    );
+    assert_json_err(
+        &tool.run([
+            "verify",
+            "--json",
+            "--key-file",
+            "keys.txt",
+            "--run",
+            "https://github.com/octo/repo/actions/runs/8",
+            "a.bin",
+        ]),
+        "verify",
+        "run_mismatch",
+    );
+
+    // Multi-file verify --json success emits data.files array.
+    let batch_ok = assert_json_ok(
+        &tool.run([
+            "verify",
+            "--json",
+            "--key-file",
+            "keys.txt",
+            "--repo",
+            "https://github.com/octo/repo",
+            "--revision",
+            "0123456789abcdef",
+            "--tag",
+            "v2.0",
+            "--run",
+            "https://github.com/octo/repo/actions/runs/7",
+            "a.bin",
+            "b.bin",
+            "c.bin",
+        ]),
+        "verify",
+    );
+    let bdata = batch_ok.field("data");
+    assert!(bdata.field("verified").as_bool());
+    let files = bdata.field("files").as_arr();
+    assert_eq!(files.len(), 3);
+    assert_eq!(files[0].field("file").as_str(), "a.bin");
+    assert_eq!(files[1].field("file").as_str(), "b.bin");
+    assert_eq!(files[2].field("file").as_str(), "c.bin");
+    assert!(files[0].field("verified").as_bool());
+
+    // Multi-file verify --json partial failure emits structured verified and failed arrays.
+    std::fs::write(tool.dir().join("b.bin"), b"BETA").unwrap();
+    let batch_err = assert_json_err(
+        &tool.run([
+            "verify",
+            "--json",
+            "--key-file",
+            "keys.txt",
+            "a.bin",
+            "b.bin",
+            "c.bin",
+        ]),
+        "verify",
+        "digest_mismatch",
+    );
+    let err = batch_err.field("error");
+    assert_eq!(
+        err.field("verified").as_arr(),
+        &[Val::Str("a.bin".to_owned()), Val::Str("c.bin".to_owned())]
+    );
+    let failed = err.field("failed").as_arr();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].field("file").as_str(), "b.bin");
+    assert_eq!(failed[0].field("kind").as_str(), "digest_mismatch");
+    assert!(!failed[0].field("message").as_str().is_empty());
+}

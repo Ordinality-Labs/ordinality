@@ -47,7 +47,10 @@ fn verify(
         profile: None,
         digest_pin: None,
         expected_name: name,
+        expected_repo: None,
+        expected_revision: None,
         expected_tag: None,
+        expected_run: None,
     };
     verify_artifact(&file.encode().unwrap(), &mut &data[..], &opts)
 }
