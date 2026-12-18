@@ -76,6 +76,7 @@ mod tests {
     struct PausedExport {
         child: Option<Running>,
         release: PathBuf,
+        wait_for_probe_done: bool,
         _probe: GitProbe,
     }
 
@@ -92,6 +93,7 @@ mod tests {
             let mut paused = Self {
                 child: Some(Running::start(command)),
                 release,
+                wait_for_probe_done: false,
                 _probe: probe,
             };
             let start = Instant::now();
@@ -103,12 +105,14 @@ mod tests {
                 assert!(start.elapsed() < CHILD_TIMEOUT, "never reached update-ref");
                 thread::sleep(POLL);
             }
+            paused.wait_for_probe_done = true;
             paused
         }
 
         fn finish(mut self) {
             fs::write(&self.release, "release\n").unwrap();
             let out = self.child.take().unwrap().finish();
+            self.wait_for_probe_done = false;
             assert_eq!(out.status.code(), Some(0), "{out:?}");
         }
     }
@@ -116,6 +120,19 @@ mod tests {
     impl Drop for PausedExport {
         fn drop(&mut self) {
             let _ = fs::write(&self.release, "release\n");
+            if !self.wait_for_probe_done {
+                return;
+            }
+            drop(self.child.take());
+            if let Some(file_name) = self.release.file_name() {
+                let done = self
+                    .release
+                    .with_file_name(format!("{}.done", file_name.to_string_lossy()));
+                let start = Instant::now();
+                while !done.exists() && start.elapsed() < CHILD_TIMEOUT {
+                    thread::sleep(POLL);
+                }
+            }
         }
     }
 

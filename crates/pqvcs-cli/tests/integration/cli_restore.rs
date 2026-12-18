@@ -240,10 +240,19 @@ fn restore_accepts_at_at_minus_main_and_revision_digest_prefixes() {
 fn restore_output_escapes_printed_path_names() {
     let sor = Sor::new("restore-escaped-path");
     init_repo(&sor);
-    write(&sor, "a", b"one");
+    write(&sor, "caf\u{e9}.txt", b"one");
     save(&sor, "one");
-    let out = ok(sor.run(["restore", "line\nfeed"]));
-    assert_eq!(stdout(&out), "restored line\\x0afeed\n");
+    let out = ok(sor.run(["restore", "caf\u{e9}.txt"]));
+    assert_eq!(stdout(&out), "restored caf\u{e9}.txt\n");
+
+    let missing = sor.run(["restore", "line\nfeed"]);
+    assert_eq!(missing.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&missing.stderr);
+    assert!(
+        stderr.contains("path not found: line\\x0afeed"),
+        "stderr: {stderr}"
+    );
+    assert!(!stderr.trim_end().contains('\n'), "stderr: {stderr}");
 }
 
 #[test]
@@ -376,7 +385,28 @@ fn restore_case_alias_follows_repo_case_sensitivity() {
     write(&sor, "Dir/Item.txt", b"dir-edited");
 
     set_case_insensitive(&sor, false);
-    ok(sor.run(["restore", "notes.txt"]));
+    let restore_count_before = inspect(&sor, |_, idx| {
+        idx.ops()
+            .iter()
+            .filter(|op| op.op_type == op_type::RESTORE)
+            .count()
+    });
+    let out = sor.run(["restore", "notes.txt"]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("path not found: notes.txt"),
+        "stderr: {stderr}"
+    );
+    assert_eq!(
+        inspect(&sor, |_, idx| {
+            idx.ops()
+                .iter()
+                .filter(|op| op.op_type == op_type::RESTORE)
+                .count()
+        }),
+        restore_count_before
+    );
     assert_eq!(read(&sor, "Notes.txt"), b"edited");
 
     set_case_insensitive(&sor, true);
@@ -406,4 +436,141 @@ fn restore_case_alias_works_on_ntfs_by_default() {
     let out = ok(sor.run(["restore", "notes.txt"]));
     assert_eq!(stdout(&out), "restored Notes.txt\n");
     assert_eq!(read(&sor, "Notes.txt"), b"saved");
+}
+
+#[test]
+fn restore_resolves_non_main_branches_and_ancestor_offsets() {
+    let sor = Sor::new("restore-non-main-branch");
+    init_repo(&sor);
+    write(&sor, "a", b"v1");
+    save(&sor, "v1");
+    write(&sor, "a", b"v2");
+    save(&sor, "v2");
+    write(&sor, "a", b"v3");
+    save(&sor, "v3");
+    let saved = saved_revisions(&sor);
+
+    // Record a view with non-main branches (including hyphenated and parked names).
+    {
+        let repo = Repo::open(&sor.work(), LockMode::Write).unwrap();
+        let (mut idx, _) = OpIndex::open(&repo).unwrap();
+        let key_store = KeyStore::file(sor.key_dir());
+        let signer = device_signer(&repo, &key_store, &mut Vec::new()).unwrap();
+        let current_view: View = get(&repo, idx.current_view().unwrap());
+        let mut branches = current_view.branches().to_vec();
+        branches.push((b"topic".to_vec(), saved[2].0.clone()));
+        branches.push((b"fix-auth".to_vec(), saved[1].0.clone()));
+        branches.push((b"parked:HEAD:1".to_vec(), saved[0].0.clone()));
+        let next_view = View::new(current_view.working_copy.clone(), branches).unwrap();
+        record(
+            &repo,
+            &mut idx,
+            &signer,
+            op_type::SNAPSHOT,
+            &next_view,
+            std::slice::from_ref(&current_view.working_copy),
+            None,
+        )
+        .unwrap();
+    }
+
+    write(&sor, "a", b"dirty");
+    ok(sor.run(["restore", "--from", "topic~2", "a"]));
+    assert_eq!(read(&sor, "a"), b"v1");
+
+    ok(sor.run(["restore", "--from", "fix-auth", "a"]));
+    assert_eq!(read(&sor, "a"), b"v2");
+
+    ok(sor.run(["restore", "--from", "parked:HEAD:1", "a"]));
+    assert_eq!(read(&sor, "a"), b"v1");
+
+    ok(sor.run(["restore", "--from", "topic", "a"]));
+    assert_eq!(read(&sor, "a"), b"v3");
+}
+
+#[test]
+fn restore_missing_path_fails_without_recording_and_preserves_undo_target() {
+    let sor = Sor::new("restore-missing-preserves-undo");
+    two_save_history(&sor);
+    write(&sor, "a", b"edited");
+    ok(sor.run(["restore", "a"]));
+    assert_eq!(read(&sor, "a"), b"two");
+
+    let undo_before = inspect(&sor, |_, idx| idx.undo_target().map(|op| op.position));
+    let ops_before = inspect(&sor, |_, idx| idx.ops().len());
+
+    let out = sor.run(["restore", "does-not-exist.txt"]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("path not found: does-not-exist.txt"),
+        "stderr: {stderr}"
+    );
+    assert_eq!(inspect(&sor, |_, idx| idx.ops().len()), ops_before);
+    assert_eq!(
+        inspect(&sor, |_, idx| idx.undo_target().map(|op| op.position)),
+        undo_before
+    );
+
+    // `ord undo` still undoes the real `restore a` rather than a no-op restore.
+    ok(sor.run(["undo"]));
+    assert_eq!(read(&sor, "a"), b"edited");
+}
+
+#[test]
+fn restore_missing_path_fails_on_case_insensitive_repo_without_recording() {
+    let sor = Sor::new("restore-missing-case-insensitive");
+    two_save_history(&sor);
+    set_case_insensitive(&sor, true);
+    let ops_before = inspect(&sor, |_, idx| idx.ops().len());
+
+    let out = sor.run(["restore", "missing.txt"]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("path not found: missing.txt"),
+        "stderr: {stderr}"
+    );
+    assert_eq!(inspect(&sor, |_, idx| idx.ops().len()), ops_before);
+}
+
+#[test]
+fn restore_multi_path_with_missing_is_atomic() {
+    let sor = Sor::new("restore-multi-path-missing");
+    two_save_history(&sor);
+    write(&sor, "a", b"dirty");
+    let restore_count_before = inspect(&sor, |_, idx| {
+        idx.ops()
+            .iter()
+            .filter(|op| op.op_type == op_type::RESTORE)
+            .count()
+    });
+
+    let out = sor.run(["restore", "a", "missing.txt"]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("path not found: missing.txt"),
+        "stderr: {stderr}"
+    );
+    assert_eq!(read(&sor, "a"), b"dirty");
+    assert_eq!(
+        inspect(&sor, |_, idx| {
+            idx.ops()
+                .iter()
+                .filter(|op| op.op_type == op_type::RESTORE)
+                .count()
+        }),
+        restore_count_before
+    );
+}
+
+#[test]
+fn restore_dot_restores_all_paths() {
+    let sor = Sor::new("restore-dot");
+    two_save_history(&sor);
+    write(&sor, "a", b"dirty");
+    let out = ok(sor.run(["restore", "."]));
+    assert_eq!(stdout(&out), "restored .\n");
+    assert_eq!(read(&sor, "a"), b"two");
 }

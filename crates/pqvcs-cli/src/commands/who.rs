@@ -1,43 +1,44 @@
-//! `ord who [<path>]` (Requirements 15.4, 15.5).
+//! `ord who [[-r REV] [-n N] <path>]` (Requirements 15.4, 15.5).
 //!
 //! Takes the repository's shared lock and takes no Snapshot.
 //!
 //! - Without a path: this computer's Device_Key: its full Key_ID, the
 //!   Repository's Profile, the key's algorithm ID and the Key_Store location,
 //!   and the Run_ID when run inside an Agent_Run. It never creates a key.
-//! - With a path: the Revisions along first parents of the
-//!   Working_Copy_Change where that path's Tree_Entry changed, newest first,
-//!   each with its signer and description. The path is read relative to the
-//!   current directory, `..` is resolved by name without looking at the disk,
-//!   and the path itself need not exist.
+//! - With a path: the Revisions along first parents from `-r` (default `@`)
+//!   where that path's Tree_Entry changed, newest first, each with its signer
+//!   and description. The path is read relative to the current directory, `..`
+//!   is resolved by name without looking at the disk, and the path itself need
+//!   not exist.
 //!
 //! Names and descriptions are untrusted bytes and are shown through
 //! [`escape`] (Requirement 18.3).
 
-use std::ffi::OsStr;
 use std::fmt::Write as _;
-use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use clap::Args;
 use pqvcs_kernel::crypto::Profile;
-use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{EntryKind, Tree};
-use pqvcs_kernel::store::ObjectStore;
-use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
 use super::log::{device_algorithm, device_key, io_err, open_index, warn_unreadable_key, Listing};
+use super::tree_path::{self, TreeEntry};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::keys::AGENT_RUN_VAR;
 use crate::output::{self, OutputConfig, Styler};
 use crate::repo::{LockMode, Repo};
+use crate::revset;
 
 /// Arguments of `ord who`.
 #[derive(Debug, Args)]
 pub struct WhoArgs {
+    /// Start searching from this revision instead of `@` (requires `<PATH>`).
+    #[arg(short = 'r', long = "revision", value_name = "REV", requires = "path")]
+    pub revision: Option<String>,
+    /// Show at most this many matching revisions (requires `<PATH>`).
+    #[arg(short = 'n', requires = "path")]
+    pub count: Option<u64>,
     /// Show who changed this path, instead of this computer's key.
     pub path: Option<PathBuf>,
 }
@@ -52,10 +53,13 @@ pub fn who(args: &WhoArgs) -> Result<(), CliError> {
 pub fn who_with(args: &WhoArgs, output_config: OutputConfig) -> Result<(), CliError> {
     let cwd = std::env::current_dir().map_err(|e| io_err(PathBuf::from("."), e))?;
     let repo = Repo::open(&cwd, LockMode::Read)?;
+    let limit = args
+        .count
+        .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
     let styler = output_config.styler();
     let text = match &args.path {
         None => key_report(&repo, styler)?,
-        Some(path) => path_report(&repo, &cwd, path, styler)?,
+        Some(path) => path_report(&repo, &cwd, path, args.revision.as_deref(), limit, styler)?,
     };
     output::write_paged(&text, output_config)
 }
@@ -95,12 +99,8 @@ fn agent_run() -> Option<String> {
     valid.then(|| text.to_ascii_lowercase())
 }
 
-/// What a Tree holds at a path: its kind and target. `None` when nothing is
-/// there.
-type Entry = Option<(EntryKind, ObjectId)>;
-
 /// How a Revision changed the path against its first parent.
-fn styled_change_name(here: &Entry, before: &Entry, styler: Styler) -> String {
+fn styled_change_name(here: &TreeEntry, before: &TreeEntry, styler: Styler) -> String {
     match (here, before) {
         (Some(_), None) => styler.added("added"),
         (None, _) => styler.deleted("deleted"),
@@ -109,23 +109,37 @@ fn styled_change_name(here: &Entry, before: &Entry, styler: Styler) -> String {
 }
 
 /// Revisions where `path` changed, newest first.
-fn path_report(repo: &Repo, cwd: &Path, path: &Path, styler: Styler) -> Result<String, CliError> {
-    let names = repo_names(repo.root(), cwd, path)?;
+fn path_report(
+    repo: &Repo,
+    cwd: &Path,
+    path: &Path,
+    revision: Option<&str>,
+    limit: usize,
+    styler: Styler,
+) -> Result<String, CliError> {
+    let names = tree_path::repo_names(repo.root(), cwd, path)?;
     let idx = open_index(repo)?;
     let mut listing = Listing::open(repo, &idx, warn_unreadable_key)?;
     let mut out = String::new();
-    let Some(view) = listing.view()? else {
-        return Ok(out);
+    let mut id = match revision {
+        Some(expr) => revset::resolve(repo, &idx, expr)?,
+        None => match listing.view()? {
+            Some(view) => view.working_copy,
+            None => return Ok(out),
+        },
     };
+    if limit == 0 {
+        return Ok(out);
+    }
 
-    let mut id = view.working_copy;
     let mut change = listing.change(&id)?;
-    let mut here = lookup(repo, &change.tree, &names)?;
+    let mut here = tree_path::lookup(repo, &change.tree, &names)?;
+    let mut matched = 0usize;
     loop {
         let parent = match change.parents.first() {
             Some(parent_id) => {
                 let parent = listing.change(parent_id)?;
-                let entry = lookup(repo, &parent.tree, &names)?;
+                let entry = tree_path::lookup(repo, &parent.tree, &names)?;
                 Some((parent_id.clone(), parent, entry))
             }
             None => None,
@@ -135,6 +149,10 @@ fn path_report(repo: &Repo, cwd: &Path, path: &Path, styler: Styler) -> Result<S
             let row = listing.revision_row_styled(&id, &change, styler);
             let verb = styled_change_name(&here, &before, styler);
             let _ = writeln!(out, "{verb} {row}");
+            matched = matched.saturating_add(1);
+            if matched >= limit {
+                break;
+            }
         }
         match parent {
             Some((parent_id, parent_change, entry)) => {
@@ -154,146 +172,4 @@ fn path_report(repo: &Repo, cwd: &Path, path: &Path, styler: Styler) -> Result<S
         let _ = writeln!(out, "no revision changed {shown}");
     }
     Ok(out)
-}
-
-/// The entry at `names` below the Tree `root`. An empty `names` is the root
-/// itself, as a directory. A name that isn't there, or that sits below
-/// something that isn't a directory, is `None`.
-fn lookup(repo: &Repo, root: &ObjectId, names: &[Vec<u8>]) -> Result<Entry, CliError> {
-    let mut tree_id = root.clone();
-    let mut names = names.iter();
-    let mut is_root = true;
-    loop {
-        let Some(name) = names.next() else {
-            return Ok(Some((EntryKind::Directory, tree_id)));
-        };
-        let bytes = repo.store().get(&tree_id)?;
-        let tree = match Tree::decode(&bytes) {
-            Ok(tree) => tree,
-            // A directory entry whose target is another kind of object is a
-            // kind mismatch, which reads as nothing there (Requirement 3.6).
-            Err(_) if !is_root && !has_tree_tag(&bytes) => return Ok(None),
-            // Anything tagged as a Tree that doesn't decode is a damaged
-            // object, not a deleted path (Requirement 18.2).
-            Err(e) => return Err(KernelError::from(e).into()),
-        };
-        is_root = false;
-        let Some(entry) = tree.get(name) else {
-            return Ok(None);
-        };
-        if names.len() == 0 {
-            return Ok(Some((entry.kind, entry.target.clone())));
-        }
-        if entry.kind != EntryKind::Directory {
-            return Ok(None);
-        }
-        tree_id = entry.target.clone();
-    }
-}
-
-/// Whether `bytes` start with the Tree domain tag.
-fn has_tree_tag(bytes: &[u8]) -> bool {
-    bytes
-        .strip_prefix(Tree::TAG.name().as_bytes())
-        .is_some_and(|rest| rest.first() == Some(&0))
-}
-
-/// The path's components below the Working_Copy root, as the names a Tree
-/// uses. `..` and `.` are resolved by name; a path that leaves the root, or
-/// holds a name that isn't valid UTF-8 on Windows, is an error.
-fn repo_names(root: &Path, cwd: &Path, path: &Path) -> Result<Vec<Vec<u8>>, CliError> {
-    let outside = || {
-        io_err(
-            path.to_path_buf(),
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "path is outside the repository",
-            ),
-        )
-    };
-    let joined = std::path::absolute(cwd.join(path)).map_err(|e| io_err(path.to_path_buf(), e))?;
-    let target = normalize(&joined).ok_or_else(outside)?;
-    let root = normalize(root).ok_or_else(outside)?;
-    let relative = target.strip_prefix(&root).map_err(|_| outside())?;
-    relative
-        .components()
-        .map(|c| match c {
-            Component::Normal(name) => name_bytes(name).ok_or_else(|| {
-                io_err(
-                    path.to_path_buf(),
-                    io::Error::new(io::ErrorKind::InvalidInput, "name is not valid UTF-8"),
-                )
-            }),
-            _ => Err(outside()),
-        })
-        .collect()
-}
-
-/// `path` with `.` removed and each `..` cancelling the name before it, or
-/// `None` if a `..` would go above the root.
-fn normalize(path: &Path) -> Option<PathBuf> {
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !out.pop() {
-                    return None;
-                }
-            }
-            other => out.push(other.as_os_str()),
-        }
-    }
-    Some(out)
-}
-
-/// A file name as the bytes a Tree stores: the OS bytes on Unix, UTF-8 on
-/// Windows (Requirement 10.6).
-#[cfg(unix)]
-fn name_bytes(name: &OsStr) -> Option<Vec<u8>> {
-    use std::os::unix::ffi::OsStrExt;
-    Some(name.as_bytes().to_vec())
-}
-
-/// See the Unix version.
-#[cfg(not(unix))]
-fn name_bytes(name: &OsStr) -> Option<Vec<u8>> {
-    name.to_str().map(|s| s.as_bytes().to_vec())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn names(root: &str, cwd: &str, path: &str) -> Result<Vec<String>, CliError> {
-        repo_names(Path::new(root), Path::new(cwd), Path::new(path)).map(|v| {
-            v.into_iter()
-                .map(|n| String::from_utf8(n).unwrap())
-                .collect()
-        })
-    }
-
-    #[test]
-    fn paths_are_read_from_the_current_directory() {
-        let root = std::env::temp_dir().join("sor-who-root");
-        let sub = root.join("sub");
-        let (root, sub) = (root.to_str().unwrap(), sub.to_str().unwrap());
-        assert_eq!(names(root, sub, "a/b").unwrap(), ["sub", "a", "b"]);
-        assert_eq!(names(root, sub, "../a").unwrap(), ["a"]);
-        assert_eq!(names(root, sub, "./a/../b").unwrap(), ["sub", "b"]);
-        assert_eq!(names(root, root, ".").unwrap(), Vec::<String>::new());
-        assert_eq!(names(root, sub, "..").unwrap(), Vec::<String>::new());
-        assert_eq!(names(root, root, "x/").unwrap(), ["x"]);
-    }
-
-    #[test]
-    fn paths_outside_the_root_are_errors() {
-        let root = std::env::temp_dir().join("sor-who-root");
-        let sub = root.join("sub");
-        let (root, sub) = (root.to_str().unwrap(), sub.to_str().unwrap());
-        assert!(names(root, sub, "../..").is_err());
-        assert!(names(root, root, "../x").is_err());
-        let sibling = format!("{root}-other");
-        assert!(names(root, root, &sibling).is_err());
-    }
 }

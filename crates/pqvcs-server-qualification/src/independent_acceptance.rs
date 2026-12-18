@@ -19,6 +19,7 @@ use crate::contract_vector_checkpoint::{
 };
 use crate::decoder_corpus::m4_decoder_corpus;
 use crate::evidence_gate::{FreezeTree, HostPlatform};
+use crate::validation;
 
 /// Schema/version identifier for a complete independent acceptance packet.
 pub const ACCEPTANCE_PACKET_SCHEMA: &str = "m4-independent-acceptance/v1";
@@ -64,59 +65,23 @@ pub const REQUIRED_GUIDE_SECTIONS: [&str; 8] = [
 pub const REQUIRED_IMPACT_ARTIFACTS: [&str; 5] =
     ["M-ID", "M-ORD", "M-LAND", "M-POL", "independent-review"];
 
-fn lowercase_hex(text: &str, len: usize) -> bool {
-    text.len() == len
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
+impl validation::IncompleteReport for IndependentAcceptanceIncomplete {
+    const MAX_IDENTITY_LEN: usize = 160;
 
-fn valid_object_id(text: &str) -> bool {
-    lowercase_hex(text, 40)
-}
-
-fn valid_sha256(text: &str) -> bool {
-    lowercase_hex(text, 64)
-}
-
-fn valid_identity(text: &str) -> bool {
-    (1..=160).contains(&text.len())
-        && text.bytes().all(|b| {
-            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':' | b'@' | b'/')
-        })
-}
-
-fn freeze_ids_valid(freeze: FreezeTree<'_>) -> bool {
-    valid_object_id(freeze.commit) && valid_object_id(freeze.tree)
-}
-
-fn same_freeze(actual: FreezeTree<'_>, expected: FreezeTree<'_>) -> bool {
-    actual.commit == expected.commit && actual.tree == expected.tree
-}
-
-fn check_freeze(
-    out: &mut IndependentAcceptanceIncomplete,
-    label: &str,
-    actual: FreezeTree<'_>,
-    expected: FreezeTree<'_>,
-) {
-    if !freeze_ids_valid(actual) {
-        out.invalid_freeze_ids.push(label.to_string());
+    fn invalid_freeze_ids(&mut self) -> &mut Vec<String> {
+        &mut self.invalid_freeze_ids
     }
-    if !same_freeze(actual, expected) {
-        out.freeze_mismatches.push(label.to_string());
-    }
-}
 
-fn check_digest(out: &mut IndependentAcceptanceIncomplete, label: &str, digest: &str) {
-    if !valid_sha256(digest) {
-        out.invalid_digests.push(label.to_string());
+    fn freeze_mismatches(&mut self) -> &mut Vec<String> {
+        &mut self.freeze_mismatches
     }
-}
 
-fn check_identity(out: &mut IndependentAcceptanceIncomplete, label: &str, identity: &str) {
-    if !valid_identity(identity) {
-        out.invalid_identities.push(label.to_string());
+    fn invalid_digests(&mut self) -> &mut Vec<String> {
+        &mut self.invalid_digests
+    }
+
+    fn invalid_identities(&mut self) -> &mut Vec<String> {
+        &mut self.invalid_identities
     }
 }
 
@@ -615,8 +580,8 @@ fn check_publisher(
     publisher: PublisherFacts<'_>,
     failure_bucket: fn(&mut IndependentAcceptanceIncomplete) -> &mut Vec<String>,
 ) {
-    check_identity(out, &format!("{label}.identity"), publisher.identity);
-    check_digest(
+    validation::check_identity(out, &format!("{label}.identity"), publisher.identity);
+    validation::check_digest(
         out,
         &format!("{label}.key_id_sha256"),
         publisher.key_id_sha256,
@@ -630,13 +595,13 @@ fn check_publisher(
 }
 
 fn check_producer(out: &mut IndependentAcceptanceIncomplete, producer: IndependentProducer<'_>) {
-    check_identity(out, "corpus.producer.identity", producer.identity);
-    check_digest(
+    validation::check_identity(out, "corpus.producer.identity", producer.identity);
+    validation::check_digest(
         out,
         "corpus.producer.implementation_sha256",
         producer.implementation_sha256,
     );
-    check_digest(
+    validation::check_digest(
         out,
         "corpus.producer.input_manifest_sha256",
         producer.input_manifest_sha256,
@@ -671,8 +636,8 @@ fn check_guide(
     if guide.schema_version != GUIDE_PUBLICATION_SCHEMA {
         out.wrong_schema_version = true;
     }
-    check_freeze(out, "guide", guide.freeze, freeze);
-    check_digest(out, "guide.artifact_sha256", guide.artifact_sha256);
+    validation::check_freeze(out, "guide", guide.freeze, freeze);
+    validation::check_digest(out, "guide.artifact_sha256", guide.artifact_sha256);
     check_publisher(out, "guide.publisher", guide.publisher, |out| {
         &mut out.guide_failures
     });
@@ -722,8 +687,8 @@ fn check_dossier(
     if dossier.schema_version != TEST_DOSSIER_SCHEMA {
         out.wrong_schema_version = true;
     }
-    check_freeze(out, "dossier", dossier.freeze, freeze);
-    check_digest(out, "dossier.artifact_sha256", dossier.artifact_sha256);
+    validation::check_freeze(out, "dossier", dossier.freeze, freeze);
+    validation::check_digest(out, "dossier.artifact_sha256", dossier.artifact_sha256);
     check_publisher(out, "dossier.publisher", dossier.publisher, |out| {
         &mut out.dossier_failures
     });
@@ -750,7 +715,7 @@ fn check_dossier(
         if !seen.insert(row.requirement) {
             out.duplicate_requirements.push(row.requirement.to_string());
         }
-        check_digest(
+        validation::check_digest(
             out,
             &format!("dossier.requirements.{}.artifact_sha256", row.requirement),
             row.artifact_sha256,
@@ -791,7 +756,7 @@ fn check_corpus(
     if corpus.schema_version != CORPUS_ACCEPTANCE_SCHEMA {
         out.wrong_schema_version = true;
     }
-    check_freeze(out, "corpus", corpus.freeze, freeze);
+    validation::check_freeze(out, "corpus", corpus.freeze, freeze);
     for (label, digest) in [
         ("corpus.artifact_sha256", corpus.artifact_sha256),
         (
@@ -812,7 +777,7 @@ fn check_corpus(
         ("corpus.polarity_check_sha256", corpus.polarity_check_sha256),
         ("corpus.df09_report_sha256", corpus.df09_report_sha256),
     ] {
-        check_digest(out, label, digest);
+        validation::check_digest(out, label, digest);
     }
     check_producer(out, corpus.producer);
     if corpus.generator_script != REQUIRED_GENERATOR_SCRIPT {
@@ -894,7 +859,7 @@ fn check_corpus(
         if !seen.insert(row.family) {
             out.duplicate_vector_families.push(row.family.to_string());
         }
-        check_digest(
+        validation::check_digest(
             out,
             &format!("corpus.vector_families.{}.artifact_sha256", row.family),
             row.artifact_sha256,
@@ -939,7 +904,7 @@ fn check_corpus(
             out.corpus_failures
                 .push(format!("duplicate header role {}", row.role.id()));
         }
-        check_digest(
+        validation::check_digest(
             out,
             &format!("corpus.header_rows.{}.artifact_sha256", row.role.id()),
             row.artifact_sha256,
@@ -968,7 +933,7 @@ fn check_prerequisites(
 ) {
     let mut seen = BTreeSet::new();
     for row in prerequisites {
-        check_freeze(
+        validation::check_freeze(
             out,
             &format!("prerequisites.{}", row.task),
             row.freeze,
@@ -980,12 +945,12 @@ fn check_prerequisites(
         if !seen.insert(row.task) {
             out.duplicate_prerequisites.push(row.task.to_string());
         }
-        check_digest(
+        validation::check_digest(
             out,
             &format!("prerequisites.{}.artifact_sha256", row.task),
             row.artifact_sha256,
         );
-        check_digest(
+        validation::check_digest(
             out,
             &format!("prerequisites.{}.permit_or_report_sha256", row.task),
             row.permit_or_report_sha256,
@@ -1024,7 +989,7 @@ fn check_platforms(
         if row.schema_version != PLATFORM_RUN_SCHEMA {
             out.wrong_schema_version = true;
         }
-        check_freeze(
+        validation::check_freeze(
             out,
             &format!("platforms.{}", row.platform.id()),
             row.freeze,
@@ -1034,22 +999,22 @@ fn check_platforms(
             out.platform_failures
                 .push(format!("duplicate platform {}", row.platform.id()));
         }
-        check_digest(
+        validation::check_digest(
             out,
             &format!("platforms.{}.artifact_sha256", row.platform.id()),
             row.artifact_sha256,
         );
-        check_digest(
+        validation::check_digest(
             out,
             &format!("platforms.{}.guide_sha256", row.platform.id()),
             row.guide_sha256,
         );
-        check_digest(
+        validation::check_digest(
             out,
             &format!("platforms.{}.dossier_sha256", row.platform.id()),
             row.dossier_sha256,
         );
-        check_digest(
+        validation::check_digest(
             out,
             &format!("platforms.{}.corpus_sha256", row.platform.id()),
             row.corpus_sha256,
@@ -1134,7 +1099,7 @@ fn check_design_change(
     if design.schema_version != DESIGN_CHANGE_SCHEMA {
         out.wrong_schema_version = true;
     }
-    check_freeze(out, "design_change", design.freeze, freeze);
+    validation::check_freeze(out, "design_change", design.freeze, freeze);
     for (label, digest) in [
         (
             "design_change.approved_requirements_sha256",
@@ -1165,7 +1130,7 @@ fn check_design_change(
             design.impact_assessment_sha256,
         ),
     ] {
-        check_digest(out, label, digest);
+        validation::check_digest(out, label, digest);
     }
     let hashes_changed = design.approved_requirements_sha256 != design.current_requirements_sha256
         || design.approved_design_sha256 != design.current_design_sha256
@@ -1185,12 +1150,12 @@ fn check_design_change(
             out.duplicate_impact_artifacts
                 .push(row.artifact.to_string());
         }
-        check_digest(
+        validation::check_digest(
             out,
             &format!("design_change.impact_rows.{}.artifact_sha256", row.artifact),
             row.artifact_sha256,
         );
-        check_digest(
+        validation::check_digest(
             out,
             &format!("design_change.impact_rows.{}.evidence_sha256", row.artifact),
             row.evidence_sha256,
@@ -1254,8 +1219,8 @@ fn check_release_abstention(
     if abstention.schema_version != RELEASE_ABSTENTION_SCHEMA {
         out.wrong_schema_version = true;
     }
-    check_freeze(out, "release_abstention", abstention.freeze, freeze);
-    check_digest(
+    validation::check_freeze(out, "release_abstention", abstention.freeze, freeze);
+    validation::check_digest(
         out,
         "release_abstention.artifact_sha256",
         abstention.artifact_sha256,
@@ -1292,14 +1257,14 @@ pub fn evaluate_independent_acceptance(
     packet: &IndependentAcceptancePacket<'_>,
 ) -> Result<IndependentAcceptanceVerification, IndependentAcceptanceError> {
     let mut out = IndependentAcceptanceIncomplete::default();
-    if !freeze_ids_valid(freeze) {
+    if !validation::freeze_ids_valid(freeze) {
         out.invalid_freeze_ids.push("external_freeze".to_string());
     }
     if packet.schema_version != ACCEPTANCE_PACKET_SCHEMA {
         out.wrong_schema_version = true;
     }
-    check_freeze(&mut out, "packet", packet.freeze, freeze);
-    check_digest(
+    validation::check_freeze(&mut out, "packet", packet.freeze, freeze);
+    validation::check_digest(
         &mut out,
         "evidence_manifest_sha256",
         packet.evidence_manifest_sha256,

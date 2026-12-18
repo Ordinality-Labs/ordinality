@@ -11,13 +11,8 @@ use pqvcs_kernel::KernelError;
 pub const PERMISSIONS: &str = "is accessible by group or others; allow only its owner \
                                (chmod 600 for a key file, chmod 700 for its directory)";
 
-/// Why a key file was refused: its owner is not the owner of `$HOME` (Unix).
-pub const WRONG_OWNER: &str = "is owned by a different user than your home directory";
-
-/// Why a key file was refused: `$HOME` is unset or unreadable, so its owner
-/// can't be checked (Unix).
-pub const OWNER_UNKNOWN: &str = "can't be checked for its owner because HOME is unset or can't \
-                                 be read; set HOME to your home directory";
+/// Why a key file was refused: its owner is not the current user (Unix).
+pub const WRONG_OWNER: &str = "is owned by a different user than the current user";
 
 /// Why a stored key entry was refused: it exists but doesn't load. The
 /// on-ramp's message for its laptop key (on-ramp Requirement 3.5).
@@ -61,13 +56,6 @@ pub enum KeyStoreError {
     /// A key file or its directory is owned by another user (Unix).
     #[error("{}: {WRONG_OWNER}", path.display())]
     WrongOwner {
-        /// The file or directory concerned.
-        path: PathBuf,
-    },
-    /// `$HOME` is unset, empty or unreadable, so the owner check can't run
-    /// and the key file or directory is refused (Unix).
-    #[error("{}: {OWNER_UNKNOWN}", path.display())]
-    OwnerUnknown {
         /// The file or directory concerned.
         path: PathBuf,
     },
