@@ -109,7 +109,15 @@ pub fn undo_run(args: &UndoArgs) -> Result<(), CliError> {
     // Requirement 8.1 comes first even though the undo-by-run design lists
     // run lookup first: recovery, dead-run closure and the automatic Snapshot
     // are every writing command's first repository changes.
-    let report = crate::commands::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    let mut bridge = crate::git::BridgeContext::best_effort();
+    let report = crate::commands::prepare_with_bridge(
+        &repo,
+        &mut idx,
+        &signer,
+        &key_store,
+        &[],
+        &mut bridge,
+    )?;
     print_snapshot_warnings(&report);
     let snapshot_op = report.op.clone();
 
@@ -167,12 +175,11 @@ pub fn undo_run(args: &UndoArgs) -> Result<(), CliError> {
     })?;
 
     let text = render_done(&prepared, &checkout_report);
-    write_stdout(&text)
-        .and_then(|()| super::finish(&repo, &mut idx, &signer))
-        .map_err(|source| CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
-        })
+    write_stdout(&text).map_err(|source| CliError::RecordedThenFailed {
+        op: id_prefix(&op),
+        source: Box::new(source),
+    })?;
+    super::finish_after_record(&repo, &mut idx, &signer, Some(&op), &mut bridge)
 }
 
 /// Resolves the run, computes its before and after Trees, and plans every

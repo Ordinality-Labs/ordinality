@@ -14,7 +14,6 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
-use crate::commands::prepare;
 use crate::error::CliError;
 use crate::keys::current_signer;
 use crate::ops::{record, IndexedOp, OpIndex};
@@ -61,7 +60,9 @@ pub fn undo(args: &UndoArgs) -> Result<(), CliError> {
     let signer = current_signer(&repo, &key_store, SystemClock.now())?;
 
     // Every writing command starts with `prepare`.
-    let report = prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    let mut bridge = crate::git::BridgeContext::best_effort();
+    let report =
+        super::prepare_with_bridge(&repo, &mut idx, &signer, &key_store, &[], &mut bridge)?;
     for warning in &report.warnings {
         eprintln!("ord: warning: {warning}");
     }
@@ -93,12 +94,13 @@ pub fn undo(args: &UndoArgs) -> Result<(), CliError> {
         &[],
         Some(&target.op_id),
     )?;
-    checkout::checkout(&repo, &mut idx, &signer, &from, &to)
-        .and_then(|_| super::finish(&repo, &mut idx, &signer))
-        .map_err(|source| CliError::RecordedThenFailed {
+    checkout::checkout(&repo, &mut idx, &signer, &from, &to).map_err(|source| {
+        CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),
-        })
+        }
+    })?;
+    super::finish_after_record(&repo, &mut idx, &signer, Some(&op), &mut bridge)
 }
 
 /// The Operation named by an Op_ID digest prefix: lowercase hex, at least six

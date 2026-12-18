@@ -50,8 +50,10 @@ pub fn status() -> Result<(), CliError> {
     let key_store = KeyStore::device_default()?;
     ensure_key_store_outside_repo(repo.root(), &key_store)?;
     let signer = current_signer(&repo, &key_store, SystemClock.now())?;
+    let mut bridge = crate::git::BridgeContext::best_effort();
     let ops_before = idx.ops().len();
-    let snapshot = super::prepare(&repo, &mut idx, &signer, &key_store, &[]);
+    let snapshot =
+        super::prepare_with_bridge(&repo, &mut idx, &signer, &key_store, &[], &mut bridge);
     let snapshot_op = if idx.ops().len() == ops_before {
         None
     } else {
@@ -77,8 +79,7 @@ pub fn status() -> Result<(), CliError> {
         }
         let state = WcState::load(&repo)?;
         let text = render_status(&repo, &idx, &report, &state)?;
-        write_stdout(&text)?;
-        super::finish(&repo, &mut idx, &signer)
+        write_stdout(&text)
     })();
     if let Err(source) = result {
         return Err(match snapshot_op {
@@ -89,7 +90,7 @@ pub fn status() -> Result<(), CliError> {
             None => source,
         });
     }
-    Ok(())
+    super::finish_after_record(&repo, &mut idx, &signer, snapshot_op.as_ref(), &mut bridge)
 }
 
 fn render_status(

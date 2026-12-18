@@ -30,6 +30,8 @@ use pqvcs_keystore::KeyStore;
 
 use crate::error::CliError;
 use crate::git::mapping::{self, Mapping};
+use crate::git::sync::ExportOutcome;
+use crate::git::BridgeContext;
 use crate::keys::Signer;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
@@ -49,16 +51,30 @@ pub fn prepare(
     key_store: &KeyStore,
     include: &[Vec<u8>],
 ) -> Result<SnapshotReport, CliError> {
+    let mut bridge = BridgeContext::best_effort();
+    prepare_with_bridge(repo, idx, signer, key_store, include, &mut bridge)
+}
+
+/// Runs [`prepare`] using the caller's [`BridgeContext`] for strict vs
+/// best-effort availability handling and per-command warning deduplication.
+pub fn prepare_with_bridge(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+    key_store: &KeyStore,
+    include: &[Vec<u8>],
+    bridge: &mut BridgeContext,
+) -> Result<SnapshotReport, CliError> {
     crate::keys::ensure_key_store_outside_repo(repo.root(), key_store)?;
     wc::checkout::retry_pending(repo, idx, signer)?;
     wc::checkout::resume(repo, idx, signer)?;
     let colocated = has_colocated_git(repo);
     if colocated {
-        crate::git::sync::resume_export(repo, idx, signer)?;
+        crate::git::sync::resume_export_with_context(repo, idx, signer, bridge)?;
     }
     agent::close_dead_runs(repo, idx, key_store, signer)?;
     if colocated {
-        crate::git::sync::import_before_snapshot(repo, idx, signer)?;
+        crate::git::sync::import_before_snapshot_with_context(repo, idx, signer, bridge)?;
     }
     wc::scan::snapshot_with(repo, idx, signer, include)
 }
@@ -133,23 +149,62 @@ fn export_needed(repo: &Repo, idx: &OpIndex, mapping: &Mapping) -> Result<bool, 
 /// export to colocated Git when the View, skip-worktree marks, or exportable
 /// revision set requires it. Read-only commands never call this hook.
 pub fn finish(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<(), CliError> {
+    let mut bridge = BridgeContext::best_effort();
+    finish_with_bridge(repo, idx, signer, &mut bridge)?;
+    Ok(())
+}
+
+/// Runs [`finish`] using the caller's [`BridgeContext`].
+pub fn finish_with_bridge(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+    bridge: &mut BridgeContext,
+) -> Result<ExportOutcome, CliError> {
     if !has_colocated_git(repo) {
-        return Ok(());
+        return Ok(ExportOutcome::UpToDate);
     }
     let mapping = mapping::load(repo, idx)?;
     if export_needed(repo, idx, &mapping)? {
-        crate::git::sync::export(repo, idx, signer, &mapping)?;
+        return crate::git::sync::export_with_context(repo, idx, signer, &mapping, bridge);
     }
-    Ok(())
+    Ok(ExportOutcome::UpToDate)
+}
+
+/// Runs [`finish_with_bridge`] after a writing command has already appended an
+/// Operation. Any Git export failure is wrapped in
+/// [`CliError::RecordedThenGitExportFailed`] when `op` is `Some`, directing the
+/// user to keep the recorded operation and run `ord git sync`.
+pub fn finish_after_record(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+    op: Option<&ObjectId>,
+    bridge: &mut BridgeContext,
+) -> Result<(), CliError> {
+    finish_with_bridge(repo, idx, signer, bridge)
+        .map(|_| ())
+        .map_err(|source| match op {
+            Some(recorded) => CliError::RecordedThenGitExportFailed {
+                op: save::id_prefix(recorded),
+                source: Box::new(source),
+            },
+            None => source,
+        })
 }
 
 /// Runs an explicit Git export for `ord git sync`, bypassing the fast-path
 /// View/mapping gate so deferred ref updates retry once a blocking Git
 /// operation finishes.
-pub fn finish_sync(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<(), CliError> {
+pub fn finish_sync(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+    bridge: &mut BridgeContext,
+) -> Result<ExportOutcome, CliError> {
     if !has_colocated_git(repo) {
-        return Ok(());
+        return Ok(ExportOutcome::UpToDate);
     }
     let mapping = mapping::load(repo, idx)?;
-    crate::git::sync::export(repo, idx, signer, &mapping)
+    crate::git::sync::export_with_context(repo, idx, signer, &mapping, bridge)
 }

@@ -111,6 +111,20 @@ pub enum CliError {
         /// What failed afterwards.
         source: Box<CliError>,
     },
+    /// A command failed during post-record Git export after it appended an
+    /// Operation.
+    #[error("recorded operation {op}; your work is safe in history (do not undo) — resolve the Git error and run 'ord git sync': {source}")]
+    RecordedThenGitExportFailed {
+        /// The recorded Operation's Op_ID prefix.
+        op: String,
+        /// What failed during Git export.
+        source: Box<CliError>,
+    },
+    /// No usable Git binary (version 2.34 or newer) was found.
+    #[error(
+        "Git is unavailable ({0}); install or repair Git 2.34 or newer, or set ORD_GIT, then retry"
+    )]
+    GitUnavailable(&'static str),
     /// A Git command failed.
     #[error(
         "Git command '{}' failed (exit status {exit_status}): {}; review the Git error and retry",
@@ -205,6 +219,8 @@ impl CliError {
             Self::Verify { .. } => "verification_failed",
             Self::ProofShowInvalid(_) => "invalid_proof_bundle",
             Self::RecordedThenFailed { .. } => "recorded_then_failed",
+            Self::RecordedThenGitExportFailed { .. } => "recorded_then_git_export_failed",
+            Self::GitUnavailable(_) => "git_unavailable",
             Self::Git { .. } => "git_command_failed",
             Self::GitOwnershipRefused(_) => "git_ownership_refused",
             Self::GitData(_) => "invalid_git_data",
@@ -262,5 +278,37 @@ mod tests {
         let shown = err.to_string();
         assert!(shown.starts_with("repo\\x1b[31m\\x0a: "), "{shown}");
         assert!(!shown.contains('\x1b'));
+    }
+
+    #[test]
+    fn recorded_then_git_export_failed_directs_to_git_sync_not_undo() {
+        let err = CliError::RecordedThenGitExportFailed {
+            op: "sha384:abcdef123456".to_owned(),
+            source: Box::new(CliError::Git {
+                command: "update-ref".to_owned(),
+                status: Some(128),
+                stderr: "cannot lock ref\x1b[31m\n".to_owned(),
+            }),
+        };
+        let shown = err.to_string();
+        assert!(
+            shown.contains("recorded operation sha384:abcdef123456"),
+            "{shown}"
+        );
+        assert!(shown.contains("ord git sync"), "{shown}");
+        assert!(!shown.contains("run 'ord undo'"), "{shown}");
+        assert!(!shown.contains(['\x1b', '\n']), "{shown}");
+        assert_eq!(err.stable_kind(), "recorded_then_git_export_failed");
+    }
+
+    #[test]
+    fn git_unavailable_error_is_single_line_and_actionable() {
+        let err = CliError::GitUnavailable("git older than 2.34");
+        let shown = err.to_string();
+        assert!(shown.contains("git older than 2.34"), "{shown}");
+        assert!(shown.contains("2.34"), "{shown}");
+        assert!(shown.contains("ORD_GIT"), "{shown}");
+        assert!(!shown.contains('\n'), "{shown}");
+        assert_eq!(err.stable_kind(), "git_unavailable");
     }
 }

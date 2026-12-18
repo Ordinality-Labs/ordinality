@@ -6,8 +6,11 @@ use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
 use pqvcs_kernel::clock::{Clock, SystemClock};
+use pqvcs_kernel::record::op_type;
 use pqvcs_keystore::KeyStore;
 
+use crate::git::sync::ExportOutcome;
+use crate::git::BridgeContext;
 use crate::json::{self, Json};
 use crate::keys::current_signer;
 use crate::ops::OpIndex;
@@ -100,9 +103,11 @@ fn colocate() -> Result<(), CliError> {
         return super::save::write_stdout("already colocated with Git; nothing to do\n");
     }
     crate::git::colocate::colocate(&repo)?;
-    let report = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    let mut bridge = BridgeContext::best_effort();
+    let report =
+        super::prepare_with_bridge(&repo, &mut idx, &signer, &key_store, &[], &mut bridge)?;
     super::save::print_snapshot_warnings(&report);
-    super::finish(&repo, &mut idx, &signer)?;
+    super::finish_with_bridge(&repo, &mut idx, &signer, &mut bridge)?;
     super::save::write_stdout(
         "colocated with Git; use Git normally, or run 'ord git sync' for an explicit sync\n",
     )
@@ -110,16 +115,34 @@ fn colocate() -> Result<(), CliError> {
 
 fn sync() -> Result<(), CliError> {
     let (repo, mut idx, signer, key_store) = open_write()?;
-    let report = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    let mut bridge = BridgeContext::strict();
+    let ops_before = idx.ops().len();
+    let report =
+        super::prepare_with_bridge(&repo, &mut idx, &signer, &key_store, &[], &mut bridge)?;
     super::save::print_snapshot_warnings(&report);
-    super::finish_sync(&repo, &mut idx, &signer)?;
-    if crate::git::colocate::is_colocated(&repo) {
-        super::save::write_stdout(
-            "ran the Git bridge sync; continue with the next ord or Git command\n",
-        )
-    } else {
-        super::save::write_stdout(
+    if !crate::git::colocate::is_colocated(&repo) {
+        return super::save::write_stdout(
             "snapshotted the working copy; no colocated Git repository is configured, so the bridge did not run; run 'ord git colocate' to set it up\n",
-        )
+        );
+    }
+    let synced_during_prepare = idx
+        .ops()
+        .iter()
+        .skip(ops_before)
+        .any(|op| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT));
+    match super::finish_sync(&repo, &mut idx, &signer, &mut bridge)? {
+        ExportOutcome::Synced => super::save::write_stdout(
+            "synced with Git; continue with the next ord or Git command\n",
+        ),
+        ExportOutcome::UpToDate if synced_during_prepare => super::save::write_stdout(
+            "synced with Git; continue with the next ord or Git command\n",
+        ),
+        ExportOutcome::UpToDate => {
+            super::save::write_stdout("Git bridge is already up to date; nothing to sync\n")
+        }
+        ExportOutcome::Deferred { operation } => super::save::write_stdout(&format!(
+            "deferred Git ref updates while a Git {operation} is in progress; finish or abort it in Git, then run 'ord git sync'\n"
+        )),
+        ExportOutcome::Unavailable => Err(CliError::GitUnavailable("git unavailable")),
     }
 }

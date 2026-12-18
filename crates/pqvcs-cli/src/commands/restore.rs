@@ -52,7 +52,9 @@ pub fn restore(args: &RestoreArgs) -> Result<(), CliError> {
     let key_store = KeyStore::device_default()?;
     let signer = current_signer(&repo, &key_store, SystemClock.now())?;
     let paths = paths_for_repo(&repo, &cwd, &args.paths)?;
-    let report = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    let mut bridge = crate::git::BridgeContext::best_effort();
+    let report =
+        super::prepare_with_bridge(&repo, &mut idx, &signer, &key_store, &[], &mut bridge)?;
     print_snapshot_warnings(&report);
 
     let source_revision = revset::resolve(&repo, &idx, args.from.as_deref().unwrap_or("@-"))?;
@@ -118,12 +120,11 @@ pub fn restore(args: &RestoreArgs) -> Result<(), CliError> {
         }
     };
     let text = render_restore(&resolved_paths, &report);
-    write_stdout(&text)
-        .and_then(|()| super::finish(&repo, &mut idx, &signer))
-        .map_err(|source| CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
-        })
+    write_stdout(&text).map_err(|source| CliError::RecordedThenFailed {
+        op: id_prefix(&op),
+        source: Box::new(source),
+    })?;
+    super::finish_after_record(&repo, &mut idx, &signer, Some(&op), &mut bridge)
 }
 
 fn load_view(repo: &Repo, id: &ObjectId) -> Result<View, CliError> {

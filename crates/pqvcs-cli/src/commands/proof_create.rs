@@ -556,10 +556,8 @@ pub fn create(args: &ProofCreateArgs) -> Result<(), CliError> {
         .find(|op| op.op_id == save_op)
         .map(|op| op.position as u64)
         .unwrap_or(0);
-    super::finish(&repo, &mut idx, &signer).map_err(|source| CliError::RecordedThenFailed {
-        op: crate::commands::save::id_prefix(&save_op),
-        source: Box::new(source),
-    })?;
+    let mut bridge = crate::git::BridgeContext::best_effort();
+    super::finish_after_record(&repo, &mut idx, &signer, Some(&save_op), &mut bridge)?;
 
     let integrated_tree = scan_change.tree.digest().to_vec();
     let unsigned_integration = integration_record(IntegrationRecordFields {

@@ -147,16 +147,23 @@ fn finish_snapshot(cwd: &Path, key_store: &KeyStore, colocate: bool) -> Result<(
     let (mut idx, _) = OpIndex::open(&repo)?;
     let mut stderr = io::stderr();
     let signer = device_signer(&repo, key_store, &mut stderr)?;
+    let mut bridge = crate::git::BridgeContext::best_effort();
     if colocate {
         colocate_after_init(&repo)?;
-        crate::git::sync::import_before_snapshot(&repo, &mut idx, &signer)?;
+        crate::git::sync::import_before_snapshot_with_context(
+            &repo,
+            &mut idx,
+            &signer,
+            &mut bridge,
+        )?;
     }
     let report = scan::snapshot_with(&repo, &mut idx, &signer, &[])?;
     for warning in &report.warnings {
         write_warning(&warning.to_string());
     }
     write_stdout("initialized ord repository\n")?;
-    super::finish(&repo, &mut idx, &signer)
+    super::finish_with_bridge(&repo, &mut idx, &signer, &mut bridge)?;
+    Ok(())
 }
 
 /// Preflights Git discovery for `ord init` so an unusable Git binary leaves

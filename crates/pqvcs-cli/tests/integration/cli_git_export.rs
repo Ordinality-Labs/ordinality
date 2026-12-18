@@ -418,7 +418,9 @@ mod tests {
             stderr.contains(&format!("recorded operation sha384:{prefix}")),
             "{stderr}"
         );
-        assert!(stderr.contains("run 'ord undo'"), "{stderr}");
+        assert!(!stderr.contains("run 'ord undo'"), "{stderr}");
+        assert!(stderr.contains("do not undo"), "{stderr}");
+        assert!(stderr.contains("ord git sync"), "{stderr}");
     }
 
     #[test]
@@ -690,5 +692,279 @@ mod tests {
             "status started Git on the no-change path"
         );
         assert_eq!(fs::read(&oplog).unwrap(), before);
+    }
+
+    #[test]
+    fn git_sync_fails_with_exit_1_when_git_is_missing_old_or_ownership_refused() {
+        let sor = Sor::new("git-sync-strict-failures");
+        ok(sor_command(&sor, &["init"]));
+        save(&sor, "initial\n");
+
+        // 1. Missing Git binary.
+        let mut missing = sor_command(&sor, &["git", "sync"]);
+        missing.env("ORD_GIT", sor.dir().join("missing-git"));
+        let out = missing.output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stdout.is_empty(), "unexpected stdout: {stdout}");
+        assert!(stderr.contains("git not found"), "{stderr}");
+        assert!(stderr.contains("ORD_GIT"), "{stderr}");
+        assert!(!stderr.contains("Git bridge is off"), "{stderr}");
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+
+        // 2. Pre-2.34 Git binary.
+        let probe = GitProbe::new(&sor);
+        let mut old = probe.command(&sor, &["git", "sync"]);
+        old.env("TEST_GIT_MODE", "old");
+        let out = old.output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stdout.is_empty(), "unexpected stdout: {stdout}");
+        assert!(stderr.contains("git older than 2.34"), "{stderr}");
+        assert!(!stderr.contains("Git bridge is off"), "{stderr}");
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+
+        // 3. safe.directory ownership refusal.
+        let mut refused = probe.command(&sor, &["git", "sync"]);
+        refused.env("TEST_GIT_MODE", "unsafe");
+        let out = refused.output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stdout.is_empty(), "unexpected stdout: {stdout}");
+        assert!(stderr.contains("safe.directory"), "{stderr}");
+        assert!(stderr.contains("dubious ownership"), "{stderr}");
+        assert!(!stderr.contains("Git bridge is off"), "{stderr}");
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    }
+
+    #[test]
+    fn git_sync_reports_up_to_date_synced_and_deferred_outcomes() {
+        let sor = Sor::new("git-sync-outcomes");
+        ok(sor_command(&sor, &["init"]));
+        save(&sor, "base\n");
+
+        // Clean repo -> up to date.
+        let out = ok(sor_command(&sor, &["git", "sync"]));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains("Git bridge is already up to date"),
+            "{stdout}"
+        );
+
+        // New Git commit -> synced (imported during prepare).
+        fs::write(sor.work().join("from-git.txt"), "from git\n").unwrap();
+        git_ok(&sor, &["add", "from-git.txt"]);
+        git_ok(&sor, &["commit", "-q", "-m", "git side commit"]);
+        let out = ok(sor_command(&sor, &["git", "sync"]));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("synced with Git"), "{stdout}");
+
+        // Unexported ord save (blocked by ref lock) -> cleared -> synced.
+        let lock_path = sor.work().join(".git/refs/heads/main.lock");
+        fs::write(&lock_path, "lock\n").unwrap();
+        let failed = sor_command(&sor, &["save", "--allow-empty", "-m", "pending export"])
+            .output()
+            .unwrap();
+        assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+        fs::remove_file(&lock_path).unwrap();
+        let out = ok(sor_command(&sor, &["git", "sync"]));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("synced with Git"), "{stdout}");
+
+        // Active Git rebase with pending ord save -> deferred.
+        git_ok(&sor, &["checkout", "-q", "-b", "feature"]);
+        fs::write(sor.work().join("conflict.txt"), "feature\n").unwrap();
+        git_ok(&sor, &["add", "conflict.txt"]);
+        git_ok(&sor, &["commit", "-q", "-m", "feature commit"]);
+        git_ok(&sor, &["checkout", "-q", "main"]);
+        fs::write(sor.work().join("conflict.txt"), "main\n").unwrap();
+        git_ok(&sor, &["add", "conflict.txt"]);
+        git_ok(&sor, &["commit", "-q", "-m", "main commit"]);
+        git_ok(&sor, &["checkout", "-q", "feature"]);
+        let rebase_out =
+            crate::git_common::git(&sor, ["-c", "sequence.editor=true", "rebase", "-i", "main"]);
+        assert!(!rebase_out.status.success(), "{rebase_out:?}");
+        assert!(sor.work().join(".git/rebase-merge").is_dir());
+
+        fs::write(sor.work().join("during-rebase.txt"), "during\n").unwrap();
+        ok(sor_command(&sor, &["save", "-m", "save during rebase"]));
+        let out = ok(sor_command(&sor, &["git", "sync"]));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains("deferred Git ref updates while a Git rebase is in progress"),
+            "{stdout}"
+        );
+        assert!(stdout.contains("ord git sync"), "{stdout}");
+    }
+
+    #[test]
+    fn ordinary_save_with_unavailable_git_prints_bridge_off_warning_once() {
+        let sor = Sor::new("save-unavailable-single-warning");
+        ok(sor_command(&sor, &["init"]));
+        save(&sor, "first\n");
+
+        fs::write(sor.work().join("note.txt"), "second\n").unwrap();
+        let mut save_cmd = sor_command(&sor, &["save", "-m", "without git"]);
+        save_cmd.env("ORD_GIT", sor.dir().join("missing-git"));
+        let out = ok(save_cmd);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            stderr.matches("Git bridge is off for this command").count(),
+            1,
+            "expected exactly one bridge-off warning, got:\n{stderr}"
+        );
+
+        // Also check pre-2.34 Git prints the warning once.
+        let probe = GitProbe::new(&sor);
+        fs::write(sor.work().join("note.txt"), "third\n").unwrap();
+        let mut old_save = probe.command(&sor, &["save", "-m", "with old git"]);
+        old_save.env("TEST_GIT_MODE", "old");
+        let out = ok(old_save);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            stderr.matches("Git bridge is off for this command").count(),
+            1,
+            "expected exactly one bridge-off warning for old git, got:\n{stderr}"
+        );
+    }
+
+    #[test]
+    fn all_writing_commands_advise_git_sync_not_undo_on_post_record_export_failure() {
+        let assert_export_error = |label: &str, out: &std::process::Output, sor: &Sor| {
+            assert_eq!(out.status.code(), Some(1), "{label}: {out:?}");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+            let (index, _) = OpIndex::open_read_only(&repo).unwrap();
+            let last_op = index.ops().last().unwrap();
+            let id = last_op.op_id.render();
+            let prefix = id.split_once(':').unwrap().1.get(..12).unwrap();
+            assert!(
+                stderr.contains(&format!("recorded operation sha384:{prefix}")),
+                "{label}: missing op id in stderr: {stderr}"
+            );
+            assert!(
+                !stderr.contains("run 'ord undo'"),
+                "{label}: stderr must omit run 'ord undo': {stderr}"
+            );
+            assert!(
+                stderr.contains("ord git sync"),
+                "{label}: stderr must direct to ord git sync: {stderr}"
+            );
+            assert_eq!(
+                stderr.lines().count(),
+                1,
+                "{label}: stderr must be single-line: {stderr}"
+            );
+        };
+
+        let record_unexported_save = |sor: &Sor| {
+            let mut cmd = sor_command(sor, &["save", "--allow-empty", "-m", "unexported"]);
+            cmd.env("ORD_GIT", sor.dir().join("missing-git"));
+            ok(cmd);
+        };
+
+        // 1. ord status (records SNAPSHOT, then export fails on unexported save + lock).
+        {
+            let sor = Sor::new("export-fail-status");
+            ok(sor_command(&sor, &["init"]));
+            save(&sor, "v1\n");
+            record_unexported_save(&sor);
+            let lock_path = sor.work().join(".git/refs/heads/main.lock");
+            fs::write(&lock_path, "lock\n").unwrap();
+            fs::write(sor.work().join("note.txt"), "v2\n").unwrap();
+            let out = sor_command(&sor, &["status"]).output().unwrap();
+            assert_export_error("ord status", &out, &sor);
+        }
+
+        // 2. ord restore (records RESTORE, then export fails on lock).
+        {
+            let sor = Sor::new("export-fail-restore");
+            ok(sor_command(&sor, &["init"]));
+            save(&sor, "v1\n");
+            record_unexported_save(&sor);
+            let lock_path = sor.work().join(".git/refs/heads/main.lock");
+            fs::write(&lock_path, "lock\n").unwrap();
+            fs::write(sor.work().join("note.txt"), "dirty\n").unwrap();
+            let out = sor_command(&sor, &["restore", "note.txt"])
+                .output()
+                .unwrap();
+            assert_export_error("ord restore", &out, &sor);
+        }
+
+        // 3. ord undo (records UNDO, then export fails on lock).
+        {
+            let sor = Sor::new("export-fail-undo");
+            ok(sor_command(&sor, &["init"]));
+            save(&sor, "v1\n");
+            save(&sor, "v2\n");
+            let lock_path = sor.work().join(".git/refs/heads/main.lock");
+            fs::write(&lock_path, "lock\n").unwrap();
+            let out = sor_command(&sor, &["undo"]).output().unwrap();
+            assert_export_error("ord undo", &out, &sor);
+        }
+
+        // 4. ord agent (records RUN_END, then export fails on lock).
+        {
+            let sor = Sor::new("export-fail-agent");
+            ok(sor_command(&sor, &["init"]));
+            save(&sor, "v1\n");
+            record_unexported_save(&sor);
+            let lock_path = sor.work().join(".git/refs/heads/main.lock");
+            fs::write(&lock_path, "lock\n").unwrap();
+            #[cfg(windows)]
+            let args = ["agent", "--name", "test", "--", "cmd", "/C", "exit", "0"];
+            #[cfg(not(windows))]
+            let args = ["agent", "--name", "test", "--", "true"];
+            let out = sor_command(&sor, &args).output().unwrap();
+            assert_export_error("ord agent", &out, &sor);
+        }
+
+        // 5. ord undo --run (records UNDO_RUN, then export fails on lock).
+        {
+            let sor = Sor::new("export-fail-undo-run");
+            ok(sor_command(&sor, &["init"]));
+            save(&sor, "v1\n");
+            #[cfg(windows)]
+            let agent_args = [
+                "agent",
+                "--name",
+                "test",
+                "--",
+                "cmd",
+                "/C",
+                "echo agent-edit>note.txt",
+            ];
+            #[cfg(not(windows))]
+            let agent_args = [
+                "agent",
+                "--name",
+                "test",
+                "--",
+                "sh",
+                "-c",
+                "printf 'agent-edit\\n' > note.txt",
+            ];
+            ok(sor_command(&sor, &agent_args));
+            let run_id = {
+                let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+                let (index, _) = OpIndex::open_read_only(&repo).unwrap();
+                let start = index
+                    .ops()
+                    .iter()
+                    .find(|op| op.op_type == op_type::RUN_START)
+                    .expect("RUN_START op");
+                hex::encode(start.run.as_ref().expect("run on RUN_START"))
+            };
+            record_unexported_save(&sor);
+            let lock_path = sor.work().join(".git/refs/heads/main.lock");
+            fs::write(&lock_path, "lock\n").unwrap();
+            let out = sor_command(&sor, &["undo", "--run", &run_id, "--yes"])
+                .output()
+                .unwrap();
+            assert_export_error("ord undo --run", &out, &sor);
+        }
     }
 }

@@ -84,7 +84,9 @@ pub fn save(args: &SaveArgs) -> Result<(), CliError> {
         }
         crate::keys::Signer::Device(_) => None,
     };
-    let report = super::prepare(&repo, &mut idx, &signer, &key_store, &include)?;
+    let mut bridge = crate::git::BridgeContext::best_effort();
+    let report =
+        super::prepare_with_bridge(&repo, &mut idx, &signer, &key_store, &include, &mut bridge)?;
     print_snapshot_warnings(&report);
 
     let view_id = idx
@@ -156,12 +158,11 @@ pub fn save(args: &SaveArgs) -> Result<(), CliError> {
         text.push_str(&path.display().to_string());
     }
     text.push('\n');
-    write_stdout(&text)
-        .and_then(|()| super::finish(&repo, &mut idx, &signer))
-        .map_err(|source| CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
-        })
+    write_stdout(&text).map_err(|source| CliError::RecordedThenFailed {
+        op: id_prefix(&op),
+        source: Box::new(source),
+    })?;
+    super::finish_after_record(&repo, &mut idx, &signer, Some(&op), &mut bridge)
 }
 
 /// Creates the exact device warrant and delegated action attachment for one

@@ -29,6 +29,7 @@ use super::drift::{
 use super::mapping::Mapping;
 use super::objects::{parse_tree, CatFile};
 use super::refs::{self, GitState};
+use super::BridgeContext;
 use crate::display::escape;
 use crate::keys::Signer;
 use crate::ops::{record, OpIndex};
@@ -1380,16 +1381,17 @@ fn import_impl(
     signer: &Signer,
     baseline: Option<&GitSyncRecord>,
     publish: Option<&GitSyncRecord>,
+    bridge: &mut BridgeContext,
 ) -> Result<Option<GitState>, CliError> {
     if !super::colocate::is_colocated(repo) {
         return Ok(None);
     }
     let mapping = super::mapping::load(repo, idx)?;
     let effective_sync = baseline.or_else(|| mapping.sync_point());
-    if baseline.is_none() {
+    if baseline.is_none() && !bridge.is_strict() {
         if let Some(sync) = effective_sync {
-            if let Some(bridge) = super::colocate::read_config(repo)? {
-                if let Some(state) = fast_files_state(repo, bridge.object_format) {
+            if let Some(bridge_cfg) = super::colocate::read_config(repo)? {
+                if let Some(state) = fast_files_state(repo, bridge_cfg.object_format) {
                     if same_state(&state, sync) {
                         return Ok(Some(state));
                     }
@@ -1400,20 +1402,14 @@ fn import_impl(
     let git = match Git::find(repo.root()) {
         Ok(git) => git,
         Err(unavailable) => {
-            print_warning(&format!(
-                "Git bridge is off for this command ({}); install or repair Git 2.34 or newer, then run 'ord git sync'",
-                unavailable.0
-            ));
+            bridge.handle_git_unavailable(unavailable.0)?;
             return Ok(None);
         }
     };
     let cfg = match config::read(&git, repo) {
         Ok(cfg) => cfg,
         Err(CliError::GitOwnershipRefused(message)) => {
-            print_warning(&format!(
-                "Git bridge is off for this command: Git refused the repository ({}); review safe.directory, then run 'ord git sync'",
-                escape(message.trim().as_bytes())
-            ));
+            bridge.handle_ownership_refused(message)?;
             return Ok(None);
         }
         Err(error) => return Err(error),
@@ -1465,9 +1461,20 @@ fn import_impl(
     Ok(Some(observed))
 }
 
-/// Imports Git-side changes using the command's signer.
+/// Imports Git-side changes using the command's signer in best-effort mode.
 pub fn import(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<(), CliError> {
-    import_impl(repo, idx, signer, None, None)?;
+    let mut bridge = BridgeContext::best_effort();
+    import_with_context(repo, idx, signer, &mut bridge)
+}
+
+/// Imports Git-side changes using the caller's [`BridgeContext`].
+pub(crate) fn import_with_context(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+    bridge: &mut BridgeContext,
+) -> Result<(), CliError> {
+    import_impl(repo, idx, signer, None, None, bridge)?;
     Ok(())
 }
 
@@ -1480,23 +1487,25 @@ pub(crate) fn import_with_baseline(
     signer: &Signer,
     baseline: Option<&GitSyncRecord>,
 ) -> Result<(), CliError> {
-    import_impl(repo, idx, signer, baseline, None)?;
+    let mut bridge = BridgeContext::best_effort();
+    import_impl(repo, idx, signer, baseline, None, &mut bridge)?;
     Ok(())
 }
 
-/// Imports one export-retry observation. `baseline` is the transient state
-/// reconciled by the previous attempt, while `publish` is the last completed
-/// Sync_Point. The operation retains the imported commits and View changes but
-/// publishes only `publish`'s refs and `HEAD`; the successful export is what
-/// advances the visible Sync_Point state.
-pub(crate) fn import_transient(
+/// Imports one export-retry observation using the caller's [`BridgeContext`].
+/// `baseline` is the transient state reconciled by the previous attempt, while
+/// `publish` is the last completed Sync_Point. The operation retains the
+/// imported commits and View changes but publishes only `publish`'s refs and
+/// `HEAD`; the successful export is what advances the visible Sync_Point state.
+pub(crate) fn import_transient_with_context(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &Signer,
     baseline: Option<&GitSyncRecord>,
     publish: Option<&GitSyncRecord>,
+    bridge: &mut BridgeContext,
 ) -> Result<Option<GitState>, CliError> {
-    import_impl(repo, idx, signer, baseline, publish)
+    import_impl(repo, idx, signer, baseline, publish, bridge)
 }
 
 #[cfg(test)]

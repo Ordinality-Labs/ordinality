@@ -88,7 +88,8 @@ fn run_agent(args: &AgentArgs) -> Result<i32, CliError> {
     // Step 1 of the design: the automatic Device_Key Snapshot. Recovery work
     // is invoked whenever its state is present; when there is none, skipping
     // those two no-op calls keeps the required order and result.
-    prepare_start(&repo, &mut idx, &device, &key_store)?;
+    let mut bridge = crate::git::BridgeContext::best_effort();
+    prepare_start(&repo, &mut idx, &device, &key_store, &mut bridge)?;
 
     // Step 2: the Agent_Key exists in memory only. `secret` is exportable so
     // it can be passed to the child; both it and the text are zeroizing types.
@@ -182,7 +183,7 @@ fn run_agent(args: &AgentArgs) -> Result<i32, CliError> {
     let repo = Repo::open(&cwd, LockMode::Write)?;
     let (mut idx, _) = OpIndex::open(&repo)?;
     if SystemClock.now() < expiry {
-        end_run(&repo, &mut idx, &agent)?;
+        end_run(&repo, &mut idx, &agent, &mut bridge)?;
     } else {
         delegation_expired();
     }
@@ -225,9 +226,10 @@ fn prepare_start(
     idx: &mut OpIndex,
     device: &Signer,
     key_store: &KeyStore,
+    bridge: &mut crate::git::BridgeContext,
 ) -> Result<(), CliError> {
     if super::has_colocated_git(repo) || recovery_needed(repo)? {
-        super::prepare(repo, idx, device, key_store, &[])?;
+        super::prepare_with_bridge(repo, idx, device, key_store, &[], bridge)?;
     } else {
         close_dead_runs(repo, idx, key_store, device)?;
         wc::scan::snapshot(repo, idx, device)?;
@@ -256,9 +258,10 @@ fn import_git_before_end_snapshot(
     repo: &Repo,
     idx: &mut OpIndex,
     agent: &Signer,
+    bridge: &mut crate::git::BridgeContext,
 ) -> Result<(), CliError> {
     if super::has_colocated_git(repo) {
-        crate::git::import::import(repo, idx, agent)?;
+        crate::git::import::import_with_context(repo, idx, agent, bridge)?;
     }
     Ok(())
 }
@@ -267,18 +270,20 @@ fn import_git_before_end_snapshot(
 /// [`record`] refuses any agent-signed Operation whose time is outside the
 /// Delegation; then nothing more is recorded, WC_State is left unsaved if the
 /// Snapshot was refused, and the next writing command closes the run as dead.
-fn end_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> Result<(), CliError> {
-    let ended = import_git_before_end_snapshot(repo, idx, agent)
+fn end_run(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    agent: &Signer,
+    bridge: &mut crate::git::BridgeContext,
+) -> Result<(), CliError> {
+    let ended = import_git_before_end_snapshot(repo, idx, agent, bridge)
         .and_then(|()| wc::scan::snapshot(repo, idx, agent))
         .and_then(|_| {
             let view = current_view(repo, idx)?;
             record(repo, idx, agent, op_type::RUN_END, &view, &[], None)
         });
     match ended {
-        Ok(op) => super::finish(repo, idx, agent).map_err(|source| CliError::RecordedThenFailed {
-            op: super::save::id_prefix(&op),
-            source: Box::new(source),
-        }),
+        Ok(op) => super::finish_after_record(repo, idx, agent, Some(&op), bridge),
         Err(CliError::AgentWindow) => {
             delegation_expired();
             Ok(())
@@ -688,7 +693,8 @@ mod backend_tests {
         let state = WcState::load(&f.repo).unwrap();
         let before = f.idx.ops().len();
 
-        end_run(&f.repo, &mut f.idx, &agent).unwrap();
+        let mut bridge = crate::git::BridgeContext::best_effort();
+        end_run(&f.repo, &mut f.idx, &agent, &mut bridge).unwrap();
         assert_eq!(f.idx.ops().len(), before, "nothing was recorded");
         assert_eq!(WcState::load(&f.repo).unwrap(), state, "WC_State unsaved");
     }

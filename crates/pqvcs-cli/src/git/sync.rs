@@ -35,6 +35,7 @@ use super::index::{self, CaptureOutcome, MarkOutcome, PendingReset, ResetOutcome
 use super::mapping::Mapping;
 use super::objects::{parse_tree, CatFile};
 use super::refs::{self, GitState, HeadUpdate, RefError, RefUpdate};
+use super::BridgeContext;
 use crate::display::escape;
 use crate::keys::Signer;
 use crate::ops::{record, OpIndex};
@@ -735,19 +736,6 @@ fn marker_exists(repo: &Repo) -> bool {
 
 fn print_warning(message: &str) {
     eprintln!("ord: warning: {message}");
-}
-
-fn print_git_unavailable(reason: &str) {
-    print_warning(&format!(
-        "Git bridge is off for this command ({reason}); install or repair Git 2.34 or newer, then run 'ord git sync'"
-    ));
-}
-
-fn print_git_ownership_refused(message: &str) {
-    let detail = escape(message.trim().as_bytes());
-    print_warning(&format!(
-        "Git bridge is off for this command: Git refused the repository ({detail}); review safe.directory, then run 'ord git sync'"
-    ));
 }
 
 /// Whether the Bridge's remembered skip-worktree marks differ from `WcState`.
@@ -1832,10 +1820,34 @@ fn record_export_operation(
     Ok(sync_id)
 }
 
+/// The outcome of a colocated Git export attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportOutcome {
+    /// Exported commits, ref updates, `HEAD` updates, or skip-worktree marks to
+    /// Git.
+    Synced,
+    /// Git was already up to date with `ord`; nothing needed to be written.
+    UpToDate,
+    /// Ref or `HEAD` updates were deferred because a Git operation (such as a
+    /// rebase or merge) is in progress.
+    Deferred {
+        /// The name of the in-progress Git operation.
+        operation: &'static str,
+    },
+    /// Git was unavailable or refused the repository in best-effort mode.
+    Unavailable,
+}
+
 enum AttemptOutcome {
     Unavailable,
-    NoWrite { state: GitState, reconciled: bool },
-    Written,
+    NoWrite {
+        state: GitState,
+        reconciled: bool,
+        deferred: Option<&'static str>,
+    },
+    Written {
+        deferred: Option<&'static str>,
+    },
 }
 
 /// Runs export steps 3 to 6 for a planned export.
@@ -1846,18 +1858,19 @@ fn export_once(
     mapping: &Mapping,
     expected: Option<&GitState>,
     carried_deletions: &BTreeSet<Vec<u8>>,
+    bridge: &mut BridgeContext,
 ) -> Result<AttemptOutcome, AttemptError> {
     let git = match Git::find(repo.root()) {
         Ok(git) => git,
         Err(unavailable) => {
-            print_git_unavailable(unavailable.0);
+            bridge.handle_git_unavailable(unavailable.0)?;
             return Ok(AttemptOutcome::Unavailable);
         }
     };
     let cfg = match config::read(&git, repo) {
         Ok(cfg) => cfg,
         Err(CliError::GitOwnershipRefused(message)) => {
-            print_git_ownership_refused(&message);
+            bridge.handle_ownership_refused(message)?;
             return Ok(AttemptOutcome::Unavailable);
         }
         Err(error) => return Err(error.into()),
@@ -1912,6 +1925,11 @@ fn export_once(
         None => None,
     };
 
+    let deferred = deferred_for_operation.then(|| operation.unwrap_or("operation"));
+    if let Some(op) = deferred {
+        bridge.note_deferred(op);
+    }
+
     let marks_changed = mark_plan(repo)?.changed;
     let first_sync = mapping.sync_point().is_none();
     if report.commits.is_empty()
@@ -1924,6 +1942,7 @@ fn export_once(
         return Ok(AttemptOutcome::NoWrite {
             state: report.observed,
             reconciled,
+            deferred,
         });
     }
 
@@ -2034,21 +2053,35 @@ fn export_once(
     } else {
         remove_marker(repo)?;
     }
-    Ok(AttemptOutcome::Written)
+    Ok(AttemptOutcome::Written { deferred })
 }
 
-/// Runs an export, re-importing and replanning when Git moves after the
-/// state reconciled by import or the compare-and-swap ref transaction reports
-/// that it moved. Retry imports retain their imported history but publish the
-/// original ref/`HEAD` state; only a successful export advances that state.
+/// Runs an export in best-effort mode, re-importing and replanning when Git
+/// moves after the state reconciled by import or the compare-and-swap ref
+/// transaction reports that it moved. Retry imports retain their imported
+/// history but publish the original ref/`HEAD` state; only a successful export
+/// advances that state.
 pub fn export(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &Signer,
     mapping: &Mapping,
-) -> Result<(), CliError> {
+) -> Result<ExportOutcome, CliError> {
+    let mut bridge = BridgeContext::best_effort();
+    export_with_context(repo, idx, signer, mapping, &mut bridge)
+}
+
+/// Runs an export using the caller's [`BridgeContext`] for strict vs
+/// best-effort availability handling and warning deduplication.
+pub(crate) fn export_with_context(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+    mapping: &Mapping,
+    bridge: &mut BridgeContext,
+) -> Result<ExportOutcome, CliError> {
     if idx.take_git_recovery_interference() {
-        return Ok(());
+        return Ok(ExportOutcome::Synced);
     }
     let expected = mapping.sync_point().map(state_from_sync);
     match export_once(
@@ -2058,6 +2091,7 @@ pub fn export(
         mapping,
         expected.as_ref(),
         &BTreeSet::new(),
+        bridge,
     ) {
         Err(AttemptError::MovedInRefs { deletions }) => {
             let format = mapping
@@ -2084,10 +2118,23 @@ pub fn export(
                 published,
                 published_sync,
                 deletions,
+                bridge,
             )
         }
         Err(AttemptError::Cli(error)) => Err(error),
-        Ok(_) => Ok(()),
+        Ok(AttemptOutcome::Unavailable) => Ok(ExportOutcome::Unavailable),
+        Ok(AttemptOutcome::NoWrite { deferred, .. }) => {
+            Ok(match deferred.or_else(|| bridge.deferred_operation()) {
+                Some(operation) => ExportOutcome::Deferred { operation },
+                None => ExportOutcome::UpToDate,
+            })
+        }
+        Ok(AttemptOutcome::Written { deferred }) => {
+            Ok(match deferred.or_else(|| bridge.deferred_operation()) {
+                Some(operation) => ExportOutcome::Deferred { operation },
+                None => ExportOutcome::Synced,
+            })
+        }
     }
 }
 
@@ -2102,7 +2149,8 @@ fn reimport_and_export(
     published: Option<GitState>,
     published_sync: Option<ObjectId>,
     mut carried_deletions: BTreeSet<Vec<u8>>,
-) -> Result<(), CliError> {
+    bridge: &mut BridgeContext,
+) -> Result<ExportOutcome, CliError> {
     if imports_left == 0 {
         restore_sync_point(repo, idx, signer, published_sync.as_ref())?;
         return Err(CliError::GitBusy);
@@ -2118,9 +2166,14 @@ fn reimport_and_export(
         .as_ref()
         .map(|state| sync_for_state(format, state))
         .transpose()?;
-    if let Some(observed) =
-        super::import::import_transient(repo, idx, signer, baseline.as_ref(), publish.as_ref())?
-    {
+    if let Some(observed) = super::import::import_transient_with_context(
+        repo,
+        idx,
+        signer,
+        baseline.as_ref(),
+        publish.as_ref(),
+        bridge,
+    )? {
         expected = Some(observed);
     }
     let mapping = super::mapping::load(repo, idx)?;
@@ -2131,6 +2184,7 @@ fn reimport_and_export(
         &mapping,
         expected.as_ref(),
         &carried_deletions,
+        bridge,
     ) {
         Err(AttemptError::MovedInRefs { deletions }) => {
             carried_deletions.extend(deletions);
@@ -2148,21 +2202,39 @@ fn reimport_and_export(
                     published,
                     published_sync,
                     carried_deletions,
+                    bridge,
                 )
             }
         }
         Err(AttemptError::Cli(error)) => Err(error),
-        Ok(AttemptOutcome::NoWrite { state, reconciled }) => {
+        Ok(AttemptOutcome::NoWrite {
+            state,
+            reconciled,
+            deferred,
+        }) => {
             if reconciled
                 && published
                     .as_ref()
                     .is_none_or(|state_before| !same_git_state(state_before, &state))
             {
                 record_export_operation(repo, idx, signer, format, state, &[], None)?;
+                return Ok(match deferred.or_else(|| bridge.deferred_operation()) {
+                    Some(operation) => ExportOutcome::Deferred { operation },
+                    None => ExportOutcome::Synced,
+                });
             }
-            Ok(())
+            Ok(match deferred.or_else(|| bridge.deferred_operation()) {
+                Some(operation) => ExportOutcome::Deferred { operation },
+                None => ExportOutcome::UpToDate,
+            })
         }
-        Ok(AttemptOutcome::Unavailable | AttemptOutcome::Written) => Ok(()),
+        Ok(AttemptOutcome::Unavailable) => Ok(ExportOutcome::Unavailable),
+        Ok(AttemptOutcome::Written { deferred }) => {
+            Ok(match deferred.or_else(|| bridge.deferred_operation()) {
+                Some(operation) => ExportOutcome::Deferred { operation },
+                None => ExportOutcome::Synced,
+            })
+        }
     }
 }
 
@@ -2398,33 +2470,45 @@ fn recovery_interference_baseline(
     })
 }
 
-/// Imports Git-side changes after export recovery and before the Snapshot.
-/// Task 6.2 grows this seam into the bounded import-and-replan loop used when
-/// a Git ref transaction reports that the observed state moved.
-pub(crate) fn import_before_snapshot(
+/// Imports Git-side changes after export recovery and before the Snapshot,
+/// using the caller's [`BridgeContext`].
+pub(crate) fn import_before_snapshot_with_context(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &Signer,
+    bridge: &mut BridgeContext,
 ) -> Result<(), CliError> {
-    super::import::import(repo, idx, signer)
+    super::import::import_with_context(repo, idx, signer, bridge)
 }
 
 /// Resumes an interrupted export or pending Git index update before import.
 pub fn resume_export(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<(), CliError> {
+    let mut bridge = BridgeContext::best_effort();
+    resume_export_with_context(repo, idx, signer, &mut bridge)
+}
+
+/// Resumes an interrupted export or pending Git index update before import,
+/// using the caller's [`BridgeContext`].
+pub(crate) fn resume_export_with_context(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+    bridge: &mut BridgeContext,
+) -> Result<(), CliError> {
     if !marker_exists(repo) {
         return Ok(());
     }
     let git = match Git::find(repo.root()) {
         Ok(git) => git,
         Err(unavailable) => {
-            print_git_unavailable(unavailable.0);
+            bridge.handle_git_unavailable(unavailable.0)?;
             return Ok(());
         }
     };
     let cfg = match config::read(&git, repo) {
         Ok(cfg) => cfg,
         Err(CliError::GitOwnershipRefused(message)) => {
-            print_git_ownership_refused(&message);
+            bridge.handle_ownership_refused(message)?;
             return Ok(());
         }
         Err(error) => return Err(error),
@@ -2451,6 +2535,7 @@ pub fn resume_export(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<
         recovery_interference_baseline(repo, idx, &marker, previous.as_ref())?;
     let interference = if !recorded {
         if let Some(operation) = index::in_progress(git.git_dir())? {
+            bridge.note_deferred(operation);
             print_warning(&format!(
                 "left the interrupted Git export unfinished while a Git {operation} is in progress; finish or abort it in Git, then run 'ord git sync'"
             ));
@@ -2685,7 +2770,7 @@ mod tests {
                 .then(|| String::from_utf8(out.stdout).unwrap().trim().to_owned())
         }
 
-        fn export(&mut self) -> Result<(), CliError> {
+        fn export(&mut self) -> Result<ExportOutcome, CliError> {
             let mapping = mapping::load(&self.fixture.repo, &self.fixture.idx).unwrap();
             export(
                 &self.fixture.repo,
