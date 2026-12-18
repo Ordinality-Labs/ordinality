@@ -77,6 +77,7 @@ fn make_writable(path: &Path) {
         permissions.set_mode(if path.is_dir() { 0o755 } else { 0o644 });
     }
     #[cfg(not(unix))]
+    #[allow(clippy::permissions_set_readonly_false)]
     permissions.set_readonly(false);
     let _ = fs::set_permissions(path, permissions);
 }

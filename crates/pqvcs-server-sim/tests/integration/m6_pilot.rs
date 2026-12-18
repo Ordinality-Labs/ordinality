@@ -346,60 +346,82 @@ fn executable_on_path(name: &str) -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
-fn disconnected_verify_in(directory: &Path, object_root: bool) -> (Output, String) {
-    let ord = ord_binary();
+struct NetworkIsolationRunner {
+    program: PathBuf,
+    args: Vec<&'static str>,
+    label: &'static str,
+    command_prefix: &'static str,
+}
+
+struct IsolatedVerification {
+    output: Output,
+    isolation: String,
+    command: String,
+}
+
+fn network_isolation_runner() -> Option<NetworkIsolationRunner> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let unshare = executable_on_path("unshare")?;
+    for (label, namespace_args, command_prefix) in [
+        (
+            "linux-unshare-user-net",
+            vec!["--user", "--map-root-user", "--net"],
+            "unshare --user --map-root-user --net",
+        ),
+        ("linux-unshare-net", vec!["--net"], "unshare --net"),
+    ] {
+        let probe = Command::new(&unshare)
+            .args(&namespace_args)
+            .arg(python_executable())
+            .arg("-c")
+            .arg("pass")
+            .current_dir(workspace_root())
+            .output();
+        if probe.is_ok_and(|output| output.status.success()) {
+            return Some(NetworkIsolationRunner {
+                program: unshare,
+                args: namespace_args,
+                label,
+                command_prefix,
+            });
+        }
+    }
+    None
+}
+
+fn disconnected_verify_in(
+    directory: &Path,
+    object_root: bool,
+    isolation: &NetworkIsolationRunner,
+) -> IsolatedVerification {
     let mut verifier_args = vec!["proof", "verify", "change.ocp"];
     if object_root {
         verifier_args.extend(["--object-root", "objects"]);
     }
     verifier_args.push("--json");
+    let verifier_command = if object_root {
+        "ord proof verify change.ocp --object-root objects --json"
+    } else {
+        "ord proof verify change.ocp --json"
+    };
 
-    if cfg!(target_os = "linux") {
-        if let Some(unshare) = executable_on_path("unshare") {
-            for (label, namespace_args) in [
-                (
-                    "linux-unshare-user-net",
-                    vec!["--user", "--map-root-user", "--net"],
-                ),
-                ("linux-unshare-net", vec!["--net"]),
-            ] {
-                let probe = Command::new(&unshare)
-                    .args(&namespace_args)
-                    .arg(python_executable())
-                    .arg("-c")
-                    .arg("pass")
-                    .current_dir(directory)
-                    .output();
-                if probe.is_ok_and(|output| output.status.success()) {
-                    let mut command = Command::new(unshare);
-                    command
-                        .args(&namespace_args)
-                        .arg(ord)
-                        .args(&verifier_args)
-                        .current_dir(directory)
-                        .env_remove("PQVCS_KEY_DIR")
-                        .env_remove("PQVCS_SIGN_KEY_DIR")
-                        .env_remove("ORD_AGENT_RUN")
-                        .env_remove("ORD_AGENT_KEY");
-                    return (command.output().unwrap(), label.to_owned());
-                }
-            }
-        }
-        panic!("Linux network isolation with unshare is required for the M6 pilot replay");
-    }
-
-    let mut command = Command::new(ord);
+    let mut command = Command::new(&isolation.program);
     command
+        .args(&isolation.args)
+        .arg(ord_binary())
         .args(&verifier_args)
         .current_dir(directory)
         .env_remove("PQVCS_KEY_DIR")
         .env_remove("PQVCS_SIGN_KEY_DIR")
         .env_remove("ORD_AGENT_RUN")
         .env_remove("ORD_AGENT_KEY");
-    (
-        command.output().unwrap(),
-        "process-environment-only-no-network-namespace".to_owned(),
-    )
+    IsolatedVerification {
+        output: command.output().unwrap(),
+        isolation: isolation.label.to_owned(),
+        command: format!("{} {}", isolation.command_prefix, verifier_command),
+    }
 }
 
 fn write_evidence(evidence: &Value) -> PathBuf {
@@ -749,6 +771,13 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
             && object.bytes == witness_receipt_bytes
     }));
 
+    let Some(isolation_runner) = network_isolation_runner() else {
+        eprintln!(
+            "strong network isolation is unavailable; skipping the M6 pilot offline replay and G2 evidence recording"
+        );
+        return;
+    };
+
     let replay = TestDir::new("pilot-disconnected-replay");
     materialize_export(&export_artifact, replay.path());
     let mismatches = inventory_mismatches(&export_artifact, replay.path());
@@ -758,9 +787,9 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
     );
     make_read_only(replay.path());
     let before = snapshot(replay.path());
-    let (self_contained, self_isolation) = disconnected_verify_in(replay.path(), false);
-    let (with_objects, objects_isolation) = disconnected_verify_in(replay.path(), true);
-    for output in [&self_contained, &with_objects] {
+    let self_contained = disconnected_verify_in(replay.path(), false, &isolation_runner);
+    let with_objects = disconnected_verify_in(replay.path(), true, &isolation_runner);
+    for output in [&self_contained.output, &with_objects.output] {
         assert_eq!(
             output.status.code(),
             Some(0),
@@ -769,8 +798,11 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    assert_eq!(self_contained.stdout, with_objects.stdout);
-    assert_eq!(with_objects.stdout, pilot.produced.original_verify_stdout);
+    assert_eq!(self_contained.output.stdout, with_objects.output.stdout);
+    assert_eq!(
+        with_objects.output.stdout,
+        pilot.produced.original_verify_stdout
+    );
     let after = snapshot(replay.path());
     assert_eq!(after, before, "offline verification wrote bytes");
 
@@ -789,7 +821,7 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
         })
         .collect::<Vec<_>>();
     let zero_writes = after == before;
-    let json_matches_original = with_objects.stdout == pilot.produced.original_verify_stdout;
+    let json_matches_original = with_objects.output.stdout == pilot.produced.original_verify_stdout;
     let evidence = json!({
         "schema": "pqvcs/m6-pilot-evidence/v1",
         "status": "pending-founder-g2-decision",
@@ -872,14 +904,14 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
             "zero_writes": zero_writes,
             "json_matches_original": json_matches_original,
             "self_contained": {
-                "exit_code": self_contained.status.code(),
-                "stdout_sha384": hex(&sha384(&self_contained.stdout)),
-                "network_isolation": self_isolation,
+                "exit_code": self_contained.output.status.code(),
+                "stdout_sha384": hex(&sha384(&self_contained.output.stdout)),
+                "network_isolation": self_contained.isolation,
             },
             "object_root": {
-                "exit_code": with_objects.status.code(),
-                "stdout_sha384": hex(&sha384(&with_objects.stdout)),
-                "network_isolation": objects_isolation,
+                "exit_code": with_objects.output.status.code(),
+                "stdout_sha384": hex(&sha384(&with_objects.output.stdout)),
+                "network_isolation": with_objects.isolation,
             },
         },
         "metrics": {
@@ -900,7 +932,7 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
                 "notes": "setup is reproducible but currently requires test-harness composition rather than a single productized hosted pilot command",
             },
             "offline_replay_without_host": {
-                "worked_cleanly": zero_writes && json_matches_original && with_objects.status.code() == Some(0),
+                "worked_cleanly": zero_writes && json_matches_original && with_objects.output.status.code() == Some(0),
                 "assessment": "the frozen export replayed byte-identically after cancellation in disconnected read-only verifier processes; the host was not needed for verification",
                 "witness_binding_limit": "the durable witness receipt is real reducer evidence retained beside the proof, but the ord-generated proof does not cryptographically embed that hosted receipt",
             },
@@ -911,8 +943,8 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
             {"command": "ord proof create --json (inside agent run, in-scope)", "exit_code": 0},
             {"command": "ord proof create --json --warrant <positive-warrant> (inside same agent run, out-of-scope)", "exit_code": pilot.negative_exit_code},
             {"command": "ord proof verify <proof> --json", "exit_code": pilot.verify_exit_code},
-            {"command": "unshare --user --map-root-user --net ord proof verify change.ocp --json", "exit_code": self_contained.status.code()},
-            {"command": "unshare --user --map-root-user --net ord proof verify change.ocp --object-root objects --json", "exit_code": with_objects.status.code()},
+            {"command": self_contained.command, "exit_code": self_contained.output.status.code()},
+            {"command": with_objects.command, "exit_code": with_objects.output.status.code()},
         ],
     });
     let evidence_path = write_evidence(&evidence);

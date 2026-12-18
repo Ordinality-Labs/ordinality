@@ -198,7 +198,7 @@ host was unnecessary for verification in the tested environment.
 
 ## Open M6 deferred notes
 
-From `/home/dwhit/.local/state/ord-agent-runs/m6-deferred-notes.md`:
+From the owner's `ord-agent-runs/m6-deferred-notes.md` state record:
 
 - SCRUM-252 (signed policy): independent re-audit passed cleanly.
 - SCRUM-253 (witness receipts): three Medium re-audit findings were fixed, but
