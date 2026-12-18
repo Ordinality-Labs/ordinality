@@ -10,6 +10,7 @@ use pqvcs_kernel::git::{GitId, HeadState, ObjectFormat};
 
 use super::binary::Git;
 use super::config::{GitConfig, RefStorage};
+use crate::os_bytes;
 use crate::repo::flush_dir;
 use crate::CliError;
 
@@ -67,13 +68,6 @@ enum HeadLink {
 struct HeadNow {
     symbolic: Option<Vec<u8>>,
     commit: Option<GitId>,
-}
-
-fn io_err(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    }
 }
 
 fn byte_lines(data: &[u8]) -> Vec<&[u8]> {
@@ -184,17 +178,6 @@ fn packed_refs(data: &[u8], format: ObjectFormat) -> Result<BTreeMap<Vec<u8>, Gi
 }
 
 #[cfg(unix)]
-fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
-    use std::os::unix::ffi::OsStrExt;
-    Some(s.as_bytes().to_vec())
-}
-
-#[cfg(not(unix))]
-fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
-    s.to_str().map(|s| s.as_bytes().to_vec())
-}
-
-#[cfg(unix)]
 fn os_name(c: &[u8]) -> Option<&OsStr> {
     use std::os::unix::ffi::OsStrExt;
     Some(OsStr::from_bytes(c))
@@ -221,11 +204,13 @@ fn scan_loose_dir(
         {
             return Ok(false);
         }
-        Err(e) => return Err(io_err(dir, e)),
+        Err(e) => return Err(CliError::io(dir, e)),
     };
     for entry in entries {
-        let entry = entry.map_err(|e| io_err(dir, e))?;
-        let file_type = entry.file_type().map_err(|e| io_err(&entry.path(), e))?;
+        let entry = entry.map_err(|e| CliError::io(dir, e))?;
+        let file_type = entry
+            .file_type()
+            .map_err(|e| CliError::io(entry.path(), e))?;
         let path = entry.path();
         let os = entry.file_name();
         let Some(name) = os_bytes(&os) else {
@@ -245,7 +230,7 @@ fn scan_loose_dir(
             if !valid_ref_name(&ref_name) {
                 return Ok(true);
             }
-            let data = fs::read(path.as_path()).map_err(|e| io_err(&path, e))?;
+            let data = fs::read(path.as_path()).map_err(|e| CliError::io(&path, e))?;
             if data.starts_with(b"ref:") {
                 return Ok(true);
             }
@@ -312,7 +297,7 @@ fn read_files_state(git_dir: &Path, format: ObjectFormat) -> Result<FastRead, Cl
             Err(()) => return Ok(FastRead::Fallback),
         },
         Err(e) if e.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
-        Err(e) => return Err(io_err(&packed_path, e)),
+        Err(e) => return Err(CliError::io(&packed_path, e)),
     };
     if scan_loose_refs(git_dir, format, &mut refs)? {
         return Ok(FastRead::Fallback);
@@ -323,7 +308,7 @@ fn read_files_state(git_dir: &Path, format: ObjectFormat) -> Result<FastRead, Cl
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             return Err(CliError::GitData("missing Git HEAD"));
         }
-        Err(e) => return Err(io_err(&head_path, e)),
+        Err(e) => return Err(CliError::io(&head_path, e)),
     };
     let Some(head) = parse_files_head(&head_data, format, &refs) else {
         return Ok(FastRead::Fallback);
@@ -442,12 +427,12 @@ fn read_files_head_link(git_dir: &Path) -> Result<HeadLink, CliError> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             return Err(CliError::GitData("missing Git HEAD"));
         }
-        Err(e) => return Err(io_err(&path, e)),
+        Err(e) => return Err(CliError::io(&path, e)),
     };
     if !meta.is_file() {
         return Err(CliError::GitData("Git HEAD is not a regular file"));
     }
-    let data = fs::read(&path).map_err(|e| io_err(&path, e))?;
+    let data = fs::read(&path).map_err(|e| CliError::io(&path, e))?;
     parse_head_file(&data)
 }
 
@@ -558,7 +543,7 @@ fn files_ref_present(git_dir: &Path, name: &[u8]) -> Result<bool, CliError> {
         {
             Ok(false)
         }
-        Err(e) => Err(io_err(&path, e)),
+        Err(e) => Err(CliError::io(&path, e)),
     }
 }
 
@@ -810,7 +795,7 @@ fn sync_file_if_present(path: &Path) -> Result<(), CliError> {
             .write(true)
             .open(path)
             .and_then(|file| file.sync_all())
-            .map_err(|error| io_err(path, error)),
+            .map_err(|error| CliError::io(path, error)),
         Ok(_) => Ok(()),
         Err(error)
             if matches!(
@@ -820,7 +805,7 @@ fn sync_file_if_present(path: &Path) -> Result<(), CliError> {
         {
             Ok(())
         }
-        Err(error) => Err(io_err(path, error)),
+        Err(error) => Err(CliError::io(path, error)),
     }
 }
 
@@ -877,11 +862,11 @@ where
                 match fs::read_dir(&tables) {
                     Ok(entries) => {
                         for entry in entries {
-                            let entry = entry.map_err(|error| io_err(&tables, error))?;
+                            let entry = entry.map_err(|error| CliError::io(&tables, error))?;
                             let path = entry.path();
                             if entry
                                 .file_type()
-                                .map_err(|error| io_err(&path, error))?
+                                .map_err(|error| CliError::io(&path, error))?
                                 .is_file()
                             {
                                 sync_file_if_present(&path)?;
@@ -893,7 +878,7 @@ where
                             error.kind(),
                             io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
                         ) => {}
-                    Err(error) => return Err(io_err(&tables, error)),
+                    Err(error) => return Err(CliError::io(&tables, error)),
                 }
                 dirs.insert(tables);
             }
@@ -912,7 +897,7 @@ where
                     error.kind(),
                     io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
                 ) => {}
-            Err(error) => return Err(io_err(&dir, error)),
+            Err(error) => return Err(CliError::io(&dir, error)),
         }
     }
     Ok(())

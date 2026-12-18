@@ -56,7 +56,7 @@ pub fn snapshot_index(git_dir: &Path) -> Result<IndexSnapshot, CliError> {
     match fs::read(&path) {
         Ok(bytes) => Ok(IndexSnapshot(Some(bytes))),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(IndexSnapshot(None)),
-        Err(e) => Err(io_err(&path, e)),
+        Err(e) => Err(CliError::io(&path, e)),
     }
 }
 
@@ -133,7 +133,7 @@ impl OwnedIndexLock {
         };
         if let Err(error) = write_file(&temp) {
             let _ = fs::remove_file(&temp);
-            return Err(io_err(&temp, error));
+            return Err(CliError::io(&temp, error));
         }
         match fs::hard_link(&temp, &lock) {
             Ok(()) => {
@@ -151,7 +151,7 @@ impl OwnedIndexLock {
         match write_file(&lock) {
             Ok(()) => Ok(Some(Self { path: Some(lock) })),
             Err(error) if is_lock_acquire_contention(&error) => Ok(None),
-            Err(error) => Err(io_err(&lock, error)),
+            Err(error) => Err(CliError::io(&lock, error)),
         }
     }
 
@@ -162,7 +162,7 @@ impl OwnedIndexLock {
             match fs::remove_file(&path) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(io_err(&path, error)),
+                Err(error) => return Err(CliError::io(&path, error)),
             }
         }
         Ok(())
@@ -187,14 +187,14 @@ fn is_owned_index_lock(path: &Path) -> Result<bool, CliError> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         #[cfg(windows)]
         Err(error) if matches!(error.raw_os_error(), Some(32 | 33)) => return Ok(false),
-        Err(error) => return Err(io_err(path, error)),
+        Err(error) => return Err(CliError::io(path, error)),
     }
     let mut file = match fs::File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         #[cfg(windows)]
         Err(error) if matches!(error.raw_os_error(), Some(32 | 33)) => return Ok(false),
-        Err(error) => return Err(io_err(path, error)),
+        Err(error) => return Err(CliError::io(path, error)),
     };
     let mut bytes = vec![0; INDEX_LOCK_OWNER_MAGIC.len()];
     match file.read_exact(&mut bytes) {
@@ -202,7 +202,7 @@ fn is_owned_index_lock(path: &Path) -> Result<bool, CliError> {
         Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
         #[cfg(windows)]
         Err(error) if matches!(error.raw_os_error(), Some(32 | 33)) => Ok(false),
-        Err(error) => Err(io_err(path, error)),
+        Err(error) => Err(CliError::io(path, error)),
     }
 }
 
@@ -247,13 +247,13 @@ fn recover_interrupted_index_update(git_dir: &Path) -> Result<bool, CliError> {
         match fs::remove_file(&lock) {
             Ok(()) => recovered = true,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(io_err(&lock, error)),
+            Err(error) => return Err(CliError::io(&lock, error)),
         }
     }
 
-    let entries = fs::read_dir(git_dir).map_err(|error| io_err(git_dir, error))?;
+    let entries = fs::read_dir(git_dir).map_err(|error| CliError::io(git_dir, error))?;
     for entry in entries {
-        let entry = entry.map_err(|error| io_err(git_dir, error))?;
+        let entry = entry.map_err(|error| CliError::io(git_dir, error))?;
         let name = entry.file_name();
         let Some(name) = name.to_str() else {
             continue;
@@ -265,7 +265,7 @@ fn recover_interrupted_index_update(git_dir: &Path) -> Result<bool, CliError> {
         let metadata = match fs::symlink_metadata(&path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(io_err(&path, error)),
+            Err(error) => return Err(CliError::io(&path, error)),
         };
         if metadata.is_dir() {
             continue;
@@ -273,7 +273,7 @@ fn recover_interrupted_index_update(git_dir: &Path) -> Result<bool, CliError> {
         match fs::remove_file(&path) {
             Ok(()) => recovered = true,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(io_err(&path, error)),
+            Err(error) => return Err(CliError::io(&path, error)),
         }
     }
     if recovered {
@@ -314,7 +314,7 @@ pub fn in_progress(git_dir: &Path) -> Result<Option<&'static str>, CliError> {
             Ok(meta) if meta.is_dir() == *is_dir => return Ok(Some(operation)),
             Ok(_) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(io_err(&path, e)),
+            Err(e) => return Err(CliError::io(&path, e)),
         }
     }
     Ok(None)
@@ -582,7 +582,7 @@ fn capture_staged_with(
         }
         let temp = TempIndex::new(git.git_dir());
         if let Some(bytes) = &snapshot.0 {
-            fs::write(&temp.path, bytes).map_err(|e| io_err(&temp.path, e))?;
+            fs::write(&temp.path, bytes).map_err(|e| CliError::io(&temp.path, e))?;
         }
         let output = git.run_in(
             git.work_tree(),
@@ -648,7 +648,7 @@ fn reset_with(
     };
     let temp = TempIndex::new(git.git_dir());
     if let Some(bytes) = &expected.0 {
-        fs::write(&temp.path, bytes).map_err(|e| io_err(&temp.path, e))?;
+        fs::write(&temp.path, bytes).map_err(|e| CliError::io(&temp.path, e))?;
     }
     let read_tree_args: Vec<&OsStr> = match target {
         ResetTarget::Commit(_) => vec![
@@ -696,13 +696,13 @@ fn reset_with(
         ],
         b"",
     )?;
-    let replacement = fs::read(&temp.path).map_err(|e| io_err(&temp.path, e))?;
+    let replacement = fs::read(&temp.path).map_err(|e| CliError::io(&temp.path, e))?;
     fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open(&temp.path)
         .and_then(|file| file.sync_all())
-        .map_err(|e| io_err(&temp.path, e))?;
+        .map_err(|e| CliError::io(&temp.path, e))?;
     fault::hit(fault::Point::IndexReplacementStaged)?;
 
     let Some(lock) = OwnedIndexLock::acquire(git.git_dir())? else {
@@ -725,7 +725,7 @@ fn reset_with(
     }
 
     let index = git.git_dir().join("index");
-    fs::rename(&temp.path, &index).map_err(|e| io_err(&index, e))?;
+    fs::rename(&temp.path, &index).map_err(|e| CliError::io(&index, e))?;
     fault::hit(fault::Point::IndexRenamed)?;
     lock.remove()?;
     flush_dir(git.git_dir())?;
@@ -973,7 +973,7 @@ fn write_last_index_state(path: &Path, index: &[u8], tree: &GitId) -> Result<(),
     let parent = path
         .parent()
         .ok_or(CliError::GitData("last-index state path"))?;
-    fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
+    fs::create_dir_all(parent).map_err(|e| CliError::io(parent, e))?;
     let seq = TEMP_INDEX_COUNTER.fetch_add(1, Ordering::Relaxed);
     let temp = parent.join(format!(
         "{LAST_INDEX_STATE_FILE}.tmp-{}-{seq}",
@@ -993,7 +993,7 @@ tree = {}
     let written = fs::write(&temp, text).and_then(|()| fs::rename(&temp, path));
     if let Err(error) = written {
         let _ = fs::remove_file(&temp);
-        return Err(io_err(path, error));
+        return Err(CliError::io(path, error));
     }
     Ok(())
 }
@@ -1008,7 +1008,7 @@ fn read_marked(path: &Path) -> Result<BTreeSet<Vec<u8>>, CliError> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
-        Err(e) => return Err(io_err(path, e)),
+        Err(e) => return Err(CliError::io(path, e)),
     };
     Ok(bytes
         .split(|&b| b == 0)
@@ -1023,7 +1023,7 @@ fn write_marked(path: &Path, marked: &BTreeSet<Vec<u8>>) -> Result<(), CliError>
     let parent = path
         .parent()
         .ok_or(CliError::GitData("skip-worktree state path"))?;
-    fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
+    fs::create_dir_all(parent).map_err(|e| CliError::io(parent, e))?;
     let mut bytes = Vec::new();
     for path in marked {
         bytes.extend_from_slice(path);
@@ -1035,7 +1035,7 @@ fn write_marked(path: &Path, marked: &BTreeSet<Vec<u8>>) -> Result<(), CliError>
         .and_then(|()| fs::rename(&temp, path));
     if let Err(e) = written {
         let _ = fs::remove_file(&temp);
-        return Err(io_err(path, e));
+        return Err(CliError::io(path, e));
     }
     flush_dir(parent)
 }
@@ -1055,13 +1055,6 @@ fn trim_newline(output: &[u8]) -> &[u8] {
         .position(|b| *b == b'\n' || *b == 0)
         .unwrap_or(output.len());
     output.get(..end).unwrap_or(output)
-}
-
-fn io_err(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    }
 }
 
 #[cfg(test)]

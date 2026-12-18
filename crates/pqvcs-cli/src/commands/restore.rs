@@ -25,7 +25,8 @@ use crate::wc::portable::fold_key;
 use crate::wc::state::Entry;
 use crate::wc::tree::{build_tree, flatten, EmptyDirs};
 
-use super::save::{paths_for_repo, print_snapshot_warnings, write_stdout};
+use super::save::{paths_for_repo, print_snapshot_warnings};
+use super::write_stdout;
 
 /// Arguments of `ord restore`.
 #[derive(Debug, Args)]

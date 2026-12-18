@@ -2,7 +2,7 @@
 //! 10.6, 10.9; design.md, "CLI: snapshot").
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, Metadata};
 use std::io;
@@ -23,6 +23,7 @@ use crate::error::CliError;
 use crate::git::{binary::Git, colocate, config, index};
 use crate::keys::Signer;
 use crate::ops::{record, OpIndex};
+use crate::os_bytes;
 use crate::repo::Repo;
 use crate::wc::ignore::{git_excludes, IgnoreRules};
 use crate::wc::portable::{fold_key, is_hfs_repository_alias, portability_warnings, Problem};
@@ -478,19 +479,6 @@ fn keys_under<V>(map: &BTreeMap<Vec<u8>, V>, path: &[u8]) -> Vec<Vec<u8>> {
         keys.push(path.to_vec());
     }
     keys
-}
-
-/// A file name as Tree bytes: the raw bytes on Unix, UTF-8 elsewhere, or
-/// `None` when the name isn't valid Unicode (Requirement 10.6).
-#[cfg(unix)]
-fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
-    use std::os::unix::ffi::OsStrExt;
-    Some(s.as_bytes().to_vec())
-}
-
-#[cfg(not(unix))]
-fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
-    s.to_str().map(|s| s.as_bytes().to_vec())
 }
 
 /// Stores `data` as one Blob, never chunked: symlink targets (Requirement 8.4).

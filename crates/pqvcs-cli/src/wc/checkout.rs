@@ -49,6 +49,7 @@ use pqvcs_kernel::{DecodeError, KernelError};
 use crate::error::CliError;
 use crate::keys::Signer;
 use crate::ops::{record, OpIndex};
+use crate::os_bytes;
 use crate::repo::{flush_dir, Repo};
 use crate::wc::conflict;
 use crate::wc::portable::{is_hfs_repository_alias, windows_name_problem, NameFolding, Problem};
@@ -285,7 +286,7 @@ fn write_marker(repo: &Repo, marker: &Marker) -> Result<(), CliError> {
     if let Err(e) = written {
         // Best effort: the temporary file is ours and useless now.
         let _ = fs::remove_file(&temp);
-        return Err(io_err(&target, e));
+        return Err(CliError::io(&target, e));
     }
     flush_dir(dir)
 }
@@ -314,10 +315,10 @@ fn read_marker(repo: &Repo) -> Result<Option<Marker>, CliError> {
     let bytes = match fs::read(&path) {
         Ok(b) => b,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(io_err(&path, e)),
+        Err(e) => return Err(CliError::io(&path, e)),
     };
     parse_marker(&bytes).map(Some).ok_or_else(|| {
-        io_err(
+        CliError::io(
             &path,
             io::Error::new(io::ErrorKind::InvalidData, "corrupt checkout-pending"),
         )
@@ -390,7 +391,7 @@ fn remove_marker(repo: &Repo) -> Result<(), CliError> {
     match fs::remove_file(&path) {
         Ok(()) => flush_dir(repo.dir()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(io_err(&path, e)),
+        Err(e) => Err(CliError::io(&path, e)),
     }
 }
 
@@ -1019,18 +1020,6 @@ fn abs_path(root: &Path, rel: &[u8]) -> Option<PathBuf> {
     Some(p)
 }
 
-/// A name as Tree bytes, or `None` where the platform's name isn't Unicode.
-#[cfg(unix)]
-fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
-    use std::os::unix::ffi::OsStrExt;
-    Some(s.as_bytes().to_vec())
-}
-
-#[cfg(not(unix))]
-fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
-    s.to_str().map(|s| s.as_bytes().to_vec())
-}
-
 /// Indices of names that lose a case or Unicode-normalization clash in a
 /// single directory: each group of names with one [`NameFolding::key`]
 /// keeps its first name in byte order, and the others are returned.
@@ -1428,7 +1417,7 @@ impl<'a> Ctx<'a> {
                 {
                     return Ok(());
                 }
-                Err(e) => return Err(io_err(&cur, e)),
+                Err(e) => return Err(CliError::io(&cur, e)),
             }
         }
         self.dirty_dirs.insert(cur);
@@ -1463,7 +1452,7 @@ impl<'a> Ctx<'a> {
                 {
                     break;
                 }
-                Err(e) => return Err(io_err(&cur, e)),
+                Err(e) => return Err(CliError::io(&cur, e)),
             }
         }
         Ok(())
@@ -1486,7 +1475,7 @@ impl<'a> Ctx<'a> {
                         e.kind(),
                         io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
                     ) => {}
-                Err(e) => return Err(io_err(dir, e)),
+                Err(e) => return Err(CliError::io(dir, e)),
             }
         }
         Ok(())
@@ -1509,7 +1498,7 @@ impl<'a> Ctx<'a> {
                 match fs::read_dir(&abs) {
                     Ok(rd) => {
                         for e in rd {
-                            let e = e.map_err(|e| io_err(&abs, e))?;
+                            let e = e.map_err(|e| CliError::io(&abs, e))?;
                             if let Some(n) = os_bytes(&e.file_name()) {
                                 let names: &mut Vec<Vec<u8>> =
                                     names.entry(self.folding.key(&n)).or_default();
@@ -1518,7 +1507,7 @@ impl<'a> Ctx<'a> {
                         }
                     }
                     Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(io_err(&abs, e)),
+                    Err(e) => return Err(CliError::io(&abs, e)),
                 }
             }
             self.listings.insert(parent.to_vec(), names);
@@ -1567,7 +1556,7 @@ impl<'a> Ctx<'a> {
         let Some(other_abs) = abs_path(self.root(), &other) else {
             return Ok(None);
         };
-        let same = same_entry(abs, &other_abs).map_err(|e| io_err(abs, e))?;
+        let same = same_entry(abs, &other_abs).map_err(|e| CliError::io(abs, e))?;
         Ok(same.then_some(other))
     }
 
@@ -1647,9 +1636,9 @@ impl<'a> Ctx<'a> {
     fn is_alias(&self, path: &[u8]) -> Result<bool, CliError> {
         let (parent, name) = split_last(path);
         let Some(parent_abs) = abs_path(self.root(), parent).filter(|_| !parent.is_empty()) else {
-            return is_short_alias(self.root(), name).map_err(|e| io_err(self.root(), e));
+            return is_short_alias(self.root(), name).map_err(|e| CliError::io(self.root(), e));
         };
-        is_short_alias(&parent_abs, name).map_err(|e| io_err(&parent_abs, e))
+        is_short_alias(&parent_abs, name).map_err(|e| CliError::io(&parent_abs, e))
     }
 
     /// Looks at the disk at `path`, walking its parents without following
@@ -1668,7 +1657,7 @@ impl<'a> Ctx<'a> {
                 }
                 Ok(_) => return Ok(Disk::Blocked(a.to_vec())),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Disk::Absent),
-                Err(e) => return Err(io_err(&abs, e)),
+                Err(e) => return Err(CliError::io(&abs, e)),
             }
         }
         let Some(abs) = abs_path(root, path) else {
@@ -1677,7 +1666,7 @@ impl<'a> Ctx<'a> {
         let m = match fs::symlink_metadata(&abs) {
             Ok(m) => m,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Disk::Absent),
-            Err(e) => return Err(io_err(&abs, e)),
+            Err(e) => return Err(CliError::io(&abs, e)),
         };
         if self.is_alias(path)? {
             return Ok(Disk::Alias);
@@ -2119,7 +2108,7 @@ impl<'a> Ctx<'a> {
                     self.pending(path, None, state::reason::IN_USE);
                     return Ok(());
                 }
-                Err(e) => return Err(io_err(&abs, e)),
+                Err(e) => return Err(CliError::io(&abs, e)),
             }
         }
     }
@@ -2171,7 +2160,7 @@ impl<'a> Ctx<'a> {
                     }
                     return Ok(false);
                 }
-                Err(e) => return Err(io_err(&abs, e)),
+                Err(e) => return Err(CliError::io(&abs, e)),
             }
         }
     }
@@ -2198,7 +2187,7 @@ impl<'a> Ctx<'a> {
                     }
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(io_err(&abs, e)),
+                Err(e) => return Err(CliError::io(&abs, e)),
             }
             self.persist_dirty_parent(a)?;
             match fs::create_dir(&abs) {
@@ -2211,7 +2200,7 @@ impl<'a> Ctx<'a> {
                         return Ok(Err(reason::PATH_IN_THE_WAY.to_vec()));
                     }
                 }
-                Err(e) => return Err(io_err(&abs, e)),
+                Err(e) => return Err(CliError::io(&abs, e)),
             }
         }
         Ok(Ok(()))
@@ -2365,7 +2354,7 @@ impl<'a> Ctx<'a> {
                         {
                             continue 'dirs;
                         }
-                        Err(e) if strict => return Err(io_err(&cur, e)),
+                        Err(e) if strict => return Err(CliError::io(&cur, e)),
                         Err(_) => continue 'dirs,
                     }
                 }
@@ -2380,13 +2369,13 @@ impl<'a> Ctx<'a> {
                 {
                     continue;
                 }
-                Err(e) if strict => return Err(io_err(&cur, e)),
+                Err(e) if strict => return Err(CliError::io(&cur, e)),
                 Err(_) => continue,
             };
             for entry in rd {
                 let entry = match entry {
                     Ok(entry) => entry,
-                    Err(e) if strict => return Err(io_err(&cur, e)),
+                    Err(e) if strict => return Err(CliError::io(&cur, e)),
                     Err(_) => continue 'dirs,
                 };
                 let name = entry.file_name();
@@ -2454,7 +2443,7 @@ impl<'a> Ctx<'a> {
                         self.pending(path, Some(e), state::reason::IN_USE);
                         return Ok(());
                     }
-                    Err(err) => return Err(io_err(&abs, err)),
+                    Err(err) => return Err(CliError::io(&abs, err)),
                 };
                 fault::hit(Point::TempCreated(path.to_vec()))?;
                 Staged::Temp {
@@ -2475,7 +2464,7 @@ impl<'a> Ctx<'a> {
                         self.pending(path, Some(e), state::reason::IN_USE);
                         return Ok(());
                     }
-                    Err(err) => return Err(io_err(&abs, err)),
+                    Err(err) => return Err(CliError::io(&abs, err)),
                 };
                 fault::hit(Point::TempCreated(path.to_vec()))?;
                 let state = if as_file {
@@ -2499,7 +2488,7 @@ impl<'a> Ctx<'a> {
                             self.pending(path, Some(e), state::reason::IN_USE);
                             return Ok(());
                         }
-                        Err(err) => return Err(io_err(&abs, err)),
+                        Err(err) => return Err(CliError::io(&abs, err)),
                     };
                     fault::hit(Point::TempCreated(path.to_vec()))?;
                     Staged::Temp {
@@ -2628,7 +2617,7 @@ impl<'a> Ctx<'a> {
                 }
                 Err(err) => {
                     staged.cleanup();
-                    return Err(io_err(&abs, err));
+                    return Err(CliError::io(&abs, err));
                 }
             }
         }
@@ -2673,7 +2662,7 @@ fn is_surviving_real_dir(root: &Path, rel: &[u8]) -> Result<bool, CliError> {
             {
                 return Ok(false);
             }
-            Err(e) => return Err(io_err(&cur, e)),
+            Err(e) => return Err(CliError::io(&cur, e)),
         }
     }
     Ok(true)
@@ -2733,7 +2722,7 @@ fn planned_dirty_dirs(
                     ancestor_missing = true;
                     dirs.insert(split_last(anc).0.to_vec());
                 }
-                Err(e) => return Err(io_err(&abs, e)),
+                Err(e) => return Err(CliError::io(&abs, e)),
             }
         }
     }
@@ -3033,13 +3022,6 @@ fn run(
     ctx.next.save(repo)?;
     remove_marker(repo)?;
     Ok(ctx.report)
-}
-
-fn io_err(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    }
 }
 
 #[cfg(test)]

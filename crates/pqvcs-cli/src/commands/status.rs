@@ -77,7 +77,7 @@ pub fn status() -> Result<(), CliError> {
         }
         let state = WcState::load(&repo)?;
         let text = render_status(&repo, &idx, &report, &state)?;
-        write_stdout(&text)?;
+        super::write_stdout(&text)?;
         super::finish(&repo, &mut idx, &signer)
     })();
     if let Err(source) = result {
@@ -673,16 +673,6 @@ fn revision_prefix(id: &ObjectId) -> String {
 fn line(out: &mut String, text: &str) {
     out.push_str(text);
     out.push('\n');
-}
-
-fn write_stdout(text: &str) -> Result<(), CliError> {
-    let mut out = io::stdout().lock();
-    out.write_all(text.as_bytes())
-        .and_then(|()| out.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard output>"),
-            source,
-        })
 }
 
 fn write_warning(text: &str) {

@@ -37,7 +37,7 @@ pub fn read_config(repo: &Repo) -> Result<Option<BridgeConfig>, CliError> {
     match fs::read(&path) {
         Ok(bytes) => parse_config(&bytes).map(Some),
         Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(source) => Err(io_err(&path, source)),
+        Err(source) => Err(CliError::io(&path, source)),
     }
 }
 
@@ -63,7 +63,7 @@ pub fn preflight_init(root: &Path) -> Result<(), CliError> {
             ))
         }
         Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(source) => return Err(io_err(&dot_git, source)),
+        Err(source) => return Err(CliError::io(&dot_git, source)),
     }
     // Reading the configuration runs Git's ownership check before the
     // history probe, which names the Git directory explicitly.
@@ -130,7 +130,7 @@ pub fn colocate(repo: &Repo) -> Result<BridgeConfig, CliError> {
         Err(source) if source.kind() == io::ErrorKind::NotFound => {
             git.init(&[], repo.root())?;
         }
-        Err(source) => return Err(io_err(&dot_git, source)),
+        Err(source) => return Err(CliError::io(&dot_git, source)),
     }
 
     let git_config = config::read(&git, repo)?;
@@ -139,7 +139,7 @@ pub fn colocate(repo: &Repo) -> Result<BridgeConfig, CliError> {
     }
     let bridge_dir = repo.dir().join("git");
     let no_hooks = bridge_dir.join("no-hooks");
-    fs::create_dir_all(&no_hooks).map_err(|source| io_err(&no_hooks, source))?;
+    fs::create_dir_all(&no_hooks).map_err(|source| CliError::io(&no_hooks, source))?;
     git.init(
         &[OsStr::new("--bare"), OsStr::new("--template=")],
         &repo.dir().join(".git"),
@@ -159,12 +159,12 @@ fn config_path(repo: &Repo) -> PathBuf {
 /// Appends `/.sor/` to `.git/info/exclude` unless a line already equals it.
 fn add_exclude(dot_git: &Path) -> Result<(), CliError> {
     let info = dot_git.join("info");
-    fs::create_dir_all(&info).map_err(|source| io_err(&info, source))?;
+    fs::create_dir_all(&info).map_err(|source| CliError::io(&info, source))?;
     let path = info.join("exclude");
     let existing = match fs::read(&path) {
         Ok(bytes) => bytes,
         Err(source) if source.kind() == io::ErrorKind::NotFound => Vec::new(),
-        Err(source) => return Err(io_err(&path, source)),
+        Err(source) => return Err(CliError::io(&path, source)),
     };
     let present = existing
         .split(|&byte| byte == b'\n')
@@ -182,22 +182,22 @@ fn add_exclude(dot_git: &Path) -> Result<(), CliError> {
         .create(true)
         .append(true)
         .open(&path)
-        .map_err(|source| io_err(&path, source))?;
+        .map_err(|source| CliError::io(&path, source))?;
     file.write_all(&addition)
         .and_then(|()| file.sync_all())
-        .map_err(|source| io_err(&path, source))
+        .map_err(|source| CliError::io(&path, source))
 }
 
 /// Writes `.sor/git/config` through a flushed temporary file and a rename.
 fn write_config(bridge_dir: &Path, bridge: &BridgeConfig) -> Result<(), CliError> {
     let temporary = bridge_dir.join("config.tmp");
     let path = bridge_dir.join("config");
-    let mut file = File::create(&temporary).map_err(|source| io_err(&temporary, source))?;
+    let mut file = File::create(&temporary).map_err(|source| CliError::io(&temporary, source))?;
     file.write_all(render_config(bridge).as_bytes())
         .and_then(|()| file.sync_all())
-        .map_err(|source| io_err(&temporary, source))?;
+        .map_err(|source| CliError::io(&temporary, source))?;
     drop(file);
-    fs::rename(&temporary, &path).map_err(|source| io_err(&path, source))?;
+    fs::rename(&temporary, &path).map_err(|source| CliError::io(&path, source))?;
     flush_dir(bridge_dir)
 }
 
@@ -240,13 +240,6 @@ fn format_name(format: ObjectFormat) -> &'static str {
     match format {
         ObjectFormat::Sha1 => "sha1",
         ObjectFormat::Sha256 => "sha256",
-    }
-}
-
-fn io_err(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
     }
 }
 

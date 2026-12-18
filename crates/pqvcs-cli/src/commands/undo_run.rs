@@ -117,10 +117,10 @@ pub fn undo_run(args: &UndoArgs) -> Result<(), CliError> {
         prepare(&repo, &idx, args).map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     if prepared.plans.is_empty() {
         let text = format!("nothing to undo for run {}\n", prepared.run_hex);
-        return write_stdout(&text).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
+        return super::write_stdout(&text).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
     }
     let preview = render_preview(&prepared.plans);
-    if let Err(e) = write_stdout(&preview) {
+    if let Err(e) = super::write_stdout(&preview) {
         return Err(after_snapshot(snapshot_op.as_ref(), e));
     }
     if let Some(plan) = prepared
@@ -167,7 +167,7 @@ pub fn undo_run(args: &UndoArgs) -> Result<(), CliError> {
     })?;
 
     let text = render_done(&prepared, &checkout_report);
-    write_stdout(&text)
+    super::write_stdout(&text)
         .and_then(|()| super::finish(&repo, &mut idx, &signer))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
@@ -758,16 +758,6 @@ fn render_done(prepared: &Prepared, report: &checkout::CheckoutReport) -> String
         out.push('\n');
     }
     out
-}
-
-fn write_stdout(text: &str) -> Result<(), CliError> {
-    let mut out = io::stdout().lock();
-    out.write_all(text.as_bytes())
-        .and_then(|()| out.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard output>"),
-            source,
-        })
 }
 
 fn corrupt(position: usize) -> CliError {

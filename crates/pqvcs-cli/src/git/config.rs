@@ -78,7 +78,7 @@ pub struct GitConfig {
 /// Reads the effective Git configuration for the repository.
 pub fn read(git: &Git, repo: &Repo) -> Result<GitConfig, CliError> {
     let cache_path = repo.dir().join("git").join("config-cache");
-    let binary = stat_key(git.exe()).map_err(|e| io_err(git.exe(), e))?;
+    let binary = stat_key(git.exe()).map_err(|e| CliError::io(git.exe(), e))?;
     if let Some(cache) = read_cache(&cache_path) {
         if cache.version == git.version() && cache_key_matches(&cache, &binary) {
             return Ok(cache.config);
@@ -334,7 +334,7 @@ fn config_files(entries: &[ConfigEntry], root: &Path) -> Result<Vec<FileKey>, Cl
         }
         // shortcut: a change in a file reached through include.path whose including file didn't change is seen only when another file changes; upgrade by recording included files too.
         seen.push(path.clone());
-        let key = stat_key(&path).map_err(|e| io_err(&path, e))?;
+        let key = stat_key(&path).map_err(|e| CliError::io(&path, e))?;
         files.push(key);
     }
     Ok(files)
@@ -563,12 +563,12 @@ fn read_cache(path: &Path) -> Option<Cache> {
 /// Writes the cache deterministically as `key = value` lines.
 fn write_cache(path: &Path, cache: &Cache) -> Result<(), CliError> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
+        fs::create_dir_all(parent).map_err(|e| CliError::io(parent, e))?;
     }
-    let mut file = File::create(path).map_err(|e| io_err(path, e))?;
+    let mut file = File::create(path).map_err(|e| CliError::io(path, e))?;
     file.write_all(render_cache(cache).as_bytes())
         .and_then(|()| file.sync_all())
-        .map_err(|e| io_err(path, e))
+        .map_err(|e| CliError::io(path, e))
 }
 
 /// Renders the cache. Arbitrary bytes use `display::escape`, so the text is
@@ -967,14 +967,6 @@ fn hex_pair(high: u8, low: u8) -> Option<u8> {
     let pair = [high, low];
     let text = std::str::from_utf8(&pair).ok()?;
     u8::from_str_radix(text, 16).ok()
-}
-
-/// A path-based I/O error in this module.
-fn io_err(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    }
 }
 
 #[cfg(test)]

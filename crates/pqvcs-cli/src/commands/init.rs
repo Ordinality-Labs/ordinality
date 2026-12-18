@@ -81,7 +81,7 @@ pub fn init(args: &InitArgs) -> Result<(), CliError> {
     if let Err(source) = fs::rename(&staged_repo, &target) {
         let error = match exists(&target) {
             Ok(true) => CliError::RepositoryExists(target.clone()),
-            _ => io_error(&target, source),
+            _ => CliError::io(&target, source),
         };
         let _ = fs::remove_dir_all(&staging);
         return Err(error);
@@ -89,7 +89,7 @@ pub fn init(args: &InitArgs) -> Result<(), CliError> {
 
     let result = (|| {
         flush_dir(&cwd)?;
-        fs::remove_dir(&staging).map_err(|source| io_error(&staging, source))?;
+        fs::remove_dir(&staging).map_err(|source| CliError::io(&staging, source))?;
         finish_snapshot(&cwd, &key_store, !args.no_git)
     })();
     if let Err(source) = result {
@@ -155,7 +155,7 @@ fn finish_snapshot(cwd: &Path, key_store: &KeyStore, colocate: bool) -> Result<(
     for warning in &report.warnings {
         write_warning(&warning.to_string());
     }
-    write_stdout("initialized ord repository\n")?;
+    super::write_stdout("initialized ord repository\n")?;
     super::finish(&repo, &mut idx, &signer)
 }
 
@@ -179,7 +179,7 @@ fn make_staging_dir(root: &Path) -> Result<PathBuf, CliError> {
         match fs::create_dir(&path) {
             Ok(()) => return Ok(path),
             Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(source) => return Err(io_error(&path, source)),
+            Err(source) => return Err(CliError::io(&path, source)),
         }
     }
     Err(KernelError::InvalidParams("no free temporary directory name").into())
@@ -189,14 +189,7 @@ fn exists(path: &Path) -> Result<bool, CliError> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(source) => Err(io_error(path, source)),
-    }
-}
-
-fn io_error(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
+        Err(source) => Err(CliError::io(path, source)),
     }
 }
 
@@ -204,16 +197,6 @@ fn id_prefix(id: &ObjectId) -> String {
     let hex = hex::encode(id.digest());
     let prefix: String = hex.chars().take(12).collect();
     format!("{}:{prefix}", id.alg().name())
-}
-
-fn write_stdout(text: &str) -> Result<(), CliError> {
-    let mut out = io::stdout().lock();
-    out.write_all(text.as_bytes())
-        .and_then(|()| out.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard output>"),
-            source,
-        })
 }
 
 fn write_warning(text: &str) {

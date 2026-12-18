@@ -43,3 +43,14 @@ pub mod wc;
 mod windows_owner;
 
 pub use error::CliError;
+
+#[cfg(unix)]
+pub(crate) fn os_bytes(s: &std::ffi::OsStr) -> Option<Vec<u8>> {
+    use std::os::unix::ffi::OsStrExt;
+    Some(s.as_bytes().to_vec())
+}
+
+#[cfg(not(unix))]
+pub(crate) fn os_bytes(s: &std::ffi::OsStr) -> Option<Vec<u8>> {
+    s.to_str().map(|s| s.as_bytes().to_vec())
+}

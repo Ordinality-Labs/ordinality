@@ -97,13 +97,13 @@ fn mapping(args: &MappingArgs) -> Result<(), CliError> {
 fn colocate() -> Result<(), CliError> {
     let (repo, mut idx, signer, key_store) = open_write()?;
     if crate::git::colocate::read_config(&repo)?.is_some() {
-        return super::save::write_stdout("already colocated with Git; nothing to do\n");
+        return super::write_stdout("already colocated with Git; nothing to do\n");
     }
     crate::git::colocate::colocate(&repo)?;
     let report = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
     super::save::print_snapshot_warnings(&report);
     super::finish(&repo, &mut idx, &signer)?;
-    super::save::write_stdout(
+    super::write_stdout(
         "colocated with Git; use Git normally, or run 'ord git sync' for an explicit sync\n",
     )
 }
@@ -114,11 +114,9 @@ fn sync() -> Result<(), CliError> {
     super::save::print_snapshot_warnings(&report);
     super::finish_sync(&repo, &mut idx, &signer)?;
     if crate::git::colocate::is_colocated(&repo) {
-        super::save::write_stdout(
-            "ran the Git bridge sync; continue with the next ord or Git command\n",
-        )
+        super::write_stdout("ran the Git bridge sync; continue with the next ord or Git command\n")
     } else {
-        super::save::write_stdout(
+        super::write_stdout(
             "snapshotted the working copy; no colocated Git repository is configured, so the bridge did not run; run 'ord git colocate' to set it up\n",
         )
     }

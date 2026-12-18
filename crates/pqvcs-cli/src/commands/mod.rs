@@ -19,6 +19,7 @@ pub mod version;
 pub mod who;
 
 use std::collections::HashSet;
+use std::io::{self, Write};
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -152,4 +153,12 @@ pub fn finish_sync(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<()
     }
     let mapping = mapping::load(repo, idx)?;
     crate::git::sync::export(repo, idx, signer, &mapping)
+}
+
+/// Writes command output to standard output as one operation.
+pub(crate) fn write_stdout(text: &str) -> Result<(), CliError> {
+    let mut out = io::stdout().lock();
+    out.write_all(text.as_bytes())
+        .and_then(|()| out.flush())
+        .map_err(|source| CliError::io("<standard output>", source))
 }

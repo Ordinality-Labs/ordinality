@@ -3,7 +3,7 @@
 
 use std::env;
 use std::ffi::OsStr;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use clap::Args;
@@ -24,6 +24,7 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::keys::current_signer;
 use crate::ops::{record, OpIndex};
+use crate::os_bytes;
 use crate::proof::{self, AuthorityScope, CaptureInput};
 use crate::repo::{LockMode, Repo};
 use crate::wc::portable::{fold_key, is_hfs_repository_alias};
@@ -156,7 +157,7 @@ pub fn save(args: &SaveArgs) -> Result<(), CliError> {
         text.push_str(&path.display().to_string());
     }
     text.push('\n');
-    write_stdout(&text)
+    super::write_stdout(&text)
         .and_then(|()| super::finish(&repo, &mut idx, &signer))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
@@ -367,17 +368,6 @@ pub(crate) fn print_snapshot_warnings(report: &SnapshotReport) {
     }
 }
 
-/// Writes command output to standard output as one operation.
-pub(crate) fn write_stdout(text: &str) -> Result<(), CliError> {
-    let mut out = io::stdout().lock();
-    out.write_all(text.as_bytes())
-        .and_then(|()| out.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard output>"),
-            source,
-        })
-}
-
 /// Converts user paths to repository-relative, `/`-separated byte paths.
 /// Relative paths start at the command's working directory; `.` components
 /// are removed and `..` components are resolved lexically without leaving
@@ -497,17 +487,6 @@ fn add_components(path: &Path, parts: &mut Vec<Vec<u8>>) -> Result<(), CliError>
         }
     }
     Ok(())
-}
-
-#[cfg(unix)]
-fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
-    use std::os::unix::ffi::OsStrExt;
-    Some(s.as_bytes().to_vec())
-}
-
-#[cfg(not(unix))]
-fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
-    s.to_str().map(|s| s.as_bytes().to_vec())
 }
 
 #[cfg(test)]

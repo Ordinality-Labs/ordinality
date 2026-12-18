@@ -28,7 +28,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use clap::Args;
 
@@ -109,7 +109,7 @@ pub struct VerifyArgs {
 /// Checks the repository around the current directory under the read lock,
 /// without a Snapshot, and prints the summary (Requirement 16).
 pub fn verify(args: &VerifyArgs) -> Result<(), CliError> {
-    let cwd = std::env::current_dir().map_err(|e| io_err(Path::new("."), e))?;
+    let cwd = std::env::current_dir().map_err(|e| CliError::io(Path::new("."), e))?;
     let repo = Repo::open(&cwd, LockMode::Read)?;
     let summary = verify_repo(&repo)?;
     if let Some(warning) = tail_warning(&summary.report) {
@@ -289,7 +289,7 @@ impl<'a> Verify<'a> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 return Err(verify_err(0, "the operation log is missing"))
             }
-            Err(e) => return Err(io_err(&path, e)),
+            Err(e) => return Err(CliError::io(&path, e)),
         }
         let scan = OpLogFile::scan_read_only_prefix(&path)?;
         let alg = self.repo.config().hash;
@@ -338,11 +338,11 @@ impl<'a> Verify<'a> {
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(SignerKeys::default()),
-            Err(e) => return Err(io_err(&dir, e)),
+            Err(e) => return Err(CliError::io(&dir, e)),
         };
         let mut signers = SignerKeys::default();
         for entry in entries {
-            let entry = entry.map_err(|e| io_err(&dir, e))?;
+            let entry = entry.map_err(|e| CliError::io(&dir, e))?;
             let name = entry.file_name();
             let shown = escape(name.as_encoded_bytes());
             let id = name
@@ -577,7 +577,7 @@ impl<'a> Verify<'a> {
                 );
                 return Ok(None);
             }
-            Err(e) => return Err(io_err(&path, e)),
+            Err(e) => return Err(CliError::io(&path, e)),
         };
         let signed = match StoredRecord::decode(&bytes)
             .and_then(|s| s.to_signed::<DelegationRecord>())
@@ -962,7 +962,7 @@ fn decode_stored<T: Canonical>(
         Err(KernelError::Integrity(_)) => {
             return Ok(Err(format!("object {shown} doesn't hash to its ID")))
         }
-        Err(KernelError::Io(e)) => return Err(io_err(&store.object_path(id), e)),
+        Err(KernelError::Io(e)) => return Err(CliError::io(store.object_path(id), e)),
         Err(e) => return Err(e.into()),
     };
     Ok(T::decode(&bytes).map_err(|e| format!("object {shown} doesn't decode: {e}")))
@@ -1124,7 +1124,7 @@ impl<'a> Walk<'a> {
                     return Ok(Err(format!("object {shown} doesn't hash to its ID")))
                 }
                 Err(KernelError::Io(e)) => {
-                    return Err(io_err(&store.object_path(&id), e));
+                    return Err(CliError::io(store.object_path(&id), e));
                 }
                 Err(e) => return Err(e.into()),
             };
@@ -1265,13 +1265,6 @@ fn verify_err(position: usize, reason: impl Into<String>) -> CliError {
     CliError::Verify {
         position: to_u64(position),
         reason: reason.into(),
-    }
-}
-
-fn io_err(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: PathBuf::from(path),
-        source,
     }
 }
 

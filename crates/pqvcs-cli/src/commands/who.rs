@@ -28,9 +28,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
-use super::log::{
-    device_algorithm, device_key, io_err, open_index, print, warn_unreadable_key, Listing,
-};
+use super::log::{device_algorithm, device_key, open_index, print, warn_unreadable_key, Listing};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::keys::AGENT_RUN_VAR;
@@ -45,7 +43,7 @@ pub struct WhoArgs {
 
 /// Shows the device key, or who changed a path (Requirements 15.4, 15.5).
 pub fn who(args: &WhoArgs) -> Result<(), CliError> {
-    let cwd = std::env::current_dir().map_err(|e| io_err(PathBuf::from("."), e))?;
+    let cwd = std::env::current_dir().map_err(|e| CliError::io(".", e))?;
     let repo = Repo::open(&cwd, LockMode::Read)?;
     let text = match &args.path {
         None => key_report(&repo)?,
@@ -196,15 +194,15 @@ fn has_tree_tag(bytes: &[u8]) -> bool {
 /// holds a name that isn't valid UTF-8 on Windows, is an error.
 fn repo_names(root: &Path, cwd: &Path, path: &Path) -> Result<Vec<Vec<u8>>, CliError> {
     let outside = || {
-        io_err(
-            path.to_path_buf(),
+        CliError::io(
+            path,
             io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "path is outside the repository",
             ),
         )
     };
-    let joined = std::path::absolute(cwd.join(path)).map_err(|e| io_err(path.to_path_buf(), e))?;
+    let joined = std::path::absolute(cwd.join(path)).map_err(|e| CliError::io(path, e))?;
     let target = normalize(&joined).ok_or_else(outside)?;
     let root = normalize(root).ok_or_else(outside)?;
     let relative = target.strip_prefix(&root).map_err(|_| outside())?;
@@ -212,8 +210,8 @@ fn repo_names(root: &Path, cwd: &Path, path: &Path) -> Result<Vec<Vec<u8>>, CliE
         .components()
         .map(|c| match c {
             Component::Normal(name) => name_bytes(name).ok_or_else(|| {
-                io_err(
-                    path.to_path_buf(),
+                CliError::io(
+                    path,
                     io::Error::new(io::ErrorKind::InvalidInput, "name is not valid UTF-8"),
                 )
             }),

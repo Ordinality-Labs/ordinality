@@ -118,7 +118,7 @@ pub fn hosted(command: &HostedCommand) -> Result<(), CliError> {
             LockMode::Write
         }
     };
-    let cwd = std::env::current_dir().map_err(|source| io_error(Path::new("."), source))?;
+    let cwd = std::env::current_dir().map_err(|source| CliError::io(Path::new("."), source))?;
     let repo = Repo::open(&cwd, mode)?;
     match command {
         HostedCommand::Preview(args) => preview(&repo, args),
@@ -155,7 +155,7 @@ fn enroll(repo: &Repo, args: &EnrollArgs) -> Result<(), CliError> {
         .map_err(|error| hosted_error(&format!("cannot encode enrollment pin: {error}")))?;
     let path = pin_path(repo);
     if path.exists() {
-        let existing = fs::read(&path).map_err(|source| io_error(&path, source))?;
+        let existing = fs::read(&path).map_err(|source| CliError::io(&path, source))?;
         if existing == bytes {
             println!("hosted enrollment already pinned");
             return Ok(());
@@ -238,13 +238,13 @@ fn read_pin(repo: &Repo) -> Result<LocalEnrollmentPin, CliError> {
         if source.kind() == std::io::ErrorKind::NotFound {
             hosted_error("no hosted enrollment is pinned for this repository")
         } else {
-            io_error(&path, source)
+            CliError::io(&path, source)
         }
     })?;
     let mut bytes = Vec::new();
     file.take(MAX_PIN_BYTES)
         .read_to_end(&mut bytes)
-        .map_err(|source| io_error(&path, source))?;
+        .map_err(|source| CliError::io(&path, source))?;
     LocalEnrollmentPin::decode(&bytes)
         .map_err(|error| hosted_error(&format!("invalid enrollment pin: {error}")))
 }
@@ -260,7 +260,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
         .and_then(|()| fs::rename(&temp, path));
     if let Err(source) = written {
         let _ = fs::remove_file(&temp);
-        return Err(io_error(path, source));
+        return Err(CliError::io(path, source));
     }
     flush_dir(path.parent().unwrap_or(path))
 }
@@ -487,11 +487,4 @@ fn parse_hex<const N: usize>(text: &str) -> Result<[u8; N], String> {
 
 fn hosted_error(message: &str) -> CliError {
     CliError::HostedEnrollment(message.to_owned())
-}
-
-fn io_error(path: &Path, source: std::io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    }
 }

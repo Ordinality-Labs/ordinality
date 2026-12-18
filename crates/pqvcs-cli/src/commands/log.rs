@@ -24,7 +24,6 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::path::PathBuf;
 
 use clap::Args;
 use pqvcs_kernel::crypto::{default_composite_algorithm, KeyId, Profile, SigAlgorithm};
@@ -67,7 +66,7 @@ pub struct LogArgs {
 
 /// Lists Revisions or Operations (Requirements 15.1 to 15.3).
 pub fn log(args: &LogArgs) -> Result<(), CliError> {
-    let cwd = std::env::current_dir().map_err(|e| io_err(PathBuf::from("."), e))?;
+    let cwd = std::env::current_dir().map_err(|e| CliError::io(".", e))?;
     let repo = Repo::open(&cwd, LockMode::Read)?;
     let idx = open_index(&repo)?;
     let mut listing = Listing::open(&repo, &idx, warn_unreadable_key)?;
@@ -168,15 +167,9 @@ pub(crate) fn warn_unreadable_key(repo: &Repo) -> Option<KeyId> {
 pub(crate) fn print(text: &str) -> Result<(), CliError> {
     let mut out = io::stdout().lock();
     match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
-        Err(e) if e.kind() != io::ErrorKind::BrokenPipe => {
-            Err(io_err(PathBuf::from("standard output"), e))
-        }
+        Err(e) if e.kind() != io::ErrorKind::BrokenPipe => Err(CliError::io("standard output", e)),
         _ => Ok(()),
     }
-}
-
-pub(crate) fn io_err(path: PathBuf, source: io::Error) -> CliError {
-    CliError::Io { path, source }
 }
 
 struct OperationDetails {

@@ -75,7 +75,7 @@ fn run_agent(args: &AgentArgs) -> Result<i32, CliError> {
             "ord agent cannot start inside an agent run",
         ));
     }
-    let cwd = std::env::current_dir().map_err(|e| io_err(Path::new("."), e))?;
+    let cwd = std::env::current_dir().map_err(|e| CliError::io(Path::new("."), e))?;
     let repo = Repo::open(&cwd, LockMode::Write)?;
     let (mut idx, _) = OpIndex::open(&repo)?;
     let key_store = KeyStore::device_default()?;
@@ -173,7 +173,9 @@ fn run_agent(args: &AgentArgs) -> Result<i32, CliError> {
     };
     drop(idx);
     drop(repo);
-    let status = child.wait().map_err(|e| io_err(Path::new(program), e))?;
+    let status = child
+        .wait()
+        .map_err(|e| CliError::io(Path::new(program), e))?;
 
     // Step 6: reopen the repository, take the end Snapshot and record the
     // end Operation, both as the Agent_Key. When the Delegation expired while
@@ -243,7 +245,7 @@ fn recovery_needed(repo: &Repo) -> Result<bool, CliError> {
     match fs::symlink_metadata(&marker) {
         Ok(_) => return Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(source) => return Err(io_err(&marker, source)),
+        Err(source) => return Err(CliError::io(&marker, source)),
     }
     let state = WcState::load(repo)?;
     Ok(state
@@ -300,20 +302,20 @@ fn create_locked_active(repo: &Repo, run: &[u8; 16]) -> Result<File, CliError> {
         .write(true)
         .create_new(true)
         .open(&path)
-        .map_err(|e| io_err(&path, e));
+        .map_err(|e| CliError::io(&path, e));
     let file = file?;
     let ready = file.sync_all().and_then(|()| flush_dir_for_file(&path));
     if let Err(source) = ready {
         drop(file);
         let _ = fs::remove_file(&path);
-        return Err(io_err(&path, source));
+        return Err(CliError::io(&path, source));
     }
     match file.try_lock() {
         Ok(()) => Ok(file),
         Err(TryLockError::WouldBlock) => {
             drop(file);
             let _ = fs::remove_file(&path);
-            Err(io_err(
+            Err(CliError::io(
                 &path,
                 io::Error::new(io::ErrorKind::WouldBlock, "the run active lock is held"),
             ))
@@ -321,7 +323,7 @@ fn create_locked_active(repo: &Repo, run: &[u8; 16]) -> Result<File, CliError> {
         Err(TryLockError::Error(source)) => {
             drop(file);
             let _ = fs::remove_file(&path);
-            Err(io_err(&path, source))
+            Err(CliError::io(&path, source))
         }
     }
 }
@@ -358,7 +360,9 @@ fn spawn_child(
         .args(operands)
         .env(AGENT_RUN_VAR, hex::encode(run))
         .env(AGENT_KEY_VAR, secret_text.as_str());
-    command.spawn().map_err(|e| io_err(Path::new(program), e))
+    command
+        .spawn()
+        .map_err(|e| CliError::io(Path::new(program), e))
 }
 
 /// The current View object named by the index.
@@ -421,7 +425,7 @@ pub fn close_dead_runs(
         let file = match OpenOptions::new().read(true).write(true).open(&path) {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(source) => return Err(io_err(&path, source)),
+            Err(source) => return Err(CliError::io(&path, source)),
         };
         match file.try_lock() {
             Ok(()) => open.push(OpenRun {
@@ -429,7 +433,7 @@ pub fn close_dead_runs(
                 _active: file,
             }),
             Err(TryLockError::WouldBlock) => {}
-            Err(TryLockError::Error(source)) => return Err(io_err(&path, source)),
+            Err(TryLockError::Error(source)) => return Err(CliError::io(&path, source)),
         }
     }
     if open.is_empty() {
@@ -477,13 +481,6 @@ pub fn close_dead_runs(
         scan.state.save(repo)?;
     }
     Ok(())
-}
-
-fn io_err(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    }
 }
 
 #[cfg(test)]

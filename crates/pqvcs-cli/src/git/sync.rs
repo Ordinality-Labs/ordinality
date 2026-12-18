@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -442,13 +442,6 @@ fn marker_path(repo: &Repo) -> PathBuf {
     repo.dir().join("git").join(MARKER)
 }
 
-fn io_err(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    }
-}
-
 fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> Result<T, CliError> {
     Ok(T::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
 }
@@ -470,7 +463,7 @@ fn write_marker(repo: &Repo, marker: &Marker) -> Result<(), CliError> {
     let parent = path
         .parent()
         .ok_or(CliError::GitData("export marker path"))?;
-    fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
+    fs::create_dir_all(parent).map_err(|e| CliError::io(parent, e))?;
     let mut text = format!("sync = {}\n", marker.sync.render());
     text.push_str(&match &marker.from {
         Some(from) => format!("from = {}\n", from.render()),
@@ -533,11 +526,11 @@ fn write_marker(repo: &Repo, marker: &Marker) -> Result<(), CliError> {
     });
     if let Err(source) = written {
         let _ = fs::remove_file(&temp);
-        return Err(io_err(&temp, source));
+        return Err(CliError::io(&temp, source));
     }
     if let Err(source) = fs::rename(&temp, &path) {
         let _ = fs::remove_file(&temp);
-        return Err(io_err(&path, source));
+        return Err(CliError::io(&path, source));
     }
     flush_dir(parent)
 }
@@ -547,7 +540,7 @@ fn remove_marker(repo: &Repo) -> Result<(), CliError> {
     match fs::remove_file(&path) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(io_err(&path, e)),
+        Err(e) => return Err(CliError::io(&path, e)),
     }
     if let Some(parent) = path.parent() {
         flush_dir(parent)?;
@@ -587,7 +580,7 @@ fn parse_head(format: pqvcs_kernel::git::ObjectFormat, value: &str) -> Result<He
 
 fn parse_marker(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Result<Marker, CliError> {
     let path = marker_path(repo);
-    let bytes = fs::read(&path).map_err(|e| io_err(&path, e))?;
+    let bytes = fs::read(&path).map_err(|e| CliError::io(&path, e))?;
     let text =
         std::str::from_utf8(&bytes).map_err(|_| CliError::GitData("export marker is not UTF-8"))?;
     let mut sync = None;
@@ -2532,6 +2525,7 @@ pub fn resume_export(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::path::Path;
     use std::sync::{Arc, Mutex};
 
     use pqvcs_kernel::git::ObjectFormat;

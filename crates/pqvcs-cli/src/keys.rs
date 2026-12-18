@@ -288,7 +288,7 @@ fn read_delegation(
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             return Err(CliError::UnknownRun(hex::encode(run)))
         }
-        Err(source) => return Err(io_err(&path, source)),
+        Err(source) => return Err(CliError::io(&path, source)),
     };
     let stored = StoredRecord::decode(&bytes).map_err(KernelError::from)?;
     Ok(stored.to_signed().map_err(KernelError::from)?)
@@ -301,7 +301,7 @@ fn read_signer(repo: &Repo, id: &KeyId) -> Result<Option<PublicKey>, CliError> {
     let bytes = match read_bounded(&path, MAX_SIGNER_FILE_LEN) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(source) => return Err(io_err(&path, source)),
+        Err(source) => return Err(CliError::io(&path, source)),
     };
     match PublicKeyFile::decode(&bytes) {
         Ok(file) if file.key.key_id() == *id => Ok(Some(file.key)),
@@ -324,7 +324,7 @@ pub fn ensure_signer_file(repo: &Repo, key: &PublicKey) -> Result<(), CliError> 
                 drop(file);
                 // Ours, and no Operation names it yet.
                 let _ = fs::remove_file(&path);
-                return Err(io_err(&path, source));
+                return Err(CliError::io(&path, source));
             }
             match path.parent() {
                 Some(dir) => flush_dir(dir),
@@ -338,10 +338,10 @@ pub fn ensure_signer_file(repo: &Repo, key: &PublicKey) -> Result<(), CliError> 
             match read_bounded(&path, MAX_SIGNER_FILE_LEN) {
                 Ok(existing) if existing == bytes => Ok(()),
                 Ok(_) => Err(corrupt_signer(&path)),
-                Err(source) => Err(io_err(&path, source)),
+                Err(source) => Err(CliError::io(&path, source)),
             }
         }
-        Err(source) => Err(io_err(&path, source)),
+        Err(source) => Err(CliError::io(&path, source)),
     }
 }
 
@@ -367,13 +367,13 @@ pub fn publish_delegation(
     let bytes = StoredRecord::from_signed(delegation).encode()?;
     let runs = repo.dir().join("runs");
     let dir = runs.join(hex::encode(run));
-    fs::create_dir(&dir).map_err(|e| io_err(&dir, e))?;
+    fs::create_dir(&dir).map_err(|e| CliError::io(&dir, e))?;
     flush_dir(&runs)?;
     let path = delegation_path(repo, run);
-    let mut file = File::create_new(&path).map_err(|e| io_err(&path, e))?;
+    let mut file = File::create_new(&path).map_err(|e| CliError::io(&path, e))?;
     file.write_all(&bytes)
         .and_then(|()| file.sync_all())
-        .map_err(|e| io_err(&path, e))?;
+        .map_err(|e| CliError::io(&path, e))?;
     flush_dir(&dir)
 }
 
@@ -390,7 +390,7 @@ fn read_bounded(path: &Path, max: u64) -> io::Result<Vec<u8>> {
 }
 
 fn corrupt_signer(path: &Path) -> CliError {
-    io_err(
+    CliError::io(
         path,
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -559,7 +559,7 @@ fn resolve_path(path: &Path, base: &Path) -> Result<PathBuf, CliError> {
                 };
                 tail.push(comp);
             }
-            Err(source) => return Err(io_err(cur, source)),
+            Err(source) => return Err(CliError::io(cur, source)),
         }
     };
     for comp in tail.into_iter().rev() {
@@ -608,13 +608,6 @@ fn path_starts_with(candidate: &Path, root: &Path) -> bool {
     #[cfg(not(windows))]
     {
         candidate.starts_with(root)
-    }
-}
-
-fn io_err(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
     }
 }
 

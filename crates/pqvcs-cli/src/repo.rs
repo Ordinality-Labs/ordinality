@@ -247,7 +247,7 @@ impl Repo {
                     if exists(&target)? {
                         Err(CliError::RepositoryExists(target.clone()))
                     } else {
-                        Err(io_err(&target, source))
+                        Err(CliError::io(&target, source))
                     }
                 }
             }
@@ -275,7 +275,7 @@ impl Repo {
             require_owner(path, metadata, rustix::process::geteuid().as_raw())
         };
         #[cfg(windows)]
-        let user = crate::windows_owner::current_process_sid().map_err(|e| io_err(cwd, e))?;
+        let user = crate::windows_owner::current_process_sid().map_err(|e| CliError::io(cwd, e))?;
         #[cfg(windows)]
         let check_owner = |path: &Path, _: &fs::Metadata| require_owner(path, &user);
         #[cfg(not(any(unix, windows)))]
@@ -289,7 +289,7 @@ impl Repo {
         wait: Duration,
         check_owner: impl Fn(&Path, &fs::Metadata) -> Result<(), CliError>,
     ) -> Result<Self, CliError> {
-        let cwd = std::path::absolute(cwd).map_err(|e| io_err(cwd, e))?;
+        let cwd = std::path::absolute(cwd).map_err(|e| CliError::io(cwd, e))?;
         for root in cwd.ancestors() {
             let dir = root.join(REPO_DIR);
             // Only a real directory with something in it counts: a file or a link
@@ -355,7 +355,7 @@ fn check_layout_owner(
         match fs::symlink_metadata(&path) {
             Ok(m) if m.is_file() => check_owner(&path, &m)?,
             Ok(_) => {
-                return Err(io_err(
+                return Err(CliError::io(
                     &path,
                     io::Error::new(
                         io::ErrorKind::InvalidData,
@@ -366,7 +366,7 @@ fn check_layout_owner(
             // Log readers and writers already distinguish a missing oplog; leave
             // that decision to them.
             Err(e) if name == "oplog" && e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(io_err(&path, e)),
+            Err(e) => return Err(CliError::io(&path, e)),
         }
     }
     Ok(())
@@ -374,9 +374,9 @@ fn check_layout_owner(
 
 /// Checks the ownership trust rule for the metadata a repository open relies on.
 pub(crate) fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
-    let metadata = fs::symlink_metadata(dir).map_err(|e| io_err(dir, e))?;
+    let metadata = fs::symlink_metadata(dir).map_err(|e| CliError::io(dir, e))?;
     if !metadata.is_dir() {
-        return Err(io_err(
+        return Err(CliError::io(
             dir,
             io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -389,7 +389,7 @@ pub(crate) fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
         require_owner(path, metadata, rustix::process::geteuid().as_raw())
     };
     #[cfg(windows)]
-    let user = crate::windows_owner::current_process_sid().map_err(|e| io_err(dir, e))?;
+    let user = crate::windows_owner::current_process_sid().map_err(|e| CliError::io(dir, e))?;
     #[cfg(windows)]
     let check_owner = |path: &Path, _: &fs::Metadata| require_owner(path, &user);
     #[cfg(not(any(unix, windows)))]
@@ -411,7 +411,7 @@ fn for_each_init_metadata(
 
 #[cfg(windows)]
 fn set_init_metadata_owner(temp: &Path) -> Result<(), CliError> {
-    let user = crate::windows_owner::current_process_sid().map_err(|e| io_err(temp, e))?;
+    let user = crate::windows_owner::current_process_sid().map_err(|e| CliError::io(temp, e))?;
     for_each_init_metadata(temp, |path| set_owner(path, &user))
 }
 
@@ -425,7 +425,7 @@ fn require_owner(path: &Path, metadata: &fs::Metadata, uid: u32) -> Result<(), C
     use std::os::unix::fs::MetadataExt;
 
     if metadata.uid() != uid {
-        return Err(io_err(
+        return Err(CliError::io(
             path,
             io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -480,8 +480,8 @@ fn current_token_is_admin_member() -> io::Result<bool> {
 fn read_owner(path: &Path) -> Result<Option<crate::windows_owner::Sid>, CliError> {
     use windows_sys::Win32::Storage::FileSystem::READ_CONTROL;
 
-    let handle = security_handle(path, READ_CONTROL).map_err(|e| io_err(path, e))?;
-    crate::windows_owner::file_owner_sid(&handle).map_err(|e| io_err(path, e))
+    let handle = security_handle(path, READ_CONTROL).map_err(|e| CliError::io(path, e))?;
+    crate::windows_owner::file_owner_sid(&handle).map_err(|e| CliError::io(path, e))
 }
 
 #[cfg(windows)]
@@ -494,13 +494,13 @@ fn owner_matches(path: &Path, user: &crate::windows_owner::Sid) -> Result<bool, 
     let Some(owner) = read_owner(path)? else {
         return Ok(false);
     };
-    let administrators = builtin_administrators_sid().map_err(|e| io_err(path, e))?;
+    let administrators = builtin_administrators_sid().map_err(|e| CliError::io(path, e))?;
     owner_is_trusted(
         owner == *user,
         owner == administrators,
         current_token_is_admin_member,
     )
-    .map_err(|e| io_err(path, e))
+    .map_err(|e| CliError::io(path, e))
 }
 
 /// The Windows owner check follows Git's narrow rule: the security
@@ -510,7 +510,7 @@ fn owner_matches(path: &Path, user: &crate::windows_owner::Sid) -> Result<bool, 
 #[cfg(windows)]
 fn require_owner(path: &Path, user: &crate::windows_owner::Sid) -> Result<(), CliError> {
     if !owner_matches(path, user)? {
-        return Err(io_err(
+        return Err(CliError::io(
             path,
             io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -528,8 +528,8 @@ fn set_owner(path: &Path, user: &crate::windows_owner::Sid) -> Result<(), CliErr
     if owner_sid_is(path, user)? {
         return Ok(());
     }
-    let handle = security_handle(path, WRITE_OWNER).map_err(|e| io_err(path, e))?;
-    crate::windows_owner::set_file_owner_sid(&handle, user).map_err(|e| io_err(path, e))
+    let handle = security_handle(path, WRITE_OWNER).map_err(|e| CliError::io(path, e))?;
+    crate::windows_owner::set_file_owner_sid(&handle, user).map_err(|e| CliError::io(path, e))
 }
 
 /// Makes a new file or directory entry in `dir` durable (Requirement 5.9).
@@ -544,7 +544,7 @@ pub fn flush_dir(dir: &Path) -> Result<(), CliError> {
     dir_flush_log::record(dir);
     File::open(dir)
         .and_then(|d| d.sync_all())
-        .map_err(|e| io_err(dir, e))
+        .map_err(|e| CliError::io(dir, e))
 }
 
 /// See the Unix version: Windows has no portable directory fsync.
@@ -586,14 +586,14 @@ pub fn case_probe(dir: &Path) -> Result<bool, CliError> {
         .collect();
     let name = format!("case-probe-{letters}");
     let path = dir.join(&name);
-    File::create_new(&path).map_err(|e| io_err(&path, e))?;
+    File::create_new(&path).map_err(|e| CliError::io(&path, e))?;
     let upper = dir.join(name.to_uppercase());
     let found = match fs::symlink_metadata(&upper) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(io_err(&upper, e)),
+        Err(e) => Err(CliError::io(&upper, e)),
     };
-    fs::remove_file(&path).map_err(|e| io_err(&path, e))?;
+    fs::remove_file(&path).map_err(|e| CliError::io(&path, e))?;
     found
 }
 
@@ -609,27 +609,27 @@ pub fn normalization_probe(dir: &Path) -> Result<Normalization, CliError> {
         .map(|b| char::from(b'a'.wrapping_add(b.wrapping_rem(26))))
         .collect();
     let path = dir.join(format!("norm-probe-{letters}-\u{e9}"));
-    File::create_new(&path).map_err(|e| io_err(&path, e))?;
+    File::create_new(&path).map_err(|e| CliError::io(&path, e))?;
     let decomposed = dir.join(format!("norm-probe-{letters}-e\u{301}"));
     let latin = match fs::symlink_metadata(&decomposed) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(io_err(&decomposed, e)),
+        Err(e) => Err(CliError::io(&decomposed, e)),
     };
-    fs::remove_file(&path).map_err(|e| io_err(&path, e))?;
+    fs::remove_file(&path).map_err(|e| CliError::io(&path, e))?;
     if !latin? {
         return Ok(Normalization::None);
     }
 
     let path = dir.join(format!("norm-probe-{letters}-\u{f900}"));
-    File::create_new(&path).map_err(|e| io_err(&path, e))?;
+    File::create_new(&path).map_err(|e| CliError::io(&path, e))?;
     let unified = dir.join(format!("norm-probe-{letters}-\u{8c48}"));
     let cjk = match fs::symlink_metadata(&unified) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(io_err(&unified, e)),
+        Err(e) => Err(CliError::io(&unified, e)),
     };
-    fs::remove_file(&path).map_err(|e| io_err(&path, e))?;
+    fs::remove_file(&path).map_err(|e| CliError::io(&path, e))?;
     Ok(if cjk? {
         Normalization::Canonical
     } else {
@@ -656,7 +656,7 @@ fn claim(target: &Path) -> Result<(), CliError> {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
             Err(CliError::RepositoryExists(target.to_path_buf()))
         }
-        Err(e) => Err(io_err(target, e)),
+        Err(e) => Err(CliError::io(target, e)),
     }
 }
 
@@ -673,10 +673,10 @@ fn make_init_dir(root: &Path) -> Result<PathBuf, CliError> {
         match fs::create_dir(&path) {
             Ok(()) => return Ok(path),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(io_err(&path, e)),
+            Err(e) => return Err(CliError::io(&path, e)),
         }
     }
-    Err(io_err(
+    Err(CliError::io(
         root,
         io::Error::new(
             io::ErrorKind::AlreadyExists,
@@ -702,17 +702,17 @@ fn build_layout(temp: &Path, hash: HashAlgorithm, profile: Profile) -> Result<()
     create_flushed(&temp.join("lock"), b"")?;
     for name in ["objects", "signers", "runs"] {
         let path = temp.join(name);
-        fs::create_dir(&path).map_err(|e| io_err(&path, e))?;
+        fs::create_dir(&path).map_err(|e| CliError::io(&path, e))?;
     }
     flush_dir(temp)
 }
 
 /// Creates `path` (it must not exist), writes `bytes` and flushes the file.
 fn create_flushed(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
-    let mut file = File::create_new(path).map_err(|e| io_err(path, e))?;
+    let mut file = File::create_new(path).map_err(|e| CliError::io(path, e))?;
     file.write_all(bytes)
         .and_then(|()| file.sync_all())
-        .map_err(|e| io_err(path, e))
+        .map_err(|e| CliError::io(path, e))
 }
 
 /// Reads and parses a config file, refusing one over [`MAX_CONFIG_LEN`].
@@ -723,7 +723,7 @@ fn read_config(path: &Path) -> Result<Config, CliError> {
             f.take(MAX_CONFIG_LEN.saturating_add(1))
                 .read_to_end(&mut bytes)
         })
-        .map_err(|e| io_err(path, e))?;
+        .map_err(|e| CliError::io(path, e))?;
     if u64::try_from(bytes.len()).map_or(true, |n| n > MAX_CONFIG_LEN) {
         return Err(bad("config", "too long"));
     }
@@ -736,7 +736,7 @@ fn lock_file(path: &Path, mode: LockMode, wait: Duration) -> Result<File, CliErr
         LockMode::Write => OpenOptions::new().read(true).write(true).open(path),
         LockMode::Read => File::open(path),
     }
-    .map_err(|e| io_err(path, e))?;
+    .map_err(|e| CliError::io(path, e))?;
     let started = Instant::now();
     loop {
         let tried = match mode {
@@ -751,7 +751,7 @@ fn lock_file(path: &Path, mode: LockMode, wait: Duration) -> Result<File, CliErr
                 }
                 std::thread::sleep(LOCK_POLL.min(wait.saturating_sub(started.elapsed())));
             }
-            Err(TryLockError::Error(e)) => return Err(io_err(path, e)),
+            Err(TryLockError::Error(e)) => return Err(CliError::io(path, e)),
         }
     }
 }
@@ -768,7 +768,7 @@ fn exists(path: &Path) -> Result<bool, CliError> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(io_err(path, e)),
+        Err(e) => Err(CliError::io(path, e)),
     }
 }
 
@@ -776,13 +776,6 @@ fn exists(path: &Path) -> Result<bool, CliError> {
 /// because this crate has no random source of its own.
 fn random16() -> Result<[u8; 16], CliError> {
     Ok(ChangeId::random()?.0)
-}
-
-fn io_err(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    }
 }
 
 #[cfg(test)]

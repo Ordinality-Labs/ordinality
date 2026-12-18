@@ -176,6 +176,14 @@ pub enum CliError {
 }
 
 impl CliError {
+    /// Constructs a [`CliError::Io`] for a filesystem or stream path.
+    pub(crate) fn io(path: impl AsRef<Path>, source: std::io::Error) -> Self {
+        Self::Io {
+            path: path.as_ref().to_path_buf(),
+            source,
+        }
+    }
+
     /// The stable machine-readable kind used in JSON error envelopes.
     ///
     /// These values are intentionally broad. They identify the failure

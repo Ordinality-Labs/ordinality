@@ -30,5 +30,5 @@ pub fn version(args: &VersionArgs) -> Result<(), CliError> {
     } else {
         format!("ord {} (Ordinality)\n", env!("CARGO_PKG_VERSION"))
     };
-    super::save::write_stdout(&text)
+    super::write_stdout(&text)
 }

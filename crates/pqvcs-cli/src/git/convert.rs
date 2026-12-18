@@ -292,11 +292,11 @@ impl AttributeScratch {
         if !self.created {
             match fs::remove_dir_all(&self.dir) {
                 Err(source) if source.kind() != ErrorKind::NotFound => {
-                    return Err(io_error(&self.dir, source));
+                    return Err(CliError::io(&self.dir, source));
                 }
                 _ => {}
             }
-            fs::create_dir_all(&work_tree).map_err(|source| io_error(&work_tree, source))?;
+            fs::create_dir_all(&work_tree).map_err(|source| CliError::io(&work_tree, source))?;
             self.created = true;
         }
         for (dir, contents) in attrs.tree_files() {
@@ -304,9 +304,9 @@ impl AttributeScratch {
                 continue;
             }
             let target = work_tree.join(os_path(dir)?);
-            fs::create_dir_all(&target).map_err(|source| io_error(&target, source))?;
+            fs::create_dir_all(&target).map_err(|source| CliError::io(&target, source))?;
             let file = target.join(".gitattributes");
-            fs::write(&file, contents).map_err(|source| io_error(&file, source))?;
+            fs::write(&file, contents).map_err(|source| CliError::io(&file, source))?;
             self.written.insert(dir.clone());
         }
         Ok(())
@@ -365,13 +365,6 @@ fn attribute_dir_is_safe(dir: &[u8]) -> bool {
         && dir
             .split(|&byte| byte == b'/')
             .all(|name| !name.is_empty() && name != b".." && !name.contains(&0))
-}
-
-fn io_error(path: &Path, source: std::io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_owned(),
-        source,
-    }
 }
 
 /// A `/`-separated Tree path as a path Git and the host accept.
