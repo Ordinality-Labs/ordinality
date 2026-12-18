@@ -677,6 +677,611 @@ fn hosted_policy_import_recovers_interrupted_staging_without_marking_sync_curren
     assert_eq!(recovered.last_sync, SyncHealth::Unavailable);
 }
 
+#[test]
+fn hosted_preview_out_and_enroll_from_preview_match_inline_pin_and_reject_misuse() {
+    let sor = init();
+    let preview_file = sor.work().join("enrollment.preview");
+    let mut preview_args = enrollment_args("preview");
+    preview_args.push("--out".to_owned());
+    preview_args.push("enrollment.preview".to_owned());
+    let preview_out = sor.run(preview_args);
+    assert_eq!(
+        preview_out.status.code(),
+        Some(0),
+        "{}",
+        text(&preview_out.stderr)
+    );
+    assert!(preview_file.is_file());
+    let digest = preview_digest(&text(&preview_out.stdout));
+    let decoded = pqvcs_server_core::hosted_enrollment::EnrollmentPreview::decode(
+        &fs::read(&preview_file).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(hex::encode(decoded.digest().unwrap()), digest);
+
+    let wrong = sor.run([
+        "hosted",
+        "enroll",
+        "--from-preview",
+        "enrollment.preview",
+        "--approve-digest",
+        &hex48(0),
+    ]);
+    assert_eq!(wrong.status.code(), Some(1));
+    assert!(!sor.work().join(".sor/hosted-enrollment").exists());
+
+    let mut conflict = enrollment_args("enroll");
+    conflict.push("--from-preview".to_owned());
+    conflict.push("enrollment.preview".to_owned());
+    conflict.push("--approve-digest".to_owned());
+    conflict.push(digest.clone());
+    let conflict = sor.run(conflict);
+    assert_eq!(conflict.status.code(), Some(2));
+
+    let from_file = sor.run([
+        "hosted",
+        "enroll",
+        "--from-preview",
+        "enrollment.preview",
+        "--approve-digest",
+        &digest,
+    ]);
+    assert_eq!(
+        from_file.status.code(),
+        Some(0),
+        "{}",
+        text(&from_file.stderr)
+    );
+    let pin_from_file = fs::read(sor.work().join(".sor/hosted-enrollment")).unwrap();
+
+    assert_eq!(
+        sor.run(["hosted", "unenroll", "--yes"]).status.code(),
+        Some(0)
+    );
+    let mut inline = enrollment_args("enroll");
+    inline.push("--approve-digest".to_owned());
+    inline.push(digest.clone());
+    assert_eq!(sor.run(inline).status.code(), Some(0));
+    let pin_from_inline = fs::read(sor.work().join(".sor/hosted-enrollment")).unwrap();
+    assert_eq!(pin_from_file, pin_from_inline);
+
+    // A preview file generated for another repository must be refused.
+    let other = init();
+    let cross_repo = other.run([
+        "hosted",
+        "enroll",
+        "--from-preview",
+        preview_file.to_str().unwrap(),
+        "--approve-digest",
+        &digest,
+    ]);
+    assert_eq!(cross_repo.status.code(), Some(1));
+    assert!(text(&cross_repo.stderr).contains("does not match this repository"));
+    assert!(!other.work().join(".sor/hosted-enrollment").exists());
+}
+
+#[test]
+fn hosted_enroll_retry_is_idempotent_after_disable_sync_and_policy_import() {
+    let sor = init();
+    let key = KeyPair::generate(Profile::Default).unwrap();
+    let mut preview_args = enrollment_args_for("preview", *key.key_id().as_bytes());
+    preview_args.push("--out".to_owned());
+    preview_args.push("enrollment.preview".to_owned());
+    let preview_out = sor.run(preview_args);
+    assert_eq!(preview_out.status.code(), Some(0));
+    let digest = preview_digest(&text(&preview_out.stdout));
+
+    assert_eq!(
+        sor.run([
+            "hosted",
+            "enroll",
+            "--from-preview",
+            "enrollment.preview",
+            "--approve-digest",
+            &digest,
+        ])
+        .status
+        .code(),
+        Some(0)
+    );
+    write_publisher_key(&sor, &key);
+    let repository = repository_id(&sor);
+    let p0 = write_release(&sor, &key, repository, 0, 10, None, "policy-p0.bin");
+    assert_eq!(import_release(&sor, "policy-p0.bin").status.code(), Some(0));
+    assert_eq!(sor.run(["hosted", "disable-sync"]).status.code(), Some(0));
+
+    let pin_before = fs::read(sor.work().join(".sor/hosted-enrollment")).unwrap();
+
+    let retry_from_preview = sor.run([
+        "hosted",
+        "enroll",
+        "--from-preview",
+        "enrollment.preview",
+        "--approve-digest",
+        &digest,
+    ]);
+    assert_eq!(
+        retry_from_preview.status.code(),
+        Some(0),
+        "{}",
+        text(&retry_from_preview.stderr)
+    );
+    assert_eq!(
+        text(&retry_from_preview.stdout),
+        "hosted enrollment already pinned\n"
+    );
+
+    let mut retry_inline = enrollment_args_for("enroll", *key.key_id().as_bytes());
+    retry_inline.push("--approve-digest".to_owned());
+    retry_inline.push(digest);
+    let retry_inline = sor.run(retry_inline);
+    assert_eq!(
+        retry_inline.status.code(),
+        Some(0),
+        "{}",
+        text(&retry_inline.stderr)
+    );
+    assert_eq!(
+        text(&retry_inline.stdout),
+        "hosted enrollment already pinned\n"
+    );
+
+    let pin_after_bytes = fs::read(sor.work().join(".sor/hosted-enrollment")).unwrap();
+    assert_eq!(pin_after_bytes, pin_before);
+    let pin_after = LocalEnrollmentPin::decode(&pin_after_bytes).unwrap();
+    assert!(!pin_after.sync_enabled);
+    assert_eq!(
+        pin_after.active_policy,
+        Some(HostedPolicyPin {
+            policy_id: [8; 48],
+            epoch: 0,
+            digest: p0,
+        })
+    );
+}
+
+#[test]
+fn hosted_enroll_replace_requires_exact_digest_and_replaces_existing_pin() {
+    let sor = init();
+    let preview = sor.run(enrollment_args("preview"));
+    let digest = preview_digest(&text(&preview.stdout));
+    let mut enroll = enrollment_args("enroll");
+    enroll.push("--approve-digest".to_owned());
+    enroll.push(digest);
+    assert_eq!(sor.run(enroll).status.code(), Some(0));
+    let original_pin = fs::read(sor.work().join(".sor/hosted-enrollment")).unwrap();
+
+    let mut second_preview_args = enrollment_args("preview")
+        .into_iter()
+        .map(|arg| {
+            if arg == "30000" {
+                "30001".to_owned()
+            } else {
+                arg
+            }
+        })
+        .collect::<Vec<_>>();
+    second_preview_args.push("--out".to_owned());
+    second_preview_args.push("second.preview".to_owned());
+    let second_preview = sor.run(second_preview_args);
+    assert_eq!(second_preview.status.code(), Some(0));
+    let second_digest = preview_digest(&text(&second_preview.stdout));
+
+    let wrong_digest = sor.run([
+        "hosted",
+        "enroll",
+        "--from-preview",
+        "second.preview",
+        "--approve-digest",
+        &hex48(0),
+        "--replace",
+    ]);
+    assert_eq!(wrong_digest.status.code(), Some(1));
+    assert_eq!(
+        fs::read(sor.work().join(".sor/hosted-enrollment")).unwrap(),
+        original_pin
+    );
+
+    let without_replace = sor.run([
+        "hosted",
+        "enroll",
+        "--from-preview",
+        "second.preview",
+        "--approve-digest",
+        &second_digest,
+    ]);
+    assert_eq!(without_replace.status.code(), Some(1));
+    assert_eq!(
+        fs::read(sor.work().join(".sor/hosted-enrollment")).unwrap(),
+        original_pin
+    );
+
+    let replaced = sor.run([
+        "hosted",
+        "enroll",
+        "--from-preview",
+        "second.preview",
+        "--approve-digest",
+        &second_digest,
+        "--replace",
+    ]);
+    assert_eq!(
+        replaced.status.code(),
+        Some(0),
+        "{}",
+        text(&replaced.stderr)
+    );
+    let new_pin =
+        LocalEnrollmentPin::decode(&fs::read(sor.work().join(".sor/hosted-enrollment")).unwrap())
+            .unwrap();
+    assert_eq!(new_pin.preview.retention_terms.retention_ms, 30_001);
+    assert_eq!(hex::encode(new_pin.preview_digest), second_digest);
+}
+
+#[test]
+fn hosted_unenroll_requires_confirmation_and_preserves_policy_and_proofs() {
+    let sor = init();
+    let key = KeyPair::generate(Profile::Default).unwrap();
+    let preview = sor.run(enrollment_args_for("preview", *key.key_id().as_bytes()));
+    let digest = preview_digest(&text(&preview.stdout));
+    let mut enroll = enrollment_args_for("enroll", *key.key_id().as_bytes());
+    enroll.push("--approve-digest".to_owned());
+    enroll.push(digest.clone());
+    assert_eq!(sor.run(enroll.clone()).status.code(), Some(0));
+    write_publisher_key(&sor, &key);
+    let repository = repository_id(&sor);
+    let p0 = write_release(&sor, &key, repository, 0, 10, None, "policy-p0.bin");
+    assert_eq!(import_release(&sor, "policy-p0.bin").status.code(), Some(0));
+
+    let verify_before = sor.run(["verify", "--json"]);
+    assert_eq!(verify_before.status.code(), Some(0));
+
+    let missing_confirm = sor.run(["hosted", "unenroll"]);
+    assert_eq!(missing_confirm.status.code(), Some(2));
+
+    let wrong_confirm = sor.run(["hosted", "unenroll", "--confirm-digest", &hex48(0)]);
+    assert_eq!(wrong_confirm.status.code(), Some(1));
+    assert!(sor.work().join(".sor/hosted-enrollment").is_file());
+
+    let confirm_upper = sor.run([
+        "hosted",
+        "unenroll",
+        "--confirm-digest",
+        &digest.to_ascii_uppercase(),
+    ]);
+    assert_eq!(
+        confirm_upper.status.code(),
+        Some(0),
+        "{}",
+        text(&confirm_upper.stderr)
+    );
+    assert!(!sor.work().join(".sor/hosted-enrollment").exists());
+    assert!(sor
+        .work()
+        .join(".sor/hosted-policy")
+        .join(hex::encode(p0))
+        .is_file());
+
+    // Re-enroll and test `--yes` confirmation path.
+    assert_eq!(sor.run(enroll).status.code(), Some(0));
+    let unenroll_yes = sor.run(["hosted", "unenroll", "--yes"]);
+    assert_eq!(
+        unenroll_yes.status.code(),
+        Some(0),
+        "{}",
+        text(&unenroll_yes.stderr)
+    );
+    assert!(!sor.work().join(".sor/hosted-enrollment").exists());
+    assert!(sor
+        .work()
+        .join(".sor/hosted-policy")
+        .join(hex::encode(p0))
+        .is_file());
+
+    let verify_after = sor.run(["verify", "--json"]);
+    assert_eq!(verify_after.status.code(), Some(0));
+    assert_eq!(verify_after.stdout, verify_before.stdout);
+}
+
+#[test]
+fn hosted_trust_publisher_installs_key_and_missing_key_guides_operator() {
+    let sor = init();
+    let key = KeyPair::generate(Profile::Default).unwrap();
+    let preview = sor.run(enrollment_args_for("preview", *key.key_id().as_bytes()));
+    let digest = preview_digest(&text(&preview.stdout));
+    let mut enroll = enrollment_args_for("enroll", *key.key_id().as_bytes());
+    enroll.push("--approve-digest".to_owned());
+    enroll.push(digest);
+    assert_eq!(sor.run(enroll).status.code(), Some(0));
+
+    let repository = repository_id(&sor);
+    write_release(&sor, &key, repository, 0, 10, None, "policy-p0.bin");
+
+    let missing_key = import_release(&sor, "policy-p0.bin");
+    assert_eq!(missing_key.status.code(), Some(1));
+    assert!(
+        text(&missing_key.stderr).contains("ord hosted trust-publisher"),
+        "{}",
+        text(&missing_key.stderr)
+    );
+
+    fs::write(sor.work().join("bad.pub"), b"not-a-public-key").unwrap();
+    let bad = sor.run(["hosted", "trust-publisher", "bad.pub"]);
+    assert_eq!(bad.status.code(), Some(1));
+
+    let key_bytes = PublicKeyFile {
+        key: key.public().clone(),
+    }
+    .encode()
+    .unwrap();
+    fs::write(sor.work().join("publisher.pub"), &key_bytes).unwrap();
+    let trusted = sor.run(["hosted", "trust-publisher", "publisher.pub"]);
+    assert_eq!(trusted.status.code(), Some(0), "{}", text(&trusted.stderr));
+    let installed = sor
+        .work()
+        .join(".sor/signers")
+        .join(hex::encode(key.key_id().as_bytes()));
+    assert_eq!(fs::read(&installed).unwrap(), key_bytes);
+
+    // Re-running trust-publisher with the same key is idempotent.
+    let trusted_again = sor.run(["hosted", "trust-publisher", "publisher.pub"]);
+    assert_eq!(
+        trusted_again.status.code(),
+        Some(0),
+        "{}",
+        text(&trusted_again.stderr)
+    );
+
+    let imported = import_release(&sor, "policy-p0.bin");
+    assert_eq!(
+        imported.status.code(),
+        Some(0),
+        "{}",
+        text(&imported.stderr)
+    );
+}
+
+#[test]
+fn hosted_policy_import_dry_run_previews_without_writing_and_stays_fail_closed() {
+    let sor = init();
+    let key = KeyPair::generate(Profile::Default).unwrap();
+    enroll_for_publisher(&sor, &key);
+    let repository = repository_id(&sor);
+    let p0 = write_release(&sor, &key, repository, 0, 10, None, "policy-p0.bin");
+    let pin_before = fs::read(sor.work().join(".sor/hosted-enrollment")).unwrap();
+    assert!(!sor.work().join(".sor/hosted-policy").exists());
+
+    let dry_text = sor.run(["hosted", "policy-import", "--dry-run", "policy-p0.bin"]);
+    assert_eq!(
+        dry_text.status.code(),
+        Some(0),
+        "{}",
+        text(&dry_text.stderr)
+    );
+    let stdout = text(&dry_text.stdout);
+    assert!(
+        stdout.contains("hosted policy preview: epoch none -> 0"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("rule_delta = "), "{stdout}");
+    assert!(stdout.contains("dry-run"), "{stdout}");
+    assert_eq!(
+        fs::read(sor.work().join(".sor/hosted-enrollment")).unwrap(),
+        pin_before
+    );
+    assert!(!sor.work().join(".sor/hosted-policy").exists());
+
+    let dry_json = sor.run([
+        "hosted",
+        "policy-import",
+        "--dry-run",
+        "--json",
+        "policy-p0.bin",
+    ]);
+    assert_eq!(
+        dry_json.status.code(),
+        Some(0),
+        "{}",
+        text(&dry_json.stderr)
+    );
+    let json_stdout = text(&dry_json.stdout);
+    assert!(json_stdout.contains("\"activated\":false"), "{json_stdout}");
+    assert!(json_stdout.contains("\"dry_run\":true"), "{json_stdout}");
+    assert!(json_stdout.contains("\"rule_preview\":"), "{json_stdout}");
+    assert_eq!(
+        fs::read(sor.work().join(".sor/hosted-enrollment")).unwrap(),
+        pin_before
+    );
+    assert!(!sor.work().join(".sor/hosted-policy").exists());
+
+    // Activate p0, then dry-run p1 and verify rule delta preview without staging p1.
+    assert_eq!(import_release(&sor, "policy-p0.bin").status.code(), Some(0));
+    let pin_p0 = fs::read(sor.work().join(".sor/hosted-enrollment")).unwrap();
+    let p1 = write_release(&sor, &key, repository, 1, 11, Some(p0), "policy-p1.bin");
+    let dry_p1 = sor.run(["hosted", "policy-import", "--dry-run", "policy-p1.bin"]);
+    assert_eq!(dry_p1.status.code(), Some(0), "{}", text(&dry_p1.stderr));
+    let dry_p1_out = text(&dry_p1.stdout);
+    assert!(
+        dry_p1_out.contains("hosted policy preview: epoch 0 -> 1"),
+        "{dry_p1_out}"
+    );
+    assert!(dry_p1_out.contains("pattern=\"src/11/**\""), "{dry_p1_out}");
+    assert_eq!(
+        fs::read(sor.work().join(".sor/hosted-enrollment")).unwrap(),
+        pin_p0
+    );
+    assert!(!sor
+        .work()
+        .join(".sor/hosted-policy")
+        .join(hex::encode(p1))
+        .exists());
+
+    // Dry-run still rejects bad signers and chain gaps.
+    let wrong_key = KeyPair::generate(Profile::Default).unwrap();
+    write_release(
+        &sor,
+        &wrong_key,
+        repository,
+        1,
+        14,
+        Some(p0),
+        "policy-wrong-signer.bin",
+    );
+    let bad_signer = sor.run([
+        "hosted",
+        "policy-import",
+        "--dry-run",
+        "policy-wrong-signer.bin",
+    ]);
+    assert_eq!(bad_signer.status.code(), Some(1));
+    assert!(text(&bad_signer.stderr).contains("ERR_HOSTED_POLICY_WRONG_SIGNER"));
+}
+
+#[test]
+fn hosted_status_reports_unenrolled_cleanly_in_text_and_json() {
+    let sor = init();
+    let status = sor.run(["hosted", "status"]);
+    assert_eq!(status.status.code(), Some(0), "{}", text(&status.stderr));
+    let stdout = text(&status.stdout);
+    assert!(stdout.contains("enrolled = false"), "{stdout}");
+    assert!(stdout.contains("ord hosted preview"), "{stdout}");
+
+    let status_json = sor.run(["hosted", "status", "--json"]);
+    assert_eq!(
+        status_json.status.code(),
+        Some(0),
+        "{}",
+        text(&status_json.stderr)
+    );
+    let json_stdout = text(&status_json.stdout);
+    assert!(
+        json_stdout.contains("\"command\":\"hosted status\""),
+        "{json_stdout}"
+    );
+    assert!(json_stdout.contains("\"ok\":true"), "{json_stdout}");
+    assert!(json_stdout.contains("\"enrolled\":false"), "{json_stdout}");
+    assert!(json_stdout.contains("\"next_step\":"), "{json_stdout}");
+}
+
+#[test]
+fn hosted_accepts_uppercase_hex_and_lists_valid_choices_on_parse_errors() {
+    let sor = init();
+    let upper_preview_args = enrollment_args("preview")
+        .into_iter()
+        .map(|arg| {
+            if arg.len() == 32 || arg.len() == 96 {
+                arg.to_ascii_uppercase()
+            } else {
+                arg
+            }
+        })
+        .collect::<Vec<_>>();
+    let preview = sor.run(upper_preview_args);
+    assert_eq!(preview.status.code(), Some(0), "{}", text(&preview.stderr));
+    let digest = preview_digest(&text(&preview.stdout));
+
+    let mut upper_enroll_args = enrollment_args("enroll")
+        .into_iter()
+        .map(|arg| {
+            if arg.len() == 32 || arg.len() == 96 {
+                arg.to_ascii_uppercase()
+            } else {
+                arg
+            }
+        })
+        .collect::<Vec<_>>();
+    upper_enroll_args.push("--approve-digest".to_owned());
+    upper_enroll_args.push(digest.to_ascii_uppercase());
+    let enroll = sor.run(upper_enroll_args);
+    assert_eq!(enroll.status.code(), Some(0), "{}", text(&enroll.stderr));
+
+    let bad_grant = sor.run(
+        enrollment_args("preview")
+            .into_iter()
+            .map(|arg| {
+                if arg == "enrolled-reader" {
+                    "bogus-grant".to_owned()
+                } else {
+                    arg
+                }
+            })
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(bad_grant.status.code(), Some(2));
+    let grant_err = text(&bad_grant.stderr);
+    for choice in [
+        "enrolled-reader",
+        "policy-publisher",
+        "witness-submitter",
+        "evidence-writer",
+        "evidence-reader",
+        "exporter",
+        "reviewer",
+        "retention-administrator",
+        "audit-reader",
+    ] {
+        assert!(grant_err.contains(choice), "missing {choice}: {grant_err}");
+    }
+
+    let bad_transfer = sor.run(
+        enrollment_args("preview")
+            .into_iter()
+            .map(|arg| {
+                if arg == "policy-distribution" {
+                    "bogus-transfer".to_owned()
+                } else {
+                    arg
+                }
+            })
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(bad_transfer.status.code(), Some(2));
+    let transfer_err = text(&bad_transfer.stderr);
+    for choice in [
+        "policy-distribution",
+        "witness-operations",
+        "evidence-retention",
+        "review-sharing",
+    ] {
+        assert!(
+            transfer_err.contains(choice),
+            "missing {choice}: {transfer_err}"
+        );
+    }
+
+    let bad_evidence = sor.run(
+        enrollment_args("preview")
+            .into_iter()
+            .map(|arg| {
+                if arg == "enrollment-metadata" {
+                    "bogus-evidence".to_owned()
+                } else {
+                    arg
+                }
+            })
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(bad_evidence.status.code(), Some(2));
+    let evidence_err = text(&bad_evidence.stderr);
+    for choice in [
+        "enrollment-metadata",
+        "policy-releases",
+        "accepted-proof-bytes",
+        "acw-evidence",
+        "witness-evidence",
+        "dependency-objects",
+        "refusal-reports",
+        "git-mapping-observations",
+        "review-events",
+        "service-audit-metadata",
+    ] {
+        assert!(
+            evidence_err.contains(choice),
+            "missing {choice}: {evidence_err}"
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn hosted_policy_import_and_status_reject_fifos_and_symlinks_without_hanging() {
