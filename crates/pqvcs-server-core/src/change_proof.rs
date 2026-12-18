@@ -1363,14 +1363,6 @@ pub struct PccEvaluation {
 }
 
 impl PccEvaluation {
-    /// Returns the first hard mismatch, if the verdict is a refusal.
-    pub fn first_mismatch(&self) -> Option<&PccRefusal> {
-        match &self.verdict {
-            ProofVerdict::Refused(refusal) => Some(refusal),
-            ProofVerdict::Accepted(_) | ProofVerdict::Incomplete(_) => None,
-        }
-    }
-
     /// Whether the complete proof is affirmatively accepted.
     pub fn accepted(&self) -> bool {
         matches!(self.verdict, ProofVerdict::Accepted(_))

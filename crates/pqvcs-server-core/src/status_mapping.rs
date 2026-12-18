@@ -171,11 +171,6 @@ impl PublicHttpError {
         self.code
     }
 
-    /// Whether the exact `WWW-Authenticate: PQVCS` challenge is required.
-    pub const fn requires_authenticate_challenge(&self) -> bool {
-        self.authenticate
-    }
-
     /// Exact challenge header/value pair when required.
     pub fn authenticate_challenge(&self) -> Option<(&'static str, &'static str)> {
         self.authenticate

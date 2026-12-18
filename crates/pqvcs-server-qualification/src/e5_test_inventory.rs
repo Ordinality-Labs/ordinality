@@ -156,18 +156,6 @@ impl QualifiedTest {
             .iter()
             .any(|case| case.evidence.contains(&evidence))
     }
-
-    /// Whether any carried case counts as positive coverage.
-    pub fn has_positive_case(&self) -> bool {
-        self.cases
-            .iter()
-            .any(|case| case.polarity.counts_positive())
-    }
-
-    /// Whether any carried case counts as intended-mutant coverage.
-    pub fn has_mutant_case(&self) -> bool {
-        self.cases.iter().any(|case| case.polarity.counts_mutant())
-    }
 }
 
 /// Classified ways the feature graph or generated test inventory can be incomplete.
@@ -341,15 +329,6 @@ impl FeatureInventory {
     /// Iterate exact qualified test names in deterministic selector order.
     pub fn qualified_test_names(&self) -> impl Iterator<Item = &str> + '_ {
         self.tests.keys().map(String::as_str)
-    }
-
-    /// Iterate qualified tests belonging to one feature.
-    pub fn tests_for_feature<'a>(
-        &'a self,
-        feature: &'a str,
-    ) -> impl Iterator<Item = (&'a str, &'a QualifiedTest)> + 'a {
-        self.tests()
-            .filter(move |(_, test)| test.feature == feature)
     }
 
     /// Number of selectors carrying AT-C19 evidence.
