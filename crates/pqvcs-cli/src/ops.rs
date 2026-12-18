@@ -15,20 +15,25 @@
 //! Op_IDs and head hashes are hashes of signed payloads only, never of
 //! signature bytes (Requirement 5.7; E1).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::KeyId;
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::git::GitSyncRecord;
+use pqvcs_kernel::git::{parse_commit_body, GitCommitRecord, GitSyncRecord, Origin};
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::View;
+use pqvcs_kernel::history::{Change, ChangeId, View};
 use pqvcs_kernel::log::{OpLogFile, OpenReport, ReadReport};
 use pqvcs_kernel::record::{op_id, op_type, LocalOperationRecord, SignedRecord, StoredRecord};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
+use crate::checkpoint;
 use crate::error::CliError;
+use crate::git::drift::ParkedNumbering;
+use crate::git::mapping::Mapping;
 use crate::keys::{ensure_signer_file, Signer};
 use crate::repo::Repo;
 
@@ -55,34 +60,199 @@ pub struct IndexedOp {
     pub created: Vec<ObjectId>,
     /// Whether it is already undone (Requirement 12.4).
     pub undone: bool,
+    /// The Operation's client timestamp in ms since the Unix epoch.
+    pub client_time: u64,
+    /// The Delegation Entry_ID for Agent_Key Operations.
+    pub delegation: Option<Vec<u8>>,
+    /// Every output Object_ID in the Operation record (`[output_view, ...]`).
+    pub outputs: Vec<ObjectId>,
+}
+
+/// Git author and committer claims for a Git_Observed_Revision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ObservedIdentity {
+    pub(crate) author: Vec<u8>,
+    pub(crate) committer: Vec<u8>,
+}
+
+/// Summary of one Git import or export Operation for `ord log --ops`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GitOperationInfo {
+    pub(crate) commits: usize,
+    /// Refs that differ from the previous Git_Sync_Record.
+    pub(crate) refs_since_previous_sync: Vec<Vec<u8>>,
+}
+
+/// Incrementally maintained Git bridge state derived from Git sync Operations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GitBridgeIndex {
+    pub(crate) complete: bool,
+    pub(crate) conflict: bool,
+    pub(crate) mapping: Mapping,
+    pub(crate) observed: HashMap<ObjectId, ObservedIdentity>,
+    pub(crate) git_operations: HashMap<usize, GitOperationInfo>,
+}
+
+impl GitBridgeIndex {
+    pub(crate) fn empty() -> Self {
+        Self {
+            complete: true,
+            conflict: false,
+            mapping: Mapping::empty(),
+            observed: HashMap::new(),
+            git_operations: HashMap::new(),
+        }
+    }
+
+    fn apply_sync(&mut self, repo: &Repo, position: usize, sync: GitSyncRecord) {
+        if !self.complete {
+            return;
+        }
+        let store = repo.store();
+        for commit_id in &sync.commits {
+            let Ok(bytes) = store.get(commit_id) else {
+                self.complete = false;
+                return;
+            };
+            let Ok(commit) = GitCommitRecord::decode(&bytes) else {
+                self.complete = false;
+                return;
+            };
+            if self
+                .mapping
+                .revision_for_git(&commit.id)
+                .is_some_and(|revision| revision != &commit.revision)
+            {
+                self.conflict = true;
+            }
+            self.mapping.add_commit(commit_id, &commit);
+            if commit.origin == Origin::Observed {
+                let Ok(parsed) = parse_commit_body(sync.format, &commit.body) else {
+                    self.complete = false;
+                    return;
+                };
+                self.observed
+                    .entry(commit.revision)
+                    .or_insert(ObservedIdentity {
+                        author: parsed.author.to_vec(),
+                        committer: parsed.committer.to_vec(),
+                    });
+            }
+        }
+        let refs_since_previous_sync = changed_git_refs(self.mapping.sync_point(), &sync);
+        self.git_operations.insert(
+            position,
+            GitOperationInfo {
+                commits: sync.commits.len(),
+                refs_since_previous_sync,
+            },
+        );
+        self.mapping.set_sync_point(sync);
+    }
+}
+
+/// The refs whose state differs between the previous Git sync and `current`.
+/// `HEAD` is included as a Managed_Ref. Without a previous sync, everything
+/// the first record holds changed from nothing.
+pub(crate) fn changed_git_refs(
+    previous: Option<&GitSyncRecord>,
+    current: &GitSyncRecord,
+) -> Vec<Vec<u8>> {
+    let before: BTreeMap<&[u8], _> = previous.map_or_else(BTreeMap::new, |sync| {
+        sync.refs()
+            .iter()
+            .map(|(name, id)| (name.as_slice(), id))
+            .collect()
+    });
+    let after: BTreeMap<&[u8], _> = current
+        .refs()
+        .iter()
+        .map(|(name, id)| (name.as_slice(), id))
+        .collect();
+    let mut refs: Vec<Vec<u8>> = after
+        .iter()
+        .filter(|(name, id)| before.get(*name) != Some(*id))
+        .map(|(name, _)| (*name).to_vec())
+        .chain(
+            before
+                .keys()
+                .filter(|name| !after.contains_key(*name))
+                .map(|name| (*name).to_vec()),
+        )
+        .collect();
+    refs.sort();
+    if previous.is_none_or(|sync| sync.head != current.head) {
+        let mut out = vec![b"HEAD".to_vec()];
+        out.extend(refs);
+        out
+    } else {
+        refs
+    }
 }
 
 /// The index built by replaying Operations, before the open log that owns
 /// their stored bytes is attached.
-#[derive(Debug, Default)]
-struct IndexData {
-    ops: Vec<IndexedOp>,
+#[derive(Debug)]
+pub(crate) struct IndexData {
+    pub(crate) ops: Vec<IndexedOp>,
     /// Op_Log_Head_Hash per signer.
-    heads: HashMap<KeyId, Vec<u8>>,
+    pub(crate) heads: HashMap<KeyId, Vec<u8>>,
     /// Which Operation created each Revision.
-    revision_creator: HashMap<ObjectId, usize>,
+    pub(crate) revision_creator: HashMap<ObjectId, usize>,
     /// Every created Revision, in the order created.
-    revisions: Vec<ObjectId>,
+    pub(crate) revisions: Vec<ObjectId>,
     /// Git_Sync_Record outputs, in log order (including undone imports).
-    git_syncs: Vec<ObjectId>,
+    pub(crate) git_syncs: Vec<ObjectId>,
     /// Position of each Op_ID.
-    positions: HashMap<ObjectId, usize>,
+    pub(crate) positions: HashMap<ObjectId, usize>,
     /// For each Operation, the undo Operations whose marks make it undone.
-    marked_by: Vec<Vec<usize>>,
+    pub(crate) marked_by: Vec<Vec<usize>>,
+    /// For each active undo Operation, the Operation positions it marked.
+    pub(crate) undo_marks: BTreeMap<usize, Vec<usize>>,
+    /// Every seen Change_ID in first-seen order, paired with its latest Revision.
+    pub(crate) change_latest: Vec<(ChangeId, ObjectId)>,
+    /// Index of each Change_ID inside `change_latest`.
+    pub(crate) change_pos: HashMap<ChangeId, usize>,
+    /// Whether `change_latest` covers every Revision in `revisions`.
+    pub(crate) change_latest_complete: bool,
+    /// High-water marks of historical `parked:<base>:<n>` branches across all Views.
+    pub(crate) parked_numbering: ParkedNumbering,
+    /// Whether `parked_numbering` covers every View referenced by `ops`.
+    pub(crate) parked_numbering_complete: bool,
+    /// Incrementally maintained Git bridge state.
+    pub(crate) git_bridge: GitBridgeIndex,
+}
+
+impl Default for IndexData {
+    fn default() -> Self {
+        Self {
+            ops: Vec::new(),
+            heads: HashMap::new(),
+            revision_creator: HashMap::new(),
+            revisions: Vec::new(),
+            git_syncs: Vec::new(),
+            positions: HashMap::new(),
+            marked_by: Vec::new(),
+            undo_marks: BTreeMap::new(),
+            change_latest: Vec::new(),
+            change_pos: HashMap::new(),
+            change_latest_complete: true,
+            parked_numbering: ParkedNumbering::default(),
+            parked_numbering_complete: true,
+            git_bridge: GitBridgeIndex::empty(),
+        }
+    }
 }
 
 /// The replayed Operation_Log, and the open log that [`record`] appends to.
-///
-/// shortcut: O(n) per command, add a cached index if logs grow past ~100k operations.
 #[derive(Debug)]
 pub struct OpIndex {
+    oplog_path: PathBuf,
     log: OpLogFile,
     index: IndexData,
+    /// Lazily populated when `log` was opened from a non-zero checkpoint anchor
+    /// and a caller asks for [`records`](Self::records).
+    lazy_records: OnceLock<Vec<StoredRecord>>,
     /// Process-local notice that export recovery just preserved Git-side
     /// interference. Never persisted; a crash or a new command clears it.
     git_recovery_interference: bool,
@@ -93,18 +263,23 @@ impl IndexData {
     /// for the created Revisions of a git import or git export.
     fn apply(
         &mut self,
+        repo: &Repo,
         id: ObjectId,
         op: LocalOperationRecord,
         git_sync: Option<(ObjectId, GitSyncRecord)>,
+        known_output_view: Option<&View>,
     ) {
         let position = self.ops.len();
+        let all_outputs = op.outputs.clone();
         let mut outputs = op.outputs.into_iter();
         let Some(output_view) = outputs.next() else {
             return;
         };
         let created = if let Some((sync_id, sync)) = git_sync {
             self.git_syncs.push(sync_id);
-            sync.revisions
+            let revisions = sync.revisions.clone();
+            self.git_bridge.apply_sync(repo, position, sync);
+            revisions
         } else {
             outputs.collect()
         };
@@ -118,6 +293,46 @@ impl IndexData {
             if !self.revision_creator.contains_key(rev) {
                 self.revision_creator.insert(rev.clone(), position);
                 self.revisions.push(rev.clone());
+                if self.change_latest_complete {
+                    match repo
+                        .store()
+                        .get(rev)
+                        .ok()
+                        .and_then(|bytes| Change::decode(&bytes).ok())
+                    {
+                        Some(change) => {
+                            if let Some(&slot) = self.change_pos.get(&change.id) {
+                                if let Some(entry) = self.change_latest.get_mut(slot) {
+                                    entry.1 = rev.clone();
+                                }
+                            } else {
+                                let slot = self.change_latest.len();
+                                self.change_pos.insert(change.id, slot);
+                                self.change_latest.push((change.id, rev.clone()));
+                            }
+                        }
+                        None => self.change_latest_complete = false,
+                    }
+                }
+            }
+        }
+        if self.parked_numbering_complete {
+            let input_needs_observe = input_view
+                .as_ref()
+                .is_some_and(|iv| self.ops.last().map(|prev| &prev.output_view) != Some(iv));
+            let output_same_as_prev =
+                self.ops.last().map(|prev| &prev.output_view) == Some(&output_view);
+            if input_needs_observe {
+                if let Some(iv) = &input_view {
+                    self.observe_view_id(repo, iv);
+                }
+            }
+            if let Some(view) = known_output_view {
+                for (branch, _) in view.branches() {
+                    self.parked_numbering.observe_branch(branch);
+                }
+            } else if !output_same_as_prev {
+                self.observe_view_id(repo, &output_view);
             }
         }
         self.heads.insert(op.signer, id.digest().to_vec());
@@ -137,7 +352,26 @@ impl IndexData {
             output_view,
             created,
             undone: false,
+            client_time: op.client_time,
+            delegation: op.delegation,
+            outputs: all_outputs,
         });
+    }
+
+    fn observe_view_id(&mut self, repo: &Repo, view_id: &ObjectId) {
+        match repo
+            .store()
+            .get(view_id)
+            .ok()
+            .and_then(|bytes| View::decode(&bytes).ok())
+        {
+            Some(view) => {
+                for (branch, _) in view.branches() {
+                    self.parked_numbering.observe_branch(branch);
+                }
+            }
+            None => self.parked_numbering_complete = false,
+        }
     }
 
     /// The marks of the undo Operation at `u` naming `target` (design.md,
@@ -157,9 +391,15 @@ impl IndexData {
             .get(x)
             .is_some_and(|op| op.op_type == op_type::UNDO);
         if names_undo {
-            for (op, marks) in self.ops.iter_mut().zip(&mut self.marked_by) {
-                marks.retain(|&by| by != x);
-                op.undone = !marks.is_empty();
+            if let Some(targets) = self.undo_marks.remove(&x) {
+                for p in targets {
+                    if let (Some(marks), Some(op)) =
+                        (self.marked_by.get_mut(p), self.ops.get_mut(p))
+                    {
+                        marks.retain(|&by| by != x);
+                        op.undone = !marks.is_empty();
+                    }
+                }
             }
             return;
         }
@@ -169,37 +409,94 @@ impl IndexData {
             .filter(|op| op.op_type != op_type::UNDO)
             .map(|op| op.position)
             .collect();
-        for p in marked {
+        for &p in &marked {
             if let (Some(marks), Some(op)) = (self.marked_by.get_mut(p), self.ops.get_mut(p)) {
                 marks.push(u);
                 op.undone = true;
             }
+        }
+        if !marked.is_empty() {
+            self.undo_marks.insert(u, marked);
         }
     }
 }
 
 impl OpIndex {
     /// Opens `.sor/oplog` (the Requirement 4 recovery rules apply) and
-    /// replays it. A record whose payload doesn't decode, or that has no
+    /// replays it, using `.sor/index` when valid and catching up only newly
+    /// appended frames. A record whose payload doesn't decode, or that has no
     /// output View, is [`KernelError::Corrupt`] at its position. Git sync
     /// Operations must also name a decodable Git_Sync_Record.
     pub fn open(repo: &Repo) -> Result<(Self, OpenReport), CliError> {
-        let (log, report, operations) = OpLogFile::open_with_operations(repo.dir().join("oplog"))?;
-        Ok((Self::replay(repo, log, operations)?, report))
+        let oplog_path = repo.dir().join("oplog");
+        let alg = repo.config().hash;
+        if let Some(loaded) = checkpoint::load(repo) {
+            if let Some((log, report, new_ops)) =
+                OpLogFile::open_from_anchor(&oplog_path, &loaded.anchor, alg)?
+            {
+                let mut index = loaded.index;
+                let had_new = !new_ops.is_empty();
+                Self::apply_frames(repo, &mut index, log.records(), new_ops)?;
+                if had_new || report.discarded_tail_bytes > 0 {
+                    let _ = checkpoint::save(repo, &log.anchor(alg), &index);
+                }
+                return Ok((
+                    Self {
+                        oplog_path,
+                        log,
+                        index,
+                        lazy_records: OnceLock::new(),
+                        git_recovery_interference: false,
+                    },
+                    report,
+                ));
+            }
+        }
+        let (log, report, operations) = OpLogFile::open_with_operations(&oplog_path)?;
+        let idx = Self::replay(repo, oplog_path, log, operations)?;
+        if !idx.index.ops.is_empty() {
+            let _ = checkpoint::save(repo, &idx.log.anchor(alg), &idx.index);
+        }
+        Ok((idx, report))
     }
 
     /// Replays `.sor/oplog` without changing it, for readers holding the
     /// shared lock: the same Operations [`open`](Self::open) would give, but a
     /// torn tail is left in place and reported, a missing log is
     /// [`CliError::Io`], and [`record`] on the result fails without writing.
+    /// Never creates, modifies, or deletes `.sor/index`.
     pub fn open_read_only(repo: &Repo) -> Result<(Self, ReadReport), CliError> {
-        let path = repo.dir().join("oplog");
+        let oplog_path = repo.dir().join("oplog");
+        let alg = repo.config().hash;
+        let map_err = |e: KernelError| match e {
+            KernelError::Io(source) => CliError::Io {
+                path: oplog_path.clone(),
+                source,
+            },
+            other => other.into(),
+        };
+        if let Some(loaded) = checkpoint::load(repo) {
+            if let Some((log, report, new_ops)) =
+                OpLogFile::open_read_only_from_anchor(&oplog_path, &loaded.anchor, alg)
+                    .map_err(map_err)?
+            {
+                let mut index = loaded.index;
+                Self::apply_frames(repo, &mut index, log.records(), new_ops)?;
+                return Ok((
+                    Self {
+                        oplog_path,
+                        log,
+                        index,
+                        lazy_records: OnceLock::new(),
+                        git_recovery_interference: false,
+                    },
+                    report,
+                ));
+            }
+        }
         let (log, report, operations) =
-            OpLogFile::open_read_only_with_operations(&path).map_err(|e| match e {
-                KernelError::Io(source) => CliError::Io { path, source },
-                other => other.into(),
-            })?;
-        Ok((Self::replay(repo, log, operations)?, report))
+            OpLogFile::open_read_only_with_operations(&oplog_path).map_err(map_err)?;
+        Ok((Self::replay(repo, oplog_path, log, operations)?, report))
     }
 
     /// Notes that export recovery preserved Git-side interference in this
@@ -213,16 +510,16 @@ impl OpIndex {
         std::mem::take(&mut self.git_recovery_interference)
     }
 
-    /// Builds the index from the already decoded Operations of `log`, then
-    /// attaches the log that owns their stored records.
-    fn replay(
+    /// Applies decoded frames (whose stored records are `records`) onto `index`.
+    fn apply_frames(
         repo: &Repo,
-        log: OpLogFile,
+        index: &mut IndexData,
+        records: &[StoredRecord],
         operations: Vec<LocalOperationRecord>,
-    ) -> Result<Self, CliError> {
-        let mut index = IndexData::default();
+    ) -> Result<(), CliError> {
         let alg = repo.config().hash;
-        for (position, (stored, op)) in log.records().iter().zip(operations).enumerate() {
+        for (stored, op) in records.iter().zip(operations) {
+            let position = index.ops.len();
             let corrupt = || KernelError::Corrupt {
                 index: u64::try_from(position).unwrap_or(u64::MAX),
             };
@@ -237,11 +534,26 @@ impl OpIndex {
                 | KernelError::InvalidParams(_) => corrupt(),
                 other => other,
             })?;
-            index.apply(id, op, git_sync);
+            index.apply(repo, id, op, git_sync, None);
         }
+        Ok(())
+    }
+
+    /// Builds the index from the already decoded Operations of `log`, then
+    /// attaches the log that owns their stored records.
+    fn replay(
+        repo: &Repo,
+        oplog_path: PathBuf,
+        log: OpLogFile,
+        operations: Vec<LocalOperationRecord>,
+    ) -> Result<Self, CliError> {
+        let mut index = IndexData::default();
+        Self::apply_frames(repo, &mut index, log.records(), operations)?;
         Ok(Self {
+            oplog_path,
             log,
             index,
+            lazy_records: OnceLock::new(),
             git_recovery_interference: false,
         })
     }
@@ -250,21 +562,73 @@ impl OpIndex {
     /// for the created Revisions of a git import or git export.
     fn apply(
         &mut self,
+        repo: &Repo,
         id: ObjectId,
         op: LocalOperationRecord,
         git_sync: Option<(ObjectId, GitSyncRecord)>,
+        known_output_view: Option<&View>,
     ) {
-        self.index.apply(id, op, git_sync);
+        self.index.apply(repo, id, op, git_sync, known_output_view);
     }
 
     /// Every Operation's Stored_Record, in log order.
     pub fn records(&self) -> &[StoredRecord] {
-        self.log.records()
+        if self.log.has_full_records() {
+            return self.log.records();
+        }
+        self.lazy_records.get_or_init(|| {
+            OpLogFile::open_read_only(&self.oplog_path)
+                .map(|(log, _)| log.records().to_vec())
+                .unwrap_or_default()
+        })
     }
 
     /// Every Operation, in log order.
     pub fn ops(&self) -> &[IndexedOp] {
         &self.index.ops
+    }
+
+    /// Every seen Change_ID in first-seen order, paired with its latest Revision,
+    /// when complete across all Revisions.
+    pub(crate) fn change_latest(&self) -> Option<&[(ChangeId, ObjectId)]> {
+        self.index
+            .change_latest_complete
+            .then_some(self.index.change_latest.as_slice())
+    }
+
+    /// High-water marks of historical parked branches across all Views, when
+    /// complete across all Operations.
+    pub(crate) fn parked_numbering(&self) -> Option<&ParkedNumbering> {
+        self.index
+            .parked_numbering_complete
+            .then_some(&self.index.parked_numbering)
+    }
+
+    /// Cached Git mapping when complete, returning `Err(CliError::GitData)` if
+    /// a Git commit mapped to multiple revisions in the log.
+    pub(crate) fn cached_git_mapping(&self) -> Result<Option<&Mapping>, CliError> {
+        if !self.index.git_bridge.complete {
+            return Ok(None);
+        }
+        if self.index.git_bridge.conflict {
+            return Err(CliError::GitData(
+                "a Git commit maps to multiple revisions in the operation log",
+            ));
+        }
+        Ok(Some(&self.index.git_bridge.mapping))
+    }
+
+    /// Cached Git bridge state for `ord log` when complete.
+    pub(crate) fn cached_git_bridge(&self) -> Result<Option<&GitBridgeIndex>, CliError> {
+        if !self.index.git_bridge.complete {
+            return Ok(None);
+        }
+        if self.index.git_bridge.conflict {
+            return Err(CliError::GitData(
+                "a Git commit maps to multiple revisions in the operation log",
+            ));
+        }
+        Ok(Some(&self.index.git_bridge))
     }
 
     /// The Operation with this Op_ID.
@@ -517,9 +881,14 @@ pub fn record(
     // Step 3: signer file, signature, durable append.
     ensure_signer_file(repo, key.public())?;
     let signed = SignedRecord::sign(&op, key, config.profile)?;
-    idx.log.append(&StoredRecord::from_signed(&signed))?;
+    let stored = StoredRecord::from_signed(&signed);
+    idx.log.append(&stored)?;
+    if let Some(cached) = idx.lazy_records.get_mut() {
+        cached.push(stored);
+    }
     let id = op_id(&signed, config.hash);
-    idx.apply(id.clone(), op, git_sync);
+    idx.apply(repo, id.clone(), op, git_sync, Some(view));
+    let _ = checkpoint::save(repo, &idx.log.anchor(config.hash), &idx.index);
     Ok(id)
 }
 
@@ -1491,6 +1860,7 @@ mod tests {
                 None,
             )
             .unwrap();
+            std::fs::remove_file(f.repo.dir().join("index")).unwrap();
             std::fs::remove_file(f.repo.store().object_path(&sync)).unwrap();
             let error = OpIndex::open_read_only(&f.repo).unwrap_err();
             assert!(
@@ -1516,6 +1886,7 @@ mod tests {
                 None,
             )
             .unwrap();
+            std::fs::remove_file(f.repo.dir().join("index")).unwrap();
             let path = f.repo.store().object_path(&sync);
             let mut bytes = std::fs::read(&path).unwrap();
             let last = bytes.len() - 1;

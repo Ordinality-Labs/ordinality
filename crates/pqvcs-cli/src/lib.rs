@@ -21,6 +21,7 @@
 #![deny(unsafe_code)]
 #![warn(missing_docs, missing_debug_implementations)]
 
+pub(crate) mod checkpoint;
 pub mod commands;
 pub mod display;
 pub(crate) mod env;

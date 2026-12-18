@@ -136,6 +136,13 @@ pub fn finish(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<(), Cli
     if !has_colocated_git(repo) {
         return Ok(());
     }
+    if let Some(cached) = idx.cached_git_mapping()? {
+        if !export_needed(repo, idx, cached)? {
+            return Ok(());
+        }
+        let mapping = cached.clone();
+        return crate::git::sync::export(repo, idx, signer, &mapping);
+    }
     let mapping = mapping::load(repo, idx)?;
     if export_needed(repo, idx, &mapping)? {
         crate::git::sync::export(repo, idx, signer, &mapping)?;

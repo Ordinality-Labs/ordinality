@@ -132,6 +132,8 @@ pub(crate) struct Opened<T> {
 /// A file read by [`read`].
 #[derive(Debug)]
 pub(crate) struct ReadOnly<T> {
+    /// Every good frame, in order.
+    pub(crate) frames: Vec<Frame>,
     /// What the decoder returned for each good frame, in order.
     pub(crate) bodies: Vec<T>,
     /// The tail left in place.
@@ -186,20 +188,26 @@ struct Scan<T> {
     corruption: Option<u64>,
 }
 
-/// Reads every frame, stopping at an unacknowledged tail. A frame is good
-/// when its CRC is valid and `decode` returns `Some`.
-fn scan<T>(
+/// Reads every frame starting at `start_pos` (with global frame index starting
+/// at `base_index`), stopping at an unacknowledged tail. A frame is good when
+/// its CRC is valid and `decode` returns `Some`.
+fn scan_from<T>(
     file: &File,
+    start_pos: u64,
+    base_index: u64,
     file_len: u64,
     decode: &mut impl FnMut(&[u8]) -> Option<T>,
 ) -> Result<Scan<T>, KernelError> {
     let mut reader = BufReader::new(file);
+    if start_pos > 0 {
+        reader.seek(SeekFrom::Start(start_pos))?;
+    }
     let mut frames = Vec::new();
     let mut bodies = Vec::new();
     let mut corruption = None;
-    let mut pos: u64 = 0;
+    let mut pos: u64 = start_pos;
     loop {
-        let index = frame_index(&frames);
+        let index = base_index.saturating_add(frame_index(&frames));
         let remaining = file_len.saturating_sub(pos);
         if remaining < PREFIX_LEN {
             break;
@@ -245,6 +253,58 @@ fn scan<T>(
     })
 }
 
+/// Validates a single frame at `frame_offset..expected_end`, checking its
+/// length prefix, CRC32C, and `check_body`. Returns `Ok(false)` on any
+/// structural, EOF, CRC, or predicate mismatch.
+fn validate_tail_frame(
+    file: &File,
+    frame_offset: u64,
+    expected_end: u64,
+    check_body: impl FnOnce(&[u8]) -> bool,
+) -> Result<bool, KernelError> {
+    if expected_end <= frame_offset {
+        return Ok(false);
+    }
+    let frame_len = expected_end.saturating_sub(frame_offset);
+    if frame_len < FRAME_OVERHEAD {
+        return Ok(false);
+    }
+    let expected_body_len = frame_len.saturating_sub(FRAME_OVERHEAD);
+    let Ok(expected_len_u32) = u32::try_from(expected_body_len) else {
+        return Ok(false);
+    };
+    let Ok(body_len_usize) = usize::try_from(expected_len_u32) else {
+        return Ok(false);
+    };
+    let mut reader = file;
+    reader.seek(SeekFrom::Start(frame_offset))?;
+    let mut prefix = [0u8; 4];
+    match reader.read_exact(&mut prefix) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(false),
+        Err(e) => return Err(e.into()),
+    }
+    if u32::from_be_bytes(prefix) != expected_len_u32 {
+        return Ok(false);
+    }
+    let mut body = vec![0u8; body_len_usize];
+    match reader.read_exact(&mut body) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(false),
+        Err(e) => return Err(e.into()),
+    }
+    let mut crc = [0u8; 4];
+    match reader.read_exact(&mut crc) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(false),
+        Err(e) => return Err(e.into()),
+    }
+    if crc32c::crc32c(&body) != u32::from_be_bytes(crc) {
+        return Ok(false);
+    }
+    Ok(check_body(&body))
+}
+
 /// Whether some offset in `tail` starts a frame with a non-empty body that
 /// fits in `tail` and whose CRC32C is valid.
 ///
@@ -284,23 +344,36 @@ fn strict_tail_ok(file: &File, start: u64, file_len: u64, max_tail: u64) -> io::
     Ok(!hides_a_frame(&tail))
 }
 
-/// Scans `file` and applies `rule`'s corruption boundary without changing anything.
+/// Scans `file` starting at `start_pos` (with global frame index `base_index`)
+/// and applies `rule`'s corruption boundary without changing anything.
 /// Returns the scan and the file's length.
+fn scan_checked_from<T>(
+    file: &File,
+    start_pos: u64,
+    base_index: u64,
+    rule: TailRule,
+    decode: &mut impl FnMut(&[u8]) -> Option<T>,
+) -> Result<(Scan<T>, u64), KernelError> {
+    let file_len = file.metadata()?.len();
+    let mut scanned = scan_from(file, start_pos, base_index, file_len, decode)?;
+    if scanned.corruption.is_none() {
+        if let TailRule::Strict { max_tail } = rule {
+            if file_len > scanned.end && !strict_tail_ok(file, scanned.end, file_len, max_tail)? {
+                scanned.corruption = Some(base_index.saturating_add(frame_index(&scanned.frames)));
+            }
+        }
+    }
+    Ok((scanned, file_len))
+}
+
+/// Scans `file` from offset 0 and applies `rule`'s corruption boundary without
+/// changing anything. Returns the scan and the file's length.
 fn scan_checked<T>(
     file: &File,
     rule: TailRule,
     decode: &mut impl FnMut(&[u8]) -> Option<T>,
 ) -> Result<(Scan<T>, u64), KernelError> {
-    let file_len = file.metadata()?.len();
-    let mut scanned = scan(file, file_len, decode)?;
-    if scanned.corruption.is_none() {
-        if let TailRule::Strict { max_tail } = rule {
-            if file_len > scanned.end && !strict_tail_ok(file, scanned.end, file_len, max_tail)? {
-                scanned.corruption = Some(frame_index(&scanned.frames));
-            }
-        }
-    }
-    Ok((scanned, file_len))
+    scan_checked_from(file, 0, 0, rule, decode)
 }
 
 /// Opens the existing frame file at `path` for reading only and scans it.
@@ -463,9 +536,107 @@ pub(crate) fn read<T>(
         return Err(KernelError::Corrupt { index });
     }
     Ok(ReadOnly {
+        frames: scan.frames,
         bodies: scan.bodies,
         report: read_report(scan.end, file_len, None),
     })
+}
+
+/// Validates an anchor at `end_offset` (`frame_count` frames, last frame
+/// starting at `tail_frame_offset`) and opens the frame file for reading and
+/// writing, scanning only frames appended after `end_offset`.
+///
+/// Returns `Ok(None)` when the file is shorter than `end_offset` or the tail
+/// frame at `tail_frame_offset..end_offset` fails validation, so the caller can
+/// fall back to a full [`open`] from offset 0.
+pub(crate) fn open_from_offset<T>(
+    path: &Path,
+    end_offset: u64,
+    frame_count: u64,
+    tail_frame_offset: u64,
+    rule: TailRule,
+    check_tail_body: impl FnOnce(&[u8]) -> bool,
+    mut decode: impl FnMut(&[u8]) -> Option<T>,
+) -> Result<Option<Opened<T>>, KernelError> {
+    let file = regular_file::open(path, true)?;
+    let file_len = file.metadata()?.len();
+    if file_len < end_offset {
+        return Ok(None);
+    }
+    if frame_count == 0 {
+        if end_offset != 0 || tail_frame_offset != 0 {
+            return Ok(None);
+        }
+    } else if !validate_tail_frame(&file, tail_frame_offset, end_offset, check_tail_body)? {
+        return Ok(None);
+    }
+    let (
+        Scan {
+            frames,
+            end,
+            bodies,
+            corruption,
+        },
+        file_len,
+    ) = scan_checked_from(&file, end_offset, frame_count, rule, &mut decode)?;
+    if let Some(index) = corruption {
+        return Err(KernelError::Corrupt { index });
+    }
+    let discarded_tail_bytes = file_len.saturating_sub(end);
+    let sidecar = if discarded_tail_bytes > 0 {
+        let sidecar = save_tail(&file, path, end, discarded_tail_bytes)?;
+        file.set_len(end)?;
+        file.sync_data()?;
+        Some(sidecar)
+    } else {
+        None
+    };
+    Ok(Some(Opened {
+        file,
+        frames,
+        end,
+        bodies,
+        report: OpenReport {
+            discarded_tail_bytes,
+            discarded_tail_offset: end,
+            sidecar,
+        },
+    }))
+}
+
+/// Validates an anchor at `end_offset` and reads only frames appended after
+/// `end_offset` without modifying the file. Returns `Ok(None)` on anchor
+/// mismatch so the caller can fall back to [`read`] from offset 0.
+pub(crate) fn read_from_offset<T>(
+    path: &Path,
+    end_offset: u64,
+    frame_count: u64,
+    tail_frame_offset: u64,
+    rule: TailRule,
+    check_tail_body: impl FnOnce(&[u8]) -> bool,
+    mut decode: impl FnMut(&[u8]) -> Option<T>,
+) -> Result<Option<ReadOnly<T>>, KernelError> {
+    let file = regular_file::open(path, false)?;
+    let file_len = file.metadata()?.len();
+    if file_len < end_offset {
+        return Ok(None);
+    }
+    if frame_count == 0 {
+        if end_offset != 0 || tail_frame_offset != 0 {
+            return Ok(None);
+        }
+    } else if !validate_tail_frame(&file, tail_frame_offset, end_offset, check_tail_body)? {
+        return Ok(None);
+    }
+    let (scan, file_len) = scan_checked_from(&file, end_offset, frame_count, rule, &mut decode)?;
+    if let Some(index) = scan.corruption {
+        return Err(KernelError::Corrupt { index });
+    }
+    Ok(Some(ReadOnly {
+        frames: scan.frames,
+        bodies: scan.bodies,
+        report: read_report(scan.end, file_len, None),
+    }))
 }
 
 /// Opens the existing frame file at `path` for reading only and returns the

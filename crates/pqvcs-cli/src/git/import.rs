@@ -836,6 +836,9 @@ fn flatten_tree(
 }
 
 fn latest_revisions(repo: &Repo, idx: &OpIndex) -> Result<HashMap<ChangeId, ObjectId>, CliError> {
+    if let Some(entries) = idx.change_latest() {
+        return Ok(entries.iter().map(|(id, rev)| (*id, rev.clone())).collect());
+    }
     let mut latest = HashMap::new();
     for revision in idx.revisions() {
         let change: Change = load(repo, revision)?;
@@ -916,7 +919,24 @@ fn parked_numbering(
     sync: Option<&GitSyncRecord>,
     view: &View,
 ) -> Result<ParkedNumbering, CliError> {
-    let mut numbering = ParkedNumbering::default();
+    let mut numbering = if let Some(cached) = idx.parked_numbering() {
+        cached.clone()
+    } else {
+        let mut rebuilt = ParkedNumbering::default();
+        let mut seen = HashSet::new();
+        for op in idx.ops() {
+            for view_id in op.input_view.iter().chain(std::iter::once(&op.output_view)) {
+                if !seen.insert(view_id.clone()) {
+                    continue;
+                }
+                let historical: View = load(repo, view_id)?;
+                for (branch, _) in historical.branches() {
+                    rebuilt.observe_branch(branch);
+                }
+            }
+        }
+        rebuilt
+    };
     for (branch, _) in view.branches() {
         numbering.observe_branch(branch);
     }
@@ -926,18 +946,6 @@ fn parked_numbering(
     if let Some(sync) = sync {
         for (name, _) in sync.refs() {
             numbering.observe_ref(name);
-        }
-    }
-    let mut seen = HashSet::new();
-    for op in idx.ops() {
-        for view_id in op.input_view.iter().chain(std::iter::once(&op.output_view)) {
-            if !seen.insert(view_id.clone()) {
-                continue;
-            }
-            let historical: View = load(repo, view_id)?;
-            for (branch, _) in historical.branches() {
-                numbering.observe_branch(branch);
-            }
         }
     }
     Ok(numbering)
@@ -1383,6 +1391,17 @@ fn import_impl(
 ) -> Result<Option<GitState>, CliError> {
     if !super::colocate::is_colocated(repo) {
         return Ok(None);
+    }
+    if baseline.is_none() {
+        if let Some(sync) = idx.cached_git_mapping()?.and_then(Mapping::sync_point) {
+            if let Some(bridge) = super::colocate::read_config(repo)? {
+                if let Some(state) = fast_files_state(repo, bridge.object_format) {
+                    if same_state(&state, sync) {
+                        return Ok(Some(state));
+                    }
+                }
+            }
+        }
     }
     let mapping = super::mapping::load(repo, idx)?;
     let effective_sync = baseline.or_else(|| mapping.sync_point());

@@ -26,6 +26,7 @@ use std::path::Path;
 use super::frames::{self, AppendState, Frame, OpenReport, ReadReport, TailRule, FRAME_OVERHEAD};
 use crate::encoding::Canonical;
 use crate::error::KernelError;
+use crate::hash::{HashAlgorithm, ObjectId};
 use crate::record::{LocalOperationRecord, StoredRecord};
 
 /// The longest Stored_Record an Operation_Log frame holds: 64 KiB. A
@@ -35,7 +36,28 @@ pub const MAX_OP_RECORD: usize = 64 * 1024;
 /// The longest tail the strict rule accepts: one maximum frame.
 const MAX_TAIL: u64 = (MAX_OP_RECORD as u64) + FRAME_OVERHEAD;
 
-/// An open Operation_Log, with every record read into memory.
+/// Anchor describing the indexed prefix of an Operation_Log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpLogAnchor {
+    /// Byte offset immediately after the last indexed frame.
+    pub end_offset: u64,
+    /// Number of indexed frames before `end_offset`.
+    pub frame_count: u64,
+    /// Byte offset where the last indexed frame starts (0 when `frame_count == 0`).
+    pub tail_frame_offset: u64,
+    /// Digest of the last indexed frame's `StoredRecord.payload` (empty when `frame_count == 0`).
+    pub tail_payload_digest: Vec<u8>,
+}
+
+/// How the last acknowledged frame's payload digest is remembered.
+#[derive(Debug, Clone)]
+enum TailDigest {
+    None,
+    Payload(Vec<u8>),
+    Digest { alg: HashAlgorithm, digest: Vec<u8> },
+}
+
+/// An open Operation_Log, with records read into memory.
 #[derive(Debug)]
 pub struct OpLogFile {
     /// `None` when opened read-only.
@@ -43,6 +65,12 @@ pub struct OpLogFile {
     frames: Vec<Frame>,
     /// Where the next frame goes: the end of the last acknowledged frame.
     end: u64,
+    /// Number of frames before `records[0]` (0 for full opens).
+    base_frame_count: u64,
+    /// Start byte offset of the last acknowledged frame (0 when empty).
+    last_frame_offset: u64,
+    /// Payload or digest of the last acknowledged frame.
+    tail_digest: TailDigest,
     append_state: AppendState,
     records: Vec<StoredRecord>,
 }
@@ -101,6 +129,45 @@ fn split_operation_parts(
     (records, operations)
 }
 
+fn tail_check_predicate(
+    anchor: &OpLogAnchor,
+    hash: HashAlgorithm,
+) -> impl FnOnce(&[u8]) -> bool + '_ {
+    move |body: &[u8]| {
+        let Some(stored) = StoredRecord::decode(body).ok() else {
+            return false;
+        };
+        let digest = ObjectId::of_encoded(hash, &stored.payload);
+        digest.digest() == anchor.tail_payload_digest.as_slice()
+    }
+}
+
+fn full_tail_state(frames: &[Frame], records: &[StoredRecord]) -> (u64, TailDigest) {
+    match (frames.last(), records.last()) {
+        (Some(frame), Some(record)) => (frame.offset, TailDigest::Payload(record.payload.clone())),
+        _ => (0, TailDigest::None),
+    }
+}
+
+fn anchor_tail_state(
+    anchor: &OpLogAnchor,
+    hash: HashAlgorithm,
+    frames: &[Frame],
+    records: &[StoredRecord],
+) -> (u64, TailDigest) {
+    match (frames.last(), records.last()) {
+        (Some(frame), Some(record)) => (frame.offset, TailDigest::Payload(record.payload.clone())),
+        _ if anchor.frame_count == 0 => (0, TailDigest::None),
+        _ => (
+            anchor.tail_frame_offset,
+            TailDigest::Digest {
+                alg: hash,
+                digest: anchor.tail_payload_digest.clone(),
+            },
+        ),
+    }
+}
+
 impl OpLogFile {
     /// Opens the Operation_Log at `path`, creating an empty one if there is
     /// none, and reads every record.
@@ -119,11 +186,15 @@ impl OpLogFile {
             TailRule::Strict { max_tail: MAX_TAIL },
             decode_operation,
         )?;
+        let (last_frame_offset, tail_digest) = full_tail_state(&opened.frames, &opened.bodies);
         Ok((
             Self {
                 file: Some(opened.file),
                 frames: opened.frames,
                 end: opened.end,
+                base_frame_count: 0,
+                last_frame_offset,
+                tail_digest,
                 append_state: AppendState::default(),
                 records: opened.bodies,
             },
@@ -155,17 +226,81 @@ impl OpLogFile {
             report,
         } = opened;
         let (records, operations) = split_operation_parts(bodies);
+        let (last_frame_offset, tail_digest) = full_tail_state(&frames, &records);
         Ok((
             Self {
                 file: Some(file),
                 frames,
                 end,
+                base_frame_count: 0,
+                last_frame_offset,
+                tail_digest,
                 append_state: AppendState::default(),
                 records,
             },
             report,
             operations,
         ))
+    }
+
+    /// Opens the Operation_Log at `path` for writing starting from `anchor`,
+    /// validating the cached byte offset and tail frame digest and scanning
+    /// only frames appended after `anchor.end_offset`.
+    ///
+    /// Returns `Ok(None)` if the file does not match `anchor` (for example,
+    /// truncated or modified tail frame), so the caller can fall back to
+    /// [`open_with_operations`](Self::open_with_operations). Recovery and
+    /// corruption rules for frames after `anchor.end_offset` match [`open`]'s.
+    pub fn open_from_anchor(
+        path: impl AsRef<Path>,
+        anchor: &OpLogAnchor,
+        hash: HashAlgorithm,
+    ) -> Result<Option<(Self, OpenReport, Vec<LocalOperationRecord>)>, KernelError> {
+        if anchor.frame_count > 0 && anchor.tail_payload_digest.len() != hash.len() {
+            return Ok(None);
+        }
+        if anchor.frame_count == 0
+            && (anchor.end_offset != 0
+                || anchor.tail_frame_offset != 0
+                || !anchor.tail_payload_digest.is_empty())
+        {
+            return Ok(None);
+        }
+        let Some(opened) = frames::open_from_offset(
+            path.as_ref(),
+            anchor.end_offset,
+            anchor.frame_count,
+            anchor.tail_frame_offset,
+            TailRule::Strict { max_tail: MAX_TAIL },
+            tail_check_predicate(anchor, hash),
+            decode_operation_parts,
+        )?
+        else {
+            return Ok(None);
+        };
+        let frames::Opened {
+            file,
+            frames,
+            end,
+            bodies,
+            report,
+        } = opened;
+        let (records, operations) = split_operation_parts(bodies);
+        let (last_frame_offset, tail_digest) = anchor_tail_state(anchor, hash, &frames, &records);
+        Ok(Some((
+            Self {
+                file: Some(file),
+                frames,
+                end,
+                base_frame_count: anchor.frame_count,
+                last_frame_offset,
+                tail_digest,
+                append_state: AppendState::default(),
+                records,
+            },
+            report,
+            operations,
+        )))
     }
 
     /// Reads the existing Operation_Log at `path` without changing it: the
@@ -179,11 +314,15 @@ impl OpLogFile {
             TailRule::Strict { max_tail: MAX_TAIL },
             decode_operation,
         )?;
+        let (last_frame_offset, tail_digest) = full_tail_state(&read.frames, &read.bodies);
         Ok((
             Self {
                 file: None,
                 frames: Vec::new(),
                 end: read.report.unrecovered_tail_offset,
+                base_frame_count: 0,
+                last_frame_offset,
+                tail_digest,
                 append_state: AppendState::default(),
                 records: read.bodies,
             },
@@ -207,19 +346,81 @@ impl OpLogFile {
             TailRule::Strict { max_tail: MAX_TAIL },
             decode_operation_parts,
         )?;
-        let frames::ReadOnly { bodies, report } = read;
+        let frames::ReadOnly {
+            frames,
+            bodies,
+            report,
+        } = read;
         let (records, operations) = split_operation_parts(bodies);
+        let (last_frame_offset, tail_digest) = full_tail_state(&frames, &records);
         Ok((
             Self {
                 file: None,
                 frames: Vec::new(),
                 end: report.unrecovered_tail_offset,
+                base_frame_count: 0,
+                last_frame_offset,
+                tail_digest,
                 append_state: AppendState::default(),
                 records,
             },
             report,
             operations,
         ))
+    }
+
+    /// Reads the existing Operation_Log at `path` without modifying it,
+    /// validating `anchor` and scanning only frames appended after
+    /// `anchor.end_offset`. Returns `Ok(None)` on anchor mismatch so the
+    /// caller can fall back to [`open_read_only_with_operations`](Self::open_read_only_with_operations).
+    pub fn open_read_only_from_anchor(
+        path: impl AsRef<Path>,
+        anchor: &OpLogAnchor,
+        hash: HashAlgorithm,
+    ) -> Result<Option<(Self, ReadReport, Vec<LocalOperationRecord>)>, KernelError> {
+        if anchor.frame_count > 0 && anchor.tail_payload_digest.len() != hash.len() {
+            return Ok(None);
+        }
+        if anchor.frame_count == 0
+            && (anchor.end_offset != 0
+                || anchor.tail_frame_offset != 0
+                || !anchor.tail_payload_digest.is_empty())
+        {
+            return Ok(None);
+        }
+        let Some(read) = frames::read_from_offset(
+            path.as_ref(),
+            anchor.end_offset,
+            anchor.frame_count,
+            anchor.tail_frame_offset,
+            TailRule::Strict { max_tail: MAX_TAIL },
+            tail_check_predicate(anchor, hash),
+            decode_operation_parts,
+        )?
+        else {
+            return Ok(None);
+        };
+        let frames::ReadOnly {
+            frames,
+            bodies,
+            report,
+        } = read;
+        let (records, operations) = split_operation_parts(bodies);
+        let (last_frame_offset, tail_digest) = anchor_tail_state(anchor, hash, &frames, &records);
+        Ok(Some((
+            Self {
+                file: None,
+                frames: Vec::new(),
+                end: report.unrecovered_tail_offset,
+                base_frame_count: anchor.frame_count,
+                last_frame_offset,
+                tail_digest,
+                append_state: AppendState::default(),
+                records,
+            },
+            report,
+            operations,
+        )))
     }
 
     /// Reads the existing Operation_Log at `path` without changing it, for an
@@ -282,6 +483,7 @@ impl OpLogFile {
                 "not a stored local operation record",
             ));
         }
+        let start = self.end;
         frames::append(
             file,
             &mut self.frames,
@@ -289,13 +491,58 @@ impl OpLogFile {
             &mut self.append_state,
             &body,
         )?;
+        self.last_frame_offset = start;
+        self.tail_digest = TailDigest::Payload(record.payload.clone());
         self.records.push(record.clone());
         Ok(())
     }
 
-    /// Every record, in the order appended.
+    /// Every record loaded into this handle, in the order appended. When
+    /// opened from a non-zero anchor, this contains only frames after the
+    /// anchor plus any subsequent appends.
     pub fn records(&self) -> &[StoredRecord] {
         &self.records
+    }
+
+    /// Whether [`records`](Self::records) holds the full log from frame 0.
+    pub fn has_full_records(&self) -> bool {
+        self.base_frame_count == 0
+    }
+
+    /// Byte offset immediately after the last acknowledged frame.
+    pub fn end_offset(&self) -> u64 {
+        self.end
+    }
+
+    /// Total number of acknowledged frames in the log.
+    pub fn frame_count(&self) -> u64 {
+        self.base_frame_count
+            .saturating_add(u64::try_from(self.records.len()).unwrap_or(u64::MAX))
+    }
+
+    /// Anchor describing the current acknowledged end of this log.
+    pub fn anchor(&self, hash: HashAlgorithm) -> OpLogAnchor {
+        let frame_count = self.frame_count();
+        if frame_count == 0 {
+            return OpLogAnchor {
+                end_offset: 0,
+                frame_count: 0,
+                tail_frame_offset: 0,
+                tail_payload_digest: Vec::new(),
+            };
+        }
+        let tail_payload_digest = match &self.tail_digest {
+            TailDigest::None => Vec::new(),
+            TailDigest::Payload(payload) => ObjectId::of_encoded(hash, payload).digest().to_vec(),
+            TailDigest::Digest { alg, digest } if *alg == hash => digest.clone(),
+            TailDigest::Digest { .. } => Vec::new(),
+        };
+        OpLogAnchor {
+            end_offset: self.end,
+            frame_count,
+            tail_frame_offset: self.last_frame_offset,
+            tail_payload_digest,
+        }
     }
 }
 
@@ -701,5 +948,94 @@ mod backend_tests {
         #[allow(clippy::permissions_set_readonly_false)]
         perms.set_readonly(false);
         fs::set_permissions(&path, perms).unwrap();
+    }
+
+    #[test]
+    fn open_from_anchor_reads_only_appended_frames_and_recovers_tails() {
+        let dir = TestDir::new("oplog-anchor");
+        let path = log_path(&dir);
+        let (records, starts) = write_log(&path, 5);
+        let (mut log, _) = OpLogFile::open(&path).unwrap();
+        let anchor = log.anchor(HashAlgorithm::Sha384);
+        assert_eq!(anchor.frame_count, 5);
+        assert_eq!(anchor.end_offset, fs::metadata(&path).unwrap().len());
+        assert_eq!(anchor.tail_frame_offset, starts[4] as u64);
+
+        // Warm hit with 0 new frames.
+        let (ro_log, ro_report, ro_ops) =
+            OpLogFile::open_read_only_from_anchor(&path, &anchor, HashAlgorithm::Sha384)
+                .unwrap()
+                .unwrap();
+        assert!(ro_ops.is_empty());
+        assert!(ro_log.records().is_empty());
+        assert!(!ro_log.has_full_records());
+        assert_eq!(ro_log.frame_count(), 5);
+        assert_eq!(ro_log.anchor(HashAlgorithm::Sha384), anchor);
+        assert_eq!(ro_report.unrecovered_tail_bytes, 0);
+
+        // Append 2 more frames and catch up incrementally.
+        let r5 = record(5);
+        let r6 = record(6);
+        log.append(&r5).unwrap();
+        log.append(&r6).unwrap();
+        let expected_anchor = log.anchor(HashAlgorithm::Sha384);
+        drop(log);
+
+        let (rw_log, rw_report, rw_ops) =
+            OpLogFile::open_from_anchor(&path, &anchor, HashAlgorithm::Sha384)
+                .unwrap()
+                .unwrap();
+        assert_eq!(rw_report.discarded_tail_bytes, 0);
+        assert_eq!(rw_ops.len(), 2);
+        assert_eq!(rw_log.records(), &[r5.clone(), r6.clone()]);
+        assert_eq!(rw_log.frame_count(), 7);
+        assert_eq!(rw_log.anchor(HashAlgorithm::Sha384), expected_anchor);
+
+        // Torn tail after anchor is recovered to the exact good end offset.
+        let clean = fs::read(&path).unwrap();
+        let mut with_tail = clean.clone();
+        with_tail.extend_from_slice(&[0xab; 32]);
+        fs::write(&path, &with_tail).unwrap();
+        let (rec_log, rec_report, rec_ops) =
+            OpLogFile::open_from_anchor(&path, &anchor, HashAlgorithm::Sha384)
+                .unwrap()
+                .unwrap();
+        assert_eq!(rec_ops.len(), 2);
+        assert_eq!(rec_report.discarded_tail_bytes, 32);
+        assert_eq!(rec_report.discarded_tail_offset, clean.len() as u64);
+        assert_eq!(rec_log.end_offset(), clean.len() as u64);
+        assert_eq!(fs::read(&path).unwrap(), clean);
+
+        // Corrupt frame after anchor reports the global frame index (5).
+        let mut bad_after = fs::read(&path).unwrap();
+        let after_anchor = anchor.end_offset as usize;
+        bad_after[after_anchor + 10] ^= 0x10;
+        fs::write(&path, &bad_after).unwrap();
+        assert!(matches!(
+            OpLogFile::open_from_anchor(&path, &anchor, HashAlgorithm::Sha384),
+            Err(KernelError::Corrupt { index: 5 })
+        ));
+        assert!(matches!(
+            OpLogFile::open_read_only_from_anchor(&path, &anchor, HashAlgorithm::Sha384),
+            Err(KernelError::Corrupt { index: 5 })
+        ));
+        fs::write(&path, &clean).unwrap();
+
+        // Anchor mismatch (wrong digest, wrong offset, or truncated file) returns Ok(None).
+        let mut wrong_digest = anchor.clone();
+        wrong_digest.tail_payload_digest[0] ^= 0xff;
+        assert!(
+            OpLogFile::open_from_anchor(&path, &wrong_digest, HashAlgorithm::Sha384)
+                .unwrap()
+                .is_none()
+        );
+        let mut wrong_offset = anchor.clone();
+        wrong_offset.end_offset += 1;
+        assert!(
+            OpLogFile::open_read_only_from_anchor(&path, &wrong_offset, HashAlgorithm::Sha384)
+                .unwrap()
+                .is_none()
+        );
+        let _ = records;
     }
 }

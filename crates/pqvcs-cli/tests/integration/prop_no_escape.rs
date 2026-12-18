@@ -814,6 +814,7 @@ fn assert_sor_not_written(f: &Fixture) {
     let allowed = [
         "checkout-pending",
         "config",
+        "index",
         "lock",
         "objects",
         "oplog",

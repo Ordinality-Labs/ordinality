@@ -21,7 +21,7 @@ use pqvcs_kernel::git::{
 };
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{check_entry_name, Change, ChangeId, EntryKind, Tree, TreeEntry, View};
-use pqvcs_kernel::record::{op_type, LocalOperationRecord};
+use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
@@ -1789,11 +1789,9 @@ fn import_interference_if_needed(
 }
 
 fn export_operation_sync(idx: &OpIndex, position: usize) -> Option<ObjectId> {
-    idx.records()
+    idx.ops()
         .get(position)
-        .and_then(|stored| stored.to_signed::<LocalOperationRecord>().ok())
-        .and_then(|signed| signed.decode_record().ok())
-        .and_then(|operation| operation.outputs.get(1).cloned())
+        .and_then(|op| op.outputs.get(1).cloned())
 }
 
 fn export_sync_already_recorded(idx: &OpIndex, sync_id: &ObjectId, cursor: usize) -> bool {

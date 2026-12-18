@@ -88,9 +88,11 @@ impl DomainTag {
     pub const HOSTED_POLICY_RELEASE: Self = Self("pqvcs/hosted-policy-release/v1");
     /// `pqvcs/hosted-policy-decision/v1`: signed portable policy decision frames for the M5 hosted-policy boundary.
     pub const HOSTED_POLICY_DECISION: Self = Self("pqvcs/hosted-policy-decision/v1");
+    /// `pqvcs/opindex/v1`: the CLI's local incremental operation-log checkpoint, never exchanged.
+    pub const OP_INDEX: Self = Self("pqvcs/opindex/v1");
 
     /// Every tag the kernel defines.
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::BLOB,
         Self::CHUNK,
         Self::FILE_MANIFEST,
@@ -120,6 +122,7 @@ impl DomainTag {
         Self::AGENT_CHANGE_WARRANT,
         Self::HOSTED_POLICY_RELEASE,
         Self::HOSTED_POLICY_DECISION,
+        Self::OP_INDEX,
     ];
 
     /// The tag text without the terminating zero byte, for example `pqvcs/blob/v1`.
@@ -396,6 +399,11 @@ impl<'a> Decoder<'a> {
     }
 }
 
+/// Computes the CRC32C checksum of `bytes`.
+pub fn crc32c(bytes: &[u8]) -> u32 {
+    crc32c::crc32c(bytes)
+}
+
 /// A record type with a canonical encoding.
 pub trait Canonical: Sized {
     /// The record type's domain tag, written first.
@@ -462,6 +470,7 @@ mod tests {
                 DomainTag::HOSTED_POLICY_DECISION,
                 "pqvcs/hosted-policy-decision/v1",
             ),
+            (DomainTag::OP_INDEX, "pqvcs/opindex/v1"),
         ];
         assert_eq!(DomainTag::ALL.len(), expected.len());
         for ((tag, name), listed) in expected.iter().zip(DomainTag::ALL) {

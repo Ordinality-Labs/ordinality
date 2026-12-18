@@ -205,6 +205,7 @@ pub struct Repo {
     dir: PathBuf,
     config: Config,
     store: FsStore,
+    lock_mode: LockMode,
     /// Holds the lock until the `Repo` is dropped, or the process dies.
     _lock: File,
 }
@@ -319,6 +320,7 @@ impl Repo {
             dir: dir.to_path_buf(),
             store: FsStore::new(dir, config.hash),
             config,
+            lock_mode: mode,
             _lock: lock,
         })
     }
@@ -341,6 +343,11 @@ impl Repo {
     /// The Object_Store, `.sor/objects`.
     pub fn store(&self) -> &FsStore {
         &self.store
+    }
+
+    /// How this handle holds the repository lock.
+    pub fn lock_mode(&self) -> LockMode {
+        self.lock_mode
     }
 }
 

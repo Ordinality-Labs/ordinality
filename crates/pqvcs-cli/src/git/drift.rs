@@ -127,12 +127,21 @@ pub(crate) struct ParkedName {
 /// Numbers are arbitrary-precision decimal byte strings. A deleted parked
 /// branch still counts when its old View appears in the operation log: the
 /// number is a recovery name, not a reusable object slot.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ParkedNumbering {
     highest: BTreeMap<Vec<u8>, Vec<u8>>,
 }
 
 impl ParkedNumbering {
+    /// Constructs a numbering table from persisted `(base, highest)` entries.
+    pub(crate) fn from_highest(highest: BTreeMap<Vec<u8>, Vec<u8>>) -> Self {
+        Self { highest }
+    }
+
+    /// Persisted `(base, highest)` entries.
+    pub(crate) fn highest(&self) -> &BTreeMap<Vec<u8>, Vec<u8>> {
+        &self.highest
+    }
     /// Records one View branch if it is a well-formed Parked_Branch.
     pub(crate) fn observe_branch(&mut self, branch: &[u8]) {
         if let Some((base, number)) = parked_parts(branch) {

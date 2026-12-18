@@ -20,7 +20,7 @@
 //! This command reads; it does not verify. A tampered Operation_Log can name
 //! a signer it was not signed by, and `ord verify` is what finds that.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -32,7 +32,7 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{parse_commit_body, GitCommitRecord, GitSyncRecord, Origin};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
-use pqvcs_kernel::record::{op_type, DelegationRecord, LocalOperationRecord, StoredRecord};
+use pqvcs_kernel::record::{op_type, DelegationRecord, StoredRecord};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::{device_entry_name, KeyStore, KeyStoreError};
@@ -41,7 +41,9 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::git::mapping::{self, Mapping};
 use crate::keys::delegation_path;
-use crate::ops::{IndexedOp, OpIndex};
+use crate::ops::{
+    changed_git_refs, GitBridgeIndex, GitOperationInfo, IndexedOp, ObservedIdentity, OpIndex,
+};
 use crate::repo::{LockMode, Repo};
 
 /// Hex digits of a Revision, Op_ID or Key_ID prefix. Longer than the shortest
@@ -179,127 +181,120 @@ pub(crate) fn io_err(path: PathBuf, source: io::Error) -> CliError {
     CliError::Io { path, source }
 }
 
-struct OperationDetails {
-    time: u64,
-    delegation: Option<Vec<u8>>,
-    outputs: Vec<ObjectId>,
+struct OwnedListingGit {
+    mapping: Mapping,
+    observed: HashMap<ObjectId, ObservedIdentity>,
+    git_operations: HashMap<usize, GitOperationInfo>,
 }
 
-struct ObservedIdentity {
-    author: Vec<u8>,
-    committer: Vec<u8>,
+/// Either a borrowed cached Git bridge index from [`OpIndex`] or an owned
+/// fallback rebuilt from the object store.
+enum ListingGit<'a> {
+    Borrowed(&'a GitBridgeIndex),
+    Owned(Box<OwnedListingGit>),
 }
 
-struct GitOperationInfo {
-    commits: usize,
-    /// Refs that differ from the previous Git_Sync_Record. A record holds
-    /// every live ref, so this includes moves made in Git, not only the
-    /// ref updates this Operation applied.
-    refs_since_previous_sync: Vec<Vec<u8>>,
+impl ListingGit<'_> {
+    fn mapping(&self) -> &Mapping {
+        match self {
+            Self::Borrowed(bridge) => &bridge.mapping,
+            Self::Owned(owned) => &owned.mapping,
+        }
+    }
+
+    fn observed(&self) -> &HashMap<ObjectId, ObservedIdentity> {
+        match self {
+            Self::Borrowed(bridge) => &bridge.observed,
+            Self::Owned(owned) => &owned.observed,
+        }
+    }
+
+    fn git_operations(&self) -> &HashMap<usize, GitOperationInfo> {
+        match self {
+            Self::Borrowed(bridge) => &bridge.git_operations,
+            Self::Owned(owned) => &owned.git_operations,
+        }
+    }
 }
 
-/// A repository opened for listing: the replayed Operation_Log, plus what
-/// the index doesn't keep (each Operation's time, Delegation and outputs).
+/// A repository opened for listing: the replayed Operation_Log and its derived
+/// Git bridge metadata.
 pub(crate) struct Listing<'a> {
     repo: &'a Repo,
     idx: &'a OpIndex,
     /// This computer's Device_Key, when it has one.
     you: Option<KeyId>,
-    /// Per Operation position: its client time, Delegation's Entry_ID and outputs.
-    details: Vec<OperationDetails>,
     /// Workload IDs by Run_ID, `None` when the run's Delegation can't vouch
     /// for one.
     workloads: HashMap<Vec<u8>, Option<Vec<u8>>>,
-    /// The Git correspondence reconstructed from all Git sync Operations.
-    mapping: Mapping,
-    /// Git author and committer claims for Git_Observed_Revisions.
-    observed: HashMap<ObjectId, ObservedIdentity>,
-    /// Import/export information by Operation position.
-    git_operations: HashMap<usize, GitOperationInfo>,
+    /// Cached or fallback Git correspondence, observed identities, and op summaries.
+    git: ListingGit<'a>,
 }
 
 impl<'a> Listing<'a> {
-    /// Reads each Operation's time and Delegation from the index's replay;
-    /// `find_you` supplies the Device_Key's Key_ID.
+    /// Opens a listing backed by `idx`'s cached metadata; `find_you` supplies
+    /// the Device_Key's Key_ID.
     pub(crate) fn open(
         repo: &'a Repo,
         idx: &'a OpIndex,
         find_you: impl FnOnce(&Repo) -> Option<KeyId>,
     ) -> Result<Self, CliError> {
-        let mut details = Vec::with_capacity(idx.records().len());
-        for (position, stored) in idx.records().iter().enumerate() {
-            let corrupt = || KernelError::Corrupt {
-                index: u64::try_from(position).unwrap_or(u64::MAX),
-            };
-            let record = stored
-                .to_signed::<LocalOperationRecord>()
-                .and_then(|signed| signed.decode_record())
-                .map_err(|_| corrupt())?;
-            let LocalOperationRecord {
-                client_time,
-                delegation,
-                outputs,
-                ..
-            } = record;
-            details.push(OperationDetails {
-                time: client_time,
-                delegation,
-                outputs,
-            });
-        }
-        let mapping = mapping::load(repo, idx)?;
-        let mut syncs = Vec::new();
-        for op in idx.ops() {
-            if !matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT) {
-                continue;
-            }
-            let sync_id = details
-                .get(op.position)
-                .and_then(|details| details.outputs.get(1))
-                .ok_or(CliError::GitData(
-                    "git sync operation has no Git_Sync_Record output",
-                ))?;
-            let sync =
-                GitSyncRecord::decode(&repo.store().get(sync_id)?).map_err(KernelError::from)?;
-            syncs.push((op.position, sync));
-        }
-        let mut observed = HashMap::new();
-        let mut git_operations = HashMap::new();
-        let mut previous: Option<&GitSyncRecord> = None;
-        for (position, sync) in &syncs {
-            for commit_id in &sync.commits {
-                let commit = GitCommitRecord::decode(&repo.store().get(commit_id)?)
-                    .map_err(KernelError::from)?;
-                if commit.origin != Origin::Observed {
+        let git = if let Some(bridge) = idx.cached_git_bridge()? {
+            ListingGit::Borrowed(bridge)
+        } else {
+            let mapping = mapping::load(repo, idx)?;
+            let mut syncs = Vec::new();
+            for op in idx.ops() {
+                if !matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT) {
                     continue;
                 }
-                let parsed =
-                    parse_commit_body(sync.format, &commit.body).map_err(KernelError::from)?;
-                observed
-                    .entry(commit.revision.clone())
-                    .or_insert(ObservedIdentity {
-                        author: parsed.author.to_vec(),
-                        committer: parsed.committer.to_vec(),
-                    });
+                let sync_id = op.outputs.get(1).ok_or(CliError::GitData(
+                    "git sync operation has no Git_Sync_Record output",
+                ))?;
+                let sync = GitSyncRecord::decode(&repo.store().get(sync_id)?)
+                    .map_err(KernelError::from)?;
+                syncs.push((op.position, sync));
             }
-            git_operations.insert(
-                *position,
-                GitOperationInfo {
-                    commits: sync.commits.len(),
-                    refs_since_previous_sync: changed_git_refs(previous, sync),
-                },
-            );
-            previous = Some(sync);
-        }
+            let mut observed = HashMap::new();
+            let mut git_operations = HashMap::new();
+            let mut previous: Option<&GitSyncRecord> = None;
+            for (position, sync) in &syncs {
+                for commit_id in &sync.commits {
+                    let commit = GitCommitRecord::decode(&repo.store().get(commit_id)?)
+                        .map_err(KernelError::from)?;
+                    if commit.origin != Origin::Observed {
+                        continue;
+                    }
+                    let parsed =
+                        parse_commit_body(sync.format, &commit.body).map_err(KernelError::from)?;
+                    observed
+                        .entry(commit.revision.clone())
+                        .or_insert(ObservedIdentity {
+                            author: parsed.author.to_vec(),
+                            committer: parsed.committer.to_vec(),
+                        });
+                }
+                git_operations.insert(
+                    *position,
+                    GitOperationInfo {
+                        commits: sync.commits.len(),
+                        refs_since_previous_sync: changed_git_refs(previous, sync),
+                    },
+                );
+                previous = Some(sync);
+            }
+            ListingGit::Owned(Box::new(OwnedListingGit {
+                mapping,
+                observed,
+                git_operations,
+            }))
+        };
         Ok(Self {
             repo,
             idx,
             you: find_you(repo),
-            details,
             workloads: HashMap::new(),
-            mapping,
-            observed,
-            git_operations,
+            git,
         })
     }
 
@@ -331,7 +326,8 @@ impl<'a> Listing<'a> {
             let time = self.time(op);
             let signer = self.signer(op);
             let git = self
-                .git_operations
+                .git
+                .git_operations()
                 .get(&op.position)
                 .map_or_else(String::new, |info| {
                     format!("  {}", render_git_operation(op.op_type, info))
@@ -356,7 +352,8 @@ impl<'a> Listing<'a> {
     pub(crate) fn revision_row(&mut self, id: &ObjectId, change: &Change) -> String {
         let (time, signer, tag) = self.revision_origin(id, change);
         let git = self
-            .mapping
+            .git
+            .mapping()
             .git_for_revision(id)
             .map_or_else(String::new, |git| {
                 format!(" git:{}", hex_prefix(git.bytes(), HEX_PREFIX))
@@ -370,7 +367,7 @@ impl<'a> Listing<'a> {
             signer,
             tag,
         );
-        if let Some(identity) = self.observed.get(id) {
+        if let Some(identity) = self.git.observed().get(id) {
             row.push_str("  git author ");
             row.push_str(&escape(&identity.author));
             row.push_str(" (unverified); git committer ");
@@ -428,10 +425,7 @@ impl<'a> Listing<'a> {
         if let Some(known) = self.workloads.get(run) {
             return known.clone();
         }
-        let named = self
-            .details
-            .get(op.position)
-            .and_then(|d| d.delegation.as_ref());
+        let named = op.delegation.as_ref();
         let found = named.and_then(|named| read_workload(self.repo, run, named));
         self.workloads.insert(run.to_vec(), found.clone());
         found
@@ -439,7 +433,7 @@ impl<'a> Listing<'a> {
 
     /// An Operation's client time.
     pub(crate) fn time(&self, op: &IndexedOp) -> u64 {
-        self.details.get(op.position).map_or(0, |d| d.time)
+        op.client_time
     }
 
     /// The current View, or `None` when the log is empty.
@@ -455,43 +449,6 @@ impl<'a> Listing<'a> {
     pub(crate) fn change(&self, id: &ObjectId) -> Result<Change, CliError> {
         let bytes = self.repo.store().get(id)?;
         Ok(Change::decode(&bytes).map_err(KernelError::from)?)
-    }
-}
-
-/// The refs whose state differs between the previous Git sync and `current`.
-/// `HEAD` is included as a Managed_Ref. Without a previous sync, everything
-/// the first record holds changed from nothing. Records hold every live ref,
-/// so this is not limited to refs the Operation itself updated.
-fn changed_git_refs(previous: Option<&GitSyncRecord>, current: &GitSyncRecord) -> Vec<Vec<u8>> {
-    let before: BTreeMap<&[u8], _> = previous.map_or_else(BTreeMap::new, |sync| {
-        sync.refs()
-            .iter()
-            .map(|(name, id)| (name.as_slice(), id))
-            .collect()
-    });
-    let after: BTreeMap<&[u8], _> = current
-        .refs()
-        .iter()
-        .map(|(name, id)| (name.as_slice(), id))
-        .collect();
-    let mut refs: Vec<Vec<u8>> = after
-        .iter()
-        .filter(|(name, id)| before.get(*name) != Some(*id))
-        .map(|(name, _)| (*name).to_vec())
-        .chain(
-            before
-                .keys()
-                .filter(|name| !after.contains_key(*name))
-                .map(|name| (*name).to_vec()),
-        )
-        .collect();
-    refs.sort();
-    if previous.is_none_or(|sync| sync.head != current.head) {
-        let mut out = vec![b"HEAD".to_vec()];
-        out.extend(refs);
-        out
-    } else {
-        refs
     }
 }
 

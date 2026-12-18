@@ -105,15 +105,24 @@ fn by_change_prefix(
 ) -> Result<ObjectId, CliError> {
     // Each matching Change_ID with its latest Revision, in first-seen order.
     let mut found: Vec<(ChangeId, ObjectId)> = Vec::new();
-    for rev in idx.revisions() {
-        let id = load_change(repo, rev)?.id;
-        let digits = id.0.iter().flat_map(|b| [b >> 4, b & 0x0f]);
-        if !digits.zip(nibbles).all(|(a, b)| a == *b) {
-            continue;
+    if let Some(entries) = idx.change_latest() {
+        for (id, rev) in entries {
+            let digits = id.0.iter().flat_map(|b| [b >> 4, b & 0x0f]);
+            if digits.zip(nibbles).all(|(a, b)| a == *b) {
+                found.push((*id, rev.clone()));
+            }
         }
-        match found.iter_mut().find(|(c, _)| *c == id) {
-            Some(entry) => entry.1 = rev.clone(),
-            None => found.push((id, rev.clone())),
+    } else {
+        for rev in idx.revisions() {
+            let id = load_change(repo, rev)?.id;
+            let digits = id.0.iter().flat_map(|b| [b >> 4, b & 0x0f]);
+            if !digits.zip(nibbles).all(|(a, b)| a == *b) {
+                continue;
+            }
+            match found.iter_mut().find(|(c, _)| *c == id) {
+                Some(entry) => entry.1 = rev.clone(),
+                None => found.push((id, rev.clone())),
+            }
         }
     }
     match found.as_slice() {

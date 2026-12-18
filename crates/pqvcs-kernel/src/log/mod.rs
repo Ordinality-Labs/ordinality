@@ -30,7 +30,7 @@ pub use envelope::ServerEnvelope;
 pub use file::FileLogStorage;
 pub use frames::{OpenReport, ReadReport};
 pub use memory::MemoryLogStorage;
-pub use oplog::{OpLogFile, OpLogPrefix, MAX_OP_RECORD};
+pub use oplog::{OpLogAnchor, OpLogFile, OpLogPrefix, MAX_OP_RECORD};
 
 use crate::crypto::{SigAlgorithm, Signature};
 use crate::encoding::{Canonical, Decoder, DomainTag, Encoder};

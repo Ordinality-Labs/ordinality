@@ -13,7 +13,7 @@ use crate::repo::Repo;
 use crate::CliError;
 
 /// The mapping and most recent sync point, replayed from the operation log.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mapping {
     by_git: HashMap<GitId, ObjectId>,
     by_rev: HashMap<ObjectId, GitId>,
@@ -32,6 +32,21 @@ impl Mapping {
         }
     }
 
+    /// Reconstructs a mapping from persisted checkpoint parts.
+    pub(crate) fn from_parts(
+        by_git: HashMap<GitId, ObjectId>,
+        by_rev: HashMap<ObjectId, GitId>,
+        records: HashMap<GitId, ObjectId>,
+        sync_point: Option<GitSyncRecord>,
+    ) -> Self {
+        Self {
+            by_git,
+            by_rev,
+            records,
+            sync_point,
+        }
+    }
+
     /// Adds one Git_Commit_Record object to the replayed mapping.
     pub(crate) fn add_commit(&mut self, commit_id: &ObjectId, commit: &GitCommitRecord) {
         self.by_git
@@ -39,6 +54,26 @@ impl Mapping {
         self.by_rev
             .insert(commit.revision.clone(), commit.id.clone());
         self.records.insert(commit.id.clone(), commit_id.clone());
+    }
+
+    /// Updates the most recent sync point.
+    pub(crate) fn set_sync_point(&mut self, sync: GitSyncRecord) {
+        self.sync_point = Some(sync);
+    }
+
+    /// Underlying `Git_ID -> Revision` map for checkpoint serialization.
+    pub(crate) fn by_git(&self) -> &HashMap<GitId, ObjectId> {
+        &self.by_git
+    }
+
+    /// Underlying `Revision -> Git_ID` map for checkpoint serialization.
+    pub(crate) fn by_rev(&self) -> &HashMap<ObjectId, GitId> {
+        &self.by_rev
+    }
+
+    /// Underlying `Git_ID -> Git_Commit_Record` map for checkpoint serialization.
+    pub(crate) fn records_map(&self) -> &HashMap<GitId, ObjectId> {
+        &self.records
     }
 
     /// The Revision recorded for a Git commit, including older exports.
@@ -67,11 +102,19 @@ impl Mapping {
     }
 }
 
-/// Loads the mapping from recorded Git sync operations.
-///
-/// shortcut: O(git operations) object reads per command; cache in .sor/git/ if
-/// logs grow past ~10k syncs.
+/// Loads the mapping from recorded Git sync operations, using the incremental
+/// index cached in `idx` when complete and falling back to object replay only
+/// if the incremental Git index was incomplete.
 pub fn load(repo: &Repo, idx: &OpIndex) -> Result<Mapping, CliError> {
+    if let Some(mapping) = idx.cached_git_mapping()? {
+        return Ok(mapping.clone());
+    }
+    load_from_store(repo, idx)
+}
+
+/// Full replay of the Git mapping from `.sor/objects/`, used only as a
+/// fallback when incremental indexing encountered an unreadable object.
+pub(crate) fn load_from_store(repo: &Repo, idx: &OpIndex) -> Result<Mapping, CliError> {
     let mut mapping = Mapping::empty();
     let store = repo.store();
     for sync_id in idx.git_syncs() {
