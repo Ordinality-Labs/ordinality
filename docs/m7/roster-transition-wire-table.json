@@ -1,0 +1,44 @@
+{
+  "schema": "pqvcs-m7-candidate-wire-fragment/v1",
+  "status": "candidate; not an approved M4 wire-table amendment",
+  "primitiveSource": "docs/m4/approved-wire-table.json",
+  "ownedTags": [
+    "pqvcs/rostertransition/v1\u0000"
+  ],
+  "records": {
+    "rostertransition/v1": {
+      "payload": [
+        ["tag", "exact ASCII pqvcs/rostertransition/v1 NUL"],
+        ["SH", "M4 signed header; admitted profile and authorized policy-change signer"],
+        ["CTX", "authority domain, journal, nonempty repository, target log, successor policy epoch"],
+        ["team", "D"],
+        ["target", "B, 1..=4096 bytes"],
+        ["publicationLog", "D"],
+        ["origin", "B, 1..=1024 bytes"],
+        ["priorPolicyDigest", "K"],
+        ["fromEpoch", "U"],
+        ["fromRoster", "K, SHA-384 of exact predecessor roster encoding"],
+        ["previousTransition", "K; zero only at genesis"],
+        ["toEpoch", "U; checked fromEpoch + 1"],
+        ["toRoster", "K, SHA-384 of exact successor roster encoding"],
+        ["nextRosterBytes", "B, nonempty canonical roster, at most 262144 bytes"],
+        ["lastOldSize", "U; nonzero inclusive old-tree size"],
+        ["lastOldRoot", "typed native ID"],
+        ["lastOldReceipt", "K, SHA-384 of exact final old receipt"]
+      ],
+      "package": "S(T) || B(authorityEvidence) || B(policyCommitEvidence)",
+      "transitionID": "SHA-384(T)",
+      "canonicality": "exact decode; no padding, unknown version, alternate encoding or trailing bytes; encode(decode(bytes)) equals bytes",
+      "limits": {
+        "transitionBytes": 262144,
+        "nestedRosterBytes": 262144,
+        "targetBytes": 4096,
+        "operators": 64,
+        "transitionsPerVerificationPath": 64,
+        "packageBytes": 1048576,
+        "evidenceBytesEach": 262144
+      },
+      "vectorManifest": "docs/m7/roster-transition-vectors/manifest.json"
+    }
+  }
+}

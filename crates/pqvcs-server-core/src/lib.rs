@@ -197,6 +197,7 @@ pub mod root_activation_replay;
 pub mod root_operation_recovery;
 pub mod root_transition;
 pub mod rootdigest_v2;
+pub mod roster_transition;
 pub mod rule_manifest;
 pub mod run_delegation_guard;
 pub mod run_terminal;
