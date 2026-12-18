@@ -1033,7 +1033,8 @@ impl HostedScopeService {
             .is_some_and(|grants| grants.contains(&grant))
     }
 
-    pub(crate) fn authorized(
+    /// Whether the authenticated caller currently holds the scoped operation grant.
+    pub fn authorized(
         &self,
         caller: HostedCaller,
         scope: &HostedScope,

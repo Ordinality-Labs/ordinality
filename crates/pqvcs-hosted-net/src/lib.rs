@@ -543,6 +543,18 @@ pub trait ServiceHandler: Send + Sync + 'static {
         role: PeerRole,
         request: HostedRequest,
     ) -> Result<HostedResponse, TransportError>;
+
+    /// Handles a fully authenticated request with the authenticated peer identity.
+    /// The compatibility default deliberately discards the identity for legacy
+    /// echo/transport handlers; application adapters must override it.
+    fn handle_authenticated(
+        &self,
+        role: PeerRole,
+        _identity: &str,
+        request: HostedRequest,
+    ) -> Result<HostedResponse, TransportError> {
+        self.handle(role, request)
+    }
 }
 
 impl<F> ServiceHandler for F
@@ -823,7 +835,10 @@ impl<H: ServiceHandler> ServiceListener<H> {
         challenge.used = true;
         let session = challenge.session;
         drop(state);
-        let response = match self.handler.handle(peer.role, request) {
+        let response = match self
+            .handler
+            .handle_authenticated(peer.role, &identity, request)
+        {
             Ok(response) => response,
             Err(error) => {
                 let _ = write_frame(

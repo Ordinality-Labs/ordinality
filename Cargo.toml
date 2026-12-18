@@ -38,6 +38,7 @@ pqvcs-server-core = { path = "crates/pqvcs-server-core" }
 pqvcs-server-error = { path = "crates/pqvcs-server-error" }
 pqvcs-server-qualification = { path = "crates/pqvcs-server-qualification" }
 pqvcs-hosted-net = { path = "crates/pqvcs-hosted-net", default-features = false }
+pqvcs-hosted-store = { path = "crates/pqvcs-hosted-store", default-features = false }
 
 [profile.release]
 debug = 1

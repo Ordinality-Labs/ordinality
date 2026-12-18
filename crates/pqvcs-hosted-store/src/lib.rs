@@ -541,7 +541,7 @@ impl HostedArchiveStore for PgHostedStore {
                 if stored != bytes {
                     return Err(StorageFailure::AlreadyExists);
                 }
-                Ok(false)
+                Ok(true)
             }
             Err(e) => Err(e),
         }

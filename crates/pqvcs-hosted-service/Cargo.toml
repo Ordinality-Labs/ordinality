@@ -8,4 +8,9 @@ license.workspace = true
 
 [dependencies]
 pqvcs-hosted-net.workspace = true
+pqvcs-hosted-store.workspace = true
+pqvcs-server-core.workspace = true
 
+
+[dev-dependencies]
+pqvcs-server-sim = { path = "../pqvcs-server-sim", default-features = false }

@@ -920,6 +920,9 @@ name = "pqvcs-hosted-service"
 version = "0.1.0"
 dependencies = [
  "pqvcs-hosted-net",
+ "pqvcs-hosted-store",
+ "pqvcs-server-core",
+ "pqvcs-server-sim",
 ]
 
 [[package]]
