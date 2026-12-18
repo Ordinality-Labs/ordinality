@@ -29,6 +29,7 @@ EVIDENCE_SCHEMA_PATH = REPO / "docs" / "m7" / "qualification-evidence-schema.jso
 SERVICE_CONTRACT_PATH = REPO / "docs" / "m7" / "service-fixture-contract.md"
 OPERATIONS_CONTRACT_PATH = REPO / "docs" / "m7" / "operations-contract.json"
 OPERATIONS_ORACLE_PATH = REPO / "scripts" / "m7_operations_contract.py"
+INCIDENT_CONTRACT_PATH = REPO / "docs" / "m7" / "incident-contract.json"
 
 CASE_MANIFEST_SCHEMA = "pqvcs/m7-qualification-cases/v1"
 EVIDENCE_SCHEMA = "pqvcs/m7-qualification-evidence/v1"
@@ -1967,6 +1968,7 @@ def execute_qualification(args: argparse.Namespace) -> dict[str, Any]:
     mode = args.mode
     manifest_digest = sha384_file(manifest_path)
     operations_contract_digest = None
+    incident_contract_digest = None
     if suite == "signals" and not args.case_manifest:
         operations_contract = load_json_file(OPERATIONS_CONTRACT_PATH, ERR_MANIFEST)
         scan_for_secrets(operations_contract, "$")
@@ -1978,6 +1980,17 @@ def execute_qualification(args: argparse.Namespace) -> dict[str, Any]:
         manifest = validate_case_manifest(merged_manifest, "M7-1.6 operations contract overlay")
         manifest_digest = sha384_json(manifest)
         operations_contract_digest = sha384_file(OPERATIONS_CONTRACT_PATH)
+    if suite == "incident" and not args.case_manifest:
+        incident_contract = load_json_file(INCIDENT_CONTRACT_PATH, ERR_MANIFEST)
+        scan_for_secrets(incident_contract, "$")
+        incident_cases = incident_contract.get("qualificationCases") if isinstance(incident_contract, dict) else None
+        if not isinstance(incident_cases, list):
+            fail(ERR_MANIFEST, "M7-2.6 incident contract has no qualification case array", "$.qualificationCases")
+        merged_manifest = copy.deepcopy(manifest)
+        merged_manifest["cases"] = copy.deepcopy(manifest["cases"]) + copy.deepcopy(incident_cases)
+        manifest = validate_case_manifest(merged_manifest, "M7-2.6 incident contract overlay")
+        manifest_digest = sha384_json(manifest)
+        incident_contract_digest = sha384_file(INCIDENT_CONTRACT_PATH)
     if SUITE_MODES[suite] != mode:
         fail(ERR_MODE, f"suite {suite} is registered for --mode {SUITE_MODES[suite]}, not {mode}", "$.mode")
     cases = select_cases(manifest, suite, mode)
@@ -2023,6 +2036,7 @@ def execute_qualification(args: argparse.Namespace) -> dict[str, Any]:
         "assertionCount": assertion_count,
         "manifestDigest": manifest_digest,
         "operationsContractDigest": operations_contract_digest,
+        "incidentContractDigest": incident_contract_digest,
         "evidenceSchemaDigest": sha384_file(schema_path),
         "profile": profile_summary,
         "evidence": evidence_summary,
