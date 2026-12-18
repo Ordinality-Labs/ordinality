@@ -3,6 +3,7 @@
 
 pub mod agent;
 pub mod git;
+pub mod hosted;
 pub mod init;
 pub mod log;
 pub mod proof_create;
