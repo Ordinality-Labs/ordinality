@@ -3500,8 +3500,9 @@ fn insert_missing_object_list(
 /// Returns the exact object closure roots declared by a decoded proof envelope.
 ///
 /// The set combines proposal input/output object IDs, an externally referenced
-/// policy-evidence object, and the CAS objects declared by the embedded provenance
-/// capsule. These are content-addressed object roots only: callers that retain a
+/// policy-evidence object, the CAS objects declared by the embedded provenance
+/// capsule, and external evidence objects declared by a v2 witness-evidence
+/// descriptor. These are content-addressed object roots only: callers that retain a
 /// portable proof set must supply the corresponding bytes explicitly and must not
 /// treat diagnostic JSON or object-root names as proof input. Malformed capsule or
 /// object-ID widths are ignored here because semantic verification reports them
@@ -3534,6 +3535,22 @@ pub fn object_closure_roots(envelope: &ProofEnvelope) -> BTreeSet<[u8; 48]> {
             for (algorithm, digest) in &capsule.manifest.objects {
                 if algorithm == b"sha384" {
                     if let Ok(object_id) = <[u8; 48]>::try_from(digest.as_slice()) {
+                        roots.insert(object_id);
+                    }
+                }
+            }
+        }
+    }
+    if envelope.version == ProofVersion::V2 {
+        if let Some(descriptor_bytes) = envelope
+            .record(RecordKind::Publication)
+            .and_then(|record| record.bytes(13))
+        {
+            if let Ok(descriptor) =
+                crate::protected_proof::WitnessEvidenceDescriptor::decode(descriptor_bytes)
+            {
+                for object_id in descriptor.required_external_objects() {
+                    if let Ok(object_id) = <[u8; 48]>::try_from(object_id.as_slice()) {
                         roots.insert(object_id);
                     }
                 }
