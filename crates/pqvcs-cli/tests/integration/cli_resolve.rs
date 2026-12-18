@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
+#[cfg(unix)]
 use std::path::Path;
 
 use pqvcs_cli::keys::{device_signer, Signer};
@@ -132,6 +133,7 @@ fn current_root_tree(sor: &Sor) -> Tree {
     Tree::decode(&repo.store().get(&change.tree).unwrap()).unwrap()
 }
 
+#[cfg(unix)]
 fn assert_no_resolve_temp_dirs(sor: &Sor) {
     let tmp = sor.work().join(".sor/tmp");
     if !tmp.exists() {
