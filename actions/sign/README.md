@@ -2,7 +2,7 @@
 
 Signs release files and CI artifacts with post-quantum signatures, verifies every signature, and attaches the `.pqsig` files to the release. It builds `pqvcs-sign` from this repository's own source (`cargo build --release --locked`) and never downloads a binary. See the [user guide](../../docs/onramp/README.md) for what a signature proves and what it doesn't.
 
-**Availability.** Workflows in other repositories can use this Action only once this repository is public, which hasn't happened yet. Until then it can be used only inside this repository, as `uses: ./actions/sign`.
+**Availability.** Workflows in other repositories can reference `uses: danielrwhitaker/ordinality/actions/sign@<full commit SHA>` because this repository is public.
 
 ## Setup
 
@@ -68,16 +68,15 @@ If your repository has immutable releases turned on, assets can't be added after
 
 ## What it does
 
-1. Fails at once if `key` is empty.
-2. Restores a cache of Cargo's downloaded sources (`~/.cargo/registry` and `~/.cargo/git`) only. Build output is never cached, so a binary planted in a cache by another workflow can't run with your key. Building takes a few minutes of runner time on every run.
-3. Builds `pqvcs-sign`. The key is not in the build's environment.
-4. Signs every file with these claims from the run: the repository URL, the commit, the tag, and the run URL. They are claims by the signer; GitHub doesn't vouch for them.
-5. Verifies every signature against the key's own Key_ID.
-6. Attaches the signatures, if `upload` says so, with `gh release upload --repo <repo> [--clobber] -- <tag> <files>`.
+1. Validates all inputs (`key`, `hash`, `upload`, `overwrite`, `dry-run`, any required release `tag`, and `files` glob patterns) before building, failing at once if any check fails.
+2. Builds `pqvcs-sign` from `crates.io` and the lockfile without `actions/cache` for either Cargo sources or build outputs, so a poisoned or stale cache entry can't run with your key. The key is not in the build's environment, and building takes a few minutes of runner time on every run.
+3. Signs every file with these claims from the run: the repository URL, the commit, the tag, and the run URL. They are claims by the signer; GitHub doesn't vouch for them.
+4. Verifies every signature against the key's own Key_ID.
+5. Attaches the signatures, if `upload` says so, with `gh release upload --repo <repo> [--clobber] -- <tag> <files>`.
 
 The key reaches only the `pqvcs-sign sign` and `pqvcs-sign key` commands, through their environment. It is never a command-line argument or a file, and every `gh` command runs with it removed from the environment. The Action runs no `gh` subcommand other than `release view` and `release upload`, so it never creates, edits or deletes a release or a tag.
 
-**Tag pushes with no release yet.** With `upload: auto` on a tag push, the Action first checks for the release with `gh release view`. If there is none yet, it uploads nothing, keeps the `.pqsig` files, and prints a notice with the `gh release upload` command to run once the release exists. With `upload: release`, a failed upload fails the step with a message that names the tag and says to create the release before this step or to use `upload: none`.
+**Tag pushes with no release yet.** With `upload: auto` on a tag push, the Action first checks for the release with `gh release view`. If there is none yet, it uploads nothing, keeps the `.pqsig` files (and any staged copies for `#`-bearing or duplicate-basename files) under workspace-relative paths, and prints a notice with a workspace-relative `gh release upload` command to run in a later step of the same job (or after preserving the files with `actions/upload-artifact` before the job ends). With `upload: release`, a failed upload fails the step with a message that names the tag and says to create the release before this step or to use `upload: none`.
 
 ## Permissions
 

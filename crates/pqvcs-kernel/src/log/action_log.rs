@@ -56,21 +56,25 @@
 //! tree and, for identity logs, the key-state model. Signatures are not
 //! re-verified; that is the Verifier's job. A stored entry that fails any of
 //! these checks is [`KernelError::Corrupt`] with its index.
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
+use std::io;
+use std::sync::{Condvar, Mutex, MutexGuard};
 
 use super::authorize::{
     authorize_repo_entry, check_profile, record_type, IdentityChangeToApply, IdentityState,
+    RecordType,
 };
+use super::checkpoint::Checkpoint;
 use super::{LogStorage, ServerEnvelope, StoredEntry};
 use crate::clock::Clock;
-use crate::crypto::{KeyId, Profile, PublicKey, Signature};
+use crate::crypto::{KeyId, KeyPair, Profile, PublicKey, Signature};
 use crate::encoding::Canonical;
 use crate::error::KernelError;
 use crate::hash::HashAlgorithm;
 use crate::identity::{KeyState, KeyStateModel, RecoveryPolicy};
 use crate::merkle::MerkleTree;
-use crate::record::SignedRecord;
+use crate::record::{ActionRecord, Payload, SignedRecord};
 
 /// Where an action log finds signing keys and their state.
 pub trait KeyResolver {
@@ -396,6 +400,554 @@ impl<S: LogStorage> ActionLog<S> {
     /// The injected clock's current time.
     pub(crate) fn clock_now(&self) -> u64 {
         self.clock.now()
+    }
+}
+
+/// Default maximum number of pre-verified entries coalesced into one group-commit batch.
+const DEFAULT_MAX_BATCH_SIZE: usize = 64;
+
+fn lock_poisoned() -> KernelError {
+    KernelError::InvalidParams("concurrent action log lock poisoned")
+}
+
+fn clone_io_error(err: &io::Error) -> io::Error {
+    io::Error::new(err.kind(), err.to_string())
+}
+
+/// Duplicates a `KernelError` for fanning out a batch storage error to every
+/// caller in a failed group-commit batch.
+fn clone_kernel_error(err: &KernelError) -> KernelError {
+    match err {
+        KernelError::Decode(e) => KernelError::Decode(e.clone()),
+        KernelError::UnsupportedAlgorithm(s) => KernelError::UnsupportedAlgorithm(s.clone()),
+        KernelError::NotFound(id) => KernelError::NotFound(id.clone()),
+        KernelError::Integrity(id) => KernelError::Integrity(id.clone()),
+        KernelError::InvalidParams(msg) => KernelError::InvalidParams(msg),
+        KernelError::Signature(e) => KernelError::Signature(e.clone()),
+        KernelError::ProfileMismatch { expected, found } => KernelError::ProfileMismatch {
+            expected: *expected,
+            found: found.clone(),
+        },
+        KernelError::DuplicateEntry { entry_id, existing } => KernelError::DuplicateEntry {
+            entry_id: entry_id.clone(),
+            existing: existing.clone(),
+        },
+        KernelError::KeyState { key, state } => KernelError::KeyState {
+            key: *key,
+            state: *state,
+        },
+        KernelError::Delegation(e) => KernelError::Delegation(e.clone()),
+        KernelError::Proof(e) => KernelError::Proof(e.clone()),
+        KernelError::Certificate(msg) => KernelError::Certificate(msg),
+        KernelError::Policy(msg) => KernelError::Policy(msg),
+        KernelError::BrokenChain { position } => KernelError::BrokenChain {
+            position: *position,
+        },
+        KernelError::Corrupt { index } => KernelError::Corrupt { index: *index },
+        KernelError::AppendRollbackUncertain { source, rollback } => {
+            KernelError::AppendRollbackUncertain {
+                source: clone_io_error(source),
+                rollback: clone_io_error(rollback),
+            }
+        }
+        KernelError::AppendStateUncertain => KernelError::AppendStateUncertain,
+        KernelError::ProductionProfile => KernelError::ProductionProfile,
+        KernelError::SecretKey(msg) => KernelError::SecretKey(msg),
+        KernelError::Artifact(e) => KernelError::Io(io::Error::other(e.to_string())),
+        KernelError::ContextUnavailable => KernelError::ContextUnavailable,
+        KernelError::Io(e) => KernelError::Io(clone_io_error(e)),
+    }
+}
+
+struct VerifiedAppend {
+    payload: Vec<u8>,
+    signature: Signature,
+    entry_id: Vec<u8>,
+    sig_hash: Vec<u8>,
+    identity_position: u64,
+}
+
+type CompletedAppend = (Option<u64>, Result<ServerEnvelope, KernelError>);
+
+#[derive(Default)]
+struct QueueState {
+    leader_active: bool,
+    poisoned: bool,
+    next_id: u64,
+    pending: VecDeque<(u64, VerifiedAppend)>,
+    results: HashMap<u64, Result<ServerEnvelope, KernelError>>,
+}
+
+struct LeaderGuard<'a> {
+    queue: &'a Mutex<QueueState>,
+    cv: &'a Condvar,
+    active: bool,
+}
+
+impl<'a> LeaderGuard<'a> {
+    fn new(queue: &'a Mutex<QueueState>, cv: &'a Condvar) -> Self {
+        Self {
+            queue,
+            cv,
+            active: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.active = false;
+    }
+}
+
+impl Drop for LeaderGuard<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            let mut q = match self.queue.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            q.leader_active = false;
+            q.poisoned = true;
+            self.cv.notify_all();
+        }
+    }
+}
+
+enum BatchItemOutcome {
+    AlreadyCommittedError(KernelError),
+    IntraBatchDuplicate {
+        entry_id: String,
+        existing: Box<ServerEnvelope>,
+    },
+    Accepted {
+        envelope: ServerEnvelope,
+        envelope_bytes: Vec<u8>,
+        entry_id: Vec<u8>,
+    },
+}
+
+/// Thread-safe leader-follower group-commit wrapper around [`ActionLog`].
+///
+/// For [`LogKind::Repo`] entries without a delegation reference (direct
+/// actions and delegation records), record-type checking, profile checking,
+/// `entry_id` hashing, and signature verification run outside the commit lock
+/// so multiple threads verify in parallel across CPU cores. Waiting writers
+/// coalesce into one [`LogStorage::append_batch`] flush led by one caller
+/// thread, with no background OS threads.
+///
+/// Delegation-referencing actions, [`LogKind::Identity`] entries, and
+/// [`close_batch`](Self::close_batch) serialize cleanly with committed batches
+/// so they always observe an exact durable prefix.
+pub struct ConcurrentActionLog<S: LogStorage> {
+    log_id: Vec<u8>,
+    is_identity: bool,
+    profile: Profile,
+    alg: HashAlgorithm,
+    max_batch_size: usize,
+    log: Mutex<ActionLog<S>>,
+    queue: Mutex<QueueState>,
+    queue_cv: Condvar,
+}
+
+impl<S: LogStorage> fmt::Debug for ConcurrentActionLog<S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConcurrentActionLog")
+            .field("log_id", &self.log_id.escape_ascii().to_string())
+            .field("identity", &self.is_identity)
+            .field("profile", &self.profile)
+            .field("alg", &self.alg)
+            .field("max_batch_size", &self.max_batch_size)
+            .finish()
+    }
+}
+
+impl<S: LogStorage> ConcurrentActionLog<S> {
+    /// Wraps `log` with the default group-commit batch limit.
+    pub fn new(log: ActionLog<S>) -> Self {
+        Self {
+            log_id: log.log_id.clone(),
+            is_identity: log.state.identity.is_some(),
+            profile: log.state.profile,
+            alg: log.state.alg,
+            max_batch_size: DEFAULT_MAX_BATCH_SIZE,
+            log: Mutex::new(log),
+            queue: Mutex::new(QueueState::default()),
+            queue_cv: Condvar::new(),
+        }
+    }
+
+    /// Wraps `log` with an explicit maximum number of entries per group-commit
+    /// batch. Returns [`KernelError::InvalidParams`] if `max_batch_size == 0`.
+    pub fn with_max_batch_size(
+        log: ActionLog<S>,
+        max_batch_size: usize,
+    ) -> Result<Self, KernelError> {
+        if max_batch_size == 0 {
+            return Err(KernelError::InvalidParams(
+                "max batch size must be at least 1",
+            ));
+        }
+        let mut wrapped = Self::new(log);
+        wrapped.max_batch_size = max_batch_size;
+        Ok(wrapped)
+    }
+
+    /// Appends a signed entry and returns its durable [`ServerEnvelope`].
+    ///
+    /// Never returns `Ok` until the entry's batch has been durably persisted
+    /// by [`LogStorage::append_batch`] (or [`LogStorage::append`] on the
+    /// sequential path) and applied to in-memory log state.
+    pub fn append(
+        &self,
+        payload: &[u8],
+        sig: &Signature,
+        keys: &dyn KeyResolver,
+        identity_position: u64,
+    ) -> Result<ServerEnvelope, KernelError> {
+        if self.is_identity {
+            return self
+                .with_exclusive_log(|log| log.append(payload, sig, keys, identity_position));
+        }
+
+        // 1. Record type and profile outside the commit lock.
+        let (kind, tag) = record_type(false, payload)?;
+        check_profile(payload, tag, self.profile)?;
+
+        // 2. Delegation-referencing actions must observe exact prior log state
+        //    and server time, so they run in the sequential commit phase.
+        if kind == RecordType::Action {
+            let action = Payload::<ActionRecord>::decode(payload)?.record;
+            if action.delegation.is_some() {
+                return self
+                    .with_exclusive_log(|log| log.append(payload, sig, keys, identity_position));
+            }
+        }
+
+        // 3. Entry_ID hashing, signature hashing, and repo authorization outside
+        //    the commit lock.
+        let entry_id = self.alg.digest(payload);
+        let no_delegation = |_: &[u8]| Ok(None);
+        authorize_repo_entry(
+            kind,
+            self.profile,
+            payload,
+            sig,
+            keys,
+            identity_position,
+            0,
+            &no_delegation,
+        )?;
+        let sig_hash = self.alg.digest(sig.bytes());
+
+        self.submit_verified(VerifiedAppend {
+            payload: payload.to_vec(),
+            signature: sig.clone(),
+            entry_id,
+            sig_hash,
+            identity_position,
+        })
+    }
+
+    /// Closes a batch over the current durable prefix, serialized cleanly with
+    /// in-flight group commits.
+    pub fn close_batch(&self, log_key: &KeyPair) -> Result<SignedRecord<Checkpoint>, KernelError> {
+        self.with_exclusive_log(|log| log.close_batch(log_key))
+    }
+
+    /// Unwraps and returns the inner [`ActionLog`].
+    pub fn into_inner(self) -> Result<ActionLog<S>, KernelError> {
+        self.log.into_inner().map_err(|_| lock_poisoned())
+    }
+
+    /// The number of committed entries.
+    pub fn len(&self) -> Result<u64, KernelError> {
+        Ok(self.lock_log()?.len())
+    }
+
+    /// Whether the log has no committed entries.
+    pub fn is_empty(&self) -> Result<bool, KernelError> {
+        Ok(self.lock_log()?.is_empty())
+    }
+
+    /// The stored entry at `index`.
+    pub fn get(&self, index: u64) -> Result<StoredEntry, KernelError> {
+        self.lock_log()?.get(index)
+    }
+
+    /// The envelope of the entry at `index`.
+    pub fn envelope(&self, index: u64) -> Result<ServerEnvelope, KernelError> {
+        self.lock_log()?.envelope(index)
+    }
+
+    /// The log index of the entry with this Entry_ID, if it is in the log.
+    pub fn index_of(&self, entry_id: &[u8]) -> Result<Option<u64>, KernelError> {
+        Ok(self.lock_log()?.index_of(entry_id))
+    }
+
+    /// The Merkle root over every committed entry.
+    pub fn root(&self) -> Result<Vec<u8>, KernelError> {
+        self.lock_log()?.root()
+    }
+
+    /// The log's ID.
+    pub fn log_id(&self) -> &[u8] {
+        &self.log_id
+    }
+
+    /// The profile every entry declares.
+    pub fn profile(&self) -> Profile {
+        self.profile
+    }
+
+    /// The log's hash algorithm.
+    pub fn alg(&self) -> HashAlgorithm {
+        self.alg
+    }
+
+    /// The configured maximum batch size for group commits.
+    pub fn max_batch_size(&self) -> usize {
+        self.max_batch_size
+    }
+
+    fn lock_queue(&self) -> Result<MutexGuard<'_, QueueState>, KernelError> {
+        self.queue.lock().map_err(|_| lock_poisoned())
+    }
+
+    fn lock_log(&self) -> Result<MutexGuard<'_, ActionLog<S>>, KernelError> {
+        self.log.lock().map_err(|_| lock_poisoned())
+    }
+
+    fn with_exclusive_log<R>(
+        &self,
+        f: impl FnOnce(&mut ActionLog<S>) -> Result<R, KernelError>,
+    ) -> Result<R, KernelError> {
+        let mut q = self.lock_queue()?;
+        while q.leader_active {
+            if q.poisoned {
+                return Err(lock_poisoned());
+            }
+            q = self.queue_cv.wait(q).map_err(|_| lock_poisoned())?;
+        }
+        if q.poisoned {
+            return Err(lock_poisoned());
+        }
+        q.leader_active = true;
+        drop(q);
+
+        let mut guard = LeaderGuard::new(&self.queue, &self.queue_cv);
+        let result = {
+            let mut log = self.lock_log()?;
+            f(&mut log)
+        };
+
+        let mut q = self.lock_queue()?;
+        q.leader_active = false;
+        guard.disarm();
+        self.queue_cv.notify_all();
+        drop(q);
+        result
+    }
+
+    fn submit_verified(&self, item: VerifiedAppend) -> Result<ServerEnvelope, KernelError> {
+        let mut q = self.lock_queue()?;
+        if q.poisoned {
+            return Err(lock_poisoned());
+        }
+
+        // Fast path: uncontended caller becomes leader immediately without
+        // waiting on a condvar or waking another thread.
+        if !q.leader_active && q.pending.is_empty() {
+            q.leader_active = true;
+            drop(q);
+
+            let mut guard = LeaderGuard::new(&self.queue, &self.queue_cv);
+            let completed = self.commit_batch(vec![(None, item)])?;
+
+            let mut q = self.lock_queue()?;
+            q.leader_active = false;
+            guard.disarm();
+            self.queue_cv.notify_all();
+            drop(q);
+
+            return completed.into_iter().next().map_or_else(
+                || Err(KernelError::InvalidParams("missing leader commit result")),
+                |(_, res)| res,
+            );
+        }
+
+        let my_id = q.next_id;
+        q.next_id = q.next_id.wrapping_add(1);
+        q.pending.push_back((my_id, item));
+
+        loop {
+            if let Some(res) = q.results.remove(&my_id) {
+                return res;
+            }
+            if q.poisoned {
+                return Err(lock_poisoned());
+            }
+            if !q.leader_active {
+                q.leader_active = true;
+                let count = q.pending.len().min(self.max_batch_size);
+                let mut batch = Vec::with_capacity(count);
+                for _ in 0..count {
+                    if let Some((id, pending)) = q.pending.pop_front() {
+                        batch.push((Some(id), pending));
+                    }
+                }
+                drop(q);
+
+                let mut guard = LeaderGuard::new(&self.queue, &self.queue_cv);
+                let completed = self.commit_batch(batch)?;
+
+                q = self.lock_queue()?;
+                let mut my_result = None;
+                for (id, res) in completed {
+                    if id == Some(my_id) {
+                        my_result = Some(res);
+                    } else if let Some(follower_id) = id {
+                        q.results.insert(follower_id, res);
+                    }
+                }
+                q.leader_active = false;
+                guard.disarm();
+                self.queue_cv.notify_all();
+
+                if let Some(res) = my_result {
+                    return res;
+                }
+                continue;
+            }
+            q = self.queue_cv.wait(q).map_err(|_| lock_poisoned())?;
+        }
+    }
+
+    fn commit_batch(
+        &self,
+        batch: Vec<(Option<u64>, VerifiedAppend)>,
+    ) -> Result<Vec<CompletedAppend>, KernelError> {
+        let mut log = self.lock_log()?;
+        let mut next_index = log.storage.len();
+        let mut prev_entry_hash = log.state.prev_entry_hash.clone();
+        let mut batch_envelopes: HashMap<Vec<u8>, ServerEnvelope> =
+            HashMap::with_capacity(batch.len());
+        let mut to_persist: Vec<StoredEntry> = Vec::with_capacity(batch.len());
+        let mut outcomes: Vec<(Option<u64>, BatchItemOutcome)> = Vec::with_capacity(batch.len());
+
+        for (id, item) in batch {
+            if let Some(&existing_index) = log.state.entry_ids.get(&item.entry_id) {
+                let err = match log.envelope(existing_index) {
+                    Ok(existing) => KernelError::DuplicateEntry {
+                        entry_id: hex::encode(&item.entry_id),
+                        existing: Box::new(existing),
+                    },
+                    Err(e) => e,
+                };
+                outcomes.push((id, BatchItemOutcome::AlreadyCommittedError(err)));
+                continue;
+            }
+            if let Some(existing) = batch_envelopes.get(&item.entry_id) {
+                outcomes.push((
+                    id,
+                    BatchItemOutcome::IntraBatchDuplicate {
+                        entry_id: hex::encode(&item.entry_id),
+                        existing: Box::new(existing.clone()),
+                    },
+                ));
+                continue;
+            }
+
+            let Some(incremented) = next_index.checked_add(1) else {
+                outcomes.push((
+                    id,
+                    BatchItemOutcome::AlreadyCommittedError(KernelError::InvalidParams(
+                        "log index overflow",
+                    )),
+                ));
+                continue;
+            };
+
+            let server_time = log.clock.now();
+            let envelope = ServerEnvelope {
+                index: next_index,
+                prev_entry_hash: prev_entry_hash.clone(),
+                entry_id: item.entry_id.clone(),
+                sig_hash: item.sig_hash,
+                server_time,
+                identity_position: item.identity_position,
+                merge_record: None,
+            };
+            let envelope_bytes = match envelope.encode() {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    outcomes.push((id, BatchItemOutcome::AlreadyCommittedError(e)));
+                    continue;
+                }
+            };
+
+            prev_entry_hash = log.state.alg.digest(&envelope_bytes);
+            next_index = incremented;
+            batch_envelopes.insert(item.entry_id.clone(), envelope.clone());
+            to_persist.push(StoredEntry {
+                envelope: envelope_bytes.clone(),
+                payload: item.payload,
+                signature: item.signature,
+            });
+            outcomes.push((
+                id,
+                BatchItemOutcome::Accepted {
+                    envelope,
+                    envelope_bytes,
+                    entry_id: item.entry_id,
+                },
+            ));
+        }
+
+        let persist_result = if to_persist.is_empty() {
+            Ok(())
+        } else {
+            log.storage.append_batch(&to_persist)
+        };
+
+        let mut completed = Vec::with_capacity(outcomes.len());
+        match persist_result {
+            Ok(()) => {
+                for (id, outcome) in outcomes {
+                    let res = match outcome {
+                        BatchItemOutcome::Accepted {
+                            envelope,
+                            envelope_bytes,
+                            entry_id,
+                        } => {
+                            log.state.record_accepted(
+                                envelope.index,
+                                entry_id,
+                                &envelope_bytes,
+                                None,
+                            );
+                            Ok(envelope)
+                        }
+                        BatchItemOutcome::IntraBatchDuplicate { entry_id, existing } => {
+                            Err(KernelError::DuplicateEntry { entry_id, existing })
+                        }
+                        BatchItemOutcome::AlreadyCommittedError(err) => Err(err),
+                    };
+                    completed.push((id, res));
+                }
+            }
+            Err(storage_err) => {
+                for (id, outcome) in outcomes {
+                    let res = match outcome {
+                        BatchItemOutcome::Accepted { .. }
+                        | BatchItemOutcome::IntraBatchDuplicate { .. } => {
+                            Err(clone_kernel_error(&storage_err))
+                        }
+                        BatchItemOutcome::AlreadyCommittedError(err) => Err(err),
+                    };
+                    completed.push((id, res));
+                }
+            }
+        }
+        Ok(completed)
     }
 }
 
@@ -1146,5 +1698,347 @@ mod backend_tests {
             ActionLog::open(s, config(LogKind::Identity { policy }), clock().1),
             Err(KernelError::Corrupt { index: 0 })
         ));
+    }
+
+    /// A counting storage spy that slows `append_batch` briefly so concurrent
+    /// writers coalesce into shared batches, and counts batch/single calls.
+    struct CountingStorage {
+        inner: MemoryLogStorage,
+        append_calls: Arc<std::sync::atomic::AtomicUsize>,
+        batch_calls: Arc<std::sync::atomic::AtomicUsize>,
+        max_batch_seen: Arc<std::sync::atomic::AtomicUsize>,
+        delay: std::time::Duration,
+        fail_on_batch: Option<usize>,
+    }
+
+    impl CountingStorage {
+        fn new(delay: std::time::Duration) -> Self {
+            Self {
+                inner: MemoryLogStorage::new(),
+                append_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                batch_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                max_batch_seen: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                delay,
+                fail_on_batch: None,
+            }
+        }
+    }
+
+    impl LogStorage for CountingStorage {
+        fn append(&mut self, stored: &StoredEntry) -> Result<(), KernelError> {
+            self.append_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.inner.append(stored)
+        }
+
+        fn append_batch(&mut self, entries: &[StoredEntry]) -> Result<(), KernelError> {
+            let call_num = self
+                .batch_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                + 1;
+            self.max_batch_seen
+                .fetch_max(entries.len(), std::sync::atomic::Ordering::SeqCst);
+            if !self.delay.is_zero() {
+                std::thread::sleep(self.delay);
+            }
+            if self.fail_on_batch == Some(call_num) {
+                return Err(KernelError::AppendRollbackUncertain {
+                    source: io::Error::other("disk write failed"),
+                    rollback: io::Error::other("truncate failed"),
+                });
+            }
+            self.inner.append_batch(entries)
+        }
+
+        fn len(&self) -> u64 {
+            self.inner.len()
+        }
+
+        fn get(&self, index: u64) -> Result<StoredEntry, KernelError> {
+            self.inner.get(index)
+        }
+
+        fn iter(&self) -> Box<dyn Iterator<Item = Result<StoredEntry, KernelError>> + '_> {
+            self.inner.iter()
+        }
+    }
+
+    #[test]
+    fn concurrent_appends_coalesce_batches_and_replay_cleanly() {
+        let w = world();
+        let dir = TestDir::new("concurrent-replay");
+        let path = dir.path().join("repo.log");
+        let (storage, _) = FileLogStorage::open(&path).unwrap();
+        let inner = ActionLog::open(storage, config(LogKind::Repo), clock().1).unwrap();
+        let log = ConcurrentActionLog::new(inner);
+
+        let threads = 8usize;
+        let per_thread = 6usize;
+        let total = threads * per_thread;
+        let barrier = std::sync::Barrier::new(threads);
+
+        let envelopes: Vec<ServerEnvelope> = std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for t in 0..threads {
+                let b = &barrier;
+                let log = &log;
+                let w = &w;
+                handles.push(scope.spawn(move || {
+                    let records: Vec<_> = (0..per_thread)
+                        .map(|i| {
+                            let mut rec = action(w.alice.key_id(), None, &[b"src/a"]);
+                            rec.client_time = (t * 100 + i) as u64;
+                            signed(&rec, &w.alice)
+                        })
+                        .collect();
+                    b.wait();
+                    records
+                        .iter()
+                        .map(|s| {
+                            log.append(&s.payload, &s.signature, w.keys(), w.position())
+                                .unwrap()
+                        })
+                        .collect::<Vec<_>>()
+                }));
+            }
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().unwrap())
+                .collect()
+        });
+
+        assert_eq!(envelopes.len(), total);
+        let mut by_index = envelopes;
+        by_index.sort_by_key(|e| e.index);
+        let mut expected_prev = ALG.zero();
+        for (i, env) in by_index.iter().enumerate() {
+            assert_eq!(env.index, i as u64);
+            assert_eq!(env.prev_entry_hash, expected_prev);
+            expected_prev = ALG.digest(&env.encode().unwrap());
+        }
+
+        let inner = log.into_inner().unwrap();
+        let root = inner.root().unwrap();
+        assert_eq!(inner.len(), total as u64);
+        drop(inner);
+
+        // Reopen from disk and verify exact replay.
+        let (reopened_storage, report) = FileLogStorage::open(&path).unwrap();
+        assert_eq!(report.discarded_tail_bytes, 0);
+        let reopened = ActionLog::open(reopened_storage, config(LogKind::Repo), clock().1).unwrap();
+        assert_eq!(reopened.len(), total as u64);
+        assert_eq!(reopened.root().unwrap(), root);
+        for env in &by_index {
+            assert_eq!(&reopened.envelope(env.index).unwrap(), env);
+        }
+    }
+
+    #[test]
+    fn concurrent_writers_coalesce_fewer_syncs_than_entries() {
+        let w = world();
+        let spy = CountingStorage::new(std::time::Duration::from_millis(5));
+        let batch_calls = spy.batch_calls.clone();
+        let append_calls = spy.append_calls.clone();
+        let max_batch_seen = spy.max_batch_seen.clone();
+        let inner = ActionLog::open(spy, config(LogKind::Repo), clock().1).unwrap();
+        let log = ConcurrentActionLog::new(inner);
+
+        let threads = 12usize;
+        let per_thread = 3usize;
+        let total = threads * per_thread;
+        let barrier = std::sync::Barrier::new(threads);
+
+        std::thread::scope(|scope| {
+            for t in 0..threads {
+                let b = &barrier;
+                let log = &log;
+                let w = &w;
+                scope.spawn(move || {
+                    let records: Vec<_> = (0..per_thread)
+                        .map(|i| {
+                            let mut rec = action(w.alice.key_id(), None, &[b"src/x"]);
+                            rec.client_time = (t * 100 + i) as u64;
+                            signed(&rec, &w.alice)
+                        })
+                        .collect();
+                    b.wait();
+                    for s in &records {
+                        log.append(&s.payload, &s.signature, w.keys(), w.position())
+                            .unwrap();
+                    }
+                });
+            }
+        });
+
+        assert_eq!(log.len().unwrap(), total as u64);
+        assert_eq!(
+            append_calls.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "group commit must use append_batch, not single append"
+        );
+        let batches = batch_calls.load(std::sync::atomic::Ordering::SeqCst);
+        let max_batch = max_batch_seen.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            batches < total / 2,
+            "expected group commit coalescing, got {batches} batches for {total} entries"
+        );
+        assert!(
+            max_batch >= 2,
+            "expected multi-entry batch, max seen was {max_batch}"
+        );
+    }
+
+    #[test]
+    fn intra_batch_duplicate_returns_first_entry_envelope() {
+        let w = world();
+        let spy = CountingStorage::new(std::time::Duration::from_millis(20));
+        let inner = ActionLog::open(spy, config(LogKind::Repo), clock().1).unwrap();
+        let log = ConcurrentActionLog::new(inner);
+
+        // One distinct entry to hold the leader busy while duplicates queue up.
+        let mut lead_rec = action(w.alice.key_id(), None, &[b"src/lead"]);
+        lead_rec.client_time = 1;
+        let lead_signed = signed(&lead_rec, &w.alice);
+
+        // Identical signed payload submitted concurrently by 4 threads.
+        let mut dup_rec = action(w.alice.key_id(), None, &[b"src/dup"]);
+        dup_rec.client_time = 2;
+        let dup_signed = signed(&dup_rec, &w.alice);
+        let dup_id_hex = hex::encode(ALG.digest(&dup_signed.payload));
+
+        let results: Vec<Result<ServerEnvelope, KernelError>> = std::thread::scope(|scope| {
+            let log = &log;
+            let w = &w;
+            let lead = &lead_signed;
+            let dup = &dup_signed;
+
+            let lead_handle = scope
+                .spawn(move || log.append(&lead.payload, &lead.signature, w.keys(), w.position()));
+            // Let the leader enter append_batch so the duplicate threads land in
+            // the same pending batch.
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let dup_handles: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(move || {
+                        log.append(&dup.payload, &dup.signature, w.keys(), w.position())
+                    })
+                })
+                .collect();
+
+            lead_handle.join().unwrap().unwrap();
+            dup_handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+
+        let mut accepted = Vec::new();
+        let mut duplicates = Vec::new();
+        for res in results {
+            match res {
+                Ok(env) => accepted.push(env),
+                Err(KernelError::DuplicateEntry { entry_id, existing }) => {
+                    assert_eq!(entry_id, dup_id_hex);
+                    duplicates.push(*existing);
+                }
+                Err(other) => panic!("unexpected error: {other:?}"),
+            }
+        }
+        assert_eq!(accepted.len(), 1, "exactly one duplicate must be accepted");
+        assert_eq!(duplicates.len(), 3, "other three must be DuplicateEntry");
+        for existing in &duplicates {
+            assert_eq!(existing, &accepted[0]);
+        }
+        assert_eq!(log.len().unwrap(), 2);
+    }
+
+    #[test]
+    fn failed_batch_returns_error_to_all_waiters_and_preserves_state() {
+        let w = world();
+        let mut spy = CountingStorage::new(std::time::Duration::from_millis(25));
+        spy.fail_on_batch = Some(2);
+        let inner = ActionLog::open(spy, config(LogKind::Repo), clock().1).unwrap();
+        let log = ConcurrentActionLog::new(inner);
+
+        // First entry succeeds and holds the leader busy so the next batch
+        // coalesces multiple writers.
+        let mut first_rec = action(w.alice.key_id(), None, &[b"src/0"]);
+        first_rec.client_time = 1;
+        let first_signed = signed(&first_rec, &w.alice);
+
+        let batch_records: Vec<_> = (0..4)
+            .map(|i| {
+                let mut rec = action(w.alice.key_id(), None, &[b"src/fail"]);
+                rec.client_time = 10 + i;
+                signed(&rec, &w.alice)
+            })
+            .collect();
+
+        let results: Vec<Result<ServerEnvelope, KernelError>> = std::thread::scope(|scope| {
+            let log = &log;
+            let w = &w;
+            let first = &first_signed;
+            let lead = scope.spawn(move || {
+                log.append(&first.payload, &first.signature, w.keys(), w.position())
+            });
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let handles: Vec<_> = batch_records
+                .iter()
+                .map(|s| {
+                    scope
+                        .spawn(move || log.append(&s.payload, &s.signature, w.keys(), w.position()))
+                })
+                .collect();
+            lead.join().unwrap().unwrap();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+
+        // Batch 2 failed with AppendRollbackUncertain; every entry in that
+        // batch must get AppendRollbackUncertain and none of them may mutate
+        // LogState.
+        let uncertain_count = results
+            .iter()
+            .filter(|r| matches!(r, Err(KernelError::AppendRollbackUncertain { .. })))
+            .count();
+        assert!(
+            uncertain_count >= 2,
+            "expected coalesced waiters to receive AppendRollbackUncertain, got {results:?}"
+        );
+        let ok_count = results.iter().filter(|r| r.is_ok()).count();
+        assert_eq!(log.len().unwrap(), 1 + ok_count as u64);
+    }
+
+    #[test]
+    fn concurrent_log_supports_delegation_identity_and_close_batch() {
+        let w = world();
+        let (repo_log, _) = repo();
+        let concurrent = ConcurrentActionLog::new(repo_log);
+        let agent = key();
+        let del = signed(&delegation(&w.alice, &agent, MAX_DELEGATION_MS), &w.alice);
+        let del_env = concurrent
+            .append(&del.payload, &del.signature, w.keys(), w.position())
+            .unwrap();
+
+        let act = signed(
+            &action(agent.key_id(), Some(del_env.entry_id.clone()), &[b"src/a"]),
+            &agent,
+        );
+        let act_env = concurrent
+            .append(&act.payload, &act.signature, w.keys(), w.position())
+            .unwrap();
+        assert_eq!(act_env.index, 1);
+
+        let log_key = key();
+        let cp = concurrent.close_batch(&log_key).unwrap();
+        let decoded = cp.decode_record().unwrap();
+        assert_eq!(decoded.tree_size, 2);
+        assert_eq!(decoded.root_hash, concurrent.root().unwrap());
+
+        // Identity log through ConcurrentActionLog.
+        let id_concurrent = ConcurrentActionLog::new(w.identity);
+        let phone = key();
+        let add = signed(&addition(b"alice", &phone), &w.alice);
+        let env = id_concurrent
+            .append(&add.payload, &add.signature, &KeyStateModel::new(), 0)
+            .unwrap();
+        assert_eq!(env.index, 1);
+        assert_eq!(id_concurrent.len().unwrap(), 2);
     }
 }
