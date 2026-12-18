@@ -133,11 +133,11 @@ fn flatten_tree(
 ) {
     for e in tree.entries() {
         let path = join(prefix, &e.name);
-        if e.kind == EntryKind::Directory {
-            if let Ok(sub) = Tree::decode(&store.get(&e.target).unwrap()) {
-                flatten_tree(store, &sub, &path, out);
-                continue;
-            }
+        if e.kind == EntryKind::Directory
+            && let Ok(sub) = Tree::decode(&store.get(&e.target).unwrap())
+        {
+            flatten_tree(store, &sub, &path, out);
+            continue;
         }
         out.insert(
             path,
