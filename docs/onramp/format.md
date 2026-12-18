@@ -51,7 +51,7 @@ The record a signer signs. It is an M1 signed payload: the signed header, then t
 | 9 | signing time | `u64`, milliseconds since the Unix epoch, UTC | |
 
 - The artifact name is the file's name without directories.
-- Fields 4 to 9 are the **Claims**. They are statements by the signer, and nothing checks them except the name and tag checks in section 6.
+- Fields 4 to 9 are the **Claims**. They are statements by the signer, and nothing checks them except the name and optional repository, revision, tag and CI run checks in section 6.
 - A present claim is never empty: an encoder MUST refuse a zero-length claim, because it would encode the same as an absent one.
 - An encoder MUST refuse, and a decoder MUST reject, a claim longer than 4,096 bytes.
 
@@ -226,7 +226,7 @@ a00706052b81040022                                                              
 
 ## 6. Verification
 
-A verifier is given the Signature_File bytes, the artifact, a non-empty set of pinned Key_IDs, and optionally a profile, a digest pin and an expected release tag. The expected name is the artifact's file name without directories, unless the user gives another. The verifier MUST check, in this order, and stop at the first failure:
+A verifier is given the Signature_File bytes, the artifact, a non-empty set of pinned Key_IDs, and optionally a profile, a digest pin and expected source repository, source revision, release tag and CI run claims. The expected name is the artifact's file name without directories, unless the user gives another. The verifier MUST check, in this order, and stop at the first failure:
 
 1. At least one Key_ID is pinned. (*no pins*)
 2. The file is at most 65,536 bytes and decodes as a Signature_File, statement and header checks included. (*malformed signature file*)
@@ -235,7 +235,7 @@ A verifier is given the Signature_File bytes, the artifact, a non-empty set of p
 5. If the algorithm is `id-MLDSA87-ECDSA-P384-SHA512` and the verifier can't use ML-DSA context strings, it stops here. (*unsupported in this build*, never *bad signature*)
 6. The M1 signed-payload check passes for the statement, the signer key and the signature ([04-signed-records.md, 4.4](../format-spec/04-signed-records.md#44-checking-a-signed-payload)), including strict DER for the ECDSA half. (*bad signature*)
 7. The artifact, read once, has the statement's length (*length mismatch*) and the statement's digest (*digest mismatch*). When a digest pin uses the other hash algorithm, the same read also computes that digest.
-8. The statement's artifact name equals the expected name; an absent name never matches (*name mismatch*). If an expected tag is given, the statement's release tag equals it; an absent tag never matches (*tag mismatch*).
+8. The statement's artifact name equals the expected name; an absent name never matches (*name mismatch*). For each optional expected claim that is given, the statement's corresponding claim equals it; an absent claim never matches: source repository (*repository mismatch*), source revision (*revision mismatch*), release tag (*tag mismatch*) and CI run (*run mismatch*).
 9. If a digest pin is given, it equals the artifact's digest under the pin's own algorithm. (*digest not pinned*)
 
 Each failure has exactly one of the reasons in italics. A successful result reports the Key_ID, profile, algorithm, Artifact_Digest, length, Statement_ID and Claims, and a verifier SHOULD show the Claims as the signer's statements. Text taken from a Signature_File is untrusted: `pqvcs-sign` shows printable ASCII other than `\` as is, `\` as `\\`, and every other byte as `\xHH`.

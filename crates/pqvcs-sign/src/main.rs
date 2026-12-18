@@ -55,7 +55,7 @@ struct Cli {
 enum Command {
     /// Sign files: writes <file>.pqsig for each one.
     Sign(SignArgs),
-    /// Verify a file against Key_IDs the project publishes.
+    /// Verify files against Key_IDs the project publishes.
     Verify(VerifyArgs),
     /// Show what a .pqsig file says, without verifying anything.
     Inspect(InspectArgs),

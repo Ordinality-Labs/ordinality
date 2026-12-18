@@ -36,9 +36,7 @@ use std::cmp::Ordering;
 
 use crate::config::ProfileSet;
 use crate::error::{DomainError, RefusalReason};
-use crate::field_wire::{
-    put_b, put_n, CoreWireLabel, ErrorLabelCode, FieldWireError, FromCoreWireLabel, Reader,
-};
+use crate::field_wire::{define_extended_error_label, put_b, put_n, FieldWireError, Reader};
 
 /// Exact record tag, including its terminal NUL (22 bytes).
 pub const TAG: &[u8] = b"pqvcs/merge-record/v1\0";
@@ -52,57 +50,11 @@ pub const SHA512_DIGEST_LEN: usize = 64;
 const MIN_B_ITEM_LEN: usize = 4;
 const MIN_ID_ITEM_LEN: usize = 62;
 
-/// Refusal labels used by this wire format, from table section 3.1.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum ErrorLabel {
-    /// The tag is not exactly `pqvcs/merge-record/v1\0`.
-    UnknownRecord,
-    /// The record's capability, era, carrier, purpose or profile is not enabled.
-    NotEnabled,
-    /// Input ends inside a fixed-width scalar or length prefix.
-    Truncated,
-    /// Bytes remain after the final field.
-    TrailingBytes,
-    /// A length or count exceeds the remaining input or a stated fixed width.
-    Malformed,
-    /// A value is outside its closed set, range or canonical form.
-    InvalidValue,
-    /// The repository differs from the verifier's pin.
-    ScopeMismatch,
-    /// The actual head or base list does not match the recomputed predecessor shape.
-    BaseOrdering,
-}
-
-impl ErrorLabel {
-    /// Stable machine-readable refusal code.
-    pub const fn code(self) -> &'static str {
-        match self {
-            Self::UnknownRecord => "ERR_WIRE_UNKNOWN_RECORD",
-            Self::NotEnabled => "ERR_WIRE_NOT_ENABLED",
-            Self::Truncated => "ERR_WIRE_TRUNCATED",
-            Self::TrailingBytes => "ERR_WIRE_TRAILING_BYTES",
-            Self::Malformed => "ERR_WIRE_MALFORMED",
-            Self::InvalidValue => "ERR_WIRE_INVALID_VALUE",
-            Self::ScopeMismatch => "ERR_WIRE_SCOPE_MISMATCH",
-            Self::BaseOrdering => "ERR_WIRE_BASE_ORDERING",
-        }
-    }
-}
-
-impl ErrorLabelCode for ErrorLabel {
-    fn code(self) -> &'static str {
-        ErrorLabel::code(self)
-    }
-}
-
-impl FromCoreWireLabel for ErrorLabel {
-    fn from_core(label: CoreWireLabel) -> Self {
-        match label {
-            CoreWireLabel::UnknownRecord => Self::UnknownRecord,
-            CoreWireLabel::Truncated => Self::Truncated,
-            CoreWireLabel::TrailingBytes => Self::TrailingBytes,
-            CoreWireLabel::Malformed => Self::Malformed,
-        }
+define_extended_error_label! {
+    /// Refusal labels used by this wire format, from table section 3.1.
+    pub enum ErrorLabel {
+        /// The actual head or base list does not match the recomputed predecessor shape.
+        BaseOrdering => "ERR_WIRE_BASE_ORDERING",
     }
 }
 
@@ -488,14 +440,10 @@ mod tests {
     const RESULT_TREE_ALG_CONTENT: usize = 412;
     const RESULT_TREE_DIGEST_PREFIX: usize = 418;
 
+    use crate::field_wire::test_b;
+
     fn test_n(value: usize) -> Vec<u8> {
         u32::try_from(value).unwrap().to_be_bytes().to_vec()
-    }
-
-    fn test_b(bytes: &[u8]) -> Vec<u8> {
-        let mut out = test_n(bytes.len());
-        out.extend_from_slice(bytes);
-        out
     }
 
     fn test_id(algorithm: &[u8], digest: &[u8]) -> Vec<u8> {

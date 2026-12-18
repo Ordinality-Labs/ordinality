@@ -322,7 +322,10 @@ fn verify_case(
         profile: None,
         digest_pin,
         expected_name: name,
+        expected_repo: None,
+        expected_revision: None,
         expected_tag: tag,
+        expected_run: None,
     };
     verify_artifact(case.one("encoding"), &mut &artifact[..], &opts)
 }
@@ -428,7 +431,10 @@ fn verification_failures_have_their_typed_reasons() {
         profile: Some(Profile::Default),
         digest_pin: None,
         expected_name: name,
+        expected_repo: None,
+        expected_revision: None,
         expected_tag: None,
+        expected_run: None,
     };
     assert!(matches!(
         verify_artifact(strict.one("encoding"), &mut &artifact[..], &opts),
@@ -487,7 +493,10 @@ fn signature_files_over_64_kib_are_refused_after_reading_at_most_that_much() {
         profile: None,
         digest_pin: None,
         expected_name: b"x",
+        expected_repo: None,
+        expected_revision: None,
         expected_tag: None,
+        expected_run: None,
     };
     assert!(matches!(
         verify_artifact(&over, &mut &b""[..], &opts),

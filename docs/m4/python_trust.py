@@ -22,9 +22,9 @@ import os
 import shlex
 import subprocess
 import sys
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 try:
     from . import python_reader
@@ -87,10 +87,10 @@ class PrimitiveAgreement:
     backend: str
     algorithms: frozenset[bytes]
     digests: frozenset[str]
-    hss: Optional[bytes]
+    hss: bytes | None
 
-    def missing_reasons(self) -> List[str]:
-        reasons: List[str] = []
+    def missing_reasons(self) -> list[str]:
+        reasons: list[str] = []
         if self.provider != APPROVED_PROVIDER:
             reasons.append(f"provider {self.provider!r} is not {APPROVED_PROVIDER!r}")
         if self.provider_version != APPROVED_PROVIDER_VERSION:
@@ -136,8 +136,8 @@ class PrimitiveBoundary:
         pass
 
 
-def _parse_kv_tokens(tokens: Iterable[str]) -> Dict[str, str]:
-    out: Dict[str, str] = {}
+def _parse_kv_tokens(tokens: Iterable[str]) -> dict[str, str]:
+    out: dict[str, str] = {}
     for token in tokens:
         if "=" in token:
             key, value = token.split("=", 1)
@@ -154,7 +154,7 @@ class SubprocessPrimitiveBoundary(PrimitiveBoundary):
     matching byte string as a signature verification.
     """
 
-    def __init__(self, command: Optional[Sequence[str] | str] = None, cwd: Optional[Path] = None):
+    def __init__(self, command: Sequence[str] | str | None = None, cwd: Path | None = None):
         if command is None:
             override = os.environ.get("PQVCS_PRIMITIVE_BOUNDARY")
             if override:
@@ -174,8 +174,8 @@ class SubprocessPrimitiveBoundary(PrimitiveBoundary):
             command = shlex.split(command)
         self._command = list(command)
         self._cwd = cwd or Path(__file__).resolve().parents[2]
-        self._proc: Optional[subprocess.Popen[bytes]] = None
-        self._agreement: Optional[PrimitiveAgreement] = None
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._agreement: PrimitiveAgreement | None = None
 
     def _start(self) -> subprocess.Popen[bytes]:
         if self._proc is not None and self._proc.poll() is None:
@@ -351,10 +351,10 @@ class CheckResult:
     name: str
     outcome: str
     detail: str = ""
-    offset: Optional[int] = None
+    offset: int | None = None
 
     def plain(self) -> Mapping[str, object]:
-        out: Dict[str, object] = {"name": self.name, "outcome": self.outcome, "detail": self.detail}
+        out: dict[str, object] = {"name": self.name, "outcome": self.outcome, "detail": self.detail}
         if self.offset is not None:
             out["offset"] = self.offset
         return out
@@ -364,9 +364,9 @@ class CheckResult:
 class TrustReport:
     object_type: str
     status: str
-    checks: Tuple[CheckResult, ...] = field(default_factory=tuple)
+    checks: tuple[CheckResult, ...] = field(default_factory=tuple)
     payload_id: bytes = b""
-    signer_key_ids: Tuple[bytes, ...] = ()
+    signer_key_ids: tuple[bytes, ...] = ()
     detail: str = ""
 
     def plain(self) -> Mapping[str, object]:
@@ -379,7 +379,7 @@ class TrustReport:
             "checks": [x.plain() for x in self.checks],
         }
 
-    def check(self, name: str) -> Optional[CheckResult]:
+    def check(self, name: str) -> CheckResult | None:
         for item in self.checks:
             if item.name == name:
                 return item
@@ -393,7 +393,7 @@ class ParsedTypedKey:
     encoded: bytes
 
 
-def _invalid_report(object_type: str, check: str, detail: str, offset: Optional[int] = None) -> TrustReport:
+def _invalid_report(object_type: str, check: str, detail: str, offset: int | None = None) -> TrustReport:
     return TrustReport(
         object_type=object_type,
         status=STATUS_INVALID,
@@ -411,7 +411,7 @@ def _combine_status(results: Iterable[TrustReport]) -> str:
     return STATUS_VERIFIED
 
 
-def _decode_len_prefixed(data: bytes, offset: int = 0) -> Tuple[bytes, int]:
+def _decode_len_prefixed(data: bytes, offset: int = 0) -> tuple[bytes, int]:
     if offset + 4 > len(data):
         raise ValueError(f"truncated length at byte {offset}")
     size = int.from_bytes(data[offset : offset + 4], "big")
@@ -471,7 +471,7 @@ def key_id_for_typed_key(boundary: PrimitiveBoundary, typed_key: bytes) -> bytes
     return boundary.digest("sha384", preimage)
 
 
-def component_key_ids(boundary: PrimitiveBoundary, parsed: ParsedTypedKey) -> Tuple[bytes, ...]:
+def component_key_ids(boundary: PrimitiveBoundary, parsed: ParsedTypedKey) -> tuple[bytes, ...]:
     if parsed.algorithm in (ALG_COMPOSITE_RFC, ALG_COMPOSITE_INTERIM):
         mldsa = parsed.public_key[:MLDSA87_PUBLIC_KEY_LEN]
         ecdsa = parsed.public_key[MLDSA87_PUBLIC_KEY_LEN:]
@@ -484,7 +484,7 @@ def component_key_ids(boundary: PrimitiveBoundary, parsed: ParsedTypedKey) -> Tu
     return (key_id_for_typed_key(boundary, parsed.encoded),)
 
 
-def signed_header_parts(record: python_reader.DecodedRecord) -> Tuple[bytes, bytes, Tuple[bytes, ...]]:
+def signed_header_parts(record: python_reader.DecodedRecord) -> tuple[bytes, bytes, tuple[bytes, ...]]:
     value = record.fields.get("SH")
     if not isinstance(value, python_reader.SequenceValue) or len(value.items) != 3:
         raise ValueError("record does not carry a signed header")
@@ -493,7 +493,7 @@ def signed_header_parts(record: python_reader.DecodedRecord) -> Tuple[bytes, byt
         raise ValueError("signed header profile/algorithm is malformed")
     if not isinstance(key_list, python_reader.ListValue):
         raise ValueError("signed header key list is malformed")
-    keys: List[bytes] = []
+    keys: list[bytes] = []
     for item in key_list.items:
         if not isinstance(item, python_reader.BytesValue):
             raise ValueError("signed header key ID is malformed")
@@ -507,7 +507,7 @@ class TrustVerifier:
     def __init__(self, boundary: PrimitiveBoundary):
         self.boundary = boundary
 
-    def _agreement_report(self, object_type: str, algorithm: bytes) -> Optional[TrustReport]:
+    def _agreement_report(self, object_type: str, algorithm: bytes) -> TrustReport | None:
         try:
             agreement = self.boundary.agreement()
         except BoundaryError as exc:
@@ -535,7 +535,7 @@ class TrustVerifier:
         signature_algorithm: bytes,
         signature: bytes,
         typed_key: bytes,
-        expected_type: Optional[str] = None,
+        expected_type: str | None = None,
     ) -> TrustReport:
         """Verify one signed M4 payload without inferring truth from bytes alone.
 
@@ -562,7 +562,7 @@ class TrustVerifier:
         except (ValueError, python_reader.SpecError) as exc:
             return _invalid_report(object_type, "decode", str(exc), 0)
 
-        checks: List[CheckResult] = []
+        checks: list[CheckResult] = []
         if header_alg != signature_algorithm:
             return _invalid_report(object_type, "algorithm-binding", "carrier algorithm differs from signed-header algorithm", 0)
         expected_profile = PROFILE_STRICT if signature_algorithm == ALG_STRICT else PROFILE_DEFAULT
@@ -621,7 +621,7 @@ class TrustVerifier:
             detail="signature verified",
         )
 
-    def parse_certificate_package(self, package: bytes) -> Tuple[bytes, python_reader.DecodedRecord, bytes, bytes, bytes]:
+    def parse_certificate_package(self, package: bytes) -> tuple[bytes, python_reader.DecodedRecord, bytes, bytes, bytes]:
         """Decode B(C)||B(rootAlgorithm)||B(index)||B(rootSignature)."""
         cert_payload, at = _decode_len_prefixed(package, 0)
         root_alg, at = _decode_len_prefixed(package, at)
@@ -786,7 +786,7 @@ class TrustVerifier:
         except (ValueError, python_reader.SpecError) as exc:
             return _invalid_report(object_type, "decode", str(exc), 0)
 
-        checks: List[CheckResult] = [CheckResult("certificate", "pass", "scoped certificate chain verified")]
+        checks: list[CheckResult] = [CheckResult("certificate", "pass", "scoped certificate chain verified")]
         try:
             cert_id = self.boundary.digest("sha384", cert_payload)
         except BoundaryError as exc:

@@ -1,13 +1,16 @@
 //! Shared JSON extraction, validation, and file-loading helpers for adapter modules.
 
 use std::fmt;
-use std::fs;
+use std::io::Read;
 use std::path::Path;
 
 use pqvcs_server_qualification::evidence_gate::{FreezeTree, HostPlatform};
 use serde_json::Value;
 
 use crate::AdapterError;
+
+/// Maximum accepted JSON packet or artifact file size (16 MiB).
+pub(crate) const MAX_JSON_PACKET_BYTES: u64 = 16 * 1024 * 1024;
 
 pub(crate) fn input(path: &Path, error: impl fmt::Display) -> AdapterError {
     AdapterError::Input(format!("{}: {error}", path.display()))
@@ -101,12 +104,35 @@ pub(crate) fn parse_host_platform(value: &Value, path: &str) -> Result<HostPlatf
 }
 
 pub(crate) fn read_json_file(path: &Path) -> Result<Value, AdapterError> {
-    let bytes = fs::read(path).map_err(|error| input(path, error))?;
+    let file =
+        pqvcs_kernel::regular_file::open_read_only(path).map_err(|error| input(path, error))?;
+    let metadata = file.metadata().map_err(|error| input(path, error))?;
+    if !metadata.is_file() {
+        return Err(input(path, "expected a regular file"));
+    }
+    if metadata.len() > MAX_JSON_PACKET_BYTES {
+        return Err(input(
+            path,
+            format!("file exceeds maximum size of {MAX_JSON_PACKET_BYTES} bytes"),
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_JSON_PACKET_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|error| input(path, error))?;
+    if !u64::try_from(bytes.len()).is_ok_and(|len| len <= MAX_JSON_PACKET_BYTES) {
+        return Err(input(
+            path,
+            format!("file exceeds maximum size of {MAX_JSON_PACKET_BYTES} bytes"),
+        ));
+    }
     serde_json::from_slice(&bytes).map_err(|error| input(path, error))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
     use serde_json::json;
 
@@ -239,5 +265,104 @@ mod tests {
 
         let _ = fs::remove_file(&valid_path);
         let _ = fs::remove_file(&malformed_path);
+    }
+
+    #[test]
+    fn read_json_file_rejects_directory() {
+        let dir =
+            std::env::temp_dir().join(format!("pqvcs-json-util-test-dir-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir(&dir).unwrap();
+
+        let err = read_json_file(&dir).unwrap_err();
+        assert!(matches!(err, AdapterError::Input(_)));
+        assert!(err.to_string().starts_with(&format!("{}: ", dir.display())));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_json_file_enforces_max_byte_limit() {
+        let base =
+            std::env::temp_dir().join(format!("pqvcs-json-util-test-size-{}", std::process::id()));
+        let at_limit_path = base.with_extension("at-limit.json");
+        let over_limit_path = base.with_extension("over-limit.json");
+
+        let max_len = usize::try_from(MAX_JSON_PACKET_BYTES).unwrap();
+        let mut at_limit_bytes = vec![b' '; max_len];
+        at_limit_bytes[max_len - 2] = b'{';
+        at_limit_bytes[max_len - 1] = b'}';
+        fs::write(&at_limit_path, &at_limit_bytes).unwrap();
+
+        let parsed = read_json_file(&at_limit_path).unwrap();
+        assert_eq!(parsed, json!({}));
+
+        let mut over_limit_bytes = vec![b' '; max_len + 1];
+        over_limit_bytes[max_len - 1] = b'{';
+        over_limit_bytes[max_len] = b'}';
+        fs::write(&over_limit_path, &over_limit_bytes).unwrap();
+
+        let err = read_json_file(&over_limit_path).unwrap_err();
+        assert!(matches!(err, AdapterError::Input(_)));
+        assert!(err.to_string().contains(&format!(
+            "exceeds maximum size of {MAX_JSON_PACKET_BYTES} bytes"
+        )));
+
+        let _ = fs::remove_file(&at_limit_path);
+        let _ = fs::remove_file(&over_limit_path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_json_file_rejects_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let base = std::env::temp_dir().join(format!(
+            "pqvcs-json-util-test-symlink-{}",
+            std::process::id()
+        ));
+        let target_path = base.with_extension("target.json");
+        let link_path = base.with_extension("link.json");
+        let _ = fs::remove_file(&link_path);
+        let _ = fs::remove_file(&target_path);
+
+        fs::write(&target_path, br#"{"ok":true}"#).unwrap();
+        symlink(&target_path, &link_path).unwrap();
+
+        let err = read_json_file(&link_path).unwrap_err();
+        assert!(matches!(err, AdapterError::Input(_)));
+        assert!(err
+            .to_string()
+            .starts_with(&format!("{}: ", link_path.display())));
+
+        let _ = fs::remove_file(&link_path);
+        let _ = fs::remove_file(&target_path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_json_file_rejects_fifo_without_blocking() {
+        use std::process::Command;
+
+        let fifo_path = std::env::temp_dir().join(format!(
+            "pqvcs-json-util-test-fifo-{}.json",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&fifo_path);
+
+        let status = Command::new("mkfifo")
+            .arg(&fifo_path)
+            .status()
+            .expect("mkfifo should be available on Unix");
+        assert!(status.success(), "mkfifo failed with {status}");
+
+        let err = read_json_file(&fifo_path).unwrap_err();
+        assert!(matches!(err, AdapterError::Input(_)));
+        assert!(err
+            .to_string()
+            .starts_with(&format!("{}: ", fifo_path.display())));
+        assert!(err.to_string().contains("expected a regular file"));
+
+        let _ = fs::remove_file(&fifo_path);
     }
 }

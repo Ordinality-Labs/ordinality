@@ -639,7 +639,7 @@ impl HostedScopeService {
                     None => release.epoch == 0 && release.predecessor_policy_digest.is_none(),
                     Some(active) => {
                         release.policy_id == active.policy_id
-                            && release.epoch == active.epoch.saturating_add(1)
+                            && active.epoch.checked_add(1) == Some(release.epoch)
                             && release.predecessor_policy_digest == Some(active.digest)
                     }
                 };
@@ -1484,6 +1484,46 @@ mod tests {
             HostOutcome::DenyScope
         );
         assert_eq!(receipt.operation, HostedOperation::ExportEvidence);
+    }
+
+    #[test]
+    fn publish_policy_refuses_different_release_at_u64_max_epoch() {
+        let (mut service, alpha, _admin, client) = enroll_alpha();
+        let active_bytes = b"policy-max-a".to_vec();
+        let active_digest = crate::change_proof::canonical_policy_digest(&active_bytes);
+        let active_pin = HostedPolicyPin {
+            policy_id: [40; 48],
+            epoch: u64::MAX,
+            digest: active_digest,
+        };
+        service.policies.entry(alpha.clone()).or_default().active = Some(active_pin);
+
+        let next_bytes = b"policy-max-b".to_vec();
+        let next = ScopedPolicyRelease {
+            scope: alpha.clone(),
+            team_id: alpha.team_id,
+            repository: alpha.repository.repository_id,
+            branch_or_target: alpha.target.clone(),
+            policy_id: [40; 48],
+            epoch: u64::MAX,
+            version: u64::MAX,
+            digest: crate::change_proof::canonical_policy_digest(&next_bytes),
+            predecessor_policy_digest: Some(active_digest),
+            policy_bytes: next_bytes,
+            signer_key_id: [7; 48],
+            bytes: b"signed-max-b".to_vec(),
+        };
+        let outcome = service
+            .publish_policy(
+                client,
+                &alpha,
+                &HostedRequestId::new(b"publish-max-b".to_vec()).unwrap(),
+                next,
+            )
+            .unwrap();
+        assert_eq!(outcome, HostOutcome::Conflict);
+        assert_eq!(service.active_policy_pin(&alpha), Some(active_pin));
+        assert_eq!(service.policy_activation_count(&alpha), 0);
     }
 
     #[test]
