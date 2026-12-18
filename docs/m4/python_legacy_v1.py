@@ -8,14 +8,13 @@ They are implemented in Python directly and do not use the production kernel.
 from __future__ import annotations
 
 import hashlib
-from typing import Dict, List, Optional, Tuple
 
 try:
     from . import python_reader as pr
 except ImportError:  # direct unittest discovery from docs/m4
     import python_reader as pr  # type: ignore[no-redef]
 
-LEGACY_TAGS: Dict[str, bytes] = {
+LEGACY_TAGS: dict[str, bytes] = {
     "action/v1": b"pqvcs/action/v1\0",
     "delegation/v1": b"pqvcs/delegation/v1\0",
     "identity/v1": b"pqvcs/identity/v1\0",
@@ -57,7 +56,7 @@ def enc_len(data: bytes) -> bytes:
     return len(data).to_bytes(4, "big") + data
 
 
-def profile_of_algorithm(algorithm: bytes) -> Optional[str]:
+def profile_of_algorithm(algorithm: bytes) -> str | None:
     if algorithm == pr.ALG_STRICT:
         return "strict"
     if algorithm in (pr.ALG_COMPOSITE_RFC, pr.ALG_COMPOSITE_INTERIM):
@@ -83,7 +82,7 @@ def validate_key(reader: pr.Reader, algorithm: bytes, key: bytes, field: str) ->
         raise reader.bad("InvalidValue", field)
 
 
-def key_id_and_components(algorithm: bytes, key: bytes) -> Tuple[bytes, Tuple[bytes, ...]]:
+def key_id_and_components(algorithm: bytes, key: bytes) -> tuple[bytes, tuple[bytes, ...]]:
     if algorithm == pr.ALG_STRICT:
         key_id = hashlib.sha384(enc_len(b"ML-DSA-87") + enc_len(key)).digest()
         return key_id, (key_id,)
@@ -99,7 +98,7 @@ def typed_key(
     reader: pr.Reader,
     field: str,
     optional: bool = False,
-) -> Tuple[pr.SequenceValue, Optional[Tuple[bytes, bytes, Tuple[bytes, ...], str]]]:
+) -> tuple[pr.SequenceValue, tuple[bytes, bytes, tuple[bytes, ...], str] | None]:
     algorithm = reader.b(field)
     key = reader.b(field)
     if optional and not algorithm and not key:
@@ -117,7 +116,7 @@ def typed_key(
     )
 
 
-def header_parts(header: pr.Value) -> Tuple[bytes, bytes, Tuple[bytes, ...]]:
+def header_parts(header: pr.Value) -> tuple[bytes, bytes, tuple[bytes, ...]]:
     if not isinstance(header, pr.SequenceValue) or len(header.items) != 3:
         raise pr.SpecError("decoded signed header is malformed")
     profile, algorithm, keys = header.items
@@ -127,7 +126,7 @@ def header_parts(header: pr.Value) -> Tuple[bytes, bytes, Tuple[bytes, ...]]:
     return profile.data, algorithm.data, key_bytes
 
 
-def read_sh(reader: pr.Reader, profile: str, fields: Dict[str, pr.Value]) -> Tuple[bytes, bytes, Tuple[bytes, ...]]:
+def read_sh(reader: pr.Reader, profile: str, fields: dict[str, pr.Value]) -> tuple[bytes, bytes, tuple[bytes, ...]]:
     header = reader.signed_header(profile)
     fields["SH"] = header
     return header_parts(header)
@@ -143,7 +142,7 @@ def legacy_scope(reader: pr.Reader) -> pr.SequenceValue:
     count = reader.count(4, "scope.paths")
     paths = pr.ListValue(tuple(pr.BytesValue(reader.b("scope.path")) for _ in range(count)))
     count = reader.count(8, "scope.actionTypes")
-    actions: List[pr.UIntValue] = []
+    actions: list[pr.UIntValue] = []
     for _ in range(count):
         value = reader.u("scope.actionType")
         if not 1 <= value <= 10:
@@ -152,7 +151,7 @@ def legacy_scope(reader: pr.Reader) -> pr.SequenceValue:
     return pr.SequenceValue((repo, paths, pr.ListValue(tuple(actions))))
 
 
-def action_body(reader: pr.Reader, fields: Dict[str, pr.Value]) -> None:
+def action_body(reader: pr.Reader, fields: dict[str, pr.Value]) -> None:
     action_type = reader.u("actionType")
     if not 1 <= action_type <= 10:
         raise reader.bad("InvalidValue", "actionType")
@@ -192,12 +191,12 @@ def uint(reader: pr.Reader, field: str) -> pr.UIntValue:
     return pr.UIntValue(value, 8, reader.content)
 
 
-def strictlyAscending(reader: pr.Reader, values: List[bytes], field: str) -> None:
+def strictlyAscending(reader: pr.Reader, values: list[bytes], field: str) -> None:
     if any(values[index] >= values[index + 1] for index in range(len(values) - 1)):
         raise pr.DecodeError("InvalidValue", field, reader.content)
 
 
-def decode_manifest_body(reader: pr.Reader, fields: Dict[str, pr.Value]) -> None:
+def decode_manifest_body(reader: pr.Reader, fields: dict[str, pr.Value]) -> None:
     chunker = reader.b("chunkerID")
     try:
         chunker.decode("utf-8")
@@ -211,7 +210,7 @@ def decode_manifest_body(reader: pr.Reader, fields: Dict[str, pr.Value]) -> None
         fields[field] = pr.UIntValue(value, 8, reader.content)
     fields["totalLength"] = uint(reader, "totalLength")
     count = reader.count(8, "chunks")
-    chunks: List[pr.SequenceValue] = []
+    chunks: list[pr.SequenceValue] = []
     for _ in range(count):
         oid = reader.object_id("chunk.id")
         length = reader.u("chunk.length")
@@ -219,7 +218,7 @@ def decode_manifest_body(reader: pr.Reader, fields: Dict[str, pr.Value]) -> None
     fields["chunks"] = pr.ListValue(tuple(chunks))
 
 
-def decode_secret_key_body(reader: pr.Reader, fields: Dict[str, pr.Value]) -> None:
+def decode_secret_key_body(reader: pr.Reader, fields: dict[str, pr.Value]) -> None:
     algorithm = reader.b("algorithmID")
     if algorithm not in (pr.ALG_STRICT, pr.ALG_COMPOSITE_RFC, pr.ALG_COMPOSITE_INTERIM):
         raise reader.bad("InvalidValue", "algorithmID")
@@ -267,10 +266,10 @@ def reserved_tree_name(name: bytes) -> bool:
     )
 
 
-def decode_tree_body(reader: pr.Reader, fields: Dict[str, pr.Value]) -> None:
+def decode_tree_body(reader: pr.Reader, fields: dict[str, pr.Value]) -> None:
     count = reader.count(5, "entries")
-    rows: List[pr.SequenceValue] = []
-    names: List[bytes] = []
+    rows: list[pr.SequenceValue] = []
+    names: list[bytes] = []
     for _ in range(count):
         name = reader.b("entry.name")
         if (
@@ -292,7 +291,7 @@ def decode_tree_body(reader: pr.Reader, fields: Dict[str, pr.Value]) -> None:
     fields["entries"] = pr.ListValue(tuple(rows))
 
 
-def decode_change_body(reader: pr.Reader, fields: Dict[str, pr.Value]) -> None:
+def decode_change_body(reader: pr.Reader, fields: dict[str, pr.Value]) -> None:
     change_id = reader.b("changeID")
     if len(change_id) != 16:
         raise reader.bad("InvalidValue", "changeID")
@@ -305,11 +304,11 @@ def decode_change_body(reader: pr.Reader, fields: Dict[str, pr.Value]) -> None:
     fields["time"] = uint(reader, "time")
 
 
-def decode_view_body(reader: pr.Reader, fields: Dict[str, pr.Value]) -> None:
+def decode_view_body(reader: pr.Reader, fields: dict[str, pr.Value]) -> None:
     fields["workingCopy"] = reader.object_id("workingCopy")
     count = reader.count(5, "branches")
-    rows: List[pr.SequenceValue] = []
-    names: List[bytes] = []
+    rows: list[pr.SequenceValue] = []
+    names: list[bytes] = []
     for _ in range(count):
         name = reader.b("branch.name")
         revision = reader.object_id("branch.revision")
@@ -336,7 +335,7 @@ def conflict_side(reader: pr.Reader, field: str) -> pr.SequenceValue:
     return pr.SequenceValue((pr.UIntValue(kind, 8, reader.content), pr.BytesValue(first), pr.BytesValue(digest)))
 
 
-def decode_conflict_body(reader: pr.Reader, fields: Dict[str, pr.Value]) -> None:
+def decode_conflict_body(reader: pr.Reader, fields: dict[str, pr.Value]) -> None:
     origin = reader.u("origin")
     if origin != 1:
         raise reader.bad("InvalidValue", "origin")
@@ -345,7 +344,7 @@ def decode_conflict_body(reader: pr.Reader, fields: Dict[str, pr.Value]) -> None
         fields[name] = conflict_side(reader, name)
 
 
-def decode_stored_record_body(reader: pr.Reader, fields: Dict[str, pr.Value]) -> None:
+def decode_stored_record_body(reader: pr.Reader, fields: dict[str, pr.Value]) -> None:
     payload = reader.b("payload")
     if not payload.startswith(LEGACY_TAGS["localop/v1"]) and not payload.startswith(LEGACY_TAGS["delegation/v1"]):
         raise reader.bad("InvalidValue", "payload")
@@ -357,7 +356,7 @@ def decode_stored_record_body(reader: pr.Reader, fields: Dict[str, pr.Value]) ->
     fields["signature"] = pr.BytesValue(reader.b("signature"))
 
 
-def decode_public_key_body(reader: pr.Reader, fields: Dict[str, pr.Value]) -> None:
+def decode_public_key_body(reader: pr.Reader, fields: dict[str, pr.Value]) -> None:
     typed, meta = typed_key(reader, "publicKey")
     if meta is None:
         raise reader.bad("InvalidValue", "publicKey")
@@ -375,11 +374,11 @@ def optional_object_id(reader: pr.Reader, field: str) -> pr.Value:
     return pr.SequenceValue((pr.BytesValue(algorithm), pr.BytesValue(digest)))
 
 
-def decode_wcstate_body(reader: pr.Reader, fields: Dict[str, pr.Value]) -> None:
+def decode_wcstate_body(reader: pr.Reader, fields: dict[str, pr.Value]) -> None:
     fields["writtenTime"] = uint(reader, "writtenTime")
     count = reader.count(17, "paths")
-    rows: List[pr.SequenceValue] = []
-    paths: List[bytes] = []
+    rows: list[pr.SequenceValue] = []
+    paths: list[bytes] = []
     for _ in range(count):
         path = reader.b("path")
         state = reader.u("state")
@@ -416,14 +415,14 @@ def git_id_length(reader: pr.Reader, object_format: int) -> int:
     raise reader.bad("InvalidValue", "objectFormat")
 
 
-def decode_git_object_format(reader: pr.Reader, fields: Dict[str, pr.Value]) -> int:
+def decode_git_object_format(reader: pr.Reader, fields: dict[str, pr.Value]) -> int:
     object_format = reader.u("objectFormat")
     git_id_length(reader, object_format)
     fields["objectFormat"] = pr.UIntValue(object_format, 8, reader.content)
     return object_format
 
 
-def decode_gitcommit_body(reader: pr.Reader, fields: Dict[str, pr.Value]) -> None:
+def decode_gitcommit_body(reader: pr.Reader, fields: dict[str, pr.Value]) -> None:
     object_format = decode_git_object_format(reader, fields)
     width = git_id_length(reader, object_format)
     git_id = reader.b("gitID")
@@ -437,8 +436,8 @@ def decode_gitcommit_body(reader: pr.Reader, fields: Dict[str, pr.Value]) -> Non
         raise reader.bad("InvalidValue", "origin")
     fields["origin"] = pr.UIntValue(origin, 8, reader.content)
     count = reader.count(6, "foreignEntries")
-    rows: List[pr.SequenceValue] = []
-    paths: List[bytes] = []
+    rows: list[pr.SequenceValue] = []
+    paths: list[bytes] = []
     for _ in range(count):
         path = reader.b("foreign.path")
         mode = reader.u("foreign.mode")
@@ -464,7 +463,7 @@ def valid_sync_ref(name: bytes) -> bool:
     return bool(branch) and bool(slash) and bool(digits) and all(48 <= byte <= 57 for byte in digits)
 
 
-def decode_gitsync_body(reader: pr.Reader, fields: Dict[str, pr.Value]) -> None:
+def decode_gitsync_body(reader: pr.Reader, fields: dict[str, pr.Value]) -> None:
     object_format = decode_git_object_format(reader, fields)
     width = git_id_length(reader, object_format)
     head_kind = reader.u("headKind")
@@ -476,8 +475,8 @@ def decode_gitsync_body(reader: pr.Reader, fields: Dict[str, pr.Value]) -> None:
         raise reader.bad("InvalidValue", "headValue")
     fields["headValue"] = pr.BytesValue(head)
     count = reader.count(5, "refs")
-    refs: List[pr.SequenceValue] = []
-    names: List[bytes] = []
+    refs: list[pr.SequenceValue] = []
+    names: list[bytes] = []
     for _ in range(count):
         name = reader.b("ref.name")
         git_id = reader.b("ref.gitID")
@@ -491,7 +490,7 @@ def decode_gitsync_body(reader: pr.Reader, fields: Dict[str, pr.Value]) -> None:
         fields[field] = pr.ListValue(tuple(reader.object_id(field) for _ in range(count)))
 
 
-def decode_gitlink_body(reader: pr.Reader, fields: Dict[str, pr.Value]) -> None:
+def decode_gitlink_body(reader: pr.Reader, fields: dict[str, pr.Value]) -> None:
     object_format = decode_git_object_format(reader, fields)
     git_id = reader.b("gitID")
     if len(git_id) != git_id_length(reader, object_format):
@@ -505,7 +504,7 @@ def decode_legacy_v1(record_type: str, data: bytes | memoryview, profile: str = 
         raise pr.DecodeError("Malformed", "input", 0)
     reader = pr.Reader(data)
     reader.tag(LEGACY_TAGS[record_type])
-    fields: Dict[str, pr.Value] = {}
+    fields: dict[str, pr.Value] = {}
     signed_types = {
         "action/v1",
         "delegation/v1",

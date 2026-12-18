@@ -20,9 +20,10 @@ import argparse
 import hashlib
 import json
 import sys
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any
 
 try:
     from . import python_reader, python_replay, python_trust
@@ -70,10 +71,10 @@ class CaseResult:
     actual: str
     ok: bool
     detail: str = ""
-    offset: Optional[int] = None
+    offset: int | None = None
 
     def plain(self) -> Mapping[str, Any]:
-        out: Dict[str, Any] = {
+        out: dict[str, Any] = {
             "id": self.case_id,
             "family": self.family,
             "expected": self.expected,
@@ -89,14 +90,14 @@ class CaseResult:
 @dataclass(frozen=True)
 class VerificationReport:
     status: str
-    results: Tuple[CaseResult, ...]
-    missing: Tuple[str, ...] = ()
+    results: tuple[CaseResult, ...]
+    missing: tuple[str, ...] = ()
     manifest_sha256: str = ""
     wire_table_sha256: str = ""
     detail: str = ""
 
     def plain(self) -> Mapping[str, Any]:
-        counts: Dict[str, int] = {}
+        counts: dict[str, int] = {}
         for result in self.results:
             counts[result.family] = counts.get(result.family, 0) + 1
         return {
@@ -159,7 +160,7 @@ def _expect_status(case: Mapping[str, Any]) -> str:
     return _required_string(_expect(case).get("status"), f"case {case.get('id', '?')} expect.status")
 
 
-def _result(case: Mapping[str, Any], actual: str, ok: bool, detail: str = "", offset: Optional[int] = None) -> CaseResult:
+def _result(case: Mapping[str, Any], actual: str, ok: bool, detail: str = "", offset: int | None = None) -> CaseResult:
     return CaseResult(
         str(case.get("id", "?")),
         str(case.get("family", "?")),
@@ -176,7 +177,7 @@ def _decode_error_result(case: Mapping[str, Any], exc: python_reader.DecodeError
     expected_kind = exp.get("error")
     expected_field = exp.get("field")
     expected_offset = exp.get("offset")
-    problems: List[str] = []
+    problems: list[str] = []
     if expected_kind is not None and exc.kind != expected_kind:
         problems.append(f"error kind {exc.kind} != {expected_kind}")
     if expected_field is not None and exc.field != expected_field:
@@ -255,7 +256,7 @@ def verify_admission_refusal(case: Mapping[str, Any], activations: Mapping[str, 
         return _result(case, "admitted", False, f"{record_type} is active for this exact kind/profile", 0)
 
     exp = _expect(case)
-    problems: List[str] = []
+    problems: list[str] = []
     if exp.get("error", "NotEnabled") != "NotEnabled":
         problems.append(f"expected error {exp.get('error')} is not the admission refusal NotEnabled")
     if exp.get("field", "tag") != "tag":
@@ -288,7 +289,7 @@ def verify_signed_case(case: Mapping[str, Any], verifier: python_trust.TrustVeri
 
 def verify_certificate_case(case: Mapping[str, Any], verifier: python_trust.TrustVerifier, keys: Mapping[str, bytes]) -> CaseResult:
     package = _case_bytes(case, "packageHex")
-    root_keys: Dict[bytes, bytes] = {}
+    root_keys: dict[bytes, bytes] = {}
     root_key_map = _required_mapping(case.get("rootKeys"), f"case {case.get('id', '?')} rootKeys")
     for root_id_hex, ref in root_key_map.items():
         typed = keys.get(str(ref))
@@ -305,7 +306,7 @@ def verify_checkpoint_case(case: Mapping[str, Any], verifier: python_trust.Trust
     signature = _case_bytes(case, "signatureHex")
     algorithm = _case_bytes(case, "signatureAlgorithmHex", "algorithmHex")
     package = _case_bytes(case, "certificatePackageHex")
-    root_keys: Dict[bytes, bytes] = {}
+    root_keys: dict[bytes, bytes] = {}
     root_key_map = _required_mapping(case.get("rootKeys"), f"case {case.get('id', '?')} rootKeys")
     for root_id_hex, ref in root_key_map.items():
         typed = keys.get(str(ref))
@@ -333,13 +334,13 @@ def _pins(cls: Any, value: Any) -> Any:
     return cls(**converted)
 
 
-def _object_tuple(value: Mapping[str, Any]) -> Tuple[bytes, bytes]:
+def _object_tuple(value: Mapping[str, Any]) -> tuple[bytes, bytes]:
     return (str(value["algorithm"]).encode("ascii"), bytes.fromhex(str(value["digest"])))
 
 
 def _replay_failure(case: Mapping[str, Any], exc: python_replay.ReplayError) -> CaseResult:
     exp = _expect(case)
-    problems: List[str] = []
+    problems: list[str] = []
     for key, actual in (("error", exc.kind), ("family", exc.family), ("position", exc.position), ("offset", exc.offset)):
         if key in exp and exp[key] != actual:
             problems.append(f"{key} {actual!r} != {exp[key]!r}")
@@ -457,7 +458,7 @@ def verify_redaction_case(case: Mapping[str, Any], boundary: python_trust.Primit
     rows = case.get("payloads")
     if not isinstance(rows, list):
         raise ManifestError(f"case {case.get('id', '?')} payloads must be a list")
-    original_headers: Dict[bytes, Tuple[bytes, bytes]] = {}
+    original_headers: dict[bytes, tuple[bytes, bytes]] = {}
     for key, value in _required_mapping(case.get("originalHeaders", {}), "originalHeaders").items():
         original_headers[bytes.fromhex(str(key))] = _object_tuple(_required_mapping(value, "originalHeaders entry"))
     replayer = python_replay.RedactionReplayer(
@@ -480,14 +481,14 @@ def verify_redaction_case(case: Mapping[str, Any], boundary: python_trust.Primit
     return _result(case, "accepted", True, "redaction replay matched the pinned outcome")
 
 
-def wire_table_activations() -> Dict[str, str]:
+def wire_table_activations() -> dict[str, str]:
     return {
         name: str(spec.get("activation", ""))
         for name, spec in python_reader.FORMATS.items()
     }
 
 
-def load_manifest(path: Path) -> Tuple[Mapping[str, Any], str]:
+def load_manifest(path: Path) -> tuple[Mapping[str, Any], str]:
     raw = path.read_bytes()
     try:
         manifest = json.loads(raw.decode("utf-8"))
@@ -511,14 +512,14 @@ def load_manifest(path: Path) -> Tuple[Mapping[str, Any], str]:
     return manifest, hashlib.sha256(raw).hexdigest()
 
 
-def load_wire_table_pin() -> Tuple[str, str]:
+def load_wire_table_pin() -> tuple[str, str]:
     path = Path(__file__).with_name("approved-wire-table.json")
     raw = path.read_bytes()
     return hashlib.sha256(raw).hexdigest(), str(json.loads(raw.decode("utf-8")).get("schema", ""))
 
 
-def key_inventory(manifest: Mapping[str, Any]) -> Dict[str, bytes]:
-    keys: Dict[str, bytes] = {}
+def key_inventory(manifest: Mapping[str, Any]) -> dict[str, bytes]:
+    keys: dict[str, bytes] = {}
     rows = manifest.get("keyReferences", [])
     if not isinstance(rows, list):
         raise ManifestError("keyReferences must be a list")
@@ -531,11 +532,11 @@ def key_inventory(manifest: Mapping[str, Any]) -> Dict[str, bytes]:
     return keys
 
 
-def coverage_missing(manifest: Mapping[str, Any], results: Sequence[CaseResult]) -> Tuple[str, ...]:
+def coverage_missing(manifest: Mapping[str, Any], results: Sequence[CaseResult]) -> tuple[str, ...]:
     by_id = {result.case_id: result for result in results}
     cases = [_required_mapping(case, "case") for case in manifest.get("cases", [])]
     passed = [case for case in cases if case["id"] in by_id and by_id[case["id"]].ok]
-    missing: List[str] = []
+    missing: list[str] = []
     positive_types = {
         str(case.get("recordType"))
         for case in passed
@@ -588,11 +589,11 @@ def canonical_case_hash(case: Mapping[str, Any]) -> str:
     return hashlib.sha384(encoded).hexdigest()
 
 
-def conformance_problems(manifest: Mapping[str, Any], wire_table_sha256: str) -> Tuple[str, ...]:
+def conformance_problems(manifest: Mapping[str, Any], wire_table_sha256: str) -> tuple[str, ...]:
     conformance = manifest.get("conformance")
     if not isinstance(conformance, Mapping):
         return ("missing conformance manifest section",)
-    problems: List[str] = []
+    problems: list[str] = []
     if conformance.get("wireTableSha256") != wire_table_sha256:
         problems.append("conformance wireTableSha256 does not match approved-wire-table.json")
     cases = [_required_mapping(case, "case") for case in manifest.get("cases", [])]
@@ -638,7 +639,7 @@ def verify_manifest(
     keys = key_inventory(manifest)
     verifier = python_trust.TrustVerifier(boundary)
     activations = wire_table_activations()
-    results: List[CaseResult] = []
+    results: list[CaseResult] = []
     boundary_unverified = False
     for raw_case in manifest.get("cases", []):
         case = _required_mapping(raw_case, "case")
@@ -709,7 +710,7 @@ def report_exit_code(report: VerificationReport) -> int:
     return EXIT_UNVERIFIED
 
 
-def verify_file(path: Path, boundary: Optional[python_trust.PrimitiveBoundary] = None) -> VerificationReport:
+def verify_file(path: Path, boundary: python_trust.PrimitiveBoundary | None = None) -> VerificationReport:
     manifest, manifest_sha256 = load_manifest(path)
     owns_boundary = boundary is None
     boundary = boundary or python_trust.SubprocessPrimitiveBoundary()
@@ -720,7 +721,7 @@ def verify_file(path: Path, boundary: Optional[python_trust.PrimitiveBoundary] =
             boundary.close()
 
 
-def _cli(argv: Optional[Sequence[str]] = None) -> int:
+def _cli(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path, help="pinned DF-09 vector manifest JSON")
     parser.add_argument("--json", action="store_true", help="print the complete machine-readable report")
