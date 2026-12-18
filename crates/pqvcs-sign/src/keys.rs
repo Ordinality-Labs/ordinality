@@ -21,20 +21,21 @@
 //! fixed size, so no copy of the key text is left uncleared by this module.
 
 use std::ffi::OsString;
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use clap::{Args, ValueEnum};
 use pqvcs_kernel::crypto::{KeyPair, Profile, SecretKey};
 use pqvcs_kernel::KernelError;
-use pqvcs_keystore::error::{DAMAGED, NO_ATOMIC_CREATE, OWNER_UNKNOWN, PERMISSIONS, WRONG_OWNER};
-use pqvcs_keystore::file::{check_private, read_key_file};
+use pqvcs_keystore::error::{DAMAGED, NO_ATOMIC_CREATE, PERMISSIONS, WRONG_OWNER};
+use pqvcs_keystore::file::read_private_key_file;
 use pqvcs_keystore::{Created, KeyStore, KeyStoreError};
 use zeroize::Zeroizing;
 
 use crate::display::escape;
 use crate::error::ToolError;
+use crate::json::{self, Json};
+use crate::output::{self, OutputMode};
 use crate::version::interim_key_note;
 
 pub use pqvcs_keystore::file::MAX_KEY_FILE_LEN;
@@ -152,21 +153,39 @@ pub fn select_key_with_env(
     profile: Option<Profile>,
     env: impl Fn(&str) -> Option<OsString>,
 ) -> Result<SelectedKey, ToolError> {
+    select_key_with_env_and_mode(key_file, profile, env, OutputMode::Human)
+}
+
+/// Like [`select_key_with_env`], controlling whether advisory and pre-error
+/// notices are written to standard error according to `mode`.
+pub fn select_key_with_env_and_mode(
+    key_file: Option<&Path>,
+    profile: Option<Profile>,
+    env: impl Fn(&str) -> Option<OsString>,
+    mode: OutputMode,
+) -> Result<SelectedKey, ToolError> {
     let selected = if let Some(path) = key_file {
         SelectedKey {
-            pair: load_key_file(path)?,
+            pair: load_key_file(path, mode)?,
             source: KeySource::KeyFile(path.to_path_buf()),
         }
     } else if let Some(text) = key_from_environment(&env)? {
         let pair = load_text(&text).inspect_err(|_| {
-            errln!("pqvcs-sign: the key in {SIGNING_KEY_VAR} can't be used");
+            if !mode.is_json() {
+                errln!("pqvcs-sign: the key in {SIGNING_KEY_VAR} can't be used");
+            }
         })?;
         SelectedKey {
             pair,
             source: KeySource::Environment,
         }
     } else {
-        laptop_key(profile.unwrap_or(Profile::Default), ci_is_set(&env), &env)?
+        laptop_key(
+            profile.unwrap_or(Profile::Default),
+            ci_is_set(&env),
+            &env,
+            mode,
+        )?
     };
     if let Some(asked) = profile {
         if selected.pair.profile() != asked {
@@ -182,14 +201,50 @@ pub fn select_key_with_env(
 /// `pqvcs-sign key`: prints the Key_ID and Profile it would sign with
 /// (Requirement 3.7), creating a Laptop_Key if needed.
 pub fn key(args: &KeyArgs) -> Result<(), ToolError> {
-    let selected = select_key(args.key_file.as_deref(), args.profile.map(Profile::from))?;
-    outln!(
-        "key      {}",
-        hex::encode(selected.pair.key_id().as_bytes())
-    );
-    outln!("profile  {}", profile_label(&selected.pair));
-    outln!("source   {}", selected.source.describe());
-    Ok(())
+    key_with_mode(args, OutputMode::Human)
+}
+
+/// Like [`key`], formatting output according to `mode`.
+pub fn key_with_mode(args: &KeyArgs, mode: OutputMode) -> Result<(), ToolError> {
+    let selected = select_key_with_env_and_mode(
+        args.key_file.as_deref(),
+        args.profile.map(Profile::from),
+        |name| std::env::var_os(name),
+        mode,
+    )?;
+    match mode {
+        OutputMode::Human => {
+            outln!(
+                "key      {}",
+                hex::encode(selected.pair.key_id().as_bytes())
+            );
+            outln!("profile  {}", profile_label(&selected.pair));
+            outln!("source   {}", selected.source.describe());
+            Ok(())
+        }
+        OutputMode::Quiet => Ok(()),
+        OutputMode::Json => {
+            let (source_kind, source_path, created) = match &selected.source {
+                KeySource::KeyFile(p) => ("key_file", Some(p.display().to_string()), false),
+                KeySource::Environment => ("environment", None, false),
+                KeySource::LaptopKey { path, created } => {
+                    ("laptop_key", Some(path.display().to_string()), *created)
+                }
+            };
+            let data = Json::Object(vec![
+                (
+                    "key_id",
+                    Json::text(hex::encode(selected.pair.key_id().as_bytes())),
+                ),
+                ("profile", Json::text(profile_name(selected.pair.profile()))),
+                ("algorithm", Json::text(escape(selected.pair.alg().id()))),
+                ("source_kind", Json::text(source_kind)),
+                ("source_path", Json::opt_text(source_path)),
+                ("created", Json::Bool(created)),
+            ]);
+            output::write_raw_out(&json::success("key", data))
+        }
+    }
 }
 
 /// Whether `CI` is set and non-empty.
@@ -226,13 +281,11 @@ fn load_text(text: &str) -> Result<KeyPair, KernelError> {
     SecretKey::from_text(text)?.key_pair()
 }
 
-/// Loads `--key-file` (Requirement 4.7). On Unix the file must be private to
-/// its owner, as a Laptop_Key must.
-fn load_key_file(path: &Path) -> Result<KeyPair, ToolError> {
-    let meta = fs::metadata(path).map_err(|source| io_error(path, source))?;
-    check_private(path, &meta).map_err(|e| store_error(e, path))?;
-    let bytes = read_key_file(path)
-        .map_err(|source| io_error(path, source))?
+/// Loads `--key-file` (Requirement 4.7). On Unix the file must be a regular
+/// file private to the current user, as a Laptop_Key must.
+fn load_key_file(path: &Path, mode: OutputMode) -> Result<KeyPair, ToolError> {
+    let bytes = read_private_key_file(path)
+        .map_err(|e| store_error(e, path, mode))?
         .ok_or_else(|| ToolError::KeyStore {
             path: path.to_path_buf(),
             reason: "is larger than 512 bytes, so it is not a key file",
@@ -241,7 +294,9 @@ fn load_key_file(path: &Path) -> Result<KeyPair, ToolError> {
         .map_err(|_| KernelError::SecretKey("not a secret key text"))
         .and_then(load_text)
         .map_err(|e| {
-            errln!("pqvcs-sign: the key in {} can't be used", path.display());
+            if !mode.is_json() {
+                errln!("pqvcs-sign: the key in {} can't be used", path.display());
+            }
             e.into()
         })
 }
@@ -255,9 +310,12 @@ fn io_error(path: &Path, source: io::Error) -> ToolError {
 
 /// The Key_Store from the environment (Requirement 3.2), using
 /// `pqvcs-keystore`'s lookup order with this tool's variable and directory.
-fn locate_store(env: impl Fn(&str) -> Option<OsString>) -> Result<KeyStore, ToolError> {
+fn locate_store(
+    env: impl Fn(&str) -> Option<OsString>,
+    mode: OutputMode,
+) -> Result<KeyStore, ToolError> {
     KeyStore::locate(KEY_DIR_VAR, KEY_DIR_NAME, env)
-        .ok_or_else(|| store_error(KeyStoreError::NoLocation, Path::new(KEY_DIR_VAR)))
+        .ok_or_else(|| store_error(KeyStoreError::NoLocation, Path::new(KEY_DIR_VAR), mode))
 }
 
 /// Loads the Laptop_Key, or creates one with `profile` if none exists and
@@ -267,27 +325,28 @@ fn laptop_key(
     profile: Profile,
     ci: bool,
     env: impl Fn(&str) -> Option<OsString>,
+    mode: OutputMode,
 ) -> Result<SelectedKey, ToolError> {
-    let store = locate_store(env)?;
+    let store = locate_store(env, mode)?;
     let path = store.path(KEY_FILE_NAME);
     let (secret, created) = match store
         .load(KEY_FILE_NAME)
-        .map_err(|e| store_error(e, &path))?
+        .map_err(|e| store_error(e, &path, mode))?
     {
         Some(secret) => {
             store
                 .confirm_durability(KEY_FILE_NAME)
-                .map_err(|e| store_error(e, &path))?;
+                .map_err(|e| store_error(e, &path, mode))?;
             (secret, Created::Existing)
         }
         None if ci => return Err(ToolError::CiNeedsKey),
         None => store
             .load_or_create(KEY_FILE_NAME, profile)
-            .map_err(|e| store_error(e, &path))?,
+            .map_err(|e| store_error(e, &path, mode))?,
     };
     let pair = secret.key_pair()?;
     let created = created == Created::New;
-    if created {
+    if created && !mode.is_json() {
         errln!(
             "Created a laptop signing key {} ({})\n  in {}\n\
              Publish this Key_ID, for example in your README, so others can verify \
@@ -308,7 +367,7 @@ fn laptop_key(
 
 /// The on-ramp's error for a key store failure. `key_path` is the key file
 /// the failure is about.
-fn store_error(e: KeyStoreError, key_path: &Path) -> ToolError {
+fn store_error(e: KeyStoreError, key_path: &Path, mode: OutputMode) -> ToolError {
     match e {
         KeyStoreError::NoLocation => ToolError::KeyStore {
             path: PathBuf::from(KEY_DIR_VAR),
@@ -327,17 +386,15 @@ fn store_error(e: KeyStoreError, key_path: &Path) -> ToolError {
             path,
             reason: WRONG_OWNER,
         },
-        KeyStoreError::OwnerUnknown { path } => ToolError::KeyStore {
-            path,
-            reason: OWNER_UNKNOWN,
-        },
         // An RFC-bound key in an Interim_Build is not damage.
         KeyStoreError::Kernel(KernelError::ContextUnavailable) => {
-            errln!(
-                "pqvcs-sign: the laptop key {} uses the RFC 10073 algorithm, which this \
-                 interim build can't sign with; use a default build",
-                key_path.display()
-            );
+            if !mode.is_json() {
+                errln!(
+                    "pqvcs-sign: the laptop key {} uses the RFC 10073 algorithm, which this \
+                     interim build can't sign with; use a default build",
+                    key_path.display()
+                );
+            }
             KernelError::ContextUnavailable.into()
         }
         KeyStoreError::Kernel(e) => e.into(),
@@ -357,6 +414,7 @@ fn store_error(e: KeyStoreError, key_path: &Path) -> ToolError {
 mod tests {
     use super::*;
     use pqvcs_keystore::file::{fail_next_dir_sync_for_test, DirSyncFault};
+    use std::fs;
 
     /// Loading an existing Laptop_Key for signing repeats the durability
     /// barrier: a key left visible by an uncertain publication must not be
@@ -373,13 +431,13 @@ mod tests {
         let env = |name: &str| (name == KEY_DIR_VAR).then(|| dir.clone().into_os_string());
         fail_next_dir_sync_for_test(&dir, DirSyncFault::Flush);
 
-        let err = laptop_key(Profile::Strict, false, env).unwrap_err();
+        let err = laptop_key(Profile::Strict, false, env, OutputMode::Human).unwrap_err();
         assert!(
             matches!(err, ToolError::PublicationUncertain { ref path, .. } if path == &store.path(KEY_FILE_NAME)),
             "{err:?}"
         );
 
-        let selected = laptop_key(Profile::Strict, false, env).unwrap();
+        let selected = laptop_key(Profile::Strict, false, env, OutputMode::Human).unwrap();
         assert_eq!(selected.pair.key_id(), created.key_id());
         fs::remove_dir_all(&dir).unwrap();
     }
