@@ -1,4 +1,4 @@
-//! `ord log [-n N] [--ops]` (Requirements 15.1 to 15.3).
+//! `ord log [-n N] [-r REV] [PATHS...] | [--ops]` (Requirements 15.1 to 15.3).
 //!
 //! Takes the repository's shared lock and takes no Snapshot, so it never
 //! writes anything and can run next to other readers.
@@ -37,12 +37,14 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::{device_entry_name, KeyStore, KeyStoreError};
 
+use super::tree_path::{self, TreeEntry};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::git::mapping::{self, Mapping};
 use crate::keys::delegation_path;
 use crate::ops::{IndexedOp, OpIndex};
 use crate::repo::{LockMode, Repo};
+use crate::revset;
 
 /// Hex digits of a Revision, Op_ID or Key_ID prefix. Longer than the shortest
 /// prefix `ord` accepts (Requirements 11.6, 12.3), so a shown prefix resolves.
@@ -63,12 +65,28 @@ pub struct LogArgs {
     /// List Operations instead of Revisions.
     #[arg(long)]
     pub ops: bool,
+    /// Start listing from this revision instead of `@`.
+    #[arg(
+        short = 'r',
+        long = "revision",
+        value_name = "REV",
+        conflicts_with = "ops"
+    )]
+    pub revision: Option<String>,
+    /// Show only revisions where at least one of these paths changed.
+    #[arg(value_name = "PATH", conflicts_with = "ops")]
+    pub paths: Vec<PathBuf>,
 }
 
 /// Lists Revisions or Operations (Requirements 15.1 to 15.3).
 pub fn log(args: &LogArgs) -> Result<(), CliError> {
     let cwd = std::env::current_dir().map_err(|e| io_err(PathBuf::from("."), e))?;
     let repo = Repo::open(&cwd, LockMode::Read)?;
+    let paths: Vec<Vec<Vec<u8>>> = args
+        .paths
+        .iter()
+        .map(|path| tree_path::repo_names(repo.root(), &cwd, path))
+        .collect::<Result<_, _>>()?;
     let idx = open_index(&repo)?;
     let mut listing = Listing::open(&repo, &idx, warn_unreadable_key)?;
     let limit = args
@@ -77,7 +95,7 @@ pub fn log(args: &LogArgs) -> Result<(), CliError> {
     let text = if args.ops {
         listing.operations(limit)
     } else {
-        listing.revisions(limit)?
+        listing.revisions(limit, args.revision.as_deref(), &paths)?
     };
     print(&text)
 }
@@ -304,23 +322,86 @@ impl<'a> Listing<'a> {
         })
     }
 
-    /// The Revisions from the Working_Copy_Change back along first parents,
-    /// at most `limit`, one line each.
-    fn revisions(&mut self, limit: usize) -> Result<String, CliError> {
+    /// The Revisions from `start_rev` (or the Working_Copy_Change when `None`)
+    /// back along first parents, optionally filtered to those where at least
+    /// one path in `paths` changed relative to its first parent, at most
+    /// `limit`, one line each.
+    fn revisions(
+        &mut self,
+        limit: usize,
+        start_rev: Option<&str>,
+        paths: &[Vec<Vec<u8>>],
+    ) -> Result<String, CliError> {
         let mut out = String::new();
-        let Some(view) = self.view()? else {
-            return Ok(out);
+        let view = self.view()?;
+        let start = match start_rev {
+            Some(expr) => revset::resolve(self.repo, self.idx, expr)?,
+            None => match &view {
+                Some(view) => view.working_copy.clone(),
+                None => return Ok(out),
+            },
         };
-        let mut next = Some(view.working_copy);
-        for shown in 0..limit {
-            let Some(id) = next.take() else {
-                break;
+        if limit == 0 {
+            return Ok(out);
+        }
+        let working_copy = view.map(|v| v.working_copy);
+        if paths.is_empty() {
+            let mut next = Some(start);
+            for _ in 0..limit {
+                let Some(id) = next.take() else {
+                    break;
+                };
+                let change = self.change(&id)?;
+                let marker = if working_copy.as_ref() == Some(&id) {
+                    '@'
+                } else {
+                    ' '
+                };
+                let row = self.revision_row(&id, &change);
+                let _ = writeln!(out, "{marker} {row}");
+                next = change.parents.into_iter().next();
+            }
+            return Ok(out);
+        }
+
+        let mut id = start;
+        let mut change = self.change(&id)?;
+        let mut here = lookup_paths(self.repo, &change.tree, paths)?;
+        let mut shown = 0usize;
+        loop {
+            let parent = match change.parents.first() {
+                Some(parent_id) => {
+                    let parent = self.change(parent_id)?;
+                    let entries = lookup_paths(self.repo, &parent.tree, paths)?;
+                    Some((parent_id.clone(), parent, entries))
+                }
+                None => None,
             };
-            let change = self.change(&id)?;
-            let marker = if shown == 0 { '@' } else { ' ' };
-            let row = self.revision_row(&id, &change);
-            let _ = writeln!(out, "{marker} {row}");
-            next = change.parents.into_iter().next();
+            let changed = match &parent {
+                Some((_, _, before)) => here.iter().zip(before).any(|(h, b)| h != b),
+                None => here.iter().any(Option::is_some),
+            };
+            if changed {
+                let marker = if working_copy.as_ref() == Some(&id) {
+                    '@'
+                } else {
+                    ' '
+                };
+                let row = self.revision_row(&id, &change);
+                let _ = writeln!(out, "{marker} {row}");
+                shown = shown.saturating_add(1);
+                if shown >= limit {
+                    break;
+                }
+            }
+            match parent {
+                Some((parent_id, parent_change, entries)) => {
+                    id = parent_id;
+                    change = parent_change;
+                    here = entries;
+                }
+                None => break,
+            }
         }
         Ok(out)
     }
@@ -458,6 +539,18 @@ impl<'a> Listing<'a> {
         let bytes = self.repo.store().get(id)?;
         Ok(Change::decode(&bytes).map_err(KernelError::from)?)
     }
+}
+
+/// Looks up every requested path in `root`.
+fn lookup_paths(
+    repo: &Repo,
+    root: &ObjectId,
+    paths: &[Vec<Vec<u8>>],
+) -> Result<Vec<TreeEntry>, CliError> {
+    paths
+        .iter()
+        .map(|names| tree_path::lookup(repo, root, names))
+        .collect()
 }
 
 /// The refs whose state differs between the previous Git sync and `current`.
