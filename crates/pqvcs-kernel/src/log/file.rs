@@ -117,6 +117,20 @@ impl LogStorage for FileLogStorage {
         )
     }
 
+    fn append_batch(&mut self, entries: &[StoredEntry]) -> Result<(), KernelError> {
+        let mut bodies = Vec::with_capacity(entries.len());
+        for stored in entries {
+            bodies.push(stored.encode()?);
+        }
+        frames::append_batch(
+            &mut self.file,
+            &mut self.frames,
+            &mut self.end,
+            &mut self.append_state,
+            &bodies,
+        )
+    }
+
     fn len(&self) -> u64 {
         frame_index(&self.frames)
     }
