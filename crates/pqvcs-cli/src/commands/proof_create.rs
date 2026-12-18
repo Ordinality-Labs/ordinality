@@ -48,7 +48,7 @@ pub struct ProofCreateArgs {
 
 const CREATE_SCHEMA: &str = "pqvcs/proof-create-result/v1";
 const REFUSAL_SCHEMA: &str = "pqvcs/proof-refusal/v1";
-const LOCAL_POLICY_EPOCH: u64 = 1;
+const LOCAL_POLICY_EPOCH: u64 = 0;
 
 fn digest_text(bytes: &[u8]) -> String {
     format!("sha384:{}", hex::encode(bytes))
@@ -157,9 +157,9 @@ fn policy_snapshot(
     voter_account[0] ^= 0x01;
     let policy = pqvcs_server_core::policy::Policy {
         domain: repo_id,
-        repo: Some(repo_id),
+        repo: None,
         epoch: LOCAL_POLICY_EPOCH,
-        previous: vec![0; 48],
+        previous: Vec::new(),
         proposer_account: repo_id,
         proposer_key: *device_key.key_id().as_bytes(),
         update_threshold: 1,

@@ -24,6 +24,7 @@
 #[cfg(not(debug_assertions))]
 compile_error!("pqvcs-server-sim is dev-only and must never be compiled into a release build");
 
+pub mod archive;
 pub mod boundary;
 pub mod netfault;
 pub mod real_os_scenario;
@@ -35,6 +36,7 @@ pub mod signing;
 pub mod simfs;
 pub mod storage;
 
+pub use archive::{SimArchiveCounts, SimArchiveOperation, SimArchiveStore};
 pub use boundary::{
     AdapterConfiguration, HardwareAttestation, RealAdapterBoundary, RealAdapterPolicy,
 };

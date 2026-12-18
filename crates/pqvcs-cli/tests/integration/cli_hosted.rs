@@ -2,7 +2,13 @@
 
 use std::fs;
 
+use pqvcs_kernel::crypto::{KeyPair, Profile};
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::record::{HostedPolicyRelease, PublicKeyFile, SignedRecord, StoredRecord};
+use pqvcs_server_core::change_proof::canonical_policy_digest;
 use pqvcs_server_core::hosted_enrollment::{HostedPolicyPin, LocalEnrollmentPin, SyncHealth};
+use pqvcs_server_core::policy::{Policy, Rule, Voter};
+use pqvcs_server_core::rec_codec::put_b;
 
 use crate::common::Sor;
 
@@ -15,6 +21,10 @@ fn hex48(byte: u8) -> String {
 }
 
 fn enrollment_args(verb: &str) -> Vec<String> {
+    enrollment_args_for(verb, [4; 48])
+}
+
+fn enrollment_args_for(verb: &str, publisher: [u8; 48]) -> Vec<String> {
     let mut out = vec![
         "hosted".to_owned(),
         verb.to_owned(),
@@ -24,8 +34,10 @@ fn enrollment_args(verb: &str) -> Vec<String> {
         hex16(2),
         "--target-log".to_owned(),
         hex16(3),
+        "--target".to_owned(),
+        "refs/heads/main".to_owned(),
         "--trusted-policy-publisher".to_owned(),
-        hex48(4),
+        hex::encode(publisher),
         "--witness-roster-digest".to_owned(),
         hex48(5),
     ];
@@ -215,6 +227,7 @@ fn hosted_disable_sync_preserves_local_cli_and_offline_proof_verification() {
     let pin_path = sor.work().join(".sor/hosted-enrollment");
     let mut pinned = LocalEnrollmentPin::decode(&fs::read(&pin_path).unwrap()).unwrap();
     let active_policy = HostedPolicyPin {
+        policy_id: [8; 48],
         epoch: 3,
         digest: [42; 48],
     };
@@ -319,4 +332,366 @@ fn hosted_enroll_refuses_to_replace_a_different_pin() {
     let out = sor.run(second);
     assert_eq!(out.status.code(), Some(1));
     assert!(text(&out.stderr).contains("refusing to replace"));
+}
+
+fn repository_id(sor: &Sor) -> [u8; 16] {
+    let config = fs::read_to_string(sor.work().join(".sor/config")).unwrap();
+    let text = config
+        .lines()
+        .find_map(|line| line.strip_prefix("repository = "))
+        .unwrap();
+    let mut out = [0u8; 16];
+    hex::decode_to_slice(text, &mut out).unwrap();
+    out
+}
+
+fn write_publisher_key(sor: &Sor, key: &KeyPair) {
+    let path = sor
+        .work()
+        .join(".sor/signers")
+        .join(hex::encode(key.key_id().as_bytes()));
+    let bytes = PublicKeyFile {
+        key: key.public().clone(),
+    }
+    .encode()
+    .unwrap();
+    fs::write(path, bytes).unwrap();
+}
+
+fn enroll_for_publisher(sor: &Sor, key: &KeyPair) {
+    let preview = sor.run(enrollment_args_for("preview", *key.key_id().as_bytes()));
+    let digest = preview_digest(&text(&preview.stdout));
+    let mut enroll = enrollment_args_for("enroll", *key.key_id().as_bytes());
+    enroll.push("--approve-digest".to_owned());
+    enroll.push(digest);
+    assert_eq!(sor.run(enroll).status.code(), Some(0));
+    write_publisher_key(sor, key);
+}
+
+struct ReleaseFixture<'a> {
+    key: &'a KeyPair,
+    team_id: [u8; 16],
+    target: Vec<u8>,
+    epoch: u64,
+    fill: u8,
+    predecessor: Option<[u8; 48]>,
+    name: &'a str,
+}
+
+fn strict_typed_pk() -> Vec<u8> {
+    let mut out = Vec::new();
+    put_b(&mut out, b"ML-DSA-87").unwrap();
+    put_b(&mut out, &vec![1; 2_592]).unwrap();
+    out
+}
+
+fn canonical_policy_bytes(fill: u8) -> Vec<u8> {
+    Policy {
+        domain: [1; 16],
+        repo: None,
+        epoch: 0,
+        previous: Vec::new(),
+        proposer_account: [10; 16],
+        proposer_key: [17; 48],
+        update_threshold: 1,
+        voters: vec![Voter {
+            account: [20; 16],
+            typed_pk: strict_typed_pk(),
+            role: 1,
+        }],
+        e5_human: 1,
+        e5_agent: 2,
+        wait_enabled: false,
+        max_requests: 8,
+        request_lifetime_ms: 3_600_000,
+        rules: vec![
+            Rule::Grant {
+                purpose: 1,
+                account: [30; 16],
+                pattern: format!("src/{fill}/**").into_bytes(),
+                effect: 1,
+            },
+            Rule::Merge {
+                pattern: b"**".to_vec(),
+                mode: 1,
+            },
+        ],
+    }
+    .encode()
+    .unwrap()
+}
+
+fn write_release_with(sor: &Sor, repository: [u8; 16], fixture: ReleaseFixture<'_>) -> [u8; 48] {
+    let policy_bytes = canonical_policy_bytes(fixture.fill);
+    let digest = canonical_policy_digest(&policy_bytes);
+    let record = HostedPolicyRelease {
+        team_id: fixture.team_id.to_vec(),
+        repository: repository.to_vec(),
+        branch_or_target: fixture.target,
+        policy_id: vec![8; 48],
+        epoch: fixture.epoch,
+        version: fixture.epoch,
+        policy_digest: digest.to_vec(),
+        predecessor_policy_digest: fixture
+            .predecessor
+            .map_or_else(Vec::new, |digest| digest.to_vec()),
+        policy_bytes,
+    };
+    let signed = SignedRecord::sign(&record, fixture.key, Profile::Default).unwrap();
+    let bytes = StoredRecord::from_signed(&signed).encode().unwrap();
+    fs::write(sor.work().join(fixture.name), bytes).unwrap();
+    digest
+}
+
+fn write_release(
+    sor: &Sor,
+    key: &KeyPair,
+    repository: [u8; 16],
+    epoch: u64,
+    fill: u8,
+    predecessor: Option<[u8; 48]>,
+    name: &str,
+) -> [u8; 48] {
+    write_release_with(
+        sor,
+        repository,
+        ReleaseFixture {
+            key,
+            team_id: [1; 16],
+            target: b"refs/heads/main".to_vec(),
+            epoch,
+            fill,
+            predecessor,
+            name,
+        },
+    )
+}
+
+fn import_release(sor: &Sor, name: &str) -> std::process::Output {
+    sor.run(["hosted", "policy-import", name])
+}
+
+fn imported_policy_pin(sor: &Sor) -> HostedPolicyPin {
+    let bytes = fs::read(sor.work().join(".sor/hosted-enrollment")).unwrap();
+    LocalEnrollmentPin::decode(&bytes)
+        .unwrap()
+        .active_policy
+        .unwrap()
+}
+
+#[test]
+fn hosted_policy_import_activates_verified_chain_and_replay_is_inert() {
+    let sor = init();
+    let key = KeyPair::generate(Profile::Default).unwrap();
+    enroll_for_publisher(&sor, &key);
+    let repository = repository_id(&sor);
+
+    let p0 = write_release(&sor, &key, repository, 0, 10, None, "policy-p0.bin");
+    let out = import_release(&sor, "policy-p0.bin");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).contains("hosted policy preview: epoch none -> 0"));
+    assert!(text(&out.stdout).contains("hosted policy activated: epoch 0"));
+    assert_eq!(
+        imported_policy_pin(&sor),
+        HostedPolicyPin {
+            policy_id: [8; 48],
+            epoch: 0,
+            digest: p0,
+        }
+    );
+
+    let p1 = write_release(&sor, &key, repository, 1, 11, Some(p0), "policy-p1.bin");
+    let out = import_release(&sor, "policy-p1.bin");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).contains("hosted policy preview: epoch 0 -> 1"));
+    assert!(text(&out.stdout).contains("rule_delta = rules added=[grant"));
+    assert!(text(&out.stdout).contains("pattern=\"src/11/**\""));
+    assert!(text(&out.stdout).contains("removed=[grant"));
+    assert_eq!(
+        imported_policy_pin(&sor),
+        HostedPolicyPin {
+            policy_id: [8; 48],
+            epoch: 1,
+            digest: p1,
+        }
+    );
+    let staged = sor.work().join(".sor/hosted-policy").join(hex::encode(p1));
+    assert!(staged.is_file());
+
+    let pin_before = fs::read(sor.work().join(".sor/hosted-enrollment")).unwrap();
+    let replay = import_release(&sor, "policy-p1.bin");
+    assert_eq!(replay.status.code(), Some(0), "{}", text(&replay.stderr));
+    assert!(text(&replay.stdout).contains("hosted policy already active"));
+    assert_eq!(
+        fs::read(sor.work().join(".sor/hosted-enrollment")).unwrap(),
+        pin_before
+    );
+}
+
+#[test]
+fn hosted_policy_import_refuses_rollback_fork_gap_and_untrusted_signature() {
+    let sor = init();
+    let key = KeyPair::generate(Profile::Default).unwrap();
+    enroll_for_publisher(&sor, &key);
+    let repository = repository_id(&sor);
+    let p0 = write_release(&sor, &key, repository, 0, 10, None, "policy-p0.bin");
+    assert!(import_release(&sor, "policy-p0.bin").status.success());
+    let p1 = write_release(&sor, &key, repository, 1, 11, Some(p0), "policy-p1.bin");
+    assert!(import_release(&sor, "policy-p1.bin").status.success());
+    let pin_before = fs::read(sor.work().join(".sor/hosted-enrollment")).unwrap();
+
+    for (name, expected) in [
+        ("policy-p0.bin", "ERR_HOSTED_POLICY_ROLLBACK"),
+        ("policy-fork.bin", "ERR_HOSTED_POLICY_FORK"),
+        ("policy-gap.bin", "ERR_HOSTED_POLICY_CHAIN_GAP"),
+    ] {
+        if name == "policy-fork.bin" {
+            write_release(&sor, &key, repository, 1, 12, Some(p0), name);
+        }
+        if name == "policy-gap.bin" {
+            write_release(&sor, &key, repository, 3, 13, Some(p1), name);
+        }
+        let out = import_release(&sor, name);
+        assert_eq!(out.status.code(), Some(1), "{name}");
+        assert!(
+            text(&out.stderr).contains(expected),
+            "{} missing in {}",
+            expected,
+            text(&out.stderr)
+        );
+        assert_eq!(
+            fs::read(sor.work().join(".sor/hosted-enrollment")).unwrap(),
+            pin_before
+        );
+    }
+
+    let wrong_key = KeyPair::generate(Profile::Default).unwrap();
+    write_release(
+        &sor,
+        &wrong_key,
+        repository,
+        2,
+        14,
+        Some(p1),
+        "policy-wrong-signer.bin",
+    );
+    let out = import_release(&sor, "policy-wrong-signer.bin");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("ERR_HOSTED_POLICY_WRONG_SIGNER"));
+    assert_eq!(
+        fs::read(sor.work().join(".sor/hosted-enrollment")).unwrap(),
+        pin_before
+    );
+
+    let cross_team_digest = write_release_with(
+        &sor,
+        repository,
+        ReleaseFixture {
+            key: &key,
+            team_id: [2; 16],
+            target: b"refs/heads/main".to_vec(),
+            epoch: 2,
+            fill: 16,
+            predecessor: Some(p1),
+            name: "policy-cross-team.bin",
+        },
+    );
+    let out = import_release(&sor, "policy-cross-team.bin");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("ERR_HOSTED_POLICY_RELEASE_BINDING"));
+    assert_eq!(
+        fs::read(sor.work().join(".sor/hosted-enrollment")).unwrap(),
+        pin_before
+    );
+    assert!(
+        !sor.work()
+            .join(".sor/hosted-policy")
+            .join(hex::encode(cross_team_digest))
+            .exists(),
+        "cross-team release must not be staged"
+    );
+
+    write_release_with(
+        &sor,
+        repository,
+        ReleaseFixture {
+            key: &key,
+            team_id: [1; 16],
+            target: b"refs/heads/other".to_vec(),
+            epoch: 2,
+            fill: 15,
+            predecessor: Some(p1),
+            name: "policy-wrong-target.bin",
+        },
+    );
+    let out = import_release(&sor, "policy-wrong-target.bin");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("ERR_HOSTED_POLICY_RELEASE_BINDING"));
+    assert_eq!(
+        fs::read(sor.work().join(".sor/hosted-enrollment")).unwrap(),
+        pin_before
+    );
+
+    let mut corrupted = fs::read(sor.work().join("policy-p1.bin")).unwrap();
+    let last = corrupted.len() - 1;
+    corrupted[last] ^= 1;
+    fs::write(sor.work().join("policy-corrupt.bin"), corrupted).unwrap();
+    let out = import_release(&sor, "policy-corrupt.bin");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("invalid signed policy release"));
+    assert_eq!(
+        fs::read(sor.work().join(".sor/hosted-enrollment")).unwrap(),
+        pin_before
+    );
+}
+
+#[test]
+fn hosted_policy_import_recovers_interrupted_staging_without_marking_sync_current() {
+    let sor = init();
+    let key = KeyPair::generate(Profile::Default).unwrap();
+    enroll_for_publisher(&sor, &key);
+    let repository = repository_id(&sor);
+    let p0 = write_release(&sor, &key, repository, 0, 10, None, "policy-p0.bin");
+    assert!(import_release(&sor, "policy-p0.bin").status.success());
+    let p1 = write_release(&sor, &key, repository, 1, 11, Some(p0), "policy-p1.bin");
+
+    let pin_path = sor.work().join(".sor/hosted-enrollment");
+    let mut pinned = LocalEnrollmentPin::decode(&fs::read(&pin_path).unwrap()).unwrap();
+    pinned.record_sync_health(SyncHealth::Unavailable);
+    fs::write(&pin_path, pinned.encode_vec().unwrap()).unwrap();
+
+    // Simulate a client restart after the fully verified release was staged but
+    // before the atomic pin update. A partial temporary file is recovery debris,
+    // never evidence.
+    let policy_dir = sor.work().join(".sor/hosted-policy");
+    let staged = policy_dir.join(hex::encode(p1));
+    fs::copy(sor.work().join("policy-p1.bin"), &staged).unwrap();
+    fs::write(
+        policy_dir.join(format!("{}.tmp-interrupted", hex::encode(p1))),
+        b"partial",
+    )
+    .unwrap();
+    assert_eq!(
+        LocalEnrollmentPin::decode(&fs::read(&pin_path).unwrap())
+            .unwrap()
+            .active_policy,
+        Some(HostedPolicyPin {
+            policy_id: [8; 48],
+            epoch: 0,
+            digest: p0,
+        })
+    );
+
+    let out = import_release(&sor, "policy-p1.bin");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let recovered = LocalEnrollmentPin::decode(&fs::read(&pin_path).unwrap()).unwrap();
+    assert_eq!(
+        recovered.active_policy,
+        Some(HostedPolicyPin {
+            policy_id: [8; 48],
+            epoch: 1,
+            digest: p1,
+        })
+    );
+    assert_eq!(recovered.last_sync, SyncHealth::Unavailable);
 }

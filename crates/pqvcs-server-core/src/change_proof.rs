@@ -3409,6 +3409,52 @@ fn insert_missing_object_list(
     }
 }
 
+/// Returns the exact object closure roots declared by a decoded proof envelope.
+///
+/// The set combines proposal input/output object IDs, an externally referenced
+/// policy-evidence object, and the CAS objects declared by the embedded provenance
+/// capsule. These are content-addressed object roots only: callers that retain a
+/// portable proof set must supply the corresponding bytes explicitly and must not
+/// treat diagnostic JSON or object-root names as proof input. Malformed capsule or
+/// object-ID widths are ignored here because semantic verification reports them
+/// through the authoritative refusal path.
+pub fn object_closure_roots(envelope: &ProofEnvelope) -> BTreeSet<[u8; 48]> {
+    let mut roots = BTreeSet::new();
+    if let Some(proposal) = envelope.record(RecordKind::Proposal) {
+        for field_id in [P_INPUT_OBJECTS, P_OUTPUT_OBJECTS] {
+            if let Some(items) = proposal.bytes_list(field_id) {
+                for item in items {
+                    if let Ok(object_id) = <[u8; 48]>::try_from(item.as_slice()) {
+                        roots.insert(object_id);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(policy) = envelope.record(RecordKind::Policy) {
+        if let Some(object_id) = policy.bytes(5) {
+            if let Ok(object_id) = <[u8; 48]>::try_from(object_id) {
+                roots.insert(object_id);
+            }
+        }
+    }
+    if let Some(capsule_bytes) = envelope
+        .record(RecordKind::Capsule)
+        .and_then(|record| record.bytes(C_BYTES))
+    {
+        if let Ok(capsule) = crate::capsule::decode(capsule_bytes) {
+            for (algorithm, digest) in &capsule.manifest.objects {
+                if algorithm == b"sha384" {
+                    if let Ok(object_id) = <[u8; 48]>::try_from(digest.as_slice()) {
+                        roots.insert(object_id);
+                    }
+                }
+            }
+        }
+    }
+    roots
+}
+
 /// Computes the typed missing-dependency state for a decoded envelope and a
 /// caller-supplied set of locally available object identifiers.
 ///
@@ -4559,7 +4605,9 @@ fn check_policy_facts(
         R_REPOSITORY_ID,
         "repository.repositoryId",
     )?;
-    if facts.policy.domain != fixed16(domain) || facts.policy.repo != Some(fixed16(repository)) {
+    let repo_matches = (facts.policy.epoch == 0 && facts.policy.repo.is_none())
+        || facts.policy.repo == Some(fixed16(repository));
+    if facts.policy.domain != fixed16(domain) || !repo_matches {
         return Err(refusal(RefusalCode::PccPolicyMismatch, "policy.policyId"));
     }
     if facts.policy.epoch != uint_field(envelope, RecordKind::Policy, POLICY_EPOCH, "policy.epoch")?

@@ -836,23 +836,28 @@ fn run_case(seed: u64, template: &Template, helper: &Path) {
     }
 }
 
-// Feature: m3-colocated-git, Property 15: No panic on arbitrary Git data
-#[test]
-fn arbitrary_git_data_does_not_panic_the_bridge() {
+const GIT_NO_PANIC_SHARDS: usize = 8;
+
+fn run_git_no_panic_shard(shard: usize) {
+    let range = crate::common::shard_range(cases(), shard, GIT_NO_PANIC_SHARDS);
+    if range.is_empty() {
+        return;
+    }
     let template = Template::build();
     let helper = compile_fake_git(&template.sor);
-    let total = cases();
-    let worker_count = crate::common::workers().min(total as usize).max(1) as u64;
+    let seeds: Vec<u64> = range.collect();
+    let worker_count = crate::common::workers().min(seeds.len()).max(1);
     thread::scope(|scope| {
         let mut workers = Vec::new();
         for worker in 0..worker_count {
             let template = &template;
             let helper = helper.as_path();
+            let seeds = &seeds;
             workers.push(scope.spawn(move || {
-                let mut seed = worker;
-                while seed < total {
-                    run_case(seed, template, helper);
-                    seed += worker_count;
+                let mut idx = worker;
+                while idx < seeds.len() {
+                    run_case(seeds[idx], template, helper);
+                    idx += worker_count;
                 }
             }));
         }
@@ -862,7 +867,48 @@ fn arbitrary_git_data_does_not_panic_the_bridge() {
     });
 }
 
+// Feature: m3-colocated-git, Property 15: No panic on arbitrary Git data
+#[test]
+fn arbitrary_git_data_does_not_panic_the_bridge_shard_0() {
+    run_git_no_panic_shard(0);
+}
+
+#[test]
+fn arbitrary_git_data_does_not_panic_the_bridge_shard_1() {
+    run_git_no_panic_shard(1);
+}
+
+#[test]
+fn arbitrary_git_data_does_not_panic_the_bridge_shard_2() {
+    run_git_no_panic_shard(2);
+}
+
+#[test]
+fn arbitrary_git_data_does_not_panic_the_bridge_shard_3() {
+    run_git_no_panic_shard(3);
+}
+
+#[test]
+fn arbitrary_git_data_does_not_panic_the_bridge_shard_4() {
+    run_git_no_panic_shard(4);
+}
+
+#[test]
+fn arbitrary_git_data_does_not_panic_the_bridge_shard_5() {
+    run_git_no_panic_shard(5);
+}
+
+#[test]
+fn arbitrary_git_data_does_not_panic_the_bridge_shard_6() {
+    run_git_no_panic_shard(6);
+}
+
+#[test]
+fn arbitrary_git_data_does_not_panic_the_bridge_shard_7() {
+    run_git_no_panic_shard(7);
+}
+
 /// 100 cases, or fewer under `PROPTEST_CASES` (see `common::cases`).
-fn cases() -> u64 {
-    u64::from(crate::common::cases(100))
+fn cases() -> u32 {
+    crate::common::cases(100)
 }

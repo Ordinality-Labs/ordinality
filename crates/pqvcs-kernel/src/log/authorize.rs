@@ -18,6 +18,7 @@
 use std::collections::HashMap;
 
 use super::KeyResolver;
+use crate::crypto::sign::ParsedVerifyKey;
 use crate::crypto::{KeyId, Profile, PublicKey, Signature};
 use crate::encoding::{Canonical, Decoder, DomainTag};
 use crate::error::{DecodeError, DelegationError, KernelError, SigError};
@@ -27,7 +28,7 @@ use crate::identity::{
 };
 use crate::record::{
     verify_payload, ActionRecord, ApprovalRecord, ApproverRole, DelegationRecord, IdentityRecord,
-    Payload, SignedHeader, SignedRecord,
+    Payload, Signable, SignedHeader, SignedRecord,
 };
 
 /// The record types a log can hold.
@@ -53,7 +54,7 @@ pub(crate) struct IdentityState {
 /// What an accepted identity-log entry changes, applied after it is persisted.
 pub(crate) enum IdentityChangeToApply {
     /// An identity record and the Key_ID of the key that signed it.
-    Record(IdentityRecord, KeyId),
+    Record(Box<IdentityRecord>, KeyId),
     Approval(Vec<u8>, Approval),
 }
 
@@ -125,7 +126,7 @@ impl IdentityState {
                     approvals,
                     &self.policy,
                 )?;
-                Ok(IdentityChangeToApply::Record(p.record, signer))
+                Ok(IdentityChangeToApply::Record(Box::new(p.record), signer))
             }
             RecordType::Approval => {
                 let p = Payload::<ApprovalRecord>::decode(payload)?;
@@ -209,6 +210,78 @@ pub(crate) fn record_type(
         }
     }
     Err(unknown.unwrap_or(DecodeError::Truncated))
+}
+
+/// A repository log payload decoded in a single pass.
+pub(crate) enum DecodedRepoEntry {
+    Action {
+        header: SignedHeader,
+        record: ActionRecord,
+    },
+    Delegation {
+        header: SignedHeader,
+        record: DelegationRecord,
+    },
+}
+
+/// Inspects the domain tag, validates the declared profile, and decodes the
+/// header and record of a repository-log payload in a single pass.
+///
+/// Preserves the exact error precedence of [`record_type`], [`check_profile`],
+/// and [`Payload::decode`].
+pub(crate) fn decode_repo_entry(
+    profile: Profile,
+    payload: &[u8],
+) -> Result<DecodedRepoEntry, KernelError> {
+    let (kind, mut d) = match Decoder::new(payload, DomainTag::ACTION) {
+        Ok(d) => (RecordType::Action, d),
+        Err(DecodeError::UnknownRecord { .. }) => (
+            RecordType::Delegation,
+            Decoder::new(payload, DomainTag::DELEGATION)?,
+        ),
+        Err(e) => return Err(e.into()),
+    };
+    let declared_profile = d.bytes()?;
+    if declared_profile != profile.id() {
+        return Err(KernelError::ProfileMismatch {
+            expected: profile,
+            found: declared_profile.to_vec(),
+        });
+    }
+    let header = SignedHeader::decode_after_profile(profile, &mut d)?;
+    match kind {
+        RecordType::Action => {
+            let record = ActionRecord::decode_fields(&mut d)?;
+            d.finish()?;
+            record.check_header(&header)?;
+            Ok(DecodedRepoEntry::Action { header, record })
+        }
+        RecordType::Delegation => {
+            let record = DelegationRecord::decode_fields(&mut d)?;
+            d.finish()?;
+            record.check_header(&header)?;
+            Ok(DecodedRepoEntry::Delegation { header, record })
+        }
+        RecordType::Identity | RecordType::Approval => Err(KernelError::InvalidParams(
+            "not a repository log record type",
+        )),
+    }
+}
+
+/// Checks that `header` binds `sig` and `key`, matching steps 3 and 4 of
+/// [`verify_payload`] without re-decoding the payload or re-hashing key IDs.
+pub(crate) fn check_header_binding(
+    header: &SignedHeader,
+    key: &ParsedVerifyKey,
+    sig: &Signature,
+) -> Result<(), KernelError> {
+    if header.alg != sig.alg() {
+        return Err(SigError::AlgorithmMismatch.into());
+    }
+    if !key.matches_component_key_ids(&header.component_key_ids) {
+        return Err(SigError::KeyIdMismatch.into());
+    }
+    Ok(())
 }
 
 /// Checks the declared profile ID right after the tag (Requirement 9.5).

@@ -178,8 +178,7 @@ git commit -q -m "git-side edit"
 
 # Sign and verify a release-like file with a disposable key.
 printf 'release bytes\n' > artifact.txt
-"$PQSIGN" keygen --out preview-key > keygen.out
-KEY_ID="$(awk '/^Created CI signing key/ { print $5 }' keygen.out)"
+KEY_ID="$("$PQSIGN" keygen --out preview-key --json | jq -r '.data.key_id')"
 "$PQSIGN" sign --key-file preview-key --tag v0.0-preview artifact.txt
 "$PQSIGN" verify artifact.txt --key "$KEY_ID" --tag v0.0-preview
 
@@ -232,9 +231,7 @@ git log --oneline -1
 
 # Sign and verify a release-like file with a disposable key.
 Set-Content artifact.txt "release bytes`n"
-$KeygenOutput = & $PqSign keygen --out preview-key
-$KeygenLine = $KeygenOutput | Where-Object { $_ -like 'Created CI signing key *' } | Select-Object -First 1
-$KeyId = ($KeygenLine -split '\s+')[4]
+$KeyId = (& $PqSign keygen --out preview-key --json | ConvertFrom-Json).data.key_id
 & $PqSign sign --key-file preview-key --tag v0.0-preview artifact.txt
 & $PqSign verify artifact.txt --key $KeyId --tag v0.0-preview
 

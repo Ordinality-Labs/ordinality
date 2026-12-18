@@ -488,9 +488,18 @@ class BaselineDriver:
         )
         raise AssertionError("unreachable")
 
-    def verify_proof(self, proof: Path, cwd: Path, offline: bool) -> dict[str, Any]:
+    def verify_proof(
+        self,
+        proof: Path,
+        cwd: Path,
+        offline: bool,
+        trust_anchor: Path | None = None,
+    ) -> dict[str, Any]:
         cwd.mkdir(parents=True, exist_ok=True)
-        command = [self.ord_bin, "proof", "verify", str(proof), "--json"]
+        command = [self.ord_bin, "proof", "verify", str(proof)]
+        if trust_anchor is not None:
+            command.extend(["--trust-anchor", str(trust_anchor)])
+        command.append("--json")
         if offline:
             command = self.offline_command(command)
         result = run_process(command, cwd, self.env)
@@ -512,12 +521,28 @@ class BaselineDriver:
                 "proof evidence does not match the fresh repository ID recorded at initialization",
             )
         proof = relative_output_path(repo, create["proof_path"], f"{scenario['name']}.proof_path")
-        online = self.verify_proof(proof, repo.parent / "verify-fresh", offline=False)
+        trust_anchors = repo.parent / "trust-anchors"
+        trust_anchors.mkdir(parents=True, exist_ok=True)
+        signers_dir = repo / ".sor" / "signers"
+        for signer_file in sorted(signers_dir.iterdir()):
+            if signer_file.is_file():
+                shutil.copyfile(signer_file, trust_anchors / signer_file.name)
+        online = self.verify_proof(
+            proof,
+            repo.parent / "verify-fresh",
+            offline=False,
+            trust_anchor=trust_anchors,
+        )
         verifier_only = repo.parent / "verifier-only"
         verifier_only.mkdir(parents=True, exist_ok=True)
         copied = verifier_only / "copied-proof.ocp"
         shutil.copyfile(proof, copied)
-        copied_verify = self.verify_proof(copied, verifier_only, offline=True)
+        copied_verify = self.verify_proof(
+            copied,
+            verifier_only,
+            offline=True,
+            trust_anchor=trust_anchors,
+        )
         if online != copied_verify:
             fail(
                 "ERR_M6_OFFLINE_RESULT_DIFFERS",

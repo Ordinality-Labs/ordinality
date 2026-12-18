@@ -16,7 +16,7 @@ use pqvcs_kernel::record::{
 };
 use pqvcs_server_core::capsule;
 use pqvcs_server_core::change_proof::{
-    evaluate_pcc, IncompleteProof, MissingDependency, PccAuthorizationFacts, PccDecision,
+    evaluate_pcc, sha384, IncompleteProof, MissingDependency, PccAuthorizationFacts, PccDecision,
     PccDecisionOutcome, PccDurabilityFacts, PccDurabilityOutcome, PccEvaluation,
     PccEvaluationInput, PccEvidenceCategory, PccIntegrationEvaluation, PccPolicyEvaluation,
     PccPublicationFacts, PccPublicationOutcome, PccRefusal, PccWarrantDecision, ProofDigests,
@@ -450,6 +450,43 @@ fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, CliError> {
     Ok(bytes)
 }
 
+const MAX_OBJECT_ROOT_FILE_BYTES: u64 = 256 << 20;
+
+fn read_object_root_file(path: &Path) -> Result<Vec<u8>, CliError> {
+    let file = fs::File::open(path).map_err(|source| CliError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if file
+        .metadata()
+        .map_err(|source| CliError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?
+        .len()
+        > MAX_OBJECT_ROOT_FILE_BYTES
+    {
+        return Err(CliError::Io {
+            path: path.to_path_buf(),
+            source: std::io::Error::from(std::io::ErrorKind::InvalidData),
+        });
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_OBJECT_ROOT_FILE_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|source| CliError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    if u64::try_from(bytes.len()).map_or(true, |len| len > MAX_OBJECT_ROOT_FILE_BYTES) {
+        return Err(CliError::Io {
+            path: path.to_path_buf(),
+            source: std::io::Error::from(std::io::ErrorKind::InvalidData),
+        });
+    }
+    Ok(bytes)
+}
+
 fn load_trust_anchor_file(
     path: &Path,
     expected_key_id: Option<KeyId>,
@@ -556,7 +593,6 @@ fn load_trust_anchors(args: &ProofVerifyArgs) -> Result<BTreeMap<KeyId, PublicKe
     }
     Ok(anchors)
 }
-
 fn object_ids_from_roots(roots: &[PathBuf]) -> Result<BTreeSet<Vec<u8>>, CliError> {
     let mut ids = BTreeSet::new();
     let mut pending = roots.to_vec();
@@ -580,14 +616,17 @@ fn object_ids_from_roots(roots: &[PathBuf]) -> Result<BTreeSet<Vec<u8>>, CliErro
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
                 if name.len() == 96 && name.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                    let mut bytes = Vec::with_capacity(48);
+                    let mut object_id = Vec::with_capacity(48);
                     let (pairs, _) = name.as_bytes().as_chunks::<2>();
                     for &[high_byte, low_byte] in pairs {
                         let high = (high_byte as char).to_digit(16).unwrap_or(0);
                         let low = (low_byte as char).to_digit(16).unwrap_or(0);
-                        bytes.push(((high << 4) | low) as u8);
+                        object_id.push(((high << 4) | low) as u8);
                     }
-                    ids.insert(bytes);
+                    let object_bytes = read_object_root_file(&child)?;
+                    if sha384(&object_bytes).as_slice() == object_id.as_slice() {
+                        ids.insert(object_id);
+                    }
                 }
             }
         }
