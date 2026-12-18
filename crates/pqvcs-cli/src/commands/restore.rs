@@ -143,28 +143,33 @@ fn load_flat(repo: &Repo, tree: &ObjectId) -> Result<BTreeMap<Vec<u8>, Entry>, C
 }
 
 /// Resolves a user restore path against `current` and `source`.
-/// On case-sensitive repositories, returns `path` unchanged.
+/// Empty paths (representing `.`) are returned unchanged.
+/// On case-sensitive repositories, returns `path` if it exists in `source` or
+/// `current`, and errors with [`CliError::PathNotFound`] otherwise.
 /// On case-insensitive repositories, prefers an exact match in `source` or
-/// `current`; otherwise falls back to an unambiguous case-folded match and
-/// errors if multiple distinct spellings match.
+/// `current`; otherwise falls back to an unambiguous case-folded match,
+/// erroring if no path matches or if multiple distinct spellings match.
 fn resolve_restore_path(
     current: &BTreeMap<Vec<u8>, Entry>,
     source: &BTreeMap<Vec<u8>, Entry>,
     path: &[u8],
     case_insensitive: bool,
 ) -> Result<Vec<u8>, CliError> {
-    if !case_insensitive || path.is_empty() {
-        return Ok(path.to_vec());
+    if path.is_empty() {
+        return Ok(Vec::new());
     }
     if has_exact_path(source, path) || has_exact_path(current, path) {
         return Ok(path.to_vec());
+    }
+    if !case_insensitive {
+        return Err(CliError::PathNotFound(path.to_vec()));
     }
     let wanted = component_matchers(current, source, path);
     let mut matches = BTreeSet::new();
     collect_case_matches(source, &wanted, &mut matches);
     collect_case_matches(current, &wanted, &mut matches);
     match matches.len() {
-        0 => Ok(path.to_vec()),
+        0 => Err(CliError::PathNotFound(path.to_vec())),
         1 => {
             let resolved = matches.into_iter().next().unwrap_or_else(|| path.to_vec());
             if has_ancestor_case_clash(current, source, &resolved) {
@@ -459,13 +464,29 @@ mod tests {
         let current = flat(&[b"Notes.txt", b"Dir/File.txt"]);
         let source = current.clone();
         assert_eq!(
-            resolve_restore_path(&current, &source, b"notes.txt", false).unwrap(),
-            b"notes.txt"
+            resolve_restore_path(&current, &source, b"Notes.txt", false).unwrap(),
+            b"Notes.txt"
         );
         assert_eq!(
-            resolve_restore_path(&current, &source, b"dir", false).unwrap(),
-            b"dir"
+            resolve_restore_path(&current, &source, b"Dir", false).unwrap(),
+            b"Dir"
         );
+        assert_eq!(
+            resolve_restore_path(&current, &source, b"", false).unwrap(),
+            b""
+        );
+        assert!(matches!(
+            resolve_restore_path(&current, &source, b"notes.txt", false),
+            Err(CliError::PathNotFound(ref p)) if p == b"notes.txt"
+        ));
+        assert!(matches!(
+            resolve_restore_path(&current, &source, b"dir", false),
+            Err(CliError::PathNotFound(ref p)) if p == b"dir"
+        ));
+        assert!(matches!(
+            resolve_restore_path(&current, &source, b"missing.txt", false),
+            Err(CliError::PathNotFound(ref p)) if p == b"missing.txt"
+        ));
     }
 
     #[test]
@@ -489,10 +510,10 @@ mod tests {
             resolve_restore_path(&current, &source, b"dir/sub", true).unwrap(),
             b"Dir/Sub"
         );
-        assert_eq!(
-            resolve_restore_path(&current, &source, b"missing.txt", true).unwrap(),
-            b"missing.txt"
-        );
+        assert!(matches!(
+            resolve_restore_path(&current, &source, b"missing.txt", true),
+            Err(CliError::PathNotFound(ref p)) if p == b"missing.txt"
+        ));
         assert_eq!(
             resolve_restore_path(&current, &source, b"", true).unwrap(),
             b""
@@ -547,13 +568,11 @@ mod tests {
         let source = flat(&[b"Docs/keep.txt"]);
         let current = flat(&[b"Docs/keep.txt", b"docs/New.txt"]);
 
-        let resolved = resolve_restore_path(&current, &source, b"Docs/new.txt", true).unwrap();
-        assert_eq!(resolved, b"Docs/new.txt");
-
-        let mut target = current.clone();
-        replace_path(&mut target, &source, &resolved);
-        assert!(target.contains_key(b"docs/New.txt".as_slice()));
-        assert!(target.contains_key(b"Docs/keep.txt".as_slice()));
+        let err = resolve_restore_path(&current, &source, b"Docs/new.txt", true).unwrap_err();
+        assert!(
+            matches!(err, CliError::PathNotFound(ref p) if p == b"Docs/new.txt"),
+            "unexpected error: {err:?}"
+        );
 
         assert_eq!(
             resolve_restore_path(&current, &source, b"docs/new.txt", true).unwrap(),
