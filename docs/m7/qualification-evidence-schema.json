@@ -1,0 +1,512 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ordinality.invalid/schemas/pqvcs/m7-qualification-evidence/v1",
+  "title": "Ordinality M7 qualification run evidence",
+  "description": "Common redacted evidence envelope for M7 contract, real, and evidence-review qualification lanes. This is diagnostic JSON, not canonical proof input.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "runId",
+    "suite",
+    "mode",
+    "task",
+    "generatedAtMs",
+    "candidate",
+    "profile",
+    "fixture",
+    "execution",
+    "summary",
+    "cases",
+    "redaction"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pqvcs/m7-qualification-evidence/v1"
+    },
+    "runId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Opaque run identifier. It must not encode tenant, path, key, token, payload, or secret material."
+    },
+    "suite": {
+      "type": "string",
+      "enum": [
+        "fixtures",
+        "store",
+        "network",
+        "terms",
+        "signals",
+        "policy",
+        "review",
+        "lifecycle",
+        "witness",
+        "backup",
+        "incident",
+        "protected",
+        "exit",
+        "restore",
+        "rollout",
+        "native",
+        "audit-m6",
+        "audit-m7",
+        "dossier",
+        "decision"
+      ]
+    },
+    "mode": {
+      "enum": [
+        "contract",
+        "real",
+        "evidence"
+      ]
+    },
+    "task": {
+      "type": "string",
+      "pattern": "^M7-(?:0\\.[1-5]|1\\.[1-6]|2\\.[1-6]|3\\.[1-5]|4\\.[1-4])$"
+    },
+    "generatedAtMs": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Diagnostic wall-clock generation time in milliseconds. It is not service authorization or proof time."
+    },
+    "candidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sourceRevision",
+        "sourceDirty",
+        "inputDigest",
+        "configurationDigest"
+      ],
+      "properties": {
+        "sourceRevision": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "sourceDirty": {
+          "type": "boolean"
+        },
+        "inputDigest": {
+          "$ref": "#/$defs/sha384"
+        },
+        "configurationDigest": {
+          "$ref": "#/$defs/sha384"
+        },
+        "binaryDigests": {
+          "type": "object",
+          "propertyNames": {
+            "minLength": 1
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/sha384"
+          }
+        }
+      }
+    },
+    "profile": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "profileDigest",
+        "environment",
+        "endpointPins"
+      ],
+      "properties": {
+        "profileDigest": {
+          "$ref": "#/$defs/sha384"
+        },
+        "environment": {
+          "const": "m7-disposable-qualification"
+        },
+        "endpointPins": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "service",
+              "logicalId",
+              "identityDigest",
+              "hostClass"
+            ],
+            "properties": {
+              "service": {
+                "type": "string",
+                "minLength": 1
+              },
+              "logicalId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "identityDigest": {
+                "$ref": "#/$defs/sha384"
+              },
+              "hostClass": {
+                "type": "string",
+                "enum": [
+                  "loopback",
+                  "private-ip",
+                  "synthetic-dns"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "description": "Null only for local contract/evidence lanes that use no operator profile. Real mode requires the object form."
+    },
+    "fixture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "manifestDigest",
+        "tenants",
+        "clients"
+      ],
+      "properties": {
+        "manifestDigest": {
+          "$ref": "#/$defs/sha384"
+        },
+        "tenants": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "TEAM-ALPHA",
+              "TEAM-BETA"
+            ]
+          }
+        },
+        "clients": {
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "CLIENT-A1",
+              "CLIENT-A2",
+              "CLIENT-B1",
+              "CLIENT-B2"
+            ]
+          }
+        },
+        "clockLanes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        }
+      }
+    },
+    "execution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapterKind",
+        "independentProcesses",
+        "actualNetwork",
+        "serviceInstances",
+        "networkEvents",
+        "authoritativeRereads",
+        "faultsInjected"
+      ],
+      "properties": {
+        "adapterKind": {
+          "enum": [
+            "contract-oracle",
+            "production-adapter",
+            "evidence-review",
+            "simulator",
+            "mock",
+            "in-process"
+          ]
+        },
+        "independentProcesses": {
+          "type": "boolean"
+        },
+        "actualNetwork": {
+          "type": "boolean"
+        },
+        "serviceInstances": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "service",
+              "processCount",
+              "independent"
+            ],
+            "properties": {
+              "service": {
+                "type": "string",
+                "minLength": 1
+              },
+              "processCount": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "independent": {
+                "type": "boolean"
+              },
+              "simulated": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "networkEvents": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "digest"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "minLength": 1
+              },
+              "digest": {
+                "$ref": "#/$defs/sha384"
+              }
+            }
+          }
+        },
+        "authoritativeRereads": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "subjectDigest",
+              "freshConnection"
+            ],
+            "properties": {
+              "subjectDigest": {
+                "$ref": "#/$defs/sha384"
+              },
+              "freshConnection": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "faultsInjected": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "caseCount",
+        "passed",
+        "failed",
+        "indeterminate",
+        "incomplete",
+        "refused",
+        "blocked",
+        "unexpectedCount"
+      ],
+      "properties": {
+        "caseCount": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "passed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "failed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "indeterminate": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "incomplete": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "refused": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "blocked": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unexpectedCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 0
+        }
+      }
+    },
+    "cases": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "caseId",
+          "expectedOutcome",
+          "actualOutcome",
+          "status",
+          "assertions",
+          "beforeStateDigest",
+          "afterStateDigest",
+          "durableEffectCount",
+          "faults",
+          "evidenceRefs"
+        ],
+        "properties": {
+          "caseId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^M7Q-[A-Z0-9]+(?:-[A-Z0-9]+)*-[0-9]{3}$"
+          },
+          "expectedOutcome": {
+            "type": "string",
+            "minLength": 1
+          },
+          "actualOutcome": {
+            "type": "string",
+            "minLength": 1
+          },
+          "status": {
+            "enum": [
+              "passed",
+              "failed",
+              "indeterminate",
+              "incomplete",
+              "refused",
+              "blocked"
+            ]
+          },
+          "assertions": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "result",
+                "detailDigest"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "result": {
+                  "enum": [
+                    "passed",
+                    "failed",
+                    "not-evaluated"
+                  ]
+                },
+                "detailDigest": {
+                  "$ref": "#/$defs/sha384"
+                }
+              }
+            }
+          },
+          "beforeStateDigest": {
+            "$ref": "#/$defs/sha384"
+          },
+          "afterStateDigest": {
+            "$ref": "#/$defs/sha384"
+          },
+          "durableEffectCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "faults": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true
+          },
+          "evidenceRefs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "digest"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "digest": {
+                  "$ref": "#/$defs/sha384"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "redaction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scanner",
+        "secretsFound",
+        "omittedFields"
+      ],
+      "properties": {
+        "scanner": {
+          "const": "m7-qualify-secret-scan/v1"
+        },
+        "secretsFound": {
+          "const": false
+        },
+        "omittedFields": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        }
+      }
+    }
+  },
+  "$defs": {
+    "sha384": {
+      "type": "string",
+      "pattern": "^sha384:[0-9a-f]{96}$"
+    }
+  }
+}
