@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -296,6 +297,22 @@ class HarnessPropagationTests(unittest.TestCase):
         self.assertIn("verify_in_isolated(directory, object_root)", pilot)
         self.assertNotIn('"process-environment-only-no-network-namespace".to_owned', pilot)
 
+    def test_base_env_preserves_offline_isolation_controls(self) -> None:
+        overrides = {
+            "ORD_M7_OFFLINE_BACKEND": "auto",
+            "ORD_M7_OFFLINE_SUDO": "1",
+            "GITHUB_ACTIONS": "true",
+        }
+        with tempfile.TemporaryDirectory() as temp_name, unittest.mock.patch.dict(os.environ, overrides, clear=False):
+            root = Path(temp_name)
+            for label, env in (
+                ("m5", demo_contract.base_env(root)),
+                ("m6", local_baseline.base_env(root)),
+            ):
+                with self.subTest(harness=label):
+                    for key, value in overrides.items():
+                        self.assertEqual(env.get(key), value)
+
 
 class WindowsStagingTests(unittest.TestCase):
     def test_absolute_argument_inside_working_directory_is_translated(self) -> None:
@@ -311,6 +328,45 @@ class WindowsStagingTests(unittest.TestCase):
     def test_absolute_argument_outside_working_directory_fails_closed(self) -> None:
         with self.assertRaises(m7_offline.RunnerFailure) as raised:
             m7_offline.translate_windows_argument(r"C:\Other\proof.ocp", r"C:\Replay")
+        self.assertEqual(raised.exception.code, m7_offline.ERR_INPUT)
+
+    def test_windows_short_path_and_extended_prefix_are_canonicalized(self) -> None:
+        long_root = r"C:\Users\runner\AppData\Local\Temp\ord-m6-baseline\verifier-only"
+        short_arg = r"C:\Users\runner\AppData\Local\Temp\ORD-M6~1\VERIFI~1\copied-proof.ocp"
+        long_arg = long_root + r"\copied-proof.ocp"
+        extended_arg = "\\\\?\\" + long_arg
+        aliases = {
+            short_arg: long_arg,
+            extended_arg: "\\\\?\\" + long_arg,
+            long_root: long_root,
+        }
+        with (
+            unittest.mock.patch.object(m7_offline.os, "name", "nt"),
+            unittest.mock.patch.object(m7_offline.os.path, "realpath", side_effect=lambda p: aliases.get(p, p)),
+        ):
+            self.assertEqual(
+                m7_offline.translate_windows_argument(short_arg, long_root),
+                "copied-proof.ocp",
+            )
+            self.assertEqual(
+                m7_offline.translate_windows_argument(extended_arg, long_root),
+                "copied-proof.ocp",
+            )
+
+    def test_windows_symlink_escape_outside_working_directory_fails_closed(self) -> None:
+        long_root = r"C:\Users\runner\AppData\Local\Temp\ord-m6-baseline\verifier-only"
+        link_arg = long_root + r"\escape.ocp"
+        outside_target = r"C:\Users\runner\secret.ocp"
+        aliases = {
+            link_arg: outside_target,
+            long_root: long_root,
+        }
+        with (
+            unittest.mock.patch.object(m7_offline.os, "name", "nt"),
+            unittest.mock.patch.object(m7_offline.os.path, "realpath", side_effect=lambda p: aliases.get(p, p)),
+            self.assertRaises(m7_offline.RunnerFailure) as raised,
+        ):
+            m7_offline.translate_windows_argument(link_arg, long_root)
         self.assertEqual(raised.exception.code, m7_offline.ERR_INPUT)
 
     def test_copy_readonly_worktree_rejects_symlinks(self) -> None:
