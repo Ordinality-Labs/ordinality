@@ -12,19 +12,21 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use pqvcs_cli::keys::{current_signer, Signer, AGENT_KEY_VAR, AGENT_RUN_VAR};
+use pqvcs_cli::keys::{current_signer, device_signer, Signer, AGENT_KEY_VAR, AGENT_RUN_VAR};
 use pqvcs_cli::ops::{record, IndexedOp, OpIndex};
+use pqvcs_cli::proof::{self, AuthorityScope, CaptureInput};
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{
-    default_composite_algorithm, Profile, SecretKey, SECRET_KEY_TEXT_PREFIX,
+    default_composite_algorithm, KeyPair, Profile, SecretKey, Signature, SECRET_KEY_TEXT_PREFIX,
 };
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::hash::HashAlgorithm;
+use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
 use pqvcs_kernel::log::OpLogFile;
 use pqvcs_kernel::record::{
-    op_type, ActionType, DelegationRecord, LocalOperationRecord, StoredRecord,
+    compute_use_key, op_type, sign_warrant, ActionType, AgentChangeWarrant, DelegationRecord,
+    LocalOperationRecord, StoredRecord,
 };
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::{device_entry_name, KeyStore};
@@ -438,6 +440,341 @@ fn proof_scope_child(work: &Path) {
     assert!(!fault_dir.join("index-done.reached").exists());
 }
 
+fn assert_warrant_rejected(
+    work: &Path,
+    warrant_path: &Path,
+    out_ocp: &Path,
+    before: &str,
+    expected_stderr: &str,
+    label: &str,
+) {
+    let out = Command::new(binary())
+        .args(["proof", "create", "--json", "--warrant"])
+        .arg(warrant_path)
+        .arg("--output")
+        .arg(out_ocp)
+        .current_dir(work)
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "{label}: expected rejection, got success: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(expected_stderr),
+        "{label}: expected stderr containing {expected_stderr:?}, got: {stderr}"
+    );
+    assert!(
+        !out_ocp.exists(),
+        "{label}: proof bundle {} must not be written on rejection",
+        out_ocp.display()
+    );
+    assert_eq!(
+        mutation_oracle(work),
+        before,
+        "{label}: repository mutated on rejection"
+    );
+}
+
+fn write_warrant(path: &Path, stored: &StoredRecord) {
+    fs::write(path, stored.encode().unwrap()).unwrap();
+}
+
+/// Tests full kernel warrant enforcement inside a live agent run: corrupted
+/// signatures, wrong delegator/agent keys, expired windows, and replayed nonces
+/// must all be rejected before any `.sor` mutation or `.ocp` output.
+fn proof_warrant_enforcement_child(work: &Path) {
+    let demo = work.join("demo");
+    fs::create_dir_all(&demo).unwrap();
+    fs::write(demo.join("allowed.txt"), b"first accepted change\n").unwrap();
+
+    let positive = Command::new(binary())
+        .args(["proof", "create", "--json"])
+        .current_dir(work)
+        .output()
+        .unwrap();
+    assert!(
+        positive.status.success(),
+        "baseline proof create failed: {}{}",
+        String::from_utf8_lossy(&positive.stdout),
+        String::from_utf8_lossy(&positive.stderr)
+    );
+    let positive_json = String::from_utf8(positive.stdout).unwrap();
+    let baseline_warrant_rel = json_string_field(&positive_json, "warrant_path")
+        .expect("baseline proof output carries warrant_path")
+        .to_owned();
+    let baseline_warrant_path = work.join(&baseline_warrant_rel);
+    let baseline_stored = StoredRecord::decode(&fs::read(&baseline_warrant_path).unwrap()).unwrap();
+    let baseline_warrant = baseline_stored
+        .to_signed::<AgentChangeWarrant>()
+        .unwrap()
+        .decode_record()
+        .unwrap();
+
+    // Create a second pending change to the same allowed path so every negative
+    // test below isolates the exact cryptographic/policy check under test.
+    fs::write(demo.join("allowed.txt"), b"second pending change\n").unwrap();
+
+    let (profile, device_key, valid_template) = {
+        let repo = Repo::open(work, LockMode::Read).unwrap();
+        let (idx, _) = OpIndex::open(&repo).unwrap();
+        let key_store = KeyStore::device_default().unwrap();
+        let now = SystemClock.now();
+        let signer = current_signer(&repo, &key_store, now).unwrap();
+        let mut notice = Vec::new();
+        let Signer::Device(device_key) = device_signer(&repo, &key_store, &mut notice).unwrap()
+        else {
+            panic!("expected device key");
+        };
+        let Signer::Agent {
+            key: ref agent_key,
+            ref delegation,
+            ref delegation_id,
+            run,
+        } = signer
+        else {
+            panic!("expected agent signer");
+        };
+        let authority = AuthorityScope {
+            authority_domain: repo.config().repository,
+            authority_journal_id: repo.config().repository,
+            target_log_id: repo.config().repository,
+        };
+        let input = CaptureInput {
+            authority,
+            signer: &signer,
+            intent: b"ord proof create",
+        };
+        let (captured, _overlay) =
+            proof::capture_working_copy_ephemeral(&repo, &idx, &[], input, repo.store()).unwrap();
+        let snapshot = &captured.snapshot;
+        let policy_id: [u8; 48] = repo
+            .config()
+            .hash
+            .digest(&repo.config().repository)
+            .try_into()
+            .unwrap();
+        let policy = proof::capture_policy(proof::PolicyEvidenceInput {
+            policy_id,
+            epoch: 0,
+            version: 1,
+            bytes: b"pqvcs/local-agent-policy/v1\nallow=Land\n",
+            evidence_object_id: None,
+            rule_decisions: &[],
+        })
+        .unwrap();
+        let delegation_record = delegation.decode_record().unwrap();
+        let target = if snapshot.repository.git.branch.is_empty() {
+            b"local".to_vec()
+        } else {
+            snapshot.repository.git.branch.clone()
+        };
+        let proposal_id =
+            ObjectId::from_digest(HashAlgorithm::Sha384, &snapshot.proposal.proposal_digest)
+                .unwrap();
+        let nonce = ChangeId::random().unwrap().0.to_vec();
+        let warrant_id = HashAlgorithm::Sha384.digest(&nonce);
+        let use_key = compute_use_key(
+            HashAlgorithm::Sha384,
+            &repo.config().repository,
+            &warrant_id,
+            &proposal_id,
+        )
+        .unwrap();
+        let template = AgentChangeWarrant {
+            warrant_id,
+            nonce,
+            repository: repo.config().repository.to_vec(),
+            branch_or_target: target,
+            run: run.to_vec(),
+            delegation: delegation_id.clone(),
+            agent_key: agent_key.key_id(),
+            delegator_key: device_key.key_id(),
+            action: ActionType::Land,
+            paths: snapshot.proposal.paths.clone(),
+            previous_revision: ObjectId::from_digest(
+                HashAlgorithm::Sha384,
+                &snapshot.repository.previous_revision,
+            )
+            .unwrap(),
+            previous_tree: ObjectId::from_digest(
+                HashAlgorithm::Sha384,
+                &snapshot.repository.previous_tree,
+            )
+            .unwrap(),
+            proposal: proposal_id,
+            policy_digest: ObjectId::from_digest(
+                HashAlgorithm::Sha384,
+                &policy.fields.policy_digest,
+            )
+            .unwrap(),
+            policy_epoch: policy.fields.epoch,
+            not_before: now,
+            expiry: delegation_record.expiry.min(now.saturating_add(300_000)),
+            maximum_one_use_window: 300_000,
+            use_key,
+        };
+        (repo.config().profile, device_key, template)
+    };
+
+    let scratch = PathBuf::from(std::env::var("ORD_AGENT_CHILD_SCAN").unwrap());
+    let before = mutation_oracle(work);
+
+    // 1. Forged warrant with patched not_before=1, expiry=2 and all-zero signature.
+    let mut forged = valid_template.clone();
+    forged.not_before = 1;
+    forged.expiry = 2;
+    let mut forged_stored =
+        StoredRecord::from_signed(&sign_warrant(&forged, &device_key, profile).unwrap());
+    let zero_sig_len = forged_stored.signature.bytes().len();
+    forged_stored.signature =
+        Signature::new(forged_stored.signature.alg(), vec![0u8; zero_sig_len]);
+    let forged_path = scratch.join("forged-zero-sig.acw");
+    write_warrant(&forged_path, &forged_stored);
+    assert_warrant_rejected(
+        work,
+        &forged_path,
+        &scratch.join("forged-zero-sig.ocp"),
+        &before,
+        "warrant device signature verification failed",
+        "zeroed signature",
+    );
+
+    // 2. Corrupted signature on an otherwise valid warrant.
+    let mut bad_sig_stored =
+        StoredRecord::from_signed(&sign_warrant(&valid_template, &device_key, profile).unwrap());
+    let mut bad_sig_bytes = bad_sig_stored.signature.bytes().to_vec();
+    bad_sig_bytes[0] ^= 0xff;
+    bad_sig_stored.signature = Signature::new(bad_sig_stored.signature.alg(), bad_sig_bytes);
+    let bad_sig_path = scratch.join("corrupted-sig.acw");
+    write_warrant(&bad_sig_path, &bad_sig_stored);
+    assert_warrant_rejected(
+        work,
+        &bad_sig_path,
+        &scratch.join("corrupted-sig.ocp"),
+        &before,
+        "warrant device signature verification failed",
+        "corrupted signature",
+    );
+
+    // 3. Wrong delegator key.
+    let wrong_device = KeyPair::generate(profile).unwrap();
+    let mut wrong_delegator = valid_template.clone();
+    wrong_delegator.delegator_key = wrong_device.key_id();
+    let wrong_delegator_stored =
+        StoredRecord::from_signed(&sign_warrant(&wrong_delegator, &wrong_device, profile).unwrap());
+    let wrong_delegator_path = scratch.join("wrong-delegator.acw");
+    write_warrant(&wrong_delegator_path, &wrong_delegator_stored);
+    assert_warrant_rejected(
+        work,
+        &wrong_delegator_path,
+        &scratch.join("wrong-delegator.ocp"),
+        &before,
+        "warrant device signature verification failed",
+        "wrong delegator key",
+    );
+
+    // 4. Wrong agent key (signed by the real device key).
+    let wrong_agent = KeyPair::generate(profile).unwrap();
+    let mut wrong_agent_warrant = valid_template.clone();
+    wrong_agent_warrant.agent_key = wrong_agent.key_id();
+    let wrong_agent_stored = StoredRecord::from_signed(
+        &sign_warrant(&wrong_agent_warrant, &device_key, profile).unwrap(),
+    );
+    let wrong_agent_path = scratch.join("wrong-agent.acw");
+    write_warrant(&wrong_agent_path, &wrong_agent_stored);
+    assert_warrant_rejected(
+        work,
+        &wrong_agent_path,
+        &scratch.join("wrong-agent.ocp"),
+        &before,
+        "warrant key binding mismatch",
+        "wrong agent key",
+    );
+
+    // 5. Expired validity window (signed by the real device key).
+    let mut expired = valid_template.clone();
+    expired.not_before = 1;
+    expired.expiry = 2;
+    let expired_stored =
+        StoredRecord::from_signed(&sign_warrant(&expired, &device_key, profile).unwrap());
+    let expired_path = scratch.join("expired.acw");
+    write_warrant(&expired_path, &expired_stored);
+    assert_warrant_rejected(
+        work,
+        &expired_path,
+        &scratch.join("expired.ocp"),
+        &before,
+        "proof creation failed:",
+        "expired window",
+    );
+
+    // 6. Replayed nonce in a freshly device-signed warrant.
+    let mut replayed_nonce = valid_template.clone();
+    replayed_nonce.nonce = baseline_warrant.nonce.clone();
+    let replayed_nonce_stored =
+        StoredRecord::from_signed(&sign_warrant(&replayed_nonce, &device_key, profile).unwrap());
+    let replayed_nonce_path = scratch.join("replayed-nonce.acw");
+    write_warrant(&replayed_nonce_path, &replayed_nonce_stored);
+    assert_warrant_rejected(
+        work,
+        &replayed_nonce_path,
+        &scratch.join("replayed-nonce.ocp"),
+        &before,
+        "warrant was already used",
+        "replayed nonce",
+    );
+
+    // 7. Replayed original consumed warrant file directly.
+    assert_warrant_rejected(
+        work,
+        &baseline_warrant_path,
+        &scratch.join("replayed-original.ocp"),
+        &before,
+        "warrant was already used",
+        "replayed original warrant",
+    );
+
+    // 8. Control check: auto-minted valid agent warrant for the pending change succeeds.
+    let valid_ocp = scratch.join("valid.ocp");
+    let accepted = Command::new(binary())
+        .args(["proof", "create", "--json", "--output"])
+        .arg(&valid_ocp)
+        .current_dir(work)
+        .output()
+        .unwrap();
+    assert!(
+        accepted.status.success(),
+        "valid auto-minted warrant unexpectedly failed: {}{}",
+        String::from_utf8_lossy(&accepted.stdout),
+        String::from_utf8_lossy(&accepted.stderr)
+    );
+    let accepted_json = String::from_utf8(accepted.stdout).unwrap();
+    assert!(
+        accepted_json.contains("\"accepted\":true"),
+        "{accepted_json}"
+    );
+    assert!(accepted_json.contains("\"code\":\"OK\""), "{accepted_json}");
+    assert!(valid_ocp.is_file());
+}
+
+fn proof_local_target_child(work: &Path) {
+    fs::write(work.join("standalone.txt"), b"standalone agent proof\n").unwrap();
+    let out = Command::new(binary())
+        .args(["proof", "create", "--json"])
+        .current_dir(work)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "standalone agent proof create failed: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// The agent command's child. It is ignored in the outer run; `ord agent`
 /// invokes it through this test binary with `--ignored`.
 #[test]
@@ -456,6 +793,14 @@ fn child_helper() {
         "proof-scope" => {
             let work = PathBuf::from(std::env::var("ORD_AGENT_CHILD_WORK").unwrap());
             proof_scope_child(&work);
+        }
+        "proof-warrant-enforcement" => {
+            let work = PathBuf::from(std::env::var("ORD_AGENT_CHILD_WORK").unwrap());
+            proof_warrant_enforcement_child(&work);
+        }
+        "proof-local-target" => {
+            let work = PathBuf::from(std::env::var("ORD_AGENT_CHILD_WORK").unwrap());
+            proof_local_target_child(&work);
         }
         other => panic!("unknown child mode {other}"),
     }
@@ -651,6 +996,44 @@ stderr: {}",
         .collect();
     assert_eq!(types.last(), Some(&op_type::RUN_END));
     assert!(types.contains(&op_type::SAVE));
+}
+
+#[test]
+fn agent_proof_create_enforces_kernel_warrant_verification_before_mutation() {
+    let sor = sor_with_private_key_dir("agent-proof-warrant-enforcement");
+    git_test::init_git(&sor, "false");
+    let init = git_test::sor_command(&sor, &["init"]).output().unwrap();
+    assert!(
+        init.status.success(),
+        "ord init failed: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let mut command = agent_command(&sor, "proof-warrant-enforcement");
+    git_test::isolate_git(&mut command, &sor);
+    let out = command.output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout: {}
+stderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn agent_proof_create_standalone_local_target_succeeds() {
+    let sor = sor_with_private_key_dir("agent-proof-local-target");
+    init_repository(&sor);
+    let out = agent_command(&sor, "proof-local-target").output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout: {}
+stderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 #[test]

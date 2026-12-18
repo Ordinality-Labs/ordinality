@@ -11,8 +11,9 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ChangeId, View};
 use pqvcs_kernel::record::{
-    op_type, sign_warrant, warrant_object_id, ActionRecord, ActionScope, ActionType,
-    AgentChangeWarrant, SignedRecord, StoredRecord,
+    enforce_warrant, op_type, sign_warrant, warrant_object_id, AcceptedWarrantUse, ActionRecord,
+    ActionScope, ActionType, AgentChangeWarrant, SignedRecord, StoredRecord, WarrantContext,
+    WarrantEnforcementError, WarrantEnforcementResult, WarrantUseState,
 };
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
@@ -23,7 +24,9 @@ use pqvcs_server_core::change_proof::{
     PccRefusal, ProofEnvelope, ProofRecord, RecordKind, RefusalCode,
 };
 use pqvcs_server_core::merge::{MERGE_ENGINE_ID, MERGE_ENGINE_VERSION};
-use pqvcs_server_core::rec_codec::{put_b, put_id, put_id_list, put_n, put_u64, HashAlg, TypedId};
+use pqvcs_server_core::rec_codec::{
+    put_b, put_id, put_id_list, put_n, put_u64, HashAlg, Reader, TypedId, MAX_LIST_ITEMS,
+};
 
 use crate::error::CliError;
 use crate::json::Json;
@@ -49,6 +52,8 @@ pub struct ProofCreateArgs {
 const CREATE_SCHEMA: &str = "pqvcs/proof-create-result/v1";
 const REFUSAL_SCHEMA: &str = "pqvcs/proof-refusal/v1";
 const POLICY_BYTES: &[u8] = b"pqvcs/local-agent-policy/v1\nallow=Land\n";
+const WARRANT_USE_TAG: &[u8] = b"pqvcs/local-warrant-use/v1\0";
+const DURABLE_RECEIPT_TAG: &[u8] = b"pqvcs/local-proof-receipt/v1\0";
 
 fn digest_text(bytes: &[u8]) -> String {
     format!("sha384:{}", hex::encode(bytes))
@@ -159,12 +164,282 @@ fn policy_snapshot(repo: &Repo) -> Result<proof::PolicySnapshot, CliError> {
     .map_err(|error| CliError::Proof(error.to_string()))
 }
 
+fn warrant_target(snapshot: &proof::ProofSnapshot) -> &[u8] {
+    if snapshot.repository.git.branch.is_empty() {
+        b"local"
+    } else {
+        snapshot.repository.git.branch.as_slice()
+    }
+}
+
+fn warrants_dir(repo: &Repo) -> PathBuf {
+    repo.root().join(".sor").join("proofs").join("warrants")
+}
+
+struct DurableReceipt {
+    proof_path: String,
+    json_output: String,
+}
+
+fn encode_durable_receipt(proof_path: &str, json_output: &str) -> Result<Vec<u8>, CliError> {
+    let mut out = Vec::new();
+    out.extend_from_slice(DURABLE_RECEIPT_TAG);
+    put_b(&mut out, proof_path.as_bytes()).map_err(|e| CliError::Proof(e.to_string()))?;
+    put_b(&mut out, json_output.as_bytes()).map_err(|e| CliError::Proof(e.to_string()))?;
+    Ok(out)
+}
+
+fn decode_durable_receipt(bytes: &[u8]) -> Result<DurableReceipt, CliError> {
+    let mut r = Reader::new(bytes);
+    r.tag(DURABLE_RECEIPT_TAG)
+        .map_err(|e| CliError::Proof(e.to_string()))?;
+    let proof_path = String::from_utf8(
+        r.b()
+            .map_err(|e| CliError::Proof(e.to_string()))?
+            .bytes
+            .to_vec(),
+    )
+    .map_err(|e| CliError::Proof(e.to_string()))?;
+    let json_output = String::from_utf8(
+        r.b()
+            .map_err(|e| CliError::Proof(e.to_string()))?
+            .bytes
+            .to_vec(),
+    )
+    .map_err(|e| CliError::Proof(e.to_string()))?;
+    r.finish().map_err(|e| CliError::Proof(e.to_string()))?;
+    Ok(DurableReceipt {
+        proof_path,
+        json_output,
+    })
+}
+
+fn object_id_to_typed(id: &ObjectId) -> TypedId {
+    TypedId {
+        alg: match id.alg() {
+            HashAlgorithm::Sha384 => HashAlg::Sha384,
+            HashAlgorithm::Sha512 => HashAlg::Sha512,
+        },
+        digest: id.digest().to_vec(),
+    }
+}
+
+fn typed_to_object_id(id: TypedId) -> Result<ObjectId, CliError> {
+    let alg = match id.alg {
+        HashAlg::Sha384 => HashAlgorithm::Sha384,
+        HashAlg::Sha512 => HashAlgorithm::Sha512,
+    };
+    Ok(ObjectId::from_digest(alg, &id.digest)?)
+}
+
+fn encode_accepted_warrant_use(used: &AcceptedWarrantUse) -> Result<Vec<u8>, CliError> {
+    let mut out = Vec::new();
+    out.extend_from_slice(WARRANT_USE_TAG);
+    put_b(&mut out, &used.repository).map_err(|e| CliError::Proof(e.to_string()))?;
+    put_b(&mut out, &used.warrant_id).map_err(|e| CliError::Proof(e.to_string()))?;
+    put_b(&mut out, &used.nonce).map_err(|e| CliError::Proof(e.to_string()))?;
+    put_id(&mut out, &object_id_to_typed(&used.proposal))
+        .map_err(|e| CliError::Proof(e.to_string()))?;
+    put_b(&mut out, &used.branch_or_target).map_err(|e| CliError::Proof(e.to_string()))?;
+    put_id(&mut out, &object_id_to_typed(&used.policy_digest))
+        .map_err(|e| CliError::Proof(e.to_string()))?;
+    put_u64(&mut out, used.policy_epoch);
+    put_id(&mut out, &object_id_to_typed(&used.previous_revision))
+        .map_err(|e| CliError::Proof(e.to_string()))?;
+    put_id(&mut out, &object_id_to_typed(&used.previous_tree))
+        .map_err(|e| CliError::Proof(e.to_string()))?;
+    put_n(&mut out, used.paths.len()).map_err(|e| CliError::Proof(e.to_string()))?;
+    for path in &used.paths {
+        put_b(&mut out, path).map_err(|e| CliError::Proof(e.to_string()))?;
+    }
+    put_b(&mut out, &used.warrant_payload).map_err(|e| CliError::Proof(e.to_string()))?;
+    put_b(&mut out, &used.action_payload).map_err(|e| CliError::Proof(e.to_string()))?;
+    put_b(&mut out, &used.receipt).map_err(|e| CliError::Proof(e.to_string()))?;
+    Ok(out)
+}
+
+fn decode_accepted_warrant_use(bytes: &[u8]) -> Result<AcceptedWarrantUse, CliError> {
+    let mut r = Reader::new(bytes);
+    r.tag(WARRANT_USE_TAG)
+        .map_err(|e| CliError::Proof(e.to_string()))?;
+    let repository = r
+        .b()
+        .map_err(|e| CliError::Proof(e.to_string()))?
+        .bytes
+        .to_vec();
+    let warrant_id = r
+        .b()
+        .map_err(|e| CliError::Proof(e.to_string()))?
+        .bytes
+        .to_vec();
+    let nonce = r
+        .b()
+        .map_err(|e| CliError::Proof(e.to_string()))?
+        .bytes
+        .to_vec();
+    let proposal = typed_to_object_id(r.id().map_err(|e| CliError::Proof(e.to_string()))?)?;
+    let branch_or_target = r
+        .b()
+        .map_err(|e| CliError::Proof(e.to_string()))?
+        .bytes
+        .to_vec();
+    let policy_digest = typed_to_object_id(r.id().map_err(|e| CliError::Proof(e.to_string()))?)?;
+    let policy_epoch = r.u64().map_err(|e| CliError::Proof(e.to_string()))?;
+    let previous_revision =
+        typed_to_object_id(r.id().map_err(|e| CliError::Proof(e.to_string()))?)?;
+    let previous_tree = typed_to_object_id(r.id().map_err(|e| CliError::Proof(e.to_string()))?)?;
+    let path_count = usize::try_from(r.n().map_err(|e| CliError::Proof(e.to_string()))?)
+        .map_err(|_| CliError::Proof("warrant use path count overflow".to_owned()))?;
+    if path_count > MAX_LIST_ITEMS {
+        return Err(CliError::Proof(
+            "warrant use path count exceeds limit".to_owned(),
+        ));
+    }
+    let mut paths = Vec::with_capacity(path_count);
+    for _ in 0..path_count {
+        paths.push(
+            r.b()
+                .map_err(|e| CliError::Proof(e.to_string()))?
+                .bytes
+                .to_vec(),
+        );
+    }
+    let warrant_payload = r
+        .b()
+        .map_err(|e| CliError::Proof(e.to_string()))?
+        .bytes
+        .to_vec();
+    let action_payload = r
+        .b()
+        .map_err(|e| CliError::Proof(e.to_string()))?
+        .bytes
+        .to_vec();
+    let receipt = r
+        .b()
+        .map_err(|e| CliError::Proof(e.to_string()))?
+        .bytes
+        .to_vec();
+    r.finish().map_err(|e| CliError::Proof(e.to_string()))?;
+    Ok(AcceptedWarrantUse {
+        repository,
+        warrant_id,
+        nonce,
+        proposal,
+        branch_or_target,
+        policy_digest,
+        policy_epoch,
+        previous_revision,
+        previous_tree,
+        paths,
+        warrant_payload,
+        action_payload,
+        receipt,
+    })
+}
+
+fn load_warrant_use_state(
+    repo: &Repo,
+    warrant: &AgentChangeWarrant,
+) -> Result<WarrantUseState, CliError> {
+    let dir = warrants_dir(repo);
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(WarrantUseState::default());
+        }
+        Err(source) => return Err(CliError::Io { path: dir, source }),
+    };
+    let mut used_files = Vec::new();
+    let mut acw_files = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|source| CliError::Io {
+            path: dir.clone(),
+            source,
+        })?;
+        let path = entry.path();
+        match path.extension().and_then(|ext| ext.to_str()) {
+            Some("used") => used_files.push(path),
+            Some("acw") => acw_files.push(path),
+            _ => {}
+        }
+    }
+    used_files.sort();
+    for path in used_files {
+        let bytes = fs::read(&path).map_err(|source| CliError::Io {
+            path: path.clone(),
+            source,
+        })?;
+        let accepted = decode_accepted_warrant_use(&bytes)?;
+        if accepted.repository == warrant.repository
+            && (accepted.warrant_id == warrant.warrant_id || accepted.nonce == warrant.nonce)
+        {
+            return Ok(WarrantUseState {
+                accepted: Some(accepted),
+            });
+        }
+    }
+    acw_files.sort();
+    for path in acw_files {
+        let signed = load_warrant(&path)?;
+        let decoded = signed.decode_record().map_err(KernelError::from)?;
+        if decoded.repository == warrant.repository
+            && (decoded.warrant_id == warrant.warrant_id || decoded.nonce == warrant.nonce)
+        {
+            return Ok(WarrantUseState {
+                accepted: Some(AcceptedWarrantUse {
+                    repository: decoded.repository,
+                    warrant_id: decoded.warrant_id,
+                    nonce: decoded.nonce,
+                    proposal: decoded.proposal,
+                    branch_or_target: decoded.branch_or_target,
+                    policy_digest: decoded.policy_digest,
+                    policy_epoch: decoded.policy_epoch,
+                    previous_revision: decoded.previous_revision,
+                    previous_tree: decoded.previous_tree,
+                    paths: decoded.paths,
+                    warrant_payload: signed.payload,
+                    action_payload: Vec::new(),
+                    receipt: Vec::new(),
+                }),
+            });
+        }
+    }
+    Ok(WarrantUseState::default())
+}
+
+enum WarrantDecision {
+    Admitted,
+    ExactRetry(DurableReceipt),
+}
+
+fn handle_warrant_enforcement(
+    signed_warrant: &SignedRecord<AgentChangeWarrant>,
+    context: &WarrantContext<'_>,
+) -> Result<WarrantDecision, CliError> {
+    match enforce_warrant(signed_warrant, context) {
+        Ok(WarrantEnforcementResult::Admitted) => Ok(WarrantDecision::Admitted),
+        Ok(WarrantEnforcementResult::ExactRetry { receipt }) => Ok(WarrantDecision::ExactRetry(
+            decode_durable_receipt(&receipt)?,
+        )),
+        Err(WarrantEnforcementError::Scope { path }) => {
+            let expected_scope = signed_warrant
+                .decode_record()
+                .map_err(KernelError::from)?
+                .paths;
+            let refusal = PccRefusal::at_path(RefusalCode::AcwScope, "warrant.paths", &path);
+            Err(refused(refusal_json(&refusal, &expected_scope)))
+        }
+        Err(error) => Err(CliError::Proof(error.to_string())),
+    }
+}
+
 fn new_warrant(
     repo: &Repo,
     signer: &Signer,
     device_key: &pqvcs_kernel::crypto::KeyPair,
     snapshot: &proof::ProofSnapshot,
     policy_digest: &[u8],
+    now: u64,
 ) -> Result<SignedRecord<AgentChangeWarrant>, CliError> {
     let Signer::Agent {
         key: agent_key,
@@ -176,17 +451,12 @@ fn new_warrant(
         return Err(KernelError::InvalidParams("proof create requires an agent signer").into());
     };
     let delegation_record = delegation.decode_record().map_err(KernelError::from)?;
-    let now = SystemClock.now();
     if now >= delegation_record.expiry {
         return Err(CliError::AgentWindow);
     }
     let nonce = ChangeId::random()?.0.to_vec();
     let warrant_id = HashAlgorithm::Sha384.digest(&nonce);
-    let target = if snapshot.repository.git.branch.is_empty() {
-        b"local".to_vec()
-    } else {
-        snapshot.repository.git.branch.clone()
-    };
+    let target = warrant_target(snapshot).to_vec();
     let proposal_id = id48(&snapshot.proposal.proposal_digest)?;
     let record = AgentChangeWarrant {
         warrant_id: warrant_id.clone(),
@@ -395,12 +665,11 @@ pub fn create(args: &ProofCreateArgs) -> Result<(), CliError> {
             "proof create --warrant applies only inside an active agent run".to_owned(),
         ));
     }
-    let (signed_warrant, warrant) = if human {
-        let warrant =
-            proof::capture_human_warrant().map_err(|error| CliError::Proof(error.to_string()))?;
-        (None, warrant)
+    let evaluation_time = SystemClock.now();
+    let signed_warrant = if human {
+        None
     } else {
-        let signed_warrant = match &args.warrant {
+        let signed = match &args.warrant {
             Some(path) => load_warrant(path)?,
             None => new_warrant(
                 &repo,
@@ -408,22 +677,10 @@ pub fn create(args: &ProofCreateArgs) -> Result<(), CliError> {
                 &device_key,
                 snapshot,
                 &policy.fields.policy_digest,
+                evaluation_time,
             )?,
         };
-        let warrant = proof::capture_warrant(&signed_warrant)
-            .map_err(|error| CliError::Proof(error.to_string()))?;
-        if let Err(error) = proof::validate_warrant_binding(
-            &warrant,
-            &snapshot.repository,
-            &snapshot.proposal,
-            &policy,
-        ) {
-            if error.code == RefusalCode::AcwScope {
-                return Err(refused(refusal_json(&error, &warrant.fields.paths)));
-            }
-            return Err(CliError::Proof(error.to_string()));
-        }
-        (Some(signed_warrant), warrant)
+        Some(signed)
     };
 
     let object_ids = |digests: &[[u8; 48]]| -> Result<Vec<ObjectId>, CliError> {
@@ -438,7 +695,7 @@ pub fn create(args: &ProofCreateArgs) -> Result<(), CliError> {
         repository: repo.config().repository.to_vec(),
         paths: snapshot.proposal.paths.clone(),
     };
-    let client_time = SystemClock.now();
+    let client_time = evaluation_time;
     let (action, warrant_object) = match &signer {
         Signer::Device(key) => (
             ActionRecord {
@@ -486,6 +743,63 @@ pub fn create(args: &ProofCreateArgs) -> Result<(), CliError> {
         }
     };
     let signed_action = SignedRecord::sign(&action, signer.key(), repo.config().profile)?;
+
+    if let Signer::Agent {
+        key: agent_key,
+        delegation,
+        ..
+    } = &signer
+    {
+        let signed_warrant = signed_warrant.as_ref().ok_or(KernelError::InvalidParams(
+            "agent proof is missing its warrant",
+        ))?;
+        let use_state = match signed_warrant.decode_record() {
+            Ok(decoded) => load_warrant_use_state(&repo, &decoded)?,
+            Err(_) => WarrantUseState::default(),
+        };
+        let previous_revision = id48(&snapshot.repository.previous_revision)?;
+        let previous_tree = id48(&snapshot.repository.previous_tree)?;
+        let proposal_id = id48(&snapshot.proposal.proposal_digest)?;
+        let policy_digest = id48(&policy.fields.policy_digest)?;
+        let context = WarrantContext {
+            profile: repo.config().profile,
+            device_key: device_key.public(),
+            agent_key: agent_key.public(),
+            delegation,
+            action: &signed_action,
+            repository: &repo.config().repository,
+            hash_algorithm: repo.config().hash,
+            branch_or_target: warrant_target(snapshot),
+            previous_revision: &previous_revision,
+            previous_tree: &previous_tree,
+            proposal: &proposal_id,
+            policy_digest: &policy_digest,
+            policy_epoch: policy.fields.epoch,
+            evaluation_time,
+            use_state: &use_state,
+        };
+        match handle_warrant_enforcement(signed_warrant, &context)? {
+            WarrantDecision::Admitted => {}
+            WarrantDecision::ExactRetry(durable) => {
+                if args.json {
+                    print!("{}", durable.json_output);
+                } else {
+                    println!("proof {}", durable.proof_path);
+                }
+                return Ok(());
+            }
+        }
+    }
+
+    let warrant = if human {
+        proof::capture_human_warrant().map_err(|error| CliError::Proof(error.to_string()))?
+    } else {
+        let signed_warrant = signed_warrant.as_ref().ok_or(KernelError::InvalidParams(
+            "agent proof is missing its warrant",
+        ))?;
+        proof::capture_warrant(signed_warrant)
+            .map_err(|error| CliError::Proof(error.to_string()))?
+    };
     let reason = if human {
         proof::AuthorizationReason {
             code: b"HUMAN_DEVICE_SIGNATURE".to_vec(),
@@ -825,17 +1139,12 @@ pub fn create(args: &ProofCreateArgs) -> Result<(), CliError> {
         .clone()
         .unwrap_or_else(|| repo.root().join(".sor").join("proofs").join(proof_name));
     write_atomic(&proof_path, &envelope_bytes)?;
-    let warrant_file = warrant_object.as_ref().map(|object| {
-        repo.root()
-            .join(".sor")
-            .join("proofs")
-            .join("warrants")
-            .join(format!("{}.acw", hex::encode(object.digest())))
-    });
-    if let (Some(signed_warrant), Some(warrant_path)) = (&signed_warrant, &warrant_file) {
-        let stored_warrant = StoredRecord::from_signed(signed_warrant).encode()?;
-        write_atomic(warrant_path, &stored_warrant)?;
-    }
+    let warrant_file = warrant_object
+        .as_ref()
+        .map(|object| warrants_dir(&repo).join(format!("{}.acw", hex::encode(object.digest()))));
+    let warrant_use_file = warrant_object
+        .as_ref()
+        .map(|object| warrants_dir(&repo).join(format!("{}.used", hex::encode(object.digest()))));
 
     let output = Json::Object(vec![
         ("schema", Json::text(CREATE_SCHEMA)),
@@ -950,10 +1259,243 @@ pub fn create(args: &ProofCreateArgs) -> Result<(), CliError> {
     ])
     .render()
         + "\n";
+    if let (Some(signed_warrant), Some(warrant_path), Some(use_path)) =
+        (&signed_warrant, &warrant_file, &warrant_use_file)
+    {
+        let stored_warrant = StoredRecord::from_signed(signed_warrant).encode()?;
+        write_atomic(warrant_path, &stored_warrant)?;
+        let decoded = signed_warrant.decode_record().map_err(KernelError::from)?;
+        let proof_path_text = proof_path.display().to_string();
+        let receipt = encode_durable_receipt(&proof_path_text, &output)?;
+        let accepted = AcceptedWarrantUse {
+            repository: decoded.repository,
+            warrant_id: decoded.warrant_id,
+            nonce: decoded.nonce,
+            proposal: decoded.proposal,
+            branch_or_target: decoded.branch_or_target,
+            policy_digest: decoded.policy_digest,
+            policy_epoch: decoded.policy_epoch,
+            previous_revision: decoded.previous_revision,
+            previous_tree: decoded.previous_tree,
+            paths: decoded.paths,
+            warrant_payload: signed_warrant.payload.clone(),
+            action_payload: signed_action.payload.clone(),
+            receipt,
+        };
+        let encoded_use = encode_accepted_warrant_use(&accepted)?;
+        write_atomic(use_path, &encoded_use)?;
+    }
     if args.json {
         print!("{output}");
     } else {
         println!("proof {}", proof_path.display());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pqvcs_kernel::crypto::{KeyPair, Profile};
+    use pqvcs_kernel::record::{compute_use_key, DelegationRecord, DelegationScope};
+
+    struct WarrantFixture {
+        device: KeyPair,
+        agent: KeyPair,
+        delegation: SignedRecord<DelegationRecord>,
+        warrant: SignedRecord<AgentChangeWarrant>,
+        action: SignedRecord<ActionRecord>,
+        repository: Vec<u8>,
+        previous_revision: ObjectId,
+        previous_tree: ObjectId,
+        proposal: ObjectId,
+        policy: ObjectId,
+    }
+
+    fn test_warrant_fixture(not_before: u64, expiry: u64) -> WarrantFixture {
+        let profile = Profile::Default;
+        let device = KeyPair::generate(profile).unwrap();
+        let agent = KeyPair::generate(profile).unwrap();
+        let repository = HashAlgorithm::Sha384.digest(&device.public().encode())[..16].to_vec();
+        let previous_revision =
+            ObjectId::of_encoded(HashAlgorithm::Sha384, &device.public().encode());
+        let previous_tree = ObjectId::of_encoded(HashAlgorithm::Sha384, &agent.public().encode());
+        let proposal = ObjectId::of_encoded(HashAlgorithm::Sha384, b"proposal");
+        let policy = ObjectId::of_encoded(HashAlgorithm::Sha384, b"policy");
+        let run = vec![0xaa; 16];
+        let delegation_rec = DelegationRecord {
+            delegator: device.key_id(),
+            agent_public_key: agent.public().clone(),
+            workload: b"local:tester".to_vec(),
+            agent_run: run.clone(),
+            scopes: vec![DelegationScope {
+                repository: repository.clone(),
+                patterns: vec![b"**".to_vec()],
+                actions: vec![ActionType::Land],
+            }],
+            not_before: 1,
+            expiry: 10_000,
+        };
+        let delegation = SignedRecord::sign(&delegation_rec, &device, profile).unwrap();
+        let delegation_id = delegation.entry_id(HashAlgorithm::Sha384);
+        let nonce = vec![0xbb; 16];
+        let warrant_id = HashAlgorithm::Sha384.digest(&nonce);
+        let use_key =
+            compute_use_key(HashAlgorithm::Sha384, &repository, &warrant_id, &proposal).unwrap();
+        let warrant_rec = AgentChangeWarrant {
+            warrant_id,
+            nonce,
+            repository: repository.clone(),
+            branch_or_target: b"local".to_vec(),
+            run: run.clone(),
+            delegation: delegation_id.clone(),
+            agent_key: agent.key_id(),
+            delegator_key: device.key_id(),
+            action: ActionType::Land,
+            paths: vec![b"demo/allowed.txt".to_vec()],
+            previous_revision: previous_revision.clone(),
+            previous_tree: previous_tree.clone(),
+            proposal: proposal.clone(),
+            policy_digest: policy.clone(),
+            policy_epoch: 0,
+            not_before,
+            expiry,
+            maximum_one_use_window: 300_000,
+            use_key,
+        };
+        let warrant = sign_warrant(&warrant_rec, &device, profile).unwrap();
+        let action_rec = ActionRecord {
+            action_type: ActionType::Land,
+            actor: agent.key_id(),
+            device: b"local:tester".to_vec(),
+            delegation: Some(delegation_id),
+            agent_run: Some(run),
+            scope: ActionScope {
+                repository: repository.clone(),
+                paths: vec![b"demo/allowed.txt".to_vec()],
+            },
+            base: None,
+            inputs: vec![],
+            outputs: vec![],
+            intent: Some(warrant_object_id(&warrant, HashAlgorithm::Sha384)),
+            client_time: 500,
+        };
+        let action = SignedRecord::sign(&action_rec, &agent, profile).unwrap();
+        WarrantFixture {
+            device,
+            agent,
+            delegation,
+            warrant,
+            action,
+            repository,
+            previous_revision,
+            previous_tree,
+            proposal,
+            policy,
+        }
+    }
+
+    #[test]
+    fn accepted_warrant_use_and_receipt_round_trip() {
+        let receipt = encode_durable_receipt(".sor/proofs/abc.ocp", "{\"accepted\":true}\n")
+            .expect("encode receipt");
+        let decoded_receipt = decode_durable_receipt(&receipt).expect("decode receipt");
+        assert_eq!(decoded_receipt.proof_path, ".sor/proofs/abc.ocp");
+        assert_eq!(decoded_receipt.json_output, "{\"accepted\":true}\n");
+
+        let used = AcceptedWarrantUse {
+            repository: vec![0x11; 16],
+            warrant_id: vec![0x22; 48],
+            nonce: vec![0x33; 16],
+            proposal: ObjectId::from_digest(HashAlgorithm::Sha384, &[0x44; 48]).unwrap(),
+            branch_or_target: b"refs/heads/main".to_vec(),
+            policy_digest: ObjectId::from_digest(HashAlgorithm::Sha384, &[0x55; 48]).unwrap(),
+            policy_epoch: 0,
+            previous_revision: ObjectId::from_digest(HashAlgorithm::Sha384, &[0x66; 48]).unwrap(),
+            previous_tree: ObjectId::from_digest(HashAlgorithm::Sha384, &[0x77; 48]).unwrap(),
+            paths: vec![b"demo/allowed.txt".to_vec()],
+            warrant_payload: b"warrant-payload".to_vec(),
+            action_payload: b"action-payload".to_vec(),
+            receipt,
+        };
+        let encoded = encode_accepted_warrant_use(&used).expect("encode accepted use");
+        let decoded = decode_accepted_warrant_use(&encoded).expect("decode accepted use");
+        assert_eq!(decoded, used);
+    }
+
+    #[test]
+    fn handle_warrant_enforcement_rejects_expired_and_preserves_exact_retry() {
+        let expired = test_warrant_fixture(1, 2);
+        let empty_state = WarrantUseState::default();
+        let ctx = WarrantContext {
+            profile: Profile::Default,
+            device_key: expired.device.public(),
+            agent_key: expired.agent.public(),
+            delegation: &expired.delegation,
+            action: &expired.action,
+            repository: &expired.repository,
+            hash_algorithm: HashAlgorithm::Sha384,
+            branch_or_target: b"local",
+            previous_revision: &expired.previous_revision,
+            previous_tree: &expired.previous_tree,
+            proposal: &expired.proposal,
+            policy_digest: &expired.policy,
+            policy_epoch: 0,
+            evaluation_time: 500,
+            use_state: &empty_state,
+        };
+        let err = handle_warrant_enforcement(&expired.warrant, &ctx)
+            .err()
+            .expect("expired warrant must be rejected");
+        assert!(
+            matches!(err, CliError::Proof(ref msg) if msg.contains("warrant has expired")),
+            "unexpected error: {err}"
+        );
+
+        let valid = test_warrant_fixture(100, 1_000);
+        let decoded = valid.warrant.decode_record().unwrap();
+        let receipt =
+            encode_durable_receipt(".sor/proofs/exact.ocp", "{\"accepted\":true}\n").unwrap();
+        let used_state = WarrantUseState {
+            accepted: Some(AcceptedWarrantUse {
+                repository: decoded.repository,
+                warrant_id: decoded.warrant_id,
+                nonce: decoded.nonce,
+                proposal: decoded.proposal,
+                branch_or_target: decoded.branch_or_target,
+                policy_digest: decoded.policy_digest,
+                policy_epoch: decoded.policy_epoch,
+                previous_revision: decoded.previous_revision,
+                previous_tree: decoded.previous_tree,
+                paths: decoded.paths,
+                warrant_payload: valid.warrant.payload.clone(),
+                action_payload: valid.action.payload.clone(),
+                receipt,
+            }),
+        };
+        let retry_ctx = WarrantContext {
+            profile: Profile::Default,
+            device_key: valid.device.public(),
+            agent_key: valid.agent.public(),
+            delegation: &valid.delegation,
+            action: &valid.action,
+            repository: &valid.repository,
+            hash_algorithm: HashAlgorithm::Sha384,
+            branch_or_target: b"local",
+            previous_revision: &valid.previous_revision,
+            previous_tree: &valid.previous_tree,
+            proposal: &valid.proposal,
+            policy_digest: &valid.policy,
+            policy_epoch: 0,
+            evaluation_time: 500,
+            use_state: &used_state,
+        };
+        match handle_warrant_enforcement(&valid.warrant, &retry_ctx).unwrap() {
+            WarrantDecision::ExactRetry(durable) => {
+                assert_eq!(durable.proof_path, ".sor/proofs/exact.ocp");
+                assert_eq!(durable.json_output, "{\"accepted\":true}\n");
+            }
+            WarrantDecision::Admitted => panic!("expected ExactRetry"),
+        }
+    }
 }
