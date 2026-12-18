@@ -165,7 +165,7 @@ fn reexecute_with_network_namespace_disabled() -> bool {
         .arg(executable)
         .args([
             "--exact",
-            "contract_evaluation_with_network_disabled_returns_locally_complete_evidence",
+            "hosted_policy::contract_evaluation_with_network_disabled_returns_locally_complete_evidence",
         ])
         .env("PQVCS_HOSTED_POLICY_OFFLINE_CHILD", "1")
         .output()
