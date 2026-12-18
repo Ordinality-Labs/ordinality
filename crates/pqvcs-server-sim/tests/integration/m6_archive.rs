@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
-use pqvcs_server_core::change_proof::{evaluate, sha384, ProofVerdict};
+use pqvcs_server_core::change_proof::{decode, evaluate, sha384, ProofVerdict, RecordKind};
 use pqvcs_server_core::error::StorageFailure;
 use pqvcs_server_core::hosted_archive::{
     decode_export_package, preview_proof_set, ArchiveObjectInput, ArchiveObjectKind,
@@ -59,25 +59,57 @@ fn digest(fill: u8) -> [u8; 48] {
     [fill; 48]
 }
 
-fn repository(repo: u8) -> HostedRepositoryIdentity {
-    HostedRepositoryIdentity::new(
-        [repo; 16],
-        1,
-        b"sha384".to_vec(),
-        b"pqvcs-profile-strict-v1".to_vec(),
+fn proof_scope(team_id: [u8; 16]) -> HostedScope {
+    let envelope = decode(positive_proof_bytes()).expect("positive fixture decodes");
+    let header = envelope.record(RecordKind::Header).expect("header");
+    let repository = envelope.record(RecordKind::Repository).expect("repository");
+    let publication = envelope
+        .record(RecordKind::Publication)
+        .expect("publication");
+    HostedScope::new(
+        team_id,
+        HostedRepositoryIdentity::new(
+            repository
+                .bytes(2)
+                .expect("repository id")
+                .try_into()
+                .expect("repository id width"),
+            header.uint(4).expect("format"),
+            header.bytes(5).expect("hash algorithm").to_vec(),
+            header.bytes(6).expect("signature profile").to_vec(),
+        )
+        .expect("repository identity"),
+        repository
+            .bytes(3)
+            .expect("journal")
+            .try_into()
+            .expect("journal width"),
+        repository
+            .bytes(4)
+            .expect("target log")
+            .try_into()
+            .expect("target log width"),
+        publication.bytes(2).expect("publication target").to_vec(),
     )
-    .unwrap()
+    .expect("hosted scope")
 }
 
-fn scope(team: u8, repo: u8) -> HostedScope {
-    HostedScope::new(
-        [team; 16],
-        repository(repo),
-        [team.wrapping_add(30); 16],
-        [repo.wrapping_add(60); 16],
-        b"refs/heads/main".to_vec(),
-    )
-    .unwrap()
+fn flip_id(mut id: [u8; 16]) -> [u8; 16] {
+    id[0] ^= 0x80;
+    id
+}
+
+fn alpha_scope() -> HostedScope {
+    proof_scope([1; 16])
+}
+
+fn beta_scope() -> HostedScope {
+    let mut scope = proof_scope([3; 16]);
+    scope.repository.repository_id = flip_id(scope.repository.repository_id);
+    scope.authority_journal_id = flip_id(scope.authority_journal_id);
+    scope.target_log_id = flip_id(scope.target_log_id);
+    scope.target = b"refs/heads/beta".to_vec();
+    scope
 }
 
 fn preview(scope: &HostedScope) -> EnrollmentPreview {
@@ -150,8 +182,8 @@ struct Fixture {
 }
 
 fn m6_fixture() -> Fixture {
-    let alpha = scope(1, 2);
-    let beta = scope(3, 4);
+    let alpha = alpha_scope();
+    let beta = beta_scope();
     let mut scopes = HostedScopeService::new();
     for (scope, request_id, admin, clients) in [
         (&alpha, "alpha-enroll", ADMIN_A, [CLIENT_A1, CLIENT_A2]),
@@ -192,7 +224,7 @@ fn dependency(name: &str, bytes: Vec<u8>) -> ArchiveObjectInput {
 fn proof_input(scope: &HostedScope, objects: Vec<ArchiveObjectInput>) -> ProofSetInput {
     ProofSetInput {
         scope: scope.clone(),
-        target: b"refs/strict/main".to_vec(),
+        target: scope.target.clone(),
         proof_name: "objects/positive.ocp".to_owned(),
         proof_bytes: positive_proof_bytes().to_vec(),
         objects,
@@ -309,7 +341,7 @@ fn m6_archive_positive_stage_verify_reread_export_and_local_verify() {
     let HostOutcome::Accepted(retained) = read else {
         panic!("expected retained proof read, got {read:?}");
     };
-    assert_eq!(retained.target, b"refs/strict/main".to_vec());
+    assert_eq!(retained.target, fixture.alpha.target);
     assert!(retained
         .objects
         .iter()
@@ -353,7 +385,7 @@ fn m6_archive_positive_stage_verify_reread_export_and_local_verify() {
     let decoded = decode_export_package(&artifact.bytes).unwrap();
     assert_eq!(decoded.export_revision, artifact.receipt.export_revision);
     assert_eq!(decoded.proof_ids, vec![receipt.proof_id]);
-    assert_eq!(decoded.proof_sets[0].target, b"refs/strict/main".to_vec());
+    assert_eq!(decoded.proof_sets[0].target, fixture.alpha.target);
     assert_eq!(
         decoded.proof_sets[0].object_roots,
         vec!["objects".to_owned()]
@@ -615,7 +647,7 @@ fn m6_archive_retry_conflicting_payload_and_no_replace_race_are_not_merged() {
     assert_eq!(store.counts().stage, before.stage);
 
     let mut conflicting = input.clone();
-    conflicting.target = b"refs/strict/other".to_vec();
+    conflicting.proof_name = "objects/conflicting-positive.ocp".to_owned();
     let outcome = archive
         .retain_proof_set(
             fixture.a1,
