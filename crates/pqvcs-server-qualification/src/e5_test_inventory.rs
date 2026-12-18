@@ -29,6 +29,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::decoder_corpus::m4_decoder_corpus;
+use crate::validation;
 
 /// Schema/version identifier for the feature/test inventory.
 pub const INVENTORY_SCHEMA_VERSION: &str = "m4-e5-test-inventory/v1";
@@ -596,29 +597,16 @@ pub struct ExecutionVerification {
     pub at_c19_cases: usize,
 }
 
-fn ascii_text(text: &str) -> bool {
-    !text.is_empty() && text.bytes().all(|b| b.is_ascii() && !b.is_ascii_control())
-}
-
-fn valid_ident_segment(segment: &str) -> bool {
-    let mut bytes = segment.bytes();
-    let Some(first) = bytes.next() else {
-        return false;
-    };
-    (first.is_ascii_alphabetic() || first == b'_')
-        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
-}
-
 fn valid_module_path(module: &str) -> bool {
-    module.split("::").all(valid_ident_segment)
+    module.split("::").all(validation::valid_ident_segment)
 }
 
 fn valid_test_name(name: &str) -> bool {
-    valid_ident_segment(name)
+    validation::valid_ident_segment(name)
 }
 
 fn valid_test_selector(selector: &str) -> bool {
-    selector.split("::").count() >= 2 && selector.split("::").all(valid_ident_segment)
+    selector.split("::").count() >= 2 && selector.split("::").all(validation::valid_ident_segment)
 }
 
 fn valid_feature_id(feature: &str) -> bool {
@@ -640,7 +628,7 @@ fn valid_case_id(case: &str) -> bool {
 }
 
 fn valid_label(text: &str) -> bool {
-    ascii_text(text) && !text.bytes().any(|b| b.is_ascii_whitespace())
+    validation::ascii_text(text) && !text.bytes().any(|b| b.is_ascii_whitespace())
 }
 
 fn unique_evidence(evidence: &[EvidenceId]) -> bool {

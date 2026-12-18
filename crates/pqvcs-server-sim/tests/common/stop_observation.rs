@@ -145,7 +145,6 @@ pub fn paths(prefix: &str) -> StopObservationPaths {
         path(&format!("{prefix}/state.bin")),
         path(&format!("{prefix}/preimages")),
         path(&format!("{prefix}/tickets")),
-        path(&format!("{prefix}/responses")),
     )
     .expect("distinct test paths")
 }

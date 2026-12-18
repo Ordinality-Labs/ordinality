@@ -2263,4 +2263,51 @@ mod tests {
         assert_eq!(err.code, RefusalCode::AcwScope);
         assert_eq!(err.path, Some(b"proof.txt".to_vec()));
     }
+
+    #[test]
+    fn warrant_binding_rejects_policy_updated_after_proposal_signing() {
+        let mut f = fixture();
+        let agent = agent(&f, [9; 16]);
+        let snap = snapshot(&mut f, &agent);
+        let signed_policy = policy();
+        let record = warrant_for(&snap, &signed_policy, &f, &agent);
+        let delegation_record = match &agent {
+            Signer::Agent { delegation, .. } => delegation.decode_record().unwrap(),
+            Signer::Device(_) => unreachable!(),
+        };
+        let signed = sign_warrant(&record, f.device.key(), Profile::Default).unwrap();
+        let warrant = capture_warrant(&signed).unwrap();
+        validate_warrant_binding(
+            &warrant,
+            &snap.repository,
+            &snap.proposal,
+            &signed_policy,
+            &delegation_record,
+        )
+        .unwrap();
+
+        let updated_policy = capture_policy(PolicyEvidenceInput {
+            policy_id: [4; DIGEST_LEN],
+            epoch: signed_policy.fields.epoch.saturating_add(1),
+            version: 1,
+            bytes: b"canonical-policy-v2",
+            evidence_object_id: None,
+            rule_decisions: &[PolicyRuleDecision {
+                rule: b"land-all".to_vec(),
+                decision: b"allow".to_vec(),
+                reason: b"path covered".to_vec(),
+            }],
+        })
+        .unwrap();
+        let err = validate_warrant_binding(
+            &warrant,
+            &snap.repository,
+            &snap.proposal,
+            &updated_policy,
+            &delegation_record,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, RefusalCode::AcwPolicyMismatch);
+        assert_eq!(err.field, "warrant.policy");
+    }
 }

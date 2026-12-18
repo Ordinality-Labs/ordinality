@@ -1,7 +1,7 @@
 // Feature: m4-server-core, Property AT-04: signed request authentication binds canonical method, route, body, TLS session, principal and epoch before dispatch.
 // Feature: m4-server-core, Property AT-C08: volatile challenge loss at restart refuses replay without lookup while durable nonce redemption survives restart.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use pqvcs_server_core::http_request::{
@@ -48,7 +48,6 @@ impl ObjectHasher for FoldHasher {
 #[derive(Debug, Clone, Default)]
 struct SharedStorage {
     inner: Rc<RefCell<SimFs>>,
-    race_nonce_read: Rc<Cell<bool>>,
 }
 
 impl SharedStorage {
@@ -71,16 +70,6 @@ impl SharedStorage {
     fn crash(&self) {
         self.inner.borrow_mut().crash();
     }
-
-    fn arm_nonce_read_race(&self) {
-        self.race_nonce_read.set(true);
-    }
-}
-
-fn empty_nonce_shard() -> Vec<u8> {
-    let mut out = b"pqvcs/request-auth/nonce-shard/v2\0".to_vec();
-    out.extend_from_slice(&0u64.to_be_bytes());
-    out
 }
 
 #[derive(Debug)]
@@ -108,26 +97,7 @@ impl StorageFs for SharedStorage {
         offset: u64,
         buf: &mut [u8],
     ) -> Result<usize, StorageFailure> {
-        let count = self.inner.borrow_mut().read_at(path, offset, buf)?;
-        if count > 0
-            && path.as_bytes().starts_with(b"request-auth/nonce/")
-            && self.race_nonce_read.replace(false)
-        {
-            let (generation, fence) = self
-                .inner
-                .borrow()
-                .durable_metadata(path)
-                .expect("nonce shard read race requires an existing object");
-            self.inner
-                .borrow_mut()
-                .publish(
-                    path,
-                    &empty_nonce_shard(),
-                    PublishMode::ReplaceExpected { generation, fence },
-                )
-                .expect("injected nonce shard race publication");
-        }
-        Ok(count)
+        self.inner.borrow_mut().read_at(path, offset, buf)
     }
 
     fn stat(&mut self, path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
@@ -584,8 +554,10 @@ fn at_c08_replay_after_restart_is_unauthorized_without_lookup_and_nonce_state_su
         REQUEST_AUTH_UNAUTHORIZED_STATUS
     );
     let after_reuse = shared.counts();
+    assert_eq!(after_reuse.stat, create_before.stat);
     assert!(after_reuse.read_at > create_before.read_at);
-    assert_eq!(after_reuse.publish, create_before.publish);
+    assert_eq!(after_reuse.publish, create_before.publish + 1);
+    assert_eq!(after_reuse.sync_dir, create_before.sync_dir + 1);
 }
 
 #[test]
@@ -642,10 +614,41 @@ fn at_c08_nonce_evidence_survives_expiry_and_clock_rollback() {
 }
 
 #[test]
-fn at_c08_changed_generation_during_chunked_read_is_retried() {
+fn at_c08_fresh_redemptions_perform_constant_o1_io_without_stat_or_reads() {
     let shared = SharedStorage::new();
     let mut issuer = auth(shared.clone());
     let mut entropy = SimEntropy::new(4_115);
+    let bound = binding(9);
+    let before = shared.counts();
+
+    for index in 0..256u64 {
+        let now_ms = 1_000 + index;
+        let expires_ms = now_ms + 1_000;
+        let challenge = issuer
+            .mint_challenge(bound.clone(), expires_ms, now_ms, &mut entropy)
+            .expect("mint fresh challenge");
+        let nonce = fresh_nonce(&mut entropy);
+        let wire = payload(challenge.token(), nonce, expires_ms);
+        authenticate(
+            &mut issuer,
+            &input(&bound, challenge.token(), now_ms),
+            &wire,
+        )
+        .expect("fresh redemption succeeds with immutable NoReplace object");
+    }
+
+    let after = shared.counts();
+    assert_eq!(after.stat, before.stat);
+    assert_eq!(after.read_at, before.read_at);
+    assert_eq!(after.publish, before.publish + 256);
+    assert_eq!(after.sync_dir, before.sync_dir + 256);
+}
+
+#[test]
+fn at_c08_corrupted_or_mismatched_nonce_object_fails_closed() {
+    let shared = SharedStorage::new();
+    let mut issuer = auth(shared.clone());
+    let mut entropy = SimEntropy::new(4_116);
     let bound = binding(9);
     let first = issuer
         .mint_challenge(bound.clone(), 2_000, 1_000, &mut entropy)
@@ -656,18 +659,87 @@ fn at_c08_changed_generation_during_chunked_read_is_retried() {
         &input(&bound, first.token(), 1_000),
         &payload(first.token(), nonce, 2_000),
     )
-    .expect("initial redemption before expiry");
+    .expect("initial redemption");
 
-    shared.arm_nonce_read_race();
-    let after_expiry = issuer
-        .mint_challenge(bound.clone(), 3_000, 2_000, &mut entropy)
-        .expect("challenge after nonce expiry");
-    authenticate(
-        &mut issuer,
-        &input(&bound, after_expiry.token(), 2_000),
-        &payload(after_expiry.token(), nonce, 3_000),
-    )
-    .expect("changed-generation shard read is retried before redemption");
+    // Corrupt the stored immutable nonce object at the same path to verify
+    // AlreadyExists reads fail closed with NonceStoreCorrupted.
+    let prefix = StoragePath::parse(b"request-auth/nonce").expect("nonce prefix");
+    let paths = shared
+        .inner
+        .borrow_mut()
+        .list_prefix(&prefix, 16)
+        .expect("list_prefix")
+        .expect("SimFs supports list_prefix");
+    assert_eq!(paths.len(), 1);
+    let nonce_path = &paths[0];
+    let (generation, fence) = shared
+        .inner
+        .borrow()
+        .durable_metadata(nonce_path)
+        .expect("stored nonce metadata");
+    shared
+        .inner
+        .borrow_mut()
+        .publish(
+            nonce_path,
+            b"corrupted-nonce-bytes",
+            PublishMode::ReplaceExpected { generation, fence },
+        )
+        .expect("corrupt stored nonce object");
+
+    let second = issuer
+        .mint_challenge(bound.clone(), 2_000, 1_001, &mut entropy)
+        .expect("second challenge");
+    assert_eq!(
+        authenticate(
+            &mut issuer,
+            &input(&bound, second.token(), 1_001),
+            &payload(second.token(), nonce, 2_000),
+        ),
+        Err(RequestAuthError::NonceStoreCorrupted)
+    );
+
+    // Also verify that a valid nonce entry stored under a colliding path for a
+    // different (scope, nonce) fails closed with NonceStoreCorrupted.
+    #[derive(Debug, Clone, Copy, Default)]
+    struct ConstantHasher;
+    impl ObjectHasher for ConstantHasher {
+        fn digest(&self, _bytes: &[u8]) -> Digest48 {
+            Digest48::from_array([0x42; 48])
+        }
+    }
+    let colliding_storage = SharedStorage::new();
+    let mut colliding_issuer = RequestAuth::new(colliding_storage, ConstantHasher);
+    let c1 = colliding_issuer
+        .mint_challenge(bound.clone(), 2_000, 1_000, &mut entropy)
+        .expect("first colliding challenge");
+    let nonce_a = fresh_nonce(&mut entropy);
+    let wire_a = payload(c1.token(), nonce_a, 2_000);
+    colliding_issuer
+        .authenticate(
+            &input(&bound, c1.token(), 1_000),
+            &wire_a,
+            &ProfileSet::all(),
+            &wire_a,
+            &SimRequestVerifier,
+        )
+        .expect("first nonce succeeds");
+
+    let c2 = colliding_issuer
+        .mint_challenge(bound.clone(), 2_000, 1_001, &mut entropy)
+        .expect("second colliding challenge");
+    let nonce_b = fresh_nonce(&mut entropy);
+    let wire_b = payload(c2.token(), nonce_b, 2_000);
+    assert_eq!(
+        colliding_issuer.authenticate(
+            &input(&bound, c2.token(), 1_001),
+            &wire_b,
+            &ProfileSet::all(),
+            &wire_b,
+            &SimRequestVerifier,
+        ),
+        Err(RequestAuthError::NonceStoreCorrupted)
+    );
 }
 
 #[test]
@@ -834,8 +906,9 @@ fn at_c08_sync_failure_after_publish_can_resume_exact_retry() {
         Err(RequestAuthError::NonceReused)
     );
     let after_refusal = shared.counts();
+    assert_eq!(after_refusal.stat, before_refusal.stat);
     assert_eq!(after_refusal.sync_dir, before_refusal.sync_dir + 1);
-    assert_eq!(after_refusal.publish, before_refusal.publish);
+    assert_eq!(after_refusal.publish, before_refusal.publish + 1);
     shared.crash();
 
     authenticate(&mut issuer, &request_input, &wire)
@@ -902,7 +975,8 @@ fn at_c08_retry_cannot_claim_replacement_nonce_publication_after_crash() {
         Err(RequestAuthError::NonceReused)
     );
     let after = shared.counts();
-    assert_eq!(after.publish, before.publish);
+    assert_eq!(after.stat, before.stat);
+    assert_eq!(after.publish, before.publish + 1);
     assert_eq!(after.sync_dir, before.sync_dir + 1);
 }
 
