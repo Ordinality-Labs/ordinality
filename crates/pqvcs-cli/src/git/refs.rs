@@ -989,11 +989,9 @@ pub fn transaction(
 
 #[cfg(test)]
 mod tests {
-    use std::env;
     use std::io::Write;
     use std::path::PathBuf;
     use std::process::{Command, Output, Stdio};
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     use pqvcs_kernel::git::ObjectFormat;
 
@@ -1001,34 +999,27 @@ mod tests {
     use crate::git::config::{AutoCrlf, Eol};
 
     struct Scratch {
-        root: PathBuf,
+        _dir: crate::test_dir::TestDir,
         home: PathBuf,
         work: PathBuf,
     }
 
     impl Scratch {
         fn new(name: &str) -> Scratch {
-            let stamp = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let root =
-                env::temp_dir().join(format!("sor-refs-{name}-{}-{stamp}", std::process::id()));
-            let home = root.join("home");
-            let work = root.join("work");
+            let dir = crate::test_dir::TestDir::new(&format!("refs-{name}"));
+            let home = dir.path().join("home");
+            let work = dir.path().join("work");
             fs::create_dir_all(&home).unwrap();
             fs::create_dir_all(&work).unwrap();
-            Scratch { root, home, work }
+            Scratch {
+                _dir: dir,
+                home,
+                work,
+            }
         }
 
         fn git_dir(&self) -> PathBuf {
             self.work.join(".git")
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.root);
         }
     }
 

@@ -2741,8 +2741,9 @@ mod tests {
     fn ownership_refusal_turns_export_off_without_error_or_refs() {
         let mut scratch = Scratch::new();
         scratch.save_empty(1);
+        let exec_dir = crate::test_dir::TestDir::new_executable("git-sync-exec");
         let fake = fake_git(
-            scratch.fixture.repo.dir(),
+            exec_dir.path(),
             "ownership-refusing-git",
             "#!/bin/sh\nfor arg in \"$@\"; do\n    if [ \"$arg\" = version ]; then\n        echo 'git version 2.40.0'\n        exit 0\n    fi\n    if [ \"$arg\" = rev-parse ]; then\n        echo 'fatal: detected dubious ownership' >&2\n        exit 128\n    fi\ndone\nexit 0\n",
             "@echo off\r\n:scan\r\nif \"%~1\"==\"\" exit /b 0\r\nif \"%~1\"==\"version\" (\r\n  echo git version 2.40.0\r\n  exit /b 0\r\n)\r\nif \"%~1\"==\"rev-parse\" (\r\n  >&2 echo fatal: detected dubious ownership\r\n  exit /b 128\r\n)\r\nshift\r\ngoto scan\r\n",

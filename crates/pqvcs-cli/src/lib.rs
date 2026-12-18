@@ -32,6 +32,8 @@ pub mod ops;
 pub mod proof;
 pub mod repo;
 pub mod revset;
+#[cfg(test)]
+pub(crate) mod test_dir;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test_env {
     //! Thread-local environment overrides for isolated tests.

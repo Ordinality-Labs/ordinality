@@ -4,11 +4,9 @@
 //! Capture and marking tests inject short retry schedules. Reset tests
 //! exercise a single attempt; the Bridge retries the whole reset cycle.
 
-use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::git::ObjectFormat;
@@ -24,6 +22,7 @@ use crate::git::config::{AutoCrlf, Eol, RefStorage};
 const FAST: [u64; 5] = [1, 1, 1, 1, 1];
 
 struct Scratch {
+    _dir: crate::test_dir::TestDir,
     root: PathBuf,
     home: PathBuf,
     work: PathBuf,
@@ -31,26 +30,22 @@ struct Scratch {
 
 impl Scratch {
     fn new(name: &str) -> Scratch {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = env::temp_dir().join(format!("sor-index-{name}-{}-{stamp}", std::process::id()));
+        let dir = crate::test_dir::TestDir::new(&format!("index-{name}"));
+        let root = dir.path().to_path_buf();
         let home = root.join("home");
         let work = root.join("work");
         fs::create_dir_all(&home).unwrap();
         fs::create_dir_all(&work).unwrap();
-        Scratch { root, home, work }
+        Scratch {
+            _dir: dir,
+            root,
+            home,
+            work,
+        }
     }
 
     fn git_dir(&self) -> PathBuf {
         self.work.join(".git")
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
     }
 }
 
@@ -318,7 +313,8 @@ fn capture_with_write_tree_output(name: &str, output: &str) -> Result<CaptureOut
     let windows = format!(
         "@echo off\r\n:scan\r\nif \"%~1\"==\"\" exit /b 0\r\nif \"%~1\"==\"version\" (\r\n  echo git version 2.40.0\r\n  exit /b 0\r\n)\r\nif \"%~1\"==\"write-tree\" (\r\n  <nul set /p\"={output}\"\r\n  exit /b 0\r\n)\r\nshift\r\ngoto scan\r\n"
     );
-    let fake = fake_git(&scratch.root, "git-write-tree", &unix, &windows);
+    let exec_dir = crate::test_dir::TestDir::new_executable("index-write-tree");
+    let fake = fake_git(exec_dir.path(), "git-write-tree", &unix, &windows);
     let mut env = EnvGuard::new();
     env.set("ORD_GIT", &fake);
     let git = Git::find(&scratch.work).unwrap();
@@ -801,7 +797,7 @@ fn which_git() -> Option<PathBuf> {
 
 /// A logging wrapper around the real Git: every invocation appends its
 /// arguments to `log`, then runs the real binary.
-fn logging_git(scratch: &Scratch, log: &Path) -> Option<PathBuf> {
+fn logging_git(log: &Path) -> Option<(crate::test_dir::TestDir, PathBuf)> {
     let real = which_git()?;
     #[cfg(not(windows))]
     let unix = format!(
@@ -819,7 +815,9 @@ fn logging_git(scratch: &Scratch, log: &Path) -> Option<PathBuf> {
         batch_path(log),
         batch_path(&real)
     );
-    Some(fake_git(&scratch.root, "git-logging", &unix, &windows))
+    let exec_dir = crate::test_dir::TestDir::new_executable("index-logging");
+    let shim = fake_git(exec_dir.path(), "git-logging", &unix, &windows);
+    Some((exec_dir, shim))
 }
 
 #[test]
@@ -828,7 +826,7 @@ fn sparse_listing_starts_no_git_process_when_sparse_is_off() {
         return;
     };
     let log = scratch.root.join("git-invocations.log");
-    let Some(shim) = logging_git(&scratch, &log) else {
+    let Some((_shim_dir, shim)) = logging_git(&log) else {
         eprintln!("skipping shim test: no real git on PATH");
         return;
     };
@@ -970,7 +968,7 @@ fn capture_reuses_the_last_index_cache_and_git_add_invalidates_it() {
     let head = head_id(&scratch);
     let tree = head_tree(&scratch);
     let log = scratch.root.join("git-invocations.log");
-    let Some(shim) = logging_git(&scratch, &log) else {
+    let Some((_shim_dir, shim)) = logging_git(&log) else {
         eprintln!("skipping shim test: no real git on PATH");
         return;
     };

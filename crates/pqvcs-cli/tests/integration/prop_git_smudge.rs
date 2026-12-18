@@ -376,10 +376,9 @@ fn git_ok(sor: &Sor, args: &[&str], action: &str) -> Vec<u8> {
     checked(git_work(sor, args), action)
 }
 
-fn sor_ok(sor: &Sor, key_dir: &Path, args: &[&str], action: &str) {
+fn sor_ok(sor: &Sor, args: &[&str], action: &str) {
     let mut command = sor.command(args);
     isolate_git(&mut command, sor);
-    command.env("PQVCS_KEY_DIR", key_dir);
     command.env_remove("ORD_GIT");
     checked(command.output().unwrap(), action);
 }
@@ -802,8 +801,8 @@ fn copy_initialized_repo(template: &Path, sor: &Sor) {
     fs::write(exclude, lines).unwrap();
 }
 
-fn run_case(case: &Case, key_dir: &Path, template: &Path) -> Result<(), TestCaseError> {
-    let sor = Sor::new("git-smudge-prop");
+fn run_case(case: &Case, keys: &Sor, template: &Path) -> Result<(), TestCaseError> {
+    let sor = Sor::sharing_keys("git-smudge-prop", keys);
     configure_repo(&sor, case);
 
     write_tree(&sor, case.base_attrs, case, false);
@@ -820,12 +819,7 @@ fn run_case(case: &Case, key_dir: &Path, template: &Path) -> Result<(), TestCase
     checkout_oracle(&sor, &base_oracle_dir, &child_hex);
     let child_oracle = oracle_files(&base_oracle_dir, &child_entries);
 
-    sor_ok(
-        &sor,
-        key_dir,
-        &["status"],
-        "ord status imports child commit",
-    );
+    sor_ok(&sor, &["status"], "ord status imports child commit");
 
     let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
     let (idx, report) = OpIndex::open_read_only(&repo).unwrap();
@@ -871,19 +865,13 @@ fn import_writes_what_git_checkout_writes_shard(shard: usize) {
     if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
         return;
     }
-    let key_holder = Sor::new("git-smudge-keys");
-    let key_dir = key_holder.key_dir();
-    let template_repo = Sor::new("git-smudge-template");
+    let keys = Sor::key_holder("git-smudge-keys");
+    let template_repo = Sor::sharing_keys("git-smudge-template", &keys);
     init_git(&template_repo, "false");
-    sor_ok(
-        &template_repo,
-        &key_dir,
-        &["init"],
-        "initialize template repository",
-    );
+    sor_ok(&template_repo, &["init"], "initialize template repository");
     let template = template_repo.work().join(".sor");
     common::run_property_shard(count, SMUDGE_SHARD_SEEDS[shard], case_input, |case| {
-        run_case(case, &key_dir, &template)
+        run_case(case, &keys, &template)
     })
     .unwrap_or_else(|failure| panic!("{failure}"));
 }

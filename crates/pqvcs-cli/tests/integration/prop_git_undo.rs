@@ -273,8 +273,8 @@ fn setup_model() -> UndoModel {
     model
 }
 
-fn build_template() -> Sor {
-    let sor = Sor::new("git-undo-template");
+fn build_template(keys: &Sor) -> Sor {
+    let sor = Sor::sharing_keys("git-undo-template", keys);
     init_git(&sor, "false");
     sor_ok(&sor, &["init"]);
     sor_ok(&sor, &["save", "--allow-empty", "-m", "empty save point"]);
@@ -285,11 +285,9 @@ fn build_template() -> Sor {
     sor
 }
 
-fn clone_template(template: &Sor, seed: u64) -> Sor {
-    let sor = Sor::new(&format!("git-undo-case-{seed:016x}"));
+fn clone_template(template: &Sor, keys: &Sor, seed: u64) -> Sor {
+    let sor = Sor::sharing_keys(&format!("git-undo-case-{seed:016x}"), keys);
     copy_dir(&template.work(), &sor.work());
-    copy_dir(&template.key_dir(), &sor.key_dir());
-    copy_dir(&template.sign_key_dir(), &sor.sign_key_dir());
     sor
 }
 
@@ -705,8 +703,8 @@ enum Action {
     Undo,
 }
 
-fn run_case(seed: u64, template: &Sor) -> bool {
-    let sor = clone_template(template, seed);
+fn run_case(seed: u64, template: &Sor, keys: &Sor) -> bool {
+    let sor = clone_template(template, keys, seed);
     let mut state = CaseState {
         model: setup_model(),
         pending: None,
@@ -744,18 +742,20 @@ fn undo_reaches_across_the_bridge_shard(shard: usize) {
     if cases.is_empty() {
         return;
     }
-    let template = build_template();
+    let keys = Sor::key_holder("git-undo-keys");
+    let template = build_template(&keys);
     let import_undo_cases = AtomicUsize::new(0);
     let worker_count = crate::common::workers().min(cases.len());
     thread::scope(|scope| {
         let mut workers = Vec::new();
         for worker in 0..worker_count {
             let template = &template;
+            let keys = &keys;
             let import_undo_cases = &import_undo_cases;
             let cases = &cases;
             workers.push(scope.spawn(move || {
                 for &seed in cases.iter().skip(worker).step_by(worker_count) {
-                    if run_case(seed, template) {
+                    if run_case(seed, template, keys) {
                         import_undo_cases.fetch_add(1, Ordering::Relaxed);
                     }
                 }

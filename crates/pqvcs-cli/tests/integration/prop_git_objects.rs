@@ -31,11 +31,14 @@ struct ScratchRepo {
 }
 
 impl ScratchRepo {
-    fn new(format: ObjectFormat) -> Self {
-        let sor = Sor::new(match format {
-            ObjectFormat::Sha1 => "git-objects-sha1",
-            ObjectFormat::Sha256 => "git-objects-sha256",
-        });
+    fn new(format: ObjectFormat, keys: &Sor) -> Self {
+        let sor = Sor::sharing_keys(
+            match format {
+                ObjectFormat::Sha1 => "git-objects-sha1",
+                ObjectFormat::Sha256 => "git-objects-sha256",
+            },
+            keys,
+        );
         let version = git(&sor, ["version"]);
         assert!(version.status.success(), "git version: {version:?}");
         let version_text = String::from_utf8_lossy(&version.stdout);
@@ -102,10 +105,10 @@ struct ScratchRepos {
 }
 
 impl ScratchRepos {
-    fn new() -> Self {
+    fn new(keys: &Sor) -> Self {
         Self {
-            sha1: ScratchRepo::new(ObjectFormat::Sha1),
-            sha256: ScratchRepo::new(ObjectFormat::Sha256),
+            sha1: ScratchRepo::new(ObjectFormat::Sha1, keys),
+            sha256: ScratchRepo::new(ObjectFormat::Sha256, keys),
         }
     }
 
@@ -657,7 +660,8 @@ fn git_object_ids_and_loose_objects_match_git_shard(shard: usize) {
     if cases == 0 && shard != 0 {
         return;
     }
-    let repos = ScratchRepos::new();
+    let keys = Sor::key_holder("git-objects-keys");
+    let repos = ScratchRepos::new(&keys);
     if shard == 0 {
         run_blob_edge_examples(&repos);
     }

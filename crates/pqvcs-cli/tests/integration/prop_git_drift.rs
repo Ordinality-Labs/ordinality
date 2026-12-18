@@ -199,12 +199,14 @@ fn commit_tree(sor: &Sor, parent: Option<&str>, message: &str) -> String {
 /// this template so a hundred signed setups do not cost a hundred key and
 /// object-store initializations.
 struct Template {
+    keys: Sor,
     sor: Sor,
     race_git: PathBuf,
 }
 
 fn template() -> Template {
-    let sor = Sor::new("git-drift-template");
+    let keys = Sor::key_holder("git-drift-keys");
+    let sor = Sor::sharing_keys("git-drift-template", &keys);
     sor_ok(&sor, &["init"]);
     write(&sor, "story.txt", b"base\n");
     sor_ok(&sor, &["save", "-m", "base"]);
@@ -224,14 +226,16 @@ fn template() -> Template {
         parked
     );
     let race_git = race_git();
-    Template { sor, race_git }
+    Template {
+        keys,
+        sor,
+        race_git,
+    }
 }
 
 fn copy_template(template: &Template, seed: u64) -> Sor {
-    let sor = Sor::new(&format!("git-drift-case-{seed:016x}"));
+    let sor = Sor::sharing_keys(&format!("git-drift-case-{seed:016x}"), &template.keys);
     copy_dir(&template.sor.work(), &sor.work());
-    copy_dir(&template.sor.key_dir(), &sor.key_dir());
-    copy_dir(&template.sor.sign_key_dir(), &sor.sign_key_dir());
     sor
 }
 

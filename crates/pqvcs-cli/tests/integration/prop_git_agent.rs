@@ -11,7 +11,6 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
-use std::sync::OnceLock;
 
 use pqvcs_cli::ops::{IndexedOp, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
@@ -438,8 +437,8 @@ struct Template {
     base_head: String,
 }
 
-fn build_template() -> Template {
-    let sor = Sor::new("prop-git-agent-template");
+fn build_template(keys: &Sor) -> Template {
+    let sor = Sor::sharing_keys("prop-git-agent-template", keys);
     init_git(&sor, "false");
     git_ok(&sor, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     run_sor_ok(&sor, &["init"], "ord init");
@@ -451,11 +450,6 @@ fn build_template() -> Template {
     let base_head = String::from_utf8(head).unwrap().trim().to_owned();
     assert_eq!(base_head.len(), 40);
     Template { sor, base_head }
-}
-
-fn template() -> &'static Template {
-    static TEMPLATE: OnceLock<Template> = OnceLock::new();
-    TEMPLATE.get_or_init(build_template)
 }
 
 fn copy_contents(source: &Path, target: &Path) {
@@ -475,27 +469,8 @@ fn copy_contents(source: &Path, target: &Path) {
     }
 }
 
-#[cfg(unix)]
-fn make_private_key_copy(dir: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
-    for entry in fs::read_dir(dir).unwrap() {
-        let entry = entry.unwrap();
-        if entry.file_type().unwrap().is_file() {
-            fs::set_permissions(entry.path(), fs::Permissions::from_mode(0o600)).unwrap();
-        }
-    }
-}
-
-#[cfg(not(unix))]
-fn make_private_key_copy(_dir: &Path) {}
-
 fn copy_template(template: &Template, sor: &Sor) {
     copy_contents(&template.sor.work(), &sor.work());
-    copy_contents(&template.sor.key_dir(), &sor.key_dir());
-    copy_contents(&template.sor.sign_key_dir(), &sor.sign_key_dir());
-    make_private_key_copy(&sor.key_dir());
-    make_private_key_copy(&sor.sign_key_dir());
 }
 
 fn agent_command(sor: &Sor, plan: &Path) -> Command {
@@ -763,9 +738,9 @@ fn validate_undo(sor: &Sor, start: &IndexedOp, expected: &ResultTree) {
     });
 }
 
-fn run_case(case: u64, template: &Template) {
+fn run_case(case: u64, template: &Template, keys: &Sor) {
     let scenario = Scenario::generate(case);
-    let sor = Sor::new(&format!("prop-git-agent-{case}"));
+    let sor = Sor::sharing_keys(&format!("prop-git-agent-{case}"), keys);
     copy_template(template, &sor);
     let steps = plan_steps(case, &scenario);
     let plan = sor.dir().join("prop14-plan");
@@ -839,7 +814,9 @@ fn agent_runs_cover_git_commits_shard(shard: usize) {
     if cases.is_empty() {
         return;
     }
-    let template_ref = template();
+    let keys = Sor::key_holder("prop-git-agent-keys");
+    let template_ref = &build_template(&keys);
+    let keys_ref = &keys;
     let next = std::sync::atomic::AtomicUsize::new(0);
     let failures = std::sync::Mutex::new(Vec::new());
     let worker_count = crate::common::workers().min(cases.len());
@@ -851,7 +828,7 @@ fn agent_runs_cover_git_commits_shard(shard: usize) {
                     break;
                 };
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    run_case(case, template_ref)
+                    run_case(case, template_ref, keys_ref)
                 }));
                 if let Err(payload) = result {
                     failures

@@ -529,7 +529,6 @@ pub(crate) mod test_support {
 
     use std::fs;
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     use pqvcs_kernel::crypto::{KeyPair, Profile};
     use pqvcs_kernel::hash::HashAlgorithm;
@@ -537,21 +536,12 @@ pub(crate) mod test_support {
 
     use super::*;
 
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-
     /// A temporary directory, removed on drop (no `tempfile` crate is pinned).
     pub(crate) struct TestDir(pub(crate) PathBuf);
 
     impl TestDir {
         pub(crate) fn new() -> Self {
-            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "sor-ops-test-{}-{n}-{}",
-                std::process::id(),
-                hex::encode(ChangeId::random().unwrap().0)
-            ));
-            fs::create_dir_all(&path).unwrap();
-            Self(path)
+            Self(crate::test_dir::create_dir("ops-test"))
         }
     }
 

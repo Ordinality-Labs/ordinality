@@ -627,23 +627,12 @@ mod backend_tests {
     use pqvcs_kernel::hash::HashAlgorithm;
     use pqvcs_kernel::record::{ActionType, DelegationScope};
     use pqvcs_keystore::file::{DEVICE_KEY_DIR_NAME, DEVICE_KEY_DIR_VAR};
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-
     /// A temporary directory, removed on drop (no `tempfile` crate is pinned).
     struct TestDir(PathBuf);
 
     impl TestDir {
         fn new() -> Self {
-            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "sor-keys-test-{}-{n}-{}",
-                std::process::id(),
-                hex::encode(pqvcs_kernel::history::ChangeId::random().unwrap().0)
-            ));
-            fs::create_dir_all(&path).unwrap();
-            Self(path)
+            Self(crate::test_dir::create_dir("keys-test"))
         }
     }
 

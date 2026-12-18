@@ -430,10 +430,7 @@ mod tests {
 
     impl Scratch {
         fn new() -> Self {
-            let random = hex::encode(ChangeId::random().unwrap().0);
-            let path = std::env::temp_dir().join(format!("sor-git-objects-{random}"));
-            fs::create_dir(&path).unwrap();
-            Self(path)
+            Self(crate::test_dir::create_dir("git-objects"))
         }
 
         fn git(&self, args: &[&str]) -> Vec<u8> {
@@ -664,8 +661,9 @@ mod tests {
         use crate::git::binary::test_support::fake_git;
 
         let scratch = Scratch::new();
+        let exec_dir = crate::test_dir::TestDir::new_executable("git-objects-exec");
         let fake = fake_git(
-            &scratch.0,
+            exec_dir.path(),
             "git",
             r#"#!/bin/sh
 for arg in "$@"; do

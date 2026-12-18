@@ -648,10 +648,10 @@ fn choose_action(
     unreachable!("weighted action choice fell through")
 }
 
-fn run_case(case: u64) -> bool {
+fn run_case(case: u64, keys: &Sor) -> bool {
     let mut rng = Rng::new(case);
     let name = format!("prop-undo-{case}");
-    let sor = Sor::new(&name);
+    let sor = Sor::sharing_keys(&name, keys);
     let fixture = init_repo(&sor);
     let mut model = UndoModel::new();
     let mut op_ids = vec![fixture.op];
@@ -725,12 +725,16 @@ fn run_case(case: u64) -> bool {
 fn undo_restores_the_state_before_the_undone_operation_shard(shard: usize) {
     let total = common::cases(100);
     let cases = common::shard_indices(total, shard, 8);
+    if cases.is_empty() {
+        return;
+    }
+    let keys = Sor::key_holder("prop-undo-keys");
     let cases_with_redo = std::sync::atomic::AtomicUsize::new(0);
     common::run_parallel(
         &cases,
         |case| format!("undo property case seed {case} failed"),
         |&case| {
-            if run_case(case) {
+            if run_case(case, &keys) {
                 cases_with_redo.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
             Ok(())

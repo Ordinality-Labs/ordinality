@@ -542,9 +542,9 @@ impl Scenario {
     }
 }
 
-fn run_case(case: u64) {
+fn run_case(case: u64, keys: &Sor) {
     let scenario = Scenario::generate(case);
-    let sor = Sor::new(&format!("prop-undo-run-{case}"));
+    let sor = Sor::sharing_keys(&format!("prop-undo-run-{case}"), keys);
     init_repo(&sor);
     let initial = sync_model(&sor, &FileState::new(), "init");
     let [init] = initial.as_slice() else {
@@ -727,11 +727,15 @@ fn run_case(case: u64) {
 
 fn undo_by_agent_run_reverts_exactly_the_run_shard(shard: usize) {
     let cases = common::shard_indices(common::cases(100), shard, 8);
+    if cases.is_empty() {
+        return;
+    }
+    let keys = Sor::key_holder("prop-undo-run-keys");
     common::run_parallel(
         &cases,
         |case| format!("undo-by-run property case seed {case} failed"),
         |&case| {
-            run_case(case);
+            run_case(case, &keys);
             Ok(())
         },
     )

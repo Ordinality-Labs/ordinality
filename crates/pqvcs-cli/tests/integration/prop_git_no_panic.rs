@@ -403,6 +403,7 @@ fn main() {
 }
 
 struct Template {
+    keys: Sor,
     sor: Sor,
     commit_hex: String,
 }
@@ -419,11 +420,9 @@ fn copy_any(from: &Path, to: &Path) {
 }
 
 fn instantiate(template: &Template, seed: u64) -> Sor {
-    let sor = Sor::new(&format!("git-no-panic-case-{seed}"));
+    let sor = Sor::sharing_keys(&format!("git-no-panic-case-{seed}"), &template.keys);
     fixture::copy_dir(&template.sor.work().join(".sor"), &sor.work().join(".sor"));
     fixture::copy_dir(&template.sor.work().join(".git"), &sor.work().join(".git"));
-    fixture::copy_dir(&template.sor.key_dir(), &sor.key_dir());
-    fixture::copy_dir(&template.sor.sign_key_dir(), &sor.sign_key_dir());
     for entry in fs::read_dir(template.sor.work()).unwrap() {
         let entry = entry.unwrap();
         let name = entry.file_name();
@@ -474,7 +473,8 @@ fn sync_objects(root: &Path) -> Vec<(ObjectId, Vec<u8>, Vec<ObjectId>)> {
 
 impl Template {
     fn build() -> Self {
-        let sor = Sor::new("git-no-panic-template");
+        let keys = Sor::key_holder("git-no-panic-keys");
+        let sor = Sor::sharing_keys("git-no-panic-template", &keys);
         init_git(&sor, "false");
         checked_sor(&sor, &["init"]);
         fs::write(sor.work().join("probe.txt"), b"template\n").unwrap();
@@ -489,7 +489,11 @@ impl Template {
             !sync_objects(&sor.work()).is_empty(),
             "template did not record a Git import or export"
         );
-        Self { sor, commit_hex }
+        Self {
+            keys,
+            sor,
+            commit_hex,
+        }
     }
 }
 
@@ -733,8 +737,8 @@ fn put_raw_object(repo: &Repo, bytes: &[u8]) -> ObjectId {
     id
 }
 
-fn target_mapping_records(seed: u64, _template: &Template) {
-    let sor = Sor::new(&format!("git-no-panic-mapping-{seed}"));
+fn target_mapping_records(seed: u64, template: &Template) {
+    let sor = Sor::sharing_keys(&format!("git-no-panic-mapping-{seed}"), &template.keys);
     let repo = Repo::init(&sor.work(), HashAlgorithm::Sha384, Profile::Strict).unwrap();
     let tree_id = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
     let revision = repo

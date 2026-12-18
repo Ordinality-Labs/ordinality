@@ -559,11 +559,8 @@ pub(crate) mod test_support {
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     pub(crate) use crate::env::EnvGuard;
-
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
 
     /// Repository- and config-directing variables cleared for isolated test
     /// Git invocations.
@@ -588,30 +585,24 @@ pub(crate) mod test_support {
         "GIT_DEFAULT_REF_FORMAT",
         "GIT_TEMPLATE_DIR",
     ];
-    /// A temporary directory, removed on drop.
+    /// A temporary directory on disk for executable fake-Git fixtures, removed on drop.
     #[derive(Debug)]
-    pub(crate) struct TestDir(PathBuf);
+    pub(crate) struct TestDir(crate::test_dir::TestDir);
 
     impl TestDir {
-        /// Makes a new empty temporary directory for one test.
+        /// Makes a new empty on-disk temporary directory for one test.
+        ///
+        /// Uses [`crate::test_dir::TestDir::new_executable`] so fake-Git scripts
+        /// remain runnable even when Linux mounts `/dev/shm` with `noexec`.
         pub(crate) fn new(name: &str) -> Self {
-            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir()
-                .join(format!("pqvcs-git-test-{}-{n}-{name}", std::process::id()));
-            let _ = fs::remove_dir_all(&path);
-            fs::create_dir_all(&path).unwrap();
-            Self(path)
+            Self(crate::test_dir::TestDir::new_executable(&format!(
+                "git-test-{name}"
+            )))
         }
 
         /// The temporary directory's path.
         pub(crate) fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TestDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
+            self.0.path()
         }
     }
 

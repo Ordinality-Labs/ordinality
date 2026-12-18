@@ -562,8 +562,8 @@ fn compare_file(
     Ok(())
 }
 
-fn run_case(case: &CaseInput) -> Result<(), TestCaseError> {
-    let sor = Sor::new("git-clean-prop");
+fn run_case(case: &CaseInput, keys: &Sor) -> Result<(), TestCaseError> {
+    let sor = Sor::sharing_keys("git-clean-prop", keys);
     init_git(&sor, case.autocrlf.git());
     for args in [
         vec!["config", "--local", "core.eol", case.core_eol.git()],
@@ -622,13 +622,13 @@ fn clean_config(cases: u32, seed: u64) -> ProptestConfig {
     config
 }
 
-fn run_clean_cases(crlf_parent: bool, cases: u32, seed: u64) {
+fn run_clean_cases(crlf_parent: bool, cases: u32, seed: u64, keys: &Sor) {
     if cases == 0 {
         return;
     }
     let mut runner = TestRunner::new(clean_config(cases, seed));
     runner
-        .run(&case_input(crlf_parent), |case| run_case(&case))
+        .run(&case_input(crlf_parent), |case| run_case(&case, keys))
         .unwrap();
 }
 
@@ -641,11 +641,12 @@ fn clean_conversion_matches_git_add_shard(shard: usize) {
     if cases == 0 {
         return;
     }
+    let keys = Sor::key_holder("git-clean-keys");
     let parent_cases = cases / 2;
     let plain_cases = cases - parent_cases;
     let seed = CLEAN_SHARD_SEEDS[shard];
-    run_clean_cases(false, plain_cases, seed);
-    run_clean_cases(true, parent_cases, seed ^ CLEAN_PARENT_SEED);
+    run_clean_cases(false, plain_cases, seed, &keys);
+    run_clean_cases(true, parent_cases, seed ^ CLEAN_PARENT_SEED, &keys);
 }
 
 // Feature: m3-colocated-git, Property 5: Clean_Conversion matches git add

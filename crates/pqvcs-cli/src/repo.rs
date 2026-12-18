@@ -788,20 +788,13 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
 
     /// A temporary directory, removed on drop (no `tempfile` crate is pinned).
     struct TestDir(PathBuf);
 
     impl TestDir {
         fn new() -> Self {
-            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let p = std::env::temp_dir().join(format!("pqvcs-cli-repo-{}-{n}", std::process::id()));
-            let _ = fs::remove_dir_all(&p);
-            fs::create_dir_all(&p).unwrap();
-            Self(p)
+            Self(crate::test_dir::create_dir("repo"))
         }
     }
 

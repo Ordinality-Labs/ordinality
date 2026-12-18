@@ -375,8 +375,8 @@ impl Built {
 /// Builds a valid history: init, one export of the root commit, and one or
 /// two imports of the remaining commits, with a submodule Git_Link reachable
 /// from every Tree. `.git` is a real Git repository holding every object.
-fn build(case: &CaseInput, key: &KeyPair, template: &Path, repository: &[u8]) -> Built {
-    let sor = Sor::new("prop-git-verify");
+fn build(case: &CaseInput, key: &KeyPair, template: &Path, repository: &[u8], keys: &Sor) -> Built {
+    let sor = Sor::sharing_keys("prop-git-verify", keys);
     let root = sor.work();
 
     // Real Git in the scratch work tree, isolated config, fixed identity.
@@ -736,8 +736,9 @@ fn run_case(
     key: &KeyPair,
     template: &Path,
     repository: &[u8],
+    keys: &Sor,
 ) -> Result<(), TestCaseError> {
-    let built = build(case, key, template, repository);
+    let built = build(case, key, template, repository, keys);
 
     // Positive: verifies with the real `.git` present, and again with it
     // removed — verify never reads it.
@@ -831,11 +832,12 @@ fn verify_catches_tampered_bridge_records_shard(shard: usize) {
     if cases == 0 {
         return;
     }
+    let keys = Sor::key_holder("prop-git-verify-keys");
     let (key, _template_dir, template_sor, repository) = shared_fixture();
     let mut runner = TestRunner::new(verify_config(shard, cases));
     runner
         .run(&case_input(), |case| {
-            run_case(&case, key, template_sor, repository)
+            run_case(&case, key, template_sor, repository, &keys)
         })
         .unwrap();
 }
