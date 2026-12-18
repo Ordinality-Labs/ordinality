@@ -22,6 +22,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use crate::validation;
+
 /// Schema/version identifier for the canonical release qualification plan.
 pub const QUALIFICATION_SCHEMA_VERSION: &str = "m4-feature-qualification/v1";
 /// Schema/version identifier for runner-supplied release execution evidence.
@@ -219,17 +221,8 @@ fn valid_package_or_binary(text: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
-fn valid_ident_segment(segment: &str) -> bool {
-    let mut bytes = segment.bytes();
-    let Some(first) = bytes.next() else {
-        return false;
-    };
-    (first.is_ascii_alphabetic() || first == b'_')
-        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-}
-
 fn valid_test_selector(selector: &str) -> bool {
-    !selector.is_empty() && selector.split("::").all(valid_ident_segment)
+    !selector.is_empty() && selector.split("::").all(validation::valid_ident_segment)
 }
 
 fn production_clause(test: &PinnedRefusalTest) -> Option<String> {
