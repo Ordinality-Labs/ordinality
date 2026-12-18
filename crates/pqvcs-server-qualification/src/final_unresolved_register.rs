@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use crate::evidence_gate::FreezeTree;
+use crate::validation;
 
 /// Schema/version identifier for the complete final packet.
 pub const FINAL_UNRESOLVED_PACKET_SCHEMA: &str = "m4-final-unresolved-items-packet/v1";
@@ -37,26 +38,8 @@ pub const MAX_COORDINATE_PATH_LEN: usize = 512;
 /// Maximum number of unresolved rows accepted in one final register.
 pub const MAX_FINAL_UNRESOLVED_ITEMS: usize = 4096;
 
-fn lowercase_hex(text: &str, len: usize) -> bool {
-    text.len() == len
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-fn valid_object_id(text: &str) -> bool {
-    lowercase_hex(text, 40)
-}
-fn valid_sha256(text: &str) -> bool {
-    lowercase_hex(text, 64)
-}
 fn bounded_text(text: &str) -> bool {
     !text.is_empty() && text.len() <= MAX_FINAL_TEXT_LEN && !text.contains('\0')
-}
-fn valid_identity(text: &str) -> bool {
-    bounded_text(text)
-        && text.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b':' | b'@' | b'/')
-        })
 }
 fn valid_repo_path(path: &str) -> bool {
     !path.is_empty()
@@ -65,12 +48,6 @@ fn valid_repo_path(path: &str) -> bool {
         && !path.contains('\\')
         && !path.starts_with('/')
         && path.split('/').all(|part| !part.is_empty() && part != "..")
-}
-fn freeze_ids_valid(freeze: FreezeTree<'_>) -> bool {
-    valid_object_id(freeze.commit) && valid_object_id(freeze.tree)
-}
-fn same_freeze(actual: FreezeTree<'_>, expected: FreezeTree<'_>) -> bool {
-    actual.commit == expected.commit && actual.tree == expected.tree
 }
 fn push_len_prefixed(out: &mut Vec<u8>, bytes: &[u8]) {
     let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
@@ -535,27 +512,23 @@ impl FinalUnresolvedRegisterVerification {
     }
 }
 
-fn check_freeze(
-    out: &mut FinalUnresolvedIncomplete,
-    label: &str,
-    actual: FreezeTree<'_>,
-    expected: FreezeTree<'_>,
-) {
-    if !freeze_ids_valid(actual) {
-        out.invalid_freeze_ids.push(label.to_owned());
+impl validation::IncompleteReport for FinalUnresolvedIncomplete {
+    const MAX_IDENTITY_LEN: usize = MAX_FINAL_TEXT_LEN;
+
+    fn invalid_freeze_ids(&mut self) -> &mut Vec<String> {
+        &mut self.invalid_freeze_ids
     }
-    if !same_freeze(actual, expected) {
-        out.freeze_mismatches.push(label.to_owned());
+
+    fn freeze_mismatches(&mut self) -> &mut Vec<String> {
+        &mut self.freeze_mismatches
     }
-}
-fn check_digest(out: &mut FinalUnresolvedIncomplete, label: &str, digest_text: &str) {
-    if !valid_sha256(digest_text) {
-        out.invalid_digests.push(label.to_owned());
+
+    fn invalid_digests(&mut self) -> &mut Vec<String> {
+        &mut self.invalid_digests
     }
-}
-fn check_identity(out: &mut FinalUnresolvedIncomplete, label: &str, identity: &str) {
-    if !valid_identity(identity) {
-        out.invalid_identities.push(label.to_owned());
+
+    fn invalid_identities(&mut self) -> &mut Vec<String> {
+        &mut self.invalid_identities
     }
 }
 fn check_text(out: &mut FinalUnresolvedIncomplete, label: &str, text: &str) {
@@ -578,7 +551,7 @@ fn validate_approval(
     if approval.schema_version != EXACT_HASH_APPROVAL_SCHEMA {
         out.wrong_schema_version = true;
     }
-    check_freeze(out, "exact_hash_approval.freeze", approval.freeze, expected);
+    validation::check_freeze(out, "exact_hash_approval.freeze", approval.freeze, expected);
     for (label, digest_text) in [
         (
             "exact_hash_approval.independent_review_artifact_sha256",
@@ -619,14 +592,14 @@ fn validate_approval(
             approval.unresolved_decision_register_sha256,
         ),
     ] {
-        check_digest(out, label, digest_text);
+        validation::check_digest(out, label, digest_text);
     }
-    check_identity(
+    validation::check_identity(
         out,
         "exact_hash_approval.reviewer_identity",
         approval.reviewer_identity,
     );
-    check_identity(
+    validation::check_identity(
         out,
         "exact_hash_approval.founder_identity",
         approval.founder_identity,
@@ -734,28 +707,28 @@ fn validate_coding_authorization(
     if authorization.schema_version != CODING_AUTHORIZATION_SCHEMA {
         out.wrong_schema_version = true;
     }
-    check_freeze(
+    validation::check_freeze(
         out,
         "coding_authorization.freeze",
         authorization.freeze,
         expected,
     );
-    check_digest(
+    validation::check_digest(
         out,
         "coding_authorization.artifact_sha256",
         authorization.artifact_sha256,
     );
-    check_digest(
+    validation::check_digest(
         out,
         "coding_authorization.authorization_sha256",
         authorization.authorization_sha256,
     );
-    check_digest(
+    validation::check_digest(
         out,
         "coding_authorization.authorizer_key_sha256",
         authorization.authorizer_key_sha256,
     );
-    check_identity(
+    validation::check_identity(
         out,
         "coding_authorization.authorizer_identity",
         authorization.authorizer_identity,
@@ -822,18 +795,18 @@ fn validate_prerequisites(
         if !seen.insert(row.task) {
             out.duplicate_prerequisites.push(row.task.to_owned());
         }
-        check_freeze(
+        validation::check_freeze(
             out,
             &format!("prerequisites[{}].freeze", row.task),
             row.freeze,
             expected,
         );
-        check_digest(
+        validation::check_digest(
             out,
             &format!("prerequisites[{}].artifact_sha256", row.task),
             row.artifact_sha256,
         );
-        check_digest(
+        validation::check_digest(
             out,
             &format!("prerequisites[{}].report_sha256", row.task),
             row.report_sha256,
@@ -895,14 +868,14 @@ fn validate_coordinate(
 ) {
     match coordinate {
         EvidenceCoordinate::ImmutableObject { object_sha256 } => {
-            check_digest(out, &format!("{label}.object_sha256"), object_sha256);
+            validation::check_digest(out, &format!("{label}.object_sha256"), object_sha256);
         }
         EvidenceCoordinate::RepositoryCommitPath {
             commit,
             path,
             object_sha256,
         } => {
-            if !valid_object_id(commit) {
+            if !validation::valid_object_id(commit) {
                 out.coordinate_failures.push(format!(
                     "{label}.commit is not an exact lowercase object id"
                 ));
@@ -912,7 +885,7 @@ fn validate_coordinate(
                     "{label}.path is not a bounded immutable repository path"
                 ));
             }
-            check_digest(out, &format!("{label}.object_sha256"), object_sha256);
+            validation::check_digest(out, &format!("{label}.object_sha256"), object_sha256);
         }
         EvidenceCoordinate::GeneratedReplacement {
             replacement_text_sha256,
@@ -920,18 +893,18 @@ fn validate_coordinate(
             input_manifest_sha256,
             reproduction_evidence_sha256,
         } => {
-            check_digest(
+            validation::check_digest(
                 out,
                 &format!("{label}.replacement_text_sha256"),
                 replacement_text_sha256,
             );
-            check_digest(out, &format!("{label}.generator_sha256"), generator_sha256);
-            check_digest(
+            validation::check_digest(out, &format!("{label}.generator_sha256"), generator_sha256);
+            validation::check_digest(
                 out,
                 &format!("{label}.input_manifest_sha256"),
                 input_manifest_sha256,
             );
-            check_digest(
+            validation::check_digest(
                 out,
                 &format!("{label}.reproduction_evidence_sha256"),
                 reproduction_evidence_sha256,
@@ -943,12 +916,12 @@ fn validate_coordinate(
             end_line,
             extracted_text_sha256,
         } => {
-            check_digest(
+            validation::check_digest(
                 out,
                 &format!("{label}.source_object_sha256"),
                 source_object_sha256,
             );
-            check_digest(
+            validation::check_digest(
                 out,
                 &format!("{label}.extracted_text_sha256"),
                 extracted_text_sha256,
@@ -963,7 +936,7 @@ fn validate_coordinate(
             unavailability_declaration_sha256,
             replacement,
         } => {
-            check_digest(
+            validation::check_digest(
                 out,
                 &format!("{label}.unavailability_declaration_sha256"),
                 unavailability_declaration_sha256,
@@ -1001,7 +974,7 @@ fn validate_refusal(
         &format!("{label}.dependent_claim"),
         refusal.dependent_claim,
     );
-    check_digest(
+    validation::check_digest(
         out,
         &format!("{label}.artifact_sha256"),
         refusal.artifact_sha256,
@@ -1303,24 +1276,24 @@ fn validate_register(
     if register.schema_version != FINAL_UNRESOLVED_ITEMS_REGISTER_SCHEMA {
         out.wrong_schema_version = true;
     }
-    check_freeze(out, "register.freeze", register.freeze, expected);
-    check_digest(out, "register.register_sha256", register.register_sha256);
-    check_digest(
+    validation::check_freeze(out, "register.freeze", register.freeze, expected);
+    validation::check_digest(out, "register.register_sha256", register.register_sha256);
+    validation::check_digest(
         out,
         "register.review_artifact_sha256",
         register.review_artifact_sha256,
     );
-    check_digest(
+    validation::check_digest(
         out,
         "register.reviewer_key_sha256",
         register.reviewer_key_sha256,
     );
-    check_identity(
+    validation::check_identity(
         out,
         "register.reviewer_identity",
         register.reviewer_identity,
     );
-    if valid_sha256(register.register_sha256)
+    if validation::valid_sha256(register.register_sha256)
         && register.register_sha256 != canonical_final_unresolved_items_sha256(register.items)
     {
         out.register_failures
@@ -1363,7 +1336,7 @@ fn validate_register(
         check_text(out, &format!("{label}.id"), item.id);
         check_text(out, &format!("{label}.owner"), item.owner);
         check_text(out, &format!("{label}.gate"), item.gate);
-        check_digest(
+        validation::check_digest(
             out,
             &format!("{label}.evidence_sha256"),
             item.evidence_sha256,
@@ -1425,13 +1398,13 @@ pub fn evaluate_final_unresolved_register(
         wrong_schema_version: packet.schema_version != FINAL_UNRESOLVED_PACKET_SCHEMA,
         ..FinalUnresolvedIncomplete::default()
     };
-    check_freeze(
+    validation::check_freeze(
         &mut incomplete,
         "packet.freeze",
         packet.freeze,
         expected_freeze,
     );
-    check_digest(
+    validation::check_digest(
         &mut incomplete,
         "packet.evidence_manifest_sha256",
         packet.evidence_manifest_sha256,

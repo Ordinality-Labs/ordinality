@@ -14,6 +14,7 @@ use crate::conformance_index::{
 };
 use crate::decoder_corpus::m4_decoder_corpus;
 use crate::evidence_gate::{FreezeTree, HostPlatform};
+use crate::validation;
 
 /// Schema/version identifier for a complete checkpoint packet.
 pub const CHECKPOINT_SCHEMA_VERSION: &str = "m4-contract-vector-checkpoint/v1";
@@ -97,31 +98,6 @@ pub const REQUIRED_CRYPTO_PROVIDER_VERSION: &str = "1.19.0";
 pub const REQUIRED_CRYPTO_SYS: &str = "aws-lc-sys";
 /// Exact aws-lc-sys version pin.
 pub const REQUIRED_CRYPTO_SYS_VERSION: &str = "0.47.0";
-
-fn lowercase_hex(text: &str, len: usize) -> bool {
-    text.len() == len
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-fn valid_object_id(text: &str) -> bool {
-    lowercase_hex(text, 40)
-}
-fn valid_sha256(text: &str) -> bool {
-    lowercase_hex(text, 64)
-}
-fn valid_identity(text: &str) -> bool {
-    (1..=160).contains(&text.len())
-        && text.bytes().all(|b| {
-            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':' | b'@' | b'/')
-        })
-}
-fn freeze_ids_valid(freeze: FreezeTree<'_>) -> bool {
-    valid_object_id(freeze.commit) && valid_object_id(freeze.tree)
-}
-fn same_freeze(actual: FreezeTree<'_>, expected: FreezeTree<'_>) -> bool {
-    actual.commit == expected.commit && actual.tree == expected.tree
-}
 
 /// Identity and implementation pin of the independent corpus producer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -537,40 +513,34 @@ pub struct CheckpointVerification {
     pub error_rows: usize,
 }
 
-fn check_freeze(
-    out: &mut CheckpointIncomplete,
-    label: &str,
-    actual: FreezeTree<'_>,
-    expected: FreezeTree<'_>,
-) {
-    if !freeze_ids_valid(actual) {
-        out.invalid_freeze_ids.push(label.to_string());
-    }
-    if !same_freeze(actual, expected) {
-        out.wrong_freeze_bindings.push(label.to_string());
-    }
-}
+impl validation::IncompleteReport for CheckpointIncomplete {
+    const MAX_IDENTITY_LEN: usize = 160;
 
-fn check_digest(out: &mut CheckpointIncomplete, label: &str, value: &str) {
-    if !valid_sha256(value) {
-        out.invalid_digests.push(label.to_string());
+    fn invalid_freeze_ids(&mut self) -> &mut Vec<String> {
+        &mut self.invalid_freeze_ids
     }
-}
 
-fn check_identity(out: &mut CheckpointIncomplete, label: &str, value: &str) {
-    if !valid_identity(value) {
-        out.invalid_text_fields.push(label.to_string());
+    fn freeze_mismatches(&mut self) -> &mut Vec<String> {
+        &mut self.wrong_freeze_bindings
+    }
+
+    fn invalid_digests(&mut self) -> &mut Vec<String> {
+        &mut self.invalid_digests
+    }
+
+    fn invalid_identities(&mut self) -> &mut Vec<String> {
+        &mut self.invalid_text_fields
     }
 }
 
 fn check_producer(out: &mut CheckpointIncomplete, label: &str, producer: IndependentProducer<'_>) {
-    check_identity(out, &format!("{label}.identity"), producer.identity);
-    check_digest(
+    validation::check_identity(out, &format!("{label}.identity"), producer.identity);
+    validation::check_digest(
         out,
         &format!("{label}.implementation_sha256"),
         producer.implementation_sha256,
     );
-    check_digest(
+    validation::check_digest(
         out,
         &format!("{label}.input_manifest_sha256"),
         producer.input_manifest_sha256,
@@ -606,7 +576,7 @@ fn coverage_valid(
     truncation: usize,
     artifact: &str,
 ) {
-    check_digest(out, &format!("{label}.artifact_sha256"), artifact);
+    validation::check_digest(out, &format!("{label}.artifact_sha256"), artifact);
     if positive == 0 || negative == 0 {
         out.hollow_coverage.push(format!("{label}: zero cases"));
     }
@@ -634,13 +604,13 @@ pub fn evaluate_checkpoint(
 ) -> Result<CheckpointVerification, CheckpointError> {
     let mut out = CheckpointIncomplete::default();
 
-    if !freeze_ids_valid(freeze) {
+    if !validation::freeze_ids_valid(freeze) {
         out.invalid_freeze_ids.push("external_freeze".to_string());
     }
     if packet.schema_version != CHECKPOINT_SCHEMA_VERSION {
         out.wrong_schema_version = true;
     }
-    check_freeze(&mut out, "packet", packet.freeze, freeze);
+    validation::check_freeze(&mut out, "packet", packet.freeze, freeze);
 
     // Compile in-repo prerequisite registries. This catches accidental drift in
     // tasks 1.48/1.49 without trusting the packet's own claims.
@@ -668,8 +638,8 @@ pub fn evaluate_checkpoint(
     if c.schema_version != CONFORMANCE_EVIDENCE_SCHEMA_VERSION {
         out.wrong_schema_version = true;
     }
-    check_freeze(&mut out, "conformance", c.freeze, freeze);
-    check_digest(&mut out, "conformance.artifact_sha256", c.artifact_sha256);
+    validation::check_freeze(&mut out, "conformance", c.freeze, freeze);
+    validation::check_digest(&mut out, "conformance.artifact_sha256", c.artifact_sha256);
     check_producer(&mut out, "conformance.producer", c.producer);
     if c.registry_schema_version != REGISTRY_SCHEMA_VERSION {
         out.conformance_failures
@@ -696,7 +666,7 @@ pub fn evaluate_checkpoint(
     if v.schema_version != CORPUS_EVIDENCE_SCHEMA_VERSION {
         out.wrong_schema_version = true;
     }
-    check_freeze(&mut out, "corpus", v.freeze, freeze);
+    validation::check_freeze(&mut out, "corpus", v.freeze, freeze);
     for (label, value) in [
         ("corpus.artifact_sha256", v.artifact_sha256),
         ("corpus.output_sha256", v.output_sha256),
@@ -707,7 +677,7 @@ pub fn evaluate_checkpoint(
         ),
         ("corpus.polarity_check_sha256", v.polarity_check_sha256),
     ] {
-        check_digest(&mut out, label, value);
+        validation::check_digest(&mut out, label, value);
     }
     check_producer(&mut out, "corpus.generator", v.generator);
     if v.ballot != SELECTED_BALLOT
@@ -821,7 +791,7 @@ pub fn evaluate_checkpoint(
     if s.schema_version != SUPPLY_CHAIN_EVIDENCE_SCHEMA_VERSION {
         out.wrong_schema_version = true;
     }
-    check_freeze(&mut out, "supply_chain", s.freeze, freeze);
+    validation::check_freeze(&mut out, "supply_chain", s.freeze, freeze);
     for (label, value) in [
         (
             "supply_chain.build_firewall_report_sha256",
@@ -854,7 +824,7 @@ pub fn evaluate_checkpoint(
             s.approved_graph_sha256,
         ),
     ] {
-        check_digest(&mut out, label, value);
+        validation::check_digest(&mut out, label, value);
     }
     if s.registry_packages == 0 || s.workspace_packages == 0 {
         out.supply_chain_failures
@@ -886,32 +856,32 @@ pub fn evaluate_checkpoint(
     if r.schema_version != REPRO_EVIDENCE_SCHEMA_VERSION {
         out.wrong_schema_version = true;
     }
-    check_freeze(&mut out, "windows_repro", r.freeze, freeze);
+    validation::check_freeze(&mut out, "windows_repro", r.freeze, freeze);
     if r.platform != HostPlatform::Windows {
         out.repro_failures
             .push("not a Windows comparison".to_string());
     }
-    check_identity(
+    validation::check_identity(
         &mut out,
         "windows_repro.left_environment",
         r.left_environment,
     );
-    check_identity(
+    validation::check_identity(
         &mut out,
         "windows_repro.right_environment",
         r.right_environment,
     );
-    check_digest(
+    validation::check_digest(
         &mut out,
         "windows_repro.left_record_sha256",
         r.left_record_sha256,
     );
-    check_digest(
+    validation::check_digest(
         &mut out,
         "windows_repro.right_record_sha256",
         r.right_record_sha256,
     );
-    check_digest(&mut out, "windows_repro.report_sha256", r.report_sha256);
+    validation::check_digest(&mut out, "windows_repro.report_sha256", r.report_sha256);
     if r.left_environment == r.right_environment {
         out.repro_failures
             .push("comparison environments are not independent".to_string());
@@ -938,8 +908,8 @@ pub fn evaluate_checkpoint(
     if m.schema_version != ERROR_MATRIX_SCHEMA_VERSION {
         out.wrong_schema_version = true;
     }
-    check_freeze(&mut out, "error_matrix", m.freeze, freeze);
-    check_digest(&mut out, "error_matrix.artifact_sha256", m.artifact_sha256);
+    validation::check_freeze(&mut out, "error_matrix", m.freeze, freeze);
+    validation::check_digest(&mut out, "error_matrix.artifact_sha256", m.artifact_sha256);
     if m.position_rule != POSITION_RULE_ID {
         out.error_matrix_failures
             .push("position rule mismatch".to_string());
@@ -950,7 +920,10 @@ pub fn evaluate_checkpoint(
     }
     let mut case_ids = BTreeSet::new();
     for row in m.rows {
-        if !valid_identity(row.case_id) || row.field.is_empty() || row.field.len() > 160 {
+        if !validation::valid_identity(row.case_id, 160)
+            || row.field.is_empty()
+            || row.field.len() > 160
+        {
             out.error_matrix_failures
                 .push(format!("{}: malformed case or field", row.case_id));
         }
@@ -975,7 +948,7 @@ pub fn evaluate_checkpoint(
             out.error_matrix_failures
                 .push(format!("{}: duplicate matrix row", row.case_id));
         }
-        check_digest(
+        validation::check_digest(
             &mut out,
             &format!("error_matrix.{}.artifact_sha256", row.case_id),
             row.artifact_sha256,
@@ -986,24 +959,24 @@ pub fn evaluate_checkpoint(
     if p.schema_version != SPLIT_REVIEW_SCHEMA_VERSION {
         out.wrong_schema_version = true;
     }
-    check_freeze(&mut out, "split_review", p.freeze, freeze);
-    check_identity(
+    validation::check_freeze(&mut out, "split_review", p.freeze, freeze);
+    validation::check_identity(
         &mut out,
         "split_review.reviewer_identity",
         p.reviewer_identity,
     );
-    check_identity(
+    validation::check_identity(
         &mut out,
         "split_review.producer_identity",
         p.producer_identity,
     );
-    check_identity(
+    validation::check_identity(
         &mut out,
         "split_review.consumer_identity",
         p.consumer_identity,
     );
-    check_digest(&mut out, "split_review.reviewer_key_id", p.reviewer_key_id);
-    check_digest(&mut out, "split_review.artifact_sha256", p.artifact_sha256);
+    validation::check_digest(&mut out, "split_review.reviewer_key_id", p.reviewer_key_id);
+    validation::check_digest(&mut out, "split_review.artifact_sha256", p.artifact_sha256);
     if p.producer_identity != v.generator.identity {
         out.split_review_failures
             .push("review does not cover corpus producer".to_string());
