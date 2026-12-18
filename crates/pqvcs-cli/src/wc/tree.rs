@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -29,23 +29,205 @@ impl Default for TreeBudget {
 }
 
 impl TreeBudget {
-    pub(crate) fn enter(&mut self, tree: &Tree, prefix: &[u8]) -> Result<(), CliError> {
-        let exceeded = |field| KernelError::from(DecodeError::InvalidValue { field });
-        if !prefix.is_empty() && prefix.split(|&b| b == b'/').count() >= MAX_DEPTH {
-            return Err(exceeded("working-copy tree depth limit").into());
+    pub(crate) fn check_depth(&self, depth: usize) -> Result<(), CliError> {
+        if depth >= MAX_DEPTH {
+            return Err(KernelError::from(DecodeError::InvalidValue {
+                field: "working-copy tree depth limit",
+            })
+            .into());
         }
-        self.entries = self
-            .entries
-            .checked_sub(tree.entries().len())
-            .ok_or_else(|| exceeded("working-copy tree entry limit"))?;
-        let prefix_len = prefix.len().saturating_add(usize::from(!prefix.is_empty()));
-        for entry in tree.entries() {
+        Ok(())
+    }
+
+    pub(crate) fn enter(&mut self, tree: &Tree, prefix: &[u8]) -> Result<(), CliError> {
+        let depth = if prefix.is_empty() {
+            0
+        } else {
+            prefix.split(|&b| b == b'/').count()
+        };
+        self.enter_raw(
+            depth,
+            prefix.len(),
+            tree.entries().iter().map(|entry| entry.name.len()),
+        )
+    }
+
+    pub(crate) fn enter_raw<I>(
+        &mut self,
+        depth: usize,
+        prefix_len: usize,
+        name_lens: I,
+    ) -> Result<(), CliError>
+    where
+        I: IntoIterator<Item = usize>,
+    {
+        self.check_depth(depth)?;
+        let exceeded = |field| KernelError::from(DecodeError::InvalidValue { field });
+        let sep_prefix_len = prefix_len.saturating_add(usize::from(prefix_len > 0));
+        for name_len in name_lens {
+            self.entries = self
+                .entries
+                .checked_sub(1)
+                .ok_or_else(|| exceeded("working-copy tree entry limit"))?;
             self.path_bytes = self
                 .path_bytes
-                .checked_sub(prefix_len.saturating_add(entry.name.len()))
+                .checked_sub(sep_prefix_len.saturating_add(name_len))
                 .ok_or_else(|| exceeded("working-copy tree path byte limit"))?;
         }
         Ok(())
+    }
+}
+
+/// Aggregated expanded-tree counts for one tree node, used for O(unique nodes)
+/// DAG budget validation before performing per-path I/O.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct TreeStats {
+    entries: usize,
+    path_bytes: usize,
+    max_depth: usize,
+}
+
+impl TreeStats {
+    pub(crate) fn add_entry(
+        &mut self,
+        name_len: usize,
+        child: Option<Self>,
+    ) -> Result<(), CliError> {
+        let exceeded = |field| KernelError::from(DecodeError::InvalidValue { field });
+        if let Some(child) = child {
+            let child_depth = child
+                .max_depth
+                .checked_add(1)
+                .filter(|&d| d < MAX_DEPTH)
+                .ok_or_else(|| exceeded("working-copy tree depth limit"))?;
+            if child_depth > self.max_depth {
+                self.max_depth = child_depth;
+            }
+        }
+        self.entries = self
+            .entries
+            .checked_add(1)
+            .filter(|&n| n <= MAX_ENTRIES)
+            .ok_or_else(|| exceeded("working-copy tree entry limit"))?;
+        self.path_bytes = self
+            .path_bytes
+            .checked_add(name_len)
+            .filter(|&n| n <= MAX_PATH_BYTES)
+            .ok_or_else(|| exceeded("working-copy tree path byte limit"))?;
+        if let Some(child) = child {
+            self.entries = self
+                .entries
+                .checked_add(child.entries)
+                .filter(|&n| n <= MAX_ENTRIES)
+                .ok_or_else(|| exceeded("working-copy tree entry limit"))?;
+            self.path_bytes = child
+                .entries
+                .checked_mul(name_len.saturating_add(1))
+                .and_then(|extra| extra.checked_add(child.path_bytes))
+                .and_then(|total| self.path_bytes.checked_add(total))
+                .filter(|&n| n <= MAX_PATH_BYTES)
+                .ok_or_else(|| exceeded("working-copy tree path byte limit"))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_at(self, depth: usize, prefix_len: usize) -> Result<(), CliError> {
+        let exceeded = |field| KernelError::from(DecodeError::InvalidValue { field });
+        if depth.saturating_add(self.max_depth) >= MAX_DEPTH {
+            return Err(exceeded("working-copy tree depth limit").into());
+        }
+        if self.entries > MAX_ENTRIES {
+            return Err(exceeded("working-copy tree entry limit").into());
+        }
+        let sep_prefix_len = prefix_len.saturating_add(usize::from(prefix_len > 0));
+        self.entries
+            .checked_mul(sep_prefix_len)
+            .and_then(|extra| extra.checked_add(self.path_bytes))
+            .filter(|&n| n <= MAX_PATH_BYTES)
+            .ok_or_else(|| exceeded("working-copy tree path byte limit"))?;
+        Ok(())
+    }
+}
+
+/// Validates that the expanded Ordinality tree rooted at `root_id` fits within
+/// [`TreeBudget`] in O(unique trees) using post-order DAG memoization.
+pub(crate) fn validate_ord_tree_budget(
+    store: &dyn ObjectStore,
+    root_id: &ObjectId,
+    prefix: &[u8],
+) -> Result<(), CliError> {
+    struct Frame {
+        id: ObjectId,
+        parent_name_len: Option<usize>,
+        depth: usize,
+        stats: TreeStats,
+        pending_dirs: Vec<(usize, ObjectId)>,
+    }
+
+    let initial_depth = if prefix.is_empty() {
+        0
+    } else {
+        prefix.split(|&b| b == b'/').count()
+    };
+    let budget = TreeBudget::default();
+    let enter =
+        |id: ObjectId, parent_name_len: Option<usize>, depth: usize| -> Result<Frame, CliError> {
+            budget.check_depth(depth)?;
+            let tree = Tree::decode(&store.get(&id)?).map_err(KernelError::from)?;
+            let mut stats = TreeStats::default();
+            let mut pending_dirs = Vec::new();
+            for entry in tree.entries() {
+                if entry.kind == EntryKind::Directory {
+                    pending_dirs.push((entry.name.len(), entry.target.clone()));
+                } else {
+                    stats.add_entry(entry.name.len(), None)?;
+                }
+            }
+            pending_dirs.reverse();
+            Ok(Frame {
+                id,
+                parent_name_len,
+                depth,
+                stats,
+                pending_dirs,
+            })
+        };
+
+    let mut memo: HashMap<ObjectId, TreeStats> = HashMap::new();
+    let mut stack = vec![enter(root_id.clone(), None, initial_depth)?];
+    loop {
+        let mut next_child = None;
+        {
+            let Some(frame) = stack.last_mut() else {
+                return Ok(());
+            };
+            while let Some((name_len, child_id)) = frame.pending_dirs.pop() {
+                let child_depth = frame.depth.saturating_add(1);
+                budget.check_depth(child_depth)?;
+                if let Some(&child_stats) = memo.get(&child_id) {
+                    frame.stats.add_entry(name_len, Some(child_stats))?;
+                    continue;
+                }
+                next_child = Some((name_len, child_id, child_depth));
+                break;
+            }
+        }
+        if let Some((name_len, child_id, child_depth)) = next_child {
+            stack.push(enter(child_id, Some(name_len), child_depth)?);
+            continue;
+        }
+        let Some(frame) = stack.pop() else {
+            return Ok(());
+        };
+        memo.insert(frame.id, frame.stats);
+        if let Some(parent) = stack.last_mut() {
+            if let Some(name_len) = frame.parent_name_len {
+                parent.stats.add_entry(name_len, Some(frame.stats))?;
+            }
+        } else {
+            frame.stats.check_at(initial_depth, prefix.len())?;
+            return Ok(());
+        }
     }
 }
 
@@ -255,6 +437,46 @@ mod tests {
         .unwrap();
         budget.path_bytes = 5;
         assert!(budget.enter(&tree, b"ab").is_err());
+    }
+
+    #[test]
+    fn tree_budget_enter_raw_enforces_depth_entries_and_path_bytes() {
+        let mut budget = TreeBudget::default();
+        assert!(matches!(
+            budget.enter_raw(MAX_DEPTH, 0, []),
+            Err(CliError::Kernel(KernelError::Decode(
+                DecodeError::InvalidValue {
+                    field: "working-copy tree depth limit",
+                }
+            )))
+        ));
+
+        let mut budget = TreeBudget {
+            entries: 2,
+            ..TreeBudget::default()
+        };
+        assert!(matches!(
+            budget.enter_raw(0, 0, [1, 1, 1]),
+            Err(CliError::Kernel(KernelError::Decode(
+                DecodeError::InvalidValue {
+                    field: "working-copy tree entry limit",
+                }
+            )))
+        ));
+
+        let mut budget = TreeBudget {
+            path_bytes: 5,
+            ..TreeBudget::default()
+        };
+        // prefix_len=2 ("ab") -> sep_prefix_len=3 ("ab/") + name_len=3 = 6 > 5
+        assert!(matches!(
+            budget.enter_raw(1, 2, [3]),
+            Err(CliError::Kernel(KernelError::Decode(
+                DecodeError::InvalidValue {
+                    field: "working-copy tree path byte limit",
+                }
+            )))
+        ));
     }
 
     #[test]

@@ -39,7 +39,6 @@
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use aws_lc_rs::rand::SystemRandom;
@@ -54,7 +53,8 @@ use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::identity::{KeyStateModel, RecoveryPolicy};
 use pqvcs_kernel::log::{
-    ActionLog, FileLogStorage, LogConfig, LogKind, LogStorage, MemoryLogStorage, StoredEntry,
+    ActionLog, ConcurrentActionLog, FileLogStorage, LogConfig, LogKind, LogStorage,
+    MemoryLogStorage, StoredEntry,
 };
 use pqvcs_kernel::record::{
     verify_payload, IdentityChange, IdentityRecord, Payload, SignedHeader, SignedRecord,
@@ -286,7 +286,7 @@ struct Shared<'a> {
     keys: &'a [KeyPair],
     resolver: &'a KeyStateModel,
     identity_position: u64,
-    log: &'a Mutex<ActionLog<FileLogStorage>>,
+    log: &'a ConcurrentActionLog<FileLogStorage>,
     log_key: &'a KeyPair,
     batch_size: u64,
 }
@@ -300,6 +300,18 @@ fn timed_close<S: LogStorage>(
     let checkpoint = log.close_batch(log_key)?;
     let ns = nanos(start);
     // The checkpoint is only timed, not kept.
+    drop(checkpoint);
+    Ok(ns)
+}
+
+/// Closes a batch on a concurrent log and returns how long `close_batch` took, in nanoseconds.
+fn timed_close_concurrent<S: LogStorage>(
+    log: &ConcurrentActionLog<S>,
+    log_key: &KeyPair,
+) -> Result<u64, BenchError> {
+    let start = Instant::now();
+    let checkpoint = log.close_batch(log_key)?;
+    let ns = nanos(start);
     drop(checkpoint);
     Ok(ns)
 }
@@ -413,25 +425,23 @@ fn run_writer(shared: &Shared<'_>, writer: usize, count: usize) -> Result<Sample
         )?;
         out.verify_ns.push(nanos(start));
 
-        let envelope = {
-            let mut log = shared
-                .log
-                .lock()
-                .map_err(|_| BenchError::Thread("log mutex poisoned"))?;
-            let start = Instant::now();
-            let envelope = log.append(
-                &payload,
-                &signature,
-                shared.resolver,
-                shared.identity_position,
-            )?;
-            out.append_ns.push(nanos(start));
-            if log.len().checked_rem(shared.batch_size) == Some(0) {
-                out.checkpoint_ns
-                    .push(timed_close(&mut log, shared.log_key)?);
-            }
-            envelope
-        };
+        let start = Instant::now();
+        let envelope = shared.log.append(
+            &payload,
+            &signature,
+            shared.resolver,
+            shared.identity_position,
+        )?;
+        out.append_ns.push(nanos(start));
+        if envelope
+            .index
+            .checked_add(1)
+            .and_then(|n| n.checked_rem(shared.batch_size))
+            == Some(0)
+        {
+            out.checkpoint_ns
+                .push(timed_close_concurrent(shared.log, shared.log_key)?);
+        }
         out.last_end = Some(Instant::now());
 
         let sig_len = len64(signature.bytes().len());
@@ -479,7 +489,7 @@ pub fn run_log_config(
         .ok_or(BenchError::Config("batch size must be at least 1"))?;
     let enrolled = enroll(profile, keys)?;
     let (storage, _) = FileLogStorage::open(log_path)?;
-    let log = Mutex::new(ActionLog::open(
+    let log = ConcurrentActionLog::new(ActionLog::open(
         storage,
         LogConfig {
             log_id: b"bench/repo".to_vec(),
@@ -501,9 +511,7 @@ pub fn run_log_config(
         batch_size,
     };
     let mut samples = run_writers(config, |writer, count| run_writer(&shared, writer, count))?;
-    let mut log = log
-        .into_inner()
-        .map_err(|_| BenchError::Thread("log mutex poisoned"))?;
+    let mut log = log.into_inner()?;
     // Close the final partial batch, so every entry is under a checkpoint.
     if log.len().checked_rem(batch_size) != Some(0) {
         samples.checkpoint_ns.push(timed_close(&mut log, log_key)?);

@@ -441,7 +441,12 @@ fn receipt_floor_observation() -> PersistenceObservation {
         && fs
             .volatile_bytes(sealed::paths().journal())
             .map(|bytes| bytes.len() as u64)
-            == Some(candidate.descriptor().new.end);
+            == Some(16)
+        && fs.volatile_bytes(
+            &sealed::paths()
+                .segment_path(candidate.descriptor())
+                .expect("segment"),
+        ) == Some(candidate.frame_bytes());
 
     let (installer, first) = sealed::install_first(sealed::bootstrap_fs());
     let fs = installer.into_storage();
@@ -538,7 +543,12 @@ fn crash_matrix_observation() -> PersistenceObservation {
                 if fs
                     .volatile_bytes(sealed::paths().journal())
                     .map(|bytes| bytes.len() as u64)
-                    != Some(first.descriptor().new.end)
+                    != Some(16)
+                    || fs.volatile_bytes(
+                        &sealed::paths()
+                            .segment_path(first.descriptor())
+                            .expect("segment"),
+                    ) != Some(first.frame_bytes())
                 {
                     partial_frame_promotions = partial_frame_promotions.saturating_add(1);
                 }
@@ -552,7 +562,12 @@ fn crash_matrix_observation() -> PersistenceObservation {
                 if fs
                     .volatile_bytes(sealed::paths().journal())
                     .map(|bytes| bytes.len() as u64)
-                    != Some(candidate.descriptor().new.end)
+                    != Some(16)
+                    || fs.volatile_bytes(
+                        &sealed::paths()
+                            .segment_path(candidate.descriptor())
+                            .expect("segment"),
+                    ) != Some(candidate.frame_bytes())
                 {
                     partial_frame_promotions = partial_frame_promotions.saturating_add(1);
                 }

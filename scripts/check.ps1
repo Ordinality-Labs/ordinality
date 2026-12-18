@@ -353,42 +353,31 @@ try {
     if ($Features -ne "") { $featureArgs = @("--features", "pqvcs-kernel/$Features") }
     $nextestProfileArgs = @()
     if ($env:CI) { $nextestProfileArgs = @("--profile", "ci") }
-    $nextestHeavyPropertyFilter = 'package(=pqvcs-cli) & test(/^(backend_)?prop_.*::/)'
     $nextestShardedPropertyFilter = 'package(=pqvcs-cli) & test(/^(backend_)?prop_.*::/) & test(/^(backend_)?prop_.*_shard_[0-7]$/)'
-    $nextestNonShardedPropertyFilter = "($nextestHeavyPropertyFilter) & not ($nextestShardedPropertyFilter)"
     $nextestAtC20Filter = 'package(=pqvcs-build-firewall) & test(=at_c20_real_workspace_passes_every_firewall_rule_offline)'
     $pinAtC20ToShard1 = ($CiShard -ne 0 -and $CiLane -eq "" -and $CiShardCount -eq 8)
-    $nextestRemainingFilter = if ($pinAtC20ToShard1) {
-        "not ($nextestHeavyPropertyFilter) & not ($nextestAtC20Filter)"
-    } else {
-        "not ($nextestHeavyPropertyFilter)"
-    }
     $nextestShardedPropertyRunFilter = $nextestShardedPropertyFilter
-    $nextestShardedPartitionArgs = @()
-    $nextestNonShardedPartitionArgs = @()
-    $nextestRemainingPartitionArgs = @()
+    $nextestShardPartitionArgs = @()
     $nextestShardSuffix = ""
     if ($CiShard -ne 0) {
-        # Split heavy pqvcs-cli property tests into two disjoint sets:
-        # 1. 8-way sharded tests (_shard_0.._shard_7): assign deterministically
-        #    by suffix (_shard_<k-1> for runner k) when CiShardCount is 8 so
-        #    each runner gets exactly one shard per module without collisions;
-        #    fall back to hash partitioning when CiShardCount is not 8.
-        # 2. Non-sharded property tests: hash-partition independently so adding
-        #    helper tests inside prop_* modules never shifts shard assignments.
-        # 3. Offline build-firewall test (AT-C20): pinned to shard 1 when
-        #    CiShardCount is 8 so only shard 1 needs the Cargo registry cache
-        #    and offline metadata probe.
-        # 4. Remaining workspace tests: hash-partition independently so the
-        #    union covers 100% of workspace tests with zero overlap or omissions.
+        # Combine all tests for this shard into a single cargo nextest run so
+        # fast workspace tests can backfill idle cores during long property
+        # tails. When CiShardCount is 8:
+        # 1. 8-way sharded property tests (_shard_0.._shard_7) are assigned
+        #    deterministically by suffix (_shard_<k-1> for runner k).
+        # 2. Offline build-firewall test (AT-C20) is pinned to shard 1 so only
+        #    shard 1 needs the Cargo registry cache and offline metadata probe.
+        # 3. All other workspace tests are hash-partitioned via `cargo nextest
+        #    list --partition hash:k/8` and unioned into a temporary config's
+        #    `default-filter` so the union across all 8 shards covers 100% of
+        #    workspace tests with zero overlap or omissions.
+        # When CiShardCount is not 8, run a single hash-partitioned pass.
         if ($CiShardCount -eq 8) {
             $shardIndex = $CiShard - 1
             $nextestShardedPropertyRunFilter = "($nextestShardedPropertyFilter) & test(/_shard_${shardIndex}`$/)"
         } else {
-            $nextestShardedPartitionArgs = @("--partition", "hash:${CiShard}/${CiShardCount}")
+            $nextestShardPartitionArgs = @("--partition", "hash:${CiShard}/${CiShardCount}")
         }
-        $nextestNonShardedPartitionArgs = @("--partition", "hash:${CiShard}/${CiShardCount}")
-        $nextestRemainingPartitionArgs = @("--partition", "hash:${CiShard}/${CiShardCount}")
         $nextestShardSuffix = " (shard $CiShard/$CiShardCount)"
     }
 
@@ -510,6 +499,46 @@ try {
             Write-Host "FAILED: $name (no tests passed; empty filter or skipped run)" -ForegroundColor Red
             exit 1
         }
+    }
+
+    function Format-NextestExactMatcher([string]$value) {
+        return $value.Replace('\', '\\').Replace(')', '\)')
+    }
+
+    function New-CombinedShardNextestConfig([string]$listJson, [string]$shardedPropertyFilter, [string]$workspaceRoot, [string]$outputPath, [string]$extraFilter = "") {
+        $listed = $listJson | ConvertFrom-Json
+        $clauses = [System.Collections.Generic.List[string]]::new()
+        $clauses.Add("($shardedPropertyFilter)")
+        if ($extraFilter -ne "") {
+            $clauses.Add("($extraFilter)")
+        }
+        if ($null -ne $listed.'rust-suites') {
+            foreach ($suiteProp in $listed.'rust-suites'.PSObject.Properties) {
+                $suite = $suiteProp.Value
+                if ($suite.status -ne "listed" -or $null -eq $suite.testcases) {
+                    continue
+                }
+                $binaryId = if ($suite.'binary-id') { [string]$suite.'binary-id' } else { [string]$suiteProp.Name }
+                $matchedTests = [System.Collections.Generic.List[string]]::new()
+                foreach ($tcProp in $suite.testcases.PSObject.Properties) {
+                    $tc = $tcProp.Value
+                    if ($null -ne $tc.'filter-match' -and $tc.'filter-match'.status -eq "matches") {
+                        $matchedTests.Add("test(=" + (Format-NextestExactMatcher ([string]$tcProp.Name)) + ")")
+                    }
+                }
+                if ($matchedTests.Count -gt 0) {
+                    $escapedBinaryId = Format-NextestExactMatcher $binaryId
+                    $testsExpr = [string]::Join(" | ", $matchedTests)
+                    $clauses.Add("(binary_id(=$escapedBinaryId) & ($testsExpr))")
+                }
+            }
+        }
+        $combinedFilter = [string]::Join(" | ", $clauses)
+        $escapedTomlFilter = $combinedFilter.Replace('\', '\\').Replace('"', '\"')
+        $baseConfigPath = Join-Path (Join-Path $workspaceRoot ".config") "nextest.toml"
+        $baseConfig = [IO.File]::ReadAllText($baseConfigPath)
+        $profileBlock = "`n[profile.ci-windows-shard-combined]`ninherits = `"ci-windows-shard`"`ndefault-filter = `"$escapedTomlFilter`"`n"
+        [IO.File]::WriteAllText($outputPath, $baseConfig + $profileBlock, [Text.UTF8Encoding]::new($false))
     }
 
     if (Test-StepEnabled "Format") {
@@ -657,12 +686,12 @@ try {
     } elseif ($CiShard -ne 0) {
         $hadOrdTestWorkers = Test-Path Env:ORD_TEST_WORKERS
         $originalOrdTestWorkers = $env:ORD_TEST_WORKERS
+        $workspaceRoot = (Get-Location).Path
+        $extractBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
         if ($ArchiveFile -ne "") {
             if (-not (Test-Path -LiteralPath $ArchiveFile -PathType Leaf)) {
                 throw "Nextest archive not found: $ArchiveFile"
             }
-            $workspaceRoot = (Get-Location).Path
-            $extractBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
             $extractDir = Join-Path $extractBase ("nextest-extract-" + [Guid]::NewGuid().ToString("N"))
             New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
             try {
@@ -670,39 +699,71 @@ try {
                 $extractedNextestDir = Join-Path $extractedTargetDir "nextest"
                 $cargoMetadataPath = Join-Path $extractedNextestDir "cargo-metadata.json"
                 $binariesMetadataPath = Join-Path $extractedNextestDir "binaries-metadata.json"
-                try {
-                    $env:ORD_TEST_WORKERS = "2"
-                    Step-TestRun "cargo nextest run (archive, sharded properties)$nextestShardSuffix" { & $nextestExe nextest run --archive-file $ArchiveFile --extract-to $extractDir --workspace-remap $workspaceRoot --profile ci-windows-shard @nextestShardedPartitionArgs -E $nextestShardedPropertyRunFilter }
-                    Step-TestRun "cargo nextest run (archive, non-sharded properties)$nextestShardSuffix" { & $nextestExe nextest run --cargo-metadata $cargoMetadataPath --binaries-metadata $binariesMetadataPath --target-dir-remap $extractedTargetDir --workspace-remap $workspaceRoot --profile ci-windows-shard @nextestNonShardedPartitionArgs -E $nextestNonShardedPropertyFilter }
-                } finally {
-                    if ($hadOrdTestWorkers) {
-                        $env:ORD_TEST_WORKERS = $originalOrdTestWorkers
-                    } else {
-                        Remove-Item Env:ORD_TEST_WORKERS -ErrorAction SilentlyContinue
+                if ($CiShardCount -eq 8) {
+                    $nonShardedFilter = "not ($nextestShardedPropertyFilter) & not ($nextestAtC20Filter)"
+                    $listJson = (& $nextestExe nextest list --archive-file $ArchiveFile --extract-to $extractDir --workspace-remap $workspaceRoot --profile ci-windows-shard --message-format json --partition "hash:${CiShard}/${CiShardCount}" -E $nonShardedFilter | Out-String)
+                    if ($LASTEXITCODE -ne 0) {
+                        Write-Host "FAILED: cargo nextest list (archive)$nextestShardSuffix" -ForegroundColor Red
+                        exit $LASTEXITCODE
                     }
-                }
-                Step-TestRun "cargo nextest run (archive, remaining workspace)$nextestShardSuffix" { & $nextestExe nextest run --cargo-metadata $cargoMetadataPath --binaries-metadata $binariesMetadataPath --target-dir-remap $extractedTargetDir --workspace-remap $workspaceRoot @nextestProfileArgs @nextestRemainingPartitionArgs -E $nextestRemainingFilter }
-                if ($pinAtC20ToShard1 -and $CiShard -eq 1) {
-                    Step-TestRun "cargo nextest run (archive, offline build firewall)$nextestShardSuffix" { & $nextestExe nextest run --cargo-metadata $cargoMetadataPath --binaries-metadata $binariesMetadataPath --target-dir-remap $extractedTargetDir --workspace-remap $workspaceRoot @nextestProfileArgs -E $nextestAtC20Filter }
+                    $shardConfigPath = Join-Path $extractDir "nextest-shard.toml"
+                    $extraPinnedFilter = if ($pinAtC20ToShard1 -and $CiShard -eq 1) { $nextestAtC20Filter } else { "" }
+                    New-CombinedShardNextestConfig -listJson $listJson -shardedPropertyFilter $nextestShardedPropertyRunFilter -workspaceRoot $workspaceRoot -outputPath $shardConfigPath -extraFilter $extraPinnedFilter
+                    try {
+                        $env:ORD_TEST_WORKERS = "2"
+                        Step-TestRun "cargo nextest run (archive)$nextestShardSuffix" { & $nextestExe nextest run --cargo-metadata $cargoMetadataPath --binaries-metadata $binariesMetadataPath --target-dir-remap $extractedTargetDir --workspace-remap $workspaceRoot --config-file $shardConfigPath --profile ci-windows-shard-combined }
+                    } finally {
+                        if ($hadOrdTestWorkers) {
+                            $env:ORD_TEST_WORKERS = $originalOrdTestWorkers
+                        } else {
+                            Remove-Item Env:ORD_TEST_WORKERS -ErrorAction SilentlyContinue
+                        }
+                    }
+                } else {
+                    try {
+                        $env:ORD_TEST_WORKERS = "2"
+                        Step-TestRun "cargo nextest run (archive)$nextestShardSuffix" { & $nextestExe nextest run --archive-file $ArchiveFile --extract-to $extractDir --workspace-remap $workspaceRoot --profile ci-windows-shard @nextestShardPartitionArgs }
+                    } finally {
+                        if ($hadOrdTestWorkers) {
+                            $env:ORD_TEST_WORKERS = $originalOrdTestWorkers
+                        } else {
+                            Remove-Item Env:ORD_TEST_WORKERS -ErrorAction SilentlyContinue
+                        }
+                    }
                 }
             } finally {
                 Remove-Item -LiteralPath $extractDir -Recurse -Force -ErrorAction SilentlyContinue
             }
         } else {
+            $shardConfigDir = $null
             try {
-                $env:ORD_TEST_WORKERS = "2"
-                Step-TestRun "cargo nextest run (sharded properties)$nextestShardSuffix" { cargo nextest run --locked --profile ci-windows-shard @cargoWrapperArgs @nextestShardedPartitionArgs --workspace --exclude pqvcs-server-core @featureArgs -E $nextestShardedPropertyRunFilter }
-                Step-TestRun "cargo nextest run (non-sharded properties)$nextestShardSuffix" { cargo nextest run --locked --profile ci-windows-shard @cargoWrapperArgs @nextestNonShardedPartitionArgs --workspace --exclude pqvcs-server-core @featureArgs -E $nextestNonShardedPropertyFilter }
+                if ($CiShardCount -eq 8) {
+                    $shardConfigDir = Join-Path $extractBase ("nextest-shard-config-" + [Guid]::NewGuid().ToString("N"))
+                    New-Item -ItemType Directory -Force -Path $shardConfigDir | Out-Null
+                    $nonShardedFilter = "not ($nextestShardedPropertyFilter) & not ($nextestAtC20Filter)"
+                    $listJson = (cargo nextest list --locked --profile ci-windows-shard @cargoWrapperArgs --workspace --exclude pqvcs-server-core @featureArgs --message-format json --partition "hash:${CiShard}/${CiShardCount}" -E $nonShardedFilter | Out-String)
+                    if ($LASTEXITCODE -ne 0) {
+                        Write-Host "FAILED: cargo nextest list$nextestShardSuffix" -ForegroundColor Red
+                        exit $LASTEXITCODE
+                    }
+                    $shardConfigPath = Join-Path $shardConfigDir "nextest-shard.toml"
+                    $extraPinnedFilter = if ($pinAtC20ToShard1 -and $CiShard -eq 1) { $nextestAtC20Filter } else { "" }
+                    New-CombinedShardNextestConfig -listJson $listJson -shardedPropertyFilter $nextestShardedPropertyRunFilter -workspaceRoot $workspaceRoot -outputPath $shardConfigPath -extraFilter $extraPinnedFilter
+                    $env:ORD_TEST_WORKERS = "2"
+                    Step-TestRun "cargo nextest run$nextestShardSuffix" { cargo nextest run --locked --config-file $shardConfigPath --profile ci-windows-shard-combined @cargoWrapperArgs --workspace --exclude pqvcs-server-core @featureArgs }
+                } else {
+                    $env:ORD_TEST_WORKERS = "2"
+                    Step-TestRun "cargo nextest run$nextestShardSuffix" { cargo nextest run --locked --profile ci-windows-shard @cargoWrapperArgs @nextestShardPartitionArgs --workspace --exclude pqvcs-server-core @featureArgs }
+                }
             } finally {
                 if ($hadOrdTestWorkers) {
                     $env:ORD_TEST_WORKERS = $originalOrdTestWorkers
                 } else {
                     Remove-Item Env:ORD_TEST_WORKERS -ErrorAction SilentlyContinue
                 }
-            }
-            Step-TestRun "cargo nextest run (remaining workspace)$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @nextestRemainingPartitionArgs --workspace --exclude pqvcs-server-core @featureArgs -E $nextestRemainingFilter }
-            if ($pinAtC20ToShard1 -and $CiShard -eq 1) {
-                Step-TestRun "cargo nextest run (offline build firewall)$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs --workspace --exclude pqvcs-server-core @featureArgs -E $nextestAtC20Filter }
+                if ($shardConfigDir) {
+                    Remove-Item -LiteralPath $shardConfigDir -Recurse -Force -ErrorAction SilentlyContinue
+                }
             }
         }
         if ($env:EVIDENCE_GATE_ARTIFACTS -and (Test-StepEnabled "EvidenceGate")) {
