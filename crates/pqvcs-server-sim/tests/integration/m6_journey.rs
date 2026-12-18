@@ -37,8 +37,8 @@ use pqvcs_server_sim::SimArchiveStore;
 use serde_json::{json, Map, Value};
 
 use super::m6_export::{
-    inventory_mismatches, make_read_only, materialize_export, ord_binary, produce_real_proof,
-    snapshot, verify_in, ProducedProof, TestDir,
+    inventory_mismatches, make_read_only, materialize_export, offline_runner_setting, ord_binary,
+    produce_real_proof, snapshot, verify_in, ProducedProof, TestDir,
 };
 use super::m6_witness::positive_receipt_for_journey;
 
@@ -68,6 +68,9 @@ pub(crate) fn scope_from_proof(proof_bytes: &[u8], team: u8) -> HostedScope {
     let envelope = envelope(proof_bytes);
     let header = envelope.record(RecordKind::Header).expect("header");
     let repository = envelope.record(RecordKind::Repository).expect("repository");
+    let publication = envelope
+        .record(RecordKind::Publication)
+        .expect("publication");
     let identity = HostedRepositoryIdentity::new(
         arr16(repository.bytes(2).expect("repository id")),
         header.uint(4).expect("format"),
@@ -80,7 +83,7 @@ pub(crate) fn scope_from_proof(proof_bytes: &[u8], team: u8) -> HostedScope {
         identity,
         arr16(repository.bytes(3).expect("authority journal")),
         arr16(repository.bytes(4).expect("target log")),
-        b"refs/heads/main".to_vec(),
+        publication.bytes(2).expect("publication target").to_vec(),
     )
     .expect("hosted scope")
 }
@@ -294,12 +297,7 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
-enum LocalBaselineOutcome {
-    Passed(Value),
-    IsolationUnavailable,
-}
-
-fn run_local_baseline(directory: &TestDir) -> LocalBaselineOutcome {
+fn run_local_baseline(directory: &TestDir) -> Value {
     let archive = directory.path().join("baseline-archive");
     let python = std::env::var("PYTHON").unwrap_or_else(|_| {
         if cfg!(windows) {
@@ -308,40 +306,46 @@ fn run_local_baseline(directory: &TestDir) -> LocalBaselineOutcome {
             "python3".to_owned()
         }
     });
-    let output = Command::new(python)
+    let mut command = Command::new(python);
+    command
         .arg(workspace_root().join("docs/m6/local_baseline.py"))
         .arg("--ord")
         .arg(ord_binary())
         .arg("--json")
         .arg("--archive-dir")
-        .arg(&archive)
-        .output()
-        .expect("run local baseline");
-    if !output.status.success() {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if stdout.contains("ERR_M6_OFFLINE_ISOLATION_UNAVAILABLE")
-            || stderr.contains("ERR_M6_OFFLINE_ISOLATION_UNAVAILABLE")
-        {
-            return LocalBaselineOutcome::IsolationUnavailable;
-        }
-        panic!("local baseline failed: {stdout}{stderr}");
+        .arg(&archive);
+    if let Some(runner) = offline_runner_setting() {
+        command.arg("--offline-runner").arg(runner);
     }
+    let output = command.output().expect("run local baseline");
+    assert!(
+        output.status.success(),
+        "local baseline failed: {}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
     let summary: Value = serde_json::from_slice(&output.stdout).expect("baseline JSON");
     assert_eq!(summary["passed"], true);
     assert_eq!(summary["hosted_configuration"], "none");
     assert_eq!(summary["scenarios"].as_array().map_or(0, Vec::len), 4);
     assert_eq!(summary["same_run_scope_refusal"]["code"], "ERR_ACW_SCOPE");
     assert_eq!(summary["same_run_scope_refusal"]["offline_identical"], true);
+    assert!(
+        summary["offline_isolation"]
+            .as_str()
+            .is_some_and(|label| label != "unavailable" && !label.is_empty()),
+        "local baseline did not record strong offline isolation: {summary}"
+    );
     assert!(archive.join("m6-local-baseline-summary.json").is_file());
-    LocalBaselineOutcome::Passed(json!({
+    json!({
         "passed": summary["passed"],
         "hosted_configuration": summary["hosted_configuration"],
         "scenario_count": summary["scenarios"].as_array().map_or(0, Vec::len),
         "offline_identical": summary["offline_identical"],
+        "offline_isolation": summary["offline_isolation"],
         "refusal_code": summary["same_run_scope_refusal"]["code"],
         "zero_mutations": summary["same_run_scope_refusal"]["zero_mutations"],
-    }))
+    })
 }
 
 pub(crate) fn proof_bytes_field(proof_bytes: &[u8], kind: RecordKind, field: u64) -> Vec<u8> {
@@ -410,17 +414,9 @@ pub(crate) fn enroll_alpha_beta(
 #[test]
 fn m6_journey_complete_exit_path_rehearsal() {
     let baseline_dir = TestDir::new("journey-baseline");
-    match run_local_baseline(&baseline_dir) {
-        LocalBaselineOutcome::Passed(baseline_trace) => {
-            assert_eq!(baseline_trace["hosted_configuration"], "none");
-            assert_eq!(baseline_trace["refusal_code"], "ERR_ACW_SCOPE");
-        }
-        LocalBaselineOutcome::IsolationUnavailable => {
-            eprintln!(
-                "strong network isolation is unavailable; continuing the M6 journey without baseline offline evidence"
-            );
-        }
-    }
+    let baseline_trace = run_local_baseline(&baseline_dir);
+    assert_eq!(baseline_trace["hosted_configuration"], "none");
+    assert_eq!(baseline_trace["refusal_code"], "ERR_ACW_SCOPE");
 
     let unenrolled = produce_real_proof();
     let unenrolled_trace = local_trace(&unenrolled);

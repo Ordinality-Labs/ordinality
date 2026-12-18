@@ -98,17 +98,29 @@ status-level = "pass"
 filter = 'package(=pqvcs-cli) & binary(=fault_integration)'
 threads-required = 1
 
-# Dedicated CI profile for Windows heavy property shards, which run two
-# concurrent worker-pool property suites with two internal workers each
-# (ORD_TEST_WORKERS=2) on 4-vCPU runners while keeping the 11 single-threaded
-# property modules at 1 slot.
+[test-groups]
+windows-subprocess-heavy = { max-threads = 2 }
+
+# Dedicated CI profile for Windows heavy property shards. Runs at most two
+# concurrent subprocess-heavy property suites with one internal worker each
+# (ORD_TEST_WORKERS=1) via the `windows-subprocess-heavy` test group so NTFS
+# temp-directory contention stays bounded on 4-vCPU runners while fast
+# non-property tests backfill the remaining two CPU slots.
 [profile.ci-windows-shard]
 inherits = "ci"
 
+# Start heavy non-sharded Git import tests early in their assigned shard so
+# they backfill the non-property slots instead of landing in the shard tail.
+[[profile.ci-windows-shard.overrides]]
+filter = 'package(=pqvcs-cli) & test(/^(git::import::tests|cli_git_import)::/)'
+priority = 80
+
 [[profile.ci-windows-shard.overrides]]
 filter = 'package(pqvcs-cli) & test(/^(backend_prop_git_crash|backend_prop_no_panic|prop_checkout_safety|prop_git_agent|prop_git_drift|prop_git_export|prop_git_ignore|prop_git_import|prop_git_index|prop_git_no_panic|prop_git_smudge|prop_git_undo|prop_no_escape|prop_undo|prop_undo_run)::/)'
-threads-required = 2
+threads-required = 1
+test-group = "windows-subprocess-heavy"
 
 [[profile.ci-windows-shard.overrides]]
 filter = 'package(pqvcs-cli) & test(/^(backend_prop_agent|prop_display|prop_git_clean|prop_git_objects|prop_git_verify|prop_git_wc|prop_ignore|prop_portable|prop_roundtrip|prop_unmaterialized|prop_verify)::/)'
 threads-required = 1
+test-group = "windows-subprocess-heavy"

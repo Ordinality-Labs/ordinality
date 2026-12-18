@@ -939,3 +939,73 @@ fn terminal_question_declined_applies_nothing() {
     assert!(sor.work().join("added.txt").exists());
     assert_eq!(operations(&sor).len(), count);
 }
+
+#[test]
+fn undo_run_dry_run_previews_off_tty_without_yes_or_mutation() {
+    let sor = Sor::new("undo-run-dry-run");
+    init_repo(&sor);
+    let info = standard_run(&sor, [0x42; 16]);
+    // Unsnapshotted working-copy file proves commands::prepare is not called.
+    write_work(&sor, "untracked_unsaved.txt", b"must not be snapshotted\n");
+
+    let oplog_path = sor.work().join(".sor/oplog");
+    let oplog_before = fs::read(&oplog_path).unwrap();
+
+    for flag in ["--dry-run", "-n"] {
+        let out = sor.run(["undo", "--run", &run_hex_prefix(&info), flag]);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "flag={flag}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(
+            stdout,
+            "remove added.txt\n\
+             conflict conflict.txt\n\
+             revert nested/revert.txt\n\
+             restore removed.txt\n\
+             revert revert.txt\n\
+             5 paths to undo: 2 revert, 1 remove, 1 restore, 1 conflict\n",
+            "flag={flag}: {stdout}"
+        );
+        assert_eq!(fs::read(&oplog_path).unwrap(), oplog_before);
+        assert_eq!(read_work(&sor, "revert.txt"), b"agent revert\n");
+        assert!(sor.work().join("added.txt").exists());
+        assert!(!sor.work().join("removed.txt").exists());
+    }
+}
+
+#[test]
+fn undo_run_dry_run_refuses_existing_conflict_without_mutation() {
+    let sor = Sor::new("undo-run-dry-run-refuse");
+    init_repo(&sor);
+    let info = standard_run(&sor, [0x79; 16]);
+
+    // First real undo creates a conflict on conflict.txt.
+    let first = sor.run(["undo", "--run", &run_hex_prefix(&info), "--yes"]);
+    assert_eq!(
+        first.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+
+    let oplog_path = sor.work().join(".sor/oplog");
+    let oplog_before = fs::read(&oplog_path).unwrap();
+
+    // Dry-run against the same run detects the existing conflict, prints the
+    // refusal preview, exits non-zero, and leaves .sor/oplog byte-identical.
+    let dry = sor.run(["undo", "--run", &run_hex_prefix(&info), "--dry-run"]);
+    assert_eq!(dry.status.code(), Some(1));
+    let stdout = String::from_utf8(dry.stdout).unwrap();
+    assert!(stdout.contains("refusing conflict.txt"), "{stdout}");
+    assert!(
+        stdout.contains("undo refused; no changes will be applied"),
+        "{stdout}"
+    );
+    let stderr = String::from_utf8_lossy(&dry.stderr);
+    assert!(stderr.contains("conflict.txt"), "{stderr}");
+    assert_eq!(fs::read(&oplog_path).unwrap(), oplog_before);
+}

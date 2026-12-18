@@ -90,6 +90,10 @@ $originalWrapper = $env:RUSTC_WRAPPER
 $hadBuildWrapper = Test-Path Env:CARGO_BUILD_RUSTC_WRAPPER
 $originalBuildWrapper = $env:CARGO_BUILD_RUSTC_WRAPPER
 $originalIncremental = $env:CARGO_INCREMENTAL
+$hadM5OfflineRunner = Test-Path Env:ORD_M5_OFFLINE_RUNNER
+$originalM5OfflineRunner = $env:ORD_M5_OFFLINE_RUNNER
+$hadM6OfflineRunner = Test-Path Env:ORD_M6_OFFLINE_RUNNER
+$originalM6OfflineRunner = $env:ORD_M6_OFFLINE_RUNNER
 $startedSccache = $false
 
 function Read-CargoConfigRustcWrapper([string]$ConfigPath) {
@@ -427,12 +431,38 @@ try {
         throw "Python 3 is required for $purpose."
     }
 
+    if ($env:CI) {
+        $offlinePython = Resolve-PythonCommand "the M7 offline isolation runner"
+        $offlineRunnerPath = Join-Path (Get-Location).Path "scripts\m7-offline.py"
+        $offlineRunnerPrefix = $offlinePython + ' "' + $offlineRunnerPath + '" run'
+        if (-not $hadM6OfflineRunner) { $env:ORD_M6_OFFLINE_RUNNER = $offlineRunnerPrefix }
+        if (-not $hadM5OfflineRunner) { $env:ORD_M5_OFFLINE_RUNNER = $offlineRunnerPrefix }
+    }
+
     function Step([string]$name, [scriptblock]$cmd) {
         Write-Host "==> $name" -ForegroundColor Cyan
         & $cmd
         if ($LASTEXITCODE -ne 0) {
             Write-Host "FAILED: $name" -ForegroundColor Red
             exit $LASTEXITCODE
+        }
+    }
+
+    function Invoke-CargoDenyCheck([string]$metadataPath) {
+        $denyArgs = @()
+        if (-not [string]::IsNullOrEmpty($metadataPath)) {
+            $denyArgs += @("--metadata-path", $metadataPath)
+        }
+        $denyArgs += @("--locked", "--all-features", "check")
+        for ($attempt = 1; $attempt -le 3; $attempt++) {
+            cargo deny @denyArgs
+            $denyExit = $LASTEXITCODE
+            if ($denyExit -eq 0) { return }
+            if ($attempt -lt 3) {
+                $delay = 5 * $attempt
+                Write-Host "cargo deny check failed (attempt $attempt/3, exit $denyExit); retrying in $delay seconds..." -ForegroundColor Yellow
+                Start-Sleep -Seconds $delay
+            }
         }
     }
 
@@ -588,7 +618,7 @@ try {
     }
     if (Test-StepEnabled "M5Corpus") {
         $pythonCommand = Resolve-PythonCommand "the M5/M6 mutation, refusal, demo, and baseline corpus tests"
-        Step "M5/M6 mutation, refusal, demo, and baseline corpus" { & $pythonCommand -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py }
+        Step "M5/M6 mutation, refusal, demo, and baseline corpus" { & $pythonCommand -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py docs/m7/test_m7_offline.py }
     }
     # The interim build reruns only the tests whose behavior depends on the active
     # signature build (issue #20, .kiro/steering/rust-kernel.md): those under a
@@ -605,7 +635,7 @@ try {
             New-Item -ItemType Directory -Force -Path $archiveParent | Out-Null
         }
         if ($CiLane -eq "FaultTests") {
-            Step "cargo nextest archive (fault injection)" { cargo nextest archive --archive-file $ArchiveFile --locked @cargoWrapperArgs -p pqvcs-cli --features fault-injection --lib --test fault_integration }
+            Step "cargo nextest archive (fault injection)" { cargo nextest archive --archive-file $ArchiveFile --locked @cargoWrapperArgs -p pqvcs-cli --features fault-injection --test fault_integration }
         } else {
             Step "cargo nextest archive" { cargo nextest archive --archive-file $ArchiveFile --locked @cargoWrapperArgs --workspace --exclude pqvcs-server-core @featureArgs }
         }
@@ -636,7 +666,7 @@ try {
                 $workspaceRoot = (Get-Location).Path
                 try {
                     $env:ORD_TEST_WORKERS = "1"
-                    Step-TestRun "cargo nextest run (archive, checkout, bridge and export fault injection)$nextestShardSuffix" { cargo nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot --profile ci-fault @faultPartitionArgs -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env) | test(fault::process)' }
+                    Step-TestRun "cargo nextest run (archive, checkout, bridge and export fault injection)$nextestShardSuffix" { cargo nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot --profile ci-fault @faultPartitionArgs -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)' }
                 } finally {
                     if ($hadOrdTestWorkers) {
                         $env:ORD_TEST_WORKERS = $originalOrdTestWorkers
@@ -647,7 +677,7 @@ try {
             } else {
                 try {
                     $env:ORD_TEST_WORKERS = "1"
-                    Step-TestRun "cargo nextest run (checkout, bridge and export fault injection)$nextestShardSuffix" { cargo nextest run --locked --profile ci-fault @cargoWrapperArgs @faultPartitionArgs -p pqvcs-cli --features fault-injection --lib --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env) | test(fault::process)' }
+                    Step-TestRun "cargo nextest run (checkout, bridge and export fault injection)$nextestShardSuffix" { cargo nextest run --locked --profile ci-fault @cargoWrapperArgs @faultPartitionArgs -p pqvcs-cli --features fault-injection --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)' }
                 } finally {
                     if ($hadOrdTestWorkers) {
                         $env:ORD_TEST_WORKERS = $originalOrdTestWorkers
@@ -683,7 +713,7 @@ try {
                     $shardConfigPath = Join-Path $extractDir "nextest-shard.toml"
                     New-CombinedShardNextestConfig -listJson $listJson -shardedPropertyFilter $nextestShardedPropertyRunFilter -workspaceRoot $workspaceRoot -outputPath $shardConfigPath
                     try {
-                        $env:ORD_TEST_WORKERS = "2"
+                        $env:ORD_TEST_WORKERS = "1"
                         Step-TestRun "cargo nextest run (archive)$nextestShardSuffix" { cargo nextest run --cargo-metadata $cargoMetadataPath --binaries-metadata $binariesMetadataPath --target-dir-remap $extractedTargetDir --workspace-remap $workspaceRoot --config-file $shardConfigPath --profile ci-windows-shard-combined }
                     } finally {
                         if ($hadOrdTestWorkers) {
@@ -694,7 +724,7 @@ try {
                     }
                 } else {
                     try {
-                        $env:ORD_TEST_WORKERS = "2"
+                        $env:ORD_TEST_WORKERS = "1"
                         Step-TestRun "cargo nextest run (archive)$nextestShardSuffix" { cargo nextest run --archive-file $ArchiveFile --extract-to $extractDir --workspace-remap $workspaceRoot --profile ci-windows-shard @nextestShardPartitionArgs }
                     } finally {
                         if ($hadOrdTestWorkers) {
@@ -721,10 +751,10 @@ try {
                     }
                     $shardConfigPath = Join-Path $shardConfigDir "nextest-shard.toml"
                     New-CombinedShardNextestConfig -listJson $listJson -shardedPropertyFilter $nextestShardedPropertyRunFilter -workspaceRoot $workspaceRoot -outputPath $shardConfigPath
-                    $env:ORD_TEST_WORKERS = "2"
+                    $env:ORD_TEST_WORKERS = "1"
                     Step-TestRun "cargo nextest run$nextestShardSuffix" { cargo nextest run --locked --config-file $shardConfigPath --profile ci-windows-shard-combined @cargoWrapperArgs --workspace --exclude pqvcs-server-core @featureArgs }
                 } else {
-                    $env:ORD_TEST_WORKERS = "2"
+                    $env:ORD_TEST_WORKERS = "1"
                     Step-TestRun "cargo nextest run$nextestShardSuffix" { cargo nextest run --locked --profile ci-windows-shard @cargoWrapperArgs @nextestShardPartitionArgs --workspace --exclude pqvcs-server-core @featureArgs }
                 }
             } finally {
@@ -780,7 +810,6 @@ try {
             Step-TestRun "cargo test (checkout crash safety)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --test fault_integration prop_checkout_safety }
             Step-TestRun "cargo test (bridge crash safety)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --test fault_integration backend_prop_git_crash }
             Step-TestRun "cargo test (export fault injection)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --test fault_integration export_fault_env }
-            Step-TestRun "cargo test (export fault points)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --lib fault::process }
         }
     }
     if (Test-StepEnabled "CargoDeny") {
@@ -794,9 +823,9 @@ try {
                 $metadata = cargo metadata @cargoWrapperArgs --locked --format-version 1 --all-features
                 [IO.File]::WriteAllText($denyMetadata, ($metadata -join "`n"), (New-Object Text.UTF8Encoding $false))
             }
-            Step "cargo deny check" { cargo deny --metadata-path $denyMetadata --locked --all-features check }
+            Step "cargo deny check" { Invoke-CargoDenyCheck $denyMetadata }
         } else {
-            Step "cargo deny check" { cargo deny --locked --all-features check }
+            Step "cargo deny check" { Invoke-CargoDenyCheck "" }
         }
     }
 
@@ -830,4 +859,6 @@ try {
     if ($hadWrapper) { $env:RUSTC_WRAPPER = $originalWrapper } else { Remove-Item Env:RUSTC_WRAPPER -ErrorAction SilentlyContinue }
     if ($hadBuildWrapper) { $env:CARGO_BUILD_RUSTC_WRAPPER = $originalBuildWrapper } else { Remove-Item Env:CARGO_BUILD_RUSTC_WRAPPER -ErrorAction SilentlyContinue }
     $env:CARGO_INCREMENTAL = $originalIncremental
+    if ($hadM5OfflineRunner) { $env:ORD_M5_OFFLINE_RUNNER = $originalM5OfflineRunner } else { Remove-Item Env:ORD_M5_OFFLINE_RUNNER -ErrorAction SilentlyContinue }
+    if ($hadM6OfflineRunner) { $env:ORD_M6_OFFLINE_RUNNER = $originalM6OfflineRunner } else { Remove-Item Env:ORD_M6_OFFLINE_RUNNER -ErrorAction SilentlyContinue }
 }

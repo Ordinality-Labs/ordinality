@@ -20,6 +20,8 @@ BASE_ENV_ALLOWLIST = (
     "PATH",
     "PATHEXT",
     "COMSPEC",
+    "SystemDrive",
+    "SYSTEMDRIVE",
     "SystemRoot",
     "SYSTEMROOT",
     "WINDIR",
@@ -32,6 +34,9 @@ BASE_ENV_ALLOWLIST = (
     "TMPDIR",
     "LANG",
     "LC_ALL",
+    "ORD_M7_OFFLINE_BACKEND",
+    "ORD_M7_OFFLINE_SUDO",
+    "GITHUB_ACTIONS",
 )
 
 
@@ -306,7 +311,12 @@ def resolve_offline_command(
         prefix = split_prefix(offline_runner)
         if not prefix:
             fail(empty_code, "offline.runner", empty_detail)
-        return [*prefix, *command], "caller-supplied"
+        is_m7_runner = any(
+            part.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].lower() == "m7-offline.py"
+            for part in prefix
+        )
+        isolation = "m7-offline-runner" if is_m7_runner else "caller-supplied"
+        return [*prefix, *command], isolation
     if sys.platform.startswith("linux"):
         unshare = shutil.which("unshare", path=env.get("PATH"))
         if unshare:
