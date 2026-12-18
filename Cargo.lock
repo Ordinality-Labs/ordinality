@@ -864,11 +864,14 @@ dependencies = [
 name = "pqvcs-cli"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "clap",
  "fs-mac-unicode",
  "hex",
  "pqvcs-cli",
  "pqvcs-hosted-net",
+ "pqvcs-hosted-service",
+ "pqvcs-hosted-store",
  "pqvcs-kernel",
  "pqvcs-keystore",
  "pqvcs-server-core",

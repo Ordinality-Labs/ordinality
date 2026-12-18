@@ -3500,9 +3500,10 @@ fn insert_missing_object_list(
 /// Returns the SHA-384 object closure roots declared by a decoded proof envelope.
 ///
 /// The set combines proposal input/output object IDs, an externally referenced
-/// policy-evidence object, and the SHA-384 CAS objects declared by the embedded
-/// provenance capsule. These are content-addressed object roots only: callers
-/// that retain a portable proof set must supply the corresponding bytes
+/// policy-evidence object, the SHA-384 CAS objects declared by the embedded
+/// provenance capsule, and external evidence objects declared by a v2
+/// witness-evidence descriptor. These are content-addressed object roots only:
+/// callers that retain a portable proof set must supply the corresponding bytes
 /// explicitly and must not treat diagnostic JSON or object-root names as proof
 /// input. Malformed capsule or object-ID widths are ignored here because
 /// semantic verification reports them through the authoritative refusal path.
@@ -3567,6 +3568,22 @@ fn collect_object_closure_roots(
                         RefusalCode::PccCapsuleMalformed,
                         "capsule.manifest.objects",
                     ));
+                }
+            }
+        }
+    }
+    if envelope.version == ProofVersion::V2 {
+        if let Some(descriptor_bytes) = envelope
+            .record(RecordKind::Publication)
+            .and_then(|record| record.bytes(13))
+        {
+            if let Ok(descriptor) =
+                crate::protected_proof::WitnessEvidenceDescriptor::decode(descriptor_bytes)
+            {
+                for object_id in descriptor.required_external_objects() {
+                    if let Ok(object_id) = <[u8; 48]>::try_from(object_id.as_slice()) {
+                        roots.insert(object_id);
+                    }
                 }
             }
         }

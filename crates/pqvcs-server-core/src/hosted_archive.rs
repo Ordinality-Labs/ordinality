@@ -20,7 +20,7 @@ use std::fmt;
 
 use aws_lc_rs::digest;
 
-use crate::change_proof::{evaluate_at, ProofEnvelope, ProofVerdict};
+use crate::change_proof::{evaluate_at_with_objects, ProofEnvelope, ProofVerdict};
 use crate::error::StorageFailure;
 use crate::hosted_enrollment::{EvidenceClass, HostedScope};
 use crate::hosted_scope::{
@@ -1264,7 +1264,9 @@ fn prepare_proof_set(
     }
     let closure_roots = crate::change_proof::object_closure_roots(&bundle.envelope);
     let mut supplied_closure = BTreeSet::new();
+    let mut evaluation_objects = BTreeMap::new();
     for object in &input.objects {
+        evaluation_objects.insert(object.object_id.to_vec(), object.bytes.clone());
         if object.in_declared_closure {
             if !closure_roots.contains(&object.object_id) {
                 return Err(HostedArchiveError::MalformedInput(
@@ -1289,7 +1291,11 @@ fn prepare_proof_set(
             return Err(HostedArchiveError::MalformedInput("object content id"));
         }
     }
-    let proof_digest = match evaluate_at(&input.proof_bytes, input.evaluation_time_ms) {
+    let proof_digest = match evaluate_at_with_objects(
+        &input.proof_bytes,
+        input.evaluation_time_ms,
+        &evaluation_objects,
+    ) {
         ProofVerdict::Accepted(accepted) => accepted.digests.change_proof_envelope,
         ProofVerdict::Refused(refusal) => {
             return Err(HostedArchiveError::ProofRefused(refusal.code_str()))
