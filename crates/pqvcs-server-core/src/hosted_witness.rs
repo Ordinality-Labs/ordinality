@@ -21,9 +21,11 @@
 //! Each pending request stores its complete canonical input, including policy
 //! and roster epochs, in the durable state record; receipts repeat those pins.
 //! This permits exact historical recovery after coordinator rotation. The M4
-//! `WitnessQuorumPins` publisher currently accepts only roster epoch zero, so
-//! producing new quorum evidence at a rotated epoch requires a separately
-//! versioned M4 publisher; M6 can still recover receipts issued at older epochs.
+//! `WitnessQuorumPins` publisher remains epoch-zero only. New non-zero-epoch
+//! evidence is admitted through `new_verified_v2`, which requires the exact
+//! `VerifiedRosterEpoch` capability produced by signed roster-transition
+//! verification; unverified recovery constructors remain available only for
+//! byte-recovery of receipts already issued under older pins.
 
 use std::collections::BTreeSet;
 use std::error::Error;
@@ -36,11 +38,13 @@ use crate::hosted_enrollment::HostedScope;
 use crate::rec_codec::{
     put_b, put_n, put_u64, HashAlg, Reader, RecordError, RecordErrorKind, TypedId,
 };
+use crate::roster_transition::{verify_witness_roster_pin, VerifiedRosterEpoch};
 use crate::storage::{PublishMode, PublishReceipt, StorageFs, StoragePath};
 use crate::witness_quorum::{
     verify_report_evidence, WitnessQuorumError, WitnessQuorumPins, WitnessQuorumReport,
     WitnessQuorumVerifiers,
 };
+use crate::witness_quorum_v2::WitnessQuorumV2Pins;
 
 /// Maximum client-selected witness request ID bytes.
 pub const MAX_WITNESS_REQUEST_ID_BYTES: usize = 128;
@@ -972,6 +976,44 @@ impl<'a, S: StorageFs> HostedWitnessCoordinator<'a, S> {
         if expected_roster != roster {
             return Err(HostedWitnessError::MalformedInput("verificationRoster"));
         }
+        let mut coordinator = Self::new(storage, paths, scope, policy, roster)?;
+        coordinator.verification = Some(HostedWitnessVerification { pins, verifiers });
+        Ok(coordinator)
+    }
+
+    /// Creates a verified receipt coordinator for a roster epoch authorized by
+    /// signed transition verification.
+    ///
+    /// This constructor is deliberately narrower than the byte-recovery
+    /// constructor: the hosted roster pin must be byte-for-byte the roster in
+    /// `verified`, the static publication pins must match that lineage, and
+    /// the coordinator policy must be the policy carried by the capability.
+    /// Epoch zero remains valid here because genesis is a verified capability;
+    /// a bare non-zero integer is never sufficient.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_verified_v2(
+        storage: S,
+        paths: HostedWitnessPaths,
+        scope: HostedScope,
+        policy: WitnessPolicyPin,
+        roster: WitnessRosterPin,
+        verified: &VerifiedRosterEpoch,
+        v2_pins: &WitnessQuorumV2Pins,
+        verifiers: WitnessQuorumVerifiers<'a>,
+    ) -> Result<Self, HostedWitnessError> {
+        if verify_witness_roster_pin(&roster, verified).is_err() {
+            return Err(HostedWitnessError::MalformedInput("verificationRoster"));
+        }
+        let verified_policy = verified.policy();
+        if policy.policy_id != verified_policy.policy_id
+            || policy.digest != verified_policy.digest
+            || policy.epoch != verified_policy.epoch
+        {
+            return Err(HostedWitnessError::MalformedInput("verificationPolicy"));
+        }
+        let pins = v2_pins
+            .pins_for_epoch(verified)
+            .map_err(|_| HostedWitnessError::MalformedInput("verificationPins"))?;
         let mut coordinator = Self::new(storage, paths, scope, policy, roster)?;
         coordinator.verification = Some(HostedWitnessVerification { pins, verifiers });
         Ok(coordinator)

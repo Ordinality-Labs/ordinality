@@ -198,6 +198,7 @@ pub mod root_activation_replay;
 pub mod root_operation_recovery;
 pub mod root_transition;
 pub mod rootdigest_v2;
+pub mod roster_transition;
 pub mod rule_manifest;
 pub mod run_delegation_guard;
 pub mod run_terminal;
@@ -234,6 +235,7 @@ pub mod windows_history_matrix;
 pub mod wire;
 pub mod witness_intake_reconciliation;
 pub mod witness_quorum;
+pub mod witness_quorum_v2;
 
 pub use approval_basis::{
     evaluate_approval_basis, AccountApprovalBasis, ApprovalAssurance, ApprovalBasisError,
