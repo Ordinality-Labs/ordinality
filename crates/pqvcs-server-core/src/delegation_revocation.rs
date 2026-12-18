@@ -28,10 +28,7 @@
 use std::collections::BTreeSet;
 
 use crate::config::ProfileSet;
-use crate::error::{DomainError, RefusalReason};
-use crate::field_wire::{
-    put_b, put_u, CoreWireLabel, ErrorLabelCode, FieldWireError, FromCoreWireLabel, Reader,
-};
+use crate::field_wire::{encode_repo_ctx, put_b, put_u, FieldWireError, Reader};
 
 /// Exact record tag, including its terminal NUL (31 bytes).
 pub const TAG: &[u8] = b"pqvcs/delegation-revocation/v1\0";
@@ -43,79 +40,10 @@ pub const SHA384_DIGEST_LEN: usize = 48;
 pub const SHA512_DIGEST_LEN: usize = 64;
 
 /// Refusal labels used by this wire format, from table section 3.1.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum ErrorLabel {
-    /// The tag is not exactly `pqvcs/delegation-revocation/v1\0`.
-    UnknownRecord,
-    /// The record's capability, era, carrier, purpose or profile is not enabled.
-    NotEnabled,
-    /// Input ends inside a fixed-width scalar or length prefix.
-    Truncated,
-    /// Bytes remain after the final field.
-    TrailingBytes,
-    /// A length exceeds the remaining input or a stated fixed width.
-    Malformed,
-    /// A value is outside its closed set, range or canonical form.
-    InvalidValue,
-    /// A bound context identifier or the named grant differs from its pin.
-    ScopeMismatch,
-}
-
-impl ErrorLabel {
-    /// Stable machine-readable refusal code.
-    pub const fn code(self) -> &'static str {
-        match self {
-            Self::UnknownRecord => "ERR_WIRE_UNKNOWN_RECORD",
-            Self::NotEnabled => "ERR_WIRE_NOT_ENABLED",
-            Self::Truncated => "ERR_WIRE_TRUNCATED",
-            Self::TrailingBytes => "ERR_WIRE_TRAILING_BYTES",
-            Self::Malformed => "ERR_WIRE_MALFORMED",
-            Self::InvalidValue => "ERR_WIRE_INVALID_VALUE",
-            Self::ScopeMismatch => "ERR_WIRE_SCOPE_MISMATCH",
-        }
-    }
-}
-
-impl ErrorLabelCode for ErrorLabel {
-    fn code(self) -> &'static str {
-        ErrorLabel::code(self)
-    }
-}
-
-impl FromCoreWireLabel for ErrorLabel {
-    fn from_core(label: CoreWireLabel) -> Self {
-        match label {
-            CoreWireLabel::UnknownRecord => Self::UnknownRecord,
-            CoreWireLabel::Truncated => Self::Truncated,
-            CoreWireLabel::TrailingBytes => Self::TrailingBytes,
-            CoreWireLabel::Malformed => Self::Malformed,
-        }
-    }
-}
+pub use crate::field_wire::BaseErrorLabel as ErrorLabel;
 
 /// A wire refusal with the table field name and decisive byte offset.
 pub type WireError = FieldWireError<ErrorLabel>;
-
-impl From<WireError> for DomainError {
-    fn from(error: WireError) -> Self {
-        let reason = match error.label {
-            ErrorLabel::NotEnabled => RefusalReason::CapabilityUnavailable,
-            ErrorLabel::ScopeMismatch => match error.field {
-                "ctx.domain" => RefusalReason::AuthorityDomainMismatch,
-                "ctx.repo" | "grant" => RefusalReason::RepoLogMismatch,
-                "ctx.journal" | "ctx.targetLog" => RefusalReason::LogIdMismatch,
-                "ctx.policyEpoch" => RefusalReason::AuthorityEraMismatch,
-                _ => RefusalReason::MalformedInput,
-            },
-            ErrorLabel::UnknownRecord
-            | ErrorLabel::Truncated
-            | ErrorLabel::TrailingBytes
-            | ErrorLabel::Malformed
-            | ErrorLabel::InvalidValue => RefusalReason::MalformedInput,
-        };
-        DomainError::refused(reason)
-    }
-}
 
 /// Hash algorithm named by a payload `ID`.
 pub use crate::rec_codec::HashAlg as HashAlgorithm;
@@ -134,19 +62,7 @@ pub struct PayloadId {
 }
 
 /// The record context (`CTX`) pinned to the repository log `R`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Ctx {
-    /// Authority domain identifier.
-    pub domain: [u8; CTX_ID_LEN],
-    /// Domain journal identifier.
-    pub journal: [u8; CTX_ID_LEN],
-    /// Raw 16-byte repository identifier.
-    pub repo: [u8; CTX_ID_LEN],
-    /// Target repository-log identifier.
-    pub target_log: [u8; CTX_ID_LEN],
-    /// Policy epoch.
-    pub policy_epoch: u64,
-}
+pub use crate::field_wire::RepoCtx as Ctx;
 
 /// Verifier pins supplied to decoding.
 ///
@@ -226,7 +142,7 @@ impl DelegationRevocation {
     pub fn encode(&self) -> Result<Vec<u8>, WireError> {
         let mut out = Vec::new();
         out.extend_from_slice(TAG);
-        encode_ctx(&self.ctx, &mut out)?;
+        encode_repo_ctx(&self.ctx, &mut out, false)?;
         put_b(&mut out, self.grant.algorithm.name(), "grant.alg")?;
         let digest_prefix = out.len();
         if self.grant.digest.len() != self.grant.algorithm.digest_len() {
@@ -314,15 +230,6 @@ fn decode_ctx(reader: &mut Reader<'_>, expect: &Expect) -> Result<Ctx, WireError
     })
 }
 
-fn encode_ctx(ctx: &Ctx, out: &mut Vec<u8>) -> Result<(), WireError> {
-    put_b(out, &ctx.domain, "ctx.domain")?;
-    put_b(out, &ctx.journal, "ctx.journal")?;
-    put_b(out, &ctx.repo, "ctx.repo")?;
-    put_b(out, &ctx.target_log, "ctx.targetLog")?;
-    put_u(out, ctx.policy_epoch);
-    Ok(())
-}
-
 fn decode_payload_id(reader: &mut Reader<'_>) -> Result<(PayloadId, usize), WireError> {
     let algorithm_span = reader.b("grant.alg")?;
     let algorithm = HashAlgorithm::from_name(algorithm_span.bytes).ok_or_else(|| {
@@ -353,6 +260,8 @@ mod tests {
     // Feature: m4-server-core, Property AT-13/AT-C11: delegation-revocation/v1 wire codec and admission
     use super::*;
     use crate::config::Profile;
+    use crate::error::{DomainError, RefusalReason};
+    use crate::field_wire::test_b;
     use crate::rec_codec::testenc::Parts;
 
     const TAG_LEN: usize = 31;
@@ -375,18 +284,8 @@ mod tests {
     const REASON_START: usize = 181;
     const REASON_AT: usize = 188;
 
-    fn test_n(value: usize) -> Vec<u8> {
-        u32::try_from(value).unwrap().to_be_bytes().to_vec()
-    }
-
     fn test_u(value: u64) -> Vec<u8> {
         value.to_be_bytes().to_vec()
-    }
-
-    fn test_b(bytes: &[u8]) -> Vec<u8> {
-        let mut out = test_n(bytes.len());
-        out.extend_from_slice(bytes);
-        out
     }
 
     fn test_d(fill: u8) -> Vec<u8> {

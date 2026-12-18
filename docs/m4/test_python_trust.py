@@ -10,7 +10,6 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from typing import Dict, Mapping, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -42,11 +41,11 @@ def sh_strict(component_key_id: bytes) -> bytes:
     return B(python_reader.PROFILE_STRICT_ID) + B(python_reader.ALG_STRICT) + L([B(component_key_id)])
 
 
-def sh_default(component_ids: Tuple[bytes, bytes], algorithm: bytes = python_reader.ALG_COMPOSITE_RFC) -> bytes:
+def sh_default(component_ids: tuple[bytes, bytes], algorithm: bytes = python_reader.ALG_COMPOSITE_RFC) -> bytes:
     return B(python_reader.PROFILE_DEFAULT_ID) + B(algorithm) + L([B(component_ids[0]), B(component_ids[1])])
 
 
-def strict_witness_payload(component_key_id: bytes, kind: int = 1) -> Tuple[bytes, Dict[str, int]]:
+def strict_witness_payload(component_key_id: bytes, kind: int = 1) -> tuple[bytes, dict[str, int]]:
     out = bytearray(b"pqvcs/strict-witness/v1\0")
     out += sh_strict(component_key_id)
     out += B(bytes(range(16)))  # operator
@@ -135,7 +134,7 @@ class FakeBoundary(python_trust.PrimitiveBoundary):
         self,
         verify_outcome: str = "true",
         verify_detail: str = "",
-        agreement: Optional[python_trust.PrimitiveAgreement] = None,
+        agreement: python_trust.PrimitiveAgreement | None = None,
     ):
         self.verify_outcome = verify_outcome
         self.verify_detail = verify_detail
@@ -181,7 +180,7 @@ class FailingDigestBoundary(FakeBoundary):
 
 
 class PythonTrustUnitTests(unittest.TestCase):
-    def strict_fixture(self, boundary: python_trust.PrimitiveBoundary) -> Tuple[bytes, bytes, bytes]:
+    def strict_fixture(self, boundary: python_trust.PrimitiveBoundary) -> tuple[bytes, bytes, bytes]:
         public = bytes((index % 251 for index in range(python_trust.MLDSA87_PUBLIC_KEY_LEN)))
         typed = typed_key(python_trust.ALG_STRICT, public)
         key_id = python_trust.key_id_for_typed_key(boundary, typed)

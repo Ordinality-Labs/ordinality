@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Mutex;
@@ -60,21 +60,31 @@ pub struct Unavailable(
 
 /// A long-running Git child with piped input and output.
 ///
-/// The child implements [`Read`] and [`Write`]. Its standard error is null:
-/// batch protocols report protocol errors on standard output, and an unpiped
-/// error stream cannot deadlock the child while the Bridge is waiting for an
-/// answer. Dropping the child closes its input and terminates it if it does
-/// not exit by itself.
+/// The child implements [`Read`], [`BufRead`], and [`Write`]. Its standard
+/// error is null: batch protocols report protocol errors on standard output,
+/// and an unpiped error stream cannot deadlock the child while the Bridge is
+/// waiting for an answer. Dropping the child closes its input and terminates
+/// it if it does not exit by itself.
 #[derive(Debug)]
 pub struct Batch {
     child: Child,
-    stdin: ChildStdin,
-    stdout: ChildStdout,
+    stdin: BufWriter<ChildStdin>,
+    stdout: BufReader<ChildStdout>,
 }
 
 impl Read for Batch {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         self.stdout.read(buf)
+    }
+}
+
+impl BufRead for Batch {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        self.stdout.fill_buf()
+    }
+
+    fn consume(&mut self, amt: usize) {
+        self.stdout.consume(amt);
     }
 }
 
@@ -214,8 +224,8 @@ impl Git {
         };
         Ok(Batch {
             child,
-            stdin,
-            stdout,
+            stdin: BufWriter::new(stdin),
+            stdout: BufReader::new(stdout),
         })
     }
 

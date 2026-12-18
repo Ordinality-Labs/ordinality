@@ -6,10 +6,9 @@
 //! in the run stay untouched, except the Device-signed run closed Operation,
 //! which the requirement counts as part of the run.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::BTreeMap;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::PathBuf;
-use std::rc::Rc;
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -22,6 +21,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
+use crate::commands::agent::{changed_by_run, resolve_run, run_end};
 use crate::commands::save::print_snapshot_warnings;
 use crate::commands::undo::UndoArgs;
 use crate::commands::RunContext;
@@ -97,6 +97,9 @@ struct Target {
 
 /// Reverts one agent run's file changes, keeping later work.
 pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if args.dry_run {
+        return undo_run_dry_run(args, ctx);
+    }
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     crate::commands::undo::refuse_git_in_progress(&repo, args.force)?;
     let (mut idx, _) = OpIndex::open(&repo)?;
@@ -170,6 +173,31 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
             op: id_prefix(&op),
             source: Box::new(source),
         })
+}
+
+/// Read-only preview of `ord undo --run <prefix> --dry-run`. Opens under the
+/// shared lock and never calls `commands::prepare`, `confirm`, or mutates
+/// `.sor/oplog` or the working copy.
+fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let idx = super::log::open_index(&repo)?;
+    let prepared = prepare(&repo, &idx, args)?;
+    if prepared.plans.is_empty() {
+        let text = format!("nothing to undo for run {}\n", prepared.run_hex);
+        return write_stdout(&text);
+    }
+    let preview = render_preview(&prepared.plans);
+    write_stdout(&preview)?;
+    if let Some(plan) = prepared
+        .plans
+        .iter()
+        .find(|plan| plan.action == Action::Refuse)
+    {
+        return Err(CliError::UndoRunExistingConflict {
+            path: escape(&plan.path),
+        });
+    }
+    Ok(())
 }
 
 /// Resolves the run, computes its before and after Trees, and plans every
@@ -288,102 +316,6 @@ fn prepare(repo: &Repo, idx: &OpIndex, args: &UndoArgs) -> Result<Prepared, CliE
         current_change,
         current_flat,
     })
-}
-
-/// Finds the run start Operation whose 16-byte Run_ID matches a hex prefix.
-/// Repeating a start for the same Run_ID is the malformed-log case, not an
-/// ambiguity; different matching Run_IDs are.
-fn resolve_run<'a>(idx: &'a OpIndex, prefix: &str) -> Result<&'a IndexedOp, CliError> {
-    let valid =
-        !prefix.is_empty() && prefix.len() <= 32 && prefix.bytes().all(|b| b.is_ascii_hexdigit());
-    if !valid {
-        return Err(CliError::UnknownRun(prefix.to_owned()));
-    }
-    let needle = prefix.to_ascii_lowercase();
-    let mut first = None;
-    let mut runs = BTreeSet::new();
-    for op in idx
-        .ops()
-        .iter()
-        .filter(|op| op.op_type == op_type::RUN_START)
-    {
-        let Some(run) = op.run.as_deref() else {
-            continue;
-        };
-        if !hex::encode(run).starts_with(&needle) {
-            continue;
-        }
-        if first.is_none() {
-            first = Some(op);
-        }
-        runs.insert(run.to_vec());
-    }
-    match runs.len() {
-        0 => Err(CliError::UnknownRun(prefix.to_owned())),
-        1 => first.ok_or_else(|| CliError::UnknownRun(prefix.to_owned())),
-        _ => Err(CliError::Kernel(KernelError::InvalidParams(
-            "ambiguous agent run prefix; use more Run_ID digits",
-        ))),
-    }
-}
-
-/// The Operation whose output View is the run's after-Tree: its end or run
-/// closed Operation, or the run's last Operation when it has neither
-/// (Requirement 14.3).
-fn run_end<'a>(idx: &'a OpIndex, start: &'a IndexedOp) -> &'a IndexedOp {
-    if let Some(end) = idx.ops().iter().find(|op| {
-        op.position > start.position
-            && ((op.op_type == op_type::RUN_END && op.run == start.run)
-                || (op.op_type == op_type::RUN_CLOSED
-                    && op.second_input.as_ref() == Some(&start.op_id)))
-    }) {
-        return end;
-    }
-    idx.ops()
-        .iter()
-        .rev()
-        .find(|op| op.run == start.run)
-        .unwrap_or(start)
-}
-
-/// Every path changed by an Operation signed with the run's Agent_Key, or by
-/// the run closed Operation, between the start and end inclusive.
-fn changed_by_run(
-    repo: &Repo,
-    idx: &OpIndex,
-    start: &IndexedOp,
-    end: &IndexedOp,
-) -> Result<BTreeSet<Vec<u8>>, CliError> {
-    let mut cache: HashMap<ObjectId, Rc<FlatTree>> = HashMap::new();
-    let mut paths = BTreeSet::new();
-    for op in idx
-        .ops()
-        .iter()
-        .filter(|op| op.position >= start.position && op.position <= end.position)
-    {
-        let counts = op.signer == start.signer
-            || (op.op_type == op_type::RUN_CLOSED
-                && op.second_input.as_ref() == Some(&start.op_id));
-        if !counts {
-            continue;
-        }
-        let input = op.input_view.as_ref().ok_or_else(|| corrupt(op.position))?;
-        let before = flat_view_cached(repo, input, &mut cache)?;
-        let after = flat_view_cached(repo, &op.output_view, &mut cache)?;
-        for path in before.keys().chain(after.keys()) {
-            if before.get(path) != after.get(path) {
-                paths.insert(path.clone());
-            }
-        }
-    }
-    Ok(paths)
-}
-
-/// The flattened Working_Copy_Change Tree of a View.
-fn flat_view(repo: &Repo, view_id: &ObjectId) -> Result<FlatTree, CliError> {
-    let view = load_view(repo, view_id)?;
-    let change = load_change(repo, &view.working_copy)?;
-    load_flat(repo, &change.tree)
 }
 
 /// The root Tree Object_ID and flattened entries of a View.
@@ -544,20 +476,6 @@ fn collapse_collisions(
         });
         plans.sort_by(|left, right| left.path.cmp(&right.path));
     }
-}
-
-/// [`flat_view`], memoized by View Object_ID for one scan of the run.
-fn flat_view_cached(
-    repo: &Repo,
-    view_id: &ObjectId,
-    cache: &mut HashMap<ObjectId, Rc<FlatTree>>,
-) -> Result<Rc<FlatTree>, CliError> {
-    if let Some(flat) = cache.get(view_id) {
-        return Ok(Rc::clone(flat));
-    }
-    let flat = Rc::new(flat_view(repo, view_id)?);
-    cache.insert(view_id.clone(), Rc::clone(&flat));
-    Ok(flat)
 }
 
 fn load_view(repo: &Repo, id: &ObjectId) -> Result<View, CliError> {

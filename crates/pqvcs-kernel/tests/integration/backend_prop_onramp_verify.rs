@@ -58,7 +58,10 @@ fn verify(
         profile: None,
         digest_pin: None,
         expected_name: name,
+        expected_repo: None,
+        expected_revision: None,
         expected_tag: tag,
+        expected_run: None,
     };
     verify_artifact(file, &mut &data[..], &opts)
 }
@@ -258,7 +261,10 @@ proptest! {
             profile: Some(profile),
             digest_pin: None,
             expected_name: &name,
+            expected_repo: None,
+            expected_revision: None,
             expected_tag: None,
+            expected_run: None,
         };
         let r = verify_artifact(&file, &mut &data[..], &opts(other));
         prop_assert!(
@@ -307,7 +313,10 @@ proptest! {
             profile: None,
             digest_pin: Some(&pin),
             expected_name: &name,
+            expected_repo: None,
+            expected_revision: None,
             expected_tag: None,
+            expected_run: None,
         };
         let r = verify_artifact(&file, &mut &data[..], &opts);
         if pin == reference {

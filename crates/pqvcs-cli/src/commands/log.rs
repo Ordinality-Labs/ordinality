@@ -49,11 +49,11 @@ use crate::revset;
 
 /// Hex digits of a Revision, Op_ID or Key_ID prefix. Longer than the shortest
 /// prefix `ord` accepts (Requirements 11.6, 12.3), so a shown prefix resolves.
-const HEX_PREFIX: usize = 12;
+pub(crate) const HEX_PREFIX: usize = 12;
 /// Letters of a Change_ID prefix (at least 4 are accepted; Requirement 11.6).
 const CHANGE_PREFIX: usize = 8;
 /// Hex digits of a Run_ID prefix.
-const RUN_PREFIX: usize = 8;
+pub(crate) const RUN_PREFIX: usize = 8;
 /// Largest Delegation file read. A composite Delegation is about 6 KB.
 const MAX_DELEGATION_FILE_LEN: u64 = 64 * 1024;
 
@@ -616,7 +616,7 @@ fn render_git_operation(op_type_value: u64, info: &GitOperationInfo) -> String {
 
 /// The workload ID in `.sor/runs/<run>/delegation`, only if its Entry_ID is
 /// `named`, the Delegation the Operation says it ran under.
-fn read_workload(repo: &Repo, run: &[u8], named: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn read_workload(repo: &Repo, run: &[u8], named: &[u8]) -> Option<Vec<u8>> {
     let run: [u8; 16] = run.try_into().ok()?;
     let mut bytes = Vec::new();
     File::open(delegation_path(repo, &run))
