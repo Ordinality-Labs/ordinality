@@ -1,6 +1,19 @@
+//! Safe regular-file open helpers that refuse symlinks, reparse points, and non-regular files.
+
 use std::fs::File;
 use std::io;
 use std::path::Path;
+
+/// Opens an existing regular file for reading without following symlinks or
+/// blocking on non-regular files such as FIFOs.
+///
+/// On Unix this uses `O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC` and
+/// verifies `metadata.is_file()` on the opened descriptor. On Windows this
+/// opens with `FILE_FLAG_OPEN_REPARSE_POINT` and rejects reparse points and
+/// non-regular files.
+pub fn open_read_only(path: &Path) -> io::Result<File> {
+    open(path, false)
+}
 
 #[cfg(unix)]
 pub(crate) fn open(path: &Path, writable: bool) -> io::Result<File> {

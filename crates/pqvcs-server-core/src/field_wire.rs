@@ -4,7 +4,15 @@
 
 use std::fmt;
 
+use crate::config::Profile;
+use crate::error::{DomainError, RefusalReason};
 use crate::rec_codec::{MAX_LIST_ITEMS, MAX_RECORD_BYTES};
+
+const PROFILE_DEFAULT_ID: &[u8] = b"pqvcs-profile-default-v1";
+const PROFILE_STRICT_ID: &[u8] = b"pqvcs-profile-strict-v1";
+const CTX_ID_LEN: usize = 16;
+const KEY_ID_LEN: usize = 48;
+pub(crate) const MIN_KEY_ID_ITEM_LEN: usize = 52;
 
 /// Machine-readable refusal code for a protocol-specific wire error label.
 pub trait ErrorLabelCode: Copy {
@@ -19,12 +27,135 @@ pub(crate) enum CoreWireLabel {
     Truncated,
     TrailingBytes,
     Malformed,
+    InvalidValue,
 }
 
 /// Maps shared [`CoreWireLabel`] values onto a protocol module's `ErrorLabel`.
 pub(crate) trait FromCoreWireLabel: ErrorLabelCode {
     fn from_core(label: CoreWireLabel) -> Self;
 }
+
+/// Refusal labels shared by field-tagged wire formats, from table section 3.1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum BaseErrorLabel {
+    /// The record tag does not match this format.
+    UnknownRecord,
+    /// The record's capability, era, carrier, purpose, transport, or profile is not enabled.
+    NotEnabled,
+    /// Input ends inside a fixed-width scalar or length prefix.
+    Truncated,
+    /// Bytes remain after the final field.
+    TrailingBytes,
+    /// A length or count exceeds the remaining input or a stated bound.
+    Malformed,
+    /// A value is outside its closed set, range or canonical form.
+    InvalidValue,
+    /// A bound context or pinned field differs from its pin.
+    ScopeMismatch,
+}
+
+impl BaseErrorLabel {
+    /// Stable machine-readable refusal code.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::UnknownRecord => "ERR_WIRE_UNKNOWN_RECORD",
+            Self::NotEnabled => "ERR_WIRE_NOT_ENABLED",
+            Self::Truncated => "ERR_WIRE_TRUNCATED",
+            Self::TrailingBytes => "ERR_WIRE_TRAILING_BYTES",
+            Self::Malformed => "ERR_WIRE_MALFORMED",
+            Self::InvalidValue => "ERR_WIRE_INVALID_VALUE",
+            Self::ScopeMismatch => "ERR_WIRE_SCOPE_MISMATCH",
+        }
+    }
+}
+
+impl ErrorLabelCode for BaseErrorLabel {
+    fn code(self) -> &'static str {
+        BaseErrorLabel::code(self)
+    }
+}
+
+impl FromCoreWireLabel for BaseErrorLabel {
+    fn from_core(label: CoreWireLabel) -> Self {
+        match label {
+            CoreWireLabel::UnknownRecord => Self::UnknownRecord,
+            CoreWireLabel::Truncated => Self::Truncated,
+            CoreWireLabel::TrailingBytes => Self::TrailingBytes,
+            CoreWireLabel::Malformed => Self::Malformed,
+            CoreWireLabel::InvalidValue => Self::InvalidValue,
+        }
+    }
+}
+
+macro_rules! define_extended_error_label {
+    (
+        $(#[$enum_meta:meta])*
+        pub enum $name:ident {
+            $(
+                $(#[$variant_meta:meta])*
+                $extra:ident => $code:literal
+            ),+ $(,)?
+        }
+    ) => {
+        $(#[$enum_meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        pub enum $name {
+            /// The record tag does not match this format.
+            UnknownRecord,
+            /// The record's capability, era, carrier, purpose, transport, or profile is not enabled.
+            NotEnabled,
+            /// Input ends inside a fixed-width scalar or length prefix.
+            Truncated,
+            /// Bytes remain after the final field.
+            TrailingBytes,
+            /// A length or count exceeds the remaining input or a stated bound.
+            Malformed,
+            /// A value is outside its closed set, range or canonical form.
+            InvalidValue,
+            /// A bound context or pinned field differs from its pin.
+            ScopeMismatch,
+            $(
+                $(#[$variant_meta])*
+                $extra,
+            )+
+        }
+
+        impl $name {
+            /// Stable machine-readable refusal code.
+            pub const fn code(self) -> &'static str {
+                match self {
+                    Self::UnknownRecord => crate::field_wire::BaseErrorLabel::UnknownRecord.code(),
+                    Self::NotEnabled => crate::field_wire::BaseErrorLabel::NotEnabled.code(),
+                    Self::Truncated => crate::field_wire::BaseErrorLabel::Truncated.code(),
+                    Self::TrailingBytes => crate::field_wire::BaseErrorLabel::TrailingBytes.code(),
+                    Self::Malformed => crate::field_wire::BaseErrorLabel::Malformed.code(),
+                    Self::InvalidValue => crate::field_wire::BaseErrorLabel::InvalidValue.code(),
+                    Self::ScopeMismatch => crate::field_wire::BaseErrorLabel::ScopeMismatch.code(),
+                    $(Self::$extra => $code,)+
+                }
+            }
+        }
+
+        impl crate::field_wire::ErrorLabelCode for $name {
+            fn code(self) -> &'static str {
+                $name::code(self)
+            }
+        }
+
+        impl crate::field_wire::FromCoreWireLabel for $name {
+            fn from_core(label: crate::field_wire::CoreWireLabel) -> Self {
+                match label {
+                    crate::field_wire::CoreWireLabel::UnknownRecord => Self::UnknownRecord,
+                    crate::field_wire::CoreWireLabel::Truncated => Self::Truncated,
+                    crate::field_wire::CoreWireLabel::TrailingBytes => Self::TrailingBytes,
+                    crate::field_wire::CoreWireLabel::Malformed => Self::Malformed,
+                    crate::field_wire::CoreWireLabel::InvalidValue => Self::InvalidValue,
+                }
+            }
+        }
+    };
+}
+pub(crate) use define_extended_error_label;
 
 /// A wire refusal with the table field name and decisive byte offset.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +198,272 @@ impl<L: ErrorLabelCode> fmt::Display for FieldWireError<L> {
 }
 
 impl<L: ErrorLabelCode + fmt::Debug> std::error::Error for FieldWireError<L> {}
+
+impl From<FieldWireError<BaseErrorLabel>> for DomainError {
+    fn from(error: FieldWireError<BaseErrorLabel>) -> Self {
+        let reason = match error.label {
+            BaseErrorLabel::NotEnabled => RefusalReason::CapabilityUnavailable,
+            BaseErrorLabel::ScopeMismatch => match error.field {
+                "ctx.domain" | "home" => RefusalReason::AuthorityDomainMismatch,
+                "ctx.repo" | "scope.repoID" | "grant" => RefusalReason::RepoLogMismatch,
+                "ctx.journal" | "ctx.targetLog" => RefusalReason::LogIdMismatch,
+                "ctx.policyEpoch" => RefusalReason::AuthorityEraMismatch,
+                "template" | "region" => RefusalReason::GenesisPinMismatch,
+                _ => RefusalReason::MalformedInput,
+            },
+            BaseErrorLabel::UnknownRecord
+            | BaseErrorLabel::Truncated
+            | BaseErrorLabel::TrailingBytes
+            | BaseErrorLabel::Malformed
+            | BaseErrorLabel::InvalidValue => RefusalReason::MalformedInput,
+        };
+        DomainError::refused(reason)
+    }
+}
+
+/// Signature algorithms that may be named in a signed header or agent key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SignatureAlgorithm {
+    /// Pure ML-DSA-87, the strict-profile algorithm (`ML-DSA-87`).
+    MlDsa87,
+    /// RFC 10073 composite ML-DSA-87 + ECDSA P-384 algorithm.
+    CompositeMlDsa87EcdsaP384,
+    /// Interim empty-context composite ML-DSA-87 + ECDSA P-384 algorithm.
+    InterimMlDsa87EcdsaP384,
+}
+
+impl SignatureAlgorithm {
+    /// ASCII algorithm identifier on the wire.
+    pub const fn id(self) -> &'static [u8] {
+        match self {
+            Self::MlDsa87 => b"ML-DSA-87",
+            Self::CompositeMlDsa87EcdsaP384 => b"id-MLDSA87-ECDSA-P384-SHA512",
+            Self::InterimMlDsa87EcdsaP384 => b"pqvcs-interim-MLDSA87-ECDSA-P384-SHA512",
+        }
+    }
+
+    /// Profile this algorithm belongs to.
+    pub const fn profile(self) -> Profile {
+        match self {
+            Self::MlDsa87 => Profile::Strict,
+            Self::CompositeMlDsa87EcdsaP384 | Self::InterimMlDsa87EcdsaP384 => Profile::Default,
+        }
+    }
+
+    pub(crate) fn from_id(id: &[u8]) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|algorithm| algorithm.id() == id)
+    }
+
+    const ALL: [Self; 3] = [
+        Self::MlDsa87,
+        Self::CompositeMlDsa87EcdsaP384,
+        Self::InterimMlDsa87EcdsaP384,
+    ];
+}
+
+/// A validated signed header (`SH`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedHeader {
+    /// Profile named by H2.
+    pub profile: Profile,
+    /// Signature algorithm named by H3.
+    pub algorithm: SignatureAlgorithm,
+    /// Component Key_IDs: one for strict ML-DSA-87, exactly two for composite.
+    pub key_ids: Vec<[u8; KEY_ID_LEN]>,
+}
+
+/// The record context (`CTX`) pinned to a repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RepoCtx {
+    /// Authority domain identifier.
+    pub domain: [u8; CTX_ID_LEN],
+    /// Domain journal identifier.
+    pub journal: [u8; CTX_ID_LEN],
+    /// Raw 16-byte repository identifier.
+    pub repo: [u8; CTX_ID_LEN],
+    /// Target log identifier.
+    pub target_log: [u8; CTX_ID_LEN],
+    /// Policy epoch.
+    pub policy_epoch: u64,
+}
+
+/// Policy flags for decoding and encoding a signed header (`SH`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SignedHeaderPolicy {
+    /// Enforce `MAX_RECORD_BYTES` / `MAX_LIST_ITEMS` bounds during read/write.
+    pub(crate) bounded: bool,
+    /// Reject adjacent duplicate component Key_IDs in `sh.keyIDs`.
+    pub(crate) reject_adjacent_duplicate_key_ids: bool,
+}
+
+fn signed_header_profile_from_id(id: &[u8]) -> Option<Profile> {
+    if id == PROFILE_DEFAULT_ID {
+        Some(Profile::Default)
+    } else if id == PROFILE_STRICT_ID {
+        Some(Profile::Strict)
+    } else {
+        None
+    }
+}
+
+fn expected_key_count(profile: Profile) -> usize {
+    match profile {
+        Profile::Strict => 1,
+        Profile::Default => 2,
+    }
+}
+
+fn array48(bytes: &[u8]) -> [u8; KEY_ID_LEN] {
+    let mut out = [0u8; KEY_ID_LEN];
+    out.copy_from_slice(bytes);
+    out
+}
+
+pub(crate) fn decode_signed_header<L: FromCoreWireLabel>(
+    reader: &mut Reader<'_>,
+    policy: SignedHeaderPolicy,
+) -> Result<SignedHeader, FieldWireError<L>> {
+    let profile_span = reader.b("sh.profile")?;
+    let profile = signed_header_profile_from_id(profile_span.bytes).ok_or_else(|| {
+        FieldWireError::core(
+            CoreWireLabel::InvalidValue,
+            "sh.profile",
+            profile_span.content,
+        )
+    })?;
+
+    let algorithm_span = reader.b("sh.algorithm")?;
+    let algorithm = SignatureAlgorithm::from_id(algorithm_span.bytes).ok_or_else(|| {
+        FieldWireError::core(
+            CoreWireLabel::InvalidValue,
+            "sh.algorithm",
+            algorithm_span.content,
+        )
+    })?;
+    if algorithm.profile() != profile {
+        return Err(FieldWireError::core(
+            CoreWireLabel::InvalidValue,
+            "sh.algorithm",
+            algorithm_span.content,
+        ));
+    }
+
+    let (count, count_at) = if policy.bounded {
+        reader.count_bounded(MIN_KEY_ID_ITEM_LEN, "sh.keyIDs")?
+    } else {
+        reader.count(MIN_KEY_ID_ITEM_LEN, "sh.keyIDs")?
+    };
+    if count != expected_key_count(profile) {
+        return Err(FieldWireError::core(
+            CoreWireLabel::InvalidValue,
+            "sh.keyIDs",
+            count_at,
+        ));
+    }
+
+    let mut key_ids = Vec::with_capacity(count);
+    let mut previous: Option<[u8; KEY_ID_LEN]> = None;
+    for _ in 0..count {
+        let key_span = reader.fixed_b(KEY_ID_LEN, "sh.keyID")?;
+        let key_id = array48(key_span.bytes);
+        if policy.reject_adjacent_duplicate_key_ids && previous == Some(key_id) {
+            return Err(FieldWireError::core(
+                CoreWireLabel::InvalidValue,
+                "sh.keyID",
+                key_span.content,
+            ));
+        }
+        previous = Some(key_id);
+        key_ids.push(key_id);
+    }
+    Ok(SignedHeader {
+        profile,
+        algorithm,
+        key_ids,
+    })
+}
+
+pub(crate) fn encode_signed_header<L: FromCoreWireLabel>(
+    header: &SignedHeader,
+    out: &mut Vec<u8>,
+    policy: SignedHeaderPolicy,
+) -> Result<(), FieldWireError<L>> {
+    let profile_id = match header.profile {
+        Profile::Default => PROFILE_DEFAULT_ID,
+        Profile::Strict => PROFILE_STRICT_ID,
+    };
+    if policy.bounded {
+        put_b_bounded(out, profile_id, "sh.profile")?;
+    } else {
+        put_b(out, profile_id, "sh.profile")?;
+    }
+    let algorithm_at = if policy.bounded {
+        put_b_bounded(out, header.algorithm.id(), "sh.algorithm")?
+    } else {
+        put_b(out, header.algorithm.id(), "sh.algorithm")?
+    };
+    if header.algorithm.profile() != header.profile {
+        return Err(FieldWireError::core(
+            CoreWireLabel::InvalidValue,
+            "sh.algorithm",
+            algorithm_at,
+        ));
+    }
+    let count_at = out.len();
+    if header.key_ids.len() != expected_key_count(header.profile) {
+        return Err(FieldWireError::core(
+            CoreWireLabel::InvalidValue,
+            "sh.keyIDs",
+            count_at,
+        ));
+    }
+    if policy.bounded {
+        put_list_count(out, header.key_ids.len(), "sh.keyIDs")?;
+    } else {
+        put_n(out, header.key_ids.len(), "sh.keyIDs")?;
+    }
+    let mut previous: Option<[u8; KEY_ID_LEN]> = None;
+    for key_id in &header.key_ids {
+        let content_at = if policy.bounded {
+            put_b_bounded(out, key_id, "sh.keyID")?
+        } else {
+            put_b(out, key_id, "sh.keyID")?
+        };
+        if policy.reject_adjacent_duplicate_key_ids && previous == Some(*key_id) {
+            return Err(FieldWireError::core(
+                CoreWireLabel::InvalidValue,
+                "sh.keyID",
+                content_at,
+            ));
+        }
+        previous = Some(*key_id);
+    }
+    Ok(())
+}
+
+pub(crate) fn encode_repo_ctx<L: FromCoreWireLabel>(
+    ctx: &RepoCtx,
+    out: &mut Vec<u8>,
+    bounded: bool,
+) -> Result<(), FieldWireError<L>> {
+    if bounded {
+        put_b_bounded(out, &ctx.domain, "ctx.domain")?;
+        put_b_bounded(out, &ctx.journal, "ctx.journal")?;
+        put_b_bounded(out, &ctx.repo, "ctx.repo")?;
+        put_b_bounded(out, &ctx.target_log, "ctx.targetLog")?;
+        put_u_bounded(out, ctx.policy_epoch)?;
+    } else {
+        put_b(out, &ctx.domain, "ctx.domain")?;
+        put_b(out, &ctx.journal, "ctx.journal")?;
+        put_b(out, &ctx.repo, "ctx.repo")?;
+        put_b(out, &ctx.target_log, "ctx.targetLog")?;
+        put_u(out, ctx.policy_epoch);
+    }
+    Ok(())
+}
 
 pub(crate) fn put_u(out: &mut Vec<u8>, value: u64) {
     out.extend_from_slice(&value.to_be_bytes());
@@ -376,4 +773,14 @@ impl<'a> Reader<'a> {
             ))
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn test_b(bytes: &[u8]) -> Vec<u8> {
+    let mut out = u32::try_from(bytes.len())
+        .expect("test byte string length fits in u32")
+        .to_be_bytes()
+        .to_vec();
+    out.extend_from_slice(bytes);
+    out
 }

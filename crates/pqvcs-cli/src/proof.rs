@@ -44,6 +44,7 @@ use crate::git::{binary::Git, colocate, config, mapping, refs};
 use crate::keys::Signer;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
+use crate::wc::portable::NameFolding;
 use crate::wc::scan::{scan_revision, RevisionScan};
 use crate::wc::tree::{join, TreeBudget};
 use crate::CliError;
@@ -79,6 +80,12 @@ pub enum ProofSnapshotError {
     /// The changed-path list exceeds the PCC path bound.
     #[error("proof snapshot path list exceeds the PCC path bound")]
     TooManyPaths,
+    /// A changed path is not canonical repository-relative byte form.
+    #[error("proof snapshot changed path is not canonical repository-relative bytes: {0}")]
+    NonCanonicalChangedPath(&'static str),
+    /// Two distinct changed paths name the same entry under repository name folding.
+    #[error("proof snapshot changed paths collide under repository name normalization")]
+    NormalizationCollision,
     /// The scan output does not decode to the expected tree.
     #[error("working-copy scan output is internally inconsistent")]
     InconsistentScan,
@@ -1310,6 +1317,74 @@ fn object_set<'a>(
     Ok(set.into_iter().collect())
 }
 
+fn changed_path_shape_error(path: &[u8]) -> Option<&'static str> {
+    if path.is_empty() {
+        return Some("empty path");
+    }
+    if path.first() == Some(&b'/') {
+        return Some("rooted path");
+    }
+    if path.first().is_some_and(|byte| byte.is_ascii_alphabetic()) && path.get(1) == Some(&b':') {
+        return Some("rooted path");
+    }
+    if path.contains(&0) {
+        return Some("NUL byte");
+    }
+    if path
+        .split(|byte| *byte == b'/')
+        .any(|segment| segment.is_empty() || segment == b"." || segment == b"..")
+    {
+        return Some("empty or traversing segment");
+    }
+    None
+}
+
+fn folded_path_key(path: &[u8], folding: NameFolding) -> Vec<u8> {
+    let mut out = Vec::with_capacity(path.len());
+    for (index, segment) in path.split(|byte| *byte == b'/').enumerate() {
+        if index != 0 {
+            out.push(b'/');
+        }
+        out.extend_from_slice(&folding.key(segment));
+    }
+    out
+}
+
+/// Returns the exact byte-wise sorted changed paths after validating the
+/// producer-side repository-relative shape. This deliberately does not rewrite
+/// separators or other bytes: signed and POSIX byte names remain literal.
+fn canonical_changed_paths(
+    changed: &BTreeMap<Vec<u8>, ChangedTargets>,
+    folding: NameFolding,
+) -> Result<Vec<Vec<u8>>, ProofSnapshotError> {
+    let mut paths = Vec::with_capacity(changed.len());
+    let mut folded = BTreeMap::new();
+    for (path, targets) in changed {
+        if let Some(reason) = changed_path_shape_error(path) {
+            return Err(ProofSnapshotError::NonCanonicalChangedPath(reason));
+        }
+        if folding.any() {
+            let key = folded_path_key(path, folding);
+            folded.entry(key).or_insert_with(Vec::new).push(targets);
+        }
+        paths.push(path.clone());
+    }
+    for group in folded.values() {
+        if group.len() > 1 {
+            let rename_pair = group.len() == 2
+                && group
+                    .iter()
+                    .any(|targets| targets.old.is_some() && targets.new.is_none())
+                && group
+                    .iter()
+                    .any(|targets| targets.old.is_none() && targets.new.is_some());
+            if !rename_pair {
+                return Err(ProofSnapshotError::NormalizationCollision);
+            }
+        }
+    }
+    Ok(paths)
+}
 fn canonical_object_list(ids: &[ObjectId]) -> Result<Vec<[u8; DIGEST_LEN]>, ProofSnapshotError> {
     let mut set = BTreeSet::new();
     for id in ids {
@@ -1447,7 +1522,7 @@ pub fn capture_scan_with_store(
         diff.diff_trees(&old_root, &tree, b"", 0)?;
         tree
     };
-    let paths: Vec<Vec<u8>> = diff.changed.keys().cloned().collect();
+    let paths = canonical_changed_paths(&diff.changed, repo.config().name_folding())?;
     let input_objects = object_set(
         store,
         &previous_tree,
@@ -1626,7 +1701,7 @@ mod tests {
     use super::*;
     use crate::git::binary::test_support::{isolate_git_env, real_git, EnvGuard};
     use crate::ops::record;
-    use crate::ops::test_support::{fixture, init, Fixture};
+    use crate::ops::test_support::{fixture, init, Fixture, TestDir};
     use pqvcs_kernel::record::op_type;
 
     fn scope() -> AuthorityScope {
@@ -1668,6 +1743,139 @@ mod tests {
             delegation_id,
             run,
         }
+    }
+
+    fn changed_targets(
+        old_paths: &[&[u8]],
+        new_paths: &[&[u8]],
+    ) -> BTreeMap<Vec<u8>, ChangedTargets> {
+        let mut changed: BTreeMap<Vec<u8>, ChangedTargets> = BTreeMap::new();
+        for (index, path) in old_paths.iter().enumerate() {
+            let target = ObjectId::of_encoded(HashAlgorithm::Sha384, &[index as u8]);
+            changed
+                .entry(path.to_vec())
+                .or_insert(ChangedTargets {
+                    old: None,
+                    new: None,
+                })
+                .old = Some(target);
+        }
+        for (index, path) in new_paths.iter().enumerate() {
+            let target = ObjectId::of_encoded(HashAlgorithm::Sha384, &[index as u8 + 128]);
+            changed
+                .entry(path.to_vec())
+                .or_insert(ChangedTargets {
+                    old: None,
+                    new: None,
+                })
+                .new = Some(target);
+        }
+        changed
+    }
+
+    #[test]
+    fn m7_proposal_paths_nested_and_spaced_bytes_remain_canonical() {
+        let changed = changed_targets(&[], &[b"nested/child.txt", b"nested/spaced name.txt"]);
+        let paths = canonical_changed_paths(&changed, NameFolding::default()).unwrap();
+        assert_eq!(
+            paths,
+            vec![
+                b"nested/child.txt".to_vec(),
+                b"nested/spaced name.txt".to_vec()
+            ]
+        );
+    }
+
+    #[test]
+    fn m7_proposal_paths_nested_file_in_spaced_worktree_root() {
+        let dir = TestDir::new();
+        let root = dir.0.join("spaced worktree root");
+        fs::create_dir(&root).unwrap();
+        let repo = Repo::init(&root, HashAlgorithm::Sha384, Profile::Default).unwrap();
+        let (idx, _) = OpIndex::open(&repo).unwrap();
+        let device = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
+        let mut f = Fixture {
+            _dir: dir,
+            repo,
+            idx,
+            device,
+        };
+        init(&mut f);
+        fs::create_dir(f.repo.root().join("nested")).unwrap();
+        fs::write(f.repo.root().join("nested/child.txt"), b"nested\n").unwrap();
+
+        let captured = capture_working_copy(&f.repo, &f.idx, &[], input(&f.device)).unwrap();
+        assert_eq!(
+            captured.snapshot.proposal.paths,
+            vec![b"nested/child.txt".to_vec()]
+        );
+        assert!(!captured
+            .snapshot
+            .proposal
+            .paths
+            .iter()
+            .any(|path| path.contains(&b'\\')));
+    }
+
+    #[test]
+    fn m7_proposal_paths_reject_rooted_traversal_and_ambiguous_shapes() {
+        for (path, reason) in [
+            (b"".as_slice(), "empty path"),
+            (b"/rooted".as_slice(), "rooted path"),
+            (b"C:/rooted".as_slice(), "rooted path"),
+            (b"C:drive-relative".as_slice(), "rooted path"),
+            (b"nested//empty".as_slice(), "empty or traversing segment"),
+            (b"nested/./dot".as_slice(), "empty or traversing segment"),
+            (
+                b"nested/../escape".as_slice(),
+                "empty or traversing segment",
+            ),
+            (
+                b"nested/trailing/".as_slice(),
+                "empty or traversing segment",
+            ),
+            (b"nested/\0nul".as_slice(), "NUL byte"),
+        ] {
+            assert_eq!(changed_path_shape_error(path), Some(reason), "{path:?}");
+        }
+    }
+
+    #[test]
+    fn m7_proposal_paths_preserve_literal_posix_backslash_bytes() {
+        let literal = b"literal\\posix-name.txt".as_slice();
+        assert_eq!(changed_path_shape_error(literal), None);
+        let changed = changed_targets(&[], &[literal]);
+        let paths = canonical_changed_paths(&changed, NameFolding::default()).unwrap();
+        assert_eq!(paths, vec![literal.to_vec()]);
+    }
+
+    #[test]
+    fn m7_proposal_paths_reject_name_normalization_collisions() {
+        let folding = NameFolding {
+            case: true,
+            normalization: crate::wc::portable::Normalization::Canonical,
+        };
+        for pair in [
+            (b"Src/File.txt".as_slice(), b"src/file.txt".as_slice()),
+            ("caf\u{e9}.txt".as_bytes(), "cafe\u{301}.txt".as_bytes()),
+        ] {
+            let changed = changed_targets(&[], &[pair.0, pair.1]);
+            assert!(matches!(
+                canonical_changed_paths(&changed, folding),
+                Err(ProofSnapshotError::NormalizationCollision)
+            ));
+        }
+    }
+
+    #[test]
+    fn m7_proposal_paths_permit_case_only_rename_pairs() {
+        let folding = NameFolding {
+            case: true,
+            normalization: crate::wc::portable::Normalization::None,
+        };
+        let changed = changed_targets(&[b"README.txt"], &[b"readme.txt"]);
+        let paths = canonical_changed_paths(&changed, folding).unwrap();
+        assert_eq!(paths, vec![b"README.txt".to_vec(), b"readme.txt".to_vec()]);
     }
 
     #[test]
