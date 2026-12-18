@@ -299,6 +299,16 @@ step_tests() {
 python=python3
 if ! command -v python3 >/dev/null 2>&1; then python=python; fi
 
+if [[ -n "${CI:-}" ]]; then
+    printf -v m7_offline_runner '%q %q run' "$python" "$PWD/scripts/m7-offline.py"
+    if [[ -z "${ORD_M6_OFFLINE_RUNNER:-}" ]]; then
+        export ORD_M6_OFFLINE_RUNNER="$m7_offline_runner"
+    fi
+    if [[ -z "${ORD_M5_OFFLINE_RUNNER:-}" ]]; then
+        export ORD_M5_OFFLINE_RUNNER="$m7_offline_runner"
+    fi
+fi
+
 if [[ -n "$ci_build" ]]; then
     if ! command -v cargo-nextest >/dev/null 2>&1; then
         echo "cargo-nextest is required for --ci-build." >&2
@@ -318,7 +328,7 @@ if [[ -n "$ci_static" ]]; then
     step "cargo clippy (fault injection)" cargo clippy --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings
     step "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --all-targets --no-default-features -- -D warnings
     step "standalone format publication conformance" "$python" -m unittest discover -s docs/m4 -p 'test_standalone_format.py'
-    step "M5/M6 mutation, refusal, demo, and baseline corpus" "$python" -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py
+    step "M5/M6 mutation, refusal, demo, and baseline corpus" "$python" -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py docs/m7/test_m7_offline.py
     step "cargo test --doc" run_doctests
     step "experiment-2 harness self-test" bash scripts/experiment-2/selftest.sh
     run_onramp_action_tests
@@ -481,7 +491,7 @@ if [[ -n "$compile_only" ]]; then
     exit 0
 fi
 step "standalone format publication conformance" "$python" -m unittest discover -s docs/m4 -p 'test_standalone_format.py'
-step "M5/M6 mutation, refusal, demo, and baseline corpus" "$python" -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py
+step "M5/M6 mutation, refusal, demo, and baseline corpus" "$python" -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py docs/m7/test_m7_offline.py
 step "experiment-2 harness self-test" bash scripts/experiment-2/selftest.sh
 run_onramp_action_tests
 step "cargo deny check" cargo deny --locked --all-features check

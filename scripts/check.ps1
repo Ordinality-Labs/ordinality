@@ -90,6 +90,10 @@ $originalWrapper = $env:RUSTC_WRAPPER
 $hadBuildWrapper = Test-Path Env:CARGO_BUILD_RUSTC_WRAPPER
 $originalBuildWrapper = $env:CARGO_BUILD_RUSTC_WRAPPER
 $originalIncremental = $env:CARGO_INCREMENTAL
+$hadM5OfflineRunner = Test-Path Env:ORD_M5_OFFLINE_RUNNER
+$originalM5OfflineRunner = $env:ORD_M5_OFFLINE_RUNNER
+$hadM6OfflineRunner = Test-Path Env:ORD_M6_OFFLINE_RUNNER
+$originalM6OfflineRunner = $env:ORD_M6_OFFLINE_RUNNER
 $startedSccache = $false
 
 function Read-CargoConfigRustcWrapper([string]$ConfigPath) {
@@ -427,6 +431,14 @@ try {
         throw "Python 3 is required for $purpose."
     }
 
+    if ($env:CI) {
+        $offlinePython = Resolve-PythonCommand "the M7 offline isolation runner"
+        $offlineRunnerPath = Join-Path (Get-Location).Path "scripts\m7-offline.py"
+        $offlineRunnerPrefix = $offlinePython + ' "' + $offlineRunnerPath + '" run'
+        if (-not $hadM6OfflineRunner) { $env:ORD_M6_OFFLINE_RUNNER = $offlineRunnerPrefix }
+        if (-not $hadM5OfflineRunner) { $env:ORD_M5_OFFLINE_RUNNER = $offlineRunnerPrefix }
+    }
+
     function Step([string]$name, [scriptblock]$cmd) {
         Write-Host "==> $name" -ForegroundColor Cyan
         & $cmd
@@ -588,7 +600,7 @@ try {
     }
     if (Test-StepEnabled "M5Corpus") {
         $pythonCommand = Resolve-PythonCommand "the M5/M6 mutation, refusal, demo, and baseline corpus tests"
-        Step "M5/M6 mutation, refusal, demo, and baseline corpus" { & $pythonCommand -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py }
+        Step "M5/M6 mutation, refusal, demo, and baseline corpus" { & $pythonCommand -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py docs/m7/test_m7_offline.py }
     }
     # The interim build reruns only the tests whose behavior depends on the active
     # signature build (issue #20, .kiro/steering/rust-kernel.md): those under a
@@ -830,4 +842,6 @@ try {
     if ($hadWrapper) { $env:RUSTC_WRAPPER = $originalWrapper } else { Remove-Item Env:RUSTC_WRAPPER -ErrorAction SilentlyContinue }
     if ($hadBuildWrapper) { $env:CARGO_BUILD_RUSTC_WRAPPER = $originalBuildWrapper } else { Remove-Item Env:CARGO_BUILD_RUSTC_WRAPPER -ErrorAction SilentlyContinue }
     $env:CARGO_INCREMENTAL = $originalIncremental
+    if ($hadM5OfflineRunner) { $env:ORD_M5_OFFLINE_RUNNER = $originalM5OfflineRunner } else { Remove-Item Env:ORD_M5_OFFLINE_RUNNER -ErrorAction SilentlyContinue }
+    if ($hadM6OfflineRunner) { $env:ORD_M6_OFFLINE_RUNNER = $originalM6OfflineRunner } else { Remove-Item Env:ORD_M6_OFFLINE_RUNNER -ErrorAction SilentlyContinue }
 }

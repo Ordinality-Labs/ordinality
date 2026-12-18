@@ -20,13 +20,16 @@ use std::fmt;
 
 use aws_lc_rs::digest;
 
-use crate::change_proof::{evaluate_at, ProofVerdict};
+use crate::change_proof::{evaluate_at, ProofEnvelope, ProofVerdict};
 use crate::error::StorageFailure;
 use crate::hosted_enrollment::{EvidenceClass, HostedScope};
 use crate::hosted_scope::{
-    HostOutcome, HostedCaller, HostedOperation, HostedRequestId, HostedScopeService,
+    validate_proof_scope as validate_hosted_proof_scope, HostOutcome, HostedCaller,
+    HostedOperation, HostedRequestId, HostedScopeService, ProofScopeValidationError,
 };
-use crate::offline_bundle::{read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes};
+use crate::offline_bundle::{
+    read_change_proof_bundle, ChangeProofBundleIndex, OfflineBundleBudget, SliceBundleBytes,
+};
 use crate::rec_codec::{put_b, put_n, put_u64, Reader, RecordError};
 
 /// Canonical immutable hosted archive package tag.
@@ -71,6 +74,30 @@ fn checked_u64_add(
 ) -> Result<u64, HostedArchiveError> {
     left.checked_add(right)
         .ok_or(HostedArchiveError::ResourceLimit(resource))
+}
+
+fn decode_archive_proof_bundle(
+    proof_bytes: &[u8],
+) -> Result<ChangeProofBundleIndex, HostedArchiveError> {
+    let mut source = SliceBundleBytes::new(proof_bytes);
+    read_change_proof_bundle(&mut source, &OfflineBundleBudget::default())
+        .map_err(|error| HostedArchiveError::ProofRefused(error.code()))
+}
+
+fn archive_proof_scope_matches(
+    envelope: &ProofEnvelope,
+    input: &ProofSetInput,
+) -> Result<bool, HostedArchiveError> {
+    if input.target != input.scope.target {
+        return Ok(false);
+    }
+    match validate_hosted_proof_scope(envelope, &input.scope) {
+        Ok(()) => Ok(true),
+        Err(ProofScopeValidationError::Mismatch) => Ok(false),
+        Err(ProofScopeValidationError::MalformedInput(what)) => {
+            Err(HostedArchiveError::MalformedInput(what))
+        }
+    }
 }
 
 /// Caller-implemented staged archive storage. Implementations may be memory,
@@ -628,6 +655,11 @@ impl HostedArchiveService {
         {
             return Ok(HostOutcome::DenyScope);
         }
+        validate_target(&input.target)?;
+        let bundle = decode_archive_proof_bundle(&input.proof_bytes)?;
+        if !archive_proof_scope_matches(&bundle.envelope, input)? {
+            return Ok(HostOutcome::DenyScope);
+        }
         let input_digest = intake_input_digest(input)?;
         let proof_id = sha384(&input.proof_bytes);
         if self.marker_expired(scope, &proof_id) {
@@ -676,7 +708,10 @@ impl HostedArchiveService {
             ));
         }
 
-        let mut prepared = prepare_proof_set(input, now_ms, scope_service)?;
+        let mut prepared = match prepare_proof_set(input, now_ms, scope_service, &bundle)? {
+            ProofSetPreparation::Ready(prepared) => *prepared,
+            ProofSetPreparation::DenyScope => return Ok(HostOutcome::DenyScope),
+        };
         let revision = self.next_revision(scope);
         prepared.inventory_revision = revision;
         let package = encode_archive_package(&prepared)?;
@@ -1163,11 +1198,17 @@ fn validate_names_sorted(input: &ProofSetInput) -> Result<(), HostedArchiveError
     Ok(())
 }
 
+enum ProofSetPreparation {
+    Ready(Box<ArchivedProofSet>),
+    DenyScope,
+}
+
 fn prepare_proof_set(
     input: &ProofSetInput,
     now_ms: u64,
     scope_service: &HostedScopeService,
-) -> Result<ArchivedProofSet, HostedArchiveError> {
+    bundle: &ChangeProofBundleIndex,
+) -> Result<ProofSetPreparation, HostedArchiveError> {
     validate_target(&input.target)?;
     validate_names_sorted(input)?;
     if input.object_roots.len() > 512 {
@@ -1194,14 +1235,14 @@ fn prepare_proof_set(
     if aggregate > MAX_ARCHIVE_REQUEST_BYTES {
         return Err(HostedArchiveError::ResourceLimit("archive request bytes"));
     }
+    if !archive_proof_scope_matches(&bundle.envelope, input)? {
+        return Ok(ProofSetPreparation::DenyScope);
+    }
     if !scope_service.evidence_class_permitted(&input.scope, EvidenceClass::AcceptedProofBytes) {
         return Err(HostedArchiveError::MalformedInput(
             "proof evidence disclosure",
         ));
     }
-    let mut source = SliceBundleBytes::new(&input.proof_bytes);
-    let bundle = read_change_proof_bundle(&mut source, &OfflineBundleBudget::default())
-        .map_err(|error| HostedArchiveError::ProofRefused(error.code()))?;
     let closure_roots = crate::change_proof::object_closure_roots(&bundle.envelope);
     let mut supplied_closure = BTreeSet::new();
     for object in &input.objects {
@@ -1264,7 +1305,7 @@ fn prepare_proof_set(
         });
     }
     objects.sort_by(|left, right| left.name.cmp(&right.name));
-    Ok(ArchivedProofSet {
+    Ok(ProofSetPreparation::Ready(Box::new(ArchivedProofSet {
         scope: input.scope.clone(),
         target: input.target.clone(),
         proof_id,
@@ -1275,7 +1316,7 @@ fn prepare_proof_set(
         evaluation_time_ms: input.evaluation_time_ms,
         object_roots: input.object_roots.clone(),
         objects,
-    })
+    })))
 }
 
 fn object_closure_incomplete(
