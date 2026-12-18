@@ -110,6 +110,38 @@ class CiScopeTest(unittest.TestCase):
             {"rust": "true", "deps": "false", "actions": "true"},
         )
 
+    def test_classify_stdin_codeql_config_triggers_rust(self) -> None:
+        self.assertEqual(
+            self.run_classify_stdin(".github/codeql/codeql-config.yml\n", mode="codeql"),
+            {"rust": "true", "deps": "false", "actions": "false"},
+        )
+
+    def test_classify_stdin_scripts_in_codeql_and_check_modes(self) -> None:
+        for path in (
+            "scripts/check.ps1",
+            "scripts/check.sh",
+            "scripts/ci-scope.sh",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(
+                    self.run_classify_stdin(f"{path}\n", mode="codeql"),
+                    {"rust": "false", "deps": "false", "actions": "false"},
+                )
+                self.assertEqual(
+                    self.run_classify_stdin(f"{path}\n", mode="check"),
+                    {"rust": "true", "deps": "false", "actions": "false"},
+                )
+
+        for rust_script_path in (
+            "scripts/helper.rs",
+            "scripts/nested/tool.rs",
+        ):
+            with self.subTest(path=rust_script_path):
+                self.assertEqual(
+                    self.run_classify_stdin(f"{rust_script_path}\n", mode="codeql"),
+                    {"rust": "true", "deps": "false", "actions": "false"},
+                )
+
     def test_classify_stdin_non_rust_workflow_and_docs(self) -> None:
         self.assertEqual(
             self.run_classify_stdin(".github/workflows/check.yml\n", mode="codeql"),
