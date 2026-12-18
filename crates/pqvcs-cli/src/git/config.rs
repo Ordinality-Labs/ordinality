@@ -24,7 +24,7 @@ pub enum AutoCrlf {
 }
 
 /// The line ending requested by Git config or attributes.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum Eol {
     /// Use the platform's native line ending.
     Native,

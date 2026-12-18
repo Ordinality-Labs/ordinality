@@ -23,6 +23,7 @@ use crate::m4_experiment2::{
     evaluate_pass_bar, PassBarMeasurement, PassBarOutcome, NH13_SPAN_NAMES,
 };
 use crate::storage_performance::{MeasurementScope, PerformanceResultLabel};
+use crate::validation;
 
 /// Stable schema identifier for an M5 handoff packet.
 pub const M5_HANDOFF_PACKET_SCHEMA: &str = "m5-handoff-packet/v1";
@@ -51,26 +52,12 @@ pub const REQUIRED_HOT_MAIN_WRITERS: u32 = 1000;
 /// One million nanoseconds per millisecond.
 pub const NS_PER_MS: u64 = 1_000_000;
 
-fn valid_sha256(text: &str) -> bool {
-    text.len() == 64
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
 fn nonempty(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|byte| byte != 0)
 }
 
-fn valid_object_id(text: &str) -> bool {
-    text.len() == 40
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
 fn require_sha256(text: &str, field: &'static str) -> Result<(), M5HandoffError> {
-    if valid_sha256(text) {
+    if validation::valid_sha256(text) {
         Ok(())
     } else {
         Err(M5HandoffError::InvalidConfiguration(field))
@@ -1001,7 +988,9 @@ pub fn evaluate_m5_handoff(
     if packet.schema_version != M5_HANDOFF_PACKET_SCHEMA {
         return Err(M5HandoffError::WrongSchemaVersion);
     }
-    if !valid_object_id(packet.freeze.commit) || !valid_object_id(packet.freeze.tree) {
+    if !validation::valid_object_id(packet.freeze.commit)
+        || !validation::valid_object_id(packet.freeze.tree)
+    {
         return Err(M5HandoffError::InvalidConfiguration("freeze"));
     }
     if packet.freeze != expected_freeze {
