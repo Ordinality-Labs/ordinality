@@ -422,9 +422,21 @@ For a conflicted path:
 - the current side is what you have now;
 - the other side is what was there before the run.
 
-A binary conflict writes the current side. A text conflict uses marker lines `<<<<<<< current`, `||||||| after agent run`, `=======` and `>>>>>>> before agent run`, in that order. The current side follows the first marker, the base side follows the second, and the before-run side follows `=======`. Edit the file to the content you want. The next snapshot records it as a normal file again.
+A binary conflict writes the current side. A text conflict uses marker lines `<<<<<<< current`, `||||||| after agent run`, `=======` and `>>>>>>> before agent run`, in that order. The current side follows the first marker, the base side follows the second, and the before-run side follows `=======`. You can either edit a text conflict file directly (the next snapshot records it as a normal file again) or use `ord resolve` to inspect and resolve text, binary, and directory conflicts.
 
 Undo by run is a forward change. The run's operations, revisions and branch moves remain in the operation log.
+
+### `ord resolve [--list | --ours | --theirs | --base | --tool <command>] [--force] [<path>...]`
+
+Lists or resolves conflicts in the working copy.
+
+- `ord resolve --list` prints every conflicted path, its conflict kind (`text`, `binary`, or `directory`), and the entry kind (or `absent`) of its `current`, `base`, and `other` sides.
+- `ord resolve --ours [<path>...]` keeps the `current` side.
+- `ord resolve --theirs [<path>...]` takes the `other` side (the before-run side for `ord undo --run`).
+- `ord resolve --base [<path>...]` takes the `base` side (the after-run side for `ord undo --run`).
+- `ord resolve --tool <command> [<path>...]` (or setting `ORD_MERGE_TOOL`) materializes temporary `base`, `current`, `other`, and `output` files for text conflicts, runs the merge tool, and applies the output when the tool exits with status 0. Binary and directory conflicts require `--ours`, `--theirs`, or `--base`.
+
+When no `<path>` is given, `ord resolve` acts on every conflicted path. Each resolution is recorded as a signed operation that `ord undo` can reverse.
 
 ### `ord log [-n <count>] [--ops]`
 

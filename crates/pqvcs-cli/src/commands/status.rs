@@ -178,6 +178,10 @@ fn render_status(
         for path in conflicts {
             line(&mut out, &format!("  {}", escape(path)));
         }
+        line(
+            &mut out,
+            "  hint: run 'ord resolve --list' or 'ord resolve --ours|--theirs <path>'",
+        );
     }
     let unmaterialized = state
         .records

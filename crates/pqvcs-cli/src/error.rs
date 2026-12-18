@@ -77,6 +77,29 @@ pub enum CliError {
         /// The escaped path already holding a conflict.
         path: String,
     },
+    /// `ord resolve` was given a path that is not currently conflicted.
+    #[error("path is not conflicted: {path}")]
+    NotConflicted {
+        /// The escaped path.
+        path: String,
+    },
+    /// `ord resolve` was invoked without a side selector or merge tool.
+    #[error("no merge tool configured; pass --tool <command>, set ORD_MERGE_TOOL, or choose --ours, --theirs, or --base")]
+    NoMergeTool,
+    /// `ord resolve` refused to launch an external merge tool on a non-text conflict.
+    #[error("cannot launch external merge tool for {kind} conflict at {path}; pass --ours, --theirs, or --base")]
+    MergeToolUnsupportedKind {
+        /// The escaped path holding the conflict.
+        path: String,
+        /// The conflict kind (`binary` or `directory`).
+        kind: &'static str,
+    },
+    /// An external merge tool invocation failed or exited non-zero.
+    #[error("merge tool failed: {message}")]
+    MergeTool {
+        /// Human-readable reason for the failure.
+        message: String,
+    },
     /// The agent environment variables are inconsistent.
     #[error("agent environment: {0}")]
     AgentEnv(&'static str),
@@ -197,6 +220,10 @@ impl CliError {
             Self::AmbiguousRevision { .. } => "ambiguous_revision",
             Self::UnknownRun(_) => "unknown_run",
             Self::UndoRunExistingConflict { .. } => "undo_run_existing_conflict",
+            Self::NotConflicted { .. } => "not_conflicted",
+            Self::NoMergeTool => "no_merge_tool",
+            Self::MergeToolUnsupportedKind { .. } => "merge_tool_unsupported_kind",
+            Self::MergeTool { .. } => "merge_tool_failed",
             Self::AgentEnv(_) => "agent_environment",
             Self::DeadRunRecovery => "dead_run_recovery",
             Self::AgentWindow => "agent_window",

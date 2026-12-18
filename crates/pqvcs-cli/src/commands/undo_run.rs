@@ -587,7 +587,7 @@ fn render_preview(plans: &[Plan]) -> String {
             out.push_str("refusing ");
             out.push_str(&escape(&plan.path));
             out.push_str(
-                ": current entry is already a conflict; resolve it, then run 'ord save'\n",
+                ": current entry is already a conflict; run 'ord resolve' or resolve it, then run 'ord save'\n",
             );
             continue;
         }
@@ -738,7 +738,9 @@ fn render_done(prepared: &Prepared, report: &checkout::CheckoutReport) -> String
         .iter()
         .any(|plan| plan.action == Action::Conflict)
     {
-        out.push_str("conflict files written; edit them, then run 'ord save'\n");
+        out.push_str(
+            "conflict files written; run 'ord resolve' or edit them, then run 'ord save'\n",
+        );
     }
     for rescue in &report.rescues {
         let change: String = rescue.change.render().chars().take(8).collect();

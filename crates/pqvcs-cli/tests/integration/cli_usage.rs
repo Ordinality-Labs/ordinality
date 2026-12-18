@@ -14,6 +14,9 @@ fn usage_errors_exit_2() {
         &["undo", "--yes"],
         &["agent", "--hours", "x", "--", "true"],
         &["agent", "--name", "a"],
+        &["resolve", "--ours", "--theirs"],
+        &["resolve", "--list", "--ours"],
+        &["resolve", "--ours", "--tool", "true"],
     ] {
         let out = sor.run(args);
         assert_eq!(out.status.code(), Some(2), "ord {args:?}");
@@ -27,6 +30,7 @@ fn commands_outside_a_repository_exit_1() {
         &["status"][..],
         &["save", "-m", "x", "--allow-empty"],
         &["restore", "--from", "@-", "a"],
+        &["resolve", "--list"],
         &["undo"],
         &["undo", "--op", "abcdef"],
         &["undo", "--run", "abcd", "--yes"],

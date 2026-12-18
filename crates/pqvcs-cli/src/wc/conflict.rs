@@ -54,13 +54,67 @@ impl Side {
 
     /// Whether this side can go between text markers: absent, or bytes that
     /// are valid UTF-8 without a zero byte.
-    fn is_text(&self) -> bool {
+    pub fn is_text(&self) -> bool {
         match self {
             Self::Absent => true,
             Self::Bytes(b) => !b.contains(&0) && std::str::from_utf8(b).is_ok(),
             Self::Opaque => false,
         }
     }
+}
+
+/// High-level classification of a [`Conflict`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConflictKind {
+    /// Every present side is valid UTF-8 without a zero byte.
+    Text,
+    /// At least one side is non-UTF-8, contains a zero byte, or is opaque (non-directory).
+    Binary,
+    /// At least one side is a directory subtree.
+    Directory,
+}
+
+impl ConflictKind {
+    /// Human-readable label printed by `ord resolve --list` and error messages.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Binary => "binary",
+            Self::Directory => "directory",
+        }
+    }
+}
+
+/// Classifies a [`Conflict`] from its metadata and already-loaded sides.
+pub fn classify_sides(
+    conflict: &Conflict,
+    current: &Side,
+    base: &Side,
+    other: &Side,
+) -> ConflictKind {
+    if [
+        conflict.current.kind,
+        conflict.base.kind,
+        conflict.other.kind,
+    ]
+    .into_iter()
+    .any(|kind| kind == Some(EntryKind::Directory))
+    {
+        return ConflictKind::Directory;
+    }
+    if current.is_text() && base.is_text() && other.is_text() {
+        ConflictKind::Text
+    } else {
+        ConflictKind::Binary
+    }
+}
+
+/// Classifies `conflict` by loading its sides from `store`.
+pub fn classify(store: &dyn ObjectStore, conflict: &Conflict) -> Result<ConflictKind, CliError> {
+    let current = Side::load(store, &conflict.current)?;
+    let base = Side::load(store, &conflict.base)?;
+    let other = Side::load(store, &conflict.other)?;
+    Ok(classify_sides(conflict, &current, &base, &other))
 }
 
 /// The content of the conflict file for these sides, or `None` when no file
@@ -106,7 +160,7 @@ pub fn render(store: &dyn ObjectStore, conflict: &Conflict) -> Result<Option<Vec
 #[cfg(test)]
 mod tests {
     use pqvcs_kernel::chunk::{store_file, ChunkerParams};
-    use pqvcs_kernel::hash::HashAlgorithm;
+    use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
     use pqvcs_kernel::history::ConflictOrigin;
     use pqvcs_kernel::store::MemoryStore;
 
@@ -175,5 +229,41 @@ mod tests {
         };
         let got = render(&store, &conflict).unwrap().unwrap();
         assert!(got.starts_with(b"<<<<<<< current\ncur\n||||||| after agent run\nbase\n"));
+        assert_eq!(classify(&store, &conflict).unwrap(), ConflictKind::Text);
+    }
+
+    #[test]
+    fn classify_distinguishes_text_binary_and_directory() {
+        let alg = HashAlgorithm::Sha384;
+        let store = MemoryStore::new(alg);
+        let put = |b: &[u8]| store_file(&store, alg, b, &ChunkerParams::default()).unwrap();
+        let dir_id = ObjectId::of_encoded(alg, b"dir-tree");
+
+        let text = Conflict {
+            origin: ConflictOrigin::UndoRun,
+            base: ConflictSide::entry(EntryKind::File, put(b"a\n")),
+            current: ConflictSide::entry(EntryKind::File, put(b"b\n")),
+            other: ConflictSide::absent(),
+        };
+        assert_eq!(classify(&store, &text).unwrap(), ConflictKind::Text);
+
+        let binary = Conflict {
+            origin: ConflictOrigin::UndoRun,
+            base: ConflictSide::entry(EntryKind::File, put(b"a\n")),
+            current: ConflictSide::entry(EntryKind::File, put(b"\x00\xff")),
+            other: ConflictSide::entry(EntryKind::File, put(b"c\n")),
+        };
+        assert_eq!(classify(&store, &binary).unwrap(), ConflictKind::Binary);
+
+        let directory = Conflict {
+            origin: ConflictOrigin::UndoRun,
+            base: ConflictSide::entry(EntryKind::File, put(b"\x00\xff")),
+            current: ConflictSide::entry(EntryKind::Directory, dir_id),
+            other: ConflictSide::absent(),
+        };
+        assert_eq!(
+            classify(&store, &directory).unwrap(),
+            ConflictKind::Directory
+        );
     }
 }
