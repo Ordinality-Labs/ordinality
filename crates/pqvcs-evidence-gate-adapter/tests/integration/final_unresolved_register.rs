@@ -1,5 +1,3 @@
-#![forbid(unsafe_code)]
-
 use pqvcs_evidence_gate_adapter::final_unresolved_register::verify_final_unresolved_register_packet;
 use pqvcs_evidence_gate_adapter::AdapterError;
 use pqvcs_server_qualification::final_unresolved_register::{
@@ -274,7 +272,7 @@ fn closed_item_status_is_rejected_as_shape_before_evaluation() {
 #[test]
 fn schema_declares_nh11_coordinates_refusal_and_exact_hash_authority() {
     const SCHEMA: &str = include_str!(
-        "../../../artifacts/final-unresolved-items-register/final-unresolved-items-packet.schema.json"
+        "../../../../artifacts/final-unresolved-items-register/final-unresolved-items-packet.schema.json"
     );
     assert!(SCHEMA.contains("m4-final-unresolved-items-packet/v1"));
     assert!(SCHEMA.contains("m4-final-unresolved-items-register/v1"));

@@ -5,11 +5,10 @@
 //! every code, tag string and field order comes from the spec through
 //! `tests/reference/git.rs` and `tests/reference/history.rs`.
 
-#[path = "reference/mod.rs"]
-mod reference;
-#[path = "integration/strategies.rs"]
-mod strategies;
-
+use crate::reference::encoding::{object_id, Field};
+use crate::reference::git as spec;
+use crate::reference::history as spec_history;
+use crate::strategies::{git_record, GitRecord};
 use pqvcs_kernel::git::{
     ForeignEntry, GitCommitRecord, GitLink, GitSyncRecord, HeadState, ObjectFormat, Origin,
 };
@@ -17,10 +16,6 @@ use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::EntryKind;
 use pqvcs_kernel::record::op_type;
 use proptest::prelude::*;
-use reference::encoding::{object_id, Field};
-use reference::git as spec;
-use reference::history as spec_history;
-use strategies::{git_record, GitRecord};
 
 fn alg_name(alg: HashAlgorithm) -> &'static str {
     match alg {

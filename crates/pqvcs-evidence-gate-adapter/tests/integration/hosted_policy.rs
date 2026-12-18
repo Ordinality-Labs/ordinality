@@ -206,7 +206,7 @@ fn contract_evaluation_with_network_disabled_returns_locally_complete_evidence()
 
 #[test]
 fn adapter_boundary_has_no_network_or_retention_surface() {
-    let source = include_str!("../src/hosted_policy.rs");
+    let source = include_str!("../../src/hosted_policy.rs");
     for forbidden in [
         "std::net",
         "TcpStream",

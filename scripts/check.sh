@@ -212,6 +212,22 @@ step() {
     fi
 }
 
+check_integration_test_layout() {
+    local files=()
+    local f
+    shopt -s nullglob
+    files=(crates/*/tests/*.rs)
+    shopt -u nullglob
+    if (( ${#files[@]} > 0 )); then
+        echo "Standalone top-level integration test files are not allowed:" >&2
+        for f in "${files[@]}"; do
+            echo "  $f" >&2
+        done
+        echo "Move integration tests under crates/<crate>/tests/integration/ and register them in crates/<crate>/tests/integration/main.rs." >&2
+        return 1
+    fi
+}
+
 run_qualification_adapter() {
     if [[ -n "${PQVCS_FEATURE_QUALIFICATION_ADAPTER_BIN:-}" ]]; then
         if [[ ! -x "$PQVCS_FEATURE_QUALIFICATION_ADAPTER_BIN" ]]; then
@@ -297,6 +313,7 @@ if [[ -n "$ci_build" ]]; then
 fi
 
 if [[ -n "$ci_static" ]]; then
+    step "integration test layout" check_integration_test_layout
     step "cargo fmt --check" cargo fmt --all -- --check
     step "locked dependency qualification and build firewall" cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .
     step "cargo clippy" cargo clippy --locked --workspace --all-targets ${feature_args[@]+"${feature_args[@]}"} -- -D warnings
@@ -390,6 +407,7 @@ if [[ -n "$ci_shard" ]]; then
     exit 0
 fi
 
+step "integration test layout" check_integration_test_layout
 if [[ -z "$compile_only" ]]; then
     step "cargo fmt --check" cargo fmt --all -- --check
 fi

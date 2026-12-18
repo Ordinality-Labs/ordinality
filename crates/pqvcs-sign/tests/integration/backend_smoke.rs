@@ -14,13 +14,11 @@
 //! `cross-platform.txt.interim.pqsig` by an Interim_Build, with their Key_IDs
 //! in the matching `.key-id` files.
 
-mod common;
-
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use common::TestDir;
+use crate::common::TestDir;
 
 /// The binary under test.
 fn binary() -> PathBuf {

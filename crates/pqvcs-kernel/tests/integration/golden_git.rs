@@ -6,7 +6,7 @@
 //! encoder:
 //!
 //! ```text
-//! cargo test -p pqvcs-kernel --test golden_git -- --ignored write_git_vectors
+//! cargo test -p pqvcs-kernel --test integration -- --ignored golden_git::write_git_vectors
 //! ```
 //!
 //! The Git object IDs in `object-ids.txt` are known answers produced by `git
@@ -18,11 +18,11 @@
 //! checks. These files are part of the open format spec: if a test fails, the
 //! format changed.
 
-#[path = "reference/mod.rs"]
-mod reference;
-#[path = "integration/vector_file.rs"]
-mod vector_file;
-
+use crate::reference::encoding::{object_id, Field};
+use crate::reference::git as spec;
+use crate::reference::hash::{digest_by_name, lower_hex};
+use crate::reference::history as spec_history;
+use crate::vector_file::{self, parse, Case};
 use pqvcs_kernel::crypto::{KeyId, Profile, SigAlgorithm, Signature};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{
@@ -35,18 +35,13 @@ use pqvcs_kernel::object::ObjectKind;
 use pqvcs_kernel::record::{
     op_id, op_type, LocalOperationRecord, Payload, SignedHeader, SignedRecord,
 };
-use reference::encoding::{object_id, Field};
-use reference::git as spec;
-use reference::hash::{digest_by_name, lower_hex};
-use reference::history as spec_history;
-use vector_file::{parse, Case};
 
-const COMMIT_RECORDS: &str = include_str!("../vectors/git/commit-records.txt");
-const SYNC_RECORDS: &str = include_str!("../vectors/git/sync-records.txt");
-const LINKS: &str = include_str!("../vectors/git/links.txt");
-const SUBMODULE_TREE: &str = include_str!("../vectors/git/tree-submodule.txt");
-const OPERATIONS: &str = include_str!("../vectors/git/operations.txt");
-const OBJECT_IDS: &str = include_str!("../vectors/git/object-ids.txt");
+const COMMIT_RECORDS: &str = include_str!("../../vectors/git/commit-records.txt");
+const SYNC_RECORDS: &str = include_str!("../../vectors/git/sync-records.txt");
+const LINKS: &str = include_str!("../../vectors/git/links.txt");
+const SUBMODULE_TREE: &str = include_str!("../../vectors/git/tree-submodule.txt");
+const OPERATIONS: &str = include_str!("../../vectors/git/operations.txt");
+const OBJECT_IDS: &str = include_str!("../../vectors/git/object-ids.txt");
 
 // ---- Reading cases ------------------------------------------------------------
 

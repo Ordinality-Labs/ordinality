@@ -390,6 +390,7 @@ try {
     # - windows_fault (-CiLane FaultTests -CiShard <1-N> -CiShardCount <N> -ArchiveFile <path>) runs sharded FaultTests from the archive.
     # - windows_shard (-CiShard <1-N> -CiShardCount <N> -ArchiveFile <path>) runs archive partitions (and EvidenceGate on shard 1).
     $ciStepOwner = @{
+        IntegrationTestLayout = "static"
         Format = "static"
         BuildFirewall = "static"
         ClippyDefault = "static"
@@ -440,6 +441,22 @@ try {
             Write-Host "FAILED: $name" -ForegroundColor Red
             exit $LASTEXITCODE
         }
+    }
+
+    function Test-IntegrationTestLayout {
+        $workspaceRoot = (Get-Location).Path
+        $standalone = @(Get-ChildItem -Path "crates/*/tests/*.rs" -File -ErrorAction SilentlyContinue | Sort-Object FullName)
+        if ($standalone.Count -gt 0) {
+            [Console]::Error.WriteLine("Standalone top-level integration test files are not allowed:")
+            foreach ($file in $standalone) {
+                $rel = [IO.Path]::GetRelativePath($workspaceRoot, $file.FullName).Replace('\', '/')
+                [Console]::Error.WriteLine("  $rel")
+            }
+            [Console]::Error.WriteLine("Move integration tests under crates/<crate>/tests/integration/ and register them in crates/<crate>/tests/integration/main.rs.")
+            $global:LASTEXITCODE = 1
+            return
+        }
+        $global:LASTEXITCODE = 0
     }
 
     # `cargo test --doc --workspace` runs rustdoc even for crates with
@@ -503,6 +520,9 @@ try {
         }
     }
 
+    if (Test-StepEnabled "IntegrationTestLayout") {
+        Step "integration test layout" { Test-IntegrationTestLayout }
+    }
     if (Test-StepEnabled "Format") {
         Step "cargo fmt --check" { cargo fmt --all -- --check }
     }
