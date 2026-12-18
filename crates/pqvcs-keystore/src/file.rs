@@ -768,16 +768,16 @@ const NONCE_START_SPAN: u128 = 8_000_000_000_000_000_000;
 /// else. Always 19 or 20 decimal digits.
 pub fn nonce() -> u128 {
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::OnceLock;
-    static BASE: OnceLock<u128> = OnceLock::new();
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let base = *BASE.get_or_init(|| {
+    use std::sync::LazyLock;
+    static BASE: LazyLock<u128> = LazyLock::new(|| {
         let t = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         NONCE_MIN.saturating_add(t.checked_rem(NONCE_START_SPAN).unwrap_or(0))
     });
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let base = *BASE;
     base.saturating_add(u128::from(COUNTER.fetch_add(1, Ordering::Relaxed)))
 }
 
