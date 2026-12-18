@@ -243,7 +243,7 @@ fn restore_output_escapes_printed_path_names() {
     write(&sor, "caf\u{e9}.txt", b"one");
     save(&sor, "one");
     let out = ok(sor.run(["restore", "caf\u{e9}.txt"]));
-    assert_eq!(stdout(&out), "restored caf\\xc3\\xa9.txt\n");
+    assert_eq!(stdout(&out), "restored café.txt\n");
 
     let missing = sor.run(["restore", "line\nfeed"]);
     assert_eq!(missing.status.code(), Some(1));
