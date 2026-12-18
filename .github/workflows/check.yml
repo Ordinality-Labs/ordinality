@@ -879,16 +879,24 @@ jobs:
           } else {
             Write-Host "lld-link and rust-lld are unavailable; using the default MSVC linker"
           }
-      - name: Cache Rust dependencies and target artifacts
+      - name: Cache Cargo registry and tools
         if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Swatinem/rust-cache appends key, Cargo.lock, and rustc hashes to the primary key while falling back on shared-key.
-          # Cache external/native dependencies (e.g. aws-lc-sys) and workspace crates for FaultTests on main.
-          shared-key: check-FaultTests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
-          key: ${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
-          cache-workspace-crates: true
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          # Restore the Cargo registry/tools cache populated by windows_build on main.
+          cache-targets: false
+          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          save-if: false
+      - name: Restore target cache
+        id: target_cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: target
+          key: rust-target-FaultTests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
+          restore-keys: |
+            rust-target-FaultTests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-FaultTests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Check preinstalled cargo-nextest
         id: preinstalled
         shell: bash
@@ -911,6 +919,22 @@ jobs:
           path: ${{ runner.temp }}/windows-fault-nextest-archive.tar.zst
           retention-days: 1
           if-no-files-found: error
+      - name: Prune stale target artifacts
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          if (Test-Path -LiteralPath "target" -PathType Container) {
+            $cutoff = (Get-Date).AddDays(-7)
+            Get-ChildItem -LiteralPath "target" -Recurse -File -Force |
+              Where-Object { $_.LastWriteTime -lt $cutoff } |
+              ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
+          }
+      - name: Save target cache
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: target
+          key: ${{ steps.target_cache.outputs.cache-primary-key }}
 
   windows_static:
     name: check (windows static)

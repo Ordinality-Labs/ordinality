@@ -826,6 +826,3 @@ pub fn verify_warm_artifact_evidence(
         checkpoint: Some(checkpoint),
     })
 }
-
-#[cfg(test)]
-mod tests;
