@@ -13,3 +13,6 @@ pqvcs-hosted-store.workspace = true
 pqvcs-kernel.workspace = true
 pqvcs-server-core.workspace = true
 
+
+[dev-dependencies]
+pqvcs-server-sim = { path = "../pqvcs-server-sim", default-features = false }

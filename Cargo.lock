@@ -924,6 +924,7 @@ dependencies = [
  "pqvcs-hosted-store",
  "pqvcs-kernel",
  "pqvcs-server-core",
+ "pqvcs-server-sim",
 ]
 
 [[package]]

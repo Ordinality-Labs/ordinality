@@ -106,6 +106,7 @@ pub mod hosted_enrollment;
 pub mod hosted_policy;
 pub mod hosted_review;
 pub mod hosted_scope;
+pub mod hosted_terms;
 pub mod hosted_witness;
 pub mod http_export;
 pub mod http_request;
@@ -336,6 +337,13 @@ pub use git_closure_privacy::{
     admit_git_closure_privacy, GitBodyMode, GitClosureAdmission, GitClosureObject,
     GitClosureObjectKind, GitClosurePrivacyError, GitClosurePrivacyErrorKind,
     GitClosurePrivacyInput, RegionalPrivacyFacts,
+};
+pub use hosted_terms::{
+    admit_payload, evaluate_external_admission, AdmittedPayload, ExternalAdmission,
+    ExternalAdmissionContext, ExternalAdmissionError, ExternalApprovalV1, ExternalTermsV1,
+    G1Signature, G2Disposition, RolloutAuthority, TenantConsent, EXTERNAL_APPROVAL_SCHEMA_VERSION,
+    EXTERNAL_APPROVAL_TAG, EXTERNAL_TERMS_SCHEMA_VERSION, EXTERNAL_TERMS_TAG, MAX_SIGNER_ID_BYTES,
+    MAX_TERMS_FIELD_BYTES, MAX_TERMS_LIST_ITEMS,
 };
 pub use http_export::{
     authorize_http_export, stream_http_export, HttpExportAuthorizationInput, HttpExportEntitlement,

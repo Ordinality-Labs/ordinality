@@ -555,6 +555,18 @@ pub trait ServiceHandler: Send + Sync + 'static {
         role: PeerRole,
         request: HostedRequest,
     ) -> Result<HostedResponse, TransportError>;
+
+    /// Handles a fully authenticated request with the authenticated peer identity.
+    /// The compatibility default deliberately discards the identity for legacy
+    /// echo/transport handlers; application adapters must override it.
+    fn handle_authenticated(
+        &self,
+        role: PeerRole,
+        _identity: &str,
+        request: HostedRequest,
+    ) -> Result<HostedResponse, TransportError> {
+        self.handle(role, request)
+    }
 }
 
 impl<F> ServiceHandler for F
@@ -838,7 +850,9 @@ impl<H: ServiceHandler> ServiceListener<H> {
         CURRENT_PEER_IDENTITY.with(|slot| {
             *slot.borrow_mut() = Some(identity.clone());
         });
-        let handled = self.handler.handle(peer.role, request);
+        let handled = self
+            .handler
+            .handle_authenticated(peer.role, &identity, request);
         CURRENT_PEER_IDENTITY.with(|slot| {
             *slot.borrow_mut() = None;
         });
