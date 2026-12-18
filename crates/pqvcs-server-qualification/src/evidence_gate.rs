@@ -16,6 +16,7 @@ use std::fmt;
 
 use crate::decoder_corpus::m4_decoder_corpus;
 use crate::e5_test_inventory::m4_e5_test_inventory;
+use crate::validation;
 
 /// Schema/version identifier for this evidence-only gate.
 pub const GATE_SCHEMA_VERSION: &str = "m4-evidence-gate/v1";
@@ -293,18 +294,6 @@ pub struct GateVerification {
     pub mutations: usize,
 }
 
-fn lowercase_hex(text: &str, len: usize) -> bool {
-    text.len() == len
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-fn valid_object_id(text: &str) -> bool {
-    lowercase_hex(text, 40)
-}
-fn valid_sha256(text: &str) -> bool {
-    lowercase_hex(text, 64)
-}
 fn prefixed(host: HostPlatform, kind: &str, id: &str) -> String {
     format!("{}:{kind}:{id}", host.id())
 }
@@ -328,7 +317,7 @@ fn validate_freeze(
     actual: FreezeTree<'_>,
 ) {
     for (label, value) in [("commit", actual.commit), ("tree", actual.tree)] {
-        if !valid_object_id(value) {
+        if !validation::valid_object_id(value) {
             report.invalid_freeze_ids.push(prefixed(host, label, value));
         }
     }
@@ -345,7 +334,7 @@ fn validate_lanes(report: &mut EvidenceGateIncomplete, evidence: &PlatformEviden
                 .duplicate_lanes
                 .push(prefixed(evidence.platform, "lane", fact.lane.id()));
         }
-        if !valid_sha256(fact.artifact_sha256) {
+        if !validation::valid_sha256(fact.artifact_sha256) {
             report.invalid_artifact_digests.push(prefixed(
                 evidence.platform,
                 "lane-archive",
@@ -422,7 +411,7 @@ fn validate_lint(report: &mut EvidenceGateIncomplete, evidence: &PlatformEvidenc
             fact.command,
         ));
     }
-    if !valid_sha256(fact.artifact_sha256) {
+    if !validation::valid_sha256(fact.artifact_sha256) {
         report.invalid_artifact_digests.push(prefixed(
             evidence.platform,
             "lint-archive",
@@ -442,7 +431,7 @@ fn validate_negative_capability(
             "missing-feature-or-startup-refusal",
         ));
     }
-    if !valid_sha256(fact.artifact_sha256) {
+    if !validation::valid_sha256(fact.artifact_sha256) {
         report.invalid_artifact_digests.push(prefixed(
             evidence.platform,
             "negative-capability-archive",
@@ -479,7 +468,7 @@ fn validate_fuzz(report: &mut EvidenceGateIncomplete, evidence: &PlatformEvidenc
                 fact.fuzz_target,
             ));
         }
-        if !valid_sha256(fact.artifact_sha256) {
+        if !validation::valid_sha256(fact.artifact_sha256) {
             report.invalid_artifact_digests.push(prefixed(
                 evidence.platform,
                 "fuzz-archive",
@@ -504,7 +493,7 @@ fn validate_mutations(
     let archive = evidence.mutation_archive;
     if archive.schema_version != MUTATION_ARCHIVE_SCHEMA_VERSION
         || archive.outcomes.is_empty()
-        || !valid_sha256(archive.archive_sha256)
+        || !validation::valid_sha256(archive.archive_sha256)
     {
         report.invalid_mutation_archive.push(prefixed(
             host,
@@ -525,7 +514,7 @@ fn validate_mutations(
                 .undetected_mutations
                 .push(prefixed(host, "mutation-case", outcome.case_id));
         }
-        if !valid_sha256(outcome.artifact_sha256) {
+        if !validation::valid_sha256(outcome.artifact_sha256) {
             report.invalid_artifact_digests.push(prefixed(
                 host,
                 "mutation-archive-row",

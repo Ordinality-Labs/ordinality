@@ -16,7 +16,7 @@ use pqvcs_kernel::KernelError;
 use super::config::{Eol, GitConfig};
 use crate::repo::Repo;
 use crate::wc::ignore::IgnoreRules;
-use crate::wc::tree::{join, TreeBudget};
+use crate::wc::tree::{join, validate_ord_tree_budget, TreeBudget};
 use crate::CliError;
 
 /// Parsed attribute rules for one tree.
@@ -30,7 +30,7 @@ pub struct Attributes {
 }
 
 /// The effective Git text attribute.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum Text {
     /// Explicitly treat the file as text.
     Set,
@@ -43,7 +43,7 @@ pub enum Text {
 }
 
 /// The legacy Git crlf attribute.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum CrlfAttr {
     /// Normalize line endings.
     Set,
@@ -54,7 +54,7 @@ pub enum CrlfAttr {
 }
 
 /// The attributes affecting conversion for one path.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct PathAttrs {
     /// The file's text treatment.
     pub text: Text,
@@ -95,6 +95,7 @@ type Values<'a> = HashMap<&'a [u8], &'a Value>;
 impl Attributes {
     /// Loads rules from the tree and Git's attribute files.
     pub fn from_tree(repo: &Repo, tree: &ObjectId, cfg: &GitConfig) -> Result<Self, CliError> {
+        validate_ord_tree_budget(repo.store(), tree, b"")?;
         let mut attrs = Self::new(cfg.ignorecase);
         if let Some(file) = &cfg.attributes_file {
             attrs.add_file(b"", &read_optional(&repo.root().join(file))?);

@@ -4,12 +4,41 @@ name: repro
 # machines, two checkout paths) and refuse unless the artifacts are bit-identical.
 
 on:
-  workflow_dispatch:
-  pull_request:
+  push:
+    branches: [main]
     paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.cargo/**'
+      - 'crates/pqvcs-cli/**'
+      - 'crates/pqvcs-kernel/**'
+      - 'crates/pqvcs-keystore/**'
+      - 'crates/pqvcs-server-core/**'
+      - 'crates/pqvcs-server-error/**'
+      - 'crates/pqvcs-server-qualification/**'
       - 'scripts/repro-record.ps1'
       - '.github/workflows/repro.yml'
       - 'crates/pqvcs-build-firewall/src/repro.rs'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.cargo/**'
+      - 'crates/pqvcs-cli/**'
+      - 'crates/pqvcs-kernel/**'
+      - 'crates/pqvcs-keystore/**'
+      - 'crates/pqvcs-server-core/**'
+      - 'crates/pqvcs-server-error/**'
+      - 'crates/pqvcs-server-qualification/**'
+      - 'scripts/repro-record.ps1'
+      - '.github/workflows/repro.yml'
+      - 'crates/pqvcs-build-firewall/src/repro.rs'
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
 
 permissions:
   contents: read

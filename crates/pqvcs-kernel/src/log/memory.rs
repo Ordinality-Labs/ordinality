@@ -21,6 +21,12 @@ impl LogStorage for MemoryLogStorage {
         Ok(())
     }
 
+    fn append_batch(&mut self, entries: &[StoredEntry]) -> Result<(), KernelError> {
+        self.entries.reserve(entries.len());
+        self.entries.extend(entries.iter().cloned());
+        Ok(())
+    }
+
     fn len(&self) -> u64 {
         u64::try_from(self.entries.len()).unwrap_or(u64::MAX)
     }

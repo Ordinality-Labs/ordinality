@@ -1,8 +1,6 @@
 //! Task 4.37 delivery predicate integration with task-3.7 stored outcomes.
 //! Feature: m4-server-core, AT-08 / AT-C08, requirements 4.5 / 9.3 / 14.7.
 
-use aws_lc_rs::digest;
-use pqvcs_server_core::bounded_proof_harness::{merkle_root_oracle, HarnessLimits};
 use pqvcs_server_core::delivery_predicate::{
     DeliveryAttempt, DeliveryInput, DeliveryPredicate, DeliveryPredicateError, DeliveryReadKind,
     DeliveryVisibility, VerifiedFinalityCursor,
@@ -10,10 +8,10 @@ use pqvcs_server_core::delivery_predicate::{
 use pqvcs_server_core::envelope_v2::NativeHash;
 use pqvcs_server_core::group_boundary::{crc32c, Descriptor, StorageRole, Tuple};
 use pqvcs_server_core::group_install::{
-    GroupInstallInput, GroupInstaller, GroupPaths, JournalRootVerifier,
+    GroupInstallInput, GroupInstaller, GroupPaths, JournalRootVerifier, MerkleFrontier,
+    Rfc9162FrontierVerifier,
 };
 use pqvcs_server_core::log_bootstrap::{LogBootstrap, LogBootstrapPaths};
-use pqvcs_server_core::proof_preimage::NativeHasher;
 use pqvcs_server_core::rec_codec::HashAlg;
 use pqvcs_server_core::{
     CasStore, Digest48, IdempotentStatusIndex, ObjectHasher, RequestIndex, RequestIntent,
@@ -70,46 +68,33 @@ fn bootstrap_fs(role: StorageRole) -> SimFs {
     boot.into_storage()
 }
 
-#[derive(Default)]
-struct Rfc9162Roots {
-    leaves: Vec<Vec<u8>>,
-}
+struct Rfc9162Roots(Rfc9162FrontierVerifier);
 
-impl NativeHasher for Rfc9162Roots {
-    fn hash(&self, alg: HashAlg, bytes: &[u8]) -> Option<Vec<u8>> {
-        let algorithm = match alg {
-            HashAlg::Sha384 => &digest::SHA384,
-            HashAlg::Sha512 => &digest::SHA512,
-        };
-        Some(digest::digest(algorithm, bytes).as_ref().to_vec())
+impl Default for Rfc9162Roots {
+    fn default() -> Self {
+        Self(Rfc9162FrontierVerifier::new(NativeHash::Sha384))
     }
 }
 
 impl JournalRootVerifier for Rfc9162Roots {
     fn reset(&mut self) {
-        self.leaves.clear();
+        self.0.reset();
     }
 
-    fn add_frame(&mut self, _position: u64, payload: &[u8]) {
-        self.leaves.push(payload.to_vec());
+    fn restore_frontier(&mut self, frontier: &MerkleFrontier) -> bool {
+        self.0.restore_frontier(frontier)
+    }
+
+    fn snapshot_frontier(&self) -> Option<MerkleFrontier> {
+        self.0.snapshot_frontier()
+    }
+
+    fn add_frame(&mut self, position: u64, payload: &[u8]) {
+        self.0.add_frame(position, payload);
     }
 
     fn root(&self) -> Option<Vec<u8>> {
-        let limits = HarnessLimits {
-            max_input_bytes: 1_048_568,
-            max_tree_leaves: 1_000_000,
-            max_proof_nodes: 64,
-            max_cases: 1,
-            max_artifact_bytes: 1024,
-        };
-        merkle_root_oracle(
-            self,
-            HashAlg::Sha384,
-            &self.leaves,
-            self.leaves.len() as u64,
-            &limits,
-        )
-        .ok()
+        self.0.root()
     }
 }
 

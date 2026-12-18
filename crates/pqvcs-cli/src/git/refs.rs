@@ -114,6 +114,7 @@ fn valid_ref_name(name: &[u8]) -> bool {
     if name.is_empty()
         || name == b"@"
         || !name.contains(&b'/')
+        || name.first() == Some(&b'-')
         || name.first() == Some(&b'/')
         || name.last() == Some(&b'/')
         || name.last() == Some(&b'.')
@@ -136,6 +137,10 @@ fn valid_ref_name(name: &[u8]) -> bool {
         }
     }
     true
+}
+
+fn valid_head_ref_name(name: &[u8]) -> bool {
+    name.starts_with(b"refs/") && valid_ref_name(name)
 }
 
 fn is_parked_ref_name(name: &[u8]) -> bool {
@@ -370,7 +375,7 @@ fn parse_symbolic_ref(data: &[u8]) -> Result<Vec<u8>, CliError> {
     let name = lines
         .first()
         .ok_or(CliError::GitData("malformed Git symbolic-ref output"))?;
-    if !valid_ref_name(name) {
+    if !valid_head_ref_name(name) {
         return Err(CliError::GitData("invalid Git HEAD ref name"));
     }
     Ok(name.to_vec())
@@ -390,7 +395,8 @@ fn head_ref_exists(git: &Git, name: &[u8]) -> Result<bool, CliError> {
     };
     let command = OsStr::new("for-each-ref");
     let format = OsStr::new("--format=%(refname)");
-    let out = git.run(&[command, format, name_os], &[])?;
+    let end_of_options = OsStr::new("--");
+    let out = git.run(&[command, format, end_of_options, name_os], &[])?;
     Ok(byte_lines(&out).into_iter().any(|line| line == name))
 }
 
@@ -429,7 +435,7 @@ fn parse_head_file(data: &[u8]) -> Result<HeadLink, CliError> {
     let data = trim_ascii_whitespace(data);
     if let Some(target) = data.strip_prefix(b"ref:") {
         let target = trim_ascii_whitespace(target);
-        if !valid_ref_name(target) {
+        if !valid_head_ref_name(target) {
             return Err(CliError::GitData("invalid Git HEAD ref name"));
         }
         return Ok(HeadLink::Symbolic(target.to_vec()));
@@ -464,8 +470,9 @@ fn read_head_link(git_dir: &Path, cfg: &GitConfig, git: &Git) -> Result<HeadLink
             let command = OsStr::new("symbolic-ref");
             let no_recurse = OsStr::new("--no-recurse");
             let quiet = OsStr::new("-q");
+            let end_of_options = OsStr::new("--");
             let head = OsStr::new("HEAD");
-            match git.run(&[command, no_recurse, quiet, head], &[]) {
+            match git.run(&[command, no_recurse, quiet, end_of_options, head], &[]) {
                 Ok(out) => Ok(HeadLink::Symbolic(parse_symbolic_ref(&out)?)),
                 Err(error) if cli_git_status(&error) == Some(1) => {
                     rev_parse_head(git).map(HeadLink::Detached)
@@ -502,9 +509,10 @@ fn read_head_fallback(
 fn read_state_fallback(git_dir: &Path, cfg: &GitConfig, git: &Git) -> Result<GitState, CliError> {
     let command = OsStr::new("for-each-ref");
     let format = OsStr::new("--format=%(refname) %(objectname)");
+    let end_of_options = OsStr::new("--");
     let heads = OsStr::new("refs/heads");
     let parked = OsStr::new("refs/sor/parked");
-    let out = git.run(&[command, format, heads, parked], &[])?;
+    let out = git.run(&[command, format, end_of_options, heads, parked], &[])?;
     let refs = parse_for_each_ref(&out, cfg.object_format)?;
     let head = read_head_fallback(git_dir, cfg, git, &refs)?;
     Ok(GitState { head, refs })
@@ -581,7 +589,8 @@ fn reftable_symbolic_ref_present(git: &Git, name: &[u8]) -> Result<bool, CliErro
     let command = OsStr::new("symbolic-ref");
     let no_recurse = OsStr::new("--no-recurse");
     let quiet = OsStr::new("-q");
-    match git.run(&[command, no_recurse, quiet, name_os], &[]) {
+    let end_of_options = OsStr::new("--");
+    match git.run(&[command, no_recurse, quiet, end_of_options, name_os], &[]) {
         Ok(_) => Ok(true),
         Err(error) if cli_git_status(&error) == Some(1) => Ok(false),
         Err(error) => Err(error),
@@ -730,9 +739,15 @@ fn update_head(
         return Ok(());
     }
     let reason = OsString::from(message);
+    let end_of_options = OsStr::new("--");
     let head = OsStr::new("HEAD");
     match target {
         HeadState::Attached(name) | HeadState::Unborn(name) => {
+            if !valid_head_ref_name(name) {
+                return Err(RefError::Cli(CliError::GitData(
+                    "invalid Git HEAD ref name",
+                )));
+            }
             let Some(name_os) = os_name(name) else {
                 return Err(RefError::Cli(CliError::GitData(
                     "Git HEAD ref name is not representable",
@@ -741,7 +756,14 @@ fn update_head(
             let symbolic_ref = OsStr::new("symbolic-ref");
             let message_arg = OsStr::new("-m");
             let result = git.run(
-                &[symbolic_ref, message_arg, reason.as_os_str(), head, name_os],
+                &[
+                    symbolic_ref,
+                    message_arg,
+                    reason.as_os_str(),
+                    end_of_options,
+                    head,
+                    name_os,
+                ],
                 &[],
             );
             result.map_err(ref_error)?;
@@ -761,6 +783,7 @@ fn update_head(
                         message_arg,
                         reason.as_os_str(),
                         no_deref,
+                        end_of_options,
                         head,
                         new_os,
                         old_os,
@@ -775,6 +798,7 @@ fn update_head(
                         message_arg,
                         reason.as_os_str(),
                         no_deref,
+                        end_of_options,
                         head,
                         new_os,
                     ],
@@ -1337,6 +1361,8 @@ mod tests {
             b"refs/heads/foo[bar",
             b"@",
             b"foo",
+            b"--sort=bad/keys",
+            b"-x/y",
         ] {
             assert!(!valid_ref_name(name), "invalid: {}", escape_bytes(name));
         }
@@ -1420,6 +1446,9 @@ mod tests {
                 "malformed Git symbolic-ref output",
             ),
             ("refs/heads/a..b\n", "invalid Git HEAD ref name"),
+            ("--sort=bad/keys\n", "invalid Git HEAD ref name"),
+            ("-x/y\n", "invalid Git HEAD ref name"),
+            ("heads/main\n", "invalid Git HEAD ref name"),
         ] {
             assert!(
                 matches!(
@@ -2141,6 +2170,9 @@ commit: ok
         for bad in [
             &b""[..],
             b"ref: refs/heads/a..b\n",
+            b"ref: --sort=bad/keys\n",
+            b"ref: -x/y\n",
+            b"ref: heads/main\n",
             b"not an id\n",
             b"ref:\n",
         ] {
@@ -2266,5 +2298,94 @@ commit: ok
                 "{case}: the intervening checkout was overwritten"
             );
         }
+    }
+
+    #[test]
+    fn head_ref_exists_treats_option_like_names_safely() {
+        let scratch = init_scratch("head-ref-exists-options");
+        commit_file(&scratch, "x", "first");
+        let Some(git) = find_git(&scratch) else {
+            return;
+        };
+        assert!(head_ref_exists(&git, b"refs/heads/main").unwrap());
+        assert!(!head_ref_exists(&git, b"--sort=bad/keys").unwrap());
+        assert!(!head_ref_exists(&git, b"-x/y").unwrap());
+    }
+
+    #[test]
+    fn transaction_rejects_invalid_symbolic_head_targets_before_writing() {
+        let scratch = init_scratch("invalid-head-target");
+        let first = commit_file(&scratch, "x", "first");
+        let Some(git) = find_git(&scratch) else {
+            return;
+        };
+        let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
+        for bad in [&b"--sort=bad/keys"[..], b"-x/y", b"heads/main"] {
+            for target in [
+                HeadState::Attached(bad.to_vec()),
+                HeadState::Unborn(bad.to_vec()),
+            ] {
+                let head = HeadUpdate {
+                    new: target,
+                    old: HeadState::Attached(b"refs/heads/main".to_vec()),
+                };
+                let result = transaction(&cfg, &git, &[], Some(&head), "invalid head");
+                assert!(
+                    matches!(
+                        result,
+                        Err(RefError::Cli(CliError::GitData(
+                            "invalid Git HEAD ref name"
+                        )))
+                    ),
+                    "{}: unexpected result {result:?}",
+                    escape_bytes(bad)
+                );
+            }
+        }
+        assert_eq!(
+            read_files_head_link(&scratch.git_dir()).unwrap(),
+            HeadLink::Symbolic(b"refs/heads/main".to_vec())
+        );
+        assert_eq!(rev_parse(&scratch, "HEAD"), hex::encode(first.bytes()));
+    }
+
+    #[test]
+    fn reftable_leading_hyphen_symbolic_head_is_rejected() {
+        if !git_version_at_least(2, 45) {
+            eprintln!("skipping reftable HEAD test: installed git is older than 2.45");
+            return;
+        }
+        let scratch = init_repo("reftable-leading-hyphen", &["--ref-format=reftable"]);
+        commit_file(&scratch, "x", "first");
+
+        let reftable_dir = scratch.git_dir().join("reftable");
+        let old_target = b"refs/heads/main";
+        let new_target = b"--sort=bad/keys";
+        assert_eq!(old_target.len(), new_target.len());
+        let mut patched = false;
+        for entry in fs::read_dir(&reftable_dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("ref") {
+                continue;
+            }
+            let mut data = fs::read(&path).unwrap();
+            if let Some(pos) = data.windows(old_target.len()).position(|w| w == old_target) {
+                data[pos..pos + old_target.len()].copy_from_slice(new_target);
+                fs::write(&path, &data).unwrap();
+                patched = true;
+                break;
+            }
+        }
+        assert!(patched, "failed to locate refs/heads/main in reftable");
+
+        let Some(git) = find_git(&scratch) else {
+            return;
+        };
+        let cfg = test_config(ObjectFormat::Sha1, RefStorage::Reftable);
+        let result = read_state(&scratch.git_dir(), &cfg, &git);
+        assert!(
+            matches!(result, Err(CliError::GitData("invalid Git HEAD ref name"))),
+            "expected invalid Git HEAD ref name, got {result:?}"
+        );
     }
 }
