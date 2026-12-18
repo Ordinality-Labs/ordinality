@@ -81,6 +81,17 @@ pub enum CliError {
         /// The escaped path already holding a conflict.
         path: String,
     },
+    /// `ord resolve` was given a path that is not currently conflicted.
+    #[error("{}", format_not_conflicted(.path, .conflicted))]
+    NotConflicted {
+        /// The escaped path that is not conflicted.
+        path: String,
+        /// The escaped paths that are currently conflicted.
+        conflicted: Vec<String>,
+    },
+    /// `ord resolve` was given invalid arguments or an unsupported side operation.
+    #[error("{0}")]
+    Resolve(String),
     /// The agent environment variables are inconsistent.
     #[error("agent environment: {0}")]
     AgentEnv(&'static str),
@@ -216,6 +227,8 @@ impl CliError {
             Self::AmbiguousRevision { .. } => "ambiguous_revision",
             Self::UnknownRun(_) => "unknown_run",
             Self::UndoRunExistingConflict { .. } => "undo_run_existing_conflict",
+            Self::NotConflicted { .. } => "not_conflicted",
+            Self::Resolve(_) => "resolve_error",
             Self::AgentEnv(_) => "agent_environment",
             Self::DeadRunRecovery => "dead_run_recovery",
             Self::AgentWindow => "agent_window",
@@ -243,6 +256,17 @@ impl CliError {
 /// The directory that holds `path` (the path itself if it has no parent).
 fn containing_dir(path: &Path) -> &Path {
     path.parent().unwrap_or(path)
+}
+
+fn format_not_conflicted(path: &str, conflicted: &[String]) -> String {
+    if conflicted.is_empty() {
+        format!("{path} is not conflicted (there are no conflicted paths)")
+    } else {
+        format!(
+            "{path} is not conflicted; conflicted paths: {}",
+            conflicted.join(", ")
+        )
+    }
 }
 
 #[cfg(test)]

@@ -672,11 +672,6 @@ impl TreeClosureBudget {
         self.expanded_path_bytes
     }
 
-    /// Current active expansion depth.
-    pub fn active_depth(&self) -> usize {
-        self.active_stack.len()
-    }
-
     /// Enters one exact object expansion at `path`.
     pub fn enter(&mut self, object: TypedId, path: &[u8]) -> Result<(), ObjectTransferError> {
         if !valid_tree_path(path) {

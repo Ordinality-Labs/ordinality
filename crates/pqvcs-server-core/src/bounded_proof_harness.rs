@@ -1280,11 +1280,6 @@ impl HarnessPublication {
         self.randomized_runs.len()
     }
 
-    /// Exact deterministic-case lookup.
-    pub fn oracle_case(&self, case_id: &str) -> Option<&OracleCaseResult> {
-        self.oracle_results.get(case_id)
-    }
-
     /// Exact counterexample lookup.
     pub fn counterexample(&self, witness_id: &str) -> Option<&CounterexampleWitness> {
         self.counterexamples.get(witness_id)

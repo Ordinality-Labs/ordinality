@@ -616,11 +616,6 @@ impl<S: FloorStorageFs> StopPriorityIntake<S> {
         self.head.state.floor_next
     }
 
-    /// Journal-drained deny-entry count.
-    pub fn journal_generation(&self) -> u64 {
-        self.head.state.journal_next
-    }
-
     /// Current ordinary HWM tuple in the joint fenced state.
     pub fn hwm(&self) -> &Tuple {
         &self.head.state.hwm

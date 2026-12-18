@@ -109,6 +109,7 @@ pub fn save(args: &SaveArgs) -> Result<(), CliError> {
         return Err(CliError::NothingToSave);
     }
 
+    let attached = attached_sync_point_branch(&repo, &idx)?;
     let now = SystemClock.now();
     let description = args.message.as_deref().unwrap_or("").as_bytes().to_vec();
     let described_change = Change {
@@ -119,7 +120,8 @@ pub fn save(args: &SaveArgs) -> Result<(), CliError> {
         description: description.clone(),
         time: now,
     };
-    let described = repo.store().put(&described_change.encode()?)?;
+    let batch = repo.store().batch();
+    let described = batch.put(&described_change.encode()?)?;
     let next_change = Change {
         id: ChangeId::random()?,
         parents: vec![described.clone()],
@@ -128,9 +130,8 @@ pub fn save(args: &SaveArgs) -> Result<(), CliError> {
         description: Vec::new(),
         time: now,
     };
-    let next = repo.store().put(&next_change.encode()?)?;
+    let next = batch.put(&next_change.encode()?)?;
 
-    let attached = attached_sync_point_branch(&repo, &idx)?;
     let branch = branch_to_move(&view, current.parents.first(), attached.as_deref());
     let mut branches = view.branches().to_vec();
     if let Some(branch) = branch {
@@ -138,6 +139,8 @@ pub fn save(args: &SaveArgs) -> Result<(), CliError> {
         branches.push((branch, described.clone()));
     }
     let next_view = View::new(next.clone(), branches)?;
+    batch.put(&next_view.encode()?)?;
+    batch.finish()?;
     let op = record(
         &repo,
         &mut idx,

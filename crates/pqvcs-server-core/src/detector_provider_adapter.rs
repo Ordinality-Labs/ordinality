@@ -243,11 +243,6 @@ pub enum ActualUseFact {
 }
 
 impl ActualUseFact {
-    /// Whether the action is known to have occurred.
-    pub const fn is_present(self) -> bool {
-        matches!(self, Self::ConfirmedPresent)
-    }
-
     /// Combines per-file facts into one run fact.
     pub const fn join(self, other: Self) -> Self {
         match (self, other) {

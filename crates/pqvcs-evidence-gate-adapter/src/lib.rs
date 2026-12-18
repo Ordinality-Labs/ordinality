@@ -7,7 +7,6 @@
 #![forbid(unsafe_code)]
 
 use std::fmt;
-use std::fs;
 use std::path::Path;
 
 use pqvcs_server_qualification::evidence_gate::{
@@ -21,11 +20,14 @@ pub mod contract_vector;
 pub mod final_unresolved_register;
 pub mod hosted_policy;
 pub mod independent_acceptance;
+pub(crate) mod json_util;
 pub mod m5_handoff;
 pub mod portable;
 pub mod public_release;
 mod strict_json;
 pub mod verifier_admission;
+
+use crate::json_util::{array, boolean, count, parse_host_platform, read_json_file, shape, text};
 
 /// Adapter failure.
 #[derive(Debug)]
@@ -75,45 +77,6 @@ impl fmt::Display for AdapterError {
 }
 impl std::error::Error for AdapterError {}
 
-pub(crate) fn input(path: &Path, error: impl fmt::Display) -> AdapterError {
-    AdapterError::Input(format!("{}: {error}", path.display()))
-}
-pub(crate) fn shape(path: &str, message: impl fmt::Display) -> AdapterError {
-    AdapterError::Shape(format!("{path}: {message}"))
-}
-fn text<'a>(value: &'a Value, path: &str, key: &str) -> Result<&'a str, AdapterError> {
-    value
-        .get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| shape(path, format!("missing string field {key}")))
-}
-pub(crate) fn count(value: &Value, path: &str, key: &str) -> Result<usize, AdapterError> {
-    value
-        .get(key)
-        .and_then(Value::as_u64)
-        .and_then(|n| usize::try_from(n).ok())
-        .ok_or_else(|| shape(path, format!("missing nonnegative integer field {key}")))
-}
-pub(crate) fn boolean(value: &Value, path: &str, key: &str) -> Result<bool, AdapterError> {
-    value
-        .get(key)
-        .and_then(Value::as_bool)
-        .ok_or_else(|| shape(path, format!("missing boolean field {key}")))
-}
-fn array<'a>(value: &'a Value, path: &str, key: &str) -> Result<&'a [Value], AdapterError> {
-    value
-        .get(key)
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .ok_or_else(|| shape(path, format!("missing array field {key}")))
-}
-fn platform(value: &Value) -> Result<HostPlatform, AdapterError> {
-    match text(value, "platform", "platform")? {
-        "linux" => Ok(HostPlatform::Linux),
-        "windows" => Ok(HostPlatform::Windows),
-        other => Err(shape("platform", format!("unsupported platform {other}"))),
-    }
-}
 fn lane(value: &Value) -> Result<SelectorLane, AdapterError> {
     match text(value, "lanes", "lane")? {
         "inventory" => Ok(SelectorLane::Inventory),
@@ -226,7 +189,7 @@ fn parse_parts(value: &Value) -> Result<EvidenceParts<'_>, AdapterError> {
     }
     Ok(EvidenceParts {
         schema_version: text(value, "schema_version", "schema_version")?,
-        platform: platform(value)?,
+        platform: parse_host_platform(value, "platform")?,
         freeze: FreezeTree {
             commit: text(freeze_value, "freeze", "commit")?,
             tree: text(freeze_value, "freeze", "tree")?,
@@ -247,8 +210,7 @@ fn parse_parts(value: &Value) -> Result<EvidenceParts<'_>, AdapterError> {
 
 fn read_json(dir: &Path, platform: HostPlatform) -> Result<Value, AdapterError> {
     let path = dir.join(format!("{}.json", platform.id()));
-    let bytes = fs::read(&path).map_err(|error| input(&path, error))?;
-    serde_json::from_slice(&bytes).map_err(|error| input(&path, error))
+    read_json_file(&path)
 }
 
 /// Validate `linux.json` and `windows.json` in an artifact directory against
