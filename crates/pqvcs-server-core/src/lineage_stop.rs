@@ -32,18 +32,6 @@ pub enum LineageStatus {
     Revoked,
 }
 
-impl LineageStatus {
-    /// Whether this state may exercise ordinary delegated or landing power.
-    pub const fn has_ordinary_power(self) -> bool {
-        matches!(self, Self::Active)
-    }
-
-    /// Whether this state may issue a stop for another same-account lineage.
-    pub const fn has_stop_only_power(self) -> bool {
-        matches!(self, Self::Active | Self::Suspended)
-    }
-}
-
 /// Replayed facts for one lineage at the exact request pre-state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StopLineage {

@@ -11,7 +11,7 @@ use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitId, HeadState};
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, EntryKind, Tree, View};
+use pqvcs_kernel::history::{Change, Conflict, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
@@ -28,6 +28,7 @@ use crate::git::{colocate, index};
 use crate::keys::{current_signer, ensure_key_store_outside_repo};
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
+use crate::wc::conflict;
 use crate::wc::portable::portability_warnings;
 use crate::wc::scan::{self, Warning};
 use crate::wc::state::{Entry, PathState, WcState};
@@ -145,10 +146,9 @@ fn render_status(
         };
         changed_paths(repo, &parent_entries, current_entries, git_line_endings)
     };
-    let conflicts: Vec<&Vec<u8>> = current_entries
+    let conflicts: Vec<(&Vec<u8>, &Entry)> = current_entries
         .iter()
         .filter(|(_, entry)| entry.kind == EntryKind::Conflict)
-        .map(|(path, _)| path)
         .collect();
     let tree_paths: Vec<Vec<u8>> = current_entries.keys().cloned().collect();
     let portable = portability_warnings(repo.root(), &tree_paths);
@@ -179,9 +179,26 @@ fn render_status(
     }
     if !conflicts.is_empty() {
         line(&mut out, "conflicts:");
-        for path in conflicts {
-            line(&mut out, &format!("  {}", escape(path)));
+        for (path, entry) in conflicts {
+            let conflict =
+                Conflict::decode(&repo.store().get(&entry.target)?).map_err(KernelError::from)?;
+            let summary = conflict::summarize(repo.store(), &conflict)?;
+            line(
+                &mut out,
+                &format!(
+                    "  {} ({}; current: {}, after: {}, before: {})",
+                    escape(path),
+                    summary.kind.as_str(),
+                    summary.current.kind_name,
+                    summary.after.kind_name,
+                    summary.before.kind_name,
+                ),
+            );
         }
+        line(
+            &mut out,
+            "  hint: run 'ord resolve --list' to inspect or 'ord resolve --take <side> <path>' to resolve",
+        );
     }
     let unmaterialized = state
         .records

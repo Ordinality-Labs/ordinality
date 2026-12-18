@@ -559,11 +559,6 @@ impl OperationsAutomation {
         Ok(Self { retry, limits })
     }
 
-    /// Returns the configured finite retry policy.
-    pub const fn retry_policy(&self) -> OperationsBackoffPolicy {
-        self.retry
-    }
-
     /// Returns configured operation limits.
     pub const fn limits(&self) -> OperationsAutomationLimits {
         self.limits
