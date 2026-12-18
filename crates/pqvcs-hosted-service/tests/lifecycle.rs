@@ -1,9 +1,23 @@
-//! Targeted M7-2.2 durable lifecycle tests. All timestamps are logical fixture
-//! time; no test sleeps or reads a wall clock.
+//! Targeted M7 durable lifecycle and recovery-drill tests. Mutation timing is
+//! logical fixture time; only the M7-3.3 RTO measurement reads the wall clock.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs;
+use std::path::PathBuf;
+use std::time::Instant;
+
+use aws_lc_rs::aead::{Aad, Nonce, RandomizedNonceKey, AES_256_GCM};
 
 use pqvcs_hosted_service::{ExpectedArchiveInventory, LifecycleWorker};
+use pqvcs_hosted_store::recovery::{
+    compare_safety_floors, quarantine_restore, recovery_genesis, replicate_journal_before_ack,
+    replicate_snapshot_before_ack, AuthenticatedSafetyFloors, CustodyReceipt,
+    IndependentRecoveryCustodian, PendingWorkReconciler, ReadyRestore, ReconciliationEvidence,
+    RecoveryError, RecoveryJournalHead, RecoveryKeyCustody, RecoveryManifestAuthenticator,
+    RecoveryStore, RestoreAccessControl, SafetyFloor, SafetyFloorAuthenticator, SafetyFloors,
+    SealedJournalEntry, SealedSnapshot, SignedSafetyFloors, WrappedRecoveryKey,
+};
 use pqvcs_hosted_store::{HostedStateStore, PendingResolution, StateCommit, StateSnapshot};
 use pqvcs_server_core::change_proof::{decode, sha384, RecordKind};
 use pqvcs_server_core::error::StorageFailure;
@@ -36,6 +50,7 @@ struct TestStore {
     state: Option<StateSnapshot>,
     pending: BTreeMap<PendingKey, PendingValue>,
     fail_commit_once: bool,
+    fail_complete_once: bool,
 }
 
 impl HostedArchiveStore for TestStore {
@@ -171,6 +186,10 @@ impl HostedStateStore for TestStore {
         _audit: &[u8],
         _outbox: &[Vec<u8>],
     ) -> Result<(), StorageFailure> {
+        if self.fail_complete_once {
+            self.fail_complete_once = false;
+            return Err(StorageFailure::Timeout);
+        }
         let key = (operation.to_vec(), request_id.to_vec());
         let Some((_, digest, stored)) = self.pending.get_mut(&key) else {
             return Err(StorageFailure::NotFound);
@@ -773,4 +792,985 @@ fn authenticated_transport_executes_archive_worker() {
     assert_eq!(response.outcome, "host-accepted");
     assert!(!response.result.is_empty());
     thread.join().unwrap().unwrap();
+}
+
+// M7-3.3 local synthetic recovery rehearsal support. The recovery store and
+// custodian below are test adapters; the validation, encryption, fencing,
+// journal-chain, quarantine, lifecycle, and incident reducers are production code.
+
+fn put_u64(out: &mut Vec<u8>, value: u64) {
+    out.extend_from_slice(&value.to_be_bytes());
+}
+
+fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
+    put_u64(out, bytes.len() as u64);
+    out.extend_from_slice(bytes);
+}
+
+struct Cursor<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl Cursor<'_> {
+    fn u64(&mut self) -> u64 {
+        let value = u64::from_be_bytes(self.bytes[self.at..self.at + 8].try_into().unwrap());
+        self.at += 8;
+        value
+    }
+
+    fn bytes(&mut self) -> Vec<u8> {
+        let len = usize::try_from(self.u64()).unwrap();
+        let out = self.bytes[self.at..self.at + len].to_vec();
+        self.at += len;
+        out
+    }
+
+    fn array48(&mut self) -> [u8; 48] {
+        let out: [u8; 48] = self.bytes[self.at..self.at + 48].try_into().unwrap();
+        self.at += 48;
+        out
+    }
+
+    fn finish(self) {
+        assert_eq!(self.at, self.bytes.len(), "trailing store-export bytes");
+    }
+}
+
+fn encode_store_export(store: &TestStore, revoked_exporter: bool) -> Vec<u8> {
+    let state = store.state.clone().unwrap();
+    let mut out = b"pqvcs/m7-3-3/lifecycle-export/v1\0".to_vec();
+    put_u64(&mut out, state.revision);
+    put_u64(&mut out, state.fence.get());
+    put_bytes(&mut out, &state.bytes);
+    put_u64(&mut out, store.pending.len() as u64);
+    for ((operation, request_id), (subject, digest, result)) in &store.pending {
+        put_bytes(&mut out, operation);
+        put_bytes(&mut out, request_id);
+        put_bytes(&mut out, subject);
+        out.extend_from_slice(digest);
+        put_u64(&mut out, u64::from(result.is_some()));
+        put_bytes(&mut out, result.as_deref().unwrap_or(&[]));
+    }
+    put_u64(&mut out, u64::from(revoked_exporter));
+    out
+}
+
+fn decode_store_export(bytes: &[u8]) -> TestStore {
+    const TAG: &[u8] = b"pqvcs/m7-3-3/lifecycle-export/v1\0";
+    assert!(bytes.starts_with(TAG), "store-export tag mismatch");
+    let mut cursor = Cursor {
+        bytes: &bytes[TAG.len()..],
+        at: 0,
+    };
+    let revision = cursor.u64();
+    let fence = cursor.u64();
+    let state = cursor.bytes();
+    let pending_count = cursor.u64();
+    let mut pending = BTreeMap::new();
+    for _ in 0..pending_count {
+        let operation = cursor.bytes();
+        let request_id = cursor.bytes();
+        let subject = cursor.bytes();
+        let digest = cursor.array48();
+        let complete = cursor.u64();
+        let result = cursor.bytes();
+        assert!(complete <= 1, "invalid completion flag");
+        assert!(
+            complete == 1 || result.is_empty(),
+            "incomplete result bytes"
+        );
+        pending.insert(
+            (operation, request_id),
+            (
+                subject,
+                digest,
+                if complete == 1 { Some(result) } else { None },
+            ),
+        );
+    }
+    assert_eq!(cursor.u64(), 1, "revocation fact missing");
+    cursor.finish();
+    TestStore {
+        archive: SimArchiveStore::new(),
+        state: Some(StateSnapshot {
+            bytes: state,
+            revision,
+            fence: FenceToken::new(fence),
+        }),
+        pending,
+        fail_commit_once: false,
+        fail_complete_once: false,
+    }
+}
+
+fn scope_digest(scope: &HostedScope) -> [u8; 48] {
+    let mut bytes = Vec::new();
+    scope.encode(&mut bytes).unwrap();
+    sha384(&bytes)
+}
+
+struct TestKeys {
+    active: RefCell<u64>,
+    revoked: RefCell<Vec<u64>>,
+    keys: HashMap<u64, [u8; 32]>,
+}
+
+impl TestKeys {
+    fn new() -> Self {
+        Self {
+            active: RefCell::new(1),
+            revoked: RefCell::new(Vec::new()),
+            keys: HashMap::from([(1, [7; 32])]),
+        }
+    }
+
+    fn available_for(&self, version: u64) -> Option<&[u8; 32]> {
+        if self.revoked.borrow().contains(&version) {
+            None
+        } else {
+            self.keys.get(&version)
+        }
+    }
+}
+
+impl RecoveryKeyCustody for TestKeys {
+    fn active_key_version(&self, _scope: &[u8; 48]) -> Result<u64, RecoveryError> {
+        Ok(*self.active.borrow())
+    }
+
+    fn key_available(&self, _scope: &[u8; 48], version: u64) -> bool {
+        self.available_for(version).is_some()
+    }
+
+    fn encrypt(
+        &self,
+        _scope: &[u8; 48],
+        version: u64,
+        aad: &[u8],
+        plaintext: &[u8],
+    ) -> Result<Vec<u8>, RecoveryError> {
+        let key_bytes = self
+            .available_for(version)
+            .ok_or(RecoveryError::KeyUnavailable)?;
+        let key = RandomizedNonceKey::new(&AES_256_GCM, key_bytes)
+            .map_err(|_| RecoveryError::ProviderUnavailable)?;
+        let mut in_out = plaintext.to_vec();
+        let nonce = key
+            .seal_in_place_append_tag(Aad::from(aad), &mut in_out)
+            .map_err(|_| RecoveryError::ProviderUnavailable)?;
+        let mut out = nonce.as_ref().to_vec();
+        out.extend_from_slice(&in_out);
+        Ok(out)
+    }
+
+    fn decrypt(
+        &self,
+        _scope: &[u8; 48],
+        version: u64,
+        aad: &[u8],
+        ciphertext: &[u8],
+    ) -> Result<Vec<u8>, RecoveryError> {
+        if ciphertext.len() <= 12 + AES_256_GCM.tag_len() {
+            return Err(RecoveryError::Malformed("aead ciphertext"));
+        }
+        let key_bytes = self
+            .available_for(version)
+            .ok_or(RecoveryError::KeyUnavailable)?;
+        let key = RandomizedNonceKey::new(&AES_256_GCM, key_bytes)
+            .map_err(|_| RecoveryError::ProviderUnavailable)?;
+        let nonce = Nonce::try_assume_unique_for_key(&ciphertext[..12])
+            .map_err(|_| RecoveryError::Malformed("aead nonce"))?;
+        let mut in_out = ciphertext[12..].to_vec();
+        let opened = key
+            .open_in_place(nonce, Aad::from(aad), &mut in_out)
+            .map_err(|_| RecoveryError::KeyUnavailable)?;
+        Ok(opened.to_vec())
+    }
+
+    fn rotate_key(
+        &self,
+        scope: &[u8; 48],
+        previous_version: u64,
+        next_version: u64,
+    ) -> Result<WrappedRecoveryKey, RecoveryError> {
+        if previous_version != *self.active.borrow()
+            || next_version != previous_version + 1
+            || !self.key_available(scope, previous_version)
+        {
+            return Err(RecoveryError::KeyUnavailable);
+        }
+        *self.active.borrow_mut() = next_version;
+        Ok(WrappedRecoveryKey {
+            scope: *scope,
+            previous_version,
+            version: next_version,
+            wrapped_key: sha384(b"wrapped").to_vec(),
+            custody_receipt: b"custody-receipt".to_vec(),
+        })
+    }
+}
+
+struct TestManifestAuth;
+
+impl RecoveryManifestAuthenticator for TestManifestAuth {
+    fn sign(&self, scope: &[u8; 48], manifest: &[u8]) -> Result<Vec<u8>, RecoveryError> {
+        let mut bytes = b"manifest-auth".to_vec();
+        bytes.extend_from_slice(scope);
+        bytes.extend_from_slice(manifest);
+        Ok(sha384(&bytes).to_vec())
+    }
+
+    fn verify(&self, scope: &[u8; 48], manifest: &[u8], signature: &[u8]) -> bool {
+        self.sign(scope, manifest)
+            .map(|value| value == signature)
+            .unwrap_or(false)
+    }
+}
+
+struct TestFloorAuth;
+
+impl SafetyFloorAuthenticator for TestFloorAuth {
+    fn verify(&self, signing_bytes: &[u8], signature: &[u8]) -> bool {
+        let mut bytes = b"floor-auth".to_vec();
+        bytes.extend_from_slice(signing_bytes);
+        sha384(&bytes).as_slice() == signature
+    }
+}
+
+fn sign_floors(scope: [u8; 48], floors: SafetyFloors) -> SignedSafetyFloors {
+    let mut statement = SignedSafetyFloors {
+        scope,
+        floors,
+        signature: Vec::new(),
+    };
+    let mut bytes = b"floor-auth".to_vec();
+    bytes.extend_from_slice(&statement.signing_bytes());
+    statement.signature = sha384(&bytes).to_vec();
+    statement
+}
+
+#[derive(Default)]
+struct MemoryCustodian {
+    snapshots: RefCell<HashMap<[u8; 48], SealedSnapshot>>,
+    entries: RefCell<BTreeMap<u64, SealedJournalEntry>>,
+    head: RefCell<Option<RecoveryJournalHead>>,
+    floors: RefCell<Option<SignedSafetyFloors>>,
+}
+
+impl MemoryCustodian {
+    fn set_floors(&self, floors: SignedSafetyFloors) {
+        *self.floors.borrow_mut() = Some(floors);
+    }
+
+    fn corrupt_snapshot(&self, snapshot_id: &[u8; 48]) {
+        let mut snapshots = self.snapshots.borrow_mut();
+        let snapshot = snapshots.get_mut(snapshot_id).unwrap();
+        snapshot.ciphertext[0] ^= 1;
+    }
+}
+
+impl IndependentRecoveryCustodian for MemoryCustodian {
+    fn store_snapshot(&self, snapshot: &SealedSnapshot) -> Result<CustodyReceipt, RecoveryError> {
+        self.snapshots
+            .borrow_mut()
+            .insert(snapshot.manifest.id(), snapshot.clone());
+        CustodyReceipt::new(b"snapshot-custody".to_vec())
+    }
+
+    fn read_snapshot(
+        &self,
+        _scope: &[u8; 48],
+        snapshot_id: &[u8; 48],
+    ) -> Result<Option<SealedSnapshot>, RecoveryError> {
+        Ok(self.snapshots.borrow().get(snapshot_id).cloned())
+    }
+
+    fn store_journal_entry(
+        &self,
+        entry: &SealedJournalEntry,
+    ) -> Result<CustodyReceipt, RecoveryError> {
+        let current = (*self.head.borrow()).unwrap_or(RecoveryJournalHead {
+            sequence: 0,
+            hash: recovery_genesis(&entry.scope),
+        });
+        if entry.sequence != current.sequence + 1 || entry.previous_hash != current.hash {
+            return Err(RecoveryError::JournalConflict {
+                sequence: entry.sequence,
+            });
+        }
+        self.entries
+            .borrow_mut()
+            .insert(entry.sequence, entry.clone());
+        *self.head.borrow_mut() = Some(RecoveryJournalHead {
+            sequence: entry.sequence,
+            hash: entry.entry_hash,
+        });
+        CustodyReceipt::new(format!("journal-{}", entry.sequence).into_bytes())
+    }
+
+    fn read_journal(
+        &self,
+        _scope: &[u8; 48],
+        first: u64,
+        last: u64,
+    ) -> Result<Vec<SealedJournalEntry>, RecoveryError> {
+        Ok(self
+            .entries
+            .borrow()
+            .range(first..=last)
+            .map(|(_, entry)| entry.clone())
+            .collect())
+    }
+
+    fn journal_head(&self, scope: &[u8; 48]) -> Result<RecoveryJournalHead, RecoveryError> {
+        Ok((*self.head.borrow()).unwrap_or(RecoveryJournalHead {
+            sequence: 0,
+            hash: recovery_genesis(scope),
+        }))
+    }
+
+    fn safety_floors(&self, _scope: &[u8; 48]) -> Result<SignedSafetyFloors, RecoveryError> {
+        self.floors
+            .borrow()
+            .clone()
+            .ok_or(RecoveryError::CustodyUnavailable)
+    }
+}
+
+struct RestoreRow {
+    snapshot_id: [u8; 48],
+    fence: u64,
+    status: u8,
+}
+
+struct MemoryRecoveryStore {
+    scope: [u8; 48],
+    head: RecoveryJournalHead,
+    entries: BTreeMap<u64, SealedJournalEntry>,
+    snapshots: HashMap<[u8; 48], SealedSnapshot>,
+    restores: HashMap<Vec<u8>, RestoreRow>,
+    next_fence: u64,
+    writer_fence: u64,
+}
+
+impl MemoryRecoveryStore {
+    fn new(scope: [u8; 48]) -> Self {
+        Self {
+            scope,
+            head: RecoveryJournalHead {
+                sequence: 0,
+                hash: recovery_genesis(&scope),
+            },
+            entries: BTreeMap::new(),
+            snapshots: HashMap::new(),
+            restores: HashMap::new(),
+            next_fence: 100,
+            writer_fence: 100,
+        }
+    }
+
+    fn write_with_fence(&mut self, fence: u64) -> Result<(), StorageFailure> {
+        if fence != self.writer_fence {
+            return Err(StorageFailure::FenceMismatch {
+                expected: self.writer_fence,
+                actual: fence,
+            });
+        }
+        Ok(())
+    }
+
+    fn corrupt_snapshot(&mut self, snapshot_id: &[u8; 48]) {
+        let snapshot = self.snapshots.get_mut(snapshot_id).unwrap();
+        snapshot.ciphertext[0] ^= 1;
+    }
+}
+
+impl RecoveryStore for MemoryRecoveryStore {
+    fn recovery_journal_head(&mut self) -> Result<RecoveryJournalHead, StorageFailure> {
+        Ok(self.head)
+    }
+
+    fn append_recovery_journal(
+        &mut self,
+        entry: &SealedJournalEntry,
+        _receipt: &CustodyReceipt,
+    ) -> Result<RecoveryJournalHead, StorageFailure> {
+        if entry.scope != self.scope {
+            return Err(StorageFailure::PermissionDenied);
+        }
+        if entry.sequence != self.head.sequence + 1 || entry.previous_hash != self.head.hash {
+            return Err(StorageFailure::GenerationMismatch {
+                expected: self.head.sequence + 1,
+                actual: entry.sequence,
+            });
+        }
+        self.entries.insert(entry.sequence, entry.clone());
+        self.head = RecoveryJournalHead {
+            sequence: entry.sequence,
+            hash: entry.entry_hash,
+        };
+        Ok(self.head)
+    }
+
+    fn store_recovery_snapshot(
+        &mut self,
+        snapshot: &SealedSnapshot,
+        _receipt: &CustodyReceipt,
+    ) -> Result<[u8; 48], StorageFailure> {
+        if snapshot.manifest.scope != self.scope
+            || snapshot.manifest.sequence != self.head.sequence
+            || snapshot.manifest.journal_head != self.head.hash
+        {
+            return Err(StorageFailure::Corrupted);
+        }
+        let id = snapshot.manifest.id();
+        self.snapshots.insert(id, snapshot.clone());
+        Ok(id)
+    }
+
+    fn load_recovery_snapshot(
+        &mut self,
+        snapshot_id: &[u8; 48],
+    ) -> Result<Option<SealedSnapshot>, StorageFailure> {
+        Ok(self.snapshots.get(snapshot_id).cloned())
+    }
+
+    fn read_recovery_journal(
+        &mut self,
+        first: u64,
+        last: u64,
+    ) -> Result<Vec<SealedJournalEntry>, StorageFailure> {
+        Ok(self
+            .entries
+            .range(first..=last)
+            .map(|(_, entry)| entry.clone())
+            .collect())
+    }
+
+    fn record_recovery_key_rotation(
+        &mut self,
+        key: &WrappedRecoveryKey,
+    ) -> Result<(), StorageFailure> {
+        if key.scope == self.scope {
+            Ok(())
+        } else {
+            Err(StorageFailure::PermissionDenied)
+        }
+    }
+
+    fn begin_quarantine_restore(
+        &mut self,
+        restore_id: &[u8],
+        snapshot_id: &[u8; 48],
+    ) -> Result<u64, StorageFailure> {
+        if let Some(row) = self.restores.get(restore_id) {
+            if row.snapshot_id == *snapshot_id {
+                return Ok(row.fence);
+            }
+            return Err(StorageFailure::AlreadyExists);
+        }
+        self.next_fence += 1;
+        self.writer_fence = self.next_fence;
+        self.restores.insert(
+            restore_id.to_vec(),
+            RestoreRow {
+                snapshot_id: *snapshot_id,
+                fence: self.next_fence,
+                status: 0,
+            },
+        );
+        Ok(self.next_fence)
+    }
+
+    fn mark_quarantine_restore_checked(
+        &mut self,
+        ready: &ReadyRestore,
+    ) -> Result<(), StorageFailure> {
+        let row = self
+            .restores
+            .get_mut(ready.restore_id())
+            .ok_or(StorageFailure::NotFound)?;
+        if row.snapshot_id != *ready.snapshot_id()
+            || row.fence != ready.fence()
+            || self.writer_fence != ready.fence()
+        {
+            return Err(StorageFailure::FenceMismatch {
+                expected: ready.fence(),
+                actual: self.writer_fence,
+            });
+        }
+        row.status = 1;
+        Ok(())
+    }
+}
+
+struct AllowAccess;
+
+impl RestoreAccessControl for AllowAccess {
+    fn restore_allowed(&self, _scope: &[u8; 48], _restore_id: &[u8]) -> bool {
+        true
+    }
+}
+
+struct DrillReconciler {
+    decoded: Option<TestStore>,
+}
+
+impl PendingWorkReconciler for DrillReconciler {
+    fn reconcile_pending_work(
+        &mut self,
+        _scope: &[u8; 48],
+        snapshot_state: &[u8],
+        journal_records: &[Vec<u8>],
+    ) -> Result<ReconciliationEvidence, RecoveryError> {
+        if journal_records.len() != 1 {
+            return Err(RecoveryError::RestoreCheckFailed("journal-record-count"));
+        }
+        decode_store_export(snapshot_state);
+        let replayed_state = journal_records.last().unwrap();
+        let state_digest = sha384(replayed_state);
+        let decoded = decode_store_export(replayed_state);
+        let acknowledged = decoded
+            .pending
+            .values()
+            .filter(|(_, _, result)| result.is_some())
+            .count();
+        let pending = decoded
+            .pending
+            .values()
+            .filter(|(_, _, result)| result.is_none())
+            .count();
+        if acknowledged != 3 || pending != 1 {
+            return Err(RecoveryError::RestoreCheckFailed(
+                "acknowledged-or-pending-count",
+            ));
+        }
+        self.decoded = Some(decoded);
+        Ok(ReconciliationEvidence {
+            acknowledged_subjects: acknowledged as u64,
+            pending_intents: pending as u64,
+            reconciled_pending: 1,
+            state_digest,
+        })
+    }
+}
+
+fn drill_floors(revision: u64, digest: [u8; 48]) -> SafetyFloors {
+    let floor = SafetyFloor { revision, digest };
+    SafetyFloors {
+        policy: floor,
+        roster: floor,
+        publication: floor,
+        writer_fence: floor,
+        deletion: floor,
+        revocation: floor,
+        cancellation: floor,
+    }
+}
+
+struct SealedBackup {
+    snapshot_id: [u8; 48],
+    head: RecoveryJournalHead,
+    floors: SafetyFloors,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn seal_backup(
+    scope: [u8; 48],
+    snapshot_plaintext: &[u8],
+    snapshot_revision: u64,
+    final_plaintext: &[u8],
+    final_revision: u64,
+    keys: &TestKeys,
+    manifest_auth: &TestManifestAuth,
+    store: &mut MemoryRecoveryStore,
+    custodian: &MemoryCustodian,
+) -> SealedBackup {
+    let snapshot_floors = drill_floors(snapshot_revision, sha384(snapshot_plaintext));
+    let first = SealedJournalEntry::seal(
+        scope,
+        1,
+        recovery_genesis(&scope),
+        1,
+        snapshot_floors,
+        snapshot_plaintext,
+        keys,
+    )
+    .unwrap();
+    let first_head = replicate_journal_before_ack(store, custodian, &first).unwrap();
+    let snapshot = SealedSnapshot::seal(
+        scope,
+        first_head.sequence,
+        first_head.hash,
+        1,
+        snapshot_floors,
+        snapshot_plaintext,
+        keys,
+        manifest_auth,
+    )
+    .unwrap();
+    let snapshot_id = replicate_snapshot_before_ack(store, custodian, &snapshot).unwrap();
+
+    let final_floors = drill_floors(final_revision, sha384(final_plaintext));
+    let final_entry = SealedJournalEntry::seal(
+        scope,
+        2,
+        first_head.hash,
+        1,
+        final_floors,
+        final_plaintext,
+        keys,
+    )
+    .unwrap();
+    let head = replicate_journal_before_ack(store, custodian, &final_entry).unwrap();
+    custodian.set_floors(sign_floors(scope, final_floors));
+    SealedBackup {
+        snapshot_id,
+        head,
+        floors: final_floors,
+    }
+}
+
+fn evidence_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/m7-recovery-incident-drill.json")
+}
+
+const RTO_BUDGET_MS: u64 = 3_600_000;
+
+#[test]
+fn m7restore_deployment_loss_recovers_acknowledged_pending_revocation_cancellation_tombstones() {
+    let drill_started = Instant::now();
+    let make_fixture = fixture;
+    let mut fixture = make_fixture();
+    let input = input(&fixture.scope);
+    let mut worker = LifecycleWorker::new(TestStore::default());
+
+    let HostOutcome::Accepted(archive_receipt) =
+        retain(&mut worker, &fixture, "archive-ack", &input)
+    else {
+        panic!("archive was not acknowledged")
+    };
+    let HostOutcome::Accepted(export_artifact) = worker
+        .create_export(
+            fixture.client,
+            &request("export-ack"),
+            &fixture.scope,
+            &[archive_receipt.proof_id],
+            NOW,
+            &fixture.scopes,
+        )
+        .unwrap()
+    else {
+        panic!("export was not acknowledged")
+    };
+
+    assert!(matches!(
+        fixture
+            .scopes
+            .revoke_grant(
+                fixture.admin,
+                &fixture.scope,
+                &request("revoke-exporter"),
+                CLIENT,
+                HostedGrant::Exporter,
+            )
+            .unwrap(),
+        HostOutcome::Accepted(_)
+    ));
+    assert!(matches!(
+        worker.download_export(
+            fixture.client,
+            &fixture.scope,
+            &request("export-ack"),
+            NOW,
+            &fixture.scopes,
+        ),
+        Ok(HostOutcome::DenyScope)
+    ));
+
+    worker.store_mut().fail_complete_once = true;
+    let interrupted = worker.cancel_exports(
+        fixture.admin,
+        &request("cancel-pending"),
+        &fixture.scope,
+        NOW,
+        &fixture.scopes,
+    );
+    assert!(
+        interrupted.is_err(),
+        "injected lost completion must surface"
+    );
+    let intermediate_store = worker.store_mut().clone();
+    let intermediate_export = encode_store_export(&intermediate_store, true);
+    let intermediate_revision = intermediate_store.state.as_ref().unwrap().revision;
+    let expiry = archive_receipt.expires_at_ms;
+    let HostOutcome::Accepted(purge_report) = worker
+        .run_purge(&request("purge-ack"), &fixture.scope, expiry + 1)
+        .unwrap()
+    else {
+        panic!("purge was not acknowledged")
+    };
+    assert_eq!(
+        purge_report.purged_proof_ids,
+        vec![archive_receipt.proof_id]
+    );
+
+    let archive_resolution = worker
+        .store_mut()
+        .resolve(b"archive", b"archive-ack")
+        .unwrap();
+    let export_resolution = worker
+        .store_mut()
+        .resolve(b"export", b"export-ack")
+        .unwrap();
+    let cancel_resolution = worker
+        .store_mut()
+        .resolve(b"cancel", b"cancel-pending")
+        .unwrap();
+    let purge_resolution = worker.store_mut().resolve(b"purge", b"purge-ack").unwrap();
+    assert!(matches!(
+        archive_resolution,
+        PendingResolution::Completed { .. }
+    ));
+    assert!(matches!(
+        export_resolution,
+        PendingResolution::Completed { .. }
+    ));
+    assert!(matches!(
+        cancel_resolution,
+        PendingResolution::Pending { .. }
+    ));
+    assert!(matches!(
+        purge_resolution,
+        PendingResolution::Completed { .. }
+    ));
+
+    let pre_loss_store = worker.store_mut().clone();
+    let export = encode_store_export(&pre_loss_store, true);
+    let state_revision = pre_loss_store.state.as_ref().unwrap().revision;
+    let scope_key = scope_digest(&fixture.scope);
+    let keys = TestKeys::new();
+    let manifest_auth = TestManifestAuth;
+    let floor_auth = TestFloorAuth;
+    let mut recovery_store = MemoryRecoveryStore::new(scope_key);
+    let custodian = MemoryCustodian::default();
+    let backup = seal_backup(
+        scope_key,
+        &intermediate_export,
+        intermediate_revision,
+        &export,
+        state_revision,
+        &keys,
+        &manifest_auth,
+        &mut recovery_store,
+        &custodian,
+    );
+    let authenticated = AuthenticatedSafetyFloors::verify(
+        &sign_floors(scope_key, backup.floors),
+        scope_key,
+        &floor_auth,
+    )
+    .unwrap();
+    compare_safety_floors(backup.floors, authenticated).unwrap();
+
+    let old_writer_fence = recovery_store.writer_fence;
+    drop(worker);
+    let restore_started = Instant::now();
+    let mut reconciler = DrillReconciler { decoded: None };
+    let receipt = quarantine_restore(
+        &scope_key,
+        b"m7-3-3-restore-main",
+        &backup.snapshot_id,
+        &mut recovery_store,
+        &keys,
+        &manifest_auth,
+        &custodian,
+        &floor_auth,
+        &AllowAccess,
+        &mut reconciler,
+    )
+    .unwrap();
+    assert_eq!(receipt.sequence, backup.head.sequence);
+    assert_eq!(receipt.acknowledged_subjects, 3);
+    assert_eq!(receipt.pending_intents, 1);
+    assert_eq!(receipt.reconciled_pending, 1);
+    assert!(matches!(
+        recovery_store.write_with_fence(old_writer_fence),
+        Err(StorageFailure::FenceMismatch { .. })
+    ));
+    recovery_store.write_with_fence(receipt.fence).unwrap();
+
+    let recovered_store = reconciler.decoded.take().unwrap();
+    assert_eq!(encode_store_export(&recovered_store, true), export);
+    let mut recovered = LifecycleWorker::new(recovered_store);
+    assert_eq!(
+        recovered
+            .store_mut()
+            .resolve(b"archive", b"archive-ack")
+            .unwrap(),
+        archive_resolution
+    );
+    assert_eq!(
+        recovered
+            .store_mut()
+            .resolve(b"export", b"export-ack")
+            .unwrap(),
+        export_resolution
+    );
+    assert_eq!(
+        recovered
+            .store_mut()
+            .resolve(b"cancel", b"cancel-pending")
+            .unwrap(),
+        cancel_resolution
+    );
+    assert_eq!(
+        recovered
+            .store_mut()
+            .resolve(b"purge", b"purge-ack")
+            .unwrap(),
+        purge_resolution
+    );
+
+    let mut recovered_fixture = make_fixture();
+    assert!(matches!(
+        recovered_fixture
+            .scopes
+            .revoke_grant(
+                recovered_fixture.admin,
+                &recovered_fixture.scope,
+                &request("revoke-exporter"),
+                CLIENT,
+                HostedGrant::Exporter,
+            )
+            .unwrap(),
+        HostOutcome::Accepted(_)
+    ));
+
+    let archive_retry = retain(&mut recovered, &recovered_fixture, "archive-ack", &input);
+    assert!(
+        matches!(archive_retry, HostOutcome::InertRetry(ref again) if *again == archive_receipt)
+    );
+    let export_retry = recovered
+        .create_export(
+            recovered_fixture.client,
+            &request("export-ack"),
+            &recovered_fixture.scope,
+            &[archive_receipt.proof_id],
+            NOW,
+            &recovered_fixture.scopes,
+        )
+        .unwrap();
+    assert!(matches!(export_retry, HostOutcome::DenyScope));
+    let cancel_reconciled = recovered
+        .cancel_exports(
+            recovered_fixture.admin,
+            &request("cancel-pending"),
+            &recovered_fixture.scope,
+            NOW + 1,
+            &recovered_fixture.scopes,
+        )
+        .unwrap();
+    assert!(matches!(
+        cancel_reconciled,
+        HostOutcome::InertRetry(ref receipt)
+            if receipt.cancelled_at_ms == NOW && receipt.export_cutoff_ms == NOW + CANCEL_EXPORT
+    ));
+    assert!(matches!(
+        recovered.store_mut().resolve(b"cancel", b"cancel-pending"),
+        Ok(PendingResolution::Completed { .. })
+    ));
+    let purge_retry = recovered
+        .run_purge(&request("purge-ack"), &recovered_fixture.scope, NOW + 1)
+        .unwrap();
+    assert!(matches!(purge_retry, HostOutcome::InertRetry(ref again) if *again == purge_report));
+
+    let resurrected = recovered
+        .retain_proof_set(
+            recovered_fixture.client,
+            &request("archive-new-after-tombstone"),
+            &input,
+            expiry + 2,
+            &recovered_fixture.scopes,
+            &expected(&input),
+        )
+        .unwrap();
+    assert!(matches!(
+        resurrected,
+        HostOutcome::RetentionExpired | HostOutcome::DenyScope
+    ));
+    assert!(!recovered
+        .store_mut()
+        .archive
+        .is_published(&recovered_fixture.scope, archive_receipt.proof_id));
+    assert!(matches!(
+        recovered.download_export(
+            recovered_fixture.client,
+            &recovered_fixture.scope,
+            &request("export-ack"),
+            NOW + 1,
+            &recovered_fixture.scopes,
+        ),
+        Ok(HostOutcome::DenyScope)
+    ));
+    assert_eq!(
+        export_artifact.receipt.proof_ids,
+        vec![archive_receipt.proof_id]
+    );
+
+    let readiness_elapsed = restore_started.elapsed().as_millis();
+    let total_elapsed = drill_started.elapsed().as_millis();
+    assert!(readiness_elapsed < u128::from(RTO_BUDGET_MS));
+
+    recovery_store.corrupt_snapshot(&backup.snapshot_id);
+    custodian.corrupt_snapshot(&backup.snapshot_id);
+    let mut corrupt_reconciler = DrillReconciler { decoded: None };
+    let corrupt = quarantine_restore(
+        &scope_key,
+        b"m7-3-3-restore-corrupt",
+        &backup.snapshot_id,
+        &mut recovery_store,
+        &keys,
+        &manifest_auth,
+        &custodian,
+        &floor_auth,
+        &AllowAccess,
+        &mut corrupt_reconciler,
+    );
+    assert!(matches!(corrupt, Err(RecoveryError::CorruptManifest)));
+    assert_eq!(
+        recovery_store.restores[b"m7-3-3-restore-corrupt".as_slice()].status,
+        0
+    );
+    assert_eq!(
+        recovery_store.restores[b"m7-3-3-restore-main".as_slice()].status,
+        1
+    );
+    assert_eq!(recovery_store.head, backup.head);
+
+    let json = format!(
+        concat!(
+            "{{\"schema\":\"pqvcs/m7-3-3-local-drill-evidence/v1\",",
+            "\"mode\":\"local-synthetic-rehearsal\",",
+            "\"realQualificationEvidence\":false,",
+            "\"lastCoveredSequence\":{},\"actualJournalGap\":0,",
+            "\"acknowledgedSubjects\":{},\"pendingIntents\":{},\"reconciledPending\":{},",
+            "\"restoreReadinessElapsedMs\":{},\"totalDrillElapsedMs\":{},\"rtoBudgetMs\":{},\"rtoMet\":{},",
+            "\"rpo\":\"zero-missing-acknowledged-effects\",",
+            "\"corruptBackup\":\"contained-in-quarantine\",",
+            "\"replay\":\"covered-by-existing-independent-proof-verifier-test\"}}"
+        ),
+        receipt.sequence,
+        receipt.acknowledged_subjects,
+        receipt.pending_intents,
+        receipt.reconciled_pending,
+        readiness_elapsed,
+        total_elapsed,
+        RTO_BUDGET_MS,
+        readiness_elapsed < u128::from(RTO_BUDGET_MS)
+    );
+    let path = evidence_path();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, json).unwrap();
 }
