@@ -18,6 +18,7 @@ use pqvcs_kernel::crypto::keys::{KeyId, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::history::ChangeId;
 use pqvcs_kernel::record::{HostedPolicyRelease, PublicKeyFile, StoredRecord};
+use pqvcs_kernel::regular_file;
 use pqvcs_server_core::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
     LocalEnrollmentPin, RetentionTerms, TransferChoices, TransferKind,
@@ -373,7 +374,7 @@ fn policy_import(repo: &Repo, args: &PolicyImportArgs) -> Result<(), CliError> {
 }
 
 fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>, CliError> {
-    let file = File::open(path).map_err(|source| io_error(path, source))?;
+    let file = regular_file::open_read_only(path).map_err(|source| io_error(path, source))?;
     if file
         .metadata()
         .map_err(|source| io_error(path, source))?
@@ -383,9 +384,12 @@ fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>, CliError> {
         return Err(hosted_error("bounded input exceeds the size limit"));
     }
     let mut bytes = Vec::new();
-    file.take(max)
+    file.take(max.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|source| io_error(path, source))?;
+    if bytes.len() as u64 > max {
+        return Err(hosted_error("bounded input exceeds the size limit"));
+    }
     Ok(bytes)
 }
 
@@ -502,17 +506,28 @@ fn build_preview(repo: &Repo, args: &EnrollmentArgs) -> Result<EnrollmentPreview
 
 fn read_pin(repo: &Repo) -> Result<LocalEnrollmentPin, CliError> {
     let path = pin_path(repo);
-    let file = File::open(&path).map_err(|source| {
+    let file = regular_file::open_read_only(&path).map_err(|source| {
         if source.kind() == std::io::ErrorKind::NotFound {
             hosted_error("no hosted enrollment is pinned for this repository")
         } else {
             io_error(&path, source)
         }
     })?;
+    if file
+        .metadata()
+        .map_err(|source| io_error(&path, source))?
+        .len()
+        > MAX_PIN_BYTES
+    {
+        return Err(hosted_error("enrollment pin exceeds the size limit"));
+    }
     let mut bytes = Vec::new();
-    file.take(MAX_PIN_BYTES)
+    file.take(MAX_PIN_BYTES.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|source| io_error(&path, source))?;
+    if bytes.len() as u64 > MAX_PIN_BYTES {
+        return Err(hosted_error("enrollment pin exceeds the size limit"));
+    }
     LocalEnrollmentPin::decode(&bytes)
         .map_err(|error| hosted_error(&format!("invalid enrollment pin: {error}")))
 }

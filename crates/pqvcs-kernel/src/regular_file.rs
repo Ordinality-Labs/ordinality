@@ -1,6 +1,18 @@
+//! Non-blocking, no-follow opening of regular files.
+
 use std::fs::File;
 use std::io;
 use std::path::Path;
+
+/// Opens `path` read-only without following symlinks or blocking on special files.
+///
+/// On Unix, the open uses `O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`.
+/// On Windows, the open uses `FILE_FLAG_OPEN_REPARSE_POINT` and rejects
+/// reparse points. In both cases the opened file descriptor's metadata must
+/// report a regular file, or [`io::ErrorKind::InvalidData`] is returned.
+pub fn open_read_only(path: &Path) -> io::Result<File> {
+    open(path, false)
+}
 
 #[cfg(unix)]
 pub(crate) fn open(path: &Path, writable: bool) -> io::Result<File> {
