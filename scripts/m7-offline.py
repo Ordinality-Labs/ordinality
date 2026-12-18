@@ -1833,6 +1833,7 @@ def run_appcontainer_job(command: list[str] | None, endpoint: HarnessEndpoint, t
                 result["child"] = {"exit_code": probe_exit, "executable": powershell}
                 return result, probe_stdout, probe_stderr, "windows-appcontainer"
             if not result["ok"]:
+                isolation_payload["probe_exit_code"] = probe_exit
                 result["child"] = {"exit_code": 2, "executable": job["executable"]}
                 return result, b"", probe_stderr, "windows-appcontainer"
 
@@ -2355,8 +2356,24 @@ def windows_run(command: list[str], timeout: int) -> int:
             sys.stderr.buffer.write(stderr)
             sys.stderr.buffer.flush()
             return int(result.get("child", {}).get("exit_code", 2))
-        detail = result.get("error") or json.dumps(result.get("isolation", {}), sort_keys=True)
-        failure = RunnerFailure(ERR_PROBE, "run.isolation", f"the Windows isolation preflight failed: {detail}")
+        isolation = result.get("isolation") if isinstance(result.get("isolation"), dict) else {}
+        checks = isolation.get("checks") if isinstance(isolation.get("checks"), dict) else {}
+        failed_checks = sorted(name for name, passed in checks.items() if passed is not True)
+        diag: dict[str, Any] = {}
+        if failed_checks:
+            diag["failed_checks"] = failed_checks
+        for key in ("probe_exit_code", "descendant_payload_present", "descendant_start_error", "descendant_exit_code"):
+            if key in isolation:
+                diag[key] = isolation[key]
+        if stderr:
+            stderr_text = decode_redirected_output(stderr).strip()
+            if stderr_text:
+                diag["stderr"] = stderr_text[-300:]
+        detail = str(result.get("error") or "probe failed")
+        if diag:
+            detail = f"{detail} {json.dumps(diag, sort_keys=True)}"
+        hint = json.dumps(isolation, sort_keys=True) if isolation else None
+        failure = RunnerFailure(ERR_PROBE, "run.isolation", f"the Windows isolation preflight failed: {detail}", hint)
         if more_backends:
             retryable_errors.append(failure)
             continue
