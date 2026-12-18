@@ -3,6 +3,8 @@
 //! Built only when the `fault-injection` feature is enabled.
 
 mod backend_prop_git_crash;
+// This crate uses a subset of `common`; `cli_integration` checks the full module.
+#[allow(dead_code)]
 #[path = "../common/mod.rs"]
 mod common;
 mod export_fault_env;
