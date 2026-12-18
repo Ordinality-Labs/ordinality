@@ -13,8 +13,6 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-/// Schema/version identifier for this checkpoint plan.
-pub const PERSISTENCE_CHECKPOINT_SCHEMA_VERSION: &str = "m4-persistence-checkpoint/v1";
 /// Schema/version identifier required on runner execution evidence.
 pub const PERSISTENCE_CHECKPOINT_EXECUTION_SCHEMA_VERSION: &str =
     "m4-persistence-checkpoint-execution/v1";

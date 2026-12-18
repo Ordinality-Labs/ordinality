@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 use pqvcs_server_core::history_checker::{
     HistoryCheckOutcome, HistoryContradictionKind, HistoryInconclusiveDimension,
@@ -23,7 +23,7 @@ use pqvcs_server_sim::real_process_matrix::matrix_paths;
 use pqvcs_server_sim::RealFs;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-static MATRIX_ROWS: OnceLock<Vec<WindowsHistoryCaseEvidence>> = OnceLock::new();
+static MATRIX_ROWS: LazyLock<Vec<WindowsHistoryCaseEvidence>> = LazyLock::new(execute_rows);
 
 struct TestDir {
     path: PathBuf,
@@ -172,7 +172,7 @@ fn execute_rows() -> Vec<WindowsHistoryCaseEvidence> {
 }
 
 fn rows() -> &'static [WindowsHistoryCaseEvidence] {
-    MATRIX_ROWS.get_or_init(execute_rows).as_slice()
+    MATRIX_ROWS.as_slice()
 }
 
 fn matrix_input() -> WindowsHistoryMatrixInput {

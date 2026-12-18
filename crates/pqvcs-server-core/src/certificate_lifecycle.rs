@@ -1480,13 +1480,6 @@ impl CertificateLifecycle {
         };
         self.verify_usage(&expectation)
     }
-
-    /// The active certificate for a partition at a position, exposed for diagnostics.
-    pub fn active_certificate(&self, partition: &CertPartition, position: u64) -> Option<[u8; 48]> {
-        self.partitions
-            .get(partition)
-            .and_then(|state| state.active_at(position))
-    }
 }
 
 fn exact_kind(mask: u64) -> Option<u64> {

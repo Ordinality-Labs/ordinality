@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 use pqvcs_cli::ops::{IndexedOp, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
@@ -454,8 +454,8 @@ fn build_template() -> Template {
 }
 
 fn template() -> &'static Template {
-    static TEMPLATE: OnceLock<Template> = OnceLock::new();
-    TEMPLATE.get_or_init(build_template)
+    static TEMPLATE: LazyLock<Template> = LazyLock::new(build_template);
+    &TEMPLATE
 }
 
 fn copy_contents(source: &Path, target: &Path) {
