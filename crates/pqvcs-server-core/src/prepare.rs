@@ -535,11 +535,6 @@ impl<S, H> PrepareScheduler<S, H> {
     pub fn cas_mut(&mut self) -> &mut CasStore<S, H> {
         &mut self.cas
     }
-
-    /// Consumes the scheduler and returns the CAS store.
-    pub fn into_cas(self) -> CasStore<S, H> {
-        self.cas
-    }
 }
 
 impl<S: StorageFs, H: ObjectHasher> PrepareScheduler<S, H> {

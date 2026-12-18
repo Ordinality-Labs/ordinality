@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -7,6 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "ci-scope.sh"
+CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
 ZERO_OID = "0" * 40
 
 
@@ -95,41 +97,66 @@ class CiScopeTest(unittest.TestCase):
         return repo, git(repo, "rev-parse", "HEAD")
 
     def test_classify_stdin_empty_diff_fails_open(self) -> None:
-        self.assertEqual(
-            self.run_classify_stdin("", mode="codeql"),
-            {"rust": "true", "deps": "true", "actions": "true"},
-        )
-        self.assertEqual(
-            self.run_classify_stdin("\n  \n", mode="codeql"),
-            {"rust": "true", "deps": "true", "actions": "true"},
-        )
+        expected = {
+            "rust": "true",
+            "deps": "true",
+            "actions": "true",
+            "action_pins": "true",
+            "automation": "true",
+        }
+        self.assertEqual(self.run_classify_stdin("", mode="codeql"), expected)
+        self.assertEqual(self.run_classify_stdin("\n  \n", mode="codeql"), expected)
 
     def test_classify_stdin_codeql_workflow_edit_fails_open(self) -> None:
         self.assertEqual(
             self.run_classify_stdin(".github/workflows/codeql.yml\n", mode="codeql"),
-            {"rust": "true", "deps": "false", "actions": "true"},
+            {
+                "rust": "true",
+                "deps": "false",
+                "actions": "true",
+                "action_pins": "true",
+                "automation": "false",
+            },
         )
 
     def test_classify_stdin_codeql_config_triggers_rust(self) -> None:
         self.assertEqual(
             self.run_classify_stdin(".github/codeql/codeql-config.yml\n", mode="codeql"),
-            {"rust": "true", "deps": "false", "actions": "false"},
+            {
+                "rust": "true",
+                "deps": "false",
+                "actions": "false",
+                "action_pins": "false",
+                "automation": "false",
+            },
         )
 
     def test_classify_stdin_scripts_in_codeql_and_check_modes(self) -> None:
-        for path in (
-            "scripts/check.ps1",
-            "scripts/check.sh",
-            "scripts/ci-scope.sh",
+        for path, expected_automation in (
+            ("scripts/check.ps1", "false"),
+            ("scripts/check.sh", "false"),
+            ("scripts/ci-scope.sh", "true"),
         ):
             with self.subTest(path=path):
                 self.assertEqual(
                     self.run_classify_stdin(f"{path}\n", mode="codeql"),
-                    {"rust": "false", "deps": "false", "actions": "false"},
+                    {
+                        "rust": "false",
+                        "deps": "false",
+                        "actions": "false",
+                        "action_pins": "false",
+                        "automation": expected_automation,
+                    },
                 )
                 self.assertEqual(
                     self.run_classify_stdin(f"{path}\n", mode="check"),
-                    {"rust": "true", "deps": "false", "actions": "false"},
+                    {
+                        "rust": "true",
+                        "deps": "false",
+                        "actions": "false",
+                        "action_pins": "false",
+                        "automation": expected_automation,
+                    },
                 )
 
         for rust_script_path in (
@@ -139,26 +166,91 @@ class CiScopeTest(unittest.TestCase):
             with self.subTest(path=rust_script_path):
                 self.assertEqual(
                     self.run_classify_stdin(f"{rust_script_path}\n", mode="codeql"),
-                    {"rust": "true", "deps": "false", "actions": "false"},
+                    {
+                        "rust": "true",
+                        "deps": "false",
+                        "actions": "false",
+                        "action_pins": "false",
+                        "automation": "false",
+                    },
                 )
 
     def test_classify_stdin_non_rust_workflow_and_docs(self) -> None:
         self.assertEqual(
             self.run_classify_stdin(".github/workflows/check.yml\n", mode="codeql"),
-            {"rust": "false", "deps": "true", "actions": "true"},
+            {
+                "rust": "false",
+                "deps": "true",
+                "actions": "true",
+                "action_pins": "true",
+                "automation": "false",
+            },
         )
         self.assertEqual(
             self.run_classify_stdin(".github/workflows/check.yml\n", mode="check"),
-            {"rust": "true", "deps": "true", "actions": "true"},
+            {
+                "rust": "true",
+                "deps": "true",
+                "actions": "true",
+                "action_pins": "true",
+                "automation": "false",
+            },
         )
         self.assertEqual(
             self.run_classify_stdin("actions/sign/action.yml\n", mode="codeql"),
-            {"rust": "false", "deps": "false", "actions": "true"},
+            {
+                "rust": "false",
+                "deps": "false",
+                "actions": "true",
+                "action_pins": "true",
+                "automation": "false",
+            },
         )
         self.assertEqual(
             self.run_classify_stdin("docs/architecture.md\nREADME.md\n", mode="codeql"),
-            {"rust": "false", "deps": "false", "actions": "false"},
+            {
+                "rust": "false",
+                "deps": "false",
+                "actions": "false",
+                "action_pins": "false",
+                "automation": "false",
+            },
         )
+
+    def test_classify_stdin_action_pins_and_automation_paths(self) -> None:
+        for path in (
+            ".github/workflows/privacy-guard.yml",
+            "actions/sign/action.yml",
+            "actions/custom/action.yaml",
+            "scripts/check-action-pins.py",
+        ):
+            with self.subTest(action_pin_path=path):
+                out = self.run_classify_stdin(f"{path}\n", mode="check")
+                self.assertEqual(out["action_pins"], "true")
+                self.assertEqual(out["automation"], "false")
+
+        for path in (
+            "scripts/automation/test_githooks.py",
+            ".githooks/pre-commit",
+            ".githooks/pre-push",
+            "scripts/ci-scope.sh",
+        ):
+            with self.subTest(automation_path=path):
+                out = self.run_classify_stdin(f"{path}\n", mode="check")
+                self.assertEqual(out["action_pins"], "false")
+                self.assertEqual(out["automation"], "true")
+
+        workflow_only = self.run_classify_stdin(
+            ".github/workflows/privacy-guard.yml\n", mode="check"
+        )
+        self.assertEqual(workflow_only["rust"], "false")
+        self.assertEqual(workflow_only["deps"], "false")
+
+        automation_only = self.run_classify_stdin(
+            "scripts/automation/test_githooks.py\n", mode="check"
+        )
+        self.assertEqual(automation_only["rust"], "false")
+        self.assertEqual(automation_only["deps"], "false")
 
     def test_classify_stdin_rust_and_sidecar_paths(self) -> None:
         for path in (
@@ -299,6 +391,133 @@ class CiScopeTest(unittest.TestCase):
         )
         ceiling = self.run_gha_mode(repo, base_env)
         self.assertEqual(ceiling, {"rust": "true", "actions": "true"})
+
+    def test_check_mode_push_docs_only_and_fail_open(self) -> None:
+        repo, base = self.init_repo()
+        docs_dir = repo / "docs"
+        docs_dir.mkdir(parents=True)
+        (docs_dir / "guide.md").write_text("docs change\n", encoding="utf-8")
+        git(repo, "add", "docs/guide.md")
+        git(repo, "commit", "-m", "docs")
+        head = git(repo, "rev-parse", "HEAD")
+
+        # Docs-only push skips Rust checks in check mode.
+        docs_only = self.run_gha_mode(
+            repo,
+            {
+                "EVENT_NAME": "push",
+                "EVENT_FORCED": "false",
+                "BASE_SHA": base,
+                "HEAD_SHA": head,
+            },
+            mode="check",
+        )
+        self.assertEqual(docs_only, {"rust": "false", "actions": "false"})
+
+        # Force push fails open in check mode even for docs-only diffs.
+        forced = self.run_gha_mode(
+            repo,
+            {
+                "EVENT_NAME": "push",
+                "EVENT_FORCED": "true",
+                "BASE_SHA": base,
+                "HEAD_SHA": head,
+            },
+            mode="check",
+        )
+        self.assertEqual(forced, {"rust": "true", "actions": "true"})
+
+        # All-zero BASE_SHA fails open in check mode.
+        zero_base = self.run_gha_mode(
+            repo,
+            {
+                "EVENT_NAME": "push",
+                "EVENT_FORCED": "false",
+                "BASE_SHA": ZERO_OID,
+                "HEAD_SHA": head,
+            },
+            mode="check",
+        )
+        self.assertEqual(zero_base, {"rust": "true", "actions": "true"})
+
+    def test_check_mode_push_rust_and_check_workflow_edits(self) -> None:
+        repo, base = self.init_repo()
+        rust_dir = repo / "crates" / "pqvcs-kernel" / "src"
+        rust_dir.mkdir(parents=True)
+        (rust_dir / "lib.rs").write_text("pub fn ok() {}\n", encoding="utf-8")
+        git(repo, "add", "crates/pqvcs-kernel/src/lib.rs")
+        git(repo, "commit", "-m", "rust change")
+        rust_head = git(repo, "rev-parse", "HEAD")
+
+        rust_out = self.run_gha_mode(
+            repo,
+            {
+                "EVENT_NAME": "push",
+                "EVENT_FORCED": "false",
+                "BASE_SHA": base,
+                "HEAD_SHA": rust_head,
+            },
+            mode="check",
+        )
+        self.assertEqual(rust_out, {"rust": "true", "actions": "false"})
+
+        wf_dir = repo / ".github" / "workflows"
+        wf_dir.mkdir(parents=True)
+        (wf_dir / "check.yml").write_text("name: check\n", encoding="utf-8")
+        git(repo, "add", ".github/workflows/check.yml")
+        git(repo, "commit", "-m", "edit check workflow")
+        wf_head = git(repo, "rev-parse", "HEAD")
+
+        wf_out = self.run_gha_mode(
+            repo,
+            {
+                "EVENT_NAME": "push",
+                "EVENT_FORCED": "false",
+                "BASE_SHA": rust_head,
+                "HEAD_SHA": wf_head,
+            },
+            mode="check",
+        )
+        self.assertEqual(wf_out, {"rust": "true", "actions": "true"})
+
+    def test_check_workflow_scope_jobs_pass_push_env_inputs(self) -> None:
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        expected_lines = (
+            "EVENT_NAME: ${{ github.event_name }}",
+            "EVENT_FORCED: ${{ github.event.forced }}",
+            "BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}",
+            "HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}",
+            "GH_REPO: ${{ github.repository }}",
+            "GITHUB_TOKEN: ${{ github.token }}",
+            "run: scripts/ci-scope.sh",
+        )
+
+        for job_name in ("linux_scope", "windows_scope"):
+            with self.subTest(job=job_name):
+                job_match = re.search(
+                    rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                    workflow_text,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(job_match, f"missing job {job_name} in check.yml")
+                assert job_match is not None
+                step_match = re.search(
+                    r"^      - name: Classify changed paths\n(.*?)(?=^      - |\Z)",
+                    job_match.group(1),
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(
+                    step_match,
+                    f"missing Classify changed paths step in {job_name}",
+                )
+                assert step_match is not None
+                step_lines = {line.strip() for line in step_match.group(1).splitlines()}
+                for expected in expected_lines:
+                    self.assertIn(
+                        expected,
+                        step_lines,
+                        f"{job_name} Classify changed paths step missing: {expected}",
+                    )
 
 
 if __name__ == "__main__":

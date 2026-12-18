@@ -16,6 +16,10 @@ fn usage_errors_exit_2() {
         &["undo", "--yes"],
         &["agent", "--hours", "x", "--", "true"],
         &["agent", "--name", "a"],
+        &["log", "--ops", "-r", "main"],
+        &["log", "--ops", "a.txt"],
+        &["who", "-r", "main"],
+        &["who", "-n", "1"],
     ] {
         let out = sor.run(args);
         assert_eq!(out.status.code(), Some(2), "ord {args:?}");
