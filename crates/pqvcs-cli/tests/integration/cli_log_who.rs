@@ -285,8 +285,8 @@ struct History {
 }
 
 const T0: u64 = 1_000_000_000_000; // 2001-09-09T01:46:40Z
-const HOSTILE: &[u8] = b"edit\x1b[2J\n\\x41 \xff\xc3\xa9\x00";
-const HOSTILE_SHOWN: &str = "edit\\x1b[2J\\x0a\\\\x41 \\xff\\xc3\\xa9\\x00";
+const HOSTILE: &[u8] = b"edit\x1b[2J\\x41 \xff\xc3\xa9\x00\nsecond line";
+const HOSTILE_SHOWN: &str = "edit\\x1b[2J\\\\x41 \\xff\\xc3\\xa9\\x00";
 const WORKLOAD: &[u8] = b"local:ci\x1b[31m\\bot";
 const WORKLOAD_SHOWN: &str = "local:ci\\x1b[31m\\\\bot";
 

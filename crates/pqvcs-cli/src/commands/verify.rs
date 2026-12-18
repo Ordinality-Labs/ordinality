@@ -983,6 +983,7 @@ fn shape(op: &Op, position: usize) -> Result<(), String> {
         op_type::UNDO_RUN => (2, &[1], None),
         op_type::RUN_CLOSED => (2, &[0, 1], Some(false)),
         op_type::GIT_IMPORT | op_type::GIT_EXPORT => (1, &[1], None),
+        op_type::DESCRIBE => (1, &[1, 2], None),
         _ => return Err(format!("unknown operation type {t}")),
     };
     if (position == 0) != (t == op_type::INIT) {

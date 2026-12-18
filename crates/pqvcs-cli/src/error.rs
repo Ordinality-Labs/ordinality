@@ -51,6 +51,21 @@ pub enum CliError {
     /// `ord save` found no change against the parent Revision.
     #[error("nothing to save")]
     NothingToSave,
+    /// `ord save` or `ord describe` resolved an empty description without `--allow-empty-message`.
+    #[error("aborting due to empty description; pass -m, -F, or --allow-empty-message")]
+    EmptyMessage,
+    /// An interactive editor command failed to start or exited with a non-zero status.
+    #[error("editor failed: {0}")]
+    Editor(String),
+    /// `ord describe` targeted a Revision other than `@` or `@-`.
+    #[error(
+        "cannot describe revision {}: only @ and @- are supported",
+        crate::display::escape(.0.as_bytes())
+    )]
+    UnsupportedDescribeTarget(String),
+    /// The target Revision changed while an interactive editor was open.
+    #[error("the target revision changed while the editor was open; retry the command")]
+    DescribeTargetChanged,
     /// A local proof artifact could not be constructed.
     #[error("proof creation failed: {0}")]
     Proof(String),
@@ -191,6 +206,10 @@ impl CliError {
             Self::KeyStore(_) => "key_store_error",
             Self::KeyStoreInWorkingCopy { .. } => "key_store_in_working_copy",
             Self::NothingToSave => "nothing_to_save",
+            Self::EmptyMessage => "empty_message",
+            Self::Editor(_) => "editor_failed",
+            Self::UnsupportedDescribeTarget(_) => "unsupported_describe_target",
+            Self::DescribeTargetChanged => "describe_target_changed",
             Self::Proof(_) => "proof_error",
             Self::NothingToUndo => "nothing_to_undo",
             Self::UnknownRevision(_) => "unknown_revision",

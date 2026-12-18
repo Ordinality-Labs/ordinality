@@ -328,7 +328,11 @@ impl OpIndex {
                 return false;
             }
             match op.op_type {
-                op_type::SNAPSHOT | op_type::SAVE | op_type::RESTORE | op_type::UNDO_RUN => true,
+                op_type::SNAPSHOT
+                | op_type::SAVE
+                | op_type::RESTORE
+                | op_type::UNDO_RUN
+                | op_type::DESCRIBE => true,
                 op_type::GIT_IMPORT => op.input_view.as_ref() != Some(&op.output_view),
                 _ => false,
             }
@@ -389,6 +393,7 @@ fn shape(t: u64) -> Option<Shape> {
         op_type::RUN_CLOSED => s(&[0, 1], true, false, Some(false)),
         op_type::GIT_IMPORT => s(&[1], false, false, None),
         op_type::GIT_EXPORT => s(&[1], false, true, None),
+        op_type::DESCRIBE => s(&[1, 2], false, false, None),
         _ => return None,
     })
 }

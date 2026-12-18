@@ -501,6 +501,9 @@ fn rescue_order_child() {
     });
     let result = save(&SaveArgs {
         message: Some(SAVE_ADVANCE[2].to_owned()),
+        file: None,
+        edit: false,
+        allow_empty_message: false,
         include: vec![],
         allow_empty: false,
     });

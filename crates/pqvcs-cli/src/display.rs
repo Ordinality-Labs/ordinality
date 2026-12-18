@@ -23,6 +23,17 @@ pub fn escape(bytes: &[u8]) -> String {
     out
 }
 
+/// The first line of `bytes`, stripping a trailing `\r` if the line ends in
+/// `\r\n`. Used for single-line description summaries while the full bytes
+/// remain stored in `Change.description`.
+pub fn first_line(bytes: &[u8]) -> &[u8] {
+    let line = match bytes.iter().position(|&b| b == b'\n') {
+        Some(pos) => bytes.get(..pos).unwrap_or(bytes),
+        None => bytes,
+    };
+    line.strip_suffix(b"\r").unwrap_or(line)
+}
+
 /// `text` as one POSIX shell word, for commands the CLI suggests the user
 /// paste. Text made only of characters with no shell meaning stays as it is;
 /// anything else is wrapped in single quotes, with each `'` written as `'\''`.
@@ -48,6 +59,15 @@ mod tests {
         assert_eq!(escape(b"\x1b[31m\n\x7f\xff "), "\\x1b[31m\\x0a\\x7f\\xff ");
         assert_eq!(escape("é".as_bytes()), "\\xc3\\xa9");
         assert_eq!(escape(b""), "");
+    }
+
+    #[test]
+    fn first_line_examples() {
+        assert_eq!(first_line(b""), b"");
+        assert_eq!(first_line(b"single line"), b"single line");
+        assert_eq!(first_line(b"subject\n\nbody line"), b"subject");
+        assert_eq!(first_line(b"subject\r\nbody"), b"subject");
+        assert_eq!(first_line(b"\nsecond"), b"");
     }
 
     #[test]

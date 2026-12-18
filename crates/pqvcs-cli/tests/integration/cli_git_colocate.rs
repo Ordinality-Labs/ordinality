@@ -528,7 +528,7 @@ mod tests {
         let probe = GitProbe::new(&sor);
         let dot_git = sor.work().join(".git");
         let before = tree(&dot_git);
-        let mut save = probe.command(&sor, &["save", "--allow-empty"]);
+        let mut save = probe.command(&sor, &["save", "--allow-empty", "--allow-empty-message"]);
         save.env("TEST_GIT_MODE", "unsafe");
         let out = ok(save);
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -585,7 +585,7 @@ mod tests {
         ok(probe.command(&sor, &["init"]));
         assert!(probe.starts().lines().any(|verb| verb == "version"));
         probe.clear();
-        ok(probe.command(&sor, &["save", "--allow-empty"]));
+        ok(probe.command(&sor, &["save", "--allow-empty", "--allow-empty-message"]));
         let starts = probe.starts();
         assert!(starts.lines().any(|verb| verb == "update-ref"), "{starts}");
         assert!(!starts.lines().any(|verb| verb == "version"), "{starts}");

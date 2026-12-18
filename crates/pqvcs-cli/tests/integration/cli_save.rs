@@ -215,7 +215,7 @@ fn save_records_two_revisions_description_main_and_escaped_output() {
     let out = ok(sor.run(["save", "-m", "first\nmessage"]));
     let text = stdout(&out);
     assert!(text.starts_with("saved "), "{text}");
-    assert!(text.ends_with(": first\\x0amessage\n"), "{text}");
+    assert!(text.ends_with(": first\n"), "{text}");
     let id = text
         .strip_prefix("saved ")
         .unwrap()

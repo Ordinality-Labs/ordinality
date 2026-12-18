@@ -51,7 +51,7 @@ mod tests {
         for args in [
             &["init", "--git"][..],
             &["status"],
-            &["save", "--allow-empty"],
+            &["save", "--allow-empty", "--allow-empty-message"],
             &["restore", "--force"],
             &["undo", "--force"],
         ] {

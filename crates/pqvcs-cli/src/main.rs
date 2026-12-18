@@ -21,6 +21,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use pqvcs_cli::commands::agent::{self, AgentArgs};
+use pqvcs_cli::commands::describe::{self, DescribeArgs};
 use pqvcs_cli::commands::git::{self, GitCommand};
 use pqvcs_cli::commands::hosted::{self, HostedCommand};
 use pqvcs_cli::commands::init::{self, InitArgs};
@@ -52,6 +53,8 @@ enum Command {
     Status,
     /// Describe the current change and start a new one.
     Save(SaveArgs),
+    /// Update the description of @ or @- in place.
+    Describe(DescribeArgs),
     /// Take files back from another revision.
     Restore(RestoreArgs),
     /// Take back the last step, files included.
@@ -82,6 +85,7 @@ fn run(command: &Command) -> Result<(), CliError> {
         Command::Init(a) => init::init(a),
         Command::Status => status::status(),
         Command::Save(a) => save::save(a),
+        Command::Describe(a) => describe::describe(a),
         Command::Restore(a) => restore::restore(a),
         Command::Undo(a) if a.run.is_some() => undo_run::undo_run(a),
         Command::Undo(a) => undo::undo(a),

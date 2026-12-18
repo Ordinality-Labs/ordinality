@@ -28,6 +28,7 @@ pub mod error;
 pub mod git;
 pub mod json;
 pub mod keys;
+pub mod message;
 pub mod ops;
 pub mod proof;
 pub mod repo;

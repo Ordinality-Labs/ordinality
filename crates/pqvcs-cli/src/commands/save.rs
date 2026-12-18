@@ -1,5 +1,5 @@
-//! `ord save [-m M] [--include P...] [--allow-empty]` (Requirements 11.1 to
-//! 11.3).
+//! `ord save [-m M | -F PATH] [-e] [--allow-empty-message] [--include P...] [--allow-empty]`
+//! (Requirements 11.1 to 11.3).
 
 use std::env;
 use std::ffi::OsStr;
@@ -20,21 +20,31 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
-use crate::display::escape;
+use crate::display::{escape, first_line};
 use crate::error::CliError;
 use crate::keys::current_signer;
+use crate::message;
 use crate::ops::{record, OpIndex};
-use crate::proof::{self, AuthorityScope, CaptureInput};
+use crate::proof::{self, AuthorityScope, CaptureInput, ScanOverlayStore};
 use crate::repo::{LockMode, Repo};
 use crate::wc::portable::{fold_key, is_hfs_repository_alias};
-use crate::wc::scan::SnapshotReport;
+use crate::wc::scan::{self, SnapshotReport};
 
 /// Arguments of `ord save`.
 #[derive(Debug, Args)]
 pub struct SaveArgs {
     /// The description of the saved change.
-    #[arg(short = 'm', long = "message")]
+    #[arg(short = 'm', long = "message", conflicts_with = "file")]
     pub message: Option<String>,
+    /// Read the description from a file (use `-` for standard input).
+    #[arg(short = 'F', long = "file", conflicts_with = "message")]
+    pub file: Option<PathBuf>,
+    /// Open the interactive editor even when a description is already set.
+    #[arg(short = 'e', long = "edit")]
+    pub edit: bool,
+    /// Allow saving with an empty description.
+    #[arg(long)]
+    pub allow_empty_message: bool,
     /// Add these files whatever their size.
     #[arg(long, num_args = 1..)]
     pub include: Vec<PathBuf>,
@@ -49,14 +59,29 @@ pub fn save(args: &SaveArgs) -> Result<(), CliError> {
         path: PathBuf::from("<current directory>"),
         source,
     })?;
+
+    let (description, expected_wc) = resolve_save_description(&cwd, args)?;
+
     let repo = Repo::open(&cwd, LockMode::Write)?;
     let (mut idx, _) = OpIndex::open(&repo)?;
+    if let Some(expected_wc) = expected_wc {
+        let view_id = idx
+            .current_view()
+            .cloned()
+            .ok_or(KernelError::InvalidParams(
+                "save needs the init operation first",
+            ))?;
+        let view = load_view(&repo, &view_id)?;
+        if view.working_copy != expected_wc {
+            return Err(CliError::DescribeTargetChanged);
+        }
+    }
+
     let key_store = KeyStore::device_default()?;
     let signer = current_signer(&repo, &key_store, SystemClock.now())?;
     let include = paths_for_repo(&repo, &cwd, &args.include)?;
     let proof_path = match &signer {
         crate::keys::Signer::Agent { .. } => {
-            let intent = args.message.as_deref().unwrap_or("").as_bytes();
             let captured = proof::capture_working_copy(
                 &repo,
                 &idx,
@@ -68,7 +93,7 @@ pub fn save(args: &SaveArgs) -> Result<(), CliError> {
                         target_log_id: repo.config().repository,
                     },
                     signer: &signer,
-                    intent,
+                    intent: &description,
                 },
             )
             .map_err(|error| match error {
@@ -108,7 +133,6 @@ pub fn save(args: &SaveArgs) -> Result<(), CliError> {
     }
 
     let now = SystemClock.now();
-    let description = args.message.as_deref().unwrap_or("").as_bytes().to_vec();
     let described_change = Change {
         id: current.id,
         parents: current.parents.clone(),
@@ -147,9 +171,10 @@ pub fn save(args: &SaveArgs) -> Result<(), CliError> {
     )?;
 
     let mut text = format!("saved {}", current.id.render());
-    if !description.is_empty() {
+    let summary = first_line(&description);
+    if !summary.is_empty() {
         text.push_str(": ");
-        text.push_str(&escape(&description));
+        text.push_str(&escape(summary));
     }
     if let Some(path) = proof_path {
         text.push_str("\nproof ");
@@ -162,6 +187,87 @@ pub fn save(args: &SaveArgs) -> Result<(), CliError> {
             op: id_prefix(&op),
             source: Box::new(source),
         })
+}
+
+/// Resolves the save description before acquiring `LockMode::Write`.
+/// When an interactive editor is needed, the repository lock is released
+/// before spawning the editor, and the expected `@` Revision ID is returned
+/// so the caller can verify it did not change while the editor was open.
+fn resolve_save_description(
+    cwd: &Path,
+    args: &SaveArgs,
+) -> Result<(Vec<u8>, Option<ObjectId>), CliError> {
+    let (expected_wc, change_id, initial, hints) = {
+        let repo = Repo::open(cwd, LockMode::Read)?;
+        let (idx, _) = OpIndex::open_read_only(&repo)?;
+        let include = paths_for_repo(&repo, cwd, &args.include)?;
+
+        if !args.edit {
+            if let Some(explicit) = message::read_explicit(
+                args.message.as_deref(),
+                args.file.as_deref(),
+                args.allow_empty_message,
+            )? {
+                return Ok((explicit, None));
+            }
+        }
+
+        let view_id = idx
+            .current_view()
+            .cloned()
+            .ok_or(KernelError::InvalidParams(
+                "save needs the init operation first",
+            ))?;
+        let view = load_view(&repo, &view_id)?;
+        let current = load_change(&repo, &view.working_copy)?;
+
+        if !args.edit && args.message.is_none() && args.file.is_none() {
+            if !current.description.is_empty() {
+                return Ok((current.description, None));
+            }
+            if args.allow_empty_message {
+                return Ok((Vec::new(), None));
+            }
+        }
+
+        if !message::is_interactive() {
+            return Err(CliError::EmptyMessage);
+        }
+
+        let initial =
+            match message::read_explicit(args.message.as_deref(), args.file.as_deref(), true)? {
+                Some(explicit) => explicit,
+                None => current.description.clone(),
+            };
+
+        let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
+        let scan = scan::scan_revision_with_store(&repo, &idx, &include, &overlay)?;
+        let candidate_tree = match &scan.changed {
+            Some((_, rev)) => {
+                Change::decode(&overlay.get(rev)?)
+                    .map_err(KernelError::from)?
+                    .tree
+            }
+            None => current.tree.clone(),
+        };
+        let parent_tree = match current.parents.first() {
+            Some(parent) => Some(load_change(&repo, parent)?.tree),
+            None => None,
+        };
+        let unchanged = match &parent_tree {
+            Some(tree) => candidate_tree == *tree,
+            None => candidate_tree == empty_tree_id(&repo)?,
+        };
+        if unchanged && !args.allow_empty {
+            return Err(CliError::NothingToSave);
+        }
+        let hints = message::changed_path_hints(&overlay, parent_tree.as_ref(), &candidate_tree)?;
+        (view.working_copy, current.id, initial, hints)
+    };
+
+    let description =
+        message::edit_message(&initial, &change_id, &hints, args.allow_empty_message)?;
+    Ok((description, Some(expected_wc)))
 }
 
 /// Creates the exact device warrant and delegated action attachment for one

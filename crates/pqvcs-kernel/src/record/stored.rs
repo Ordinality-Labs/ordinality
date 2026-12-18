@@ -281,8 +281,11 @@ mod backend_tests {
                 op_type::UNDO_RUN,
                 op_type::RESCUE,
                 op_type::RUN_CLOSED,
+                op_type::GIT_IMPORT,
+                op_type::GIT_EXPORT,
+                op_type::DESCRIBE,
             ],
-            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
         );
     }
 

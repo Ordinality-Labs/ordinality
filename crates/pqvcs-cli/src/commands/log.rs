@@ -113,6 +113,7 @@ pub(crate) fn type_name(t: u64) -> String {
         op_type::RUN_CLOSED => "run closed",
         op_type::GIT_IMPORT => "git import",
         op_type::GIT_EXPORT => "git export",
+        op_type::DESCRIBE => "describe",
         other => return format!("type {other}"),
     }
     .to_owned()
@@ -379,9 +380,10 @@ impl<'a> Listing<'a> {
         }
         // Nothing follows an empty description, so no line ends in spaces
         // that could be mistaken for part of one.
-        if !change.description.is_empty() {
+        let summary = crate::display::first_line(&change.description);
+        if !summary.is_empty() {
             row.push_str("  ");
-            row.push_str(&escape(&change.description));
+            row.push_str(&escape(summary));
         }
         row
     }
