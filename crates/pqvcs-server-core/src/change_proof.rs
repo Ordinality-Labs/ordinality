@@ -3494,7 +3494,10 @@ pub fn missing_dependencies(
     missing
 }
 
-fn evaluate_decoded(envelope: &ProofEnvelope, evaluation_time: Option<u64>) -> ProofVerdict {
+pub(crate) fn evaluate_decoded(
+    envelope: &ProofEnvelope,
+    evaluation_time: Option<u64>,
+) -> ProofVerdict {
     match evaluate_inner(envelope, evaluation_time) {
         Ok(accepted) => ProofVerdict::Accepted(Box::new(accepted)),
         Err(EvalFailure::Refusal(error)) => ProofVerdict::Refused(error),
@@ -4249,7 +4252,8 @@ fn evaluate_inner_impl(
     {
         return Err(refusal(RefusalCode::PccCapsuleMismatch, "capsule.manifest.subject").into());
     }
-    if sha384(capsule_bytes)
+    let capsule_digest = sha384(capsule_bytes);
+    if capsule_digest
         != stored_digest(
             envelope,
             RecordKind::Capsule,
@@ -4266,7 +4270,6 @@ fn evaluate_inner_impl(
     if !missing.is_empty() {
         return Err(EvalFailure::Incomplete(missing));
     }
-    let capsule_digest = sha384(capsule_bytes);
 
     Ok(AcceptedProof {
         digests: ProofDigests {
