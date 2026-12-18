@@ -6,8 +6,6 @@ use pqvcs_server_core::hosted_enrollment::{HostedPolicyPin, LocalEnrollmentPin, 
 
 use crate::common::Sor;
 
-const POSITIVE_BUNDLE: &[u8] = include_bytes!("../fixtures/positive-agent-change.ocp");
-
 fn hex16(byte: u8) -> String {
     hex::encode([byte; 16])
 }
@@ -191,6 +189,21 @@ fn hosted_disable_sync_preserves_local_cli_and_offline_proof_verification() {
     enroll.push(digest);
     assert!(sor.run(enroll).status.success());
 
+    fs::write(sor.work().join("hosted-proof.txt"), b"offline proof\n").unwrap();
+    let created = sor.run(["proof", "create", "--json"]);
+    assert_eq!(
+        created.status.code(),
+        Some(0),
+        "proof create failed: {}{}",
+        text(&created.stdout),
+        text(&created.stderr)
+    );
+    let created_json = text(&created.stdout);
+    let marker = "\"proof_path\":\"";
+    let start = created_json.find(marker).unwrap() + marker.len();
+    let end = created_json[start..].find('"').unwrap() + start;
+    let proof = sor.work().join(&created_json[start..end]);
+
     let verify_before = sor.run(["verify", "--json"]);
     assert_eq!(
         verify_before.status.code(),
@@ -198,8 +211,6 @@ fn hosted_disable_sync_preserves_local_cli_and_offline_proof_verification() {
         "{}",
         text(&verify_before.stderr)
     );
-    let proof = sor.work().join("positive.ocp");
-    fs::write(&proof, POSITIVE_BUNDLE).unwrap();
 
     let pin_path = sor.work().join(".sor/hosted-enrollment");
     let mut pinned = LocalEnrollmentPin::decode(&fs::read(&pin_path).unwrap()).unwrap();
@@ -242,10 +253,18 @@ fn hosted_disable_sync_preserves_local_cli_and_offline_proof_verification() {
     fs::create_dir(&unenrolled).unwrap();
     fs::copy(&proof, unenrolled.join("exported-proof.ocp")).unwrap();
     assert!(!unenrolled.join(".sor").exists());
+    let trust_anchors = sor.work().join(".sor/signers");
     let proof_verify = sor
         .command_in(
             &unenrolled,
-            ["proof", "verify", "exported-proof.ocp", "--json"],
+            [
+                "proof",
+                "verify",
+                "exported-proof.ocp",
+                "--trust-anchor",
+                trust_anchors.to_str().unwrap(),
+                "--json",
+            ],
         )
         .output()
         .unwrap();

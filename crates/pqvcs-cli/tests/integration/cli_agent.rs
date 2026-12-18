@@ -381,7 +381,7 @@ fn proof_scope_child(work: &Path) {
         .expect("positive proof output carries proof_path")
         .to_owned();
     let verified = Command::new(binary())
-        .args(["proof", "verify", &proof, "--json"])
+        .args(["proof", "verify", &proof, "--repo", ".", "--json"])
         .current_dir(work)
         .output()
         .unwrap();

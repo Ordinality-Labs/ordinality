@@ -48,7 +48,7 @@ pub struct ProofCreateArgs {
 
 const CREATE_SCHEMA: &str = "pqvcs/proof-create-result/v1";
 const REFUSAL_SCHEMA: &str = "pqvcs/proof-refusal/v1";
-const POLICY_BYTES: &[u8] = b"pqvcs/local-agent-policy/v1\nallow=Land\n";
+const LOCAL_POLICY_EPOCH: u64 = 1;
 
 fn digest_text(bytes: &[u8]) -> String {
     format!("sha384:{}", hex::encode(bytes))
@@ -141,18 +141,54 @@ fn load_warrant(path: &PathBuf) -> Result<SignedRecord<AgentChangeWarrant>, CliE
         .map_err(KernelError::from)?)
 }
 
-fn policy_snapshot(repo: &Repo) -> Result<proof::PolicySnapshot, CliError> {
+fn typed_pk_bytes(pk: &pqvcs_kernel::crypto::PublicKey) -> Result<Vec<u8>, CliError> {
+    let mut out = Vec::new();
+    put_b(&mut out, pk.alg().id()).map_err(|e| CliError::Proof(e.to_string()))?;
+    put_b(&mut out, &pk.encode()).map_err(|e| CliError::Proof(e.to_string()))?;
+    Ok(out)
+}
+
+fn policy_snapshot(
+    repo: &Repo,
+    device_key: &pqvcs_kernel::crypto::KeyPair,
+) -> Result<proof::PolicySnapshot, CliError> {
+    let repo_id = repo.config().repository;
+    let mut voter_account = repo_id;
+    voter_account[0] ^= 0x01;
+    let policy = pqvcs_server_core::policy::Policy {
+        domain: repo_id,
+        repo: Some(repo_id),
+        epoch: LOCAL_POLICY_EPOCH,
+        previous: vec![0; 48],
+        proposer_account: repo_id,
+        proposer_key: *device_key.key_id().as_bytes(),
+        update_threshold: 1,
+        voters: vec![pqvcs_server_core::policy::Voter {
+            account: voter_account,
+            typed_pk: typed_pk_bytes(device_key.public())?,
+            role: 1,
+        }],
+        e5_human: 4,
+        e5_agent: 4,
+        wait_enabled: false,
+        max_requests: 1,
+        request_lifetime_ms: 1,
+        rules: Vec::new(),
+    };
+    let policy_bytes = policy
+        .encode()
+        .map_err(|error| CliError::Proof(error.to_string()))?;
     let policy_id: [u8; 48] = repo
         .config()
         .hash
-        .digest(&repo.config().repository)
+        .digest(&repo_id)
         .try_into()
         .map_err(|_| KernelError::InvalidParams("proof policy ID must be SHA-384"))?;
     proof::capture_policy(proof::PolicyEvidenceInput {
         policy_id,
-        epoch: 0,
+        epoch: LOCAL_POLICY_EPOCH,
         version: 1,
-        bytes: POLICY_BYTES,
+        bytes: &policy_bytes,
         evidence_object_id: None,
         rule_decisions: &[],
     })
@@ -203,7 +239,7 @@ fn new_warrant(
         previous_tree: id48(&snapshot.repository.previous_tree)?,
         proposal: proposal_id.clone(),
         policy_digest: id48(policy_digest)?,
-        policy_epoch: 0,
+        policy_epoch: LOCAL_POLICY_EPOCH,
         not_before: now,
         expiry: delegation_record.expiry.min(now.saturating_add(300_000)),
         maximum_one_use_window: 300_000,
@@ -383,12 +419,12 @@ pub fn create(args: &ProofCreateArgs) -> Result<(), CliError> {
             },
         )?;
     let snapshot = &captured.snapshot;
-    let policy = policy_snapshot(&repo)?;
     let mut notice = std::io::stderr();
     let device = crate::keys::device_signer(&repo, &key_store, &mut notice)?;
     let Signer::Device(device_key) = device else {
         return Err(KernelError::InvalidParams("device_signer returned an agent").into());
     };
+    let policy = policy_snapshot(&repo, &device_key)?;
     let human = matches!(signer, Signer::Device(_));
     if human && args.warrant.is_some() {
         return Err(CliError::Proof(

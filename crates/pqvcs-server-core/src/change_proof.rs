@@ -3335,7 +3335,10 @@ fn capsule_section_dependencies(
     }
 }
 
-fn intrinsic_missing_dependencies(envelope: &ProofEnvelope) -> BTreeSet<MissingDependency> {
+fn intrinsic_missing_dependencies_with(
+    envelope: &ProofEnvelope,
+    permit_explicit_human_warrant_absence: bool,
+) -> BTreeSet<MissingDependency> {
     let mut missing = BTreeSet::new();
     let policy = record_field(envelope, RecordKind::Policy).ok();
     let policy_bytes_empty = policy
@@ -3349,7 +3352,7 @@ fn intrinsic_missing_dependencies(envelope: &ProofEnvelope) -> BTreeSet<MissingD
     }
     if let Ok(authorization) = record_field(envelope, RecordKind::Authorization) {
         if authorization.bytes(1).is_none_or(|bytes| bytes.is_empty())
-            || (!explicit_human_warrant_absence(envelope)
+            || (!permit_explicit_human_warrant_absence
                 && authorization
                     .bytes(A_DELEGATION_BYTES)
                     .is_none_or(|bytes| bytes.is_empty()))
@@ -3418,7 +3421,16 @@ pub fn missing_dependencies(
     envelope: &ProofEnvelope,
     available_objects: &BTreeSet<Vec<u8>>,
 ) -> BTreeSet<MissingDependency> {
-    let mut missing = intrinsic_missing_dependencies(envelope);
+    missing_dependencies_with(envelope, available_objects, false)
+}
+
+fn missing_dependencies_with(
+    envelope: &ProofEnvelope,
+    available_objects: &BTreeSet<Vec<u8>>,
+    permit_explicit_human_warrant_absence: bool,
+) -> BTreeSet<MissingDependency> {
+    let mut missing =
+        intrinsic_missing_dependencies_with(envelope, permit_explicit_human_warrant_absence);
     insert_missing_object_list(
         envelope,
         RecordKind::Proposal,
@@ -3481,52 +3493,7 @@ fn evaluate_inner(
     envelope: &ProofEnvelope,
     evaluation_time: Option<u64>,
 ) -> Result<AcceptedProof, EvalFailure> {
-    evaluate_inner_impl(
-        envelope,
-        evaluation_time,
-        explicit_human_warrant_absence(envelope),
-        None,
-        false,
-    )
-}
-
-/// Returns whether the envelope carries the closed human/device shape: no
-/// ACW, no agent run or delegation, and no delegation payload. This marker is
-/// structural evidence only; typed PCC evaluation still requires the explicit
-/// HumanWithoutWarrant decision.
-fn explicit_human_warrant_absence(envelope: &ProofEnvelope) -> bool {
-    let Ok(present) = bool_field(envelope, RecordKind::Warrant, W_PRESENT, "warrant.present")
-    else {
-        return false;
-    };
-    if present {
-        return false;
-    }
-    let Ok(run) = bytes_field(
-        envelope,
-        RecordKind::Proposal,
-        P_AGENT_RUN_ID,
-        "proposal.agentRunId",
-    ) else {
-        return false;
-    };
-    let Ok(delegation) = bytes_field(
-        envelope,
-        RecordKind::Proposal,
-        P_DELEGATION_ID,
-        "proposal.delegationId",
-    ) else {
-        return false;
-    };
-    let Ok(delegation_bytes) = bytes_field(
-        envelope,
-        RecordKind::Authorization,
-        A_DELEGATION_BYTES,
-        "authorization.delegationBytes",
-    ) else {
-        return false;
-    };
-    run.is_empty() && delegation == [0; 48] && delegation_bytes.is_empty()
+    evaluate_inner_impl(envelope, evaluation_time, false, None, false)
 }
 
 fn evaluate_inner_impl(
@@ -4224,7 +4191,8 @@ fn evaluate_inner_impl(
     if sha384(capsule.manifest_bytes) != capsule.manifest_hash {
         return Err(refusal(RefusalCode::PccCapsuleMismatch, "capsule.manifestHash").into());
     }
-    let missing = intrinsic_missing_dependencies(envelope);
+    let missing =
+        intrinsic_missing_dependencies_with(envelope, permit_explicit_human_warrant_absence);
     if !missing.is_empty() {
         return Err(EvalFailure::Incomplete(missing));
     }
@@ -5238,8 +5206,15 @@ pub fn evaluate_pcc(input: &PccEvaluationInput<'_>) -> PccEvaluation {
     let typed_policy_bytes = input
         .policy
         .and_then(|evaluation| evaluation.policy.encode().ok());
+    let permit_explicit_human_warrant_absence = input
+        .warrant
+        .is_some_and(|decision| matches!(decision, PccWarrantDecision::HumanWithoutWarrant));
     let composed = compose_m4_sections(envelope, input);
-    let mut missing = missing_dependencies(envelope, input.available_objects);
+    let mut missing = missing_dependencies_with(
+        envelope,
+        input.available_objects,
+        permit_explicit_human_warrant_absence,
+    );
     missing.extend(composed.missing.iter().cloned());
     if let Some(canonical) = typed_policy_bytes.as_deref() {
         let inline = bytes_field(envelope, RecordKind::Policy, POLICY_BYTES, "policy.bytes");
@@ -5258,9 +5233,6 @@ pub fn evaluate_pcc(input: &PccEvaluationInput<'_>) -> PccEvaluation {
     if input.policy.is_none() {
         missing.insert(MissingDependency::PolicyEvidence);
     }
-    let permit_explicit_human_warrant_absence = input
-        .warrant
-        .is_some_and(|decision| matches!(decision, PccWarrantDecision::HumanWithoutWarrant));
     if input.authorization.is_none()
         || (!permit_explicit_human_warrant_absence
             && input
@@ -7106,7 +7078,10 @@ pub(crate) mod tests {
         refresh_fixture_digests(&mut envelope);
         let bytes = encode(&envelope).unwrap();
         let envelope = decode(&bytes).unwrap();
-        assert!(matches!(evaluate(&bytes), ProofVerdict::Accepted(_)));
+        assert!(matches!(
+            evaluate(&bytes),
+            ProofVerdict::Refused(refusal) if refusal.code == RefusalCode::AcwRequired
+        ));
         let owned_sections = positive_m4_sections();
         let section_refs = owned_sections
             .iter()
