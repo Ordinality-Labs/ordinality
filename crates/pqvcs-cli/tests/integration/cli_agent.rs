@@ -17,14 +17,15 @@ use pqvcs_cli::ops::{record, IndexedOp, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{
-    default_composite_algorithm, Profile, SecretKey, SECRET_KEY_TEXT_PREFIX,
+    default_composite_algorithm, KeyPair, Profile, SecretKey, SECRET_KEY_TEXT_PREFIX,
 };
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
 use pqvcs_kernel::log::OpLogFile;
 use pqvcs_kernel::record::{
-    op_type, ActionType, DelegationRecord, LocalOperationRecord, StoredRecord,
+    op_type, sign_warrant, ActionType, AgentChangeWarrant, DelegationRecord, LocalOperationRecord,
+    StoredRecord,
 };
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::{device_entry_name, KeyStore};
@@ -225,8 +226,26 @@ fn work_child(work: &Path) {
     }
 
     fs::write(work.join("agent-file.txt"), b"agent work\n").unwrap();
+    let scan = PathBuf::from(std::env::var("ORD_AGENT_CHILD_SCAN").unwrap());
+    let warrant_path = scan.join("child-warrant.acw");
+    let issue = Command::new(binary())
+        .args([
+            "warrant", "issue", "--run", &run_hex, "-m", "child", "--output",
+        ])
+        .arg(&warrant_path)
+        .env_remove(AGENT_RUN_VAR)
+        .env_remove(AGENT_KEY_VAR)
+        .current_dir(work)
+        .output()
+        .unwrap();
+    assert!(
+        issue.status.success(),
+        "ord warrant issue failed: {}",
+        String::from_utf8_lossy(&issue.stderr)
+    );
     let save = Command::new(binary())
-        .args(["save", "-m", "child"])
+        .args(["save", "-m", "child", "--warrant"])
+        .arg(&warrant_path)
         .current_dir(work)
         .output()
         .unwrap();
@@ -236,7 +255,6 @@ fn work_child(work: &Path) {
         String::from_utf8_lossy(&save.stderr)
     );
 
-    let scan = PathBuf::from(std::env::var("ORD_AGENT_CHILD_SCAN").unwrap());
     let hexpart = key_text.strip_prefix(SECRET_KEY_TEXT_PREFIX).unwrap();
     assert!(
         !tree_contains(&scan, hexpart.as_bytes()),
@@ -456,6 +474,10 @@ fn child_helper() {
         "proof-scope" => {
             let work = PathBuf::from(std::env::var("ORD_AGENT_CHILD_WORK").unwrap());
             proof_scope_child(&work);
+        }
+        "warrant-matrix" => {
+            let work = PathBuf::from(std::env::var("ORD_AGENT_CHILD_WORK").unwrap());
+            warrant_matrix_child(&work);
         }
         other => panic!("unknown child mode {other}"),
     }
@@ -706,4 +728,217 @@ fn hours_zero_and_over_one_week_are_refused_before_anything_is_written() {
         );
     }
     assert_eq!(fs::read_dir(sor.key_dir()).unwrap().count(), 0);
+}
+
+/// Exercises missing warrant, agent-mode `warrant issue` refusal, mismatched
+/// delegator key, expired warrant, out-of-scope path, and valid human-issued
+/// warrant — all while `ord save` runs with an empty `PQVCS_KEY_DIR`.
+fn warrant_matrix_child(work: &Path) {
+    let run_hex = std::env::var(AGENT_RUN_VAR).unwrap();
+    let scan = PathBuf::from(std::env::var("ORD_AGENT_CHILD_SCAN").unwrap());
+    let empty_keys = scan.join("agent-empty-keys");
+    fs::create_dir_all(&empty_keys).unwrap();
+    set_mode(&empty_keys, 0o700);
+
+    fs::write(work.join("agent-edit.txt"), b"agent marker change\n").unwrap();
+    let sor_before = tree_digest(&work.join(".sor"));
+
+    // 1. Missing --warrant fails closed with ERR_ACW_REQUIRED, empty key dir, no state written.
+    let missing = Command::new(binary())
+        .args(["save", "-m", "agent self-minted warrant"])
+        .env("PQVCS_KEY_DIR", &empty_keys)
+        .current_dir(work)
+        .output()
+        .unwrap();
+    assert!(!missing.status.success(), "missing warrant must fail");
+    let missing_stderr = String::from_utf8_lossy(&missing.stderr);
+    assert!(
+        missing_stderr.contains("ERR_ACW_REQUIRED"),
+        "expected ERR_ACW_REQUIRED, got: {missing_stderr}"
+    );
+    assert_eq!(fs::read_dir(&empty_keys).unwrap().count(), 0);
+    assert_eq!(tree_digest(&work.join(".sor")), sor_before);
+
+    // 2. `ord warrant issue` refuses to run inside an agent environment.
+    let agent_issue = Command::new(binary())
+        .args([
+            "warrant",
+            "issue",
+            "--run",
+            &run_hex,
+            "-m",
+            "approved change",
+            "--output",
+        ])
+        .arg(scan.join("agent-issued.acw"))
+        .current_dir(work)
+        .output()
+        .unwrap();
+    assert!(
+        !agent_issue.status.success(),
+        "warrant issue inside agent must fail"
+    );
+    assert!(
+        String::from_utf8_lossy(&agent_issue.stderr).contains("cannot run inside an agent run"),
+        "stderr: {}",
+        String::from_utf8_lossy(&agent_issue.stderr)
+    );
+    assert!(!scan.join("agent-issued.acw").exists());
+
+    // 3. Issue a valid human device-signed warrant (outside agent env).
+    let valid_warrant = scan.join("valid-warrant.acw");
+    let issue = Command::new(binary())
+        .args([
+            "warrant",
+            "issue",
+            "--run",
+            &run_hex,
+            "-m",
+            "approved change",
+            "--output",
+        ])
+        .arg(&valid_warrant)
+        .env_remove(AGENT_RUN_VAR)
+        .env_remove(AGENT_KEY_VAR)
+        .current_dir(work)
+        .output()
+        .unwrap();
+    assert!(
+        issue.status.success(),
+        "device-mode warrant issue failed: {}",
+        String::from_utf8_lossy(&issue.stderr)
+    );
+    // Issuing a warrant is read-only on `.sor`.
+    assert_eq!(tree_digest(&work.join(".sor")), sor_before);
+
+    // Decode the valid warrant so we can synthesize negative test warrants.
+    let valid_stored = StoredRecord::decode(&fs::read(&valid_warrant).unwrap()).unwrap();
+    let valid_signed = valid_stored.to_signed::<AgentChangeWarrant>().unwrap();
+    let valid_record = valid_signed.decode_record().unwrap();
+
+    // 4. Warrant signed by a substitute device key (mismatched delegator) fails closed.
+    let other_device = KeyPair::generate(Profile::Default).unwrap();
+    let mut wrong_delegator = valid_record.clone();
+    wrong_delegator.delegator_key = other_device.key_id();
+    let wrong_signed = sign_warrant(&wrong_delegator, &other_device, Profile::Default).unwrap();
+    let wrong_path = scan.join("wrong-delegator.acw");
+    fs::write(
+        &wrong_path,
+        StoredRecord::from_signed(&wrong_signed).encode().unwrap(),
+    )
+    .unwrap();
+    let wrong_out = Command::new(binary())
+        .args(["save", "-m", "approved change", "--warrant"])
+        .arg(&wrong_path)
+        .env("PQVCS_KEY_DIR", &empty_keys)
+        .current_dir(work)
+        .output()
+        .unwrap();
+    assert!(!wrong_out.status.success(), "wrong delegator must fail");
+    assert_eq!(fs::read_dir(&empty_keys).unwrap().count(), 0);
+    assert_eq!(tree_digest(&work.join(".sor")), sor_before);
+
+    // 5. Expired warrant (signed by the real human device key) fails closed.
+    let human_key_store = KeyStore::device_default().unwrap();
+    let repo = Repo::open(work, LockMode::Read).unwrap();
+    let human_device = pqvcs_cli::keys::existing_device_signer(&repo, &human_key_store)
+        .unwrap()
+        .unwrap();
+    drop(repo);
+    let mut expired_record = valid_record.clone();
+    expired_record.not_before = valid_record.not_before.saturating_sub(20_000);
+    expired_record.expiry = valid_record.not_before.saturating_sub(10_000);
+    let expired_signed =
+        sign_warrant(&expired_record, human_device.key(), Profile::Default).unwrap();
+    let expired_path = scan.join("expired.acw");
+    fs::write(
+        &expired_path,
+        StoredRecord::from_signed(&expired_signed).encode().unwrap(),
+    )
+    .unwrap();
+    let expired_out = Command::new(binary())
+        .args(["save", "-m", "approved change", "--warrant"])
+        .arg(&expired_path)
+        .env("PQVCS_KEY_DIR", &empty_keys)
+        .current_dir(work)
+        .output()
+        .unwrap();
+    assert!(!expired_out.status.success(), "expired warrant must fail");
+    assert_eq!(fs::read_dir(&empty_keys).unwrap().count(), 0);
+    assert_eq!(tree_digest(&work.join(".sor")), sor_before);
+
+    // 6. Out-of-scope extra modified path fails closed without mutating `.sor`.
+    fs::write(work.join("extra-unapproved.txt"), b"sneaky edit\n").unwrap();
+    let scope_out = Command::new(binary())
+        .args(["save", "-m", "approved change", "--warrant"])
+        .arg(&valid_warrant)
+        .env("PQVCS_KEY_DIR", &empty_keys)
+        .current_dir(work)
+        .output()
+        .unwrap();
+    fs::remove_file(work.join("extra-unapproved.txt")).unwrap();
+    assert!(!scope_out.status.success(), "out-of-scope edit must fail");
+    assert_eq!(fs::read_dir(&empty_keys).unwrap().count(), 0);
+    assert_eq!(tree_digest(&work.join(".sor")), sor_before);
+
+    // 7. Valid human-issued warrant succeeds with empty PQVCS_KEY_DIR and stores the warrant.
+    let ok_save = Command::new(binary())
+        .args(["save", "-m", "approved change", "--warrant"])
+        .arg(&valid_warrant)
+        .env("PQVCS_KEY_DIR", &empty_keys)
+        .current_dir(work)
+        .output()
+        .unwrap();
+    assert!(
+        ok_save.status.success(),
+        "valid warrant save failed: {}",
+        String::from_utf8_lossy(&ok_save.stderr)
+    );
+    assert_eq!(
+        fs::read_dir(&empty_keys).unwrap().count(),
+        0,
+        "agent save must never create files in PQVCS_KEY_DIR"
+    );
+    let ok_stdout = String::from_utf8_lossy(&ok_save.stdout);
+    assert!(ok_stdout.contains("proof "), "stdout: {ok_stdout}");
+}
+
+#[test]
+fn agent_save_enforces_pre_issued_device_warrant() {
+    let sor = sor_with_private_key_dir("agent-save-warrant-matrix");
+    init_repository(&sor);
+    let out = agent_command(&sor, "warrant-matrix").output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let types: Vec<u64> = indexed_ops(&sor.work())
+        .iter()
+        .map(|op| op.op_type)
+        .collect();
+    assert!(types.contains(&op_type::SAVE));
+    assert_eq!(types.last(), Some(&op_type::RUN_END));
+}
+
+#[test]
+fn device_save_rejects_warrant_flag_and_works_without_it() {
+    let sor = sor_with_private_key_dir("device-save-warrant-flag");
+    init_repository(&sor);
+    fs::write(sor.work().join("human.txt"), b"human edit\n").unwrap();
+    let bad = sor.run(["save", "-m", "human", "--warrant", "nonexistent.acw"]);
+    assert!(!bad.status.success());
+    assert!(
+        String::from_utf8_lossy(&bad.stderr).contains("only inside an active agent run"),
+        "stderr: {}",
+        String::from_utf8_lossy(&bad.stderr)
+    );
+    let good = sor.run(["save", "-m", "human"]);
+    assert!(
+        good.status.success(),
+        "human device save failed: {}",
+        String::from_utf8_lossy(&good.stderr)
+    );
 }

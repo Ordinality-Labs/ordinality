@@ -399,6 +399,18 @@ pub fn close_dead_runs(
     key_store: &KeyStore,
     current_signer: &Signer,
 ) -> Result<(), CliError> {
+    close_dead_runs_opt(repo, idx, Some(key_store), current_signer)
+}
+
+/// Like [`close_dead_runs`], but when `key_store` is `None` (agent-mode saves
+/// that must never open a device key store), any dead run fails closed with
+/// [`CliError::DeadRunRecovery`].
+pub fn close_dead_runs_opt(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    key_store: Option<&KeyStore>,
+    current_signer: &Signer,
+) -> Result<(), CliError> {
     // shortcut: std can't catch Ctrl-C; if a signal-handling crate is ever pinned, the wrapper can close its own runs instead.
     struct OpenRun {
         start: ObjectId,
@@ -440,6 +452,9 @@ pub fn close_dead_runs(
     let device = match current_signer {
         Signer::Device(_) => current_signer,
         Signer::Agent { delegation, .. } => {
+            let Some(key_store) = key_store else {
+                return Err(CliError::DeadRunRecovery);
+            };
             let delegator = delegation
                 .decode_record()
                 .map_err(KernelError::from)?

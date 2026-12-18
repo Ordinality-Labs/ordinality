@@ -3,7 +3,8 @@
 
 use std::env;
 use std::ffi::OsStr;
-use std::io::{self, Write};
+use std::fs::File;
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use clap::Args;
@@ -13,8 +14,9 @@ use pqvcs_kernel::git::{GitSyncRecord, HeadState};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{check_entry_name, Change, ChangeId, Tree, View};
 use pqvcs_kernel::record::{
-    op_type, sign_warrant, warrant_object_id, ActionRecord, ActionScope, ActionType,
-    AgentChangeWarrant, SignedRecord,
+    enforce_warrant, op_type, verify_warrant_device_signature, warrant_object_id, ActionRecord,
+    ActionScope, ActionType, AgentChangeWarrant, SignedRecord, StoredRecord, WarrantContext,
+    WarrantUseState,
 };
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
@@ -22,12 +24,15 @@ use pqvcs_keystore::KeyStore;
 
 use crate::display::escape;
 use crate::error::CliError;
-use crate::keys::current_signer;
+use crate::keys::{current_agent_signer, current_signer, read_signer};
 use crate::ops::{record, OpIndex};
-use crate::proof::{self, AuthorityScope, CaptureInput};
+use crate::proof::{self, AuthorityScope, CaptureInput, LOCAL_AGENT_POLICY_BYTES};
 use crate::repo::{LockMode, Repo};
 use crate::wc::portable::{fold_key, is_hfs_repository_alias};
 use crate::wc::scan::SnapshotReport;
+
+/// Largest signed warrant file accepted by `ord save --warrant` (256 KiB).
+const MAX_WARRANT_FILE_LEN: u64 = 256 * 1024;
 
 /// Arguments of `ord save`.
 #[derive(Debug, Args)]
@@ -41,6 +46,9 @@ pub struct SaveArgs {
     /// Save even when nothing changed.
     #[arg(long)]
     pub allow_empty: bool,
+    /// Pre-issued human device-signed Agent Change Warrant file (required in agent mode).
+    #[arg(long, value_name = "PATH")]
+    pub warrant: Option<PathBuf>,
 }
 
 /// Describes the working-copy change and starts a new one.
@@ -51,40 +59,42 @@ pub fn save(args: &SaveArgs) -> Result<(), CliError> {
     })?;
     let repo = Repo::open(&cwd, LockMode::Write)?;
     let (mut idx, _) = OpIndex::open(&repo)?;
-    let key_store = KeyStore::device_default()?;
-    let signer = current_signer(&repo, &key_store, SystemClock.now())?;
+    let now = SystemClock.now();
+    let (signer, key_store) = match current_agent_signer(&repo, now)? {
+        Some(agent) => (agent, None),
+        None => {
+            let store = KeyStore::device_default()?;
+            let device = current_signer(&repo, &store, now)?;
+            (device, Some(store))
+        }
+    };
     let include = paths_for_repo(&repo, &cwd, &args.include)?;
     let proof_path = match &signer {
         crate::keys::Signer::Agent { .. } => {
+            let warrant_path = args.warrant.as_ref().ok_or(CliError::WarrantRequired)?;
             let intent = args.message.as_deref().unwrap_or("").as_bytes();
-            let captured = proof::capture_working_copy(
+            Some(verify_and_store_agent_warrant(
                 &repo,
                 &idx,
-                &include,
-                CaptureInput {
-                    authority: AuthorityScope {
-                        authority_domain: repo.config().repository,
-                        authority_journal_id: repo.config().repository,
-                        target_log_id: repo.config().repository,
-                    },
-                    signer: &signer,
-                    intent,
-                },
-            )
-            .map_err(|error| match error {
-                proof::ProofSnapshotError::Cli(error) => error,
-                error => CliError::Proof(error.to_string()),
-            })?;
-            Some(create_agent_proof(
-                &repo,
                 &signer,
-                &key_store,
-                &captured.snapshot,
+                &include,
+                intent,
+                warrant_path,
             )?)
         }
-        crate::keys::Signer::Device(_) => None,
+        crate::keys::Signer::Device(_) => {
+            if args.warrant.is_some() {
+                return Err(CliError::Proof(
+                    "save --warrant applies only inside an active agent run".to_owned(),
+                ));
+            }
+            None
+        }
     };
-    let report = super::prepare(&repo, &mut idx, &signer, &key_store, &include)?;
+    let report = match &key_store {
+        Some(store) => super::prepare(&repo, &mut idx, &signer, store, &include)?,
+        None => super::prepare_agent(&repo, &mut idx, &signer, &include)?,
+    };
     print_snapshot_warnings(&report);
 
     let view_id = idx
@@ -164,13 +174,43 @@ pub fn save(args: &SaveArgs) -> Result<(), CliError> {
         })
 }
 
-/// Creates the exact device warrant and delegated action attachment for one
-/// agent save, then stores both signed records in the ordinary object store.
-fn create_agent_proof(
+/// Loads a pre-issued signed `AgentChangeWarrant` from `path` with a bounded read.
+fn load_warrant_file(path: &Path) -> Result<SignedRecord<AgentChangeWarrant>, CliError> {
+    let file = File::open(path).map_err(|source| CliError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let mut bytes = Vec::new();
+    file.take(MAX_WARRANT_FILE_LEN.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|source| CliError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    if u64::try_from(bytes.len()).map_or(true, |len| len > MAX_WARRANT_FILE_LEN) {
+        return Err(CliError::Proof(
+            "warrant file exceeds the maximum allowed size".to_owned(),
+        ));
+    }
+    let stored = StoredRecord::decode(&bytes).map_err(KernelError::from)?;
+    Ok(stored
+        .to_signed::<AgentChangeWarrant>()
+        .map_err(KernelError::from)?)
+}
+
+/// Verifies a pre-issued human device-signed `AgentChangeWarrant` against the
+/// run's delegation, `.sor/signers/<delegator>`, and the exact ephemeral
+/// working-copy proposal, then stores the verified warrant object.
+///
+/// Never accesses any device key store or mints keys. If any check fails, no
+/// repository object or operation is written.
+fn verify_and_store_agent_warrant(
     repo: &Repo,
+    idx: &OpIndex,
     signer: &crate::keys::Signer,
-    key_store: &KeyStore,
-    snapshot: &proof::ProofSnapshot,
+    include: &[Vec<u8>],
+    intent: &[u8],
+    warrant_path: &Path,
 ) -> Result<PathBuf, CliError> {
     let crate::keys::Signer::Agent {
         key: agent_key,
@@ -181,59 +221,83 @@ fn create_agent_proof(
     else {
         return Err(KernelError::InvalidParams("agent proof requires an agent signer").into());
     };
-    let mut notice = io::stderr();
-    let device = crate::keys::device_signer(repo, key_store, &mut notice)?;
-    let crate::keys::Signer::Device(device_key) = device else {
-        return Err(KernelError::InvalidParams("device_signer returned an agent").into());
-    };
     let delegation_record = delegation.decode_record().map_err(KernelError::from)?;
     let now = SystemClock.now();
-    if now >= delegation_record.expiry {
+    if now < delegation_record.not_before || now >= delegation_record.expiry {
         return Err(CliError::AgentWindow);
     }
-    let nonce = ChangeId::random()?.0.to_vec();
-    let warrant_id = HashAlgorithm::Sha384.digest(&nonce);
+
+    let signed_warrant = load_warrant_file(warrant_path)?;
+    let warrant_record = signed_warrant.decode_record().map_err(KernelError::from)?;
+    if warrant_record.delegator_key != delegation_record.delegator {
+        return Err(CliError::Proof(
+            "warrant delegator key does not match the run's delegation delegator".to_owned(),
+        ));
+    }
+    if warrant_record.agent_key != agent_key.key_id() {
+        return Err(CliError::Proof(
+            "warrant agent key does not match the active agent key".to_owned(),
+        ));
+    }
+    let delegator_public_key =
+        read_signer(repo, &delegation_record.delegator)?.ok_or_else(|| {
+            CliError::Proof(
+                "the run's delegator key has no signer file in .sor/signers/".to_owned(),
+            )
+        })?;
+    verify_warrant_device_signature(
+        &signed_warrant,
+        repo.config().profile,
+        &delegator_public_key,
+    )
+    .map_err(|error| {
+        CliError::Proof(format!(
+            "warrant device signature verification failed: {error}"
+        ))
+    })?;
+
+    // Scan ephemerally at the warrant's signed `not_before` timestamp so no
+    // objects are written to `.sor/objects/` before every check succeeds.
+    let (captured, _overlay) = proof::capture_working_copy_ephemeral_at_time(
+        repo,
+        idx,
+        include,
+        CaptureInput {
+            authority: AuthorityScope {
+                authority_domain: repo.config().repository,
+                authority_journal_id: repo.config().repository,
+                target_log_id: repo.config().repository,
+            },
+            signer,
+            intent,
+        },
+        repo.store(),
+        Some(warrant_record.not_before),
+    )
+    .map_err(|error| match error {
+        proof::ProofSnapshotError::Cli(error) => error,
+        error => CliError::Proof(error.to_string()),
+    })?;
+    let snapshot = &captured.snapshot;
+
     let id = |digest: &[u8]| ObjectId::from_digest(HashAlgorithm::Sha384, digest);
-    let policy_bytes = b"pqvcs/local-agent-policy/v1\nallow=Land\n";
-    let policy_digest = pqvcs_server_core::change_proof::canonical_policy_digest(policy_bytes);
+    let policy_digest =
+        pqvcs_server_core::change_proof::canonical_policy_digest(LOCAL_AGENT_POLICY_BYTES);
     let target = if snapshot.repository.git.branch.is_empty() {
         b"local".to_vec()
     } else {
         snapshot.repository.git.branch.clone()
     };
     let proposal_id = id(&snapshot.proposal.proposal_digest)?;
-    let warrant_record = AgentChangeWarrant {
-        warrant_id: warrant_id.clone(),
-        nonce,
-        repository: repo.config().repository.to_vec(),
-        branch_or_target: target,
-        run: run.to_vec(),
-        delegation: delegation_id.clone(),
-        agent_key: agent_key.key_id(),
-        delegator_key: device_key.key_id(),
-        action: ActionType::Land,
-        paths: snapshot.proposal.paths.clone(),
-        previous_revision: id(&snapshot.repository.previous_revision)?,
-        previous_tree: id(&snapshot.repository.previous_tree)?,
-        proposal: proposal_id.clone(),
-        policy_digest: id(&policy_digest)?,
-        policy_epoch: 0,
-        not_before: now,
-        expiry: delegation_record.expiry.min(now.saturating_add(300_000)),
-        maximum_one_use_window: 300_000,
-        use_key: pqvcs_kernel::record::compute_use_key(
-            HashAlgorithm::Sha384,
-            &repo.config().repository,
-            &warrant_id,
-            &proposal_id,
-        )?,
-    };
-    let signed_warrant = sign_warrant(&warrant_record, &device_key, repo.config().profile)?;
+    let previous_revision = id(&snapshot.repository.previous_revision)?;
+    let previous_tree = id(&snapshot.repository.previous_tree)?;
+    let policy_digest_id = id(&policy_digest)?;
     let warrant_object = warrant_object_id(&signed_warrant, HashAlgorithm::Sha384);
+
     let action = ActionRecord {
         action_type: ActionType::Land,
         actor: agent_key.key_id(),
-        device: delegation_record.workload,
+        device: delegation_record.workload.clone(),
         delegation: Some(delegation_id.clone()),
         agent_run: Some(run.to_vec()),
         scope: ActionScope {
@@ -257,6 +321,28 @@ fn create_agent_proof(
         client_time: now,
     };
     let signed_action = SignedRecord::sign(&action, agent_key, repo.config().profile)?;
+
+    let use_state = WarrantUseState::default();
+    let context = WarrantContext {
+        profile: repo.config().profile,
+        device_key: &delegator_public_key,
+        agent_key: agent_key.public(),
+        delegation,
+        action: &signed_action,
+        repository: &repo.config().repository,
+        hash_algorithm: repo.config().hash,
+        branch_or_target: &target,
+        previous_revision: &previous_revision,
+        previous_tree: &previous_tree,
+        proposal: &proposal_id,
+        policy_digest: &policy_digest_id,
+        policy_epoch: 0,
+        evaluation_time: now,
+        use_state: &use_state,
+    };
+    enforce_warrant(&signed_warrant, &context)
+        .map_err(|error| CliError::Proof(error.to_string()))?;
+
     let policy_id: [u8; 48] = repo
         .config()
         .hash
@@ -267,15 +353,21 @@ fn create_agent_proof(
         policy_id,
         epoch: 0,
         version: 1,
-        bytes: policy_bytes,
+        bytes: LOCAL_AGENT_POLICY_BYTES,
         evidence_object_id: None,
         rule_decisions: &[],
     })
     .map_err(|error| CliError::Proof(error.to_string()))?;
     let warrant = proof::capture_warrant(&signed_warrant)
         .map_err(|error| CliError::Proof(error.to_string()))?;
-    proof::validate_warrant_binding(&warrant, &snapshot.repository, &snapshot.proposal, &policy)
-        .map_err(|error| CliError::Proof(error.to_string()))?;
+    proof::validate_warrant_binding(
+        &warrant,
+        &snapshot.repository,
+        &snapshot.proposal,
+        &policy,
+        &delegation_record,
+    )
+    .map_err(|error| CliError::Proof(error.to_string()))?;
     let _authorization = proof::capture_authorization(
         &snapshot.proposal,
         proof::AuthorizationEvidenceInput {
@@ -291,8 +383,8 @@ fn create_agent_proof(
         },
     )
     .map_err(|error| CliError::Proof(error.to_string()))?;
-    // Store the validated device-signed ACW before the save records its
-    // reference in the agent authorization evidence.
+    // Store the validated device-signed ACW only after every signature,
+    // binding, window, and delegation scope check has passed.
     repo.store().put(&signed_warrant.payload)?;
     Ok(repo.store().object_path(&warrant_object))
 }

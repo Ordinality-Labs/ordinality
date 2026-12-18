@@ -18,12 +18,17 @@ use std::fmt;
 
 use pqvcs_kernel::crypto::Profile;
 use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::error::DelegationError;
 use pqvcs_kernel::git::{
     parse_commit_body, GitId, GitObjectType, GitSyncRecord, HeadState, ObjectFormat,
 };
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, EntryKind, Tree, View};
-use pqvcs_kernel::record::{ActionRecord, AgentChangeWarrant, SignedRecord, StoredRecord};
+use pqvcs_kernel::identity::delegation_covers;
+use pqvcs_kernel::record::{
+    ActionRecord, ActionScope, ActionType, AgentChangeWarrant, DelegationRecord, SignedRecord,
+    StoredRecord,
+};
 use pqvcs_kernel::store::{MemoryStore, ObjectStore};
 use pqvcs_kernel::KernelError;
 use pqvcs_server_core::change_proof::{
@@ -50,6 +55,9 @@ use crate::CliError;
 const DIGEST_LEN: usize = 48;
 const ZERO_DELEGATION: [u8; DIGEST_LEN] = [0; DIGEST_LEN];
 const GIT_CONVERSION: &[u8] = b"ord-git-sync/v1";
+
+/// Canonical local agent policy bytes bound into local warrants and proofs.
+pub const LOCAL_AGENT_POLICY_BYTES: &[u8] = b"pqvcs/local-agent-policy/v1\nallow=Land\n";
 
 /// A proof snapshot capture failure.
 #[derive(Debug, thiserror::Error)]
@@ -479,12 +487,14 @@ pub fn capture_human_warrant() -> Result<WarrantSnapshot, ProofSnapshotError> {
     Ok(snapshot)
 }
 
-/// Checks exact pre-mutation warrant bindings and returns the first stable refusal.
+/// Checks exact pre-mutation warrant bindings against the repository, proposal,
+/// policy, and active delegation, returning the first stable refusal.
 pub fn validate_warrant_binding(
     warrant: &WarrantSnapshot,
     repository: &RepositorySnapshot,
     proposal: &ProposalSnapshot,
     policy: &PolicySnapshot,
+    delegation: &DelegationRecord,
 ) -> Result<(), PccRefusal> {
     let f = &warrant.fields;
     if f.repository_id != repository.repository_id {
@@ -509,6 +519,18 @@ pub fn validate_warrant_binding(
             "warrant.delegationId",
         ));
     }
+    if f.delegator_key_id != delegation.delegator.as_bytes() {
+        return Err(PccRefusal::new(
+            RefusalCode::AcwKeyMismatch,
+            "warrant.delegatorKeyId",
+        ));
+    }
+    if f.agent_key_id != delegation.agent_public_key.key_id().as_bytes() {
+        return Err(PccRefusal::new(
+            RefusalCode::AcwKeyMismatch,
+            "warrant.agentKeyId",
+        ));
+    }
     if f.action != b"Land" || f.action_code != 1 {
         return Err(PccRefusal::new(
             RefusalCode::AcwActionMismatch,
@@ -528,6 +550,7 @@ pub fn validate_warrant_binding(
             "warrant.paths",
         ));
     }
+    validate_delegation_scope(delegation, repository, proposal, f.not_before)?;
     if f.previous_revision != repository.previous_revision
         || f.previous_tree != repository.previous_tree
     {
@@ -561,6 +584,8 @@ pub fn validate_warrant_binding(
     if f.maximum_one_use_window == 0
         || f.not_before > f.expiry
         || f.expiry.saturating_sub(f.not_before) > f.maximum_one_use_window
+        || f.not_before < delegation.not_before
+        || f.expiry > delegation.expiry
     {
         return Err(PccRefusal::new(
             RefusalCode::AcwWindowInvalid,
@@ -572,6 +597,57 @@ pub fn validate_warrant_binding(
         ));
     }
     Ok(())
+}
+
+/// Validates that `delegation` covers the proposed repository, `ActionType::Land`,
+/// agent run, and every path in `proposal.paths` via the kernel delegation helper.
+fn validate_delegation_scope(
+    delegation: &DelegationRecord,
+    repository: &RepositorySnapshot,
+    proposal: &ProposalSnapshot,
+    warrant_not_before: u64,
+) -> Result<(), PccRefusal> {
+    let check_time = warrant_not_before.clamp(delegation.not_before, delegation.expiry);
+    let build_action = |paths: Vec<Vec<u8>>| ActionRecord {
+        action_type: ActionType::Land,
+        actor: delegation.agent_public_key.key_id(),
+        device: delegation.workload.clone(),
+        delegation: proposal.delegation_id.map(|id| id.to_vec()),
+        agent_run: proposal.agent_run_id.map(|run| run.to_vec()),
+        scope: ActionScope {
+            repository: repository.repository_id.to_vec(),
+            paths,
+        },
+        base: None,
+        inputs: Vec::new(),
+        outputs: Vec::new(),
+        intent: None,
+        client_time: check_time,
+    };
+    let full_action = build_action(proposal.paths.clone());
+    match delegation_covers(delegation, &full_action, check_time) {
+        Ok(()) => Ok(()),
+        Err(DelegationError::NotCovered { reason: "paths" }) => {
+            if let Some(path) = proposal.paths.iter().find(|path| {
+                delegation_covers(delegation, &build_action(vec![(*path).clone()]), check_time)
+                    .is_err()
+            }) {
+                return Err(PccRefusal::at_path(
+                    RefusalCode::AcwScope,
+                    "warrant.paths",
+                    path,
+                ));
+            }
+            Err(PccRefusal::new(
+                RefusalCode::AcwDelegationRejected,
+                "warrant.paths",
+            ))
+        }
+        Err(_) => Err(PccRefusal::new(
+            RefusalCode::AcwDelegationRejected,
+            "warrant.delegationId",
+        )),
+    }
 }
 
 /// Machine-readable authorization decision.
@@ -1176,6 +1252,32 @@ pub fn capture_scan_with_store(
     input: CaptureInput<'_>,
     store: &dyn ObjectStore,
 ) -> Result<ProofSnapshot, ProofSnapshotError> {
+    let agent_subject = match input.signer {
+        Signer::Device(_) => None,
+        Signer::Agent {
+            run, delegation_id, ..
+        } => Some((*run, array48(delegation_id)?)),
+    };
+    capture_scan_with_subject(
+        repo,
+        idx,
+        scan,
+        input.authority,
+        agent_subject,
+        input.intent,
+        store,
+    )
+}
+
+fn capture_scan_with_subject(
+    repo: &Repo,
+    idx: &OpIndex,
+    scan: &RevisionScan,
+    authority: AuthorityScope,
+    agent_subject: Option<([u8; 16], [u8; DIGEST_LEN])>,
+    intent_bytes: &[u8],
+    store: &dyn ObjectStore,
+) -> Result<ProofSnapshot, ProofSnapshotError> {
     if repo.config().hash != HashAlgorithm::Sha384 {
         return Err(ProofSnapshotError::UnsupportedHash);
     }
@@ -1229,12 +1331,10 @@ pub fn capture_scan_with_store(
         ],
     )?;
 
-    let intent = array48(&HashAlgorithm::Sha384.digest(input.intent))?;
-    let (agent_run_id, delegation_id) = match input.signer {
-        Signer::Device(_) => (None, None),
-        Signer::Agent {
-            run, delegation_id, ..
-        } => (Some(*run), Some(array48(delegation_id)?)),
+    let intent = array48(&HashAlgorithm::Sha384.digest(intent_bytes))?;
+    let (agent_run_id, delegation_id) = match agent_subject {
+        None => (None, None),
+        Some((run, delegation_id)) => (Some(run), Some(delegation_id)),
     };
 
     let mut proposal = ProposalSnapshot {
@@ -1265,7 +1365,7 @@ pub fn capture_scan_with_store(
         git: observe_git(repo, idx)?,
     };
     let snapshot = ProofSnapshot {
-        authority: input.authority,
+        authority,
         repository,
         proposal,
     };
@@ -1361,9 +1461,62 @@ pub fn capture_working_copy_ephemeral<'a>(
     input: CaptureInput<'_>,
     backing: &'a dyn ObjectStore,
 ) -> Result<(CapturedSnapshot, ScanOverlayStore<'a>), ProofSnapshotError> {
+    capture_working_copy_ephemeral_at_time(repo, idx, include, input, backing, None)
+}
+
+/// [`capture_working_copy_ephemeral`] with an optional pinned `change_time` for
+/// deterministic proposal digests across warrant issuance and verification.
+pub fn capture_working_copy_ephemeral_at_time<'a>(
+    repo: &Repo,
+    idx: &OpIndex,
+    include: &[Vec<u8>],
+    input: CaptureInput<'_>,
+    backing: &'a dyn ObjectStore,
+    change_time: Option<u64>,
+) -> Result<(CapturedSnapshot, ScanOverlayStore<'a>), ProofSnapshotError> {
     let overlay = ScanOverlayStore::new(backing, repo.config().hash);
-    let scan = crate::wc::scan::scan_revision_with_store(repo, idx, include, &overlay)?;
+    let scan = crate::wc::scan::scan_revision_with_store_at_time(
+        repo,
+        idx,
+        include,
+        &overlay,
+        change_time,
+    )?;
     let snapshot = capture_scan_with_store(repo, idx, &scan, input, &overlay)?;
+    Ok((CapturedSnapshot { scan, snapshot }, overlay))
+}
+
+/// Captures an ephemeral proof snapshot for an agent run without requiring the
+/// agent's secret key (used by device-mode warrant issuance).
+#[allow(clippy::too_many_arguments)]
+pub fn capture_working_copy_ephemeral_for_agent<'a>(
+    repo: &Repo,
+    idx: &OpIndex,
+    include: &[Vec<u8>],
+    authority: AuthorityScope,
+    run: [u8; 16],
+    delegation_id: &[u8],
+    intent: &[u8],
+    backing: &'a dyn ObjectStore,
+    change_time: u64,
+) -> Result<(CapturedSnapshot, ScanOverlayStore<'a>), ProofSnapshotError> {
+    let overlay = ScanOverlayStore::new(backing, repo.config().hash);
+    let scan = crate::wc::scan::scan_revision_with_store_at_time(
+        repo,
+        idx,
+        include,
+        &overlay,
+        Some(change_time),
+    )?;
+    let snapshot = capture_scan_with_subject(
+        repo,
+        idx,
+        &scan,
+        authority,
+        Some((run, array48(delegation_id)?)),
+        intent,
+        &overlay,
+    )?;
     Ok((CapturedSnapshot { scan, snapshot }, overlay))
 }
 
@@ -1412,7 +1565,7 @@ mod tests {
                 actions: vec![ActionType::Land],
             }],
             not_before: 0,
-            expiry: u64::MAX,
+            expiry: 3_600_000,
         };
         let delegation = SignedRecord::sign(&record, f.device.key(), Profile::Default).unwrap();
         let delegation_id = delegation.entry_id(f.repo.config().hash);
@@ -2035,15 +2188,78 @@ mod tests {
             warrant.fields.device_signature_bytes,
             signed.signature.bytes().to_vec()
         );
-        validate_warrant_binding(&warrant, &snap.repository, &snap.proposal, &policy).unwrap();
+        let delegation_record = match &agent {
+            Signer::Agent { delegation, .. } => delegation.decode_record().unwrap(),
+            Signer::Device(_) => unreachable!(),
+        };
+        validate_warrant_binding(
+            &warrant,
+            &snap.repository,
+            &snap.proposal,
+            &policy,
+            &delegation_record,
+        )
+        .unwrap();
         warrant.record().unwrap();
 
         let mut out = record.clone();
         out.paths.clear();
         let out = sign_warrant(&out, f.device.key(), Profile::Default).unwrap();
         let mutant = capture_warrant(&out).unwrap();
-        let err = validate_warrant_binding(&mutant, &snap.repository, &snap.proposal, &policy)
-            .unwrap_err();
+        let err = validate_warrant_binding(
+            &mutant,
+            &snap.repository,
+            &snap.proposal,
+            &policy,
+            &delegation_record,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, RefusalCode::AcwScope);
+        assert_eq!(err.path, Some(b"proof.txt".to_vec()));
+    }
+
+    #[test]
+    fn validate_warrant_binding_rejects_mismatched_delegator_and_out_of_delegation_scope() {
+        let mut f = fixture();
+        let agent = agent(&f, [10; 16]);
+        let snap = snapshot(&mut f, &agent);
+        let policy = policy();
+        let record = warrant_for(&snap, &policy, &f, &agent);
+        let delegation_record = match &agent {
+            Signer::Agent { delegation, .. } => delegation.decode_record().unwrap(),
+            Signer::Device(_) => unreachable!(),
+        };
+
+        // Warrant signed by a substitute device key must fail closed.
+        let other_device = KeyPair::generate(Profile::Default).unwrap();
+        let mut wrong_delegator = record.clone();
+        wrong_delegator.delegator_key = other_device.key_id();
+        let wrong_signed = sign_warrant(&wrong_delegator, &other_device, Profile::Default).unwrap();
+        let wrong_warrant = capture_warrant(&wrong_signed).unwrap();
+        let err = validate_warrant_binding(
+            &wrong_warrant,
+            &snap.repository,
+            &snap.proposal,
+            &policy,
+            &delegation_record,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, RefusalCode::AcwKeyMismatch);
+        assert_eq!(err.field, "warrant.delegatorKeyId");
+
+        // Warrant covering a path outside delegation.scopes must fail closed.
+        let signed = sign_warrant(&record, f.device.key(), Profile::Default).unwrap();
+        let warrant = capture_warrant(&signed).unwrap();
+        let mut narrow_delegation = delegation_record.clone();
+        narrow_delegation.scopes[0].patterns = vec![b"allowed/**".to_vec()];
+        let err = validate_warrant_binding(
+            &warrant,
+            &snap.repository,
+            &snap.proposal,
+            &policy,
+            &narrow_delegation,
+        )
+        .unwrap_err();
         assert_eq!(err.code, RefusalCode::AcwScope);
         assert_eq!(err.path, Some(b"proof.txt".to_vec()));
     }

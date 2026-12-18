@@ -86,6 +86,13 @@ pub enum CliError {
     /// The current time is outside the agent's Delegation window.
     #[error("the agent run's delegation is not valid now")]
     AgentWindow,
+    /// Agent-mode `ord save` requires a pre-issued human device-signed warrant.
+    #[error(
+        "ERR_ACW_REQUIRED: agent-mode 'ord save' requires a pre-issued device-signed warrant; \
+         issue one in device mode with 'ord warrant issue --run <RUN_ID> --output <PATH>' \
+         and re-run 'ord save --warrant <PATH>'"
+    )]
+    WarrantRequired,
     /// `ord agent` was given arguments it refuses.
     #[error("invalid agent arguments: {0}")]
     BadAgentArgs(&'static str),
@@ -200,6 +207,7 @@ impl CliError {
             Self::AgentEnv(_) => "agent_environment",
             Self::DeadRunRecovery => "dead_run_recovery",
             Self::AgentWindow => "agent_window",
+            Self::WarrantRequired => "warrant_required",
             Self::BadAgentArgs(_) => "invalid_agent_arguments",
             Self::NeedsYes => "confirmation_required",
             Self::Verify { .. } => "verification_failed",

@@ -16,6 +16,7 @@ pub mod undo;
 pub mod undo_run;
 pub mod verify;
 pub mod version;
+pub mod warrant;
 pub mod who;
 
 use std::collections::HashSet;
@@ -49,14 +50,37 @@ pub fn prepare(
     key_store: &KeyStore,
     include: &[Vec<u8>],
 ) -> Result<SnapshotReport, CliError> {
-    crate::keys::ensure_key_store_outside_repo(repo.root(), key_store)?;
+    prepare_inner(repo, idx, signer, Some(key_store), include)
+}
+
+/// Like [`prepare`], for agent-mode saves that must never open a device key
+/// store. Any dead run fails closed with [`CliError::DeadRunRecovery`].
+pub fn prepare_agent(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+    include: &[Vec<u8>],
+) -> Result<SnapshotReport, CliError> {
+    prepare_inner(repo, idx, signer, None, include)
+}
+
+fn prepare_inner(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+    key_store: Option<&KeyStore>,
+    include: &[Vec<u8>],
+) -> Result<SnapshotReport, CliError> {
+    if let Some(key_store) = key_store {
+        crate::keys::ensure_key_store_outside_repo(repo.root(), key_store)?;
+    }
     wc::checkout::retry_pending(repo, idx, signer)?;
     wc::checkout::resume(repo, idx, signer)?;
     let colocated = has_colocated_git(repo);
     if colocated {
         crate::git::sync::resume_export(repo, idx, signer)?;
     }
-    agent::close_dead_runs(repo, idx, key_store, signer)?;
+    agent::close_dead_runs_opt(repo, idx, key_store, signer)?;
     if colocated {
         crate::git::sync::import_before_snapshot(repo, idx, signer)?;
     }

@@ -31,6 +31,7 @@ use pqvcs_cli::commands::save::{self, SaveArgs};
 use pqvcs_cli::commands::undo::{self, UndoArgs};
 use pqvcs_cli::commands::verify::VerifyArgs;
 use pqvcs_cli::commands::version::{self, VersionArgs};
+use pqvcs_cli::commands::warrant::{self, WarrantCommand};
 use pqvcs_cli::commands::who::{self, WhoArgs};
 use pqvcs_cli::commands::{status, undo_run, verify};
 use pqvcs_cli::CliError;
@@ -69,6 +70,9 @@ enum Command {
     Version(VersionArgs),
     /// Run a command (a coding agent) under its own key.
     Agent(AgentArgs),
+    /// Issue a device-signed Agent Change Warrant for an agent run.
+    #[command(subcommand)]
+    Warrant(WarrantCommand),
     /// Preview or pin hosted enrollment and control local sync.
     #[command(subcommand)]
     Hosted(HostedCommand),
@@ -91,6 +95,7 @@ fn run(command: &Command) -> Result<(), CliError> {
         Command::Proof(command) => proof_show::proof(command),
         Command::Version(a) => version::version(a),
         Command::Agent(a) => agent::agent(a),
+        Command::Warrant(command) => warrant::warrant(command),
         Command::Hosted(command) => hosted::hosted(command),
         Command::Git(command) => git::git(command),
     }

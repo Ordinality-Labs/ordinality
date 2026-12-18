@@ -410,6 +410,14 @@ pub fn create(args: &ProofCreateArgs) -> Result<(), CliError> {
                 &policy.fields.policy_digest,
             )?,
         };
+        let delegation_record = match &signer {
+            Signer::Agent { delegation, .. } => {
+                delegation.decode_record().map_err(KernelError::from)?
+            }
+            Signer::Device(_) => {
+                return Err(KernelError::InvalidParams("expected an agent signer").into());
+            }
+        };
         let warrant = proof::capture_warrant(&signed_warrant)
             .map_err(|error| CliError::Proof(error.to_string()))?;
         if let Err(error) = proof::validate_warrant_binding(
@@ -417,6 +425,7 @@ pub fn create(args: &ProofCreateArgs) -> Result<(), CliError> {
             &snapshot.repository,
             &snapshot.proposal,
             &policy,
+            &delegation_record,
         ) {
             if error.code == RefusalCode::AcwScope {
                 return Err(refused(refusal_json(&error, &warrant.fields.paths)));

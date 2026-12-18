@@ -80,6 +80,34 @@ impl Signer {
     }
 }
 
+/// Whether the process environment indicates an agent run (at least one of
+/// [`AGENT_RUN_VAR`] or [`AGENT_KEY_VAR`] is set and non-empty).
+pub fn has_agent_env() -> bool {
+    [AGENT_RUN_VAR, AGENT_KEY_VAR]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()))
+}
+
+/// Resolves the agent signer from the process environment without touching any
+/// device key store. Returns `Ok(None)` when neither [`AGENT_RUN_VAR`] nor
+/// [`AGENT_KEY_VAR`] is set.
+pub fn current_agent_signer(repo: &Repo, now: u64) -> Result<Option<Signer>, CliError> {
+    let run = std::env::var_os(AGENT_RUN_VAR).filter(|v| !v.is_empty());
+    let key = std::env::var_os(AGENT_KEY_VAR)
+        .filter(|v| !v.is_empty())
+        .map(secret_string);
+    match (run, key) {
+        (None, None) => Ok(None),
+        (Some(run), Some(key)) => agent_signer(repo, now, &run, key?).map(Some),
+        (Some(_), None) => Err(CliError::AgentEnv(
+            "ORD_AGENT_RUN is set but ORD_AGENT_KEY is not",
+        )),
+        (None, Some(_)) => Err(CliError::AgentEnv(
+            "ORD_AGENT_KEY is set but ORD_AGENT_RUN is not",
+        )),
+    }
+}
+
 /// The signer for this process: the Agent_Key when [`AGENT_RUN_VAR`] and
 /// [`AGENT_KEY_VAR`] are both set, else the Device_Key from `store`, created
 /// if missing. `now` is the current time in milliseconds since the Unix epoch.
@@ -257,11 +285,18 @@ fn agent_signer(
 }
 
 /// A Run_ID from exactly 32 hex digits.
-fn parse_run(value: &OsString) -> Option<[u8; 16]> {
-    let text = value.to_str().filter(|t| t.len() == 32)?;
+pub fn parse_run_hex(text: &str) -> Option<[u8; 16]> {
+    if text.len() != 32 {
+        return None;
+    }
     let mut run = [0u8; 16];
     hex::decode_to_slice(text, &mut run).ok()?;
     Some(run)
+}
+
+/// A Run_ID from exactly 32 hex digits.
+fn parse_run(value: &OsString) -> Option<[u8; 16]> {
+    parse_run_hex(value.to_str()?)
 }
 
 /// `.sor/signers/<Key_ID hex>`.
@@ -278,7 +313,7 @@ pub fn delegation_path(repo: &Repo, run: &[u8; 16]) -> PathBuf {
 }
 
 /// Reads the run's Delegation. [`CliError::UnknownRun`] if it has none.
-fn read_delegation(
+pub fn read_delegation(
     repo: &Repo,
     run: &[u8; 16],
 ) -> Result<SignedRecord<DelegationRecord>, CliError> {
@@ -296,7 +331,7 @@ fn read_delegation(
 
 /// Reads a signer's public key file, or `None` if it has none. A file that
 /// doesn't decode, or holds a key with another Key_ID, is corrupt.
-fn read_signer(repo: &Repo, id: &KeyId) -> Result<Option<PublicKey>, CliError> {
+pub fn read_signer(repo: &Repo, id: &KeyId) -> Result<Option<PublicKey>, CliError> {
     let path = signer_path(repo, id);
     let bytes = match read_bounded(&path, MAX_SIGNER_FILE_LEN) {
         Ok(bytes) => bytes,
