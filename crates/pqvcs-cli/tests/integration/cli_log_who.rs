@@ -286,7 +286,7 @@ struct History {
 
 const T0: u64 = 1_000_000_000_000; // 2001-09-09T01:46:40Z
 const HOSTILE: &[u8] = b"edit\x1b[2J\n\\x41 \xff\xc3\xa9\x00";
-const HOSTILE_SHOWN: &str = "edit\\x1b[2J\\x0a\\\\x41 \\xff\\xc3\\xa9\\x00";
+const HOSTILE_SHOWN: &str = "edit\\x1b[2J\\x0a\\\\x41 \\xffé\\x00";
 const WORKLOAD: &[u8] = b"local:ci\x1b[31m\\bot";
 const WORKLOAD_SHOWN: &str = "local:ci\\x1b[31m\\\\bot";
 
@@ -522,18 +522,18 @@ fn log_ops_marks_undone_operations() {
 }
 // Feature: m2-local-daily-driver, Property 18: Displayed untrusted text is safe and unambiguous
 #[test]
-fn every_listing_is_printable_ascii() {
+fn every_listing_is_safe_utf8() {
     let h = history();
     for args in [&["log"][..], &["log", "--ops"]] {
         let out = ok(h.sor.run(args));
+        let rendered = std::str::from_utf8(&out.stdout).unwrap_or_else(|_| panic!("ord {args:?}"));
         assert!(
-            out.stdout
-                .iter()
-                .all(|&b| b == b'\n' || (0x20..=0x7e).contains(&b)),
-            "ord {args:?}"
+            rendered.chars().all(|c| c == '\n' || !c.is_control()),
+            "ord {args:?}: {rendered:?}"
         );
     }
-    // The hostile description and workload are shown as `escape` shows them.
+    // The hostile description and workload are shown as `escape` shows them:
+    // valid UTF-8 (`é`) stays readable while control and invalid bytes are escaped.
     let shown = text(&ok(h.sor.run(["log"])));
     assert!(shown.contains(HOSTILE_SHOWN));
     assert!(shown.contains(WORKLOAD_SHOWN));
@@ -840,7 +840,8 @@ fn who_path_shows_hostile_names_escaped() {
     // A name no Revision has is shown as `escape` shows it.
     for (name, shown) in [
         ("ghost\u{1b}[31m", "ghost\\x1b[31m"),
-        ("caf\u{e9}", "caf\\xc3\\xa9"),
+        ("caf\u{e9}", "caf\u{e9}"),
+        ("spoof\u{202e}txt", "spoof\\xe2\\x80\\xaetxt"),
     ] {
         let out = ok(f.sor.run(["who", name]));
         assert_eq!(text(&out), format!("no revision changed {shown}\n"));

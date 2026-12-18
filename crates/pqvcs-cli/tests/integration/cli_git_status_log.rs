@@ -91,8 +91,8 @@ mod tests {
 
         let status = ok(sor_command(&sor, &["status"]));
         let text = stdout(&status);
-        assert!(text.contains("  branch: feature-\\xc3\\xa9\n"), "{text}");
-        assert!(!text.contains('é'), "{text}");
+        assert!(text.contains("  branch: feature-é\n"), "{text}");
+        assert!(!text.contains("\\xc3\\xa9"), "{text}");
     }
 
     #[test]

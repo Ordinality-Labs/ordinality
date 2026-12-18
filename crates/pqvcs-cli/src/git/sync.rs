@@ -35,7 +35,7 @@ use super::index::{self, CaptureOutcome, MarkOutcome, PendingReset, ResetOutcome
 use super::mapping::Mapping;
 use super::objects::{parse_tree, CatFile};
 use super::refs::{self, GitState, HeadUpdate, RefError, RefUpdate};
-use crate::display::escape;
+use crate::display::{escape, escape_multiline};
 use crate::keys::Signer;
 use crate::ops::{record, OpIndex};
 use crate::repo::{flush_dir, Repo};
@@ -744,7 +744,7 @@ fn print_git_unavailable(reason: &str) {
 }
 
 fn print_git_ownership_refused(message: &str) {
-    let detail = escape(message.trim().as_bytes());
+    let detail = escape_multiline(message.trim().as_bytes());
     print_warning(&format!(
         "Git bridge is off for this command: Git refused the repository ({detail}); review safe.directory, then run 'ord git sync'"
     ));

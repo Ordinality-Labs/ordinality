@@ -17,7 +17,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
-use crate::display::{escape, shell_quote};
+use crate::display::{escape, escape_multiline, shell_quote_bytes};
 use crate::error::CliError;
 use crate::git::attributes::Attributes;
 use crate::git::binary::Git;
@@ -210,15 +210,15 @@ fn render_status(
     if !report.too_large.is_empty() {
         line(&mut out, "too large to add automatically:");
         for (path, size) in &report.too_large {
-            line(
-                &mut out,
-                &format!(
-                    "  {} ({} bytes); add with: ord save --include {}",
+            let entry = match shell_quote_bytes(path) {
+                Some(quoted) => format!(
+                    "  {} ({} bytes); add with: ord save --include {quoted}",
                     escape(path),
                     size,
-                    shell_quote(&escape(path))
                 ),
-            );
+                None => format!("  {} ({} bytes)", escape(path), size),
+            };
+            line(&mut out, &entry);
         }
     }
     if !rescues.is_empty() {
@@ -348,7 +348,7 @@ fn render_git_section(out: &mut String, observation: &GitObservation, view: &Vie
             out,
             &format!(
                 "  bridge off: Git refused the repository ({}); review safe.directory, then run 'ord git sync'",
-                escape(message.trim().as_bytes())
+                escape_multiline(message.trim().as_bytes())
             ),
         ),
         GitObservation::Active {
@@ -824,5 +824,25 @@ mod tests {
         assert!(out
             .bytes()
             .all(|b| b == b'\n' || (0x20..=0x7e).contains(&b)));
+    }
+
+    #[test]
+    fn git_section_preserves_multiline_ownership_refusal_without_controls() {
+        let f = fixture();
+        let revision = ObjectId::of_encoded(f.repo.config().hash, b"revision");
+        let view = View::new(revision, Vec::new()).unwrap();
+        let observation = GitObservation::OwnershipRefused(
+            "fatal: detected dubious ownership at '/tmp/café'\r\n  git config --global --add safe.directory /tmp/café\x1b[31m\n"
+                .to_owned(),
+        );
+        let mut out = String::new();
+        render_git_section(&mut out, &observation, &view);
+        assert!(
+            out.contains(
+                "fatal: detected dubious ownership at '/tmp/café'\n  git config --global --add safe.directory /tmp/café\\x1b[31m"
+            ),
+            "{out}"
+        );
+        assert!(!out.contains(['\x1b', '\r']));
     }
 }

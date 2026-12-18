@@ -9,7 +9,6 @@ use std::time::UNIX_EPOCH;
 use pqvcs_kernel::git::ObjectFormat;
 
 use super::binary::Git;
-use crate::display::escape;
 use crate::repo::Repo;
 use crate::CliError;
 
@@ -571,8 +570,9 @@ fn write_cache(path: &Path, cache: &Cache) -> Result<(), CliError> {
         .map_err(|e| io_err(path, e))
 }
 
-/// Renders the cache. Arbitrary bytes use `display::escape`, so the text is
-/// printable ASCII even when a path or identity is not.
+/// Renders the cache. Arbitrary bytes use the module's printable-ASCII
+/// [`escape`] codec, so the on-disk `format = 1` cache stays strictly ASCII
+/// even when a path or identity is not.
 fn render_cache(cache: &Cache) -> String {
     let mut out = String::new();
     line(&mut out, "format", "1");
@@ -940,7 +940,27 @@ fn parse_candidate(value: &str) -> Option<CandidateFile> {
     })
 }
 
-/// Decodes the exact escaping produced by `display::escape`.
+/// Encodes arbitrary bytes for the on-disk `format = 1` cache: printable ASCII
+/// bytes `0x20..=0x7E` stay as they are except `\`, which becomes `\\`; every
+/// other byte becomes `\xHH` (lowercase hex).
+fn escape(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::with_capacity(bytes.len());
+    for &b in bytes {
+        match b {
+            b'\\' => out.push_str("\\\\"),
+            0x20..=0x7e => out.push(char::from(b)),
+            _ => {
+                // Writing to a String never fails.
+                let _ = write!(out, "\\x{b:02x}");
+            }
+        }
+    }
+    out
+}
+
+/// Decodes the exact escaping produced by [`escape`].
 fn unescape(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut input = bytes.iter().copied();
@@ -1405,5 +1425,38 @@ mod tests {
             other => panic!("expected ownership discovery failure, got {other:?}"),
         }
         assert!(!probe.exists(), "git config ran despite ownership refusal");
+    }
+
+    #[test]
+    fn cache_serialization_keeps_utf8_values_strictly_printable_ascii() {
+        let mut cache = sample_cache();
+        cache.config.name = Some("Renée 日本語".as_bytes().to_vec());
+        cache.config.excludes_file = Some(PathBuf::from("/tmp/café\\ignore"));
+        cache.home = Some("home/é".as_bytes().to_vec());
+
+        let rendered = render_cache(&cache);
+        assert!(
+            rendered
+                .bytes()
+                .all(|b| b == b'\n' || (0x20..=0x7e).contains(&b)),
+            "cache must remain strict printable ASCII: {rendered}"
+        );
+        assert!(
+            rendered.contains("name = some Ren\\xc3\\xa9e "),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("excludes_file = some /tmp/caf\\xc3\\xa9\\\\ignore\n"),
+            "{rendered}"
+        );
+        assert_eq!(
+            unescape(escape("é\\a\n".as_bytes()).as_bytes()),
+            Some("é\\a\n".as_bytes().to_vec())
+        );
+
+        let parsed = parse_cache(rendered.as_bytes()).unwrap();
+        assert_eq!(parsed.config.name, cache.config.name);
+        assert_eq!(parsed.config.excludes_file, cache.config.excludes_file);
+        assert_eq!(parsed.home, cache.home);
     }
 }

@@ -29,7 +29,7 @@ use super::drift::{
 use super::mapping::Mapping;
 use super::objects::{parse_tree, CatFile};
 use super::refs::{self, GitState};
-use crate::display::escape;
+use crate::display::{escape, escape_multiline};
 use crate::keys::Signer;
 use crate::ops::{record, OpIndex};
 use crate::repo::Repo;
@@ -1412,7 +1412,7 @@ fn import_impl(
         Err(CliError::GitOwnershipRefused(message)) => {
             print_warning(&format!(
                 "Git bridge is off for this command: Git refused the repository ({}); review safe.directory, then run 'ord git sync'",
-                escape(message.trim().as_bytes())
+                escape_multiline(message.trim().as_bytes())
             ));
             return Ok(None);
         }

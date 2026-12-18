@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use pqvcs_kernel::hash::ObjectId;
 
-use crate::display::{escape, shell_quote};
+use crate::display::{escape, shell_quote_bytes};
 
 /// The View branch for a Managed_Ref, or `None` when the ref is not managed.
 ///
@@ -202,14 +202,17 @@ pub(crate) fn parked_message(
     change_prefix: &str,
 ) -> String {
     let first_message_line = message.split(|&byte| byte == b'\n').next().unwrap_or(&[]);
-    format!(
-        "parked {} (git ref {}): {}; get it back with 'ord restore --from {}' or 'git cherry-pick {}'",
+    let base = format!(
+        "parked {} (git ref {}): {}; get it back with 'ord restore --from {}'",
         escape(branch),
         escape(git_ref),
         escape(first_message_line),
         escape(change_prefix.as_bytes()),
-        shell_quote(&escape(git_ref))
-    )
+    );
+    match shell_quote_bytes(git_ref) {
+        Some(quoted) => format!("{base} or 'git cherry-pick {quoted}'"),
+        None => base,
+    }
 }
 
 #[cfg(test)]
@@ -291,7 +294,21 @@ mod tests {
     }
 
     #[test]
-    fn parked_message_escapes_git_derived_text() {
+    fn parked_message_quotes_utf8_and_backslash_refs_without_double_escaping() {
+        let message = parked_message(
+            "parked:café\\dev:1".as_bytes(),
+            "refs/sor/parked/café\\dev/1".as_bytes(),
+            "résumé".as_bytes(),
+            "zzyxwvut",
+        );
+        assert_eq!(
+            message,
+            "parked parked:café\\\\dev:1 (git ref refs/sor/parked/café\\\\dev/1): résumé; get it back with 'ord restore --from zzyxwvut' or 'git cherry-pick 'refs/sor/parked/café\\dev/1''"
+        );
+    }
+
+    #[test]
+    fn parked_message_escapes_git_derived_text_and_omits_unsafe_cherry_pick_hint() {
         let message = parked_message(
             b"parked:feature\nx:2",
             b"refs/sor/parked/feature\nx/2",
@@ -300,8 +317,25 @@ mod tests {
         );
         assert_eq!(
             message,
-            "parked parked:feature\\x0ax:2 (git ref refs/sor/parked/feature\\x0ax/2): line one\\x1b[31m; get it back with 'ord restore --from zzyxwvut' or 'git cherry-pick 'refs/sor/parked/feature\\x0ax/2''"
+            "parked parked:feature\\x0ax:2 (git ref refs/sor/parked/feature\\x0ax/2): line one\\x1b[31m; get it back with 'ord restore --from zzyxwvut'"
         );
         assert!(!message.contains(['\x1b', '\n']));
+
+        let invalid = parked_message(
+            b"parked:bad\xff:3",
+            b"refs/sor/parked/bad\xff/3",
+            b"msg",
+            "zzyxwvut",
+        );
+        assert!(!invalid.contains("git cherry-pick"), "{invalid}");
+
+        let bidi = parked_message(
+            "parked:bad\u{202e}:4".as_bytes(),
+            "refs/sor/parked/bad\u{202e}/4".as_bytes(),
+            b"msg",
+            "zzyxwvut",
+        );
+        assert!(!bidi.contains("git cherry-pick"), "{bidi}");
+        assert!(!bidi.contains('\u{202e}'), "{bidi}");
     }
 }

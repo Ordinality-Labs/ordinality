@@ -115,7 +115,7 @@ pub enum CliError {
     #[error(
         "Git command '{}' failed (exit status {exit_status}): {}; review the Git error and retry",
         crate::display::escape(.command.as_bytes()),
-        crate::display::escape(.stderr.as_bytes()),
+        crate::display::escape_multiline(.stderr.as_bytes()),
         exit_status = .status.map_or_else(|| "unavailable".to_owned(), |code| code.to_string())
     )]
     Git {
@@ -130,7 +130,7 @@ pub enum CliError {
     /// (`safe.directory`, Requirement 3.7).
     #[error(
         "Git refused this repository: {}; add it to safe.directory or fix ownership, then run 'ord git sync'",
-        crate::display::escape(.0.as_bytes())
+        crate::display::escape_multiline(.0.as_bytes())
     )]
     GitOwnershipRefused(String),
     /// A Git object, ref, setting or command result was malformed.
@@ -240,17 +240,41 @@ mod tests {
     }
 
     #[test]
-    fn git_error_escapes_command_and_stderr() {
+    fn git_error_escapes_command_and_preserves_multiline_stderr() {
         let error = CliError::Git {
             command: "update-ref\n".to_owned(),
             status: Some(1),
-            stderr: "ref locked\x1b[31m\n".to_owned(),
+            stderr: "ref locked\x1b[31m\r\nsecond line\rspoof\n".to_owned(),
         };
         let shown = error.to_string();
         assert!(shown.contains(r"update-ref\x0a"), "{shown}");
         assert!(shown.contains("exit status 1"), "{shown}");
-        assert!(shown.contains(r"ref locked\x1b[31m\x0a"), "{shown}");
-        assert!(!shown.contains(['\x1b', '\n']));
+        assert!(
+            shown.contains("ref locked\\x1b[31m\nsecond line\\x0dspoof\n"),
+            "{shown}"
+        );
+        assert!(!shown.contains(['\x1b', '\r']));
+    }
+
+    #[test]
+    fn git_ownership_refused_preserves_multiline_guidance_and_json_stays_single_line() {
+        let error = CliError::GitOwnershipRefused(
+            "fatal: detected dubious ownership in repository at '/tmp/café'\r\nTo add an exception:\n  git config --global --add safe.directory /tmp/café\x1b[31m\u{202e}"
+                .to_owned(),
+        );
+        let shown = error.to_string();
+        assert!(
+            shown.contains(
+                "fatal: detected dubious ownership in repository at '/tmp/café'\nTo add an exception:\n  git config --global --add safe.directory /tmp/café\\x1b[31m\\xe2\\x80\\xae"
+            ),
+            "{shown}"
+        );
+        assert!(!shown.contains(['\x1b', '\r', '\u{202e}']));
+
+        let envelope = crate::json::error("git", &error);
+        let body = envelope.strip_suffix('\n').unwrap();
+        assert!(!body.contains('\n'), "{envelope}");
+        assert!(body.contains("\\nTo add an exception:\\n"), "{envelope}");
     }
 
     #[test]

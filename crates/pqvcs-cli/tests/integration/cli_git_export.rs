@@ -403,8 +403,12 @@ mod tests {
             stderr.contains("cannot lock ref 'refs/heads/main'") && stderr.contains("main.lock"),
             "{stderr}"
         );
-        assert!(stderr.contains(r"\x0a"), "{stderr}");
-        assert_eq!(stderr.lines().count(), 1, "unescaped Git stderr: {stderr}");
+        assert!(!stderr.contains(r"\x0a"), "{stderr}");
+        assert!(
+            stderr.lines().count() > 1,
+            "expected multi-line Git stderr: {stderr}"
+        );
+        assert!(!stderr.contains(['\x1b', '\r']), "{stderr}");
         assert_eq!(git_text(&sor, &["rev-parse", "HEAD"]), head);
 
         let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();

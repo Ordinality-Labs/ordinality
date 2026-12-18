@@ -359,7 +359,7 @@ fn restore_keeps_an_ignored_normalization_equivalent_sibling() {
 
     let out = ok(sor.run(["restore", nfc]));
 
-    assert_eq!(stdout(&out), "restored caf\\xc3\\xa9.txt\n");
+    assert_eq!(stdout(&out), "restored café.txt\n");
     assert_eq!(read(&sor, nfc), b"saved");
     assert_eq!(read(&sor, nfd), b"ignored");
 }

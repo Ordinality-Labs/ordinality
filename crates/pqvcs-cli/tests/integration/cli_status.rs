@@ -369,3 +369,66 @@ fn status_refuses_when_key_store_is_inside_working_copy_without_snapshotting_key
         "key directory must never be recorded in the working copy tree"
     );
 }
+
+#[test]
+fn status_renders_utf8_names_and_emits_working_shell_hints() {
+    let sor = Sor::new("status-utf8-hints");
+    init(&sor);
+    let config_path = sor.work().join(".sor").join("config");
+    let config = fs::read_to_string(&config_path)
+        .unwrap()
+        .replace("max_new_file_size = 1048576", "max_new_file_size = 16");
+    fs::write(&config_path, config).unwrap();
+
+    fs::write(sor.work().join("café.bin"), [7u8; 17]).unwrap();
+    fs::write(sor.work().join("résumé.txt"), b"hello").unwrap();
+
+    let out = sor.run(["status"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    assert!(stdout.contains("added résumé.txt"), "{stdout}");
+    assert!(
+        stdout.contains("café.bin (17 bytes); add with: ord save --include 'café.bin'"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("\\xc3\\xa9"), "{stdout}");
+
+    // Verify the suggested UTF-8 path works with `ord save --include`.
+    let save = sor.run(["save", "-m", "sauvegarde café", "--include", "café.bin"]);
+    assert_eq!(save.status.code(), Some(0), "{}", text(&save.stderr));
+    let log = sor.run(["log"]);
+    assert_eq!(log.status.code(), Some(0), "{}", text(&log.stderr));
+    assert!(text(&log.stdout).contains("sauvegarde café"));
+}
+
+#[cfg(unix)]
+#[test]
+fn status_quotes_backslash_paths_and_omits_hints_for_control_paths() {
+    let sor = Sor::new("status-unix-shell-hints");
+    init(&sor);
+    let config_path = sor.work().join(".sor").join("config");
+    let config = fs::read_to_string(&config_path)
+        .unwrap()
+        .replace("max_new_file_size = 1048576", "max_new_file_size = 16");
+    fs::write(&config_path, config).unwrap();
+
+    fs::write(sor.work().join("a\\b.bin"), [7u8; 17]).unwrap();
+    fs::write(sor.work().join("bad\x1b[31m.bin"), [7u8; 17]).unwrap();
+
+    let out = sor.run(["status"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    assert!(
+        stdout.contains("a\\\\b.bin (17 bytes); add with: ord save --include 'a\\b.bin'"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("  bad\\x1b[31m.bin (17 bytes)\n"),
+        "{stdout}"
+    );
+    assert!(
+        !stdout.contains("bad\\x1b[31m.bin (17 bytes); add with:"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains('\x1b'), "{stdout}");
+}
