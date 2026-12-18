@@ -597,13 +597,36 @@ fn run_case(case: u64) {
     assert_op(snapshot, op_type::SNAPSHOT, device_key, None, None, 1);
 
     edit_work(&sor, &scenario.device, &scenario.saved);
+    let warrant_path = sor.dir().join("agent-save.acw");
+    run_ok(
+        sor.command([
+            "warrant",
+            "issue",
+            "--run",
+            &run_hex,
+            "-m",
+            "undo run property",
+            "--output",
+        ])
+        .arg(&warrant_path)
+        .output()
+        .unwrap(),
+        "device-signed ord warrant issue",
+    );
     let secret_text = secret.to_text().unwrap();
     run_ok(
-        sor.command(["save", "--allow-empty", "-m", "undo run property"])
-            .env(AGENT_RUN_VAR, &run_hex)
-            .env(AGENT_KEY_VAR, secret_text.as_str())
-            .output()
-            .unwrap(),
+        sor.command([
+            "save",
+            "--allow-empty",
+            "-m",
+            "undo run property",
+            "--warrant",
+        ])
+        .arg(&warrant_path)
+        .env(AGENT_RUN_VAR, &run_hex)
+        .env(AGENT_KEY_VAR, secret_text.as_str())
+        .output()
+        .unwrap(),
         "agent-signed ord save",
     );
     drop(secret_text);
