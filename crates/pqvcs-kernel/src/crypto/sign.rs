@@ -23,12 +23,19 @@
 //! upgrade relaxes it. High-S values are accepted on purpose (design.md,
 //! "Signature-bytes rule"): the RFC 10073 vectors themselves are high-S.
 
+use std::fmt;
+
 use aws_lc_rs::digest;
 use aws_lc_rs::rand::SystemRandom;
-use aws_lc_rs::signature::{UnparsedPublicKey, ECDSA_P384_SHA384_ASN1};
+use aws_lc_rs::signature::{ParsedPublicKey, UnparsedPublicKey, ECDSA_P384_SHA384_ASN1};
+
+#[cfg(not(feature = "mldsa-context"))]
+use aws_lc_rs::signature::ML_DSA_87;
 
 use super::backend::{backend_of, default_backend, MlDsaBackend, MLDSA87_SIGNATURE_LEN};
-use super::keys::{KeyPair, PublicKey, SigAlgorithm};
+use super::keys::{KeyId, KeyPair, PublicKey, SigAlgorithm};
+#[cfg(feature = "mldsa-context")]
+use super::mldsa_ctx::{MlDsa87PublicKey, MlDsa87VerifyCtx};
 use crate::error::{KernelError, SigError};
 
 /// RFC 10073 section 3.2 prefix.
@@ -165,6 +172,230 @@ pub fn verify_with(
             Err(e) => Err(e),
         }
     }
+}
+
+/// Minimum number of queued signatures before spawning scoped worker threads.
+const PARALLEL_THRESHOLD: usize = 4;
+
+/// Per-worker reusable verification scratch state.
+///
+/// Under `mldsa-context`, holds one `EVP_MD_CTX` reused across all ML-DSA-87
+/// verifications on a worker thread.
+pub(crate) struct VerifyScratch {
+    #[cfg(feature = "mldsa-context")]
+    mldsa_ctx: MlDsa87VerifyCtx,
+}
+
+impl fmt::Debug for VerifyScratch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VerifyScratch").finish_non_exhaustive()
+    }
+}
+
+impl VerifyScratch {
+    pub(crate) fn new() -> Result<Self, SigError> {
+        #[cfg(feature = "mldsa-context")]
+        {
+            Ok(Self {
+                mldsa_ctx: MlDsa87VerifyCtx::new()?,
+            })
+        }
+        #[cfg(not(feature = "mldsa-context"))]
+        {
+            Ok(Self {})
+        }
+    }
+}
+
+/// Parsed ML-DSA-87 public key handle, backend-specific.
+enum ParsedMlDsaKey {
+    #[cfg(feature = "mldsa-context")]
+    Context(Option<MlDsa87PublicKey>),
+    #[cfg(not(feature = "mldsa-context"))]
+    AwsLcRs(Option<ParsedPublicKey>),
+}
+
+/// A public key with precomputed Key_IDs and parsed cryptographic verification
+/// handles (`Send + Sync`), avoiding per-entry SHA-384 hashing and FFI key
+/// parsing during offline verification.
+pub(crate) struct ParsedVerifyKey {
+    alg: SigAlgorithm,
+    key_id: KeyId,
+    mldsa_key_id: KeyId,
+    ecdsa_key_id: Option<KeyId>,
+    mldsa: ParsedMlDsaKey,
+    ecdsa: Option<ParsedPublicKey>,
+}
+
+impl fmt::Debug for ParsedVerifyKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ParsedVerifyKey")
+            .field("alg", &self.alg)
+            .field("key_id", &self.key_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ParsedVerifyKey {
+    /// Parses `pk` once into reusable cryptographic verification handles.
+    pub(crate) fn from_public_key(pk: &PublicKey) -> Self {
+        let (mldsa_key_id, ecdsa_key_id) = pk.component_key_id_pair();
+        #[cfg(feature = "mldsa-context")]
+        let mldsa = ParsedMlDsaKey::Context(MlDsa87PublicKey::from_raw(pk.mldsa()).ok());
+        #[cfg(not(feature = "mldsa-context"))]
+        let mldsa = ParsedMlDsaKey::AwsLcRs(ParsedPublicKey::new(&ML_DSA_87, pk.mldsa()).ok());
+        let ecdsa = pk
+            .ecdsa()
+            .and_then(|bytes| ParsedPublicKey::new(&ECDSA_P384_SHA384_ASN1, bytes).ok());
+        Self {
+            alg: pk.alg(),
+            key_id: pk.key_id(),
+            mldsa_key_id,
+            ecdsa_key_id,
+            mldsa,
+            ecdsa,
+        }
+    }
+
+    /// The precomputed Key_ID of this key.
+    pub(crate) fn key_id(&self) -> KeyId {
+        self.key_id
+    }
+
+    /// Whether `declared` matches this key's component Key_IDs in order.
+    pub(crate) fn matches_component_key_ids(&self, declared: &[KeyId]) -> bool {
+        match (declared, self.ecdsa_key_id) {
+            ([m, e], Some(ecdsa)) => *m == self.mldsa_key_id && *e == ecdsa,
+            ([m], None) => *m == self.mldsa_key_id,
+            _ => false,
+        }
+    }
+
+    fn verify_mldsa(
+        &self,
+        scratch: &mut VerifyScratch,
+        msg: &[u8],
+        sig: &[u8],
+        ctx: &[u8],
+    ) -> Result<(), SigError> {
+        match &self.mldsa {
+            #[cfg(feature = "mldsa-context")]
+            ParsedMlDsaKey::Context(Some(pkey)) => {
+                pkey.verify_with_ctx(&mut scratch.mldsa_ctx, msg, sig, ctx)
+            }
+            #[cfg(feature = "mldsa-context")]
+            ParsedMlDsaKey::Context(None) => {
+                let _ = scratch;
+                Err(SigError::Malformed)
+            }
+            #[cfg(not(feature = "mldsa-context"))]
+            ParsedMlDsaKey::AwsLcRs(parsed) => {
+                let _ = scratch;
+                if sig.len() != MLDSA87_SIGNATURE_LEN || ctx.len() > 255 {
+                    return Err(SigError::Malformed);
+                }
+                if !ctx.is_empty() {
+                    return Err(SigError::MlDsaFailed);
+                }
+                let pkey = parsed.as_ref().ok_or(SigError::Malformed)?;
+                pkey.verify_sig(msg, sig).map_err(|_| SigError::MlDsaFailed)
+            }
+        }
+    }
+
+    /// Verifies `sig` over `payload` using the cached parsed key handles and
+    /// `scratch`, preserving exact `verify_signature` semantics.
+    pub(crate) fn verify_signature(
+        &self,
+        scratch: &mut VerifyScratch,
+        payload: &[u8],
+        sig: &Signature,
+    ) -> Result<(), SigError> {
+        if sig.alg != self.alg {
+            return Err(SigError::AlgorithmMismatch);
+        }
+        if sig.alg.is_composite() {
+            let ecdsa_pk = self.ecdsa.as_ref().ok_or(SigError::Malformed)?;
+            let (mldsa_sig, ecdsa_sig) = sig
+                .bytes
+                .split_at_checked(MLDSA87_SIGNATURE_LEN)
+                .ok_or(SigError::Malformed)?;
+            if ecdsa_sig.is_empty() || ecdsa_sig.len() > MAX_ECDSA_P384_DER_LEN {
+                return Err(SigError::Malformed);
+            }
+            let m = composite_message(payload);
+            self.verify_mldsa(scratch, &m, mldsa_sig, mldsa_context(sig.alg))?;
+            ecdsa_pk
+                .verify_sig(&m, ecdsa_sig)
+                .map_err(|_| SigError::EcdsaFailed)
+        } else {
+            match self.verify_mldsa(scratch, payload, &sig.bytes, b"") {
+                Ok(()) => Ok(()),
+                Err(SigError::MlDsaFailed) => Err(SigError::StrictFailed),
+                Err(e) => Err(e),
+            }
+        }
+    }
+}
+
+/// One queued signature verification task for batch execution.
+#[derive(Clone, Copy)]
+pub(crate) struct SigTask<'a> {
+    pub(crate) key: &'a ParsedVerifyKey,
+    pub(crate) payload: &'a [u8],
+    pub(crate) signature: &'a Signature,
+}
+
+fn verify_chunk(tasks: &[SigTask<'_>], out: &mut [Result<(), SigError>]) {
+    let mut scratch = match VerifyScratch::new() {
+        Ok(s) => s,
+        Err(e) => {
+            for slot in out {
+                *slot = Err(e.clone());
+            }
+            return;
+        }
+    };
+    for (task, slot) in tasks.iter().zip(out.iter_mut()) {
+        *slot = task
+            .key
+            .verify_signature(&mut scratch, task.payload, task.signature);
+    }
+}
+
+/// Verifies `tasks` in parallel using `std::thread::scope` when beneficial,
+/// falling back to inline execution for small batches or single-core hosts.
+pub(crate) fn verify_signatures_parallel(tasks: &[SigTask<'_>]) -> Vec<Result<(), SigError>> {
+    if tasks.is_empty() {
+        return Vec::new();
+    }
+    let mut results = vec![Ok(()); tasks.len()];
+    let workers = if tasks.len() < PARALLEL_THRESHOLD {
+        1
+    } else {
+        std::thread::available_parallelism()
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(1)
+            .min(tasks.len())
+    };
+    if workers <= 1 {
+        verify_chunk(tasks, &mut results);
+        return results;
+    }
+    let chunk_size = tasks.len().div_ceil(workers);
+    std::thread::scope(|scope| {
+        let mut in_chunks = tasks.chunks(chunk_size);
+        let mut out_chunks = results.chunks_mut(chunk_size);
+        let last_in = in_chunks.next_back();
+        let last_out = out_chunks.next_back();
+        for (in_chunk, out_chunk) in in_chunks.zip(out_chunks) {
+            scope.spawn(move || verify_chunk(in_chunk, out_chunk));
+        }
+        if let (Some(in_chunk), Some(out_chunk)) = (last_in, last_out) {
+            verify_chunk(in_chunk, out_chunk);
+        }
+    });
+    results
 }
 
 #[cfg(test)]

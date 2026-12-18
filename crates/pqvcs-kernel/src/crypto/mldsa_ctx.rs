@@ -82,12 +82,118 @@ impl MdCtx {
         // SAFETY: EVP_MD_CTX_new has no preconditions; NULL means failure.
         NonNull::new(unsafe { sys::EVP_MD_CTX_new() }).map(Self)
     }
+
+    fn reset(&mut self) -> bool {
+        // SAFETY: we own this live EVP_MD_CTX; EVP_MD_CTX_reset clears any
+        // prior EVP_PKEY_CTX and context string so it can be reused cleanly.
+        unsafe { sys::EVP_MD_CTX_reset(self.0.as_ptr()) == 1 }
+    }
 }
 
 impl Drop for MdCtx {
     fn drop(&mut self) {
         // SAFETY: we own this EVP_MD_CTX.
         unsafe { sys::EVP_MD_CTX_free(self.0.as_ptr()) }
+    }
+}
+
+/// Reusable per-worker verification context wrapping an owned `EVP_MD_CTX`.
+pub(crate) struct MlDsa87VerifyCtx {
+    md: MdCtx,
+}
+
+impl fmt::Debug for MlDsa87VerifyCtx {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MlDsa87VerifyCtx").finish_non_exhaustive()
+    }
+}
+
+impl MlDsa87VerifyCtx {
+    /// Allocates a new AWS-LC `EVP_MD_CTX` for repeated ML-DSA-87 verifications.
+    pub(crate) fn new() -> Result<Self, SigError> {
+        init();
+        let md = MdCtx::new().ok_or(SigError::Malformed)?;
+        Ok(Self { md })
+    }
+}
+
+/// A parsed, immutable ML-DSA-87 public key held inside AWS-LC (`Send + Sync`).
+pub(crate) struct MlDsa87PublicKey {
+    pkey: Pkey,
+}
+
+impl fmt::Debug for MlDsa87PublicKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MlDsa87PublicKey").finish_non_exhaustive()
+    }
+}
+
+impl MlDsa87PublicKey {
+    /// Parses a raw 2,592-byte ML-DSA-87 public key into an immutable `EVP_PKEY`.
+    pub(crate) fn from_raw(public_key: &[u8]) -> Result<Self, SigError> {
+        if public_key.len() != PUBLIC_KEY_LEN {
+            return Err(SigError::Malformed);
+        }
+        init();
+        // SAFETY: `public_key` is readable for its length; AWS-LC copies it.
+        let raw = unsafe {
+            sys::EVP_PKEY_pqdsa_new_raw_public_key(
+                sys::NID_MLDSA87,
+                public_key.as_ptr(),
+                public_key.len(),
+            )
+        };
+        let Some(pkey) = NonNull::new(raw).map(Pkey) else {
+            clear_errors();
+            return Err(SigError::Malformed);
+        };
+        Ok(Self { pkey })
+    }
+
+    /// Verifies an ML-DSA-87 signature (pure, FIPS 204 Algorithm 3) under
+    /// context `ctx`, reusing `verify_ctx`'s `EVP_MD_CTX`.
+    pub(crate) fn verify_with_ctx(
+        &self,
+        verify_ctx: &mut MlDsa87VerifyCtx,
+        msg: &[u8],
+        sig: &[u8],
+        ctx: &[u8],
+    ) -> Result<(), SigError> {
+        if sig.len() != SIGNATURE_LEN || ctx.len() > MAX_CONTEXT_LEN {
+            return Err(SigError::Malformed);
+        }
+        if !verify_ctx.md.reset() {
+            clear_errors();
+            return Err(SigError::Malformed);
+        }
+        let mut pctx: *mut sys::EVP_PKEY_CTX = ptr::null_mut();
+        // SAFETY: `verify_ctx.md` and `self.pkey` are live; a NULL digest
+        // selects pure ML-DSA. `pctx` is owned by `verify_ctx.md`. `sig` and
+        // `msg` are readable for their lengths.
+        let ok = unsafe {
+            sys::EVP_DigestVerifyInit(
+                verify_ctx.md.0.as_ptr(),
+                &mut pctx,
+                ptr::null(),
+                ptr::null_mut(),
+                self.pkey.0.as_ptr(),
+            ) == 1
+                && !pctx.is_null()
+                && set_context(pctx, ctx)
+                && sys::EVP_DigestVerify(
+                    verify_ctx.md.0.as_ptr(),
+                    sig.as_ptr(),
+                    sig.len(),
+                    msg.as_ptr(),
+                    msg.len(),
+                ) == 1
+        };
+        if ok {
+            Ok(())
+        } else {
+            clear_errors();
+            Err(SigError::MlDsaFailed)
+        }
     }
 }
 
@@ -245,52 +351,12 @@ pub(crate) fn verify(
     sig: &[u8],
     ctx: &[u8],
 ) -> Result<(), SigError> {
-    if public_key.len() != PUBLIC_KEY_LEN
-        || sig.len() != SIGNATURE_LEN
-        || ctx.len() > MAX_CONTEXT_LEN
-    {
+    if sig.len() != SIGNATURE_LEN || ctx.len() > MAX_CONTEXT_LEN {
         return Err(SigError::Malformed);
     }
-    init();
-    // SAFETY: `public_key` is readable for its length; AWS-LC copies it.
-    let raw = unsafe {
-        sys::EVP_PKEY_pqdsa_new_raw_public_key(
-            sys::NID_MLDSA87,
-            public_key.as_ptr(),
-            public_key.len(),
-        )
-    };
-    let Some(pkey) = NonNull::new(raw).map(Pkey) else {
-        clear_errors();
-        return Err(SigError::Malformed);
-    };
-    let md = MdCtx::new().ok_or(SigError::Malformed)?;
-    let mut pctx: *mut sys::EVP_PKEY_CTX = ptr::null_mut();
-    // SAFETY: as in `sign`; `sig` and `msg` are readable for their lengths.
-    let ok = unsafe {
-        sys::EVP_DigestVerifyInit(
-            md.0.as_ptr(),
-            &mut pctx,
-            ptr::null(),
-            ptr::null_mut(),
-            pkey.0.as_ptr(),
-        ) == 1
-            && !pctx.is_null()
-            && set_context(pctx, ctx)
-            && sys::EVP_DigestVerify(
-                md.0.as_ptr(),
-                sig.as_ptr(),
-                sig.len(),
-                msg.as_ptr(),
-                msg.len(),
-            ) == 1
-    };
-    if ok {
-        Ok(())
-    } else {
-        clear_errors();
-        Err(SigError::MlDsaFailed)
-    }
+    let pkey = MlDsa87PublicKey::from_raw(public_key)?;
+    let mut verify_ctx = MlDsa87VerifyCtx::new()?;
+    pkey.verify_with_ctx(&mut verify_ctx, msg, sig, ctx)
 }
 
 #[cfg(test)]
@@ -525,6 +591,31 @@ mod tests {
             Err(SigError::Malformed)
         );
         assert!(verify(&[0; PUBLIC_KEY_LEN], b"m", &[0; SIGNATURE_LEN], b"").is_err());
+    }
+
+    #[test]
+    fn parsed_public_key_and_verify_ctx_reuse_across_contexts_and_failures() {
+        let v = mldsa87_vector();
+        let parsed = MlDsa87PublicKey::from_raw(&v.pk).unwrap();
+        let mut ctx = MlDsa87VerifyCtx::new().unwrap();
+
+        // Non-empty context, then empty context, then failure, then valid again.
+        parsed
+            .verify_with_ctx(&mut ctx, &v.m, &v.s_with_context, &v.ctx)
+            .unwrap();
+        parsed.verify_with_ctx(&mut ctx, &v.m, &v.s, b"").unwrap();
+        assert_eq!(
+            parsed.verify_with_ctx(&mut ctx, &v.m, &v.s_with_context, b""),
+            Err(SigError::MlDsaFailed)
+        );
+        assert_eq!(
+            parsed.verify_with_ctx(&mut ctx, &v.m, &v.s, &v.ctx),
+            Err(SigError::MlDsaFailed)
+        );
+        parsed
+            .verify_with_ctx(&mut ctx, &v.m, &v.s_with_context, &v.ctx)
+            .unwrap();
+        parsed.verify_with_ctx(&mut ctx, &v.m, &v.s, b"").unwrap();
     }
 
     #[test]

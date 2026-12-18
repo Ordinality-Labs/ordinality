@@ -30,7 +30,7 @@ pub struct Attributes {
 }
 
 /// The effective Git text attribute.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum Text {
     /// Explicitly treat the file as text.
     Set,
@@ -43,7 +43,7 @@ pub enum Text {
 }
 
 /// The legacy Git crlf attribute.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum CrlfAttr {
     /// Normalize line endings.
     Set,
@@ -54,7 +54,7 @@ pub enum CrlfAttr {
 }
 
 /// The attributes affecting conversion for one path.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct PathAttrs {
     /// The file's text treatment.
     pub text: Text,

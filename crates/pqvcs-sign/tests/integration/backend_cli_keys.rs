@@ -478,3 +478,59 @@ fn concurrent_first_runs_agree_on_one_key() {
     let entries: Vec<_> = std::fs::read_dir(default_store(&tool)).unwrap().collect();
     assert_eq!(entries.len(), 1, "{entries:?}");
 }
+
+#[cfg(unix)]
+#[test]
+fn symlinked_key_file_and_store_are_refused_and_home_override_succeeds() {
+    let tool = Tool::new("keys-nofollow-euid");
+    let (expected_id, text) = new_key(Profile::Strict);
+    let real_key = tool.dir().join("real-key");
+    write_private(&real_key, text.as_bytes());
+
+    let symlink_key = tool.dir().join("symlink-key");
+    std::os::unix::fs::symlink(&real_key, &symlink_key).unwrap();
+    let out = tool
+        .command(["key", "--key-file"])
+        .arg(&symlink_key)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stdout(&out).is_empty());
+    assert!(!stderr(&out).contains(&text));
+
+    let symlink_store = tool.dir().join("symlink-store");
+    std::fs::create_dir(&symlink_store).unwrap();
+    set_mode(&symlink_store, 0o700);
+    std::os::unix::fs::symlink(&real_key, symlink_store.join("signing-key")).unwrap();
+    let out = tool
+        .command(["key"])
+        .env("PQVCS_SIGN_KEY_DIR", &symlink_store)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stdout(&out).is_empty());
+    assert!(!stderr(&out).contains(&text));
+
+    let real_store = tool.dir().join("real-store");
+    std::fs::create_dir(&real_store).unwrap();
+    set_mode(&real_store, 0o700);
+    write_private(&real_store.join("signing-key"), text.as_bytes());
+    let link_store = tool.dir().join("link-store");
+    std::os::unix::fs::symlink(&real_store, &link_store).unwrap();
+    let out = tool
+        .command(["key"])
+        .env("PQVCS_SIGN_KEY_DIR", &link_store)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stdout(&out).is_empty());
+    assert!(!stderr(&out).contains(&text));
+
+    let out = tool
+        .command(["key", "--key-file"])
+        .arg(&real_key)
+        .env("HOME", "/")
+        .output()
+        .unwrap();
+    assert_eq!(key_id(&out), expected_id);
+}

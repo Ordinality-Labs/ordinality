@@ -40,11 +40,29 @@ fn check_object_len(len: u64) -> io::Result<()> {
     Ok(())
 }
 
+// Extra spare capacity so `read_to_end` can probe for EOF without a trailing reallocation.
+const READ_EOF_HEADROOM: u64 = 32;
+
 fn read_object(path: &Path) -> io::Result<Vec<u8>> {
     let file = regular_file::open(path, false)?;
-    check_object_len(file.metadata()?.len())?;
+    let len = file.metadata()?.len();
+    read_object_from(file, len)
+}
+
+fn read_object_from(reader: impl Read, hinted_len: u64) -> io::Result<Vec<u8>> {
+    check_object_len(hinted_len)?;
+    let capacity = usize::try_from(hinted_len.saturating_add(READ_EOF_HEADROOM)).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::OutOfMemory,
+            "object length exceeds addressable memory",
+        )
+    })?;
     let mut bytes = Vec::new();
-    file.take(MAX_OBJECT_LEN.saturating_add(1))
+    bytes
+        .try_reserve_exact(capacity)
+        .map_err(|e| io::Error::new(io::ErrorKind::OutOfMemory, e))?;
+    reader
+        .take(MAX_OBJECT_LEN.saturating_add(1))
         .read_to_end(&mut bytes)?;
     if u64::try_from(bytes.len()).map_or(true, |len| len > MAX_OBJECT_LEN) {
         return Err(object_too_large());
@@ -532,6 +550,87 @@ mod tests {
             store.get(&id),
             Err(KernelError::Io(e)) if e.kind() == io::ErrorKind::InvalidData
         ));
+    }
+
+    struct CountingReader<R> {
+        inner: R,
+        reads: usize,
+    }
+
+    impl<R> CountingReader<R> {
+        fn new(inner: R) -> Self {
+            Self { inner, reads: 0 }
+        }
+    }
+
+    impl<R: Read> Read for CountingReader<R> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.reads += 1;
+            self.inner.read(buf)
+        }
+    }
+
+    #[test]
+    fn read_object_from_preallocates_for_typical_object() {
+        let payload = vec![0x5Au8; 4_114];
+        let mut reader = CountingReader::new(payload.as_slice());
+
+        let bytes = read_object_from(&mut reader, payload.len() as u64).unwrap();
+
+        assert_eq!(bytes, payload);
+        assert!(
+            reader.reads <= 2,
+            "expected at most 2 read() calls, got {}",
+            reader.reads
+        );
+    }
+
+    #[test]
+    fn read_object_from_handles_empty_object() {
+        let mut reader = CountingReader::new([].as_slice());
+
+        let bytes = read_object_from(&mut reader, 0).unwrap();
+
+        assert!(bytes.is_empty());
+        assert!(
+            reader.reads <= 2,
+            "expected at most 2 read() calls, got {}",
+            reader.reads
+        );
+    }
+
+    #[test]
+    fn read_object_from_handles_toctou_shrink() {
+        let payload = vec![0xA5u8; 128];
+        let mut reader = CountingReader::new(payload.as_slice());
+
+        let bytes = read_object_from(&mut reader, 4_114).unwrap();
+
+        assert_eq!(bytes, payload);
+        assert!(
+            reader.reads <= 2,
+            "expected at most 2 read() calls, got {}",
+            reader.reads
+        );
+    }
+
+    #[test]
+    fn read_object_from_rejects_toctou_growth_past_max_object_len() {
+        let mut reader = CountingReader::new(io::repeat(0xAB));
+
+        let err = read_object_from(&mut reader, 64).unwrap_err();
+
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn read_object_from_rejects_oversized_hint_before_reading() {
+        let mut reader = CountingReader::new(io::repeat(0xAB));
+
+        let err = read_object_from(&mut reader, MAX_OBJECT_LEN + 1).unwrap_err();
+
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(reader.reads, 0);
     }
 
     #[cfg(unix)]

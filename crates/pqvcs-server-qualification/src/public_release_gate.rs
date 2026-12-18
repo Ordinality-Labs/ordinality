@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::evidence_gate::{FreezeTree, HostPlatform};
+use crate::validation;
 
 /// Schema/version identifier for a complete public-release packet.
 pub const PUBLIC_RELEASE_PACKET_SCHEMA_VERSION: &str = "m4-public-release-packet/v1";
@@ -33,25 +34,6 @@ pub const NAMING_HOLD_SCHEMA_VERSION: &str = "m4-public-release-naming-hold/v1";
 pub const PUBLICATION_RIGHTS_NONE_IMPLIED: &str = "none-implied";
 
 const MAX_MACHINE_IDENTITY_BYTES: usize = 128;
-
-fn lowercase_hex(text: &str, len: usize) -> bool {
-    text.len() == len
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-fn valid_object_id(text: &str) -> bool {
-    lowercase_hex(text, 40)
-}
-fn valid_sha256(text: &str) -> bool {
-    lowercase_hex(text, 64)
-}
-fn valid_machine_identity(text: &str) -> bool {
-    (1..=MAX_MACHINE_IDENTITY_BYTES).contains(&text.len())
-        && text.bytes().all(|b| {
-            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':' | b'@' | b'/')
-        })
-}
 
 /// Upstream task 8.1 evidence-gate completion facts for one platform artifact.
 ///
@@ -458,12 +440,12 @@ fn position_signoff(kind: SignoffKind, field: &str) -> String {
     format!("signoffs[{}].{field}", kind.id())
 }
 fn require_digest(report: &mut PublicReleaseIncomplete, value: &str, position: String) {
-    if !valid_sha256(value) {
+    if !validation::valid_sha256(value) {
         report.invalid_digests.push(position);
     }
 }
 fn require_identity(report: &mut PublicReleaseIncomplete, value: &str, position: String) {
-    if !valid_machine_identity(value) {
+    if !validation::valid_identity(value, MAX_MACHINE_IDENTITY_BYTES) {
         report.invalid_text_fields.push(position);
     }
 }
@@ -473,10 +455,10 @@ fn validate_freeze(
     actual: FreezeTree<'_>,
     position: &str,
 ) {
-    if !valid_object_id(actual.commit) {
+    if !validation::valid_object_id(actual.commit) {
         report.invalid_freeze_ids.push(format!("{position}.commit"));
     }
-    if !valid_object_id(actual.tree) {
+    if !validation::valid_object_id(actual.tree) {
         report.invalid_freeze_ids.push(format!("{position}.tree"));
     }
     if actual != expected {
@@ -763,19 +745,19 @@ fn validate_signoff_decision<'a>(
         }
         SignoffDecision::Approved(approved) => {
             let mut valid = true;
-            if !valid_machine_identity(approved.signer_identity) {
+            if !validation::valid_identity(approved.signer_identity, MAX_MACHINE_IDENTITY_BYTES) {
                 report
                     .invalid_signoffs
                     .push(position_signoff(row.kind, "decision.signer_identity"));
                 valid = false;
             }
-            if !valid_sha256(approved.signer_key_id) {
+            if !validation::valid_sha256(approved.signer_key_id) {
                 report
                     .invalid_signoffs
                     .push(position_signoff(row.kind, "decision.signer_key_id"));
                 valid = false;
             }
-            if !valid_sha256(approved.decision_sha256) {
+            if !validation::valid_sha256(approved.decision_sha256) {
                 report
                     .invalid_signoffs
                     .push(position_signoff(row.kind, "decision.decision_sha256"));

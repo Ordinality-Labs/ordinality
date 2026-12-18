@@ -354,6 +354,72 @@ fn merkle_root<D: NativeDigest + ?Sized>(
     }
 }
 
+#[derive(Default)]
+struct IdentityMerkleFrontier {
+    slots: Vec<Option<Vec<u8>>>,
+    scratch: Vec<u8>,
+}
+
+impl IdentityMerkleFrontier {
+    fn push<D: NativeDigest + ?Sized>(
+        &mut self,
+        digester: &D,
+        algorithm: &[u8],
+        leaf: &[u8],
+        position: u64,
+    ) -> Result<(), ReplayFailure> {
+        self.scratch.clear();
+        self.scratch.push(0);
+        self.scratch.extend_from_slice(leaf);
+        let mut current = digest(digester, algorithm, &self.scratch, position)?;
+        let mut level = 0usize;
+        loop {
+            match self.slots.get_mut(level) {
+                Some(slot) => {
+                    if let Some(left) = slot.take() {
+                        self.scratch.clear();
+                        self.scratch.push(1);
+                        self.scratch.extend_from_slice(&left);
+                        self.scratch.extend_from_slice(&current);
+                        current = digest(digester, algorithm, &self.scratch, position)?;
+                        level = level.checked_add(1).ok_or_else(|| {
+                            ReplayFailure::new(RecordErrorKind::InvalidValue, 0, position)
+                        })?;
+                    } else {
+                        *slot = Some(current);
+                        return Ok(());
+                    }
+                }
+                None => {
+                    self.slots.push(Some(current));
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    fn root<D: NativeDigest + ?Sized>(
+        &mut self,
+        digester: &D,
+        algorithm: &[u8],
+        position: u64,
+    ) -> Result<Vec<u8>, ReplayFailure> {
+        let mut iter = self.slots.iter().flatten();
+        let Some(first) = iter.next() else {
+            return digest(digester, algorithm, b"", position);
+        };
+        let mut acc = first.clone();
+        for left in iter {
+            self.scratch.clear();
+            self.scratch.push(1);
+            self.scratch.extend_from_slice(left);
+            self.scratch.extend_from_slice(&acc);
+            acc = digest(digester, algorithm, &self.scratch, position)?;
+        }
+        Ok(acc)
+    }
+}
+
 fn key_id<K: KeyIdDerivation + ?Sized>(
     keys: &K,
     typed: &(Vec<u8>, Vec<u8>),
@@ -1377,7 +1443,7 @@ pub fn replay_prefix<D: NativeDigest + ?Sized, K: KeyIdDerivation + ?Sized>(
     }
 
     let mut identity = IdentityState::default();
-    let mut identity_leaves: Vec<&[u8]> = Vec::new();
+    let mut identity_frontier = IdentityMerkleFrontier::default();
     let mut journal_leaves: Vec<&[u8]> = Vec::new();
     let mut identity_root = Vec::new();
     let mut identity_size = 0u64;
@@ -1483,11 +1549,11 @@ pub fn replay_prefix<D: NativeDigest + ?Sized, K: KeyIdDerivation + ?Sized>(
                 &event.prev_header_hash,
                 position,
             )?;
-            identity_leaves.push(leaf);
+            identity_frontier.push(digester, algorithm, leaf, position)?;
             identity_size = identity_size
                 .checked_add(1)
                 .ok_or_else(|| ReplayFailure::new(RecordErrorKind::InvalidValue, 0, position))?;
-            identity_root = merkle_root(digester, algorithm, &identity_leaves, position)?;
+            identity_root = identity_frontier.root(digester, algorithm, position)?;
         }
 
         if event.event_type == EventType::StopDisposition

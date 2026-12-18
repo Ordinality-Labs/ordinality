@@ -7,13 +7,15 @@
 //! complete prefix, both HWM tuples and the descriptor. Authorization,
 //! admission and lease acquisition belong to the sealed install owner in task 3.20.
 //!
-//! Publication order is descriptor, journal data, then HWM. Each write is
-//! verified and its parent directory synchronized before the next commit object
-//! is published. At the old mark, exact retry first isolates the uncommitted
-//! tail in deterministic quarantine and truncates the journal back to the
-//! validated committed prefix. At the new mark, exact retry revalidates the
-//! immutable descriptor, every frame boundary/CRC and the caller-authenticated
-//! native roots. A missing or malformed HWM is FailStop, never a repair invitation.
+//! Publication order is immutable segment data, then Merkle frontier checkpoint,
+//! install binding and descriptor, then HWM. Each write is verified and its
+//! parent directory synchronized before the next commit object is published.
+//! At the old mark, uncommitted legacy tails or orphan segments are isolated in
+//! deterministic quarantine without rewriting committed history. At the new mark,
+//! exact retry revalidates the immutable descriptor, target segment frame
+//! boundaries/CRCs, predecessor and new Merkle frontiers, and caller-authenticated
+//! native roots. A missing or malformed HWM, segment, or frontier is FailStop,
+//! never a repair invitation.
 //!
 //! Journal leaves passed to [`JournalRootVerifier`] are event payloads only,
 //! never frame lengths or CRC bytes.
@@ -33,6 +35,11 @@ use crate::wire::{WireError, WireErrorKind};
 pub const MAX_GROUP_FRAMES: u64 = 1024;
 /// Maximum unpublished frame bytes in one ordinary group (64 MiB design bound).
 pub const MAX_GROUP_FRAME_BYTES: usize = 67_108_864;
+/// Maximum number of complete power-of-two subtree peaks in a 64-bit RFC 9162 Merkle frontier.
+pub const MAX_FRONTIER_PEAKS: usize = 64;
+/// Maximum encoded byte length of a [`MerkleFrontier`] checkpoint (SHA-512 worst case).
+pub const MAX_FRONTIER_BYTES: usize = 4 + 8 + 4 + (MAX_FRONTIER_PEAKS * 64) + 4;
+const FRONTIER_MAGIC: &[u8; 4] = b"MFR1";
 const HWM_PROBE_BYTES: usize = 129;
 const TAIL_READ_CHUNK_BYTES: usize = 8192;
 const NO_INSTALL_BINDING: &[u8] = b"pqvcs/group-install/no-binding/v1\0";
@@ -166,6 +173,12 @@ pub enum GroupInstallError {
     MissingInstallBinding,
     /// The durable install-binding object differs from the exact input binding.
     InstallBindingMismatch,
+    /// The persisted Merkle frontier checkpoint for a committed boundary is absent.
+    MissingFrontier,
+    /// The persisted Merkle frontier checkpoint is malformed, truncated, or CRC-invalid.
+    InvalidFrontier(WireError),
+    /// The persisted Merkle frontier checkpoint does not match the committed tuple.
+    FrontierMismatch,
     /// The installed HWM is neither the descriptor's old nor new mark.
     MixedGeneration {
         /// Old mark expected by the descriptor.
@@ -197,6 +210,9 @@ impl GroupInstallError {
             Self::TrailingAfterNewMark => "ERR_GROUP_TRAILING_AFTER_NEW_MARK",
             Self::MissingInstallBinding => "ERR_GROUP_INSTALL_BINDING_MISSING",
             Self::InstallBindingMismatch => "ERR_GROUP_INSTALL_BINDING_MISMATCH",
+            Self::MissingFrontier => "ERR_GROUP_FRONTIER_MISSING",
+            Self::InvalidFrontier(_) => "ERR_GROUP_FRONTIER_INVALID",
+            Self::FrontierMismatch => "ERR_GROUP_FRONTIER_MISMATCH",
             Self::MixedGeneration { .. } => "ERR_GROUP_MIXED_GENERATION",
         }
     }
@@ -216,6 +232,9 @@ impl GroupInstallError {
                 | Self::TrailingAfterNewMark
                 | Self::MissingInstallBinding
                 | Self::InstallBindingMismatch
+                | Self::MissingFrontier
+                | Self::InvalidFrontier(_)
+                | Self::FrontierMismatch
                 | Self::MixedGeneration { .. }
         )
     }
@@ -248,6 +267,13 @@ impl fmt::Display for GroupInstallError {
             }
             Self::MissingInstallBinding => f.write_str("install binding is missing"),
             Self::InstallBindingMismatch => f.write_str("install binding bytes differ"),
+            Self::MissingFrontier => f.write_str("persisted Merkle frontier checkpoint is missing"),
+            Self::InvalidFrontier(error) => {
+                write!(f, "stored Merkle frontier checkpoint is invalid: {error}")
+            }
+            Self::FrontierMismatch => {
+                f.write_str("stored Merkle frontier checkpoint does not match committed boundary")
+            }
             Self::MixedGeneration { actual, .. } => write!(
                 f,
                 "installed HWM count/end {}/{} matches neither descriptor mark",
@@ -280,13 +306,253 @@ impl<T: FloorStorageFs> GroupStorageFs for T {
     }
 }
 
+/// Compact RFC 9162 Merkle frontier state (at most 64 complete power-of-two subtree peaks).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MerkleFrontier {
+    /// Total number of leaves covered by this frontier.
+    pub leaf_count: u64,
+    /// Complete power-of-two subtree hashes ordered from largest to smallest.
+    /// Invariant: `peaks.len() == leaf_count.count_ones() as usize`.
+    pub peaks: Vec<Vec<u8>>,
+}
+
+impl MerkleFrontier {
+    /// The empty frontier covering zero leaves.
+    pub const fn empty() -> Self {
+        Self {
+            leaf_count: 0,
+            peaks: Vec::new(),
+        }
+    }
+
+    /// Encodes the frontier with magic, leaf count, peak count, raw peak hashes, and CRC32C.
+    pub fn encode(&self, native_hash: NativeHash) -> Result<Vec<u8>, WireError> {
+        let expected_peaks = usize::try_from(self.leaf_count.count_ones())
+            .map_err(|_| wire_error(WireErrorKind::InvalidValue, 4, "leafCount"))?;
+        if self.peaks.len() != expected_peaks || self.peaks.len() > MAX_FRONTIER_PEAKS {
+            return Err(wire_error(WireErrorKind::InvalidValue, 12, "peakCount"));
+        }
+        let width = native_hash.width();
+        for peak in &self.peaks {
+            if peak.len() != width {
+                return Err(wire_error(WireErrorKind::InvalidValue, 16, "peaks"));
+            }
+        }
+        let peak_count = u32::try_from(self.peaks.len())
+            .map_err(|_| wire_error(WireErrorKind::InvalidValue, 12, "peakCount"))?;
+        let payload_bytes = self.peaks.len().saturating_mul(width);
+        let mut out = Vec::with_capacity(20usize.saturating_add(payload_bytes));
+        out.extend_from_slice(FRONTIER_MAGIC);
+        out.extend_from_slice(&self.leaf_count.to_be_bytes());
+        out.extend_from_slice(&peak_count.to_be_bytes());
+        for peak in &self.peaks {
+            out.extend_from_slice(peak);
+        }
+        let crc = crc32c(&out);
+        out.extend_from_slice(&crc.to_be_bytes());
+        Ok(out)
+    }
+
+    /// Decodes and validates a persisted Merkle frontier checkpoint.
+    pub fn decode(bytes: &[u8], native_hash: NativeHash) -> Result<Self, WireError> {
+        if bytes.len() < 20 {
+            return Err(wire_error(
+                WireErrorKind::Truncated,
+                bytes.len(),
+                "frontier",
+            ));
+        }
+        if bytes.get(..4) != Some(FRONTIER_MAGIC.as_slice()) {
+            return Err(wire_error(WireErrorKind::UnknownRecord, 0, "magic"));
+        }
+        let leaf_count_bytes: [u8; 8] = bytes
+            .get(4..12)
+            .and_then(|slice| slice.try_into().ok())
+            .ok_or_else(|| wire_error(WireErrorKind::Truncated, 4, "leafCount"))?;
+        let leaf_count = u64::from_be_bytes(leaf_count_bytes);
+        let peak_count_bytes: [u8; 4] =
+            bytes
+                .get(12..16)
+                .and_then(|slice| slice.try_into().ok())
+                .ok_or_else(|| wire_error(WireErrorKind::Truncated, 12, "peakCount"))?;
+        let peak_count = usize::try_from(u32::from_be_bytes(peak_count_bytes))
+            .map_err(|_| wire_error(WireErrorKind::InvalidValue, 12, "peakCount"))?;
+        let expected_peaks = usize::try_from(leaf_count.count_ones())
+            .map_err(|_| wire_error(WireErrorKind::InvalidValue, 4, "leafCount"))?;
+        if peak_count != expected_peaks || peak_count > MAX_FRONTIER_PEAKS {
+            return Err(wire_error(WireErrorKind::InvalidValue, 12, "peakCount"));
+        }
+        let width = native_hash.width();
+        let peaks_bytes = peak_count
+            .checked_mul(width)
+            .ok_or_else(|| wire_error(WireErrorKind::InvalidValue, 12, "peakCount"))?;
+        let crc_start = 16usize
+            .checked_add(peaks_bytes)
+            .ok_or_else(|| wire_error(WireErrorKind::InvalidValue, 12, "peakCount"))?;
+        let total_len = crc_start
+            .checked_add(4)
+            .ok_or_else(|| wire_error(WireErrorKind::InvalidValue, 12, "peakCount"))?;
+        if bytes.len() < total_len {
+            return Err(wire_error(
+                WireErrorKind::Truncated,
+                bytes.len(),
+                "frontier",
+            ));
+        }
+        if bytes.len() > total_len {
+            return Err(wire_error(
+                WireErrorKind::TrailingBytes,
+                total_len,
+                "frontier",
+            ));
+        }
+        let covered = bytes
+            .get(..crc_start)
+            .ok_or_else(|| wire_error(WireErrorKind::Truncated, bytes.len(), "frontier"))?;
+        let crc_bytes: [u8; 4] = bytes
+            .get(crc_start..total_len)
+            .and_then(|slice| slice.try_into().ok())
+            .ok_or_else(|| wire_error(WireErrorKind::Truncated, crc_start, "crc"))?;
+        if crc32c(covered) != u32::from_be_bytes(crc_bytes) {
+            return Err(wire_error(WireErrorKind::InvalidValue, crc_start, "crc"));
+        }
+        let mut peaks = Vec::with_capacity(peak_count);
+        let mut offset = 16usize;
+        for _ in 0..peak_count {
+            let next = offset
+                .checked_add(width)
+                .ok_or_else(|| wire_error(WireErrorKind::Malformed, offset, "peaks"))?;
+            let peak = bytes
+                .get(offset..next)
+                .ok_or_else(|| wire_error(WireErrorKind::Truncated, offset, "peaks"))?;
+            peaks.push(peak.to_vec());
+            offset = next;
+        }
+        Ok(Self { leaf_count, peaks })
+    }
+}
+
+/// Incremental RFC 9162 Merkle root verifier backed by `O(log N)` frontier peaks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rfc9162FrontierVerifier {
+    native_hash: NativeHash,
+    leaf_count: u64,
+    peaks: Vec<Vec<u8>>,
+    poisoned: bool,
+}
+
+impl Rfc9162FrontierVerifier {
+    /// Constructs an empty verifier for `native_hash`.
+    pub const fn new(native_hash: NativeHash) -> Self {
+        Self {
+            native_hash,
+            leaf_count: 0,
+            peaks: Vec::new(),
+            poisoned: false,
+        }
+    }
+
+    fn hash_parts(&self, parts: &[&[u8]]) -> Vec<u8> {
+        let alg = match self.native_hash {
+            NativeHash::Sha384 => &aws_lc_rs::digest::SHA384,
+            NativeHash::Sha512 => &aws_lc_rs::digest::SHA512,
+        };
+        let mut ctx = aws_lc_rs::digest::Context::new(alg);
+        for part in parts {
+            ctx.update(part);
+        }
+        ctx.finish().as_ref().to_vec()
+    }
+}
+
+impl JournalRootVerifier for Rfc9162FrontierVerifier {
+    fn reset(&mut self) {
+        self.leaf_count = 0;
+        self.peaks.clear();
+        self.poisoned = false;
+    }
+
+    fn restore_frontier(&mut self, frontier: &MerkleFrontier) -> bool {
+        let Ok(expected_peaks) = usize::try_from(frontier.leaf_count.count_ones()) else {
+            self.poisoned = true;
+            return false;
+        };
+        let width = self.native_hash.width();
+        if frontier.peaks.len() != expected_peaks
+            || frontier.peaks.len() > MAX_FRONTIER_PEAKS
+            || frontier.peaks.iter().any(|peak| peak.len() != width)
+        {
+            self.poisoned = true;
+            return false;
+        }
+        self.leaf_count = frontier.leaf_count;
+        self.peaks = frontier.peaks.clone();
+        self.poisoned = false;
+        true
+    }
+
+    fn snapshot_frontier(&self) -> Option<MerkleFrontier> {
+        if self.poisoned {
+            return None;
+        }
+        Some(MerkleFrontier {
+            leaf_count: self.leaf_count,
+            peaks: self.peaks.clone(),
+        })
+    }
+
+    fn add_frame(&mut self, position: u64, payload: &[u8]) {
+        if self.poisoned || position != self.leaf_count {
+            self.poisoned = true;
+            return;
+        }
+        let mut current = self.hash_parts(&[&[0x00], payload]);
+        let mut bit = self.leaf_count;
+        while bit & 1 == 1 {
+            let Some(left) = self.peaks.pop() else {
+                self.poisoned = true;
+                return;
+            };
+            current = self.hash_parts(&[&[0x01], &left, &current]);
+            bit >>= 1;
+        }
+        self.peaks.push(current);
+        let Some(next_count) = self.leaf_count.checked_add(1) else {
+            self.poisoned = true;
+            return;
+        };
+        self.leaf_count = next_count;
+    }
+
+    fn root(&self) -> Option<Vec<u8>> {
+        if self.poisoned {
+            return None;
+        }
+        if self.peaks.is_empty() {
+            return Some(self.hash_parts(&[]));
+        }
+        let mut iter = self.peaks.iter().rev();
+        let mut acc = iter.next()?.clone();
+        for left in iter {
+            acc = self.hash_parts(&[&[0x01], left, &acc]);
+        }
+        Some(acc)
+    }
+}
+
 /// Incremental native journal-prefix root verifier supplied by the sealed owner.
 pub trait JournalRootVerifier {
     /// Clears all previously delivered frames.
     fn reset(&mut self);
+    /// Restores the verifier to a previously persisted compact RFC 9162 Merkle frontier.
+    ///
+    /// Returns `false` if the frontier is malformed or unsupported.
+    fn restore_frontier(&mut self, frontier: &MerkleFrontier) -> bool;
+    /// Snapshots the current compact RFC 9162 Merkle frontier state.
+    fn snapshot_frontier(&self) -> Option<MerkleFrontier>;
     /// Adds one complete frame payload at zero-based journal position.
     fn add_frame(&mut self, position: u64, payload: &[u8]);
-    /// Root of the frames delivered since `reset`.
+    /// Root of the frames delivered since `reset` or `restore_frontier`.
     fn root(&self) -> Option<Vec<u8>>;
 }
 
@@ -344,6 +610,40 @@ impl GroupPaths {
         join_path(&self.descriptor_directory, &descriptor_key(descriptor))
     }
 
+    /// Deterministic sharded path for the immutable group frame segment of `descriptor`.
+    pub fn segment_path(&self, descriptor: &Descriptor) -> Result<StoragePath, GroupInstallError> {
+        let root_hex = lower_hex(&descriptor.new.root);
+        let shard = shard_prefix(&root_hex)?;
+        let span = format!("{}-{}", descriptor.old.count, descriptor.old.end).into_bytes();
+        join_path(
+            &self.descriptor_directory,
+            &[
+                b"segments".to_vec(),
+                shard,
+                descriptor.new.count.to_string().into_bytes(),
+                descriptor.new.end.to_string().into_bytes(),
+                span,
+                root_hex,
+            ],
+        )
+    }
+
+    /// Deterministic sharded path for the immutable Merkle frontier checkpoint at `tuple`.
+    pub fn frontier_path(&self, tuple: &Tuple) -> Result<StoragePath, GroupInstallError> {
+        let root_hex = lower_hex(&tuple.root);
+        let shard = shard_prefix(&root_hex)?;
+        join_path(
+            &self.descriptor_directory,
+            &[
+                b"frontiers".to_vec(),
+                shard,
+                tuple.count.to_string().into_bytes(),
+                tuple.end.to_string().into_bytes(),
+                root_hex,
+            ],
+        )
+    }
+
     fn boundary_descriptor_path(&self, tuple: &Tuple) -> Result<StoragePath, GroupInstallError> {
         join_path(&self.descriptor_directory, &boundary_key(tuple))
     }
@@ -369,6 +669,18 @@ impl GroupPaths {
         let mut key = descriptor_key(descriptor);
         key.push(b"journal-tail".to_vec());
         let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, tail);
+        key.push(lower_hex(digest.as_ref()));
+        join_path(&self.quarantine_directory, &key)
+    }
+
+    fn quarantine_segment_path(
+        &self,
+        descriptor: &Descriptor,
+        segment: &[u8],
+    ) -> Result<StoragePath, GroupInstallError> {
+        let mut key = descriptor_key(descriptor);
+        key.push(b"journal-segment".to_vec());
+        let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, segment);
         key.push(lower_hex(digest.as_ref()));
         join_path(&self.quarantine_directory, &key)
     }
@@ -541,6 +853,9 @@ impl<S: GroupStorageFs, V: JournalRootVerifier> GroupInstaller<S, V> {
         input: &GroupInstallInput,
     ) -> Result<GroupInstallOutcome, GroupInstallError> {
         self.validate_input(input)?;
+        if input.frame_bytes().len() > self.storage.max_object_bytes() {
+            return Err(GroupInstallError::InvalidInput("journal.imageTooLarge"));
+        }
         let current = self.read_valid_hwm()?;
         let descriptor = input.descriptor();
 
@@ -571,28 +886,40 @@ impl<S: GroupStorageFs, V: JournalRootVerifier> GroupInstaller<S, V> {
             });
         }
 
-        let old_prefix = self.read_valid_committed_prefix(&current.tuple)?;
-        let mut image = old_prefix;
-        image.extend_from_slice(input.frame_bytes());
-        scan_group_image(
-            &image,
+        self.validate_journal_header()?;
+        let (predecessor_frontier, legacy_prefix) =
+            self.load_predecessor_frontier(&current.tuple)?;
+        self.validate_predecessor(&current.tuple, descriptor)?;
+
+        let new_frontier = scan_group_segment(
+            input.frame_bytes(),
             self.role,
             self.native_hash,
             descriptor,
             input.additional_checkpoints(),
+            &predecessor_frontier,
             &mut self.root_verifier,
         )
         .map_err(GroupInstallError::Frame)?;
-        if image.len() > self.storage.max_object_bytes() {
-            return Err(GroupInstallError::InvalidInput("journal.imageTooLarge"));
-        }
-        let old_prefix_len = usize::try_from(current.tuple.end)
-            .map_err(|_| GroupInstallError::InvalidInput("tuple.endTooLarge"))?;
-        self.validate_predecessor(&current.tuple, descriptor)?;
-        let old_prefix = image
-            .get(..old_prefix_len)
-            .ok_or(GroupInstallError::Storage(StorageFailure::Corrupted))?;
-        let tail_aborted = self.abort_staged_tail(&current.tuple, old_prefix, descriptor)?;
+
+        let committed_journal_bytes = legacy_prefix
+            .as_deref()
+            .unwrap_or_else(|| header_bytes(self.role));
+        let committed_journal_end = usize_to_u64(committed_journal_bytes.len());
+        let tail_aborted = self.abort_legacy_tail_bytes(
+            committed_journal_end,
+            committed_journal_bytes,
+            descriptor,
+        )?;
+
+        let segment_path = self.paths.segment_path(descriptor)?;
+        let journal_receipt = self.install_segment(&segment_path, input.frame_bytes())?;
+
+        let frontier_bytes = new_frontier
+            .encode(self.native_hash)
+            .map_err(|_| GroupInstallError::InvalidInput("frontier.encode"))?;
+        let frontier_path = self.paths.frontier_path(&descriptor.new)?;
+        self.install_frontier(&frontier_path, &frontier_bytes)?;
 
         let descriptor_bytes = descriptor
             .encode(self.role, self.native_hash)
@@ -600,28 +927,6 @@ impl<S: GroupStorageFs, V: JournalRootVerifier> GroupInstaller<S, V> {
         let descriptor_path = self.paths.descriptor_path(descriptor)?;
         self.install_binding(descriptor, input)?;
         let descriptor_created = self.install_descriptor(&descriptor_path, &descriptor_bytes)?;
-
-        let journal_metadata = self
-            .storage
-            .object_metadata(self.paths.journal())
-            .map_err(GroupInstallError::Storage)?
-            .ok_or(GroupInstallError::MissingJournal)?;
-        let journal_receipt = self
-            .storage
-            .publish(
-                self.paths.journal(),
-                &image,
-                PublishMode::ReplaceExpected {
-                    generation: journal_metadata.0,
-                    fence: journal_metadata.1,
-                },
-            )
-            .map_err(publication_error)?;
-        let journal_path = self.paths.journal().clone();
-        self.verify_exact_object(&journal_path, &image)?;
-        self.storage
-            .sync_dir(&journal_path.parent())
-            .map_err(GroupInstallError::Storage)?;
 
         let new_hwm = Hwm {
             tuple: descriptor.new.clone(),
@@ -776,20 +1081,291 @@ impl<S: GroupStorageFs, V: JournalRootVerifier> GroupInstaller<S, V> {
         &mut self,
         descriptor: &Descriptor,
     ) -> Result<Vec<u8>, GroupInstallError> {
-        let start = usize::try_from(descriptor.old.end)
+        let len_u64 = descriptor
+            .new
+            .end
+            .checked_sub(descriptor.old.end)
+            .ok_or(GroupInstallError::InvalidInput("descriptor.end"))?;
+        let expected_len = usize::try_from(len_u64)
             .map_err(|_| GroupInstallError::InvalidInput("tuple.endTooLarge"))?;
-        let end = usize::try_from(descriptor.new.end)
-            .map_err(|_| GroupInstallError::InvalidInput("tuple.endTooLarge"))?;
-        let full = match read_exact_len(&mut self.storage, self.paths.journal(), end) {
+        let segment_path = self.paths.segment_path(descriptor)?;
+        match read_exact_len(&mut self.storage, &segment_path, expected_len) {
+            Ok(Some(bytes)) => {
+                if self.probe_byte(&segment_path, len_u64)? {
+                    return Err(GroupInstallError::TrailingAfterNewMark);
+                }
+                return Ok(bytes);
+            }
+            Ok(None) => return Err(GroupInstallError::CommittedJournalTruncated),
+            Err(StorageFailure::NotFound) => {}
+            Err(StorageFailure::BoundsExceeded) => {
+                return Err(GroupInstallError::CommittedJournalTruncated);
+            }
+            Err(error) => return Err(GroupInstallError::Storage(error)),
+        }
+        // Legacy monolithic journal fallback: read only the descriptor's byte range.
+        let journal_path = self.paths.journal().clone();
+        let header_len = usize_to_u64(header_bytes(self.role).len());
+        if !self.probe_byte(&journal_path, header_len)? {
+            return Err(GroupInstallError::MissingJournal);
+        }
+        match read_exact_range(
+            &mut self.storage,
+            &journal_path,
+            descriptor.old.end,
+            expected_len,
+        ) {
+            Ok(Some(bytes)) => Ok(bytes),
+            Ok(None) => Err(GroupInstallError::CommittedJournalTruncated),
+            Err(StorageFailure::NotFound) => Err(GroupInstallError::MissingJournal),
+            Err(StorageFailure::BoundsExceeded) => {
+                Err(GroupInstallError::CommittedJournalTruncated)
+            }
+            Err(error) => Err(GroupInstallError::Storage(error)),
+        }
+    }
+
+    fn validate_journal_header(&mut self) -> Result<(), GroupInstallError> {
+        let expected = header_bytes(self.role);
+        let actual = match read_exact_len(&mut self.storage, self.paths.journal(), expected.len()) {
             Ok(Some(bytes)) => bytes,
             Ok(None) => return Err(GroupInstallError::CommittedJournalTruncated),
             Err(StorageFailure::NotFound) => return Err(GroupInstallError::MissingJournal),
+            Err(StorageFailure::BoundsExceeded) => {
+                return Err(GroupInstallError::CommittedJournalTruncated);
+            }
             Err(error) => return Err(GroupInstallError::Storage(error)),
         };
-        Ok(full
-            .get(start..)
-            .ok_or(GroupInstallError::Storage(StorageFailure::Corrupted))?
-            .to_vec())
+        if actual != expected {
+            return Err(GroupInstallError::InvalidCommittedJournal(FrameError::new(
+                FrameErrorKind::HeaderMismatch,
+                0,
+                "header",
+            )));
+        }
+        Ok(())
+    }
+
+    fn read_and_validate_frontier(
+        &mut self,
+        tuple: &Tuple,
+    ) -> Result<Option<MerkleFrontier>, GroupInstallError> {
+        let path = self.paths.frontier_path(tuple)?;
+        let Some(bytes) = read_frontier_bounded(&mut self.storage, &path, MAX_FRONTIER_BYTES)?
+        else {
+            return Ok(None);
+        };
+        let frontier = MerkleFrontier::decode(&bytes, self.native_hash)
+            .map_err(GroupInstallError::InvalidFrontier)?;
+        if frontier.leaf_count != tuple.count {
+            return Err(GroupInstallError::FrontierMismatch);
+        }
+        if !self.root_verifier.restore_frontier(&frontier) {
+            return Err(GroupInstallError::FrontierMismatch);
+        }
+        let root = self
+            .root_verifier
+            .root()
+            .ok_or(GroupInstallError::FrontierMismatch)?;
+        if root != tuple.root {
+            return Err(GroupInstallError::FrontierMismatch);
+        }
+        Ok(Some(frontier))
+    }
+
+    fn load_predecessor_frontier(
+        &mut self,
+        tuple: &Tuple,
+    ) -> Result<(MerkleFrontier, Option<Vec<u8>>), GroupInstallError> {
+        if tuple.count == 0 {
+            return Ok((MerkleFrontier::empty(), None));
+        }
+        if let Some(frontier) = self.read_and_validate_frontier(tuple)? {
+            return Ok((frontier, None));
+        }
+        let header_len = usize_to_u64(header_bytes(self.role).len());
+        let journal_path = self.paths.journal().clone();
+        if tuple.end > usize_to_u64(self.storage.max_object_bytes()) {
+            return Err(GroupInstallError::CommittedJournalTruncated);
+        }
+        if self.probe_byte(&journal_path, header_len)? {
+            let legacy_bytes = self.read_valid_committed_prefix(tuple)?;
+            let frontier = self
+                .root_verifier
+                .snapshot_frontier()
+                .ok_or(GroupInstallError::FrontierMismatch)?;
+            return Ok((frontier, Some(legacy_bytes)));
+        }
+        let predecessor_descriptor = self.paths.boundary_descriptor_path(tuple)?;
+        let has_predecessor = self
+            .storage
+            .object_metadata(&predecessor_descriptor)
+            .map_err(GroupInstallError::Storage)?
+            .is_some();
+        if has_predecessor {
+            Err(GroupInstallError::MissingFrontier)
+        } else {
+            Err(GroupInstallError::CommittedJournalTruncated)
+        }
+    }
+
+    pub(crate) fn validate_committed_mark(
+        &mut self,
+        tuple: &Tuple,
+    ) -> Result<(), GroupInstallError> {
+        self.validate_journal_header()?;
+        let _ = self.load_predecessor_frontier(tuple)?;
+        Ok(())
+    }
+
+    pub(crate) fn abort_legacy_tail_at(
+        &mut self,
+        committed: &Tuple,
+        descriptor: &Descriptor,
+    ) -> Result<bool, GroupInstallError> {
+        let header = header_bytes(self.role);
+        let header_len = usize_to_u64(header.len());
+        let journal_path = self.paths.journal().clone();
+        if !self.probe_byte(&journal_path, header_len)? {
+            return Ok(false);
+        }
+        let is_segmented = if committed.count == 0 {
+            true
+        } else {
+            let frontier_path = self.paths.frontier_path(committed)?;
+            self.storage
+                .object_metadata(&frontier_path)
+                .map_err(GroupInstallError::Storage)?
+                .is_some()
+        };
+        if is_segmented {
+            self.abort_legacy_tail_bytes(header_len, header, descriptor)
+        } else {
+            let legacy_prefix = self.read_valid_committed_prefix(committed)?;
+            self.abort_legacy_tail_bytes(committed.end, &legacy_prefix, descriptor)
+        }
+    }
+
+    pub(crate) fn abort_uncommitted_work(
+        &mut self,
+        committed: &Tuple,
+        descriptor: &Descriptor,
+    ) -> Result<bool, GroupInstallError> {
+        let legacy_tail = self.abort_legacy_tail_at(committed, descriptor)?;
+        let orphan_segment = self.quarantine_orphan_segment(descriptor)?;
+        Ok(legacy_tail || orphan_segment)
+    }
+
+    fn quarantine_orphan_segment(
+        &mut self,
+        descriptor: &Descriptor,
+    ) -> Result<bool, GroupInstallError> {
+        let segment_path = self.paths.segment_path(descriptor)?;
+        let exists = self
+            .storage
+            .object_metadata(&segment_path)
+            .map_err(GroupInstallError::Storage)?
+            .is_some();
+        if !exists {
+            return Ok(false);
+        }
+        let bytes = read_tail_bounded(&mut self.storage, &segment_path, 0)?;
+        let quarantine_path = self.paths.quarantine_segment_path(descriptor, &bytes)?;
+        match self.storage.create_exclusive(&quarantine_path, &bytes) {
+            Ok(()) => {}
+            Err(StorageFailure::AlreadyExists) => {
+                self.verify_exact_object(&quarantine_path, &bytes)?
+            }
+            Err(error) => return Err(GroupInstallError::Storage(error)),
+        }
+        self.storage
+            .sync_dir(&quarantine_path.parent())
+            .map_err(GroupInstallError::Storage)?;
+        Ok(true)
+    }
+
+    fn abort_legacy_tail_bytes(
+        &mut self,
+        committed_end: u64,
+        committed_prefix: &[u8],
+        descriptor: &Descriptor,
+    ) -> Result<bool, GroupInstallError> {
+        let journal_path = self.paths.journal().clone();
+        if !self.probe_byte(&journal_path, committed_end)? {
+            return Ok(false);
+        }
+        let tail = read_tail_bounded(&mut self.storage, self.paths.journal(), committed_end)?;
+        let quarantine_path = self.paths.quarantine_tail_path(descriptor, &tail)?;
+        match self.storage.create_exclusive(&quarantine_path, &tail) {
+            Ok(()) => {}
+            Err(StorageFailure::AlreadyExists) => {
+                self.verify_exact_object(&quarantine_path, &tail)?
+            }
+            Err(error) => return Err(GroupInstallError::Storage(error)),
+        }
+        self.storage
+            .sync_dir(&quarantine_path.parent())
+            .map_err(GroupInstallError::Storage)?;
+
+        let metadata = self
+            .storage
+            .object_metadata(self.paths.journal())
+            .map_err(GroupInstallError::Storage)?
+            .ok_or(GroupInstallError::MissingJournal)?;
+        self.storage
+            .publish(
+                self.paths.journal(),
+                committed_prefix,
+                PublishMode::ReplaceExpected {
+                    generation: metadata.0,
+                    fence: metadata.1,
+                },
+            )
+            .map_err(publication_error)?;
+        self.verify_exact_object(&journal_path, committed_prefix)?;
+        self.storage
+            .sync_dir(&journal_path.parent())
+            .map_err(GroupInstallError::Storage)?;
+        Ok(true)
+    }
+
+    fn install_segment(
+        &mut self,
+        path: &StoragePath,
+        bytes: &[u8],
+    ) -> Result<PublishReceipt, GroupInstallError> {
+        match self.storage.create_exclusive(path, bytes) {
+            Ok(()) => {}
+            Err(StorageFailure::AlreadyExists) => self.verify_exact_object(path, bytes)?,
+            Err(error) => return Err(GroupInstallError::Storage(error)),
+        }
+        self.verify_exact_object(path, bytes)?;
+        self.storage
+            .sync_dir(&path.parent())
+            .map_err(GroupInstallError::Storage)?;
+        let (generation, fence) = self
+            .storage
+            .object_metadata(path)
+            .map_err(GroupInstallError::Storage)?
+            .ok_or(GroupInstallError::MissingJournal)?;
+        Ok(PublishReceipt { generation, fence })
+    }
+
+    fn install_frontier(
+        &mut self,
+        path: &StoragePath,
+        bytes: &[u8],
+    ) -> Result<(), GroupInstallError> {
+        match self.storage.create_exclusive(path, bytes) {
+            Ok(()) => {}
+            Err(StorageFailure::AlreadyExists) => self.verify_exact_object(path, bytes)?,
+            Err(error) => return Err(GroupInstallError::Storage(error)),
+        }
+        self.verify_exact_object(path, bytes)?;
+        self.storage
+            .sync_dir(&path.parent())
+            .map_err(GroupInstallError::Storage)?;
+        Ok(())
     }
 
     fn validate_predecessor(
@@ -838,51 +1414,6 @@ impl<S: GroupStorageFs, V: JournalRootVerifier> GroupInstaller<S, V> {
         )
         .map_err(GroupInstallError::InvalidCommittedJournal)?;
         Ok(bytes)
-    }
-
-    pub(crate) fn abort_staged_tail(
-        &mut self,
-        tuple: &Tuple,
-        committed_prefix: &[u8],
-        descriptor: &Descriptor,
-    ) -> Result<bool, GroupInstallError> {
-        let journal_path = self.paths.journal().clone();
-        if !self.probe_byte(&journal_path, tuple.end)? {
-            return Ok(false);
-        }
-        let tail = read_tail_bounded(&mut self.storage, self.paths.journal(), tuple.end)?;
-        let quarantine_path = self.paths.quarantine_tail_path(descriptor, &tail)?;
-        match self.storage.create_exclusive(&quarantine_path, &tail) {
-            Ok(()) => {}
-            Err(StorageFailure::AlreadyExists) => {
-                self.verify_exact_object(&quarantine_path, &tail)?
-            }
-            Err(error) => return Err(GroupInstallError::Storage(error)),
-        }
-        self.storage
-            .sync_dir(&quarantine_path.parent())
-            .map_err(GroupInstallError::Storage)?;
-
-        let metadata = self
-            .storage
-            .object_metadata(self.paths.journal())
-            .map_err(GroupInstallError::Storage)?
-            .ok_or(GroupInstallError::MissingJournal)?;
-        self.storage
-            .publish(
-                self.paths.journal(),
-                committed_prefix,
-                PublishMode::ReplaceExpected {
-                    generation: metadata.0,
-                    fence: metadata.1,
-                },
-            )
-            .map_err(publication_error)?;
-        self.verify_exact_object(&journal_path, committed_prefix)?;
-        self.storage
-            .sync_dir(&journal_path.parent())
-            .map_err(GroupInstallError::Storage)?;
-        Ok(true)
     }
 
     fn install_descriptor(
@@ -997,6 +1528,59 @@ impl<S: GroupStorageFs, V: JournalRootVerifier> GroupInstaller<S, V> {
             return Err(GroupInstallError::DescriptorMismatch);
         }
 
+        self.validate_journal_header()?;
+        let segment_len_u64 = descriptor
+            .new
+            .end
+            .checked_sub(descriptor.old.end)
+            .ok_or(GroupInstallError::InvalidInput("descriptor.end"))?;
+        let segment_len = usize::try_from(segment_len_u64)
+            .map_err(|_| GroupInstallError::InvalidInput("tuple.endTooLarge"))?;
+        let segment_path = self.paths.segment_path(descriptor)?;
+        match read_exact_len(&mut self.storage, &segment_path, segment_len) {
+            Ok(Some(segment_bytes)) => {
+                if self.probe_byte(&segment_path, segment_len_u64)? {
+                    return Err(GroupInstallError::TrailingAfterNewMark);
+                }
+                let (predecessor_frontier, _) = self.load_predecessor_frontier(&descriptor.old)?;
+                let expected_new_frontier = scan_group_segment(
+                    &segment_bytes,
+                    self.role,
+                    self.native_hash,
+                    descriptor,
+                    input.additional_checkpoints(),
+                    &predecessor_frontier,
+                    &mut self.root_verifier,
+                )
+                .map_err(GroupInstallError::InvalidCommittedJournal)?;
+                let stored_new_frontier = self
+                    .read_and_validate_frontier(&descriptor.new)?
+                    .ok_or(GroupInstallError::MissingFrontier)?;
+                if stored_new_frontier != expected_new_frontier {
+                    return Err(GroupInstallError::FrontierMismatch);
+                }
+                let binding = input.install_binding().unwrap_or(NO_INSTALL_BINDING);
+                self.validate_install_binding(descriptor, binding)?;
+                let journal_path = self.paths.journal().clone();
+                if require_tip && self.probe_byte(&journal_path, descriptor.new.end)? {
+                    return Err(GroupInstallError::TrailingAfterNewMark);
+                }
+                return Ok(());
+            }
+            Ok(None) => return Err(GroupInstallError::CommittedJournalTruncated),
+            Err(StorageFailure::NotFound) => {}
+            Err(StorageFailure::BoundsExceeded) => {
+                return Err(GroupInstallError::CommittedJournalTruncated);
+            }
+            Err(error) => return Err(GroupInstallError::Storage(error)),
+        }
+
+        // Legacy monolithic journal fallback when no immutable segment exists.
+        let journal_path = self.paths.journal().clone();
+        let header_len = usize_to_u64(header_bytes(self.role).len());
+        if !self.probe_byte(&journal_path, header_len)? {
+            return Err(GroupInstallError::MissingJournal);
+        }
         let len = usize::try_from(descriptor.new.end)
             .map_err(|_| GroupInstallError::InvalidInput("tuple.endTooLarge"))?;
         let image = match read_exact_len(&mut self.storage, self.paths.journal(), len) {
@@ -1019,7 +1603,6 @@ impl<S: GroupStorageFs, V: JournalRootVerifier> GroupInstaller<S, V> {
         .map_err(GroupInstallError::InvalidCommittedJournal)?;
         let binding = input.install_binding().unwrap_or(NO_INSTALL_BINDING);
         self.validate_install_binding(descriptor, binding)?;
-        let journal_path = self.paths.journal().clone();
         if require_tip && self.probe_byte(&journal_path, descriptor.new.end)? {
             return Err(GroupInstallError::TrailingAfterNewMark);
         }
@@ -1064,6 +1647,255 @@ fn publication_error(error: StorageFailure) -> GroupInstallError {
         | StorageFailure::GenerationMismatch { .. }
         | StorageFailure::FenceMismatch { .. } => GroupInstallError::PublicationConflict(error),
         other => GroupInstallError::Storage(other),
+    }
+}
+
+fn scan_group_segment<V: JournalRootVerifier>(
+    segment_bytes: &[u8],
+    role: StorageRole,
+    native_hash: NativeHash,
+    descriptor: &Descriptor,
+    additional_checkpoints: &[Tuple],
+    predecessor_frontier: &MerkleFrontier,
+    verifier: &mut V,
+) -> Result<MerkleFrontier, FrameError> {
+    let header_len = header_bytes(role).len();
+    validate_tuple_shape(&descriptor.old, header_len, native_hash)?;
+    validate_tuple_shape(&descriptor.new, header_len, native_hash)?;
+    for checkpoint in additional_checkpoints {
+        validate_tuple_shape(checkpoint, header_len, native_hash)?;
+    }
+    let expected_len = descriptor
+        .new
+        .end
+        .checked_sub(descriptor.old.end)
+        .ok_or_else(|| FrameError::new(FrameErrorKind::EndMismatch, 0, "endOffset"))?;
+    if usize_to_u64(segment_bytes.len()) != expected_len {
+        return Err(FrameError::new(
+            FrameErrorKind::EndMismatch,
+            segment_bytes.len(),
+            "endOffset",
+        ));
+    }
+    if predecessor_frontier.leaf_count != descriptor.old.count {
+        return Err(FrameError::new(
+            FrameErrorKind::CountMismatch,
+            0,
+            "oldFrameCount",
+        ));
+    }
+    if !verifier.restore_frontier(predecessor_frontier) {
+        return Err(FrameError::new(FrameErrorKind::RootUnavailable, 0, "root"));
+    }
+
+    let mut checkpoints = Vec::with_capacity(additional_checkpoints.len().saturating_add(1));
+    checkpoints.push(descriptor.old.clone());
+    checkpoints.extend_from_slice(additional_checkpoints);
+
+    let mut rel_offset = 0usize;
+    let mut abs_offset = descriptor.old.end;
+    let mut count = descriptor.old.count;
+    check_tuple_checkpoint_u64(
+        &descriptor.new,
+        &checkpoints,
+        count,
+        abs_offset,
+        native_hash,
+        verifier,
+    )?;
+
+    while rel_offset < segment_bytes.len() {
+        let remaining = segment_bytes.len().saturating_sub(rel_offset);
+        if remaining < 4 {
+            return Err(FrameError {
+                kind: FrameErrorKind::FrameTruncated,
+                offset: abs_offset,
+                field: "frame.length",
+            });
+        }
+        let len_end = rel_offset.checked_add(4).ok_or(FrameError {
+            kind: FrameErrorKind::FrameLengthInvalid,
+            offset: abs_offset,
+            field: "frame.length",
+        })?;
+        let len_bytes: [u8; 4] = segment_bytes
+            .get(rel_offset..len_end)
+            .and_then(|slice| slice.try_into().ok())
+            .ok_or(FrameError {
+                kind: FrameErrorKind::FrameTruncated,
+                offset: abs_offset,
+                field: "frame.length",
+            })?;
+        let body_len = usize::try_from(u32::from_be_bytes(len_bytes)).map_err(|_| FrameError {
+            kind: FrameErrorKind::FrameLengthInvalid,
+            offset: abs_offset,
+            field: "frame.length",
+        })?;
+        if body_len == 0 || body_len > MAX_NATIVE_FRAME_BODY_BYTES {
+            return Err(FrameError {
+                kind: FrameErrorKind::FrameLengthInvalid,
+                offset: abs_offset,
+                field: "frame.length",
+            });
+        }
+        let frame_len = body_len.checked_add(8).ok_or(FrameError {
+            kind: FrameErrorKind::FrameLengthInvalid,
+            offset: abs_offset,
+            field: "frame.length",
+        })?;
+        if frame_len > remaining {
+            return Err(FrameError {
+                kind: FrameErrorKind::FrameTruncated,
+                offset: abs_offset,
+                field: "frame.bodyOrCrc",
+            });
+        }
+        let body_start = rel_offset.checked_add(4).ok_or(FrameError {
+            kind: FrameErrorKind::FrameLengthInvalid,
+            offset: abs_offset,
+            field: "frame.length",
+        })?;
+        let body_end = body_start.checked_add(body_len).ok_or(FrameError {
+            kind: FrameErrorKind::FrameLengthInvalid,
+            offset: abs_offset,
+            field: "frame.length",
+        })?;
+        let frame_end = body_end.checked_add(4).ok_or(FrameError {
+            kind: FrameErrorKind::FrameLengthInvalid,
+            offset: abs_offset,
+            field: "frame.length",
+        })?;
+        let body = segment_bytes.get(body_start..body_end).ok_or(FrameError {
+            kind: FrameErrorKind::FrameTruncated,
+            offset: abs_offset.saturating_add(4),
+            field: "frame.body",
+        })?;
+        let crc_abs = abs_offset
+            .saturating_add(4)
+            .saturating_add(usize_to_u64(body_len));
+        let crc_bytes: [u8; 4] = segment_bytes
+            .get(body_end..frame_end)
+            .and_then(|slice| slice.try_into().ok())
+            .ok_or(FrameError {
+                kind: FrameErrorKind::FrameTruncated,
+                offset: crc_abs,
+                field: "frame.crc",
+            })?;
+        if crc32c(body) != u32::from_be_bytes(crc_bytes) {
+            return Err(FrameError {
+                kind: FrameErrorKind::FrameCrcMismatch,
+                offset: crc_abs,
+                field: "frame.crc",
+            });
+        }
+        verifier.add_frame(count, body);
+        let next_abs = abs_offset
+            .checked_add(usize_to_u64(frame_len))
+            .ok_or(FrameError {
+                kind: FrameErrorKind::EndMismatch,
+                offset: abs_offset,
+                field: "endOffset",
+            })?;
+        count = count.checked_add(1).ok_or(FrameError {
+            kind: FrameErrorKind::CountMismatch,
+            offset: next_abs,
+            field: "frameCount",
+        })?;
+        rel_offset = frame_end;
+        abs_offset = next_abs;
+        check_tuple_checkpoint_u64(
+            &descriptor.new,
+            &checkpoints,
+            count,
+            abs_offset,
+            native_hash,
+            verifier,
+        )?;
+    }
+
+    if count != descriptor.new.count {
+        return Err(FrameError {
+            kind: FrameErrorKind::CountMismatch,
+            offset: abs_offset,
+            field: "frameCount",
+        });
+    }
+    check_root_u64(&descriptor.new, count, native_hash, verifier, abs_offset)?;
+    verifier.snapshot_frontier().ok_or(FrameError {
+        kind: FrameErrorKind::RootUnavailable,
+        offset: abs_offset,
+        field: "root",
+    })
+}
+
+fn check_tuple_checkpoint_u64<V: JournalRootVerifier>(
+    final_tuple: &Tuple,
+    checkpoints: &[Tuple],
+    count: u64,
+    offset: u64,
+    native_hash: NativeHash,
+    verifier: &V,
+) -> Result<(), FrameError> {
+    for checkpoint in checkpoints {
+        if checkpoint.count == count {
+            if offset != checkpoint.end {
+                return Err(FrameError {
+                    kind: FrameErrorKind::EndMismatch,
+                    offset,
+                    field: "oldEndOffset",
+                });
+            }
+            check_root_u64(checkpoint, count, native_hash, verifier, offset)?;
+        }
+    }
+    if final_tuple.count == count && offset != final_tuple.end {
+        return Err(FrameError {
+            kind: FrameErrorKind::EndMismatch,
+            offset,
+            field: "endOffset",
+        });
+    }
+    Ok(())
+}
+
+fn check_root_u64<V: JournalRootVerifier>(
+    tuple: &Tuple,
+    count: u64,
+    native_hash: NativeHash,
+    verifier: &V,
+    offset: u64,
+) -> Result<(), FrameError> {
+    if count == 0 {
+        return if tuple.root.iter().all(|byte| *byte == 0) {
+            Ok(())
+        } else {
+            Err(FrameError {
+                kind: FrameErrorKind::RootMismatch,
+                offset,
+                field: "root",
+            })
+        };
+    }
+    if tuple.root.len() != native_hash.width() {
+        return Err(FrameError {
+            kind: FrameErrorKind::TupleInvalid,
+            offset,
+            field: "root",
+        });
+    }
+    let root = verifier.root().ok_or(FrameError {
+        kind: FrameErrorKind::RootUnavailable,
+        offset,
+        field: "root",
+    })?;
+    if root == tuple.root {
+        Ok(())
+    } else {
+        Err(FrameError {
+            kind: FrameErrorKind::RootMismatch,
+            offset,
+            field: "root",
+        })
     }
 }
 
@@ -1326,6 +2158,72 @@ fn check_root<V: JournalRootVerifier>(
             "root",
         ))
     }
+}
+
+fn read_exact_range(
+    storage: &mut impl StorageFs,
+    path: &StoragePath,
+    start_offset: u64,
+    len: usize,
+) -> Result<Option<Vec<u8>>, StorageFailure> {
+    use crate::storage::{read_bounded_object, BoundedReadError, BoundedReadOptions};
+    if len > storage.max_object_bytes() || storage.max_read_bytes() == 0 {
+        return Err(StorageFailure::BoundsExceeded);
+    }
+    let mut options = BoundedReadOptions::new(TAIL_READ_CHUNK_BYTES, Some(len));
+    options.start_offset = start_offset;
+    options.clamp_to_adapter_max = true;
+    options.stop_at_limit = true;
+    match read_bounded_object(storage, path, options) {
+        Ok(output) if output.bytes.len() < len => Ok(None),
+        Ok(output) => Ok(Some(output.bytes)),
+        Err(BoundedReadError::NotFoundAtStart | BoundedReadError::NotFoundMidRead) => {
+            Err(StorageFailure::NotFound)
+        }
+        Err(
+            BoundedReadError::ZeroReadBound
+            | BoundedReadError::SizeLimitExceeded { .. }
+            | BoundedReadError::OffsetOverflow { .. },
+        ) => Err(StorageFailure::BoundsExceeded),
+        Err(BoundedReadError::ProtocolCountViolation { .. }) => Err(StorageFailure::Corrupted),
+        Err(BoundedReadError::Storage(error)) => Err(error),
+    }
+}
+
+fn read_frontier_bounded(
+    storage: &mut impl StorageFs,
+    path: &StoragePath,
+    limit: usize,
+) -> Result<Option<Vec<u8>>, GroupInstallError> {
+    use crate::storage::{read_bounded_object, BoundedReadError, BoundedReadOptions};
+    let mut options = BoundedReadOptions::new(256, Some(limit));
+    options.clamp_to_adapter_max = true;
+    match read_bounded_object(storage, path, options) {
+        Ok(output) => Ok(Some(output.bytes)),
+        Err(BoundedReadError::NotFoundAtStart) => Ok(None),
+        Err(BoundedReadError::NotFoundMidRead) => {
+            Err(GroupInstallError::Storage(StorageFailure::NotFound))
+        }
+        Err(BoundedReadError::ZeroReadBound | BoundedReadError::OffsetOverflow { .. }) => {
+            Err(GroupInstallError::Storage(StorageFailure::BoundsExceeded))
+        }
+        Err(
+            BoundedReadError::SizeLimitExceeded { bytes_read }
+            | BoundedReadError::ProtocolCountViolation { bytes_read },
+        ) => Err(GroupInstallError::InvalidFrontier(wire_error(
+            WireErrorKind::Malformed,
+            bytes_read,
+            "frontier",
+        ))),
+        Err(BoundedReadError::Storage(error)) => Err(GroupInstallError::Storage(error)),
+    }
+}
+
+fn shard_prefix(root_hex: &[u8]) -> Result<Vec<u8>, GroupInstallError> {
+    root_hex
+        .get(..2)
+        .map(<[u8]>::to_vec)
+        .ok_or(GroupInstallError::InvalidInput("paths.rootShard"))
 }
 
 fn read_exact_len(

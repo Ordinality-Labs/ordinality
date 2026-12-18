@@ -645,6 +645,7 @@ fn checkout_tree_for_move(
     reader: &mut CatFile,
     empty_tree: &ObjectId,
     checkout: CheckoutMove<'_>,
+    probe_cache: &mut HashMap<GitId, Option<ObjectId>>,
 ) -> Result<ObjectId, CliError> {
     let old_git_tree = match checkout.old_commit {
         None => None,
@@ -663,7 +664,15 @@ fn checkout_tree_for_move(
     let body = object(reader, checkout.new_commit, GitObjectType::Commit)?;
     let parsed =
         parse_commit_body(checkout.new_commit.format(), &body).map_err(KernelError::from)?;
-    let probe = attribute_probe_tree(repo, reader, cfg.object_format, &parsed.tree)?;
+    let probe = attribute_probe_tree(
+        repo,
+        reader,
+        cfg.object_format,
+        &parsed.tree,
+        old_git_tree.as_ref(),
+        Some(checkout.old_working_tree),
+        probe_cache,
+    )?;
     let attr_tree = probe.unwrap_or_else(|| empty_tree.clone());
     let attrs = Attributes::from_tree(repo, &attr_tree, cfg)?;
     let mut conversion = Conversion {
@@ -755,26 +764,137 @@ fn checkout_tree_for_move(
     crate::wc::tree::build_tree(repo.store(), &hybrid)
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static ATTRIBUTE_PROBE_TREE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn record_attribute_probe_tree_read() {
+    ATTRIBUTE_PROBE_TREE_READS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+fn take_attribute_probe_tree_reads() -> usize {
+    ATTRIBUTE_PROBE_TREE_READS.with(|count| count.replace(0))
+}
+
 /// Stores the incoming commit's `.gitattributes` files in a Tree of their
 /// directories, raw as Git stores them. This is only a probe for attribute
 /// rules: ordinary blobs are neither read nor smudged here; the real
 /// conversion below converts them under the incoming rules.
+///
+/// Subtrees unchanged relative to `(parent_git, parent_sor)` are skipped
+/// because `Conversion::directory` skips them and `.gitattributes` rules only
+/// apply to descendant paths. Full (unpruned) subtree probes are memoized by
+/// Git tree ID in `cache`.
 fn attribute_probe_tree(
     repo: &Repo,
     reader: &mut CatFile,
     format: ObjectFormat,
     tree_id: &GitId,
+    parent_git: Option<&GitId>,
+    parent_sor: Option<&ObjectId>,
+    cache: &mut HashMap<GitId, Option<ObjectId>>,
 ) -> Result<Option<ObjectId>, CliError> {
+    let (tree, _) =
+        attribute_probe_tree_inner(repo, reader, format, tree_id, parent_git, parent_sor, cache)?;
+    Ok(tree)
+}
+
+fn attribute_probe_tree_inner(
+    repo: &Repo,
+    reader: &mut CatFile,
+    format: ObjectFormat,
+    tree_id: &GitId,
+    parent_git: Option<&GitId>,
+    parent_sor: Option<&ObjectId>,
+    cache: &mut HashMap<GitId, Option<ObjectId>>,
+) -> Result<(Option<ObjectId>, bool), CliError> {
+    let pruning_parent = parent_git.zip(parent_sor);
+    if pruning_parent.is_none() {
+        if let Some(cached) = cache.get(tree_id) {
+            return Ok((cached.clone(), false));
+        }
+    } else if matches!(cache.get(tree_id), Some(None)) {
+        return Ok((None, false));
+    }
+
+    #[cfg(test)]
+    record_attribute_probe_tree_read();
     let body = object(reader, tree_id, GitObjectType::Tree)?;
     let entries = parse_tree(format, &body)?;
+    let has_subdir = entries
+        .iter()
+        .any(|entry| entry.mode == 0o040000 && check_entry_name(&entry.name).is_ok());
+
+    let parent_context = match (pruning_parent, has_subdir) {
+        (Some((parent_git_id, parent_sor_id)), true) => {
+            let parent_git_entries = if parent_git_id == tree_id {
+                None
+            } else {
+                #[cfg(test)]
+                record_attribute_probe_tree_read();
+                let parent_body = object(reader, parent_git_id, GitObjectType::Tree)?;
+                Some(parse_tree(format, &parent_body)?)
+            };
+            let parent_sor_tree: Tree = load(repo, parent_sor_id)?;
+            Some((parent_git_entries, parent_sor_tree))
+        }
+        _ => None,
+    };
+    let parent_git_by_name: Option<HashMap<&[u8], (u64, &GitId)>> = parent_context
+        .as_ref()
+        .and_then(|(parent_entries, _)| parent_entries.as_ref())
+        .map(|parent_entries| {
+            parent_entries
+                .iter()
+                .map(|entry| (entry.name.as_slice(), (entry.mode, &entry.id)))
+                .collect()
+        });
+
     let mut converted = Vec::new();
+    let mut pruned = false;
     for entry in entries {
         if check_entry_name(&entry.name).is_err() {
             continue;
         }
         match entry.mode {
             0o040000 => {
-                if let Some(target) = attribute_probe_tree(repo, reader, format, &entry.id)? {
+                let mut child_parent_git = None;
+                let mut child_parent_sor = None;
+                if let Some((_, parent_sor_tree)) = parent_context.as_ref() {
+                    let parent_sor_dir = parent_sor_tree
+                        .get(&entry.name)
+                        .filter(|sor_entry| sor_entry.kind == EntryKind::Directory)
+                        .map(|sor_entry| &sor_entry.target);
+                    let parent_git_entry = match parent_git_by_name.as_ref() {
+                        Some(by_name) => by_name.get(entry.name.as_slice()).copied(),
+                        None => Some((entry.mode, &entry.id)),
+                    };
+                    if parent_git_entry
+                        .is_some_and(|(mode, id)| mode == 0o040000 && *id == entry.id)
+                        && parent_sor_dir.is_some()
+                    {
+                        pruned = true;
+                        continue;
+                    }
+                    child_parent_git = parent_git_entry
+                        .filter(|(mode, _)| *mode == 0o040000)
+                        .map(|(_, id)| id);
+                    child_parent_sor = parent_sor_dir;
+                }
+                let (target, child_pruned) = attribute_probe_tree_inner(
+                    repo,
+                    reader,
+                    format,
+                    &entry.id,
+                    child_parent_git,
+                    child_parent_sor,
+                    cache,
+                )?;
+                pruned |= child_pruned;
+                if let Some(target) = target {
                     converted.push(TreeEntry {
                         name: entry.name,
                         kind: EntryKind::Directory,
@@ -803,12 +923,17 @@ fn attribute_probe_tree(
             _ => {}
         }
     }
-    if converted.is_empty() {
-        return Ok(None);
+    let result = if converted.is_empty() {
+        None
+    } else {
+        converted.sort_by(|a, b| a.name.cmp(&b.name));
+        let tree = Tree::new(converted)?;
+        Some(store(repo, &tree)?)
+    };
+    if !pruned {
+        cache.insert(tree_id.clone(), result.clone());
     }
-    converted.sort_by(|a, b| a.name.cmp(&b.name));
-    let tree = Tree::new(converted)?;
-    Ok(Some(store(repo, &tree)?))
+    Ok((result, pruned))
 }
 
 fn flatten_tree(
@@ -1105,6 +1230,7 @@ fn prepare_import(
     )?;
 
     let empty_tree = store(repo, &Tree::empty())?;
+    let mut probe_cache: HashMap<GitId, Option<ObjectId>> = HashMap::new();
     let mut imported: HashMap<GitId, ObjectId> = HashMap::new();
     let mut imported_foreign: HashMap<GitId, Vec<ForeignEntry>> = HashMap::new();
     let mut latest = latest_revisions(repo, idx)?;
@@ -1187,8 +1313,16 @@ fn prepare_import(
             }
             _ => Vec::new(),
         };
-        let attrs_tree = attribute_probe_tree(repo, &mut reader, cfg.object_format, &parsed.tree)?
-            .unwrap_or_else(|| empty_tree.clone());
+        let attrs_tree = attribute_probe_tree(
+            repo,
+            &mut reader,
+            cfg.object_format,
+            &parsed.tree,
+            parent_git_tree.as_ref(),
+            parent_tree.as_ref(),
+            &mut probe_cache,
+        )?
+        .unwrap_or_else(|| empty_tree.clone());
         let attrs = Attributes::from_tree(repo, &attrs_tree, cfg)?;
         let mut conversion = Conversion {
             repo,
@@ -1299,6 +1433,7 @@ fn prepare_import(
                     old_working_tree: &old_working.tree,
                     fallback_tree: &parent_change.tree,
                 },
+                &mut probe_cache,
             )?;
             let revision = store(
                 repo,
@@ -2492,5 +2627,330 @@ mod tests {
         assert!(revision_reaches(&f.repo, &child, &parent).unwrap());
         assert!(!revision_reaches(&f.repo, &unrelated, &parent).unwrap());
         assert!(revision_reaches(&f.repo, &parent, &parent).unwrap());
+    }
+
+    #[test]
+    fn attribute_probe_prunes_unchanged_sibling_with_gitattributes() {
+        let (mut f, _env) = start_repo("probe-unchanged-sibling");
+        let root = root(&f);
+        fs::create_dir_all(root.join("alpha")).unwrap();
+        fs::create_dir_all(root.join("beta")).unwrap();
+        fs::write(root.join("alpha/.gitattributes"), b"*.txt text eol=crlf\n").unwrap();
+        fs::write(root.join("alpha/a.txt"), b"one\ntwo\n").unwrap();
+        fs::write(root.join("beta/.gitattributes"), b"*.txt text eol=crlf\n").unwrap();
+        fs::write(root.join("beta/b.txt"), b"first\nsecond\n").unwrap();
+        git(&root, &["add", "."]);
+        commit_empty(&f, "initial");
+        super::super::colocate::colocate(&f.repo).unwrap();
+        import_now(&mut f);
+
+        fs::write(root.join("beta/b.txt"), b"first\nsecond\nthird\n").unwrap();
+        git(&root, &["add", "beta/b.txt"]);
+        commit_empty(&f, "modify beta only");
+
+        let _ = take_attribute_probe_tree_reads();
+        import_now(&mut f);
+        let reads = take_attribute_probe_tree_reads();
+        assert!(
+            reads <= 6,
+            "unchanged sibling directory should be pruned (expected <= 6 tree reads, got {reads})"
+        );
+
+        let tip = branch_revision(&f, b"main");
+        let tip_flat = flat(&f, &change(&f, &tip).tree);
+        assert_eq!(
+            pqvcs_kernel::chunk::read_file(
+                f.repo.store(),
+                &tip_flat[b"alpha/a.txt".as_slice()].target
+            )
+            .unwrap(),
+            b"one\r\ntwo\r\n"
+        );
+        assert_eq!(
+            pqvcs_kernel::chunk::read_file(
+                f.repo.store(),
+                &tip_flat[b"beta/b.txt".as_slice()].target
+            )
+            .unwrap(),
+            b"first\r\nsecond\r\nthird\r\n"
+        );
+    }
+
+    #[test]
+    fn attribute_probe_applies_unchanged_ancestor_gitattributes_to_modified_descendant() {
+        let (mut f, _env) = start_repo("probe-ancestor-attrs");
+        let root = root(&f);
+        fs::create_dir_all(root.join("pkg/deep/nested")).unwrap();
+        fs::write(root.join("pkg/.gitattributes"), b"*.txt text eol=crlf\n").unwrap();
+        fs::write(root.join("pkg/deep/nested/file.txt"), b"a\nb\n").unwrap();
+        git(&root, &["add", "."]);
+        commit_empty(&f, "initial");
+        super::super::colocate::colocate(&f.repo).unwrap();
+        import_now(&mut f);
+
+        fs::write(root.join("pkg/deep/nested/file.txt"), b"a\nb\nc\n").unwrap();
+        git(&root, &["add", "pkg/deep/nested/file.txt"]);
+        commit_empty(&f, "modify deep file");
+        import_now(&mut f);
+
+        let tip = branch_revision(&f, b"main");
+        let tip_flat = flat(&f, &change(&f, &tip).tree);
+        assert_eq!(
+            pqvcs_kernel::chunk::read_file(
+                f.repo.store(),
+                &tip_flat[b"pkg/deep/nested/file.txt".as_slice()].target,
+            )
+            .unwrap(),
+            b"a\r\nb\r\nc\r\n"
+        );
+    }
+
+    #[test]
+    fn attribute_probe_applies_gitattributes_for_renamed_directory() {
+        let (mut f, _env) = start_repo("probe-renamed-dir");
+        let root = root(&f);
+        fs::create_dir_all(root.join("old_dir")).unwrap();
+        fs::write(
+            root.join("old_dir/.gitattributes"),
+            b"*.txt text eol=crlf\n",
+        )
+        .unwrap();
+        fs::write(root.join("old_dir/doc.txt"), b"line1\nline2\n").unwrap();
+        git(&root, &["add", "."]);
+        commit_empty(&f, "initial");
+        super::super::colocate::colocate(&f.repo).unwrap();
+        import_now(&mut f);
+
+        git(&root, &["mv", "old_dir", "new_dir"]);
+        commit_empty(&f, "rename dir");
+        import_now(&mut f);
+
+        let tip = branch_revision(&f, b"main");
+        let tip_flat = flat(&f, &change(&f, &tip).tree);
+        assert!(!tip_flat.contains_key(b"old_dir/doc.txt".as_slice()));
+        assert_eq!(
+            pqvcs_kernel::chunk::read_file(
+                f.repo.store(),
+                &tip_flat[b"new_dir/doc.txt".as_slice()].target,
+            )
+            .unwrap(),
+            b"line1\r\nline2\r\n"
+        );
+    }
+
+    #[test]
+    fn checkout_tree_for_move_probes_directory_deleted_from_working_copy() {
+        let (mut f, _env) = start_repo("probe-wc-delete-move");
+        let root = root(&f);
+        fs::create_dir_all(root.join("sub")).unwrap();
+        fs::write(root.join("sub/.gitattributes"), b"*.txt text eol=crlf\n").unwrap();
+        fs::write(root.join("sub/keep.txt"), b"x\ny\n").unwrap();
+        fs::write(root.join("top.txt"), b"v1\n").unwrap();
+        git(&root, &["add", "."]);
+        let c1 = commit_empty(&f, "c1");
+        super::super::colocate::colocate(&f.repo).unwrap();
+        import_now(&mut f);
+
+        // Create a second commit where `sub/` is unchanged relative to `c1`,
+        // while `top.txt` changes.
+        fs::write(root.join("top.txt"), b"v2\n").unwrap();
+        git(&root, &["add", "top.txt"]);
+        let c2 = commit_empty(&f, "c2");
+
+        // Simulate a working copy that deleted `sub/` before HEAD moved from c1 to c2.
+        let git_bin = Git::find(f.repo.root()).unwrap();
+        let cfg = config::read(&git_bin, &f.repo).unwrap();
+        let mut reader = CatFile::start_without_replacements(&git_bin).unwrap();
+        let empty_tree = store(&f.repo, &Tree::empty()).unwrap();
+        let c1_id = GitId::new(cfg.object_format, &hex::decode(&c1).unwrap()).unwrap();
+        let c2_id = GitId::new(cfg.object_format, &hex::decode(&c2).unwrap()).unwrap();
+        let c1_tree = parse_commit_body(
+            cfg.object_format,
+            &super::object(&mut reader, &c1_id, GitObjectType::Commit).unwrap(),
+        )
+        .unwrap()
+        .tree;
+        let c2_tree = parse_commit_body(
+            cfg.object_format,
+            &super::object(&mut reader, &c2_id, GitObjectType::Commit).unwrap(),
+        )
+        .unwrap()
+        .tree;
+
+        // With `old_working_tree` missing `sub/`, `attribute_probe_tree` must NOT
+        // prune `sub/` even though its Git tree ID matches `c1_tree`.
+        let mut cache = HashMap::new();
+        let probe = attribute_probe_tree(
+            &f.repo,
+            &mut reader,
+            cfg.object_format,
+            &c2_tree,
+            Some(&c1_tree),
+            Some(&empty_tree),
+            &mut cache,
+        )
+        .unwrap()
+        .expect("probe must include sub/.gitattributes when parent_sor lacks sub/");
+        let probe_flat = flat(&f, &probe);
+        assert!(probe_flat.contains_key(b"sub/.gitattributes".as_slice()));
+
+        // Also exercise `checkout_tree_for_move` end-to-end when `sub/` was deleted
+        // in `old_working_tree` and `c2` adds a new file under `sub/`.
+        fs::write(root.join("sub/added.txt"), b"hello\nworld\n").unwrap();
+        git(&root, &["add", "sub/added.txt"]);
+        let c3 = commit_empty(&f, "c3");
+        let c3_id = GitId::new(cfg.object_format, &hex::decode(&c3).unwrap()).unwrap();
+        let wc_tree = checkout_tree_for_move(
+            &f.repo,
+            &git_bin,
+            &cfg,
+            &mut reader,
+            &empty_tree,
+            CheckoutMove {
+                old_commit: Some(&c1_id),
+                new_commit: &c3_id,
+                old_working_tree: &empty_tree,
+                fallback_tree: &empty_tree,
+            },
+            &mut cache,
+        )
+        .unwrap();
+        let wc_flat = flat(&f, &wc_tree);
+        assert_eq!(
+            pqvcs_kernel::chunk::read_file(
+                f.repo.store(),
+                &wc_flat[b"sub/added.txt".as_slice()].target,
+            )
+            .unwrap(),
+            b"hello\r\nworld\r\n"
+        );
+    }
+
+    #[test]
+    fn incremental_import_does_not_walk_unchanged_subtrees_in_attribute_probe() {
+        let (mut f, _env) = start_repo("probe-incremental-read-count");
+        let root = root(&f);
+        let dir_count = 64_usize;
+        for i in 0..dir_count {
+            let dir = root.join(format!("d{i:03}"));
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("file.txt"), format!("initial {i}\n")).unwrap();
+        }
+        git(&root, &["add", "."]);
+        commit_empty(&f, "initial 64 dirs");
+        super::super::colocate::colocate(&f.repo).unwrap();
+        import_now(&mut f);
+
+        // Create 5 incremental commits, each modifying only 1 directory.
+        let commit_count = 5_usize;
+        for step in 0..commit_count {
+            let target = root.join(format!("d{step:03}/file.txt"));
+            fs::write(&target, format!("updated {step}\n")).unwrap();
+            git(&root, &["add", &format!("d{step:03}/file.txt")]);
+            commit_empty(&f, &format!("update {step}"));
+        }
+
+        let _ = take_attribute_probe_tree_reads();
+        import_now(&mut f);
+        let reads = take_attribute_probe_tree_reads();
+        // Each commit visits root + parent root + 1 changed leaf dir = 3 reads,
+        // plus checkout_tree_for_move at most 2 + commit_count reads.
+        // Without pruning, 5 commits + checkout_tree_for_move would read > 300 trees.
+        assert!(
+            reads < dir_count,
+            "expected O(changed_directories) tree reads (< {dir_count}), got {reads}"
+        );
+    }
+
+    #[test]
+    fn attribute_probe_memoizes_full_probes_and_never_caches_pruned_results() {
+        let (mut f, _env) = start_repo("probe-memoize-cache");
+        let root = root(&f);
+        fs::create_dir_all(root.join("alpha")).unwrap();
+        fs::create_dir_all(root.join("beta")).unwrap();
+        fs::write(root.join("alpha/.gitattributes"), b"*.txt text eol=crlf\n").unwrap();
+        fs::write(root.join("alpha/a.txt"), b"one\n").unwrap();
+        fs::write(root.join("beta/b.txt"), b"v1\n").unwrap();
+        git(&root, &["add", "."]);
+        let c1 = commit_empty(&f, "c1");
+        super::super::colocate::colocate(&f.repo).unwrap();
+        import_now(&mut f);
+        let c1_rev = branch_revision(&f, b"main");
+        let c1_sor_tree = change(&f, &c1_rev).tree;
+
+        fs::write(root.join("beta/b.txt"), b"v2\n").unwrap();
+        git(&root, &["add", "beta/b.txt"]);
+        let c2 = commit_empty(&f, "c2");
+
+        let git_bin = Git::find(f.repo.root()).unwrap();
+        let cfg = config::read(&git_bin, &f.repo).unwrap();
+        let mut reader = CatFile::start_without_replacements(&git_bin).unwrap();
+        let c1_id = GitId::new(cfg.object_format, &hex::decode(&c1).unwrap()).unwrap();
+        let c2_id = GitId::new(cfg.object_format, &hex::decode(&c2).unwrap()).unwrap();
+        let c1_tree = parse_commit_body(
+            cfg.object_format,
+            &super::object(&mut reader, &c1_id, GitObjectType::Commit).unwrap(),
+        )
+        .unwrap()
+        .tree;
+        let c2_tree = parse_commit_body(
+            cfg.object_format,
+            &super::object(&mut reader, &c2_id, GitObjectType::Commit).unwrap(),
+        )
+        .unwrap()
+        .tree;
+
+        // Pruned probe of c2 skips unchanged `alpha/` and must NOT cache `c2_tree`.
+        let mut cache = HashMap::new();
+        let pruned = attribute_probe_tree(
+            &f.repo,
+            &mut reader,
+            cfg.object_format,
+            &c2_tree,
+            Some(&c1_tree),
+            Some(&c1_sor_tree),
+            &mut cache,
+        )
+        .unwrap();
+        assert!(pruned.is_none());
+        assert!(
+            !cache.contains_key(&c2_tree),
+            "pruned probe result must not be stored in cache"
+        );
+
+        // Full (unpruned) probe of c2 must still find `alpha/.gitattributes` and cache it.
+        let full = attribute_probe_tree(
+            &f.repo,
+            &mut reader,
+            cfg.object_format,
+            &c2_tree,
+            None,
+            None,
+            &mut cache,
+        )
+        .unwrap()
+        .expect("unpruned probe must find alpha/.gitattributes");
+        let full_flat = flat(&f, &full);
+        assert!(full_flat.contains_key(b"alpha/.gitattributes".as_slice()));
+        assert!(cache.contains_key(&c2_tree));
+
+        // Second unpruned probe of c2 must hit the cache with zero tree reads.
+        let _ = take_attribute_probe_tree_reads();
+        let cached = attribute_probe_tree(
+            &f.repo,
+            &mut reader,
+            cfg.object_format,
+            &c2_tree,
+            None,
+            None,
+            &mut cache,
+        )
+        .unwrap();
+        assert_eq!(cached, Some(full));
+        assert_eq!(
+            take_attribute_probe_tree_reads(),
+            0,
+            "cached full probe should perform zero Git tree reads"
+        );
     }
 }

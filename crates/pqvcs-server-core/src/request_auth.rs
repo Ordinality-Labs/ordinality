@@ -7,8 +7,8 @@
 //! access. Redeemed client nonces are durable, so nonce reuse is still rejected when
 //! a new issuer uses the same [`StorageFs`].
 //! Caller timestamps do not authorize deletion of replay evidence. Each
-//! principal has a bounded compare-and-published shard; the issuer refuses
-//! new redemptions at capacity.
+//! redeemed `(scope, nonce)` key is published once as an immutable
+//! [`PublishMode::NoReplace`] object.
 //!
 //! Detached signature verification is injected and runs before nonce
 //! redemption or challenge consumption. Signer-role authorization and
@@ -29,7 +29,7 @@ use crate::http_request::{
 };
 use crate::rec_codec::Reader;
 use crate::seams::{Entropy, EntropyError};
-use crate::storage::{PublishMode, StorageFs, StorageObjectMetadata, StoragePath};
+use crate::storage::{PublishMode, StorageFs, StoragePath};
 use crate::wire::profile_id;
 
 /// Width of the opaque session binding supplied by the transport adapter.
@@ -47,15 +47,12 @@ pub const REQUEST_AUTH_INTERNAL_STATUS: u16 = 500;
 /// HTTP status for an altered payload presented with an already-consumed token.
 pub const REQUEST_AUTH_TOKEN_PAYLOAD_MISMATCH_STATUS: u16 = 422;
 
-const NONCE_KEY_TAG: &[u8] = b"pqvcs/request-auth/nonce-key/v2\0";
+const NONCE_KEY_TAG: &[u8] = b"pqvcs/request-auth/nonce-key/v3\0";
 const NONCE_SCOPE_TAG: &[u8] = b"pqvcs/request-auth/nonce-scope/v1\0";
-const NONCE_PRINCIPAL_TAG: &[u8] = b"pqvcs/request-auth/nonce-principal/v1\0";
-const NONCE_SHARD_TAG: &[u8] = b"pqvcs/request-auth/nonce-shard/v2\0";
+const NONCE_ENTRY_TAG: &[u8] = b"pqvcs/request-auth/nonce-entry/v1\0";
 const NONCE_READ_CHUNK_BYTES: usize = 4_096;
 const MAX_NONCE_SCOPE_BYTES: usize = 512;
-const MAX_NONCE_SHARD_BYTES: usize = 64 * 1024;
-const MAX_NONCE_SHARD_ENTRIES: usize = 256;
-const MAX_NONCE_REDEMPTION_ATTEMPTS: usize = 8;
+const MAX_NONCE_ENTRY_BYTES: usize = 1_024;
 const MAX_LIVE_CHALLENGES: usize = 1_024;
 const MAX_CHALLENGE_LIFETIME_MS: u64 = 5 * 60 * 1_000;
 const MAX_REQUEST_AUTH_PAYLOAD_BYTES: usize = 4_096;
@@ -397,7 +394,8 @@ struct NonceRecord {
 /// durable lookup. Minting and authentication sweep expired challenge entries
 /// using caller-supplied time. After reconstruction both forms are unknown
 /// challenges and are refused before storage access. Durable nonce evidence is
-/// retained permanently and compare-and-published in bounded principal shards.
+/// retained permanently in immutable per-nonce [`PublishMode::NoReplace`]
+/// objects.
 ///
 ///
 /// This type is deliberately not `Clone`: copies would split one-use challenge
@@ -625,18 +623,42 @@ where
         payload: &[u8],
     ) -> Result<(), RequestAuthError> {
         let scope = encode_nonce_scope(&request.signed_header, &request.ctx)?;
-        let path = self.nonce_shard_path(&request.signed_header)?;
         let key = NonceKey {
             scope,
             nonce: request.nonce,
         };
+        let path = self.nonce_entry_path(&key)?;
+        let record = NonceRecord {
+            expires_ms: request.expires_ms,
+            redemption_id: token,
+        };
+        let encoded = encode_nonce_entry(&key, &record)?;
 
-        for _attempt in 0..MAX_NONCE_REDEMPTION_ATTEMPTS {
-            let (mut entries, metadata) = self.read_nonce_shard(&path)?;
-
-            if let Some(record) = entries.get(&key) {
+        match self
+            .storage
+            .publish(&path, &encoded, PublishMode::NoReplace)
+        {
+            Ok(_) => {
+                self.pending_nonce_syncs.insert(
+                    token,
+                    PendingNonceSync {
+                        key,
+                        redemption_id: token,
+                        payload: payload.to_vec(),
+                    },
+                );
+                self.storage.sync_dir(&path.parent())?;
+                self.pending_nonce_syncs.remove(&token);
+                Ok(())
+            }
+            Err(StorageFailure::AlreadyExists) => {
+                let bytes = self.read_bounded_object(&path, MAX_NONCE_ENTRY_BYTES)?;
+                let (stored_key, stored_record) = decode_nonce_entry(&bytes)?;
+                if stored_key != key {
+                    return Err(RequestAuthError::NonceStoreCorrupted);
+                }
                 let resumable = self.pending_nonce_syncs.get(&token).is_some_and(|pending| {
-                    record.redemption_id == token
+                    stored_record.redemption_id == token
                         && pending.key == key
                         && pending.redemption_id == token
                         && pending.payload.as_slice() == payload
@@ -647,109 +669,17 @@ where
                     return Ok(());
                 }
                 // Completing the directory sync is required even for a refusal.
-                // Otherwise an unconfirmed crash-time update could be lost by the
+                // Otherwise an unconfirmed crash-time publish could be lost by the
                 // next restart and the same nonce admitted later.
                 self.storage.sync_dir(&path.parent())?;
-                return Err(RequestAuthError::NonceReused);
+                Err(RequestAuthError::NonceReused)
             }
-
-            if entries.len() >= MAX_NONCE_SHARD_ENTRIES {
-                return Err(RequestAuthError::NonceCapacityExceeded);
-            }
-            entries.insert(
-                key.clone(),
-                NonceRecord {
-                    expires_ms: request.expires_ms,
-                    redemption_id: token,
-                },
-            );
-            let encoded = encode_nonce_shard(&entries)?;
-            let mode = match metadata {
-                Some(metadata) => PublishMode::ReplaceExpected {
-                    generation: metadata.generation,
-                    fence: metadata.fence,
-                },
-                None => PublishMode::NoReplace,
-            };
-            match self.storage.publish(&path, &encoded, mode) {
-                Ok(_) => {
-                    self.pending_nonce_syncs.insert(
-                        token,
-                        PendingNonceSync {
-                            key: key.clone(),
-                            redemption_id: token,
-                            payload: payload.to_vec(),
-                        },
-                    );
-                    self.storage.sync_dir(&path.parent())?;
-                    self.pending_nonce_syncs.remove(&token);
-                    return Ok(());
-                }
-                Err(failure) => {
-                    let lost_create_race =
-                        metadata.is_none() && failure == StorageFailure::AlreadyExists;
-                    let lost_replace_race = metadata.is_some()
-                        && matches!(
-                            failure,
-                            StorageFailure::GenerationMismatch { .. }
-                                | StorageFailure::FenceMismatch { .. }
-                        );
-                    if !lost_create_race && !lost_replace_race {
-                        return Err(RequestAuthError::Storage(failure));
-                    }
-                }
-            }
+            Err(failure) => Err(RequestAuthError::Storage(failure)),
         }
-        Err(RequestAuthError::Storage(StorageFailure::Busy))
     }
 
-    fn nonce_shard_path(&self, signer: &SignedHeader) -> Result<StoragePath, RequestAuthError> {
-        let principal = encode_nonce_principal(signer)?;
-        let preimage = tagged_bytes(NONCE_KEY_TAG, &[&principal])?;
-        let digest = self.hasher.digest(&preimage);
-        let Some(shard) = digest.as_bytes().get(..16) else {
-            return Err(RequestAuthError::NonceStoreCorrupted);
-        };
-        let mut encoded = String::from("request-auth/nonce/");
-        encoded.push_str(&crate::id::hex_lower(shard));
-        StoragePath::parse(encoded.as_bytes()).map_err(|_| RequestAuthError::NonceStoreCorrupted)
-    }
-
-    fn read_nonce_shard(
-        &mut self,
-        path: &StoragePath,
-    ) -> Result<
-        (
-            BTreeMap<NonceKey, NonceRecord>,
-            Option<StorageObjectMetadata>,
-        ),
-        RequestAuthError,
-    > {
-        for _attempt in 0..MAX_NONCE_REDEMPTION_ATTEMPTS {
-            let before = match self.storage.stat(path) {
-                Ok(metadata) => metadata,
-                Err(StorageFailure::NotFound) => return Ok((BTreeMap::new(), None)),
-                Err(failure) => return Err(RequestAuthError::Storage(failure)),
-            };
-            let bytes = match self.read_bounded_object(path, MAX_NONCE_SHARD_BYTES) {
-                Ok(bytes) => bytes,
-                Err(error @ RequestAuthError::Storage(StorageFailure::OutOfRange)) => {
-                    let after = self.storage.stat(path)?;
-                    if after != before {
-                        continue;
-                    }
-                    return Err(error);
-                }
-                Err(error) => return Err(error),
-            };
-            let after = self.storage.stat(path)?;
-            if after != before {
-                continue;
-            }
-            let entries = decode_nonce_shard(&bytes)?;
-            return Ok((entries, Some(before)));
-        }
-        Err(RequestAuthError::Storage(StorageFailure::Busy))
+    fn nonce_entry_path(&self, key: &NonceKey) -> Result<StoragePath, RequestAuthError> {
+        nonce_entry_path(&self.hasher, key)
     }
 
     fn read_bounded_object(
@@ -842,100 +772,70 @@ fn encode_nonce_scope(header: &SignedHeader, ctx: &Ctx) -> Result<Vec<u8>, Reque
     Ok(out)
 }
 
-fn encode_nonce_principal(header: &SignedHeader) -> Result<Vec<u8>, RequestAuthError> {
-    let mut out = Vec::new();
-    out.extend_from_slice(NONCE_PRINCIPAL_TAG);
-    let profile = profile_id(header.profile);
-    push_len_prefixed(&mut out, profile).map_err(|_| RequestAuthError::MalformedBinding)?;
-    push_len_prefixed(&mut out, header.algorithm.id())
-        .map_err(|_| RequestAuthError::MalformedBinding)?;
-    let key_count =
-        u64::try_from(header.key_ids.len()).map_err(|_| RequestAuthError::MalformedBinding)?;
-    push_u64(&mut out, key_count);
-    for key_id in &header.key_ids {
-        push_len_prefixed(&mut out, key_id).map_err(|_| RequestAuthError::MalformedBinding)?;
-    }
-    Ok(out)
+fn nonce_entry_path<H: ObjectHasher>(
+    hasher: &H,
+    key: &NonceKey,
+) -> Result<StoragePath, RequestAuthError> {
+    let preimage = tagged_bytes(NONCE_KEY_TAG, &[&key.scope, &key.nonce])?;
+    let digest = hasher.digest(&preimage);
+    let mut encoded = String::from("request-auth/nonce/");
+    encoded.push_str(&crate::id::hex_lower(digest.as_bytes()));
+    StoragePath::parse(encoded.as_bytes()).map_err(|_| RequestAuthError::NonceStoreCorrupted)
 }
 
-fn encode_nonce_shard(
-    entries: &BTreeMap<NonceKey, NonceRecord>,
-) -> Result<Vec<u8>, RequestAuthError> {
-    if entries.len() > MAX_NONCE_SHARD_ENTRIES {
-        return Err(RequestAuthError::NonceCapacityExceeded);
-    }
-    let mut out = Vec::new();
-    out.extend_from_slice(NONCE_SHARD_TAG);
-    let count = u64::try_from(entries.len()).map_err(|_| RequestAuthError::NonceStoreCorrupted)?;
-    push_u64(&mut out, count);
-    for (key, record) in entries {
-        if key.scope.is_empty() || key.scope.len() > MAX_NONCE_SCOPE_BYTES {
-            return Err(RequestAuthError::NonceStoreCorrupted);
-        }
-        push_len_prefixed(&mut out, &key.scope)
-            .map_err(|_| RequestAuthError::NonceStoreCorrupted)?;
-        push_len_prefixed(&mut out, &key.nonce)
-            .map_err(|_| RequestAuthError::NonceStoreCorrupted)?;
-        push_u64(&mut out, record.expires_ms);
-        push_len_prefixed(&mut out, &record.redemption_id)
-            .map_err(|_| RequestAuthError::NonceStoreCorrupted)?;
-    }
-    if out.len() > MAX_NONCE_SHARD_BYTES {
-        return Err(RequestAuthError::NonceCapacityExceeded);
-    }
-    Ok(out)
-}
-
-fn decode_nonce_shard(bytes: &[u8]) -> Result<BTreeMap<NonceKey, NonceRecord>, RequestAuthError> {
-    let mut reader = Reader::new(bytes);
-    reader
-        .tag(NONCE_SHARD_TAG)
-        .map_err(|_| RequestAuthError::NonceStoreCorrupted)?;
-    let count = reader
-        .u64()
-        .map_err(|_| RequestAuthError::NonceStoreCorrupted)?;
-    let count = usize::try_from(count).map_err(|_| RequestAuthError::NonceStoreCorrupted)?;
-    if count > MAX_NONCE_SHARD_ENTRIES {
+fn encode_nonce_entry(key: &NonceKey, record: &NonceRecord) -> Result<Vec<u8>, RequestAuthError> {
+    if key.scope.is_empty() || key.scope.len() > MAX_NONCE_SCOPE_BYTES {
         return Err(RequestAuthError::NonceStoreCorrupted);
     }
-    let mut entries = BTreeMap::new();
-    for _ in 0..count {
-        let scope = reader
-            .b_max(MAX_NONCE_SCOPE_BYTES)
-            .map_err(|_| RequestAuthError::NonceStoreCorrupted)?;
-        if scope.bytes.is_empty() {
-            return Err(RequestAuthError::NonceStoreCorrupted);
-        }
-        let nonce = reader
-            .d()
-            .map_err(|_| RequestAuthError::NonceStoreCorrupted)?;
-        let expires_ms = reader
-            .u64()
-            .map_err(|_| RequestAuthError::NonceStoreCorrupted)?;
-        let redemption_id = reader
-            .d()
-            .map_err(|_| RequestAuthError::NonceStoreCorrupted)?;
-        let key = NonceKey {
-            scope: scope.bytes.to_vec(),
-            nonce,
-        };
-        if entries
-            .insert(
-                key,
-                NonceRecord {
-                    expires_ms,
-                    redemption_id,
-                },
-            )
-            .is_some()
-        {
-            return Err(RequestAuthError::NonceStoreCorrupted);
-        }
+    let mut out = Vec::new();
+    out.extend_from_slice(NONCE_ENTRY_TAG);
+    push_len_prefixed(&mut out, &key.scope).map_err(|_| RequestAuthError::NonceStoreCorrupted)?;
+    push_len_prefixed(&mut out, &key.nonce).map_err(|_| RequestAuthError::NonceStoreCorrupted)?;
+    push_u64(&mut out, record.expires_ms);
+    push_len_prefixed(&mut out, &record.redemption_id)
+        .map_err(|_| RequestAuthError::NonceStoreCorrupted)?;
+    if out.len() > MAX_NONCE_ENTRY_BYTES {
+        return Err(RequestAuthError::NonceStoreCorrupted);
     }
+    Ok(out)
+}
+
+fn decode_nonce_entry(bytes: &[u8]) -> Result<(NonceKey, NonceRecord), RequestAuthError> {
+    if bytes.len() > MAX_NONCE_ENTRY_BYTES {
+        return Err(RequestAuthError::NonceStoreCorrupted);
+    }
+    let mut reader = Reader::new(bytes);
+    reader
+        .tag(NONCE_ENTRY_TAG)
+        .map_err(|_| RequestAuthError::NonceStoreCorrupted)?;
+    let scope = reader
+        .b_max(MAX_NONCE_SCOPE_BYTES)
+        .map_err(|_| RequestAuthError::NonceStoreCorrupted)?;
+    if scope.bytes.is_empty() {
+        return Err(RequestAuthError::NonceStoreCorrupted);
+    }
+    let nonce = reader
+        .d()
+        .map_err(|_| RequestAuthError::NonceStoreCorrupted)?;
+    let expires_ms = reader
+        .u64()
+        .map_err(|_| RequestAuthError::NonceStoreCorrupted)?;
+    let redemption_id = reader
+        .d()
+        .map_err(|_| RequestAuthError::NonceStoreCorrupted)?;
     reader
         .finish()
         .map_err(|_| RequestAuthError::NonceStoreCorrupted)?;
-    Ok(entries)
+    Ok((
+        NonceKey {
+            scope: scope.bytes.to_vec(),
+            nonce,
+        },
+        NonceRecord {
+            expires_ms,
+            redemption_id,
+        },
+    ))
 }
 
 fn storage_protocol_violation() -> RequestAuthError {
@@ -1052,8 +952,32 @@ mod tests {
         );
     }
 
+    #[derive(Debug, Clone, Copy, Default)]
+    struct TestFoldHasher;
+
+    impl ObjectHasher for TestFoldHasher {
+        fn digest(&self, bytes: &[u8]) -> crate::id::Digest48 {
+            let mut out = [0u8; 48];
+            for (index, byte) in bytes.iter().enumerate() {
+                let lane = index % 48;
+                let mixer = u8::try_from(index % 251)
+                    .unwrap_or(0)
+                    .rotate_left((index % 8) as u32);
+                if let Some(cell) = out.get_mut(lane) {
+                    *cell = cell.wrapping_add(byte.wrapping_add(mixer));
+                }
+            }
+            for (index, byte) in (bytes.len() as u64).to_be_bytes().iter().enumerate() {
+                if let Some(cell) = out.get_mut(index) {
+                    *cell = cell.wrapping_add(*byte);
+                }
+            }
+            crate::id::Digest48::from_array(out)
+        }
+    }
+
     #[test]
-    fn nonce_shard_roundtrip_is_exact_and_malformed_bytes_fail_closed() {
+    fn nonce_entry_roundtrip_is_exact_and_malformed_bytes_fail_closed() {
         let scope = encode_nonce_scope(&signer(0x11), &ctx()).expect("scope");
         let mut nonce = <[u8; CTX_ID_LEN]>::default();
         TestEntropy(8).fill(&mut nonce).expect("entropy");
@@ -1061,70 +985,101 @@ mod tests {
             scope: scope.clone(),
             nonce,
         };
-        let mut entries = BTreeMap::new();
-        entries.insert(
-            key,
-            NonceRecord {
-                expires_ms: 2_000,
-                redemption_id: [9; CTX_ID_LEN],
-            },
-        );
-        let encoded = encode_nonce_shard(&entries).expect("shard");
-        assert_eq!(decode_nonce_shard(&encoded), Ok(entries));
+        let record = NonceRecord {
+            expires_ms: 2_000,
+            redemption_id: [9; CTX_ID_LEN],
+        };
+        let encoded = encode_nonce_entry(&key, &record).expect("entry");
+        assert!(encoded.len() <= MAX_NONCE_ENTRY_BYTES);
+        assert_eq!(decode_nonce_entry(&encoded), Ok((key.clone(), record)));
 
         assert_eq!(
-            decode_nonce_shard(b""),
+            decode_nonce_entry(b""),
+            Err(RequestAuthError::NonceStoreCorrupted)
+        );
+        let mut wrong_tag = encoded.clone();
+        wrong_tag[0] ^= 0xff;
+        assert_eq!(
+            decode_nonce_entry(&wrong_tag),
             Err(RequestAuthError::NonceStoreCorrupted)
         );
         let mut truncated = encoded.clone();
         truncated.pop();
         assert_eq!(
-            decode_nonce_shard(&truncated),
+            decode_nonce_entry(&truncated),
             Err(RequestAuthError::NonceStoreCorrupted)
         );
         let mut trailing = encoded.clone();
         trailing.push(0);
         assert_eq!(
-            decode_nonce_shard(&trailing),
+            decode_nonce_entry(&trailing),
             Err(RequestAuthError::NonceStoreCorrupted)
         );
-
-        let count_offset = NONCE_SHARD_TAG.len();
-        let entry_offset = count_offset + 8;
-        let mut duplicate = encoded[..entry_offset].to_vec();
-        duplicate[count_offset..entry_offset].copy_from_slice(&2u64.to_be_bytes());
-        duplicate.extend_from_slice(&encoded[entry_offset..]);
-        duplicate.extend_from_slice(&encoded[entry_offset..]);
+        let mut oversized = encoded;
+        oversized.resize(MAX_NONCE_ENTRY_BYTES + 1, 0);
         assert_eq!(
-            decode_nonce_shard(&duplicate),
+            decode_nonce_entry(&oversized),
+            Err(RequestAuthError::NonceStoreCorrupted)
+        );
+        let empty_scope = NonceKey {
+            scope: Vec::new(),
+            nonce,
+        };
+        assert_eq!(
+            encode_nonce_entry(&empty_scope, &record),
             Err(RequestAuthError::NonceStoreCorrupted)
         );
     }
 
     #[test]
-    fn nonce_shard_capacity_is_explicit_and_bounded() {
-        let scope = encode_nonce_scope(&signer(0x11), &ctx()).expect("scope");
-        let mut entries = BTreeMap::new();
-        for value in 0..=MAX_NONCE_SHARD_ENTRIES {
-            let mut nonce = [0u8; CTX_ID_LEN];
-            let encoded = u64::try_from(value).expect("test nonce").to_be_bytes();
-            if let Some(prefix) = nonce.get_mut(..encoded.len()) {
-                prefix.copy_from_slice(&encoded);
-            }
-            entries.insert(
-                NonceKey {
-                    scope: scope.clone(),
-                    nonce,
-                },
-                NonceRecord {
-                    expires_ms: 2_000,
-                    redemption_id: [9; CTX_ID_LEN],
-                },
-            );
-        }
+    fn nonce_entry_path_isolates_scopes_and_nonces_with_digest48_hex() {
+        let scope_a = encode_nonce_scope(&signer(0x11), &ctx()).expect("scope a");
+        let scope_b = encode_nonce_scope(&signer(0x12), &ctx()).expect("scope b");
+        let mut ctx_next_epoch = ctx();
+        ctx_next_epoch.policy_epoch = 8;
+        let scope_epoch = encode_nonce_scope(&signer(0x11), &ctx_next_epoch).expect("scope epoch");
+
+        let key_a = NonceKey {
+            scope: scope_a.clone(),
+            nonce: [1; CTX_ID_LEN],
+        };
+        let key_other_nonce = NonceKey {
+            scope: scope_a,
+            nonce: [2; CTX_ID_LEN],
+        };
+        let key_other_signer = NonceKey {
+            scope: scope_b,
+            nonce: [1; CTX_ID_LEN],
+        };
+        let key_other_epoch = NonceKey {
+            scope: scope_epoch,
+            nonce: [1; CTX_ID_LEN],
+        };
+
+        let path_a = nonce_entry_path(&TestFoldHasher, &key_a).expect("path a");
         assert_eq!(
-            encode_nonce_shard(&entries),
-            Err(RequestAuthError::NonceCapacityExceeded)
+            path_a,
+            nonce_entry_path(&TestFoldHasher, &key_a).expect("deterministic path")
+        );
+        let path_bytes = path_a.as_bytes();
+        assert!(path_bytes.starts_with(b"request-auth/nonce/"));
+        let hex_suffix = &path_bytes[b"request-auth/nonce/".len()..];
+        assert_eq!(hex_suffix.len(), 96);
+        assert!(hex_suffix
+            .iter()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')));
+
+        assert_ne!(
+            path_a,
+            nonce_entry_path(&TestFoldHasher, &key_other_nonce).expect("other nonce")
+        );
+        assert_ne!(
+            path_a,
+            nonce_entry_path(&TestFoldHasher, &key_other_signer).expect("other signer")
+        );
+        assert_ne!(
+            path_a,
+            nonce_entry_path(&TestFoldHasher, &key_other_epoch).expect("other epoch")
         );
     }
 

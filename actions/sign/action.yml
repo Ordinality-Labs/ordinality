@@ -6,7 +6,7 @@
 # Security rules this file keeps (design.md, "GitHub Action"):
 # - every input reaches the scripts through env:, never through an
 #   expression inside run: text (GitHub's guidance against script injection);
-# - the key is in the environment of the key check and of run.sh only, never
+# - the key is in the environment of the validation step and of run.sh only, never
 #   of the build; run.sh hands it only to `pqvcs-sign sign` and `pqvcs-sign key`;
 # - every action is pinned to a full commit SHA;
 # - no actions/cache: a poisoned or stale cache entry (Cargo sources are compiled
@@ -58,15 +58,19 @@ outputs:
 runs:
   using: composite
   steps:
-    - name: Check the signing key
+    - name: Validate inputs
       shell: bash
       env:
         INPUT_KEY: ${{ inputs.key }}
-      run: |
-        if [ -z "$INPUT_KEY" ]; then
-          echo "::error::the key input is empty: run \`pqvcs-sign setup-ci --repo <owner/name>\` and pass secrets.PQVCS_SIGNING_KEY"
-          exit 1
-        fi
+        INPUT_FILES: ${{ inputs.files }}
+        INPUT_HASH: ${{ inputs.hash }}
+        INPUT_TAG: ${{ inputs.tag }}
+        INPUT_UPLOAD: ${{ inputs.upload }}
+        INPUT_OVERWRITE: ${{ inputs.overwrite }}
+        INPUT_DRY_RUN: ${{ inputs.dry-run }}
+        INPUT_OUTPUT_DIR: ${{ inputs.output-dir }}
+        RELEASE_TAG: ${{ github.event.release.tag_name }}
+      run: '"$GITHUB_ACTION_PATH/run.sh" --validate-only'
 
     - name: Build pqvcs-sign
       id: build

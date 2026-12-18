@@ -22,6 +22,7 @@ use std::fmt;
 use crate::m4_experiment2::{
     evaluate_pass_bar, PassBarMeasurement, PassBarOutcome, NH13_SPAN_NAMES,
 };
+use crate::validation;
 
 /// Stable schema identifier for DF-02 storage/performance evidence records.
 pub const STORAGE_PERFORMANCE_SCHEMA: &str = "pqvcs/storage-performance/v1";
@@ -52,10 +53,6 @@ pub const REQUIRED_STORAGE_COST_NAMES: [&str; 5] = [
     "hwm_file_sync_cost",
     "hwm_dir_sync_cost",
 ];
-
-fn nonzero_digest(digest: &[u8]) -> bool {
-    digest.iter().any(|byte| *byte != 0)
-}
 
 fn checked_sum_u64(left: u64, right: u64) -> Option<u64> {
     left.checked_add(right)
@@ -245,7 +242,7 @@ impl StorageEvidenceDigests {
             ("digest.commandTrace", &self.command_trace[..]),
             ("digest.output", &self.output[..]),
         ] {
-            if !nonzero_digest(digest) {
+            if !validation::nonzero_digest(digest) {
                 return Err(StoragePerformanceError::InvalidConfiguration(field));
             }
         }
@@ -337,7 +334,7 @@ impl StorageDistribution {
                 "distribution.percentiles",
             ));
         }
-        if !nonzero_digest(&self.samples_digest) {
+        if !validation::nonzero_digest(&self.samples_digest) {
             return Err(StoragePerformanceError::InvalidConfiguration(
                 "distribution.samplesDigest",
             ));
@@ -409,7 +406,7 @@ pub struct StorageDurableFact {
 impl StorageDurableFact {
     /// Validates nonzero fact pins and serialization position.
     pub fn validate(&self, field: &'static str) -> Result<(), StoragePerformanceError> {
-        if self.serial == 0 || !nonzero_digest(&self.repository) {
+        if self.serial == 0 || !validation::nonzero_digest(&self.repository) {
             return Err(StoragePerformanceError::InvalidConfiguration(field));
         }
         if self.group_frames == 0 {
@@ -422,7 +419,7 @@ impl StorageDurableFact {
             &self.receipt_digest[..],
             &self.head_digest[..],
         ] {
-            if !nonzero_digest(digest) {
+            if !validation::nonzero_digest(digest) {
                 return Err(StoragePerformanceError::InvalidConfiguration(field));
             }
         }
@@ -882,10 +879,10 @@ fn validate_attempt(
     if attempt.key.writer >= row.writers {
         return Err(StoragePerformanceError::WriterOutOfRange);
     }
-    if !nonzero_digest(&attempt.key.domain)
-        || !nonzero_digest(&attempt.key.repository)
-        || !nonzero_digest(&attempt.key.token)
-        || !nonzero_digest(&attempt.payload_digest)
+    if !validation::nonzero_digest(&attempt.key.domain)
+        || !validation::nonzero_digest(&attempt.key.repository)
+        || !validation::nonzero_digest(&attempt.key.token)
+        || !validation::nonzero_digest(&attempt.payload_digest)
     {
         return Err(StoragePerformanceError::InvalidConfiguration("attempt.key"));
     }
@@ -1119,7 +1116,7 @@ fn validate_timeout_evidence(row: &StoragePerformanceRow) -> Result<(), StorageP
         || evidence.timeout_count != timeout_count
         || evidence.expired_timer_count != timeout_count
         || evidence.max_timeout_ns == 0
-        || !nonzero_digest(&evidence.timeout_digest)
+        || !validation::nonzero_digest(&evidence.timeout_digest)
     {
         return Err(StoragePerformanceError::EvidenceCountMismatch(
             "timeoutEvidence",
@@ -1136,7 +1133,7 @@ fn validate_witness_tail(row: &StoragePerformanceRow) -> Result<(), StoragePerfo
         || tail.timeout_count == 0
         || tail.timeout_count > tail.censored_count
         || tail.longest_censored_lower_bound_ns == 0
-        || !nonzero_digest(&tail.tail_digest)
+        || !validation::nonzero_digest(&tail.tail_digest)
     {
         return Err(StoragePerformanceError::WitnessTailMismatch);
     }
@@ -1169,7 +1166,7 @@ fn validate_object_durability(row: &StoragePerformanceRow) -> Result<(), Storage
             ));
         }
         if object.encoded_len == 0
-            || !nonzero_digest(&object.object_digest)
+            || !validation::nonzero_digest(&object.object_digest)
             || object.object_digest != object.recovered_digest
             || object.encoded_len != object.recovered_len
             || !object.directory_synced_before_crash
