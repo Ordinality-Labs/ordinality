@@ -7,8 +7,6 @@
 //! portable evidence. This module performs no network or filesystem access:
 //! callers supply the response bytes and locally trusted public keys explicitly.
 
-use std::collections::BTreeSet;
-
 use pqvcs_kernel::crypto::PublicKey;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{
@@ -20,6 +18,7 @@ use pqvcs_server_core::hosted_policy::{
 };
 use serde_json::Value;
 
+use crate::strict_json::{exact_keys, lowercase_hex_field, reject_duplicate_keys};
 use crate::{shape, AdapterError};
 
 /// Exact schema identifier for the strict hosted-policy response projection.
@@ -58,182 +57,6 @@ pub struct HostedPolicyAdapterOutput {
     pub release_record_bytes: Vec<u8>,
     /// Canonical stored signed decision bytes exactly as supplied.
     pub decision_record_bytes: Vec<u8>,
-}
-
-fn exact_keys(value: &Value, path: &str, expected: &[&str]) -> Result<(), AdapterError> {
-    let object = value
-        .as_object()
-        .ok_or_else(|| shape(path, "expected object"))?;
-    let actual: BTreeSet<&str> = object.keys().map(String::as_str).collect();
-    let wanted: BTreeSet<&str> = expected.iter().copied().collect();
-    if actual != wanted {
-        return Err(shape(
-            path,
-            format!(
-                "object keys differ from closed schema (missing: {}, unknown: {})",
-                wanted
-                    .difference(&actual)
-                    .copied()
-                    .collect::<Vec<_>>()
-                    .join(","),
-                actual
-                    .difference(&wanted)
-                    .copied()
-                    .collect::<Vec<_>>()
-                    .join(",")
-            ),
-        ));
-    }
-    Ok(())
-}
-
-fn byte_at(bytes: &[u8], position: usize) -> Result<u8, AdapterError> {
-    bytes
-        .get(position)
-        .copied()
-        .ok_or_else(|| shape("json", "unexpected end while scanning object keys"))
-}
-
-fn skip_ws(bytes: &[u8], position: &mut usize) {
-    while matches!(bytes.get(*position), Some(b' ' | b'\n' | b'\r' | b'\t')) {
-        *position = position.saturating_add(1);
-    }
-}
-
-fn scan_string(bytes: &[u8], position: &mut usize) -> Result<usize, AdapterError> {
-    if byte_at(bytes, *position)? != b'\"' {
-        return Err(shape("json", "expected string"));
-    }
-    *position = position.saturating_add(1);
-    loop {
-        match byte_at(bytes, *position)? {
-            b'\"' => {
-                *position = position.saturating_add(1);
-                return Ok(*position);
-            }
-            b'\\' => {
-                *position = position.saturating_add(2);
-            }
-            _ => {
-                *position = position.saturating_add(1);
-            }
-        }
-    }
-}
-
-fn scan_value(bytes: &[u8], position: &mut usize, depth: usize) -> Result<(), AdapterError> {
-    if depth > MAX_HOSTED_POLICY_JSON_DEPTH {
-        return Err(shape("json", "nesting depth exceeds adapter limit"));
-    }
-    skip_ws(bytes, position);
-    match byte_at(bytes, *position)? {
-        b'\"' => {
-            scan_string(bytes, position)?;
-        }
-        b'{' => {
-            *position = position.saturating_add(1);
-            let mut keys = BTreeSet::new();
-            skip_ws(bytes, position);
-            if byte_at(bytes, *position)? == b'}' {
-                *position = position.saturating_add(1);
-                return Ok(());
-            }
-            loop {
-                skip_ws(bytes, position);
-                let start = *position;
-                scan_string(bytes, position)?;
-                let end = *position;
-                let raw = bytes
-                    .get(start..end)
-                    .ok_or_else(|| shape("json", "object key outside input"))?;
-                let key: String = serde_json::from_slice(raw)
-                    .map_err(|error| shape("json", format!("invalid object key: {error}")))?;
-                if !keys.insert(key) {
-                    return Err(shape("json", "duplicate object key"));
-                }
-                skip_ws(bytes, position);
-                if byte_at(bytes, *position)? != b':' {
-                    return Err(shape("json", "expected object colon"));
-                }
-                *position = position.saturating_add(1);
-                scan_value(bytes, position, depth.saturating_add(1))?;
-                skip_ws(bytes, position);
-                match byte_at(bytes, *position)? {
-                    b',' => {
-                        *position = position.saturating_add(1);
-                    }
-                    b'}' => {
-                        *position = position.saturating_add(1);
-                        return Ok(());
-                    }
-                    _ => return Err(shape("json", "expected object separator")),
-                }
-            }
-        }
-        b'[' => {
-            *position = position.saturating_add(1);
-            skip_ws(bytes, position);
-            if byte_at(bytes, *position)? == b']' {
-                *position = position.saturating_add(1);
-                return Ok(());
-            }
-            loop {
-                scan_value(bytes, position, depth.saturating_add(1))?;
-                skip_ws(bytes, position);
-                match byte_at(bytes, *position)? {
-                    b',' => {
-                        *position = position.saturating_add(1);
-                    }
-                    b']' => {
-                        *position = position.saturating_add(1);
-                        return Ok(());
-                    }
-                    _ => return Err(shape("json", "expected array separator")),
-                }
-            }
-        }
-        _ => {
-            while !matches!(
-                bytes.get(*position),
-                None | Some(b',' | b']' | b'}' | b' ' | b'\n' | b'\r' | b'\t')
-            ) {
-                *position = position.saturating_add(1);
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Rejects duplicate object keys anywhere in already-valid JSON. `serde_json`'s
-/// map projection otherwise loses duplicates before field validation can see
-/// them, and a strict evidence boundary must not accept ambiguous input.
-fn reject_duplicate_keys(bytes: &[u8]) -> Result<(), AdapterError> {
-    let mut position = 0;
-    scan_value(bytes, &mut position, 0)?;
-    skip_ws(bytes, &mut position);
-    if position != bytes.len() {
-        return Err(shape("json", "trailing bytes"));
-    }
-    Ok(())
-}
-
-fn lowercase_hex_field(value: &Value, path: &str, key: &str) -> Result<Vec<u8>, AdapterError> {
-    let text = value
-        .get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| shape(path, format!("missing string field {key}")))?;
-    if text.is_empty()
-        || text.len() % 2 != 0
-        || !text
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
-        return Err(shape(
-            path,
-            format!("field {key} is not lowercase even hex"),
-        ));
-    }
-    hex::decode(text).map_err(|error| shape(path, format!("invalid hex field {key}: {error}")))
 }
 
 fn verified_stored<T: Signable>(
@@ -300,7 +123,7 @@ pub fn evaluate_hosted_policy_response(
     }
     let value: Value = serde_json::from_slice(response_json)
         .map_err(|error| shape("hosted-policy response", format!("invalid JSON: {error}")))?;
-    reject_duplicate_keys(response_json)?;
+    reject_duplicate_keys(response_json, MAX_HOSTED_POLICY_JSON_DEPTH)?;
     exact_keys(
         &value,
         "hosted-policy response",

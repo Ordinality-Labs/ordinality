@@ -543,8 +543,10 @@ version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "getrandom",
+ "pqvcs-evidence-gate-adapter",
  "pqvcs-kernel",
  "pqvcs-server-core",
+ "serde_json",
 ]
 
 [[package]]

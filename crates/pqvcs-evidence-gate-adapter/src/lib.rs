@@ -22,7 +22,9 @@ pub mod final_unresolved_register;
 pub mod hosted_policy;
 pub mod independent_acceptance;
 pub mod m5_handoff;
+pub mod portable;
 pub mod public_release;
+mod strict_json;
 pub mod verifier_admission;
 
 /// Adapter failure.
