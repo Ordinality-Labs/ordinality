@@ -6,8 +6,6 @@
 //! - [`Sor`]: runs the `ord` binary with an isolated environment, so no test
 //!   reads or writes the real user's keys (design.md, "Testing Strategy").
 
-#![allow(dead_code)]
-
 pub mod fixture;
 pub mod git;
 
@@ -258,6 +256,28 @@ pub fn shard_indices_with_offset(
     (start..u64::from(total)).step_by(shards).collect()
 }
 
+/// Partitions sequential `0..total` case indices into `shards` disjoint
+/// contiguous balanced ranges without dropping or duplicating any index.
+///
+/// Unlike strided [`shard_indices`], contiguous ranges preserve consecutive
+/// seed residues (`seed % 8`, `seed % 2`, etc.) within every shard so each
+/// shard exercises every mutation mode.
+pub fn shard_range(total: u32, shard: usize, shards: usize) -> std::ops::Range<u64> {
+    assert!(shards > 0, "shard count must be positive");
+    assert!(
+        shard < shards,
+        "shard index {shard} out of range for {shards} shards"
+    );
+    let total = u64::from(total);
+    let shards = u64::try_from(shards).expect("shard count fits in u64");
+    let shard = u64::try_from(shard).expect("shard index fits in u64");
+    let base = total / shards;
+    let remainder = total % shards;
+    let start = shard * base + shard.min(remainder);
+    let len = base + u64::from(shard < remainder);
+    start..(start + len)
+}
+
 /// Threads [`run_parallel`] and property test worker pools use:
 /// `ORD_TEST_WORKERS` when set, else at most 2 under `cargo-nextest` (matching
 /// `threads-required = 2` in `.config/nextest.toml` so sharded tests do not
@@ -338,20 +358,11 @@ where
     }
 }
 
-/// `count` random seeds, one per case. `ORD_TEST_SEEDS` (comma-separated)
-/// replays chosen seeds instead, such as the one a failure reported.
-pub fn seeds(count: u32) -> Vec<u64> {
-    seeds_impl(count, None)
-}
-
-/// `count` deterministic seeds generated from `rng_seed`, in the same format
-/// as [`seeds`]. Each shard of a property passes a different fixed seed, so
-/// the shards are reproducible and cover distinct case streams.
+/// `count` deterministic seeds generated from `rng_seed`, one per case.
+/// `ORD_TEST_SEEDS` (comma-separated) replays chosen seeds instead, such as
+/// the one a failure reported. Each shard of a property passes a different
+/// fixed seed, so the shards are reproducible and cover distinct case streams.
 pub fn fixed_seeds(count: u32, rng_seed: u64) -> Vec<u64> {
-    seeds_impl(count, Some(rng_seed))
-}
-
-fn seeds_impl(count: u32, rng_seed: Option<u64>) -> Vec<u64> {
     use proptest::arbitrary::any;
     use proptest::strategy::Strategy;
     use proptest::test_runner::{Config, RngSeed, TestRunner};
@@ -370,9 +381,7 @@ fn seeds_impl(count: u32, rng_seed: Option<u64>) -> Vec<u64> {
         return seeds;
     }
     let mut config = Config::with_cases(count);
-    if let Some(seed) = rng_seed {
-        config.rng_seed = RngSeed::Fixed(seed);
-    }
+    config.rng_seed = RngSeed::Fixed(rng_seed);
     config.failure_persistence = None;
     let seeds = std::sync::Mutex::new(Vec::new());
     TestRunner::new(config)
@@ -401,22 +410,13 @@ pub fn case_from_seed<S: proptest::strategy::Strategy>(strategy: &S, seed: u64) 
     generated.into_inner().unwrap().expect("one seeded case")
 }
 
-/// Runs a property over `count` seeded cases on [`workers`] threads. Each case
-/// is generated inside its worker from `strategy()`, so the strategy itself
-/// need not be shared between threads. A failure names the seed and the case;
-/// `ORD_TEST_SEEDS=<seed>` replays it. Cases are not shrunk.
-pub fn run_property<S, M, F>(count: u32, strategy: M, run: F) -> Result<(), String>
-where
-    S: proptest::strategy::Strategy,
-    M: Fn() -> S + Sync,
-    F: Fn(&S::Value) -> Result<(), proptest::test_runner::TestCaseError> + Sync,
-{
-    run_property_seeds(&seeds(count), strategy, run)
-}
-
-/// One deterministic shard of [`run_property`]. `count` is the shard's case
-/// count (normally the property's count divided by its shard count), and
-/// `rng_seed` is the shard's fixed stream seed.
+/// Runs one deterministic shard of a property over `count` seeded cases from
+/// `rng_seed` on [`workers`] threads. `count` is the shard's case count
+/// (normally the property's count divided by its shard count), and `rng_seed`
+/// is the shard's fixed stream seed. Each case is generated inside its worker
+/// from `strategy()`, so the strategy itself need not be shared between
+/// threads. A failure names the seed and the case; `ORD_TEST_SEEDS=<seed>`
+/// replays it. Cases are not shrunk.
 pub fn run_property_shard<S, M, F>(
     count: u32,
     rng_seed: u64,
@@ -428,17 +428,9 @@ where
     M: Fn() -> S + Sync,
     F: Fn(&S::Value) -> Result<(), proptest::test_runner::TestCaseError> + Sync,
 {
-    run_property_seeds(&fixed_seeds(count, rng_seed), strategy, run)
-}
-
-fn run_property_seeds<S, M, F>(seeds: &[u64], strategy: M, run: F) -> Result<(), String>
-where
-    S: proptest::strategy::Strategy,
-    M: Fn() -> S + Sync,
-    F: Fn(&S::Value) -> Result<(), proptest::test_runner::TestCaseError> + Sync,
-{
+    let seeds = fixed_seeds(count, rng_seed);
     run_parallel(
-        seeds,
+        &seeds,
         |seed| format!("seed {seed} (replay with ORD_TEST_SEEDS={seed})"),
         |&seed| {
             let case = case_from_seed(&strategy(), seed);

@@ -12,7 +12,7 @@
 #   features        extra Cargo features for pqvcs-kernel (for example "mldsa-context")
 #   --worker        local static checks plus targeted tests, not full CI
 #   --ci-build      build the full workspace nextest archive at --archive-file and the qualification adapter
-#   --ci-static     run Linux CI static checks, doctests, experiment-2 selftest, shell/workflow lint, and cargo-deny
+#   --ci-static     run Linux CI static checks, doctests, experiment-2 selftest, shell/workflow lint, signing action tests, and cargo-deny
 #   --ci-lane       run a single Linux CI secondary lane (NoDefaultBackend, FaultInjection, or E5)
 #   --ci-shard      run a Linux CI shard (1-4) of DefaultWorkspace (plus ProductionRefusals and optional EvidenceGate on shard 1)
 #   --archive-file  path to the nextest .tar.zst archive for --ci-build or --ci-shard
@@ -246,6 +246,21 @@ for pkg in meta["packages"]:
     cargo test --locked --doc "${doctest_pkg_args[@]}" ${feature_args[@]+"${feature_args[@]}"} "$@"
 }
 
+run_onramp_action_tests() {
+    if [[ "$(uname -s)" != Linux ]]; then
+        return 0
+    fi
+    local sign_bin="${PQVCS_SIGN_BIN:-}"
+    if [[ -z "$sign_bin" ]]; then
+        local target_dir
+        target_dir="$(resolve_path "${CARGO_TARGET_DIR:-target}")"
+        step "cargo build (pqvcs-sign)" cargo build --locked -q -p pqvcs-sign
+        sign_bin="${target_dir%/}/debug/pqvcs-sign"
+    fi
+    step "signing action tests (default profile)" env PQVCS_SIGN_BIN="$sign_bin" bash scripts/onramp-action-test.sh default
+    step "signing action tests (strict profile)" env PQVCS_SIGN_BIN="$sign_bin" bash scripts/onramp-action-test.sh strict
+}
+
 # Runs a test command while proving at least one test passed. `cargo test`
 # exits zero for a mistyped filter that matches nothing, and older nextest
 # configurations could be told to pass empty selections; both failure modes
@@ -307,6 +322,7 @@ if [[ -n "$ci_static" ]]; then
     step "cargo test --doc" run_doctests
     step "experiment-2 harness self-test" bash scripts/experiment-2/selftest.sh
     step "shellcheck and actionlint" bash scripts/lint-shell-and-workflows.sh
+    run_onramp_action_tests
     step "cargo deny check" cargo deny --locked --all-features check
     printf '\033[32mLinux CI static checks passed.\033[0m\n'
     exit 0
@@ -469,6 +485,7 @@ step "standalone format publication conformance" "$python" -m unittest discover 
 step "M5/M6 mutation, refusal, demo, and baseline corpus" "$python" -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py
 step "experiment-2 harness self-test" bash scripts/experiment-2/selftest.sh
 step "shellcheck and actionlint" bash scripts/lint-shell-and-workflows.sh
+run_onramp_action_tests
 step "cargo deny check" cargo deny --locked --all-features check
 
 printf '\033[32mAll checks passed.\033[0m\n'

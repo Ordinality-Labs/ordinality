@@ -14,8 +14,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use pqvcs_server_core::real_os_fault_runner::RealOsWriteStage;
 use pqvcs_server_core::{
-    BackendError, BackendErrorKind, FenceToken, PublishMode, PublishReceipt, StorageFailure,
-    StorageFs, StorageObjectMetadata, StoragePath,
+    BackendError, BackendErrorKind, FenceToken, FloorStorageFs, PublishMode, PublishReceipt,
+    StorageFailure, StorageFs, StorageObjectMetadata, StoragePath,
 };
 
 const MAGIC: &[u8; 8] = b"ORFobj1\0";
@@ -120,6 +120,7 @@ pub struct RealFs {
     root: PathBuf,
     exit_at: Option<(u64, RealOsWriteStage)>,
     last_target_version: u64,
+    bytes_written: u64,
 }
 
 impl RealFs {
@@ -129,7 +130,13 @@ impl RealFs {
             root,
             exit_at: None,
             last_target_version: 0,
+            bytes_written: 0,
         }
+    }
+
+    /// Total encoded bytes written and flushed through `write_object`.
+    pub const fn bytes_written(&self) -> u64 {
+        self.bytes_written
     }
 
     /// Arms the helper-only process-exit fault. When `(version, stage)` is reached the
@@ -213,6 +220,9 @@ impl RealFs {
             .open(&temp)
             .map_err(io_failure)?;
         file.write_all(&encoded).map_err(io_failure)?;
+        self.bytes_written = self
+            .bytes_written
+            .saturating_add(u64::try_from(encoded.len()).unwrap_or(u64::MAX));
         self.maybe_exit(generation, RealOsWriteStage::TempWritten);
         file.sync_all().map_err(io_failure)?;
         drop(file);
@@ -421,6 +431,18 @@ impl StorageFs for RealFs {
             return Err(StorageFailure::BoundsExceeded);
         }
         Ok(Some(out))
+    }
+}
+
+impl FloorStorageFs for RealFs {
+    fn object_metadata(&self, path: &StoragePath) -> Result<(u64, FenceToken), StorageFailure> {
+        if path.is_root() {
+            return Err(StorageFailure::InvalidPath);
+        }
+        let host = host_path(&self.root, path)?;
+        let bytes = fs::read(&host).map_err(io_failure)?;
+        let (generation, fence, _) = decode_object(&bytes)?;
+        Ok((generation, FenceToken::new(fence)))
     }
 }
 

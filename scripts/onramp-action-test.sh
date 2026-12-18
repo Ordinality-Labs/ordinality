@@ -132,6 +132,34 @@ run_action() {
         bash "$root/actions/sign/run.sh"
 }
 
+run_validate_only() {
+    env -u PQVCS_SIGNING_KEY -u PQVCS_SIGN_BIN -u CI -u STAND_IN_GH_NO_RELEASE -u STAND_IN_GH_FAIL \
+        PATH="$test_path" \
+        STAND_IN_GH_RECORD="$record" \
+        GITHUB_WORKSPACE="$ws" \
+        GITHUB_OUTPUT="$output" \
+        GITHUB_SERVER_URL=https://github.com \
+        GITHUB_REPOSITORY="$repo" \
+        GITHUB_SHA=0123456789abcdef0123456789abcdef01234567 \
+        GITHUB_RUN_ID=42 \
+        GITHUB_RUN_ATTEMPT=1 \
+        RUNNER_TEMP="$tmp/runner-temp" \
+        GITHUB_EVENT_NAME=push \
+        GITHUB_REF_TYPE=branch \
+        GITHUB_REF_NAME=onramp-test \
+        INPUT_KEY="$key" \
+        INPUT_FILES=$'dist/*\ndist/**/nested.txt\n' \
+        INPUT_HASH=sha384 \
+        INPUT_TAG=onramp-test-v0 \
+        INPUT_UPLOAD=release \
+        INPUT_OVERWRITE=false \
+        INPUT_DRY_RUN=false \
+        INPUT_OUTPUT_DIR= \
+        RELEASE_TAG= \
+        "$@" \
+        bash "$root/actions/sign/run.sh" --validate-only
+}
+
 # The recorded gh calls, one per line: arguments, then the env line.
 calls() {
     [ -f "$record" ] || return 0
@@ -171,7 +199,13 @@ run_deferred_upload_notice() {
     cmd="$(sed -n 's/^::notice::.*attach them with: //p' "$tmp/log" | tail -n 1)"
     [ -n "$cmd" ] || return 1
     : > "$tmp/deferred-record"
-    STAND_IN_GH_RECORD="$tmp/deferred-record" PATH="$test_path" bash -c "$cmd" > /dev/null 2>&1
+    (cd "$ws" && STAND_IN_GH_RECORD="$tmp/deferred-record" PATH="$test_path" bash -c "$cmd") > /dev/null 2>&1
+}
+deferred_notice_has_no_runner_temp() {
+    local notice
+    notice="$(grep '^::notice::' "$tmp/log" | tail -n 1)"
+    [ -n "$notice" ] || return 1
+    [[ "$notice" != *"$tmp/runner-temp"* ]]
 }
 
 # 1. Dry run: signs and verifies, prints the upload command, runs no gh.
@@ -260,7 +294,25 @@ new_workspace deferred-hash-upload
 echo "hash" > "$ws/dist/app#1.zip"
 run_action INPUT_UPLOAD=auto INPUT_TAG= GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v9.9 \
     INPUT_FILES='dist/app#1.zip' STAND_IN_GH_NO_RELEASE=1 > "$tmp/log" 2>&1 || { cat "$tmp/log"; exit 1; }
+check "the deferred upload notice has no RUNNER_TEMP path" deferred_notice_has_no_runner_temp
+check "the deferred upload notice reminds about job end and upload-artifact" grep -q 'runner files disappear after the job ends.*actions/upload-artifact' "$tmp/log"
 check "the deferred upload command works after the step exits" run_deferred_upload_notice
+
+new_workspace deferred-duplicate-basename
+mkdir -p "$ws/dist/a" "$ws/dist/b"
+echo "a" > "$ws/dist/a/app.zip"
+echo "b" > "$ws/dist/b/app.zip"
+run_action INPUT_UPLOAD=auto INPUT_TAG= GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v9.9 \
+    INPUT_FILES=$'dist/a/app.zip\ndist/b/app.zip' STAND_IN_GH_NO_RELEASE=1 > "$tmp/log" 2>&1 || { cat "$tmp/log"; exit 1; }
+check "deferred duplicate basenames notice has no RUNNER_TEMP path" deferred_notice_has_no_runner_temp
+check "deferred duplicate basenames upload command works from workspace" run_deferred_upload_notice
+
+new_workspace deferred-hash-outdir
+echo "hash" > "$ws/dist/app#1.zip"
+run_action INPUT_UPLOAD=auto INPUT_TAG= GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v9.9 \
+    INPUT_FILES='dist/app#1.zip' INPUT_OUTPUT_DIR='out#sigs' STAND_IN_GH_NO_RELEASE=1 > "$tmp/log" 2>&1 || { cat "$tmp/log"; exit 1; }
+check "deferred # output-dir notice has no RUNNER_TEMP path" deferred_notice_has_no_runner_temp
+check "deferred # output-dir upload command works from workspace" run_deferred_upload_notice
 
 # 8a. Paths starting with '-': a file at the workspace root, so its
 #     signature path is '-y.pqsig', and an output directory '-sigs'.
@@ -271,7 +323,41 @@ check "a root file named -y is signed and self-verified" test -f "$ws/-y.pqsig"
 run_action INPUT_UPLOAD=none INPUT_OUTPUT_DIR=-sigs INPUT_FILES='-y' > "$tmp/log" 2>&1 || { cat "$tmp/log"; exit 1; }
 check "an output directory named -sigs works" test -f "$ws/-sigs/-y.pqsig"
 
-# 9. Failures.
+# 9. Pre-flight validation (--validate-only) without PQVCS_SIGN_BIN.
+new_workspace validate-only-ok
+run_validate_only > "$tmp/log" 2>&1 || { cat "$tmp/log"; exit 1; }
+check "validate-only succeeds without PQVCS_SIGN_BIN" test ! -e "$ws/dist/random.bin.pqsig"
+check "validate-only runs no gh" no_calls
+
+new_workspace validate-only-bad-key
+if run_validate_only INPUT_KEY= > "$tmp/log" 2>&1; then echo "FAILED: validate-only empty key fails" >&2; exit 1; fi
+check "validate-only rejects empty key without PQVCS_SIGN_BIN" grep -q 'pqvcs-sign setup-ci' "$tmp/log"
+
+new_workspace validate-only-bad-hash
+if run_validate_only INPUT_HASH=sha256 > "$tmp/log" 2>&1; then echo "FAILED: validate-only invalid hash fails" >&2; exit 1; fi
+check "validate-only rejects invalid hash without PQVCS_SIGN_BIN" grep -q "hash must be sha384 or sha512, not 'sha256'" "$tmp/log"
+
+new_workspace validate-only-bad-upload
+if run_validate_only INPUT_UPLOAD=always > "$tmp/log" 2>&1; then echo "FAILED: validate-only invalid upload fails" >&2; exit 1; fi
+check "validate-only rejects invalid upload without PQVCS_SIGN_BIN" grep -q "upload must be auto, release or none, not 'always'" "$tmp/log"
+
+new_workspace validate-only-bad-overwrite
+if run_validate_only INPUT_OVERWRITE=yes > "$tmp/log" 2>&1; then echo "FAILED: validate-only invalid overwrite fails" >&2; exit 1; fi
+check "validate-only rejects invalid overwrite without PQVCS_SIGN_BIN" grep -q "overwrite must be true or false, not 'yes'" "$tmp/log"
+
+new_workspace validate-only-bad-dry-run
+if run_validate_only INPUT_DRY_RUN=yes > "$tmp/log" 2>&1; then echo "FAILED: validate-only invalid dry-run fails" >&2; exit 1; fi
+check "validate-only rejects invalid dry-run without PQVCS_SIGN_BIN" grep -q "dry-run must be true or false, not 'yes'" "$tmp/log"
+
+new_workspace validate-only-no-tag
+if run_validate_only INPUT_TAG= > "$tmp/log" 2>&1; then echo "FAILED: validate-only missing release tag fails" >&2; exit 1; fi
+check "validate-only rejects missing release tag without PQVCS_SIGN_BIN" grep -q 'upload is release but no release tag was found' "$tmp/log"
+
+new_workspace validate-only-unmatched
+if run_validate_only INPUT_FILES=$'dist/*\nnothing/*.zip' > "$tmp/log" 2>&1; then echo "FAILED: validate-only unmatched glob fails" >&2; exit 1; fi
+check "validate-only rejects unmatched glob without PQVCS_SIGN_BIN" grep -q "the pattern 'nothing/\*.zip' matches no regular file" "$tmp/log"
+
+# 10. Failures.
 new_workspace empty-key
 if run_action INPUT_KEY= > "$tmp/log" 2>&1; then echo "FAILED: an empty key fails" >&2; exit 1; fi
 check "an empty key names setup-ci" grep -q 'pqvcs-sign setup-ci' "$tmp/log"

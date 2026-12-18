@@ -17,10 +17,9 @@
 #   GITHUB_*           the run context
 #
 # The key is copied to an unexported variable and INPUT_KEY is unset, so no
-# child inherits it. It is passed only to `pqvcs-sign sign` and
-# `pqvcs-sign key`, and every gh call runs with it removed from the
-# environment (Requirement 12.7). The only gh subcommands used are
-# `release view` and `release upload` (Requirement 12.15).
+# child inherits it. It is passed only to `pqvcs-sign sign`, and every gh call
+# runs with it removed from the environment (Requirement 12.7). The only gh
+# subcommands used are `release view` and `release upload` (Requirement 12.15).
 set -euo pipefail
 
 key="${INPUT_KEY-}"
@@ -31,8 +30,19 @@ fail() {
     exit 1
 }
 
+validate_only=false
+case "${1-}" in
+"") ;;
+--validate-only)
+    [ "$#" -eq 1 ] || fail "unexpected arguments: $*"
+    validate_only=true
+    ;;
+*)
+    fail "unknown option: $1"
+    ;;
+esac
+
 [ -n "$key" ] || fail "the key input is empty: run \`pqvcs-sign setup-ci --repo <owner/name>\` and pass secrets.PQVCS_SIGNING_KEY"
-bin="${PQVCS_SIGN_BIN:?PQVCS_SIGN_BIN is not set}"
 
 hash="${INPUT_HASH:-sha384}"
 upload="${INPUT_UPLOAD:-auto}"
@@ -112,10 +122,17 @@ while IFS= read -r pattern || [ -n "$pattern" ]; do
 done <<< "${INPUT_FILES-}"
 [ "${#files[@]}" -gt 0 ] || fail "the files input is empty"
 
+if [ "$validate_only" = true ]; then
+    unset key
+    exit 0
+fi
+
+bin="${PQVCS_SIGN_BIN:?PQVCS_SIGN_BIN is not set}"
+
 # Sign with the run-context claims (Requirements 12.8, 12.20).
 server="${GITHUB_SERVER_URL:-https://github.com}"
 repo="${GITHUB_REPOSITORY-}"
-args=(sign --hash "$hash")
+args=(sign --json --hash "$hash")
 if [ -n "$out_dir" ]; then
     mkdir -p -- "$out_dir"
     args+=("--out-dir=$out_dir")
@@ -126,29 +143,23 @@ fi
 if [ -n "$repo" ] && [ -n "${GITHUB_RUN_ID-}" ]; then
     args+=(--run "$server/$repo/actions/runs/$GITHUB_RUN_ID/attempts/${GITHUB_RUN_ATTEMPT:-1}")
 fi
-sign_out="$(PQVCS_SIGNING_KEY="$key" "$bin" "${args[@]}" -- "${files[@]}")" || fail "signing failed"
-printf '%s\n' "$sign_out"
-key_id="$(PQVCS_SIGNING_KEY="$key" "$bin" key | awk '$1 == "key" { print $2 }')"
+sign_json="$(PQVCS_SIGNING_KEY="$key" "$bin" "${args[@]}" -- "${files[@]}")" || fail "signing failed"
 unset key
+key_id="$(printf '%s\n' "$sign_json" | jq -er '.data.key_id')" || fail "could not read the signing Key_ID"
 [ -n "$key_id" ] || fail "could not read the signing Key_ID"
 
 # Verify every signature against the key's own Key_ID (Requirement 12.9).
 sigs=()
 digests=()
-for f in "${files[@]}"; do
-    if [ -n "$out_dir" ]; then
-        sig="${out_dir%/}/$(basename -- "$f").pqsig"
-    else
-        sig="$f.pqsig"
-    fi
+while IFS= read -r -d '' f && IFS= read -r -d '' sig && IFS= read -r -d '' digest; do
     # --opt=value, so a value starting with '-' isn't read as an option.
-    verify=("$bin" verify --key "$key_id" "--sig=$sig")
+    verify=("$bin" verify --quiet --key "$key_id" "--sig=$sig")
     [ -n "$tag" ] && verify+=("--tag=$tag")
-    "${verify[@]}" -- "$f" >/dev/null || fail "the signature $sig did not verify"
-    digest="$(printf '%s\n' "$sign_out" | awk -v f="signed $f" '$0 == f { getline; print $2; exit }')"
+    "${verify[@]}" -- "$f" || fail "the signature $sig did not verify"
     sigs+=("$sig")
     digests+=("$digest  $f")
-done
+done < <(printf '%s\n' "$sign_json" | jq -rj '.data.files[] | .file, "\u0000", .signature, "\u0000", .digest, "\u0000"')
+[ "${#sigs[@]}" -eq "${#files[@]}" ] || fail "could not parse signing output"
 
 # Outputs, with random heredoc delimiters (Requirement 12.14).
 delimiter() { printf 'PQVCS_%s' "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"; }
@@ -233,7 +244,19 @@ for i in "${!sigs[@]}"; do
     done
     used_asset_names[$asset_name]=1
     if [ -z "$upload_stage" ]; then
-        upload_stage="$(mktemp -d "${RUNNER_TEMP:-/tmp}/pqvcs-sign-upload.XXXXXX")" || fail "could not make a temporary upload directory"
+        if [ "$deferred" = true ]; then
+            stage_base=".pqvcs-sign-upload"
+            if [ -n "$out_dir" ]; then
+                case "$out_dir" in
+                /* | *#* | .. | ../* | */.. | */../*) ;;
+                *) stage_base="${out_dir%/}/.pqvcs-sign-upload" ;;
+                esac
+            fi
+            mkdir -p -- "$stage_base" || fail "could not make a workspace upload directory"
+            upload_stage="$(mktemp -d -- "$stage_base/run.XXXXXX")" || fail "could not make a workspace upload directory"
+        else
+            upload_stage="$(mktemp -d "${RUNNER_TEMP:-/tmp}/pqvcs-sign-upload.XXXXXX")" || fail "could not make a temporary upload directory"
+        fi
     fi
     stage_count=$((stage_count + 1))
     stage_dir="$upload_stage/$stage_count"
@@ -263,7 +286,7 @@ if [ "$dry_run" = true ]; then
 fi
 if [ "$deferred" = true ]; then
     keep_upload_stage=true
-    echo "::notice::no release for tag $tag yet; signatures are in ${out_dir:-the directories of the signed files}; attach them with: $shown"
+    echo "::notice::no release for tag $tag yet; signatures are in ${out_dir:-the directories of the signed files}; runner files disappear after the job ends, so run the command in a later step of this job or preserve the signatures with actions/upload-artifact before the job ends; attach them with: $shown"
     exit 0
 fi
 if ! gh_err="$(run_gh "${upload_cmd[@]}" 2>&1)"; then
