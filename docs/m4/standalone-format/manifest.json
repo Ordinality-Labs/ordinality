@@ -93,9 +93,9 @@
         "task": "4.11"
       },
       {
-        "byteLength": 31667,
+        "byteLength": 31642,
         "path": "crates/pqvcs-server-core/src/artifact_warm.rs",
-        "sha256": "56af8e0abc4951fe687eeac968c7d6557c0dc517df95588c99647929f2addac3",
+        "sha256": "451b2c82244f3cc5d4da7c58c751778818f4a89e653e922771fd7593e864bbe1",
         "task": "4.32"
       },
       {
@@ -112,7 +112,7 @@
     ]
   },
   "proofSectionCount": 12,
-  "publicationDigest": "061c03534041d8ea47f56fda7f77a003fea273e8f435e6e935ad3e80c186660e",
+  "publicationDigest": "5a9918422211572fb2183a9814f3017c80e2904cb2dc336b03b7a01f35cde1d9",
   "requirements": [
     "2.6",
     "14.3"
