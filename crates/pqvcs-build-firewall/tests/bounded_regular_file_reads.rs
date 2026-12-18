@@ -27,6 +27,13 @@ fn mkfifo(path: &Path) {
     assert!(status.success(), "mkfifo failed for {}", path.display());
 }
 
+fn firewall_bin() -> PathBuf {
+    std::env::var_os("NEXTEST_BIN_EXE_pqvcs-build-firewall")
+        .or_else(|| std::env::var_os("CARGO_BIN_EXE_pqvcs-build-firewall"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_pqvcs-build-firewall")))
+}
+
 fn create_sized_file(path: &Path, len: u64) {
     let file = File::create(path).unwrap();
     file.set_len(len).unwrap();
@@ -94,8 +101,8 @@ fn compare_builds_cli_rejects_fifo_and_symlink_immediately() {
     let record_b = dir.join("record-b.txt");
     fs::write(&record_b, "marker=inert\n").unwrap();
 
-    let bin = env!("CARGO_BIN_EXE_pqvcs-build-firewall");
-    let output = Command::new(bin)
+    let bin = firewall_bin();
+    let output = Command::new(&bin)
         .args(["compare-builds"])
         .arg(&fifo)
         .arg(&record_b)
@@ -110,7 +117,7 @@ fn compare_builds_cli_rejects_fifo_and_symlink_immediately() {
 
     let link = dir.join("record-link.txt");
     symlink(&record_b, &link).unwrap();
-    let link_output = Command::new(bin)
+    let link_output = Command::new(&bin)
         .args(["compare-builds"])
         .arg(&link)
         .arg(&record_b)
@@ -134,8 +141,8 @@ fn compare_builds_cli_rejects_oversized_record() {
     create_sized_file(&record_a, regular_file::MAX_BUILD_RECORD_BYTES + 1);
     fs::write(&record_b, "marker=inert\n").unwrap();
 
-    let bin = env!("CARGO_BIN_EXE_pqvcs-build-firewall");
-    let output = Command::new(bin)
+    let bin = firewall_bin();
+    let output = Command::new(&bin)
         .args(["compare-builds"])
         .arg(&record_a)
         .arg(&record_b)
