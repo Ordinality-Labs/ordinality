@@ -291,10 +291,87 @@ fn read_object_root_file(path: &Path) -> Result<Vec<u8>, CliError> {
     Ok(bytes)
 }
 
-fn object_ids_from_roots(roots: &[PathBuf]) -> Result<BTreeSet<Vec<u8>>, CliError> {
-    let mut ids = BTreeSet::new();
+fn parse_object_id_hex(name: &str) -> Option<[u8; 48]> {
+    if name.len() != 96 || !name.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut object_id = [0u8; 48];
+    let (pairs, _) = name.as_bytes().as_chunks::<2>();
+    for (slot, &[high_byte, low_byte]) in object_id.iter_mut().zip(pairs) {
+        let high = (high_byte as char).to_digit(16)?;
+        let low = (low_byte as char).to_digit(16)?;
+        *slot = ((high << 4) | low) as u8;
+    }
+    Some(object_id)
+}
+
+fn verify_object_candidate(path: &Path, expected_id: &[u8; 48]) -> Result<bool, CliError> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(source)
+            if matches!(
+                source.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(false);
+        }
+        Err(source) => {
+            return Err(CliError::Io {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    };
+    if !metadata.is_file() {
+        return Ok(false);
+    }
+    let object_bytes = read_object_root_file(path)?;
+    Ok(sha384(&object_bytes) == *expected_id)
+}
+
+fn resolve_object_ids_from_roots(
+    roots: &[PathBuf],
+    required: &BTreeSet<[u8; 48]>,
+) -> Result<BTreeSet<Vec<u8>>, CliError> {
+    let mut resolved = BTreeSet::new();
+    let mut remaining = required.clone();
+
+    for object_id in required {
+        let object_hex = hex(object_id);
+        let (Some(prefix_1), Some(prefix_2)) = (object_hex.get(..2), object_hex.get(2..4)) else {
+            continue;
+        };
+        let mut found = false;
+        for root in roots {
+            let candidates = [
+                root.join(&object_hex),
+                root.join(prefix_1).join(&object_hex),
+                root.join(prefix_1).join(prefix_2).join(&object_hex),
+            ];
+            for candidate in candidates {
+                if verify_object_candidate(&candidate, object_id)? {
+                    resolved.insert(object_id.to_vec());
+                    remaining.remove(object_id);
+                    found = true;
+                    break;
+                }
+            }
+            if found {
+                break;
+            }
+        }
+    }
+
+    if remaining.is_empty() {
+        return Ok(resolved);
+    }
+
     let mut pending = roots.to_vec();
     while let Some(path) = pending.pop() {
+        if remaining.is_empty() {
+            break;
+        }
         for entry in fs::read_dir(&path).map_err(|source| CliError::Io {
             path: path.clone(),
             source,
@@ -312,24 +389,22 @@ fn object_ids_from_roots(roots: &[PathBuf]) -> Result<BTreeSet<Vec<u8>>, CliErro
                 pending.push(child);
             } else if metadata.is_file() {
                 let name = entry.file_name();
-                let name = name.to_string_lossy();
-                if name.len() == 96 && name.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                    let mut object_id = Vec::with_capacity(48);
-                    let (pairs, _) = name.as_bytes().as_chunks::<2>();
-                    for &[high_byte, low_byte] in pairs {
-                        let high = (high_byte as char).to_digit(16).unwrap_or(0);
-                        let low = (low_byte as char).to_digit(16).unwrap_or(0);
-                        object_id.push(((high << 4) | low) as u8);
-                    }
-                    let object_bytes = read_object_root_file(&child)?;
-                    if sha384(&object_bytes).as_slice() == object_id.as_slice() {
-                        ids.insert(object_id);
+                if let Some(object_id) = name.to_str().and_then(parse_object_id_hex) {
+                    if remaining.contains(&object_id) {
+                        let object_bytes = read_object_root_file(&child)?;
+                        if sha384(&object_bytes) == object_id {
+                            resolved.insert(object_id.to_vec());
+                            remaining.remove(&object_id);
+                            if remaining.is_empty() {
+                                return Ok(resolved);
+                            }
+                        }
                     }
                 }
             }
         }
     }
-    Ok(ids)
+    Ok(resolved)
 }
 
 /// Verify a proof bundle without repository, store, network, clock, or writes.
@@ -359,8 +434,20 @@ pub fn verify(args: &ProofVerifyArgs) -> Result<(), CliError> {
             }
         })?;
     if !args.object_roots.is_empty() {
-        let available = object_ids_from_roots(&args.object_roots)?;
-        let missing = missing_dependencies(&bundle.envelope, &available);
+        let initial_missing = missing_dependencies(&bundle.envelope, &BTreeSet::new());
+        let required: BTreeSet<[u8; 48]> = initial_missing
+            .iter()
+            .filter_map(|item| match item {
+                MissingDependency::Object { object_id, .. } => object_id.as_slice().try_into().ok(),
+                _ => None,
+            })
+            .collect();
+        let missing = if required.is_empty() {
+            initial_missing
+        } else {
+            let available = resolve_object_ids_from_roots(&args.object_roots, &required)?;
+            missing_dependencies(&bundle.envelope, &available)
+        };
         if !missing.is_empty() {
             let output = incomplete_output(&IncompleteProof { missing }, args.evaluation_time);
             return Err(CliError::ProofVerify {
