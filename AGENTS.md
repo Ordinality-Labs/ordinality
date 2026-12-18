@@ -14,7 +14,7 @@ Read .entire/agent-guide.md for this repository's workflow, source inspection, a
 
 Run the repository's local validation suite before finishing edits or opening a pull request. These scripts match the Linux and Windows CI jobs in `.github/workflows/check.yml`:
 
-- Linux / POSIX: `scripts/check.sh`
+- Linux / POSIX: `scripts/check.sh` (add `--compile-only` to skip executing tests; Linux CI splits checks across `--ci-build --archive-file <path>`, `--ci-static`, `--ci-lane <NoDefaultBackend|FaultInjection|E5> [--evidence-dir <dir>]`, and `--ci-shard <1-4> [--archive-file <path>] [--evidence-dir <dir>]`; `--evidence-dir <dir>` or `PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR` is required for `--ci-shard` and for `NoDefaultBackend` and `FaultInjection` lanes, while `E5` does not accept `--evidence-dir`)
 - Windows (PowerShell 7): `pwsh scripts/check.ps1` (add `-Quick` for a shorter local loop; Windows CI splits checks across `-CiBuild -ArchiveFile <path>`, `-CiStatic`, `-CiLane <FaultTests|NoDefaultTests|E5>`, and `-CiShard <1-N> -CiShardCount <N> -ArchiveFile <path>`)
 
 ### Prerequisites
@@ -33,7 +33,13 @@ When iterating on a targeted change, you can run the individual guardrails direc
 - Lint (fault injection): `cargo clippy --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings`
 - Lint (no default features): `cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --all-targets --no-default-features -- -D warnings`
 - Dependency and license policy: `cargo deny --locked --all-features check`
+- Signing action tests (Linux, offline): `bash scripts/onramp-action-test.sh [default|strict]` (also run for both profiles by `scripts/check.sh` and `scripts/check.sh --ci-static` on Linux)
 - GitHub Actions SHA pinning: `python3 scripts/check-action-pins.py`
+- Worker helper unit tests (`linux_scope` in `.github/workflows/check.yml`): `python3 -m unittest discover -s scripts/automation`
+- Standalone format publication conformance: `python3 -m unittest discover -s docs/m4 -p 'test_standalone_format.py'`
+- M5/M6 mutation, refusal, demo, and baseline corpus: `python3 -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py`
+- Doctests (doctest-enabled workspace packages only; resolved from `cargo metadata` by `run_doctests` in `scripts/check.sh` and `Invoke-DocTests` in `scripts/check.ps1`—avoid bare `cargo test --locked --doc --workspace`, which runs rustdoc on crates with `doctest = false`): `cargo test --locked --doc -p <pkg>...`
+- Experiment-2 harness self-test: `bash scripts/experiment-2/selftest.sh`
 
 ### Git hooks
 
@@ -48,9 +54,11 @@ Enable the repository's tracked Git hooks once per clone (`core.hooksPath=.githo
 
 For local worker tasks requesting Cargo checks, Clippy and relevant tests, run
 `bash scripts/check.sh --worker -p <package> -E '<nextest filter>'` (Git Bash
-on Windows, Python 3 and nextest required). This runs format, build firewall,
-both checks, all three Clippy configurations and the selected tests. It does
-not replace full validation or the pre-push hook.
+on Windows, Python 3 and nextest required). This runs formatting, build
+firewall, all three Clippy configurations, and the selected nextest tests
+(plus the conditional M4 regression selection below when triggered by
+`scripts/automation/review_check.py`). It does not replace full validation or
+the pre-push hook.
 
 For PR repairs without a supplied packet, run
 `python scripts/automation/pr_brief.py <PR> [other PRs...] --failed-tests`
