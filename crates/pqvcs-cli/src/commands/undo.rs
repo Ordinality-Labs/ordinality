@@ -158,9 +158,9 @@ fn id_prefix(id: &ObjectId) -> String {
     format!("{}:{prefix}", id.alg().name())
 }
 
-/// An error from before the undo was appended, naming the Snapshot `prepare`
+/// An error from before the operation was appended, naming the Snapshot `prepare`
 /// recorded, if any (Requirement 18.4).
-fn after_snapshot(snapshot: Option<&ObjectId>, error: CliError) -> CliError {
+pub(crate) fn after_snapshot(snapshot: Option<&ObjectId>, error: CliError) -> CliError {
     match snapshot {
         Some(op) => CliError::RecordedThenFailed {
             op: id_prefix(op),

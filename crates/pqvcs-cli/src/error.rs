@@ -68,6 +68,15 @@ pub enum CliError {
         /// Up to five matching candidates.
         candidates: Vec<String>,
     },
+    /// A bookmark name is empty or unsafe for Git `refs/heads/<name>` export.
+    #[error("invalid bookmark name '{}'", crate::display::escape(.0.as_bytes()))]
+    InvalidBookmarkName(String),
+    /// `ord bookmark create` was given a name that already exists.
+    #[error("bookmark '{}' already exists; use 'ord bookmark set' to move it", crate::display::escape(.0.as_bytes()))]
+    BookmarkExists(String),
+    /// `ord bookmark delete` was given a name that does not exist.
+    #[error("unknown bookmark '{}'", crate::display::escape(.0.as_bytes()))]
+    UnknownBookmark(String),
     /// No Agent_Run has this Run_ID prefix.
     #[error("unknown agent run {0}")]
     UnknownRun(String),
@@ -195,6 +204,9 @@ impl CliError {
             Self::NothingToUndo => "nothing_to_undo",
             Self::UnknownRevision(_) => "unknown_revision",
             Self::AmbiguousRevision { .. } => "ambiguous_revision",
+            Self::InvalidBookmarkName(_) => "invalid_bookmark_name",
+            Self::BookmarkExists(_) => "bookmark_exists",
+            Self::UnknownBookmark(_) => "unknown_bookmark",
             Self::UnknownRun(_) => "unknown_run",
             Self::UndoRunExistingConflict { .. } => "undo_run_existing_conflict",
             Self::AgentEnv(_) => "agent_environment",

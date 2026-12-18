@@ -46,11 +46,10 @@ pub fn resolve(repo: &Repo, idx: &OpIndex, expr: &str) -> Result<ObjectId, CliEr
                 .next()
                 .ok_or_else(unknown)
         }
-        "main" => current_view(repo, idx)?
-            .branch(b"main")
-            .cloned()
-            .ok_or_else(unknown),
         _ => {
+            if let Some(rev) = current_view(repo, idx)?.branch(expr.as_bytes()) {
+                return Ok(rev.clone());
+            }
             if let Some(nibbles) = ChangeId::parse_prefix(expr) {
                 if nibbles.len() >= MIN_CHANGE_PREFIX {
                     return by_change_prefix(repo, idx, expr, &nibbles);
@@ -180,6 +179,26 @@ mod backend_tests {
         assert_eq!(resolve(&f.repo, &f.idx, "@").unwrap(), wc);
         assert_eq!(resolve(&f.repo, &f.idx, "@-").unwrap(), parent);
         assert_eq!(resolve(&f.repo, &f.idx, "main").unwrap(), parent);
+
+        let topic_view = View::new(
+            wc.clone(),
+            vec![
+                (b"main".to_vec(), parent.clone()),
+                (b"feature/topic".to_vec(), parent.clone()),
+            ],
+        )
+        .unwrap();
+        record(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            op_type::BOOKMARK,
+            &topic_view,
+            &[],
+            None,
+        )
+        .unwrap();
+        assert_eq!(resolve(&f.repo, &f.idx, "feature/topic").unwrap(), parent);
     }
 
     #[test]

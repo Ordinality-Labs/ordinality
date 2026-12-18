@@ -328,7 +328,13 @@ impl OpIndex {
                 return false;
             }
             match op.op_type {
-                op_type::SNAPSHOT | op_type::SAVE | op_type::RESTORE | op_type::UNDO_RUN => true,
+                op_type::SNAPSHOT
+                | op_type::SAVE
+                | op_type::RESTORE
+                | op_type::UNDO_RUN
+                | op_type::BOOKMARK
+                | op_type::NEW
+                | op_type::EDIT => true,
                 op_type::GIT_IMPORT => op.input_view.as_ref() != Some(&op.output_view),
                 _ => false,
             }
@@ -380,7 +386,7 @@ fn shape(t: u64) -> Option<Shape> {
     };
     Some(match t {
         op_type::INIT => s(&[1], false, false, Some(false)),
-        op_type::SNAPSHOT | op_type::RESTORE => s(&[1], false, false, None),
+        op_type::SNAPSHOT | op_type::RESTORE | op_type::NEW => s(&[1], false, false, None),
         op_type::SAVE => s(&[2], false, false, None),
         op_type::UNDO => s(&[0], true, false, None),
         op_type::RUN_START | op_type::RUN_END => s(&[0], false, true, Some(true)),
@@ -389,6 +395,7 @@ fn shape(t: u64) -> Option<Shape> {
         op_type::RUN_CLOSED => s(&[0, 1], true, false, Some(false)),
         op_type::GIT_IMPORT => s(&[1], false, false, None),
         op_type::GIT_EXPORT => s(&[1], false, true, None),
+        op_type::BOOKMARK | op_type::EDIT => s(&[0], false, false, None),
         _ => return None,
     })
 }

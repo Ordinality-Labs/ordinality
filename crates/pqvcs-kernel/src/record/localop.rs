@@ -116,6 +116,12 @@ pub mod op_type {
     pub const GIT_IMPORT: u64 = 11;
     /// 12: a Git export.
     pub const GIT_EXPORT: u64 = 12;
+    /// 13: `ord bookmark` (create, set, or delete a branch).
+    pub const BOOKMARK: u64 = 13;
+    /// 14: `ord new` (start a new working-copy change).
+    pub const NEW: u64 = 14;
+    /// 15: `ord edit` (switch the working copy to an existing revision).
+    pub const EDIT: u64 = 15;
 }
 
 /// The Op_ID of `op`: `alg` applied to its signed payload only, written as an

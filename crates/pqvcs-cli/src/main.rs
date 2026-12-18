@@ -21,10 +21,13 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use pqvcs_cli::commands::agent::{self, AgentArgs};
+use pqvcs_cli::commands::bookmark::{self, BookmarkCommand};
+use pqvcs_cli::commands::edit::{self, EditArgs};
 use pqvcs_cli::commands::git::{self, GitCommand};
 use pqvcs_cli::commands::hosted::{self, HostedCommand};
 use pqvcs_cli::commands::init::{self, InitArgs};
 use pqvcs_cli::commands::log::{self, LogArgs};
+use pqvcs_cli::commands::new::{self, NewArgs};
 use pqvcs_cli::commands::proof_show::{self, ProofCommand};
 use pqvcs_cli::commands::restore::{self, RestoreArgs};
 use pqvcs_cli::commands::save::{self, SaveArgs};
@@ -52,6 +55,13 @@ enum Command {
     Status,
     /// Describe the current change and start a new one.
     Save(SaveArgs),
+    /// Start a new working-copy change from one or more revisions.
+    New(NewArgs),
+    /// Switch the working copy to an existing revision.
+    Edit(EditArgs),
+    /// Manage named bookmarks (branches).
+    #[command(subcommand)]
+    Bookmark(BookmarkCommand),
     /// Take files back from another revision.
     Restore(RestoreArgs),
     /// Take back the last step, files included.
@@ -82,6 +92,9 @@ fn run(command: &Command) -> Result<(), CliError> {
         Command::Init(a) => init::init(a),
         Command::Status => status::status(),
         Command::Save(a) => save::save(a),
+        Command::New(a) => new::new(a),
+        Command::Edit(a) => edit::edit(a),
+        Command::Bookmark(command) => bookmark::bookmark(command),
         Command::Restore(a) => restore::restore(a),
         Command::Undo(a) if a.run.is_some() => undo_run::undo_run(a),
         Command::Undo(a) => undo::undo(a),

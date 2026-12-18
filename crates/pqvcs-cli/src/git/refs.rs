@@ -138,6 +138,19 @@ fn valid_ref_name(name: &[u8]) -> bool {
     true
 }
 
+/// Whether `name` is a valid branch/bookmark name that exports safely as
+/// `refs/heads/<name>` in Git.
+pub(crate) fn valid_branch_name(name: &[u8]) -> bool {
+    if name.is_empty() || name == b"@" || name == b"HEAD" || name.first() == Some(&b'-') {
+        return false;
+    }
+    let prefix = b"refs/heads/";
+    let mut full = Vec::with_capacity(prefix.len().saturating_add(name.len()));
+    full.extend_from_slice(prefix);
+    full.extend_from_slice(name);
+    valid_ref_name(&full)
+}
+
 fn is_parked_ref_name(name: &[u8]) -> bool {
     let Some(parked) = name.strip_prefix(b"refs/sor/parked/") else {
         return false;

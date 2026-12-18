@@ -2,10 +2,13 @@
 //! arguments are defined next to it, so `main.rs` only dispatches.
 
 pub mod agent;
+pub mod bookmark;
+pub mod edit;
 pub mod git;
 pub mod hosted;
 pub mod init;
 pub mod log;
+pub mod new;
 pub mod proof_create;
 pub mod proof_show;
 pub mod proof_verify;

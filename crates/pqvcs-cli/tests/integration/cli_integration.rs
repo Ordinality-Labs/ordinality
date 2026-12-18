@@ -1,5 +1,6 @@
 //! Default-only CLI integration tests for `pqvcs-cli`.
 
+mod cli_bookmark_new_edit;
 mod cli_git_colocate;
 mod cli_git_export;
 mod cli_git_import;

@@ -976,13 +976,14 @@ fn shape(op: &Op, position: usize) -> Result<(), String> {
     // (inputs, allowed created Revisions, signer: Some(true) agent only, Some(false) device only)
     let (inputs, created, agent): (usize, &[usize], Option<bool>) = match t {
         op_type::INIT => (0, &[1], Some(false)),
-        op_type::SNAPSHOT | op_type::RESTORE | op_type::RESCUE => (1, &[1], None),
+        op_type::SNAPSHOT | op_type::RESTORE | op_type::RESCUE | op_type::NEW => (1, &[1], None),
         op_type::SAVE => (1, &[2], None),
         op_type::UNDO => (2, &[0], None),
         op_type::RUN_START | op_type::RUN_END => (1, &[0], Some(true)),
         op_type::UNDO_RUN => (2, &[1], None),
         op_type::RUN_CLOSED => (2, &[0, 1], Some(false)),
         op_type::GIT_IMPORT | op_type::GIT_EXPORT => (1, &[1], None),
+        op_type::BOOKMARK | op_type::EDIT => (1, &[0], None),
         _ => return Err(format!("unknown operation type {t}")),
     };
     if (position == 0) != (t == op_type::INIT) {
