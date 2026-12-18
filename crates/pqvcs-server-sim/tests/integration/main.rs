@@ -93,4 +93,5 @@ mod m6_policy;
 mod m6_review;
 mod m6_scope;
 mod m6_witness;
+mod m7_witness_rotation;
 mod measurement_checkpoint;

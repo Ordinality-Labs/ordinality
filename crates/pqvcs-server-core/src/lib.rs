@@ -234,6 +234,7 @@ pub mod windows_history_matrix;
 pub mod wire;
 pub mod witness_intake_reconciliation;
 pub mod witness_quorum;
+pub mod witness_quorum_v2;
 
 pub use approval_basis::{
     evaluate_approval_basis, AccountApprovalBasis, ApprovalAssurance, ApprovalBasisError,
