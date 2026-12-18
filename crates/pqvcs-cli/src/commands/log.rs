@@ -40,6 +40,7 @@ use pqvcs_keystore::{device_entry_name, KeyStore, KeyStoreError};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::git::mapping::{self, Mapping};
+use crate::json::{self, Json};
 use crate::keys::delegation_path;
 use crate::ops::{IndexedOp, OpIndex};
 use crate::repo::{LockMode, Repo};
@@ -63,6 +64,9 @@ pub struct LogArgs {
     /// List Operations instead of Revisions.
     #[arg(long)]
     pub ops: bool,
+    /// Write the stable JSON envelope instead of human-readable text.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Lists Revisions or Operations (Requirements 15.1 to 15.3).
@@ -74,7 +78,25 @@ pub fn log(args: &LogArgs) -> Result<(), CliError> {
     let limit = args
         .count
         .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
-    let text = if args.ops {
+    let text = if args.json {
+        if args.ops {
+            json::success(
+                "log",
+                Json::Object(vec![
+                    ("mode", Json::text("ops")),
+                    ("entries", Json::Array(listing.operations_json(limit))),
+                ]),
+            )
+        } else {
+            json::success(
+                "log",
+                Json::Object(vec![
+                    ("mode", Json::text("revisions")),
+                    ("entries", Json::Array(listing.revisions_json(limit)?)),
+                ]),
+            )
+        }
+    } else if args.ops {
         listing.operations(limit)
     } else {
         listing.revisions(limit)?
@@ -347,6 +369,100 @@ impl<'a> Listing<'a> {
                 git,
                 undone
             );
+        }
+        out
+    }
+
+    fn revisions_json(&mut self, limit: usize) -> Result<Vec<Json>, CliError> {
+        let mut out = Vec::new();
+        let Some(view) = self.view()? else {
+            return Ok(out);
+        };
+        let mut next = Some(view.working_copy);
+        for shown in 0..limit {
+            let Some(id) = next.take() else {
+                break;
+            };
+            let change = self.change(&id)?;
+            out.push(self.revision_json(&id, &change, shown == 0));
+            next = change.parents.into_iter().next();
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn revision_json(
+        &mut self,
+        id: &ObjectId,
+        change: &Change,
+        working_copy: bool,
+    ) -> Json {
+        let (time, signer, tag) = self.revision_origin(id, change);
+        let git_commit = self
+            .mapping
+            .git_for_revision(id)
+            .map(|git| hex::encode(git.bytes()));
+        let tag_value = match tag {
+            " [rescue]" => Some("rescue"),
+            " [run closed]" => Some("run_closed"),
+            _ => None,
+        };
+        let (git_author, git_committer) = match self.observed.get(id) {
+            Some(identity) => (
+                Some(escape(&identity.author)),
+                Some(escape(&identity.committer)),
+            ),
+            None => (None, None),
+        };
+        Json::Object(vec![
+            ("working_copy", Json::Bool(working_copy)),
+            ("change_id", Json::text(change.id.render())),
+            ("revision", Json::text(id.render())),
+            ("git_commit", Json::optional_text(git_commit)),
+            ("time_ms", Json::Number(time)),
+            ("time", Json::text(format_time(time))),
+            ("signer", Json::text(signer)),
+            ("tag", Json::optional_text(tag_value)),
+            ("git_author", Json::optional_text(git_author)),
+            ("git_committer", Json::optional_text(git_committer)),
+            ("description", Json::text(escape(&change.description))),
+        ])
+    }
+
+    fn operations_json(&mut self, limit: usize) -> Vec<Json> {
+        let mut out = Vec::new();
+        for op in self.idx.ops().iter().rev().take(limit) {
+            let time = self.time(op);
+            let signer = self.signer(op);
+            let git = self.git_operations.get(&op.position).map(|info| {
+                Json::Object(vec![
+                    (
+                        "commits",
+                        Json::Number(u64::try_from(info.commits).unwrap_or(u64::MAX)),
+                    ),
+                    (
+                        "refs_since_previous_sync",
+                        Json::Array(
+                            info.refs_since_previous_sync
+                                .iter()
+                                .map(|name| Json::text(escape(name)))
+                                .collect(),
+                        ),
+                    ),
+                ])
+            });
+            out.push(Json::Object(vec![
+                ("op_id", Json::text(op.op_id.render())),
+                (
+                    "position",
+                    Json::Number(u64::try_from(op.position).unwrap_or(u64::MAX)),
+                ),
+                ("time_ms", Json::Number(time)),
+                ("time", Json::text(format_time(time))),
+                ("op_type", Json::text(type_name(op.op_type))),
+                ("signer", Json::text(signer)),
+                ("undone", Json::Bool(op.undone)),
+                ("git", git.unwrap_or(Json::Null)),
+            ]));
         }
         out
     }

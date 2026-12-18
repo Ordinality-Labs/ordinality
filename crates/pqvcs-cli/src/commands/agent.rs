@@ -36,6 +36,9 @@ use crate::wc;
 use crate::wc::state::{PathState, WcState};
 
 /// Arguments of `ord agent`.
+///
+/// `ord agent` deliberately does not accept `--json`: it forwards the child
+/// process's standard output and exit status directly without wrapping stdout.
 #[derive(Debug, Args)]
 pub struct AgentArgs {
     /// The agent's name, recorded as the workload ID `local:<name>`.

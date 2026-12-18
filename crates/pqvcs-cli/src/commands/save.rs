@@ -22,6 +22,7 @@ use pqvcs_keystore::KeyStore;
 
 use crate::display::escape;
 use crate::error::CliError;
+use crate::json::{self, Json};
 use crate::keys::current_signer;
 use crate::ops::{record, OpIndex};
 use crate::proof::{self, AuthorityScope, CaptureInput};
@@ -41,6 +42,9 @@ pub struct SaveArgs {
     /// Save even when nothing changed.
     #[arg(long)]
     pub allow_empty: bool,
+    /// Write the stable JSON envelope instead of human-readable text.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Describes the working-copy change and starts a new one.
@@ -85,7 +89,9 @@ pub fn save(args: &SaveArgs) -> Result<(), CliError> {
         crate::keys::Signer::Device(_) => None,
     };
     let report = super::prepare(&repo, &mut idx, &signer, &key_store, &include)?;
-    print_snapshot_warnings(&report);
+    if !args.json {
+        print_snapshot_warnings(&report);
+    }
 
     let view_id = idx
         .current_view()
@@ -146,22 +152,44 @@ pub fn save(args: &SaveArgs) -> Result<(), CliError> {
         None,
     )?;
 
-    let mut text = format!("saved {}", current.id.render());
-    if !description.is_empty() {
-        text.push_str(": ");
-        text.push_str(&escape(&description));
+    if args.json {
+        let payload = json::success(
+            "save",
+            Json::Object(vec![
+                ("change_id", Json::text(current.id.render())),
+                ("revision", Json::text(described.render())),
+                ("op_id", Json::text(op.render())),
+                ("description", Json::text(escape(&description))),
+                (
+                    "proof",
+                    Json::optional_text(proof_path.as_ref().map(|p| p.display().to_string())),
+                ),
+            ]),
+        );
+        super::finish(&repo, &mut idx, &signer)
+            .and_then(|()| write_stdout(&payload))
+            .map_err(|source| CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            })
+    } else {
+        let mut text = format!("saved {}", current.id.render());
+        if !description.is_empty() {
+            text.push_str(": ");
+            text.push_str(&escape(&description));
+        }
+        if let Some(path) = proof_path {
+            text.push_str("\nproof ");
+            text.push_str(&path.display().to_string());
+        }
+        text.push('\n');
+        write_stdout(&text)
+            .and_then(|()| super::finish(&repo, &mut idx, &signer))
+            .map_err(|source| CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            })
     }
-    if let Some(path) = proof_path {
-        text.push_str("\nproof ");
-        text.push_str(&path.display().to_string());
-    }
-    text.push('\n');
-    write_stdout(&text)
-        .and_then(|()| super::finish(&repo, &mut idx, &signer))
-        .map_err(|source| CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
-        })
 }
 
 /// Creates the exact device warrant and delegated action attachment for one

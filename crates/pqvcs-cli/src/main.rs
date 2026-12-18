@@ -28,11 +28,12 @@ use pqvcs_cli::commands::log::{self, LogArgs};
 use pqvcs_cli::commands::proof_show::{self, ProofCommand};
 use pqvcs_cli::commands::restore::{self, RestoreArgs};
 use pqvcs_cli::commands::save::{self, SaveArgs};
+use pqvcs_cli::commands::status::{self, StatusArgs};
 use pqvcs_cli::commands::undo::{self, UndoArgs};
 use pqvcs_cli::commands::verify::VerifyArgs;
 use pqvcs_cli::commands::version::{self, VersionArgs};
 use pqvcs_cli::commands::who::{self, WhoArgs};
-use pqvcs_cli::commands::{status, undo_run, verify};
+use pqvcs_cli::commands::{undo_run, verify};
 use pqvcs_cli::CliError;
 
 /// Signed, undoable version control for one computer. Every change is
@@ -49,7 +50,7 @@ enum Command {
     /// Create a repository in the current directory.
     Init(InitArgs),
     /// Show what changed in the working copy.
-    Status,
+    Status(StatusArgs),
     /// Describe the current change and start a new one.
     Save(SaveArgs),
     /// Take files back from another revision.
@@ -80,7 +81,7 @@ enum Command {
 fn run(command: &Command) -> Result<(), CliError> {
     match command {
         Command::Init(a) => init::init(a),
-        Command::Status => status::status(),
+        Command::Status(a) => status::status(a),
         Command::Save(a) => save::save(a),
         Command::Restore(a) => restore::restore(a),
         Command::Undo(a) if a.run.is_some() => undo_run::undo_run(a),
@@ -98,6 +99,13 @@ fn run(command: &Command) -> Result<(), CliError> {
 
 fn json_command(command: &Command) -> Option<&'static str> {
     match command {
+        Command::Init(args) if args.json => Some("init"),
+        Command::Status(args) if args.json => Some("status"),
+        Command::Save(args) if args.json => Some("save"),
+        Command::Restore(args) if args.json => Some("restore"),
+        Command::Undo(args) if args.json => Some("undo"),
+        Command::Log(args) if args.json => Some("log"),
+        Command::Who(args) if args.json => Some("who"),
         Command::Version(args) if args.json => Some("version"),
         Command::Verify(args) if args.json => Some("verify"),
         Command::Proof(ProofCommand::Create(args)) if args.json => Some("proof create"),
@@ -105,6 +113,8 @@ fn json_command(command: &Command) -> Option<&'static str> {
         Command::Proof(ProofCommand::Show(args)) if args.json => Some("proof show"),
         Command::Hosted(HostedCommand::Preview(args)) if args.json => Some("hosted preview"),
         Command::Hosted(HostedCommand::Status(args)) if args.json => Some("hosted status"),
+        Command::Git(GitCommand::Colocate(args)) if args.json => Some("git colocate"),
+        Command::Git(GitCommand::Sync(args)) if args.json => Some("git sync"),
         Command::Git(GitCommand::Mapping(args)) if args.json => Some("git mapping"),
         _ => None,
     }

@@ -10,6 +10,7 @@ use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
+use pqvcs_cli_json::Json;
 use pqvcs_kernel::artifact::{
     read_signature_file, verify_artifact, ArtifactDigest, Claims, SignatureFile, VerifyOptions,
 };
@@ -46,6 +47,9 @@ pub struct VerifyArgs {
     /// The signed release tag to expect.
     #[arg(long, value_name = "T")]
     pub tag: Option<String>,
+    /// Emit one minified JSON envelope on standard output.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Flags for `pqvcs-sign inspect`.
@@ -54,6 +58,9 @@ pub struct InspectArgs {
     /// The signature file to show.
     #[arg(value_name = "FILE.pqsig")]
     pub signature: PathBuf,
+    /// Emit one minified JSON envelope on standard output.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// A Key_ID: exactly 96 hexadecimal characters, either case.
@@ -119,6 +126,24 @@ pub fn verify(args: &VerifyArgs) -> Result<(), ToolError> {
         other => other.into(),
     })?;
 
+    if args.json {
+        let rendered = pqvcs_cli_json::success(
+            "verify",
+            Json::Object(vec![
+                ("file", Json::text(args.file.display().to_string())),
+                ("signature", Json::text(sig_path.display().to_string())),
+                ("digest", Json::text(v.digest.to_string())),
+                ("key_id", Json::text(hex::encode(v.key_id.as_bytes()))),
+                ("profile", Json::text(profile_name(v.profile))),
+                ("algorithm", Json::text(escape(v.alg.id()))),
+                ("statement_id", Json::text(v.statement_id.to_string())),
+                ("claims", claims_json(&v.claims)),
+            ]),
+        );
+        outln!("{}", rendered.trim_end());
+        return Ok(());
+    }
+
     outln!("verified {}", args.file.display());
     outln!("  digest     {}", v.digest);
     outln!("  key        {}", hex::encode(v.key_id.as_bytes()));
@@ -143,6 +168,31 @@ pub fn inspect(args: &InspectArgs) -> Result<(), ToolError> {
     let statement = file.statement().map_err(malformed)?;
     let s = &statement.record;
     let statement_id = file.statement_id()?;
+
+    if args.json {
+        let rendered = pqvcs_cli_json::success(
+            "inspect",
+            Json::Object(vec![
+                ("verified", Json::Bool(false)),
+                ("file", Json::text(args.signature.display().to_string())),
+                (
+                    "profile",
+                    Json::text(profile_name(statement.header.profile)),
+                ),
+                ("algorithm", Json::text(escape(statement.header.alg.id()))),
+                (
+                    "key_id",
+                    Json::text(hex::encode(s.signer.key_id().as_bytes())),
+                ),
+                ("digest", Json::text(s.digest.to_string())),
+                ("length", Json::Number(s.length)),
+                ("statement_id", Json::text(statement_id.to_string())),
+                ("claims", claims_json(&s.claims)),
+            ]),
+        );
+        outln!("{}", rendered.trim_end());
+        return Ok(());
+    }
 
     outln!("not verified: this only shows what the file says");
     outln!("  file       {}", args.signature.display());
@@ -177,4 +227,25 @@ fn print_claims(c: &Claims) -> Result<(), ToolError> {
     outln!("  run        {}", show(&c.ci_run));
     outln!("  signed at  {} (UTC)", utc_time(c.signing_time));
     Ok(())
+}
+
+fn claims_json(c: &Claims) -> Json {
+    Json::Object(vec![
+        ("name", Json::optional_text(c.name.as_deref().map(escape))),
+        (
+            "repository",
+            Json::optional_text(c.source_repository.as_deref().map(escape)),
+        ),
+        (
+            "revision",
+            Json::optional_text(c.source_revision.as_deref().map(escape)),
+        ),
+        (
+            "tag",
+            Json::optional_text(c.release_tag.as_deref().map(escape)),
+        ),
+        ("run", Json::optional_text(c.ci_run.as_deref().map(escape))),
+        ("signed_at", Json::text(utc_time(c.signing_time))),
+        ("signing_time_ms", Json::Number(c.signing_time)),
+    ])
 }

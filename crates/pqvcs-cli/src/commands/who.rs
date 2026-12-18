@@ -33,6 +33,7 @@ use super::log::{
 };
 use crate::display::escape;
 use crate::error::CliError;
+use crate::json::{self, Json};
 use crate::keys::AGENT_RUN_VAR;
 use crate::repo::{LockMode, Repo};
 
@@ -41,15 +42,25 @@ use crate::repo::{LockMode, Repo};
 pub struct WhoArgs {
     /// Show who changed this path, instead of this computer's key.
     pub path: Option<PathBuf>,
+    /// Write the stable JSON envelope instead of human-readable text.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Shows the device key, or who changed a path (Requirements 15.4, 15.5).
 pub fn who(args: &WhoArgs) -> Result<(), CliError> {
     let cwd = std::env::current_dir().map_err(|e| io_err(PathBuf::from("."), e))?;
     let repo = Repo::open(&cwd, LockMode::Read)?;
-    let text = match &args.path {
-        None => key_report(&repo)?,
-        Some(path) => path_report(&repo, &cwd, path)?,
+    let text = if args.json {
+        match &args.path {
+            None => key_report_json(&repo)?,
+            Some(path) => path_report_json(&repo, &cwd, path)?,
+        }
+    } else {
+        match &args.path {
+            None => key_report(&repo)?,
+            Some(path) => path_report(&repo, &cwd, path)?,
+        }
     };
     print(&text)
 }
@@ -78,6 +89,30 @@ fn key_report(repo: &Repo) -> Result<String, CliError> {
         let _ = writeln!(out, "Run_ID:    {run}");
     }
     Ok(out)
+}
+
+fn key_report_json(repo: &Repo) -> Result<String, CliError> {
+    let store = KeyStore::device_default()?;
+    let config = repo.config();
+    let (key_id, alg) = match device_key(repo, &store)? {
+        Some((id, alg)) => (Some(hex::encode(id.as_bytes())), alg),
+        None => (None, device_algorithm(config.profile)),
+    };
+    let profile = match config.profile {
+        Profile::Default => "default",
+        Profile::Strict => "strict",
+    };
+    Ok(json::success(
+        "who",
+        Json::Object(vec![
+            ("mode", Json::text("key")),
+            ("key_id", Json::optional_text(key_id)),
+            ("profile", Json::text(profile)),
+            ("algorithm", Json::text(escape(alg.id()))),
+            ("key_store", Json::text(store.describe())),
+            ("run_id", Json::optional_text(agent_run())),
+        ]),
+    ))
 }
 
 /// The Run_ID of the Agent_Run this process runs in: the 32 hex digits of
@@ -147,6 +182,68 @@ fn path_report(repo: &Repo, cwd: &Path, path: &Path) -> Result<String, CliError>
         let _ = writeln!(out, "no revision changed {shown}");
     }
     Ok(out)
+}
+
+fn path_report_json(repo: &Repo, cwd: &Path, path: &Path) -> Result<String, CliError> {
+    let names = repo_names(repo.root(), cwd, path)?;
+    let shown = names
+        .iter()
+        .map(|n| escape(n))
+        .collect::<Vec<_>>()
+        .join("/");
+    let idx = open_index(repo)?;
+    let mut listing = Listing::open(repo, &idx, warn_unreadable_key)?;
+    let mut entries = Vec::new();
+    let Some(view) = listing.view()? else {
+        return Ok(json::success(
+            "who",
+            Json::Object(vec![
+                ("mode", Json::text("path")),
+                ("path", Json::text(shown)),
+                ("entries", Json::Array(entries)),
+            ]),
+        ));
+    };
+
+    let mut id = view.working_copy;
+    let mut change = listing.change(&id)?;
+    let mut here = lookup(repo, &change.tree, &names)?;
+    let mut is_working_copy = true;
+    loop {
+        let parent = match change.parents.first() {
+            Some(parent_id) => {
+                let parent = listing.change(parent_id)?;
+                let entry = lookup(repo, &parent.tree, &names)?;
+                Some((parent_id.clone(), parent, entry))
+            }
+            None => None,
+        };
+        let before = parent.as_ref().and_then(|(_, _, entry)| entry.clone());
+        if here != before {
+            let revision = listing.revision_json(&id, &change, is_working_copy);
+            entries.push(Json::Object(vec![
+                ("action", Json::text(change_name(&here, &before))),
+                ("revision", revision),
+            ]));
+        }
+        is_working_copy = false;
+        match parent {
+            Some((parent_id, parent_change, entry)) => {
+                id = parent_id;
+                change = parent_change;
+                here = entry;
+            }
+            None => break,
+        }
+    }
+    Ok(json::success(
+        "who",
+        Json::Object(vec![
+            ("mode", Json::text("path")),
+            ("path", Json::text(shown)),
+            ("entries", Json::Array(entries)),
+        ]),
+    ))
 }
 
 /// The entry at `names` below the Tree `root`. An empty `names` is the root

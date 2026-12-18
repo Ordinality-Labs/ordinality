@@ -39,6 +39,9 @@ struct Cli {
     /// Print the version, the build kind and the composite algorithm ID.
     #[arg(short = 'V', long)]
     version: bool,
+    /// Emit one minified JSON envelope on standard output (with --version).
+    #[arg(long, requires = "version")]
+    json: bool,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -70,10 +73,26 @@ fn run(command: &Command) -> Result<(), ToolError> {
     }
 }
 
+fn json_command(cli: &Cli) -> Option<&'static str> {
+    if cli.version && cli.json {
+        return Some("version");
+    }
+    match cli.command.as_ref()? {
+        Command::Sign(a) if a.json => Some("sign"),
+        Command::Verify(a) if a.json => Some("verify"),
+        Command::Inspect(a) if a.json => Some("inspect"),
+        Command::Key(a) if a.json => Some("key"),
+        Command::SetupCi(a) if a.json => Some("setup-ci"),
+        Command::Keygen(a) if a.json => Some("keygen"),
+        _ => None,
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    let json_cmd = json_command(&cli);
     let result = match (&cli.command, cli.version) {
-        (None, true) => version::version(),
+        (None, true) => version::version(cli.json),
         (Some(command), false) => run(command),
         // Both exit with status 2.
         (Some(_), true) => Cli::command()
@@ -90,6 +109,18 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         // Whoever read the output stopped reading (`| head`): a clean exit.
         Err(e) if output::is_closed_stdout(&e) => ExitCode::SUCCESS,
+        Err(e) if json_cmd.is_some() => {
+            if let Some(cmd) = json_cmd {
+                let rendered = pqvcs_cli_json::error_envelope_with_details(
+                    cmd,
+                    e.stable_kind(),
+                    &e.to_string(),
+                    e.json_details(),
+                );
+                errln!("{}", rendered.trim_end());
+            }
+            ExitCode::FAILURE
+        }
         // Requirement 9.8: one typed reason, on standard error.
         Err(e) if matches!(cli.command, Some(Command::Verify(_))) => {
             errln!("NOT VERIFIED: {e}");

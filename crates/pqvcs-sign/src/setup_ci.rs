@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use clap::Args;
+use pqvcs_cli_json::Json;
 use pqvcs_kernel::crypto::{KeyPair, Profile, SecretText};
 
 use crate::display::escape;
@@ -38,6 +39,9 @@ pub struct SetupCiArgs {
     /// Print the secret to standard output instead of running gh.
     #[arg(long)]
     pub print_secret: bool,
+    /// Emit one minified JSON envelope on standard output.
+    #[arg(long, conflicts_with = "print_secret")]
+    pub json: bool,
 }
 
 /// Flags for `pqvcs-sign keygen`.
@@ -49,6 +53,9 @@ pub struct KeygenArgs {
     /// The new key's profile (default: default).
     #[arg(long, value_enum, value_name = "P")]
     pub profile: Option<ProfileArg>,
+    /// Emit one minified JSON envelope on standard output.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// `owner/name`, each part letters, digits, `-`, `_` or `.`, and not starting
@@ -133,6 +140,22 @@ pub fn setup_ci(args: &SetupCiArgs) -> Result<(), ToolError> {
     gh_set_secret(name, &args.repo, &text)?;
     drop(text);
 
+    if args.json {
+        let rendered = pqvcs_cli_json::success(
+            "setup-ci",
+            Json::Object(vec![
+                ("key_id", Json::text(hex::encode(pair.key_id().as_bytes()))),
+                ("profile", Json::text(profile_name(pair.profile()))),
+                ("algorithm", Json::text(escape(pair.alg().id()))),
+                ("repo", Json::text(args.repo.clone())),
+                ("secret_name", Json::text(name)),
+                ("replaced", Json::Bool(exists)),
+            ]),
+        );
+        outln!("{}", rendered.trim_end());
+        return Ok(());
+    }
+
     print_created(
         &pair,
         &format!(
@@ -179,6 +202,19 @@ pub fn keygen(args: &KeygenArgs) -> Result<(), ToolError> {
             path: path.clone(),
             source,
         });
+    }
+    if args.json {
+        let rendered = pqvcs_cli_json::success(
+            "keygen",
+            Json::Object(vec![
+                ("key_id", Json::text(hex::encode(pair.key_id().as_bytes()))),
+                ("profile", Json::text(profile_name(pair.profile()))),
+                ("algorithm", Json::text(escape(pair.alg().id()))),
+                ("out", Json::text(path.display().to_string())),
+            ]),
+        );
+        outln!("{}", rendered.trim_end());
+        return Ok(());
     }
     print_created(
         &pair,

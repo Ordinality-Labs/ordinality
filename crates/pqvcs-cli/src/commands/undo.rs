@@ -16,6 +16,7 @@ use pqvcs_keystore::KeyStore;
 
 use crate::commands::prepare;
 use crate::error::CliError;
+use crate::json::{self, Json};
 use crate::keys::current_signer;
 use crate::ops::{record, IndexedOp, OpIndex};
 use crate::repo::{LockMode, Repo};
@@ -36,6 +37,9 @@ pub struct UndoArgs {
     /// Allow undo during a Git operation (reserved for the Git bridge).
     #[arg(long)]
     pub force: bool,
+    /// Write the stable JSON envelope instead of human-readable text.
+    #[arg(long)]
+    pub json: bool,
 }
 
 pub(crate) fn refuse_git_in_progress(repo: &Repo, force: bool) -> Result<(), CliError> {
@@ -62,8 +66,10 @@ pub fn undo(args: &UndoArgs) -> Result<(), CliError> {
 
     // Every writing command starts with `prepare`.
     let report = prepare(&repo, &mut idx, &signer, &key_store, &[])?;
-    for warning in &report.warnings {
-        eprintln!("ord: warning: {warning}");
+    if !args.json {
+        for warning in &report.warnings {
+            eprintln!("ord: warning: {warning}");
+        }
     }
 
     // `prepare` may have appended a Snapshot; a failure before the undo
@@ -95,6 +101,21 @@ pub fn undo(args: &UndoArgs) -> Result<(), CliError> {
     )?;
     checkout::checkout(&repo, &mut idx, &signer, &from, &to)
         .and_then(|_| super::finish(&repo, &mut idx, &signer))
+        .and_then(|()| {
+            if args.json {
+                let payload = json::success(
+                    "undo",
+                    Json::Object(vec![
+                        ("mode", Json::text("op")),
+                        ("op_id", Json::text(op.render())),
+                        ("undone_op_id", Json::text(target.op_id.render())),
+                    ]),
+                );
+                super::save::write_stdout(&payload)
+            } else {
+                Ok(())
+            }
+        })
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),

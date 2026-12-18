@@ -461,6 +461,13 @@ license = "Apache-2.0"
 features = ["default", "fault-injection", "mldsa-context", "test-utils"]
 
 [[package]]
+name = "pqvcs-cli-json"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
 name = "pqvcs-e5-test-adapter"
 version = "0.1.0"
 kind = "workspace"

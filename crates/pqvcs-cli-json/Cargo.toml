@@ -1,0 +1,12 @@
+[package]
+name = "pqvcs-cli-json"
+description = "Shared zero-dependency ordinality.cli.v1 JSON envelope builder for ord and pqvcs-sign"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]

@@ -73,6 +73,7 @@ fn go(
                 force: false,
                 key_file: None,
                 profile,
+                json: false,
             };
             sign_with_env(&args, env)
         }

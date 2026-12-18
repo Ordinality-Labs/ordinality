@@ -18,11 +18,27 @@ use crate::CliError;
 #[derive(Debug, Subcommand)]
 pub enum GitCommand {
     /// Set up colocation with Git.
-    Colocate,
+    Colocate(ColocateArgs),
     /// Import from and export to colocated Git.
-    Sync,
+    Sync(SyncArgs),
     /// List every Git commit the Repository records, with its Revision.
     Mapping(MappingArgs),
+}
+
+/// Arguments of `ord git colocate`.
+#[derive(Debug, Args)]
+pub struct ColocateArgs {
+    /// Write the stable JSON envelope instead of human-readable text.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Arguments of `ord git sync`.
+#[derive(Debug, Args)]
+pub struct SyncArgs {
+    /// Write the stable JSON envelope instead of human-readable text.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Arguments of `ord git mapping`.
@@ -36,8 +52,8 @@ pub struct MappingArgs {
 /// Runs a Git bridge command.
 pub fn git(command: &GitCommand) -> Result<(), CliError> {
     match command {
-        GitCommand::Colocate => colocate(),
-        GitCommand::Sync => sync(),
+        GitCommand::Colocate(args) => colocate(args),
+        GitCommand::Sync(args) => sync(args),
         GitCommand::Mapping(args) => mapping(args),
     }
 }
@@ -94,26 +110,59 @@ fn mapping(args: &MappingArgs) -> Result<(), CliError> {
     }
 }
 
-fn colocate() -> Result<(), CliError> {
+fn colocate(args: &ColocateArgs) -> Result<(), CliError> {
     let (repo, mut idx, signer, key_store) = open_write()?;
     if crate::git::colocate::read_config(&repo)?.is_some() {
-        return super::save::write_stdout("already colocated with Git; nothing to do\n");
+        return if args.json {
+            super::save::write_stdout(&json::success(
+                "git colocate",
+                Json::Object(vec![
+                    ("colocated", Json::Bool(true)),
+                    ("already_colocated", Json::Bool(true)),
+                ]),
+            ))
+        } else {
+            super::save::write_stdout("already colocated with Git; nothing to do\n")
+        };
     }
     crate::git::colocate::colocate(&repo)?;
     let report = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
-    super::save::print_snapshot_warnings(&report);
+    if !args.json {
+        super::save::print_snapshot_warnings(&report);
+    }
     super::finish(&repo, &mut idx, &signer)?;
-    super::save::write_stdout(
-        "colocated with Git; use Git normally, or run 'ord git sync' for an explicit sync\n",
-    )
+    if args.json {
+        super::save::write_stdout(&json::success(
+            "git colocate",
+            Json::Object(vec![
+                ("colocated", Json::Bool(true)),
+                ("already_colocated", Json::Bool(false)),
+            ]),
+        ))
+    } else {
+        super::save::write_stdout(
+            "colocated with Git; use Git normally, or run 'ord git sync' for an explicit sync\n",
+        )
+    }
 }
 
-fn sync() -> Result<(), CliError> {
+fn sync(args: &SyncArgs) -> Result<(), CliError> {
     let (repo, mut idx, signer, key_store) = open_write()?;
     let report = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
-    super::save::print_snapshot_warnings(&report);
+    if !args.json {
+        super::save::print_snapshot_warnings(&report);
+    }
     super::finish_sync(&repo, &mut idx, &signer)?;
-    if crate::git::colocate::is_colocated(&repo) {
+    let colocated = crate::git::colocate::is_colocated(&repo);
+    if args.json {
+        super::save::write_stdout(&json::success(
+            "git sync",
+            Json::Object(vec![
+                ("colocated", Json::Bool(colocated)),
+                ("synced", Json::Bool(colocated)),
+            ]),
+        ))
+    } else if colocated {
         super::save::write_stdout(
             "ran the Git bridge sync; continue with the next ord or Git command\n",
         )

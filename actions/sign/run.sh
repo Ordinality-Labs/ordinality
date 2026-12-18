@@ -17,10 +17,9 @@
 #   GITHUB_*           the run context
 #
 # The key is copied to an unexported variable and INPUT_KEY is unset, so no
-# child inherits it. It is passed only to `pqvcs-sign sign` and
-# `pqvcs-sign key`, and every gh call runs with it removed from the
-# environment (Requirement 12.7). The only gh subcommands used are
-# `release view` and `release upload` (Requirement 12.15).
+# child inherits it. It is passed only to `pqvcs-sign sign`, and every gh call
+# runs with it removed from the environment (Requirement 12.7). The only gh
+# subcommands used are `release view` and `release upload` (Requirement 12.15).
 set -euo pipefail
 
 key="${INPUT_KEY-}"
@@ -115,7 +114,7 @@ done <<< "${INPUT_FILES-}"
 # Sign with the run-context claims (Requirements 12.8, 12.20).
 server="${GITHUB_SERVER_URL:-https://github.com}"
 repo="${GITHUB_REPOSITORY-}"
-args=(sign --hash "$hash")
+args=(sign --json --hash "$hash")
 if [ -n "$out_dir" ]; then
     mkdir -p -- "$out_dir"
     args+=("--out-dir=$out_dir")
@@ -127,25 +126,25 @@ if [ -n "$repo" ] && [ -n "${GITHUB_RUN_ID-}" ]; then
     args+=(--run "$server/$repo/actions/runs/$GITHUB_RUN_ID/attempts/${GITHUB_RUN_ATTEMPT:-1}")
 fi
 sign_out="$(PQVCS_SIGNING_KEY="$key" "$bin" "${args[@]}" -- "${files[@]}")" || fail "signing failed"
-printf '%s\n' "$sign_out"
-key_id="$(PQVCS_SIGNING_KEY="$key" "$bin" key | awk '$1 == "key" { print $2 }')"
 unset key
+printf '%s\n' "$sign_out"
+command -v jq >/dev/null 2>&1 || fail "jq is required to parse pqvcs-sign --json output"
+key_id="$(printf '%s\n' "$sign_out" | jq -r '.data.key_id // empty')"
 [ -n "$key_id" ] || fail "could not read the signing Key_ID"
 
 # Verify every signature against the key's own Key_ID (Requirement 12.9).
 sigs=()
 digests=()
-for f in "${files[@]}"; do
-    if [ -n "$out_dir" ]; then
-        sig="${out_dir%/}/$(basename -- "$f").pqsig"
-    else
-        sig="$f.pqsig"
-    fi
+for ((i = 0; i < ${#files[@]}; i++)); do
+    f="${files[$i]}"
+    sig="$(printf '%s\n' "$sign_out" | jq -r --argjson i "$i" '.data.files[$i].signature // empty')"
+    digest="$(printf '%s\n' "$sign_out" | jq -r --argjson i "$i" '.data.files[$i].digest // empty')"
+    [ -n "$sig" ] || fail "could not read the signature path for $f"
+    [ -n "$digest" ] || fail "could not read the digest for $f"
     # --opt=value, so a value starting with '-' isn't read as an option.
     verify=("$bin" verify --key "$key_id" "--sig=$sig")
     [ -n "$tag" ] && verify+=("--tag=$tag")
     "${verify[@]}" -- "$f" >/dev/null || fail "the signature $sig did not verify"
-    digest="$(printf '%s\n' "$sign_out" | awk -v f="signed $f" '$0 == f { getline; print $2; exit }')"
     sigs+=("$sig")
     digests+=("$digest  $f")
 done

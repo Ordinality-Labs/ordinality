@@ -6,6 +6,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::PathBuf;
 
+use clap::Args;
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -25,6 +26,7 @@ use crate::git::config::{self, GitConfig};
 use crate::git::convert::{self, Cleaned};
 use crate::git::refs::{self, GitState};
 use crate::git::{colocate, index};
+use crate::json::{self, Json};
 use crate::keys::{current_signer, ensure_key_store_outside_repo};
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
@@ -36,15 +38,23 @@ use crate::wc::tree::{flatten, EmptyDirs};
 const REVISION_PREFIX_CHARS: usize = 12;
 const CHANGE_PREFIX_CHARS: usize = 8;
 
+/// Arguments of `ord status`.
+#[derive(Debug, Args)]
+pub struct StatusArgs {
+    /// Write the stable JSON envelope instead of human-readable text.
+    #[arg(long)]
+    pub json: bool,
+}
+
 /// Snapshots the working copy and shows what changed.
-pub fn status() -> Result<(), CliError> {
+pub fn status(args: &StatusArgs) -> Result<(), CliError> {
     let cwd = env::current_dir().map_err(|source| CliError::Io {
         path: PathBuf::from("<current directory>"),
         source,
     })?;
     let repo = Repo::open(&cwd, LockMode::Write)?;
     let (mut idx, open_report) = OpIndex::open(&repo)?;
-    if open_report.discarded_tail_bytes != 0 {
+    if open_report.discarded_tail_bytes != 0 && !args.json {
         write_warning("discarded an unacknowledged operation log tail into a sidecar file");
     }
     let key_store = KeyStore::device_default()?;
@@ -70,15 +80,23 @@ pub fn status() -> Result<(), CliError> {
         }
     };
     let result = (|| {
-        for warning in &report.warnings {
-            if !matches!(warning, Warning::Portability { .. }) {
-                write_warning(&warning.to_string());
+        if !args.json {
+            for warning in &report.warnings {
+                if !matches!(warning, Warning::Portability { .. }) {
+                    write_warning(&warning.to_string());
+                }
             }
         }
         let state = WcState::load(&repo)?;
-        let text = render_status(&repo, &idx, &report, &state)?;
-        write_stdout(&text)?;
-        super::finish(&repo, &mut idx, &signer)
+        if args.json {
+            super::finish(&repo, &mut idx, &signer)?;
+            let text = render_status_json(&repo, &idx, &report, &state)?;
+            write_stdout(&text)
+        } else {
+            let text = render_status(&repo, &idx, &report, &state)?;
+            write_stdout(&text)?;
+            super::finish(&repo, &mut idx, &signer)
+        }
     })();
     if let Err(source) = result {
         return Err(match snapshot_op {
@@ -237,6 +255,212 @@ fn render_status(
         }
     }
     Ok(out)
+}
+
+fn render_status_json(
+    repo: &Repo,
+    idx: &OpIndex,
+    report: &scan::SnapshotReport,
+    state: &WcState,
+) -> Result<String, CliError> {
+    let view_id = idx.current_view().ok_or(KernelError::InvalidParams(
+        "status needs the init operation first",
+    ))?;
+    let view = load_view(repo, view_id)?;
+    let change = load_change(repo, &view.working_copy)?;
+    let current_tree = load_tree(repo, &change.tree)?;
+    let (parent_revision, parent_tree) = match change.parents.first() {
+        Some(parent) => {
+            let parent_change = load_change(repo, parent)?;
+            (Some(parent.clone()), load_tree(repo, &parent_change.tree)?)
+        }
+        None => (None, Tree::empty()),
+    };
+    let mut parent_entries = BTreeMap::new();
+    flatten(
+        repo.store(),
+        &parent_tree,
+        &mut parent_entries,
+        None,
+        EmptyDirs::Omit,
+    )?;
+    let mut current_entries = BTreeMap::new();
+    flatten(
+        repo.store(),
+        &current_tree,
+        &mut current_entries,
+        None,
+        EmptyDirs::Omit,
+    )?;
+    let git = observe_git(repo)?;
+    let attrs = match &git {
+        Some(GitObservation::Active { config, .. }) => {
+            status_attributes(repo, &change.tree, config)?
+        }
+        _ => None,
+    };
+    let git_line_endings = match (&git, attrs.as_ref()) {
+        (Some(GitObservation::Active { config, .. }), Some(attrs)) => {
+            Some((attrs, config.as_ref()))
+        }
+        _ => None,
+    };
+    let changes = changed_paths(repo, &parent_entries, &current_entries, git_line_endings);
+    let conflicts: Vec<Json> = current_entries
+        .iter()
+        .filter(|(_, entry)| entry.kind == EntryKind::Conflict)
+        .map(|(path, _)| Json::text(escape(path)))
+        .collect();
+    let tree_paths: Vec<Vec<u8>> = current_entries.keys().cloned().collect();
+    let portable = portability_warnings(repo.root(), &tree_paths);
+    let rescues = rescue_entries(repo, idx)?;
+
+    let changes_json = changes.iter().map(PathChange::to_json).collect();
+    let unmaterialized_json = state
+        .records
+        .iter()
+        .filter_map(|(path, record)| match &record.state {
+            PathState::Unmaterialized { reason, .. } => Some(Json::Object(vec![
+                ("path", Json::text(escape(path))),
+                ("reason", Json::text(escape(reason))),
+            ])),
+            _ => None,
+        })
+        .collect();
+    let pending_json = state
+        .records
+        .iter()
+        .filter_map(|(path, record)| match &record.state {
+            PathState::Pending { reason, .. } => Some(Json::Object(vec![
+                ("path", Json::text(escape(path))),
+                ("reason", Json::text(escape(reason))),
+            ])),
+            _ => None,
+        })
+        .collect();
+    let too_large_json = report
+        .too_large
+        .iter()
+        .map(|(path, size)| {
+            Json::Object(vec![
+                ("path", Json::text(escape(path))),
+                ("bytes", Json::Number(*size)),
+            ])
+        })
+        .collect();
+    let rescues_json = rescues
+        .into_iter()
+        .map(|(change_id, count)| {
+            Json::Object(vec![
+                ("change_id", Json::text(change_id)),
+                (
+                    "files",
+                    Json::Number(u64::try_from(count).unwrap_or(u64::MAX)),
+                ),
+            ])
+        })
+        .collect();
+    let portable_json = portable
+        .into_iter()
+        .map(|(path, problem)| {
+            Json::Object(vec![
+                ("path", Json::text(escape(&path))),
+                ("reason", Json::text(problem.reason())),
+            ])
+        })
+        .collect();
+    let git_json = match &git {
+        Some(observation) => git_observation_json(observation, &view),
+        None => Json::Null,
+    };
+
+    Ok(json::success(
+        "status",
+        Json::Object(vec![
+            ("working_copy", Json::text(change.id.render())),
+            (
+                "parent",
+                Json::optional_text(parent_revision.as_ref().map(ObjectId::render)),
+            ),
+            ("git", git_json),
+            ("changes", Json::Array(changes_json)),
+            ("conflicts", Json::Array(conflicts)),
+            ("unmaterialized", Json::Array(unmaterialized_json)),
+            ("pending", Json::Array(pending_json)),
+            ("too_large", Json::Array(too_large_json)),
+            ("rescues", Json::Array(rescues_json)),
+            ("portability_warnings", Json::Array(portable_json)),
+        ]),
+    ))
+}
+
+fn git_observation_json(observation: &GitObservation, view: &View) -> Json {
+    match observation {
+        GitObservation::Unavailable(reason) => Json::Object(vec![
+            ("status", Json::text("unavailable")),
+            ("reason", Json::text(*reason)),
+        ]),
+        GitObservation::OwnershipRefused(message) => Json::Object(vec![
+            ("status", Json::text("ownership_refused")),
+            ("reason", Json::text(escape(message.trim().as_bytes()))),
+        ]),
+        GitObservation::Active {
+            state,
+            operation,
+            sparse,
+            pending_index,
+            ..
+        } => {
+            let (head_kind, branch, head_commit) = match &state.head {
+                HeadState::Attached(name) => {
+                    let branch = name
+                        .strip_prefix(b"refs/heads/")
+                        .map_or(name.as_slice(), |branch| branch);
+                    let commit = state.refs.get(name).map(|id| hex::encode(id.bytes()));
+                    ("attached", Some(escape(branch)), commit)
+                }
+                HeadState::Detached(id) => ("detached", None, Some(hex::encode(id.bytes()))),
+                HeadState::Unborn(name) => {
+                    let branch = name
+                        .strip_prefix(b"refs/heads/")
+                        .map_or(name.as_slice(), |branch| branch);
+                    ("unborn", Some(escape(branch)), None)
+                }
+            };
+            let parked = view
+                .branches()
+                .iter()
+                .filter(|(name, _)| name.starts_with(b"parked:"))
+                .map(|(name, revision)| {
+                    let git_ref = parked_git_ref(name);
+                    let git_commit = git_ref
+                        .as_ref()
+                        .and_then(|refname| state.refs.get(refname))
+                        .map(|id| hex::encode(id.bytes()));
+                    Json::Object(vec![
+                        ("name", Json::text(escape(name))),
+                        ("revision", Json::text(revision.render())),
+                        (
+                            "git_ref",
+                            Json::optional_text(git_ref.as_deref().map(escape)),
+                        ),
+                        ("git_commit", Json::optional_text(git_commit)),
+                    ])
+                })
+                .collect();
+            let sparse_json = sparse.iter().map(|path| Json::text(escape(path))).collect();
+            Json::Object(vec![
+                ("status", Json::text("active")),
+                ("head_kind", Json::text(head_kind)),
+                ("branch", Json::optional_text(branch)),
+                ("head", Json::optional_text(head_commit)),
+                ("pending_index", Json::Bool(*pending_index)),
+                ("operation_in_progress", Json::optional_text(*operation)),
+                ("parked_branches", Json::Array(parked)),
+                ("outside_sparse_checkout", Json::Array(sparse_json)),
+            ])
+        }
+    }
 }
 
 /// Git attributes for the line-ending annotation, or `None` when an attribute
@@ -481,6 +705,38 @@ struct PathChange {
 }
 
 impl PathChange {
+    fn to_json(&self) -> Json {
+        let path = escape(&self.path);
+        match self.kind {
+            PathChangeKind::Added => Json::Object(vec![
+                ("path", Json::text(path)),
+                ("kind", Json::text("added")),
+            ]),
+            PathChangeKind::Modified { line_endings } => {
+                let le = match line_endings {
+                    LineEndings::No => "none",
+                    LineEndings::Only => "only",
+                    LineEndings::GitIgnoresOnly => "git_ignores_only",
+                };
+                Json::Object(vec![
+                    ("path", Json::text(path)),
+                    ("kind", Json::text("modified")),
+                    ("line_endings", Json::text(le)),
+                ])
+            }
+            PathChangeKind::Deleted => Json::Object(vec![
+                ("path", Json::text(path)),
+                ("kind", Json::text("deleted")),
+            ]),
+            PathChangeKind::KindChanged { from, to } => Json::Object(vec![
+                ("path", Json::text(path)),
+                ("kind", Json::text("kind_changed")),
+                ("from", Json::text(kind_name(from))),
+                ("to", Json::text(kind_name(to))),
+            ]),
+        }
+    }
+
     fn render(&self) -> String {
         let path = escape(&self.path);
         match self.kind {
@@ -609,6 +865,17 @@ fn kind_name(kind: EntryKind) -> &'static str {
 }
 
 fn rescue_lines(repo: &Repo, idx: &OpIndex) -> Result<Vec<String>, CliError> {
+    let entries = rescue_entries(repo, idx)?;
+    Ok(entries
+        .into_iter()
+        .map(|(change_id, count)| {
+            let prefix: String = change_id.chars().take(CHANGE_PREFIX_CHARS).collect();
+            format!("rescued {count} files into {prefix}")
+        })
+        .collect())
+}
+
+fn rescue_entries(repo: &Repo, idx: &OpIndex) -> Result<Vec<(String, usize)>, CliError> {
     let mut out = Vec::new();
     for op in idx.ops().iter().filter(|op| op.op_type == op_type::RESCUE) {
         for revision in &op.created {
@@ -639,11 +906,7 @@ fn rescue_lines(repo: &Repo, idx: &OpIndex) -> Result<Vec<String>, CliError> {
                 }
                 None => 0,
             };
-            out.push(format!(
-                "rescued {} files into {}",
-                count,
-                change_prefix(&change.id)
-            ));
+            out.push((change.id.render(), count));
         }
     }
     Ok(out)
