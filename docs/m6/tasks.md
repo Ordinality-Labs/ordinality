@@ -38,7 +38,7 @@ the draft and its acceptance criteria, not by silently dropping a failed check.
 | ID | Task | Prerequisites | Parallel with | Deliverables and acceptance | Verification |
 | --- | --- | --- | --- | --- | --- |
 | M6-0.1 | Freeze the local baseline | G0 | M6-0.2 | Record clean standalone and colocated human/agent proofs, the same-run scope refusal and copied-proof JSON. No hosted configuration. AC-02. | `DEMO`, `LOCAL`; compare mutation counters and digests. |
-| M6-0.2 | Specify hosted fixtures and limits | G0, M5-5.3 | M6-0.1 | Two clients in one team, a second isolated team, pinned policy versions, a witness roster, controlled service time, access matrix and failure schedule. Include exact expected outcomes and a pilot data inventory. AC-03 through AC-08. | `SPEC`; review the fixture matrix against design sections 2-6 and M5-5.3. |
+| M6-0.2 | Specify hosted fixtures and limits | G0, M5-5.3 | M6-0.1 | [Hosted fixture and limits contract](hosted-fixture-contract.md): two clients in one team, a second isolated team, pinned policy versions, a witness roster, controlled service time, access matrix and failure schedule. Include exact expected outcomes and a pilot data inventory. AC-03 through AC-08. | `SPEC`; review the fixture matrix against design sections 2-6 and M5-5.3. |
 
 **W0:** both artifacts reviewed. Use synthetic data until G1. A self-test can
 exercise a fixture but cannot satisfy G0, M6-0.1 or the final rehearsal.
