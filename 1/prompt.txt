@@ -1,0 +1,67 @@
+/swarm  Step 0 (mandatory before any edits): find and stop prior Devin/Codex worker processes holding our target worktrees, verify zero writers remain, then resume all tracks below without file or worktree collisions.
+
+Step 0 — @stop-prior (do this FIRST, before spawning editing workers):
+1. Note: the 4 paused Devin subagents (18ad41ac, 4f159338, d49e4dca, d906d7c2) ran inside this Devin Desktop session's process tree, while the earlier external workers have their own CLI PIDs.
+   - Windows (PowerShell): inspect all devin/codex/cargo/rustc/python processes with command lines mentioning our worktrees:
+     `Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'devin|codex|cargo|rustc|python' -and $_.CommandLine -match 'fix-qodo-|SCRUM-265-m7w1|SCRUM-266-m7w1|SCRUM-267-m7w1|ord-agent-run' } | Select-Object ProcessId, ParentProcessId, Name, CommandLine`
+     Known external PIDs seen earlier: m7w1-SCRUM-266-win (devin.exe PID 44424, wrapper python PID 2720), SCRUM-265-m7w1 (devin.exe PID 22688).
+     Stop ONLY matching worker processes (and any child cargo/rustc spawned by them) — do NOT kill Antigravity (agy), unrelated user shells, or Devin's main IDE if you're unsure; confirm any matching PID is targeting one of those worktrees first.
+     If the 4 in-process Devin subagents are still modifying fix-qodo-archive-policy, fix-qodo-witness, fix-qodo-enrollment-cli, or SCRUM-269-m7w1 (check file mtimes for 15s + lock files), ask the user to close the Devin Desktop session OR stop only the confirmed CLI child PIDs before resuming that worktree.
+   - Omarchy (`ssh omarchy-wifi`, 192.168.12.169 — NEVER `ssh omarchy`, it times out): inspect processes targeting our worktrees:
+     `ps -eo pid,ppid,stat,etime,args | grep -E 'devin|codex|cargo|rustc|ord-agent-run' | grep -E 'SCRUM-268-m7w1|SCRUM-269-m7w1|SCRUM-270-m7w1|m7-wave0-int' | grep -v grep`
+     Known external PIDs seen earlier: m7w2-SCRUM-273-omarchy (PID 766308, wrapper 766273, child 766420).
+     Send SIGTERM first (wait 3s, SIGKILL only if still alive) to matching worker PIDs and their cargo/rustc children.
+   - Also check `C:\Users\dwhit\.local\state\ord-agent-runs\locks\` and `/home/dwhit/.local/state/ord-agent-runs/locks/` and confirm no live process holds any lock for those worktrees.
+   - Post the killed PIDs and verified clean-lock status to C:\Users\dwhit\.local\state\ord-agent-runs\swarm-qodo-m7274 via `python C:\Users\dwhit\.config\devin\skills\swarm\scripts\swarm_board.py post ...`.
+   - Do NOT start tracks 1–6 until @stop-prior reports zero active writers on each target worktree.
+
+Global rules (apply to all tracks after Step 0):
+- Author email: 136029566+danielrwhitaker@users.noreply.github.com (already global on both hosts); use PREK_ALLOW_NO_CONFIG=1.
+- Targeted checks only inside workers (no full check.sh until final integration).
+- Do NOT touch PR #434's clean worktree (fix-pr391-qodo-sha512 / 4c1fbe73, already CLEAN 37/37 on GitHub).
+- Do NOT push/merge/touch Jira unless explicitly listed below.
+- On any quota/403/repeated 5xx error, mark paused once on the board and stop — never blind-retry or silently downgrade models.
+- Never reuse --run-id; avoid re-reading the same file sections repeatedly.
+- Check C:\Users\dwhit\.local\state\ord-agent-runs\swarm-qodo-m7274 before editing.
+
+Tracks (one named worker each, strictly disjoint):
+1. @pr429 (Omarchy /home/dwhit/ordinality-active/m7-wave0-int, branch m7/wave0-integration at 6af5db4, PR #429):
+   Fix the ONLY two CI failures on PR #429 (Privacy Guard, Gitleaks, repro, Vercel, and all other shards already passed):
+   - Windows shard 4: m6_journey::m6_journey_complete_exit_path_rehearsal failed with ERR_M7_OFFLINE_INPUT "path argument is outside the staged working directory: C:\Users\RUNNER~1\AppData\Local\Temp\...". Canonicalize Windows 8.3 short paths (Path.resolve() / os.path.realpath) in scripts/m7-offline.py containment checks.
+   - Linux shard 1: m6_journey::m6_journey_complete_exit_path_rehearsal failed with ERR_M6_COMMAND_FAILED wrapping ERR_M7_OFFLINE_ISOLATION_UNAVAILABLE ("linux.unshare: neither user+network nor network namespace creation succeeded"). Fix CI/test handling cleanly without falling back to a bare unisolated process.
+   - Optional perf fix: in .github/workflows/privacy-guard.yml, pre-filter `"@gmail.com" in text.lower()` before running gmail_re to stop quadratic backtracking on long hex vectors.
+   Run targeted tests, commit (noreply; backup ref backup/m7-wave0-pre-squash exists locally), push to origin/m7/wave0-integration, and report PR #429 check status.
+
+2. @archive-policy (Windows C:\Users\dwhit\Desktop\ordinality\.worktrees\fix-qodo-archive-policy, branch fix/pr391-qodo-archive-policy from cc21266a, 4 already-modified files):
+   Inspect existing uncommitted edits first and finish TDD red->green fixes for Qodo PR #391 findings:
+   - #2 [High]: hosted_archive.rs:1239, 1285 (empty object_roots skips closure completeness; preserve valid self-contained proofs with zero required objects; do NOT touch change_proof.rs or SHA-512 logic from PR #434).
+   - #7 [Medium]: hosted_policy.rs:647-667 + crates/pqvcs-cli/src/commands/hosted.rs:315-346 (fail closed on undecodable/invalid policy bytes before activation/pin persistence).
+   - #9 [Low]: hosted_scope.rs:642 (replace saturating_add(1) with checked_add(1); check hosted_policy.rs:744 too).
+   Run cargo fmt --all -- --check, targeted clippy on pqvcs-server-core & pqvcs-cli, and targeted tests. Commit locally (noreply).
+
+3. @witness (Windows C:\Users\dwhit\Desktop\ordinality\.worktrees\fix-qodo-witness, branch fix/pr391-qodo-witness from cc21266a, 1 already-modified file):
+   Inspect existing uncommitted edit to hosted_witness.rs and finish TDD red->green fixes for Qodo PR #391 findings:
+   - #4 [High]: hosted_witness.rs:992-1009, 1056-1060, 1164-1182 (write_state before put_immutable strands requests; ensure durable immutable request object + retry/reconcile repair).
+   - #6 [Medium]: hosted_witness.rs:1279-1311 (validate_chain_links must enforce previous_tree_size < completion.request.publication.tree_size).
+   Run cargo fmt --all -- --check, targeted clippy on pqvcs-server-core, and targeted hosted_witness/m6_witness tests. Commit locally (noreply).
+
+4. @enrollment-cli (Windows C:\Users\dwhit\Desktop\ordinality\.worktrees\fix-qodo-enrollment-cli, branch fix/pr391-qodo-enrollment-cli from cc21266a, 2 already-modified files):
+   Inspect existing uncommitted edits and finish TDD red->green fixes for Qodo PR #391 findings:
+   - #3 [High]: hosted_enrollment.rs:135, 162-189, 658, 785-834 (backward-compatible decoding for pre-PR-#391 pins without weakening scope/security validation).
+   - #8 [Medium]: crates/pqvcs-cli/src/commands/proof_verify.rs:257-333 (aggregate file-count and total-byte budgets in object_ids_from_roots).
+   Run cargo fmt --all -- --check, targeted clippy on pqvcs-server-core & pqvcs-cli, and targeted hosted_enrollment / proof_verify tests. Commit locally (noreply).
+
+5. @m7-274 (Omarchy /home/dwhit/ordinality-active/SCRUM-269-m7w1, branch m7/scrum-274-m7-2.4 at f8152dc, 18 dirty files):
+   Resume from /tmp/m7-274-debug-notes.txt. Fix the remaining ERR_PCC_NONCANONICAL at publication.evidenceDescriptor.evidence (wire-tag mismatch: hosted-witness/*/v1 vs pqvcs/ prefix and rostertransition/v1 vs pqvcs/rostertransition/v1) without weakening canonicality checks or mutating approved M4/M5 bytes. Run targeted fmt/clippy/proof/vector/legacy tests, commit cleanly on m7/scrum-274-m7-2.4, and write /home/dwhit/.local/state/ord-agent-runs/m7w2-SCRUM-274-omarchy-report.md.
+
+6. @reconcile (read-only over stopped worktrees):
+   Inspect the saved state of SCRUM-266-m7w1 (Windows, 8 dirty), SCRUM-268-m7w1 / SCRUM-273 (Omarchy, 7 dirty), and SCRUM-265-m7w1 / SCRUM-275 (Windows, 2 dirty: lib.rs + recovery.rs; previously paused on deny.toml vs Postgres driver conflict). Report which are ready to verify/commit vs blocked. Note SCRUM-267 (a5f0f065) and SCRUM-276 (43a707d) are already cleanly committed.
+
+7. @verifier:
+   After workers 1-5 report completion, verify every diff, SHA, noreply author email, test exit code/count, and confirm zero cross-track file collisions. Also note whether PR #434 (4c1fbe73, already CLEAN 37/37) should be merged before combining the Qodo follow-up branches.
+
+Return one consolidated table with status (PASS|ISSUES|BLOCKED), killed PIDs from Step 0, exact SHAs, test counts/exit codes, remaining open issues, and recommended merge order. Also, @ witness already finished
+
+---
+
+Heads-up: @m7-274 (d906d7c2) also completed cleanly (PASS) — you can skip @witness, @enrollment-cli, and @m7-274 in Antigravity:

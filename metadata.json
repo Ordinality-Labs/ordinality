@@ -3,7 +3,7 @@
   "checkpoint_id": "01MA5ER706RVQTF9VZ7BQ8ZQ8R",
   "strategy": "manual-commit",
   "branch": "fix/pr391-qodo-archive-policy",
-  "checkpoints_count": 1,
+  "checkpoints_count": 2,
   "files_touched": [
     "crates/pqvcs-cli/src/commands/hosted.rs",
     "crates/pqvcs-server-core/src/hosted_archive.rs",
@@ -16,14 +16,20 @@
       "transcript": "/0/full.jsonl",
       "content_hash": "/0/content_hash.txt",
       "prompt": ""
+    },
+    {
+      "metadata": "/1/metadata.json",
+      "transcript": "/1/full.jsonl",
+      "content_hash": "/1/content_hash.txt",
+      "prompt": "/1/prompt.txt"
     }
   ],
   "token_usage": {
-    "input_tokens": 127563,
+    "input_tokens": 257792,
     "cache_creation_tokens": 0,
-    "cache_read_tokens": 595227,
-    "output_tokens": 16172,
-    "api_call_count": 10
+    "cache_read_tokens": 749987,
+    "output_tokens": 20864,
+    "api_call_count": 17
   },
   "redaction": {
     "replacements": 3,
