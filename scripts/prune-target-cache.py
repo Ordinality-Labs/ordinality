@@ -17,19 +17,26 @@ Supports two phases:
    - Always removes non-reusable directories (`target/doc`, `target/tmp`,
      `target/nextest`, `target/package`, `target/criterion`,
      `target/llvm-cov-target`, and `<profile>/incremental`).
-   - If `--marker` reports `atime_supported: true`, removes Cargo build units
-     (both Cargo 1.100+ `<profile>/build/<pkg>/<16hex>/` units and classic
-     `<profile>/.fingerprint/<pkg>-<16hex>/` + matching `deps/` and `build/`
-     entries) that were completely untouched during the current build
+   - Discovers workspace member packages and targets via
+     `cargo metadata --no-deps --format-version 1` and unconditionally removes
+     all workspace member artifacts, fingerprints, build-script outputs, and
+     top-level executables/sidecars (such as `ord`, `ord.exe`, `pqvcs-*`,
+     `.d`, `.pdb`, and workspace examples) across both Cargo 1.100+
+     `<profile>/build/<pkg>/<16hex>/` and classic `<profile>/.fingerprint/`,
+     `<profile>/build/`, and `<profile>/deps/` layouts so only external
+     dependencies remain cached.
+   - If `--marker` reports `atime_supported: true`, removes external dependency
+     Cargo build units that were completely untouched during the current build
      (`max(atime, mtime) < build_start`), while keeping rebuilt and warm-reused
-     units intact.
-   - Otherwise, safely falls back to pruning build units and stale files whose
-     newest `mtime` is older than `--max-age-days` (default: 7).
+     external dependency units intact.
+   - Otherwise, safely falls back to pruning external dependency build units
+     and stale files whose newest `mtime` is older than `--max-age-days`
+     (default: 7).
    - Removes empty subdirectories bottom-up.
 
 Usage:
     python3 scripts/prune-target-cache.py --prepare [--target PATH] --marker PATH
-    python3 scripts/prune-target-cache.py [--target PATH] [--marker PATH] [--max-age-days N]
+    python3 scripts/prune-target-cache.py [--target PATH] [--marker PATH] [--max-age-days N] [--manifest-path PATH]
 """
 
 from __future__ import annotations
@@ -39,6 +46,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -54,6 +62,38 @@ NON_REUSABLE_TOP_DIRS = (
     "llvm-cov-target",
 )
 
+LIB_TARGET_KINDS = frozenset(
+    ("lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro")
+)
+
+TOP_LEVEL_EXTENSIONS = (
+    "",
+    ".exe",
+    ".d",
+    ".pdb",
+    ".rlib",
+    ".rmeta",
+    ".a",
+    ".so",
+    ".dylib",
+    ".dll",
+    ".lib",
+    ".dll.lib",
+    ".dll.exp",
+    ".exp",
+    ".wasm",
+    ".dSYM",
+)
+
+EXAMPLE_EXTENSIONS = (
+    "",
+    ".exe",
+    ".d",
+    ".pdb",
+    ".wasm",
+    ".dSYM",
+)
+
 HEX_HASH_RE = re.compile(r"^[0-9a-f]{16}$")
 CLASSIC_HASH_SUFFIX_RE = re.compile(r"-([0-9a-f]{16})(?:\.[^./\\]+)*$")
 
@@ -63,6 +103,172 @@ class PruneStats:
     files_removed: int = 0
     dirs_removed: int = 0
     bytes_freed: int = 0
+
+
+@dataclass(frozen=True)
+class WorkspaceMetadata:
+    package_names: frozenset[str] = frozenset()
+    normalized_package_names: frozenset[str] = frozenset()
+    top_level_stems: frozenset[str] = frozenset()
+    example_stems: frozenset[str] = frozenset()
+    deps_stems: frozenset[str] = frozenset()
+
+
+def normalize_crate_name(name: str) -> str:
+    return name.replace("-", "_")
+
+
+def resolve_manifest_path(target_dir: Path, manifest_path: Path | None) -> Path | None:
+    if manifest_path is not None:
+        return manifest_path
+    adjacent = target_dir.resolve().parent / "Cargo.toml"
+    if adjacent.is_file():
+        return adjacent
+    if not target_dir.is_absolute():
+        cwd_manifest = Path.cwd() / "Cargo.toml"
+        if cwd_manifest.is_file():
+            return cwd_manifest
+    return None
+
+
+def discover_workspace_metadata(
+    target_dir: Path,
+    manifest_path: Path | None = None,
+) -> WorkspaceMetadata:
+    """Discover workspace member package and target names via `cargo metadata`."""
+    resolved_manifest = resolve_manifest_path(target_dir, manifest_path)
+    if resolved_manifest is None:
+        return WorkspaceMetadata()
+
+    cmd = [
+        "cargo",
+        "metadata",
+        "--no-deps",
+        "--format-version",
+        "1",
+        "--manifest-path",
+        str(resolved_manifest),
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    except OSError as exc:
+        raise RuntimeError(f"failed to run cargo metadata: {exc}") from exc
+
+    if proc.returncode != 0:
+        err = proc.stderr.strip() or proc.stdout.strip()
+        raise RuntimeError(
+            f"cargo metadata failed for {resolved_manifest} (exit {proc.returncode}): {err}"
+        )
+
+    try:
+        data = json.loads(proc.stdout)
+    except ValueError as exc:
+        raise RuntimeError(f"invalid JSON from cargo metadata: {exc}") from exc
+
+    member_ids = set(data.get("workspace_members") or [])
+    packages = data.get("packages") or []
+
+    package_names: set[str] = set()
+    normalized_package_names: set[str] = set()
+    top_level_stems: set[str] = set()
+    example_stems: set[str] = set()
+    deps_stems: set[str] = set()
+
+    for pkg in packages:
+        if member_ids and pkg.get("id") not in member_ids:
+            continue
+        pkg_name = pkg.get("name")
+        if not isinstance(pkg_name, str) or not pkg_name:
+            continue
+        norm_pkg = normalize_crate_name(pkg_name)
+        package_names.add(pkg_name)
+        normalized_package_names.add(norm_pkg)
+        deps_stems.add(norm_pkg)
+        top_level_stems.update((pkg_name, norm_pkg, f"lib{pkg_name}", f"lib{norm_pkg}"))
+
+        for target in pkg.get("targets") or []:
+            tname = target.get("name")
+            kinds = set(target.get("kind") or [])
+            if not isinstance(tname, str) or not tname:
+                continue
+            norm_tname = normalize_crate_name(tname)
+            if "bin" in kinds:
+                top_level_stems.update((tname, norm_tname))
+                deps_stems.add(norm_tname)
+            if kinds & LIB_TARGET_KINDS:
+                top_level_stems.update((tname, norm_tname, f"lib{tname}", f"lib{norm_tname}"))
+                deps_stems.add(norm_tname)
+            if "example" in kinds:
+                example_stems.update((tname, norm_tname))
+
+    return WorkspaceMetadata(
+        package_names=frozenset(package_names),
+        normalized_package_names=frozenset(normalized_package_names),
+        top_level_stems=frozenset(top_level_stems),
+        example_stems=frozenset(example_stems),
+        deps_stems=frozenset(deps_stems),
+    )
+
+
+def is_workspace_package_name(name: str, workspace: WorkspaceMetadata) -> bool:
+    return (
+        name in workspace.package_names
+        or normalize_crate_name(name) in workspace.normalized_package_names
+    )
+
+
+def is_workspace_deps_filename(filename: str, workspace: WorkspaceMetadata) -> bool:
+    if not workspace.deps_stems:
+        return False
+    match = CLASSIC_HASH_SUFFIX_RE.search(filename)
+    if not match:
+        return False
+    stem = normalize_crate_name(filename[: match.start()])
+    if stem in workspace.deps_stems:
+        return True
+    if stem.startswith("lib") and stem[3:] in workspace.deps_stems:
+        return True
+    return False
+
+
+def prune_workspace_top_level_artifacts(
+    profile_dir: Path,
+    workspace: WorkspaceMetadata,
+    stats: PruneStats,
+) -> None:
+    """Remove top-level workspace binaries, libraries, examples, and sidecars."""
+    if workspace.top_level_stems:
+        top_level_names = {
+            f"{stem}{ext}"
+            for stem in workspace.top_level_stems
+            for ext in TOP_LEVEL_EXTENSIONS
+        }
+        for entry in sorted(profile_dir.iterdir()):
+            if entry.name not in top_level_names:
+                continue
+            if (
+                entry.is_file()
+                or entry.is_symlink()
+                or (entry.is_dir() and entry.name.endswith(".dSYM"))
+            ):
+                remove_tree(entry, stats)
+
+    examples_dir = profile_dir / "examples"
+    if examples_dir.is_dir() and workspace.example_stems:
+        example_names = {
+            f"{stem}{ext}"
+            for stem in workspace.example_stems
+            for ext in EXAMPLE_EXTENSIONS
+        }
+        for entry in sorted(examples_dir.iterdir()):
+            if entry.name not in example_names:
+                continue
+            if (
+                entry.is_file()
+                or entry.is_symlink()
+                or (entry.is_dir() and entry.name.endswith(".dSYM"))
+            ):
+                remove_tree(entry, stats)
 
 
 def probe_atime_support(directory: Path) -> bool:
@@ -227,6 +433,7 @@ def unit_timestamps(unit_dir: Path) -> tuple[float, float]:
 def prune_modern_build_units(
     build_dir: Path,
     *,
+    workspace: WorkspaceMetadata,
     use_atime: bool,
     build_start: float | None,
     mtime_cutoff: float,
@@ -241,6 +448,9 @@ def prune_modern_build_units(
             continue
         # Classic layout uses `<pkg>-<16hex>` directly under `build/`; skip here.
         if CLASSIC_HASH_SUFFIX_RE.search(pkg_dir.name):
+            continue
+        if is_workspace_package_name(pkg_dir.name, workspace):
+            remove_tree(pkg_dir, stats)
             continue
         for unit_dir in sorted(pkg_dir.iterdir()):
             if not unit_dir.is_dir() or unit_dir.is_symlink():
@@ -259,6 +469,7 @@ def prune_modern_build_units(
 def prune_classic_units(
     profile_dir: Path,
     *,
+    workspace: WorkspaceMetadata,
     use_atime: bool,
     build_start: float | None,
     mtime_cutoff: float,
@@ -279,7 +490,12 @@ def prune_classic_units(
             match = CLASSIC_HASH_SUFFIX_RE.search(entry.name)
             if not match:
                 continue
+            pkg_name = entry.name[: match.start()]
             unit_hash = match.group(1)
+            if is_workspace_package_name(pkg_name, workspace):
+                stale_hashes.add(unit_hash)
+                remove_tree(entry, stats)
+                continue
             max_mtime, max_touch = unit_timestamps(entry)
             is_stale = (
                 max_touch < build_start
@@ -299,11 +515,12 @@ def prune_classic_units(
             match = CLASSIC_HASH_SUFFIX_RE.search(entry.name)
             if not match:
                 continue
+            pkg_name = entry.name[: match.start()]
             unit_hash = match.group(1)
-            if unit_hash in active_hashes:
-                continue
-            if unit_hash in stale_hashes:
+            if is_workspace_package_name(pkg_name, workspace) or unit_hash in stale_hashes:
                 remove_tree(entry, stats)
+                continue
+            if unit_hash in active_hashes:
                 continue
             max_mtime, max_touch = unit_timestamps(entry)
             is_stale = (
@@ -322,10 +539,10 @@ def prune_classic_units(
             if not match:
                 continue
             unit_hash = match.group(1)
-            if unit_hash in active_hashes:
-                continue
-            if unit_hash in stale_hashes:
+            if unit_hash in stale_hashes or is_workspace_deps_filename(entry.name, workspace):
                 remove_file(entry, stats)
+                continue
+            if unit_hash in active_hashes:
                 continue
             try:
                 st = entry.stat()
@@ -372,11 +589,22 @@ def load_marker(marker_path: Path | None) -> tuple[float | None, bool]:
         return None, False
 
 
-def prune(target_dir: Path, marker_path: Path | None, max_age_days: float) -> int:
+def prune(
+    target_dir: Path,
+    marker_path: Path | None,
+    max_age_days: float,
+    manifest_path: Path | None = None,
+) -> int:
     start = time.monotonic()
     if not target_dir.is_dir():
         print(f"prune-target-cache: {target_dir} does not exist; nothing to prune.")
         return 0
+
+    try:
+        workspace = discover_workspace_metadata(target_dir, manifest_path)
+    except RuntimeError as exc:
+        print(f"prune-target-cache: error: {exc}", file=sys.stderr)
+        return 1
 
     stats = PruneStats()
     build_start, atime_supported = load_marker(marker_path)
@@ -395,8 +623,10 @@ def prune(target_dir: Path, marker_path: Path | None, max_age_days: float) -> in
         if inc_dir.exists() or inc_dir.is_symlink():
             remove_tree(inc_dir, stats)
 
+        prune_workspace_top_level_artifacts(profile_dir, workspace, stats)
         prune_modern_build_units(
             profile_dir / "build",
+            workspace=workspace,
             use_atime=use_atime,
             build_start=build_start,
             mtime_cutoff=mtime_cutoff,
@@ -404,6 +634,7 @@ def prune(target_dir: Path, marker_path: Path | None, max_age_days: float) -> in
         )
         prune_classic_units(
             profile_dir,
+            workspace=workspace,
             use_atime=use_atime,
             build_start=build_start,
             mtime_cutoff=mtime_cutoff,
@@ -418,15 +649,15 @@ def prune(target_dir: Path, marker_path: Path | None, max_age_days: float) -> in
     freed_mib = stats.bytes_freed / (1024 * 1024)
     print(
         f"prune-target-cache: removed {stats.files_removed} files and "
-        f"{stats.dirs_removed} dirs ({freed_mib:.2f} MiB freed, mode={mode}) "
-        f"in {elapsed:.2f}s"
+        f"{stats.dirs_removed} dirs ({freed_mib:.2f} MiB freed, mode={mode}, "
+        f"workspace_pkgs={len(workspace.package_names)}) in {elapsed:.2f}s"
     )
     return 0
 
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
-        description="Prune non-reusable and stale artifacts from Cargo's target/ directory."
+        description="Prune workspace, non-reusable, and stale artifacts from Cargo's target/ directory."
     )
     parser.add_argument(
         "--target",
@@ -451,6 +682,12 @@ def main(argv: list[str]) -> int:
         default=7.0,
         help="Fallback age threshold in days when atime tracking is unavailable (default: 7).",
     )
+    parser.add_argument(
+        "--manifest-path",
+        type=Path,
+        default=None,
+        help="Optional path to Cargo.toml for discovering workspace members (auto-detected near --target by default).",
+    )
     args = parser.parse_args(argv)
 
     if args.prepare:
@@ -458,7 +695,7 @@ def main(argv: list[str]) -> int:
             parser.error("--prepare requires --marker PATH")
         return prepare(args.target, args.marker)
 
-    return prune(args.target, args.marker, args.max_age_days)
+    return prune(args.target, args.marker, args.max_age_days, args.manifest_path)
 
 
 if __name__ == "__main__":
