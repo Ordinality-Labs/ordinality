@@ -12,7 +12,7 @@ Read .entire/agent-guide.md for this repository's workflow, source inspection, a
 
 ## Local validation and CI parity
 
-Run the repository's local validation suite before finishing edits or opening a pull request. These scripts match the Linux and Windows CI jobs in `.github/workflows/check.yml`:
+Run the repository's local validation suite before finishing edits or opening a pull request. These scripts match the Linux and Windows CI jobs in `.github/workflows/check.yml` and also format, lint, and test the standalone `sidecars/sentry-telemetry` workspace (while keeping it outside the root `Cargo.toml` workspace boundary):
 
 - Linux / POSIX: `scripts/check.sh`
 - Windows (PowerShell 7): `pwsh scripts/check.ps1` (add `-Quick` for a shorter local loop; Windows CI splits checks across `-CiBuild -ArchiveFile <path>`, `-CiStatic`, `-CiLane <FaultTests|NoDefaultTests|E5>`, and `-CiShard <1-N> -CiShardCount <N> -ArchiveFile <path>`)
@@ -28,10 +28,13 @@ Run the repository's local validation suite before finishing edits or opening a 
 When iterating on a targeted change, you can run the individual guardrails directly:
 
 - Formatting: `cargo fmt --all -- --check`
+- Formatting (sentry sidecar): `cargo fmt --manifest-path sidecars/sentry-telemetry/Cargo.toml -- --check`
 - Build firewall and locked dependency qualification: `cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .`
 - Lint (workspace): `cargo clippy --locked --workspace --all-targets -- -D warnings`
 - Lint (fault injection): `cargo clippy --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings`
 - Lint (no default features): `cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --all-targets --no-default-features -- -D warnings`
+- Lint (sentry sidecar): `cargo clippy --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml --all-targets -- -D warnings`
+- Tests (sentry sidecar): `cargo nextest run --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml` (or `cargo test --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml`)
 - Dependency and license policy: `cargo deny --locked --all-features check`
 - GitHub Actions SHA pinning: `python3 scripts/check-action-pins.py`
 
@@ -42,7 +45,7 @@ Enable the repository's tracked Git hooks once per clone (`core.hooksPath=.githo
 - Linux / POSIX: `scripts/install-hooks.sh`
 - Windows (PowerShell 7): `pwsh scripts/install-hooks.ps1`
 
-`.githooks/pre-commit` classifies staged paths with `scripts/ci-scope.sh` and loads `scripts/cargo-env.sh`: it skips Cargo when no Rust or dependency files changed, runs `cargo fmt --all -- --check` and `cargo clippy --locked --workspace --all-targets -- -D warnings` for Rust changes, and additionally runs `cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .` and `cargo deny --locked --all-features check` when manifest, lockfile, firewall, or policy files change (failing open if classification fails). `.githooks/pre-push` classifies pushed ref ranges with `scripts/ci-scope.sh` and runs `scripts/check.sh` on POSIX hosts or `pwsh scripts/check.ps1` on Windows hosts unless all pushed changes are non-Rust (failing open on unresolvable ranges).
+`.githooks/pre-commit` classifies staged paths with `scripts/ci-scope.sh` and loads `scripts/cargo-env.sh`: it skips Cargo when no Rust or dependency files changed, runs `cargo fmt --all -- --check`, `cargo fmt --manifest-path sidecars/sentry-telemetry/Cargo.toml -- --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, and `cargo clippy --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml --all-targets -- -D warnings` for Rust changes, and additionally runs `cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .` and `cargo deny --locked --all-features check` when manifest, lockfile, firewall, or policy files change (failing open if classification fails). `.githooks/pre-push` classifies pushed ref ranges with `scripts/ci-scope.sh` and runs `scripts/check.sh` on POSIX hosts or `pwsh scripts/check.ps1` on Windows hosts unless all pushed changes are non-Rust (failing open on unresolvable ranges).
 
 ## Targeted worker iteration
 

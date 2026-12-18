@@ -13,8 +13,8 @@
 #                 Windows CI shards (or the FaultTests archive when combined
 #                 with -CiLane FaultTests).
 #   -CiStatic     run the Windows CI static checks (fmt, build firewall, all
-#                 three Clippy passes, standalone format conformance, doctests,
-#                 and cargo-deny).
+#                 three Clippy passes, sentry sidecar fmt/clippy/tests,
+#                 standalone format conformance, doctests, and cargo-deny).
 #   -CiLane       run a single Windows CI secondary test suite (FaultTests,
 #                 NoDefaultTests, or E5). FaultTests may also be combined with
 #                 -CiBuild and -ArchiveFile to build a shared fault archive, or
@@ -389,15 +389,19 @@ try {
     # - windows_fault_build (-CiBuild -CiLane FaultTests -ArchiveFile <path>) builds the FaultTests archive.
     # - windows_fault (-CiLane FaultTests -CiShard <1-N> -CiShardCount <N> -ArchiveFile <path>) runs sharded FaultTests from the archive.
     # - windows_shard (-CiShard <1-N> -CiShardCount <N> -ArchiveFile <path>) runs archive partitions (and EvidenceGate on shard 1).
+    $sidecarManifest = "sidecars/sentry-telemetry/Cargo.toml"
     $ciStepOwner = @{
         Format = "static"
+        SidecarFormat = "static"
         BuildFirewall = "static"
         ClippyDefault = "static"
         ClippyFault = "static"
         ClippyNoDefault = "static"
+        SidecarClippy = "static"
         StandaloneFormat = "static"
         M5Corpus = "static"
         DocTests = "static"
+        SidecarTests = "static"
         CargoDeny = "static"
         FaultTests = "lane:FaultTests"
         NoDefaultTests = "lane:NoDefaultTests"
@@ -506,6 +510,9 @@ try {
     if (Test-StepEnabled "Format") {
         Step "cargo fmt --check" { cargo fmt --all -- --check }
     }
+    if (Test-StepEnabled "SidecarFormat") {
+        Step "cargo fmt --check (sentry sidecar)" { cargo fmt --manifest-path $sidecarManifest -- --check }
+    }
     if (Test-StepEnabled "BuildFirewall") {
         Step "locked dependency qualification and build firewall" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-build-firewall --no-default-features -- . }
     } elseif ($CiShard -ne 0 -and $CiLane -eq "") {
@@ -550,6 +557,9 @@ try {
     }
     if (Test-StepEnabled "ClippyNoDefault") {
         Step "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interim --all-targets -- -D warnings }
+    }
+    if (Test-StepEnabled "SidecarClippy") {
+        Step "cargo clippy (sentry sidecar)" { cargo clippy @cargoWrapperArgs --locked --manifest-path $sidecarManifest --all-targets -- -D warnings }
     }
     if (Test-StepEnabled "StandaloneFormat") {
         $pythonCommand = Resolve-PythonCommand "the standalone format publication conformance tests"
@@ -714,6 +724,13 @@ try {
             Step-TestRun "cargo test (bridge crash safety)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --test fault_integration backend_prop_git_crash }
             Step-TestRun "cargo test (export fault injection)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --test fault_integration export_fault_env }
             Step-TestRun "cargo test (export fault points)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --lib fault::process }
+        }
+    }
+    if (Test-StepEnabled "SidecarTests") {
+        if ($hasNextest) {
+            Step-TestRun "cargo nextest run (sentry sidecar)" { cargo nextest run --locked @cargoWrapperArgs --manifest-path $sidecarManifest }
+        } else {
+            Step-TestRun "cargo test (sentry sidecar)" { cargo test @cargoWrapperArgs --locked --manifest-path $sidecarManifest }
         }
     }
     if (Test-StepEnabled "CargoDeny") {

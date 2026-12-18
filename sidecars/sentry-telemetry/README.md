@@ -109,8 +109,12 @@ redaction of secret-looking flags and values.
 
 ## Validation
 
-The sidecar is intentionally outside the root workspace, so root workspace
-commands do not build it. Validate it separately:
+The sidecar is intentionally outside the root workspace, so plain root Cargo
+workspace commands do not build it. `scripts/check.sh`, `scripts/check.ps1`
+(including Linux and Windows CI), and `.githooks/pre-commit` run the sidecar
+format and Clippy checks automatically, and `scripts/check.sh` and
+`scripts/check.ps1` also run the sidecar test suite. You can also validate the
+sidecar directly:
 
 ```console
 cargo fmt --manifest-path sidecars/sentry-telemetry/Cargo.toml -- --check
@@ -119,9 +123,10 @@ cargo clippy --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml --all
 cargo nextest run --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml
 ```
 
-Validate that the protected workspace remains unchanged with the normal root
-commands, including `cargo run -q --locked -p pqvcs-build-firewall -- .` and
-`scripts/check.sh` (or `scripts/check.ps1` on Windows).
+Validate both the protected workspace and the sidecar together with
+`scripts/check.sh` (or `pwsh scripts/check.ps1` on Windows), and verify the
+build firewall boundary directly with
+`cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .`.
 
 ## Limitations
 

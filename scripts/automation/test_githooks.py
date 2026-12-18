@@ -120,6 +120,41 @@ class GitHooksTest(unittest.TestCase):
             cargo_log.read_text(encoding="utf-8"),
         )
 
+    def test_pre_commit_checks_sentry_sidecar_for_staged_sidecar_change(self):
+        git(self.repo, "init")
+        git(self.repo, "symbolic-ref", "HEAD", "refs/heads/main")
+        git(self.repo, "config", "user.name", "Hook Test")
+        git(self.repo, "config", "user.email", "hook-test@example.invalid")
+        git(self.repo, "config", "commit.gpgsign", "false")
+        with open(self.repo / "README.md", "w", encoding="utf-8", newline="\n") as handle:
+            handle.write("# test\n")
+        git(self.repo, "add", "README.md")
+        git(self.repo, "commit", "-m", "initial commit")
+
+        sidecar_file = self.repo / "sidecars" / "sentry-telemetry" / "src" / "redact.rs"
+        sidecar_file.parent.mkdir(parents=True, exist_ok=True)
+        with open(sidecar_file, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write("pub fn redact() {}\n")
+        git(self.repo, "add", "sidecars/sentry-telemetry/src/redact.rs")
+        self.copy_hook_support()
+
+        bin_dir = self.make_cargo_stubs()
+        cargo_log = self.tmp_root / "cargo.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log)
+        result = self.run_hook(".githooks/pre-commit", env)
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("skipping Cargo checks", result.stdout)
+        logged = cargo_log.read_text(encoding="utf-8")
+        self.assertIn(
+            "fmt --manifest-path sidecars/sentry-telemetry/Cargo.toml -- --check",
+            logged,
+        )
+        self.assertIn(
+            "clippy --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml --all-targets -- -D warnings",
+            logged,
+        )
+
     def commit_staged_rename(self):
         old_sha = self.init_rename_repo()
         git(self.repo, "commit", "-m", "move policy into docs")

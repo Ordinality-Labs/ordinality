@@ -55,6 +55,7 @@ fi
 
 if [ "$rust" = "true" ]; then
     step "cargo fmt --check" cargo fmt --all -- --check
+    step "cargo fmt --check (sentry sidecar)" cargo fmt --manifest-path sidecars/sentry-telemetry/Cargo.toml -- --check
 fi
 
 if [ "$deps" = "true" ]; then
@@ -63,6 +64,7 @@ fi
 
 if [ "$rust" = "true" ]; then
     step "cargo clippy" cargo clippy --locked --workspace --all-targets -- -D warnings
+    step "cargo clippy (sentry sidecar)" cargo clippy --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml --all-targets -- -D warnings
 fi
 
 if [ "$deps" = "true" ]; then

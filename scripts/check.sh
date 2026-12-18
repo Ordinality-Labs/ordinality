@@ -12,7 +12,7 @@
 #   features        extra Cargo features for pqvcs-kernel (for example "mldsa-context")
 #   --worker        local static checks plus targeted tests, not full CI
 #   --ci-build      build the full workspace nextest archive at --archive-file and the qualification adapter
-#   --ci-static     run Linux CI static checks, doctests, experiment-2 selftest, and cargo-deny
+#   --ci-static     run Linux CI static checks, sentry sidecar checks, doctests, experiment-2 selftest, and cargo-deny
 #   --ci-lane       run a single Linux CI secondary lane (NoDefaultBackend, FaultInjection, or E5)
 #   --ci-shard      run a Linux CI shard (1-4) of DefaultWorkspace (plus ProductionRefusals and optional EvidenceGate on shard 1)
 #   --archive-file  path to the nextest .tar.zst archive for --ci-build or --ci-shard
@@ -281,6 +281,22 @@ step_tests() {
     fi
 }
 
+sidecar_manifest="sidecars/sentry-telemetry/Cargo.toml"
+
+run_sidecar_tests() {
+    if command -v cargo-nextest >/dev/null 2>&1; then
+        if [[ -n "$compile_only" ]]; then
+            step "cargo nextest run (compile only, sentry sidecar)" cargo nextest run --locked --no-run --manifest-path "$sidecar_manifest"
+        else
+            step_tests "cargo nextest run (sentry sidecar)" cargo nextest run --locked --manifest-path "$sidecar_manifest"
+        fi
+    elif [[ -n "$compile_only" ]]; then
+        step "cargo test --no-run (sentry sidecar)" cargo test --locked --no-run --manifest-path "$sidecar_manifest"
+    else
+        step_tests "cargo test (sentry sidecar)" cargo test --locked --manifest-path "$sidecar_manifest"
+    fi
+}
+
 python=python3
 if ! command -v python3 >/dev/null 2>&1; then python=python; fi
 
@@ -298,13 +314,16 @@ fi
 
 if [[ -n "$ci_static" ]]; then
     step "cargo fmt --check" cargo fmt --all -- --check
+    step "cargo fmt --check (sentry sidecar)" cargo fmt --manifest-path "$sidecar_manifest" -- --check
     step "locked dependency qualification and build firewall" cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .
     step "cargo clippy" cargo clippy --locked --workspace --all-targets ${feature_args[@]+"${feature_args[@]}"} -- -D warnings
     step "cargo clippy (fault injection)" cargo clippy --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings
     step "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --all-targets --no-default-features -- -D warnings
+    step "cargo clippy (sentry sidecar)" cargo clippy --locked --manifest-path "$sidecar_manifest" --all-targets -- -D warnings
     step "standalone format publication conformance" "$python" -m unittest discover -s docs/m4 -p 'test_standalone_format.py'
     step "M5/M6 mutation, refusal, demo, and baseline corpus" "$python" -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py
     step "cargo test --doc" run_doctests
+    run_sidecar_tests
     step "experiment-2 harness self-test" bash scripts/experiment-2/selftest.sh
     step "cargo deny check" cargo deny --locked --all-features check
     printf '\033[32mLinux CI static checks passed.\033[0m\n'
@@ -415,6 +434,10 @@ if (( ${#worker_tests[@]} )); then
     printf 'Worker checks passed (targeted tests only; full CI still required).\n'
     exit 0
 fi
+if [[ -z "$compile_only" ]]; then
+    step "cargo fmt --check (sentry sidecar)" cargo fmt --manifest-path "$sidecar_manifest" -- --check
+fi
+step "cargo clippy (sentry sidecar)" cargo clippy --locked --manifest-path "$sidecar_manifest" --all-targets -- -D warnings
 # The interim build reruns only the tests whose behavior depends on the active
 # signature build (issue #20, .kiro/steering/rust-kernel.md): those under a
 # module named `backend_tests` (unit tests) or `backend_*` (modules of
@@ -460,6 +483,7 @@ else
     step_tests "cargo test (export fault injection)" cargo test --locked -p pqvcs-cli --features fault-injection --test fault_integration export_fault_env
     step_tests "cargo test (export fault points)" cargo test --locked -p pqvcs-cli --features fault-injection --lib fault::process
 fi
+run_sidecar_tests
 if [[ -n "$compile_only" ]]; then
     step "cargo test --doc (compile only)" run_doctests -- --list
     exit 0
