@@ -1,13 +1,15 @@
 //! Offline proof verification command.
 
 use std::collections::BTreeSet;
-use std::fs;
+use std::fs::{self, File};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use clap::Args;
+use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_server_core::change_proof::{
-    evaluate_at, missing_dependencies, IncompleteProof, MissingDependency, ProofVerdict,
-    RefusalCode,
+    evaluate_at, missing_dependencies, IncompleteProof, MissingDependency, PccRefusal,
+    ProofEnvelope, ProofVerdict, RefusalCode,
 };
 use pqvcs_server_core::offline_bundle::{
     read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes,
@@ -235,6 +237,129 @@ fn accepted_output(
         + "\n"
 }
 
+const MAX_OBJECT_ROOT_DEPTH: usize = 16;
+const MAX_OBJECT_ROOT_ENTRIES: usize = 4_096;
+const MAX_OBJECT_BYTES: u64 = 256 << 20;
+
+fn refusal_error(refusal: &PccRefusal, evaluation_time: Option<u64>, json: bool) -> CliError {
+    let output = if json {
+        refusal_output(refusal, evaluation_time)
+    } else {
+        format!(
+            "proof refused: {} at {}\n",
+            refusal.code_str(),
+            refusal.field
+        )
+    };
+    CliError::ProofVerify {
+        output,
+        exit_code: 1,
+    }
+}
+
+fn incomplete_error(
+    incomplete: &IncompleteProof,
+    evaluation_time: Option<u64>,
+    json: bool,
+) -> CliError {
+    let output = if json {
+        incomplete_output(incomplete, evaluation_time)
+    } else {
+        "proof incomplete: supply the missing evidence\n".to_owned()
+    };
+    CliError::ProofVerify {
+        output,
+        exit_code: 2,
+    }
+}
+
+#[cfg(unix)]
+fn open_regular_file(path: &Path) -> io::Result<File> {
+    use rustix::fs::{fcntl_getfl, fcntl_setfl, open, Mode, OFlags};
+
+    let fd = open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    let file = File::from(fd);
+    let metadata = file.metadata()?;
+    let file = require_regular(file, metadata.is_file())?;
+    let flags = fcntl_getfl(&file)?;
+    if flags.contains(OFlags::NONBLOCK) {
+        fcntl_setfl(&file, flags.difference(OFlags::NONBLOCK))?;
+    }
+    Ok(file)
+}
+
+#[cfg(windows)]
+fn open_regular_file(path: &Path) -> io::Result<File> {
+    use std::fs::OpenOptions;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    require_regular(
+        file,
+        metadata.is_file() && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+    )
+}
+
+fn require_regular(file: File, regular: bool) -> io::Result<File> {
+    if regular {
+        Ok(file)
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected a regular file",
+        ))
+    }
+}
+
+fn read_bounded_bundle(
+    path: &Path,
+    max_bytes: usize,
+    evaluation_time: Option<u64>,
+    json: bool,
+) -> Result<Vec<u8>, CliError> {
+    let file = open_regular_file(path).map_err(|source| CliError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let metadata = file.metadata().map_err(|source| CliError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let max_bytes_u64 = u64::try_from(max_bytes).unwrap_or(u64::MAX);
+    if metadata.len() > max_bytes_u64 {
+        return Err(refusal_error(
+            &PccRefusal::new(RefusalCode::PccResourceLimit, "envelope.bytes"),
+            evaluation_time,
+            json,
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(max_bytes_u64.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|source| CliError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    if bytes.len() > max_bytes {
+        return Err(refusal_error(
+            &PccRefusal::new(RefusalCode::PccResourceLimit, "envelope.bytes"),
+            evaluation_time,
+            json,
+        ));
+    }
+    Ok(bytes)
+}
+
 fn validate_read_only(path: &Path) -> Result<(), CliError> {
     let metadata = fs::metadata(path).map_err(|source| CliError::Io {
         path: path.to_path_buf(),
@@ -253,42 +378,226 @@ fn validate_read_only(path: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
-fn object_ids_from_roots(roots: &[PathBuf]) -> Result<BTreeSet<Vec<u8>>, CliError> {
-    let mut ids = BTreeSet::new();
-    let mut pending = roots.to_vec();
-    while let Some(path) = pending.pop() {
+fn required_object_ids(envelope: &ProofEnvelope) -> BTreeSet<[u8; 48]> {
+    missing_dependencies(envelope, &BTreeSet::new())
+        .into_iter()
+        .filter_map(|dep| match dep {
+            MissingDependency::Object { object_id, .. } => <[u8; 48]>::try_from(object_id).ok(),
+            _ => None,
+        })
+        .collect()
+}
+
+fn decode_sha384_hex(name: &str) -> Option<[u8; 48]> {
+    if name.len() != 96 || !name.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut out = [0u8; 48];
+    let (pairs, _) = name.as_bytes().as_chunks::<2>();
+    for (slot, &[high_byte, low_byte]) in out.iter_mut().zip(pairs.iter()) {
+        let high = (high_byte as char).to_digit(16)?;
+        let low = (low_byte as char).to_digit(16)?;
+        *slot = ((high << 4) | low) as u8;
+    }
+    Some(out)
+}
+
+fn decode_sharded_sha384(parent_name: Option<&str>, file_name: &str) -> Option<[u8; 48]> {
+    let shard = parent_name?;
+    if shard.len() != 2 || file_name.len() != 94 {
+        return None;
+    }
+    let mut combined = String::with_capacity(96);
+    combined.push_str(shard);
+    combined.push_str(file_name);
+    decode_sha384_hex(&combined)
+}
+
+fn candidate_without_symlinks(root: &Path, relative: &[&str]) -> io::Result<Option<PathBuf>> {
+    let mut current = root.to_path_buf();
+    for part in relative {
+        current.push(part);
+        match fs::symlink_metadata(&current) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Ok(None);
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(Some(current))
+}
+
+#[cfg(unix)]
+fn is_symlink_loop(err: &io::Error) -> bool {
+    rustix::io::Errno::from_io_error(err) == Some(rustix::io::Errno::LOOP)
+}
+
+#[cfg(not(unix))]
+fn is_symlink_loop(_err: &io::Error) -> bool {
+    false
+}
+
+fn verify_object_file(path: &Path, expected_id: &[u8; 48], max_bytes: u64) -> io::Result<bool> {
+    let file = match open_regular_file(path) {
+        Ok(file) => file,
+        Err(err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+            ) || is_symlink_loop(&err) =>
+        {
+            return Ok(false);
+        }
+        Err(err) => return Err(err),
+    };
+    if file.metadata()?.len() > max_bytes {
+        return Ok(false);
+    }
+    let mut bounded = file.take(max_bytes.saturating_add(1));
+    let (digest, total) = HashAlgorithm::Sha384.digest_reader(&mut bounded)?;
+    Ok(total <= max_bytes && digest.as_slice() == expected_id.as_slice())
+}
+
+fn find_targeted_object(
+    root: &Path,
+    object_id: &[u8; 48],
+    max_bytes: u64,
+) -> Result<bool, CliError> {
+    let hex_id = hex(object_id);
+    let Some((shard, rest)) = hex_id.split_at_checked(2) else {
+        return Ok(false);
+    };
+    let layouts: [&[&str]; 4] = [
+        &["objects", "sha384", shard, rest],
+        &["sha384", shard, rest],
+        &[shard, rest],
+        &[hex_id.as_str()],
+    ];
+    for relative in layouts {
+        let candidate =
+            candidate_without_symlinks(root, relative).map_err(|source| CliError::Io {
+                path: root.to_path_buf(),
+                source,
+            })?;
+        if let Some(path) = candidate {
+            if verify_object_file(&path, object_id, max_bytes)
+                .map_err(|source| CliError::Io { path, source })?
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn object_ids_from_roots(
+    roots: &[PathBuf],
+    required: &BTreeSet<[u8; 48]>,
+    evaluation_time: Option<u64>,
+    json: bool,
+) -> Result<BTreeSet<Vec<u8>>, CliError> {
+    let mut available = BTreeSet::new();
+    if required.is_empty() {
+        return Ok(available);
+    }
+
+    let mut remaining = required.clone();
+
+    // Phase 1: Targeted lookup at canonical FsStore sharded and flat layouts.
+    for root in roots {
+        let mut found = Vec::new();
+        for object_id in &remaining {
+            if find_targeted_object(root, object_id, MAX_OBJECT_BYTES)? {
+                found.push(*object_id);
+            }
+        }
+        for object_id in found {
+            remaining.remove(&object_id);
+            available.insert(object_id.to_vec());
+        }
+        if remaining.is_empty() {
+            return Ok(available);
+        }
+    }
+
+    // Phase 2: Bounded fallback traversal for non-canonical subdirectories,
+    // skipping symlinks and hashing only files whose name matches a remaining
+    // required object ID.
+    let mut pending: Vec<(PathBuf, usize)> = roots.iter().map(|root| (root.clone(), 0)).collect();
+    let mut visited_entries: usize = 0;
+
+    while let Some((path, depth)) = pending.pop() {
+        let parent_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_owned);
         for entry in fs::read_dir(&path).map_err(|source| CliError::Io {
             path: path.clone(),
             source,
         })? {
+            visited_entries = visited_entries.saturating_add(1);
+            if visited_entries > MAX_OBJECT_ROOT_ENTRIES {
+                return Err(refusal_error(
+                    &PccRefusal::new(RefusalCode::PccResourceLimit, "object_root.traversal"),
+                    evaluation_time,
+                    json,
+                ));
+            }
             let entry = entry.map_err(|source| CliError::Io {
                 path: path.clone(),
                 source,
             })?;
             let child = entry.path();
-            let metadata = entry.metadata().map_err(|source| CliError::Io {
+            let file_type = entry.file_type().map_err(|source| CliError::Io {
                 path: child.clone(),
                 source,
             })?;
-            if metadata.is_dir() {
-                pending.push(child);
-            } else if metadata.is_file() {
+            if file_type.is_symlink() {
+                continue;
+            }
+            if file_type.is_dir() {
+                let next_depth = depth.saturating_add(1);
+                if next_depth > MAX_OBJECT_ROOT_DEPTH {
+                    return Err(refusal_error(
+                        &PccRefusal::new(RefusalCode::PccResourceLimit, "object_root.traversal"),
+                        evaluation_time,
+                        json,
+                    ));
+                }
+                pending.push((child, next_depth));
+            } else if file_type.is_file() {
                 let name = entry.file_name();
-                let name = name.to_string_lossy();
-                if name.len() == 96 && name.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                    let mut bytes = Vec::with_capacity(48);
-                    let (pairs, _) = name.as_bytes().as_chunks::<2>();
-                    for &[high_byte, low_byte] in pairs {
-                        let high = (high_byte as char).to_digit(16).unwrap_or(0);
-                        let low = (low_byte as char).to_digit(16).unwrap_or(0);
-                        bytes.push(((high << 4) | low) as u8);
+                let Some(name_str) = name.to_str() else {
+                    continue;
+                };
+                let candidate_id = decode_sha384_hex(name_str)
+                    .or_else(|| decode_sharded_sha384(parent_name.as_deref(), name_str));
+                let Some(object_id) = candidate_id else {
+                    continue;
+                };
+                if !remaining.contains(&object_id) {
+                    continue;
+                }
+                if verify_object_file(&child, &object_id, MAX_OBJECT_BYTES).map_err(|source| {
+                    CliError::Io {
+                        path: child,
+                        source,
                     }
-                    ids.insert(bytes);
+                })? {
+                    remaining.remove(&object_id);
+                    available.insert(object_id.to_vec());
+                    if remaining.is_empty() {
+                        return Ok(available);
+                    }
                 }
             }
         }
     }
-    Ok(ids)
+
+    Ok(available)
 }
 
 /// Verify a proof bundle without repository, store, network, clock, or writes.
@@ -299,33 +608,36 @@ pub fn verify(args: &ProofVerifyArgs) -> Result<(), CliError> {
     for root in &args.object_roots {
         validate_read_only(root)?;
     }
-    let bytes = fs::read(&args.path).map_err(|source| CliError::Io {
-        path: args.path.clone(),
-        source,
-    })?;
+    let budget = OfflineBundleBudget::default();
+    let bytes = read_bounded_bundle(
+        &args.path,
+        budget.max_bytes,
+        args.evaluation_time,
+        args.json,
+    )?;
     let mut source = SliceBundleBytes::new(&bytes);
-    let bundle =
-        read_change_proof_bundle(&mut source, &OfflineBundleBudget::default()).map_err(|_| {
-            CliError::ProofVerify {
-                output: refusal_output(
-                    &pqvcs_server_core::change_proof::PccRefusal::new(
-                        RefusalCode::PccCapsuleMismatch,
-                        "envelope.bytes",
-                    ),
-                    args.evaluation_time,
-                ),
-                exit_code: 1,
-            }
-        })?;
+    let bundle = read_change_proof_bundle(&mut source, &budget).map_err(|_| {
+        refusal_error(
+            &PccRefusal::new(RefusalCode::PccCapsuleMismatch, "envelope.bytes"),
+            args.evaluation_time,
+            args.json,
+        )
+    })?;
     if !args.object_roots.is_empty() {
-        let available = object_ids_from_roots(&args.object_roots)?;
+        let required = required_object_ids(&bundle.envelope);
+        let available = object_ids_from_roots(
+            &args.object_roots,
+            &required,
+            args.evaluation_time,
+            args.json,
+        )?;
         let missing = missing_dependencies(&bundle.envelope, &available);
         if !missing.is_empty() {
-            let output = incomplete_output(&IncompleteProof { missing }, args.evaluation_time);
-            return Err(CliError::ProofVerify {
-                output,
-                exit_code: 2,
-            });
+            return Err(incomplete_error(
+                &IncompleteProof { missing },
+                args.evaluation_time,
+                args.json,
+            ));
         }
     }
     let (output, exit_code, human) = match evaluate_at(&bytes, args.evaluation_time) {
@@ -380,5 +692,49 @@ mod tests {
         assert!(output.contains("pqvcs/proof-refusal/v1"));
         assert!(output.contains("ERR_PCC_SCHEMA_UNSUPPORTED"));
         assert!(output.ends_with('\n'));
+    }
+
+    #[test]
+    fn object_ids_from_roots_requires_matching_sha384_content() {
+        let dir = std::env::temp_dir().join(format!(
+            "ord-proof-verify-unit-{}-{}",
+            std::process::id(),
+            "sha384-content"
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let payload = b"verified object payload";
+        let digest = HashAlgorithm::Sha384.digest(payload);
+        let oid: [u8; 48] = digest.as_slice().try_into().unwrap();
+        let hex_id = hex(&oid);
+
+        let mut required = BTreeSet::new();
+        required.insert(oid);
+
+        // Spoofed 0-byte file must not satisfy the required object ID.
+        let flat_path = dir.join(&hex_id);
+        fs::write(&flat_path, b"").unwrap();
+        let available =
+            object_ids_from_roots(std::slice::from_ref(&dir), &required, None, true).unwrap();
+        assert!(available.is_empty());
+
+        // Matching payload in flat layout satisfies it.
+        fs::write(&flat_path, payload).unwrap();
+        let available =
+            object_ids_from_roots(std::slice::from_ref(&dir), &required, None, true).unwrap();
+        assert!(available.contains(oid.as_slice()));
+
+        // Matching payload in FsStore sharded layout satisfies it.
+        fs::remove_file(&flat_path).unwrap();
+        let (shard, rest) = hex_id.split_at(2);
+        let sharded_dir = dir.join("objects").join("sha384").join(shard);
+        fs::create_dir_all(&sharded_dir).unwrap();
+        fs::write(sharded_dir.join(rest), payload).unwrap();
+        let available =
+            object_ids_from_roots(std::slice::from_ref(&dir), &required, None, true).unwrap();
+        assert!(available.contains(oid.as_slice()));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

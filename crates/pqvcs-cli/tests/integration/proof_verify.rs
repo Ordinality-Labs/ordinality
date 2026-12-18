@@ -201,3 +201,200 @@ fn human_proof_create_rejects_an_agent_warrant_before_mutation() {
     );
     assert_eq!(snapshot(&sor.work()), before);
 }
+
+fn extract_missing_object_ids(json_output: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    let marker = "\"object_id\":\"";
+    let mut rest = json_output;
+    while let Some(pos) = rest.find(marker) {
+        let after = &rest[pos + marker.len()..];
+        let end = after.find('"').expect("closing quote for object_id");
+        ids.push(after[..end].to_owned());
+        rest = &after[end + 1..];
+    }
+    ids
+}
+
+#[test]
+fn proof_verify_rejects_oversized_bundle_before_reading() {
+    let dir = TestDir::new_on_disk("proof-verify-oversized");
+    let bundle = dir.path().join("oversized.ocp");
+    let file = fs::File::create(&bundle).unwrap();
+    file.set_len(268_435_457).unwrap();
+    drop(file);
+
+    let output = std::process::Command::new(binary())
+        .args(["proof", "verify"])
+        .arg(&bundle)
+        .arg("--json")
+        .output()
+        .expect("run proof verify on oversized bundle");
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("\"status\":\"refused\""), "{stdout}");
+    assert!(
+        stdout.contains("\"code\":\"ERR_PCC_RESOURCE_LIMIT\""),
+        "{stdout}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn proof_verify_rejects_fifo_input_immediately() {
+    let dir = TestDir::new_on_disk("proof-verify-fifo");
+    let fifo = dir.path().join("bundle.ocp");
+    let mkfifo = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("create fifo");
+    assert!(mkfifo.success(), "mkfifo failed");
+
+    let output = std::process::Command::new(binary())
+        .args(["proof", "verify"])
+        .arg(&fifo)
+        .arg("--json")
+        .output()
+        .expect("run proof verify on fifo");
+    assert_eq!(
+        output.status.code(),
+        Some(74),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("expected a regular file"), "{stderr}");
+}
+
+#[test]
+fn proof_verify_rejects_spoofed_zero_byte_object_root_files() {
+    let dir = TestDir::new_on_disk("proof-verify-spoofed-objects");
+    let bundle = dir.path().join("positive.ocp");
+    fs::write(&bundle, POSITIVE_BUNDLE).unwrap();
+    let empty_root = dir.path().join("empty-root");
+    fs::create_dir(&empty_root).unwrap();
+
+    let incomplete = std::process::Command::new(binary())
+        .args(["proof", "verify"])
+        .arg(&bundle)
+        .arg("--object-root")
+        .arg(&empty_root)
+        .arg("--json")
+        .output()
+        .expect("run proof verify with empty object root");
+    assert_eq!(
+        incomplete.status.code(),
+        Some(2),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&incomplete.stdout),
+        String::from_utf8_lossy(&incomplete.stderr)
+    );
+    let missing_ids = extract_missing_object_ids(&String::from_utf8(incomplete.stdout).unwrap());
+    assert!(
+        !missing_ids.is_empty(),
+        "positive fixture should report required object IDs when --object-root is empty"
+    );
+
+    let spoof_root = dir.path().join("spoof-root");
+    fs::create_dir(&spoof_root).unwrap();
+    for oid in &missing_ids {
+        fs::write(spoof_root.join(oid), b"").unwrap();
+        let (shard, rest) = oid.split_at(2);
+        let sharded = spoof_root.join("objects").join("sha384").join(shard);
+        fs::create_dir_all(&sharded).unwrap();
+        fs::write(sharded.join(rest), b"not matching content").unwrap();
+    }
+
+    let spoofed = std::process::Command::new(binary())
+        .args(["proof", "verify"])
+        .arg(&bundle)
+        .arg("--object-root")
+        .arg(&spoof_root)
+        .arg("--json")
+        .output()
+        .expect("run proof verify with spoofed object root");
+    assert_eq!(
+        spoofed.status.code(),
+        Some(2),
+        "spoofed 0-byte objects must not be accepted; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&spoofed.stdout),
+        String::from_utf8_lossy(&spoofed.stderr)
+    );
+    let stdout = String::from_utf8(spoofed.stdout).unwrap();
+    assert!(stdout.contains("\"status\":\"incomplete\""), "{stdout}");
+    assert!(
+        stdout.contains("\"code\":\"ERR_PCC_MISSING_OBJECT\""),
+        "{stdout}"
+    );
+    assert_eq!(extract_missing_object_ids(&stdout), missing_ids);
+}
+
+#[test]
+fn proof_verify_rejects_object_root_exceeding_traversal_limits() {
+    let dir = TestDir::new_on_disk("proof-verify-traversal-limit");
+    let bundle = dir.path().join("positive.ocp");
+    fs::write(&bundle, POSITIVE_BUNDLE).unwrap();
+
+    // 1) Exceed maximum recursion depth (> 16).
+    let deep_root = dir.path().join("deep-root");
+    let mut nested = deep_root.clone();
+    for level in 0..18 {
+        nested.push(format!("d{level}"));
+    }
+    fs::create_dir_all(&nested).unwrap();
+
+    let deep_out = std::process::Command::new(binary())
+        .args(["proof", "verify"])
+        .arg(&bundle)
+        .arg("--object-root")
+        .arg(&deep_root)
+        .arg("--json")
+        .output()
+        .expect("run proof verify on deep object root");
+    assert_eq!(
+        deep_out.status.code(),
+        Some(1),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&deep_out.stdout),
+        String::from_utf8_lossy(&deep_out.stderr)
+    );
+    let deep_stdout = String::from_utf8(deep_out.stdout).unwrap();
+    assert!(
+        deep_stdout.contains("\"code\":\"ERR_PCC_RESOURCE_LIMIT\""),
+        "{deep_stdout}"
+    );
+
+    // 2) Exceed maximum visited entry count (> 4,096).
+    let wide_root = dir.path().join("wide-root");
+    fs::create_dir(&wide_root).unwrap();
+    for i in 0..4_100 {
+        fs::write(wide_root.join(format!("f{i}")), b"").unwrap();
+    }
+
+    let wide_out = std::process::Command::new(binary())
+        .args(["proof", "verify"])
+        .arg(&bundle)
+        .arg("--object-root")
+        .arg(&wide_root)
+        .arg("--json")
+        .output()
+        .expect("run proof verify on wide object root");
+    assert_eq!(
+        wide_out.status.code(),
+        Some(1),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&wide_out.stdout),
+        String::from_utf8_lossy(&wide_out.stderr)
+    );
+    let wide_stdout = String::from_utf8(wide_out.stdout).unwrap();
+    assert!(
+        wide_stdout.contains("\"code\":\"ERR_PCC_RESOURCE_LIMIT\""),
+        "{wide_stdout}"
+    );
+}
