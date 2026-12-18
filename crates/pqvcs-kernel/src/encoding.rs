@@ -84,9 +84,13 @@ impl DomainTag {
     pub const GIT_LINK: Self = Self("pqvcs/gitlink/v1");
     /// `pqvcs/agent-change-warrant/v1`: an M5 Agent_Change_Warrant signed payload.
     pub const AGENT_CHANGE_WARRANT: Self = Self("pqvcs/agent-change-warrant/v1");
+    /// `pqvcs/hosted-policy-release/v1`: signed portable policy bytes for the M5 hosted-policy boundary.
+    pub const HOSTED_POLICY_RELEASE: Self = Self("pqvcs/hosted-policy-release/v1");
+    /// `pqvcs/hosted-policy-decision/v1`: signed portable policy decision frames for the M5 hosted-policy boundary.
+    pub const HOSTED_POLICY_DECISION: Self = Self("pqvcs/hosted-policy-decision/v1");
 
     /// Every tag the kernel defines.
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 29] = [
         Self::BLOB,
         Self::CHUNK,
         Self::FILE_MANIFEST,
@@ -114,6 +118,8 @@ impl DomainTag {
         Self::GIT_SYNC,
         Self::GIT_LINK,
         Self::AGENT_CHANGE_WARRANT,
+        Self::HOSTED_POLICY_RELEASE,
+        Self::HOSTED_POLICY_DECISION,
     ];
 
     /// The tag text without the terminating zero byte, for example `pqvcs/blob/v1`.
@@ -447,6 +453,14 @@ mod tests {
             (
                 DomainTag::AGENT_CHANGE_WARRANT,
                 "pqvcs/agent-change-warrant/v1",
+            ),
+            (
+                DomainTag::HOSTED_POLICY_RELEASE,
+                "pqvcs/hosted-policy-release/v1",
+            ),
+            (
+                DomainTag::HOSTED_POLICY_DECISION,
+                "pqvcs/hosted-policy-decision/v1",
             ),
         ];
         assert_eq!(DomainTag::ALL.len(), expected.len());

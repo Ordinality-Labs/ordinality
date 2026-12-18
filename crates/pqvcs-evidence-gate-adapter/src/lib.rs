@@ -19,6 +19,7 @@ use serde_json::Value;
 
 pub mod contract_vector;
 pub mod final_unresolved_register;
+pub mod hosted_policy;
 pub mod independent_acceptance;
 pub mod m5_handoff;
 pub mod public_release;
@@ -51,6 +52,8 @@ pub enum AdapterError {
     FinalUnresolvedRegister(
         pqvcs_server_qualification::final_unresolved_register::FinalUnresolvedRegisterError,
     ),
+    /// The sans-I/O hosted-policy boundary refused the authenticated facts.
+    HostedPolicy(pqvcs_server_core::hosted_policy::HostedPolicyError),
 }
 
 impl fmt::Display for AdapterError {
@@ -64,6 +67,7 @@ impl fmt::Display for AdapterError {
             Self::M5Handoff(error) => write!(f, "{error}"),
             Self::IndependentAcceptance(error) => write!(f, "{error}"),
             Self::FinalUnresolvedRegister(error) => write!(f, "{error}"),
+            Self::HostedPolicy(error) => write!(f, "{error}"),
         }
     }
 }

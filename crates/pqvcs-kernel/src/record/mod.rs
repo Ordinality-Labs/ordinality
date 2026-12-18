@@ -20,6 +20,7 @@ use std::marker::PhantomData;
 pub mod action;
 pub mod agent_change_warrant;
 pub mod delegation;
+pub mod hosted_policy;
 pub mod identity;
 pub mod localop;
 pub mod stored;
@@ -31,6 +32,11 @@ pub use agent_change_warrant::{
     AgentChangeWarrant,
 };
 pub use delegation::{DelegationRecord, DelegationScope};
+pub use hosted_policy::{
+    HostedPolicyDecision, HostedPolicyRelease, HOSTED_POLICY_DIGEST_LEN,
+    HOSTED_POLICY_REPOSITORY_LEN, MAX_HOSTED_POLICY_BYTES, MAX_HOSTED_POLICY_DECISION_FRAMES,
+    MAX_HOSTED_POLICY_DECISION_FRAME_BYTES, MAX_HOSTED_POLICY_TARGET_BYTES,
+};
 pub use identity::{ApprovalRecord, ApproverRole, IdentityChange, IdentityRecord};
 pub use localop::{op_id, op_type, previous_operation_hash, LocalOperationRecord};
 pub use stored::{PublicKeyFile, StoredRecord};
