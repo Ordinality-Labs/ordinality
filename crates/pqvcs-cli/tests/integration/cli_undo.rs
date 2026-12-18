@@ -561,3 +561,248 @@ fn undo_run_unknown_prefix_is_refused() {
         "stderr: {stderr}"
     );
 }
+
+#[test]
+fn plain_undo_after_save_prints_summary_and_notes_files_stay_on_disk() {
+    let sor = Sor::new("undo-verbose-save");
+    init_repo(&sor);
+    write_work(&sor, "a.txt", b"draft");
+    let save_out = sor.run(["save", "-m", "draft"]);
+    assert_eq!(
+        save_out.status.code(),
+        Some(0),
+        "ord save failed: {}",
+        String::from_utf8_lossy(&save_out.stderr)
+    );
+
+    let (snap_id, save_id) = inspect(&sor, |_, idx| {
+        let ops = idx.ops();
+        let save_op = ops.last().unwrap();
+        let snap_op = &ops[ops.len() - 2];
+        assert_eq!(save_op.op_type, op_type::SAVE);
+        assert_eq!(snap_op.op_type, op_type::SNAPSHOT);
+        (op_prefix(&snap_op.op_id), op_prefix(&save_op.op_id))
+    });
+
+    // First plain undo reverts only the SAVE and notes that files remain on disk.
+    let first_undo = sor.run(["undo"]);
+    assert_eq!(
+        first_undo.status.code(),
+        Some(0),
+        "first undo failed: {}",
+        String::from_utf8_lossy(&first_undo.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&first_undo.stdout);
+    assert_eq!(stdout.lines().count(), 1, "stdout: {stdout}");
+    assert!(
+        stdout.contains(&format!("undid save {save_id}")),
+        "stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("working-copy files unchanged"),
+        "stdout: {stdout}"
+    );
+    assert!(stdout.contains("ord undo"), "stdout: {stdout}");
+    assert_eq!(read_work(&sor, "a.txt"), b"draft");
+
+    // Second plain undo reverts the SNAPSHOT and removes the file from disk.
+    let second_undo = sor.run(["undo"]);
+    assert_eq!(
+        second_undo.status.code(),
+        Some(0),
+        "second undo failed: {}",
+        String::from_utf8_lossy(&second_undo.stderr)
+    );
+    let stdout2 = String::from_utf8_lossy(&second_undo.stdout);
+    assert_eq!(stdout2.lines().count(), 1, "stdout: {stdout2}");
+    assert!(
+        stdout2.contains(&format!("undid snapshot {snap_id}")),
+        "stdout: {stdout2}"
+    );
+    assert!(
+        stdout2.contains("working-copy files updated"),
+        "stdout: {stdout2}"
+    );
+    assert!(!sor.work().join("a.txt").exists());
+
+    let verify = sor.run(["verify"]);
+    assert_eq!(
+        verify.status.code(),
+        Some(0),
+        "ord verify failed: {}",
+        String::from_utf8_lossy(&verify.stderr)
+    );
+}
+
+#[test]
+fn undo_with_snapshot_reverts_save_and_snapshot_in_one_operation() {
+    let sor = Sor::new("undo-with-snapshot");
+    init_repo(&sor);
+    write_work(&sor, "a.txt", b"draft");
+    let save_out = sor.run(["save", "-m", "draft"]);
+    assert_eq!(save_out.status.code(), Some(0));
+
+    let (ops_before, snap_op_id, save_op_id) = inspect(&sor, |_, idx| {
+        let ops = idx.ops();
+        (
+            ops.len(),
+            ops[ops.len() - 2].op_id.clone(),
+            ops.last().unwrap().op_id.clone(),
+        )
+    });
+
+    let out = sor.run(["undo", "--with-snapshot"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "ord undo --with-snapshot failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(stdout.lines().count(), 1, "stdout: {stdout}");
+    assert!(
+        stdout.contains(&format!("undid snapshot {}", op_prefix(&snap_op_id))),
+        "stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("working-copy files updated"),
+        "stdout: {stdout}"
+    );
+    assert!(!sor.work().join("a.txt").exists());
+
+    inspect(&sor, |_, idx| {
+        assert_eq!(idx.ops().len(), ops_before + 1);
+        let undo = idx.ops().last().unwrap();
+        assert_eq!(undo.op_type, op_type::UNDO);
+        assert_eq!(undo.second_input.as_ref(), Some(&snap_op_id));
+        assert!(idx.by_id(&snap_op_id).unwrap().undone);
+        assert!(idx.by_id(&save_op_id).unwrap().undone);
+    });
+
+    let verify = sor.run(["verify"]);
+    assert_eq!(
+        verify.status.code(),
+        Some(0),
+        "ord verify failed: {}",
+        String::from_utf8_lossy(&verify.stderr)
+    );
+}
+
+#[test]
+fn redo_restores_undone_state_supports_multi_step_and_re_undo() {
+    let sor = Sor::new("redo-multi-step");
+    init_repo(&sor);
+    write_work(&sor, "a.txt", b"one");
+    let first = snapshot(&sor);
+    write_work(&sor, "a.txt", b"two");
+    let second = snapshot(&sor);
+
+    // Undo both snapshots.
+    run_undo(&sor);
+    assert_eq!(read_work(&sor, "a.txt"), b"one");
+    run_undo(&sor);
+    assert!(!sor.work().join("a.txt").exists());
+
+    // First redo restores first snapshot.
+    let redo1 = sor.run(["redo"]);
+    assert_eq!(
+        redo1.status.code(),
+        Some(0),
+        "first redo failed: {}",
+        String::from_utf8_lossy(&redo1.stderr)
+    );
+    let stdout1 = String::from_utf8_lossy(&redo1.stdout);
+    assert_eq!(stdout1.lines().count(), 1, "stdout: {stdout1}");
+    assert!(
+        stdout1.contains(&format!("redid snapshot {}", op_prefix(&first.op))),
+        "stdout: {stdout1}"
+    );
+    assert!(
+        stdout1.contains("working-copy files updated"),
+        "stdout: {stdout1}"
+    );
+    assert_eq!(read_work(&sor, "a.txt"), b"one");
+
+    // Second redo restores second snapshot.
+    let redo2 = sor.run(["redo"]);
+    assert_eq!(
+        redo2.status.code(),
+        Some(0),
+        "second redo failed: {}",
+        String::from_utf8_lossy(&redo2.stderr)
+    );
+    let stdout2 = String::from_utf8_lossy(&redo2.stdout);
+    assert_eq!(stdout2.lines().count(), 1, "stdout: {stdout2}");
+    assert!(
+        stdout2.contains(&format!("redid snapshot {}", op_prefix(&second.op))),
+        "stdout: {stdout2}"
+    );
+    assert_eq!(read_work(&sor, "a.txt"), b"two");
+
+    // A subsequent undo reverts the redone state again.
+    run_undo(&sor);
+    assert_eq!(read_work(&sor, "a.txt"), b"one");
+
+    let verify = sor.run(["verify"]);
+    assert_eq!(
+        verify.status.code(),
+        Some(0),
+        "ord verify failed: {}",
+        String::from_utf8_lossy(&verify.stderr)
+    );
+}
+
+#[test]
+fn redo_twice_or_after_new_edit_fails_with_nothing_to_redo() {
+    let sor = Sor::new("redo-nothing-to-redo");
+    init_repo(&sor);
+    write_work(&sor, "a.txt", b"one");
+    assert_eq!(sor.run(["save", "-m", "one"]).status.code(), Some(0));
+
+    // Redo before any undo fails and writes nothing.
+    let ops_before = inspect(&sor, |_, idx| idx.ops().len());
+    let out = sor.run(["redo"]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("ord: nothing to redo"), "stderr: {stderr}");
+    assert_eq!(inspect(&sor, |_, idx| idx.ops().len()), ops_before);
+
+    // Undo once, redo once, then redo a second time -> nothing to redo, writes nothing.
+    assert_eq!(sor.run(["undo", "--with-snapshot"]).status.code(), Some(0));
+    assert!(!sor.work().join("a.txt").exists());
+    assert_eq!(sor.run(["redo"]).status.code(), Some(0));
+    assert_eq!(read_work(&sor, "a.txt"), b"one");
+
+    let ops_after_redo = inspect(&sor, |_, idx| idx.ops().len());
+    let second_redo = sor.run(["redo"]);
+    assert_eq!(second_redo.status.code(), Some(1));
+    let stderr2 = String::from_utf8_lossy(&second_redo.stderr);
+    assert!(
+        stderr2.contains("ord: nothing to redo"),
+        "stderr: {stderr2}"
+    );
+    assert_eq!(inspect(&sor, |_, idx| idx.ops().len()), ops_after_redo);
+
+    // Undo once, then make a new saved edit -> redo fails with nothing to redo and writes nothing.
+    assert_eq!(sor.run(["undo", "--with-snapshot"]).status.code(), Some(0));
+    write_work(&sor, "b.txt", b"diverged");
+    assert_eq!(sor.run(["save", "-m", "diverged"]).status.code(), Some(0));
+    let ops_after_diverge = inspect(&sor, |_, idx| idx.ops().len());
+
+    let diverged_redo = sor.run(["redo"]);
+    assert_eq!(diverged_redo.status.code(), Some(1));
+    let stderr3 = String::from_utf8_lossy(&diverged_redo.stderr);
+    assert!(
+        stderr3.contains("ord: nothing to redo"),
+        "stderr: {stderr3}"
+    );
+    assert_eq!(inspect(&sor, |_, idx| idx.ops().len()), ops_after_diverge);
+
+    let verify = sor.run(["verify"]);
+    assert_eq!(
+        verify.status.code(),
+        Some(0),
+        "ord verify failed: {}",
+        String::from_utf8_lossy(&verify.stderr)
+    );
+}

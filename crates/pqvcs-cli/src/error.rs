@@ -57,6 +57,9 @@ pub enum CliError {
     /// `ord undo` found no Operation that can be undone.
     #[error("nothing to undo")]
     NothingToUndo,
+    /// `ord redo` found no undone Operation that can be redone.
+    #[error("nothing to redo")]
+    NothingToRedo,
     /// A revision expression names nothing.
     #[error("unknown revision {0}")]
     UnknownRevision(String),
@@ -193,6 +196,7 @@ impl CliError {
             Self::NothingToSave => "nothing_to_save",
             Self::Proof(_) => "proof_error",
             Self::NothingToUndo => "nothing_to_undo",
+            Self::NothingToRedo => "nothing_to_redo",
             Self::UnknownRevision(_) => "unknown_revision",
             Self::AmbiguousRevision { .. } => "ambiguous_revision",
             Self::UnknownRun(_) => "unknown_run",

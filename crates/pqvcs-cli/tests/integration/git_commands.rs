@@ -76,6 +76,21 @@ fn undo_refuses_during_git_operation_unless_forced() {
 }
 
 #[test]
+fn redo_refuses_during_git_operation_unless_forced() {
+    let sor = Sor::new("git-redo-in-progress");
+    colocated_with_save(&sor);
+    ok(sor_command(&sor, &["undo"]));
+    merge_in_progress(&sor);
+    let before = op_count(&sor);
+
+    assert_merge_refusal(&run_sor(&sor, &["redo"]));
+    assert_eq!(op_count(&sor), before);
+
+    let forced = run_sor(&sor, &["redo", "--force"]);
+    assert!(forced.status.success(), "{forced:?}");
+}
+
+#[test]
 fn undo_run_refuses_during_git_operation_unless_forced() {
     let sor = Sor::new("git-undo-run-in-progress");
     colocated_with_save(&sor);

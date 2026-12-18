@@ -74,6 +74,8 @@ struct IndexData {
     positions: HashMap<ObjectId, usize>,
     /// For each Operation, the undo Operations whose marks make it undone.
     marked_by: Vec<Vec<usize>>,
+    /// Active undo Operations (log positions) available for `ord redo`.
+    undo_stack: Vec<usize>,
 }
 
 /// The replayed Operation_Log, and the open log that [`record`] appends to.
@@ -125,6 +127,8 @@ impl IndexData {
         self.marked_by.push(Vec::new());
         if op.operation_type == op_type::UNDO {
             self.mark(position, second_input.as_ref());
+        } else if input_view.as_ref() != Some(&output_view) {
+            self.undo_stack.clear();
         }
         self.ops.push(IndexedOp {
             position,
@@ -161,6 +165,7 @@ impl IndexData {
                 marks.retain(|&by| by != x);
                 op.undone = !marks.is_empty();
             }
+            self.undo_stack.retain(|&pos| pos != x);
             return;
         }
         let range = self.ops.get(x..u).unwrap_or_default();
@@ -175,6 +180,7 @@ impl IndexData {
                 op.undone = true;
             }
         }
+        self.undo_stack.push(u);
     }
 }
 
@@ -333,6 +339,29 @@ impl OpIndex {
                 _ => false,
             }
         })
+    }
+
+    /// The latest active undo Operation that `ord redo` can reapply.
+    pub fn redo_target(&self) -> Option<&IndexedOp> {
+        self.index
+            .undo_stack
+            .last()
+            .and_then(|&pos| self.index.ops.get(pos))
+    }
+
+    /// If `target` is a `SAVE` Operation immediately preceded in the log by an
+    /// un-undone `SNAPSHOT` from the same signer, returns that `SNAPSHOT`.
+    pub fn paired_snapshot(&self, target: &IndexedOp) -> Option<&IndexedOp> {
+        if target.op_type != op_type::SAVE {
+            return None;
+        }
+        let prev_pos = target.position.checked_sub(1)?;
+        let prev = self.index.ops.get(prev_pos)?;
+        if prev.op_type == op_type::SNAPSHOT && !prev.undone && prev.signer == target.signer {
+            Some(prev)
+        } else {
+            None
+        }
     }
 }
 
@@ -1192,6 +1221,120 @@ mod backend_tests {
         // The same after replaying the log.
         let reopened = OpIndex::open(&f.repo).unwrap().0;
         assert_eq!(reopened.undo_target().unwrap().op_id, s2);
+    }
+
+    #[test]
+    fn redo_target_tracks_multi_step_undo_stack_and_clears_on_view_change() {
+        let mut f = fixture();
+        let r0 = init(&mut f);
+        assert!(f.idx.redo_target().is_none());
+
+        let c = ChangeId::random().unwrap();
+        let (s1, _) = snapshot(&mut f, c, b"1");
+        let (s2, _) = snapshot(&mut f, c, b"2");
+        assert!(f.idx.redo_target().is_none());
+
+        let u1 = undo(&mut f, &s2);
+        assert_eq!(f.idx.redo_target().unwrap().op_id, u1);
+
+        let u2 = undo(&mut f, &s1);
+        assert_eq!(f.idx.redo_target().unwrap().op_id, u2);
+
+        // View-unchanging RESCUE does not clear the redo stack.
+        let v_cur =
+            View::decode(&f.repo.store().get(f.idx.current_view().unwrap()).unwrap()).unwrap();
+        let rescue_rev = revision(&f.repo, ChangeId::random().unwrap(), Some(&r0), b"rescue");
+        record(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            op_type::RESCUE,
+            &v_cur,
+            &[rescue_rev],
+            None,
+        )
+        .unwrap();
+        assert_eq!(f.idx.redo_target().unwrap().op_id, u2);
+
+        // Replaying the log reproduces the exact same redo stack.
+        let reopened = OpIndex::open(&f.repo).unwrap().0;
+        assert_eq!(reopened.redo_target().unwrap().op_id, u2);
+
+        // Redoing u2 pops u2 and exposes u1.
+        undo(&mut f, &u2);
+        assert_eq!(f.idx.redo_target().unwrap().op_id, u1);
+
+        // A new view-changing snapshot clears the remaining redo stack.
+        snapshot(&mut f, c, b"3");
+        assert!(f.idx.redo_target().is_none());
+        let reopened = OpIndex::open(&f.repo).unwrap().0;
+        assert!(reopened.redo_target().is_none());
+    }
+
+    #[test]
+    fn paired_snapshot_matches_only_immediately_preceding_un_undone_snapshot_by_same_signer() {
+        let mut f = fixture();
+        init(&mut f);
+        let c = ChangeId::random().unwrap();
+        let (s1, r1) = snapshot(&mut f, c, b"1");
+        let r2 = revision(&f.repo, ChangeId::random().unwrap(), Some(&r1), b"next");
+        let v_save = view(&r2, Some(&r1));
+        let sv1 = record(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            op_type::SAVE,
+            &v_save,
+            &[r1.clone(), r2.clone()],
+            None,
+        )
+        .unwrap();
+
+        let sv1_op = f.idx.by_id(&sv1).unwrap().clone();
+        assert_eq!(f.idx.paired_snapshot(&sv1_op).unwrap().op_id, s1);
+
+        // A snapshot itself has no paired snapshot.
+        let s1_op = f.idx.by_id(&s1).unwrap().clone();
+        assert!(f.idx.paired_snapshot(&s1_op).is_none());
+
+        // A SAVE preceded by a SAVE has no paired snapshot.
+        let r3 = revision(&f.repo, ChangeId::random().unwrap(), Some(&r2), b"empty");
+        let v_save2 = view(&r3, Some(&r2));
+        let sv2 = record(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            op_type::SAVE,
+            &v_save2,
+            &[r2, r3],
+            None,
+        )
+        .unwrap();
+        let sv2_op = f.idx.by_id(&sv2).unwrap().clone();
+        assert!(f.idx.paired_snapshot(&sv2_op).is_none());
+
+        // A SAVE by a different signer (agent) after a device SNAPSHOT is not paired.
+        let (_s2, r4) = snapshot(&mut f, c, b"2");
+        let agent_signer = agent(&f);
+        let r5 = revision(
+            &f.repo,
+            ChangeId::random().unwrap(),
+            Some(&r4),
+            b"agent-save",
+        );
+        let v_agent = view(&r5, Some(&r4));
+        let sv_agent = record(
+            &f.repo,
+            &mut f.idx,
+            &agent_signer,
+            op_type::SAVE,
+            &v_agent,
+            &[r4, r5],
+            None,
+        )
+        .unwrap();
+        let sv_agent_op = f.idx.by_id(&sv_agent).unwrap().clone();
+        assert!(f.idx.paired_snapshot(&sv_agent_op).is_none());
     }
 
     #[test]

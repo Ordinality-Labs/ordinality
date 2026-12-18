@@ -288,13 +288,13 @@ ord restore --from <Change_ID prefix> <path>
 
 Restore can also print `unmaterialized <path>` and `pending <path>` lines when checkout cannot write a path now.
 
-### `ord undo [--op <Op_ID prefix>]`
+### `ord undo [--op <Op_ID prefix> | --with-snapshot]`
 
 Takes back one step, files included.
 
 Without `--op`, the target is the most recent snapshot, save, restore or undo-by-agent-run operation that is not already undone. Running `ord undo` again takes back the next earlier one. Init, run start, run end, rescue and run closed operations are not plain undo targets.
 
-A save you make while files changed is two operations, the automatic snapshot and then the save, so it takes two undos. The first `ord undo` takes back the save, its message and its branch move, and the files stay on disk. The second `ord undo` takes back the snapshot, and the files go back to how they were before.
+A save you make while files changed is two operations, the automatic snapshot and then the save, so a plain `ord undo` takes two steps. The first `ord undo` takes back the save, its message and its branch move, while the files stay on disk. The second `ord undo` takes back the snapshot, and the files go back to how they were before.
 
 ```console
 echo bad > bad.txt
@@ -305,6 +305,14 @@ ord undo
 
 After the first `ord undo`, `bad.txt` is still there. After the second, `bad.txt` is gone. `ord log --ops` shows the snapshot and the save as two operations.
 
+To revert both a save and its immediately preceding snapshot in one step, pass `--with-snapshot` (which cannot be combined with `--op` or `--run`):
+
+```console
+ord undo --with-snapshot
+```
+
+When the latest undoable operation is a save immediately preceded by an un-undone snapshot from the same signer, `ord undo --with-snapshot` targets that snapshot so a single undo operation reverts both and restores the files on disk.
+
 With `--op`, the target is the named operation:
 
 ```console
@@ -313,12 +321,40 @@ ord undo --op <Op_ID prefix>
 
 Use `ord log --ops` to see operation IDs. The undo restores the view from before that operation and checks out its working-copy tree.
 
-Undoing an undo is the redo form. Run `ord undo --op <the undo operation's Op_ID prefix>`. That restores the state the earlier undo replaced and clears that undo's marks. Later plain undos can then take the redone operations back again.
+Undo never removes an operation, revision or object. It records a new operation. On success it prints a single-line summary naming the undone operation type, its 12-hex `Op_ID` prefix, and whether working-copy files changed:
 
-Undo never removes an operation, revision or object. It records a new operation. On success it prints nothing. If there is nothing to undo, it records nothing and fails with:
+```text
+undid save <Op_ID prefix> (working-copy files unchanged; run 'ord undo' again to revert files on disk)
+```
+
+```text
+undid snapshot <Op_ID prefix> (working-copy files updated)
+```
+
+If there is nothing to undo, it records nothing and fails with:
 
 ```text
 ord: nothing to undo
+```
+
+### `ord redo`
+
+Reapplies the most recent active undo operation, restoring its view and working-copy files:
+
+```console
+ord redo
+```
+
+Each `ord redo` records a new undo operation targeting the latest active undo, clears that undo's marks so a later `ord undo` can take the redone operation back again, and prints a single-line summary:
+
+```text
+redid snapshot <Op_ID prefix> (working-copy files updated)
+```
+
+Any new view-changing operation (such as a new edit, save, or restore) clears the redo stack. You can still redo an older undo explicitly with `ord undo --op <the undo operation's Op_ID prefix>`. If there is nothing to redo, `ord redo` records nothing and fails with:
+
+```text
+ord: nothing to redo
 ```
 
 ### `ord agent [--name <name>] [--hours <h>] -- <command>...`
