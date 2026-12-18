@@ -596,11 +596,6 @@ impl<S, H> IdempotentStatusIndex<S, H> {
     pub const fn request_index(&self) -> &RequestIndex<S, H> {
         &self.requests
     }
-
-    /// Mutably borrows the immutable request index.
-    pub fn request_index_mut(&mut self) -> &mut RequestIndex<S, H> {
-        &mut self.requests
-    }
 }
 
 impl<S, H> IdempotentStatusIndex<S, H>

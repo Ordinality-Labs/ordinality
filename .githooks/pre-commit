@@ -1,6 +1,7 @@
 #!/usr/bin/env sh
-# Pre-commit hook: classifies staged paths with scripts/ci-scope.sh, loads the
-# shared Cargo environment from scripts/cargo-env.sh, and runs formatting,
+# Pre-commit hook: classifies staged paths with scripts/ci-scope.sh, runs
+# workflow action-pin, automation unit-test, and shell/workflow lint checks
+# when relevant paths change, and loads scripts/cargo-env.sh to run formatting,
 # build-firewall, lint, and dependency-policy guardrails as needed. Fails open
 # on any classification error, initial commit, or detached HEAD. Exits non-zero
 # on the first failure.
@@ -19,12 +20,24 @@ step() {
     fi
 }
 
+resolve_python() {
+    if command -v python3 >/dev/null 2>&1; then
+        printf '%s\n' "python3"
+    elif command -v python >/dev/null 2>&1; then
+        printf '%s\n' "python"
+    else
+        return 1
+    fi
+}
+
 # Fail open by default so initial commits, detached HEAD, or classification
 # errors never silently skip a required guardrail.
 rust=true
 deps=true
 actions=true
 scripts=true
+action_pins=true
+automation=true
 
 if git rev-parse --verify HEAD >/dev/null 2>&1 \
     && git symbolic-ref -q HEAD >/dev/null 2>&1; then
@@ -35,21 +48,45 @@ if git rev-parse --verify HEAD >/dev/null 2>&1 \
             parsed_deps=""
             parsed_actions=""
             parsed_scripts=""
+            parsed_action_pins=""
+            parsed_automation=""
             for line in $scope_out; do
                 case "$line" in
                     rust=true|rust=false) parsed_rust="${line#rust=}" ;;
                     deps=true|deps=false) parsed_deps="${line#deps=}" ;;
                     actions=true|actions=false) parsed_actions="${line#actions=}" ;;
                     scripts=true|scripts=false) parsed_scripts="${line#scripts=}" ;;
+                    action_pins=true|action_pins=false) parsed_action_pins="${line#action_pins=}" ;;
+                    automation=true|automation=false) parsed_automation="${line#automation=}" ;;
                 esac
             done
-            if [ -n "$parsed_rust" ] && [ -n "$parsed_deps" ] && [ -n "$parsed_actions" ] && [ -n "$parsed_scripts" ]; then
+            if [ -n "$parsed_rust" ] && [ -n "$parsed_deps" ] && [ -n "$parsed_actions" ] && [ -n "$parsed_scripts" ] && [ -n "$parsed_action_pins" ] && [ -n "$parsed_automation" ]; then
                 rust="$parsed_rust"
                 deps="$parsed_deps"
                 actions="$parsed_actions"
                 scripts="$parsed_scripts"
+                action_pins="$parsed_action_pins"
+                automation="$parsed_automation"
             fi
         fi
+    fi
+fi
+
+if [ "$rust" = "false" ] && [ "$deps" = "false" ] && [ "$actions" = "false" ] && [ "$scripts" = "false" ] && [ "$action_pins" = "false" ] && [ "$automation" = "false" ]; then
+    printf '==> [pre-commit] no Rust, dependency, shell, workflow, or automation files changed; skipping checks\n'
+    exit 0
+fi
+
+if [ "$action_pins" = "true" ] || [ "$automation" = "true" ]; then
+    if ! python_bin="$(resolve_python)"; then
+        printf 'FAILED [pre-commit]: Python (python3 or python) is required for action-pin and automation checks but was not found on PATH.\n' >&2
+        exit 1
+    fi
+    if [ "$action_pins" = "true" ]; then
+        step "GitHub Actions SHA pinning" "$python_bin" scripts/check-action-pins.py
+    fi
+    if [ "$automation" = "true" ]; then
+        step "automation unit tests" "$python_bin" -m unittest discover -s scripts/automation
     fi
 fi
 

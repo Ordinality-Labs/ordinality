@@ -46,8 +46,6 @@ pub const PACKAGE_SIGNATURE_OFFSET: usize = 2_945;
 pub const PACKAGE_LEN: usize = 4_561;
 /// Hex of the root Key_ID derived independently from algorithm ID and public XDR.
 pub const ROOT_KEY_ID_HEX: &str = "e32f6af5470f681a9b895e27aef7930d16ac8454de03880d0fe4e597dfa276e57f6030d41d9668978369a61adc8f7718";
-/// Hex of the strict ML-DSA-87 log Key_ID carried by the certificate.
-pub const LOG_KEY_ID_HEX: &str = "4e5859bce2977f8937d496d48484c197d85ba17dd7b9aa1a3ec2c8ee78786101464b43d30069b63847b96ae8ac363394";
 /// Hex of the positive certificate digest48.
 pub const PRIMARY_DIGEST48_HEX: &str = "bea07c52dee459f326a85300bb36ed83fa40735d94347525bdfe35ad3900b62e7df9b6566e072ab5b1ae75d32709f227";
 /// Hex of the distinct digest48 used only by the reused-`q` misuse vector.

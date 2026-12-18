@@ -1,0 +1,243 @@
+//! Shared JSON extraction, validation, and file-loading helpers for adapter modules.
+
+use std::fmt;
+use std::fs;
+use std::path::Path;
+
+use pqvcs_server_qualification::evidence_gate::{FreezeTree, HostPlatform};
+use serde_json::Value;
+
+use crate::AdapterError;
+
+pub(crate) fn input(path: &Path, error: impl fmt::Display) -> AdapterError {
+    AdapterError::Input(format!("{}: {error}", path.display()))
+}
+
+pub(crate) fn shape(path: &str, message: impl fmt::Display) -> AdapterError {
+    AdapterError::Shape(format!("{path}: {message}"))
+}
+
+pub(crate) fn text<'a>(value: &'a Value, path: &str, key: &str) -> Result<&'a str, AdapterError> {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| shape(path, format!("missing string field {key}")))
+}
+
+pub(crate) fn count(value: &Value, path: &str, key: &str) -> Result<usize, AdapterError> {
+    value
+        .get(key)
+        .and_then(Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+        .ok_or_else(|| shape(path, format!("missing nonnegative integer field {key}")))
+}
+
+pub(crate) fn count_u64(value: &Value, path: &str, key: &str) -> Result<u64, AdapterError> {
+    value
+        .get(key)
+        .and_then(Value::as_u64)
+        .ok_or_else(|| shape(path, format!("missing nonnegative integer field {key}")))
+}
+
+pub(crate) fn boolean(value: &Value, path: &str, key: &str) -> Result<bool, AdapterError> {
+    value
+        .get(key)
+        .and_then(Value::as_bool)
+        .ok_or_else(|| shape(path, format!("missing boolean field {key}")))
+}
+
+pub(crate) fn array<'a>(
+    value: &'a Value,
+    path: &str,
+    key: &str,
+) -> Result<&'a [Value], AdapterError> {
+    value
+        .get(key)
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .ok_or_else(|| shape(path, format!("missing array field {key}")))
+}
+
+pub(crate) fn object<'a>(
+    value: &'a Value,
+    path: &str,
+    key: &str,
+) -> Result<&'a Value, AdapterError> {
+    value
+        .get(key)
+        .filter(|value| value.is_object())
+        .ok_or_else(|| shape(path, format!("missing object field {key}")))
+}
+
+pub(crate) fn require_keys(value: &Value, path: &str, keys: &[&str]) -> Result<(), AdapterError> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| shape(path, "expected object"))?;
+    for key in object.keys() {
+        if !keys.contains(&key.as_str()) {
+            return Err(shape(path, format!("unexpected field {key}")));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn parse_freeze<'a>(
+    value: &'a Value,
+    path: &str,
+) -> Result<FreezeTree<'a>, AdapterError> {
+    require_keys(value, path, &["commit", "tree"])?;
+    Ok(FreezeTree {
+        commit: text(value, path, "commit")?,
+        tree: text(value, path, "tree")?,
+    })
+}
+
+pub(crate) fn parse_host_platform(value: &Value, path: &str) -> Result<HostPlatform, AdapterError> {
+    match text(value, path, "platform")? {
+        "linux" => Ok(HostPlatform::Linux),
+        "windows" => Ok(HostPlatform::Windows),
+        other => Err(shape(path, format!("unsupported platform {other}"))),
+    }
+}
+
+pub(crate) fn read_json_file(path: &Path) -> Result<Value, AdapterError> {
+    let bytes = fs::read(path).map_err(|error| input(path, error))?;
+    serde_json::from_slice(&bytes).map_err(|error| input(path, error))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn field_extractors_accept_valid_values_and_reject_missing_or_wrong_types() {
+        let valid = json!({
+            "name": "ok",
+            "n": 42,
+            "flag": true,
+            "items": [1, 2],
+            "nested": {"a": 1}
+        });
+        assert_eq!(text(&valid, "root", "name").unwrap(), "ok");
+        assert_eq!(count(&valid, "root", "n").unwrap(), 42);
+        assert_eq!(count_u64(&valid, "root", "n").unwrap(), 42);
+        assert!(boolean(&valid, "root", "flag").unwrap());
+        assert_eq!(array(&valid, "root", "items").unwrap().len(), 2);
+        assert!(object(&valid, "root", "nested").unwrap().is_object());
+
+        let missing_text = text(&valid, "root", "absent").unwrap_err();
+        assert_eq!(
+            missing_text.to_string(),
+            "root: missing string field absent"
+        );
+
+        let wrong_u64 = count_u64(&json!({"n": -1}), "root", "n").unwrap_err();
+        assert_eq!(
+            wrong_u64.to_string(),
+            "root: missing nonnegative integer field n"
+        );
+
+        let string_u64 = count_u64(&json!({"n": "42"}), "root", "n").unwrap_err();
+        assert_eq!(
+            string_u64.to_string(),
+            "root: missing nonnegative integer field n"
+        );
+
+        let missing_bool = boolean(&valid, "root", "missing_bool").unwrap_err();
+        assert_eq!(
+            missing_bool.to_string(),
+            "root: missing boolean field missing_bool"
+        );
+
+        let missing_array = array(&valid, "root", "name").unwrap_err();
+        assert_eq!(missing_array.to_string(), "root: missing array field name");
+
+        let non_object = object(&valid, "root", "items").unwrap_err();
+        assert_eq!(non_object.to_string(), "root: missing object field items");
+    }
+
+    #[test]
+    fn require_keys_rejects_non_objects_and_unexpected_keys() {
+        let valid = json!({"a": 1, "b": 2});
+        require_keys(&valid, "packet", &["a", "b", "c"]).unwrap();
+
+        let non_obj = require_keys(&json!([1, 2]), "packet", &["a"]).unwrap_err();
+        assert_eq!(non_obj.to_string(), "packet: expected object");
+
+        let extra = require_keys(&json!({"a": 1, "extra": true}), "packet", &["a"]).unwrap_err();
+        assert_eq!(extra.to_string(), "packet: unexpected field extra");
+    }
+
+    #[test]
+    fn parse_freeze_validates_fields_and_closed_keys() {
+        let valid = json!({"commit": "abc", "tree": "def"});
+        let freeze = parse_freeze(&valid, "packet.freeze").unwrap();
+        assert_eq!(freeze.commit, "abc");
+        assert_eq!(freeze.tree, "def");
+
+        let extra = parse_freeze(
+            &json!({"commit": "abc", "tree": "def", "extra": 1}),
+            "packet.freeze",
+        )
+        .unwrap_err();
+        assert_eq!(extra.to_string(), "packet.freeze: unexpected field extra");
+
+        let missing = parse_freeze(&json!({"commit": "abc"}), "packet.freeze").unwrap_err();
+        assert_eq!(
+            missing.to_string(),
+            "packet.freeze: missing string field tree"
+        );
+    }
+
+    #[test]
+    fn parse_host_platform_accepts_linux_windows_and_rejects_invalid() {
+        assert_eq!(
+            parse_host_platform(&json!({"platform": "linux"}), "row").unwrap(),
+            HostPlatform::Linux
+        );
+        assert_eq!(
+            parse_host_platform(&json!({"platform": "windows"}), "row").unwrap(),
+            HostPlatform::Windows
+        );
+
+        let invalid = parse_host_platform(&json!({"platform": "macos"}), "row").unwrap_err();
+        assert_eq!(invalid.to_string(), "row: unsupported platform macos");
+
+        let missing = parse_host_platform(&json!({}), "platform").unwrap_err();
+        assert_eq!(
+            missing.to_string(),
+            "platform: missing string field platform"
+        );
+    }
+
+    #[test]
+    fn read_json_file_handles_valid_missing_and_malformed_files() {
+        let base =
+            std::env::temp_dir().join(format!("pqvcs-json-util-test-{}", std::process::id()));
+        let valid_path = base.with_extension("valid.json");
+        let malformed_path = base.with_extension("malformed.json");
+        let missing_path = base.with_extension("missing.json");
+
+        fs::write(&valid_path, br#"{"ok":true}"#).unwrap();
+        fs::write(&malformed_path, b"{not valid json").unwrap();
+
+        let parsed = read_json_file(&valid_path).unwrap();
+        assert_eq!(parsed, json!({"ok": true}));
+
+        let missing_err = read_json_file(&missing_path).unwrap_err();
+        assert!(matches!(missing_err, AdapterError::Input(_)));
+        assert!(missing_err
+            .to_string()
+            .starts_with(&format!("{}: ", missing_path.display())));
+
+        let malformed_err = read_json_file(&malformed_path).unwrap_err();
+        assert!(matches!(malformed_err, AdapterError::Input(_)));
+        assert!(malformed_err
+            .to_string()
+            .starts_with(&format!("{}: ", malformed_path.display())));
+
+        let _ = fs::remove_file(&valid_path);
+        let _ = fs::remove_file(&malformed_path);
+    }
+}

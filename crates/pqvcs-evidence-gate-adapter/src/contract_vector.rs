@@ -4,7 +4,6 @@
 //! sans-I/O checkpoint. It does not execute generators, infer coverage from
 //! command success, or treat artifact presence as evidence.
 
-use std::fs;
 use std::path::Path;
 
 use pqvcs_server_qualification::contract_vector_checkpoint::{
@@ -16,14 +15,12 @@ use pqvcs_server_qualification::contract_vector_checkpoint::{
 use pqvcs_server_qualification::evidence_gate::FreezeTree;
 use serde_json::Value;
 
-use crate::{array, boolean, count, input, shape, text, AdapterError};
+use crate::json_util::{
+    array, boolean, count, object, parse_freeze, parse_host_platform, read_json_file, require_keys,
+    shape, text,
+};
+use crate::AdapterError;
 
-fn object<'a>(value: &'a Value, path: &str, key: &str) -> Result<&'a Value, AdapterError> {
-    value
-        .get(key)
-        .filter(|value| value.is_object())
-        .ok_or_else(|| shape(path, format!("missing object field {key}")))
-}
 fn optional_count_u64(value: &Value, path: &str, key: &str) -> Result<Option<u64>, AdapterError> {
     match value.get(key) {
         Some(Value::Null) => Ok(None),
@@ -37,34 +34,6 @@ fn optional_count_u64(value: &Value, path: &str, key: &str) -> Result<Option<u64
             path,
             format!("missing nonnegative integer or null field {key}"),
         )),
-    }
-}
-fn require_keys(value: &Value, path: &str, keys: &[&str]) -> Result<(), AdapterError> {
-    let object = value
-        .as_object()
-        .ok_or_else(|| shape(path, "expected object"))?;
-    for key in object.keys() {
-        if !keys.contains(&key.as_str()) {
-            return Err(shape(path, format!("unexpected field {key}")));
-        }
-    }
-    Ok(())
-}
-fn parse_freeze<'a>(value: &'a Value, path: &str) -> Result<FreezeTree<'a>, AdapterError> {
-    require_keys(value, path, &["commit", "tree"])?;
-    Ok(FreezeTree {
-        commit: text(value, path, "commit")?,
-        tree: text(value, path, "tree")?,
-    })
-}
-fn parse_platform(
-    value: &Value,
-    path: &str,
-) -> Result<pqvcs_server_qualification::evidence_gate::HostPlatform, AdapterError> {
-    match text(value, path, "platform")? {
-        "linux" => Ok(pqvcs_server_qualification::evidence_gate::HostPlatform::Linux),
-        "windows" => Ok(pqvcs_server_qualification::evidence_gate::HostPlatform::Windows),
-        other => Err(shape(path, format!("unsupported platform {other}"))),
     }
 }
 fn parse_producer<'a>(
@@ -275,7 +244,7 @@ fn parse_repro<'a>(value: &'a Value, path: &str) -> Result<WindowsReproEvidence<
     Ok(WindowsReproEvidence {
         schema_version: text(value, path, "schema_version")?,
         freeze: parse_freeze(freeze, &format!("{path}.freeze"))?,
-        platform: parse_platform(value, path)?,
+        platform: parse_host_platform(value, path)?,
         left_environment: text(value, path, "left_environment")?,
         right_environment: text(value, path, "right_environment")?,
         left_record_sha256: text(value, path, "left_record_sha256")?,
@@ -563,8 +532,7 @@ pub fn verify_checkpoint_packet(
     commit: &str,
     tree: &str,
 ) -> Result<CheckpointVerification, AdapterError> {
-    let bytes = fs::read(path).map_err(|error| input(path, error))?;
-    let value: Value = serde_json::from_slice(&bytes).map_err(|error| input(path, error))?;
+    let value = read_json_file(path)?;
     let parts = parse_parts(&value)?;
     evaluate_checkpoint(FreezeTree { commit, tree }, parts.packet())
         .map_err(AdapterError::Checkpoint)
