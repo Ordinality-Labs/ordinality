@@ -108,9 +108,20 @@ class GitHooksTest(unittest.TestCase):
         self.copy_hook_support()
         self.assert_rename_probe("--cached")
 
+        write_executable(
+            self.repo / "scripts" / "update-third-party-notice.py",
+            "import os, sys\n"
+            "with open(os.environ['HOOK_TEST_NOTICE_LOG'], 'a', encoding='utf-8') as handle:\n"
+            "    handle.write(' '.join(sys.argv[1:]) + '\\n')\n",
+        )
         bin_dir = self.make_cargo_stubs()
         cargo_log = self.tmp_root / "cargo.log"
-        env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log)
+        notice_log = self.tmp_root / "notice.log"
+        env = self.hook_env(
+            bin_dir,
+            HOOK_TEST_CARGO_LOG=cargo_log,
+            HOOK_TEST_NOTICE_LOG=notice_log,
+        )
         result = self.run_hook(".githooks/pre-commit", env)
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -119,6 +130,7 @@ class GitHooksTest(unittest.TestCase):
             "run -q --locked -p pqvcs-build-firewall",
             cargo_log.read_text(encoding="utf-8"),
         )
+        self.assertEqual(notice_log.read_text(encoding="utf-8").strip(), "--check")
 
     def commit_staged_rename(self):
         old_sha = self.init_rename_repo()

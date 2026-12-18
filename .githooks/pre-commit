@@ -74,4 +74,15 @@ if [ "$deps" = "true" ]; then
     fi
 
     step "cargo deny check" cargo deny --locked --all-features check
+
+    if command -v python3 >/dev/null 2>&1; then
+        python_cmd=python3
+    elif command -v python >/dev/null 2>&1; then
+        python_cmd=python
+    else
+        printf 'FAILED [pre-commit]: Python 3.11+ is required for third-party NOTICE checks but neither python3 nor python was found on PATH.\n' >&2
+        exit 1
+    fi
+
+    step "third-party NOTICE check" "$python_cmd" scripts/update-third-party-notice.py --check
 fi

@@ -14,7 +14,7 @@
 #                 with -CiLane FaultTests).
 #   -CiStatic     run the Windows CI static checks (fmt, build firewall, all
 #                 three Clippy passes, standalone format conformance, doctests,
-#                 and cargo-deny).
+#                 cargo-deny, and third-party NOTICE check).
 #   -CiLane       run a single Windows CI secondary test suite (FaultTests,
 #                 NoDefaultTests, or E5). FaultTests may also be combined with
 #                 -CiBuild and -ArchiveFile to build a shared fault archive, or
@@ -399,6 +399,7 @@ try {
         M5Corpus = "static"
         DocTests = "static"
         CargoDeny = "static"
+        ThirdPartyNotice = "static"
         FaultTests = "lane:FaultTests"
         NoDefaultTests = "lane:NoDefaultTests"
         E5 = "lane:E5"
@@ -731,6 +732,10 @@ try {
         } else {
             Step "cargo deny check" { cargo deny --locked --all-features check }
         }
+    }
+    if (Test-StepEnabled "ThirdPartyNotice") {
+        $pythonCommand = Resolve-PythonCommand "the third-party NOTICE check"
+        Step "third-party NOTICE check" { & $pythonCommand scripts/update-third-party-notice.py --check }
     }
 
     if ($CiBuild) {

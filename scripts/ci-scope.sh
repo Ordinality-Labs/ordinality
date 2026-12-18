@@ -96,12 +96,12 @@ classify_paths() {
         else
             case "$path" in
                 .github/workflows/check.yml) rust=true ;;
-                .github/workflows/*|docs/*|*.md|.kiro/*|.agents/*|.claude/*|.codex/*|.cursor/*|.factory/*|.opencode/*|.pi/*|.entire/*|scripts/automation/*|scripts/ci-runner/*|LICENSE*|NOTICE|.gitignore|.mergify.yml) ;;
+                .github/workflows/*|docs/*|*.md|.kiro/*|.agents/*|.claude/*|.codex/*|.cursor/*|.factory/*|.opencode/*|.pi/*|.entire/*|scripts/automation/*|scripts/ci-runner/*|LICENSE*|.gitignore|.mergify.yml) ;;
                 *) rust=true ;;
             esac
         fi
         case "$path" in
-            Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|deny.toml|supply-chain/*|crates/pqvcs-build-firewall/*|rust-toolchain.toml|.cargo/*|.github/workflows/check.yml)
+            Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|deny.toml|NOTICE|scripts/update-third-party-notice.py|supply-chain/*|crates/pqvcs-build-firewall/*|rust-toolchain.toml|.cargo/*|.github/workflows/check.yml)
                 deps=true
                 ;;
         esac

@@ -14,7 +14,14 @@ The script needs Python 3.11 or newer.
 The dependency walk starts at every workspace binary target:
 
     pqvcs-bench::pqvcs-bench
+    pqvcs-build-firewall::pqvcs-build-firewall
     pqvcs-cli::ord
+    pqvcs-cli::race_git
+    pqvcs-e5-test-adapter::pqvcs-e5-test-adapter
+    pqvcs-evidence-gate-adapter::pqvcs-evidence-gate-adapter
+    pqvcs-feature-qualification-adapter::pqvcs-feature-qualification-adapter
+    pqvcs-server-sim::real_os_fault_helper
+    pqvcs-server-sim::real_process_matrix_helper
     pqvcs-sign::pqvcs-sign
 
 It follows only normal dependencies and includes target-specific
@@ -24,7 +31,7 @@ retained because Cargo models them as normal dependencies and their
 expansions are compiled into the artifacts. This is intentionally
 conservative while release packaging is still being decided.
 
-The resulting list has 42 packages.
+The resulting list has 52 packages.
 
 THIRD-PARTY PACKAGES
 
@@ -92,6 +99,10 @@ fastcdc 5.0.0
   License: MIT
   Repository: https://github.com/nlfiedler/fastcdc-rs
 
+fs-mac-unicode 0.2.1
+  License: MIT AND Unicode-3.0
+  Repository: https://github.com/danifunker/rusty-backup
+
 heck 0.5.0
   License: MIT OR Apache-2.0
   Repository: https://github.com/withoutboats/heck
@@ -104,6 +115,10 @@ is_terminal_polyfill 1.70.2
   License: MIT OR Apache-2.0
   Repository: https://github.com/polyfill-rs/is_terminal_polyfill
 
+itoa 1.0.19
+  License: MIT OR Apache-2.0
+  Repository: https://github.com/dtolnay/itoa
+
 libc 0.2.191
   License: MIT OR Apache-2.0
   Repository: https://github.com/rust-lang/libc
@@ -111,6 +126,10 @@ libc 0.2.191
 linux-raw-sys 0.12.1
   License: Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
   Repository: https://github.com/sunfishcode/linux-raw-sys
+
+memchr 2.8.3
+  License: Unlicense OR MIT
+  Repository: https://github.com/BurntSushi/memchr
 
 once_cell_polyfill 1.70.2
   License: MIT OR Apache-2.0
@@ -140,6 +159,22 @@ rustix 1.1.6
   License: Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
   Repository: https://github.com/bytecodealliance/rustix
 
+serde 1.0.230
+  License: MIT OR Apache-2.0
+  Repository: https://github.com/serde-rs/serde
+
+serde_core 1.0.230
+  License: MIT OR Apache-2.0
+  Repository: https://github.com/serde-rs/serde
+
+serde_derive 1.0.230
+  License: MIT OR Apache-2.0
+  Repository: https://github.com/serde-rs/serde
+
+serde_json 1.0.157
+  License: MIT OR Apache-2.0
+  Repository: https://github.com/serde-rs/json
+
 strsim 0.11.1
   License: MIT
   Repository: https://github.com/rapidfuzz/strsim-rs
@@ -160,9 +195,17 @@ thiserror-impl 2.0.21
   License: MIT OR Apache-2.0
   Repository: https://github.com/dtolnay/thiserror
 
+tinyvec 1.13.3
+  License: Zlib OR Apache-2.0 OR MIT
+  Repository: https://github.com/Lokathor/tinyvec
+
 unicode-ident 1.0.27
   License: (MIT OR Apache-2.0) AND Unicode-3.0
   Repository: https://github.com/dtolnay/unicode-ident
+
+unicode-normalization 0.1.26
+  License: (MIT OR Apache-2.0) AND Unicode-3.0
+  Repository: https://github.com/unicode-rs/unicode-normalization
 
 utf8parse 0.2.2
   License: Apache-2.0 OR MIT
@@ -195,6 +238,10 @@ zerocopy-derive 0.8.66
 zeroize 1.9.2
   License: Apache-2.0 OR MIT
   Repository: https://github.com/RustCrypto/utils
+
+zmij 1.0.23
+  License: MIT
+  Repository: https://github.com/dtolnay/zmij
 
 AWS-LC LICENSE AND BUNDLED COMPONENT NOTICES
 
