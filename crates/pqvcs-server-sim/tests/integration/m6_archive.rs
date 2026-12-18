@@ -4,6 +4,7 @@
 //! explicit logical clock; they never sleep or consult the host wall clock.
 
 use std::collections::BTreeSet;
+use std::sync::OnceLock;
 
 use pqvcs_server_core::change_proof::{
     decode, encode, evaluate, publication_digest, sha384, PccValue, ProofVerdict, RecordKind,
@@ -24,8 +25,25 @@ use pqvcs_server_core::hosted_scope::{
 };
 use pqvcs_server_sim::{SimArchiveOperation, SimArchiveStore};
 
-const POSITIVE_PROOF: &[u8] =
-    include_bytes!("../../../pqvcs-cli/tests/fixtures/positive-agent-change.ocp");
+use crate::m6_export::{produce_real_proof, ProducedProof};
+
+fn real_proof() -> &'static ProducedProof {
+    static PROOF: OnceLock<ProducedProof> = OnceLock::new();
+    PROOF.get_or_init(produce_real_proof)
+}
+
+fn closure_objects() -> Vec<ArchiveObjectInput> {
+    real_proof()
+        .objects
+        .iter()
+        .filter(|object| object.in_declared_closure)
+        .cloned()
+        .collect()
+}
+
+fn positive_proof_bytes() -> &'static [u8] {
+    &real_proof().proof_bytes
+}
 
 const ADMIN_A: [u8; 16] = [10; 16];
 const CLIENT_A1: [u8; 16] = [11; 16];
@@ -44,25 +62,57 @@ fn digest(fill: u8) -> [u8; 48] {
     [fill; 48]
 }
 
-fn repository(repo: u8) -> HostedRepositoryIdentity {
-    HostedRepositoryIdentity::new(
-        [repo; 16],
-        1,
-        b"sha384".to_vec(),
-        b"pqvcs-profile-strict-v1".to_vec(),
+fn proof_scope(team_id: [u8; 16]) -> HostedScope {
+    let envelope = decode(positive_proof_bytes()).expect("positive fixture decodes");
+    let header = envelope.record(RecordKind::Header).expect("header");
+    let repository = envelope.record(RecordKind::Repository).expect("repository");
+    let publication = envelope
+        .record(RecordKind::Publication)
+        .expect("publication");
+    HostedScope::new(
+        team_id,
+        HostedRepositoryIdentity::new(
+            repository
+                .bytes(2)
+                .expect("repository id")
+                .try_into()
+                .expect("repository id width"),
+            header.uint(4).expect("format"),
+            header.bytes(5).expect("hash algorithm").to_vec(),
+            header.bytes(6).expect("signature profile").to_vec(),
+        )
+        .expect("repository identity"),
+        repository
+            .bytes(3)
+            .expect("journal")
+            .try_into()
+            .expect("journal width"),
+        repository
+            .bytes(4)
+            .expect("target log")
+            .try_into()
+            .expect("target log width"),
+        publication.bytes(2).expect("publication target").to_vec(),
     )
-    .unwrap()
+    .expect("hosted scope")
 }
 
-fn scope(team: u8, repo: u8) -> HostedScope {
-    HostedScope::new(
-        [team; 16],
-        repository(repo),
-        [team.wrapping_add(30); 16],
-        [repo.wrapping_add(60); 16],
-        b"refs/heads/main".to_vec(),
-    )
-    .unwrap()
+fn flip_id(mut id: [u8; 16]) -> [u8; 16] {
+    id[0] ^= 0x80;
+    id
+}
+
+fn alpha_scope() -> HostedScope {
+    proof_scope([1; 16])
+}
+
+fn beta_scope() -> HostedScope {
+    let mut scope = proof_scope([3; 16]);
+    scope.repository.repository_id = flip_id(scope.repository.repository_id);
+    scope.authority_journal_id = flip_id(scope.authority_journal_id);
+    scope.target_log_id = flip_id(scope.target_log_id);
+    scope.target = b"refs/heads/beta".to_vec();
+    scope
 }
 
 fn preview(scope: &HostedScope) -> EnrollmentPreview {
@@ -129,15 +179,14 @@ fn admin_grants() -> BTreeSet<HostedGrant> {
 struct Fixture {
     scopes: HostedScopeService,
     alpha: HostedScope,
-    beta: HostedScope,
     admin_a: HostedCaller,
     a1: HostedCaller,
     b1: HostedCaller,
 }
 
 fn m6_fixture() -> Fixture {
-    let alpha = scope(1, 2);
-    let beta = scope(3, 4);
+    let alpha = alpha_scope();
+    let beta = beta_scope();
     let mut scopes = HostedScopeService::new();
     for (scope, request_id, admin, clients) in [
         (&alpha, "alpha-enroll", ADMIN_A, [CLIENT_A1, CLIENT_A2]),
@@ -160,7 +209,6 @@ fn m6_fixture() -> Fixture {
         a1: HostedCaller::enrolled(alpha.team_id, CLIENT_A1),
         b1: HostedCaller::enrolled(beta.team_id, CLIENT_B1),
         alpha,
-        beta,
         scopes,
     }
 }
@@ -179,12 +227,12 @@ fn dependency(name: &str, bytes: Vec<u8>) -> ArchiveObjectInput {
 fn proof_input(scope: &HostedScope, objects: Vec<ArchiveObjectInput>) -> ProofSetInput {
     ProofSetInput {
         scope: scope.clone(),
-        target: b"refs/strict/main".to_vec(),
+        target: scope.target.clone(),
         proof_name: "objects/positive.ocp".to_owned(),
-        proof_bytes: POSITIVE_PROOF.to_vec(),
+        proof_bytes: positive_proof_bytes().to_vec(),
         objects,
         evaluation_time_ms: None,
-        object_roots: Vec::new(),
+        object_roots: vec!["objects".to_owned()],
     }
 }
 
@@ -219,7 +267,7 @@ fn pending_parent_sync_archive(
     let mut archive = HostedArchiveService::new();
     let mut store = SimArchiveStore::new();
     store.inject_failure(SimArchiveOperation::SyncParent, StorageFailure::Corrupted);
-    let input = proof_input(&fixture.alpha, Vec::new());
+    let input = proof_input(&fixture.alpha, closure_objects());
     let outcome = archive
         .retain_proof_set(
             fixture.a1,
@@ -253,9 +301,9 @@ fn m6_archive_positive_stage_verify_reread_export_and_local_verify() {
     let fixture = m6_fixture();
     let mut archive = HostedArchiveService::new();
     let mut store = SimArchiveStore::new();
-    let input = proof_input(&fixture.alpha, Vec::new());
+    let input = proof_input(&fixture.alpha, closure_objects());
     let disclosed = preview_proof_set(&input).unwrap();
-    assert_eq!(disclosed.items.len(), 1);
+    assert_eq!(disclosed.items.len(), 1 + input.objects.len());
     assert!(disclosed
         .items
         .iter()
@@ -296,11 +344,11 @@ fn m6_archive_positive_stage_verify_reread_export_and_local_verify() {
     let HostOutcome::Accepted(retained) = read else {
         panic!("expected retained proof read, got {read:?}");
     };
-    assert_eq!(retained.target, b"refs/strict/main".to_vec());
+    assert_eq!(retained.target, fixture.alpha.target);
     assert!(retained
         .objects
         .iter()
-        .any(|object| object.bytes == POSITIVE_PROOF));
+        .any(|object| object.bytes == positive_proof_bytes()));
 
     let selected = BTreeSet::from([receipt.proof_id]);
     let created = archive
@@ -340,8 +388,11 @@ fn m6_archive_positive_stage_verify_reread_export_and_local_verify() {
     let decoded = decode_export_package(&artifact.bytes).unwrap();
     assert_eq!(decoded.export_revision, artifact.receipt.export_revision);
     assert_eq!(decoded.proof_ids, vec![receipt.proof_id]);
-    assert_eq!(decoded.proof_sets[0].target, b"refs/strict/main".to_vec());
-    assert_eq!(decoded.proof_sets[0].object_roots, Vec::<String>::new());
+    assert_eq!(decoded.proof_sets[0].target, fixture.alpha.target);
+    assert_eq!(
+        decoded.proof_sets[0].object_roots,
+        vec!["objects".to_owned()]
+    );
     assert!(matches!(
         evaluate(&exported_proof_bytes(&artifact)),
         ProofVerdict::Accepted(_)
@@ -353,7 +404,7 @@ fn m6_archive_negative_scope_closure_digest_proof_and_budget_fail_closed() {
     let fixture = m6_fixture();
     let mut archive = HostedArchiveService::new();
     let mut store = SimArchiveStore::new();
-    let input = proof_input(&fixture.alpha, Vec::new());
+    let input = proof_input(&fixture.alpha, closure_objects());
 
     let cross_team = archive
         .retain_proof_set(
@@ -408,7 +459,7 @@ fn m6_archive_negative_scope_closure_digest_proof_and_budget_fail_closed() {
         .unwrap_err();
     assert!(matches!(error, HostedArchiveError::MalformedInput(_)));
 
-    let mut refused = proof_input(&fixture.alpha, Vec::new());
+    let mut refused = proof_input(&fixture.alpha, closure_objects());
     let last = refused.proof_bytes.len() - 1;
     refused.proof_bytes[last] ^= 1;
     let error = archive
@@ -422,6 +473,21 @@ fn m6_archive_negative_scope_closure_digest_proof_and_budget_fail_closed() {
         )
         .unwrap_err();
     assert!(matches!(error, HostedArchiveError::ProofRefused(_)));
+    assert_eq!(store.counts().stage, 0);
+
+    let mut missing_closure = proof_input(&fixture.alpha, Vec::new());
+    missing_closure.object_roots.clear();
+    let error = archive
+        .retain_proof_set(
+            fixture.a1,
+            &request("missing-closure-empty-roots"),
+            &missing_closure,
+            SVC_T6_ARCHIVE_INTAKE_MS,
+            &fixture.scopes,
+            &mut store,
+        )
+        .unwrap_err();
+    assert_eq!(error, HostedArchiveError::ProofIncomplete);
     assert_eq!(store.counts().stage, 0);
 
     let retained = archive_receipt(
@@ -512,7 +578,7 @@ fn m6_archive_negative_scope_closure_digest_proof_and_budget_fail_closed() {
 
     let filler_len = usize::try_from(MAX_ARCHIVE_REQUEST_BYTES)
         .unwrap()
-        .checked_sub(POSITIVE_PROOF.len())
+        .checked_sub(positive_proof_bytes().len())
         .unwrap();
     let exact_bytes = proof_input(
         &boundary_fixture.alpha,
@@ -560,7 +626,7 @@ fn m6_archive_retry_conflicting_payload_and_no_replace_race_are_not_merged() {
     let fixture = m6_fixture();
     let mut archive = HostedArchiveService::new();
     let mut store = SimArchiveStore::new();
-    let input = proof_input(&fixture.alpha, Vec::new());
+    let input = proof_input(&fixture.alpha, closure_objects());
     let receipt = archive_receipt(
         &mut archive,
         &fixture,
@@ -584,7 +650,7 @@ fn m6_archive_retry_conflicting_payload_and_no_replace_race_are_not_merged() {
     assert_eq!(store.counts().stage, before.stage);
 
     let mut conflicting = input.clone();
-    conflicting.target = b"refs/strict/other".to_vec();
+    conflicting.proof_name = "objects/conflicting-positive.ocp".to_owned();
     let outcome = archive
         .retain_proof_set(
             fixture.a1,
@@ -612,7 +678,7 @@ fn m6_archive_retry_conflicting_payload_and_no_replace_race_are_not_merged() {
     let race_fixture = m6_fixture();
     let mut race_archive = HostedArchiveService::new();
     let mut race_store = SimArchiveStore::new();
-    let race_input = proof_input(&race_fixture.alpha, Vec::new());
+    let race_input = proof_input(&race_fixture.alpha, closure_objects());
     assert!(race_store
         .publish_package_no_replace(&race_fixture.alpha, &receipt.proof_id, b"winner")
         .unwrap());
@@ -637,7 +703,7 @@ fn m6_archive_retry_conflicting_payload_and_no_replace_race_are_not_merged() {
 #[test]
 fn m6_archive_pre_publish_retry_and_post_publish_reconcile_are_distinct() {
     let fixture = m6_fixture();
-    let input = proof_input(&fixture.alpha, Vec::new());
+    let input = proof_input(&fixture.alpha, closure_objects());
 
     let mut pre_archive = HostedArchiveService::new();
     let mut pre_store = SimArchiveStore::new();
@@ -703,7 +769,7 @@ fn m6_archive_pre_publish_retry_and_post_publish_reconcile_are_distinct() {
     assert_eq!(store.counts().publish, before_retry.publish);
 
     store.clear_failure(SimArchiveOperation::SyncParent);
-    let proof_id = sha384(POSITIVE_PROOF);
+    let proof_id = sha384(positive_proof_bytes());
     let reconciled = archive
         .reconcile_archive(
             fixture.a1,
@@ -763,7 +829,7 @@ fn m6_archive_pending_new_request_id_inert_retries_after_reconcile() {
         .reconcile_archive(
             fixture.a1,
             &fixture.alpha,
-            sha384(POSITIVE_PROOF),
+            sha384(positive_proof_bytes()),
             SVC_T6_ARCHIVE_INTAKE_MS,
             &fixture.scopes,
             &mut store,
@@ -800,7 +866,7 @@ fn m6_archive_reconcile_parent_sync_failure_keeps_entry_pending() {
         .reconcile_archive(
             fixture.a1,
             &fixture.alpha,
-            sha384(POSITIVE_PROOF),
+            sha384(positive_proof_bytes()),
             SVC_T6_ARCHIVE_INTAKE_MS,
             &fixture.scopes,
             &mut store,
@@ -813,7 +879,7 @@ fn m6_archive_reconcile_parent_sync_failure_keeps_entry_pending() {
         archive.read_proof_set(
             fixture.a1,
             &fixture.alpha,
-            sha384(POSITIVE_PROOF),
+            sha384(positive_proof_bytes()),
             SVC_T6_ARCHIVE_INTAKE_MS,
             &fixture.scopes,
         ),
@@ -833,7 +899,7 @@ fn m6_archive_reconcile_retries_parent_sync_before_acceptance() {
         .reconcile_archive(
             fixture.a1,
             &fixture.alpha,
-            sha384(POSITIVE_PROOF),
+            sha384(positive_proof_bytes()),
             SVC_T6_ARCHIVE_INTAKE_MS,
             &fixture.scopes,
             &mut store,
@@ -852,7 +918,7 @@ fn m6_archive_reconcile_after_cancellation_cutoff_denies_without_reading_metadat
     let mut archive = HostedArchiveService::new();
     let mut store = SimArchiveStore::new();
     store.inject_failure(SimArchiveOperation::SyncParent, StorageFailure::Corrupted);
-    let input = proof_input(&fixture.alpha, Vec::new());
+    let input = proof_input(&fixture.alpha, closure_objects());
     assert!(matches!(
         archive
             .retain_proof_set(
@@ -883,7 +949,7 @@ fn m6_archive_reconcile_after_cancellation_cutoff_denies_without_reading_metadat
         .reconcile_archive(
             fixture.a1,
             &fixture.alpha,
-            sha384(POSITIVE_PROOF),
+            sha384(positive_proof_bytes()),
             cancellation.export_cutoff_ms + 1,
             &fixture.scopes,
             &mut store,
@@ -898,7 +964,7 @@ fn m6_archive_expired_existing_entry_retry_returns_retention_expired() {
     let fixture = m6_fixture();
     let mut archive = HostedArchiveService::new();
     let mut store = SimArchiveStore::new();
-    let input = proof_input(&fixture.alpha, Vec::new());
+    let input = proof_input(&fixture.alpha, closure_objects());
     let receipt = archive_receipt(
         &mut archive,
         &fixture,
@@ -936,7 +1002,7 @@ fn m6_archive_reconcile_stored_entry_after_expiry_returns_retention_expired() {
     let fixture = m6_fixture();
     let mut archive = HostedArchiveService::new();
     let mut store = SimArchiveStore::new();
-    let input = proof_input(&fixture.alpha, Vec::new());
+    let input = proof_input(&fixture.alpha, closure_objects());
     let receipt = archive_receipt(
         &mut archive,
         &fixture,
@@ -997,7 +1063,7 @@ fn m6_archive_decode_export_rejects_case_only_collisions_across_proof_sets() {
         &fixture,
         &mut store,
         "multi-set-case-collision",
-        &proof_input(&fixture.alpha, Vec::new()),
+        &proof_input(&fixture.alpha, closure_objects()),
         SVC_T6_ARCHIVE_INTAKE_MS,
     );
     let artifact = match archive
@@ -1020,15 +1086,23 @@ fn m6_archive_decode_export_rejects_case_only_collisions_across_proof_sets() {
         &artifact.bytes[count_offset..count_offset + 4],
         &[0, 0, 0, 1]
     );
+    let decoded = decode_export_package(&artifact.bytes).unwrap();
     let set_offset = count_offset + 4;
     let mut second_set = artifact.bytes[set_offset..].to_vec();
-    let original_name = b"objects/positive.ocp";
-    let changed_name = b"objects/Positive.ocp";
-    let name_offset = second_set
-        .windows(original_name.len())
-        .position(|window| window == original_name)
-        .expect("proof object name in encoded set");
-    second_set[name_offset..name_offset + changed_name.len()].copy_from_slice(changed_name);
+    for object in &decoded.proof_sets[0].objects {
+        let original = object.name.as_bytes();
+        let mut framed = u32::try_from(original.len())
+            .unwrap()
+            .to_be_bytes()
+            .to_vec();
+        framed.extend_from_slice(original);
+        let offset = second_set
+            .windows(framed.len())
+            .position(|window| window == framed)
+            .expect("object name in encoded set");
+        assert_eq!(&second_set[offset + 4..offset + 12], b"objects/");
+        second_set[offset + 4] = b'O';
+    }
 
     let mut collision = artifact.bytes[..count_offset].to_vec();
     collision.extend_from_slice(&[0, 0, 0, 2]);
@@ -1046,7 +1120,7 @@ fn m6_archive_expiry_deletion_restore_and_tombstones_fail_closed() {
     let fixture = m6_fixture();
     let mut archive = HostedArchiveService::new();
     let mut store = SimArchiveStore::new();
-    let input = proof_input(&fixture.alpha, Vec::new());
+    let input = proof_input(&fixture.alpha, closure_objects());
     let receipt = archive_receipt(
         &mut archive,
         &fixture,
@@ -1174,7 +1248,7 @@ fn m6_archive_cancellation_window_denies_hosted_access_but_not_offline_verify() 
     let fixture = m6_fixture();
     let mut archive = HostedArchiveService::new();
     let mut store = SimArchiveStore::new();
-    let input = proof_input(&fixture.alpha, Vec::new());
+    let input = proof_input(&fixture.alpha, closure_objects());
     let receipt = archive_receipt(
         &mut archive,
         &fixture,
@@ -1266,7 +1340,7 @@ fn m6_archive_cancellation_window_denies_hosted_access_but_not_offline_verify() 
 }
 
 fn distinct_proof_bytes(seed: u32) -> Vec<u8> {
-    let mut envelope = decode(POSITIVE_PROOF).expect("positive fixture decodes");
+    let mut envelope = decode(positive_proof_bytes()).expect("positive fixture decodes");
     let publication = envelope
         .records
         .iter_mut()
@@ -1305,20 +1379,52 @@ fn distinct_proof_bytes(seed: u32) -> Vec<u8> {
 }
 
 fn distinct_proof_input(scope: &HostedScope, seed: u32) -> ProofSetInput {
+    let mut objects = closure_objects();
+    for object in &mut objects {
+        let suffix = object.name.strip_prefix("objects/").unwrap_or(&object.name);
+        object.name = format!("objects/seed-{seed}/{suffix}");
+    }
+    objects.sort_by(|left, right| left.name.cmp(&right.name));
     ProofSetInput {
         scope: scope.clone(),
-        target: b"refs/strict/main".to_vec(),
-        proof_name: format!("objects/proof-{seed}.ocp"),
+        target: scope.target.clone(),
+        proof_name: format!("objects/seed-{seed}/proof.ocp"),
         proof_bytes: distinct_proof_bytes(seed),
-        objects: Vec::new(),
+        objects,
         evaluation_time_ms: None,
-        object_roots: Vec::new(),
+        object_roots: vec!["objects".to_owned()],
     }
+}
+
+fn enroll_peer_proof_scope(
+    scopes: &mut HostedScopeService,
+    team_id: [u8; 16],
+    request_id: &str,
+    admin_id: [u8; 16],
+    client_id: [u8; 16],
+) -> (HostedScope, HostedCaller) {
+    let scope = proof_scope(team_id);
+    let initial = vec![(admin_id, admin_grants()), (client_id, client_grants())];
+    assert!(matches!(
+        scopes
+            .enroll(&request(request_id), preview(&scope), initial)
+            .unwrap(),
+        HostOutcome::Accepted(_)
+    ));
+    let caller = HostedCaller::enrolled(scope.team_id, client_id);
+    (scope, caller)
 }
 
 #[test]
 fn m6_archive_pending_quota_enforced_per_scope_and_released_after_reconcile() {
-    let fixture = m6_fixture();
+    let mut fixture = m6_fixture();
+    let (peer_scope, peer_caller) = enroll_peer_proof_scope(
+        &mut fixture.scopes,
+        [4; 16],
+        "peer-enroll",
+        [40; 16],
+        [41; 16],
+    );
     let mut archive = HostedArchiveService::new();
     let mut store = SimArchiveStore::new();
     store.inject_failure(SimArchiveOperation::SyncParent, StorageFailure::Corrupted);
@@ -1356,19 +1462,19 @@ fn m6_archive_pending_quota_enforced_per_scope_and_released_after_reconcile() {
         HostedArchiveError::ResourceLimit("outstanding archive jobs")
     );
 
-    // Pending quota is scoped: beta is unaffected by alpha reaching the limit.
-    let beta_input = distinct_proof_input(&fixture.beta, 200);
-    let beta_outcome = archive
+    // Pending quota is scoped: a peer scope is unaffected by alpha reaching the limit.
+    let peer_input = distinct_proof_input(&peer_scope, 200);
+    let peer_outcome = archive
         .retain_proof_set(
-            fixture.b1,
-            &request("beta-pending-0"),
-            &beta_input,
+            peer_caller,
+            &request("peer-pending-0"),
+            &peer_input,
             SVC_T6_ARCHIVE_INTAKE_MS,
             &fixture.scopes,
             &mut store,
         )
         .unwrap();
-    assert!(matches!(beta_outcome, HostOutcome::Indeterminate));
+    assert!(matches!(peer_outcome, HostOutcome::Indeterminate));
 
     // Reconcile one pending entry in alpha and verify quota is freed and intake promoted.
     store.clear_failure(SimArchiveOperation::SyncParent);
@@ -1514,7 +1620,14 @@ fn m6_archive_expiry_deletion_of_pending_entries_releases_quota_and_leaves_tombs
 
 #[test]
 fn m6_archive_multi_scope_deletion_isolation_preserves_other_scopes() {
-    let fixture = m6_fixture();
+    let mut fixture = m6_fixture();
+    let (peer_scope, peer_caller) = enroll_peer_proof_scope(
+        &mut fixture.scopes,
+        [4; 16],
+        "peer-enroll",
+        [40; 16],
+        [41; 16],
+    );
     let mut archive = HostedArchiveService::new();
     let mut store = SimArchiveStore::new();
 
@@ -1541,12 +1654,12 @@ fn m6_archive_multi_scope_deletion_isolation_preserves_other_scopes() {
         HostOutcome::Accepted(_)
     ));
 
-    let beta_input = distinct_proof_input(&fixture.beta, 2);
-    let beta_receipt = match archive
+    let peer_input = distinct_proof_input(&peer_scope, 2);
+    let peer_receipt = match archive
         .retain_proof_set(
-            fixture.b1,
-            &request("beta-iso"),
-            &beta_input,
+            peer_caller,
+            &request("peer-iso"),
+            &peer_input,
             SVC_T6_ARCHIVE_INTAKE_MS,
             &fixture.scopes,
             &mut store,
@@ -1554,15 +1667,15 @@ fn m6_archive_multi_scope_deletion_isolation_preserves_other_scopes() {
         .unwrap()
     {
         HostOutcome::Accepted(receipt) => receipt,
-        other => panic!("expected beta acceptance, got {other:?}"),
+        other => panic!("expected peer acceptance, got {other:?}"),
     };
     assert!(matches!(
         archive
             .create_export(
-                fixture.b1,
-                &request("beta-export"),
-                &fixture.beta,
-                &BTreeSet::from([beta_receipt.proof_id]),
+                peer_caller,
+                &request("peer-export"),
+                &peer_scope,
+                &BTreeSet::from([peer_receipt.proof_id]),
                 SVC_T6_ARCHIVE_INTAKE_MS,
                 &fixture.scopes,
             )
@@ -1571,14 +1684,14 @@ fn m6_archive_multi_scope_deletion_isolation_preserves_other_scopes() {
     ));
 
     store.inject_failure(SimArchiveOperation::SyncParent, StorageFailure::Corrupted);
-    let beta_pending = distinct_proof_input(&fixture.beta, 3);
-    let beta_pending_id = sha384(&beta_pending.proof_bytes);
+    let peer_pending = distinct_proof_input(&peer_scope, 3);
+    let peer_pending_id = sha384(&peer_pending.proof_bytes);
     assert!(matches!(
         archive
             .retain_proof_set(
-                fixture.b1,
-                &request("beta-pending"),
-                &beta_pending,
+                peer_caller,
+                &request("peer-pending"),
+                &peer_pending,
                 SVC_T6_ARCHIVE_INTAKE_MS,
                 &fixture.scopes,
                 &mut store,
@@ -1599,19 +1712,19 @@ fn m6_archive_multi_scope_deletion_isolation_preserves_other_scopes() {
         .archived_package_len(&fixture.alpha, alpha_receipt.proof_id)
         .is_none());
 
-    // Beta entries, exports, and pending state remain intact.
-    assert!(store.is_published(&fixture.beta, beta_receipt.proof_id));
+    // Peer scope entries, exports, and pending state remain intact.
+    assert!(store.is_published(&peer_scope, peer_receipt.proof_id));
     assert!(archive
-        .archived_package_len(&fixture.beta, beta_receipt.proof_id)
+        .archived_package_len(&peer_scope, peer_receipt.proof_id)
         .is_some());
     assert!(archive
-        .deletion_marker_times(&fixture.beta, beta_receipt.proof_id)
+        .deletion_marker_times(&peer_scope, peer_receipt.proof_id)
         .is_none());
     assert!(matches!(
         archive.read_proof_set(
-            fixture.b1,
-            &fixture.beta,
-            beta_receipt.proof_id,
+            peer_caller,
+            &peer_scope,
+            peer_receipt.proof_id,
             SVC_T6_ARCHIVE_INTAKE_MS,
             &fixture.scopes,
         ),
@@ -1619,9 +1732,9 @@ fn m6_archive_multi_scope_deletion_isolation_preserves_other_scopes() {
     ));
     assert!(matches!(
         archive.download_export(
-            fixture.b1,
-            &fixture.beta,
-            &request("beta-export"),
+            peer_caller,
+            &peer_scope,
+            &request("peer-export"),
             SVC_T6_ARCHIVE_INTAKE_MS,
             &fixture.scopes,
         ),
@@ -1630,9 +1743,9 @@ fn m6_archive_multi_scope_deletion_isolation_preserves_other_scopes() {
     assert!(matches!(
         archive
             .reconcile_archive(
-                fixture.b1,
-                &fixture.beta,
-                beta_pending_id,
+                peer_caller,
+                &peer_scope,
+                peer_pending_id,
                 SVC_T6_ARCHIVE_INTAKE_MS,
                 &fixture.scopes,
                 &mut store,

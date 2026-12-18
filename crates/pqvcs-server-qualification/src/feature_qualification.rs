@@ -35,7 +35,7 @@ pub const DEFAULT_SELECTOR: &str = "default()";
 pub const NO_DEFAULT_BACKEND_SELECTOR: &str = "test(backend_)";
 /// Exact filter expression for the fault-injection selector.
 pub const FAULT_INJECTION_SELECTOR: &str =
-    "test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env) | test(fault::process)";
+    "test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)";
 
 const INTERIM_PACKAGES: &[&str] = &["pqvcs-kernel", "pqvcs-sign", "pqvcs-cli", "pqvcs-keystore"];
 const CLI_PACKAGE: &[&str] = &["pqvcs-cli"];

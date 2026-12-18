@@ -16,8 +16,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: check-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: check-${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 jobs:
   linux_scope:
@@ -83,10 +83,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-          filter: blob:none
-      - name: Restore git commit timestamps
-        run: python3 scripts/restore-git-mtime.py
+          fetch-depth: 1
       - name: Install pinned Rust toolchain
         run: rustup toolchain install
       - name: Configure sccache
@@ -199,10 +196,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-          filter: blob:none
-      - name: Restore git commit timestamps
-        run: python3 scripts/restore-git-mtime.py
+          fetch-depth: 1
       - name: Install pinned Rust toolchain
         run: rustup toolchain install
       - name: Configure sccache
@@ -311,10 +305,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-          filter: blob:none
-      - name: Restore git commit timestamps
-        run: python3 scripts/restore-git-mtime.py
+          fetch-depth: 1
       - name: Install pinned Rust toolchain
         run: rustup toolchain install
       - name: Configure sccache
@@ -669,11 +660,7 @@ jobs:
           }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-          filter: blob:none
-      - name: Restore git commit timestamps
-        shell: pwsh
-        run: python scripts/restore-git-mtime.py
+          fetch-depth: 1
       - name: Install pinned Rust toolchain
         shell: pwsh
         run: rustup toolchain install
@@ -793,11 +780,7 @@ jobs:
           }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-          filter: blob:none
-      - name: Restore git commit timestamps
-        shell: pwsh
-        run: python scripts/restore-git-mtime.py
+          fetch-depth: 1
       - name: Install pinned Rust toolchain
         shell: pwsh
         run: rustup toolchain install
@@ -917,11 +900,7 @@ jobs:
           }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-          filter: blob:none
-      - name: Restore git commit timestamps
-        shell: pwsh
-        run: python scripts/restore-git-mtime.py
+          fetch-depth: 1
       - name: Install pinned Rust toolchain
         shell: pwsh
         run: rustup toolchain install
@@ -1044,11 +1023,7 @@ jobs:
           }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-          filter: blob:none
-      - name: Restore git commit timestamps
-        shell: pwsh
-        run: python scripts/restore-git-mtime.py
+          fetch-depth: 1
       - name: Install pinned Rust toolchain
         shell: pwsh
         run: rustup toolchain install

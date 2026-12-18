@@ -15,6 +15,7 @@ struct StoredObject {
 struct MemoryStorage {
     objects: BTreeMap<StoragePath, StoredObject>,
     events: Vec<String>,
+    bytes_read: BTreeMap<StoragePath, usize>,
     fail_sync: Option<StoragePath>,
     race_once: bool,
     race_head: Option<StoragePath>,
@@ -34,6 +35,10 @@ impl MemoryStorage {
         self.events.iter().filter(|event| **event == needle).count()
     }
 
+    fn bytes_read_for(&self, path: &StoragePath) -> usize {
+        self.bytes_read.get(path).copied().unwrap_or(0)
+    }
+
     fn head_bytes(&self, path: &StoragePath) -> Vec<u8> {
         self.objects.get(path).unwrap().bytes.clone()
     }
@@ -50,6 +55,9 @@ impl StorageFs for MemoryStorage {
         offset: u64,
         buf: &mut [u8],
     ) -> Result<usize, StorageFailure> {
+        if offset == 0 {
+            self.event("read_start", path);
+        }
         let object = self.objects.get(path).ok_or(StorageFailure::NotFound)?;
         let offset = usize::try_from(offset).map_err(|_| StorageFailure::OutOfRange)?;
         if offset >= object.bytes.len() {
@@ -57,6 +65,7 @@ impl StorageFs for MemoryStorage {
         }
         let count = buf.len().min(object.bytes.len() - offset);
         buf[..count].copy_from_slice(&object.bytes[offset..offset + count]);
+        *self.bytes_read.entry(path.clone()).or_default() += count;
         Ok(count)
     }
 
@@ -475,4 +484,118 @@ fn storage_durable_acceptance_capacity_bound_accepts_last_object_and_refuses_nex
         over_storage.stat(&paths.acceptance_head).unwrap_err(),
         StorageFailure::NotFound
     );
+}
+
+#[test]
+fn storage_durable_acceptance_fresh_capture_reads_objects_and_staged_once_after_sync() {
+    let paths = paths();
+    let mut storage = MemoryStorage::default();
+    let mut input = input(1, b"operation-single-reread");
+    // Use multi-chunk payloads (> MemoryStorage::max_read_bytes() == 17) to exercise buffer reuse.
+    input.object_bytes = vec![vec![0x11; 64], vec![0x22; 100], Vec::new()];
+
+    let captured = capture(&mut storage, &paths, &input).unwrap();
+    assert_eq!(captured.facts.outcome, PccDurabilityOutcome::Durable);
+
+    let object_sync_index = storage
+        .events
+        .iter()
+        .position(|event| event == "sync:objects")
+        .unwrap();
+    let staged_sync_index = storage
+        .events
+        .iter()
+        .position(|event| event == "sync:staged")
+        .unwrap();
+    let publish_index = storage
+        .events
+        .iter()
+        .position(|event| event == "publish:acceptance/head")
+        .unwrap();
+
+    for bytes in &input.object_bytes {
+        let id = sha384(bytes);
+        let path = paths.object_path(&id).unwrap();
+        assert_eq!(storage.event_count("read_start", &path), 1);
+        assert_eq!(storage.bytes_read_for(&path), bytes.len());
+        let read_index = storage
+            .events
+            .iter()
+            .position(|event| {
+                event == &format!("read_start:{}", String::from_utf8_lossy(&path.as_bytes()))
+            })
+            .unwrap();
+        assert!(object_sync_index < read_index);
+        assert!(read_index < publish_index);
+    }
+
+    let operation_id = sha384(&input.operation_bytes);
+    let staged_path = paths.staged_path(&operation_id).unwrap();
+    let head_bytes = storage.head_bytes(&paths.acceptance_head);
+    assert_eq!(storage.event_count("read_start", &staged_path), 1);
+    assert_eq!(storage.bytes_read_for(&staged_path), head_bytes.len());
+    let staged_read_index = storage
+        .events
+        .iter()
+        .position(|event| {
+            event
+                == &format!(
+                    "read_start:{}",
+                    String::from_utf8_lossy(&staged_path.as_bytes())
+                )
+        })
+        .unwrap();
+    assert!(staged_sync_index < staged_read_index);
+    assert!(staged_read_index < publish_index);
+}
+
+#[test]
+fn storage_durable_acceptance_conflicting_existing_bytes_fail_before_sync_dir() {
+    let paths = paths();
+    let input = input(1, b"operation-conflict-before-sync");
+
+    // 1. Conflicting payload object (same length, different bytes) fails before sync:objects.
+    let mut storage = MemoryStorage::default();
+    let first_obj_id = sha384(&input.object_bytes[0]);
+    let first_obj_path = paths.object_path(&first_obj_id).unwrap();
+    storage
+        .create_exclusive(&first_obj_path, b"X-last")
+        .unwrap();
+    let err = capture(&mut storage, &paths, &input).unwrap_err();
+    assert_eq!(
+        err,
+        DurableAcceptanceError::ConflictingBytes("payload object")
+    );
+    assert_eq!(storage.event_count("sync", &paths.objects_prefix), 0);
+    assert_eq!(storage.event_count("publish", &paths.acceptance_head), 0);
+
+    // 2. Oversized existing payload object triggers BoundsExceeded -> ConflictingBytes before sync:objects.
+    let mut storage = MemoryStorage::default();
+    let mut oversized = input.object_bytes[0].clone();
+    oversized.extend_from_slice(b"-extra-trailing-bytes");
+    storage
+        .create_exclusive(&first_obj_path, &oversized)
+        .unwrap();
+    let err = capture(&mut storage, &paths, &input).unwrap_err();
+    assert_eq!(
+        err,
+        DurableAcceptanceError::ConflictingBytes("payload object")
+    );
+    assert_eq!(storage.event_count("sync", &paths.objects_prefix), 0);
+    assert_eq!(storage.event_count("publish", &paths.acceptance_head), 0);
+
+    // 3. Conflicting existing staged record fails before sync:staged.
+    let mut storage = MemoryStorage::default();
+    let operation_id = sha384(&input.operation_bytes);
+    let staged_path = paths.staged_path(&operation_id).unwrap();
+    storage
+        .create_exclusive(&staged_path, b"conflicting staged bytes")
+        .unwrap();
+    let err = capture(&mut storage, &paths, &input).unwrap_err();
+    assert_eq!(
+        err,
+        DurableAcceptanceError::ConflictingBytes("staged acceptance")
+    );
+    assert_eq!(storage.event_count("sync", &paths.staged_prefix), 0);
+    assert_eq!(storage.event_count("publish", &paths.acceptance_head), 0);
 }

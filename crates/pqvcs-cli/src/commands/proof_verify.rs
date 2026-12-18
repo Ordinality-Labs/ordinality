@@ -255,45 +255,112 @@ fn validate_read_only(path: &Path) -> Result<(), CliError> {
 }
 
 const MAX_OBJECT_ROOT_FILE_BYTES: u64 = 256 << 20;
+const MAX_OBJECT_ROOT_FILES: usize = 4_096;
+const MAX_OBJECT_ROOT_TOTAL_BYTES: u64 = 256 << 20;
 
-fn read_object_root_file(path: &Path) -> Result<Vec<u8>, CliError> {
+#[derive(Debug, Clone, Copy)]
+struct ObjectRootBudget {
+    max_file_bytes: u64,
+    max_files: usize,
+    max_total_bytes: u64,
+}
+
+impl Default for ObjectRootBudget {
+    fn default() -> Self {
+        Self {
+            max_file_bytes: MAX_OBJECT_ROOT_FILE_BYTES,
+            max_files: MAX_OBJECT_ROOT_FILES,
+            max_total_bytes: MAX_OBJECT_ROOT_TOTAL_BYTES,
+        }
+    }
+}
+
+fn read_object_root_file(
+    path: &Path,
+    max_file_bytes: u64,
+    total_bytes: u64,
+    max_total_bytes: u64,
+) -> Result<Vec<u8>, CliError> {
     let file = fs::File::open(path).map_err(|source| CliError::Io {
         path: path.to_path_buf(),
         source,
     })?;
-    if file
+    let file_len = file
         .metadata()
         .map_err(|source| CliError::Io {
             path: path.to_path_buf(),
             source,
         })?
-        .len()
-        > MAX_OBJECT_ROOT_FILE_BYTES
+        .len();
+    if file_len > max_file_bytes {
+        return Err(CliError::Io {
+            path: path.to_path_buf(),
+            source: std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("object root file exceeds per-file limit of {max_file_bytes} bytes"),
+            ),
+        });
+    }
+    if total_bytes
+        .checked_add(file_len)
+        .is_none_or(|sum| sum > max_total_bytes)
     {
         return Err(CliError::Io {
             path: path.to_path_buf(),
-            source: std::io::Error::from(std::io::ErrorKind::InvalidData),
+            source: std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("object root total bytes exceed budget of {max_total_bytes} bytes"),
+            ),
         });
     }
+    let remaining = max_total_bytes.saturating_sub(total_bytes);
+    let max_read = max_file_bytes.min(remaining);
     let mut bytes = Vec::new();
-    file.take(MAX_OBJECT_ROOT_FILE_BYTES.saturating_add(1))
+    file.take(max_read.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|source| CliError::Io {
             path: path.to_path_buf(),
             source,
         })?;
-    if u64::try_from(bytes.len()).map_or(true, |len| len > MAX_OBJECT_ROOT_FILE_BYTES) {
+    let actual_len = u64::try_from(bytes.len()).map_err(|_| CliError::Io {
+        path: path.to_path_buf(),
+        source: std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("object root file exceeds per-file limit of {max_file_bytes} bytes"),
+        ),
+    })?;
+    if actual_len > max_file_bytes {
         return Err(CliError::Io {
             path: path.to_path_buf(),
-            source: std::io::Error::from(std::io::ErrorKind::InvalidData),
+            source: std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("object root file exceeds per-file limit of {max_file_bytes} bytes"),
+            ),
+        });
+    }
+    if total_bytes
+        .checked_add(actual_len)
+        .is_none_or(|sum| sum > max_total_bytes)
+    {
+        return Err(CliError::Io {
+            path: path.to_path_buf(),
+            source: std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("object root total bytes exceed budget of {max_total_bytes} bytes"),
+            ),
         });
     }
     Ok(bytes)
 }
 
-fn object_ids_from_roots(roots: &[PathBuf]) -> Result<BTreeSet<Vec<u8>>, CliError> {
+fn object_ids_from_roots_with_budget(
+    roots: &[PathBuf],
+    budget: ObjectRootBudget,
+) -> Result<BTreeSet<Vec<u8>>, CliError> {
     let mut ids = BTreeSet::new();
     let mut pending = roots.to_vec();
+    let mut files_seen = 0usize;
+    let mut total_bytes = 0u64;
     while let Some(path) = pending.pop() {
         for entry in fs::read_dir(&path).map_err(|source| CliError::Io {
             path: path.clone(),
@@ -311,6 +378,28 @@ fn object_ids_from_roots(roots: &[PathBuf]) -> Result<BTreeSet<Vec<u8>>, CliErro
             if metadata.is_dir() {
                 pending.push(child);
             } else if metadata.is_file() {
+                files_seen = files_seen.checked_add(1).ok_or_else(|| CliError::Io {
+                    path: child.clone(),
+                    source: std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!(
+                            "object root file count exceeds budget of {} files",
+                            budget.max_files
+                        ),
+                    ),
+                })?;
+                if files_seen > budget.max_files {
+                    return Err(CliError::Io {
+                        path: child,
+                        source: std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            format!(
+                                "object root file count exceeds budget of {} files",
+                                budget.max_files
+                            ),
+                        ),
+                    });
+                }
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
                 if name.len() == 96 && name.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -321,7 +410,14 @@ fn object_ids_from_roots(roots: &[PathBuf]) -> Result<BTreeSet<Vec<u8>>, CliErro
                         let low = (low_byte as char).to_digit(16).unwrap_or(0);
                         object_id.push(((high << 4) | low) as u8);
                     }
-                    let object_bytes = read_object_root_file(&child)?;
+                    let object_bytes = read_object_root_file(
+                        &child,
+                        budget.max_file_bytes,
+                        total_bytes,
+                        budget.max_total_bytes,
+                    )?;
+                    total_bytes = total_bytes
+                        .saturating_add(u64::try_from(object_bytes.len()).unwrap_or(u64::MAX));
                     if sha384(&object_bytes).as_slice() == object_id.as_slice() {
                         ids.insert(object_id);
                     }
@@ -330,6 +426,10 @@ fn object_ids_from_roots(roots: &[PathBuf]) -> Result<BTreeSet<Vec<u8>>, CliErro
         }
     }
     Ok(ids)
+}
+
+fn object_ids_from_roots(roots: &[PathBuf]) -> Result<BTreeSet<Vec<u8>>, CliError> {
+    object_ids_from_roots_with_budget(roots, ObjectRootBudget::default())
 }
 
 /// Verify a proof bundle without repository, store, network, clock, or writes.
@@ -411,6 +511,30 @@ pub fn verify(args: &ProofVerifyArgs) -> Result<(), CliError> {
 mod tests {
     use super::*;
 
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("pqvcs-proof-verify-{}-{name}", std::process::id()));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn write_object(dir: &Path, body: &[u8]) -> Vec<u8> {
+        let id = sha384(body);
+        fs::write(dir.join(hex(&id)), body).unwrap();
+        id.to_vec()
+    }
+
     #[test]
     fn proof_verify_output_shape_is_stable() {
         let refusal = pqvcs_server_core::change_proof::PccRefusal::new(
@@ -421,5 +545,78 @@ mod tests {
         assert!(output.contains("pqvcs/proof-refusal/v1"));
         assert!(output.contains("ERR_PCC_SCHEMA_UNSUPPORTED"));
         assert!(output.ends_with('\n'));
+    }
+
+    #[test]
+    fn object_ids_from_roots_rejects_when_file_count_budget_exceeded() {
+        let dir = TempDir::new("file-count");
+        write_object(&dir.0, b"alpha");
+        write_object(&dir.0, b"beta");
+        write_object(&dir.0, b"gamma");
+        let err = object_ids_from_roots_with_budget(
+            std::slice::from_ref(&dir.0),
+            ObjectRootBudget {
+                max_file_bytes: 1024,
+                max_files: 2,
+                max_total_bytes: 1024,
+            },
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("file count exceeds budget"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn object_ids_from_roots_rejects_when_total_byte_budget_exceeded() {
+        let dir = TempDir::new("total-bytes");
+        write_object(&dir.0, &[1u8; 20]);
+        write_object(&dir.0, &[2u8; 20]);
+        let err = object_ids_from_roots_with_budget(
+            std::slice::from_ref(&dir.0),
+            ObjectRootBudget {
+                max_file_bytes: 32,
+                max_files: 10,
+                max_total_bytes: 32,
+            },
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("total bytes exceed budget"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn object_ids_from_roots_accepts_within_budget_and_counts_all_files() {
+        let dir = TempDir::new("within-and-nonhex");
+        let id1 = write_object(&dir.0, b"one");
+        let id2 = write_object(&dir.0, b"two");
+        let found = object_ids_from_roots_with_budget(
+            std::slice::from_ref(&dir.0),
+            ObjectRootBudget {
+                max_file_bytes: 16,
+                max_files: 2,
+                max_total_bytes: 6,
+            },
+        )
+        .unwrap();
+        assert_eq!(found, BTreeSet::from([id1, id2]));
+
+        fs::write(dir.0.join("notes.txt"), b"x").unwrap();
+        let err = object_ids_from_roots_with_budget(
+            std::slice::from_ref(&dir.0),
+            ObjectRootBudget {
+                max_file_bytes: 16,
+                max_files: 2,
+                max_total_bytes: 64,
+            },
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("file count exceeds budget"),
+            "unexpected error: {err}"
+        );
     }
 }
