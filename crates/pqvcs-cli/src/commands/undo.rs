@@ -62,9 +62,7 @@ pub fn undo(args: &UndoArgs) -> Result<(), CliError> {
 
     // Every writing command starts with `prepare`.
     let report = prepare(&repo, &mut idx, &signer, &key_store, &[])?;
-    for warning in &report.warnings {
-        eprintln!("ord: warning: {warning}");
-    }
+    crate::wc::scan::print_snapshot_warnings(&report);
 
     // `prepare` may have appended a Snapshot; a failure before the undo
     // itself is appended must still name it (Requirement 18.4).

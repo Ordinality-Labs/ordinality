@@ -27,7 +27,7 @@ use crate::ops::{record, OpIndex};
 use crate::proof::{self, AuthorityScope, CaptureInput};
 use crate::repo::{LockMode, Repo};
 use crate::wc::portable::{fold_key, is_hfs_repository_alias};
-use crate::wc::scan::SnapshotReport;
+use crate::wc::scan::{print_non_size_warnings, print_snapshot_warnings};
 
 /// Arguments of `ord save`.
 #[derive(Debug, Args)]
@@ -85,7 +85,6 @@ pub fn save(args: &SaveArgs) -> Result<(), CliError> {
         crate::keys::Signer::Device(_) => None,
     };
     let report = super::prepare(&repo, &mut idx, &signer, &key_store, &include)?;
-    print_snapshot_warnings(&report);
 
     let view_id = idx
         .current_view()
@@ -104,8 +103,17 @@ pub fn save(args: &SaveArgs) -> Result<(), CliError> {
         None => current.tree == empty_tree_id(&repo)?,
     };
     if unchanged && !args.allow_empty {
+        if !report.too_large.is_empty() {
+            print_non_size_warnings(&report);
+            return Err(CliError::NothingToSaveTooLarge {
+                max_new_file_size: repo.config().max_new_file_size,
+                files: report.too_large,
+            });
+        }
+        print_snapshot_warnings(&report);
         return Err(CliError::NothingToSave);
     }
+    print_snapshot_warnings(&report);
 
     let now = SystemClock.now();
     let description = args.message.as_deref().unwrap_or("").as_bytes().to_vec();
@@ -357,14 +365,6 @@ pub(super) fn id_prefix(id: &ObjectId) -> String {
     let hex = hex::encode(id.digest());
     let prefix: String = hex.chars().take(12).collect();
     format!("{}:{prefix}", id.alg().name())
-}
-
-/// Prints a Snapshot's warnings on standard error. Printing is best-effort,
-/// as it is for warnings everywhere else in the CLI.
-pub(crate) fn print_snapshot_warnings(report: &SnapshotReport) {
-    for warning in &report.warnings {
-        eprintln!("ord: warning: {warning}");
-    }
 }
 
 /// Writes command output to standard output as one operation.

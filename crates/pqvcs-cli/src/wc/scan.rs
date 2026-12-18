@@ -18,7 +18,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use crate::display::escape;
+use crate::display::{escape, shell_quote};
 use crate::error::CliError;
 use crate::git::{binary::Git, colocate, config, index};
 use crate::keys::Signer;
@@ -118,18 +118,43 @@ pub struct SnapshotReport {
     pub warnings: Vec<Warning>,
 }
 
+/// Formats one skipped oversized file warning with display escaping and a
+/// shell-quoted `ord save --include` recovery command.
+pub(crate) fn format_too_large_warning(path: &[u8], size: u64) -> String {
+    let escaped = escape(path);
+    format!(
+        "{escaped} ({size} bytes) is too large to add automatically; add with: ord save --include {}",
+        shell_quote(&escaped)
+    )
+}
+
+/// Prints a Snapshot's non-size warnings (`report.warnings`) on standard error.
+/// Printing is best-effort, as it is for warnings everywhere else in the CLI.
+pub(crate) fn print_non_size_warnings(report: &SnapshotReport) {
+    for warning in &report.warnings {
+        eprintln!("ord: warning: {warning}");
+    }
+}
+
+/// Prints a Snapshot's warnings and skipped oversized files on standard error.
+/// Printing is best-effort, as it is for warnings everywhere else in the CLI.
+pub fn print_snapshot_warnings(report: &SnapshotReport) {
+    print_non_size_warnings(report);
+    for (path, size) in &report.too_large {
+        eprintln!("ord: warning: {}", format_too_large_warning(path, *size));
+    }
+}
+
 /// Reads the working copy and records a snapshot Operation if it changed
 /// (design.md, "CLI: snapshot"). Returns the Op_ID, or `None` when nothing
-/// changed. Warnings go to standard error.
+/// changed. Warnings and skipped oversized files go to standard error.
 pub fn snapshot(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &Signer,
 ) -> Result<Option<ObjectId>, CliError> {
     let report = snapshot_with(repo, idx, signer, &[])?;
-    for w in &report.warnings {
-        eprintln!("ord: warning: {w}");
-    }
+    print_snapshot_warnings(&report);
     Ok(report.op)
 }
 
@@ -2558,5 +2583,27 @@ mod tests {
                 ref other => panic!("{other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn format_too_large_warning_escapes_and_shell_quotes_paths() {
+        assert_eq!(
+            format_too_large_warning(b"big.bin", 2_097_152),
+            "big.bin (2097152 bytes) is too large to add automatically; add with: ord save --include big.bin"
+        );
+        assert_eq!(
+            format_too_large_warning(b"dir/my file's $(id).bin", 42),
+            "dir/my file's $(id).bin (42 bytes) is too large to add automatically; add with: ord save --include 'dir/my file'\\''s $(id).bin'"
+        );
+        let control = format_too_large_warning(b"bad\x1b[31m\n.bin", 100);
+        assert!(!control.contains(['\x1b', '\n']), "{control}");
+        assert!(
+            control.contains("bad\\x1b[31m\\x0a.bin (100 bytes)"),
+            "{control}"
+        );
+        assert!(
+            control.contains("ord save --include 'bad\\x1b[31m\\x0a.bin'"),
+            "{control}"
+        );
     }
 }

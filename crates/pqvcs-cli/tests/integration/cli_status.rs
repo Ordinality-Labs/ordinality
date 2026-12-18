@@ -312,6 +312,11 @@ fn status_shows_conflicts_special_paths_large_files_rescues_and_portability() {
         stdout.contains("big.bin (17 bytes); add with: ord save --include big.bin"),
         "{stdout}"
     );
+    let stderr = text(&out.stderr);
+    assert!(
+        !stderr.contains("big.bin") && !stderr.contains("too large"),
+        "status should not duplicate too-large warning on stderr: {stderr}"
+    );
     assert!(
         stdout.contains("rescues:\n  rescued 1 files into "),
         "{stdout}"

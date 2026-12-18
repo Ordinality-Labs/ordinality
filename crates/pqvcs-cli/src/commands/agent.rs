@@ -227,7 +227,8 @@ fn prepare_start(
     key_store: &KeyStore,
 ) -> Result<(), CliError> {
     if super::has_colocated_git(repo) || recovery_needed(repo)? {
-        super::prepare(repo, idx, device, key_store, &[])?;
+        let report = super::prepare(repo, idx, device, key_store, &[])?;
+        wc::scan::print_snapshot_warnings(&report);
     } else {
         close_dead_runs(repo, idx, key_store, device)?;
         wc::scan::snapshot(repo, idx, device)?;
@@ -456,9 +457,7 @@ pub fn close_dead_runs(
     };
     for run in open {
         let scan = wc::scan::scan_revision(repo, idx, &[])?;
-        for warning in &scan.report.warnings {
-            eprintln!("ord: warning: {warning}");
-        }
+        wc::scan::print_snapshot_warnings(&scan.report);
         let (view, created) = match scan.changed {
             Some((view, rev)) => (view, vec![rev]),
             None => (current_view(repo, idx)?, Vec::new()),

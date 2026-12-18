@@ -22,10 +22,11 @@ use crate::repo::{LockMode, Repo};
 use crate::revset;
 use crate::wc::checkout::{self, CheckoutReport};
 use crate::wc::portable::fold_key;
+use crate::wc::scan::print_snapshot_warnings;
 use crate::wc::state::Entry;
 use crate::wc::tree::{build_tree, flatten, EmptyDirs};
 
-use super::save::{paths_for_repo, print_snapshot_warnings, write_stdout};
+use super::save::{paths_for_repo, write_stdout};
 
 /// Arguments of `ord restore`.
 #[derive(Debug, Args)]

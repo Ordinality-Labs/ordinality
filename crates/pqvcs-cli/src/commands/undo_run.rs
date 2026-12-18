@@ -23,7 +23,6 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
-use crate::commands::save::print_snapshot_warnings;
 use crate::commands::undo::UndoArgs;
 use crate::display::escape;
 use crate::error::CliError;
@@ -31,6 +30,7 @@ use crate::keys::current_signer;
 use crate::ops::{record, IndexedOp, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::wc::checkout;
+use crate::wc::scan::print_snapshot_warnings;
 use crate::wc::state::Entry;
 use crate::wc::tree::{build_tree, flatten, EmptyDirs};
 

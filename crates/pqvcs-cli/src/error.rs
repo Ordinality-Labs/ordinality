@@ -51,6 +51,18 @@ pub enum CliError {
     /// `ord save` found no change against the parent Revision.
     #[error("nothing to save")]
     NothingToSave,
+    /// `ord save` found no tracked change, only untracked files exceeding
+    /// `max_new_file_size`.
+    #[error(
+        "nothing to save; untracked files exceeded max_new_file_size ({max_new_file_size} bytes):\n{}",
+        format_too_large_files(.files)
+    )]
+    NothingToSaveTooLarge {
+        /// The configured `max_new_file_size` limit in bytes.
+        max_new_file_size: u64,
+        /// Skipped `(path, size)` entries.
+        files: Vec<(Vec<u8>, u64)>,
+    },
     /// A local proof artifact could not be constructed.
     #[error("proof creation failed: {0}")]
     Proof(String),
@@ -190,7 +202,7 @@ impl CliError {
             Self::Kernel(_) => "kernel_error",
             Self::KeyStore(_) => "key_store_error",
             Self::KeyStoreInWorkingCopy { .. } => "key_store_in_working_copy",
-            Self::NothingToSave => "nothing_to_save",
+            Self::NothingToSave | Self::NothingToSaveTooLarge { .. } => "nothing_to_save",
             Self::Proof(_) => "proof_error",
             Self::NothingToUndo => "nothing_to_undo",
             Self::UnknownRevision(_) => "unknown_revision",
@@ -217,6 +229,21 @@ impl CliError {
             Self::ProofVerify { .. } => "proof_verification_failed",
         }
     }
+}
+
+/// Formats skipped oversized files for `CliError::NothingToSaveTooLarge`.
+fn format_too_large_files(files: &[(Vec<u8>, u64)]) -> String {
+    files
+        .iter()
+        .map(|(path, size)| {
+            let escaped = crate::display::escape(path);
+            format!(
+                "  {escaped} ({size} bytes); add with: ord save --include {}",
+                crate::display::shell_quote(&escaped)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The directory that holds `path` (the path itself if it has no parent).
@@ -262,5 +289,31 @@ mod tests {
         let shown = err.to_string();
         assert!(shown.starts_with("repo\\x1b[31m\\x0a: "), "{shown}");
         assert!(!shown.contains('\x1b'));
+    }
+
+    #[test]
+    fn nothing_to_save_too_large_escapes_and_quotes_files() {
+        let err = CliError::NothingToSaveTooLarge {
+            max_new_file_size: 1_048_576,
+            files: vec![
+                (b"big.bin".to_vec(), 2_097_152),
+                (b"my dir/file's \x1b[31m.bin".to_vec(), 3_000_000),
+            ],
+        };
+        assert_eq!(err.stable_kind(), "nothing_to_save");
+        let shown = err.to_string();
+        assert!(
+            shown.contains("max_new_file_size (1048576 bytes)"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("  big.bin (2097152 bytes); add with: ord save --include big.bin"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("  my dir/file's \\x1b[31m.bin (3000000 bytes); add with: ord save --include 'my dir/file'\\''s \\x1b[31m.bin'"),
+            "{shown}"
+        );
+        assert!(!shown.contains('\x1b'), "{shown}");
     }
 }

@@ -8,6 +8,7 @@ mod cli_git_verify;
 mod cli_hosted;
 mod cli_init;
 mod cli_json;
+mod cli_large_file_warnings;
 mod cli_log_who;
 mod cli_restore;
 mod cli_save;

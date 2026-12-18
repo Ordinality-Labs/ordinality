@@ -101,7 +101,7 @@ fn colocate() -> Result<(), CliError> {
     }
     crate::git::colocate::colocate(&repo)?;
     let report = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
-    super::save::print_snapshot_warnings(&report);
+    crate::wc::scan::print_snapshot_warnings(&report);
     super::finish(&repo, &mut idx, &signer)?;
     super::save::write_stdout(
         "colocated with Git; use Git normally, or run 'ord git sync' for an explicit sync\n",
@@ -111,7 +111,7 @@ fn colocate() -> Result<(), CliError> {
 fn sync() -> Result<(), CliError> {
     let (repo, mut idx, signer, key_store) = open_write()?;
     let report = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
-    super::save::print_snapshot_warnings(&report);
+    crate::wc::scan::print_snapshot_warnings(&report);
     super::finish_sync(&repo, &mut idx, &signer)?;
     if crate::git::colocate::is_colocated(&repo) {
         super::save::write_stdout(

@@ -152,9 +152,7 @@ fn finish_snapshot(cwd: &Path, key_store: &KeyStore, colocate: bool) -> Result<(
         crate::git::sync::import_before_snapshot(&repo, &mut idx, &signer)?;
     }
     let report = scan::snapshot_with(&repo, &mut idx, &signer, &[])?;
-    for warning in &report.warnings {
-        write_warning(&warning.to_string());
-    }
+    scan::print_snapshot_warnings(&report);
     write_stdout("initialized ord repository\n")?;
     super::finish(&repo, &mut idx, &signer)
 }
