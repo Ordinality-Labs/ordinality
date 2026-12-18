@@ -92,6 +92,7 @@ pub mod floor_custody;
 pub mod fork_evidence;
 pub mod genesis_container;
 pub mod git_closure_privacy;
+mod governance_test_fixtures;
 pub mod group_boundary;
 pub mod group_install;
 pub mod hard_authorization;
