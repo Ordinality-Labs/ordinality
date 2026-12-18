@@ -163,7 +163,7 @@ fn render_status(
         },
     );
     if let Some(observation) = &git {
-        render_git_section(&mut out, observation, &view);
+        render_git_section(repo, &mut out, observation, &view)?;
     }
     if changes.is_empty() {
         line(&mut out, "changes: none");
@@ -335,7 +335,12 @@ fn pending_index_update(repo: &Repo) -> Result<bool, CliError> {
 }
 
 /// Writes the `git:` section. Every byte string Git supplied is escaped.
-fn render_git_section(out: &mut String, observation: &GitObservation, view: &View) {
+fn render_git_section(
+    repo: &Repo,
+    out: &mut String,
+    observation: &GitObservation,
+    view: &View,
+) -> Result<(), CliError> {
     line(out, "git:");
     match observation {
         GitObservation::Unavailable(reason) => line(
@@ -359,7 +364,7 @@ fn render_git_section(out: &mut String, observation: &GitObservation, view: &Vie
             ..
         } => {
             render_git_head(out, state);
-            render_parked_branches(out, state, view);
+            render_parked_branches(repo, out, state, view)?;
             if *pending_index {
                 line(
                     out,
@@ -377,6 +382,7 @@ fn render_git_section(out: &mut String, observation: &GitObservation, view: &Vie
             }
         }
     }
+    Ok(())
 }
 
 fn render_git_head(out: &mut String, state: &GitState) {
@@ -404,35 +410,68 @@ fn render_git_head(out: &mut String, state: &GitState) {
     }
 }
 
-fn render_parked_branches(out: &mut String, state: &GitState, view: &View) {
+fn render_parked_branches(
+    repo: &Repo,
+    out: &mut String,
+    state: &GitState,
+    view: &View,
+) -> Result<(), CliError> {
     for (name, revision) in view
         .branches()
         .iter()
         .filter(|(name, _)| name.starts_with(b"parked:"))
     {
+        let escaped_name = escape(name);
+        let quoted_name = shell_quote(&escaped_name);
+        let change = load_change(repo, revision)?;
+        let cid = change_prefix(&change.id);
+        let first_line = change
+            .description
+            .split(|&byte| byte == b'\n')
+            .next()
+            .unwrap_or(&[]);
+        let subject = if first_line.is_empty() {
+            "(no description)".to_owned()
+        } else {
+            escape(first_line)
+        };
+        line(
+            out,
+            &format!("  parked branch {escaped_name} ({cid}): {subject}"),
+        );
         if let Some(refname) = parked_git_ref(name) {
             if let Some(id) = state.refs.get(&refname) {
                 line(
                     out,
+                    &format!("    git ref: {} {}", escape(&refname), git_prefix(id)),
+                );
+            } else {
+                line(
+                    out,
                     &format!(
-                        "  parked branch {}: {} {}",
-                        escape(name),
+                        "    git ref: {} (not exported yet; revision {})",
                         escape(&refname),
-                        git_prefix(id)
+                        revision_prefix(revision)
                     ),
                 );
-                continue;
             }
+        } else {
+            line(
+                out,
+                &format!(
+                    "    revision: {} (no Git ref yet)",
+                    revision_prefix(revision)
+                ),
+            );
         }
         line(
             out,
             &format!(
-                "  parked branch {}: revision {} (no Git ref yet)",
-                escape(name),
-                revision_prefix(revision)
+                "    next: ord restore --from {quoted_name} | ord git parked show {quoted_name} | ord git parked drop {quoted_name}"
             ),
         );
     }
+    Ok(())
 }
 
 /// The Git ref name for a well-formed Parked_Branch `parked:<branch>:<n>`.
@@ -793,7 +832,25 @@ mod tests {
         refs.insert(branch.clone(), id.clone());
         let parked_ref = b"refs/sor/parked/main/1".to_vec();
         refs.insert(parked_ref.clone(), id.clone());
-        let revision = ObjectId::of_encoded(f.repo.config().hash, b"revision");
+        let empty_tree = f
+            .repo
+            .store()
+            .put(&Tree::empty().encode().unwrap())
+            .unwrap();
+        let parked_change = Change {
+            id: pqvcs_kernel::history::ChangeId([0x12; 16]),
+            parents: vec![],
+            predecessors: vec![],
+            tree: empty_tree,
+            description: b"parked \x1b[31msubject\nsecond line".to_vec(),
+            time: 0,
+        };
+        let parked_cid = change_prefix(&parked_change.id);
+        let revision = f
+            .repo
+            .store()
+            .put(&parked_change.encode().unwrap())
+            .unwrap();
         let view = View::new(
             revision.clone(),
             vec![(b"parked:main:1".to_vec(), revision)],
@@ -810,12 +867,22 @@ mod tests {
             pending_index: true,
         };
         let mut out = String::new();
-        render_git_section(&mut out, &observation, &view);
+        render_git_section(&f.repo, &mut out, &observation, &view).unwrap();
         assert!(out.contains("git:\n"), "{out}");
         assert!(out.contains("  branch: fe\\x1bature\n"), "{out}");
         assert!(out.contains("  HEAD: abababababab\n"), "{out}");
         assert!(
-            out.contains("  parked branch parked:main:1: refs/sor/parked/main/1 abababababab\n"),
+            out.contains(&format!(
+                "  parked branch parked:main:1 ({parked_cid}): parked \\x1b[31msubject\n"
+            )),
+            "{out}"
+        );
+        assert!(
+            out.contains("    git ref: refs/sor/parked/main/1 abababababab\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains("    next: ord restore --from parked:main:1 | ord git parked show parked:main:1 | ord git parked drop parked:main:1\n"),
             "{out}"
         );
         assert!(out.contains("  index update: pending"), "{out}");

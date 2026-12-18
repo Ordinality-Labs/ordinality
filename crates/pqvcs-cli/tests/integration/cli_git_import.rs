@@ -112,12 +112,12 @@ mod tests {
             .unwrap_or_else(|| panic!("no parked report: {err}"));
         assert!(
             line.starts_with(
-                "parked parked:main:1 (git ref refs/sor/parked/main/1): git side \\x1b[31mfirst; get it back with 'ord restore --from "
+                "parked parked:main:1 (git ref refs/sor/parked/main/1; both Git and ord moved main since the last sync): git side \\x1b[31mfirst; recover with: ord restore --from "
             ),
             "{line}"
         );
         assert!(
-            line.contains("' or 'git cherry-pick refs/sor/parked/main/1'"),
+            line.contains(" or git cherry-pick refs/sor/parked/main/1 && ord git sync"),
             "{line}"
         );
         assert!(!line.contains(['\u{1b}', '\n']), "{line}");

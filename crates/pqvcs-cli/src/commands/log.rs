@@ -113,6 +113,7 @@ pub(crate) fn type_name(t: u64) -> String {
         op_type::RUN_CLOSED => "run closed",
         op_type::GIT_IMPORT => "git import",
         op_type::GIT_EXPORT => "git export",
+        op_type::PARKED_DROP => "parked drop",
         other => return format!("type {other}"),
     }
     .to_owned()

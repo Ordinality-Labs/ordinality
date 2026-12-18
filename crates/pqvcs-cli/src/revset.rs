@@ -1,8 +1,10 @@
-//! Revision resolution: `@`, `@-`, `main` and prefixes (Requirements 11.6, 11.7).
+//! Revision resolution: `@`, `@-`, active branch names and prefixes (Requirements 11.6, 11.7).
 //!
 //! - `@` is the Working_Copy_Change's Revision in the current View, and `@-`
 //!   its first parent.
-//! - `main` is the branch of that name.
+//! - Any active branch name in the current View (such as `main`, a feature
+//!   branch, or `parked:<branch>:<n>`) resolves to that branch's Revision
+//!   before falling back to prefixes.
 //! - A Change_ID prefix (letters `k` to `z`, at least 4) names that Change's
 //!   latest Revision among all Revisions the Operation_Log names as created,
 //!   Rescue_Revisions included.
@@ -46,11 +48,14 @@ pub fn resolve(repo: &Repo, idx: &OpIndex, expr: &str) -> Result<ObjectId, CliEr
                 .next()
                 .ok_or_else(unknown)
         }
-        "main" => current_view(repo, idx)?
-            .branch(b"main")
-            .cloned()
-            .ok_or_else(unknown),
         _ => {
+            if let Some(view_id) = idx.current_view() {
+                let bytes = repo.store().get(view_id)?;
+                let view = View::decode(&bytes).map_err(KernelError::from)?;
+                if let Some(rev) = view.branch(expr.as_bytes()) {
+                    return Ok(rev.clone());
+                }
+            }
             if let Some(nibbles) = ChangeId::parse_prefix(expr) {
                 if nibbles.len() >= MIN_CHANGE_PREFIX {
                     return by_change_prefix(repo, idx, expr, &nibbles);
@@ -291,5 +296,40 @@ mod backend_tests {
             let err = resolve(&f.repo, &f.idx, expr).unwrap_err();
             assert!(matches!(err, CliError::UnknownRevision(_)), "{expr}: {err}");
         }
+    }
+
+    #[test]
+    fn active_branches_including_parked_resolve_before_prefixes() {
+        let mut f = fixture();
+        init(&mut f);
+        let parked = revision(&f.repo, change_with_prefix(0x11), None, b"parked");
+        let topic = revision(&f.repo, change_with_prefix(0x22), None, b"topic");
+        let wc = revision(&f.repo, change_with_prefix(0x33), Some(&topic), b"wc");
+        let view = View::new(
+            wc.clone(),
+            vec![
+                (b"feature/topic".to_vec(), topic.clone()),
+                (b"parked:main:1".to_vec(), parked.clone()),
+                (b"zzzz".to_vec(), parked.clone()),
+            ],
+        )
+        .unwrap();
+        record(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            op_type::SAVE,
+            &view,
+            &[parked.clone(), wc.clone()],
+            None,
+        )
+        .unwrap();
+        assert_eq!(resolve(&f.repo, &f.idx, "parked:main:1").unwrap(), parked);
+        assert_eq!(resolve(&f.repo, &f.idx, "feature/topic").unwrap(), topic);
+        assert_eq!(resolve(&f.repo, &f.idx, "zzzz").unwrap(), parked);
+        assert!(matches!(
+            resolve(&f.repo, &f.idx, "parked:main:2").unwrap_err(),
+            CliError::UnknownRevision(ref expr) if expr == "parked:main:2"
+        ));
     }
 }

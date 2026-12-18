@@ -116,6 +116,8 @@ pub mod op_type {
     pub const GIT_IMPORT: u64 = 11;
     /// 12: a Git export.
     pub const GIT_EXPORT: u64 = 12;
+    /// 13: `ord git parked drop`.
+    pub const PARKED_DROP: u64 = 13;
 }
 
 /// The Op_ID of `op`: `alg` applied to its signed payload only, written as an

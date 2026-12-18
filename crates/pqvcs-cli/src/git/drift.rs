@@ -51,6 +51,11 @@ pub(crate) fn base_for_parked_branch(branch: &[u8]) -> Option<&[u8]> {
     parked_parts(branch).map(|(base, _)| base)
 }
 
+/// Whether `branch` is a well-formed Parked_Branch (`parked:<branch>:<n>`).
+pub(crate) fn is_parked_branch(branch: &[u8]) -> bool {
+    parked_parts(branch).is_some()
+}
+
 pub(crate) fn base_for_ref(name: &[u8]) -> Option<Vec<u8>> {
     if let Some(branch) = name.strip_prefix(b"refs/heads/") {
         return (!branch.is_empty()).then(|| branch.to_vec());
@@ -202,13 +207,15 @@ pub(crate) fn parked_message(
     change_prefix: &str,
 ) -> String {
     let first_message_line = message.split(|&byte| byte == b'\n').next().unwrap_or(&[]);
+    let escaped_branch = escape(branch);
+    let escaped_base = escape(base_for_parked_branch(branch).unwrap_or(branch));
+    let escaped_ref = escape(git_ref);
+    let escaped_message = escape(first_message_line);
+    let escaped_change = escape(change_prefix.as_bytes());
     format!(
-        "parked {} (git ref {}): {}; get it back with 'ord restore --from {}' or 'git cherry-pick {}'",
-        escape(branch),
-        escape(git_ref),
-        escape(first_message_line),
-        escape(change_prefix.as_bytes()),
-        shell_quote(&escape(git_ref))
+        "parked {escaped_branch} (git ref {escaped_ref}; both Git and ord moved {escaped_base} since the last sync): {escaped_message}; recover with: ord restore --from {} or git cherry-pick {} && ord git sync",
+        shell_quote(&escaped_change),
+        shell_quote(&escaped_ref)
     )
 }
 
@@ -281,8 +288,16 @@ mod tests {
             "zzyxwvut",
         );
         assert!(
-            message.contains("git cherry-pick 'refs/sor/parked/main/'\\''$(id)/1'"),
+            message.contains("both Git and ord moved main/'$(id) since the last sync"),
             "{message}"
+        );
+        assert!(
+            message.contains("git cherry-pick 'refs/sor/parked/main/'\\''$(id)/1' && ord git sync"),
+            "{message}"
+        );
+        assert!(
+            !message.contains("'git cherry-pick '"),
+            "must not nest single quotes around shell_quote output: {message}"
         );
         assert!(
             !message.contains("git cherry-pick refs/sor/parked/main/'$(id)/1"),
@@ -300,7 +315,7 @@ mod tests {
         );
         assert_eq!(
             message,
-            "parked parked:feature\\x0ax:2 (git ref refs/sor/parked/feature\\x0ax/2): line one\\x1b[31m; get it back with 'ord restore --from zzyxwvut' or 'git cherry-pick 'refs/sor/parked/feature\\x0ax/2''"
+            "parked parked:feature\\x0ax:2 (git ref refs/sor/parked/feature\\x0ax/2; both Git and ord moved feature\\x0ax since the last sync): line one\\x1b[31m; recover with: ord restore --from zzyxwvut or git cherry-pick 'refs/sor/parked/feature\\x0ax/2' && ord git sync"
         );
         assert!(!message.contains(['\x1b', '\n']));
     }

@@ -147,6 +147,15 @@ pub enum CliError {
         "cannot colocate with Git: {0}; use a regular Git clone or keep using ord without Git"
     )]
     NotColocatable(&'static str),
+    /// `ord git parked` was given a branch name that is not a parked branch.
+    #[error(
+        "not a parked branch: {} (expected parked:<branch>:<n>)",
+        crate::display::escape(.0.as_bytes())
+    )]
+    NotParkedBranch(String),
+    /// A parked branch name is not present in the current View.
+    #[error("unknown parked branch: {}", crate::display::escape(.0.as_bytes()))]
+    UnknownParkedBranch(String),
     /// Hosted enrollment preview, pinning or local sync-state handling failed.
     #[error("hosted enrollment failed: {0}")]
     HostedEnrollment(String),
@@ -211,6 +220,8 @@ impl CliError {
             Self::GitBusy => "git_busy",
             Self::GitInProgress(_) => "git_in_progress",
             Self::NotColocatable(_) => "not_colocatable",
+            Self::NotParkedBranch(_) => "not_parked_branch",
+            Self::UnknownParkedBranch(_) => "unknown_parked_branch",
             Self::HostedEnrollment(_) => "hosted_enrollment_failed",
             Self::Io { .. } => "io_error",
             Self::ProofCreate { .. } => "proof_creation_failed",

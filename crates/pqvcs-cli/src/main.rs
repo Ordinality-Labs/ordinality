@@ -21,7 +21,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use pqvcs_cli::commands::agent::{self, AgentArgs};
-use pqvcs_cli::commands::git::{self, GitCommand};
+use pqvcs_cli::commands::git::{self, GitCommand, ParkedCommand};
 use pqvcs_cli::commands::hosted::{self, HostedCommand};
 use pqvcs_cli::commands::init::{self, InitArgs};
 use pqvcs_cli::commands::log::{self, LogArgs};
@@ -106,6 +106,9 @@ fn json_command(command: &Command) -> Option<&'static str> {
         Command::Hosted(HostedCommand::Preview(args)) if args.json => Some("hosted preview"),
         Command::Hosted(HostedCommand::Status(args)) if args.json => Some("hosted status"),
         Command::Git(GitCommand::Mapping(args)) if args.json => Some("git mapping"),
+        Command::Git(GitCommand::Parked(ParkedCommand::List(args))) if args.json => {
+            Some("git parked list")
+        }
         _ => None,
     }
 }

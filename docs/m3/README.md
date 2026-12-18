@@ -110,12 +110,20 @@ Drift means Git and `ord` both changed the same branch since the last sync. The 
 - if only `ord` moved it, `ord` wins;
 - if both moved it, `ord` wins and the Git-side commit is parked.
 
-A parked commit is kept on a `ord` branch named like `parked:main:1` and a Git ref named like `refs/sor/parked/main/1`. Nothing is deleted. When this happens, the command prints the parked branch, the Git ref, the commit's first message line, and the recovery commands.
+A parked commit is kept on a `ord` branch named like `parked:main:1` and a Git ref named like `refs/sor/parked/main/1`. Nothing is deleted. When this happens, the command explains that both Git and `ord` moved the branch since the last sync, and prints the parked branch, the Git ref, the commit's first message line, and the recovery commands. `ord status` continues to show active parked branches with their Change ID prefix, commit subject, Git ref, and next-step hints.
 
-Use the printed revision with `ord restore` when you want its files in the working copy:
+Use `ord git parked` to list, inspect, or dismiss parked branches:
 
 ```console
-ord restore --from <revision>
+ord git parked list
+ord git parked list --json
+ord git parked show parked:main:1
+```
+
+Use the parked branch name or printed Change ID with `ord restore` when you want its files in the working copy:
+
+```console
+ord restore --from parked:<branch>:<n>
 ```
 
 Or use Git to cherry-pick the parked commit onto the current Git branch:
@@ -131,6 +139,14 @@ ord git sync
 ```
 
 If the cherry-pick conflicts, finish it with `git cherry-pick --continue` or abandon it with `git cherry-pick --abort`, then run `ord git sync`.
+
+Once you have recovered the changes or no longer need a parked commit, dismiss it with:
+
+```console
+ord git parked drop parked:<branch>:<n>
+```
+
+Dropping records a signed operation that removes the parked branch from the current view and deletes `refs/sor/parked/<branch>/<n>` from `.git`. Underlying commits are kept, so `ord undo` restores both the parked branch and its Git ref.
 
 If a ref update fails because another Git process changed the ref at the same time, `ord` retries the import and transaction up to three times. If Git is still busy, no ref or sync point is changed. Wait for the other Git command to finish and run `ord git sync`.
 
