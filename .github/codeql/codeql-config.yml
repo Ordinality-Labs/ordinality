@@ -1,0 +1,7 @@
+name: "Ordinality Rust CodeQL configuration"
+
+paths-ignore:
+  - crates/*/tests/**
+  - crates/pqvcs-server-sim/**
+  - crates/pqvcs-bench/**
+  - crates/pqvcs-e5-test-adapter/**
