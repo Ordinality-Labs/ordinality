@@ -1,14 +1,14 @@
 //! Offline proof verification command.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
 use pqvcs_server_core::change_proof::{
-    evaluate_at, missing_dependencies, sha384, IncompleteProof, MissingDependency, ProofVerdict,
-    RefusalCode,
+    evaluate_at_with_objects, missing_dependencies, sha384, IncompleteProof, MissingDependency,
+    ProofVerdict, RefusalCode,
 };
 use pqvcs_server_core::offline_bundle::{
     read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes,
@@ -291,8 +291,8 @@ fn read_object_root_file(path: &Path) -> Result<Vec<u8>, CliError> {
     Ok(bytes)
 }
 
-fn object_ids_from_roots(roots: &[PathBuf]) -> Result<BTreeSet<Vec<u8>>, CliError> {
-    let mut ids = BTreeSet::new();
+fn objects_from_roots(roots: &[PathBuf]) -> Result<BTreeMap<Vec<u8>, Vec<u8>>, CliError> {
+    let mut objects = BTreeMap::new();
     let mut pending = roots.to_vec();
     while let Some(path) = pending.pop() {
         for entry in fs::read_dir(&path).map_err(|source| CliError::Io {
@@ -323,13 +323,17 @@ fn object_ids_from_roots(roots: &[PathBuf]) -> Result<BTreeSet<Vec<u8>>, CliErro
                     }
                     let object_bytes = read_object_root_file(&child)?;
                     if sha384(&object_bytes).as_slice() == object_id.as_slice() {
-                        ids.insert(object_id);
+                        objects.insert(object_id, object_bytes);
                     }
                 }
             }
         }
     }
-    Ok(ids)
+    Ok(objects)
+}
+
+fn object_ids(objects: &BTreeMap<Vec<u8>, Vec<u8>>) -> BTreeSet<Vec<u8>> {
+    objects.keys().cloned().collect()
 }
 
 /// Verify a proof bundle without repository, store, network, clock, or writes.
@@ -358,18 +362,16 @@ pub fn verify(args: &ProofVerifyArgs) -> Result<(), CliError> {
                 exit_code: 1,
             }
         })?;
-    if !args.object_roots.is_empty() {
-        let available = object_ids_from_roots(&args.object_roots)?;
+    let objects = objects_from_roots(&args.object_roots)?;
+    let mut verdict = evaluate_at_with_objects(&bytes, args.evaluation_time, &objects);
+    if matches!(verdict, ProofVerdict::Accepted(_)) && !args.object_roots.is_empty() {
+        let available = object_ids(&objects);
         let missing = missing_dependencies(&bundle.envelope, &available);
         if !missing.is_empty() {
-            let output = incomplete_output(&IncompleteProof { missing }, args.evaluation_time);
-            return Err(CliError::ProofVerify {
-                output,
-                exit_code: 2,
-            });
+            verdict = ProofVerdict::Incomplete(IncompleteProof { missing });
         }
     }
-    let (output, exit_code, human) = match evaluate_at(&bytes, args.evaluation_time) {
+    let (output, exit_code, human) = match verdict {
         ProofVerdict::Accepted(proof) => (
             accepted_output(&proof.digests, args.evaluation_time),
             0,

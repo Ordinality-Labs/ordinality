@@ -346,6 +346,31 @@ impl HostedWitnessRequest {
                 .map_err(HostedWitnessError::RequestCodec)?,
         ))
     }
+
+    /// Decodes exact canonical immutable request bytes.
+    pub fn decode_vec(bytes: &[u8]) -> Result<Self, RecordError> {
+        let mut reader = Reader::new(bytes);
+        reader.tag(REQUEST_TAG)?;
+        if reader.u64()? != 1 {
+            return Err(invalid(0));
+        }
+        let request_id = reader.b()?.bytes.to_vec();
+        let policy = WitnessPolicyPin::decode(&mut reader)?;
+        let roster = WitnessRosterPin::decode(&mut reader)?;
+        let publication = WitnessPublicationPin::decode(&mut reader)?;
+        reader.finish()?;
+        let request = Self {
+            request_id,
+            policy,
+            roster,
+            publication,
+        };
+        if request.validate().is_ok() {
+            Ok(request)
+        } else {
+            Err(invalid(0))
+        }
+    }
 }
 
 /// Typed evidence that the current quorum links to one prior quorum.
@@ -514,7 +539,8 @@ impl HostedWitnessReceipt {
         Ok(self)
     }
 
-    fn decode(bytes: &[u8]) -> Result<Self, RecordError> {
+    /// Decodes exact canonical immutable receipt bytes.
+    pub fn decode_vec(bytes: &[u8]) -> Result<Self, RecordError> {
         let mut reader = Reader::new(bytes);
         reader.tag(RECEIPT_TAG)?;
         if reader.u64()? != 1 {
@@ -1208,7 +1234,7 @@ impl<'a, S: StorageFs> HostedWitnessCoordinator<'a, S> {
             .map_err(HostedWitnessError::Storage)?
         {
             Some(bytes) => {
-                let receipt = HostedWitnessReceipt::decode(&bytes)
+                let receipt = HostedWitnessReceipt::decode_vec(&bytes)
                     .map_err(HostedWitnessError::ReceiptCodec)?;
                 if receipt.request_digest != record.input_digest
                     || receipt.receipt_digest != sha384(&bytes)
@@ -1455,7 +1481,7 @@ impl<'a, S: StorageFs> HostedWitnessCoordinator<'a, S> {
             return Err(HostedWitnessError::ForkHaltEvidence);
         }
         let receipt =
-            HostedWitnessReceipt::decode(&bytes).map_err(HostedWitnessError::ReceiptCodec)?;
+            HostedWitnessReceipt::decode_vec(&bytes).map_err(HostedWitnessError::ReceiptCodec)?;
         if receipt.receipt_digest != expected_receipt_digest {
             return Err(HostedWitnessError::ForkHaltEvidence);
         }

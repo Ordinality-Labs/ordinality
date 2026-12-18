@@ -30,7 +30,7 @@
 //! evidence fields and stable refusal codes, but are not implemented by this
 //! module.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use aws_lc_rs::digest;
@@ -59,10 +59,41 @@ use crate::witness_intake_reconciliation::{
     ProtectedWriteEvaluation, ProtectedWriteRefusal, ReconciliationClockStatus,
 };
 
-/// Canonical schema identifier, without the terminating NUL.
+/// Canonical v1 schema identifier, without the terminating NUL.
 pub const CHANGE_PROOF_SCHEMA: &[u8] = b"pqvcs/change-proof/v1";
-/// Canonical wire tag, including the terminating NUL.
+/// Canonical v2 protected schema identifier, without the terminating NUL.
+pub const CHANGE_PROOF_SCHEMA_V2: &[u8] = b"pqvcs/change-proof/v2";
+/// Canonical v1 wire tag, including the terminating NUL.
 pub const CHANGE_PROOF_TAG: &[u8] = b"pqvcs/change-proof/v1\0";
+/// Canonical v2 protected wire tag, including the terminating NUL.
+pub const CHANGE_PROOF_TAG_V2: &[u8] = b"pqvcs/change-proof/v2\0";
+
+/// Canonical proof envelope major version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ProofVersion {
+    /// Original M5/M6 portable proof.
+    V1,
+    /// M7 protected portable proof with one witness-evidence descriptor.
+    V2,
+}
+
+impl ProofVersion {
+    /// Exact schema string carried in the header record.
+    pub const fn schema(self) -> &'static [u8] {
+        match self {
+            Self::V1 => CHANGE_PROOF_SCHEMA,
+            Self::V2 => CHANGE_PROOF_SCHEMA_V2,
+        }
+    }
+
+    /// Exact outer wire tag.
+    pub const fn tag(self) -> &'static [u8] {
+        match self {
+            Self::V1 => CHANGE_PROOF_TAG,
+            Self::V2 => CHANGE_PROOF_TAG_V2,
+        }
+    }
+}
 /// Agent-change warrant schema identifier carried by warrant evidence.
 pub const AGENT_CHANGE_WARRANT_SCHEMA: &[u8] = b"pqvcs/agent-change-warrant/v1";
 /// Strict profile required by the M5 positive fixture shape.
@@ -508,6 +539,10 @@ pub enum DigestDomain {
     Publication,
     /// Inner capsule transport bytes.
     Capsule,
+    /// Protected v2 envelope digest projection.
+    ChangeProofEnvelopeV2,
+    /// Protected v2 publication digest.
+    PublicationV2,
 }
 
 impl DigestDomain {
@@ -535,6 +570,8 @@ impl DigestDomain {
             Self::Durability => "durabilityDigest",
             Self::Publication => "publicationDigest",
             Self::Capsule => "capsuleDigest",
+            Self::ChangeProofEnvelopeV2 => "changeProofEnvelopeDigest",
+            Self::PublicationV2 => "publicationDigest",
         }
     }
 
@@ -552,6 +589,8 @@ impl DigestDomain {
             Self::Durability => b"pqvcs/change-proof/durability-digest/v1\0",
             Self::Publication => b"pqvcs/change-proof/publication-digest/v1\0",
             Self::Capsule => b"pqvcs/change-proof/capsule-digest/v1\0",
+            Self::ChangeProofEnvelopeV2 => b"pqvcs/change-proof/envelope-digest/v2\0",
+            Self::PublicationV2 => b"pqvcs/change-proof/publication-digest/v2\0",
         }
     }
 }
@@ -1570,6 +1609,8 @@ impl ProofRecord {
 /// The decoded canonical proof envelope.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProofEnvelope {
+    /// Envelope major version.
+    pub version: ProofVersion,
     /// Records in canonical order.
     pub records: Vec<ProofRecord>,
     /// Verified trailing transport digest.
@@ -1800,7 +1841,7 @@ fn list_field_value(id: u64, items: Vec<Vec<u8>>) -> PccField {
 }
 
 fn validate_constructed(record: ProofRecord) -> Result<ProofRecord, PccRefusal> {
-    validate_record(&record)?;
+    validate_record(&record, ProofVersion::V1)?;
     Ok(record)
 }
 
@@ -1857,7 +1898,7 @@ pub fn proposal_digest(record: &ProofRecord) -> Result<Digest384, PccRefusal> {
     if record.kind != RecordKind::Proposal {
         return Err(refusal(RefusalCode::PccNoncanonical, "proposal"));
     }
-    validate_record(record)?;
+    validate_record(record, ProofVersion::V1)?;
     let preimage = digest_preimage(record, P_DIGEST)?;
     Ok(domain_digest(DigestDomain::Proposal, &preimage))
 }
@@ -2020,7 +2061,7 @@ pub fn warrant_digest(record: &ProofRecord) -> Result<Digest384, PccRefusal> {
     if record.kind != RecordKind::Warrant {
         return Err(refusal(RefusalCode::PccNoncanonical, "warrant"));
     }
-    validate_record(record)?;
+    validate_record(record, ProofVersion::V1)?;
     let preimage = digest_preimage_filtered(record, &[23, 24, W_DIGEST])?;
     Ok(domain_digest(DigestDomain::Warrant, &preimage))
 }
@@ -2095,7 +2136,7 @@ pub fn authorization_digest(record: &ProofRecord) -> Result<Digest384, PccRefusa
     if record.kind != RecordKind::Authorization {
         return Err(refusal(RefusalCode::PccNoncanonical, "authorization"));
     }
-    validate_record(record)?;
+    validate_record(record, ProofVersion::V1)?;
     let mut preimage = Vec::new();
     for (id, field) in [
         (1, "authorization.signedActionBytes"),
@@ -2167,7 +2208,7 @@ pub fn integration_digest(record: &ProofRecord) -> Result<Digest384, PccRefusal>
     if record.kind != RecordKind::Integration {
         return Err(refusal(RefusalCode::PccNoncanonical, "integration"));
     }
-    validate_record(record)?;
+    validate_record(record, ProofVersion::V1)?;
     let preimage = digest_preimage(record, I_DIGEST)?;
     Ok(domain_digest(DigestDomain::Integration, &preimage))
 }
@@ -2448,7 +2489,7 @@ pub fn durability_digest(record: &ProofRecord) -> Result<Digest384, PccRefusal> 
     if record.kind != RecordKind::Durability {
         return Err(refusal(RefusalCode::PccNoncanonical, "durability"));
     }
-    validate_record(record)?;
+    validate_record(record, ProofVersion::V1)?;
     let preimage = digest_preimage(record, D_DIGEST)?;
     Ok(domain_digest(DigestDomain::Durability, &preimage))
 }
@@ -2550,7 +2591,7 @@ pub fn publication_digest(record: &ProofRecord) -> Result<Digest384, PccRefusal>
     if record.kind != RecordKind::Publication {
         return Err(refusal(RefusalCode::PccNoncanonical, "publication"));
     }
-    validate_record(record)?;
+    validate_record(record, ProofVersion::V1)?;
     let preimage = digest_preimage(record, PUB_DIGEST)?;
     Ok(domain_digest(DigestDomain::Publication, &preimage))
 }
@@ -2581,6 +2622,36 @@ const PUBLICATION_FIELDS: &[FieldSpec] = &[
     bool_spec(11, "publication.witnessRequirement.required"),
     bool_spec(12, "publication.witnessRequirement.strictRequired"),
     list_spec(13, PCC_MAX_FRAMED_ITEMS, "publication.witnessResults"),
+    bytes_spec(
+        PUB_DIGEST,
+        Width::Exact(48),
+        "publication.publicationDigest",
+    ),
+    bytes_spec(15, Width::Any, "publication.witnessIntakeReconciliation"),
+];
+
+const PUBLICATION_FIELDS_V2: &[FieldSpec] = &[
+    bytes_spec(1, Width::Any, "publication.kind"),
+    bytes_spec(2, Width::Any, "publication.targetRef"),
+    bytes_spec(3, Width::Any, "publication.beforeGitHead"),
+    bytes_spec(4, Width::Any, "publication.afterGitCommit"),
+    bytes_spec(5, Width::Any, "publication.gitTree"),
+    bytes_spec(
+        PUB_ORDINAL_HEAD,
+        Width::Exact(48),
+        "publication.ordinalHead",
+    ),
+    bytes_spec(
+        PUB_MAPPING_RECORD,
+        Width::Exact(48),
+        "publication.mappingRecord",
+    ),
+    bytes_spec(8, Width::Any, "publication.publicationReceipt"),
+    bool_spec(9, "publication.publicationReread"),
+    bytes_spec(10, Width::Any, "publication.publicationStatus"),
+    bool_spec(11, "publication.witnessRequirement.required"),
+    bool_spec(12, "publication.witnessRequirement.strictRequired"),
+    bytes_spec(13, Width::Any, "publication.evidenceDescriptor"),
     bytes_spec(
         PUB_DIGEST,
         Width::Exact(48),
@@ -2624,7 +2695,7 @@ const RESULT_FIELDS: &[FieldSpec] = &[
     bytes_spec(14, Width::Exact(48), "result.digests.capsuleDigest"),
 ];
 
-fn schema(kind: RecordKind) -> &'static [FieldSpec] {
+fn schema(kind: RecordKind, version: ProofVersion) -> &'static [FieldSpec] {
     match kind {
         RecordKind::Header => HEADER_FIELDS,
         RecordKind::Repository => REPOSITORY_FIELDS,
@@ -2634,14 +2705,17 @@ fn schema(kind: RecordKind) -> &'static [FieldSpec] {
         RecordKind::Authorization => AUTHORIZATION_FIELDS,
         RecordKind::Integration => INTEGRATION_FIELDS,
         RecordKind::Durability => DURABILITY_FIELDS,
-        RecordKind::Publication => PUBLICATION_FIELDS,
+        RecordKind::Publication => match version {
+            ProofVersion::V1 => PUBLICATION_FIELDS,
+            ProofVersion::V2 => PUBLICATION_FIELDS_V2,
+        },
         RecordKind::Capsule => CAPSULE_FIELDS,
         RecordKind::Result => RESULT_FIELDS,
     }
 }
 
-fn field_spec(kind: RecordKind, id: u64) -> Option<&'static FieldSpec> {
-    schema(kind).iter().find(|spec| spec.id == id)
+fn field_spec(kind: RecordKind, version: ProofVersion, id: u64) -> Option<&'static FieldSpec> {
+    schema(kind, version).iter().find(|spec| spec.id == id)
 }
 
 fn structural_code(kind: RecordKind, unknown: bool) -> RefusalCode {
@@ -2761,15 +2835,15 @@ fn validate_value(kind: RecordKind, spec: &FieldSpec, value: &PccValue) -> Resul
     }
 }
 
-fn validate_record(record: &ProofRecord) -> Result<(), PccRefusal> {
-    let specs = schema(record.kind);
+fn validate_record(record: &ProofRecord, version: ProofVersion) -> Result<(), PccRefusal> {
+    let specs = schema(record.kind, version);
     let mut previous = 0u64;
     for (index, field) in record.fields.iter().enumerate() {
         if index != 0 && field.id <= previous {
             return Err(structural_refusal(record.kind, record.kind.as_str(), false));
         }
         previous = field.id;
-        let Some(spec) = field_spec(record.kind, field.id) else {
+        let Some(spec) = field_spec(record.kind, version, field.id) else {
             return Err(structural_refusal(record.kind, record.kind.as_str(), true));
         };
         validate_value(record.kind, spec, &field.value)?;
@@ -2796,7 +2870,7 @@ fn validate_envelope(envelope: &ProofEnvelope) -> Result<(), PccRefusal> {
                 "envelope.recordOrder",
             ));
         }
-        validate_record(record)?;
+        validate_record(record, envelope.version)?;
     }
     Ok(())
 }
@@ -2805,7 +2879,7 @@ fn validate_envelope(envelope: &ProofEnvelope) -> Result<(), PccRefusal> {
 pub fn encode(envelope: &ProofEnvelope) -> Result<Vec<u8>, PccRefusal> {
     validate_envelope(envelope)?;
     let mut out = Vec::new();
-    out.extend_from_slice(CHANGE_PROOF_TAG);
+    out.extend_from_slice(envelope.version.tag());
     put_n(&mut out, PCC_RECORD_COUNT)
         .map_err(|_| refusal(RefusalCode::PccResourceLimit, "envelope.recordCount"))?;
     let mut digest = [0u8; 48];
@@ -2906,6 +2980,7 @@ fn decode_payload(
 
 fn decode_field_set(
     kind: RecordKind,
+    version: ProofVersion,
     bytes: &[u8],
     work: &mut usize,
     work_limit: usize,
@@ -2920,7 +2995,7 @@ fn decode_field_set(
     if count > work_limit.saturating_sub(*work) {
         return Err(refusal(RefusalCode::PccResourceLimit, "envelope.proofWork"));
     }
-    let specs = schema(kind);
+    let specs = schema(kind, version);
     // A record can contain only the closed schema's fields. Unknown or
     // duplicate identifiers refuse before a push can exceed this capacity.
     let mut fields = Vec::with_capacity(count.min(specs.len()));
@@ -2939,7 +3014,7 @@ fn decode_field_set(
             return Err(structural_refusal(kind, kind.as_str(), false));
         }
         previous = id;
-        let Some(spec) = field_spec(kind, id) else {
+        let Some(spec) = field_spec(kind, version, id) else {
             return Err(structural_refusal(kind, kind.as_str(), true));
         };
         let value = decode_payload(kind, spec, declared, payload.bytes, work, work_limit)?;
@@ -2978,9 +3053,16 @@ pub fn decode_with_work_limit(
     if work_limit == 0 || work_limit > PCC_MAX_PROOF_WORK {
         return Err(refusal(RefusalCode::PccResourceLimit, "envelope.proofWork"));
     }
+    let version = if bytes.starts_with(CHANGE_PROOF_TAG) {
+        ProofVersion::V1
+    } else if bytes.starts_with(CHANGE_PROOF_TAG_V2) {
+        ProofVersion::V2
+    } else {
+        return Err(refusal(RefusalCode::PccSchemaUnsupported, "header.schema"));
+    };
     let mut reader = Reader::new(bytes);
     reader
-        .tag(CHANGE_PROOF_TAG)
+        .tag(version.tag())
         .map_err(|error| map_record_error(error, RecordKind::Header, "header.schema"))?;
     let count = reader
         .count(1)
@@ -3020,7 +3102,7 @@ pub fn decode_with_work_limit(
         record_reader
             .finish()
             .map_err(|error| map_record_error(error, kind, kind.as_str()))?;
-        let fields = decode_field_set(kind, field_span.bytes, &mut work, work_limit)?;
+        let fields = decode_field_set(kind, version, field_span.bytes, &mut work, work_limit)?;
         records.push(ProofRecord { kind, fields });
         if kind == RecordKind::Capsule {
             evidence_digest_end = reader.pos();
@@ -3054,6 +3136,7 @@ pub fn decode_with_work_limit(
         ));
     }
     Ok(ProofEnvelope {
+        version,
         records,
         transport_digest,
     })
@@ -3222,7 +3305,14 @@ fn compute_evidence_digest_with_policy(
                 RecordKind::Proposal => (DigestDomain::Proposal, P_DIGEST),
                 RecordKind::Integration => (DigestDomain::Integration, I_DIGEST),
                 RecordKind::Durability => (DigestDomain::Durability, D_DIGEST),
-                RecordKind::Publication => (DigestDomain::Publication, PUB_DIGEST),
+                RecordKind::Publication => (
+                    if envelope.version == ProofVersion::V2 {
+                        DigestDomain::PublicationV2
+                    } else {
+                        DigestDomain::Publication
+                    },
+                    PUB_DIGEST,
+                ),
                 _ => return Err(refusal(RefusalCode::PccNoncanonical, kind.as_str())),
             };
             let record = record_field(envelope, kind)?;
@@ -3274,7 +3364,13 @@ fn check_evidence_digest_with_policy(
         RecordKind::Authorization => DigestDomain::Authorization,
         RecordKind::Integration => DigestDomain::Integration,
         RecordKind::Durability => DigestDomain::Durability,
-        RecordKind::Publication => DigestDomain::Publication,
+        RecordKind::Publication => {
+            if envelope.version == ProofVersion::V2 {
+                DigestDomain::PublicationV2
+            } else {
+                DigestDomain::Publication
+            }
+        }
         RecordKind::Capsule => DigestDomain::Capsule,
         _ => domain,
     };
@@ -3363,11 +3459,14 @@ fn intrinsic_missing_dependencies(envelope: &ProofEnvelope) -> BTreeSet<MissingD
         {
             missing.insert(MissingDependency::PublicationEvidence);
         }
-        if publication.bool(11) == Some(true)
-            && publication
+        let witness_absent = if envelope.version == ProofVersion::V2 {
+            publication.bytes(13).is_none_or(|bytes| bytes.is_empty())
+        } else {
+            publication
                 .bytes_list(13)
                 .is_none_or(|items| items.is_empty())
-        {
+        };
+        if publication.bool(11) == Some(true) && witness_absent {
             missing.insert(MissingDependency::WitnessEvidence);
         }
     }
@@ -3491,11 +3590,100 @@ pub fn missing_dependencies(
             }
         }
     }
+    if envelope.version == ProofVersion::V2 {
+        if let Some(descriptor_bytes) = record_field(envelope, RecordKind::Publication)
+            .ok()
+            .and_then(|record| record.bytes(13))
+        {
+            if let Ok(descriptor) =
+                crate::protected_proof::WitnessEvidenceDescriptor::decode(descriptor_bytes)
+            {
+                for object_id in descriptor.required_external_objects() {
+                    if !available_objects.contains(object_id.as_slice()) {
+                        missing.insert(MissingDependency::Object {
+                            field: "publication.evidenceDescriptor",
+                            object_id,
+                        });
+                    }
+                }
+            }
+        }
+    }
     missing
 }
 
-fn evaluate_decoded(envelope: &ProofEnvelope, evaluation_time: Option<u64>) -> ProofVerdict {
-    match evaluate_inner(envelope, evaluation_time) {
+fn check_protected_v2_evidence(
+    envelope: &ProofEnvelope,
+    objects: Option<&BTreeMap<Vec<u8>, Vec<u8>>>,
+) -> Result<(), EvalFailure> {
+    if envelope.version != ProofVersion::V2 {
+        return Ok(());
+    }
+    if !bool_field(
+        envelope,
+        RecordKind::Publication,
+        11,
+        "publication.witnessRequirement.required",
+    )? {
+        return Err(refusal(
+            RefusalCode::PccWitnessMismatch,
+            "publication.witnessRequirement.required",
+        )
+        .into());
+    }
+    let descriptor_bytes = bytes_field(
+        envelope,
+        RecordKind::Publication,
+        13,
+        "publication.evidenceDescriptor",
+    )?;
+    let strict_required = bool_field(
+        envelope,
+        RecordKind::Publication,
+        12,
+        "publication.witnessRequirement.strictRequired",
+    )?;
+    let descriptor = crate::protected_proof::WitnessEvidenceDescriptor::decode(descriptor_bytes)
+        .map_err(|_| {
+            refusal(
+                RefusalCode::PccNoncanonical,
+                "publication.evidenceDescriptor",
+            )
+        })?;
+    let required = descriptor.required_external_objects();
+    let empty = BTreeMap::new();
+    let objects = objects.unwrap_or(&empty);
+    let missing: BTreeSet<MissingDependency> = required
+        .into_iter()
+        .filter(|object_id| !objects.contains_key(object_id))
+        .map(|object_id| MissingDependency::Object {
+            field: "publication.evidenceDescriptor",
+            object_id,
+        })
+        .collect();
+    if !missing.is_empty() {
+        return Err(EvalFailure::Incomplete(missing));
+    }
+    crate::protected_proof::replay_witness_evidence(&descriptor, objects, strict_required)
+        .map_err(|error| match error {
+            crate::protected_proof::ProtectedEvidenceError::MalformedDescriptor
+            | crate::protected_proof::ProtectedEvidenceError::MalformedEvidence => {
+                EvalFailure::Refusal(refusal(RefusalCode::PccNoncanonical, error.field()))
+            }
+            crate::protected_proof::ProtectedEvidenceError::MissingObject => {
+                EvalFailure::Incomplete(BTreeSet::from([MissingDependency::WitnessEvidence]))
+            }
+            _ => EvalFailure::Refusal(refusal(RefusalCode::PccWitnessMismatch, error.field())),
+        })?;
+    Ok(())
+}
+
+fn evaluate_decoded(
+    envelope: &ProofEnvelope,
+    evaluation_time: Option<u64>,
+    objects: Option<&BTreeMap<Vec<u8>, Vec<u8>>>,
+) -> ProofVerdict {
+    match evaluate_inner(envelope, evaluation_time, objects) {
         Ok(accepted) => ProofVerdict::Accepted(Box::new(accepted)),
         Err(EvalFailure::Refusal(error)) => ProofVerdict::Refused(error),
         Err(EvalFailure::Incomplete(missing)) => {
@@ -3518,6 +3706,7 @@ impl From<PccRefusal> for EvalFailure {
 fn evaluate_inner(
     envelope: &ProofEnvelope,
     evaluation_time: Option<u64>,
+    objects: Option<&BTreeMap<Vec<u8>, Vec<u8>>>,
 ) -> Result<AcceptedProof, EvalFailure> {
     evaluate_inner_impl(
         envelope,
@@ -3525,6 +3714,7 @@ fn evaluate_inner(
         explicit_human_warrant_absence(envelope),
         None,
         false,
+        objects,
     )
 }
 
@@ -3573,10 +3763,11 @@ fn evaluate_inner_impl(
     permit_explicit_human_warrant_absence: bool,
     policy_bytes_override: Option<&[u8]>,
     defer_integration_conflict: bool,
+    evidence_objects: Option<&BTreeMap<Vec<u8>, Vec<u8>>>,
 ) -> Result<AcceptedProof, EvalFailure> {
     // Header and repository scope precede all evidence predicates.
     let header_schema = bytes_field(envelope, RecordKind::Header, H_SCHEMA, "header.schema")?;
-    if header_schema != CHANGE_PROOF_SCHEMA {
+    if header_schema != envelope.version.schema() {
         return Err(refusal(RefusalCode::PccSchemaUnsupported, "header.schema").into());
     }
     if uint_field(envelope, RecordKind::Header, H_FORMAT, "header.format")? != 1
@@ -4181,17 +4372,27 @@ fn evaluate_inner_impl(
         )
         .into());
     }
-    if bytes_field(
+    let publication_mapping = bytes_field(
         envelope,
         RecordKind::Publication,
         PUB_MAPPING_RECORD,
         "publication.mappingRecord",
-    )? != bytes_field(
+    )?;
+    let publication_receipt = bytes_field(
         envelope,
-        RecordKind::Repository,
-        R_GIT_MAPPING,
-        "repository.gitObservation.mappingRecord",
-    )? {
+        RecordKind::Publication,
+        8,
+        "publication.publicationReceipt",
+    )?;
+    if publication_mapping
+        != bytes_field(
+            envelope,
+            RecordKind::Repository,
+            R_GIT_MAPPING,
+            "repository.gitObservation.mappingRecord",
+        )?
+        && sha384(publication_receipt).as_slice() != publication_mapping
+    {
         return Err(refusal(
             RefusalCode::PccPublicationMismatch,
             "publication.mappingRecord",
@@ -4201,11 +4402,16 @@ fn evaluate_inner_impl(
     let publication_digest = check_evidence_digest(
         envelope,
         RecordKind::Publication,
-        DigestDomain::Publication,
+        if envelope.version == ProofVersion::V2 {
+            DigestDomain::PublicationV2
+        } else {
+            DigestDomain::Publication
+        },
         PUB_DIGEST,
         "publication.publicationDigest",
         RefusalCode::PccPublicationMismatch,
     )?;
+    check_protected_v2_evidence(envelope, evidence_objects)?;
 
     if uint_field(envelope, RecordKind::Capsule, C_KIND, "capsule.kind")?
         != crate::capsule::KIND_PROVENANCE_RECEIPT
@@ -4293,8 +4499,18 @@ pub fn evaluate(bytes: &[u8]) -> ProofVerdict {
 /// Evaluates a canonical envelope at a caller-supplied logical evaluation
 /// time.  Time is an input, never read from a clock by this sans-I/O core.
 pub fn evaluate_at(bytes: &[u8], evaluation_time: Option<u64>) -> ProofVerdict {
+    evaluate_at_with_objects(bytes, evaluation_time, &BTreeMap::new())
+}
+
+/// Evaluates a canonical envelope with an exact content-addressed object closure.
+/// The map key is the SHA-384 object ID and the value is the exact object bytes.
+pub fn evaluate_at_with_objects(
+    bytes: &[u8],
+    evaluation_time: Option<u64>,
+    objects: &BTreeMap<Vec<u8>, Vec<u8>>,
+) -> ProofVerdict {
     match decode(bytes) {
-        Ok(envelope) => evaluate_decoded(&envelope, evaluation_time),
+        Ok(envelope) => evaluate_decoded(&envelope, evaluation_time, Some(objects)),
         Err(error) => ProofVerdict::Refused(error),
     }
 }
@@ -4461,12 +4677,37 @@ fn compose_m4_sections(envelope: &ProofEnvelope, input: &PccEvaluationInput<'_>)
     }
 }
 
+/// Computes the versioned envelope digest projected by the result record.
+///
+/// v1 preserves its original transport-digest bytes exactly. v2 uses the
+/// protected envelope-digest domain over the framed prefix through Capsule;
+/// the trailing transport checksum remains plain SHA-384 in both versions.
+pub fn projected_envelope_digest(envelope: &ProofEnvelope) -> Result<Digest384, PccRefusal> {
+    if envelope.version == ProofVersion::V1 {
+        return Ok(envelope.transport_digest);
+    }
+    let mut prefix = Vec::new();
+    prefix.extend_from_slice(envelope.version.tag());
+    put_n(&mut prefix, PCC_RECORD_COUNT)
+        .map_err(|_| refusal(RefusalCode::PccResourceLimit, "envelope.recordCount"))?;
+    for record in &envelope.records {
+        let body = encode_record_body(record)?;
+        put_b(&mut prefix, &body)
+            .map_err(|_| refusal(RefusalCode::PccResourceLimit, record.kind.as_str()))?;
+        if record.kind == RecordKind::Capsule {
+            break;
+        }
+    }
+    Ok(domain_digest(DigestDomain::ChangeProofEnvelopeV2, &prefix))
+}
+
 fn recompute_proof_digests(
     envelope: &ProofEnvelope,
     policy_bytes_override: Option<&[u8]>,
 ) -> Result<ProofDigests, PccRefusal> {
+    let envelope_digest = projected_envelope_digest(envelope)?;
     Ok(ProofDigests {
-        change_proof_envelope: envelope.transport_digest,
+        change_proof_envelope: envelope_digest,
         proposal: compute_evidence_digest(envelope, RecordKind::Proposal)?,
         policy: compute_evidence_digest_with_policy(
             envelope,
@@ -5328,6 +5569,7 @@ pub fn evaluate_pcc(input: &PccEvaluationInput<'_>) -> PccEvaluation {
         permit_explicit_human_warrant_absence,
         typed_policy_bytes.as_deref(),
         true,
+        None,
     ) {
         Ok(_) => {}
         Err(EvalFailure::Incomplete(dependencies)) => {
@@ -6477,6 +6719,7 @@ pub(crate) mod tests {
             capsule_parts(&domain, &repository, &change_id, &integrated_tree, None);
 
         let mut envelope = ProofEnvelope {
+            version: ProofVersion::V1,
             transport_digest: [0; 48],
             records: vec![
                 ProofRecord {
