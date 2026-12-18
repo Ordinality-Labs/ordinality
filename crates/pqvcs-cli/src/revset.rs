@@ -1,17 +1,23 @@
-//! Revision resolution: `@`, `@-`, `main` and prefixes (Requirements 11.6, 11.7).
+//! Revision resolution: `@`, local branches, prefixes, and first-parent offsets
+//! (Requirements 11.6, 11.7).
 //!
-//! - `@` is the Working_Copy_Change's Revision in the current View, and `@-`
-//!   its first parent.
-//! - `main` is the branch of that name.
+//! - `@` is the Working_Copy_Change's Revision in the current View.
+//! - Any branch name in [`View::branches`] resolves to its Revision; exact
+//!   branch matching runs before suffix splitting and before prefix matching,
+//!   so names containing `-`, `~`, `/`, `:` or `k`–`z` letters resolve directly.
 //! - A Change_ID prefix (letters `k` to `z`, at least 4) names that Change's
 //!   latest Revision among all Revisions the Operation_Log names as created,
 //!   Rescue_Revisions included.
 //! - A Revision prefix (lowercase hex, at least 6, optionally after the
 //!   Repository's hash name and a colon, such as `sha384:`) names the
 //!   Revision whose digest starts with it.
+//! - Any base revision may be followed by repeated `-` suffixes (such as `@-`,
+//!   `@--`, `topic-`) or `~N` offsets with `N >= 1` (such as `@~2`, `main~3`),
+//!   walking `Change.parents.first()` for each step.
 //!
-//! An unknown name is [`CliError::UnknownRevision`]; a prefix that matches
-//! more than one is [`CliError::AmbiguousRevision`] with up to five candidates.
+//! An unknown name or out-of-bounds parent walk is [`CliError::UnknownRevision`];
+//! a prefix that matches more than one is [`CliError::AmbiguousRevision`] with
+//! up to five candidates.
 //!
 //! shortcut: prefixes read every created Revision's Change from the store on
 //! each call; add a Change_ID index to [`OpIndex`] if that shows in timings.
@@ -36,30 +42,88 @@ const MAX_CANDIDATES: usize = 5;
 /// The Revision `expr` names.
 pub fn resolve(repo: &Repo, idx: &OpIndex, expr: &str) -> Result<ObjectId, CliError> {
     let unknown = || CliError::UnknownRevision(expr.to_owned());
-    match expr {
-        "@" => Ok(current_view(repo, idx)?.working_copy),
-        "@-" => {
-            let wc = current_view(repo, idx)?.working_copy;
-            load_change(repo, &wc)?
-                .parents
-                .into_iter()
-                .next()
-                .ok_or_else(unknown)
-        }
-        _ => {
-            if let Some(rev) = current_view(repo, idx)?.branch(expr.as_bytes()) {
-                return Ok(rev.clone());
-            }
-            if let Some(nibbles) = ChangeId::parse_prefix(expr) {
-                if nibbles.len() >= MIN_CHANGE_PREFIX {
-                    return by_change_prefix(repo, idx, expr, &nibbles);
-                }
-            } else if let Some(digits) = revision_digits(repo, expr) {
-                return by_revision_prefix(idx, expr, digits);
-            }
-            Err(unknown())
-        }
+    if expr.is_empty() {
+        return Err(unknown());
     }
+    let view = current_view(repo, idx)?;
+    let mut remaining = expr;
+    let mut steps: usize = 0;
+    loop {
+        if let Some(base) = resolve_exact_base(view.as_ref(), remaining) {
+            return walk_first_parents(repo, base, steps, expr);
+        }
+        if let Some(prefix) = remaining.strip_suffix('-') {
+            if prefix.is_empty() {
+                return Err(unknown());
+            }
+            steps = steps.checked_add(1).ok_or_else(unknown)?;
+            remaining = prefix;
+            continue;
+        }
+        if let Some((prefix, count)) = strip_tilde_offset(remaining) {
+            if prefix.is_empty() {
+                return Err(unknown());
+            }
+            steps = steps.checked_add(count).ok_or_else(unknown)?;
+            remaining = prefix;
+            continue;
+        }
+        let base = resolve_prefix_base(repo, idx, remaining, expr)?;
+        return walk_first_parents(repo, base, steps, expr);
+    }
+}
+
+/// Resolves `@` or an exact branch name in `view`.
+fn resolve_exact_base(view: Option<&View>, name: &str) -> Option<ObjectId> {
+    let view = view?;
+    if name == "@" {
+        return Some(view.working_copy.clone());
+    }
+    view.branch(name.as_bytes()).cloned()
+}
+
+/// Strips a trailing `~N` offset with `N >= 1` (ASCII digits only).
+fn strip_tilde_offset(expr: &str) -> Option<(&str, usize)> {
+    let (prefix, digits) = expr.rsplit_once('~')?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let count: usize = digits.parse().ok()?;
+    (count > 0).then_some((prefix, count))
+}
+
+/// Resolves a Change_ID or Revision prefix base.
+fn resolve_prefix_base(
+    repo: &Repo,
+    idx: &OpIndex,
+    base: &str,
+    full_expr: &str,
+) -> Result<ObjectId, CliError> {
+    if let Some(nibbles) = ChangeId::parse_prefix(base) {
+        if nibbles.len() >= MIN_CHANGE_PREFIX {
+            return by_change_prefix(repo, idx, base, full_expr, &nibbles);
+        }
+    } else if let Some(digits) = revision_digits(repo, base) {
+        return by_revision_prefix(idx, base, full_expr, digits);
+    }
+    Err(CliError::UnknownRevision(full_expr.to_owned()))
+}
+
+/// Walks `steps` first-parent hops from `start`.
+fn walk_first_parents(
+    repo: &Repo,
+    mut current: ObjectId,
+    steps: usize,
+    expr: &str,
+) -> Result<ObjectId, CliError> {
+    for _ in 0..steps {
+        current = load_change(repo, &current)?
+            .parents
+            .into_iter()
+            .next()
+            .ok_or_else(|| CliError::UnknownRevision(expr.to_owned()))?;
+    }
+    Ok(current)
 }
 
 /// The hex digits of a Revision prefix, or `None` if `expr` isn't one.
@@ -76,7 +140,12 @@ fn revision_digits<'a>(repo: &Repo, expr: &'a str) -> Option<&'a str> {
     (is_hex && digits.len() >= MIN_REVISION_PREFIX).then_some(digits)
 }
 
-fn by_revision_prefix(idx: &OpIndex, expr: &str, digits: &str) -> Result<ObjectId, CliError> {
+fn by_revision_prefix(
+    idx: &OpIndex,
+    prefix: &str,
+    full_expr: &str,
+    digits: &str,
+) -> Result<ObjectId, CliError> {
     let matches: Vec<&ObjectId> = idx
         .revisions()
         .iter()
@@ -84,9 +153,9 @@ fn by_revision_prefix(idx: &OpIndex, expr: &str, digits: &str) -> Result<ObjectI
         .collect();
     match matches.as_slice() {
         [one] => Ok((*one).clone()),
-        [] => Err(CliError::UnknownRevision(expr.to_owned())),
+        [] => Err(CliError::UnknownRevision(full_expr.to_owned())),
         many => Err(CliError::AmbiguousRevision {
-            prefix: expr.to_owned(),
+            prefix: prefix.to_owned(),
             candidates: many
                 .iter()
                 .take(MAX_CANDIDATES)
@@ -99,7 +168,8 @@ fn by_revision_prefix(idx: &OpIndex, expr: &str, digits: &str) -> Result<ObjectI
 fn by_change_prefix(
     repo: &Repo,
     idx: &OpIndex,
-    expr: &str,
+    prefix: &str,
+    full_expr: &str,
     nibbles: &[u8],
 ) -> Result<ObjectId, CliError> {
     // Each matching Change_ID with its latest Revision, in first-seen order.
@@ -117,9 +187,9 @@ fn by_change_prefix(
     }
     match found.as_slice() {
         [(_, latest)] => Ok(latest.clone()),
-        [] => Err(CliError::UnknownRevision(expr.to_owned())),
+        [] => Err(CliError::UnknownRevision(full_expr.to_owned())),
         many => Err(CliError::AmbiguousRevision {
-            prefix: expr.to_owned(),
+            prefix: prefix.to_owned(),
             candidates: many
                 .iter()
                 .take(MAX_CANDIDATES)
@@ -129,14 +199,13 @@ fn by_change_prefix(
     }
 }
 
-/// The current View, from the store. [`CliError::UnknownRevision`] for an
-/// empty Operation_Log.
-fn current_view(repo: &Repo, idx: &OpIndex) -> Result<View, CliError> {
-    let id = idx
-        .current_view()
-        .ok_or_else(|| CliError::UnknownRevision("@".to_owned()))?;
+/// The current View, from the store, or `None` for an empty Operation_Log.
+fn current_view(repo: &Repo, idx: &OpIndex) -> Result<Option<View>, CliError> {
+    let Some(id) = idx.current_view() else {
+        return Ok(None);
+    };
     let bytes = repo.store().get(id)?;
-    Ok(View::decode(&bytes).map_err(KernelError::from)?)
+    Ok(Some(View::decode(&bytes).map_err(KernelError::from)?))
 }
 
 fn load_change(repo: &Repo, id: &ObjectId) -> Result<Change, CliError> {
@@ -289,7 +358,7 @@ mod backend_tests {
         assert_eq!(f.idx.revisions().len(), 7);
         // The empty prefix (below the minimum, so asked of the matcher
         // directly) matches all seven Revisions.
-        match by_revision_prefix(&f.idx, "x", "").unwrap_err() {
+        match by_revision_prefix(&f.idx, "x", "x", "").unwrap_err() {
             CliError::AmbiguousRevision { prefix, candidates } => {
                 assert_eq!(prefix, "x");
                 let first: Vec<String> =
@@ -309,6 +378,165 @@ mod backend_tests {
         for expr in [&c.render()[..3], "kkkkkkkk", "@@", ""] {
             let err = resolve(&f.repo, &f.idx, expr).unwrap_err();
             assert!(matches!(err, CliError::UnknownRevision(_)), "{expr}: {err}");
+        }
+    }
+
+    #[test]
+    fn resolves_non_main_hyphenated_parked_and_kz_branch_names() {
+        let mut f = fixture();
+        init(&mut f);
+        let r0 = revision(&f.repo, ChangeId::random().unwrap(), None, b"r0");
+        let r1 = revision(&f.repo, ChangeId::random().unwrap(), Some(&r0), b"r1");
+        let r2 = revision(&f.repo, ChangeId::random().unwrap(), Some(&r1), b"r2");
+        let r3 = revision(&f.repo, ChangeId::random().unwrap(), Some(&r2), b"r3");
+        // A Change_ID whose rendered prefix starts with "work".
+        let nibbles = ChangeId::parse_prefix("work").unwrap();
+        let mut work_change = ChangeId::random().unwrap();
+        work_change.0[0] = (nibbles[0] << 4) | nibbles[1];
+        work_change.0[1] = (nibbles[2] << 4) | nibbles[3];
+        assert!(work_change.render().starts_with("work"));
+        let r_collision = revision(&f.repo, work_change, Some(&r0), b"collision");
+        let wc = revision(&f.repo, ChangeId::random().unwrap(), Some(&r3), b"wc");
+
+        for rev in [&r0, &r1, &r2, &r_collision] {
+            record(
+                &f.repo,
+                &mut f.idx,
+                &f.device,
+                op_type::SNAPSHOT,
+                &view(rev, None),
+                std::slice::from_ref(rev),
+                None,
+            )
+            .unwrap();
+        }
+        let v = View::new(
+            wc.clone(),
+            vec![
+                (b"main".to_vec(), r1.clone()),
+                (b"topic".to_vec(), r2.clone()),
+                (b"fix-auth".to_vec(), r3.clone()),
+                (b"parked:HEAD:1".to_vec(), r2.clone()),
+                (b"release/v1~rc1".to_vec(), r1.clone()),
+                (b"work".to_vec(), r3.clone()),
+            ],
+        )
+        .unwrap();
+        record(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            op_type::SAVE,
+            &v,
+            &[r3.clone(), wc.clone()],
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(resolve(&f.repo, &f.idx, "main").unwrap(), r1);
+        assert_eq!(resolve(&f.repo, &f.idx, "topic").unwrap(), r2);
+        assert_eq!(resolve(&f.repo, &f.idx, "fix-auth").unwrap(), r3);
+        assert_eq!(resolve(&f.repo, &f.idx, "parked:HEAD:1").unwrap(), r2);
+        assert_eq!(resolve(&f.repo, &f.idx, "release/v1~rc1").unwrap(), r1);
+        // Exact branch "work" beats Change_ID prefix "work" (k-z collision).
+        assert_eq!(resolve(&f.repo, &f.idx, "work").unwrap(), r3);
+        // Full Change_ID still resolves the colliding revision.
+        assert_eq!(
+            resolve(&f.repo, &f.idx, &work_change.render()).unwrap(),
+            r_collision
+        );
+    }
+
+    #[test]
+    fn resolves_chained_parent_and_tilde_offsets_and_rejects_invalid_ones() {
+        let mut f = fixture();
+        init(&mut f);
+        let r0 = revision(&f.repo, ChangeId::random().unwrap(), None, b"r0");
+        let r1 = revision(&f.repo, ChangeId::random().unwrap(), Some(&r0), b"r1");
+        let r2 = revision(&f.repo, ChangeId::random().unwrap(), Some(&r1), b"r2");
+        let r3 = revision(&f.repo, ChangeId::random().unwrap(), Some(&r2), b"r3");
+        let c3 = Change::decode(&f.repo.store().get(&r3).unwrap())
+            .unwrap()
+            .id;
+        let wc = revision(&f.repo, ChangeId::random().unwrap(), Some(&r3), b"wc");
+
+        for rev in [&r0, &r1, &r2] {
+            record(
+                &f.repo,
+                &mut f.idx,
+                &f.device,
+                op_type::SNAPSHOT,
+                &view(rev, None),
+                std::slice::from_ref(rev),
+                None,
+            )
+            .unwrap();
+        }
+        let v = View::new(
+            wc.clone(),
+            vec![
+                (b"main".to_vec(), r3.clone()),
+                (b"fix-auth".to_vec(), r3.clone()),
+                (b"parked:HEAD:1".to_vec(), r2.clone()),
+            ],
+        )
+        .unwrap();
+        record(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            op_type::SAVE,
+            &v,
+            &[r3.clone(), wc.clone()],
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(resolve(&f.repo, &f.idx, "@-").unwrap(), r3);
+        assert_eq!(resolve(&f.repo, &f.idx, "@--").unwrap(), r2);
+        assert_eq!(resolve(&f.repo, &f.idx, "@---").unwrap(), r1);
+        assert_eq!(resolve(&f.repo, &f.idx, "@----").unwrap(), r0);
+        assert_eq!(resolve(&f.repo, &f.idx, "@~1").unwrap(), r3);
+        assert_eq!(resolve(&f.repo, &f.idx, "@~2").unwrap(), r2);
+        assert_eq!(resolve(&f.repo, &f.idx, "@~4").unwrap(), r0);
+        assert_eq!(resolve(&f.repo, &f.idx, "@-~2").unwrap(), r1);
+        assert_eq!(resolve(&f.repo, &f.idx, "@~2-").unwrap(), r1);
+
+        assert_eq!(resolve(&f.repo, &f.idx, "main-").unwrap(), r2);
+        assert_eq!(resolve(&f.repo, &f.idx, "main~3").unwrap(), r0);
+        assert_eq!(resolve(&f.repo, &f.idx, "fix-auth-").unwrap(), r2);
+        assert_eq!(resolve(&f.repo, &f.idx, "fix-auth--").unwrap(), r1);
+        assert_eq!(resolve(&f.repo, &f.idx, "fix-auth~2").unwrap(), r1);
+        assert_eq!(resolve(&f.repo, &f.idx, "parked:HEAD:1~2").unwrap(), r0);
+
+        // Change_ID and Revision prefixes also accept offsets.
+        let change_expr = format!("{}~2", &c3.render()[..6]);
+        assert_eq!(resolve(&f.repo, &f.idx, &change_expr).unwrap(), r1);
+        let rev_expr = format!("{}~2", &hex::encode(r3.digest())[..8]);
+        assert_eq!(resolve(&f.repo, &f.idx, &rev_expr).unwrap(), r1);
+
+        // Walking past root and invalid suffixes fail cleanly with UnknownRevision.
+        for bad in [
+            "@-----",
+            "@~5",
+            "main~4",
+            "parked:HEAD:1~3",
+            "@~0",
+            "main~0",
+            "@~",
+            "@~abc",
+            "@~-1",
+            "@~+1",
+            "@~999999999999999999999999999999",
+            "~1",
+            "-",
+            "--",
+        ] {
+            let err = resolve(&f.repo, &f.idx, bad).unwrap_err();
+            assert!(
+                matches!(err, CliError::UnknownRevision(ref e) if e == bad),
+                "{bad}: {err}"
+            );
         }
     }
 }

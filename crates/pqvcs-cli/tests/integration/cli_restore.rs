@@ -439,6 +439,56 @@ fn restore_case_alias_works_on_ntfs_by_default() {
 }
 
 #[test]
+fn restore_resolves_non_main_branches_and_ancestor_offsets() {
+    let sor = Sor::new("restore-non-main-branch");
+    init_repo(&sor);
+    write(&sor, "a", b"v1");
+    save(&sor, "v1");
+    write(&sor, "a", b"v2");
+    save(&sor, "v2");
+    write(&sor, "a", b"v3");
+    save(&sor, "v3");
+    let saved = saved_revisions(&sor);
+
+    // Record a view with non-main branches (including hyphenated and parked names).
+    {
+        let repo = Repo::open(&sor.work(), LockMode::Write).unwrap();
+        let (mut idx, _) = OpIndex::open(&repo).unwrap();
+        let key_store = KeyStore::file(sor.key_dir());
+        let signer = device_signer(&repo, &key_store, &mut Vec::new()).unwrap();
+        let current_view: View = get(&repo, idx.current_view().unwrap());
+        let mut branches = current_view.branches().to_vec();
+        branches.push((b"topic".to_vec(), saved[2].0.clone()));
+        branches.push((b"fix-auth".to_vec(), saved[1].0.clone()));
+        branches.push((b"parked:HEAD:1".to_vec(), saved[0].0.clone()));
+        let next_view = View::new(current_view.working_copy.clone(), branches).unwrap();
+        record(
+            &repo,
+            &mut idx,
+            &signer,
+            op_type::SNAPSHOT,
+            &next_view,
+            std::slice::from_ref(&current_view.working_copy),
+            None,
+        )
+        .unwrap();
+    }
+
+    write(&sor, "a", b"dirty");
+    ok(sor.run(["restore", "--from", "topic~2", "a"]));
+    assert_eq!(read(&sor, "a"), b"v1");
+
+    ok(sor.run(["restore", "--from", "fix-auth", "a"]));
+    assert_eq!(read(&sor, "a"), b"v2");
+
+    ok(sor.run(["restore", "--from", "parked:HEAD:1", "a"]));
+    assert_eq!(read(&sor, "a"), b"v1");
+
+    ok(sor.run(["restore", "--from", "topic", "a"]));
+    assert_eq!(read(&sor, "a"), b"v3");
+}
+
+#[test]
 fn restore_missing_path_fails_without_recording_and_preserves_undo_target() {
     let sor = Sor::new("restore-missing-preserves-undo");
     two_save_history(&sor);

@@ -1685,14 +1685,6 @@ impl<S: StorageFs> QuotaLedger<S> {
         self.records.get(&id).map(|record| &record.stored.charge)
     }
 
-    /// Deterministic identifiers of every reservation in `status`.
-    pub fn reservations_with_status(&self, status: ReservationStatus) -> Vec<ReservationId> {
-        self.records
-            .iter()
-            .filter_map(|(id, record)| (record.status == status).then_some(*id))
-            .collect()
-    }
-
     /// Current distinct account and tenant budget generations for `scope`.
     ///
     /// The generations are reconstructed from the same append-only ledger as

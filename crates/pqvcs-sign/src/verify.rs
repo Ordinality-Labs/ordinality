@@ -19,7 +19,9 @@ use pqvcs_kernel::ArtifactError;
 
 use crate::display::{escape, utc_time};
 use crate::error::ToolError;
+use crate::json::{self, Json};
 use crate::keys::{profile_name, ProfileArg};
+use crate::output::{self, OutputMode};
 use crate::sign::{name_bytes, SIGNATURE_SUFFIX};
 
 /// Flags for `pqvcs-sign verify`.
@@ -92,6 +94,11 @@ fn read_sig(path: &Path) -> Result<Vec<u8>, ToolError> {
 /// `pqvcs-sign verify`: verifies one file (Requirement 9). `main` prints a
 /// failure as `NOT VERIFIED: <reason>`.
 pub fn verify(args: &VerifyArgs) -> Result<(), ToolError> {
+    verify_with_mode(args, OutputMode::Human)
+}
+
+/// Like [`verify`], formatting output according to `mode`.
+pub fn verify_with_mode(args: &VerifyArgs, mode: OutputMode) -> Result<(), ToolError> {
     let sig_path = args.sig.clone().unwrap_or_else(|| {
         let mut p = args.file.clone().into_os_string();
         p.push(SIGNATURE_SUFFIX);
@@ -119,24 +126,48 @@ pub fn verify(args: &VerifyArgs) -> Result<(), ToolError> {
         other => other.into(),
     })?;
 
-    outln!("verified {}", args.file.display());
-    outln!("  digest     {}", v.digest);
-    outln!("  key        {}", hex::encode(v.key_id.as_bytes()));
-    outln!(
-        "  profile    {} ({})",
-        profile_name(v.profile),
-        escape(v.alg.id())
-    );
-    outln!("  statement  {}", v.statement_id);
-    outln!("claims made by the signer (not checked by anyone):");
-    print_claims(&v.claims)?;
-    outln!("Pin the digest and the key, not the .pqsig file.");
-    Ok(())
+    match mode {
+        OutputMode::Human => {
+            outln!("verified {}", args.file.display());
+            outln!("  digest     {}", v.digest);
+            outln!("  key        {}", hex::encode(v.key_id.as_bytes()));
+            outln!(
+                "  profile    {} ({})",
+                profile_name(v.profile),
+                escape(v.alg.id())
+            );
+            outln!("  statement  {}", v.statement_id);
+            outln!("claims made by the signer (not checked by anyone):");
+            print_claims(&v.claims)?;
+            outln!("Pin the digest and the key, not the .pqsig file.");
+            Ok(())
+        }
+        OutputMode::Quiet => Ok(()),
+        OutputMode::Json => {
+            let data = Json::Object(vec![
+                ("verified", Json::Bool(true)),
+                ("file", Json::text(args.file.display().to_string())),
+                ("signature", Json::text(sig_path.display().to_string())),
+                ("digest", Json::text(v.digest.render())),
+                ("key_id", Json::text(hex::encode(v.key_id.as_bytes()))),
+                ("profile", Json::text(profile_name(v.profile))),
+                ("algorithm", Json::text(escape(v.alg.id()))),
+                ("statement_id", Json::text(v.statement_id.to_string())),
+                ("claims", claims_json(&v.claims)),
+            ]);
+            output::write_raw_out(&json::success("verify", data))
+        }
+    }
 }
 
 /// `pqvcs-sign inspect`: shows a Signature_File without trusting it
 /// (Requirement 10).
 pub fn inspect(args: &InspectArgs) -> Result<(), ToolError> {
+    inspect_with_mode(args, OutputMode::Human)
+}
+
+/// Like [`inspect`], formatting output according to `mode`.
+pub fn inspect_with_mode(args: &InspectArgs, mode: OutputMode) -> Result<(), ToolError> {
     let bytes = read_sig(&args.signature)?;
     let malformed = |e| ToolError::Verify(ArtifactError::Malformed(e));
     let file = SignatureFile::decode(&bytes).map_err(malformed)?;
@@ -144,24 +175,65 @@ pub fn inspect(args: &InspectArgs) -> Result<(), ToolError> {
     let s = &statement.record;
     let statement_id = file.statement_id()?;
 
-    outln!("not verified: this only shows what the file says");
-    outln!("  file       {}", args.signature.display());
-    outln!(
-        "  profile    {} ({})",
-        profile_name(statement.header.profile),
-        escape(statement.header.alg.id())
-    );
-    outln!("  key        {}", hex::encode(s.signer.key_id().as_bytes()));
-    outln!("  digest     {}", s.digest);
-    outln!("  length     {}", s.length);
-    outln!("  statement  {statement_id}");
-    outln!("claims made by the signer (not checked by anyone):");
-    print_claims(&s.claims)?;
-    outln!(
-        "To trust this file, check it with `pqvcs-sign verify <file> --key <Key_ID>`, using a \
-         Key_ID the project publishes, not the one above."
-    );
-    Ok(())
+    match mode {
+        OutputMode::Human => {
+            outln!("not verified: this only shows what the file says");
+            outln!("  file       {}", args.signature.display());
+            outln!(
+                "  profile    {} ({})",
+                profile_name(statement.header.profile),
+                escape(statement.header.alg.id())
+            );
+            outln!("  key        {}", hex::encode(s.signer.key_id().as_bytes()));
+            outln!("  digest     {}", s.digest);
+            outln!("  length     {}", s.length);
+            outln!("  statement  {statement_id}");
+            outln!("claims made by the signer (not checked by anyone):");
+            print_claims(&s.claims)?;
+            outln!(
+                "To trust this file, check it with `pqvcs-sign verify <file> --key <Key_ID>`, using a \
+                 Key_ID the project publishes, not the one above."
+            );
+            Ok(())
+        }
+        OutputMode::Quiet => Ok(()),
+        OutputMode::Json => {
+            let data = Json::Object(vec![
+                ("verified", Json::Bool(false)),
+                ("file", Json::text(args.signature.display().to_string())),
+                (
+                    "profile",
+                    Json::text(profile_name(statement.header.profile)),
+                ),
+                ("algorithm", Json::text(escape(statement.header.alg.id()))),
+                (
+                    "key_id",
+                    Json::text(hex::encode(s.signer.key_id().as_bytes())),
+                ),
+                ("digest", Json::text(s.digest.render())),
+                ("length", Json::Number(s.length)),
+                ("statement_id", Json::text(statement_id.to_string())),
+                ("claims", claims_json(&s.claims)),
+            ]);
+            output::write_raw_out(&json::success("inspect", data))
+        }
+    }
+}
+
+/// Encodes untrusted Claims for JSON output, escaping bytes before JSON string
+/// encoding so control characters and invalid UTF-8 remain deterministic
+/// printable text.
+fn claims_json(c: &Claims) -> Json {
+    let opt = |v: &Option<Vec<u8>>| Json::opt_text(v.as_deref().map(escape));
+    Json::Object(vec![
+        ("name", opt(&c.name)),
+        ("repository", opt(&c.source_repository)),
+        ("revision", opt(&c.source_revision)),
+        ("tag", opt(&c.release_tag)),
+        ("run", opt(&c.ci_run)),
+        ("signed_at_utc", Json::text(utc_time(c.signing_time))),
+        ("signed_at_ms", Json::Number(c.signing_time)),
+    ])
 }
 
 /// Prints the Claims, escaped; an absent claim shows as `(none)`.

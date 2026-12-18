@@ -51,9 +51,6 @@ pub const TAG: &[u8] = b"pqvcs/merge-conflict/v1\0";
 /// Largest path in bytes.
 pub const MAX_PATH_BYTES: usize = crate::path::MAX_PATH_BYTES;
 
-/// A merge-conflict never moves protected main.
-pub const MOVES_MAIN: bool = false;
-
 /// Smallest encoded term: three `U` scalars and an empty `B` digest.
 const MIN_TERM_BYTES: usize = 28;
 

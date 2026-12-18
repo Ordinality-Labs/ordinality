@@ -4,14 +4,12 @@ use pqvcs_kernel::crypto::{KeyPair, Profile, SecretKey};
 const RUN: [u8; 16] = [0x42; 16];
 
 fn key_text() -> Vec<u8> {
-    static KEY: std::sync::OnceLock<pqvcs_kernel::crypto::SecretText> = std::sync::OnceLock::new();
-    KEY.get_or_init(|| {
-        let (_, secret) = KeyPair::generate_exportable(Profile::Strict).unwrap();
-        secret.to_text().unwrap()
-    })
-    .as_str()
-    .as_bytes()
-    .to_vec()
+    static KEY: std::sync::LazyLock<pqvcs_kernel::crypto::SecretText> =
+        std::sync::LazyLock::new(|| {
+            let (_, secret) = KeyPair::generate_exportable(Profile::Strict).unwrap();
+            secret.to_text().unwrap()
+        });
+    KEY.as_str().as_bytes().to_vec()
 }
 
 fn material() -> AgentRunMaterial {
