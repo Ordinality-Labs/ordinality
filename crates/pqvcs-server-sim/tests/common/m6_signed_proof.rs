@@ -143,6 +143,9 @@ pub fn scope_from_proof(team_id: [u8; 16], proof_bytes: &[u8]) -> HostedScope {
     let envelope = decode(proof_bytes).expect("proof decodes");
     let header = envelope.record(RecordKind::Header).expect("header");
     let repository = envelope.record(RecordKind::Repository).expect("repository");
+    let publication = envelope
+        .record(RecordKind::Publication)
+        .expect("publication");
     HostedScope::new(
         team_id,
         HostedRepositoryIdentity::new(
@@ -166,7 +169,7 @@ pub fn scope_from_proof(team_id: [u8; 16], proof_bytes: &[u8]) -> HostedScope {
             .expect("target")
             .try_into()
             .expect("target width"),
-        b"refs/heads/main".to_vec(),
+        publication.bytes(2).expect("publication target").to_vec(),
     )
     .expect("hosted scope")
 }

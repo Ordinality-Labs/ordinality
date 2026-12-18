@@ -33,7 +33,7 @@ use serde_json::{json, Value};
 
 use super::m6_export::{
     archive_objects_for_proof, inventory_mismatches, make_read_only, materialize_export,
-    ord_binary, snapshot, ProducedProof, TestDir,
+    ord_binary, snapshot, verify_in_isolated, ProducedProof, TestDir,
 };
 use super::m6_journey::{
     activate, enroll_alpha_beta, preview, prompt_count, proof_bytes_field, request, review_policy,
@@ -342,88 +342,18 @@ fn produce_agent_pilot_proof() -> PilotProduction {
     }
 }
 
-fn executable_on_path(name: &str) -> Option<PathBuf> {
-    let paths = std::env::var_os("PATH")?;
-    std::env::split_paths(&paths)
-        .map(|directory| directory.join(name))
-        .find(|candidate| candidate.is_file())
-}
-
-struct NetworkIsolationRunner {
-    program: PathBuf,
-    args: Vec<&'static str>,
-    label: &'static str,
-    command_prefix: &'static str,
-}
-
 struct IsolatedVerification {
     output: Output,
     isolation: String,
     command: String,
 }
 
-fn network_isolation_runner() -> Option<NetworkIsolationRunner> {
-    if !cfg!(target_os = "linux") {
-        return None;
-    }
-    let unshare = executable_on_path("unshare")?;
-    for (label, namespace_args, command_prefix) in [
-        (
-            "linux-unshare-user-net",
-            vec!["--user", "--map-root-user", "--net"],
-            "unshare --user --map-root-user --net",
-        ),
-        ("linux-unshare-net", vec!["--net"], "unshare --net"),
-    ] {
-        let probe = Command::new(&unshare)
-            .args(&namespace_args)
-            .arg(python_executable())
-            .arg("-c")
-            .arg("pass")
-            .current_dir(workspace_root())
-            .output();
-        if probe.is_ok_and(|output| output.status.success()) {
-            return Some(NetworkIsolationRunner {
-                program: unshare,
-                args: namespace_args,
-                label,
-                command_prefix,
-            });
-        }
-    }
-    None
-}
-
-fn disconnected_verify_in(
-    directory: &Path,
-    object_root: bool,
-    isolation: &NetworkIsolationRunner,
-) -> IsolatedVerification {
-    let mut verifier_args = vec!["proof", "verify", "change.ocp"];
-    if object_root {
-        verifier_args.extend(["--object-root", "objects"]);
-    }
-    verifier_args.push("--json");
-    let verifier_command = if object_root {
-        "ord proof verify change.ocp --object-root objects --json"
-    } else {
-        "ord proof verify change.ocp --json"
-    };
-
-    let mut command = Command::new(&isolation.program);
-    command
-        .args(&isolation.args)
-        .arg(ord_binary())
-        .args(&verifier_args)
-        .current_dir(directory)
-        .env_remove("PQVCS_KEY_DIR")
-        .env_remove("PQVCS_SIGN_KEY_DIR")
-        .env_remove("ORD_AGENT_RUN")
-        .env_remove("ORD_AGENT_KEY");
+fn disconnected_verify_in(directory: &Path, object_root: bool) -> IsolatedVerification {
+    let (output, isolation, command) = verify_in_isolated(directory, object_root);
     IsolatedVerification {
-        output: command.output().unwrap(),
-        isolation: isolation.label.to_owned(),
-        command: format!("{} {}", isolation.command_prefix, verifier_command),
+        output,
+        isolation,
+        command,
     }
 }
 
@@ -788,13 +718,6 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
             && object.bytes == witness_receipt_bytes
     }));
 
-    let Some(isolation_runner) = network_isolation_runner() else {
-        eprintln!(
-            "strong network isolation is unavailable; skipping the M6 pilot offline replay and G2 evidence recording"
-        );
-        return;
-    };
-
     let replay = TestDir::new("pilot-disconnected-replay");
     materialize_export(&export_artifact, replay.path());
     let mismatches = inventory_mismatches(&export_artifact, replay.path());
@@ -804,8 +727,12 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
     );
     make_read_only(replay.path());
     let before = snapshot(replay.path());
-    let self_contained = disconnected_verify_in(replay.path(), false, &isolation_runner);
-    let with_objects = disconnected_verify_in(replay.path(), true, &isolation_runner);
+    let self_contained = disconnected_verify_in(replay.path(), false);
+    let with_objects = disconnected_verify_in(replay.path(), true);
+    for label in [&self_contained.isolation, &with_objects.isolation] {
+        assert!(!label.is_empty());
+        assert_ne!(label, "process-environment-only-no-network-namespace");
+    }
     for output in [&self_contained.output, &with_objects.output] {
         assert_eq!(
             output.status.code(),

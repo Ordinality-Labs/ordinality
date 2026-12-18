@@ -58,15 +58,6 @@ fn copy_digest48(bytes: &[u8], what: &'static str) -> Result<[u8; 48], HostedRev
     Ok(out)
 }
 
-fn copy_id16(bytes: &[u8], what: &'static str) -> Result<[u8; 16], HostedReviewError> {
-    let mut out = [0u8; 16];
-    if bytes.len() != 16 {
-        return Err(malformed(what));
-    }
-    out.copy_from_slice(bytes);
-    Ok(out)
-}
-
 fn bounded(
     bytes: &[u8],
     maximum: usize,
@@ -752,20 +743,14 @@ fn validate_proof_scope(
     envelope: &ProofEnvelope,
     scope: &HostedScope,
 ) -> Result<(), HostedReviewError> {
-    let header = record(envelope, RecordKind::Header)?;
-    let repository = record(envelope, RecordKind::Repository)?;
-    if copy_id16(&req_bytes(repository, 2)?, "proof repository id")?
-        != scope.repository.repository_id
-        || req_uint(header, 4)? != scope.repository.format
-        || req_bytes(header, 5)? != scope.repository.hash_algorithm
-        || req_bytes(header, 6)? != scope.repository.signature_profile
-        || copy_id16(&req_bytes(repository, 3)?, "proof authority journal id")?
-            != scope.authority_journal_id
-        || copy_id16(&req_bytes(repository, 4)?, "proof target log id")? != scope.target_log_id
-    {
-        return Err(HostedReviewError::ScopeMismatch);
-    }
-    Ok(())
+    crate::hosted_scope::validate_proof_scope(envelope, scope).map_err(|error| match error {
+        crate::hosted_scope::ProofScopeValidationError::Mismatch => {
+            HostedReviewError::ScopeMismatch
+        }
+        crate::hosted_scope::ProofScopeValidationError::MalformedInput(what) => {
+            HostedReviewError::MalformedInput(what)
+        }
+    })
 }
 
 fn proof_trace(

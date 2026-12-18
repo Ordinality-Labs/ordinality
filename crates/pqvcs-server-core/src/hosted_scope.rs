@@ -25,7 +25,9 @@ use std::fmt;
 
 use aws_lc_rs::digest;
 
-use crate::change_proof::{canonical_policy_digest, ProofTrustAnchors};
+use crate::change_proof::{
+    canonical_policy_digest, ProofEnvelope, ProofRecord, ProofTrustAnchors, RecordKind,
+};
 use crate::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedPolicyPin, HostedScope, RetentionTerms,
     TransferKind,
@@ -61,6 +63,79 @@ fn sha384_parts(parts: &[&[u8]]) -> [u8; 48] {
         bytes.extend_from_slice(part);
     }
     sha384(&bytes)
+}
+
+/// Exact failure while binding a decoded proof envelope to one hosted scope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProofScopeValidationError {
+    /// A decoded proof field required for scope binding is absent or malformed.
+    MalformedInput(&'static str),
+    /// The proof is structurally readable but names another repository pin.
+    Mismatch,
+}
+
+fn proof_record(
+    envelope: &ProofEnvelope,
+    kind: RecordKind,
+) -> Result<&ProofRecord, ProofScopeValidationError> {
+    envelope
+        .record(kind)
+        .ok_or(ProofScopeValidationError::MalformedInput(
+            "canonical proof record",
+        ))
+}
+
+fn proof_bytes(record: &ProofRecord, field: u64) -> Result<&[u8], ProofScopeValidationError> {
+    record
+        .bytes(field)
+        .ok_or(ProofScopeValidationError::MalformedInput(
+            "canonical proof byte field",
+        ))
+}
+
+fn proof_uint(record: &ProofRecord, field: u64) -> Result<u64, ProofScopeValidationError> {
+    record
+        .uint(field)
+        .ok_or(ProofScopeValidationError::MalformedInput(
+            "canonical proof integer field",
+        ))
+}
+
+fn proof_id16(
+    record: &ProofRecord,
+    field: u64,
+    what: &'static str,
+) -> Result<[u8; 16], ProofScopeValidationError> {
+    let bytes = proof_bytes(record, field)?;
+    let mut out = [0u8; 16];
+    if bytes.len() != out.len() {
+        return Err(ProofScopeValidationError::MalformedInput(what));
+    }
+    out.copy_from_slice(bytes);
+    Ok(out)
+}
+
+/// Validates every repository identity pin that a proof is allowed to retain
+/// or review under `scope`. This includes the publication target, because a
+/// proof minted for another target is foreign even when its repository IDs match.
+pub(crate) fn validate_proof_scope(
+    envelope: &ProofEnvelope,
+    scope: &HostedScope,
+) -> Result<(), ProofScopeValidationError> {
+    let header = proof_record(envelope, RecordKind::Header)?;
+    let repository = proof_record(envelope, RecordKind::Repository)?;
+    let publication = proof_record(envelope, RecordKind::Publication)?;
+    if proof_id16(repository, 2, "proof repository id")? != scope.repository.repository_id
+        || proof_uint(header, 4)? != scope.repository.format
+        || proof_bytes(header, 5)? != scope.repository.hash_algorithm
+        || proof_bytes(header, 6)? != scope.repository.signature_profile
+        || proof_id16(repository, 3, "proof authority journal id")? != scope.authority_journal_id
+        || proof_id16(repository, 4, "proof target log id")? != scope.target_log_id
+        || proof_bytes(publication, 2)? != scope.target
+    {
+        return Err(ProofScopeValidationError::Mismatch);
+    }
+    Ok(())
 }
 
 /// A bounded client-selected mutation request identifier.
