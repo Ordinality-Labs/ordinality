@@ -1,16 +1,13 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use aws_lc_rs::digest;
-use pqvcs_server_core::bounded_proof_harness::{merkle_root_oracle, HarnessLimits};
 use pqvcs_server_core::envelope_v2::NativeHash;
 use pqvcs_server_core::group_boundary::{crc32c, Descriptor, Hwm, StorageRole, Tuple};
 use pqvcs_server_core::group_install::{
-    GroupInstallInput, GroupInstaller, GroupPaths, JournalRootVerifier,
+    GroupInstallInput, GroupInstaller, GroupPaths, JournalRootVerifier, MerkleFrontier,
+    Rfc9162FrontierVerifier,
 };
 use pqvcs_server_core::log_bootstrap::{LogBootstrap, LogBootstrapPaths};
-use pqvcs_server_core::proof_preimage::NativeHasher;
-use pqvcs_server_core::rec_codec::HashAlg;
 use pqvcs_server_core::{
     CasStore, Digest48, DomainError, IdempotentStatusError, IdempotentStatusIndex, ObjectHasher,
     PublishMode, PublishReceipt, RequestIndex, RequestIntent, RequestScope, RequestToken,
@@ -178,46 +175,33 @@ fn bootstrap_fs() -> SimFs {
     boot.into_storage()
 }
 
-#[derive(Default)]
-struct Rfc9162Roots {
-    leaves: Vec<Vec<u8>>,
-}
+struct Rfc9162Roots(Rfc9162FrontierVerifier);
 
-impl NativeHasher for Rfc9162Roots {
-    fn hash(&self, alg: HashAlg, bytes: &[u8]) -> Option<Vec<u8>> {
-        let algorithm = match alg {
-            HashAlg::Sha384 => &digest::SHA384,
-            HashAlg::Sha512 => &digest::SHA512,
-        };
-        Some(digest::digest(algorithm, bytes).as_ref().to_vec())
+impl Default for Rfc9162Roots {
+    fn default() -> Self {
+        Self(Rfc9162FrontierVerifier::new(NativeHash::Sha384))
     }
 }
 
 impl JournalRootVerifier for Rfc9162Roots {
     fn reset(&mut self) {
-        self.leaves.clear();
+        self.0.reset();
     }
 
-    fn add_frame(&mut self, _position: u64, payload: &[u8]) {
-        self.leaves.push(payload.to_vec());
+    fn restore_frontier(&mut self, frontier: &MerkleFrontier) -> bool {
+        self.0.restore_frontier(frontier)
+    }
+
+    fn snapshot_frontier(&self) -> Option<MerkleFrontier> {
+        self.0.snapshot_frontier()
+    }
+
+    fn add_frame(&mut self, position: u64, payload: &[u8]) {
+        self.0.add_frame(position, payload);
     }
 
     fn root(&self) -> Option<Vec<u8>> {
-        let limits = HarnessLimits {
-            max_input_bytes: 1_048_568,
-            max_tree_leaves: 1_000_000,
-            max_proof_nodes: 64,
-            max_cases: 1,
-            max_artifact_bytes: 1024,
-        };
-        merkle_root_oracle(
-            self,
-            HashAlg::Sha384,
-            &self.leaves,
-            self.leaves.len() as u64,
-            &limits,
-        )
-        .ok()
+        self.0.root()
     }
 }
 
@@ -644,11 +628,13 @@ fn at08_atc08_negative_corrupt_installed_group_is_not_hidden_by_status_lookup() 
         .finish_outcome(&mut installer, &original, &group, &response(b"exact"))
         .expect("record outcome");
 
-    let journal_path = paths().journal().clone();
+    let segment_path = paths()
+        .segment_path(group.descriptor())
+        .expect("segment path");
     let mut corrupted = installer
         .storage()
-        .volatile_bytes(&journal_path)
-        .expect("journal")
+        .volatile_bytes(&segment_path)
+        .expect("segment")
         .to_vec();
     let last = corrupted.len().saturating_sub(1);
     if let Some(byte) = corrupted.get_mut(last) {
@@ -656,19 +642,19 @@ fn at08_atc08_negative_corrupt_installed_group_is_not_hidden_by_status_lookup() 
     }
     let metadata = installer
         .storage()
-        .volatile_metadata(&journal_path)
-        .expect("journal metadata");
+        .volatile_metadata(&segment_path)
+        .expect("segment metadata");
     installer
         .storage_mut()
         .publish(
-            &journal_path,
+            &segment_path,
             &corrupted,
             PublishMode::ReplaceExpected {
                 generation: metadata.0,
                 fence: metadata.1,
             },
         )
-        .expect("inject corrupt journal");
+        .expect("inject corrupt segment");
 
     let error = status
         .lookup_outcome(
