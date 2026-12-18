@@ -5,7 +5,6 @@
 //! the files, parses the flags and prints. Text from a Signature_File is
 //! shown through [`escape`] (Requirement 10.3).
 
-use std::fs::{self, File};
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
@@ -22,6 +21,7 @@ use crate::error::ToolError;
 use crate::json::{self, Json};
 use crate::keys::{profile_name, ProfileArg};
 use crate::output::{self, OutputMode};
+use crate::regular_file::open_regular_file;
 use crate::sign::{name_bytes, SIGNATURE_SUFFIX};
 
 /// Flags for `pqvcs-sign verify`.
@@ -84,7 +84,7 @@ fn io_error(path: &Path, source: std::io::Error) -> ToolError {
 
 /// Reads a Signature_File, at most 64 KiB and one byte (Requirement 7.4).
 fn read_sig(path: &Path) -> Result<Vec<u8>, ToolError> {
-    let mut file = File::open(path).map_err(|source| io_error(path, source))?;
+    let mut file = open_regular_file(path)?;
     read_signature_file(&mut file).map_err(|e| match e {
         ArtifactError::Io(source) => io_error(path, source),
         other => other.into(),
@@ -105,10 +105,7 @@ pub fn verify_with_mode(args: &VerifyArgs, mode: OutputMode) -> Result<(), ToolE
         PathBuf::from(p)
     });
     let sig = read_sig(&sig_path)?;
-    let meta = fs::metadata(&args.file).map_err(|source| io_error(&args.file, source))?;
-    if !meta.is_file() {
-        return Err(ToolError::NotRegularFile(args.file.clone()));
-    }
+    let file = open_regular_file(&args.file)?;
     let expected_name = match &args.name {
         Some(n) => n.as_bytes().to_vec(),
         None => args.file.file_name().map(name_bytes).unwrap_or_default(),
@@ -120,7 +117,6 @@ pub fn verify_with_mode(args: &VerifyArgs, mode: OutputMode) -> Result<(), ToolE
         expected_name: &expected_name,
         expected_tag: args.tag.as_deref().map(str::as_bytes),
     };
-    let file = File::open(&args.file).map_err(|source| io_error(&args.file, source))?;
     let v = verify_artifact(&sig, &mut BufReader::new(file), &opts).map_err(|e| match e {
         ArtifactError::Io(source) => io_error(&args.file, source),
         other => other.into(),
