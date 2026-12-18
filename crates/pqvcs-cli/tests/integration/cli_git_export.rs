@@ -383,7 +383,8 @@ mod tests {
         let head = git_text(&sor, &["rev-parse", "HEAD"]);
         let syncs = {
             let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
-            git_sync_ids(&OpIndex::open_read_only(&repo).unwrap().0)
+            let index = OpIndex::open_read_only(&repo).unwrap().0;
+            git_sync_ids(&index)
         };
         let lock_path = sor.work().join(".git/refs/heads/main.lock");
         fs::write(lock_path, "external Git ref lock\n").unwrap();

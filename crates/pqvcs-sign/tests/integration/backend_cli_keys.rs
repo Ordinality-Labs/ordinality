@@ -51,10 +51,8 @@ fn default_store(tool: &Tool) -> PathBuf {
 /// A fresh exportable key's Key_ID (lowercase hex) and Secret_Key_Text.
 fn new_key(profile: Profile) -> (String, String) {
     let (pair, secret) = KeyPair::generate_exportable(profile).unwrap();
-    (
-        hex::encode(pair.key_id().as_bytes()),
-        secret.to_text().unwrap().as_str().to_owned(),
-    )
+    let text = secret.to_text().unwrap().as_str().to_owned();
+    (hex::encode(pair.key_id().as_bytes()), text)
 }
 
 /// Writes a file readable by its owner only.

@@ -334,7 +334,10 @@ fn flush_staged(state: &mut BatchState) -> io::Result<()> {
     }
 
     let mut iter = staged.into_iter();
-    while let Some(item) = iter.next() {
+    loop {
+        let Some(item) = iter.next() else {
+            break;
+        };
         let StagedWrite {
             temp,
             target,

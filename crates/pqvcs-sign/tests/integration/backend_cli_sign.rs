@@ -24,7 +24,8 @@ fn stderr(out: &Output) -> String {
 /// A fresh exportable key: its Key_ID and Secret_Key_Text.
 fn new_key(profile: Profile) -> (KeyId, String) {
     let (pair, secret) = KeyPair::generate_exportable(profile).unwrap();
-    (pair.key_id(), secret.to_text().unwrap().as_str().to_owned())
+    let text = secret.to_text().unwrap().as_str().to_owned();
+    (pair.key_id(), text)
 }
 
 /// Runs `sign` with `key` in `PQVCS_SIGNING_KEY`.

@@ -54,7 +54,7 @@ pub(crate) fn hex_lower(bytes: &[u8]) -> String {
 }
 
 macro_rules! fixed_id {
-    ($name:ident, $len:expr, $doc:literal) => {
+    ($name:ident, $len:expr_2021, $doc:literal) => {
         #[doc = $doc]
         #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
         pub struct $name([u8; $len]);

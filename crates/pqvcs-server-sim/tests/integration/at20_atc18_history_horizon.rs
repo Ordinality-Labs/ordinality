@@ -426,13 +426,9 @@ fn empty_monitor_log_fact() -> HorizonCaseFact {
     let first = {
         let mut monitor = stop::bootstrap(&mut fs, &fixture, prefix);
         let mut signer = fixture.signer();
+        let verifier = fixture.verifier();
         monitor
-            .respond_exact_cut(
-                &request,
-                &mut signer,
-                &fixture.verifier(),
-                &stop::native_digest,
-            )
+            .respond_exact_cut(&request, &mut signer, &verifier, &stop::native_digest)
             .expect("empty response")
     };
     assert_eq!(first.response.payload.intake_size, 0);

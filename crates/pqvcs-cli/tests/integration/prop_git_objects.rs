@@ -147,12 +147,13 @@ fn git_with_stdin(repo: &ScratchRepo, args: &[&str], input: &[u8]) -> Result<Out
     let mut child = command
         .spawn()
         .map_err(|error| format!("spawn git {args:?}: {error}"))?;
-    let write_result = if let Some(mut stdin) = child.stdin.take() {
-        let result = stdin.write_all(input);
-        drop(stdin);
-        Some(result)
-    } else {
-        None
+    let write_result = match child.stdin.take() {
+        Some(mut stdin) => {
+            let result = stdin.write_all(input);
+            drop(stdin);
+            Some(result)
+        }
+        None => None,
     };
     let output = child
         .wait_with_output()

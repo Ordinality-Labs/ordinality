@@ -777,7 +777,7 @@ fn at_c18_server_cache_substitution_of_native_or_publication_state_refuses() {
     let publication = publication_output(true, true);
     let prior = publication_output(false, false);
     macro_rules! input {
-        ($pin:expr) => {
+        ($pin:expr_2021) => {
             ProofCheckpointInput {
                 locator: &fixture.locator,
                 pin: &fixture.pin,

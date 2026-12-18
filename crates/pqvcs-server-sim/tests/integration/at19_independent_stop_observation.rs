@@ -135,8 +135,9 @@ fn at19_empty_tree_exact_response_carries_empty_root_and_no_ticket() {
     let receipt = {
         let mut monitor = bootstrap(&mut fs, &fixture, prefix);
         let mut signer = fixture.signer();
+        let verifier = fixture.verifier();
         monitor
-            .respond_exact_cut(&request, &mut signer, &fixture.verifier(), &native_digest)
+            .respond_exact_cut(&request, &mut signer, &verifier, &native_digest)
             .expect("empty exact response")
     };
     assert_eq!(receipt.response.payload.intake_size, 0);
@@ -164,8 +165,9 @@ fn at19_wrong_domain_response_is_scope_mismatch() {
     let receipt = {
         let mut monitor = bootstrap(&mut fs, &fixture, prefix);
         let mut signer = fixture.signer();
+        let verifier = fixture.verifier();
         monitor
-            .respond_exact_cut(&request, &mut signer, &fixture.verifier(), &native_digest)
+            .respond_exact_cut(&request, &mut signer, &verifier, &native_digest)
             .expect("response")
     };
     let error = verify_intake_response(

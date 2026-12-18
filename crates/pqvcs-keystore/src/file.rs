@@ -299,7 +299,8 @@ impl KeyStore {
             .map_err(|source| unreadable(entry, source))?
             .ok_or_else(damaged)?;
         let text = std::str::from_utf8(&bytes).map_err(|_| damaged())?;
-        match SecretKey::from_text(text) {
+        let key = SecretKey::from_text(text);
+        match key {
             Ok(key) => Ok(key),
             // An RFC-bound key in an Interim_Build is not damage.
             Err(KernelError::ContextUnavailable) => Err(KernelError::ContextUnavailable.into()),

@@ -83,7 +83,8 @@ fn secret_key_vectors() {
         assert_eq!(key.to_text().unwrap().as_str(), text, "{name}: text");
 
         // Loading depends on the build.
-        match SecretKey::from_text(&text) {
+        let loaded = SecretKey::from_text(&text);
+        match loaded {
             Ok(loaded) => {
                 assert!(loadable(alg), "{name} loaded in an Interim_Build");
                 assert_eq!(loaded, key);

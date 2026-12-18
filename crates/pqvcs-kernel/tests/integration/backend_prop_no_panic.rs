@@ -92,8 +92,8 @@ fn open(kind: LogKind, profile: Profile) -> ActionLog<MemoryLogStorage> {
 
 impl Fixture {
     fn new(profile: Profile) -> Self {
-        let gen = || KeyPair::generate(profile).unwrap();
-        let (device, phone, agent, admin) = (gen(), gen(), gen(), gen());
+        let gen_key = || KeyPair::generate(profile).unwrap();
+        let (device, phone, agent, admin) = (gen_key(), gen_key(), gen_key(), gen_key());
         let policy = RecoveryPolicy::new(&[admin.public().clone()], 1, false).unwrap();
         let none = KeyStateModel::new();
 
@@ -209,7 +209,7 @@ impl Fixture {
 
         // A checkpoint of the repo log under a root-signed Log_Key certificate.
         let root = TestRootSigner::new(false).unwrap();
-        let log_key = gen();
+        let log_key = gen_key();
         let cert = issue_log_key_certificate(
             &root,
             &LogKeyCertificate {

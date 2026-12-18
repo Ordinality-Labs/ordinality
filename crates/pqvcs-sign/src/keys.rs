@@ -157,16 +157,19 @@ pub fn select_key_with_env(
             pair: load_key_file(path)?,
             source: KeySource::KeyFile(path.to_path_buf()),
         }
-    } else if let Some(text) = key_from_environment(&env)? {
-        let pair = load_text(&text).inspect_err(|_| {
-            errln!("pqvcs-sign: the key in {SIGNING_KEY_VAR} can't be used");
-        })?;
-        SelectedKey {
-            pair,
-            source: KeySource::Environment,
-        }
     } else {
-        laptop_key(profile.unwrap_or(Profile::Default), ci_is_set(&env), &env)?
+        match key_from_environment(&env)? {
+            Some(text) => {
+                let pair = load_text(&text).inspect_err(|_| {
+                    errln!("pqvcs-sign: the key in {SIGNING_KEY_VAR} can't be used");
+                })?;
+                SelectedKey {
+                    pair,
+                    source: KeySource::Environment,
+                }
+            }
+            None => laptop_key(profile.unwrap_or(Profile::Default), ci_is_set(&env), &env)?,
+        }
     };
     if let Some(asked) = profile {
         if selected.pair.profile() != asked {

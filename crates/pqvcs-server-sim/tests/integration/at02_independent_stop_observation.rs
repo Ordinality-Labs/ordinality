@@ -42,8 +42,9 @@ fn at02_positive_observation_persists_preimage_before_signed_ticket_and_verifies
     let receipt = {
         let mut monitor = bootstrap(&mut fs, &fixture, prefix);
         let mut signer = fixture.signer();
+        let verifier = fixture.verifier();
         monitor
-            .observe_stop(&stop, &mut signer, &fixture.verifier(), &native_digest)
+            .observe_stop(&stop, &mut signer, &verifier, &native_digest)
             .expect("observe valid stop")
     };
     assert!(!receipt.replayed);

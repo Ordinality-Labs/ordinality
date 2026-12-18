@@ -154,6 +154,7 @@ impl MlDsa87CtxKey {
                 && sys::EVP_PKEY_CTX_pqdsa_set_params(ctx.0.as_ptr(), sys::NID_MLDSA87) == 1
                 && sys::EVP_PKEY_keygen(ctx.0.as_ptr(), &mut out) == 1
         };
+        drop(ctx);
         let pkey = NonNull::new(out).map(Pkey);
         match (ok, pkey) {
             (true, Some(pkey)) => Self::from_pkey(pkey),

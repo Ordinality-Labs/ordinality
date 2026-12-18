@@ -694,7 +694,7 @@ mod backend_tests {
     }
 
     /// An environment holding exactly `vars`.
-    fn env_of(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> {
+    fn env_of(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> + use<> {
         let vars: Vec<(String, String)> = vars
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
@@ -709,7 +709,8 @@ mod backend_tests {
     /// A fresh Agent_Key and its Secret_Key_Text.
     fn agent_key(profile: Profile) -> (KeyPair, String) {
         let (pair, secret) = KeyPair::generate_exportable(profile).unwrap();
-        (pair, secret.to_text().unwrap().as_str().to_owned())
+        let text = secret.to_text().unwrap().as_str().to_owned();
+        (pair, text)
     }
 
     /// The Delegation `ord agent` would sign for `agent` in `f.repo`.
@@ -829,7 +830,8 @@ mod backend_tests {
         assert!(device_signer.is_file());
         let stored = fs::read(delegation_path(&f.repo, &RUN)).unwrap();
         assert_eq!(stored, StoredRecord::from_signed(&signed).encode().unwrap());
-        match as_agent(&f, &text, NOW).unwrap() {
+        let signer = as_agent(&f, &text, NOW).unwrap();
+        match signer {
             Signer::Agent { key, run, .. } => {
                 assert_eq!(key.key_id(), agent.key_id());
                 assert_eq!(run, RUN);
@@ -1210,7 +1212,7 @@ mod backend_tests {
         assert_eq!(store.dir(), Path::new("/home/u/.local/share/pqvcs"));
     }
 
-    fn safe_base_env(safe_base: &Path) -> impl Fn(&str) -> Option<OsString> {
+    fn safe_base_env(safe_base: &Path) -> impl Fn(&str) -> Option<OsString> + use<> {
         let base = safe_base.to_string_lossy().into_owned();
         move |name| match name {
             "LOCALAPPDATA" | "XDG_DATA_HOME" | "HOME" => Some(OsString::from(&base)),
