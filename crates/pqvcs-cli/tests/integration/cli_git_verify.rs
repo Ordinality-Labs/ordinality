@@ -93,7 +93,7 @@ mod tests {
         move_git_away(&sor);
 
         let out = sor_command(&sor, &["verify"]).output().unwrap();
-        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert_eq!(out.status.code(), Some(7), "{out:?}");
         let err = stderr(&out);
         assert!(
             err.contains(&format!("verification failed at operation {position}:")),

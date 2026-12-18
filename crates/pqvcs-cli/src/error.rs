@@ -1,12 +1,29 @@
 //! The CLI's error type (design.md, "Error Handling").
 //!
-//! Every failed command maps to exit status 1 (Requirement 18.1). Messages
-//! never contain key bytes or Secret_Key_Text (Requirement 7.9).
+//! Errors map to typed M4 CLI exit statuses (`0` success, `1` general runtime
+//! failure, `2` usage/confirmation error, `3` conflict, `5` auth/key/delegation,
+//! `6` transient contention, `7` offline verification failure). Messages never
+//! contain key bytes or Secret_Key_Text (Requirement 7.9).
 
 use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStoreError;
+
+/// CLI exit status for a verified success.
+pub const EXIT_SUCCESS: u8 = 0;
+/// CLI exit status for an ordinary failed operation.
+pub const EXIT_FAILURE: u8 = 1;
+/// CLI exit status for usage, malformed input, or missing confirmation.
+pub const EXIT_USAGE: u8 = 2;
+/// CLI exit status for a conflict or blocking in-progress state.
+pub const EXIT_CONFLICT: u8 = 3;
+/// CLI exit status for authentication, key store, or delegation refusal.
+pub const EXIT_AUTH: u8 = 5;
+/// CLI exit status for transient contention (repository lock or busy Git refs).
+pub const EXIT_TRANSIENT: u8 = 6;
+/// CLI exit status when offline verification fails.
+pub const EXIT_UNVERIFIED: u8 = 7;
 
 /// Everything a `ord` command can fail with.
 #[derive(thiserror::Error, Debug)]
@@ -217,6 +234,40 @@ impl CliError {
             Self::ProofVerify { .. } => "proof_verification_failed",
         }
     }
+
+    /// The typed M4 CLI exit status for this error.
+    pub fn exit_code(&self) -> u8 {
+        match self {
+            Self::NoRepository
+            | Self::RepositoryExists(_)
+            | Self::Config { .. }
+            | Self::NothingToSave
+            | Self::NothingToUndo
+            | Self::UnknownRevision(_)
+            | Self::AmbiguousRevision { .. }
+            | Self::UnknownRun(_)
+            | Self::RecordedThenFailed { .. }
+            | Self::Git { .. }
+            | Self::GitData(_)
+            | Self::NotColocatable(_)
+            | Self::Io { .. }
+            | Self::Kernel(_)
+            | Self::Proof(_)
+            | Self::ProofShowInvalid(_)
+            | Self::HostedEnrollment(_) => EXIT_FAILURE,
+            Self::BadAgentArgs(_) | Self::NeedsYes => EXIT_USAGE,
+            Self::UndoRunExistingConflict { .. } | Self::GitInProgress(_) => EXIT_CONFLICT,
+            Self::KeyStore(_)
+            | Self::KeyStoreInWorkingCopy { .. }
+            | Self::AgentEnv(_)
+            | Self::DeadRunRecovery
+            | Self::AgentWindow
+            | Self::GitOwnershipRefused(_) => EXIT_AUTH,
+            Self::Locked | Self::GitBusy => EXIT_TRANSIENT,
+            Self::Verify { .. } => EXIT_UNVERIFIED,
+            Self::ProofCreate { exit_code } | Self::ProofVerify { exit_code, .. } => *exit_code,
+        }
+    }
 }
 
 /// The directory that holds `path` (the path itself if it has no parent).
@@ -262,5 +313,56 @@ mod tests {
         let shown = err.to_string();
         assert!(shown.starts_with("repo\\x1b[31m\\x0a: "), "{shown}");
         assert!(!shown.contains('\x1b'));
+    }
+
+    #[test]
+    fn cli_errors_map_to_m4_typed_exit_codes() {
+        assert_eq!(CliError::NoRepository.exit_code(), EXIT_FAILURE);
+        assert_eq!(CliError::NothingToSave.exit_code(), EXIT_FAILURE);
+        assert_eq!(CliError::NothingToUndo.exit_code(), EXIT_FAILURE);
+        assert_eq!(
+            CliError::RecordedThenFailed {
+                op: "sha384:abcdef012345".to_owned(),
+                source: Box::new(CliError::Locked),
+            }
+            .exit_code(),
+            EXIT_FAILURE
+        );
+        assert_eq!(CliError::NeedsYes.exit_code(), EXIT_USAGE);
+        assert_eq!(CliError::BadAgentArgs("bad").exit_code(), EXIT_USAGE);
+        assert_eq!(
+            CliError::UndoRunExistingConflict {
+                path: "a.txt".to_owned()
+            }
+            .exit_code(),
+            EXIT_CONFLICT
+        );
+        assert_eq!(CliError::GitInProgress("merge").exit_code(), EXIT_CONFLICT);
+        assert_eq!(CliError::AgentEnv("bad").exit_code(), EXIT_AUTH);
+        assert_eq!(CliError::DeadRunRecovery.exit_code(), EXIT_AUTH);
+        assert_eq!(CliError::AgentWindow.exit_code(), EXIT_AUTH);
+        assert_eq!(
+            CliError::GitOwnershipRefused("dubious".to_owned()).exit_code(),
+            EXIT_AUTH
+        );
+        assert_eq!(
+            CliError::KeyStoreInWorkingCopy {
+                key_dir: "k".to_owned(),
+                repo_root: "r".to_owned(),
+                guidance: "g".to_owned(),
+            }
+            .exit_code(),
+            EXIT_AUTH
+        );
+        assert_eq!(CliError::Locked.exit_code(), EXIT_TRANSIENT);
+        assert_eq!(CliError::GitBusy.exit_code(), EXIT_TRANSIENT);
+        assert_eq!(
+            CliError::Verify {
+                position: 0,
+                reason: "bad".to_owned(),
+            }
+            .exit_code(),
+            EXIT_UNVERIFIED
+        );
     }
 }

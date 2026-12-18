@@ -335,7 +335,7 @@ mod tests {
             probe.env(LOCK_WAIT_ENV, wait_ms.to_string());
             let start = Instant::now();
             let out = Running::start(probe).finish();
-            assert_eq!(out.status.code(), Some(1), "wait={wait_ms} ms: {out:?}");
+            assert_eq!(out.status.code(), Some(6), "wait={wait_ms} ms: {out:?}");
             assert!(
                 String::from_utf8_lossy(&out.stderr).contains("locked by another ord process"),
                 "wait={wait_ms} ms: {out:?}"

@@ -319,7 +319,10 @@ fn check_process(seed: u64, target: &'static str, input: &[u8], output: &Output)
         hex::encode(input)
     );
     assert!(
-        matches!(output.status.code(), Some(0) | Some(1)),
+        matches!(
+            output.status.code(),
+            Some(0) | Some(1) | Some(2) | Some(3) | Some(5) | Some(6) | Some(7)
+        ),
         "seed {seed}: {target} returned unexpected status {:?}\nstdout: {stdout}\nstderr: {stderr}\ninput hex {}",
         output.status,
         hex::encode(input)

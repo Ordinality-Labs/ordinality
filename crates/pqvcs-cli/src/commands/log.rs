@@ -40,6 +40,7 @@ use pqvcs_keystore::{device_entry_name, KeyStore, KeyStoreError};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::git::mapping::{self, Mapping};
+use crate::json::{self, Json};
 use crate::keys::delegation_path;
 use crate::ops::{IndexedOp, OpIndex};
 use crate::repo::{LockMode, Repo};
@@ -63,6 +64,9 @@ pub struct LogArgs {
     /// List Operations instead of Revisions.
     #[arg(long)]
     pub ops: bool,
+    /// Write the stable JSON envelope instead of human-readable text.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Lists Revisions or Operations (Requirements 15.1 to 15.3).
@@ -74,7 +78,20 @@ pub fn log(args: &LogArgs) -> Result<(), CliError> {
     let limit = args
         .count
         .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
-    let text = if args.ops {
+    let text = if args.json {
+        let data = if args.ops {
+            Json::Object(vec![
+                ("mode", Json::text("operations")),
+                ("operations", Json::Array(listing.operations_json(limit))),
+            ])
+        } else {
+            Json::Object(vec![
+                ("mode", Json::text("revisions")),
+                ("revisions", Json::Array(listing.revisions_json(limit)?)),
+            ])
+        };
+        json::success("log", data)
+    } else if args.ops {
         listing.operations(limit)
     } else {
         listing.revisions(limit)?
@@ -349,6 +366,135 @@ impl<'a> Listing<'a> {
             );
         }
         out
+    }
+
+    /// The Revisions from the Working_Copy_Change back along first parents as
+    /// JSON objects, at most `limit`.
+    fn revisions_json(&mut self, limit: usize) -> Result<Vec<Json>, CliError> {
+        let mut out = Vec::new();
+        let Some(view) = self.view()? else {
+            return Ok(out);
+        };
+        let mut next = Some(view.working_copy);
+        for shown in 0..limit {
+            let Some(id) = next.take() else {
+                break;
+            };
+            let change = self.change(&id)?;
+            let mut fields = vec![("is_working_copy", Json::Bool(shown == 0))];
+            fields.extend(self.revision_json_fields(&id, &change));
+            out.push(Json::Object(fields));
+            next = change.parents.into_iter().next();
+        }
+        Ok(out)
+    }
+
+    /// Every Operation, newest first, at most `limit`, as JSON objects.
+    fn operations_json(&mut self, limit: usize) -> Vec<Json> {
+        let mut out = Vec::new();
+        for op in self.idx.ops().iter().rev().take(limit) {
+            let time = self.time(op);
+            let signer = self.signer_json(op);
+            let git_sync = self
+                .git_operations
+                .get(&op.position)
+                .map_or(Json::Null, |info| {
+                    let direction = if op.op_type == op_type::GIT_IMPORT {
+                        "import"
+                    } else {
+                        "export"
+                    };
+                    let refs = info
+                        .refs_since_previous_sync
+                        .iter()
+                        .map(|name| Json::text(escape(name)))
+                        .collect();
+                    Json::Object(vec![
+                        ("direction", Json::text(direction)),
+                        (
+                            "commits",
+                            Json::Number(u64::try_from(info.commits).unwrap_or(u64::MAX)),
+                        ),
+                        ("refs_since_previous_sync", Json::Array(refs)),
+                    ])
+                });
+            out.push(Json::Object(vec![
+                ("operation_id", Json::text(op.op_id.render())),
+                ("timestamp", Json::text(format_time(time))),
+                ("timestamp_ms", Json::Number(time)),
+                ("type", Json::text(type_name(op.op_type))),
+                ("signer", signer),
+                ("undone", Json::Bool(op.undone)),
+                ("git_sync", git_sync),
+            ]));
+        }
+        out
+    }
+
+    /// Structured JSON fields for a Revision, shared between `ord log --json`
+    /// and `ord who <path> --json`.
+    pub(crate) fn revision_json_fields(
+        &mut self,
+        id: &ObjectId,
+        change: &Change,
+    ) -> Vec<(&'static str, Json)> {
+        let (signer, tag) = match self.idx.creator(id) {
+            Some(op) => {
+                let tag = match op.op_type {
+                    op_type::RESCUE => Some("rescue"),
+                    op_type::RUN_CLOSED => Some("run_closed"),
+                    _ => None,
+                };
+                (self.signer_json(op), tag)
+            }
+            None => (Json::Object(vec![("kind", Json::text("unknown"))]), None),
+        };
+        let git_commit = self
+            .mapping
+            .git_for_revision(id)
+            .map_or(Json::Null, |git| Json::text(hex::encode(git.bytes())));
+        let git_observed = self.observed.get(id).map_or(Json::Null, |identity| {
+            Json::Object(vec![
+                ("author", Json::text(escape(&identity.author))),
+                ("committer", Json::text(escape(&identity.committer))),
+                ("verified", Json::Bool(false)),
+            ])
+        });
+        vec![
+            ("change_id", Json::text(change.id.render())),
+            ("revision", Json::text(id.render())),
+            ("timestamp", Json::text(format_time(change.time))),
+            ("timestamp_ms", Json::Number(change.time)),
+            ("signer", signer),
+            ("git_commit", git_commit),
+            ("git_observed", git_observed),
+            ("tag", tag.map_or(Json::Null, Json::text)),
+            ("description", Json::text(escape(&change.description))),
+        ]
+    }
+
+    /// Structured JSON representation of an Operation's signer.
+    pub(crate) fn signer_json(&mut self, op: &IndexedOp) -> Json {
+        let key_id = hex::encode(op.signer.as_bytes());
+        if let Some(run) = &op.run {
+            let workload = self
+                .workload(op, run)
+                .map_or(Json::Null, |w| Json::text(escape(&w)));
+            return Json::Object(vec![
+                ("kind", Json::text("agent")),
+                ("key_id", Json::text(key_id)),
+                ("run_id", Json::text(hex::encode(run))),
+                ("workload", workload),
+            ]);
+        }
+        Json::Object(vec![
+            ("kind", Json::text("device")),
+            ("key_id", Json::text(key_id)),
+            (
+                "is_current_device",
+                Json::Bool(self.you.as_ref() == Some(&op.signer)),
+            ),
+        ])
     }
 
     /// `<Change_ID prefix> <Revision prefix> <time> <signer>[ [tag]]  <description>`

@@ -151,7 +151,7 @@ fn a_key_failure_leaves_no_sor_or_temporary_directory() {
     fs::write(sor.key_dir(), b"not a directory").unwrap();
 
     let out = sor.run(["init", "--no-git"]);
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.status.code(), Some(5));
     assert!(!sor.work().join(".sor").exists());
     assert_no_init_leftovers(&sor);
     assert_eq!(fs::read(sor.key_dir()).unwrap(), b"not a directory");
@@ -190,7 +190,7 @@ fn init_refuses_when_key_store_is_inside_working_copy() {
             .env("PQVCS_KEY_DIR", key_dir)
             .output()
             .unwrap();
-        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(out.status.code(), Some(5));
         let stderr = text(&out.stderr);
         assert!(stderr.contains("PQVCS_KEY_DIR"), "{stderr}");
         assert!(stderr.contains("inside working copy"), "{stderr}");

@@ -16,6 +16,7 @@ use pqvcs_keystore::KeyStore;
 
 use crate::display::escape;
 use crate::error::CliError;
+use crate::json::{self, Json};
 use crate::keys::current_signer;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
@@ -38,6 +39,9 @@ pub struct RestoreArgs {
     pub force: bool,
     /// The paths to restore (default: every path).
     pub paths: Vec<PathBuf>,
+    /// Write the stable JSON envelope instead of human-readable text.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Takes paths from another revision and checks them out.
@@ -52,8 +56,8 @@ pub fn restore(args: &RestoreArgs) -> Result<(), CliError> {
     let key_store = KeyStore::device_default()?;
     let signer = current_signer(&repo, &key_store, SystemClock.now())?;
     let paths = paths_for_repo(&repo, &cwd, &args.paths)?;
-    let report = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
-    print_snapshot_warnings(&report);
+    let snapshot_report = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    print_snapshot_warnings(&snapshot_report);
 
     let source_revision = revset::resolve(&repo, &idx, args.from.as_deref().unwrap_or("@-"))?;
     let source_change = load_change(&repo, &source_revision)?;
@@ -117,13 +121,79 @@ pub fn restore(args: &RestoreArgs) -> Result<(), CliError> {
             })
         }
     };
-    let text = render_restore(&resolved_paths, &report);
-    write_stdout(&text)
-        .and_then(|()| super::finish(&repo, &mut idx, &signer))
-        .map_err(|source| CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
-        })
+    if args.json {
+        let rescues = report
+            .rescues
+            .iter()
+            .map(|rescue| {
+                Json::Object(vec![
+                    ("change_id", Json::text(rescue.change.render())),
+                    (
+                        "files",
+                        Json::Number(u64::try_from(rescue.paths.len()).unwrap_or(u64::MAX)),
+                    ),
+                ])
+            })
+            .collect();
+        let paths_json = resolved_paths
+            .iter()
+            .map(|path| {
+                if path.is_empty() {
+                    Json::text(".")
+                } else {
+                    Json::text(escape(path))
+                }
+            })
+            .collect();
+        let unmaterialized = report
+            .unmaterialized
+            .iter()
+            .map(|path| Json::text(escape(path)))
+            .collect();
+        let pending = report
+            .pending
+            .iter()
+            .map(|path| Json::text(escape(path)))
+            .collect();
+        let warnings = snapshot_report
+            .warnings
+            .iter()
+            .map(|warning| Json::text(warning.to_string()))
+            .collect();
+        let data = Json::Object(vec![
+            ("operation_id", Json::text(op.render())),
+            (
+                "snapshot_operation_id",
+                snapshot_report
+                    .op
+                    .as_ref()
+                    .map_or(Json::Null, |id| Json::text(id.render())),
+            ),
+            ("source_revision", Json::text(source_revision.render())),
+            ("change_id", Json::text(current.id.render())),
+            ("revision", Json::text(restored.render())),
+            ("all_paths", Json::Bool(resolved_paths.is_empty())),
+            ("paths", Json::Array(paths_json)),
+            ("rescues", Json::Array(rescues)),
+            ("unmaterialized", Json::Array(unmaterialized)),
+            ("pending", Json::Array(pending)),
+            ("warnings", Json::Array(warnings)),
+        ]);
+        super::finish(&repo, &mut idx, &signer)
+            .and_then(|()| write_stdout(&json::success("restore", data)))
+            .map_err(|source| CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            })
+    } else {
+        let text = render_restore(&resolved_paths, &report);
+        write_stdout(&text)
+            .and_then(|()| super::finish(&repo, &mut idx, &signer))
+            .map_err(|source| CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            })
+    }
 }
 
 fn load_view(repo: &Repo, id: &ObjectId) -> Result<View, CliError> {

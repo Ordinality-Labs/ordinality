@@ -353,7 +353,7 @@ fn status_refuses_when_key_store_is_inside_working_copy_without_snapshotting_key
         .env("PQVCS_KEY_DIR", &inside)
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.status.code(), Some(5));
     let stderr = text(&out.stderr);
     assert!(stderr.contains("PQVCS_KEY_DIR"), "{stderr}");
     assert!(stderr.contains("inside working copy"), "{stderr}");

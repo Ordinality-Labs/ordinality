@@ -124,6 +124,7 @@ pub fn error(command: &str, error: &CliError) -> String {
             Json::Object(vec![
                 ("kind", Json::text(error.stable_kind())),
                 ("message", Json::text(error.to_string())),
+                ("exit_code", Json::Number(u64::from(error.exit_code()))),
             ]),
         ),
     ]);
@@ -159,6 +160,14 @@ mod tests {
         assert_eq!(
             success("version", Json::Object(vec![("product", Json::text("Ordinality"))])),
             "{\"schema\":\"ordinality.cli.v1\",\"command\":\"version\",\"ok\":true,\"data\":{\"product\":\"Ordinality\"}}\n"
+        );
+    }
+
+    #[test]
+    fn error_envelope_includes_kind_message_and_exit_code() {
+        assert_eq!(
+            error("status", &CliError::Locked),
+            "{\"schema\":\"ordinality.cli.v1\",\"command\":\"status\",\"ok\":false,\"error\":{\"kind\":\"locked\",\"message\":\"the repository is locked by another ord process\",\"exit_code\":6}}\n"
         );
     }
 }

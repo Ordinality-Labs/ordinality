@@ -15,7 +15,9 @@ use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
 use crate::commands::prepare;
+use crate::display::escape;
 use crate::error::CliError;
+use crate::json::{self, Json};
 use crate::keys::current_signer;
 use crate::ops::{record, IndexedOp, OpIndex};
 use crate::repo::{LockMode, Repo};
@@ -36,6 +38,9 @@ pub struct UndoArgs {
     /// Allow undo during a Git operation (reserved for the Git bridge).
     #[arg(long)]
     pub force: bool,
+    /// Write the stable JSON envelope instead of human-readable text.
+    #[arg(long)]
+    pub json: bool,
 }
 
 pub(crate) fn refuse_git_in_progress(repo: &Repo, force: bool) -> Result<(), CliError> {
@@ -93,12 +98,79 @@ pub fn undo(args: &UndoArgs) -> Result<(), CliError> {
         &[],
         Some(&target.op_id),
     )?;
-    checkout::checkout(&repo, &mut idx, &signer, &from, &to)
-        .and_then(|_| super::finish(&repo, &mut idx, &signer))
-        .map_err(|source| CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
+    let checkout_report =
+        checkout::checkout(&repo, &mut idx, &signer, &from, &to).map_err(|source| {
+            CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            }
+        })?;
+    super::finish(&repo, &mut idx, &signer).map_err(|source| CliError::RecordedThenFailed {
+        op: id_prefix(&op),
+        source: Box::new(source),
+    })?;
+    if args.json {
+        let change = Change::decode(&repo.store().get(&view.working_copy)?)
+            .map_err(KernelError::from)
+            .map_err(|source| CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source.into()),
+            })?;
+        let rescues = checkout_report
+            .rescues
+            .iter()
+            .map(|rescue| {
+                Json::Object(vec![
+                    ("change_id", Json::text(rescue.change.render())),
+                    (
+                        "files",
+                        Json::Number(u64::try_from(rescue.paths.len()).unwrap_or(u64::MAX)),
+                    ),
+                ])
+            })
+            .collect();
+        let unmaterialized = checkout_report
+            .unmaterialized
+            .iter()
+            .map(|path| Json::text(escape(path)))
+            .collect();
+        let pending = checkout_report
+            .pending
+            .iter()
+            .map(|path| Json::text(escape(path)))
+            .collect();
+        let warnings = report
+            .warnings
+            .iter()
+            .map(|warning| Json::text(warning.to_string()))
+            .collect();
+        let data = Json::Object(vec![
+            ("mode", Json::text("operation")),
+            ("operation_id", Json::text(op.render())),
+            (
+                "snapshot_operation_id",
+                report
+                    .op
+                    .as_ref()
+                    .map_or(Json::Null, |id| Json::text(id.render())),
+            ),
+            ("undone_operation_id", Json::text(target.op_id.render())),
+            ("change_id", Json::text(change.id.render())),
+            ("revision", Json::text(view.working_copy.render())),
+            ("rescues", Json::Array(rescues)),
+            ("unmaterialized", Json::Array(unmaterialized)),
+            ("pending", Json::Array(pending)),
+            ("warnings", Json::Array(warnings)),
+        ]);
+        super::save::write_stdout(&json::success("undo", data)).map_err(|source| {
+            CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            }
         })
+    } else {
+        Ok(())
+    }
 }
 
 /// The Operation named by an Op_ID digest prefix: lowercase hex, at least six

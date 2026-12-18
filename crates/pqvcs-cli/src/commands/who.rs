@@ -33,6 +33,7 @@ use super::log::{
 };
 use crate::display::escape;
 use crate::error::CliError;
+use crate::json::{self, Json};
 use crate::keys::AGENT_RUN_VAR;
 use crate::repo::{LockMode, Repo};
 
@@ -41,17 +42,95 @@ use crate::repo::{LockMode, Repo};
 pub struct WhoArgs {
     /// Show who changed this path, instead of this computer's key.
     pub path: Option<PathBuf>,
+    /// Write the stable JSON envelope instead of human-readable text.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Shows the device key, or who changed a path (Requirements 15.4, 15.5).
 pub fn who(args: &WhoArgs) -> Result<(), CliError> {
     let cwd = std::env::current_dir().map_err(|e| io_err(PathBuf::from("."), e))?;
     let repo = Repo::open(&cwd, LockMode::Read)?;
-    let text = match &args.path {
-        None => key_report(&repo)?,
-        Some(path) => path_report(&repo, &cwd, path)?,
+    let text = if args.json {
+        let data = match &args.path {
+            None => key_report_json(&repo)?,
+            Some(path) => path_report_json(&repo, &cwd, path)?,
+        };
+        json::success("who", data)
+    } else {
+        match &args.path {
+            None => key_report(&repo)?,
+            Some(path) => path_report(&repo, &cwd, path)?,
+        }
     };
     print(&text)
+}
+
+fn key_report_json(repo: &Repo) -> Result<Json, CliError> {
+    let store = KeyStore::device_default()?;
+    let config = repo.config();
+    let (key_id, alg) = match device_key(repo, &store)? {
+        Some((id, alg)) => (Some(hex::encode(id.as_bytes())), alg),
+        None => (None, device_algorithm(config.profile)),
+    };
+    let profile = match config.profile {
+        Profile::Default => "default",
+        Profile::Strict => "strict",
+    };
+    Ok(Json::Object(vec![
+        ("mode", Json::text("identity")),
+        ("key_id", key_id.map_or(Json::Null, Json::text)),
+        ("profile", Json::text(profile)),
+        ("algorithm", Json::text(escape(alg.id()))),
+        ("key_store", Json::text(store.describe())),
+        ("run_id", agent_run().map_or(Json::Null, Json::text)),
+    ]))
+}
+
+fn path_report_json(repo: &Repo, cwd: &Path, path: &Path) -> Result<Json, CliError> {
+    let names = repo_names(repo.root(), cwd, path)?;
+    let shown = names
+        .iter()
+        .map(|n| escape(n))
+        .collect::<Vec<_>>()
+        .join("/");
+    let idx = open_index(repo)?;
+    let mut listing = Listing::open(repo, &idx, warn_unreadable_key)?;
+    let mut entries = Vec::new();
+    if let Some(view) = listing.view()? {
+        let mut id = view.working_copy;
+        let mut change = listing.change(&id)?;
+        let mut here = lookup(repo, &change.tree, &names)?;
+        loop {
+            let parent = match change.parents.first() {
+                Some(parent_id) => {
+                    let parent = listing.change(parent_id)?;
+                    let entry = lookup(repo, &parent.tree, &names)?;
+                    Some((parent_id.clone(), parent, entry))
+                }
+                None => None,
+            };
+            let before = parent.as_ref().and_then(|(_, _, entry)| entry.clone());
+            if here != before {
+                let mut fields = vec![("change", Json::text(change_name(&here, &before)))];
+                fields.extend(listing.revision_json_fields(&id, &change));
+                entries.push(Json::Object(fields));
+            }
+            match parent {
+                Some((parent_id, parent_change, entry)) => {
+                    id = parent_id;
+                    change = parent_change;
+                    here = entry;
+                }
+                None => break,
+            }
+        }
+    }
+    Ok(Json::Object(vec![
+        ("mode", Json::text("path")),
+        ("path", Json::text(shown)),
+        ("entries", Json::Array(entries)),
+    ]))
 }
 
 /// The Device_Key, one `name: value` line each.

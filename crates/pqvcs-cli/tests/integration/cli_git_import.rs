@@ -224,7 +224,7 @@ mod tests {
             stdout(&status)
         );
         let undo = sor_command(&sor, &["undo"]).output().unwrap();
-        assert_eq!(undo.status.code(), Some(1), "{undo:?}");
+        assert_eq!(undo.status.code(), Some(3), "{undo:?}");
         let err = stderr(&undo);
         assert!(err.contains("Git rebase is in progress"), "{err}");
         assert!(err.contains("finish or abort it in Git"), "{err}");

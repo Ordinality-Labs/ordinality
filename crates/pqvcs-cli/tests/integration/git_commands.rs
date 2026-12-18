@@ -35,7 +35,7 @@ fn merge_in_progress(sor: &Sor) {
 }
 
 fn assert_merge_refusal(out: &Output) {
-    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("Git merge is in progress"), "{stderr}");
     assert!(stderr.contains("--force"), "{stderr}");

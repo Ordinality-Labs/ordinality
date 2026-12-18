@@ -474,7 +474,7 @@ fn conflicted_collision_parent_is_refused_in_the_preview() {
         .count();
 
     let second = undo_yes(&sor, &run_hex_prefix(&info));
-    assert_eq!(second.status.code(), Some(1));
+    assert_eq!(second.status.code(), Some(3));
     let stdout = String::from_utf8_lossy(&second.stdout);
     assert!(stdout.contains("refusing dir"), "{stdout}");
     assert!(!stdout.contains("conflict dir/a.txt\n"), "{stdout}");
@@ -582,7 +582,7 @@ fn non_terminal_requires_yes_after_printing_the_preview() {
     let count = operations(&sor).len();
 
     let out = sor.run(["undo", "--run", &run_hex_prefix(&info)]);
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("pass --yes"));
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("remove added.txt\n"), "{stdout}");
@@ -772,7 +772,7 @@ fn conflicted_child_below_a_collapsed_collision_is_still_refused() {
         .count();
 
     let undo_a = undo_yes(&sor, &run_hex_prefix(&info_a));
-    assert_eq!(undo_a.status.code(), Some(1));
+    assert_eq!(undo_a.status.code(), Some(3));
     let stdout = String::from_utf8_lossy(&undo_a.stdout);
     assert!(stdout.contains("refusing config/app.toml"), "{stdout}");
     assert!(stdout.contains("undo refused"), "{stdout}");
@@ -863,7 +863,7 @@ fn existing_conflict_is_refused_in_the_preview_before_confirmation() {
         .count();
 
     let second = undo_yes(&sor, &run_hex_prefix(&info));
-    assert_eq!(second.status.code(), Some(1));
+    assert_eq!(second.status.code(), Some(3));
     let stdout = String::from_utf8_lossy(&second.stdout);
     assert!(stdout.contains("refusing conflict.txt"), "{stdout}");
     assert!(

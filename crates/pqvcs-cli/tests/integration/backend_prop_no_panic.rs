@@ -634,7 +634,10 @@ fn check_output(seed: u64, target: Target, command: Command, input: &[u8], out: 
         "process exited with Rust's panic status\n{detail}"
     );
     assert!(
-        matches!(out.status.code(), Some(0) | Some(1)),
+        matches!(
+            out.status.code(),
+            Some(0) | Some(1) | Some(2) | Some(3) | Some(5) | Some(6) | Some(7)
+        ),
         "process did not exit as an ordinary CLI result\n{detail}"
     );
     assert!(

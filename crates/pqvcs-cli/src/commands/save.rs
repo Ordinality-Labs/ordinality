@@ -22,6 +22,7 @@ use pqvcs_keystore::KeyStore;
 
 use crate::display::escape;
 use crate::error::CliError;
+use crate::json::{self, Json};
 use crate::keys::current_signer;
 use crate::ops::{record, OpIndex};
 use crate::proof::{self, AuthorityScope, CaptureInput};
@@ -41,6 +42,9 @@ pub struct SaveArgs {
     /// Save even when nothing changed.
     #[arg(long)]
     pub allow_empty: bool,
+    /// Write the stable JSON envelope instead of human-readable text.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Describes the working-copy change and starts a new one.
@@ -131,9 +135,9 @@ pub fn save(args: &SaveArgs) -> Result<(), CliError> {
     let attached = attached_sync_point_branch(&repo, &idx)?;
     let branch = branch_to_move(&view, current.parents.first(), attached.as_deref());
     let mut branches = view.branches().to_vec();
-    if let Some(branch) = branch {
+    if let Some(branch) = &branch {
         branches.retain(|(name, _)| name.as_slice() != branch.as_slice());
-        branches.push((branch, described.clone()));
+        branches.push((branch.clone(), described.clone()));
     }
     let next_view = View::new(next.clone(), branches)?;
     let op = record(
@@ -142,26 +146,71 @@ pub fn save(args: &SaveArgs) -> Result<(), CliError> {
         &signer,
         op_type::SAVE,
         &next_view,
-        &[described.clone(), next],
+        &[described.clone(), next.clone()],
         None,
     )?;
 
-    let mut text = format!("saved {}", current.id.render());
-    if !description.is_empty() {
-        text.push_str(": ");
-        text.push_str(&escape(&description));
+    if args.json {
+        let warnings = report
+            .warnings
+            .iter()
+            .map(|warning| Json::text(warning.to_string()))
+            .collect();
+        let data = Json::Object(vec![
+            ("operation_id", Json::text(op.render())),
+            (
+                "snapshot_operation_id",
+                report
+                    .op
+                    .as_ref()
+                    .map_or(Json::Null, |id| Json::text(id.render())),
+            ),
+            ("saved_change_id", Json::text(current.id.render())),
+            ("saved_revision", Json::text(described.render())),
+            (
+                "working_copy_change_id",
+                Json::text(next_change.id.render()),
+            ),
+            ("working_copy_revision", Json::text(next.render())),
+            ("description", Json::text(escape(&description))),
+            (
+                "moved_branch",
+                branch
+                    .as_ref()
+                    .map_or(Json::Null, |b| Json::text(escape(b))),
+            ),
+            (
+                "proof_path",
+                proof_path.as_ref().map_or(Json::Null, |path| {
+                    Json::text(escape(path.as_os_str().as_encoded_bytes()))
+                }),
+            ),
+            ("warnings", Json::Array(warnings)),
+        ]);
+        super::finish(&repo, &mut idx, &signer)
+            .and_then(|()| write_stdout(&json::success("save", data)))
+            .map_err(|source| CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            })
+    } else {
+        let mut text = format!("saved {}", current.id.render());
+        if !description.is_empty() {
+            text.push_str(": ");
+            text.push_str(&escape(&description));
+        }
+        if let Some(path) = proof_path {
+            text.push_str("\nproof ");
+            text.push_str(&path.display().to_string());
+        }
+        text.push('\n');
+        write_stdout(&text)
+            .and_then(|()| super::finish(&repo, &mut idx, &signer))
+            .map_err(|source| CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            })
     }
-    if let Some(path) = proof_path {
-        text.push_str("\nproof ");
-        text.push_str(&path.display().to_string());
-    }
-    text.push('\n');
-    write_stdout(&text)
-        .and_then(|()| super::finish(&repo, &mut idx, &signer))
-        .map_err(|source| CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
-        })
 }
 
 /// Creates the exact device warrant and delegated action attachment for one

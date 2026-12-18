@@ -140,11 +140,22 @@ The dogfood scripts follow the same rule: they call the exact freshly built bina
 
 ## Scripting contract: JSON and exit statuses
 
-Human-readable output is for people and may change between releases. Machine consumers should use a command's explicit `--json` mode. The initial stable JSON commands are:
+Human-readable output is for people and may change between releases. Machine consumers should use a command's explicit `--json` mode. All 12 scriptable `ord` commands support `--json`:
 
-- `ord version --json`: positive product and binary identification;
+- `ord init --json`: repository creation, initial revision/operation, signer, and Git bridge status;
+- `ord status --json`: working-copy revision, parent, changed paths, conflicts, unmaterialized/pending/too-large paths, rescues, portability warnings, and Git bridge observation;
+- `ord save --json`: saved revision, new working-copy revision, operation, description, signer, and warnings;
+- `ord restore --json`: restore operation, source revision, restored paths, and updated working-copy revision;
+- `ord undo --json`: single-operation undo or non-interactive `--run` undo (requires `--yes` in `--json` mode);
+- `ord log --json`: revision history (`ord log --json`) or operation history (`ord log --ops --json`);
+- `ord who --json`: active signing key (`ord who --json`) or path attribution (`ord who <path> --json`);
 - `ord verify --json`: verification counts, signer kinds and operation-log tail state;
+- `ord version --json`: positive product and binary identification;
+- `ord git colocate --json`: Git colocation status, mode, and initial bridge observation;
+- `ord git sync --json`: Git bridge import/export summary;
 - `ord git mapping --json`: the recorded Git-commit/Revision mapping.
+
+`ord agent` is intentionally excluded from `--json` so it does not compete with or wrap the child command's stdout/stderr or exit status.
 
 Each successful command writes exactly one minified JSON object, terminated by a newline, to standard output:
 
@@ -157,18 +168,22 @@ The `schema` value is `ordinality.cli.v1`. Existing fields and their meanings ar
 When a command invoked with `--json` starts and then fails, standard output is empty and standard error ends with one error envelope:
 
 ```json
-{"schema":"ordinality.cli.v1","command":"verify","ok":false,"error":{"kind":"no_repository","message":"..."}}
+{"schema":"ordinality.cli.v1","command":"verify","ok":false,"error":{"kind":"no_repository","message":"...","exit_code":1}}
 ```
 
-`error.kind` is stable machine-readable data. `message` is a human diagnostic, not a stable field to parse. Warnings may still appear on standard error in human form before the success envelope when the operation itself succeeded.
+`error.kind` and `error.exit_code` are stable machine-readable data. `message` is a human diagnostic, not a stable field to parse. Warnings may still appear on standard error in human form before the success envelope when the operation itself succeeded.
 
-Exit statuses are stable across the CLI:
+Exit statuses follow the typed M4 contract across the CLI:
 
 - `0`: success;
-- `1`: the command ran and failed, including verification failure and repository errors;
-- `2`: command-line usage error, reported by the argument parser before the command runs.
+- `1`: general runtime error (including repository errors and failures after recording an operation);
+- `2`: usage or confirmation error (argument parser errors, invalid `ord agent` arguments, or missing `--yes` confirmation);
+- `3`: conflict or in-progress Git operation (`undo --run` existing conflicts, Git merge/rebase/cherry-pick/revert/bisect in progress);
+- `5`: auth, key, delegation, or Git ownership error (key store errors, key store inside working copy, agent environment/window/dead-run errors, Git ownership refusal);
+- `6`: transient or lock-contention error (repository lock held, Git index/ref lock busy);
+- `7`: offline verification failure (`ord verify`).
 
-`ord agent` is the one exception after a child command has successfully launched: it exits with the child command's status so callers can distinguish child failures. If the child exits nonzero, that status is not an `ord` usage/runtime classification. Before the child launches, `ord agent` itself uses the same 0/1/2 rules.
+`ord agent` is the one exception after a child command has successfully launched: it exits with the child command's status so callers can distinguish child failures. If the child exits nonzero, that status is not an `ord` usage/runtime classification. Before the child launches, `ord agent` itself uses the same typed exit-code rules.
 
 ## Command reference
 
@@ -644,11 +659,15 @@ Device keys are separate from the signing on-ramp's keys. `ord` never reads or s
 
 ## Exit statuses and error output
 
-Exit statuses are:
+Exit statuses follow the typed M4 contract:
 
 - `0`: success;
-- `1`: a failed operation;
-- `2`: a usage error.
+- `1`: a general runtime error;
+- `2`: a usage or confirmation error;
+- `3`: a conflict or in-progress Git operation;
+- `5`: an auth, key, delegation, or Git ownership error;
+- `6`: a transient or lock-contention error;
+- `7`: an offline verification failure.
 
 Errors are printed as:
 

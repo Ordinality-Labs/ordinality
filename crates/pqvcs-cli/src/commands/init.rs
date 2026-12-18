@@ -17,6 +17,7 @@ use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
 use crate::error::CliError;
+use crate::json::{self, Json};
 use crate::keys::{device_signer, ensure_key_store_outside_repo};
 use crate::ops::{record, OpIndex};
 use crate::repo::{flush_dir, validate_repo_owner, LockMode, Repo};
@@ -37,6 +38,9 @@ pub struct InitArgs {
     /// Use SHA-512 instead of SHA-384 for object IDs.
     #[arg(long)]
     pub sha512: bool,
+    /// Write the stable JSON envelope instead of human-readable text.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Creates a repository in the current directory, records its init Operation
@@ -90,7 +94,7 @@ pub fn init(args: &InitArgs) -> Result<(), CliError> {
     let result = (|| {
         flush_dir(&cwd)?;
         fs::remove_dir(&staging).map_err(|source| io_error(&staging, source))?;
-        finish_snapshot(&cwd, &key_store, !args.no_git)
+        finish_snapshot(&cwd, &key_store, !args.no_git, &op, args.json)
     })();
     if let Err(source) = result {
         return Err(CliError::RecordedThenFailed {
@@ -142,34 +146,83 @@ fn build_repository(
 /// out, runs the first Snapshot and lets `finish` record the first sync.
 /// When the Git binary cannot run, initialization still succeeds and the one
 /// warning names the explicit retry command (Requirement 4).
-fn finish_snapshot(cwd: &Path, key_store: &KeyStore, colocate: bool) -> Result<(), CliError> {
+fn finish_snapshot(
+    cwd: &Path,
+    key_store: &KeyStore,
+    colocate: bool,
+    init_op: &ObjectId,
+    json_output: bool,
+) -> Result<(), CliError> {
     let repo = Repo::open(cwd, LockMode::Write)?;
     let (mut idx, _) = OpIndex::open(&repo)?;
     let mut stderr = io::stderr();
     let signer = device_signer(&repo, key_store, &mut stderr)?;
+    let mut warnings = Vec::new();
     if colocate {
-        colocate_after_init(&repo)?;
+        if let Some(warning) = colocate_after_init(&repo)? {
+            warnings.push(warning);
+        }
         crate::git::sync::import_before_snapshot(&repo, &mut idx, &signer)?;
     }
     let report = scan::snapshot_with(&repo, &mut idx, &signer, &[])?;
     for warning in &report.warnings {
-        write_warning(&warning.to_string());
+        let text = warning.to_string();
+        write_warning(&text);
+        warnings.push(text);
     }
-    write_stdout("initialized ord repository\n")?;
-    super::finish(&repo, &mut idx, &signer)
+    if json_output {
+        super::finish(&repo, &mut idx, &signer)?;
+        let view_id = idx.current_view().ok_or(KernelError::InvalidParams(
+            "init did not produce a current view",
+        ))?;
+        let view = View::decode(&repo.store().get(view_id)?).map_err(KernelError::from)?;
+        let change =
+            Change::decode(&repo.store().get(&view.working_copy)?).map_err(KernelError::from)?;
+        let profile = match repo.config().profile {
+            Profile::Default => "default",
+            Profile::Strict => "strict",
+        };
+        let data = Json::Object(vec![
+            ("operation_id", Json::text(init_op.render())),
+            (
+                "snapshot_operation_id",
+                report
+                    .op
+                    .as_ref()
+                    .map_or(Json::Null, |id| Json::text(id.render())),
+            ),
+            ("change_id", Json::text(change.id.render())),
+            ("revision", Json::text(view.working_copy.render())),
+            ("hash", Json::text(repo.config().hash.name())),
+            ("profile", Json::text(profile)),
+            (
+                "git_colocated",
+                Json::Bool(crate::git::colocate::is_colocated(&repo)),
+            ),
+            (
+                "warnings",
+                Json::Array(warnings.into_iter().map(Json::text).collect()),
+            ),
+        ]);
+        write_stdout(&json::success("init", data))
+    } else {
+        write_stdout("initialized ord repository\n")?;
+        super::finish(&repo, &mut idx, &signer)
+    }
 }
 
 /// Preflights Git discovery for `ord init` so an unusable Git binary leaves
 /// the bridge off with a warning instead of making initialization fail.
-fn colocate_after_init(repo: &Repo) -> Result<(), CliError> {
+fn colocate_after_init(repo: &Repo) -> Result<Option<String>, CliError> {
     if let Err(unavailable) = crate::git::binary::Git::find(repo.root()) {
-        write_warning(&format!(
+        let message = format!(
             "Git colocation is off: {}; run `ord git colocate` after installing or repairing Git",
             unavailable.0
-        ));
-        return Ok(());
+        );
+        write_warning(&message);
+        return Ok(Some(message));
     }
-    crate::git::colocate::colocate(repo).map(|_| ())
+    crate::git::colocate::colocate(repo).map(|_| None)
 }
 
 fn make_staging_dir(root: &Path) -> Result<PathBuf, CliError> {

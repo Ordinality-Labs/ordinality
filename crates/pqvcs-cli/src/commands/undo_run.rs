@@ -27,6 +27,7 @@ use crate::commands::save::print_snapshot_warnings;
 use crate::commands::undo::UndoArgs;
 use crate::display::escape;
 use crate::error::CliError;
+use crate::json::{self, Json};
 use crate::keys::current_signer;
 use crate::ops::{record, IndexedOp, OpIndex};
 use crate::repo::{LockMode, Repo};
@@ -96,6 +97,9 @@ struct Target {
 
 /// Reverts one agent run's file changes, keeping later work.
 pub fn undo_run(args: &UndoArgs) -> Result<(), CliError> {
+    if args.json && !args.yes {
+        return Err(CliError::NeedsYes);
+    }
     let cwd = env::current_dir().map_err(|source| CliError::Io {
         path: PathBuf::from("<current directory>"),
         source,
@@ -116,12 +120,46 @@ pub fn undo_run(args: &UndoArgs) -> Result<(), CliError> {
     let prepared =
         prepare(&repo, &idx, args).map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     if prepared.plans.is_empty() {
+        if args.json {
+            let warnings = report
+                .warnings
+                .iter()
+                .map(|warning| Json::text(warning.to_string()))
+                .collect();
+            let data = Json::Object(vec![
+                ("mode", Json::text("run")),
+                ("run_id", Json::text(prepared.run_hex.clone())),
+                ("operation_id", Json::Null),
+                (
+                    "snapshot_operation_id",
+                    snapshot_op
+                        .as_ref()
+                        .map_or(Json::Null, |id| Json::text(id.render())),
+                ),
+                ("change_id", Json::text(prepared.current_change.id.render())),
+                (
+                    "revision",
+                    Json::text(prepared.current_view.working_copy.render()),
+                ),
+                ("applied", Json::Bool(false)),
+                ("actions", Json::Array(Vec::new())),
+                ("has_conflicts", Json::Bool(false)),
+                ("rescues", Json::Array(Vec::new())),
+                ("unmaterialized", Json::Array(Vec::new())),
+                ("pending", Json::Array(Vec::new())),
+                ("warnings", Json::Array(warnings)),
+            ]);
+            return write_stdout(&json::success("undo", data))
+                .map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
+        }
         let text = format!("nothing to undo for run {}\n", prepared.run_hex);
         return write_stdout(&text).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
     }
-    let preview = render_preview(&prepared.plans);
-    if let Err(e) = write_stdout(&preview) {
-        return Err(after_snapshot(snapshot_op.as_ref(), e));
+    if !args.json {
+        let preview = render_preview(&prepared.plans);
+        if let Err(e) = write_stdout(&preview) {
+            return Err(after_snapshot(snapshot_op.as_ref(), e));
+        }
     }
     if let Some(plan) = prepared
         .plans
@@ -135,7 +173,8 @@ pub fn undo_run(args: &UndoArgs) -> Result<(), CliError> {
             },
         ));
     }
-    let confirmed = confirm(args.yes).map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    let confirmed =
+        confirm(args.yes, args.json).map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     if !confirmed {
         return Ok(());
     }
@@ -166,13 +205,84 @@ pub fn undo_run(args: &UndoArgs) -> Result<(), CliError> {
         source: Box::new(source),
     })?;
 
-    let text = render_done(&prepared, &checkout_report);
-    write_stdout(&text)
-        .and_then(|()| super::finish(&repo, &mut idx, &signer))
-        .map_err(|source| CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
-        })
+    if args.json {
+        let actions = prepared
+            .plans
+            .iter()
+            .map(|plan| {
+                Json::Object(vec![
+                    ("path", Json::text(escape(&plan.path))),
+                    ("action", Json::text(plan.action.name())),
+                ])
+            })
+            .collect();
+        let has_conflicts = prepared
+            .plans
+            .iter()
+            .any(|plan| plan.action == Action::Conflict);
+        let rescues = checkout_report
+            .rescues
+            .iter()
+            .map(|rescue| {
+                Json::Object(vec![
+                    ("change_id", Json::text(rescue.change.render())),
+                    (
+                        "files",
+                        Json::Number(u64::try_from(rescue.paths.len()).unwrap_or(u64::MAX)),
+                    ),
+                ])
+            })
+            .collect();
+        let unmaterialized = checkout_report
+            .unmaterialized
+            .iter()
+            .map(|path| Json::text(escape(path)))
+            .collect();
+        let pending = checkout_report
+            .pending
+            .iter()
+            .map(|path| Json::text(escape(path)))
+            .collect();
+        let warnings = report
+            .warnings
+            .iter()
+            .map(|warning| Json::text(warning.to_string()))
+            .collect();
+        let data = Json::Object(vec![
+            ("mode", Json::text("run")),
+            ("run_id", Json::text(prepared.run_hex.clone())),
+            ("operation_id", Json::text(op.render())),
+            (
+                "snapshot_operation_id",
+                snapshot_op
+                    .as_ref()
+                    .map_or(Json::Null, |id| Json::text(id.render())),
+            ),
+            ("change_id", Json::text(prepared.current_change.id.render())),
+            ("revision", Json::text(target.revision.render())),
+            ("applied", Json::Bool(true)),
+            ("actions", Json::Array(actions)),
+            ("has_conflicts", Json::Bool(has_conflicts)),
+            ("rescues", Json::Array(rescues)),
+            ("unmaterialized", Json::Array(unmaterialized)),
+            ("pending", Json::Array(pending)),
+            ("warnings", Json::Array(warnings)),
+        ]);
+        super::finish(&repo, &mut idx, &signer)
+            .and_then(|()| write_stdout(&json::success("undo", data)))
+            .map_err(|source| CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            })
+    } else {
+        let text = render_done(&prepared, &checkout_report);
+        write_stdout(&text)
+            .and_then(|()| super::finish(&repo, &mut idx, &signer))
+            .map_err(|source| CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            })
+    }
 }
 
 /// Resolves the run, computes its before and after Trees, and plans every
@@ -614,9 +724,12 @@ fn render_preview(plans: &[Plan]) -> String {
 }
 
 /// The confirmation rule (Requirement 14.2). On a terminal the answer must be
-/// `y` or `yes`; anything else is a safe decline. Off a terminal only `--yes`
-/// authorizes the change.
-fn confirm(yes: bool) -> Result<bool, CliError> {
+/// `y` or `yes`; anything else is a safe decline. Off a terminal or in `--json`
+/// mode, only `--yes` authorizes the change.
+fn confirm(yes: bool, json: bool) -> Result<bool, CliError> {
+    if json && !yes {
+        return Err(CliError::NeedsYes);
+    }
     let terminal = io::stdin().is_terminal();
     let stdin = io::stdin();
     let mut input = stdin.lock();

@@ -155,7 +155,7 @@ fn a_removed_object_fails_at_the_first_operation_that_reaches_it() {
     h.close();
 
     let out = sor.run(["verify"]);
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.status.code(), Some(7));
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
         stderr.starts_with("ord: verification failed at operation 3: missing object"),
@@ -313,7 +313,7 @@ fn swapped_operations_fail_at_the_earlier_position() {
     assert!(reason.contains("previous-operation hash"), "{reason}");
 
     let out = sor.run(["verify"]);
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.status.code(), Some(7));
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
         stderr.starts_with("ord: verification failed at operation 1: "),

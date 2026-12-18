@@ -594,7 +594,7 @@ fn readers_share_the_lock_and_a_writer_excludes_them() {
             .env(LOCK_WAIT_ENV, "200")
             .output()
             .unwrap();
-        assert_eq!(out.status.code(), Some(1), "ord {args:?}");
+        assert_eq!(out.status.code(), Some(6), "ord {args:?}");
         assert!(out.stdout.is_empty());
         assert!(String::from_utf8_lossy(&out.stderr).contains("locked"));
     }

@@ -112,7 +112,7 @@ fn an_unreadable_signer_entry_does_not_hide_operation_signature_failures() {
     let name = hex::encode([0u8; 48]);
     fs::create_dir(h.sor().join("signers").join(&name)).unwrap();
     let out = sor.run(["verify"]);
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.status.code(), Some(7));
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
         stderr.contains(&format!(
@@ -130,7 +130,7 @@ fn an_unreadable_signer_entry_does_not_hide_operation_signature_failures() {
     write_frames(&oplog, &bodies);
 
     let out = sor.run(["verify"]);
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.status.code(), Some(7));
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
         stderr.contains("verification failed at operation 1: the signature doesn't verify"),
@@ -160,7 +160,7 @@ fn an_unreadable_delegator_signer_file_is_reported_as_unreadable_not_missing() {
     fs::remove_file(&path).unwrap();
     fs::create_dir(&path).unwrap();
     let out = sor.run(["verify"]);
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.status.code(), Some(7));
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
         stderr.contains(&format!(
@@ -171,7 +171,7 @@ fn an_unreadable_delegator_signer_file_is_reported_as_unreadable_not_missing() {
 
     fs::remove_dir(&path).unwrap();
     let out = sor.run(["verify"]);
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.status.code(), Some(7));
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
         stderr.contains(&format!(

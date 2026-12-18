@@ -663,7 +663,7 @@ fn nested_agent_is_refused_before_touching_the_repository() {
         .env(AGENT_RUN_VAR, "00000000000000000000000000000000")
         .env(AGENT_KEY_VAR, "not-a-real-key");
     let out = command.output().unwrap();
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.status.code(), Some(2));
     assert!(
         String::from_utf8_lossy(&out.stderr).contains("ord agent cannot start inside an agent run"),
         "stderr: {}",
@@ -698,7 +698,7 @@ fn hours_zero_and_over_one_week_are_refused_before_anything_is_written() {
             "--".to_string(),
             "definitely-not-a-program".to_string(),
         ]);
-        assert_eq!(out.status.code(), Some(1), "hours {hours}");
+        assert_eq!(out.status.code(), Some(2), "hours {hours}");
         assert!(
             String::from_utf8_lossy(&out.stderr).contains("--hours"),
             "hours {hours}: {}",
