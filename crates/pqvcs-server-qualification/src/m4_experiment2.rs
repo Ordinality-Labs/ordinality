@@ -10,6 +10,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use crate::validation;
+
 /// Stable schema identifier for M4 Experiment 2 evidence records.
 pub const M4_EXPERIMENT2_SCHEMA: &str = "pqvcs/m4-experiment2/v1";
 /// Exact mandatory NH-13 span names, in required report order.
@@ -42,10 +44,6 @@ pub const TIER2_PASS_BAR_ELAPSED_MS: u64 = 60_000;
 pub const TIER1_PASS_BAR_BASIS_POINTS: u32 = 1_000;
 /// One second expressed in milliseconds.
 pub const MEDIAN_LAND_PASS_BAR_MS: u64 = 1_000;
-
-fn nonzero_digest(digest: &[u8; 48]) -> bool {
-    digest.iter().any(|byte| *byte != 0)
-}
 
 /// Operating-system lane for one evidence row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -150,16 +148,16 @@ pub struct EvidenceDigests {
 impl EvidenceDigests {
     /// Validates that every required pin is present and nonzero.
     pub fn validate(&self) -> Result<(), Experiment2Error> {
-        if !nonzero_digest(&self.input) {
+        if !validation::nonzero_digest(&self.input) {
             return Err(Experiment2Error::InvalidConfiguration("digest.input"));
         }
-        if !nonzero_digest(&self.environment) {
+        if !validation::nonzero_digest(&self.environment) {
             return Err(Experiment2Error::InvalidConfiguration("digest.environment"));
         }
-        if !nonzero_digest(&self.executable) {
+        if !validation::nonzero_digest(&self.executable) {
             return Err(Experiment2Error::InvalidConfiguration("digest.executable"));
         }
-        if !nonzero_digest(&self.dependencies) {
+        if !validation::nonzero_digest(&self.dependencies) {
             return Err(Experiment2Error::InvalidConfiguration(
                 "digest.dependencies",
             ));
@@ -291,10 +289,10 @@ impl MeasurementEvidence {
         if self.filesystem_label.is_empty() {
             return Err(Experiment2Error::MissingMeasurementField("filesystem"));
         }
-        if !nonzero_digest(&self.latency_summary_digest) {
+        if !validation::nonzero_digest(&self.latency_summary_digest) {
             return Err(Experiment2Error::MissingMeasurementField("latencySummary"));
         }
-        if !nonzero_digest(&self.command_trace_digest) {
+        if !validation::nonzero_digest(&self.command_trace_digest) {
             return Err(Experiment2Error::MissingMeasurementField("commandTraces"));
         }
         Ok(())
@@ -325,7 +323,9 @@ pub struct LandFact {
 
 impl LandFact {
     fn validate(&self, field: &'static str) -> Result<(), Experiment2Error> {
-        if !nonzero_digest(&self.receipt_digest) || !nonzero_digest(&self.remote_head_digest) {
+        if !validation::nonzero_digest(&self.receipt_digest)
+            || !validation::nonzero_digest(&self.remote_head_digest)
+        {
             return Err(Experiment2Error::InvalidConfiguration(field));
         }
         Ok(())
@@ -676,7 +676,7 @@ fn validate_attempt(
     if attempt.key.writer >= row.writers {
         return Err(Experiment2Error::WriterOutOfRange);
     }
-    if !nonzero_digest(&attempt.payload_digest) {
+    if !validation::nonzero_digest(&attempt.payload_digest) {
         return Err(Experiment2Error::InvalidConfiguration(
             "attempt.payloadDigest",
         ));
