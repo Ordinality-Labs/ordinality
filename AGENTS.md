@@ -33,6 +33,7 @@ When iterating on a targeted change, you can run the individual guardrails direc
 - Lint (fault injection): `cargo clippy --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings`
 - Lint (no default features): `cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --all-targets --no-default-features -- -D warnings`
 - Dependency and license policy: `cargo deny --locked --all-features check`
+- Signing action tests (Linux, offline): `bash scripts/onramp-action-test.sh [default|strict]` (also run for both profiles by `scripts/check.sh` and `scripts/check.sh --ci-static` on Linux)
 - GitHub Actions SHA pinning: `python3 scripts/check-action-pins.py`
 - Worker helper unit tests (`linux_scope` in `.github/workflows/check.yml`): `python3 -m unittest discover -s scripts/automation`
 - Standalone format publication conformance: `python3 -m unittest discover -s docs/m4 -p 'test_standalone_format.py'`

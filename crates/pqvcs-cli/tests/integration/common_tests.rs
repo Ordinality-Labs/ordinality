@@ -11,7 +11,7 @@ mod test_dir_tests {
     #[cfg(target_os = "linux")]
     use crate::common::disk_tmp_requested;
     use crate::common::{
-        disk_tmp_disabled, shard_indices, shard_indices_with_offset, Sor, TestDir,
+        disk_tmp_disabled, shard_indices, shard_indices_with_offset, shard_range, Sor, TestDir,
     };
 
     #[test]
@@ -136,5 +136,53 @@ mod test_dir_tests {
                 "shard {shard} got {heavy_count} 13-case suites ({export}, {index}, {import})"
             );
         }
+    }
+
+    #[test]
+    fn shard_range_partitions_range_and_mixes_seed_modes_across_shards() {
+        for shards in [4usize, 8] {
+            for total in [0u32, 1, 3, 4, 8, 10, 100, 256] {
+                let mut combined = Vec::new();
+                let mut prev_end = 0u64;
+                for shard in 0..shards {
+                    let range = shard_range(total, shard, shards);
+                    assert_eq!(
+                        range.start, prev_end,
+                        "non-contiguous shard {shard} for shards={shards}, total={total}"
+                    );
+                    prev_end = range.end;
+                    combined.extend(range);
+                }
+                let expected: Vec<u64> = (0..u64::from(total)).collect();
+                assert_eq!(combined, expected, "shards={shards}, total={total}");
+            }
+        }
+        for shard in 0..4 {
+            assert_eq!(shard_range(100, shard, 8).count(), 13);
+        }
+        for shard in 4..8 {
+            assert_eq!(shard_range(100, shard, 8).count(), 12);
+        }
+        for shard in 0..8 {
+            let range = shard_range(100, shard, 8);
+            let mut seen_mod8 = [false; 8];
+            let mut seen_mod2 = [false; 2];
+            for seed in range {
+                seen_mod8[(seed % 8) as usize] = true;
+                seen_mod2[(seed % 2) as usize] = true;
+            }
+            assert!(
+                seen_mod8.into_iter().all(|seen| seen),
+                "shard {shard} missed a seed % 8 mutation mode"
+            );
+            assert!(
+                seen_mod2.into_iter().all(|seen| seen),
+                "shard {shard} missed a seed % 2 mode"
+            );
+        }
+        assert_eq!(shard_range(1, 0, 4), 0..1);
+        assert!(shard_range(1, 1, 4).is_empty());
+        assert!(shard_range(1, 2, 4).is_empty());
+        assert!(shard_range(1, 3, 4).is_empty());
     }
 }

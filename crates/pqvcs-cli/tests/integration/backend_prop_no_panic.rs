@@ -743,23 +743,27 @@ fn run_case(seed: u64) {
     check_output(seed, target, command, &input, &out);
 }
 
-// Feature: m2-local-daily-driver, Property 4: No panic on arbitrary M2 bytes
-#[test]
-fn arbitrary_bytes_do_not_panic_in_m2_decoders_or_commands() {
-    // Worker threads keep the hundred process-level cases deterministic while
-    // respecting `ORD_TEST_WORKERS` and `NEXTEST` concurrency coordination.
-    // Each worker owns disjoint seeds and repositories, so replay remains
-    // `Rng::new(seed)`.
-    let total = cases();
-    let worker_count = crate::common::workers().min(total as usize).max(1) as u64;
+const NO_PANIC_SHARDS: usize = 8;
+
+fn run_no_panic_shard(shard: usize) {
+    // Contiguous balanced ranges keep every `seed % 8` mutation mode present
+    // in every shard while partitioning all 100 deterministic cases with zero
+    // overlap, respecting `ORD_TEST_WORKERS` and `NEXTEST` concurrency.
+    let range = crate::common::shard_range(cases(), shard, NO_PANIC_SHARDS);
+    if range.is_empty() {
+        return;
+    }
+    let seeds: Vec<u64> = range.collect();
+    let worker_count = crate::common::workers().min(seeds.len()).max(1);
     std::thread::scope(|scope| {
         let mut workers = Vec::new();
         for worker in 0..worker_count {
+            let seeds = &seeds;
             workers.push(scope.spawn(move || {
-                let mut seed = worker;
-                while seed < total {
-                    run_case(seed);
-                    seed += worker_count;
+                let mut idx = worker;
+                while idx < seeds.len() {
+                    run_case(seeds[idx]);
+                    idx += worker_count;
                 }
             }));
         }
@@ -769,7 +773,48 @@ fn arbitrary_bytes_do_not_panic_in_m2_decoders_or_commands() {
     });
 }
 
+// Feature: m2-local-daily-driver, Property 4: No panic on arbitrary M2 bytes
+#[test]
+fn arbitrary_bytes_do_not_panic_in_m2_decoders_or_commands_shard_0() {
+    run_no_panic_shard(0);
+}
+
+#[test]
+fn arbitrary_bytes_do_not_panic_in_m2_decoders_or_commands_shard_1() {
+    run_no_panic_shard(1);
+}
+
+#[test]
+fn arbitrary_bytes_do_not_panic_in_m2_decoders_or_commands_shard_2() {
+    run_no_panic_shard(2);
+}
+
+#[test]
+fn arbitrary_bytes_do_not_panic_in_m2_decoders_or_commands_shard_3() {
+    run_no_panic_shard(3);
+}
+
+#[test]
+fn arbitrary_bytes_do_not_panic_in_m2_decoders_or_commands_shard_4() {
+    run_no_panic_shard(4);
+}
+
+#[test]
+fn arbitrary_bytes_do_not_panic_in_m2_decoders_or_commands_shard_5() {
+    run_no_panic_shard(5);
+}
+
+#[test]
+fn arbitrary_bytes_do_not_panic_in_m2_decoders_or_commands_shard_6() {
+    run_no_panic_shard(6);
+}
+
+#[test]
+fn arbitrary_bytes_do_not_panic_in_m2_decoders_or_commands_shard_7() {
+    run_no_panic_shard(7);
+}
+
 /// 100 cases, or fewer under `PROPTEST_CASES` (see `common::cases`).
-fn cases() -> u64 {
-    u64::from(crate::common::cases(100))
+fn cases() -> u32 {
+    crate::common::cases(100)
 }

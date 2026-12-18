@@ -15,7 +15,7 @@ use std::fmt;
 
 use aws_lc_rs::digest;
 
-use crate::checkpoint_v2::{self, CheckpointPin, CheckpointV2};
+use crate::checkpoint_v2::{self, CheckpointKind, CheckpointPin, CheckpointV2};
 use crate::config::{Profile, ProfileSet};
 use crate::envelope_v2::NativeHash;
 use crate::error::StorageFailure;
@@ -913,6 +913,198 @@ fn strict_item<'a>(
     Ok((decoded, payload, algorithm, signature))
 }
 
+/// Re-verifies the cryptographic evidence carried by a public report at a
+/// downstream receipt boundary. The report's operator sets are treated only
+/// as claims and must equal the sets derived from pinned-key verification.
+pub(crate) fn verify_report_evidence(
+    pins: &WitnessQuorumPins,
+    report: &WitnessQuorumReport,
+    expected_origin: &[u8],
+    expected_heads: &[TypedId],
+    verifiers: &WitnessQuorumVerifiers<'_>,
+) -> Result<(), WitnessQuorumError> {
+    let note = parse_publication_note(&report.response.signed_note, 0)
+        .map_err(|_| WitnessQuorumError::InvalidNote("parse"))?;
+    if note.origin != pins.publication.origin
+        || note.origin != expected_origin
+        || note.tree_size != report.tree_size
+        || note.root != report.tree_root.as_slice()
+    {
+        return Err(WitnessQuorumError::HeadMismatch("report"));
+    }
+    let operators =
+        verify_note_signers(pins, &note, &report.response.signed_note, verifiers.notes)?;
+    if report.required_operators != pins.roster.q {
+        return Err(WitnessQuorumError::InvalidInput("requiredOperators"));
+    }
+    if report.operators != operators {
+        return Err(WitnessQuorumError::InvalidInput("operators"));
+    }
+
+    let strict_required = pins.strict_required();
+    if !strict_required {
+        if !report.response.strict_items.is_empty()
+            || !report.strict_heads.is_empty()
+            || !expected_heads.is_empty()
+        {
+            return Err(WitnessQuorumError::StrictRequired("unexpected"));
+        }
+        return Ok(());
+    }
+    if expected_heads.is_empty() {
+        return Err(WitnessQuorumError::StrictRequired("missingHeads"));
+    }
+    if report.response.strict_items.is_empty() {
+        return Err(WitnessQuorumError::StrictRequired("missing"));
+    }
+    if report.response.strict_items.len() > MAX_STRICT_ITEMS {
+        return Err(WitnessQuorumError::StrictRequired("tooMany"));
+    }
+    let native_alg = alg(pins.publication.native);
+    let note_digest = verifiers
+        .native
+        .hash(native_alg, &note.note_text)
+        .filter(|digest| digest.len() == native_alg.width())
+        .ok_or(WitnessQuorumError::StrictRequired("noteDigest"))?;
+    let operator_keys = strict_operator_keys(&pins.roster, verifiers.keys)?;
+    let required_pins = [pins.publication.identity, pins.publication.dependent];
+    let mut by_head: BTreeMap<TypedId, (usize, BTreeSet<[u8; 16]>)> = BTreeMap::new();
+    let mut used = BTreeSet::new();
+    for (position, item) in report.response.strict_items.iter().enumerate() {
+        if !used.insert(item.as_slice()) {
+            return Err(strict_error("duplicate", position));
+        }
+        let (decoded, payload, algorithm, signature) = strict_item(item, position)?;
+        let statement = &decoded.statement;
+        let head_id = statement_head_id(statement, native_alg)
+            .ok_or_else(|| strict_error("nativeHeadPayload", position))?;
+        if statement.origin != note.origin || statement.note_body_digest != note_digest {
+            return Err(strict_error("noteBinding", position));
+        }
+        let Some((pin_index, checkpoint_pin)) =
+            required_pins.iter().enumerate().find(|(_, pin)| {
+                statement.domain == pin.domain
+                    && statement.log == pin.log
+                    && statement.kind == checkpoint_kind_code(pin.kind)
+            })
+        else {
+            return Err(strict_error("checkpointPin", position));
+        };
+        let pin = WitnessPin {
+            operators: &operator_keys,
+            roster_epoch: pins.roster.epoch,
+            domain: checkpoint_pin.domain,
+            log: checkpoint_pin.log,
+            kind: checkpoint_kind_code(checkpoint_pin.kind),
+            native_hash: native_alg.name(),
+        };
+        strict_witness::validate_unpinned(&decoded, &pin)
+            .map_err(|_| strict_error("pin", position))?;
+        match verifiers
+            .strict_signatures
+            .verify_strict_witness_signature(statement, payload, algorithm, signature)
+        {
+            Some(true) => {}
+            Some(false) => return Err(strict_error("sig", position)),
+            None => return Err(strict_error("sigAlg", position)),
+        }
+        let entry = by_head
+            .entry(head_id)
+            .or_insert_with(|| (pin_index, BTreeSet::new()));
+        if entry.0 != pin_index {
+            return Err(strict_error("checkpointPin", position));
+        }
+        if !entry.1.insert(statement.operator) {
+            return Err(strict_error("duplicateOperator", position));
+        }
+    }
+
+    let mut verified_heads = Vec::with_capacity(required_pins.len());
+    for (required_index, _) in required_pins.iter().enumerate() {
+        let mut matching = by_head
+            .iter()
+            .filter(|(_, (pin_index, _))| *pin_index == required_index);
+        let Some((head, (_, operators))) = matching.next() else {
+            return Err(WitnessQuorumError::StrictRequired("coverage"));
+        };
+        if matching.next().is_some() {
+            return Err(WitnessQuorumError::StrictRequired("coverage"));
+        }
+        if u64::try_from(operators.len()).unwrap_or(u64::MAX) < pins.roster.q {
+            return Err(WitnessQuorumError::StrictRequired("quorum"));
+        }
+        verified_heads.push(WitnessStrictHead {
+            payload: head.clone(),
+            operators: operators.clone(),
+        });
+    }
+    if by_head.len() != verified_heads.len() {
+        return Err(WitnessQuorumError::StrictRequired("coverage"));
+    }
+
+    let mut expected_head_ids = expected_heads.to_vec();
+    expected_head_ids.sort();
+    let mut verified_head_ids = verified_heads
+        .iter()
+        .map(|head| head.payload.clone())
+        .collect::<Vec<_>>();
+    verified_head_ids.sort();
+    if expected_head_ids != verified_head_ids {
+        return Err(WitnessQuorumError::StrictRequired("coverage"));
+    }
+
+    let mut claimed_heads = report.strict_heads.clone();
+    claimed_heads.sort_by(|left, right| left.payload.cmp(&right.payload));
+    verified_heads.sort_by(|left, right| left.payload.cmp(&right.payload));
+    if claimed_heads != verified_heads {
+        return Err(WitnessQuorumError::StrictRequired("reportHeads"));
+    }
+    Ok(())
+}
+
+fn verify_note_signers(
+    pins: &WitnessQuorumPins,
+    note: &ParsedPublicationNote,
+    signed_note: &[u8],
+    verifier: &dyn NoteSignatureVerifier,
+) -> Result<BTreeSet<[u8; 16]>, WitnessQuorumError> {
+    let Some(keys) = verifier.verify_note_signers(&note.note_text, signed_note) else {
+        return Err(WitnessQuorumError::SignatureUnavailable);
+    };
+    let mut seen_keys = BTreeSet::new();
+    for key in keys {
+        if !seen_keys.insert(key.clone()) {
+            return Err(WitnessQuorumError::InvalidNote("duplicateSignerKey"));
+        }
+        if key != pins.publisher_note_key
+            && !pins
+                .roster
+                .operators
+                .iter()
+                .any(|operator| operator.note_keys.iter().any(|pinned| pinned == &key))
+        {
+            return Err(WitnessQuorumError::UnknownSigner);
+        }
+    }
+    if !seen_keys.contains(&pins.publisher_note_key) {
+        return Err(WitnessQuorumError::InvalidNote("publisher"));
+    }
+    let operators: BTreeSet<[u8; 16]> = pins
+        .roster
+        .operators
+        .iter()
+        .filter(|operator| operator.note_keys.iter().all(|key| seen_keys.contains(key)))
+        .map(|operator| operator.id)
+        .collect();
+    if u64::try_from(operators.len()).unwrap_or(u64::MAX) < pins.roster.q {
+        return Err(WitnessQuorumError::QuorumNotMet {
+            required: pins.roster.q,
+            seen: u64::try_from(operators.len()).unwrap_or(u64::MAX),
+        });
+    }
+    Ok(operators)
+}
+
 fn statement_head_id(statement: &StrictWitnessV1, native_alg: HashAlg) -> Option<TypedId> {
     (statement.native_head_payload.0 == native_alg.name()
         && statement.native_head_payload.1.len() == native_alg.width())
@@ -922,13 +1114,17 @@ fn statement_head_id(statement: &StrictWitnessV1, native_alg: HashAlg) -> Option
     })
 }
 
-fn kind_code(checkpoint: &CheckpointV2) -> u64 {
-    match checkpoint.kind {
-        checkpoint_v2::CheckpointKind::Repo => 1,
-        checkpoint_v2::CheckpointKind::Identity => 2,
-        checkpoint_v2::CheckpointKind::AuthorityJournal => 3,
-        checkpoint_v2::CheckpointKind::Artifact => 4,
+fn checkpoint_kind_code(kind: CheckpointKind) -> u64 {
+    match kind {
+        CheckpointKind::Repo => 1,
+        CheckpointKind::Identity => 2,
+        CheckpointKind::AuthorityJournal => 3,
+        CheckpointKind::Artifact => 4,
     }
+}
+
+fn kind_code(checkpoint: &CheckpointV2) -> u64 {
+    checkpoint_kind_code(checkpoint.kind)
 }
 
 fn check_statement(
