@@ -601,6 +601,77 @@ fn readers_share_the_lock_and_a_writer_excludes_them() {
 }
 
 #[test]
+fn blocked_command_emits_wait_notice_and_json_stays_single_line() {
+    let h = history();
+    let work = h.sor.work();
+    let _writer = Repo::open(&work, LockMode::Write).unwrap();
+    let pid = std::process::id();
+    let holder_path = work.join(".sor/lock.holder");
+    std::fs::write(
+        &holder_path,
+        format!("pid = {pid}\ncommand = git sync\ntimestamp_ms = 12345\n"),
+    )
+    .unwrap();
+
+    let out = h
+        .sor
+        .command(["status"])
+        .env(LOCK_WAIT_ENV, "1500")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stderr_lines: Vec<&str> = stderr.lines().collect();
+    assert_eq!(
+        stderr_lines.len(),
+        2,
+        "expected 1 progress + 1 error line: {stderr}"
+    );
+    assert!(
+        stderr_lines[0].contains("waiting for repository lock")
+            && stderr_lines[0].contains("git sync")
+            && stderr_lines[0].contains(&pid.to_string()),
+        "{}",
+        stderr_lines[0]
+    );
+    assert!(
+        stderr_lines[1].contains(".sor")
+            && stderr_lines[1].contains("lock")
+            && stderr_lines[1].contains("git sync")
+            && stderr_lines[1].contains(&pid.to_string())
+            && stderr_lines[1].contains("retry"),
+        "{}",
+        stderr_lines[1]
+    );
+
+    for args in [&["verify", "--json"][..], &["git", "mapping", "--json"]] {
+        let json_out = h
+            .sor
+            .command(args)
+            .env(LOCK_WAIT_ENV, "1500")
+            .output()
+            .unwrap();
+        assert_eq!(json_out.status.code(), Some(1), "ord {args:?}");
+        assert!(json_out.stdout.is_empty(), "ord {args:?}");
+        let json_stderr = String::from_utf8_lossy(&json_out.stderr);
+        assert_eq!(
+            json_stderr.lines().count(),
+            1,
+            "json command emitted extra stderr lines: {json_stderr}"
+        );
+        assert!(
+            json_stderr.starts_with("{\"schema\":\"ordinality.cli.v1\","),
+            "{json_stderr}"
+        );
+        assert!(json_stderr.contains("\"kind\":\"locked\""), "{json_stderr}");
+        assert!(json_stderr.contains("git sync"), "{json_stderr}");
+        assert!(json_stderr.contains(&pid.to_string()), "{json_stderr}");
+        assert!(json_stderr.contains("retry"), "{json_stderr}");
+    }
+}
+
+#[test]
 fn who_shows_the_device_key() {
     let b = Built::new("who-key", Profile::Default, true);
     let key_id = hex::encode(b.you.key().key_id().as_bytes());

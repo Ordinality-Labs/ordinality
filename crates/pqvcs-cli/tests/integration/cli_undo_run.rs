@@ -939,3 +939,157 @@ fn terminal_question_declined_applies_nothing() {
     assert!(sor.work().join("added.txt").exists());
     assert_eq!(operations(&sor).len(), count);
 }
+
+#[cfg(target_os = "linux")]
+fn spawn_tty_undo_run(
+    sor: &Sor,
+    prefix: &str,
+) -> Option<(std::process::Child, std::process::ChildStdout)> {
+    use std::process::{Command, Stdio};
+
+    let command_text = format!(
+        "cd {} && {} undo --run {}",
+        shell_quote(&sor.work().to_string_lossy()),
+        shell_quote(&crate::common::binary().to_string_lossy()),
+        shell_quote(prefix),
+    );
+    let spawned = Command::new("script")
+        .args(["-q", "-e", "-c", &command_text, "/dev/null"])
+        .env("PQVCS_KEY_DIR", sor.key_dir())
+        .env("PQVCS_SIGN_KEY_DIR", sor.sign_key_dir())
+        .env_remove("ORD_AGENT_RUN")
+        .env_remove("ORD_AGENT_KEY")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => panic!("could not start script: {e}"),
+    };
+    let stdout = child.stdout.take().unwrap();
+    Some((child, stdout))
+}
+
+#[cfg(target_os = "linux")]
+fn read_until_prompt(stdout: &mut std::process::ChildStdout) -> String {
+    use std::io::Read;
+
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 256];
+    loop {
+        let n = stdout.read(&mut chunk).unwrap();
+        assert!(
+            n > 0,
+            "undo --run exited before printing confirmation prompt: {}",
+            String::from_utf8_lossy(&buf)
+        );
+        buf.extend_from_slice(&chunk[..n]);
+        let text = String::from_utf8_lossy(&buf);
+        if text.contains("Undo these changes? [y/N]") {
+            return text.into_owned();
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn concurrent_commands_succeed_while_undo_run_waits_for_confirmation() {
+    use std::io::{Read, Write};
+
+    let sor = Sor::new("undo-run-tty-concurrent");
+    init_repo(&sor);
+    let info = standard_run(&sor, [0x73; 16]);
+    let prefix = run_hex_prefix(&info);
+
+    let Some((mut child, mut stdout)) = spawn_tty_undo_run(&sor, &prefix) else {
+        return;
+    };
+    let prompt_text = read_until_prompt(&mut stdout);
+    assert!(
+        prompt_text.contains("Undo these changes? [y/N]"),
+        "{prompt_text}"
+    );
+
+    for args in [&["log"][..], &["who"], &["status"]] {
+        let out = sor
+            .command(args)
+            .env(pqvcs_cli::repo::LOCK_WAIT_ENV, "500")
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "ord {args:?} blocked during undo prompt: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    child.stdin.as_mut().unwrap().write_all(b"y\n").unwrap();
+    drop(child.stdin.take());
+    let mut rest = Vec::new();
+    stdout.read_to_end(&mut rest).unwrap();
+    let status = child.wait().unwrap();
+    let combined = format!("{prompt_text}{}", String::from_utf8_lossy(&rest));
+    assert_eq!(status.code(), Some(0), "{combined}");
+    assert!(combined.contains("undid agent run "), "{combined}");
+    assert_eq!(read_work(&sor, "revert.txt"), b"before revert\n");
+    assert!(!sor.work().join("added.txt").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn modifying_repo_during_undo_run_prompt_fails_with_stale_preview() {
+    use std::io::{Read, Write};
+
+    let sor = Sor::new("undo-run-tty-stale");
+    init_repo(&sor);
+    let info = standard_run(&sor, [0x74; 16]);
+    let prefix = run_hex_prefix(&info);
+
+    let Some((mut child, mut stdout)) = spawn_tty_undo_run(&sor, &prefix) else {
+        return;
+    };
+    let prompt_text = read_until_prompt(&mut stdout);
+    assert!(
+        prompt_text.contains("Undo these changes? [y/N]"),
+        "{prompt_text}"
+    );
+
+    write_work(&sor, "concurrent.txt", b"changed while prompt open\n");
+    let save_out = sor
+        .command(["save", "-m", "concurrent edit"])
+        .env(pqvcs_cli::repo::LOCK_WAIT_ENV, "500")
+        .output()
+        .unwrap();
+    assert_eq!(
+        save_out.status.code(),
+        Some(0),
+        "ord save failed: {}",
+        String::from_utf8_lossy(&save_out.stderr)
+    );
+    let ops_after_save = operations(&sor).len();
+
+    child.stdin.as_mut().unwrap().write_all(b"y\n").unwrap();
+    drop(child.stdin.take());
+    let mut rest = Vec::new();
+    stdout.read_to_end(&mut rest).unwrap();
+    let status = child.wait().unwrap();
+    let combined = format!("{prompt_text}{}", String::from_utf8_lossy(&rest));
+    assert_eq!(status.code(), Some(1), "{combined}");
+    assert!(
+        combined.contains("repository changed while waiting for confirmation"),
+        "{combined}"
+    );
+    assert!(
+        combined.contains(&format!("ord undo --run {prefix}")),
+        "{combined}"
+    );
+
+    let ops = operations(&sor);
+    assert_eq!(ops.len(), ops_after_save);
+    assert!(ops.iter().all(|op| op.op_type != op_type::UNDO_RUN));
+    assert_eq!(read_work(&sor, "revert.txt"), b"agent revert\n");
+    assert!(sor.work().join("added.txt").exists());
+}

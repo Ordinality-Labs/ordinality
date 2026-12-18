@@ -11,8 +11,10 @@
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::history::ChangeId;
@@ -35,10 +37,46 @@ const MAX_CONFIG_LEN: u64 = 4096;
 const LOCK_WAIT: Duration = Duration::from_secs(30);
 /// How often a waiting command retries the lock.
 const LOCK_POLL: Duration = Duration::from_millis(100);
+/// Grace period before a waiting command prints a lock-contention notice.
+const LOCK_PROGRESS_DELAY: Duration = Duration::from_secs(1);
+/// Sidecar file holding advisory lock-holder metadata while a writer holds `.sor/lock`.
+const LOCK_HOLDER_FILE: &str = "lock.holder";
+/// Maximum byte length accepted when reading `.sor/lock.holder`.
+const MAX_LOCK_HOLDER_LEN: u64 = 512;
 /// Test-only: the lock wait in milliseconds, in place of 30 seconds.
 pub const LOCK_WAIT_ENV: &str = "ORD_TEST_LOCK_WAIT_MS";
 /// Attempts at a fresh temporary directory name before `init` gives up.
 const INIT_TRIES: u32 = 16;
+
+/// Process-wide metadata used for lock holder sidecars and wait progress output.
+#[derive(Debug, Clone, Copy)]
+struct LockContext {
+    command: &'static str,
+    json_mode: bool,
+}
+
+static PROCESS_LOCK_CONTEXT: OnceLock<LockContext> = OnceLock::new();
+
+/// Sets the process-wide subcommand name and JSON output mode for lock holder
+/// metadata and contention feedback. Call once from `main` before dispatch.
+pub fn set_lock_context(command: &'static str, json_mode: bool) {
+    let _ = PROCESS_LOCK_CONTEXT.set(LockContext { command, json_mode });
+}
+
+fn current_lock_context() -> LockContext {
+    PROCESS_LOCK_CONTEXT.get().copied().unwrap_or(LockContext {
+        command: "ord",
+        json_mode: false,
+    })
+}
+
+/// Advisory metadata parsed from `.sor/lock.holder`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LockHolder {
+    pid: u32,
+    command: String,
+    timestamp_ms: u64,
+}
 
 /// How a command holds the repository lock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -205,8 +243,22 @@ pub struct Repo {
     dir: PathBuf,
     config: Config,
     store: FsStore,
+    /// Sidecar `.sor/lock.holder` path created when opened with [`LockMode::Write`].
+    holder_path: Option<PathBuf>,
     /// Holds the lock until the `Repo` is dropped, or the process dies.
     _lock: File,
+}
+
+impl Drop for Repo {
+    fn drop(&mut self) {
+        if let Some(path) = &self.holder_path {
+            // `Drop::drop` runs before `_lock` is dropped, so `.sor/lock.holder`
+            // is cleaned up while this process still holds the exclusive lock.
+            if fs::remove_file(path).is_err() {
+                let _ = OpenOptions::new().write(true).truncate(true).open(path);
+            }
+        }
+    }
 }
 
 impl Repo {
@@ -313,12 +365,22 @@ impl Repo {
         // Config first, so a repository that must not run is refused without
         // waiting for its lock.
         let config = read_config(&dir.join("config"))?;
-        let lock = lock_file(&dir.join("lock"), mode, wait)?;
+        let context = current_lock_context();
+        let lock_path = dir.join("lock");
+        let holder_path = dir.join(LOCK_HOLDER_FILE);
+        let lock = lock_file(&lock_path, &holder_path, mode, wait, context.json_mode)?;
+        let owned_holder = if mode == LockMode::Write {
+            write_lock_holder(&holder_path, context.command);
+            Some(holder_path)
+        } else {
+            None
+        };
         Ok(Self {
             root: root.to_path_buf(),
             dir: dir.to_path_buf(),
             store: FsStore::new(dir, config.hash),
             config,
+            holder_path: owned_holder,
             _lock: lock,
         })
     }
@@ -731,13 +793,41 @@ fn read_config(path: &Path) -> Result<Config, CliError> {
 }
 
 /// Opens `path` and takes the lock, retrying every 100 ms until `wait` is up.
-fn lock_file(path: &Path, mode: LockMode, wait: Duration) -> Result<File, CliError> {
+fn lock_file(
+    path: &Path,
+    holder_path: &Path,
+    mode: LockMode,
+    wait: Duration,
+    json_mode: bool,
+) -> Result<File, CliError> {
+    let mut stderr = io::stderr();
+    lock_file_with(
+        path,
+        holder_path,
+        mode,
+        wait,
+        LOCK_PROGRESS_DELAY,
+        json_mode,
+        &mut stderr,
+    )
+}
+
+fn lock_file_with(
+    path: &Path,
+    holder_path: &Path,
+    mode: LockMode,
+    wait: Duration,
+    progress_delay: Duration,
+    json_mode: bool,
+    stderr: &mut dyn Write,
+) -> Result<File, CliError> {
     let file = match mode {
         LockMode::Write => OpenOptions::new().read(true).write(true).open(path),
         LockMode::Read => File::open(path),
     }
     .map_err(|e| io_err(path, e))?;
     let started = Instant::now();
+    let mut noticed = false;
     loop {
         let tried = match mode {
             LockMode::Write => file.try_lock(),
@@ -746,14 +836,147 @@ fn lock_file(path: &Path, mode: LockMode, wait: Duration) -> Result<File, CliErr
         match tried {
             Ok(()) => return Ok(file),
             Err(TryLockError::WouldBlock) => {
-                if started.elapsed() >= wait {
-                    return Err(CliError::Locked);
+                let elapsed = started.elapsed();
+                if elapsed >= wait {
+                    let holder = read_lock_holder(holder_path);
+                    return Err(CliError::Locked {
+                        lock_path: path.to_path_buf(),
+                        waited: wait,
+                        holder_pid: holder.as_ref().map(|h| h.pid),
+                        holder_command: holder.map(|h| h.command),
+                    });
                 }
-                std::thread::sleep(LOCK_POLL.min(wait.saturating_sub(started.elapsed())));
+                if !json_mode && !noticed && elapsed >= progress_delay {
+                    noticed = true;
+                    let holder = read_lock_holder(holder_path);
+                    let _ = writeln!(stderr, "{}", format_wait_notice(holder.as_ref()));
+                    let _ = stderr.flush();
+                }
+                std::thread::sleep(LOCK_POLL.min(wait.saturating_sub(elapsed)));
             }
             Err(TryLockError::Error(e)) => return Err(io_err(path, e)),
         }
     }
+}
+
+fn format_wait_notice(holder: Option<&LockHolder>) -> String {
+    match holder {
+        Some(holder) => {
+            let label = if holder.command == "ord" {
+                format!("'ord' (PID {})", holder.pid)
+            } else {
+                format!("'ord {}' (PID {})", holder.command, holder.pid)
+            };
+            format!("ord: waiting for repository lock held by {label}...")
+        }
+        None => "ord: waiting for repository lock held by another ord process...".to_owned(),
+    }
+}
+
+fn check_single_file_owner(path: &Path, metadata: &fs::Metadata) -> Result<(), CliError> {
+    #[cfg(unix)]
+    {
+        require_owner(path, metadata, rustix::process::geteuid().as_raw())
+    }
+    #[cfg(windows)]
+    {
+        let _ = metadata;
+        let user = crate::windows_owner::current_process_sid().map_err(|e| io_err(path, e))?;
+        require_owner(path, &user)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (path, metadata);
+        Ok(())
+    }
+}
+
+fn write_lock_holder(holder_path: &Path, command: &str) {
+    match fs::symlink_metadata(holder_path) {
+        Ok(metadata) => {
+            if !metadata.is_file() || check_single_file_owner(holder_path, &metadata).is_err() {
+                return;
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => return,
+    }
+    let body = format!(
+        "pid = {}\ncommand = {}\ntimestamp_ms = {}\n",
+        std::process::id(),
+        crate::display::escape(command.as_bytes()),
+        SystemClock.now(),
+    );
+    if let Ok(mut file) = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(holder_path)
+    {
+        let _ = file.write_all(body.as_bytes());
+    }
+}
+
+fn read_lock_holder(holder_path: &Path) -> Option<LockHolder> {
+    read_lock_holder_checked(holder_path, check_single_file_owner)
+}
+
+fn read_lock_holder_checked(
+    holder_path: &Path,
+    check_owner: impl Fn(&Path, &fs::Metadata) -> Result<(), CliError>,
+) -> Option<LockHolder> {
+    let metadata = fs::symlink_metadata(holder_path).ok()?;
+    if !metadata.is_file() || check_owner(holder_path, &metadata).is_err() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    File::open(holder_path)
+        .ok()?
+        .take(MAX_LOCK_HOLDER_LEN.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if u64::try_from(bytes.len()).map_or(true, |n| n > MAX_LOCK_HOLDER_LEN) {
+        return None;
+    }
+    parse_lock_holder(&bytes)
+}
+
+fn parse_lock_holder(bytes: &[u8]) -> Option<LockHolder> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let body = text.strip_suffix('\n')?;
+    let mut pid = None;
+    let mut command = None;
+    let mut timestamp_ms = None;
+    for line in body.split('\n') {
+        let (key, value) = line.split_once(" = ")?;
+        let repeated = match key {
+            "pid" => pid.replace(parse_u32(value)?).is_some(),
+            "command" => {
+                if value.is_empty() {
+                    return None;
+                }
+                command
+                    .replace(crate::display::escape(value.as_bytes()))
+                    .is_some()
+            }
+            "timestamp_ms" => timestamp_ms.replace(parse_size(value)?).is_some(),
+            _ => return None,
+        };
+        if repeated {
+            return None;
+        }
+    }
+    Some(LockHolder {
+        pid: pid?,
+        command: command?,
+        timestamp_ms: timestamp_ms?,
+    })
+}
+
+fn parse_u32(s: &str) -> Option<u32> {
+    (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| s.parse().ok())
+        .flatten()
 }
 
 /// The lock wait: [`LOCK_WAIT_ENV`]'s milliseconds if it is set to a number,
@@ -1426,12 +1649,12 @@ mod tests {
         let started = Instant::now();
         assert!(matches!(
             Repo::open_with(&dir.0, LockMode::Write, wait),
-            Err(CliError::Locked)
+            Err(CliError::Locked { .. })
         ));
         assert!(started.elapsed() >= wait);
         assert!(matches!(
             Repo::open_with(&dir.0, LockMode::Read, wait),
-            Err(CliError::Locked)
+            Err(CliError::Locked { .. })
         ));
         drop(writer);
 
@@ -1439,7 +1662,7 @@ mod tests {
         let r2 = Repo::open_with(&dir.0, LockMode::Read, wait).unwrap();
         assert!(matches!(
             Repo::open_with(&dir.0, LockMode::Write, wait),
-            Err(CliError::Locked)
+            Err(CliError::Locked { .. })
         ));
         drop((r1, r2));
         assert!(Repo::open_with(&dir.0, LockMode::Write, wait).is_ok());
@@ -1469,5 +1692,107 @@ mod tests {
     fn flush_dir_accepts_a_directory() {
         let dir = TestDir::new();
         flush_dir(&dir.0).unwrap();
+    }
+
+    #[test]
+    fn write_lock_records_and_cleans_up_holder_sidecar() {
+        let dir = TestDir::new();
+        let writer = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+        let holder_path = dir.0.join(".sor").join(LOCK_HOLDER_FILE);
+        let holder = read_lock_holder(&holder_path).expect("holder metadata present");
+        assert_eq!(holder.pid, std::process::id());
+        assert!(!holder.command.is_empty());
+        assert!(holder.timestamp_ms > 0);
+        drop(writer);
+        assert!(!holder_path.exists());
+    }
+
+    #[test]
+    fn lock_holder_reader_validates_owner_size_escaping_and_format() {
+        let dir = TestDir::new();
+        let holder_path = dir.0.join(LOCK_HOLDER_FILE);
+
+        assert!(read_lock_holder(&holder_path).is_none());
+
+        fs::write(
+            &holder_path,
+            b"pid = 1234\ncommand = git\x1b[31m sync\ntimestamp_ms = 99\n",
+        )
+        .unwrap();
+        let parsed = read_lock_holder(&holder_path).unwrap();
+        assert_eq!(parsed.pid, 1234);
+        assert_eq!(parsed.command, "git\\x1b[31m sync");
+        assert_eq!(parsed.timestamp_ms, 99);
+
+        let rejected_owner = read_lock_holder_checked(&holder_path, |path, _| {
+            Err(io_err(
+                path,
+                io::Error::new(io::ErrorKind::PermissionDenied, "wrong owner"),
+            ))
+        });
+        assert!(rejected_owner.is_none());
+
+        let huge = format!("pid = 1\ncommand = {}\ntimestamp_ms = 1\n", "a".repeat(600));
+        fs::write(&holder_path, huge).unwrap();
+        assert!(read_lock_holder(&holder_path).is_none());
+
+        fs::write(&holder_path, b"corrupt\n").unwrap();
+        assert!(read_lock_holder(&holder_path).is_none());
+    }
+
+    #[test]
+    fn lock_file_emits_one_progress_notice_and_suppresses_in_json_mode() {
+        let dir = TestDir::new();
+        let writer = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+        let lock_path = dir.0.join(".sor/lock");
+        let holder_path = dir.0.join(".sor").join(LOCK_HOLDER_FILE);
+        fs::write(
+            &holder_path,
+            b"pid = 7777\ncommand = git sync\ntimestamp_ms = 12345\n",
+        )
+        .unwrap();
+
+        let mut stderr = Vec::new();
+        let err = lock_file_with(
+            &lock_path,
+            &holder_path,
+            LockMode::Read,
+            Duration::from_millis(250),
+            Duration::from_millis(50),
+            false,
+            &mut stderr,
+        )
+        .unwrap_err();
+        let notice = String::from_utf8(stderr).unwrap();
+        assert_eq!(notice.lines().count(), 1, "{notice}");
+        assert!(notice.contains("7777"), "{notice}");
+        assert!(notice.contains("git sync"), "{notice}");
+        assert!(matches!(
+            err,
+            CliError::Locked {
+                holder_pid: Some(7777),
+                holder_command: Some(ref cmd),
+                ..
+            } if cmd == "git sync"
+        ));
+
+        let mut json_stderr = Vec::new();
+        let json_err = lock_file_with(
+            &lock_path,
+            &holder_path,
+            LockMode::Read,
+            Duration::from_millis(250),
+            Duration::from_millis(50),
+            true,
+            &mut json_stderr,
+        )
+        .unwrap_err();
+        assert!(
+            json_stderr.is_empty(),
+            "json mode emitted stderr: {}",
+            String::from_utf8_lossy(&json_stderr)
+        );
+        assert_eq!(json_err.stable_kind(), "locked");
+        drop(writer);
     }
 }

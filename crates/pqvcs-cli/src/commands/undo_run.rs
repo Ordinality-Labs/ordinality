@@ -81,6 +81,7 @@ struct Prepared {
     start: IndexedOp,
     run_hex: String,
     plans: Vec<Plan>,
+    current_view_id: ObjectId,
     current_view: View,
     current_change: Change,
     current_flat: FlatTree,
@@ -100,21 +101,24 @@ pub fn undo_run(args: &UndoArgs) -> Result<(), CliError> {
         path: PathBuf::from("<current directory>"),
         source,
     })?;
-    let repo = Repo::open(&cwd, LockMode::Write)?;
-    crate::commands::undo::refuse_git_in_progress(&repo, args.force)?;
-    let (mut idx, _) = OpIndex::open(&repo)?;
     let key_store = KeyStore::device_default()?;
-    let signer = current_signer(&repo, &key_store, SystemClock.now())?;
+    let (prepared, snapshot_op) = {
+        let repo = Repo::open(&cwd, LockMode::Write)?;
+        crate::commands::undo::refuse_git_in_progress(&repo, args.force)?;
+        let (mut idx, _) = OpIndex::open(&repo)?;
+        let signer = current_signer(&repo, &key_store, SystemClock.now())?;
 
-    // Requirement 8.1 comes first even though the undo-by-run design lists
-    // run lookup first: recovery, dead-run closure and the automatic Snapshot
-    // are every writing command's first repository changes.
-    let report = crate::commands::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
-    print_snapshot_warnings(&report);
-    let snapshot_op = report.op.clone();
+        // Requirement 8.1 comes first even though the undo-by-run design lists
+        // run lookup first: recovery, dead-run closure and the automatic Snapshot
+        // are every writing command's first repository changes.
+        let report = crate::commands::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+        print_snapshot_warnings(&report);
+        let snapshot_op = report.op.clone();
 
-    let prepared =
-        prepare(&repo, &idx, args).map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+        let prepared =
+            prepare(&repo, &idx, args).map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+        (prepared, snapshot_op)
+    };
     if prepared.plans.is_empty() {
         let text = format!("nothing to undo for run {}\n", prepared.run_hex);
         return write_stdout(&text).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
@@ -140,10 +144,28 @@ pub fn undo_run(args: &UndoArgs) -> Result<(), CliError> {
         return Ok(());
     }
 
-    let target =
-        build_target(&repo, &prepared).map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
-    checkout::begin(&repo, &prepared.current_change.tree, &target.tree)
+    let repo =
+        Repo::open(&cwd, LockMode::Write).map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    crate::commands::undo::refuse_git_in_progress(&repo, args.force)
         .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    let (mut idx, _) = OpIndex::open(&repo).map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    let signer = current_signer(&repo, &key_store, SystemClock.now())
+        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    let report = crate::commands::prepare(&repo, &mut idx, &signer, &key_store, &[])
+        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    print_snapshot_warnings(&report);
+    let active_snapshot = report.op.as_ref().or(snapshot_op.as_ref());
+    if idx.current_view() != Some(&prepared.current_view_id) {
+        let run = args.run.clone().unwrap_or_else(|| prepared.run_hex.clone());
+        return Err(after_snapshot(
+            active_snapshot,
+            CliError::UndoRunStalePreview { run },
+        ));
+    }
+
+    let target = build_target(&repo, &prepared).map_err(|e| after_snapshot(active_snapshot, e))?;
+    checkout::begin(&repo, &prepared.current_change.tree, &target.tree)
+        .map_err(|e| after_snapshot(active_snapshot, e))?;
     let op = record(
         &repo,
         &mut idx,
@@ -153,7 +175,7 @@ pub fn undo_run(args: &UndoArgs) -> Result<(), CliError> {
         std::slice::from_ref(&target.revision),
         Some(&prepared.start.op_id),
     )
-    .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    .map_err(|e| after_snapshot(active_snapshot, e))?;
     let checkout_report = checkout::checkout(
         &repo,
         &mut idx,
@@ -194,12 +216,13 @@ fn prepare(repo: &Repo, idx: &OpIndex, args: &UndoArgs) -> Result<Prepared, CliE
         .ok_or_else(|| corrupt(start.position))?;
     let (before_tree, before) = flat_view_and_tree(repo, before_view)?;
     let (after_tree, after) = flat_view_and_tree(repo, &end.output_view)?;
-    let current_view_id =
-        idx.current_view()
-            .ok_or(CliError::Kernel(KernelError::InvalidParams(
-                "undo --run needs the init operation first",
-            )))?;
-    let current_view = load_view(repo, current_view_id)?;
+    let current_view_id = idx
+        .current_view()
+        .ok_or(CliError::Kernel(KernelError::InvalidParams(
+            "undo --run needs the init operation first",
+        )))?
+        .clone();
+    let current_view = load_view(repo, &current_view_id)?;
     let current_change = load_change(repo, &current_view.working_copy)?;
     let current_flat = load_flat(repo, &current_change.tree)?;
 
@@ -287,6 +310,7 @@ fn prepare(repo: &Repo, idx: &OpIndex, args: &UndoArgs) -> Result<Prepared, CliE
         start,
         run_hex,
         plans,
+        current_view_id,
         current_view,
         current_change,
         current_flat,

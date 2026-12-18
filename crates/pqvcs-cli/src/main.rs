@@ -96,6 +96,33 @@ fn run(command: &Command) -> Result<(), CliError> {
     }
 }
 
+fn command_name(command: &Command) -> &'static str {
+    match command {
+        Command::Init(_) => "init",
+        Command::Status => "status",
+        Command::Save(_) => "save",
+        Command::Restore(_) => "restore",
+        Command::Undo(a) if a.run.is_some() => "undo --run",
+        Command::Undo(_) => "undo",
+        Command::Log(_) => "log",
+        Command::Who(_) => "who",
+        Command::Verify(_) => "verify",
+        Command::Proof(ProofCommand::Create(_)) => "proof create",
+        Command::Proof(ProofCommand::Verify(_)) => "proof verify",
+        Command::Proof(ProofCommand::Show(_)) => "proof show",
+        Command::Version(_) => "version",
+        Command::Agent(_) => "agent",
+        Command::Hosted(HostedCommand::Preview(_)) => "hosted preview",
+        Command::Hosted(HostedCommand::Enroll(_)) => "hosted enroll",
+        Command::Hosted(HostedCommand::Status(_)) => "hosted status",
+        Command::Hosted(HostedCommand::DisableSync) => "hosted disable-sync",
+        Command::Hosted(HostedCommand::EnableSync) => "hosted enable-sync",
+        Command::Git(GitCommand::Colocate) => "git colocate",
+        Command::Git(GitCommand::Sync) => "git sync",
+        Command::Git(GitCommand::Mapping(_)) => "git mapping",
+    }
+}
+
 fn json_command(command: &Command) -> Option<&'static str> {
     match command {
         Command::Version(args) if args.json => Some("version"),
@@ -112,6 +139,10 @@ fn json_command(command: &Command) -> Option<&'static str> {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    pqvcs_cli::repo::set_lock_context(
+        command_name(&cli.command),
+        json_command(&cli.command).is_some(),
+    );
     match run(&cli.command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

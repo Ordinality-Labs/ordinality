@@ -4,6 +4,7 @@
 //! never contain key bytes or Secret_Key_Text (Requirement 7.9).
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStoreError;
@@ -29,9 +30,18 @@ pub enum CliError {
         /// The value, as read.
         value: String,
     },
-    /// Another `ord` process held the repository lock for 30 seconds.
-    #[error("the repository is locked by another ord process")]
-    Locked,
+    /// Another `ord` process held the repository lock until the wait timed out.
+    #[error("{}", format_locked(.lock_path, *.waited, *.holder_pid, .holder_command.as_deref()))]
+    Locked {
+        /// The path to `.sor/lock`.
+        lock_path: PathBuf,
+        /// How long the command waited before timing out.
+        waited: Duration,
+        /// The holder process ID from `.sor/lock.holder`, if readable and valid.
+        holder_pid: Option<u32>,
+        /// The holder subcommand from `.sor/lock.holder`, if readable and valid.
+        holder_command: Option<String>,
+    },
     /// A kernel operation failed.
     #[error(transparent)]
     Kernel(#[from] KernelError),
@@ -76,6 +86,15 @@ pub enum CliError {
     UndoRunExistingConflict {
         /// The escaped path already holding a conflict.
         path: String,
+    },
+    /// The repository changed while `ord undo --run` waited for confirmation.
+    #[error(
+        "repository changed while waiting for confirmation; run 'ord undo --run {}' again to review a fresh preview",
+        crate::display::escape(.run.as_bytes())
+    )]
+    UndoRunStalePreview {
+        /// The run prefix or ID to pass when re-running `ord undo --run`.
+        run: String,
     },
     /// The agent environment variables are inconsistent.
     #[error("agent environment: {0}")]
@@ -186,7 +205,7 @@ impl CliError {
             Self::NoRepository => "no_repository",
             Self::RepositoryExists(_) => "repository_exists",
             Self::Config { .. } => "invalid_config",
-            Self::Locked => "locked",
+            Self::Locked { .. } => "locked",
             Self::Kernel(_) => "kernel_error",
             Self::KeyStore(_) => "key_store_error",
             Self::KeyStoreInWorkingCopy { .. } => "key_store_in_working_copy",
@@ -197,6 +216,7 @@ impl CliError {
             Self::AmbiguousRevision { .. } => "ambiguous_revision",
             Self::UnknownRun(_) => "unknown_run",
             Self::UndoRunExistingConflict { .. } => "undo_run_existing_conflict",
+            Self::UndoRunStalePreview { .. } => "undo_run_stale_preview",
             Self::AgentEnv(_) => "agent_environment",
             Self::DeadRunRecovery => "dead_run_recovery",
             Self::AgentWindow => "agent_window",
@@ -222,6 +242,45 @@ impl CliError {
 /// The directory that holds `path` (the path itself if it has no parent).
 fn containing_dir(path: &Path) -> &Path {
     path.parent().unwrap_or(path)
+}
+
+/// Formats a lock wait duration without floating-point or checked arithmetic.
+fn format_wait_duration(waited: Duration) -> String {
+    let secs = waited.as_secs();
+    let subsec_ms = waited.subsec_millis();
+    if secs > 0 && subsec_ms == 0 {
+        format!("{secs}s")
+    } else if secs > 0 {
+        format!("{secs}s {subsec_ms}ms")
+    } else {
+        format!("{}ms", waited.as_millis())
+    }
+}
+
+/// Formats a [`CliError::Locked`] message with escaped path and holder fields.
+fn format_locked(
+    lock_path: &Path,
+    waited: Duration,
+    holder_pid: Option<u32>,
+    holder_command: Option<&str>,
+) -> String {
+    let escaped_path = crate::display::escape(lock_path.as_os_str().as_encoded_bytes());
+    let duration = format_wait_duration(waited);
+    match (holder_pid, holder_command) {
+        (Some(pid), Some(command)) => {
+            let label = if command == "ord" {
+                format!("'ord' (PID {pid})")
+            } else {
+                format!("'ord {command}' (PID {pid})")
+            };
+            format!(
+                "the repository is locked at {escaped_path} by {label} (waited {duration}); wait for that process to finish or stop it, then retry"
+            )
+        }
+        _ => format!(
+            "the repository is locked at {escaped_path} by another ord process (waited {duration}); wait for the other ord process to finish or stop it, then retry"
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -262,5 +321,52 @@ mod tests {
         let shown = err.to_string();
         assert!(shown.starts_with("repo\\x1b[31m\\x0a: "), "{shown}");
         assert!(!shown.contains('\x1b'));
+    }
+
+    #[test]
+    fn locked_error_escapes_path_and_holder_and_keeps_stable_kind() {
+        let err = CliError::Locked {
+            lock_path: PathBuf::from("/tmp/repo\x1b[31m/.sor/lock"),
+            waited: Duration::from_secs(30),
+            holder_pid: Some(4242),
+            holder_command: Some(crate::display::escape(b"git sync\n")),
+        };
+        assert_eq!(err.stable_kind(), "locked");
+        let shown = err.to_string();
+        assert!(shown.contains("/tmp/repo\\x1b[31m/.sor/lock"), "{shown}");
+        assert!(shown.contains("PID 4242"), "{shown}");
+        assert!(shown.contains("'ord git sync\\x0a'"), "{shown}");
+        assert!(shown.contains("waited 30s"), "{shown}");
+        assert!(shown.contains("retry"), "{shown}");
+        assert!(!shown.contains(['\x1b', '\n']));
+
+        let generic = CliError::Locked {
+            lock_path: PathBuf::from("/tmp/repo/.sor/lock"),
+            waited: Duration::from_millis(250),
+            holder_pid: None,
+            holder_command: None,
+        };
+        assert_eq!(generic.stable_kind(), "locked");
+        let shown_generic = generic.to_string();
+        assert!(
+            shown_generic.contains("/tmp/repo/.sor/lock"),
+            "{shown_generic}"
+        );
+        assert!(
+            shown_generic.contains("another ord process"),
+            "{shown_generic}"
+        );
+        assert!(shown_generic.contains("waited 250ms"), "{shown_generic}");
+        assert!(shown_generic.contains("retry"), "{shown_generic}");
+    }
+
+    #[test]
+    fn undo_run_stale_preview_instructs_rerun() {
+        let err = CliError::UndoRunStalePreview {
+            run: "42424242".to_owned(),
+        };
+        assert_eq!(err.stable_kind(), "undo_run_stale_preview");
+        let shown = err.to_string();
+        assert!(shown.contains("ord undo --run 42424242"), "{shown}");
     }
 }
