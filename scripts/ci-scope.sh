@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
 # Path-scoping classifier shared by GitHub Actions and local Git hooks.
 # Decides whether changed files can affect Rust checks (rust), dependency /
-# build-firewall / policy checks (deps), or GitHub Actions workflows/actions
-# (actions). Fails open when the diff cannot be read or classified so a
-# checkout or history problem never becomes a silent skipped check.
+# build-firewall / policy checks (deps), GitHub Actions workflows/actions
+# (actions), or M4/M5 docs conformance checks (docs_conformance). Fails open
+# when the diff cannot be read or classified so a checkout or history problem
+# never becomes a silent skipped check.
 #
 # Modes:
 #   scripts/ci-scope.sh [--mode check|codeql]
-#                                       GitHub Actions mode (writes rust=<bool> and
-#                                       actions=<bool> to GITHUB_OUTPUT)
+#                                       GitHub Actions mode (writes rust=<bool>,
+#                                       actions=<bool>, and docs_conformance=<bool>
+#                                       to GITHUB_OUTPUT)
 #   scripts/ci-scope.sh [--mode check|codeql] --classify-stdin
 #                                       Reads newline-delimited paths from stdin and prints
-#                                       rust=<bool>, deps=<bool>, and actions=<bool> to stdout.
+#                                       rust=<bool>, deps=<bool>, actions=<bool>, and
+#                                       docs_conformance=<bool> to stdout.
 set -euo pipefail
 
 mode="${SCOPE_MODE:-check}"
@@ -66,6 +69,7 @@ classify_paths() {
     rust=true
     deps=true
     actions=true
+    docs_conformance=true
 
     if [[ -z "$changed" ]]; then
         return 0
@@ -75,6 +79,7 @@ classify_paths() {
     rust=false
     deps=false
     actions=false
+    docs_conformance=false
     while IFS= read -r path; do
         path="${path%$'\r'}"
         [[ -z "${path//[[:space:]]/}" ]] && continue
@@ -95,7 +100,17 @@ classify_paths() {
             esac
         else
             case "$path" in
-                .github/workflows/check.yml) rust=true ;;
+                .github/workflows/check.yml)
+                    rust=true
+                    docs_conformance=true
+                    ;;
+                docs/m4/*|docs/m5/*)
+                    docs_conformance=true
+                    ;;
+                scripts/check.sh|scripts/check.ps1|scripts/ci-scope.sh)
+                    rust=true
+                    docs_conformance=true
+                    ;;
                 .github/workflows/*|docs/*|*.md|.kiro/*|.agents/*|.claude/*|.codex/*|.cursor/*|.factory/*|.opencode/*|.pi/*|.entire/*|scripts/automation/*|scripts/ci-runner/*|LICENSE*|NOTICE|.gitignore|.mergify.yml) ;;
                 *) rust=true ;;
             esac
@@ -111,6 +126,7 @@ classify_paths() {
         rust=true
         deps=true
         actions=true
+        docs_conformance=true
     fi
 }
 
@@ -121,14 +137,16 @@ if [[ "$classify_stdin" == true ]]; then
         rust=true
         deps=true
         actions=true
+        docs_conformance=true
     fi
-    printf 'rust=%s\ndeps=%s\nactions=%s\n' "$rust" "$deps" "$actions"
+    printf 'rust=%s\ndeps=%s\nactions=%s\ndocs_conformance=%s\n' "$rust" "$deps" "$actions" "$docs_conformance"
     exit 0
 fi
 
 rust=true
 deps=true
 actions=true
+docs_conformance=true
 if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; then
     changed=""
     can_diff=true
@@ -168,11 +186,13 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
     if [[ -z "$changed" ]]; then
         rust=true
         actions=true
+        docs_conformance=true
     else
         classify_paths "$changed"
     fi
 fi
 
-echo "Changed scope (mode=$mode): rust=$rust actions=$actions"
+echo "Changed scope (mode=$mode): rust=$rust actions=$actions docs_conformance=$docs_conformance"
 echo "rust=$rust" >> "$GITHUB_OUTPUT"
 echo "actions=$actions" >> "$GITHUB_OUTPUT"
+echo "docs_conformance=$docs_conformance" >> "$GITHUB_OUTPUT"

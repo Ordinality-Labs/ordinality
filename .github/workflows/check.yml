@@ -27,6 +27,7 @@ jobs:
     outputs:
       skip: ${{ steps.gate.outputs.skip }}
       rust: ${{ steps.scope.outputs.rust }}
+      docs_conformance: ${{ steps.scope.outputs.docs_conformance }}
     steps:
       - name: Draft PR fast-exit
         id: gate
@@ -64,6 +65,19 @@ jobs:
           GH_REPO: ${{ github.repository }}
           GITHUB_TOKEN: ${{ github.token }}
         run: scripts/ci-scope.sh
+
+  linux_docs_conformance:
+    name: check (linux docs conformance)
+    needs: [linux_scope]
+    if: needs.linux_scope.outputs.skip != 'true' && needs.linux_scope.outputs.docs_conformance == 'true' && needs.linux_scope.outputs.rust != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Run M4/M5 docs conformance checks
+        run: scripts/check.sh --docs-conformance
 
   linux_build:
     name: check (linux build)
@@ -507,7 +521,7 @@ jobs:
 
   linux:
     name: check (linux)
-    needs: [linux_scope, linux_build, linux_static, linux_secondary, linux_shard]
+    needs: [linux_scope, linux_docs_conformance, linux_build, linux_static, linux_secondary, linux_shard]
     if: always()
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 10
@@ -519,12 +533,15 @@ jobs:
           LINUX_SCOPE_RESULT: ${{ needs.linux_scope.result }}
           LINUX_SCOPE_SKIP: ${{ needs.linux_scope.outputs.skip }}
           LINUX_SCOPE_RUST: ${{ needs.linux_scope.outputs.rust }}
+          LINUX_SCOPE_DOCS_CONFORMANCE: ${{ needs.linux_scope.outputs.docs_conformance }}
+          LINUX_DOCS_CONFORMANCE_RESULT: ${{ needs.linux_docs_conformance.result }}
           LINUX_BUILD_RESULT: ${{ needs.linux_build.result }}
           LINUX_STATIC_RESULT: ${{ needs.linux_static.result }}
           LINUX_SECONDARY_RESULT: ${{ needs.linux_secondary.result }}
           LINUX_SHARD_RESULT: ${{ needs.linux_shard.result }}
         run: |
-          echo "linux_scope result: $LINUX_SCOPE_RESULT (skip=$LINUX_SCOPE_SKIP, rust=$LINUX_SCOPE_RUST)"
+          echo "linux_scope result: $LINUX_SCOPE_RESULT (skip=$LINUX_SCOPE_SKIP, rust=$LINUX_SCOPE_RUST, docs_conformance=$LINUX_SCOPE_DOCS_CONFORMANCE)"
+          echo "linux_docs_conformance result: $LINUX_DOCS_CONFORMANCE_RESULT"
           echo "linux_build result: $LINUX_BUILD_RESULT"
           echo "linux_static result: $LINUX_STATIC_RESULT"
           echo "linux_secondary result: $LINUX_SECONDARY_RESULT"
@@ -533,15 +550,47 @@ jobs:
             echo "Linux scope classification failed, was cancelled, or did not complete."
             exit 1
           fi
-          if [[ "$LINUX_SCOPE_SKIP" == "true" || "$LINUX_SCOPE_RUST" != "true" ]]; then
-            if [[ ( "$LINUX_BUILD_RESULT" == "skipped" || "$LINUX_BUILD_RESULT" == "success" ) &&
+          if [[ "$LINUX_SCOPE_SKIP" == "true" ]]; then
+            if [[ ( "$LINUX_DOCS_CONFORMANCE_RESULT" == "skipped" || "$LINUX_DOCS_CONFORMANCE_RESULT" == "success" ) &&
+                  ( "$LINUX_BUILD_RESULT" == "skipped" || "$LINUX_BUILD_RESULT" == "success" ) &&
                   ( "$LINUX_STATIC_RESULT" == "skipped" || "$LINUX_STATIC_RESULT" == "success" ) &&
                   ( "$LINUX_SECONDARY_RESULT" == "skipped" || "$LINUX_SECONDARY_RESULT" == "success" ) &&
                   ( "$LINUX_SHARD_RESULT" == "skipped" || "$LINUX_SHARD_RESULT" == "success" ) ]]; then
-              echo "Linux checks were skipped because this run did not require Rust checks."
+              echo "Linux checks were skipped for draft PR."
               echo "verify=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
+            echo "Unexpected Linux job result while skip=true."
+            exit 1
+          fi
+          if [[ "$LINUX_SCOPE_RUST" != "true" ]]; then
+            if [[ "$LINUX_SCOPE_DOCS_CONFORMANCE" == "true" ]]; then
+              if [[ "$LINUX_DOCS_CONFORMANCE_RESULT" != "success" ]]; then
+                echo "linux_docs_conformance failed, was cancelled, or did not complete (result=$LINUX_DOCS_CONFORMANCE_RESULT)."
+                exit 1
+              fi
+              if [[ ( "$LINUX_BUILD_RESULT" == "skipped" || "$LINUX_BUILD_RESULT" == "success" ) &&
+                    ( "$LINUX_STATIC_RESULT" == "skipped" || "$LINUX_STATIC_RESULT" == "success" ) &&
+                    ( "$LINUX_SECONDARY_RESULT" == "skipped" || "$LINUX_SECONDARY_RESULT" == "success" ) &&
+                    ( "$LINUX_SHARD_RESULT" == "skipped" || "$LINUX_SHARD_RESULT" == "success" ) ]]; then
+                echo "Linux docs conformance checks passed; Rust checks were skipped."
+                echo "verify=false" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              echo "Unexpected Rust job result during docs-conformance-only run."
+              exit 1
+            fi
+            if [[ ( "$LINUX_DOCS_CONFORMANCE_RESULT" == "skipped" || "$LINUX_DOCS_CONFORMANCE_RESULT" == "success" ) &&
+                  ( "$LINUX_BUILD_RESULT" == "skipped" || "$LINUX_BUILD_RESULT" == "success" ) &&
+                  ( "$LINUX_STATIC_RESULT" == "skipped" || "$LINUX_STATIC_RESULT" == "success" ) &&
+                  ( "$LINUX_SECONDARY_RESULT" == "skipped" || "$LINUX_SECONDARY_RESULT" == "success" ) &&
+                  ( "$LINUX_SHARD_RESULT" == "skipped" || "$LINUX_SHARD_RESULT" == "success" ) ]]; then
+              echo "Linux checks were skipped because this run did not require Rust or docs conformance checks."
+              echo "verify=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "Unexpected Linux job result while rust=false and docs_conformance=false."
+            exit 1
           fi
           failed=0
           for pair in \
@@ -556,6 +605,10 @@ jobs:
               failed=1
             fi
           done
+          if [[ "$LINUX_DOCS_CONFORMANCE_RESULT" != "skipped" && "$LINUX_DOCS_CONFORMANCE_RESULT" != "success" ]]; then
+            echo "linux_docs_conformance failed or was cancelled (result=$LINUX_DOCS_CONFORMANCE_RESULT)."
+            failed=1
+          fi
           if [[ "$failed" -ne 0 ]]; then
             exit "$failed"
           fi
@@ -586,6 +639,7 @@ jobs:
     outputs:
       skip: ${{ steps.gate.outputs.skip }}
       rust: ${{ steps.scope.outputs.rust }}
+      docs_conformance: ${{ steps.scope.outputs.docs_conformance }}
     steps:
       - name: Draft PR fast-exit
         id: gate
@@ -615,6 +669,20 @@ jobs:
           GH_REPO: ${{ github.repository }}
           GITHUB_TOKEN: ${{ github.token }}
         run: scripts/ci-scope.sh
+
+  windows_docs_conformance:
+    name: check (windows docs conformance)
+    needs: [windows_scope]
+    if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.docs_conformance == 'true' && needs.windows_scope.outputs.rust != 'true'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Run M4/M5 docs conformance checks
+        shell: pwsh
+        run: ./scripts/check.ps1 -DocsConformance
 
   windows_build:
     name: check (windows build)
@@ -1342,7 +1410,7 @@ jobs:
 
   windows:
     name: check (windows)
-    needs: [windows_scope, windows_build, windows_fault_build, windows_static, windows_secondary, windows_fault, windows_shard]
+    needs: [windows_scope, windows_docs_conformance, windows_build, windows_fault_build, windows_static, windows_secondary, windows_fault, windows_shard]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1353,6 +1421,8 @@ jobs:
           WINDOWS_SCOPE_RESULT: ${{ needs.windows_scope.result }}
           WINDOWS_SCOPE_SKIP: ${{ needs.windows_scope.outputs.skip }}
           WINDOWS_SCOPE_RUST: ${{ needs.windows_scope.outputs.rust }}
+          WINDOWS_SCOPE_DOCS_CONFORMANCE: ${{ needs.windows_scope.outputs.docs_conformance }}
+          WINDOWS_DOCS_CONFORMANCE_RESULT: ${{ needs.windows_docs_conformance.result }}
           WINDOWS_BUILD_RESULT: ${{ needs.windows_build.result }}
           WINDOWS_FAULT_BUILD_RESULT: ${{ needs.windows_fault_build.result }}
           WINDOWS_STATIC_RESULT: ${{ needs.windows_static.result }}
@@ -1360,7 +1430,8 @@ jobs:
           WINDOWS_FAULT_RESULT: ${{ needs.windows_fault.result }}
           WINDOWS_SHARD_RESULT: ${{ needs.windows_shard.result }}
         run: |
-          echo "windows_scope result: $WINDOWS_SCOPE_RESULT (skip=$WINDOWS_SCOPE_SKIP, rust=$WINDOWS_SCOPE_RUST)"
+          echo "windows_scope result: $WINDOWS_SCOPE_RESULT (skip=$WINDOWS_SCOPE_SKIP, rust=$WINDOWS_SCOPE_RUST, docs_conformance=$WINDOWS_SCOPE_DOCS_CONFORMANCE)"
+          echo "windows_docs_conformance result: $WINDOWS_DOCS_CONFORMANCE_RESULT"
           echo "windows_build result: $WINDOWS_BUILD_RESULT"
           echo "windows_fault_build result: $WINDOWS_FAULT_BUILD_RESULT"
           echo "windows_static result: $WINDOWS_STATIC_RESULT"
@@ -1371,16 +1442,50 @@ jobs:
             echo "Windows scope classification failed, was cancelled, or did not complete."
             exit 1
           fi
-          if [[ "$WINDOWS_SCOPE_SKIP" == "true" || "$WINDOWS_SCOPE_RUST" != "true" ]]; then
-            if [[ ( "$WINDOWS_BUILD_RESULT" == "skipped" || "$WINDOWS_BUILD_RESULT" == "success" ) &&
+          if [[ "$WINDOWS_SCOPE_SKIP" == "true" ]]; then
+            if [[ ( "$WINDOWS_DOCS_CONFORMANCE_RESULT" == "skipped" || "$WINDOWS_DOCS_CONFORMANCE_RESULT" == "success" ) &&
+                  ( "$WINDOWS_BUILD_RESULT" == "skipped" || "$WINDOWS_BUILD_RESULT" == "success" ) &&
                   ( "$WINDOWS_FAULT_BUILD_RESULT" == "skipped" || "$WINDOWS_FAULT_BUILD_RESULT" == "success" ) &&
                   ( "$WINDOWS_STATIC_RESULT" == "skipped" || "$WINDOWS_STATIC_RESULT" == "success" ) &&
                   ( "$WINDOWS_SECONDARY_RESULT" == "skipped" || "$WINDOWS_SECONDARY_RESULT" == "success" ) &&
                   ( "$WINDOWS_FAULT_RESULT" == "skipped" || "$WINDOWS_FAULT_RESULT" == "success" ) &&
                   ( "$WINDOWS_SHARD_RESULT" == "skipped" || "$WINDOWS_SHARD_RESULT" == "success" ) ]]; then
-              echo "Windows checks were skipped because this run did not require Rust checks."
+              echo "Windows checks were skipped for draft PR."
               exit 0
             fi
+            echo "Unexpected Windows job result while skip=true."
+            exit 1
+          fi
+          if [[ "$WINDOWS_SCOPE_RUST" != "true" ]]; then
+            if [[ "$WINDOWS_SCOPE_DOCS_CONFORMANCE" == "true" ]]; then
+              if [[ "$WINDOWS_DOCS_CONFORMANCE_RESULT" != "success" ]]; then
+                echo "windows_docs_conformance failed, was cancelled, or did not complete (result=$WINDOWS_DOCS_CONFORMANCE_RESULT)."
+                exit 1
+              fi
+              if [[ ( "$WINDOWS_BUILD_RESULT" == "skipped" || "$WINDOWS_BUILD_RESULT" == "success" ) &&
+                    ( "$WINDOWS_FAULT_BUILD_RESULT" == "skipped" || "$WINDOWS_FAULT_BUILD_RESULT" == "success" ) &&
+                    ( "$WINDOWS_STATIC_RESULT" == "skipped" || "$WINDOWS_STATIC_RESULT" == "success" ) &&
+                    ( "$WINDOWS_SECONDARY_RESULT" == "skipped" || "$WINDOWS_SECONDARY_RESULT" == "success" ) &&
+                    ( "$WINDOWS_FAULT_RESULT" == "skipped" || "$WINDOWS_FAULT_RESULT" == "success" ) &&
+                    ( "$WINDOWS_SHARD_RESULT" == "skipped" || "$WINDOWS_SHARD_RESULT" == "success" ) ]]; then
+                echo "Windows docs conformance checks passed; Rust checks were skipped."
+                exit 0
+              fi
+              echo "Unexpected Rust job result during docs-conformance-only run."
+              exit 1
+            fi
+            if [[ ( "$WINDOWS_DOCS_CONFORMANCE_RESULT" == "skipped" || "$WINDOWS_DOCS_CONFORMANCE_RESULT" == "success" ) &&
+                  ( "$WINDOWS_BUILD_RESULT" == "skipped" || "$WINDOWS_BUILD_RESULT" == "success" ) &&
+                  ( "$WINDOWS_FAULT_BUILD_RESULT" == "skipped" || "$WINDOWS_FAULT_BUILD_RESULT" == "success" ) &&
+                  ( "$WINDOWS_STATIC_RESULT" == "skipped" || "$WINDOWS_STATIC_RESULT" == "success" ) &&
+                  ( "$WINDOWS_SECONDARY_RESULT" == "skipped" || "$WINDOWS_SECONDARY_RESULT" == "success" ) &&
+                  ( "$WINDOWS_FAULT_RESULT" == "skipped" || "$WINDOWS_FAULT_RESULT" == "success" ) &&
+                  ( "$WINDOWS_SHARD_RESULT" == "skipped" || "$WINDOWS_SHARD_RESULT" == "success" ) ]]; then
+              echo "Windows checks were skipped because this run did not require Rust or docs conformance checks."
+              exit 0
+            fi
+            echo "Unexpected Windows job result while rust=false and docs_conformance=false."
+            exit 1
           fi
           failed=0
           for pair in \
@@ -1397,4 +1502,8 @@ jobs:
               failed=1
             fi
           done
+          if [[ "$WINDOWS_DOCS_CONFORMANCE_RESULT" != "skipped" && "$WINDOWS_DOCS_CONFORMANCE_RESULT" != "success" ]]; then
+            echo "windows_docs_conformance failed or was cancelled (result=$WINDOWS_DOCS_CONFORMANCE_RESULT)."
+            failed=1
+          fi
           exit "$failed"

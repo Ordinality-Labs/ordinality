@@ -27,7 +27,9 @@
 ## Focused checks
 
 ```sh
-python -m unittest docs/m5/test_demo_contract.py
-python -m unittest docs/m5/test_verifier_contract.py
+python3 -m unittest discover -s docs/m5
+scripts/check.sh --docs-conformance
 cargo run -q --locked -p pqvcs-build-firewall -- .
 ```
+
+Windows docs conformance check: `pwsh scripts/check.ps1 -DocsConformance`.

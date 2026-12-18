@@ -23,12 +23,12 @@
 ```sh
 cargo fmt --all -- --check
 cargo run -q --locked -p pqvcs-build-firewall -- .
-python -m unittest docs/m4/test_standalone_format.py
-python -m unittest docs/m5/test_demo_contract.py
-python -m unittest docs/m5/test_verifier_contract.py
+python3 -m unittest discover -s docs/m4
+python3 -m unittest discover -s docs/m5
+scripts/check.sh --docs-conformance
 scripts/check.sh
 ```
 
-Windows full check: `pwsh scripts/check.ps1`.
+Windows full check: `pwsh scripts/check.ps1` (or `pwsh scripts/check.ps1 -DocsConformance` for M4/M5 docs conformance only).
 
 Focused Rust loop: `bash scripts/check.sh --worker -p <package> -E '<nextest filter>'`.

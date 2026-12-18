@@ -14,8 +14,8 @@ Read .entire/agent-guide.md for this repository's workflow, source inspection, a
 
 Run the repository's local validation suite before finishing edits or opening a pull request. These scripts match the Linux and Windows CI jobs in `.github/workflows/check.yml`:
 
-- Linux / POSIX: `scripts/check.sh`
-- Windows (PowerShell 7): `pwsh scripts/check.ps1` (add `-Quick` for a shorter local loop; Windows CI splits checks across `-CiBuild -ArchiveFile <path>`, `-CiStatic`, `-CiLane <FaultTests|NoDefaultTests|E5>`, and `-CiShard <1-N> -CiShardCount <N> -ArchiveFile <path>`)
+- Linux / POSIX: `scripts/check.sh` (add `--docs-conformance` to run only the `docs/m4` and `docs/m5` Python conformance suites without Cargo)
+- Windows (PowerShell 7): `pwsh scripts/check.ps1` (add `-DocsConformance` to run only the `docs/m4` and `docs/m5` Python conformance suites without Cargo, or `-Quick` for a shorter local loop; Windows CI splits checks across `-CiBuild -ArchiveFile <path>`, `-CiStatic`, `-CiLane <FaultTests|NoDefaultTests|E5>`, and `-CiShard <1-N> -CiShardCount <N> -ArchiveFile <path>`)
 
 ### Prerequisites
 
@@ -33,6 +33,9 @@ When iterating on a targeted change, you can run the individual guardrails direc
 - Lint (fault injection): `cargo clippy --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings`
 - Lint (no default features): `cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --all-targets --no-default-features -- -D warnings`
 - Dependency and license policy: `cargo deny --locked --all-features check`
+- M4 conformance tests: `python3 -m unittest discover -s docs/m4`
+- M5 conformance tests: `python3 -m unittest discover -s docs/m5`
+- M4/M5 docs conformance suite: `scripts/check.sh --docs-conformance` (POSIX) or `pwsh scripts/check.ps1 -DocsConformance` (Windows)
 - GitHub Actions SHA pinning: `python3 scripts/check-action-pins.py`
 
 ### Git hooks
@@ -42,7 +45,7 @@ Enable the repository's tracked Git hooks once per clone (`core.hooksPath=.githo
 - Linux / POSIX: `scripts/install-hooks.sh`
 - Windows (PowerShell 7): `pwsh scripts/install-hooks.ps1`
 
-`.githooks/pre-commit` classifies staged paths with `scripts/ci-scope.sh` and loads `scripts/cargo-env.sh`: it skips Cargo when no Rust or dependency files changed, runs `cargo fmt --all -- --check` and `cargo clippy --locked --workspace --all-targets -- -D warnings` for Rust changes, and additionally runs `cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .` and `cargo deny --locked --all-features check` when manifest, lockfile, firewall, or policy files change (failing open if classification fails). `.githooks/pre-push` classifies pushed ref ranges with `scripts/ci-scope.sh` and runs `scripts/check.sh` on POSIX hosts or `pwsh scripts/check.ps1` on Windows hosts unless all pushed changes are non-Rust (failing open on unresolvable ranges).
+`.githooks/pre-commit` classifies staged paths with `scripts/ci-scope.sh` and loads `scripts/cargo-env.sh`: it skips Cargo when no Rust or dependency files changed, runs `cargo fmt --all -- --check` and `cargo clippy --locked --workspace --all-targets -- -D warnings` for Rust changes, and additionally runs `cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .` and `cargo deny --locked --all-features check` when manifest, lockfile, firewall, or policy files change (failing open if classification fails). `.githooks/pre-push` classifies pushed ref ranges with `scripts/ci-scope.sh` and runs `scripts/check.sh` on POSIX hosts or `pwsh scripts/check.ps1` on Windows hosts when Rust files change (or on unresolvable ranges), runs `scripts/check.sh --docs-conformance` / `pwsh scripts/check.ps1 -DocsConformance` when only `docs/m4` or `docs/m5` conformance paths change, and skips checks when neither Rust nor docs conformance paths change.
 
 ## Targeted worker iteration
 

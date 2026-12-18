@@ -1,14 +1,16 @@
 # Runs every static check and test for the workspace. Exits non-zero on the
 # first failure. Usage (from anywhere):
-#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-CiBuild] [-CiStatic] [-CiLane <FaultTests|NoDefaultTests|E5>] [-CiShard <1-N>] [-CiShardCount <N>] [-ArchiveFile <path>]
+#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-DocsConformance] [-CiBuild] [-CiStatic] [-CiLane <FaultTests|NoDefaultTests|E5>] [-CiShard <1-N>] [-CiShardCount <N>] [-ArchiveFile <path>]
 #
-#   -Features     extra Cargo features for pqvcs-kernel (for example "mldsa-context")
-#   -Quick        skip the no-default-features test runs (they still compile and
-#                 lint) and the Python runtime conformance/corpus suites. The
-#                 interim backend is platform-independent and Linux runs those
-#                 tests on every check; checkpoint tasks use the full run.
-#                 Also runs at most 16 cases per property test (PROPTEST_CASES),
-#                 since Linux CI runs the full counts on every PR.
+#   -Features         extra Cargo features for pqvcs-kernel (for example "mldsa-context")
+#   -Quick            skip the no-default-features test runs (they still compile and
+#                     lint) and the Python runtime conformance/corpus suites. The
+#                     interim backend is platform-independent and Linux runs those
+#                     tests on every check; checkpoint tasks use the full run.
+#                     Also runs at most 16 cases per property test (PROPTEST_CASES),
+#                     since Linux CI runs the full counts on every PR.
+#   -DocsConformance  run only the docs/m4 and docs/m5 Python conformance suites
+#                     without invoking Cargo.
 #   -CiBuild      build the workspace nextest archive at -ArchiveFile for
 #                 Windows CI shards (or the FaultTests archive when combined
 #                 with -CiLane FaultTests).
@@ -32,6 +34,7 @@
 param(
     [string]$Features = "",
     [switch]$Quick,
+    [switch]$DocsConformance,
     [switch]$CiBuild,
     [switch]$CiStatic,
     [ValidateSet("", "FaultTests", "NoDefaultTests", "E5")]
@@ -49,18 +52,22 @@ if ($CiBuild -and $CiShard -ne 0) {
     throw "-CiBuild cannot be combined with -CiShard."
 }
 $ciModeCount = 0
+if ($DocsConformance) { $ciModeCount++ }
 if ($CiBuild) { $ciModeCount++ }
 if ($CiStatic) { $ciModeCount++ }
 if ($CiLane -ne "" -and -not $isFaultBuild) { $ciModeCount++ }
 if ($CiShard -ne 0 -and -not $isShardedFaultLane) { $ciModeCount++ }
 if ($ciModeCount -gt 1) {
-    throw "-CiBuild, -CiStatic, -CiLane, and -CiShard cannot be combined (except -CiLane FaultTests with -CiBuild or -CiShard)."
+    throw "-DocsConformance, -CiBuild, -CiStatic, -CiLane, and -CiShard cannot be combined (except -CiLane FaultTests with -CiBuild or -CiShard)."
 }
 if ($CiShard -ne 0 -and $CiShard -gt $CiShardCount) {
     throw "-CiShard ($CiShard) cannot exceed -CiShardCount ($CiShardCount)."
 }
-if ($Quick -and ($CiBuild -or $CiStatic -or $CiLane -ne "")) {
-    throw "-Quick cannot be used with -CiBuild, -CiStatic, or -CiLane."
+if ($Quick -and ($DocsConformance -or $CiBuild -or $CiStatic -or $CiLane -ne "")) {
+    throw "-Quick cannot be used with -DocsConformance, -CiBuild, -CiStatic, or -CiLane."
+}
+if ($DocsConformance -and $Features -ne "") {
+    throw "-DocsConformance cannot be combined with -Features."
 }
 if ($ArchiveFile -ne "" -and -not $CiBuild -and $CiShard -eq 0) {
     throw "-ArchiveFile requires -CiBuild (optionally with -CiLane FaultTests) or -CiShard <1-N> (optionally with -CiLane FaultTests and -CiShardCount <N>)."
@@ -80,6 +87,33 @@ if ($ArchiveFile -ne "" -and -not [IO.Path]::IsPathRooted($ArchiveFile)) {
 
 $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot "..")
+
+function Resolve-PythonCommand([string]$purpose) {
+    if (Get-Command python3 -ErrorAction SilentlyContinue) {
+        return "python3"
+    }
+    if (Get-Command python -ErrorAction SilentlyContinue) {
+        return "python"
+    }
+    throw "Python 3 is required for $purpose."
+}
+
+function Step([string]$name, [scriptblock]$cmd) {
+    Write-Host "==> $name" -ForegroundColor Cyan
+    & $cmd
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "FAILED: $name" -ForegroundColor Red
+        exit $LASTEXITCODE
+    }
+}
+
+if ($DocsConformance) {
+    $pythonCommand = Resolve-PythonCommand "the M4/M5 docs conformance tests"
+    Step "M4 specification and conformance tests" { & $pythonCommand -m unittest discover -s docs/m4 }
+    Step "M5 conformance and fixture suites" { & $pythonCommand -m unittest discover -s docs/m5 }
+    Write-Host "Docs conformance checks passed." -ForegroundColor Green
+    exit 0
+}
 
 # Keep check-specific environment changes local to this run.
 $originalPath = $env:PATH
@@ -397,6 +431,7 @@ try {
         ClippyNoDefault = "static"
         StandaloneFormat = "static"
         M5Corpus = "static"
+        M6Baseline = "static"
         DocTests = "static"
         CargoDeny = "static"
         FaultTests = "lane:FaultTests"
@@ -407,7 +442,7 @@ try {
     $isCiMode = $CiBuild -or $CiStatic -or $CiLane -ne "" -or $CiShard -ne 0
     function Test-StepEnabled([string]$name) {
         if (-not $isCiMode) {
-            if ($Quick -and ($name -eq "StandaloneFormat" -or $name -eq "M5Corpus")) {
+            if ($Quick -and ($name -eq "StandaloneFormat" -or $name -eq "M5Corpus" -or $name -eq "M6Baseline")) {
                 return $false
             }
             return $true
@@ -421,25 +456,6 @@ try {
         if ($CiLane -ne "") { return ($owner -eq "lane:$CiLane") }
         if ($CiShard -ne 0) { return ($owner -eq $CiShard) }
         return $false
-    }
-
-    function Resolve-PythonCommand([string]$purpose) {
-        if (Get-Command python3 -ErrorAction SilentlyContinue) {
-            return "python3"
-        }
-        if (Get-Command python -ErrorAction SilentlyContinue) {
-            return "python"
-        }
-        throw "Python 3 is required for $purpose."
-    }
-
-    function Step([string]$name, [scriptblock]$cmd) {
-        Write-Host "==> $name" -ForegroundColor Cyan
-        & $cmd
-        if ($LASTEXITCODE -ne 0) {
-            Write-Host "FAILED: $name" -ForegroundColor Red
-            exit $LASTEXITCODE
-        }
     }
 
     # `cargo test --doc --workspace` runs rustdoc even for crates with
@@ -552,12 +568,16 @@ try {
         Step "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interim --all-targets -- -D warnings }
     }
     if (Test-StepEnabled "StandaloneFormat") {
-        $pythonCommand = Resolve-PythonCommand "the standalone format publication conformance tests"
-        Step "standalone format publication conformance" { & $pythonCommand -m unittest discover -s docs/m4 -p test_standalone_format.py }
+        $pythonCommand = Resolve-PythonCommand "the M4 specification and conformance tests"
+        Step "M4 specification and conformance tests" { & $pythonCommand -m unittest discover -s docs/m4 }
     }
     if (Test-StepEnabled "M5Corpus") {
-        $pythonCommand = Resolve-PythonCommand "the M5/M6 mutation, refusal, demo, and baseline corpus tests"
-        Step "M5/M6 mutation, refusal, demo, and baseline corpus" { & $pythonCommand -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py }
+        $pythonCommand = Resolve-PythonCommand "the M5 conformance and fixture suites"
+        Step "M5 conformance and fixture suites" { & $pythonCommand -m unittest discover -s docs/m5 }
+    }
+    if (Test-StepEnabled "M6Baseline") {
+        $pythonCommand = Resolve-PythonCommand "the M6 local baseline corpus tests"
+        Step "M6 local baseline corpus" { & $pythonCommand -m unittest docs/m6/test_local_baseline.py }
     }
     # The interim build reruns only the tests whose behavior depends on the active
     # signature build (issue #20, .kiro/steering/rust-kernel.md): those under a

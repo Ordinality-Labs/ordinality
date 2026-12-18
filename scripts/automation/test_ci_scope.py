@@ -97,36 +97,95 @@ class CiScopeTest(unittest.TestCase):
     def test_classify_stdin_empty_diff_fails_open(self) -> None:
         self.assertEqual(
             self.run_classify_stdin("", mode="codeql"),
-            {"rust": "true", "deps": "true", "actions": "true"},
+            {"rust": "true", "deps": "true", "actions": "true", "docs_conformance": "true"},
         )
         self.assertEqual(
             self.run_classify_stdin("\n  \n", mode="codeql"),
-            {"rust": "true", "deps": "true", "actions": "true"},
+            {"rust": "true", "deps": "true", "actions": "true", "docs_conformance": "true"},
+        )
+        self.assertEqual(
+            self.run_classify_stdin("", mode="check"),
+            {"rust": "true", "deps": "true", "actions": "true", "docs_conformance": "true"},
+        )
+        self.assertEqual(
+            self.run_classify_stdin("\n  \n", mode="check"),
+            {"rust": "true", "deps": "true", "actions": "true", "docs_conformance": "true"},
         )
 
     def test_classify_stdin_codeql_workflow_edit_fails_open(self) -> None:
         self.assertEqual(
             self.run_classify_stdin(".github/workflows/codeql.yml\n", mode="codeql"),
-            {"rust": "true", "deps": "false", "actions": "true"},
+            {"rust": "true", "deps": "false", "actions": "true", "docs_conformance": "false"},
         )
 
     def test_classify_stdin_non_rust_workflow_and_docs(self) -> None:
         self.assertEqual(
             self.run_classify_stdin(".github/workflows/check.yml\n", mode="codeql"),
-            {"rust": "false", "deps": "true", "actions": "true"},
+            {"rust": "false", "deps": "true", "actions": "true", "docs_conformance": "false"},
         )
         self.assertEqual(
             self.run_classify_stdin(".github/workflows/check.yml\n", mode="check"),
-            {"rust": "true", "deps": "true", "actions": "true"},
+            {"rust": "true", "deps": "true", "actions": "true", "docs_conformance": "true"},
         )
         self.assertEqual(
             self.run_classify_stdin("actions/sign/action.yml\n", mode="codeql"),
-            {"rust": "false", "deps": "false", "actions": "true"},
+            {"rust": "false", "deps": "false", "actions": "true", "docs_conformance": "false"},
         )
         self.assertEqual(
             self.run_classify_stdin("docs/architecture.md\nREADME.md\n", mode="codeql"),
-            {"rust": "false", "deps": "false", "actions": "false"},
+            {"rust": "false", "deps": "false", "actions": "false", "docs_conformance": "false"},
         )
+
+    def test_classify_stdin_docs_conformance_paths(self) -> None:
+        for path in (
+            "docs/m4/test_full_verifier.py",
+            "docs/m4/standalone-format/vector.json",
+            "docs/m5/test_proof_fixtures.py",
+            "docs/m5/proof-fixtures/bundle.json",
+        ):
+            with self.subTest(mode="check", path=path):
+                self.assertEqual(
+                    self.run_classify_stdin(f"{path}\n", mode="check"),
+                    {
+                        "rust": "false",
+                        "deps": "false",
+                        "actions": "false",
+                        "docs_conformance": "true",
+                    },
+                )
+            with self.subTest(mode="codeql", path=path):
+                self.assertEqual(
+                    self.run_classify_stdin(f"{path}\n", mode="codeql"),
+                    {
+                        "rust": "false",
+                        "deps": "false",
+                        "actions": "false",
+                        "docs_conformance": "false",
+                    },
+                )
+
+        for path in ("docs/m6/README.md", "README.md"):
+            with self.subTest(unrelated=path):
+                self.assertEqual(
+                    self.run_classify_stdin(f"{path}\n", mode="check"),
+                    {
+                        "rust": "false",
+                        "deps": "false",
+                        "actions": "false",
+                        "docs_conformance": "false",
+                    },
+                )
+
+        for path in (
+            "scripts/check.sh",
+            "scripts/check.ps1",
+            "scripts/ci-scope.sh",
+            ".github/workflows/check.yml",
+        ):
+            with self.subTest(harness=path):
+                out = self.run_classify_stdin(f"{path}\n", mode="check")
+                self.assertEqual(out["rust"], "true")
+                self.assertEqual(out["docs_conformance"], "true")
 
     def test_classify_stdin_rust_and_sidecar_paths(self) -> None:
         for path in (
@@ -154,7 +213,10 @@ class CiScopeTest(unittest.TestCase):
                         "HEAD_SHA": head,
                     },
                 )
-                self.assertEqual(out, {"rust": "true", "actions": "true"})
+                self.assertEqual(
+                    out,
+                    {"rust": "true", "actions": "true", "docs_conformance": "true"},
+                )
 
     def test_push_zero_before_sha_and_force_push_fail_open(self) -> None:
         repo, base = self.init_repo()
@@ -173,7 +235,10 @@ class CiScopeTest(unittest.TestCase):
                 "HEAD_SHA": head,
             },
         )
-        self.assertEqual(normal, {"rust": "false", "actions": "false"})
+        self.assertEqual(
+            normal,
+            {"rust": "false", "actions": "false", "docs_conformance": "false"},
+        )
 
         # All-zero before SHA fails open.
         zero_before = self.run_gha_mode(
@@ -185,7 +250,10 @@ class CiScopeTest(unittest.TestCase):
                 "HEAD_SHA": head,
             },
         )
-        self.assertEqual(zero_before, {"rust": "true", "actions": "true"})
+        self.assertEqual(
+            zero_before,
+            {"rust": "true", "actions": "true", "docs_conformance": "true"},
+        )
 
         # Force push fails open even when diff looks docs-only.
         forced = self.run_gha_mode(
@@ -197,7 +265,10 @@ class CiScopeTest(unittest.TestCase):
                 "HEAD_SHA": head,
             },
         )
-        self.assertEqual(forced, {"rust": "true", "actions": "true"})
+        self.assertEqual(
+            forced,
+            {"rust": "true", "actions": "true", "docs_conformance": "true"},
+        )
 
         # Empty diff (base == head) fails open.
         empty = self.run_gha_mode(
@@ -209,7 +280,34 @@ class CiScopeTest(unittest.TestCase):
                 "HEAD_SHA": head,
             },
         )
-        self.assertEqual(empty, {"rust": "true", "actions": "true"})
+        self.assertEqual(
+            empty,
+            {"rust": "true", "actions": "true", "docs_conformance": "true"},
+        )
+
+    def test_push_docs_conformance_in_check_mode(self) -> None:
+        repo, base = self.init_repo()
+        m4_dir = repo / "docs" / "m4"
+        m4_dir.mkdir(parents=True)
+        (m4_dir / "test_full_verifier.py").write_text("# test\n", encoding="utf-8")
+        git(repo, "add", "docs/m4/test_full_verifier.py")
+        git(repo, "commit", "-m", "m4 conformance change")
+        head = git(repo, "rev-parse", "HEAD")
+
+        out = self.run_gha_mode(
+            repo,
+            {
+                "EVENT_NAME": "push",
+                "EVENT_FORCED": "false",
+                "BASE_SHA": base,
+                "HEAD_SHA": head,
+            },
+            mode="check",
+        )
+        self.assertEqual(
+            out,
+            {"rust": "false", "actions": "false", "docs_conformance": "true"},
+        )
 
     def test_push_workflow_edit_runs_actions_only(self) -> None:
         repo, base = self.init_repo()
@@ -229,7 +327,10 @@ class CiScopeTest(unittest.TestCase):
                 "HEAD_SHA": head,
             },
         )
-        self.assertEqual(out, {"rust": "false", "actions": "true"})
+        self.assertEqual(
+            out,
+            {"rust": "false", "actions": "true", "docs_conformance": "false"},
+        )
 
     def test_gh_api_fallback_and_300_file_ceiling(self) -> None:
         repo, head = self.init_repo()
@@ -253,12 +354,18 @@ class CiScopeTest(unittest.TestCase):
         # Under 300 files: classifies API response.
         stub_output.write_text(".github/workflows/check.yml\t\n", encoding="utf-8")
         under = self.run_gha_mode(repo, base_env)
-        self.assertEqual(under, {"rust": "false", "actions": "true"})
+        self.assertEqual(
+            under,
+            {"rust": "false", "actions": "true", "docs_conformance": "false"},
+        )
 
         # Rename from Rust file to docs via previous_filename still triggers rust=true.
         stub_output.write_text("docs/moved.md\tcrates/pqvcs-kernel/src/lib.rs\n", encoding="utf-8")
         renamed = self.run_gha_mode(repo, base_env)
-        self.assertEqual(renamed, {"rust": "true", "actions": "false"})
+        self.assertEqual(
+            renamed,
+            {"rust": "true", "actions": "false", "docs_conformance": "false"},
+        )
 
         # Exactly 300 files hits compare ceiling and fails open.
         stub_output.write_text(
@@ -266,7 +373,10 @@ class CiScopeTest(unittest.TestCase):
             encoding="utf-8",
         )
         ceiling = self.run_gha_mode(repo, base_env)
-        self.assertEqual(ceiling, {"rust": "true", "actions": "true"})
+        self.assertEqual(
+            ceiling,
+            {"rust": "true", "actions": "true", "docs_conformance": "true"},
+        )
 
 
 if __name__ == "__main__":

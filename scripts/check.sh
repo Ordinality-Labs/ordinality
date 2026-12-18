@@ -3,14 +3,16 @@
 # first failure. Linux and macOS counterpart of scripts/check.ps1; keep the two
 # in step. Usage (from anywhere):
 #   scripts/check.sh [--compile-only] [features]
+#   scripts/check.sh --docs-conformance
 #   scripts/check.sh --worker <nextest args...>
 #   scripts/check.sh --ci-build --archive-file <path> [features]
 #   scripts/check.sh --ci-static [features]
 #   scripts/check.sh --ci-lane <NoDefaultBackend|FaultInjection|E5> [--evidence-dir <dir>] [features]
 #   scripts/check.sh --ci-shard <1-4> [--archive-file <path>] [--evidence-dir <dir>] [features]
 #
-#   features        extra Cargo features for pqvcs-kernel (for example "mldsa-context")
-#   --worker        local static checks plus targeted tests, not full CI
+#   features            extra Cargo features for pqvcs-kernel (for example "mldsa-context")
+#   --docs-conformance  run only the docs/m4 and docs/m5 Python conformance suites without Cargo
+#   --worker            local static checks plus targeted tests, not full CI
 #   --ci-build      build the full workspace nextest archive at --archive-file and the qualification adapter
 #   --ci-static     run Linux CI static checks, doctests, experiment-2 selftest, and cargo-deny
 #   --ci-lane       run a single Linux CI secondary lane (NoDefaultBackend, FaultInjection, or E5)
@@ -30,6 +32,7 @@ resolve_path() {
 }
 
 compile_only=
+docs_conformance=
 worker_tests=()
 ci_build=
 ci_static=
@@ -56,6 +59,10 @@ else
                 ;;
             --compile-only)
                 compile_only=1
+                shift
+                ;;
+            --docs-conformance)
+                docs_conformance=1
                 shift
                 ;;
             --ci-build)
@@ -137,16 +144,21 @@ else
 fi
 
 ci_mode_count=0
+[[ -n "$docs_conformance" ]] && ci_mode_count=$((ci_mode_count + 1))
 [[ -n "$ci_build" ]] && ci_mode_count=$((ci_mode_count + 1))
 [[ -n "$ci_static" ]] && ci_mode_count=$((ci_mode_count + 1))
 [[ -n "$ci_lane" ]] && ci_mode_count=$((ci_mode_count + 1))
 [[ -n "$ci_shard" ]] && ci_mode_count=$((ci_mode_count + 1))
 if [[ "$ci_mode_count" -gt 1 ]]; then
-    echo "--ci-build, --ci-static, --ci-lane, and --ci-shard cannot be combined." >&2
+    echo "--docs-conformance, --ci-build, --ci-static, --ci-lane, and --ci-shard cannot be combined." >&2
     exit 2
 fi
 if [[ -n "$compile_only" && "$ci_mode_count" -gt 0 ]]; then
-    echo "--compile-only cannot be combined with --ci-build, --ci-static, --ci-lane, or --ci-shard." >&2
+    echo "--compile-only cannot be combined with --docs-conformance, --ci-build, --ci-static, --ci-lane, or --ci-shard." >&2
+    exit 2
+fi
+if [[ -n "$docs_conformance" && ${#positional[@]} -gt 0 ]]; then
+    echo "--docs-conformance cannot be combined with Cargo feature arguments." >&2
     exit 2
 fi
 if [[ -n "$ci_lane" ]]; then
@@ -182,6 +194,26 @@ fi
 
 cd "$(dirname "$0")/.."
 
+step() {
+    local name="$1"
+    shift
+    printf '\033[36m==> %s\033[0m\n' "$name"
+    if ! "$@"; then
+        printf '\033[31mFAILED: %s\033[0m\n' "$name"
+        exit 1
+    fi
+}
+
+python=python3
+if ! command -v python3 >/dev/null 2>&1; then python=python; fi
+
+if [[ -n "$docs_conformance" ]]; then
+    step "M4 specification and conformance tests" "$python" -m unittest discover -s docs/m4
+    step "M5 conformance and fixture suites" "$python" -m unittest discover -s docs/m5
+    printf '\033[32mDocs conformance checks passed.\033[0m\n'
+    exit 0
+fi
+
 nextest=(cargo nextest run --locked)
 if [[ -n "$compile_only" ]]; then
     nextest+=(--no-run)
@@ -201,16 +233,6 @@ fi
 if [[ -n "${CI:-}" ]]; then
     nextest+=(--profile ci)
 fi
-
-step() {
-    local name="$1"
-    shift
-    printf '\033[36m==> %s\033[0m\n' "$name"
-    if ! "$@"; then
-        printf '\033[31mFAILED: %s\033[0m\n' "$name"
-        exit 1
-    fi
-}
 
 run_qualification_adapter() {
     if [[ -n "${PQVCS_FEATURE_QUALIFICATION_ADAPTER_BIN:-}" ]]; then
@@ -281,9 +303,6 @@ step_tests() {
     fi
 }
 
-python=python3
-if ! command -v python3 >/dev/null 2>&1; then python=python; fi
-
 if [[ -n "$ci_build" ]]; then
     if ! command -v cargo-nextest >/dev/null 2>&1; then
         echo "cargo-nextest is required for --ci-build." >&2
@@ -302,8 +321,9 @@ if [[ -n "$ci_static" ]]; then
     step "cargo clippy" cargo clippy --locked --workspace --all-targets ${feature_args[@]+"${feature_args[@]}"} -- -D warnings
     step "cargo clippy (fault injection)" cargo clippy --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings
     step "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --all-targets --no-default-features -- -D warnings
-    step "standalone format publication conformance" "$python" -m unittest discover -s docs/m4 -p 'test_standalone_format.py'
-    step "M5/M6 mutation, refusal, demo, and baseline corpus" "$python" -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py
+    step "M4 specification and conformance tests" "$python" -m unittest discover -s docs/m4
+    step "M5 conformance and fixture suites" "$python" -m unittest discover -s docs/m5
+    step "M6 local baseline corpus" "$python" -m unittest docs/m6/test_local_baseline.py
     step "cargo test --doc" run_doctests
     step "experiment-2 harness self-test" bash scripts/experiment-2/selftest.sh
     step "cargo deny check" cargo deny --locked --all-features check
@@ -464,8 +484,9 @@ if [[ -n "$compile_only" ]]; then
     step "cargo test --doc (compile only)" run_doctests -- --list
     exit 0
 fi
-step "standalone format publication conformance" "$python" -m unittest discover -s docs/m4 -p 'test_standalone_format.py'
-step "M5/M6 mutation, refusal, demo, and baseline corpus" "$python" -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py
+step "M4 specification and conformance tests" "$python" -m unittest discover -s docs/m4
+step "M5 conformance and fixture suites" "$python" -m unittest discover -s docs/m5
+step "M6 local baseline corpus" "$python" -m unittest docs/m6/test_local_baseline.py
 step "experiment-2 harness self-test" bash scripts/experiment-2/selftest.sh
 step "cargo deny check" cargo deny --locked --all-features check
 

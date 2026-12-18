@@ -1,10 +1,12 @@
 #!/usr/bin/env sh
 # Pre-push hook: classifies pushed ref ranges with scripts/ci-scope.sh and runs
 # the full workspace validation suite matching CI (scripts/check.sh on POSIX
-# hosts, pwsh scripts/check.ps1 on Windows hosts) unless every non-delete ref
-# update has a resolvable diff affecting only non-Rust paths. Fails open on
-# detached HEAD, ref-resolution errors, empty ranges, or branch creations with
-# no resolvable upstream base.
+# hosts, pwsh scripts/check.ps1 on Windows hosts), or only the lightweight M4/M5
+# docs conformance suite (--docs-conformance / -DocsConformance) when all
+# non-delete ref updates are non-Rust and touch docs/m4 or docs/m5. Skips checks
+# when every non-delete ref update affects neither Rust nor docs conformance
+# paths. Fails open on detached HEAD, ref-resolution errors, empty ranges, or
+# branch creations with no resolvable upstream base.
 set -eu
 
 repo_root="$(git rev-parse --show-toplevel)"
@@ -19,19 +21,28 @@ is_zero_oid() {
     esac
 }
 
-classify_diff_non_rust() {
+classify_diff() {
     diff_output="$1"
+    diff_rust="true"
+    diff_docs_conformance="true"
     if [ -z "$diff_output" ]; then
         return 1
     fi
     scope_out="$(printf '%s\n' "$diff_output" | bash "$repo_root/scripts/ci-scope.sh" --classify-stdin 2>/dev/null | tr -d '\r')" || return 1
     parsed_rust=""
+    parsed_docs_conformance=""
     for line in $scope_out; do
         case "$line" in
             rust=true|rust=false) parsed_rust="${line#rust=}" ;;
+            docs_conformance=true|docs_conformance=false) parsed_docs_conformance="${line#docs_conformance=}" ;;
         esac
     done
-    [ "$parsed_rust" = "false" ]
+    if [ -z "$parsed_rust" ] || [ -z "$parsed_docs_conformance" ]; then
+        return 1
+    fi
+    diff_rust="$parsed_rust"
+    diff_docs_conformance="$parsed_docs_conformance"
+    return 0
 }
 
 resolve_upstream_base() {
@@ -56,6 +67,7 @@ resolve_upstream_base() {
 
 saw_line=false
 needs_rust=false
+needs_docs_conformance=false
 
 if ! git symbolic-ref -q HEAD >/dev/null 2>&1; then
     needs_rust=true
@@ -97,9 +109,16 @@ else
             changed="$(git diff --name-only --no-renames "$remote_sha...$local_sha" 2>/dev/null || true)"
         fi
 
-        if ! classify_diff_non_rust "$changed"; then
+        if ! classify_diff "$changed"; then
             needs_rust=true
             break
+        fi
+        if [ "$diff_rust" = "true" ]; then
+            needs_rust=true
+            break
+        fi
+        if [ "$diff_docs_conformance" = "true" ]; then
+            needs_docs_conformance=true
         fi
     done
 
@@ -108,9 +127,26 @@ else
     fi
 fi
 
-if [ "$needs_rust" = "false" ]; then
-    printf '==> [pre-push] no Rust files changed; skipping full check suite\n'
+if [ "$needs_rust" = "false" ] && [ "$needs_docs_conformance" = "false" ]; then
+    printf '==> [pre-push] no Rust or docs conformance files changed; skipping full check suite\n'
     exit 0
+fi
+
+if [ "$needs_rust" = "false" ] && [ "$needs_docs_conformance" = "true" ]; then
+    case "$(uname -s 2>/dev/null || printf '%s' "${OS:-}")" in
+        MINGW*|MSYS*|CYGWIN*|Windows_NT)
+            if ! command -v pwsh >/dev/null 2>&1; then
+                printf 'FAILED [pre-push]: PowerShell 7 (pwsh) is required to run scripts/check.ps1 on Windows.\n' >&2
+                exit 1
+            fi
+            printf '==> [pre-push] pwsh scripts/check.ps1 -DocsConformance\n'
+            exec pwsh scripts/check.ps1 -DocsConformance
+            ;;
+        *)
+            printf '==> [pre-push] scripts/check.sh --docs-conformance\n'
+            exec bash scripts/check.sh --docs-conformance
+            ;;
+    esac
 fi
 
 case "$(uname -s 2>/dev/null || printf '%s' "${OS:-}")" in
