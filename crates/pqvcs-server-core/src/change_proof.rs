@@ -8979,7 +8979,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn signed_agent_proof_fixture() -> (Vec<u8>, ProofTrustAnchors) {
+    pub(crate) fn signed_agent_proof_fixture() -> (Vec<u8>, ProofTrustAnchors) {
         use pqvcs_kernel::crypto::{KeyPair, Profile};
         use pqvcs_kernel::encoding::Canonical;
         use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
@@ -9229,6 +9229,18 @@ pub(crate) mod tests {
             set_record_field(durability, 14, PccValue::Bytes(use_key.digest().to_vec()));
             let d = durability_digest(durability).unwrap().to_vec();
             set_record_field(durability, D_DIGEST, PccValue::Bytes(d));
+        }
+
+        let provisional = encode(&env).expect("encode provisional signed agent proof");
+        let envelope_digest = decode(&provisional)
+            .expect("decode provisional signed agent proof")
+            .transport_digest;
+        if let Some(result) = env
+            .records
+            .iter_mut()
+            .find(|record| record.kind == RecordKind::Result)
+        {
+            set_record_field(result, 6, PccValue::Bytes(envelope_digest.to_vec()));
         }
 
         let proof_bytes = encode(&env).expect("encode signed agent proof");

@@ -640,7 +640,10 @@ fn fixed_digest(bytes: &[u8]) -> Option<[u8; HOSTED_POLICY_DIGEST_LEN]> {
 /// signer, repository, target, canonical policy digest, predecessor digest and
 /// epoch ordering before returning an activation decision. The exact policy
 /// bytes are transported byte-agnostically; semantic validation of those bytes
-/// remains the local policy evaluator's responsibility. Equal epochs with
+/// remains the local policy evaluator's responsibility. Callers activating a
+/// canonical `policy/v1` release must prefer
+/// [`evaluate_canonical_policy_activation`], which also refuses undecodable
+/// policy payloads before activation. Equal epochs with
 /// different policy digests are divergence, lower epochs are rollback, and a
 /// missing predecessor is a chain gap. No service health or freshness claim is
 /// consumed as evidence.
@@ -741,7 +744,7 @@ pub fn evaluate_policy_activation(
             ))
         };
     }
-    if facts.epoch != active.epoch.saturating_add(1) {
+    if active.epoch.checked_add(1) != Some(facts.epoch) {
         return Err(PolicyActivationError::new(
             PolicyActivationErrorKind::ChainGap,
             "epoch continuity",
@@ -754,6 +757,23 @@ pub fn evaluate_policy_activation(
         ));
     }
     Ok(PolicyActivationDecision::Activate(candidate))
+}
+
+/// Evaluates one authenticated release against the local chain pin and
+/// requires `release.facts.policy_bytes` to decode as a canonical `policy/v1`
+/// payload before returning an activation decision.
+pub fn evaluate_canonical_policy_activation(
+    pins: &PolicyActivationPins<'_>,
+    release: AuthenticatedPolicyRelease<'_>,
+) -> Result<PolicyActivationDecision, PolicyActivationError> {
+    let decision = evaluate_policy_activation(pins, release)?;
+    Policy::decode(&release.facts.policy_bytes).map_err(|_| {
+        PolicyActivationError::new(
+            PolicyActivationErrorKind::MalformedInput,
+            "canonical policy bytes",
+        )
+    })?;
+    Ok(decision)
 }
 
 #[cfg(test)]
@@ -1084,5 +1104,48 @@ mod tests {
                 .kind,
             PolicyActivationErrorKind::PredecessorMismatch
         );
+    }
+
+    #[test]
+    fn policy_activation_handles_u64_max_active_epoch_without_saturation() {
+        let max_release = activation_fixture(u64::MAX, 20, &[1; 48]);
+        let active = HostedPolicyPin {
+            policy_id: [8; 48],
+            epoch: u64::MAX,
+            digest: canonical_policy_digest(&max_release.policy_bytes),
+        };
+        assert_eq!(
+            evaluate_policy_activation(
+                &activation_pins(Some(active)),
+                authenticated(&max_release),
+            )
+            .unwrap(),
+            PolicyActivationDecision::AlreadyActive(active)
+        );
+        let fork = activation_fixture(u64::MAX, 21, &active.digest);
+        assert_eq!(
+            evaluate_policy_activation(&activation_pins(Some(active)), authenticated(&fork))
+                .unwrap_err()
+                .kind,
+            PolicyActivationErrorKind::SameEpochDivergence
+        );
+    }
+
+    #[test]
+    fn canonical_policy_activation_accepts_valid_and_refuses_undecodable_bytes() {
+        let mut valid = activation_fixture(0, 0, &[]);
+        valid.policy_bytes = canonical_policy(true);
+        valid.policy_digest = canonical_policy_digest(&valid.policy_bytes).to_vec();
+        assert!(matches!(
+            evaluate_canonical_policy_activation(&activation_pins(None), authenticated(&valid)),
+            Ok(PolicyActivationDecision::Activate(_))
+        ));
+
+        let invalid = activation_fixture(0, 10, &[]);
+        let error =
+            evaluate_canonical_policy_activation(&activation_pins(None), authenticated(&invalid))
+                .unwrap_err();
+        assert_eq!(error.kind, PolicyActivationErrorKind::MalformedInput);
+        assert_eq!(error.position, "canonical policy bytes");
     }
 }
