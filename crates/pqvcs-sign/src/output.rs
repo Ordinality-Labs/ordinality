@@ -32,6 +32,35 @@ macro_rules! errln {
     };
 }
 
+/// How a command formats its standard output and non-fatal notices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OutputMode {
+    /// Human-readable aligned text (the default).
+    #[default]
+    Human,
+    /// One minified `ordinality.sign.v1` JSON envelope per invocation.
+    Json,
+    /// Suppress standard output on success; keep standard error on failure.
+    Quiet,
+}
+
+impl OutputMode {
+    /// Whether the command is emitting structured JSON envelopes.
+    pub fn is_json(self) -> bool {
+        matches!(self, Self::Json)
+    }
+
+    /// Whether the command is suppressing standard output on success.
+    pub fn is_quiet(self) -> bool {
+        matches!(self, Self::Quiet)
+    }
+
+    /// Whether the command is emitting default human-readable output.
+    pub fn is_human(self) -> bool {
+        matches!(self, Self::Human)
+    }
+}
+
 /// One line to standard output.
 pub fn write_out(args: fmt::Arguments<'_>) -> Result<(), ToolError> {
     let mut out = io::stdout().lock();
@@ -40,10 +69,23 @@ pub fn write_out(args: fmt::Arguments<'_>) -> Result<(), ToolError> {
         .map_err(stdout_error)
 }
 
+/// Writes pre-formatted text to standard output without appending a newline.
+pub fn write_raw_out(text: &str) -> Result<(), ToolError> {
+    let mut out = io::stdout().lock();
+    out.write_all(text.as_bytes()).map_err(stdout_error)
+}
+
 /// One line to standard error; errors are ignored.
 pub fn write_err(args: fmt::Arguments<'_>) {
     let mut err = io::stderr().lock();
     let _ = err.write_fmt(args).and_then(|()| err.write_all(b"\n"));
+}
+
+/// Writes pre-formatted text to standard error without appending a newline;
+/// errors are ignored.
+pub fn write_raw_err(text: &str) {
+    let mut err = io::stderr().lock();
+    let _ = err.write_all(text.as_bytes());
 }
 
 /// Standard output for a command that works through a batch, such as `sign`.
