@@ -90,7 +90,13 @@ classify_paths() {
                     rust=true
                     actions=true
                     ;;
-                .github/workflows/*|.github/actions/*|actions/*|docs/*|*.md|.kiro/*|.agents/*|.claude/*|.codex/*|.cursor/*|.factory/*|.opencode/*|.pi/*|.entire/*|scripts/automation/*|scripts/ci-runner/*|LICENSE*|NOTICE|.gitignore|.mergify.yml) ;;
+                .github/codeql/*)
+                    rust=true
+                    ;;
+                scripts/*.rs|scripts/Cargo.toml|scripts/*/Cargo.toml|scripts/Cargo.lock|scripts/*/Cargo.lock)
+                    rust=true
+                    ;;
+                .github/workflows/*|.github/actions/*|actions/*|docs/*|*.md|.kiro/*|.agents/*|.claude/*|.codex/*|.cursor/*|.factory/*|.opencode/*|.pi/*|.entire/*|scripts/*|LICENSE*|NOTICE|.gitignore|.mergify.yml) ;;
                 *) rust=true ;;
             esac
         else

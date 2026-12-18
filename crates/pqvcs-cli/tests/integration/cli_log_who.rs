@@ -1094,3 +1094,168 @@ fn a_tail_longer_than_one_frame_fails_and_changes_nothing() {
     assert_eq!(std::fs::read(&oplog).unwrap(), bytes);
     assert_eq!(listing(&h.sor.work().join(".sor")), before);
 }
+
+#[test]
+fn log_revision_starts_at_branch_or_offset_and_marks_only_working_copy() {
+    let mut b = Built::new("log-rev", Profile::Default, true);
+    let empty = b.tree(&[]);
+    let r0 = b.change(ChangeId::random().unwrap(), None, &empty, b"r0", T0);
+    b.record(By::You, op_type::INIT, &r0, std::slice::from_ref(&r0), None);
+    let m1 = b.change(
+        ChangeId::random().unwrap(),
+        Some(&r0),
+        &empty,
+        b"m1",
+        T0 + 1000,
+    );
+    b.record(
+        By::You,
+        op_type::SNAPSHOT,
+        &m1,
+        std::slice::from_ref(&m1),
+        None,
+    );
+    let t1 = b.change(
+        ChangeId::random().unwrap(),
+        Some(&r0),
+        &empty,
+        b"t1",
+        T0 + 2000,
+    );
+    b.record(
+        By::You,
+        op_type::SNAPSHOT,
+        &t1,
+        std::slice::from_ref(&t1),
+        None,
+    );
+    let t2 = b.change(
+        ChangeId::random().unwrap(),
+        Some(&t1),
+        &empty,
+        b"t2",
+        T0 + 3000,
+    );
+    let wc = b.change(
+        ChangeId::random().unwrap(),
+        Some(&m1),
+        &empty,
+        b"wc",
+        T0 + 4000,
+    );
+    let v = View::new(
+        wc.clone(),
+        vec![
+            (b"main".to_vec(), m1.clone()),
+            (b"topic".to_vec(), t2.clone()),
+            (b"parked:HEAD:1".to_vec(), t1.clone()),
+        ],
+    )
+    .unwrap();
+    b.record_view(By::You, op_type::SAVE, &v, &[t2.clone(), wc.clone()], None);
+    let sor = b.finish();
+
+    let topic_rows = lines(&ok(sor.run(["log", "-r", "topic"])));
+    assert_eq!(topic_rows.len(), 3);
+    assert!(topic_rows[0].starts_with(" ") && topic_rows[0].ends_with("  t2"));
+    assert!(topic_rows[1].starts_with(" ") && topic_rows[1].ends_with("  t1"));
+    assert!(topic_rows[2].starts_with(" ") && topic_rows[2].ends_with("  r0"));
+
+    let limited = lines(&ok(sor.run(["log", "-r", "topic", "-n", "2"])));
+    assert_eq!(limited, topic_rows[..2]);
+
+    let offset = lines(&ok(sor.run(["log", "-r", "topic~1"])));
+    assert_eq!(offset, topic_rows[1..]);
+
+    let parked = lines(&ok(sor.run(["log", "-r", "parked:HEAD:1"])));
+    assert_eq!(parked, topic_rows[1..]);
+
+    // `@` appears only on view.working_copy.
+    let at_rows = lines(&ok(sor.run(["log", "-r", "@"])));
+    assert_eq!(at_rows.len(), 3);
+    assert!(at_rows[0].starts_with("@ ") && at_rows[0].ends_with("  wc"));
+    assert!(at_rows[1].starts_with(" ") && at_rows[1].ends_with("  m1"));
+    assert!(at_rows[2].starts_with(" ") && at_rows[2].ends_with("  r0"));
+
+    // Invalid revision fails with exit status 1.
+    let bad = sor.run(["log", "-r", "topic~5"]);
+    assert_eq!(bad.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("topic~5"));
+}
+
+#[test]
+fn log_path_filters_and_who_revision_and_count() {
+    let f = files();
+    let before = listing(&f.sor.work().join(".sor"));
+
+    // `ord log a.txt` lists only V4 and V1 (neither is V5 = @, so neither has '@').
+    let a_rows = lines(&ok(f.sor.run(["log", "a.txt"])));
+    assert_eq!(a_rows.len(), 2, "{a_rows:?}");
+    assert!(a_rows[0].starts_with("  "), "{a_rows:?}");
+    assert!(!a_rows[0].starts_with("@ "), "{a_rows:?}");
+    assert!(a_rows[0].contains(&hex12(&f.revisions[4])));
+    assert!(a_rows[1].contains(&hex12(&f.revisions[1])));
+
+    // `ord log dir` lists V5 (@), V3, V2.
+    let dir_rows = lines(&ok(f.sor.run(["log", "dir"])));
+    assert_eq!(dir_rows.len(), 3, "{dir_rows:?}");
+    assert!(dir_rows[0].starts_with("@ ") && dir_rows[0].contains(&hex12(&f.revisions[5])));
+    assert!(dir_rows[1].starts_with(" ") && dir_rows[1].contains(&hex12(&f.revisions[3])));
+    assert!(dir_rows[2].starts_with(" ") && dir_rows[2].contains(&hex12(&f.revisions[2])));
+
+    // Multiple paths match the union: V5, V4, V3, V2, V1.
+    let both = lines(&ok(f.sor.run(["log", "a.txt", "dir/b.txt"])));
+    assert_eq!(both.len(), 5, "{both:?}");
+    assert!(both[0].starts_with("@ ") && both[0].contains(&hex12(&f.revisions[5])));
+    assert!(both[1].contains(&hex12(&f.revisions[4])));
+    assert!(both[2].contains(&hex12(&f.revisions[3])));
+    assert!(both[3].contains(&hex12(&f.revisions[2])));
+    assert!(both[4].contains(&hex12(&f.revisions[1])));
+
+    // `-r @~2` starts at V3, so `dir/b.txt` matches V3 and V2 only; `-n 1` caps to V3.
+    let from_v3 = lines(&ok(f.sor.run(["log", "-r", "@~2", "dir/b.txt"])));
+    assert_eq!(from_v3.len(), 2, "{from_v3:?}");
+    assert!(from_v3[0].starts_with(" ") && from_v3[0].contains(&hex12(&f.revisions[3])));
+    assert!(from_v3[1].starts_with(" ") && from_v3[1].contains(&hex12(&f.revisions[2])));
+
+    let from_v3_one = lines(&ok(f.sor.run(["log", "-r", "@~2", "-n", "1", "dir/b.txt"])));
+    assert_eq!(from_v3_one, from_v3[..1]);
+
+    // Unmatched path produces empty output and exit 0.
+    let none = ok(f.sor.run(["log", "missing.txt"]));
+    assert!(none.stdout.is_empty());
+
+    // `ord who -r @~2 -n 1 dir/b.txt` starts at V3 and stops after 1 match.
+    let who_v3 = rows_without_ids(&f, &ok(f.sor.run(["who", "-r", "@~2", "dir/b.txt"])));
+    assert_eq!(who_v3.len(), 2);
+    assert!(who_v3[0].starts_with("V3 changed "));
+    assert!(who_v3[1].starts_with("V2 added "));
+
+    let who_v3_one = rows_without_ids(
+        &f,
+        &ok(f.sor.run(["who", "-r", "@~2", "-n", "1", "dir/b.txt"])),
+    );
+    assert_eq!(who_v3_one, who_v3[..1]);
+
+    let who_zero = ok(f.sor.run(["who", "-n", "0", "dir/b.txt"]));
+    assert!(who_zero.stdout.is_empty());
+
+    // Neither `ord log` nor `ord who` wrote anything to `.sor`.
+    assert_eq!(listing(&f.sor.work().join(".sor")), before);
+}
+
+#[test]
+fn log_and_who_reject_conflicting_or_missing_arguments() {
+    let f = files();
+    for args in [
+        &["log", "--ops", "-r", "@"][..],
+        &["log", "--ops", "a.txt"],
+        &["who", "-r", "@"],
+        &["who", "-n", "5"],
+        &["who", "-r", "@", "-n", "5"],
+    ] {
+        let out = f.sor.run(args);
+        assert_eq!(out.status.code(), Some(2), "ord {args:?}");
+        assert!(!out.stderr.is_empty(), "ord {args:?}");
+    }
+}

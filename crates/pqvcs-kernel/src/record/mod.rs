@@ -113,6 +113,14 @@ impl SignedHeader {
         let profile = Profile::from_id(d.bytes()?).ok_or(DecodeError::InvalidValue {
             field: "profile id",
         })?;
+        Self::decode_after_profile(profile, d)
+    }
+
+    /// Reads H3 and H4 after H2 (`profile`) has already been read and checked.
+    pub(crate) fn decode_after_profile(
+        profile: Profile,
+        d: &mut Decoder<'_>,
+    ) -> Result<Self, DecodeError> {
         let alg = SigAlgorithm::from_id(d.bytes()?).ok_or(DecodeError::InvalidValue {
             field: "algorithm id",
         })?;
