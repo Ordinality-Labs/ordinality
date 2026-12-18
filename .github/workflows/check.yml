@@ -718,11 +718,21 @@ jobs:
       - name: Build Windows nextest archive
         shell: pwsh
         run: ./scripts/check.ps1 -CiBuild -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst"
+      - name: Stage cargo-nextest binary for shards
+        shell: pwsh
+        run: |
+          $nextestCmd = @(Get-Command cargo-nextest -CommandType Application -ErrorAction Stop)[0]
+          $destPath = Join-Path $env:RUNNER_TEMP "cargo-nextest.exe"
+          if ([IO.Path]::GetFullPath($nextestCmd.Source) -ne [IO.Path]::GetFullPath($destPath)) {
+            Copy-Item -LiteralPath $nextestCmd.Source -Destination $destPath -Force
+          }
       - name: Upload Windows nextest archive
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-nextest-archive
-          path: ${{ runner.temp }}/windows-nextest-archive.tar.zst
+          path: |
+            ${{ runner.temp }}/windows-nextest-archive.tar.zst
+            ${{ runner.temp }}/cargo-nextest.exe
           retention-days: 1
           if-no-files-found: error
       - name: Prune stale target artifacts
@@ -836,11 +846,21 @@ jobs:
       - name: Build Windows fault nextest archive
         shell: pwsh
         run: ./scripts/check.ps1 -CiBuild -CiLane FaultTests -ArchiveFile "$env:RUNNER_TEMP\windows-fault-nextest-archive.tar.zst"
+      - name: Stage cargo-nextest binary for fault shards
+        shell: pwsh
+        run: |
+          $nextestCmd = @(Get-Command cargo-nextest -CommandType Application -ErrorAction Stop)[0]
+          $destPath = Join-Path $env:RUNNER_TEMP "cargo-nextest.exe"
+          if ([IO.Path]::GetFullPath($nextestCmd.Source) -ne [IO.Path]::GetFullPath($destPath)) {
+            Copy-Item -LiteralPath $nextestCmd.Source -Destination $destPath -Force
+          }
       - name: Upload Windows fault nextest archive
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-fault-nextest-archive
-          path: ${{ runner.temp }}/windows-fault-nextest-archive.tar.zst
+          path: |
+            ${{ runner.temp }}/windows-fault-nextest-archive.tar.zst
+            ${{ runner.temp }}/cargo-nextest.exe
           retention-days: 1
           if-no-files-found: error
 
@@ -1139,74 +1159,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Select preinstalled Rust toolchain
-        shell: pwsh
-        run: |
-          $toolchain = $null
-          try {
-            $defaultOutput = & {
-              $PSNativeCommandUseErrorActionPreference = $false
-              rustup default 2>$null
-            }
-            if ($LASTEXITCODE -eq 0 -and $defaultOutput) {
-              $candidateLine = ($defaultOutput | Select-Object -First 1)
-              if (-not [string]::IsNullOrWhiteSpace($candidateLine)) {
-                $candidate = ($candidateLine.Trim() -split '\s+')[0]
-                $rustcVersion = & {
-                  $PSNativeCommandUseErrorActionPreference = $false
-                  rustc "+$candidate" --version 2>$null
-                }
-                $rustcVersionLine = ($rustcVersion | Select-Object -First 1)
-                if ($LASTEXITCODE -eq 0 -and $rustcVersionLine -match '^rustc\s+(\d+)\.(\d+)\.') {
-                  $major = [int]$Matches[1]
-                  $minor = [int]$Matches[2]
-                  if ($major -gt 1 -or ($major -eq 1 -and $minor -ge 78)) {
-                    $null = & {
-                      $PSNativeCommandUseErrorActionPreference = $false
-                      cargo "+$candidate" --version 2>$null
-                    }
-                    if ($LASTEXITCODE -eq 0) {
-                      $toolchain = $candidate
-                    }
-                  }
-                }
-              }
-            }
-          } catch {
-            $toolchain = $null
-          }
-          if (-not $toolchain) {
-            $channelMatch = [regex]::Match((Get-Content -LiteralPath "rust-toolchain.toml" -Raw), '(?m)^\s*channel\s*=\s*["'']([^"'']+)["'']')
-            if (-not $channelMatch.Success) {
-              throw "Could not determine toolchain channel from rust-toolchain.toml"
-            }
-            $toolchain = $channelMatch.Groups[1].Value
-            Write-Host "No compatible preinstalled Rust toolchain found; installing minimal $toolchain."
-            rustup toolchain install $toolchain --profile minimal --no-self-update
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          "RUSTUP_TOOLCHAIN=$toolchain" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Host "Using Rust toolchain: $toolchain"
-      - name: Cache Cargo registry and tools
-        if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Cache only ~/.cargo/bin and ~/.cargo/registry for archive shards; shard 1 populates on main.
-          cache-targets: false
-          shared-key: shard-${{ runner.os }}-${{ runner.arch }}
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 1 }}
-      - name: Check preinstalled cargo-nextest
-        id: preinstalled
-        shell: bash
-        run: |
-          if [[ "$(cargo nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
-            echo "nextest=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install cargo-nextest
-        if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
-        with:
-          tool: nextest@0.9.152
       - name: Download Windows fault nextest archive
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -1266,38 +1218,46 @@ jobs:
       - name: Select preinstalled Rust toolchain
         shell: pwsh
         run: |
+          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+          $toolchainsDir = Join-Path $rustupHome "toolchains"
+          $settingsPath = Join-Path $rustupHome "settings.toml"
           $toolchain = $null
-          try {
-            $defaultOutput = & {
-              $PSNativeCommandUseErrorActionPreference = $false
-              rustup default 2>$null
+          $toolchainBin = $null
+          $candidates = New-Object System.Collections.Generic.List[string]
+          if (Test-Path -LiteralPath $settingsPath -PathType Leaf) {
+            $settingsRaw = Get-Content -LiteralPath $settingsPath -Raw
+            $defaultMatch = [regex]::Match($settingsRaw, '(?m)^\s*default_toolchain\s*=\s*["'']([^"'']+)["'']')
+            if ($defaultMatch.Success) {
+              $candidates.Add($defaultMatch.Groups[1].Value.Trim())
             }
-            if ($LASTEXITCODE -eq 0 -and $defaultOutput) {
-              $candidateLine = ($defaultOutput | Select-Object -First 1)
-              if (-not [string]::IsNullOrWhiteSpace($candidateLine)) {
-                $candidate = ($candidateLine.Trim() -split '\s+')[0]
-                $rustcVersion = & {
-                  $PSNativeCommandUseErrorActionPreference = $false
-                  rustc "+$candidate" --version 2>$null
-                }
-                $rustcVersionLine = ($rustcVersion | Select-Object -First 1)
-                if ($LASTEXITCODE -eq 0 -and $rustcVersionLine -match '^rustc\s+(\d+)\.(\d+)\.') {
-                  $major = [int]$Matches[1]
-                  $minor = [int]$Matches[2]
-                  if ($major -gt 1 -or ($major -eq 1 -and $minor -ge 78)) {
-                    $null = & {
-                      $PSNativeCommandUseErrorActionPreference = $false
-                      cargo "+$candidate" --version 2>$null
-                    }
-                    if ($LASTEXITCODE -eq 0) {
-                      $toolchain = $candidate
-                    }
-                  }
+          }
+          if (Test-Path -LiteralPath $toolchainsDir -PathType Container) {
+            $installed = @(Get-ChildItem -LiteralPath $toolchainsDir -Directory -ErrorAction SilentlyContinue)
+            foreach ($dir in ($installed | Where-Object { $_.Name -like 'stable*' })) {
+              if (-not $candidates.Contains($dir.Name)) { $candidates.Add($dir.Name) }
+            }
+            foreach ($dir in ($installed | Where-Object { $_.Name -notlike 'stable*' })) {
+              if (-not $candidates.Contains($dir.Name)) { $candidates.Add($dir.Name) }
+            }
+            foreach ($candidate in $candidates) {
+              $candidateDirs = @()
+              $exactDir = Join-Path $toolchainsDir $candidate
+              if (Test-Path -LiteralPath $exactDir -PathType Container) {
+                $candidateDirs += Get-Item -LiteralPath $exactDir
+              } else {
+                $candidateDirs += @(Get-ChildItem -LiteralPath $toolchainsDir -Directory -Filter "$candidate-*" -ErrorAction SilentlyContinue)
+              }
+              foreach ($dir in $candidateDirs) {
+                $binDir = Join-Path $dir.FullName "bin"
+                if ((Test-Path -LiteralPath (Join-Path $binDir "rustc.exe") -PathType Leaf) -and
+                    (Test-Path -LiteralPath (Join-Path $binDir "cargo.exe") -PathType Leaf)) {
+                  $toolchain = $dir.Name
+                  $toolchainBin = $binDir
+                  break
                 }
               }
+              if ($toolchain) { break }
             }
-          } catch {
-            $toolchain = $null
           }
           if (-not $toolchain) {
             $channelMatch = [regex]::Match((Get-Content -LiteralPath "rust-toolchain.toml" -Raw), '(?m)^\s*channel\s*=\s*["'']([^"'']+)["'']')
@@ -1308,29 +1268,29 @@ jobs:
             Write-Host "No compatible preinstalled Rust toolchain found; installing minimal $toolchain."
             rustup toolchain install $toolchain --profile minimal --no-self-update
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $exactBin = Join-Path $toolchainsDir "$toolchain\bin"
+            if (Test-Path -LiteralPath (Join-Path $exactBin "rustc.exe") -PathType Leaf) {
+              $toolchainBin = $exactBin
+            } else {
+              $installedDir = Get-ChildItem -LiteralPath $toolchainsDir -Directory -Filter "$toolchain-*" -ErrorAction SilentlyContinue | Select-Object -First 1
+              if ($installedDir) {
+                $toolchainBin = Join-Path $installedDir.FullName "bin"
+              }
+            }
           }
           "RUSTUP_TOOLCHAIN=$toolchain" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          if ($toolchainBin -and (Test-Path -LiteralPath $toolchainBin -PathType Container)) {
+            $toolchainBin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          }
           Write-Host "Using Rust toolchain: $toolchain"
       - name: Cache Cargo registry and tools
-        if: runner.environment == 'github-hosted'
+        if: runner.environment == 'github-hosted' && matrix.shard == 1
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Cache only ~/.cargo/bin and ~/.cargo/registry for archive shards; shard 1 populates on main.
+          # Cache only ~/.cargo/bin and ~/.cargo/registry for shard 1 (AT-C20 offline check); shard 1 populates on main.
           cache-targets: false
           shared-key: shard-${{ runner.os }}-${{ runner.arch }}
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 1 }}
-      - name: Check preinstalled cargo-nextest
-        id: preinstalled
-        shell: bash
-        run: |
-          if [[ "$(cargo nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
-            echo "nextest=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install cargo-nextest
-        if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
-        with:
-          tool: nextest@0.9.152
       - name: Download Windows nextest archive
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
