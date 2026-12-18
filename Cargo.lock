@@ -472,6 +472,9 @@ dependencies = [
 name = "pqvcs-evidence-gate-adapter"
 version = "0.1.0"
 dependencies = [
+ "hex",
+ "pqvcs-kernel",
+ "pqvcs-server-core",
  "pqvcs-server-qualification",
  "serde_json",
 ]

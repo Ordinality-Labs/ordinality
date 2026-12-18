@@ -14,8 +14,9 @@
 /// and streaming digests"), then the seven M2 tags
 /// (`.kiro/specs/m2-local-daily-driver/design.md`, "Kernel: history objects"),
 /// then the three M3 tags (`.kiro/specs/m3-colocated-git/design.md`, "Data Models"),
-/// then the M5 Agent_Change_Warrant tag (`docs/m5/design.md`, "Agent Change Warrant").
-pub const TAGS: [&str; 27] = [
+/// then the M5 Agent_Change_Warrant tag (`docs/m5/design.md`, "Agent Change Warrant"),
+/// then the two M5 hosted-policy adapter tags.
+pub const TAGS: [&str; 29] = [
     "pqvcs/blob/v1",
     "pqvcs/chunk/v1",
     "pqvcs/manifest/v1",
@@ -43,6 +44,8 @@ pub const TAGS: [&str; 27] = [
     "pqvcs/gitsync/v1",
     "pqvcs/gitlink/v1",
     "pqvcs/agent-change-warrant/v1",
+    "pqvcs/hosted-policy-release/v1",
+    "pqvcs/hosted-policy-decision/v1",
 ];
 
 /// One encoded field, in the spec's vocabulary.

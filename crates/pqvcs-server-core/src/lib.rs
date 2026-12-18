@@ -100,6 +100,7 @@ pub mod history_horizon;
 pub mod hold_approval;
 pub mod hold_lifecycle;
 pub mod hold_subject;
+pub mod hosted_policy;
 pub mod http_export;
 pub mod http_request;
 pub mod id;
