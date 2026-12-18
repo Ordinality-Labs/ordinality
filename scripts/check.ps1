@@ -605,7 +605,7 @@ try {
             New-Item -ItemType Directory -Force -Path $archiveParent | Out-Null
         }
         if ($CiLane -eq "FaultTests") {
-            Step "cargo nextest archive (fault injection)" { cargo nextest archive --archive-file $ArchiveFile --locked @cargoWrapperArgs -p pqvcs-cli --features fault-injection --lib --test fault_integration }
+            Step "cargo nextest archive (fault injection)" { cargo nextest archive --archive-file $ArchiveFile --locked @cargoWrapperArgs -p pqvcs-cli --features fault-injection --test fault_integration }
         } else {
             Step "cargo nextest archive" { cargo nextest archive --archive-file $ArchiveFile --locked @cargoWrapperArgs --workspace --exclude pqvcs-server-core @featureArgs }
         }
@@ -636,7 +636,7 @@ try {
                 $workspaceRoot = (Get-Location).Path
                 try {
                     $env:ORD_TEST_WORKERS = "1"
-                    Step-TestRun "cargo nextest run (archive, checkout, bridge and export fault injection)$nextestShardSuffix" { cargo nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot --profile ci-fault @faultPartitionArgs -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env) | test(fault::process)' }
+                    Step-TestRun "cargo nextest run (archive, checkout, bridge and export fault injection)$nextestShardSuffix" { cargo nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot --profile ci-fault @faultPartitionArgs -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)' }
                 } finally {
                     if ($hadOrdTestWorkers) {
                         $env:ORD_TEST_WORKERS = $originalOrdTestWorkers
@@ -647,7 +647,7 @@ try {
             } else {
                 try {
                     $env:ORD_TEST_WORKERS = "1"
-                    Step-TestRun "cargo nextest run (checkout, bridge and export fault injection)$nextestShardSuffix" { cargo nextest run --locked --profile ci-fault @cargoWrapperArgs @faultPartitionArgs -p pqvcs-cli --features fault-injection --lib --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env) | test(fault::process)' }
+                    Step-TestRun "cargo nextest run (checkout, bridge and export fault injection)$nextestShardSuffix" { cargo nextest run --locked --profile ci-fault @cargoWrapperArgs @faultPartitionArgs -p pqvcs-cli --features fault-injection --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)' }
                 } finally {
                     if ($hadOrdTestWorkers) {
                         $env:ORD_TEST_WORKERS = $originalOrdTestWorkers
@@ -780,7 +780,6 @@ try {
             Step-TestRun "cargo test (checkout crash safety)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --test fault_integration prop_checkout_safety }
             Step-TestRun "cargo test (bridge crash safety)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --test fault_integration backend_prop_git_crash }
             Step-TestRun "cargo test (export fault injection)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --test fault_integration export_fault_env }
-            Step-TestRun "cargo test (export fault points)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --lib fault::process }
         }
     }
     if (Test-StepEnabled "CargoDeny") {

@@ -39,17 +39,15 @@ pqvcs-server-qualification = { path = "crates/pqvcs-server-qualification" }
 debug = 1
 
 # Workspace dev builds keep debug assertions and overflow checks active while
-# compiling CLI and crypto hot-path crates at opt-level = 1 so integration
-# subprocesses do not burn unoptimized debug CPU. Line-tables-only keeps
-# file/line info for panic backtraces while skipping full DWARF variable info;
-# set CARGO_PROFILE_DEV_DEBUG=2 when attaching a debugger to inspect locals.
+# keeping pqvcs-cli at opt-level = 0 for fast dev/test recompiles and compiling
+# crypto and kernel hot-path crates at opt-level = 1 so integration subprocesses
+# do not burn unoptimized debug CPU. Line-tables-only keeps file/line info for
+# panic backtraces while skipping full DWARF variable info; set
+# CARGO_PROFILE_DEV_DEBUG=2 when attaching a debugger to inspect locals.
 [profile.dev]
 debug = "line-tables-only"
 debug-assertions = true
 overflow-checks = true
-
-[profile.dev.package.pqvcs-cli]
-opt-level = 1
 
 [profile.dev.package.pqvcs-kernel]
 opt-level = 1
