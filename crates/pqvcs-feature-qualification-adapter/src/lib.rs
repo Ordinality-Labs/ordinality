@@ -529,7 +529,7 @@ fn target_args(kind: RunKind) -> &'static [&'static str] {
             "--test",
             "backend_integration",
         ],
-        RunKind::FaultInjection => &["--lib", "--test", "fault_integration"],
+        RunKind::FaultInjection => &["--test", "fault_integration"],
         RunKind::DefaultWorkspace | RunKind::ProductionRefusals => &[],
     }
 }
@@ -2297,7 +2297,7 @@ mod tests {
             assert!(call
                 .windows(2)
                 .any(|window| window[0] == "--features" && window[1] == "fault-injection"));
-            assert!(call.iter().any(|arg| arg == "--lib"));
+            assert!(!call.iter().any(|arg| arg == "--lib"));
             assert!(call
                 .windows(2)
                 .any(|window| window[0] == "--test" && window[1] == "fault_integration"));

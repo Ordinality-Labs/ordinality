@@ -600,6 +600,303 @@ fn symlink_conflict_inspect_extract_and_take() {
     assert_eq!(verify.status.code(), Some(0), "{}", text(&verify.stderr));
 }
 
+#[cfg(unix)]
+#[test]
+fn resolve_extract_rejects_file_side_onto_existing_symlink() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let sor = Sor::new("resolve-extract-file-symlink");
+    init_repo(&sor);
+    write_work(&sor, "script.sh", b"#!/bin/sh\necho before\n");
+    fs::set_permissions(
+        sor.work().join("script.sh"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    with_write_repo(&sor, |repo, idx, device| {
+        scan::snapshot(repo, idx, device).unwrap();
+    });
+
+    let run_hex = record_agent_run(&sor, [0x71; 16], || {
+        write_work(&sor, "script.sh", b"#!/bin/sh\necho after\n");
+    });
+
+    write_work(&sor, "script.sh", b"#!/bin/sh\necho current\n");
+    with_write_repo(&sor, |repo, idx, device| {
+        scan::snapshot(repo, idx, device).unwrap();
+    });
+
+    let undo = sor.run(["undo", "--run", &run_hex, "--yes"]);
+    assert_eq!(undo.status.code(), Some(0), "{}", text(&undo.stderr));
+
+    let outside = TestDir::new("resolve-extract-file-outside");
+    let canary = outside.path().join("canary.txt");
+    fs::write(&canary, b"ORIGINAL_SAFE_CONTENT").unwrap();
+    fs::set_permissions(&canary, fs::Permissions::from_mode(0o644)).unwrap();
+
+    let out_dir = TestDir::new("resolve-extract-file-dest");
+    let dest_link = out_dir.path().join("target-link");
+    symlink(&canary, &dest_link).unwrap();
+
+    let extract = sor.run([
+        "resolve",
+        "--extract",
+        dest_link.to_str().unwrap(),
+        "--side",
+        "before",
+        "script.sh",
+    ]);
+    assert_eq!(extract.status.code(), Some(1));
+    assert!(
+        text(&extract.stderr).contains("symlink"),
+        "{}",
+        text(&extract.stderr)
+    );
+    assert_eq!(fs::read(&canary).unwrap(), b"ORIGINAL_SAFE_CONTENT");
+    assert_eq!(
+        fs::symlink_metadata(&canary).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+    assert!(fs::symlink_metadata(&dest_link)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+}
+
+#[cfg(unix)]
+#[test]
+fn resolve_extract_rejects_directory_side_when_dest_root_is_symlink() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let outside = TestDir::new("resolve-extract-dir-root-outside");
+    let canary = outside.path().join("canary.txt");
+    fs::write(&canary, b"ORIGINAL_SAFE_CONTENT").unwrap();
+    fs::set_permissions(&canary, fs::Permissions::from_mode(0o644)).unwrap();
+
+    let sor = Sor::new("resolve-extract-dir-root-symlink");
+    init_repo(&sor);
+    write_work(&sor, "pkg/sub/canary.txt", b"OVERWRITTEN_BY_BEFORE");
+    fs::set_permissions(
+        sor.work().join("pkg/sub/canary.txt"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    with_write_repo(&sor, |repo, idx, device| {
+        scan::snapshot(repo, idx, device).unwrap();
+    });
+
+    // Agent replaces directory `pkg/sub` with a symlink pointing to `outside`.
+    let run_hex = record_agent_run(&sor, [0x72; 16], || {
+        fs::remove_dir_all(sor.work().join("pkg/sub")).unwrap();
+        symlink(outside.path(), sor.work().join("pkg/sub")).unwrap();
+    });
+
+    // User replaces `pkg/sub` with a regular file so undoing the agent run creates a conflict.
+    fs::remove_file(sor.work().join("pkg/sub")).unwrap();
+    write_work(&sor, "pkg/sub", b"current file\n");
+    with_write_repo(&sor, |repo, idx, device| {
+        scan::snapshot(repo, idx, device).unwrap();
+    });
+
+    let undo = sor.run(["undo", "--run", &run_hex, "--yes"]);
+    assert_eq!(undo.status.code(), Some(0), "{}", text(&undo.stderr));
+
+    let extract_dest = sor.work().join("extract_dest");
+    let sub_dest = extract_dest.join("sub");
+
+    // Step 1: Extracting `after` creates symlink `extract_dest/sub -> outside`.
+    let extract_after = sor.run([
+        "resolve",
+        "--extract",
+        sub_dest.to_str().unwrap(),
+        "--side",
+        "after",
+        "pkg/sub",
+    ]);
+    assert_eq!(
+        extract_after.status.code(),
+        Some(0),
+        "{}",
+        text(&extract_after.stderr)
+    );
+    assert!(fs::symlink_metadata(&sub_dest)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+
+    // Step 2: Extracting directory `before` onto `extract_dest/sub` must fail.
+    let extract_before = sor.run([
+        "resolve",
+        "--extract",
+        sub_dest.to_str().unwrap(),
+        "--side",
+        "before",
+        "pkg/sub",
+    ]);
+    assert_eq!(extract_before.status.code(), Some(1));
+    assert!(
+        text(&extract_before.stderr).contains("symlink"),
+        "{}",
+        text(&extract_before.stderr)
+    );
+    assert_eq!(fs::read(&canary).unwrap(), b"ORIGINAL_SAFE_CONTENT");
+    assert_eq!(
+        fs::symlink_metadata(&canary).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+
+    // Trailing slash on a symlink destination must also be rejected.
+    let with_trailing_slash = format!("{}/", sub_dest.display());
+    let extract_trailing = sor.run([
+        "resolve",
+        "--extract",
+        &with_trailing_slash,
+        "--side",
+        "before",
+        "pkg/sub",
+    ]);
+    assert_eq!(extract_trailing.status.code(), Some(1));
+    assert!(
+        text(&extract_trailing.stderr).contains("symlink"),
+        "{}",
+        text(&extract_trailing.stderr)
+    );
+    assert_eq!(fs::read(&canary).unwrap(), b"ORIGINAL_SAFE_CONTENT");
+    assert_eq!(
+        fs::symlink_metadata(&canary).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn resolve_extract_rejects_intermediate_symlink_inside_dest_directory() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let sor = Sor::new("resolve-extract-nested-symlink");
+    init_repo(&sor);
+    write_work(&sor, "item", b"before file\n");
+    with_write_repo(&sor, |repo, idx, device| {
+        scan::snapshot(repo, idx, device).unwrap();
+    });
+
+    let run_hex = record_agent_run(&sor, [0x73; 16], || {
+        fs::remove_file(sor.work().join("item")).unwrap();
+        write_work(&sor, "item/nested/canary.txt", b"agent dir\n");
+    });
+
+    write_work(&sor, "item/nested/canary.txt", b"OVERWRITTEN");
+    fs::set_permissions(
+        sor.work().join("item/nested/canary.txt"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    with_write_repo(&sor, |repo, idx, device| {
+        scan::snapshot(repo, idx, device).unwrap();
+    });
+
+    let undo = sor.run(["undo", "--run", &run_hex, "--yes"]);
+    assert_eq!(undo.status.code(), Some(0), "{}", text(&undo.stderr));
+
+    let outside = TestDir::new("resolve-extract-nested-outside");
+    let canary = outside.path().join("canary.txt");
+    fs::write(&canary, b"ORIGINAL_SAFE_CONTENT").unwrap();
+    fs::set_permissions(&canary, fs::Permissions::from_mode(0o644)).unwrap();
+
+    // Destination root is a real directory, but intermediate `nested` is a symlink.
+    let out_dir = TestDir::new("resolve-extract-nested-dest");
+    let extract_root = out_dir.path().join("extracted");
+    fs::create_dir_all(&extract_root).unwrap();
+    symlink(outside.path(), extract_root.join("nested")).unwrap();
+
+    let extract = sor.run([
+        "resolve",
+        "--extract",
+        extract_root.to_str().unwrap(),
+        "--side",
+        "current",
+        "item",
+    ]);
+    assert_eq!(extract.status.code(), Some(1));
+    assert!(
+        text(&extract.stderr).contains("symlink"),
+        "{}",
+        text(&extract.stderr)
+    );
+    assert_eq!(fs::read(&canary).unwrap(), b"ORIGINAL_SAFE_CONTENT");
+    assert_eq!(
+        fs::symlink_metadata(&canary).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn resolve_extract_symlink_side_rejects_symlink_ancestor_but_replaces_leaf_symlink() {
+    use std::os::unix::fs::symlink;
+
+    let sor = Sor::new("resolve-extract-symlink-parent");
+    init_repo(&sor);
+    symlink("target-before", sor.work().join("link")).unwrap();
+    with_write_repo(&sor, |repo, idx, device| {
+        scan::snapshot(repo, idx, device).unwrap();
+    });
+    let run_hex = record_agent_run(&sor, [0x74; 16], || {
+        fs::remove_file(sor.work().join("link")).unwrap();
+        symlink("target-after", sor.work().join("link")).unwrap();
+    });
+    fs::remove_file(sor.work().join("link")).unwrap();
+    symlink("target-current", sor.work().join("link")).unwrap();
+    with_write_repo(&sor, |repo, idx, device| {
+        scan::snapshot(repo, idx, device).unwrap();
+    });
+
+    let undo = sor.run(["undo", "--run", &run_hex, "--yes"]);
+    assert_eq!(undo.status.code(), Some(0), "{}", text(&undo.stderr));
+
+    let outside = TestDir::new("resolve-extract-symlink-outside");
+    let out_dir = TestDir::new("resolve-extract-symlink-dest");
+    let parent_link = out_dir.path().join("parent-link");
+    symlink(outside.path(), &parent_link).unwrap();
+
+    // Symlink in ancestor directory must be rejected.
+    let bad_dest = parent_link.join("new-link");
+    let bad = sor.run([
+        "resolve",
+        "--extract",
+        bad_dest.to_str().unwrap(),
+        "--side",
+        "before",
+        "link",
+    ]);
+    assert_eq!(bad.status.code(), Some(1));
+    assert!(
+        text(&bad.stderr).contains("symlink"),
+        "{}",
+        text(&bad.stderr)
+    );
+    assert!(!outside.path().join("new-link").exists());
+
+    // Extracting a symlink side directly onto an existing symlink at the leaf
+    // replaces the leaf symlink without following it.
+    let leaf_link = out_dir.path().join("existing-leaf-link");
+    symlink(outside.path(), &leaf_link).unwrap();
+    let ok = sor.run([
+        "resolve",
+        "--extract",
+        leaf_link.to_str().unwrap(),
+        "--side",
+        "before",
+        "link",
+    ]);
+    assert_eq!(ok.status.code(), Some(0), "{}", text(&ok.stderr));
+    assert_eq!(
+        fs::read_link(&leaf_link).unwrap().to_str().unwrap(),
+        "target-before"
+    );
+    assert!(outside.path().exists());
+}
+
 #[test]
 fn text_conflict_edit_then_mark_resolved_and_marker_guard() {
     let sor = Sor::new("resolve-text-mark");

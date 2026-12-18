@@ -101,6 +101,14 @@ pub enum ToolError {
         /// The underlying error.
         source: std::io::Error,
     },
+    /// A `--key-file` for verification is oversized, malformed, empty, or not valid UTF-8.
+    #[error("{}: {reason}", path.display())]
+    KeyFile {
+        /// The key file concerned.
+        path: PathBuf,
+        /// What is wrong with the key file.
+        reason: String,
+    },
     /// Batch signing failed after planning succeeded, carrying partial progress
     /// for structured JSON error reporting.
     #[error("{source}")]
@@ -116,6 +124,19 @@ pub enum ToolError {
         /// Input files that were not signed.
         not_signed: Vec<PathBuf>,
     },
+    /// Batch verification failed for one or more files, carrying per-file
+    /// results for structured JSON error reporting.
+    #[error(
+        "{} of {} files failed verification",
+        failed.len(),
+        verified.len().saturating_add(failed.len())
+    )]
+    BatchVerify {
+        /// Input files that passed verification.
+        verified: Vec<PathBuf>,
+        /// Input files that failed verification and their reasons.
+        failed: Vec<(PathBuf, ToolError)>,
+    },
 }
 
 impl ToolError {
@@ -128,6 +149,7 @@ impl ToolError {
             Self::Kernel(_) => "kernel_error",
             Self::Verify(e) => artifact_error_kind(e),
             Self::KeyStore { .. } => "key_store_error",
+            Self::KeyFile { .. } => "key_file_error",
             Self::CiNeedsKey => "ci_needs_key",
             Self::ProfileFixed { .. } => "profile_fixed",
             Self::SecretExists { .. } => "secret_exists",
@@ -139,6 +161,9 @@ impl ToolError {
             Self::NotRegularFile(_) => "not_regular_file",
             Self::Io { .. } => "io_error",
             Self::BatchSign { source, .. } => source.stable_kind(),
+            Self::BatchVerify { failed, .. } => failed
+                .first()
+                .map_or("batch_verify_failed", |(_, e)| e.stable_kind()),
         }
     }
 }
@@ -155,7 +180,10 @@ fn artifact_error_kind(e: &ArtifactError) -> &'static str {
         ArtifactError::LengthMismatch { .. } => "length_mismatch",
         ArtifactError::DigestMismatch => "digest_mismatch",
         ArtifactError::NameMismatch => "name_mismatch",
+        ArtifactError::RepoMismatch => "repo_mismatch",
+        ArtifactError::RevisionMismatch => "revision_mismatch",
         ArtifactError::TagMismatch => "tag_mismatch",
+        ArtifactError::RunMismatch => "run_mismatch",
         ArtifactError::DigestNotPinned => "digest_not_pinned",
         ArtifactError::Io(_) => "io_error",
     }
@@ -176,8 +204,17 @@ fn verify_reason(e: &ArtifactError) -> String {
         ArtifactError::NameMismatch => {
             "name mismatch: the signature was not made for a file with this name".to_owned()
         }
+        ArtifactError::RepoMismatch => {
+            "repository mismatch: the signature was not made for this source repository".to_owned()
+        }
+        ArtifactError::RevisionMismatch => {
+            "revision mismatch: the signature was not made for this source revision".to_owned()
+        }
         ArtifactError::TagMismatch => {
             "tag mismatch: the signature was not made for this release tag".to_owned()
+        }
+        ArtifactError::RunMismatch => {
+            "run mismatch: the signature was not made for this CI run".to_owned()
         }
         ArtifactError::DigestNotPinned => {
             "digest not pinned: the file's digest differs from the one given with --digest"

@@ -104,3 +104,40 @@ fn a_closed_pipe_does_not_hide_a_signing_failure() {
     assert!(err.contains("could not sign b"), "{err}");
     assert!(err.contains("not signed:\n  b\n  c"), "{err}");
 }
+
+/// With standard output closed, batch verification still verifies every file
+/// and reports failures on standard error instead of hiding them behind a
+/// broken pipe.
+#[test]
+fn a_closed_pipe_does_not_hide_a_batch_verify_failure() {
+    let tool = Tool::new("closed-stdout-batch-verify");
+    let (pair, secret) = KeyPair::generate_exportable(Profile::Strict).unwrap();
+    let text = secret.to_text().unwrap();
+    let id = hex::encode(pair.key_id().as_bytes());
+    let env = [("PQVCS_SIGNING_KEY", text.as_str())];
+    for f in ["a", "b", "c"] {
+        std::fs::write(tool.dir().join(f), f).unwrap();
+    }
+    let signed = tool
+        .command(["sign", "a", "b", "c"])
+        .envs(env)
+        .output()
+        .unwrap();
+    assert_eq!(signed.status.code(), Some(0));
+
+    // All valid: exits 0 cleanly on closed stdout.
+    let ok = run_with_closed_stdout(&tool, &["verify", "--key", &id, "a", "b", "c"], &[]);
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+
+    // Tamper with b: exits 1 and reports failure on stderr.
+    std::fs::write(tool.dir().join("b"), "B").unwrap();
+    let fail = run_with_closed_stdout(&tool, &["verify", "--key", &id, "a", "b", "c"], &[]);
+    let err = String::from_utf8_lossy(&fail.stderr);
+    assert_eq!(fail.status.code(), Some(1), "{err}");
+    assert!(err.contains("NOT VERIFIED b: digest mismatch"), "{err}");
+}
