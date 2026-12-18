@@ -336,8 +336,9 @@ mod tests {
             let start = Instant::now();
             let out = Running::start(probe).finish();
             assert_eq!(out.status.code(), Some(1), "wait={wait_ms} ms: {out:?}");
+            let stderr = String::from_utf8_lossy(&out.stderr);
             assert!(
-                String::from_utf8_lossy(&out.stderr).contains("locked by another ord process"),
+                stderr.contains("the repository is locked at ") && stderr.contains("by 'ord save'"),
                 "wait={wait_ms} ms: {out:?}"
             );
             assert!(
