@@ -103,6 +103,8 @@ pub mod hold_lifecycle;
 pub mod hold_subject;
 pub mod hosted_archive;
 pub mod hosted_enrollment;
+pub mod hosted_incident;
+pub mod hosted_operations;
 pub mod hosted_policy;
 pub mod hosted_review;
 pub mod hosted_scope;

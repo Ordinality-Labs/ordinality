@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import copy
 import hashlib
+import importlib.util
 import ipaddress
 import json
 import os
@@ -26,6 +27,9 @@ REPO = Path(__file__).resolve().parents[1]
 MANIFEST_PATH = REPO / "docs" / "m7" / "qualification-case-manifest.json"
 EVIDENCE_SCHEMA_PATH = REPO / "docs" / "m7" / "qualification-evidence-schema.json"
 SERVICE_CONTRACT_PATH = REPO / "docs" / "m7" / "service-fixture-contract.md"
+OPERATIONS_CONTRACT_PATH = REPO / "docs" / "m7" / "operations-contract.json"
+OPERATIONS_ORACLE_PATH = REPO / "scripts" / "m7_operations_contract.py"
+INCIDENT_CONTRACT_PATH = REPO / "docs" / "m7" / "incident-contract.json"
 
 CASE_MANIFEST_SCHEMA = "pqvcs/m7-qualification-cases/v1"
 EVIDENCE_SCHEMA = "pqvcs/m7-qualification-evidence/v1"
@@ -1867,6 +1871,35 @@ def oracle_artifact_coherence(manifest: dict[str, Any], case: dict[str, Any]) ->
     return _case_assertion_ids(case)
 
 
+def _load_signal_contract_validator() -> Any:
+    if not OPERATIONS_ORACLE_PATH.is_file():
+        fail(ERR_PREREQUISITE, "M7-1.6 operations contract oracle is missing", "$.harness.operationsOracle")
+    spec = importlib.util.spec_from_file_location("m7_operations_contract", OPERATIONS_ORACLE_PATH)
+    if spec is None or spec.loader is None:
+        fail(ERR_PREREQUISITE, "M7-1.6 operations contract oracle cannot be loaded", "$.harness.operationsOracle")
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+    except (OSError, ValueError, TypeError, AttributeError) as error:
+        fail(ERR_PREREQUISITE, f"M7-1.6 operations contract oracle load failed: {error.__class__.__name__}", "$.harness.operationsOracle")
+    validator = getattr(module, "validate_signal_case", None)
+    if not callable(validator):
+        fail(ERR_PREREQUISITE, "M7-1.6 operations contract validator entry point is missing", "$.harness.operationsOracle")
+    return validator
+
+
+def oracle_signals_contract(manifest: dict[str, Any], case: dict[str, Any]) -> list[str]:
+    validate_case_manifest(manifest)
+    if not OPERATIONS_CONTRACT_PATH.is_file():
+        fail(ERR_PREREQUISITE, "M7-1.6 operations contract is missing", "$.harness.operationsContract")
+    validator = _load_signal_contract_validator()
+    errors = validator(case["caseId"])
+    if errors:
+        detail = "; ".join(str(error) for error in errors[:8])
+        fail(ERR_PREREQUISITE, f"M7-1.6 operations contract oracle failed: {detail}", f"$.cases.{case['caseId']}")
+    return _case_assertion_ids(case)
+
+
 CONTRACT_ORACLES = {
     "M7Q-FIX-001": oracle_topology,
     "M7Q-FIX-002": oracle_clocks_revocations,
@@ -1877,6 +1910,8 @@ CONTRACT_ORACLES = {
     "M7Q-FIX-007": oracle_evidence_safety,
     "M7Q-FIX-008": oracle_artifact_coherence,
 }
+for _signal_index in range(1, 9):
+    CONTRACT_ORACLES[f"M7Q-SIG-{_signal_index:03d}"] = oracle_signals_contract
 
 
 def validate_evidence_matches_cases(evidence: dict[str, Any], cases: list[dict[str, Any]]) -> None:
@@ -1931,6 +1966,31 @@ def execute_qualification(args: argparse.Namespace) -> dict[str, Any]:
 
     suite = args.suite
     mode = args.mode
+    manifest_digest = sha384_file(manifest_path)
+    operations_contract_digest = None
+    incident_contract_digest = None
+    if suite == "signals" and not args.case_manifest:
+        operations_contract = load_json_file(OPERATIONS_CONTRACT_PATH, ERR_MANIFEST)
+        scan_for_secrets(operations_contract, "$")
+        signal_cases = operations_contract.get("qualificationCases") if isinstance(operations_contract, dict) else None
+        if not isinstance(signal_cases, list):
+            fail(ERR_MANIFEST, "M7-1.6 operations contract has no qualification case array", "$.qualificationCases")
+        merged_manifest = copy.deepcopy(manifest)
+        merged_manifest["cases"] = copy.deepcopy(manifest["cases"]) + copy.deepcopy(signal_cases)
+        manifest = validate_case_manifest(merged_manifest, "M7-1.6 operations contract overlay")
+        manifest_digest = sha384_json(manifest)
+        operations_contract_digest = sha384_file(OPERATIONS_CONTRACT_PATH)
+    if suite == "incident" and not args.case_manifest:
+        incident_contract = load_json_file(INCIDENT_CONTRACT_PATH, ERR_MANIFEST)
+        scan_for_secrets(incident_contract, "$")
+        incident_cases = incident_contract.get("qualificationCases") if isinstance(incident_contract, dict) else None
+        if not isinstance(incident_cases, list):
+            fail(ERR_MANIFEST, "M7-2.6 incident contract has no qualification case array", "$.qualificationCases")
+        merged_manifest = copy.deepcopy(manifest)
+        merged_manifest["cases"] = copy.deepcopy(manifest["cases"]) + copy.deepcopy(incident_cases)
+        manifest = validate_case_manifest(merged_manifest, "M7-2.6 incident contract overlay")
+        manifest_digest = sha384_json(manifest)
+        incident_contract_digest = sha384_file(INCIDENT_CONTRACT_PATH)
     if SUITE_MODES[suite] != mode:
         fail(ERR_MODE, f"suite {suite} is registered for --mode {SUITE_MODES[suite]}, not {mode}", "$.mode")
     cases = select_cases(manifest, suite, mode)
@@ -1974,7 +2034,9 @@ def execute_qualification(args: argparse.Namespace) -> dict[str, Any]:
         "caseCount": len(cases),
         "executedCases": executed,
         "assertionCount": assertion_count,
-        "manifestDigest": sha384_file(manifest_path),
+        "manifestDigest": manifest_digest,
+        "operationsContractDigest": operations_contract_digest,
+        "incidentContractDigest": incident_contract_digest,
         "evidenceSchemaDigest": sha384_file(schema_path),
         "profile": profile_summary,
         "evidence": evidence_summary,
