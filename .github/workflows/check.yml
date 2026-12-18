@@ -27,6 +27,7 @@ jobs:
     outputs:
       skip: ${{ steps.gate.outputs.skip }}
       rust: ${{ steps.scope.outputs.rust }}
+      cache_date: ${{ steps.cache_bucket.outputs.date }}
     steps:
       - name: Draft PR fast-exit
         id: gate
@@ -53,6 +54,11 @@ jobs:
         if: steps.gate.outputs.skip != 'true' && github.event_name == 'pull_request'
         run: |
           python3 scripts/automation/review_check.py --base HEAD^1 --head HEAD >> "$GITHUB_STEP_SUMMARY"
+      - name: Compute UTC cache date bucket
+        id: cache_bucket
+        if: steps.gate.outputs.skip != 'true'
+        shell: bash
+        run: echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
       - name: Classify changed paths
         id: scope
         if: steps.gate.outputs.skip != 'true'
@@ -133,10 +139,13 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: target
-          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
+          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ needs.linux_scope.outputs.cache_date }}
           restore-keys: |
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Prepare target cache pruning
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
+        run: python3 scripts/prune-target-cache.py --prepare --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
       - name: Check preinstalled cargo-nextest
         id: preinstalled
         run: |
@@ -166,11 +175,7 @@ jobs:
           if-no-files-found: error
       - name: Prune stale target artifacts
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
-        run: |
-          if [[ -d target ]]; then
-            find target -type f -mtime +7 -delete
-            find target -mindepth 1 -type d -empty -delete
-          fi
+        run: python3 scripts/prune-target-cache.py --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -250,10 +255,13 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: target
-          key: rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
+          key: rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ needs.linux_scope.outputs.cache_date }}
           restore-keys: |
             rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Prepare target cache pruning
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
+        run: python3 scripts/prune-target-cache.py --prepare --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
       - name: Cache cargo-deny
         if: runner.environment == 'github-hosted'
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -275,11 +283,7 @@ jobs:
         run: scripts/check.sh --ci-static
       - name: Prune stale target artifacts
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
-        run: |
-          if [[ -d target ]]; then
-            find target -type f -mtime +7 -delete
-            find target -mindepth 1 -type d -empty -delete
-          fi
+        run: python3 scripts/prune-target-cache.py --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -363,10 +367,13 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: target
-          key: rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
+          key: rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ needs.linux_scope.outputs.cache_date }}
           restore-keys: |
             rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Prepare target cache pruning
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
+        run: python3 scripts/prune-target-cache.py --prepare --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
       - name: Check preinstalled cargo-nextest
         id: preinstalled
         run: |
@@ -395,11 +402,7 @@ jobs:
           if-no-files-found: error
       - name: Prune stale target artifacts
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
-        run: |
-          if [[ -d target ]]; then
-            find target -type f -mtime +7 -delete
-            find target -mindepth 1 -type d -empty -delete
-          fi
+        run: python3 scripts/prune-target-cache.py --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -586,6 +589,7 @@ jobs:
     outputs:
       skip: ${{ steps.gate.outputs.skip }}
       rust: ${{ steps.scope.outputs.rust }}
+      cache_date: ${{ steps.cache_bucket.outputs.date }}
     steps:
       - name: Draft PR fast-exit
         id: gate
@@ -604,6 +608,11 @@ jobs:
         if: steps.gate.outputs.skip != 'true'
         with:
           fetch-depth: 1
+      - name: Compute UTC cache date bucket
+        id: cache_bucket
+        if: steps.gate.outputs.skip != 'true'
+        shell: bash
+        run: echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
       - name: Classify changed paths
         id: scope
         if: steps.gate.outputs.skip != 'true'
@@ -699,10 +708,14 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: target
-          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
+          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ needs.windows_scope.outputs.cache_date }}
           restore-keys: |
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Prepare target cache pruning
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: python scripts/prune-target-cache.py --prepare --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json"
       - name: Check preinstalled cargo-nextest
         id: preinstalled
         shell: bash
@@ -728,13 +741,7 @@ jobs:
       - name: Prune stale target artifacts
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         shell: pwsh
-        run: |
-          if (Test-Path -LiteralPath "target" -PathType Container) {
-            $cutoff = (Get-Date).AddDays(-7)
-            Get-ChildItem -LiteralPath "target" -Recurse -File -Force |
-              Where-Object { $_.LastWriteTime -lt $cutoff } |
-              ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
-          }
+        run: python scripts/prune-target-cache.py --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json"
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -811,16 +818,28 @@ jobs:
           } else {
             Write-Host "lld-link and rust-lld are unavailable; using the default MSVC linker"
           }
-      - name: Cache Rust dependencies and target artifacts
+      - name: Cache Cargo registry and tools
         if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Swatinem/rust-cache appends key, Cargo.lock, and rustc hashes to the primary key while falling back on shared-key.
-          # Cache external/native dependencies (e.g. aws-lc-sys) and workspace crates for FaultTests on main.
-          shared-key: check-FaultTests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
-          key: ${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
-          cache-workspace-crates: true
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          # Restore the Cargo registry/tools cache populated by windows_build on main.
+          cache-targets: false
+          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          save-if: false
+      - name: Restore target cache
+        id: target_cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: target
+          key: rust-target-FaultTests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ needs.windows_scope.outputs.cache_date }}
+          restore-keys: |
+            rust-target-FaultTests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-FaultTests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Prepare target cache pruning
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: python scripts/prune-target-cache.py --prepare --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json"
       - name: Check preinstalled cargo-nextest
         id: preinstalled
         shell: bash
@@ -843,6 +862,16 @@ jobs:
           path: ${{ runner.temp }}/windows-fault-nextest-archive.tar.zst
           retention-days: 1
           if-no-files-found: error
+      - name: Prune stale target artifacts
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: python scripts/prune-target-cache.py --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json"
+      - name: Save target cache
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: target
+          key: ${{ steps.target_cache.outputs.cache-primary-key }}
 
   windows_static:
     name: check (windows static)
@@ -927,10 +956,14 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: target
-          key: rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
+          key: rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ needs.windows_scope.outputs.cache_date }}
           restore-keys: |
             rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Prepare target cache pruning
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: python scripts/prune-target-cache.py --prepare --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json"
       - name: Cache cargo-deny
         if: runner.environment == 'github-hosted'
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -955,13 +988,7 @@ jobs:
       - name: Prune stale target artifacts
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         shell: pwsh
-        run: |
-          if (Test-Path -LiteralPath "target" -PathType Container) {
-            $cutoff = (Get-Date).AddDays(-7)
-            Get-ChildItem -LiteralPath "target" -Recurse -File -Force |
-              Where-Object { $_.LastWriteTime -lt $cutoff } |
-              ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
-          }
+        run: python scripts/prune-target-cache.py --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json"
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -1056,10 +1083,14 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: target
-          key: rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
+          key: rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ needs.windows_scope.outputs.cache_date }}
           restore-keys: |
             rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Prepare target cache pruning
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: python scripts/prune-target-cache.py --prepare --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json"
       - name: Check preinstalled cargo-nextest
         id: preinstalled
         shell: bash
@@ -1078,13 +1109,7 @@ jobs:
       - name: Prune stale target artifacts
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         shell: pwsh
-        run: |
-          if (Test-Path -LiteralPath "target" -PathType Container) {
-            $cutoff = (Get-Date).AddDays(-7)
-            Get-ChildItem -LiteralPath "target" -Recurse -File -Force |
-              Where-Object { $_.LastWriteTime -lt $cutoff } |
-              ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
-          }
+        run: python scripts/prune-target-cache.py --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json"
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -1398,3 +1423,22 @@ jobs:
             fi
           done
           exit "$failed"
+
+  prune_target_caches:
+    name: prune target caches
+    needs: [linux_build, linux_static, linux_secondary, windows_build, windows_fault_build, windows_static, windows_secondary]
+    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Prune superseded rust-target-* caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1
