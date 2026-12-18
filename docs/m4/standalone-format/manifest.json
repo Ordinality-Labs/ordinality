@@ -87,9 +87,9 @@
         "task": "1.48"
       },
       {
-        "byteLength": 71585,
+        "byteLength": 72334,
         "path": "crates/pqvcs-server-core/src/offline_bundle.rs",
-        "sha256": "9f4cd18e2793035aabc920fa7d5b834e1bca8b8b3a8bbb552c81463c99b56f14",
+        "sha256": "c345b2d7890a4e01de227b979e116ad73337ceda52a8070c8ce4ee50a3ce49e1",
         "task": "4.11"
       },
       {
@@ -112,7 +112,7 @@
     ]
   },
   "proofSectionCount": 12,
-  "publicationDigest": "d908b2b50fd2d6a436c0d3bc3ef16e64c4b667b8628e51b2b07aed47a58a100a",
+  "publicationDigest": "13b94d8616bb877904d91689df87f8aa26b70a3e86a2786740272029f8632b7f",
   "requirements": [
     "2.6",
     "14.3"
