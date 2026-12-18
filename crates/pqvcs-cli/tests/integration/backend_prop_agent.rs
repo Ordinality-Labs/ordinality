@@ -13,7 +13,7 @@
 //! chain link, Delegation Entry_ID, Run_ID and client time.
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 use pqvcs_kernel::crypto::{KeyId, KeyPair, Profile, PublicKey, Signature};
 use pqvcs_kernel::error::{DelegationError, KernelError};
@@ -320,8 +320,8 @@ impl Keys {
 }
 
 fn shared_keys() -> &'static Keys {
-    static KEYS: OnceLock<Keys> = OnceLock::new();
-    KEYS.get_or_init(Keys::generate)
+    static KEYS: LazyLock<Keys> = LazyLock::new(Keys::generate);
+    &KEYS
 }
 
 fn tamper_signature<T>(signed: &SignedRecord<T>, salt: u64) -> SignedRecord<T> {

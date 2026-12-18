@@ -269,11 +269,6 @@ impl<S: GroupStorageFs, V: JournalRootVerifier> SealedGroupRecovery<S, V> {
         &self.installer
     }
 
-    /// Mutably borrows the underlying installer for adapter control.
-    pub fn installer_mut(&mut self) -> &mut GroupInstaller<S, V> {
-        &mut self.installer
-    }
-
     /// Consumes recovery and returns the installer.
     pub fn into_installer(self) -> GroupInstaller<S, V> {
         self.installer

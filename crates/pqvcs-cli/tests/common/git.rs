@@ -6,7 +6,7 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
 
 use super::Sor;
 
@@ -51,23 +51,20 @@ pub fn isolate_git(command: &mut Command, sor: &Sor) {
     }
 }
 
-static RESOLVED_GIT: OnceLock<PathBuf> = OnceLock::new();
+static RESOLVED_GIT: LazyLock<PathBuf> = LazyLock::new(|| {
+    let path = pqvcs_cli::git::binary::find_on_path().expect("Git executable not found on PATH");
+    if path.is_absolute() {
+        path
+    } else {
+        std::path::absolute(&path).unwrap_or(path)
+    }
+});
 static GIT_VERSION_VERIFIED: OnceLock<()> = OnceLock::new();
 
 /// Resolves the system Git executable on `PATH` once per test binary, reusing
 /// `pqvcs_cli::git::binary::find_on_path` so Windows unwraps `Git\cmd\git.exe`.
 fn git_executable() -> &'static Path {
-    RESOLVED_GIT
-        .get_or_init(|| {
-            let path =
-                pqvcs_cli::git::binary::find_on_path().expect("Git executable not found on PATH");
-            if path.is_absolute() {
-                path
-            } else {
-                std::path::absolute(&path).unwrap_or(path)
-            }
-        })
-        .as_path()
+    RESOLVED_GIT.as_path()
 }
 
 /// Runs Git in the scratch work tree with isolated config and a fixed identity.

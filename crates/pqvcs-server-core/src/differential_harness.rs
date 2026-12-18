@@ -819,15 +819,6 @@ pub struct PerRuleDifferentialSummary {
     pub comparator_positive: u64,
 }
 
-impl PerRuleDifferentialSummary {
-    /// Total disagreement observations for this rule.
-    pub fn disagreement_total(&self) -> u64 {
-        self.count_mismatches
-            .saturating_add(self.selected_only)
-            .saturating_add(self.comparator_only)
-    }
-}
-
 /// Explicit selected-engine promotion bars supplied by the caller.
 ///
 /// The harness invents no promotion policy. Every value is part of the

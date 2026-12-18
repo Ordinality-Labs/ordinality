@@ -6,7 +6,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 use crate::CliError;
 
@@ -102,14 +102,10 @@ type GitVersion = (u32, u32, u32);
 type VersionCache = BTreeMap<PathBuf, GitVersion>;
 
 /// Verified Git versions cached per resolved executable path for this process.
-static VERIFIED_VERSIONS: OnceLock<Mutex<VersionCache>> = OnceLock::new();
-
-fn process_version_cache() -> &'static Mutex<VersionCache> {
-    VERIFIED_VERSIONS.get_or_init(|| Mutex::new(BTreeMap::new()))
-}
+static VERIFIED_VERSIONS: Mutex<VersionCache> = Mutex::new(BTreeMap::new());
 
 fn cached_process_version(exe: &Path) -> Option<GitVersion> {
-    process_version_cache()
+    VERIFIED_VERSIONS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get(exe)
@@ -117,7 +113,7 @@ fn cached_process_version(exe: &Path) -> Option<GitVersion> {
 }
 
 fn cache_process_version(exe: PathBuf, version: GitVersion) {
-    process_version_cache()
+    VERIFIED_VERSIONS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert(exe, version);

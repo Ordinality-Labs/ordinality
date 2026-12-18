@@ -131,6 +131,8 @@ pub struct HostedScope {
     pub authority_journal_id: [u8; 16],
     /// Target log or ref identifier.
     pub target_log_id: [u8; 16],
+    /// Canonical branch or target-log name bytes pinned at enrollment.
+    pub target: Vec<u8>,
 }
 
 impl HostedScope {
@@ -140,12 +142,17 @@ impl HostedScope {
         repository: HostedRepositoryIdentity,
         authority_journal_id: [u8; 16],
         target_log_id: [u8; 16],
+        target: Vec<u8>,
     ) -> Result<Self, HostedEnrollmentError> {
+        if target.is_empty() || target.len() > 4_096 {
+            return Err(HostedEnrollmentError::MalformedInput("target"));
+        }
         Ok(Self {
             team_id,
             repository,
             authority_journal_id,
             target_log_id,
+            target,
         })
     }
 
@@ -155,6 +162,7 @@ impl HostedScope {
         self.repository.encode(out)?;
         put_b(out, &self.authority_journal_id)?;
         put_b(out, &self.target_log_id)?;
+        put_b(out, &self.target)?;
         Ok(())
     }
 
@@ -165,12 +173,20 @@ impl HostedScope {
         Ok(out)
     }
 
-    fn decode(reader: &mut Reader<'_>) -> Result<Self, RecordError> {
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, RecordError> {
         Ok(Self {
             team_id: reader.d()?,
             repository: HostedRepositoryIdentity::decode(reader)?,
             authority_journal_id: reader.d()?,
             target_log_id: reader.d()?,
+            target: {
+                let at = reader.pos();
+                let target = reader.b_max(4_096)?.bytes.to_vec();
+                if target.is_empty() {
+                    return Err(invalid(at));
+                }
+                target
+            },
         })
     }
 }
@@ -415,7 +431,7 @@ impl EvidenceClass {
         }
     }
 
-    fn from_code(code: u64, at: usize) -> Result<Self, RecordError> {
+    pub(crate) fn from_code(code: u64, at: usize) -> Result<Self, RecordError> {
         match code {
             1 => Ok(Self::EnrollmentMetadata),
             2 => Ok(Self::PolicyReleases),
@@ -638,6 +654,8 @@ fn decode_evidence(reader: &mut Reader<'_>) -> Result<BTreeSet<EvidenceClass>, R
 /// An exact active policy pin. Sync health is deliberately not part of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct HostedPolicyPin {
+    /// Stable policy identity shared by every epoch in the distribution chain.
+    pub policy_id: [u8; 48],
     /// Policy epoch.
     pub epoch: u64,
     /// Canonical domain-separated policy digest.
@@ -734,13 +752,18 @@ impl LocalEnrollmentPin {
     }
 
     /// Atomically records a new verified policy pin. This method never uses sync health
-    /// as evidence and does not authorize a lower epoch.
+    /// as evidence and does not authorize a lower epoch or same-epoch divergence.
     pub fn activate_policy(&mut self, pin: HostedPolicyPin) -> Result<(), HostedEnrollmentError> {
-        if self
-            .active_policy
-            .is_some_and(|active| pin.epoch < active.epoch)
-        {
-            return Err(HostedEnrollmentError::PolicyRollback);
+        if let Some(active) = self.active_policy {
+            if pin.policy_id != active.policy_id {
+                return Err(HostedEnrollmentError::PolicyConflict);
+            }
+            if pin.epoch < active.epoch {
+                return Err(HostedEnrollmentError::PolicyRollback);
+            }
+            if pin.epoch == active.epoch && pin.digest != active.digest {
+                return Err(HostedEnrollmentError::PolicyConflict);
+            }
         }
         self.active_policy = Some(pin);
         Ok(())
@@ -762,6 +785,7 @@ impl LocalEnrollmentPin {
         put_u64(&mut out, u64::from(self.active_policy.is_some()));
         if let Some(active) = self.active_policy {
             put_u64(&mut out, active.epoch);
+            put_b(&mut out, &active.policy_id)?;
             put_b(&mut out, &active.digest)?;
         }
         put_u64(&mut out, self.last_sync.code());
@@ -796,6 +820,7 @@ impl LocalEnrollmentPin {
         let active_policy = if has_policy {
             Some(HostedPolicyPin {
                 epoch: reader.u64()?,
+                policy_id: reader.k()?,
                 digest: reader.k()?,
             })
         } else {
@@ -825,6 +850,8 @@ pub enum HostedEnrollmentError {
     ApprovalDigestMismatch,
     /// A policy activation attempted to move backward.
     PolicyRollback,
+    /// A policy activation attempted to replace an epoch with different bytes.
+    PolicyConflict,
 }
 
 impl HostedEnrollmentError {
@@ -835,6 +862,7 @@ impl HostedEnrollmentError {
             Self::MalformedInput(_) => "ERR_HOSTED_ENROLLMENT_MALFORMED",
             Self::ApprovalDigestMismatch => "ERR_HOSTED_ENROLLMENT_APPROVAL_MISMATCH",
             Self::PolicyRollback => "ERR_HOSTED_POLICY_ROLLBACK",
+            Self::PolicyConflict => "ERR_HOSTED_POLICY_CONFLICT",
         }
     }
 }
@@ -844,7 +872,9 @@ impl fmt::Display for HostedEnrollmentError {
         match self {
             Self::Record(error) => write!(f, "{error}"),
             Self::MalformedInput(what) => write!(f, "{} in {what}", self.code()),
-            Self::ApprovalDigestMismatch | Self::PolicyRollback => write!(f, "{}", self.code()),
+            Self::ApprovalDigestMismatch | Self::PolicyRollback | Self::PolicyConflict => {
+                write!(f, "{}", self.code())
+            }
         }
     }
 }
@@ -878,6 +908,7 @@ mod tests {
                 identity(fill.wrapping_add(1)),
                 [fill.wrapping_add(2); 16],
                 [fill.wrapping_add(3); 16],
+                b"refs/heads/main".to_vec(),
             )
             .unwrap(),
             [fill.wrapping_add(4); 48],
@@ -924,10 +955,30 @@ mod tests {
         let digest = preview.digest().unwrap();
         let mut pin = LocalEnrollmentPin::approve(preview, digest).unwrap();
         let policy = HostedPolicyPin {
+            policy_id: [8; 48],
             epoch: 2,
             digest: [9; 48],
         };
         pin.activate_policy(policy).unwrap();
+        assert_eq!(
+            pin.activate_policy(HostedPolicyPin {
+                policy_id: [8; 48],
+                epoch: 1,
+                digest: [8; 48],
+            })
+            .unwrap_err(),
+            HostedEnrollmentError::PolicyRollback
+        );
+        assert_eq!(
+            pin.activate_policy(HostedPolicyPin {
+                policy_id: [8; 48],
+                epoch: 2,
+                digest: [7; 48],
+            })
+            .unwrap_err(),
+            HostedEnrollmentError::PolicyConflict
+        );
+        assert_eq!(pin.active_policy, Some(policy));
         pin.record_sync_health(SyncHealth::Synced);
         pin.disable_sync();
         assert_eq!(pin.active_policy, Some(policy));
