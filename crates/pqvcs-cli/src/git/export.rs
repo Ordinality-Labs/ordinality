@@ -22,8 +22,8 @@ use super::convert::{self, AttributeScratch, Cleaned};
 use super::drift::branch_for_ref;
 use super::mapping::Mapping;
 use super::objects::{
-    commit_body, parse_tree, read_blob_source, tree_body, CatFile, GitTreeEntry, LooseWriter,
-    NewCommit,
+    commit_body, parse_tree, read_blob_source, tree_body, CatFile, CatFileCheck, GitTreeEntry,
+    LooseWriter, NewCommit,
 };
 use super::refs::{self, GitState, RefUpdate};
 use crate::display::escape;
@@ -110,6 +110,7 @@ pub(crate) fn export_with_config(
             cfg,
             writer: LooseWriter::new(git.git_dir().join("objects"), cfg.object_format),
             reader: None,
+            checker: None,
         },
         idx,
         signer,
@@ -313,10 +314,16 @@ impl Exporter<'_> {
             .as_ref()
             .map_or(inherited, GitCommitRecord::foreign_entries);
         let attrs = Attributes::from_tree(self.objects.repo, &change.tree, self.objects.cfg)?;
+        let parent_attrs = parent
+            .as_ref()
+            .and_then(|parent| parent.sor.as_ref())
+            .map(|tree| Attributes::from_tree(self.objects.repo, tree, self.objects.cfg))
+            .transpose()?;
         let mut scratch = AttributeScratch::new(self.objects.repo, self.objects.cfg);
         let mut trees = TreeBuilder {
             objects: &mut self.objects,
             attrs: &attrs,
+            parent_attrs: parent_attrs.as_ref(),
             scratch: &mut scratch,
             inherited,
             kept: Vec::new(),
@@ -443,9 +450,32 @@ struct Objects<'a> {
     cfg: &'a GitConfig,
     writer: LooseWriter,
     reader: Option<CatFile>,
+    checker: Option<CatFileCheck>,
 }
 
 impl Objects<'_> {
+    fn exists(&mut self, id: &GitId, expected: GitObjectType) -> Result<bool, CliError> {
+        if id.format() != self.cfg.object_format {
+            return Err(CliError::GitData(
+                "object ID does not match Git's object format",
+            ));
+        }
+        if loose_object_exists(self.git, id) {
+            return Ok(true);
+        }
+        let checker = match &mut self.checker {
+            Some(checker) => checker,
+            slot => slot.insert(CatFileCheck::start(self.git)?),
+        };
+        match checker.check(id)? {
+            Some(kind) if kind == expected => Ok(true),
+            Some(_) => Err(CliError::GitData(
+                "unexpected Git object type during export",
+            )),
+            None => Ok(false),
+        }
+    }
+
     fn read(&mut self, id: &GitId, expected: GitObjectType) -> Result<Option<Vec<u8>>, CliError> {
         if id.format() != self.cfg.object_format {
             return Err(CliError::GitData(
@@ -525,6 +555,7 @@ struct ParentDir {
 struct TreeBuilder<'a, 'repo> {
     objects: &'a mut Objects<'repo>,
     attrs: &'a Attributes,
+    parent_attrs: Option<&'a Attributes>,
     scratch: &'a mut AttributeScratch,
     inherited: &'a [ForeignEntry],
     kept: Vec<ForeignEntry>,
@@ -661,7 +692,9 @@ impl TreeBuilder<'_, '_> {
                         ));
                         break;
                     }
-                    if let Some(id) = self.leaf(&child_path, entry, had)? {
+                    if let Some(id) =
+                        self.leaf(&child_path, entry, frame.parent_sor.get(&entry.name), had)?
+                    {
                         frame.entries.push(GitTreeEntry {
                             mode: mode(entry.kind),
                             name: entry.name.clone(),
@@ -776,17 +809,53 @@ impl TreeBuilder<'_, '_> {
         }
     }
 
+    fn reuse_parent_blob(
+        &mut self,
+        entry: &TreeEntry,
+        parent_sor: Option<&TreeEntry>,
+        parent: Option<&GitTreeEntry>,
+    ) -> Result<Option<GitId>, CliError> {
+        let (Some(prev), Some(had)) = (parent_sor, parent) else {
+            return Ok(None);
+        };
+        if (prev.kind, &prev.target) != (entry.kind, &entry.target) || had.mode != mode(entry.kind)
+        {
+            return Ok(None);
+        }
+        if self.objects.exists(&had.id, GitObjectType::Blob)? {
+            Ok(Some(had.id.clone()))
+        } else {
+            Ok(None)
+        }
+    }
+
     fn leaf(
         &mut self,
         path: &[u8],
         entry: &TreeEntry,
+        parent_sor: Option<&TreeEntry>,
         parent: Option<&GitTreeEntry>,
     ) -> BuildResult<Option<GitId>> {
         let store = self.objects.repo.store();
         let body = match entry.kind {
             EntryKind::File | EntryKind::Executable => {
-                let bytes = read_blob_source(store, &entry.target)?;
                 let attrs = self.attrs.for_path(path)?;
+                if let (Some(prev), Some(had), Some(parent_attrs)) =
+                    (parent_sor, parent, self.parent_attrs)
+                {
+                    if (prev.kind, &prev.target) == (entry.kind, &entry.target)
+                        && had.mode == mode(entry.kind)
+                        && !attrs.filter
+                        && !attrs.ident
+                        && !attrs.encoding
+                        && (parent_attrs.tree_files() == self.attrs.tree_files()
+                            || parent_attrs.for_path(path)? == attrs)
+                        && self.objects.exists(&had.id, GitObjectType::Blob)?
+                    {
+                        return Ok(Some(had.id.clone()));
+                    }
+                }
+                let bytes = read_blob_source(store, &entry.target)?;
                 let parent_blob = match parent {
                     Some(had)
                         if convert::needs_parent(&attrs, self.objects.cfg, &bytes)
@@ -811,8 +880,16 @@ impl TreeBuilder<'_, '_> {
                     }
                 }
             }
-            EntryKind::Symlink => read_blob_source(store, &entry.target)?,
+            EntryKind::Symlink => {
+                if let Some(id) = self.reuse_parent_blob(entry, parent_sor, parent)? {
+                    return Ok(Some(id));
+                }
+                read_blob_source(store, &entry.target)?
+            }
             EntryKind::Conflict => {
+                if let Some(id) = self.reuse_parent_blob(entry, parent_sor, parent)? {
+                    return Ok(Some(id));
+                }
                 let conflict = load::<Conflict>(self.objects.repo, &entry.target)?;
                 let Some(bytes) = conflict::render(store, &conflict)? else {
                     return Ok(None);
@@ -1049,6 +1126,7 @@ pub(crate) fn rehydrate_commits(
         cfg,
         writer: LooseWriter::new(git.git_dir().join("objects"), cfg.object_format),
         reader: None,
+        checker: None,
     };
     for record_id in commit_records {
         let record: GitCommitRecord = load(repo, record_id)?;
@@ -1096,6 +1174,7 @@ pub(crate) fn rehydrate_commits(
             let mut trees = TreeBuilder {
                 objects: &mut objects,
                 attrs: &attrs,
+                parent_attrs: None,
                 scratch: &mut scratch,
                 inherited: &[],
                 kept: Vec::new(),
@@ -1117,6 +1196,7 @@ pub(crate) fn rehydrate_commits(
                 // Reset cat-file so subsequent parent/target checks see the
                 // newly written loose commit immediately.
                 objects.reader = None;
+                objects.checker = None;
             }
             Err(BuildError::Missing(reason)) => {
                 warnings.push(format!(
@@ -1835,10 +1915,12 @@ mod tests {
                 cfg: &cfg,
                 writer: scratch.writer(),
                 reader: None,
+                checker: None,
             };
             let mut builder = TreeBuilder {
                 objects: &mut objects,
                 attrs: &attrs,
+                parent_attrs: None,
                 scratch: &mut scratch_attr,
                 inherited: &[],
                 kept: Vec::new(),
@@ -1897,10 +1979,12 @@ mod tests {
                 cfg: &cfg,
                 writer: scratch.writer(),
                 reader: None,
+                checker: None,
             };
             let mut builder = TreeBuilder {
                 objects: &mut objects,
                 attrs: &attrs,
+                parent_attrs: None,
                 scratch: &mut scratch_attr,
                 inherited: &[],
                 kept: Vec::new(),
@@ -1949,6 +2033,311 @@ mod tests {
                 ),
                 "unexpected error: {foreign_err:?}"
             );
+        }
+
+        fn loose_object_count(git: &Git) -> usize {
+            let objects = git.git_dir().join("objects");
+            let mut count = 0;
+            for entry in fs::read_dir(&objects).unwrap() {
+                let entry = entry.unwrap();
+                let name = entry.file_name();
+                let Some(name) = name.to_str() else {
+                    continue;
+                };
+                if name.len() == 2 && name.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    count += fs::read_dir(entry.path()).unwrap().count();
+                }
+            }
+            count
+        }
+
+        #[test]
+        fn reuses_unchanged_packed_sibling_blobs_after_git_gc() {
+            let mut scratch = Scratch::new();
+            let repo = &scratch.fixture.repo;
+            let keep_a = blob(repo, b"sibling a\n");
+            let keep_b = blob(repo, b"sibling b\n");
+            let exec_blob = blob(repo, b"#!/bin/sh\necho hi\n");
+            let link_blob = blob(repo, b"keep_a");
+            let conflict = store(
+                repo,
+                &Conflict {
+                    origin: ConflictOrigin::UndoRun,
+                    current: ConflictSide::entry(EntryKind::File, blob(repo, b"mine\n")),
+                    base: ConflictSide::entry(EntryKind::File, blob(repo, b"base\n")),
+                    other: ConflictSide::absent(),
+                },
+            )
+            .unwrap();
+            let edit_v1 = blob(repo, b"v1\n");
+            let edit_v2 = blob(repo, b"v2\n");
+
+            let tree_v1 = tree(
+                repo,
+                vec![
+                    entry(b"keep_a", EntryKind::File, keep_a.clone()),
+                    entry(b"keep_b", EntryKind::File, keep_b.clone()),
+                    entry(b"exec", EntryKind::Executable, exec_blob.clone()),
+                    entry(b"link", EntryKind::Symlink, link_blob.clone()),
+                    entry(b"conflicted", EntryKind::Conflict, conflict.clone()),
+                    entry(b"edit", EntryKind::File, edit_v1),
+                ],
+            );
+            let rev1 = scratch.revision(1, &tree_v1, &[]);
+            let view1 = scratch.save(&rev1, &[(b"main", &rev1)]);
+            let report1 = scratch.plan();
+            scratch.remember_export(&view1, &report1);
+            let rec1 = scratch.record_of(&report1.commits[0]);
+            let parsed1 = parse_commit_body(FORMAT, &rec1.body).unwrap();
+            let entries1 = scratch.tree_of(&parsed1.tree);
+
+            scratch.git(&["gc", "--prune=now", "--quiet"]);
+            assert_eq!(loose_object_count(&scratch.git), 0);
+
+            let tree_v2 = tree(
+                &scratch.fixture.repo,
+                vec![
+                    entry(b"keep_a", EntryKind::File, keep_a),
+                    entry(b"keep_b", EntryKind::File, keep_b),
+                    entry(b"exec", EntryKind::Executable, exec_blob),
+                    entry(b"link", EntryKind::Symlink, link_blob),
+                    entry(b"conflicted", EntryKind::Conflict, conflict),
+                    entry(b"edit", EntryKind::File, edit_v2),
+                ],
+            );
+            let rev2 = scratch.revision(2, &tree_v2, std::slice::from_ref(&rev1));
+            scratch.save(&rev2, &[(b"main", &rev2)]);
+            let report2 = scratch.plan();
+            assert!(report2.warnings.is_empty());
+            assert_eq!(report2.commits.len(), 1);
+
+            let rec2 = scratch.record_of(&report2.commits[0]);
+            let parsed2 = parse_commit_body(FORMAT, &rec2.body).unwrap();
+            let entries2 = scratch.tree_of(&parsed2.tree);
+            for name in [
+                b"keep_a".as_slice(),
+                b"keep_b",
+                b"exec",
+                b"link",
+                b"conflicted",
+            ] {
+                let before = get(&entries1, name);
+                let after = get(&entries2, name);
+                assert_eq!(after.id, before.id);
+                assert_eq!(after.mode, before.mode);
+                assert!(
+                    !loose_object_exists(&scratch.git, &after.id),
+                    "unchanged sibling {:?} should not be rewritten as loose",
+                    std::str::from_utf8(name)
+                );
+            }
+            assert_eq!(scratch.raw("blob", &get(&entries2, b"edit").id), b"v2\n");
+            // Only the modified blob, the new root tree, and the new commit should be loose.
+            assert_eq!(loose_object_count(&scratch.git), 3);
+
+            scratch.git(&["update-ref", "refs/heads/main", &git_hex(&rec2.id)]);
+            assert!(scratch.git(&["fsck", "--strict"]).is_empty());
+        }
+
+        #[test]
+        fn missing_parent_blob_reexports_and_non_blob_parent_fails() {
+            let mut scratch = Scratch::new();
+            let repo = &scratch.fixture.repo;
+            let keep = blob(repo, b"keep\n");
+            let edit_v1 = blob(repo, b"v1\n");
+            let edit_v2 = blob(repo, b"v2\n");
+
+            let tree_v1 = tree(
+                repo,
+                vec![
+                    entry(b"keep", EntryKind::File, keep.clone()),
+                    entry(b"edit", EntryKind::File, edit_v1),
+                ],
+            );
+            let rev1 = scratch.revision(1, &tree_v1, &[]);
+            let view1 = scratch.save(&rev1, &[(b"main", &rev1)]);
+            let report1 = scratch.plan();
+            scratch.remember_export(&view1, &report1);
+            let rec1 = scratch.record_of(&report1.commits[0]);
+            let parsed1 = parse_commit_body(FORMAT, &rec1.body).unwrap();
+            let keep_git_id = get(&scratch.tree_of(&parsed1.tree), b"keep").id.clone();
+
+            // Remove the parent blob from Git so reuse must fall back to re-exporting it.
+            scratch.remove_object(&keep_git_id);
+            assert!(!loose_object_exists(&scratch.git, &keep_git_id));
+
+            let tree_v2 = tree(
+                &scratch.fixture.repo,
+                vec![
+                    entry(b"keep", EntryKind::File, keep.clone()),
+                    entry(b"edit", EntryKind::File, edit_v2),
+                ],
+            );
+            let rev2 = scratch.revision(2, &tree_v2, std::slice::from_ref(&rev1));
+            scratch.save(&rev2, &[(b"main", &rev2)]);
+            let report2 = scratch.plan();
+            assert!(report2.warnings.is_empty());
+            let rec2 = scratch.record_of(&report2.commits[0]);
+            let parsed2 = parse_commit_body(FORMAT, &rec2.body).unwrap();
+            assert_eq!(
+                get(&scratch.tree_of(&parsed2.tree), b"keep").id,
+                keep_git_id
+            );
+            assert!(loose_object_exists(&scratch.git, &keep_git_id));
+            assert_eq!(scratch.raw("blob", &keep_git_id), b"keep\n");
+            scratch.git(&["update-ref", "refs/heads/main", &git_hex(&rec2.id)]);
+            assert!(scratch.git(&["fsck", "--strict"]).is_empty());
+
+            // Now test a corrupt packed parent tree entry whose ID points to a Git tree object
+            // rather than a blob: Objects::exists must reject the type mismatch with GitData.
+            let mut corrupt = Scratch::new();
+            let old_wc = init_view(&corrupt);
+            let keep = blob(&corrupt.fixture.repo, b"keep\n");
+            let edit_a = blob(&corrupt.fixture.repo, b"a\n");
+            let edit_b = blob(&corrupt.fixture.repo, b"b\n");
+            let parent_tree_sor = tree(
+                &corrupt.fixture.repo,
+                vec![
+                    entry(b"keep", EntryKind::File, keep.clone()),
+                    entry(b"edit", EntryKind::File, edit_a),
+                ],
+            );
+            let parent_rev = corrupt.revision(10, &parent_tree_sor, &[]);
+            let writer = corrupt.writer();
+            let wrong_type_id = writer.write(GitObjectType::Tree, b"").unwrap();
+            let edit_git_id = writer.write(GitObjectType::Blob, b"a\n").unwrap();
+            let bad_root = writer
+                .write(
+                    GitObjectType::Tree,
+                    &tree_body(&[
+                        GitTreeEntry {
+                            mode: 0o100644,
+                            name: b"keep".to_vec(),
+                            id: wrong_type_id,
+                        },
+                        GitTreeEntry {
+                            mode: 0o100644,
+                            name: b"edit".to_vec(),
+                            id: edit_git_id,
+                        },
+                    ])
+                    .unwrap(),
+                )
+                .unwrap();
+            let bad_commit = observe(&mut corrupt, &old_wc, &parent_rev, bad_root, vec![], vec![]);
+            corrupt.git(&["update-ref", "refs/heads/main", &git_hex(&bad_commit)]);
+            corrupt.git(&["gc", "--prune=now", "--quiet"]);
+
+            let child_tree_sor = tree(
+                &corrupt.fixture.repo,
+                vec![
+                    entry(b"keep", EntryKind::File, keep),
+                    entry(b"edit", EntryKind::File, edit_b),
+                ],
+            );
+            let child_rev =
+                corrupt.revision(11, &child_tree_sor, std::slice::from_ref(&parent_rev));
+            corrupt.save(&child_rev, &[(b"main", &child_rev)]);
+            let f = &mut corrupt.fixture;
+            let mapping = mapping::load(&f.repo, &f.idx).unwrap();
+            let err = export(&f.repo, &mut f.idx, &f.device, &mapping, &corrupt.git).unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    CliError::GitData("unexpected Git object type during export")
+                ),
+                "expected GitData type mismatch, got {err:?}"
+            );
+        }
+
+        #[test]
+        fn gitattributes_changes_force_reexport_of_unchanged_siblings() {
+            let mut scratch = Scratch::new();
+            let root = scratch.fixture.repo.root().to_owned();
+            fs::create_dir(root.join("tools")).unwrap();
+            fs::write(root.join("tools/filter.sh"), b"tr a-z A-Z\n").unwrap();
+            scratch.git(&["config", "filter.custom.clean", "sh tools/filter.sh"]);
+            scratch.git(&["config", "filter.custom.required", "true"]);
+
+            let utf16: Vec<u8> = "hi\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
+            let repo = &scratch.fixture.repo;
+            let crlf_blob = blob(repo, b"one\r\ntwo\r\n");
+            let enc_blob = blob(repo, &utf16);
+            let filt_blob = blob(repo, b"hello\n");
+            let plain_blob = blob(repo, b"plain\n");
+
+            let tree1 = tree(
+                repo,
+                vec![
+                    entry(
+                        b".gitattributes",
+                        EntryKind::File,
+                        blob(repo, b"*.filt filter=custom\n"),
+                    ),
+                    entry(b"a.txt", EntryKind::File, crlf_blob.clone()),
+                    entry(b"b.enc", EntryKind::File, enc_blob.clone()),
+                    entry(b"c.filt", EntryKind::File, filt_blob.clone()),
+                    entry(b"d.bin", EntryKind::File, plain_blob.clone()),
+                ],
+            );
+            let rev1 = scratch.revision(1, &tree1, &[]);
+            let view1 = scratch.save(&rev1, &[(b"main", &rev1)]);
+            let report1 = scratch.plan();
+            scratch.remember_export(&view1, &report1);
+            let rec1 = scratch.record_of(&report1.commits[0]);
+            let entries1 = scratch.tree_of(&parse_commit_body(FORMAT, &rec1.body).unwrap().tree);
+            assert_eq!(
+                scratch.raw("blob", &get(&entries1, b"a.txt").id),
+                b"one\r\ntwo\r\n"
+            );
+            assert_eq!(scratch.raw("blob", &get(&entries1, b"b.enc").id), utf16);
+            assert_eq!(
+                scratch.raw("blob", &get(&entries1, b"c.filt").id),
+                b"HELLO\n"
+            );
+
+            scratch.git(&["gc", "--prune=now", "--quiet"]);
+            // Change the filter script so re-running the clean filter produces distinct output.
+            fs::write(root.join("tools/filter.sh"), b"printf 'FILTERED\\n'\n").unwrap();
+
+            let tree2 = tree(
+                &scratch.fixture.repo,
+                vec![
+                    entry(
+                        b".gitattributes",
+                        EntryKind::File,
+                        blob(
+                            &scratch.fixture.repo,
+                            b"*.txt text\n*.enc working-tree-encoding=UTF-16LE\n*.filt filter=custom\n",
+                        ),
+                    ),
+                    entry(b"a.txt", EntryKind::File, crlf_blob),
+                    entry(b"b.enc", EntryKind::File, enc_blob),
+                    entry(b"c.filt", EntryKind::File, filt_blob),
+                    entry(b"d.bin", EntryKind::File, plain_blob),
+                ],
+            );
+            let rev2 = scratch.revision(2, &tree2, std::slice::from_ref(&rev1));
+            scratch.save(&rev2, &[(b"main", &rev2)]);
+            let report2 = scratch.plan();
+            assert!(report2.warnings.is_empty());
+            let rec2 = scratch.record_of(&report2.commits[0]);
+            let entries2 = scratch.tree_of(&parse_commit_body(FORMAT, &rec2.body).unwrap().tree);
+            assert_eq!(
+                scratch.raw("blob", &get(&entries2, b"a.txt").id),
+                b"one\ntwo\n"
+            );
+            assert_eq!(scratch.raw("blob", &get(&entries2, b"b.enc").id), b"hi\n");
+            assert_eq!(
+                scratch.raw("blob", &get(&entries2, b"c.filt").id),
+                b"FILTERED\n"
+            );
+            // Unaffected sibling `d.bin` still reuses its packed parent blob.
+            assert_eq!(get(&entries2, b"d.bin").id, get(&entries1, b"d.bin").id);
+            assert!(!loose_object_exists(
+                &scratch.git,
+                &get(&entries2, b"d.bin").id
+            ));
         }
     }
 }
