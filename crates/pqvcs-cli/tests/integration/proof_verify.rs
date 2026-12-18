@@ -201,3 +201,112 @@ fn human_proof_create_rejects_an_agent_warrant_before_mutation() {
     );
     assert_eq!(snapshot(&sor.work()), before);
 }
+
+fn run_agent_proof_create_with_warrant(
+    sor: &crate::common::Sor,
+    warrant_path: &Path,
+) -> std::process::Output {
+    #[cfg(unix)]
+    {
+        sor.command([
+            "agent",
+            "--name",
+            "tester",
+            "--hours",
+            "1",
+            "--",
+            "sh",
+            "-c",
+            "printf 'agent-change\\n' >> hello.txt && exec \"$1\" proof create --warrant \"$2\"",
+            "_",
+        ])
+        .arg(binary())
+        .arg(warrant_path)
+        .output()
+        .unwrap()
+    }
+    #[cfg(windows)]
+    {
+        sor.command([
+            "agent",
+            "--name",
+            "tester",
+            "--hours",
+            "1",
+            "--",
+            "cmd",
+            "/C",
+            "echo agent-change>> hello.txt && \"%1\" proof create --warrant \"%2\"",
+        ])
+        .arg(binary())
+        .arg(warrant_path)
+        .output()
+        .unwrap()
+    }
+}
+
+#[test]
+fn agent_proof_create_rejects_oversized_warrant_before_mutation() {
+    let sor = crate::common::Sor::new("proof-agent-warrant-oversized");
+    let init = sor.run(["init", "--no-git"]);
+    assert!(
+        init.status.success(),
+        "ord init: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+
+    let oversized_warrant = sor.dir().join("oversized.acw");
+    let len = usize::try_from(pqvcs_cli::commands::proof_create::MAX_WARRANT_BYTES).unwrap() + 1;
+    fs::write(&oversized_warrant, vec![b'w'; len]).unwrap();
+
+    let out = run_agent_proof_create_with_warrant(&sor, &oversized_warrant);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("exceeds maximum size"),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!sor.work().join(".sor/proofs").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn agent_proof_create_rejects_symlink_and_fifo_warrant_without_blocking() {
+    let sor = crate::common::Sor::new("proof-agent-warrant-special");
+    let init = sor.run(["init", "--no-git"]);
+    assert!(
+        init.status.success(),
+        "ord init: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+
+    let target = sor.dir().join("target.acw");
+    fs::write(&target, b"not a warrant").unwrap();
+    let link = sor.dir().join("warrant-link.acw");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+
+    let sym_out = run_agent_proof_create_with_warrant(&sor, &link);
+    assert_eq!(sym_out.status.code(), Some(1));
+    let sym_stderr = String::from_utf8_lossy(&sym_out.stderr);
+    assert!(
+        sym_stderr.contains("warrant-link.acw"),
+        "stderr: {sym_stderr}"
+    );
+    assert!(!sor.work().join(".sor/proofs").exists());
+
+    let fifo = sor.dir().join("warrant.fifo");
+    let mkfifo = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(mkfifo.success());
+
+    let fifo_out = run_agent_proof_create_with_warrant(&sor, &fifo);
+    assert_eq!(fifo_out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&fifo_out.stderr).contains("expected a regular file"),
+        "stderr: {}",
+        String::from_utf8_lossy(&fifo_out.stderr)
+    );
+    assert!(!sor.work().join(".sor/proofs").exists());
+}

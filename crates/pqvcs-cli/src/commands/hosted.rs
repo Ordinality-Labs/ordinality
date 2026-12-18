@@ -9,13 +9,14 @@
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
 
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::history::ChangeId;
+use pqvcs_kernel::regular_file;
 use pqvcs_server_core::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
     LocalEnrollmentPin, RetentionTerms, TransferChoices, TransferKind,
@@ -27,7 +28,8 @@ use crate::json::{self, Json};
 use crate::repo::{flush_dir, LockMode, Repo};
 
 const PIN_FILE: &str = "hosted-enrollment";
-const MAX_PIN_BYTES: u64 = 16_384;
+/// Maximum byte length accepted for a local `.sor/hosted-enrollment` pin file.
+pub const MAX_PIN_BYTES: u64 = 16_384;
 
 /// `ord hosted` subcommands.
 #[derive(Debug, Subcommand)]
@@ -154,15 +156,18 @@ fn enroll(repo: &Repo, args: &EnrollArgs) -> Result<(), CliError> {
         .encode_vec()
         .map_err(|error| hosted_error(&format!("cannot encode enrollment pin: {error}")))?;
     let path = pin_path(repo);
-    if path.exists() {
-        let existing = fs::read(&path).map_err(|source| io_error(&path, source))?;
-        if existing == bytes {
-            println!("hosted enrollment already pinned");
-            return Ok(());
+    match regular_file::read_bounded(&path, MAX_PIN_BYTES) {
+        Ok(existing) => {
+            if existing == bytes {
+                println!("hosted enrollment already pinned");
+                return Ok(());
+            }
+            return Err(hosted_error(
+                "a different hosted enrollment is already pinned; refusing to replace it",
+            ));
         }
-        return Err(hosted_error(
-            "a different hosted enrollment is already pinned; refusing to replace it",
-        ));
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
+        Err(source) => return Err(io_error(&path, source)),
     }
     write_atomic(&path, &bytes)?;
     println!("hosted enrollment pinned; sync enabled");
@@ -234,17 +239,13 @@ fn build_preview(repo: &Repo, args: &EnrollmentArgs) -> Result<EnrollmentPreview
 
 fn read_pin(repo: &Repo) -> Result<LocalEnrollmentPin, CliError> {
     let path = pin_path(repo);
-    let file = File::open(&path).map_err(|source| {
+    let bytes = regular_file::read_bounded(&path, MAX_PIN_BYTES).map_err(|source| {
         if source.kind() == std::io::ErrorKind::NotFound {
             hosted_error("no hosted enrollment is pinned for this repository")
         } else {
             io_error(&path, source)
         }
     })?;
-    let mut bytes = Vec::new();
-    file.take(MAX_PIN_BYTES)
-        .read_to_end(&mut bytes)
-        .map_err(|source| io_error(&path, source))?;
     LocalEnrollmentPin::decode(&bytes)
         .map_err(|error| hosted_error(&format!("invalid enrollment pin: {error}")))
 }

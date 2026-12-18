@@ -301,3 +301,84 @@ fn hosted_enroll_refuses_to_replace_a_different_pin() {
     assert_eq!(out.status.code(), Some(1));
     assert!(text(&out.stderr).contains("refusing to replace"));
 }
+
+#[test]
+fn hosted_enroll_and_status_reject_oversized_pin() {
+    let sor = init();
+    let preview = sor.run(enrollment_args("preview"));
+    let digest = preview_digest(&text(&preview.stdout));
+    let mut enroll = enrollment_args("enroll");
+    enroll.push("--approve-digest".to_owned());
+    enroll.push(digest);
+
+    let pin_path = sor.work().join(".sor/hosted-enrollment");
+    let oversized =
+        vec![b'x'; usize::try_from(pqvcs_cli::commands::hosted::MAX_PIN_BYTES).unwrap() + 1];
+    fs::write(&pin_path, &oversized).unwrap();
+
+    let enroll_out = sor.run(enroll);
+    assert_eq!(enroll_out.status.code(), Some(1));
+    assert!(
+        text(&enroll_out.stderr).contains("exceeds maximum size"),
+        "stderr: {}",
+        text(&enroll_out.stderr)
+    );
+    assert_eq!(fs::read(&pin_path).unwrap(), oversized);
+
+    let status_out = sor.run(["hosted", "status"]);
+    assert_eq!(status_out.status.code(), Some(1));
+    assert!(
+        text(&status_out.stderr).contains("exceeds maximum size"),
+        "stderr: {}",
+        text(&status_out.stderr)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn hosted_enroll_and_status_reject_symlink_and_fifo() {
+    let sor = init();
+    let preview = sor.run(enrollment_args("preview"));
+    let digest = preview_digest(&text(&preview.stdout));
+    let mut enroll = enrollment_args("enroll");
+    enroll.push("--approve-digest".to_owned());
+    enroll.push(digest);
+
+    let pin_path = sor.work().join(".sor/hosted-enrollment");
+    let target = sor.dir().join("external-pin");
+    fs::write(&target, b"external").unwrap();
+    std::os::unix::fs::symlink(&target, &pin_path).unwrap();
+
+    let sym_enroll = sor.run(enroll.clone());
+    assert_eq!(sym_enroll.status.code(), Some(1));
+    assert!(fs::symlink_metadata(&pin_path)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+
+    let sym_status = sor.run(["hosted", "status"]);
+    assert_eq!(sym_status.status.code(), Some(1));
+
+    fs::remove_file(&pin_path).unwrap();
+    let mkfifo = std::process::Command::new("mkfifo")
+        .arg(&pin_path)
+        .status()
+        .unwrap();
+    assert!(mkfifo.success());
+
+    let fifo_enroll = sor.run(enroll);
+    assert_eq!(fifo_enroll.status.code(), Some(1));
+    assert!(
+        text(&fifo_enroll.stderr).contains("expected a regular file"),
+        "stderr: {}",
+        text(&fifo_enroll.stderr)
+    );
+
+    let fifo_status = sor.run(["hosted", "status"]);
+    assert_eq!(fifo_status.status.code(), Some(1));
+    assert!(
+        text(&fifo_status.stderr).contains("expected a regular file"),
+        "stderr: {}",
+        text(&fifo_status.stderr)
+    );
+}

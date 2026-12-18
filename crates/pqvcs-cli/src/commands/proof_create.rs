@@ -3,7 +3,7 @@
 use std::env;
 use std::fs;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::Args;
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -14,6 +14,7 @@ use pqvcs_kernel::record::{
     op_type, sign_warrant, warrant_object_id, ActionRecord, ActionScope, ActionType,
     AgentChangeWarrant, SignedRecord, StoredRecord,
 };
+use pqvcs_kernel::regular_file;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
@@ -49,6 +50,8 @@ pub struct ProofCreateArgs {
 const CREATE_SCHEMA: &str = "pqvcs/proof-create-result/v1";
 const REFUSAL_SCHEMA: &str = "pqvcs/proof-refusal/v1";
 const POLICY_BYTES: &[u8] = b"pqvcs/local-agent-policy/v1\nallow=Land\n";
+/// Maximum byte length accepted for a supplied agent change warrant file.
+pub const MAX_WARRANT_BYTES: u64 = 1_048_576;
 
 fn digest_text(bytes: &[u8]) -> String {
     format!("sha384:{}", hex::encode(bytes))
@@ -130,11 +133,12 @@ fn id48(digest: &[u8]) -> Result<ObjectId, CliError> {
     Ok(ObjectId::from_digest(HashAlgorithm::Sha384, digest)?)
 }
 
-fn load_warrant(path: &PathBuf) -> Result<SignedRecord<AgentChangeWarrant>, CliError> {
-    let bytes = fs::read(path).map_err(|source| CliError::Io {
-        path: path.clone(),
-        source,
-    })?;
+fn load_warrant(path: &Path) -> Result<SignedRecord<AgentChangeWarrant>, CliError> {
+    let bytes =
+        regular_file::read_bounded(path, MAX_WARRANT_BYTES).map_err(|source| CliError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
     let stored = StoredRecord::decode(&bytes).map_err(KernelError::from)?;
     Ok(stored
         .to_signed::<AgentChangeWarrant>()
