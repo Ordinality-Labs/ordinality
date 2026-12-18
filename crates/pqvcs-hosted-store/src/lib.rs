@@ -27,6 +27,9 @@ use pqvcs_server_core::{
     },
 };
 
+/// Sealed backup, continuous journal, scoped rotation, and quarantined restore support.
+pub mod recovery;
+
 /// Maximum canonical scope encoding accepted by the adapter.
 pub const MAX_SCOPE_BYTES: usize = 16_384;
 /// Maximum operation or request identifier size.
@@ -193,9 +196,12 @@ impl PgHostedStore {
     /// Installs the version-one database schema. Normal construction never
     /// mutates the database or runs migrations.
     pub fn install_schema(&self) -> Result<(), StorageFailure> {
-        self.connect()?
-            .batch_execute(SCHEMA_SQL)
-            .map_err(map_pg_error)
+        let mut client = self.connect()?;
+        let mut tx = client.transaction().map_err(map_pg_error)?;
+        tx.batch_execute(SCHEMA_SQL).map_err(map_pg_error)?;
+        tx.batch_execute(recovery::RECOVERY_SCHEMA_SQL)
+            .map_err(map_pg_error)?;
+        tx.commit().map_err(map_pg_error)
     }
 
     /// Returns this adapter's immutable scope.
