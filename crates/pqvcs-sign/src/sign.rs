@@ -388,12 +388,18 @@ fn write_and_place(
     // Verify the bytes as written to disk (Requirement 8.6).
     let written = read_signature_file(&mut open_regular_file(tmp)?)?;
     let pins = [key.key_id()];
+    fn non_empty(v: &Option<String>) -> Option<&[u8]> {
+        v.as_deref().map(str::as_bytes).filter(|b| !b.is_empty())
+    }
     let opts = VerifyOptions {
         pins: &pins,
         profile: None,
         digest_pin: None,
         expected_name: &p.name,
-        expected_tag: args.tag.as_deref().map(str::as_bytes),
+        expected_repo: non_empty(&args.repo),
+        expected_revision: non_empty(&args.revision),
+        expected_tag: non_empty(&args.tag),
+        expected_run: non_empty(&args.run),
     };
     input.rewind().map_err(|source| io_error(p.input, source))?;
     verify_artifact(&written, &mut BufReader::new(input), &opts)?;

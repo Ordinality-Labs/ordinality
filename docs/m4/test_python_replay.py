@@ -7,8 +7,8 @@ import hashlib
 import shutil
 import sys
 import unittest
+from collections.abc import Sequence
 from pathlib import Path
-from typing import List, Optional, Sequence, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -79,7 +79,7 @@ class FakeBoundary(python_trust.PrimitiveBoundary):
         )
 
 
-def strict_key(seed: bytes) -> Tuple[bytes, bytes, bytes]:
+def strict_key(seed: bytes) -> tuple[bytes, bytes, bytes]:
     public = (sha384(b"strict-public" + seed) * 54)[:2592]
     typed = python_trust.typed_public_key(python_trust.ALG_STRICT, public)
     key_id = sha384(b(b"ML-DSA-87") + b(public))
@@ -137,12 +137,12 @@ def envelope_payload(
 def prefix_entries(
     payloads: Sequence[bytes],
     *,
-    signatures: Optional[Sequence[bytes]] = None,
-    merges: Optional[Sequence[bytes]] = None,
-) -> List[python_replay.PrefixEntry]:
+    signatures: Sequence[bytes] | None = None,
+    merges: Sequence[bytes] | None = None,
+) -> list[python_replay.PrefixEntry]:
     signatures = list(signatures or [b"detached-signature"] * len(payloads))
     merges = list(merges or [b""] * len(payloads))
-    entries: List[python_replay.PrefixEntry] = []
+    entries: list[python_replay.PrefixEntry] = []
     previous = ZERO48
     for index, payload in enumerate(payloads):
         envelope = envelope_payload(
@@ -231,8 +231,8 @@ def merge_record_payload(
     source: bytes = bytes([0x42]) * 48,
     bases: Sequence[bytes] = (bytes([0x43]) * 48, bytes([0x44]) * 48),
     policy_id: bytes = bytes([0x45]) * 48,
-    resolutions: Sequence[Tuple[bytes, bytes]] = ((b"sha384", bytes([0x46]) * 48),),
-    result_tree: Tuple[bytes, bytes] = (b"sha384", bytes([0x47]) * 48),
+    resolutions: Sequence[tuple[bytes, bytes]] = ((b"sha384", bytes([0x46]) * 48),),
+    result_tree: tuple[bytes, bytes] = (b"sha384", bytes([0x47]) * 48),
     engine_id: bytes = python_replay.MERGE_ENGINE_ID,
     engine_version: int = python_replay.MERGE_ENGINE_VERSION,
 ) -> bytes:
@@ -334,7 +334,7 @@ def redacted_payload(
     )
 
 
-def expect_replay_error(test: unittest.TestCase, exc: python_replay.ReplayError, family: str, kind: str, position: int, offset: Optional[int] = None) -> None:
+def expect_replay_error(test: unittest.TestCase, exc: python_replay.ReplayError, family: str, kind: str, position: int, offset: int | None = None) -> None:
     test.assertEqual(family, exc.family)
     test.assertEqual(kind, exc.kind)
     test.assertEqual(position, exc.position)
@@ -482,7 +482,7 @@ class IdentityReplayVectorTests(unittest.TestCase):
     def signed(self, payload: bytes, signature: bytes = b"valid") -> python_replay.SignedRecordInput:
         return python_replay.SignedRecordInput(payload, signature)
 
-    def add_device_vector(self) -> Tuple[List[python_replay.SignedRecordInput], bytes]:
+    def add_device_vector(self) -> tuple[list[python_replay.SignedRecordInput], bytes]:
         propose = identity_payload(
             self.key_a, self.lineage_b, 2, 1, 0, self.key_b, new_typed_key=self.typed_b
         )
@@ -501,7 +501,7 @@ class IdentityReplayVectorTests(unittest.TestCase):
         return [self.signed(self.enroll_a), self.signed(propose), self.signed(approval), self.signed(apply)], proposal_digest
 
 
-    def notice_enrollment_items(self) -> List[python_replay.SignedRecordInput]:
+    def notice_enrollment_items(self) -> list[python_replay.SignedRecordInput]:
         propose = identity_payload(
             self.key_a, self.lineage_n, 2, 1, 0, self.key_n, new_typed_key=self.typed_n
         )
@@ -868,7 +868,7 @@ class RedactionReplayVectorTests(unittest.TestCase):
     def first_redaction(self) -> bytes:
         return redaction_payload(self.original_digest, 1, 1, rows=(self.registered_row,))
 
-    def authorized_sequence(self) -> Tuple[bytes, bytes, bytes]:
+    def authorized_sequence(self) -> tuple[bytes, bytes, bytes]:
         first = self.first_redaction()
         second = redaction_payload(
             self.original_digest,

@@ -1,4 +1,5 @@
-//! Regular-file open helpers that avoid blocking on Unix FIFOs.
+//! Safe regular-file open helpers that avoid blocking on Unix FIFOs and
+//! optionally refuse symlinks, reparse points, and non-regular files.
 
 use std::fs::File;
 use std::io;
@@ -26,6 +27,17 @@ pub fn open_read_only_nonblock(path: &Path) -> io::Result<File> {
 #[cfg(not(unix))]
 pub fn open_read_only_nonblock(path: &Path) -> io::Result<File> {
     std::fs::OpenOptions::new().read(true).open(path)
+}
+
+/// Opens an existing regular file for reading without following symlinks or
+/// blocking on non-regular files such as FIFOs.
+///
+/// On Unix this uses `O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC` and
+/// verifies `metadata.is_file()` on the opened descriptor. On Windows this
+/// opens with `FILE_FLAG_OPEN_REPARSE_POINT` and rejects reparse points and
+/// non-regular files.
+pub fn open_read_only(path: &Path) -> io::Result<File> {
+    open(path, false)
 }
 
 #[cfg(unix)]
