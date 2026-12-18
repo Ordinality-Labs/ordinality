@@ -93,7 +93,7 @@ if command -v timeout >/dev/null 2>&1; then
     check 'a successful scenario reports 0' scenario_status 'true' 0
     unset_variable_fails() {
         local code
-        code="$(run_eval 'echo "$experiment_selftest_unset"')"
+        code="$(run_eval "echo \"\$experiment_selftest_unset\"")"
         ! e2e_launch_failed "$code" && [ "$code" != 0 ]
     }
     check 'scenarios run with set -u' unset_variable_fails

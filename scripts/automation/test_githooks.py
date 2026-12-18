@@ -120,6 +120,43 @@ class GitHooksTest(unittest.TestCase):
             cargo_log.read_text(encoding="utf-8"),
         )
 
+    def test_pre_commit_runs_script_lint_for_non_rust_script_and_workflow_edits(self):
+        for staged_rel in ("scripts/ci-runner/run.sh", ".github/workflows/repro.yml"):
+            with self.subTest(path=staged_rel):
+                sub_tmp = tempfile.TemporaryDirectory()
+                self.addCleanup(sub_tmp.cleanup)
+                self.repo = Path(sub_tmp.name) / "repo"
+                self.repo.mkdir()
+                git(self.repo, "init")
+                git(self.repo, "symbolic-ref", "HEAD", "refs/heads/main")
+                git(self.repo, "config", "user.name", "Hook Test")
+                git(self.repo, "config", "user.email", "hook-test@example.invalid")
+                git(self.repo, "config", "commit.gpgsign", "false")
+                (self.repo / "README.md").write_text("init\n", encoding="utf-8")
+                git(self.repo, "add", "README.md")
+                git(self.repo, "commit", "-m", "initial")
+
+                self.copy_hook_support()
+                lint_log = Path(sub_tmp.name) / "lint.log"
+                write_executable(
+                    self.repo / "scripts" / "lint-shell-and-workflows.sh",
+                    "#!/usr/bin/env bash\nprintf 'linted\\n' >> \"$HOOK_TEST_LINT_LOG\"\n",
+                )
+
+                target = self.repo / staged_rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("# changed\n", encoding="utf-8")
+                git(self.repo, "add", staged_rel)
+
+                bin_dir = Path(sub_tmp.name) / "bin"
+                bin_dir.mkdir()
+                env = self.hook_env(bin_dir, HOOK_TEST_LINT_LOG=lint_log)
+                result = self.run_hook(".githooks/pre-commit", env)
+
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(lint_log.read_text(encoding="utf-8").strip(), "linted")
+                self.assertIn("skipping Cargo checks", result.stdout)
+
     def commit_staged_rename(self):
         old_sha = self.init_rename_repo()
         git(self.repo, "commit", "-m", "move policy into docs")

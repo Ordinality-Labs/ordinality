@@ -65,6 +65,26 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: scripts/ci-scope.sh
 
+  linux_script_lint:
+    name: check (linux script lint)
+    needs: [linux_scope]
+    if: needs.linux_scope.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Install pinned actionlint
+        uses: raven-actions/actionlint@b2c081142d48083ced1b35912160cab58b91b816 # v2
+        with:
+          version: "1.7.12"
+          fail-on-error: true
+      - name: Run shell and workflow lint
+        run: scripts/lint-shell-and-workflows.sh
+
   linux_build:
     name: check (linux build)
     needs: [linux_scope]
@@ -271,6 +291,18 @@ jobs:
         uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
         with:
           tool: cargo-deny@0.22.3
+      - name: Check preinstalled actionlint
+        id: preinstalled_actionlint
+        run: |
+          if command -v actionlint >/dev/null 2>&1; then
+            echo "actionlint=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install pinned actionlint
+        if: steps.preinstalled_actionlint.outputs.actionlint != 'true'
+        uses: raven-actions/actionlint@b2c081142d48083ced1b35912160cab58b91b816 # v2
+        with:
+          version: "1.7.12"
+          fail-on-error: true
       - name: Run Linux static checks and doctests
         run: scripts/check.sh --ci-static
       - name: Prune stale target artifacts
@@ -507,7 +539,7 @@ jobs:
 
   linux:
     name: check (linux)
-    needs: [linux_scope, linux_build, linux_static, linux_secondary, linux_shard]
+    needs: [linux_scope, linux_script_lint, linux_build, linux_static, linux_secondary, linux_shard]
     if: always()
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 10
@@ -519,12 +551,14 @@ jobs:
           LINUX_SCOPE_RESULT: ${{ needs.linux_scope.result }}
           LINUX_SCOPE_SKIP: ${{ needs.linux_scope.outputs.skip }}
           LINUX_SCOPE_RUST: ${{ needs.linux_scope.outputs.rust }}
+          LINUX_SCRIPT_LINT_RESULT: ${{ needs.linux_script_lint.result }}
           LINUX_BUILD_RESULT: ${{ needs.linux_build.result }}
           LINUX_STATIC_RESULT: ${{ needs.linux_static.result }}
           LINUX_SECONDARY_RESULT: ${{ needs.linux_secondary.result }}
           LINUX_SHARD_RESULT: ${{ needs.linux_shard.result }}
         run: |
           echo "linux_scope result: $LINUX_SCOPE_RESULT (skip=$LINUX_SCOPE_SKIP, rust=$LINUX_SCOPE_RUST)"
+          echo "linux_script_lint result: $LINUX_SCRIPT_LINT_RESULT"
           echo "linux_build result: $LINUX_BUILD_RESULT"
           echo "linux_static result: $LINUX_STATIC_RESULT"
           echo "linux_secondary result: $LINUX_SECONDARY_RESULT"
@@ -533,18 +567,34 @@ jobs:
             echo "Linux scope classification failed, was cancelled, or did not complete."
             exit 1
           fi
-          if [[ "$LINUX_SCOPE_SKIP" == "true" || "$LINUX_SCOPE_RUST" != "true" ]]; then
+          if [[ "$LINUX_SCOPE_SKIP" == "true" ]]; then
+            if [[ ( "$LINUX_SCRIPT_LINT_RESULT" == "skipped" || "$LINUX_SCRIPT_LINT_RESULT" == "success" ) &&
+                  ( "$LINUX_BUILD_RESULT" == "skipped" || "$LINUX_BUILD_RESULT" == "success" ) &&
+                  ( "$LINUX_STATIC_RESULT" == "skipped" || "$LINUX_STATIC_RESULT" == "success" ) &&
+                  ( "$LINUX_SECONDARY_RESULT" == "skipped" || "$LINUX_SECONDARY_RESULT" == "success" ) &&
+                  ( "$LINUX_SHARD_RESULT" == "skipped" || "$LINUX_SHARD_RESULT" == "success" ) ]]; then
+              echo "Linux checks were skipped for this draft PR."
+              echo "verify=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          if [[ "$LINUX_SCRIPT_LINT_RESULT" != "success" ]]; then
+            echo "linux_script_lint failed, was cancelled, or did not complete (result=$LINUX_SCRIPT_LINT_RESULT)."
+            exit 1
+          fi
+          if [[ "$LINUX_SCOPE_RUST" != "true" ]]; then
             if [[ ( "$LINUX_BUILD_RESULT" == "skipped" || "$LINUX_BUILD_RESULT" == "success" ) &&
                   ( "$LINUX_STATIC_RESULT" == "skipped" || "$LINUX_STATIC_RESULT" == "success" ) &&
                   ( "$LINUX_SECONDARY_RESULT" == "skipped" || "$LINUX_SECONDARY_RESULT" == "success" ) &&
                   ( "$LINUX_SHARD_RESULT" == "skipped" || "$LINUX_SHARD_RESULT" == "success" ) ]]; then
-              echo "Linux checks were skipped because this run did not require Rust checks."
+              echo "Linux Rust checks were skipped because this run did not require Rust checks; script and workflow lint passed."
               echo "verify=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
           fi
           failed=0
           for pair in \
+            "linux_script_lint:$LINUX_SCRIPT_LINT_RESULT" \
             "linux_build:$LINUX_BUILD_RESULT" \
             "linux_static:$LINUX_STATIC_RESULT" \
             "linux_secondary:$LINUX_SECONDARY_RESULT" \

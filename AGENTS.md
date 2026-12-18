@@ -22,6 +22,7 @@ Run the repository's local validation suite before finishing edits or opening a 
 - Pinned Rust toolchain from `rust-toolchain.toml` (`rustup toolchain install`)
 - `cargo-deny` (required): `cargo install --locked cargo-deny --version 0.22.3`
 - `cargo-nextest` (optional; scripts fall back to `cargo test`): `cargo install --locked cargo-nextest --version 0.9.152`
+- `shellcheck` and `actionlint` (required for shell/workflow linting in `scripts/check.sh` and `.githooks/pre-commit`): install via your package manager (for example `sudo apt-get install -y shellcheck` / `brew install shellcheck actionlint`, or download `actionlint` from `https://github.com/rhysd/actionlint/releases`)
 
 ### Individual check commands
 
@@ -33,6 +34,7 @@ When iterating on a targeted change, you can run the individual guardrails direc
 - Lint (fault injection): `cargo clippy --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings`
 - Lint (no default features): `cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --all-targets --no-default-features -- -D warnings`
 - Dependency and license policy: `cargo deny --locked --all-features check`
+- Shell scripts and GitHub Actions workflows (`shellcheck` + `actionlint`): `scripts/lint-shell-and-workflows.sh`
 - GitHub Actions SHA pinning: `python3 scripts/check-action-pins.py`
 
 ### Git hooks
@@ -42,7 +44,7 @@ Enable the repository's tracked Git hooks once per clone (`core.hooksPath=.githo
 - Linux / POSIX: `scripts/install-hooks.sh`
 - Windows (PowerShell 7): `pwsh scripts/install-hooks.ps1`
 
-`.githooks/pre-commit` classifies staged paths with `scripts/ci-scope.sh` and loads `scripts/cargo-env.sh`: it skips Cargo when no Rust or dependency files changed, runs `cargo fmt --all -- --check` and `cargo clippy --locked --workspace --all-targets -- -D warnings` for Rust changes, and additionally runs `cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .` and `cargo deny --locked --all-features check` when manifest, lockfile, firewall, or policy files change (failing open if classification fails). `.githooks/pre-push` classifies pushed ref ranges with `scripts/ci-scope.sh` and runs `scripts/check.sh` on POSIX hosts or `pwsh scripts/check.ps1` on Windows hosts unless all pushed changes are non-Rust (failing open on unresolvable ranges).
+`.githooks/pre-commit` classifies staged paths with `scripts/ci-scope.sh` and loads `scripts/cargo-env.sh`: it runs `scripts/lint-shell-and-workflows.sh` (`shellcheck` and `actionlint`) whenever shell scripts or GitHub Actions workflows/actions change, skips Cargo when no Rust or dependency files changed, runs `cargo fmt --all -- --check` and `cargo clippy --locked --workspace --all-targets -- -D warnings` for Rust changes, and additionally runs `cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .` and `cargo deny --locked --all-features check` when manifest, lockfile, firewall, or policy files change (failing open if classification fails). `.githooks/pre-push` classifies pushed ref ranges with `scripts/ci-scope.sh` and runs `scripts/check.sh` on POSIX hosts or `pwsh scripts/check.ps1` on Windows hosts unless all pushed changes are non-Rust (failing open on unresolvable ranges).
 
 ## Targeted worker iteration
 

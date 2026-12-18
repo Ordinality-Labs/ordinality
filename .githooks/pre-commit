@@ -23,6 +23,8 @@ step() {
 # errors never silently skip a required guardrail.
 rust=true
 deps=true
+actions=true
+scripts=true
 
 if git rev-parse --verify HEAD >/dev/null 2>&1 \
     && git symbolic-ref -q HEAD >/dev/null 2>&1; then
@@ -31,18 +33,28 @@ if git rev-parse --verify HEAD >/dev/null 2>&1 \
         if scope_out="$(printf '%s\n' "$staged_files" | bash "$repo_root/scripts/ci-scope.sh" --classify-stdin 2>/dev/null | tr -d '\r')"; then
             parsed_rust=""
             parsed_deps=""
+            parsed_actions=""
+            parsed_scripts=""
             for line in $scope_out; do
                 case "$line" in
                     rust=true|rust=false) parsed_rust="${line#rust=}" ;;
                     deps=true|deps=false) parsed_deps="${line#deps=}" ;;
+                    actions=true|actions=false) parsed_actions="${line#actions=}" ;;
+                    scripts=true|scripts=false) parsed_scripts="${line#scripts=}" ;;
                 esac
             done
-            if [ -n "$parsed_rust" ] && [ -n "$parsed_deps" ]; then
+            if [ -n "$parsed_rust" ] && [ -n "$parsed_deps" ] && [ -n "$parsed_actions" ] && [ -n "$parsed_scripts" ]; then
                 rust="$parsed_rust"
                 deps="$parsed_deps"
+                actions="$parsed_actions"
+                scripts="$parsed_scripts"
             fi
         fi
     fi
+fi
+
+if [ "$scripts" = "true" ] || [ "$actions" = "true" ]; then
+    step "shellcheck and actionlint" bash "$repo_root/scripts/lint-shell-and-workflows.sh"
 fi
 
 if [ "$rust" = "false" ] && [ "$deps" = "false" ]; then

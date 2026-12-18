@@ -121,7 +121,9 @@ ord_target_name="ord$exe_ext"
 alias_target_name="ordinality$exe_ext"
 
 mkdir -p "$prefix" || fail "could not create installation directory: $prefix"
-[ -d "$prefix" ] && [ ! -L "$prefix" ] || fail "installation directory is not a real directory: $prefix"
+if [ ! -d "$prefix" ] || [ -L "$prefix" ]; then
+    fail "installation directory is not a real directory: $prefix"
+fi
 prefix="$(cd "$prefix" && pwd -P)"
 ord_target="$prefix/$ord_target_name"
 alias_target="$prefix/$alias_target_name"

@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 # Path-scoping classifier shared by GitHub Actions and local Git hooks.
 # Decides whether changed files can affect Rust checks (rust), dependency /
-# build-firewall / policy checks (deps), or GitHub Actions workflows/actions
-# (actions). Fails open when the diff cannot be read or classified so a
-# checkout or history problem never becomes a silent skipped check.
+# build-firewall / policy checks (deps), GitHub Actions workflows/actions
+# (actions), or tracked shell scripts (scripts). Fails open when the diff
+# cannot be read or classified so a checkout or history problem never becomes
+# a silent skipped check.
 #
 # Modes:
 #   scripts/ci-scope.sh [--mode check|codeql]
-#                                       GitHub Actions mode (writes rust=<bool> and
-#                                       actions=<bool> to GITHUB_OUTPUT)
+#                                       GitHub Actions mode (writes rust=<bool>,
+#                                       actions=<bool>, and scripts=<bool> to GITHUB_OUTPUT)
 #   scripts/ci-scope.sh [--mode check|codeql] --classify-stdin
 #                                       Reads newline-delimited paths from stdin and prints
-#                                       rust=<bool>, deps=<bool>, and actions=<bool> to stdout.
+#                                       rust=<bool>, deps=<bool>, actions=<bool>, and scripts=<bool> to stdout.
 set -euo pipefail
 
 mode="${SCOPE_MODE:-check}"
@@ -66,6 +67,7 @@ classify_paths() {
     rust=true
     deps=true
     actions=true
+    scripts=true
 
     if [[ -z "$changed" ]]; then
         return 0
@@ -75,6 +77,7 @@ classify_paths() {
     rust=false
     deps=false
     actions=false
+    scripts=false
     while IFS= read -r path; do
         path="${path%$'\r'}"
         [[ -z "${path//[[:space:]]/}" ]] && continue
@@ -82,6 +85,11 @@ classify_paths() {
         case "$path" in
             .github/workflows/*|.github/actions/*|actions/*)
                 actions=true
+                ;;
+        esac
+        case "$path" in
+            scripts/*.sh|.githooks/*|actions/*.sh)
+                scripts=true
                 ;;
         esac
         if [[ "$mode" == "codeql" ]]; then
@@ -111,6 +119,7 @@ classify_paths() {
         rust=true
         deps=true
         actions=true
+        scripts=true
     fi
 }
 
@@ -121,14 +130,16 @@ if [[ "$classify_stdin" == true ]]; then
         rust=true
         deps=true
         actions=true
+        scripts=true
     fi
-    printf 'rust=%s\ndeps=%s\nactions=%s\n' "$rust" "$deps" "$actions"
+    printf 'rust=%s\ndeps=%s\nactions=%s\nscripts=%s\n' "$rust" "$deps" "$actions" "$scripts"
     exit 0
 fi
 
 rust=true
 deps=true
 actions=true
+scripts=true
 if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; then
     changed=""
     can_diff=true
@@ -168,11 +179,15 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
     if [[ -z "$changed" ]]; then
         rust=true
         actions=true
+        scripts=true
     else
         classify_paths "$changed"
     fi
 fi
 
-echo "Changed scope (mode=$mode): rust=$rust actions=$actions"
-echo "rust=$rust" >> "$GITHUB_OUTPUT"
-echo "actions=$actions" >> "$GITHUB_OUTPUT"
+echo "Changed scope (mode=$mode): rust=$rust actions=$actions scripts=$scripts"
+{
+    echo "rust=$rust"
+    echo "actions=$actions"
+    echo "scripts=$scripts"
+} >> "$GITHUB_OUTPUT"

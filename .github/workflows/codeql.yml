@@ -88,7 +88,7 @@ jobs:
         run: |
           rustup_home="${RUSTUP_HOME:-$HOME/.rustup}"
           channel="$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml | head -n 1)"
-          host="$(cd "${RUNNER_TEMP:-/tmp}" && rustc -vV 2>/dev/null | sed -n 's/^host: //p' || true)"
+          host="$(if cd "${RUNNER_TEMP:-/tmp}" 2>/dev/null; then rustc -vV 2>/dev/null | sed -n 's/^host: //p' || true; fi)"
           if [[ -z "$host" ]]; then
             host="x86_64-unknown-linux-gnu"
           fi

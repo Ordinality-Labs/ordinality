@@ -105,7 +105,10 @@ fi
 e2e_validate_supervisor || exit 2
 
 tmp="$(mktemp -d)"
+cleanup_done=0
 cleanup() {
+    [ "$cleanup_done" -eq 0 ] || return 0
+    cleanup_done=1
     if [ "$keep_work" -eq 0 ]; then
         rm -rf "$tmp" 2>/dev/null || e2e_error "warning: could not remove $tmp"
     else
@@ -175,4 +178,5 @@ set +e
 e2e_run_all "$tmp" "$E2E_GIT_BIN" "$E2E_SOR_BIN" "$E2E_ROOT/docs/m3/experiment-2.md"
 code=$?
 set -e
+cleanup
 exit "$code"

@@ -12,7 +12,7 @@
 #   features        extra Cargo features for pqvcs-kernel (for example "mldsa-context")
 #   --worker        local static checks plus targeted tests, not full CI
 #   --ci-build      build the full workspace nextest archive at --archive-file and the qualification adapter
-#   --ci-static     run Linux CI static checks, doctests, experiment-2 selftest, and cargo-deny
+#   --ci-static     run Linux CI static checks, doctests, experiment-2 selftest, shell/workflow lint, and cargo-deny
 #   --ci-lane       run a single Linux CI secondary lane (NoDefaultBackend, FaultInjection, or E5)
 #   --ci-shard      run a Linux CI shard (1-4) of DefaultWorkspace (plus ProductionRefusals and optional EvidenceGate on shard 1)
 #   --archive-file  path to the nextest .tar.zst archive for --ci-build or --ci-shard
@@ -306,6 +306,7 @@ if [[ -n "$ci_static" ]]; then
     step "M5/M6 mutation, refusal, demo, and baseline corpus" "$python" -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py
     step "cargo test --doc" run_doctests
     step "experiment-2 harness self-test" bash scripts/experiment-2/selftest.sh
+    step "shellcheck and actionlint" bash scripts/lint-shell-and-workflows.sh
     step "cargo deny check" cargo deny --locked --all-features check
     printf '\033[32mLinux CI static checks passed.\033[0m\n'
     exit 0
@@ -467,6 +468,7 @@ fi
 step "standalone format publication conformance" "$python" -m unittest discover -s docs/m4 -p 'test_standalone_format.py'
 step "M5/M6 mutation, refusal, demo, and baseline corpus" "$python" -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py
 step "experiment-2 harness self-test" bash scripts/experiment-2/selftest.sh
+step "shellcheck and actionlint" bash scripts/lint-shell-and-workflows.sh
 step "cargo deny check" cargo deny --locked --all-features check
 
 printf '\033[32mAll checks passed.\033[0m\n'

@@ -139,6 +139,10 @@ calls() {
 }
 
 no_calls() { [ -z "$(calls)" ]; }
+calls_starts_with() { [[ "$(calls)" == "$1"* ]]; }
+calls_contains() { [[ "$(calls)" == *"$1"* ]]; }
+dash_file_after_separator() { [[ "$(calls)" == *" -- onramp-test-v0 "*"dist/-x.pqsig"* ]]; }
+no_key_in_recorded_gh_input() { ! grep -rqF -- "$key" "$tmp"/record-* 2>/dev/null; }
 no_key_in_gh_env() { ! calls | grep -v 'PQVCS_SIGNING_KEY=unset INPUT_KEY=unset$' | grep -q .; }
 output_value() { awk -v k="$1" '$0 ~ "^"k"=" { sub("^"k"=", ""); print }' "$output"; }
 output_lines() {
@@ -185,14 +189,14 @@ new_workspace upload
 run_action > "$tmp/log" 2>&1 || { cat "$tmp/log"; exit 1; }
 upload_args="release upload --repo $repo -- onramp-test-v0 $(output_lines signatures | tr '\n' ' ')env PQVCS_SIGNING_KEY=unset INPUT_KEY=unset"
 check "exactly one gh call: the upload" test "$(calls)" = "$upload_args"
-check "the -x file is passed after --" bash -c 'calls="$1"; [[ "$calls" == *" -- onramp-test-v0 "*"dist/-x.pqsig"* ]]' _ "$(calls)"
+check "the -x file is passed after --" dash_file_after_separator
 check "no gh call has the key in its environment" no_key_in_gh_env
 check "every signature verifies" verify_all
 
 # 3. overwrite: true adds --clobber.
 new_workspace clobber
 run_action INPUT_OVERWRITE=true > "$tmp/log" 2>&1 || { cat "$tmp/log"; exit 1; }
-check "overwrite adds --clobber" bash -c '[[ "$1" == "release upload --repo '"$repo"' --clobber -- onramp-test-v0 "* ]]' _ "$(calls)"
+check "overwrite adds --clobber" calls_starts_with "release upload --repo $repo --clobber -- onramp-test-v0 "
 
 # 4. A tag push with upload: auto and no release yet: release view only,
 #    nothing uploaded, the signatures kept.
@@ -212,7 +216,7 @@ check "release view, then release upload" test "$(calls | cut -d' ' -f1-2 | tr '
 # 6. A release event with upload: auto takes the event's tag and uploads.
 new_workspace release-event
 run_action INPUT_UPLOAD=auto INPUT_TAG= GITHUB_EVENT_NAME=release RELEASE_TAG=v1.2.3 > "$tmp/log" 2>&1 || { cat "$tmp/log"; exit 1; }
-check "a release event uploads to its tag" bash -c '[[ "$1" == "release upload --repo '"$repo"' -- v1.2.3 "* ]]' _ "$(calls)"
+check "a release event uploads to its tag" calls_starts_with "release upload --repo $repo -- v1.2.3 "
 
 # 7. upload: auto on a branch push, and upload: none, run no gh.
 new_workspace auto-branch
@@ -244,7 +248,7 @@ echo "hash" > "$ws/dist/app#1.zip"
 run_action INPUT_FILES='dist/app#1.zip' INPUT_OUTPUT_DIR='out#sigs' > "$tmp/log" 2>&1 || { cat "$tmp/log"; exit 1; }
 expected="$(sha256sum -- "$ws/out#sigs/app#1.zip.pqsig" | awk '{print $1}')"
 check "the upload reads the # signature bytes" test "$(cat "$record.upload-sha256")" = "$expected"
-check "a # path uses an unambiguous path with the basename as label" bash -c '[[ "$1" == *"/app%231.zip.pqsig#app#1.zip.pqsig"* ]]' _ "$(calls)"
+check "a # path uses an unambiguous path with the basename as label" calls_contains "/app%231.zip.pqsig#app#1.zip.pqsig"
 
 new_workspace hash-asset-collision
 echo "hash" > "$ws/dist/app#1.zip"
@@ -302,6 +306,6 @@ check "an unpinned Key_ID exits 1" test "$unpinned" = 1
 check "a changed file exits 1" test "$changed" = 1
 
 # The key never reached a file other than the throwaway key file.
-check "the key is in no recorded gh input" bash -c '! grep -rqF -- "$1" "$2"/record-* 2>/dev/null' _ "$key" "$tmp"
+check "the key is in no recorded gh input" no_key_in_recorded_gh_input
 
 echo "onramp-action-test ($profile profile): all $passed checks passed"
