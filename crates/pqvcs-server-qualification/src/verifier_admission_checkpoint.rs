@@ -27,6 +27,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use crate::evidence_gate::FreezeTree;
+use crate::validation;
 
 /// Schema/version identifier for a complete verifier/admission checkpoint packet.
 pub const PACKET_SCHEMA_VERSION: &str = "m4-verifier-admission-packet/v1";
@@ -601,18 +602,6 @@ pub struct VerifierAdmissionVerification {
     pub cross_platform_comparisons: usize,
 }
 
-fn lowercase_hex(text: &str, len: usize) -> bool {
-    text.len() == len
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-fn valid_object_id(text: &str) -> bool {
-    lowercase_hex(text, 40)
-}
-fn valid_sha256(text: &str) -> bool {
-    lowercase_hex(text, 64)
-}
 fn valid_case_id(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= 128
@@ -733,7 +722,7 @@ fn validate_freeze(
     actual: FreezeTree<'_>,
 ) {
     for (label, value) in [("commit", actual.commit), ("tree", actual.tree)] {
-        if !valid_object_id(value) {
+        if !validation::valid_object_id(value) {
             report
                 .invalid_freeze_ids
                 .push(format!("packet.{label}:{value}"));
@@ -766,7 +755,7 @@ fn validate_positive(
             .invalid_text_fields
             .push(prefixed(case_id, "positive-selector", positive.selector));
     }
-    if !valid_sha256(positive.artifact_sha256) {
+    if !validation::valid_sha256(positive.artifact_sha256) {
         report.invalid_artifact_digests.push(prefixed(
             case_id,
             "positive-artifact",
@@ -818,7 +807,7 @@ fn validate_mutant(
         ("state-after", mutant.durable_state_after_sha256),
         ("mutant-artifact", mutant.artifact_sha256),
     ] {
-        if !valid_sha256(digest) {
+        if !validation::valid_sha256(digest) {
             report
                 .invalid_artifact_digests
                 .push(prefixed(case_id, label, digest));
@@ -837,7 +826,7 @@ fn validate_cross_platform(
         ("linux-output", comparison.linux_output_sha256),
         ("windows-output", comparison.windows_output_sha256),
     ] {
-        if !valid_sha256(digest) {
+        if !validation::valid_sha256(digest) {
             report
                 .invalid_artifact_digests
                 .push(prefixed(case_id, label, digest));
