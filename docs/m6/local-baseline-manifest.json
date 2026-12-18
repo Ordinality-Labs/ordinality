@@ -1,0 +1,144 @@
+{
+  "schema": "pqvcs/m6-local-baseline-contract/v1",
+  "task": "M6-0.1",
+  "status": "frozen-local-baseline",
+  "timeBudgetSeconds": 300,
+  "acceptanceCriteria": [
+    "AC-02"
+  ],
+  "wireContracts": {
+    "proofBundle": "pqvcs/change-proof/v1",
+    "agentChangeWarrant": "pqvcs/agent-change-warrant/v1",
+    "proofCreateResult": "pqvcs/proof-create-result/v1",
+    "proofRefusal": "pqvcs/proof-refusal/v1",
+    "proofVerifyResult": "pqvcs/proof-verify-result/v1",
+    "harnessResult": "pqvcs/m6-local-baseline-result/v1",
+    "archiveDigests": "pqvcs/m6-local-baseline-archive-digests/v1"
+  },
+  "matrix": [
+    {
+      "name": "standalone-human",
+      "repository": "standalone",
+      "actor": "human",
+      "path": "baseline/standalone-human.txt",
+      "init": "ord init --no-git",
+      "proofCreate": "ord proof create --json"
+    },
+    {
+      "name": "standalone-agent",
+      "repository": "standalone",
+      "actor": "agent",
+      "path": "baseline/standalone-agent.txt",
+      "init": "ord init --no-git",
+      "proofCreate": "ord agent --name m6-baseline -- python3 <agent action writing the path and running ord proof create --json>"
+    },
+    {
+      "name": "colocated-human",
+      "repository": "colocated",
+      "actor": "human",
+      "path": "baseline/colocated-human.txt",
+      "init": "git init --quiet --template= -b main && ord init --git",
+      "proofCreate": "ord proof create --json"
+    },
+    {
+      "name": "colocated-agent",
+      "repository": "colocated",
+      "actor": "agent",
+      "path": "baseline/colocated-agent.txt",
+      "init": "git init --quiet --template= -b main && ord init --git",
+      "proofCreate": "ord agent --name m6-baseline -- python3 <agent action writing the path and running ord proof create --json>"
+    }
+  ],
+  "steps": [
+    {
+      "id": 1,
+      "name": "fresh matrix repositories and disposable key store",
+      "required": true,
+      "assertions": [
+        "each matrix row uses a fresh repository below a fresh temporary root",
+        "one disposable PQVCS_KEY_DIR below the temporary root supplies every local key",
+        "Git configuration is isolated and identities are synthetic",
+        "no account, enrollment, subscription, tenant, hosted-service configuration, daemon or upload is present or used",
+        "the repository ID read from .sor/config equals the repository_id in the resulting proof evidence"
+      ]
+    },
+    {
+      "id": 2,
+      "name": "positive proof in every matrix row",
+      "required": true,
+      "outputSchema": "pqvcs/proof-create-result/v1",
+      "assertions": [
+        "proof creation exits zero with accepted true and code OK",
+        "proof_digest and capsule_digest are sha384:<96 lowercase hex digits>",
+        "exactly the eight frozen evidence categories are present",
+        "human rows have no ACW id or path, and their verified warrant evidence records explicit human/device absence",
+        "agent rows carry a warrant id/path and warrant evidence status verified",
+        "standalone rows report git_mapping.present false; colocated rows report it true"
+      ]
+    },
+    {
+      "id": 3,
+      "name": "fresh-process verification and copied-proof JSON",
+      "required": true,
+      "commands": [
+        "ord proof verify <proof_path> --json",
+        "copy <proof_path> verifier-only/copied-proof.ocp",
+        "ord proof verify verifier-only/copied-proof.ocp --json"
+      ],
+      "assertions": [
+        "both verification commands run in fresh processes and exit zero",
+        "copied verification contains only the copied proof bundle; keys, repository object roots and configuration are not copied",
+        "copied verification runs with network access actually removed",
+        "the copied-proof JSON object is exactly equal to the first verification JSON object in each row",
+        "if strong network isolation is unavailable the harness fails closed"
+      ],
+      "linuxDefaultIsolation": "unshare --user --map-root-user --net, with unshare --net fallback",
+      "windowsIsolation": "caller supplies --offline-runner or ORD_M6_OFFLINE_RUNNER"
+    },
+    {
+      "id": 4,
+      "name": "same-run scope refusal with zero mutations",
+      "required": true,
+      "oracle": "the frozen M5 demo contract in implementation mode",
+      "expectedRefusal": "ERR_ACW_SCOPE",
+      "assertions": [
+        "the positive and negative proof-create attempts share one active agent run",
+        "the negative output is schema pqvcs/proof-refusal/v1 with code ERR_ACW_SCOPE",
+        "zero durable acceptance mutations are recorded",
+        "zero Git publication mutations are recorded",
+        "the M5 copied-proof result is identical online and offline"
+      ]
+    }
+  ],
+  "archive": {
+    "files": [
+      "m6-local-baseline-summary.json",
+      "m6-local-baseline-transcript.txt",
+      "m6-local-baseline-digests.json",
+      "m6-copied-proof.json",
+      "m6-refusal-summary.json",
+      "m6-refusal-transcript.txt",
+      "m6-refusal-digests.json"
+    ],
+    "overwritePolicy": "fail closed if any archive file already exists",
+    "contentRule": "record redacted transcripts, input pins, exit codes, digests and before/after mutation results; never keys, secrets or customer data"
+  },
+  "evidenceCategories": [
+    "repository",
+    "proposal",
+    "policy",
+    "warrant",
+    "authorization",
+    "integration",
+    "durability",
+    "publication"
+  ],
+  "harness": {
+    "linux": "scripts/m6-local-baseline.sh",
+    "powershell": "scripts/m6-local-baseline.ps1",
+    "runner": "docs/m6/local_baseline.py",
+    "manifest": "docs/m6/local-baseline-manifest.json",
+    "documentation": "docs/m6/local-baseline-contract.md",
+    "tests": "docs/m6/test_local_baseline.py"
+  }
+}

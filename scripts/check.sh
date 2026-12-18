@@ -303,7 +303,7 @@ if [[ -n "$ci_static" ]]; then
     step "cargo clippy (fault injection)" cargo clippy --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings
     step "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --all-targets --no-default-features -- -D warnings
     step "standalone format publication conformance" "$python" -m unittest discover -s docs/m4 -p 'test_standalone_format.py'
-    step "M5 mutation, refusal, and demo corpus" "$python" -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py
+    step "M5/M6 mutation, refusal, demo, and baseline corpus" "$python" -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py
     step "cargo test --doc" run_doctests
     step "experiment-2 harness self-test" bash scripts/experiment-2/selftest.sh
     step "cargo deny check" cargo deny --locked --all-features check
@@ -465,7 +465,7 @@ if [[ -n "$compile_only" ]]; then
     exit 0
 fi
 step "standalone format publication conformance" "$python" -m unittest discover -s docs/m4 -p 'test_standalone_format.py'
-step "M5 mutation, refusal, and demo corpus" "$python" -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py
+step "M5/M6 mutation, refusal, demo, and baseline corpus" "$python" -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py
 step "experiment-2 harness self-test" bash scripts/experiment-2/selftest.sh
 step "cargo deny check" cargo deny --locked --all-features check
 

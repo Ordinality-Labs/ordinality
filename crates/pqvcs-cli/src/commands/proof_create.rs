@@ -365,11 +365,6 @@ pub fn create(args: &ProofCreateArgs) -> Result<(), CliError> {
     let (mut idx, _) = OpIndex::open(&repo)?;
     let key_store = KeyStore::device_default()?;
     let signer = crate::keys::current_signer(&repo, &key_store, SystemClock.now())?;
-    if !matches!(signer, Signer::Agent { .. }) {
-        return Err(CliError::Proof(
-            "proof create currently requires an active agent run".to_owned(),
-        ));
-    }
     let authority = AuthorityScope {
         authority_domain: repo.config().repository,
         authority_journal_id: repo.config().repository,
@@ -394,65 +389,116 @@ pub fn create(args: &ProofCreateArgs) -> Result<(), CliError> {
     let Signer::Device(device_key) = device else {
         return Err(KernelError::InvalidParams("device_signer returned an agent").into());
     };
-    let signed_warrant = match &args.warrant {
-        Some(path) => load_warrant(path)?,
-        None => new_warrant(
-            &repo,
-            &signer,
-            &device_key,
-            snapshot,
-            &policy.fields.policy_digest,
-        )?,
-    };
-    let warrant = proof::capture_warrant(&signed_warrant)
-        .map_err(|error| CliError::Proof(error.to_string()))?;
-    if let Err(error) =
-        proof::validate_warrant_binding(&warrant, &snapshot.repository, &snapshot.proposal, &policy)
-    {
-        if error.code == RefusalCode::AcwScope {
-            return Err(refused(refusal_json(&error, &warrant.fields.paths)));
-        }
-        return Err(CliError::Proof(error.to_string()));
+    let human = matches!(signer, Signer::Device(_));
+    if human && args.warrant.is_some() {
+        return Err(CliError::Proof(
+            "proof create --warrant applies only inside an active agent run".to_owned(),
+        ));
     }
+    let (signed_warrant, warrant) = if human {
+        let warrant =
+            proof::capture_human_warrant().map_err(|error| CliError::Proof(error.to_string()))?;
+        (None, warrant)
+    } else {
+        let signed_warrant = match &args.warrant {
+            Some(path) => load_warrant(path)?,
+            None => new_warrant(
+                &repo,
+                &signer,
+                &device_key,
+                snapshot,
+                &policy.fields.policy_digest,
+            )?,
+        };
+        let warrant = proof::capture_warrant(&signed_warrant)
+            .map_err(|error| CliError::Proof(error.to_string()))?;
+        if let Err(error) = proof::validate_warrant_binding(
+            &warrant,
+            &snapshot.repository,
+            &snapshot.proposal,
+            &policy,
+        ) {
+            if error.code == RefusalCode::AcwScope {
+                return Err(refused(refusal_json(&error, &warrant.fields.paths)));
+            }
+            return Err(CliError::Proof(error.to_string()));
+        }
+        (Some(signed_warrant), warrant)
+    };
 
-    let Signer::Agent {
-        key: agent_key,
-        delegation,
-        delegation_id,
-        run,
-    } = &signer
-    else {
-        return Err(KernelError::InvalidParams("proof create requires an agent signer").into());
-    };
-    let delegation_record = delegation.decode_record().map_err(KernelError::from)?;
-    let warrant_object = warrant_object_id(&signed_warrant, HashAlgorithm::Sha384);
-    let action = ActionRecord {
-        action_type: ActionType::Land,
-        actor: agent_key.key_id(),
-        device: delegation_record.workload.clone(),
-        delegation: Some(delegation_id.clone()),
-        agent_run: Some(run.to_vec()),
-        scope: ActionScope {
-            repository: repo.config().repository.to_vec(),
-            paths: snapshot.proposal.paths.clone(),
-        },
-        base: None,
-        inputs: snapshot
-            .proposal
-            .input_object_ids
+    let object_ids = |digests: &[[u8; 48]]| -> Result<Vec<ObjectId>, CliError> {
+        digests
             .iter()
             .map(|digest| id48(digest))
-            .collect::<Result<Vec<_>, _>>()?,
-        outputs: snapshot
-            .proposal
-            .output_object_ids
-            .iter()
-            .map(|digest| id48(digest))
-            .collect::<Result<Vec<_>, _>>()?,
-        intent: Some(warrant_object.clone()),
-        client_time: SystemClock.now(),
+            .collect::<Result<Vec<_>, _>>()
     };
-    let signed_action = SignedRecord::sign(&action, agent_key, repo.config().profile)?;
+    let inputs = object_ids(&snapshot.proposal.input_object_ids)?;
+    let outputs = object_ids(&snapshot.proposal.output_object_ids)?;
+    let scope = ActionScope {
+        repository: repo.config().repository.to_vec(),
+        paths: snapshot.proposal.paths.clone(),
+    };
+    let client_time = SystemClock.now();
+    let (action, warrant_object) = match &signer {
+        Signer::Device(key) => (
+            ActionRecord {
+                action_type: ActionType::Land,
+                actor: key.key_id(),
+                device: b"local:device".to_vec(),
+                delegation: None,
+                agent_run: None,
+                scope,
+                base: None,
+                inputs,
+                outputs,
+                intent: None,
+                client_time,
+            },
+            None,
+        ),
+        Signer::Agent {
+            key,
+            delegation,
+            delegation_id,
+            run,
+        } => {
+            let signed_warrant = signed_warrant.as_ref().ok_or(KernelError::InvalidParams(
+                "agent proof is missing its warrant",
+            ))?;
+            let delegation_record = delegation.decode_record().map_err(KernelError::from)?;
+            let warrant_object = warrant_object_id(signed_warrant, HashAlgorithm::Sha384);
+            (
+                ActionRecord {
+                    action_type: ActionType::Land,
+                    actor: key.key_id(),
+                    device: delegation_record.workload.clone(),
+                    delegation: Some(delegation_id.clone()),
+                    agent_run: Some(run.to_vec()),
+                    scope,
+                    base: None,
+                    inputs,
+                    outputs,
+                    intent: Some(warrant_object.clone()),
+                    client_time,
+                },
+                Some(warrant_object),
+            )
+        }
+    };
+    let signed_action = SignedRecord::sign(&action, signer.key(), repo.config().profile)?;
+    let reason = if human {
+        proof::AuthorizationReason {
+            code: b"HUMAN_DEVICE_SIGNATURE".to_vec(),
+            path: None,
+            rule: b"local-human-proof/v1".to_vec(),
+        }
+    } else {
+        proof::AuthorizationReason {
+            code: b"ACW_EXACT_MATCH".to_vec(),
+            path: None,
+            rule: b"local-agent-policy/v1".to_vec(),
+        }
+    };
     let authorization = proof::capture_authorization(
         &snapshot.proposal,
         proof::AuthorizationEvidenceInput {
@@ -460,11 +506,7 @@ pub fn create(args: &ProofCreateArgs) -> Result<(), CliError> {
             signer: &signer,
             profile: repo.config().profile,
             decision: proof::AuthorizationDecision::Allow,
-            reasons: &[proof::AuthorizationReason {
-                code: b"ACW_EXACT_MATCH".to_vec(),
-                path: None,
-                rule: b"local-agent-policy/v1".to_vec(),
-            }],
+            reasons: &[reason],
         },
     )
     .map_err(|error| CliError::Proof(error.to_string()))?;
@@ -473,7 +515,9 @@ pub fn create(args: &ProofCreateArgs) -> Result<(), CliError> {
         return Err(CliError::NothingToSave);
     };
     overlay.persist()?;
-    repo.store().put(&signed_warrant.payload)?;
+    if let Some(signed_warrant) = &signed_warrant {
+        repo.store().put(&signed_warrant.payload)?;
+    }
 
     let scan_change =
         Change::decode(&repo.store().get(&scan_revision)?).map_err(KernelError::from)?;
@@ -564,7 +608,7 @@ pub fn create(args: &ProofCreateArgs) -> Result<(), CliError> {
         append_journal_sequence: save_position,
         append_reread: op_reread.to_vec(),
         append_status: b"durable".to_vec(),
-        generation_writer: change_proof::sha384(agent_key.key_id().as_bytes()).to_vec(),
+        generation_writer: change_proof::sha384(signer.key().key_id().as_bytes()).to_vec(),
         generation: save_position,
         fence: save_position,
         compared: true,
@@ -781,14 +825,17 @@ pub fn create(args: &ProofCreateArgs) -> Result<(), CliError> {
         .clone()
         .unwrap_or_else(|| repo.root().join(".sor").join("proofs").join(proof_name));
     write_atomic(&proof_path, &envelope_bytes)?;
-    let warrant_path = repo
-        .root()
-        .join(".sor")
-        .join("proofs")
-        .join("warrants")
-        .join(format!("{}.acw", hex::encode(warrant_object.digest())));
-    let stored_warrant = StoredRecord::from_signed(&signed_warrant).encode()?;
-    write_atomic(&warrant_path, &stored_warrant)?;
+    let warrant_file = warrant_object.as_ref().map(|object| {
+        repo.root()
+            .join(".sor")
+            .join("proofs")
+            .join("warrants")
+            .join(format!("{}.acw", hex::encode(object.digest())))
+    });
+    if let (Some(signed_warrant), Some(warrant_path)) = (&signed_warrant, &warrant_file) {
+        let stored_warrant = StoredRecord::from_signed(signed_warrant).encode()?;
+        write_atomic(warrant_path, &stored_warrant)?;
+    }
 
     let output = Json::Object(vec![
         ("schema", Json::text(CREATE_SCHEMA)),
@@ -796,14 +843,20 @@ pub fn create(args: &ProofCreateArgs) -> Result<(), CliError> {
         ("code", Json::text("OK")),
         (
             "warrant_id",
-            Json::text(hex::encode(warrant.fields.warrant_id.clone())),
+            if human {
+                Json::Null
+            } else {
+                Json::text(hex::encode(warrant.fields.warrant_id.clone()))
+            },
         ),
         (
             "warrant_path",
-            Json::text(format!(
-                ".sor/proofs/warrants/{}.acw",
-                hex::encode(warrant_object.digest())
-            )),
+            warrant_object.as_ref().map_or(Json::Null, |object| {
+                Json::text(format!(
+                    ".sor/proofs/warrants/{}.acw",
+                    hex::encode(object.digest())
+                ))
+            }),
         ),
         (
             "proof_path",
@@ -874,7 +927,20 @@ pub fn create(args: &ProofCreateArgs) -> Result<(), CliError> {
                         ],
                     ),
                 ),
-                ("warrant", evidence("verified", Vec::new())),
+                (
+                    "warrant",
+                    evidence(
+                        "verified",
+                        if human {
+                            vec![
+                                ("present", Json::Bool(false)),
+                                ("absence", Json::text("explicit_human_device")),
+                            ]
+                        } else {
+                            Vec::new()
+                        },
+                    ),
+                ),
                 ("authorization", evidence("verified", Vec::new())),
                 ("integration", evidence("verified", Vec::new())),
                 ("durability", evidence("verified", Vec::new())),
