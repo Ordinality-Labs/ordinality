@@ -54,13 +54,6 @@ pub enum DeliveryVisibility {
     Final,
 }
 
-impl DeliveryVisibility {
-    /// Whether the DTO carries the exact stored promise bytes.
-    pub const fn carries_promise(self) -> bool {
-        matches!(self, Self::Final)
-    }
-}
-
 /// Stable deduplicating identity of one client attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct DeliveryAttemptKey {
