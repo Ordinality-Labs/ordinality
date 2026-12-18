@@ -7,7 +7,6 @@
 //! which the requirement counts as part of the run.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::env;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -25,6 +24,7 @@ use pqvcs_keystore::KeyStore;
 
 use crate::commands::save::print_snapshot_warnings;
 use crate::commands::undo::UndoArgs;
+use crate::commands::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::keys::current_signer;
@@ -96,12 +96,8 @@ struct Target {
 }
 
 /// Reverts one agent run's file changes, keeping later work.
-pub fn undo_run(args: &UndoArgs) -> Result<(), CliError> {
-    let cwd = env::current_dir().map_err(|source| CliError::Io {
-        path: PathBuf::from("<current directory>"),
-        source,
-    })?;
-    let repo = Repo::open(&cwd, LockMode::Write)?;
+pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     crate::commands::undo::refuse_git_in_progress(&repo, args.force)?;
     let (mut idx, _) = OpIndex::open(&repo)?;
     let key_store = KeyStore::device_default()?;

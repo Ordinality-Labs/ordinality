@@ -26,6 +26,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
+use super::RunContext;
 use crate::error::CliError;
 use crate::keys::{
     device_signer, existing_device_signer, publish_delegation, Signer, AGENT_KEY_VAR, AGENT_RUN_VAR,
@@ -52,8 +53,8 @@ pub struct AgentArgs {
 /// Runs a command under its own key (Requirement 13.1). The child's exit
 /// status becomes this process's exit status; a signal is status 1
 /// (Requirement 13.8).
-pub fn agent(args: &AgentArgs) -> Result<(), CliError> {
-    let status = run_agent(args)?;
+pub fn agent(args: &AgentArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let status = run_agent(args, ctx)?;
     if status == 0 {
         Ok(())
     } else {
@@ -65,7 +66,7 @@ pub fn agent(args: &AgentArgs) -> Result<(), CliError> {
 }
 
 /// The implementation, returning the child's exit status.
-fn run_agent(args: &AgentArgs) -> Result<i32, CliError> {
+fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
     check_args(args)?;
     if [AGENT_RUN_VAR, AGENT_KEY_VAR]
         .iter()
@@ -75,8 +76,7 @@ fn run_agent(args: &AgentArgs) -> Result<i32, CliError> {
             "ord agent cannot start inside an agent run",
         ));
     }
-    let cwd = std::env::current_dir().map_err(|e| io_err(Path::new("."), e))?;
-    let repo = Repo::open(&cwd, LockMode::Write)?;
+    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let (mut idx, _) = OpIndex::open(&repo)?;
     let key_store = KeyStore::device_default()?;
     let mut stderr = io::stderr();
@@ -154,7 +154,7 @@ fn run_agent(args: &AgentArgs) -> Result<i32, CliError> {
     drop(device);
 
     // shortcut: the Agent_Key sits in the environment of every process the agent starts, readable by the same OS user; upgrade to a local signing socket if agents start sharing machines with other users.
-    let mut child = match spawn_child(program, operands, &run, secret) {
+    let mut child = match spawn_child(program, operands, &run, secret, ctx.child_dir()) {
         Ok(child) => child,
         Err(launch) => {
             if SystemClock.now() < expiry {
@@ -179,7 +179,7 @@ fn run_agent(args: &AgentArgs) -> Result<i32, CliError> {
     // end Operation, both as the Agent_Key. When the Delegation expired while
     // the child ran, nothing more is recorded and the next writing command
     // closes the run as dead.
-    let repo = Repo::open(&cwd, LockMode::Write)?;
+    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let (mut idx, _) = OpIndex::open(&repo)?;
     if SystemClock.now() < expiry {
         end_run(&repo, &mut idx, &agent)?;
@@ -351,6 +351,7 @@ fn spawn_child(
     operands: &[OsString],
     run: &[u8; 16],
     secret: SecretKey,
+    child_dir: Option<&Path>,
 ) -> Result<Child, CliError> {
     let secret_text = secret.to_text()?;
     let mut command = Command::new(program);
@@ -358,6 +359,9 @@ fn spawn_child(
         .args(operands)
         .env(AGENT_RUN_VAR, hex::encode(run))
         .env(AGENT_KEY_VAR, secret_text.as_str());
+    if let Some(dir) = child_dir {
+        command.current_dir(dir);
+    }
     command.spawn().map_err(|e| io_err(Path::new(program), e))
 }
 
@@ -672,7 +676,7 @@ mod backend_tests {
     fn spawning_a_missing_program_is_an_io_error() {
         let (_, secret) = KeyPair::generate_exportable(Profile::Default).unwrap();
         let program = OsString::from("sor-test-no-such-program-7f3a");
-        let err = spawn_child(&program, &[], &[7; 16], secret).unwrap_err();
+        let err = spawn_child(&program, &[], &[7; 16], secret, None).unwrap_err();
         assert!(
             matches!(&err, CliError::Io { source, .. } if source.kind() == io::ErrorKind::NotFound),
             "{err}"

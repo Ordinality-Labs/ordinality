@@ -1,9 +1,6 @@
 //! `ord undo [--op X] [--force]` (Requirement 12). `ord undo --run` is in
 //! [`undo_run`](super::undo_run).
 
-use std::env;
-use std::path::PathBuf;
-
 use clap::Args;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -14,7 +11,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
-use crate::commands::prepare;
+use crate::commands::{prepare, RunContext};
 use crate::error::CliError;
 use crate::keys::current_signer;
 use crate::ops::{record, IndexedOp, OpIndex};
@@ -49,12 +46,8 @@ pub(crate) fn refuse_git_in_progress(repo: &Repo, force: bool) -> Result<(), Cli
 }
 
 /// Undoes the latest Operation, or the one `--op` names.
-pub fn undo(args: &UndoArgs) -> Result<(), CliError> {
-    let cwd = env::current_dir().map_err(|source| CliError::Io {
-        path: PathBuf::from("<current directory>"),
-        source,
-    })?;
-    let repo = Repo::open(&cwd, LockMode::Write)?;
+pub fn undo(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     refuse_git_in_progress(&repo, args.force)?;
     let (mut idx, _) = OpIndex::open(&repo)?;
     let key_store = KeyStore::device_default()?;

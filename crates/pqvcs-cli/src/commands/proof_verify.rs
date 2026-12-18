@@ -14,6 +14,7 @@ use pqvcs_server_core::offline_bundle::{
     read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes,
 };
 
+use super::RunContext;
 use crate::error::CliError;
 use crate::json::Json;
 
@@ -333,15 +334,22 @@ fn object_ids_from_roots(roots: &[PathBuf]) -> Result<BTreeSet<Vec<u8>>, CliErro
 }
 
 /// Verify a proof bundle without repository, store, network, clock, or writes.
-pub fn verify(args: &ProofVerifyArgs) -> Result<(), CliError> {
+pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     if let Some(repo) = &args.repo {
-        validate_read_only(repo)?;
+        let resolved = ctx.resolve_external(repo);
+        validate_read_only(&resolved)?;
     }
-    for root in &args.object_roots {
+    let object_roots: Vec<PathBuf> = args
+        .object_roots
+        .iter()
+        .map(|root| ctx.resolve_external(root))
+        .collect();
+    for root in &object_roots {
         validate_read_only(root)?;
     }
-    let bytes = fs::read(&args.path).map_err(|source| CliError::Io {
-        path: args.path.clone(),
+    let bundle_path = ctx.resolve_external(&args.path);
+    let bytes = fs::read(&bundle_path).map_err(|source| CliError::Io {
+        path: bundle_path,
         source,
     })?;
     let mut source = SliceBundleBytes::new(&bytes);
@@ -358,8 +366,8 @@ pub fn verify(args: &ProofVerifyArgs) -> Result<(), CliError> {
                 exit_code: 1,
             }
         })?;
-    if !args.object_roots.is_empty() {
-        let available = object_ids_from_roots(&args.object_roots)?;
+    if !object_roots.is_empty() {
+        let available = object_ids_from_roots(&object_roots)?;
         let missing = missing_dependencies(&bundle.envelope, &available);
         if !missing.is_empty() {
             let output = incomplete_output(&IncompleteProof { missing }, args.evaluation_time);

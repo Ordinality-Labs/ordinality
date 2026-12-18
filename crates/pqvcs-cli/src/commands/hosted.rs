@@ -28,6 +28,7 @@ use pqvcs_server_core::hosted_policy::{
 };
 use pqvcs_server_core::wire::{PROFILE_DEFAULT_ID, PROFILE_STRICT_ID};
 
+use super::RunContext;
 use crate::error::CliError;
 use crate::json::{self, Json};
 use crate::repo::{flush_dir, LockMode, Repo};
@@ -135,7 +136,7 @@ pub struct EnrollmentArgs {
 }
 
 /// Dispatches `ord hosted`.
-pub fn hosted(command: &HostedCommand) -> Result<(), CliError> {
+pub fn hosted(command: &HostedCommand, ctx: &RunContext) -> Result<(), CliError> {
     let mode = match command {
         HostedCommand::Preview(_) | HostedCommand::Status(_) => LockMode::Read,
         HostedCommand::Enroll(_)
@@ -143,13 +144,12 @@ pub fn hosted(command: &HostedCommand) -> Result<(), CliError> {
         | HostedCommand::DisableSync
         | HostedCommand::EnableSync => LockMode::Write,
     };
-    let cwd = std::env::current_dir().map_err(|source| io_error(Path::new("."), source))?;
-    let repo = Repo::open(&cwd, mode)?;
+    let repo = Repo::open(ctx.repo_dir(), mode)?;
     match command {
         HostedCommand::Preview(args) => preview(&repo, args),
         HostedCommand::Enroll(args) => enroll(&repo, args),
         HostedCommand::Status(args) => status(&repo, args),
-        HostedCommand::PolicyImport(args) => policy_import(&repo, args),
+        HostedCommand::PolicyImport(args) => policy_import(&repo, args, ctx),
         HostedCommand::DisableSync => set_sync(&repo, false),
         HostedCommand::EnableSync => set_sync(&repo, true),
     }
@@ -224,7 +224,7 @@ fn set_sync(repo: &Repo, enabled: bool) -> Result<(), CliError> {
     Ok(())
 }
 
-fn policy_import(repo: &Repo, args: &PolicyImportArgs) -> Result<(), CliError> {
+fn policy_import(repo: &Repo, args: &PolicyImportArgs, ctx: &RunContext) -> Result<(), CliError> {
     let mut pin = read_pin(repo)?;
     if !pin
         .preview
@@ -235,7 +235,8 @@ fn policy_import(repo: &Repo, args: &PolicyImportArgs) -> Result<(), CliError> {
             "policy distribution was not selected by the pinned enrollment",
         ));
     }
-    let release_bytes = read_bounded(&args.release, MAX_RELEASE_BYTES)?;
+    let release_path = ctx.resolve_external(&args.release);
+    let release_bytes = read_bounded(&release_path, MAX_RELEASE_BYTES)?;
     let key_id = KeyId(pin.preview.trusted_policy_publisher);
     let signer_path = repo
         .dir()
