@@ -44,7 +44,7 @@ pub const TAGS: [&str; 30] = [
     "pqvcs/gitsync/v1",
     "pqvcs/gitlink/v1",
     "pqvcs/agent-change-warrant/v1",
-    "pqvcs/hosted-policy-release/v1",
+    "pqvcs/hosted-policy-release/v2",
     "pqvcs/hosted-policy-decision/v1",
     "pqvcs/opindex/v1",
 ];
