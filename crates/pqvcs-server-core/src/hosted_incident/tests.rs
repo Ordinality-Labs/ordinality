@@ -790,3 +790,183 @@ fn m7inc_simulated_drill_matrix_covers_required_incidents() {
     assert_eq!(IncidentDrillKind::required().len(), 13);
     assert!(IncidentDrillKind::required().contains(&IncidentDrillKind::DualRecoveryApproval));
 }
+
+#[test]
+fn m7inc_m7_3_3_disclosure_operator_compromise_and_fork_rehearsal() {
+    let scope = d48(2);
+    let plan = d48(3);
+
+    let disclosure = route(IncidentTrigger::PossibleDisclosure);
+    assert_eq!(disclosure.severity, AlertSeverity::Sev1);
+    assert_eq!(
+        disclosure.containment,
+        ContainmentRequirement::StopScopedMutationAndPreserveEvidence
+    );
+    assert!(disclosure.write_freeze_required);
+    assert!(disclosure.unsafe_read_freeze_required);
+    assert!(disclosure.promotion_halt_required);
+    assert_eq!(
+        evaluate_acknowledgement(&disclosure, 360_000).unwrap(),
+        AcknowledgementOutcome::Timely
+    );
+    let decision = prepare_notification(
+        NotificationTemplate::NotificationDecision,
+        disclosure.severity,
+        disclosure.incident_digest,
+        scope,
+        SimulatedRecipient::TenantContactSimulation,
+        900_000,
+    )
+    .unwrap();
+    assert_eq!(decision.delivery, NotificationDelivery::SimulatedOnly);
+
+    let active_freeze = freeze(scope, disclosure.incident_digest);
+    assert!(matches!(
+        evaluate_scoped_write(&[active_freeze], &scope, 1_500).unwrap(),
+        ScopedAccessDecision::WriteFrozen {
+            reason: WriteFreezeReason::SeverityIntegrity,
+            ..
+        }
+    ));
+    assert!(matches!(
+        evaluate_unsafe_read(&[active_freeze], &scope, 1_500).unwrap(),
+        ScopedAccessDecision::UnsafeReadFrozen { .. }
+    ));
+    let permit = IncidentEvidencePermit {
+        scope_digest: scope,
+        incident_digest: disclosure.incident_digest,
+        actor_alias: alias(44),
+        role: IncidentRole::SecurityCustodyOwner,
+        capabilities: BTreeSet::from([IncidentEvidenceCapability::OpenPreservedEvidence]),
+        not_before_ms: 1_000,
+        expires_at_ms: 8_000,
+        max_items: 2,
+    };
+    let access = authorize_evidence_access(
+        &permit,
+        &scope,
+        &disclosure.incident_digest,
+        IncidentEvidenceCapability::OpenPreservedEvidence,
+        1_500,
+        1,
+    )
+    .unwrap();
+    assert_eq!(
+        access.access_class,
+        EvidenceAccessClass::SealedPreservedEvidence
+    );
+    assert!(access.audit_required);
+
+    let compromise = route(IncidentTrigger::CompromisedSigningIdentity);
+    assert_eq!(compromise.severity, AlertSeverity::Sev1);
+    assert_eq!(
+        evaluate_acknowledgement(&compromise, compromise.acknowledgement_due_ms + 1).unwrap(),
+        AcknowledgementOutcome::LateEscalationRequired
+    );
+    let escalation = prepare_notification(
+        NotificationTemplate::EscalationPage,
+        compromise.severity,
+        compromise.incident_digest,
+        scope,
+        SimulatedRecipient::OperationsBridge,
+        compromise.escalation_due_ms,
+    )
+    .unwrap();
+    assert_eq!(escalation.delivery, NotificationDelivery::SimulatedOnly);
+    let mut compromised = recovery_approval(
+        IncidentRole::RecoveryOwner,
+        21,
+        compromise.incident_digest,
+        scope,
+        plan,
+    );
+    compromised.revoked = true;
+    assert!(matches!(
+        validate_dual_recovery_approvals(
+            &[
+                compromised,
+                recovery_approval(
+                    IncidentRole::SecurityCustodyOwner,
+                    22,
+                    compromise.incident_digest,
+                    scope,
+                    plan,
+                ),
+            ],
+            compromise.incident_digest,
+            scope,
+            plan,
+            5_000,
+        ),
+        Err(HostedIncidentError::MissingApproval(_))
+    ));
+    let approvals = dual_approval_facts(compromise.incident_digest, scope, plan);
+    let dual = validate_dual_recovery_approvals(
+        &approvals,
+        compromise.incident_digest,
+        scope,
+        plan,
+        5_000,
+    )
+    .unwrap();
+    let compromise_freeze = freeze(scope, compromise.incident_digest);
+    let lifted = lift_write_freeze(&compromise_freeze, &dual, 6_000).unwrap();
+    assert_eq!(
+        evaluate_scoped_write(&[lifted], &scope, 6_001).unwrap(),
+        ScopedAccessDecision::NotBlockedByFreeze
+    );
+
+    let fork = route(IncidentTrigger::ConflictingWitnesses);
+    assert_eq!(fork.severity, AlertSeverity::Sev1);
+    assert!(matches!(
+        select_recovery_strategy(
+            DeploymentCutoverState::AfterSuccessorCommit,
+            RecoveryStrategy::HistoryRollback,
+            &forward_facts(),
+        ),
+        Err(HostedIncidentError::DestructiveRollback)
+    ));
+    assert_eq!(
+        select_recovery_strategy(
+            DeploymentCutoverState::AfterSuccessorCommit,
+            RecoveryStrategy::ForwardRecovery,
+            &forward_facts(),
+        )
+        .unwrap(),
+        RecoveryStrategyDecision::ForwardRecoveryPermitted
+    );
+    let mut rollout = all_present_rollout();
+    rollout.active_alert = Some(AlertSeverity::Sev1);
+    let halted = evaluate_promotion_control(PromotionStage::Canary, &rollout).unwrap();
+    assert_eq!(
+        halted.decision,
+        PromotionDecision::Halt(PromotionHaltReason::IntegrityFailure)
+    );
+    assert!(!halted.automatic_promotion);
+
+    let closure = evaluate_incident_closure(
+        &disclosure,
+        &IncidentTimeline {
+            detected_ms: disclosure.detected_ms,
+            acknowledged_ms: 360_000,
+            contained_ms: 400_000,
+            evidence_access_ms: 420_000,
+            escalated_ms: None,
+            notification_decision_ms: 900_000,
+            recovery_started_ms: 950_000,
+            recovery_completed_ms: 1_200_000,
+            owner_review_ms: 1_300_000,
+            closed_ms: 1_400_000,
+        },
+        &PostIncidentReview {
+            root_cause_digest: d48(1),
+            corrective_owner_alias: alias(8),
+            corrective_action_digest: d48(2),
+            retest_digest: d48(3),
+            reviewer_alias: alias(9),
+        },
+    )
+    .unwrap();
+    assert!(closure.owner_reviewed);
+    assert_eq!(closure.severity, AlertSeverity::Sev1);
+}
