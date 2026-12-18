@@ -1,0 +1,11 @@
+[package]
+name = "pqvcs-hosted-service"
+description = "M7 authenticated hosted transport service"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+pqvcs-hosted-net.workspace = true
+

@@ -52,6 +52,7 @@ mldsa-context = ["pqvcs-kernel/mldsa-context", "pqvcs-keystore/mldsa-context"]
 fault-injection = []
 # Enables test-only helper binaries through the self dev-dependency below.
 test-utils = []
+hosted-client = ["dep:pqvcs-hosted-net"]
 
 [dependencies]
 # A path dependency, not the workspace entry: that one keeps the kernel's
@@ -61,6 +62,7 @@ pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
 # Device_Key files (M2 Requirement 1.1), with features passed on as above.
 pqvcs-keystore = { path = "../pqvcs-keystore", default-features = false }
 pqvcs-server-core.workspace = true
+pqvcs-hosted-net = { workspace = true, optional = true }
 clap.workspace = true
 fs-mac-unicode = "=0.2.1"
 hex.workspace = true

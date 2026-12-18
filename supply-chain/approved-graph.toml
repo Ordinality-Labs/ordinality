@@ -458,7 +458,7 @@ name = "pqvcs-cli"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
-features = ["default", "fault-injection", "mldsa-context", "test-utils"]
+features = ["default", "fault-injection", "hosted-client", "mldsa-context", "test-utils"]
 
 [[package]]
 name = "pqvcs-e5-test-adapter"
@@ -476,6 +476,20 @@ features = []
 
 [[package]]
 name = "pqvcs-feature-qualification-adapter"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
+name = "pqvcs-hosted-net"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = ["default"]
+
+[[package]]
+name = "pqvcs-hosted-service"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"

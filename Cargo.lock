@@ -449,6 +449,7 @@ dependencies = [
  "fs-mac-unicode",
  "hex",
  "pqvcs-cli",
+ "pqvcs-hosted-net",
  "pqvcs-kernel",
  "pqvcs-keystore",
  "pqvcs-server-core",
@@ -485,6 +486,21 @@ version = "0.1.0"
 dependencies = [
  "pqvcs-server-qualification",
  "serde_json",
+]
+
+[[package]]
+name = "pqvcs-hosted-net"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "zeroize",
+]
+
+[[package]]
+name = "pqvcs-hosted-service"
+version = "0.1.0"
+dependencies = [
+ "pqvcs-hosted-net",
 ]
 
 [[package]]
