@@ -2,9 +2,9 @@
 //!
 //! **The on-ramp's rules** (on-ramp Requirements 3.2 to 3.5, 3.10): the
 //! directory is created with mode 0700 and files with mode 0600 on Unix, and
-//! both are refused when group- or world-accessible or owned by someone other
-//! than the owner of `$HOME`, or when `$HOME` is unset or unreadable, so the
-//! owner can't be checked. A new key file is a `create_new` temporary
+//! both are refused when group- or world-accessible, symlinked, or owned by
+//! someone other than the process effective user (`geteuid()`). A new key file
+//! is a `create_new` temporary
 //! file, flushed with `sync_all` and hard-linked into place, so an existing
 //! file is never replaced; `AlreadyExists` from the link means another run
 //! won the race, and its key is loaded. After a successful link or rename the
@@ -288,17 +288,11 @@ impl KeyStore {
     /// Loads an entry that exists (Requirements 7.4, 7.7).
     fn load_existing(&self, entry: &str) -> Result<SecretKey, KeyStoreError> {
         let path = self.path(entry);
-        let dir_meta = fs::metadata(&self.dir).map_err(|source| io_error(&self.dir, source))?;
-        check_private(&self.dir, &dir_meta)?;
-        let meta = fs::metadata(&path).map_err(|source| unreadable(entry, source))?;
-        check_private(&path, &meta)?;
         let damaged = || KeyStoreError::Damaged {
             entry: entry.to_owned(),
             path: path.clone(),
         };
-        let bytes = read_key_file(&path)
-            .map_err(|source| unreadable(entry, source))?
-            .ok_or_else(damaged)?;
+        let bytes = read_private_entry(&self.dir, entry, &path)?.ok_or_else(damaged)?;
         let text = std::str::from_utf8(&bytes).map_err(|_| damaged())?;
         match SecretKey::from_text(text) {
             Ok(key) => Ok(key),
@@ -324,8 +318,7 @@ impl KeyStore {
         builder
             .create(&self.dir)
             .map_err(|source| io_error(&self.dir, source))?;
-        let meta = fs::metadata(&self.dir).map_err(|source| io_error(&self.dir, source))?;
-        check_private(&self.dir, &meta)?;
+        check_private_dir(&self.dir)?;
         sync_parent_dirs(&self.dir).map_err(|(path, source)| io_error(&path, source))?;
         Ok(())
     }
@@ -529,10 +522,159 @@ fn unreadable(entry: &str, source: io::Error) -> KeyStoreError {
     }
 }
 
-/// Reads a key file into a cleared-on-drop buffer of fixed size. `None` if
-/// the file is longer than [`MAX_KEY_FILE_LEN`].
-pub fn read_key_file(path: &Path) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
-    let mut file = File::open(path)?;
+/// Opens a regular file without following symlinks and returns both the open
+/// handle and its `fstat` metadata.
+#[cfg(unix)]
+fn open_regular_nofollow(path: &Path) -> io::Result<(File, fs::Metadata)> {
+    use rustix::fs::{open, Mode, OFlags};
+
+    let file = File::from(open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    let metadata = file.metadata()?;
+    require_regular_file(file, metadata)
+}
+
+#[cfg(windows)]
+fn open_regular_nofollow(path: &Path) -> io::Result<(File, fs::Metadata)> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected a regular file",
+        ));
+    }
+    Ok((file, metadata))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn open_regular_nofollow(path: &Path) -> io::Result<(File, fs::Metadata)> {
+    let file = File::open(path)?;
+    let metadata = file.metadata()?;
+    require_regular_file(file, metadata)
+}
+
+#[cfg(not(windows))]
+fn require_regular_file(file: File, metadata: fs::Metadata) -> io::Result<(File, fs::Metadata)> {
+    if metadata.is_file() {
+        Ok((file, metadata))
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected a regular file",
+        ))
+    }
+}
+
+/// Opens a key directory without following symlinks on Unix, checks its
+/// `fstat` permissions and ownership, and returns the open directory handle.
+#[cfg(unix)]
+fn open_private_dir(dir: &Path) -> Result<File, KeyStoreError> {
+    use rustix::fs::{open, Mode, OFlags};
+
+    let dir_file = File::from(
+        open(
+            dir,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|source| io_error(dir, source.into()))?,
+    );
+    let meta = dir_file
+        .metadata()
+        .map_err(|source| io_error(dir, source))?;
+    check_private(dir, &meta)?;
+    Ok(dir_file)
+}
+
+/// Checks that `dir` is a real (non-symlink) directory private to the current
+/// user on Unix.
+#[cfg(unix)]
+fn check_private_dir(dir: &Path) -> Result<(), KeyStoreError> {
+    open_private_dir(dir).map(|_| ())
+}
+
+#[cfg(windows)]
+fn check_private_dir(dir: &Path) -> Result<(), KeyStoreError> {
+    use std::os::windows::fs::MetadataExt;
+
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+    let meta = fs::symlink_metadata(dir).map_err(|source| io_error(dir, source))?;
+    if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io_error(
+            dir,
+            io::Error::new(io::ErrorKind::InvalidData, "expected a directory"),
+        ));
+    }
+    check_private(dir, &meta)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn check_private_dir(dir: &Path) -> Result<(), KeyStoreError> {
+    let meta = fs::symlink_metadata(dir).map_err(|source| io_error(dir, source))?;
+    if !meta.is_dir() {
+        return Err(io_error(
+            dir,
+            io::Error::new(io::ErrorKind::InvalidData, "expected a directory"),
+        ));
+    }
+    check_private(dir, &meta)
+}
+
+/// Opens `dir` and `entry` without following symlinks, checks `fstat`
+/// permissions and ownership on both descriptors, and reads the entry from the
+/// opened file handle.
+#[cfg(unix)]
+fn read_private_entry(
+    dir: &Path,
+    entry: &str,
+    path: &Path,
+) -> Result<Option<Zeroizing<Vec<u8>>>, KeyStoreError> {
+    use rustix::fs::{openat, Mode, OFlags};
+
+    let dir_file = open_private_dir(dir)?;
+    let file = File::from(
+        openat(
+            &dir_file,
+            entry,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|source| unreadable(entry, source.into()))?,
+    );
+    let metadata = file
+        .metadata()
+        .map_err(|source| unreadable(entry, source))?;
+    let (mut file, meta) =
+        require_regular_file(file, metadata).map_err(|source| unreadable(entry, source))?;
+    check_private(path, &meta)?;
+    read_key_from_file(&mut file).map_err(|source| unreadable(entry, source))
+}
+
+#[cfg(not(unix))]
+fn read_private_entry(
+    dir: &Path,
+    entry: &str,
+    path: &Path,
+) -> Result<Option<Zeroizing<Vec<u8>>>, KeyStoreError> {
+    check_private_dir(dir)?;
+    read_private_key_file(path).map_err(|err| match err {
+        KeyStoreError::Io { source, .. } => unreadable(entry, source),
+        other => other,
+    })
+}
+
+fn read_key_from_file(file: &mut File) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
     let cap = MAX_KEY_FILE_LEN.saturating_add(1);
     let mut buf = Zeroizing::new(vec![0u8; cap]);
     let mut filled = 0usize;
@@ -549,6 +691,23 @@ pub fn read_key_file(path: &Path) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
     }
     buf.truncate(filled);
     Ok(Some(buf))
+}
+
+/// Opens a key file without following symlinks, checks via `fstat` that it is
+/// a regular file private to the current user on Unix, and reads up to
+/// [`MAX_KEY_FILE_LEN`] bytes from that same descriptor into a cleared-on-drop
+/// buffer. Returns `Ok(None)` if the file is longer than [`MAX_KEY_FILE_LEN`].
+pub fn read_private_key_file(path: &Path) -> Result<Option<Zeroizing<Vec<u8>>>, KeyStoreError> {
+    let (mut file, meta) = open_regular_nofollow(path).map_err(|source| io_error(path, source))?;
+    check_private(path, &meta)?;
+    read_key_from_file(&mut file).map_err(|source| io_error(path, source))
+}
+
+/// Reads a key file into a cleared-on-drop buffer of fixed size without
+/// following symlinks. `None` if the file is longer than [`MAX_KEY_FILE_LEN`].
+pub fn read_key_file(path: &Path) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
+    let (mut file, _meta) = open_regular_nofollow(path)?;
+    read_key_from_file(&mut file)
 }
 
 /// Writes the key text and a newline from the text's own buffer, then
@@ -655,13 +814,12 @@ pub fn sync_dir(dir: &Path) -> io::Result<()> {
 }
 
 /// On Unix, refuses a key file or key directory that grants group or others
-/// any access (as OpenSSH does), or whose owner differs from the owner of
-/// `$HOME`, and fails closed when `$HOME` is unset, empty or unreadable.
-/// Does nothing elsewhere: on Windows the file inherits the ACL of
-/// `%LOCALAPPDATA%`.
+/// any access (as OpenSSH does), or whose owner differs from the process
+/// effective UID (`geteuid()`). Does nothing elsewhere: on Windows the file
+/// inherits the ACL of `%LOCALAPPDATA%`.
 #[cfg(unix)]
 pub fn check_private(path: &Path, meta: &fs::Metadata) -> Result<(), KeyStoreError> {
-    check_private_unix(path, meta, std::env::var_os("HOME"))
+    check_private_unix(path, meta, rustix::process::geteuid().as_raw())
 }
 
 /// See the Unix version: on Windows the file inherits the ACL of
@@ -671,13 +829,13 @@ pub fn check_private(_path: &Path, _meta: &fs::Metadata) -> Result<(), KeyStoreE
     Ok(())
 }
 
-/// [`check_private`] with `$HOME` passed in, so tests needn't change the
-/// process environment.
+/// [`check_private`] with `expected_uid` passed in, so tests can verify
+/// mismatched ownership without changing process credentials.
 #[cfg(unix)]
 fn check_private_unix(
     path: &Path,
     meta: &fs::Metadata,
-    home: Option<OsString>,
+    expected_uid: u32,
 ) -> Result<(), KeyStoreError> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     if meta.permissions().mode() & 0o077 != 0 {
@@ -685,16 +843,7 @@ fn check_private_unix(
             path: path.to_path_buf(),
         });
     }
-    // shortcut: std has no getuid, so the owner check compares with $HOME's
-    // owner; upgrade when a pinned crate gives the real uid without unsafe.
-    let home_uid = home
-        .filter(|h| !h.is_empty())
-        .and_then(|h| fs::metadata(h).ok())
-        .map(|m| m.uid())
-        .ok_or_else(|| KeyStoreError::OwnerUnknown {
-            path: path.to_path_buf(),
-        })?;
-    if home_uid != meta.uid() {
+    if meta.uid() != expected_uid {
         return Err(KeyStoreError::WrongOwner {
             path: path.to_path_buf(),
         });
@@ -705,12 +854,14 @@ fn check_private_unix(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-    /// A private file of this user's under a fresh directory.
+    /// A private file of this user's under a fresh mode-0700 directory.
     fn own_private_file(name: &str) -> (PathBuf, fs::Metadata) {
         let dir = std::env::temp_dir().join(format!("pqks-owner-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
         let path = dir.join("k");
         drop(create_private(&path).unwrap());
         let meta = fs::metadata(&path).unwrap();
@@ -718,38 +869,131 @@ mod tests {
     }
 
     #[test]
-    fn owner_check_fails_closed_without_a_readable_home() {
-        let (dir, meta) = own_private_file("nohome");
+    fn owner_check_uses_effective_uid() {
+        let (dir, meta) = own_private_file("euid");
         let path = dir.join("k");
-        for home in [
-            None,
-            Some(OsString::new()),
-            Some(dir.join("missing").into_os_string()),
-        ] {
-            let r = check_private_unix(&path, &meta, home.clone());
-            assert!(
-                matches!(&r, Err(KeyStoreError::OwnerUnknown { path: p }) if *p == path),
-                "{home:?}: {r:?}"
-            );
-            assert!(r.unwrap_err().to_string().contains("HOME"));
-        }
-        check_private_unix(&path, &meta, Some(dir.clone().into_os_string())).unwrap();
+        let euid = rustix::process::geteuid().as_raw();
+        assert_eq!(meta.uid(), euid);
+        check_private(&path, &meta).unwrap();
+        check_private_unix(&path, &meta, euid).unwrap();
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn owner_check_refuses_a_file_owned_by_another_user() {
-        use std::os::unix::fs::MetadataExt;
         let (dir, meta) = own_private_file("wrong");
         let path = dir.join("k");
-        let root = Path::new("/");
-        let root_uid = fs::metadata(root).unwrap().uid();
-        // Run as root, `/` has this file's owner; nothing to compare.
-        if root_uid != meta.uid() {
-            let r = check_private_unix(&path, &meta, Some(root.as_os_str().to_owned()));
+        let other_uid = meta.uid().wrapping_add(1);
+        let r = check_private_unix(&path, &meta, other_uid);
+        assert!(
+            matches!(&r, Err(KeyStoreError::WrongOwner { path: p }) if *p == path),
+            "{r:?}"
+        );
+        let msg = r.unwrap_err().to_string();
+        assert!(!msg.contains("HOME"), "{msg}");
+        assert!(!msg.contains("home directory"), "{msg}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn symlinked_key_file_is_refused() {
+        let (dir, _) = own_private_file("symlink-file");
+        let real = dir.join("k");
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        let err = read_private_key_file(&link).unwrap_err();
+        assert!(
+            matches!(&err, KeyStoreError::Io { path: p, .. } if *p == link),
+            "{err:?}"
+        );
+        assert!(read_key_file(&link).is_err());
+
+        let store = KeyStore::file(&dir);
+        let load_err = store.load("link").unwrap_err();
+        assert!(
+            matches!(&load_err, KeyStoreError::Unreadable { entry, .. } if entry == "link"),
+            "{load_err:?}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dangling_symlink_key_file_is_refused() {
+        let (dir, _) = own_private_file("dangling-symlink");
+        let link = dir.join("dangling");
+        std::os::unix::fs::symlink(dir.join("missing"), &link).unwrap();
+
+        let store = KeyStore::file(&dir);
+        let load_err = store.load("dangling").unwrap_err();
+        assert!(
+            matches!(&load_err, KeyStoreError::Unreadable { entry, .. } if entry == "dangling"),
+            "{load_err:?}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn symlinked_key_directory_is_refused() {
+        let base = std::env::temp_dir().join(format!("pqks-symlink-dir-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let real_dir = base.join("real");
+        let link_dir = base.join("link");
+        let real_store = KeyStore::file(&real_dir);
+        real_store.load_or_create("k", Profile::Strict).unwrap();
+        std::os::unix::fs::symlink(&real_dir, &link_dir).unwrap();
+
+        let symlink_store = KeyStore::file(&link_dir);
+        let load_err = symlink_store.load("k").unwrap_err();
+        assert!(
+            matches!(&load_err, KeyStoreError::Io { path: p, .. } if *p == link_dir),
+            "{load_err:?}"
+        );
+        let create_err = symlink_store
+            .load_or_create("new-key", Profile::Strict)
+            .unwrap_err();
+        assert!(
+            matches!(&create_err, KeyStoreError::Io { path: p, .. } if *p == link_dir),
+            "{create_err:?}"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn non_regular_key_files_are_refused() {
+        let (dir, _) = own_private_file("non-regular");
+        let subdir = dir.join("subdir");
+        fs::create_dir(&subdir).unwrap();
+        fs::set_permissions(&subdir, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let dir_err = read_private_key_file(&subdir).unwrap_err();
+        assert!(
+            matches!(&dir_err, KeyStoreError::Io { path: p, source } if *p == subdir && source.kind() == io::ErrorKind::InvalidData),
+            "{dir_err:?}"
+        );
+
+        let store = KeyStore::file(&dir);
+        let store_dir_err = store.load("subdir").unwrap_err();
+        assert!(
+            matches!(&store_dir_err, KeyStoreError::Unreadable { entry, source } if entry == "subdir" && source.kind() == io::ErrorKind::InvalidData),
+            "{store_dir_err:?}"
+        );
+
+        let fifo = dir.join("pipe");
+        let status = std::process::Command::new("mkfifo")
+            .args(["-m", "600"])
+            .arg(&fifo)
+            .status();
+        if status.is_ok_and(|s| s.success()) {
+            let fifo_err = read_private_key_file(&fifo).unwrap_err();
             assert!(
-                matches!(&r, Err(KeyStoreError::WrongOwner { path: p }) if *p == path),
-                "{r:?}"
+                matches!(&fifo_err, KeyStoreError::Io { path: p, source } if *p == fifo && source.kind() == io::ErrorKind::InvalidData),
+                "{fifo_err:?}"
+            );
+            let store_fifo_err = store.load("pipe").unwrap_err();
+            assert!(
+                matches!(&store_fifo_err, KeyStoreError::Unreadable { entry, source } if entry == "pipe" && source.kind() == io::ErrorKind::InvalidData),
+                "{store_fifo_err:?}"
             );
         }
         let _ = fs::remove_dir_all(&dir);

@@ -80,6 +80,10 @@ pub enum CliError {
         "working copy has no parent revision (@-); run 'ord save' first or pass --from <revision>"
     )]
     NoParentRevision,
+    /// A path given to `ord restore` does not exist in the working copy or
+    /// source revision.
+    #[error("path not found: {}", crate::display::escape(.0))]
+    PathNotFound(Vec<u8>),
     /// A revision expression names nothing.
     #[error("unknown revision {0}")]
     UnknownRevision(String),
@@ -219,6 +223,7 @@ impl CliError {
             Self::UnknownOperation(_) => "unknown_operation",
             Self::AmbiguousOperation { .. } => "ambiguous_operation",
             Self::NoParentRevision => "no_parent_revision",
+            Self::PathNotFound(_) => "path_not_found",
             Self::UnknownRevision(_) => "unknown_revision",
             Self::AmbiguousRevision { .. } => "ambiguous_revision",
             Self::UnknownRun(_) => "unknown_run",
@@ -327,5 +332,14 @@ mod tests {
         let dead_run = CliError::DeadRunRecovery;
         assert_eq!(dead_run.stable_kind(), "dead_run_recovery");
         assert!(dead_run.to_string().contains("ord status"), "{dead_run}");
+    }
+
+    #[test]
+    fn path_not_found_escapes_control_bytes_and_has_stable_kind() {
+        let err = CliError::PathNotFound(b"line\nfeed\x1b[31m".to_vec());
+        let shown = err.to_string();
+        assert_eq!(shown, "path not found: line\\x0afeed\\x1b[31m");
+        assert!(!shown.contains(['\n', '\x1b']));
+        assert_eq!(err.stable_kind(), "path_not_found");
     }
 }

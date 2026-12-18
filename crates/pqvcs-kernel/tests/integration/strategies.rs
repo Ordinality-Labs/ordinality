@@ -1178,16 +1178,6 @@ pub fn entry_kind() -> impl Strategy<Value = EntryKind> {
     prop::sample::select(EntryKind::ALL.to_vec())
 }
 
-/// A Tree_Entry with a valid name and a target of `alg` (any digest: the
-/// target need not exist or be of a known kind).
-pub fn tree_entry_for(alg: HashAlgorithm) -> impl Strategy<Value = TreeEntry> {
-    (entry_name(), entry_kind(), object_id_for(alg)).prop_map(|(name, kind, target)| TreeEntry {
-        name,
-        kind,
-        target,
-    })
-}
-
 /// A Tree of up to eight entries with distinct names, targets of `alg`.
 pub fn tree_for(alg: HashAlgorithm) -> impl Strategy<Value = Tree> {
     prop::collection::btree_map(entry_name(), (entry_kind(), object_id_for(alg)), 0..8).prop_map(
@@ -1396,23 +1386,12 @@ impl HistoryRecord {
 // Both object formats, every record, foreign entries and every HEAD kind.
 
 use pqvcs_kernel::git::{
-    ForeignEntry, GitCommitRecord, GitId, GitLink, GitObjectType, GitSyncRecord, HeadState,
-    ObjectFormat, Origin,
+    ForeignEntry, GitCommitRecord, GitId, GitLink, GitSyncRecord, HeadState, ObjectFormat, Origin,
 };
 
 /// Either Git object format.
 pub fn object_format() -> impl Strategy<Value = ObjectFormat> {
     prop_oneof![Just(ObjectFormat::Sha1), Just(ObjectFormat::Sha256)]
-}
-
-/// Any Git object type.
-pub fn git_object_type() -> impl Strategy<Value = GitObjectType> {
-    prop_oneof![
-        Just(GitObjectType::Blob),
-        Just(GitObjectType::Tree),
-        Just(GitObjectType::Commit),
-        Just(GitObjectType::Tag),
-    ]
 }
 
 /// A Git_ID with a random digest of `format`'s length.
