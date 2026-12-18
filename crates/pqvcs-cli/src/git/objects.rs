@@ -209,6 +209,31 @@ impl CatFile {
     }
 }
 
+/// An object-existence checker backed by a single Git `cat-file --batch-check` process.
+#[derive(Debug)]
+pub struct CatFileCheck {
+    batch: Batch,
+}
+
+impl CatFileCheck {
+    /// Starts one Git child for all existence checks through this checker.
+    pub fn start(git: &Git) -> Result<Self, CliError> {
+        let batch = git.batch(&[OsStr::new("cat-file"), OsStr::new("--batch-check")])?;
+        Ok(Self { batch })
+    }
+
+    /// Returns an object's type if it exists in Git, or `None` if it is missing.
+    ///
+    /// Drop this checker after an error, since the batch stream may not be aligned.
+    pub fn check(&mut self, id: &GitId) -> Result<Option<GitObjectType>, CliError> {
+        let hex = hex::encode(id.bytes());
+        writeln!(self.batch, "{hex}")
+            .and_then(|()| self.batch.flush())
+            .map_err(|_| CliError::GitData("could not send cat-file request"))?;
+        read_cat_file_check_response(&mut self.batch, hex.as_bytes())
+    }
+}
+
 fn read_cat_file_header(input: &mut impl Read) -> Result<Vec<u8>, CliError> {
     let mut header = Vec::with_capacity(CAT_FILE_HEADER_LIMIT);
     for _ in 0..CAT_FILE_HEADER_LIMIT {
@@ -225,13 +250,12 @@ fn read_cat_file_header(input: &mut impl Read) -> Result<Vec<u8>, CliError> {
     Err(CliError::GitData("cat-file header exceeds size limit"))
 }
 
-fn read_cat_file_response(
-    input: &mut impl Read,
+fn parse_cat_file_header(
+    header: &[u8],
     requested_hex: &[u8],
-) -> Result<Option<(GitObjectType, Vec<u8>)>, CliError> {
-    let header = read_cat_file_header(input)?;
+) -> Result<Option<(GitObjectType, u64)>, CliError> {
     let (hex, rest) =
-        split_field(&header, b' ').ok_or(CliError::GitData("malformed cat-file header"))?;
+        split_field(header, b' ').ok_or(CliError::GitData("malformed cat-file header"))?;
     if hex != requested_hex {
         return Err(CliError::GitData(
             "cat-file object ID did not match request",
@@ -253,10 +277,33 @@ fn read_cat_file_response(
         .ok()
         .filter(|size| size.bytes().all(|byte| byte.is_ascii_digit()))
         .and_then(|size| size.parse::<u64>().ok())
-        .filter(|&size| size <= CAT_FILE_OBJECT_LIMIT)
         .ok_or(CliError::GitData(
             "invalid or oversized cat-file object size",
         ))?;
+    Ok(Some((ty, size)))
+}
+
+fn read_cat_file_check_response(
+    input: &mut impl Read,
+    requested_hex: &[u8],
+) -> Result<Option<GitObjectType>, CliError> {
+    let header = read_cat_file_header(input)?;
+    Ok(parse_cat_file_header(&header, requested_hex)?.map(|(ty, _)| ty))
+}
+
+fn read_cat_file_response(
+    input: &mut impl Read,
+    requested_hex: &[u8],
+) -> Result<Option<(GitObjectType, Vec<u8>)>, CliError> {
+    let header = read_cat_file_header(input)?;
+    let Some((ty, size)) = parse_cat_file_header(&header, requested_hex)? else {
+        return Ok(None);
+    };
+    if size > CAT_FILE_OBJECT_LIMIT {
+        return Err(CliError::GitData(
+            "invalid or oversized cat-file object size",
+        ));
+    }
 
     // shortcut: whole-file buffer, as M2's snapshot does; stream when tracked files over a few hundred MiB matter.
     let mut body = Vec::new();
@@ -708,6 +755,77 @@ printf '%s blob 5\nhi' "$id"
             None
         );
         assert!(input.is_empty());
+    }
+
+    #[test]
+    fn cat_file_check_detects_loose_packed_and_missing_objects() {
+        for (format, init_flag) in [
+            (ObjectFormat::Sha1, "--object-format=sha1"),
+            (ObjectFormat::Sha256, "--object-format=sha256"),
+        ] {
+            let scratch = Scratch::new();
+            let mut env = EnvGuard::new();
+            isolate_git_env(&mut env, &scratch.0);
+            env.remove("ORD_GIT");
+            let _ = scratch.git(&["init", "--quiet", "--template=", init_flag]);
+            let objects = scratch.0.join(".git").join("objects");
+            let writer = LooseWriter::new(objects.clone(), format);
+            let blob_id = writer
+                .write(GitObjectType::Blob, b"packed sibling")
+                .unwrap();
+            let tree = tree_body(&[GitTreeEntry {
+                mode: 0o100644,
+                name: b"sibling".to_vec(),
+                id: blob_id.clone(),
+            }])
+            .unwrap();
+            let tree_id = writer.write(GitObjectType::Tree, &tree).unwrap();
+            let commit = commit_body(&NewCommit {
+                tree: tree_id.clone(),
+                parents: Vec::new(),
+                name: b"Sor Test".to_vec(),
+                email: b"test@ord.invalid".to_vec(),
+                time_ms: 1_700_000_000_000,
+                change_id: ChangeId([0xcd; 16]),
+                message: b"pack check\n".to_vec(),
+            })
+            .unwrap();
+            let commit_id = writer.write(GitObjectType::Commit, &commit).unwrap();
+            let missing_id = git_object_id(format, GitObjectType::Blob, b"never written");
+            let _ = scratch.git(&[
+                "update-ref",
+                "refs/heads/main",
+                &hex::encode(commit_id.bytes()),
+            ]);
+
+            let git = Git::find(&scratch.0).unwrap();
+            let mut checker = CatFileCheck::start(&git).unwrap();
+            assert_eq!(checker.check(&blob_id).unwrap(), Some(GitObjectType::Blob));
+            assert_eq!(checker.check(&tree_id).unwrap(), Some(GitObjectType::Tree));
+            assert_eq!(
+                checker.check(&commit_id).unwrap(),
+                Some(GitObjectType::Commit)
+            );
+            assert_eq!(checker.check(&missing_id).unwrap(), None);
+            drop(checker);
+
+            let _ = scratch.git(&["gc", "--prune=now", "--quiet"]);
+            let blob_hex = hex::encode(blob_id.bytes());
+            let (shard, name) = blob_hex.split_at(2);
+            assert!(
+                !objects.join(shard).join(name).exists(),
+                "expected git gc to pack loose blob"
+            );
+
+            let mut checker = CatFileCheck::start(&git).unwrap();
+            assert_eq!(checker.check(&blob_id).unwrap(), Some(GitObjectType::Blob));
+            assert_eq!(checker.check(&tree_id).unwrap(), Some(GitObjectType::Tree));
+            assert_eq!(
+                checker.check(&commit_id).unwrap(),
+                Some(GitObjectType::Commit)
+            );
+            assert_eq!(checker.check(&missing_id).unwrap(), None);
+        }
     }
 
     #[test]
