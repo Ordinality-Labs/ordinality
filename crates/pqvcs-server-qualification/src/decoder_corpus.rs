@@ -27,6 +27,7 @@ use crate::conformance_index::{
     m4_registry_keys, EvidenceKind, RegistryActivation, RegistryCarrier, RegistryEdition,
     RegistryKey,
 };
+use crate::validation;
 
 /// Schema/version identifier for this inventory.
 pub const CORPUS_SCHEMA_VERSION: &str = "m4-decoder-corpus/v1";
@@ -281,12 +282,8 @@ impl DecoderCorpus {
     }
 }
 
-fn ascii_text(text: &str) -> bool {
-    !text.is_empty() && text.bytes().all(|b| b.is_ascii() && !b.is_ascii_control())
-}
-
 fn valid_fuzz_name(name: &str) -> bool {
-    ascii_text(name)
+    validation::ascii_text(name)
         && name.starts_with("fuzz_decode_")
         && name
             .bytes()
@@ -294,15 +291,7 @@ fn valid_fuzz_name(name: &str) -> bool {
 }
 
 fn valid_test_selector(selector: &str) -> bool {
-    let valid_segment = |segment: &str| {
-        let mut bytes = segment.bytes();
-        let Some(first) = bytes.next() else {
-            return false;
-        };
-        (first.is_ascii_alphabetic() || first == b'_')
-            && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    };
-    selector.split("::").count() >= 2 && selector.split("::").all(valid_segment)
+    selector.split("::").count() >= 2 && selector.split("::").all(validation::valid_ident_segment)
 }
 
 fn byte_carrier(carrier: RegistryCarrier) -> bool {
@@ -398,13 +387,14 @@ fn sort_report(report: &mut CorpusIncomplete) {
 }
 
 fn validate_target_shape(target: &FuzzTarget, report: &mut CorpusIncomplete) {
-    let mut valid = ascii_text(target.record_type) && valid_fuzz_name(target.fuzz_target);
+    let mut valid =
+        validation::ascii_text(target.record_type) && valid_fuzz_name(target.fuzz_target);
     let mut case_ids = BTreeSet::new();
     for case in &target.cases {
-        if !ascii_text(case.id)
-            || !ascii_text(case.variant)
-            || !ascii_text(case.producer)
-            || !ascii_text(case.test_selector)
+        if !validation::ascii_text(case.id)
+            || !validation::ascii_text(case.variant)
+            || !validation::ascii_text(case.producer)
+            || !validation::ascii_text(case.test_selector)
             || !valid_test_selector(case.test_selector)
             || case.producer != INDEPENDENT_WIRE_ENCODER
         {
@@ -523,8 +513,8 @@ pub fn compile_inventory(
             _ => row.owner == TargetOwner::KernelLegacy && row.corpus == KERNEL_LEGACY_CORPUS,
         };
         if !valid_owner
-            || !ascii_text(row.record_type)
-            || !ascii_text(row.corpus)
+            || !validation::ascii_text(row.record_type)
+            || !validation::ascii_text(row.corpus)
             || !expected.is_some_and(requires_external_coverage)
         {
             report.invalid_external_coverage.push(row.record_type);
