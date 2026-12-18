@@ -12,9 +12,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::common::m6_signed_proof::{load_repo_trust_anchors, scope_from_proof};
 use pqvcs_server_core::change_proof::{
     decode as decode_change_proof, encode as encode_change_proof, object_closure_roots, sha384,
-    PccValue, RecordKind,
+    PccValue, ProofTrustAnchors, RecordKind,
 };
 use pqvcs_server_core::hosted_archive::{
     decode_export_package, ArchiveObjectInput, ArchiveObjectKind, ArchiveReceipt, ExportArtifact,
@@ -153,6 +154,7 @@ pub(crate) fn ord_binary() -> PathBuf {
 pub(crate) struct ProducedProof {
     pub(crate) proof_bytes: Vec<u8>,
     pub(crate) objects: Vec<ArchiveObjectInput>,
+    pub(crate) trust_anchors: ProofTrustAnchors,
     pub(crate) original_verify_stdout: Vec<u8>,
     pub(crate) create_stdout: Vec<u8>,
     pub(crate) stderr_bytes: Vec<u8>,
@@ -276,7 +278,7 @@ pub(crate) fn produce_real_proof() -> ProducedProof {
             fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
         }
     }
-    let init = ord_in(&work, &keys, &sign_keys, &["init", "--no-git"]);
+    let init = ord_in(&work, &keys, &sign_keys, &["init", "--strict", "--no-git"]);
     assert!(
         init.status.success(),
         "ord init failed: {}",
@@ -305,12 +307,14 @@ pub(crate) fn produce_real_proof() -> ProducedProof {
         String::from_utf8_lossy(&original_verify.stderr)
     );
     let objects = archive_objects_for_proof(&work, &proof_bytes);
+    let trust_anchors = load_repo_trust_anchors(&work, false);
     let mut stderr_bytes = init.stderr;
     stderr_bytes.extend_from_slice(&create.stderr);
     stderr_bytes.extend_from_slice(&original_verify.stderr);
     ProducedProof {
         proof_bytes,
         objects,
+        trust_anchors,
         original_verify_stdout: original_verify.stdout,
         create_stdout: create.stdout,
         stderr_bytes,
@@ -357,8 +361,11 @@ struct ArchiveFixture {
     client: HostedCaller,
 }
 
-fn archive_fixture() -> ArchiveFixture {
-    let alpha = scope(1, 2);
+fn archive_fixture_for(produced: Option<&ProducedProof>) -> ArchiveFixture {
+    let alpha = match produced {
+        Some(produced) => scope_from_proof([1; 16], &produced.proof_bytes),
+        None => scope(1, 2),
+    };
     let preview = EnrollmentPreview::new(
         alpha.clone(),
         digest(41),
@@ -428,6 +435,11 @@ fn archive_fixture() -> ArchiveFixture {
             .unwrap(),
         HostOutcome::Accepted(_)
     ));
+    if let Some(produced) = produced {
+        scopes
+            .set_proof_trust_anchors(&alpha, produced.trust_anchors.clone())
+            .unwrap();
+    }
     ArchiveFixture {
         scopes,
         alpha,
@@ -482,8 +494,8 @@ struct RetainedExport {
 }
 
 fn retain_and_export() -> RetainedExport {
-    let fixture = archive_fixture();
     let produced = produce_real_proof();
+    let fixture = archive_fixture_for(Some(&produced));
     let input = proof_input(&fixture.alpha, &produced);
     let mut archive = HostedArchiveService::new();
     let mut store = SimArchiveStore::new();
@@ -745,8 +757,8 @@ fn m6_export_mutated_embedded_policy_or_witness_evidence_is_refused() {
 
 #[test]
 fn m6_export_refuses_incomplete_inventory_and_unsafe_portable_names_before_storage() {
-    let fixture = archive_fixture();
     let produced = produce_real_proof();
+    let fixture = archive_fixture_for(Some(&produced));
 
     let mut missing = proof_input(&fixture.alpha, &produced);
     let index = missing
@@ -839,7 +851,7 @@ fn m6_export_refuses_incomplete_inventory_and_unsafe_portable_names_before_stora
 
 #[test]
 fn m6_export_refuses_oversized_selection_before_freeze() {
-    let fixture = archive_fixture();
+    let fixture = archive_fixture_for(None);
     let mut archive = HostedArchiveService::new();
     let mut selected = BTreeSet::new();
     for index in 0..33_u8 {
@@ -865,8 +877,8 @@ fn m6_export_refuses_oversized_selection_before_freeze() {
 
 #[test]
 fn m6_export_cancellation_cutoff_is_inclusive_then_denies_late_export() {
-    let fixture = archive_fixture();
     let produced = produce_real_proof();
+    let fixture = archive_fixture_for(Some(&produced));
     let input = proof_input(&fixture.alpha, &produced);
     let mut archive = HostedArchiveService::new();
     let mut store = SimArchiveStore::new();

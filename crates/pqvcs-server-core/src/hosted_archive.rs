@@ -20,7 +20,9 @@ use std::fmt;
 
 use aws_lc_rs::digest;
 
-use crate::change_proof::{evaluate_at, ProofVerdict};
+use crate::change_proof::{
+    evaluate_verified, ProofEnvelope, ProofVerdict, RecordKind, RefusalCode,
+};
 use crate::error::StorageFailure;
 use crate::hosted_enrollment::{EvidenceClass, HostedScope};
 use crate::hosted_scope::{
@@ -1163,6 +1165,53 @@ fn validate_names_sorted(input: &ProofSetInput) -> Result<(), HostedArchiveError
     Ok(())
 }
 
+fn validate_proof_scope(
+    envelope: &ProofEnvelope,
+    scope: &HostedScope,
+) -> Result<(), HostedArchiveError> {
+    let header = envelope
+        .record(RecordKind::Header)
+        .ok_or(HostedArchiveError::ProofRefused(
+            RefusalCode::PccNoncanonical.as_str(),
+        ))?;
+    let repository =
+        envelope
+            .record(RecordKind::Repository)
+            .ok_or(HostedArchiveError::ProofRefused(
+                RefusalCode::PccNoncanonical.as_str(),
+            ))?;
+    let repo_id = repository.bytes(2).ok_or(HostedArchiveError::ProofRefused(
+        RefusalCode::PccRepositoryMismatch.as_str(),
+    ))?;
+    let format = header.uint(4).ok_or(HostedArchiveError::ProofRefused(
+        RefusalCode::PccRepositoryMismatch.as_str(),
+    ))?;
+    let hash_alg = header.bytes(5).ok_or(HostedArchiveError::ProofRefused(
+        RefusalCode::PccRepositoryMismatch.as_str(),
+    ))?;
+    let profile = header.bytes(6).ok_or(HostedArchiveError::ProofRefused(
+        RefusalCode::PccRepositoryMismatch.as_str(),
+    ))?;
+    let journal_id = repository.bytes(3).ok_or(HostedArchiveError::ProofRefused(
+        RefusalCode::PccRepositoryMismatch.as_str(),
+    ))?;
+    let target_log_id = repository.bytes(4).ok_or(HostedArchiveError::ProofRefused(
+        RefusalCode::PccRepositoryMismatch.as_str(),
+    ))?;
+    if repo_id != scope.repository.repository_id.as_slice()
+        || format != scope.repository.format
+        || hash_alg != scope.repository.hash_algorithm.as_slice()
+        || profile != scope.repository.signature_profile.as_slice()
+        || journal_id != scope.authority_journal_id.as_slice()
+        || target_log_id != scope.target_log_id.as_slice()
+    {
+        return Err(HostedArchiveError::ProofRefused(
+            RefusalCode::PccRepositoryMismatch.as_str(),
+        ));
+    }
+    Ok(())
+}
+
 fn prepare_proof_set(
     input: &ProofSetInput,
     now_ms: u64,
@@ -1199,9 +1248,20 @@ fn prepare_proof_set(
             "proof evidence disclosure",
         ));
     }
+    if let Some(caller_time) = input.evaluation_time_ms {
+        if caller_time < now_ms {
+            return Err(HostedArchiveError::MalformedInput("evaluation time"));
+        }
+    }
+    let Some(trust_anchors) = scope_service.proof_trust_anchors(&input.scope) else {
+        return Err(HostedArchiveError::ProofRefused(
+            RefusalCode::AcwSignatureInvalid.as_str(),
+        ));
+    };
     let mut source = SliceBundleBytes::new(&input.proof_bytes);
     let bundle = read_change_proof_bundle(&mut source, &OfflineBundleBudget::default())
         .map_err(|error| HostedArchiveError::ProofRefused(error.code()))?;
+    validate_proof_scope(&bundle.envelope, &input.scope)?;
     let closure_roots = crate::change_proof::object_closure_roots(&bundle.envelope);
     let mut supplied_closure = BTreeSet::new();
     for object in &input.objects {
@@ -1229,14 +1289,25 @@ fn prepare_proof_set(
             return Err(HostedArchiveError::MalformedInput("object content id"));
         }
     }
-    let proof_digest = match evaluate_at(&input.proof_bytes, input.evaluation_time_ms) {
+    let proof_digest = match evaluate_verified(&input.proof_bytes, now_ms, trust_anchors) {
         ProofVerdict::Accepted(accepted) => accepted.digests.change_proof_envelope,
         ProofVerdict::Refused(refusal) => {
             return Err(HostedArchiveError::ProofRefused(refusal.code_str()))
         }
         ProofVerdict::Incomplete(_) => return Err(HostedArchiveError::ProofIncomplete),
     };
-    if !input.object_roots.is_empty() && supplied_closure != closure_roots {
+    if let Some(caller_time) = input.evaluation_time_ms {
+        if caller_time > now_ms {
+            match evaluate_verified(&input.proof_bytes, caller_time, trust_anchors) {
+                ProofVerdict::Accepted(_) => {}
+                ProofVerdict::Refused(refusal) => {
+                    return Err(HostedArchiveError::ProofRefused(refusal.code_str()))
+                }
+                ProofVerdict::Incomplete(_) => return Err(HostedArchiveError::ProofIncomplete),
+            }
+        }
+    }
+    if !closure_roots.is_empty() && supplied_closure != closure_roots {
         return Err(HostedArchiveError::ProofIncomplete);
     }
     let terms = scope_service
@@ -1272,19 +1343,16 @@ fn prepare_proof_set(
         inventory_revision: 0,
         intake_time_ms: now_ms,
         expires_at_ms,
-        evaluation_time_ms: input.evaluation_time_ms,
+        evaluation_time_ms: Some(input.evaluation_time_ms.unwrap_or(now_ms)),
         object_roots: input.object_roots.clone(),
         objects,
     })
 }
 
 fn object_closure_incomplete(
-    object_roots: &[String],
+    _object_roots: &[String],
     objects: &[ArchivedObject],
 ) -> Result<bool, HostedArchiveError> {
-    if object_roots.is_empty() {
-        return Ok(false);
-    }
     let Some(proof) = objects
         .iter()
         .find(|object| object.kind == ArchiveObjectKind::Proof)
@@ -1295,6 +1363,9 @@ fn object_closure_incomplete(
     let bundle = read_change_proof_bundle(&mut source, &OfflineBundleBudget::default())
         .map_err(|error| HostedArchiveError::ProofRefused(error.code()))?;
     let required = crate::change_proof::object_closure_roots(&bundle.envelope);
+    if required.is_empty() {
+        return Ok(false);
+    }
     let supplied = objects
         .iter()
         .filter(|object| {
