@@ -21,15 +21,14 @@
 //! fixed size, so no copy of the key text is left uncleared by this module.
 
 use std::ffi::OsString;
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use clap::{Args, ValueEnum};
 use pqvcs_kernel::crypto::{KeyPair, Profile, SecretKey};
 use pqvcs_kernel::KernelError;
-use pqvcs_keystore::error::{DAMAGED, NO_ATOMIC_CREATE, OWNER_UNKNOWN, PERMISSIONS, WRONG_OWNER};
-use pqvcs_keystore::file::{check_private, read_key_file};
+use pqvcs_keystore::error::{DAMAGED, NO_ATOMIC_CREATE, PERMISSIONS, WRONG_OWNER};
+use pqvcs_keystore::file::read_private_key_file;
 use pqvcs_keystore::{Created, KeyStore, KeyStoreError};
 use zeroize::Zeroizing;
 
@@ -282,13 +281,11 @@ fn load_text(text: &str) -> Result<KeyPair, KernelError> {
     SecretKey::from_text(text)?.key_pair()
 }
 
-/// Loads `--key-file` (Requirement 4.7). On Unix the file must be private to
-/// its owner, as a Laptop_Key must.
+/// Loads `--key-file` (Requirement 4.7). On Unix the file must be a regular
+/// file private to the current user, as a Laptop_Key must.
 fn load_key_file(path: &Path, mode: OutputMode) -> Result<KeyPair, ToolError> {
-    let meta = fs::metadata(path).map_err(|source| io_error(path, source))?;
-    check_private(path, &meta).map_err(|e| store_error(e, path, mode))?;
-    let bytes = read_key_file(path)
-        .map_err(|source| io_error(path, source))?
+    let bytes = read_private_key_file(path)
+        .map_err(|e| store_error(e, path, mode))?
         .ok_or_else(|| ToolError::KeyStore {
             path: path.to_path_buf(),
             reason: "is larger than 512 bytes, so it is not a key file",
@@ -389,10 +386,6 @@ fn store_error(e: KeyStoreError, key_path: &Path, mode: OutputMode) -> ToolError
             path,
             reason: WRONG_OWNER,
         },
-        KeyStoreError::OwnerUnknown { path } => ToolError::KeyStore {
-            path,
-            reason: OWNER_UNKNOWN,
-        },
         // An RFC-bound key in an Interim_Build is not damage.
         KeyStoreError::Kernel(KernelError::ContextUnavailable) => {
             if !mode.is_json() {
@@ -421,6 +414,7 @@ fn store_error(e: KeyStoreError, key_path: &Path, mode: OutputMode) -> ToolError
 mod tests {
     use super::*;
     use pqvcs_keystore::file::{fail_next_dir_sync_for_test, DirSyncFault};
+    use std::fs;
 
     /// Loading an existing Laptop_Key for signing repeats the durability
     /// barrier: a key left visible by an uncertain publication must not be

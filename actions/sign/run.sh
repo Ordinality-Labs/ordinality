@@ -30,8 +30,19 @@ fail() {
     exit 1
 }
 
+validate_only=false
+case "${1-}" in
+"") ;;
+--validate-only)
+    [ "$#" -eq 1 ] || fail "unexpected arguments: $*"
+    validate_only=true
+    ;;
+*)
+    fail "unknown option: $1"
+    ;;
+esac
+
 [ -n "$key" ] || fail "the key input is empty: run \`pqvcs-sign setup-ci --repo <owner/name>\` and pass secrets.PQVCS_SIGNING_KEY"
-bin="${PQVCS_SIGN_BIN:?PQVCS_SIGN_BIN is not set}"
 
 hash="${INPUT_HASH:-sha384}"
 upload="${INPUT_UPLOAD:-auto}"
@@ -110,6 +121,13 @@ while IFS= read -r pattern || [ -n "$pattern" ]; do
     [ "$matched" = 1 ] || fail "the pattern '$pattern' matches no regular file"
 done <<< "${INPUT_FILES-}"
 [ "${#files[@]}" -gt 0 ] || fail "the files input is empty"
+
+if [ "$validate_only" = true ]; then
+    unset key
+    exit 0
+fi
+
+bin="${PQVCS_SIGN_BIN:?PQVCS_SIGN_BIN is not set}"
 
 # Sign with the run-context claims (Requirements 12.8, 12.20).
 server="${GITHUB_SERVER_URL:-https://github.com}"
@@ -226,7 +244,19 @@ for i in "${!sigs[@]}"; do
     done
     used_asset_names[$asset_name]=1
     if [ -z "$upload_stage" ]; then
-        upload_stage="$(mktemp -d "${RUNNER_TEMP:-/tmp}/pqvcs-sign-upload.XXXXXX")" || fail "could not make a temporary upload directory"
+        if [ "$deferred" = true ]; then
+            stage_base=".pqvcs-sign-upload"
+            if [ -n "$out_dir" ]; then
+                case "$out_dir" in
+                /* | *#* | .. | ../* | */.. | */../*) ;;
+                *) stage_base="${out_dir%/}/.pqvcs-sign-upload" ;;
+                esac
+            fi
+            mkdir -p -- "$stage_base" || fail "could not make a workspace upload directory"
+            upload_stage="$(mktemp -d -- "$stage_base/run.XXXXXX")" || fail "could not make a workspace upload directory"
+        else
+            upload_stage="$(mktemp -d "${RUNNER_TEMP:-/tmp}/pqvcs-sign-upload.XXXXXX")" || fail "could not make a temporary upload directory"
+        fi
     fi
     stage_count=$((stage_count + 1))
     stage_dir="$upload_stage/$stage_count"
@@ -256,7 +286,7 @@ if [ "$dry_run" = true ]; then
 fi
 if [ "$deferred" = true ]; then
     keep_upload_stage=true
-    echo "::notice::no release for tag $tag yet; signatures are in ${out_dir:-the directories of the signed files}; attach them with: $shown"
+    echo "::notice::no release for tag $tag yet; signatures are in ${out_dir:-the directories of the signed files}; runner files disappear after the job ends, so run the command in a later step of this job or preserve the signatures with actions/upload-artifact before the job ends; attach them with: $shown"
     exit 0
 fi
 if ! gh_err="$(run_gh "${upload_cmd[@]}" 2>&1)"; then
