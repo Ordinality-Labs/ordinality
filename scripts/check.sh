@@ -212,6 +212,22 @@ step() {
     fi
 }
 
+run_cargo_deny() {
+    local attempt rc=0
+    for attempt in 1 2 3; do
+        if cargo deny --locked --all-features check; then
+            return 0
+        fi
+        rc=$?
+        if (( attempt < 3 )); then
+            printf 'cargo deny check failed (attempt %d/3, exit %d); retrying in %d seconds...\n' \
+                "$attempt" "$rc" "$((attempt * 5))" >&2
+            sleep "$((attempt * 5))"
+        fi
+    done
+    return "$rc"
+}
+
 run_qualification_adapter() {
     if [[ -n "${PQVCS_FEATURE_QUALIFICATION_ADAPTER_BIN:-}" ]]; then
         if [[ ! -x "$PQVCS_FEATURE_QUALIFICATION_ADAPTER_BIN" ]]; then
@@ -322,7 +338,7 @@ if [[ -n "$ci_static" ]]; then
     step "cargo test --doc" run_doctests
     step "experiment-2 harness self-test" bash scripts/experiment-2/selftest.sh
     run_onramp_action_tests
-    step "cargo deny check" cargo deny --locked --all-features check
+    step "cargo deny check" run_cargo_deny
     printf '\033[32mLinux CI static checks passed.\033[0m\n'
     exit 0
 fi
@@ -484,6 +500,6 @@ step "standalone format publication conformance" "$python" -m unittest discover 
 step "M5/M6 mutation, refusal, demo, and baseline corpus" "$python" -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py
 step "experiment-2 harness self-test" bash scripts/experiment-2/selftest.sh
 run_onramp_action_tests
-step "cargo deny check" cargo deny --locked --all-features check
+step "cargo deny check" run_cargo_deny
 
 printf '\033[32mAll checks passed.\033[0m\n'

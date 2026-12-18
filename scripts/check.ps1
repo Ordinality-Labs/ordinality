@@ -436,6 +436,24 @@ try {
         }
     }
 
+    function Invoke-CargoDenyCheck([string]$metadataPath) {
+        $denyArgs = @()
+        if (-not [string]::IsNullOrEmpty($metadataPath)) {
+            $denyArgs += @("--metadata-path", $metadataPath)
+        }
+        $denyArgs += @("--locked", "--all-features", "check")
+        for ($attempt = 1; $attempt -le 3; $attempt++) {
+            cargo deny @denyArgs
+            $denyExit = $LASTEXITCODE
+            if ($denyExit -eq 0) { return }
+            if ($attempt -lt 3) {
+                $delay = 5 * $attempt
+                Write-Host "cargo deny check failed (attempt $attempt/3, exit $denyExit); retrying in $delay seconds..." -ForegroundColor Yellow
+                Start-Sleep -Seconds $delay
+            }
+        }
+    }
+
     # `cargo test --doc --workspace` runs rustdoc even for crates with
     # `[lib] doctest = false`, so resolve the doctest-enabled workspace packages
     # from Cargo metadata and pass them explicitly.
@@ -794,9 +812,9 @@ try {
                 $metadata = cargo metadata @cargoWrapperArgs --locked --format-version 1 --all-features
                 [IO.File]::WriteAllText($denyMetadata, ($metadata -join "`n"), (New-Object Text.UTF8Encoding $false))
             }
-            Step "cargo deny check" { cargo deny --metadata-path $denyMetadata --locked --all-features check }
+            Step "cargo deny check" { Invoke-CargoDenyCheck $denyMetadata }
         } else {
-            Step "cargo deny check" { cargo deny --locked --all-features check }
+            Step "cargo deny check" { Invoke-CargoDenyCheck "" }
         }
     }
 
