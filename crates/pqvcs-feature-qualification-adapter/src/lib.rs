@@ -31,13 +31,31 @@ use pqvcs_server_qualification::feature_qualification::{
 use serde_json::{json, Value};
 
 const LIBTEST_JSON_ENV: &str = "NEXTEST_EXPERIMENTAL_LIBTEST_JSON";
+const ORD_TEST_WORKERS_ENV: &str = "ORD_TEST_WORKERS";
+const WINDOWS_HEAVY_PROPERTY_FILTER: &str = "package(=pqvcs-cli) & test(/^(backend_)?prop_.*::/)";
+const WINDOWS_SHARDED_PROPERTY_FILTER: &str =
+    "package(=pqvcs-cli) & test(/^(backend_)?prop_.*::/) & test(/^(backend_)?prop_.*_shard_[0-7]$/)";
 
 /// Schema/version identifier for serialized per-lane or per-shard evidence files.
 pub const LANE_EVIDENCE_SCHEMA_VERSION: &str = "m4-feature-qualification-lane-evidence/v1";
 
-/// Nextest count-based partition specification (`count:<index>/<total>`).
+/// Sharding strategy for partitioned lane execution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PartitionKind {
+    /// Nextest `count:<index>/<total>` partitioning.
+    Count,
+    /// Windows balanced 3-phase partitioning for `DefaultWorkspace`:
+    /// deterministic 8-way `_shard_0.._shard_7` property tests (or hash
+    /// partitioning when `total != 8`), hash-partitioned non-sharded property
+    /// tests, and hash-partitioned remaining workspace tests.
+    WindowsBalanced,
+}
+
+/// Partition specification (`count:<index>/<total>` or `windows-balanced:<index>/<total>`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PartitionSpec {
+    /// Partitioning strategy.
+    pub kind: PartitionKind,
     /// 1-based shard index.
     pub index: u32,
     /// Total number of shards.
@@ -45,16 +63,38 @@ pub struct PartitionSpec {
 }
 
 impl PartitionSpec {
-    /// Parse a `count:<index>/<total>` partition specification.
+    /// Construct a `count:<index>/<total>` partition specification.
+    pub const fn count(index: u32, total: u32) -> Self {
+        Self {
+            kind: PartitionKind::Count,
+            index,
+            total,
+        }
+    }
+
+    /// Construct a `windows-balanced:<index>/<total>` partition specification.
+    pub const fn windows_balanced(index: u32, total: u32) -> Self {
+        Self {
+            kind: PartitionKind::WindowsBalanced,
+            index,
+            total,
+        }
+    }
+
+    /// Parse a `count:<index>/<total>` or `windows-balanced:<index>/<total>` partition specification.
     pub fn parse(raw: &str) -> Result<Self, AdapterError> {
-        let Some(rest) = raw.strip_prefix("count:") else {
+        let (kind, rest) = if let Some(rest) = raw.strip_prefix("count:") {
+            (PartitionKind::Count, rest)
+        } else if let Some(rest) = raw.strip_prefix("windows-balanced:") {
+            (PartitionKind::WindowsBalanced, rest)
+        } else {
             return Err(AdapterError::InvalidArgs(format!(
-                "invalid --partition value {raw:?}; expected count:<k>/<n>"
+                "invalid --partition value {raw:?}; expected count:<k>/<n> or windows-balanced:<k>/<n>"
             )));
         };
         let Some((index_raw, total_raw)) = rest.split_once('/') else {
             return Err(AdapterError::InvalidArgs(format!(
-                "invalid --partition value {raw:?}; expected count:<k>/<n>"
+                "invalid --partition value {raw:?}; expected count:<k>/<n> or windows-balanced:<k>/<n>"
             )));
         };
         let index = index_raw.parse::<u32>().map_err(|_| {
@@ -72,12 +112,26 @@ impl PartitionSpec {
                 "invalid --partition range {raw:?}; expected 1 <= k <= n"
             )));
         }
-        Ok(Self { index, total })
+        Ok(Self { kind, index, total })
     }
 
-    /// Render the nextest `--partition` argument value.
+    /// Render the partition specification argument value.
     pub fn as_arg(self) -> String {
-        format!("count:{}/{}", self.index, self.total)
+        match self.kind {
+            PartitionKind::Count => format!("count:{}/{}", self.index, self.total),
+            PartitionKind::WindowsBalanced => {
+                format!("windows-balanced:{}/{}", self.index, self.total)
+            }
+        }
+    }
+}
+
+fn validate_nextest_profile(raw: &str) -> Result<String, AdapterError> {
+    match raw {
+        "ci" | "ci-fault" | "ci-windows-shard" => Ok(raw.to_owned()),
+        _ => Err(AdapterError::InvalidArgs(format!(
+            "unsupported --profile value {raw:?}; expected one of ci, ci-fault, ci-windows-shard"
+        ))),
     }
 }
 
@@ -94,6 +148,8 @@ pub enum CliCommand {
     WriteLaneEvidence {
         /// Target canonical lane.
         lane: RunKind,
+        /// Optional nextest profile override (`ci`, `ci-fault`, or `ci-windows-shard`).
+        profile: Option<String>,
         /// Optional prebuilt nextest `.tar.zst` archive.
         archive_file: Option<PathBuf>,
         /// Optional destination directory for extracting `archive_file` so
@@ -101,7 +157,7 @@ pub enum CliCommand {
         extract_to: Option<PathBuf>,
         /// Optional directory containing an already-extracted nextest archive.
         extracted_archive_dir: Option<PathBuf>,
-        /// Optional count-based partition for `DefaultWorkspace`.
+        /// Optional partition for `DefaultWorkspace` or `FaultInjection`.
         partition: Option<PartitionSpec>,
         /// Destination directory for the serialized evidence JSON file.
         evidence_dir: PathBuf,
@@ -235,7 +291,11 @@ fn ci_profile_enabled() -> bool {
     std::env::var_os("CI").is_some_and(|value| !value.is_empty())
 }
 
-fn run_cargo(args: Vec<OsString>, libtest_json: bool) -> Result<Output, AdapterError> {
+fn run_cargo(
+    args: Vec<OsString>,
+    libtest_json: bool,
+    ord_test_workers: Option<&str>,
+) -> Result<Output, AdapterError> {
     let mut command = Command::new("cargo");
     command
         .args(args)
@@ -244,13 +304,17 @@ fn run_cargo(args: Vec<OsString>, libtest_json: bool) -> Result<Output, AdapterE
     if libtest_json {
         command.env(LIBTEST_JSON_ENV, "1");
     }
+    if let Some(workers) = ord_test_workers {
+        command.env(ORD_TEST_WORKERS_ENV, workers);
+    }
     command.output().map_err(|source| AdapterError::Spawn {
         program: "cargo",
         source,
     })
 }
 
-type CargoRunner<'a> = dyn FnMut(Vec<OsString>, bool) -> Result<Output, AdapterError> + 'a;
+type CargoRunner<'a> =
+    dyn FnMut(Vec<OsString>, bool, Option<&str>) -> Result<Output, AdapterError> + 'a;
 
 const RUSTC_WRAPPER_OVERRIDE: &str = "build.rustc-wrapper=''";
 const DIAGNOSTIC_STREAM_LIMIT: usize = 2_000;
@@ -573,6 +637,7 @@ fn take_flag_value<'a>(
 /// Parse adapter CLI arguments into a validated [`CliCommand`].
 pub fn parse_cli_args(args: &[String]) -> Result<CliCommand, AdapterError> {
     let mut lane: Option<RunKind> = None;
+    let mut profile: Option<String> = None;
     let mut archive_file: Option<PathBuf> = None;
     let mut extract_to: Option<PathBuf> = None;
     let mut extracted_archive_dir: Option<PathBuf> = None;
@@ -594,6 +659,19 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliCommand, AdapterError> {
             if lane.replace(parse_lane_id(value)?).is_some() {
                 return Err(AdapterError::InvalidArgs(
                     "--lane cannot be specified more than once".to_owned(),
+                ));
+            }
+        } else if arg == "--profile" {
+            let value = take_flag_value("--profile", &mut iter)?;
+            if profile.replace(validate_nextest_profile(value)?).is_some() {
+                return Err(AdapterError::InvalidArgs(
+                    "--profile cannot be specified more than once".to_owned(),
+                ));
+            }
+        } else if let Some(value) = arg.strip_prefix("--profile=") {
+            if profile.replace(validate_nextest_profile(value)?).is_some() {
+                return Err(AdapterError::InvalidArgs(
+                    "--profile cannot be specified more than once".to_owned(),
                 ));
             }
         } else if arg == "--archive-file" {
@@ -712,6 +790,7 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliCommand, AdapterError> {
 
     if let Some(evidence_dir) = verify_evidence {
         if lane.is_some()
+            || profile.is_some()
             || archive_file.is_some()
             || extract_to.is_some()
             || extracted_archive_dir.is_some()
@@ -720,7 +799,7 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliCommand, AdapterError> {
             || !cargo_args.is_empty()
         {
             return Err(AdapterError::InvalidArgs(
-                "--verify-evidence cannot be combined with --lane, --archive-file, --extract-to, --extracted-archive-dir, --partition, --write-evidence, or Cargo overrides".to_owned(),
+                "--verify-evidence cannot be combined with --lane, --profile, --archive-file, --extract-to, --extracted-archive-dir, --partition, --write-evidence, or Cargo overrides".to_owned(),
             ));
         }
         return Ok(CliCommand::VerifyEvidenceDir { evidence_dir });
@@ -729,6 +808,7 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliCommand, AdapterError> {
     validate_cargo_args(&cargo_args)?;
 
     if lane.is_some()
+        || profile.is_some()
         || write_evidence.is_some()
         || archive_file.is_some()
         || extract_to.is_some()
@@ -737,7 +817,7 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliCommand, AdapterError> {
     {
         let lane = lane.ok_or_else(|| {
             AdapterError::InvalidArgs(
-                "--write-evidence, --archive-file, --extract-to, --extracted-archive-dir, and --partition require --lane <id>".to_owned(),
+                "--profile, --write-evidence, --archive-file, --extract-to, --extracted-archive-dir, and --partition require --lane <id>".to_owned(),
             )
         })?;
         let evidence_dir = write_evidence.ok_or_else(|| {
@@ -757,11 +837,11 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliCommand, AdapterError> {
         if uses_archive
             && !matches!(
                 lane,
-                RunKind::DefaultWorkspace | RunKind::ProductionRefusals
+                RunKind::DefaultWorkspace | RunKind::ProductionRefusals | RunKind::FaultInjection
             )
         {
             return Err(AdapterError::InvalidArgs(format!(
-                "--archive-file and --extracted-archive-dir are only supported for default-workspace and production-refusals, not {}",
+                "--archive-file and --extracted-archive-dir are only supported for default-workspace, production-refusals, and fault-injection, not {}",
                 lane.id()
             )));
         }
@@ -770,14 +850,23 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliCommand, AdapterError> {
                 "--archive-file and --extracted-archive-dir cannot be combined with Cargo --config overrides".to_owned(),
             ));
         }
-        if partition.is_some() && lane != RunKind::DefaultWorkspace {
-            return Err(AdapterError::InvalidArgs(format!(
-                "--partition is only supported for default-workspace, not {}",
-                lane.id()
-            )));
+        if let Some(spec) = partition {
+            if !matches!(lane, RunKind::DefaultWorkspace | RunKind::FaultInjection) {
+                return Err(AdapterError::InvalidArgs(format!(
+                    "--partition is only supported for default-workspace and fault-injection, not {}",
+                    lane.id()
+                )));
+            }
+            if spec.kind == PartitionKind::WindowsBalanced && lane != RunKind::DefaultWorkspace {
+                return Err(AdapterError::InvalidArgs(format!(
+                    "windows-balanced partitioning is only supported for default-workspace, not {}",
+                    lane.id()
+                )));
+            }
         }
         return Ok(CliCommand::WriteLaneEvidence {
             lane,
+            profile,
             archive_file,
             extract_to,
             extracted_archive_dir,
@@ -948,7 +1037,15 @@ fn run_command(
     ci_profile: bool,
 ) -> Vec<OsString> {
     run_command_with_options(
-        kind, scope, features, selector, cargo_args, ci_profile, None, None,
+        kind,
+        scope,
+        features,
+        selector,
+        cargo_args,
+        ci_profile.then_some("ci"),
+        None,
+        None,
+        false,
     )
 }
 
@@ -959,29 +1056,33 @@ fn run_command_with_options(
     features: FeatureSelection,
     selector: &str,
     cargo_args: &[String],
-    ci_profile: bool,
+    profile: Option<&str>,
     archive: Option<ArchiveSource<'_>>,
-    partition: Option<PartitionSpec>,
+    partition_arg: Option<&str>,
+    allow_no_tests: bool,
 ) -> Vec<OsString> {
     let mut args = os_args(&["nextest", "run"]);
     if let Some(source) = archive {
-        if ci_profile {
-            args.extend(os_args(&["--profile", "ci"]));
+        if let Some(profile) = profile {
+            args.extend(os_args(&["--profile", profile]));
         }
         push_archive_source_args(&mut args, source);
     } else {
         args.push(OsString::from("--locked"));
-        if ci_profile {
-            args.extend(os_args(&["--profile", "ci"]));
+        if let Some(profile) = profile {
+            args.extend(os_args(&["--profile", profile]));
         }
         args.extend(package_args(scope).into_iter().map(OsString::from));
         args.extend(feature_args(features).into_iter().map(OsString::from));
         args.extend(os_args(target_args(kind)));
         args.extend(cargo_args.iter().map(OsString::from));
     }
-    if let Some(spec) = partition {
+    if let Some(partition_arg) = partition_arg {
         args.push(OsString::from("--partition"));
-        args.push(OsString::from(spec.as_arg()));
+        args.push(OsString::from(partition_arg));
+    }
+    if allow_no_tests {
+        args.extend(os_args(&["--no-tests", "pass"]));
     }
     args.extend(os_args(&[
         "--run-ignored",
@@ -1037,10 +1138,68 @@ struct RecordedLaneEvidence {
     events: ExecutionEvents,
 }
 
+struct BalancedSubRun {
+    label: &'static str,
+    selector: String,
+    partition_arg: Option<String>,
+    profile: Option<String>,
+    ord_test_workers: Option<&'static str>,
+}
+
+fn windows_balanced_sub_runs(
+    base_selector: &str,
+    spec: PartitionSpec,
+    remaining_profile: Option<&str>,
+) -> Vec<BalancedSubRun> {
+    let hash_partition = format!("hash:{}/{}", spec.index, spec.total);
+    let (sharded_selector, sharded_partition) = if spec.total == 8 {
+        let shard_index = spec.index - 1;
+        (
+            format!(
+                "({base_selector}) & ({WINDOWS_SHARDED_PROPERTY_FILTER}) & test(/_shard_{shard_index}$/)"
+            ),
+            None,
+        )
+    } else {
+        (
+            format!("({base_selector}) & ({WINDOWS_SHARDED_PROPERTY_FILTER})"),
+            Some(hash_partition.clone()),
+        )
+    };
+    let non_sharded_selector = format!(
+        "({base_selector}) & (({WINDOWS_HEAVY_PROPERTY_FILTER}) & not ({WINDOWS_SHARDED_PROPERTY_FILTER}))"
+    );
+    let remaining_selector = format!("({base_selector}) & (not ({WINDOWS_HEAVY_PROPERTY_FILTER}))");
+    vec![
+        BalancedSubRun {
+            label: "part1",
+            selector: sharded_selector,
+            partition_arg: sharded_partition,
+            profile: Some("ci-windows-shard".to_owned()),
+            ord_test_workers: Some("2"),
+        },
+        BalancedSubRun {
+            label: "part2",
+            selector: non_sharded_selector,
+            partition_arg: Some(hash_partition.clone()),
+            profile: Some("ci-windows-shard".to_owned()),
+            ord_test_workers: Some("2"),
+        },
+        BalancedSubRun {
+            label: "part3",
+            selector: remaining_selector,
+            partition_arg: Some(hash_partition),
+            profile: remaining_profile.map(str::to_owned),
+            ord_test_workers: None,
+        },
+    ]
+}
+
+#[allow(clippy::too_many_arguments)]
 fn execute_lane_raw(
     plan: &RunPlan,
     cargo_args: &[String],
-    ci_profile: bool,
+    profile: Option<&str>,
     archive: Option<ArchiveSource<'_>>,
     partition: Option<PartitionSpec>,
     debug_evidence_dir: Option<&Path>,
@@ -1062,6 +1221,7 @@ fn execute_lane_raw(
             archive,
         ),
         false,
+        None,
     )?;
     require_success(&list_output, "test list", &context)?;
     write_debug_evidence(debug_evidence_dir, kind, "list.json", &list_output.stdout)?;
@@ -1069,6 +1229,82 @@ fn execute_lane_raw(
     let listing = parse_test_list(&list_json)?;
 
     let run_archive = archive.map(ArchiveSource::into_reused);
+    if let Some(spec) = partition.filter(|spec| spec.kind == PartitionKind::WindowsBalanced) {
+        let ignored_listed_ids: BTreeSet<&str> = listing
+            .iter()
+            .filter(|listed| listed.ignored)
+            .map(|listed| listed.test_id.as_str())
+            .collect();
+        let mut merged_outcomes = Vec::new();
+        let mut merged_started = BTreeSet::new();
+        let mut seen_ignored_skips: BTreeSet<String> = BTreeSet::new();
+        let mut first_failure: Option<(String, String)> = None;
+
+        for sub_run in windows_balanced_sub_runs(&selector, spec, profile) {
+            let run_output = runner(
+                run_command_with_options(
+                    kind,
+                    plan.package_scope,
+                    plan.feature_selection,
+                    &sub_run.selector,
+                    cargo_args,
+                    sub_run.profile.as_deref(),
+                    run_archive,
+                    sub_run.partition_arg.as_deref(),
+                    true,
+                ),
+                true,
+                sub_run.ord_test_workers,
+            )?;
+            let status: ExitStatus = run_output.status;
+            let diagnostic = output_diagnostic(&run_output);
+            write_debug_evidence(
+                debug_evidence_dir,
+                kind,
+                &format!("execution-{}.jsonl", sub_run.label),
+                &run_output.stdout,
+            )?;
+            let run_json = utf8(&run_output.stdout, "execution")?;
+            let sub_events = parse_execution_events(&run_json)?;
+            let mut sub_ignored_skips: BTreeSet<String> = BTreeSet::new();
+            for outcome in sub_events.outcomes {
+                if outcome.status == OutcomeStatus::Skipped
+                    && ignored_listed_ids.contains(outcome.test_id.as_str())
+                {
+                    let first_in_sub = sub_ignored_skips.insert(outcome.test_id.clone());
+                    if !first_in_sub || seen_ignored_skips.insert(outcome.test_id.clone()) {
+                        merged_outcomes.push(outcome);
+                    }
+                } else {
+                    merged_outcomes.push(outcome);
+                }
+            }
+            merged_started.extend(sub_events.started_test_ids);
+            if !status.success() && first_failure.is_none() {
+                first_failure = Some((status.to_string(), diagnostic));
+            }
+        }
+        merged_outcomes.sort_by(|left, right| left.test_id.cmp(&right.test_id));
+        let (exit_success, exit_status, diagnostic) = match first_failure {
+            None => (true, "exit status: 0".to_owned(), String::new()),
+            Some((status, diagnostic)) => (false, status, diagnostic),
+        };
+        return Ok(RecordedLaneEvidence {
+            kind,
+            selector,
+            partition,
+            exit_success,
+            exit_status,
+            diagnostic,
+            listing,
+            events: ExecutionEvents {
+                outcomes: merged_outcomes,
+                started_test_ids: merged_started,
+            },
+        });
+    }
+
+    let partition_arg = partition.map(PartitionSpec::as_arg);
     let run_output = runner(
         run_command_with_options(
             kind,
@@ -1076,11 +1312,13 @@ fn execute_lane_raw(
             plan.feature_selection,
             &selector,
             cargo_args,
-            ci_profile,
+            profile,
             run_archive,
-            partition,
+            partition_arg.as_deref(),
+            false,
         ),
         true,
+        None,
     )?;
     let status: ExitStatus = run_output.status;
     let diagnostic = output_diagnostic(&run_output);
@@ -1114,7 +1352,7 @@ fn execute_run(
     let recorded = execute_lane_raw(
         plan,
         cargo_args,
-        ci_profile,
+        ci_profile.then_some("ci"),
         None,
         None,
         debug_evidence_dir,
@@ -1259,7 +1497,7 @@ fn parse_lane_evidence(input: &str, path: &Path) -> Result<RecordedLaneEvidence,
                     format!("{label}: invalid partition range {index}/{total}"),
                 ));
             }
-            Some(PartitionSpec { index, total })
+            Some(PartitionSpec::count(index, total))
         }
         Some(_) => {
             return Err(evidence_error(
@@ -1478,10 +1716,12 @@ pub fn verify_execution(cargo_args: &[String]) -> Result<QualificationVerificati
 }
 
 /// Execute a single qualification lane (optionally from a prebuilt or
-/// already-extracted nextest archive and/or count-based partition) and write
+/// already-extracted nextest archive, profile, and/or partition) and write
 /// its machine-readable evidence JSON to `evidence_dir`.
+#[allow(clippy::too_many_arguments)]
 pub fn write_lane_evidence(
     lane: RunKind,
+    profile: Option<&str>,
     archive_file: Option<&Path>,
     extract_to: Option<&Path>,
     extracted_archive_dir: Option<&Path>,
@@ -1489,6 +1729,9 @@ pub fn write_lane_evidence(
     evidence_dir: &Path,
     cargo_args: &[String],
 ) -> Result<LaneEvidenceSummary, AdapterError> {
+    if let Some(profile) = profile {
+        validate_nextest_profile(profile)?;
+    }
     if archive_file.is_some() && extracted_archive_dir.is_some() {
         return Err(AdapterError::InvalidArgs(
             "--archive-file and --extracted-archive-dir are mutually exclusive".to_owned(),
@@ -1525,35 +1768,40 @@ pub fn write_lane_evidence(
         (None, None, None) => None,
         _ => unreachable!("invalid archive flag combinations rejected above"),
     };
+    let effective_profile = profile.or(ci_profile_enabled().then_some("ci"));
     write_lane_evidence_with_runner(
         lane,
+        effective_profile,
         archive,
         partition,
         evidence_dir,
         cargo_args,
-        ci_profile_enabled(),
         &mut run_cargo,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_lane_evidence_with_runner(
     lane: RunKind,
+    profile: Option<&str>,
     archive: Option<ArchiveSource<'_>>,
     partition: Option<PartitionSpec>,
     evidence_dir: &Path,
     cargo_args: &[String],
-    ci_profile: bool,
     runner: &mut CargoRunner<'_>,
 ) -> Result<LaneEvidenceSummary, AdapterError> {
     validate_cargo_args(cargo_args)?;
+    if let Some(profile) = profile {
+        validate_nextest_profile(profile)?;
+    }
     if archive.is_some()
         && !matches!(
             lane,
-            RunKind::DefaultWorkspace | RunKind::ProductionRefusals
+            RunKind::DefaultWorkspace | RunKind::ProductionRefusals | RunKind::FaultInjection
         )
     {
         return Err(AdapterError::InvalidArgs(format!(
-            "--archive-file and --extracted-archive-dir are only supported for default-workspace and production-refusals, not {}",
+            "--archive-file and --extracted-archive-dir are only supported for default-workspace, production-refusals, and fault-injection, not {}",
             lane.id()
         )));
     }
@@ -1562,11 +1810,19 @@ fn write_lane_evidence_with_runner(
             "--archive-file and --extracted-archive-dir cannot be combined with Cargo --config overrides".to_owned(),
         ));
     }
-    if partition.is_some() && lane != RunKind::DefaultWorkspace {
-        return Err(AdapterError::InvalidArgs(format!(
-            "--partition is only supported for default-workspace, not {}",
-            lane.id()
-        )));
+    if let Some(spec) = partition {
+        if !matches!(lane, RunKind::DefaultWorkspace | RunKind::FaultInjection) {
+            return Err(AdapterError::InvalidArgs(format!(
+                "--partition is only supported for default-workspace and fault-injection, not {}",
+                lane.id()
+            )));
+        }
+        if spec.kind == PartitionKind::WindowsBalanced && lane != RunKind::DefaultWorkspace {
+            return Err(AdapterError::InvalidArgs(format!(
+                "windows-balanced partitioning is only supported for default-workspace, not {}",
+                lane.id()
+            )));
+        }
     }
 
     let qualification = m4_feature_qualification()
@@ -1582,7 +1838,7 @@ fn write_lane_evidence_with_runner(
     let recorded = execute_lane_raw(
         plan,
         cargo_args,
-        ci_profile,
+        profile,
         archive,
         partition,
         debug_evidence_dir.as_deref(),
@@ -1679,11 +1935,11 @@ pub fn verify_evidence_dir(evidence_dir: &Path) -> Result<QualificationVerificat
             continue;
         }
 
-        if kind != RunKind::DefaultWorkspace {
+        if !matches!(kind, RunKind::DefaultWorkspace | RunKind::FaultInjection) {
             return Err(evidence_error(
                 "partition",
                 format!(
-                    "only default-workspace supports sharded evidence, got {}",
+                    "only default-workspace and fault-injection support sharded evidence, got {}",
                     kind.id()
                 ),
             ));
@@ -1840,6 +2096,7 @@ pub fn run_cli(args: &[String]) -> Result<CliOutcome, AdapterError> {
         }
         CliCommand::WriteLaneEvidence {
             lane,
+            profile,
             archive_file,
             extract_to,
             extracted_archive_dir,
@@ -1848,6 +2105,7 @@ pub fn run_cli(args: &[String]) -> Result<CliOutcome, AdapterError> {
             cargo_args,
         } => write_lane_evidence(
             lane,
+            profile.as_deref(),
             archive_file.as_deref(),
             extract_to.as_deref(),
             extracted_archive_dir.as_deref(),
@@ -2199,7 +2457,7 @@ mod tests {
             .unwrap()
             .status;
         let mut calls = Vec::new();
-        let mut runner = |args: Vec<OsString>, libtest_json: bool| {
+        let mut runner = |args: Vec<OsString>, libtest_json: bool, _workers: Option<&str>| {
             let strings: Vec<String> = args
                 .iter()
                 .map(|arg| arg.to_string_lossy().into_owned())
@@ -2363,10 +2621,11 @@ mod tests {
             .unwrap(),
             CliCommand::WriteLaneEvidence {
                 lane: RunKind::DefaultWorkspace,
+                profile: None,
                 archive_file: Some(PathBuf::from("/tmp/archive.tar.zst")),
                 extract_to: None,
                 extracted_archive_dir: None,
-                partition: Some(PartitionSpec { index: 2, total: 4 }),
+                partition: Some(PartitionSpec::count(2, 4)),
                 evidence_dir: PathBuf::from("/tmp/evidence"),
                 cargo_args: Vec::new(),
             }
@@ -2380,17 +2639,43 @@ mod tests {
                 "--extract-to",
                 "/tmp/extracted",
                 "--partition",
-                "count:1/4",
+                "windows-balanced:1/8",
                 "--write-evidence",
                 "/tmp/evidence",
             ]))
             .unwrap(),
             CliCommand::WriteLaneEvidence {
                 lane: RunKind::DefaultWorkspace,
+                profile: None,
                 archive_file: Some(PathBuf::from("/tmp/archive.tar.zst")),
                 extract_to: Some(PathBuf::from("/tmp/extracted")),
                 extracted_archive_dir: None,
-                partition: Some(PartitionSpec { index: 1, total: 4 }),
+                partition: Some(PartitionSpec::windows_balanced(1, 8)),
+                evidence_dir: PathBuf::from("/tmp/evidence"),
+                cargo_args: Vec::new(),
+            }
+        );
+        assert_eq!(
+            parse_cli_args(&strings(&[
+                "--lane",
+                "FaultInjection",
+                "--profile",
+                "ci-fault",
+                "--archive-file",
+                "/tmp/fault.tar.zst",
+                "--partition",
+                "count:2/4",
+                "--write-evidence",
+                "/tmp/evidence",
+            ]))
+            .unwrap(),
+            CliCommand::WriteLaneEvidence {
+                lane: RunKind::FaultInjection,
+                profile: Some("ci-fault".to_owned()),
+                archive_file: Some(PathBuf::from("/tmp/fault.tar.zst")),
+                extract_to: None,
+                extracted_archive_dir: None,
+                partition: Some(PartitionSpec::count(2, 4)),
                 evidence_dir: PathBuf::from("/tmp/evidence"),
                 cargo_args: Vec::new(),
             }
@@ -2404,6 +2689,7 @@ mod tests {
             .unwrap(),
             CliCommand::WriteLaneEvidence {
                 lane: RunKind::ProductionRefusals,
+                profile: None,
                 archive_file: None,
                 extract_to: None,
                 extracted_archive_dir: Some(PathBuf::from("/tmp/extracted")),
@@ -2422,6 +2708,7 @@ mod tests {
             .unwrap(),
             CliCommand::WriteLaneEvidence {
                 lane: RunKind::NoDefaultBackend,
+                profile: None,
                 archive_file: None,
                 extract_to: None,
                 extracted_archive_dir: None,
@@ -2454,11 +2741,20 @@ mod tests {
             strings(&[
                 "--lane",
                 "FaultInjection",
-                "--archive-file",
-                "/tmp/a.tar.zst",
+                "--partition",
+                "windows-balanced:1/4",
                 "--write-evidence",
                 "/tmp/evidence",
             ]),
+            strings(&[
+                "--lane",
+                "DefaultWorkspace",
+                "--profile",
+                "untrusted-profile",
+                "--write-evidence",
+                "/tmp/evidence",
+            ]),
+            strings(&["--verify-evidence", "/tmp/evidence", "--profile", "ci"]),
             strings(&[
                 "--lane",
                 "ProductionRefusals",
@@ -2562,7 +2858,7 @@ mod tests {
         let archive = Path::new("/tmp/linux-nextest-archive.tar.zst");
         let extract_dir = Path::new("/tmp/extracted-archive");
         let workspace = Path::new("/workspace");
-        let partition = PartitionSpec { index: 3, total: 4 };
+        let partition = PartitionSpec::count(3, 4);
 
         let extract_source = ArchiveSource::Extract {
             archive_file: archive,
@@ -2619,15 +2915,17 @@ mod tests {
             .any(|w| w[0] == "--workspace-remap" && w[1] == workspace));
         assert!(!reused_list.iter().any(|arg| arg == "--locked"));
 
+        let partition_arg = partition.as_arg();
         let run = run_command_with_options(
             RunKind::DefaultWorkspace,
             PackageScope::Workspace,
             FeatureSelection::Default,
             "default()",
             &[],
-            true,
+            Some("ci"),
             Some(reused_source),
-            Some(partition),
+            Some(partition_arg.as_str()),
+            false,
         );
         assert!(run.windows(2).any(|w| w[0] == "--profile" && w[1] == "ci"));
         assert!(!run.iter().any(|arg| arg == "--archive-file"));
@@ -2661,7 +2959,7 @@ mod tests {
             .status;
         let entries = [("pqvcs-server-core::pqvcs_server_core$sharded::t1", false)];
         let mut seen_cmds: Vec<Vec<String>> = Vec::new();
-        let mut runner = |args: Vec<OsString>, libtest_json: bool| {
+        let mut runner = |args: Vec<OsString>, libtest_json: bool, _workers: Option<&str>| {
             let cmd: Vec<String> = args
                 .iter()
                 .map(|a| a.to_string_lossy().into_owned())
@@ -2688,11 +2986,11 @@ mod tests {
         };
         let summary = write_lane_evidence_with_runner(
             RunKind::DefaultWorkspace,
+            Some("ci"),
             Some(archive),
-            Some(PartitionSpec { index: 1, total: 4 }),
+            Some(PartitionSpec::count(1, 4)),
             &dir,
             &[],
-            true,
             &mut runner,
         )
         .unwrap();
@@ -2779,7 +3077,7 @@ mod tests {
         ];
 
         for shard_index in 1..=4u32 {
-            let mut runner = |args: Vec<OsString>, libtest_json: bool| {
+            let mut runner = |args: Vec<OsString>, libtest_json: bool, _workers: Option<&str>| {
                 let cmd: Vec<String> = args
                     .iter()
                     .map(|a| a.to_string_lossy().into_owned())
@@ -2807,18 +3105,15 @@ mod tests {
             };
             let summary = write_lane_evidence_with_runner(
                 RunKind::DefaultWorkspace,
+                Some("ci"),
                 Some(ArchiveSource::Extract {
                     archive_file: Path::new("/tmp/a.tar.zst"),
                     extract_to: Path::new("/tmp/extracted"),
                     workspace_root: Path::new("/workspace"),
                 }),
-                Some(PartitionSpec {
-                    index: shard_index,
-                    total: 4,
-                }),
+                Some(PartitionSpec::count(shard_index, 4)),
                 dir,
                 &[],
-                true,
                 &mut runner,
             )
             .unwrap();
@@ -2832,7 +3127,7 @@ mod tests {
             RunKind::NoDefaultBackend,
             RunKind::FaultInjection,
         ] {
-            let mut runner = |args: Vec<OsString>, _libtest_json: bool| {
+            let mut runner = |args: Vec<OsString>, _libtest_json: bool, _workers: Option<&str>| {
                 let cmd: Vec<String> = args
                     .iter()
                     .map(|a| a.to_string_lossy().into_owned())
@@ -2862,9 +3157,16 @@ mod tests {
             } else {
                 None
             };
-            let summary =
-                write_lane_evidence_with_runner(lane, archive, None, dir, &[], true, &mut runner)
-                    .unwrap();
+            let summary = write_lane_evidence_with_runner(
+                lane,
+                Some("ci"),
+                archive,
+                None,
+                dir,
+                &[],
+                &mut runner,
+            )
+            .unwrap();
             assert!(summary.output_path.exists());
         }
     }
@@ -3043,6 +3345,311 @@ mod tests {
                 && err.to_string().contains("duplicate_outcomes=1"),
             "unexpected error: {err}"
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn windows_balanced_shard_runs_three_phases_with_archive_reuse_and_worker_env() {
+        let dir = temp_evidence_dir("windows-balanced-cmds");
+        let status = Command::new("cargo")
+            .arg("--version")
+            .output()
+            .unwrap()
+            .status;
+        let entries = [
+            (
+                "pqvcs-cli::integration$prop_verify::prop_case_shard_2",
+                false,
+            ),
+            ("pqvcs-cli::integration$prop_display::prop_case", false),
+            ("pqvcs-server-core::pqvcs_server_core$unit::basic", false),
+            (
+                "pqvcs-server-core::pqvcs_server_core$unit::ignored_case",
+                true,
+            ),
+        ];
+        let mut seen: Vec<(Vec<String>, Option<String>)> = Vec::new();
+        let mut runner = |args: Vec<OsString>, libtest_json: bool, workers: Option<&str>| {
+            let cmd: Vec<String> = args
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            let call_index = seen.len();
+            seen.push((cmd.clone(), workers.map(str::to_owned)));
+            let stdout = match call_index {
+                0 => {
+                    assert!(!libtest_json);
+                    list_json_with_ignored(&entries)
+                }
+                1 => {
+                    assert!(libtest_json);
+                    let mut out = execution_json(&[entries[0].0]);
+                    out.push_str(&format!(
+                        "{{\"type\":\"test\",\"event\":\"ignored\",\"name\":\"{}\"}}\n",
+                        entries[3].0
+                    ));
+                    out
+                }
+                2 => {
+                    assert!(libtest_json);
+                    let mut out = execution_json(&[entries[1].0]);
+                    out.push_str(&format!(
+                        "{{\"type\":\"test\",\"event\":\"ignored\",\"name\":\"{}\"}}\n",
+                        entries[3].0
+                    ));
+                    out
+                }
+                3 => {
+                    assert!(libtest_json);
+                    execution_json(&[entries[2].0])
+                }
+                other => panic!("unexpected call index {other}"),
+            };
+            Ok(Output {
+                status,
+                stdout: stdout.into_bytes(),
+                stderr: Vec::new(),
+            })
+        };
+
+        let archive = ArchiveSource::Extract {
+            archive_file: Path::new("/tmp/win.tar.zst"),
+            extract_to: Path::new("/tmp/win-extracted"),
+            workspace_root: Path::new("/workspace"),
+        };
+        let summary = write_lane_evidence_with_runner(
+            RunKind::DefaultWorkspace,
+            Some("ci"),
+            Some(archive),
+            Some(PartitionSpec::windows_balanced(3, 8)),
+            &dir,
+            &[],
+            &mut runner,
+        )
+        .unwrap();
+        assert_eq!(summary.listed_tests, 4);
+        // 3 executable + 1 deduplicated compile-time ignored skip across sub-runs.
+        assert_eq!(summary.outcomes, 4);
+        assert_eq!(seen.len(), 4);
+
+        // List extracts the archive once.
+        assert_eq!(seen[0].0[1], "list");
+        assert_eq!(seen[0].1, None);
+        assert!(seen[0]
+            .0
+            .windows(2)
+            .any(|w| w[0] == "--extract-to" && w[1] == "/tmp/win-extracted"));
+
+        // Sub-run 1: deterministic _shard_2 suffix for 8-way shard 3/8, ORD_TEST_WORKERS=2, ci-windows-shard.
+        assert_eq!(seen[1].0[1], "run");
+        assert_eq!(seen[1].1.as_deref(), Some("2"));
+        assert!(seen[1]
+            .0
+            .windows(2)
+            .any(|w| w[0] == "--profile" && w[1] == "ci-windows-shard"));
+        assert!(!seen[1].0.iter().any(|arg| arg == "--partition"));
+        assert!(seen[1]
+            .0
+            .windows(2)
+            .any(|w| w[0] == "-E" && w[1].contains("_shard_2$/")));
+        assert!(seen[1]
+            .0
+            .windows(2)
+            .any(|w| w[0] == "--no-tests" && w[1] == "pass"));
+        assert!(seen[1].0.iter().any(|arg| arg == "--cargo-metadata"));
+
+        // Sub-run 2: non-sharded properties, hash:3/8, ORD_TEST_WORKERS=2, ci-windows-shard.
+        assert_eq!(seen[2].0[1], "run");
+        assert_eq!(seen[2].1.as_deref(), Some("2"));
+        assert!(seen[2]
+            .0
+            .windows(2)
+            .any(|w| w[0] == "--profile" && w[1] == "ci-windows-shard"));
+        assert!(seen[2]
+            .0
+            .windows(2)
+            .any(|w| w[0] == "--partition" && w[1] == "hash:3/8"));
+
+        // Sub-run 3: remaining workspace, hash:3/8, no ORD_TEST_WORKERS override, --profile ci.
+        assert_eq!(seen[3].0[1], "run");
+        assert_eq!(seen[3].1, None);
+        assert!(seen[3]
+            .0
+            .windows(2)
+            .any(|w| w[0] == "--profile" && w[1] == "ci"));
+        assert!(seen[3]
+            .0
+            .windows(2)
+            .any(|w| w[0] == "--partition" && w[1] == "hash:3/8"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sharded_fault_injection_and_windows_balanced_default_verify_and_refuse_tampering() {
+        let dir = temp_evidence_dir("windows-topology");
+        let status = Command::new("cargo")
+            .arg("--version")
+            .output()
+            .unwrap()
+            .status;
+
+        let default_entries = [
+            ("pqvcs-server-core::pqvcs_server_core$win::t1", false),
+            ("pqvcs-server-core::pqvcs_server_core$win::t2", false),
+        ];
+        for shard_index in 1..=2u32 {
+            let mut sub_calls = 0usize;
+            let mut runner = |args: Vec<OsString>, _libtest_json: bool, _workers: Option<&str>| {
+                let cmd: Vec<String> = args
+                    .iter()
+                    .map(|a| a.to_string_lossy().into_owned())
+                    .collect();
+                let stdout = if cmd[1] == "list" {
+                    list_json_with_ignored(&default_entries)
+                } else {
+                    sub_calls += 1;
+                    if sub_calls == 3 {
+                        execution_json(&[default_entries[(shard_index - 1) as usize].0])
+                    } else {
+                        String::new()
+                    }
+                };
+                Ok(Output {
+                    status,
+                    stdout: stdout.into_bytes(),
+                    stderr: Vec::new(),
+                })
+            };
+            write_lane_evidence_with_runner(
+                RunKind::DefaultWorkspace,
+                Some("ci"),
+                Some(ArchiveSource::Extract {
+                    archive_file: Path::new("/tmp/win.tar.zst"),
+                    extract_to: Path::new("/tmp/win-extracted"),
+                    workspace_root: Path::new("/workspace"),
+                }),
+                Some(PartitionSpec::windows_balanced(shard_index, 2)),
+                &dir,
+                &[],
+                &mut runner,
+            )
+            .unwrap();
+        }
+
+        let fault_entries = [
+            "pqvcs-cli::fault_integration$prop_checkout_safety::f1",
+            "pqvcs-cli::fault_integration$backend_prop_git_crash::f2",
+            "pqvcs-cli::fault_integration$export_fault_env::f3",
+            "pqvcs-cli::pqvcs_cli$fault::process::f4",
+        ];
+        for shard_index in 1..=4u32 {
+            let mut runner =
+                |args: Vec<OsString>, _libtest_json: bool, _workers: Option<&str>| {
+                    let cmd: Vec<String> = args
+                        .iter()
+                        .map(|a| a.to_string_lossy().into_owned())
+                        .collect();
+                    let stdout =
+                        if cmd[1] == "list" {
+                            list_json(&fault_entries)
+                        } else {
+                            assert!(cmd
+                                .windows(2)
+                                .any(|w| w[0] == "--profile" && w[1] == "ci-fault"));
+                            assert!(cmd.windows(2).any(|w| w[0] == "--partition"
+                                && w[1] == format!("count:{shard_index}/4")));
+                            execution_json(&[fault_entries[(shard_index - 1) as usize]])
+                        };
+                    Ok(Output {
+                        status,
+                        stdout: stdout.into_bytes(),
+                        stderr: Vec::new(),
+                    })
+                };
+            write_lane_evidence_with_runner(
+                RunKind::FaultInjection,
+                Some("ci-fault"),
+                Some(ArchiveSource::Extract {
+                    archive_file: Path::new("/tmp/win-fault.tar.zst"),
+                    extract_to: Path::new("/tmp/win-fault-extracted"),
+                    workspace_root: Path::new("/workspace"),
+                }),
+                Some(PartitionSpec::count(shard_index, 4)),
+                &dir,
+                &[],
+                &mut runner,
+            )
+            .unwrap();
+        }
+
+        for lane in [RunKind::ProductionRefusals, RunKind::NoDefaultBackend] {
+            let mut runner = |args: Vec<OsString>, _libtest_json: bool, _workers: Option<&str>| {
+                let cmd: Vec<String> = args
+                    .iter()
+                    .map(|a| a.to_string_lossy().into_owned())
+                    .collect();
+                let selector = cmd
+                    .windows(2)
+                    .find(|w| w[0] == "-E")
+                    .map(|w| w[1].as_str())
+                    .unwrap();
+                let tests = selector_tests(selector);
+                let stdout = if cmd[1] == "list" {
+                    list_json(&tests)
+                } else {
+                    execution_json(&tests)
+                };
+                Ok(Output {
+                    status,
+                    stdout: stdout.into_bytes(),
+                    stderr: Vec::new(),
+                })
+            };
+            let archive =
+                (lane == RunKind::ProductionRefusals).then_some(ArchiveSource::Extracted {
+                    extracted_dir: Path::new("/tmp/win-extracted"),
+                    workspace_root: Path::new("/workspace"),
+                });
+            write_lane_evidence_with_runner(
+                lane,
+                Some("ci"),
+                archive,
+                None,
+                &dir,
+                &[],
+                &mut runner,
+            )
+            .unwrap();
+        }
+
+        let verified = verify_evidence_dir(&dir).unwrap();
+        assert_eq!(verified.runs, 4);
+        assert_eq!(verified.executable_tests, 18);
+        assert_eq!(verified.feature_refusals, 9);
+        assert_eq!(verified.startup_refusals, 2);
+
+        // Wrong selector in a fault shard must be refused.
+        let shard4_path = dir.join("fault-injection-shard-4-of-4.json");
+        let original_shard4 = fs::read_to_string(&shard4_path).unwrap();
+        let mut tampered: Value = serde_json::from_str(&original_shard4).unwrap();
+        tampered["selector"] = json!("test(wrong)");
+        fs::write(&shard4_path, serde_json::to_vec_pretty(&tampered).unwrap()).unwrap();
+        let err = verify_evidence_dir(&dir).unwrap_err();
+        assert!(
+            err.to_string().contains("selector mismatch across shards"),
+            "unexpected error: {err}"
+        );
+        fs::write(&shard4_path, original_shard4).unwrap();
+
+        // Missing fault shard must be refused.
+        fs::remove_file(&shard4_path).unwrap();
+        let err = verify_evidence_dir(&dir).unwrap_err();
+        assert!(
+            err.to_string().contains("missing shard 4 of 4"),
+            "unexpected error: {err}"
+        );
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -15,7 +15,7 @@ Read .entire/agent-guide.md for this repository's workflow, source inspection, a
 Run the repository's local validation suite before finishing edits or opening a pull request. These scripts match the Linux and Windows CI jobs in `.github/workflows/check.yml`:
 
 - Linux / POSIX: `scripts/check.sh`
-- Windows (PowerShell 7): `pwsh scripts/check.ps1` (add `-Quick` for a shorter local loop; Windows CI splits checks across `-CiBuild -ArchiveFile <path>`, `-CiStatic`, `-CiLane <FaultTests|NoDefaultTests|E5>`, and `-CiShard <1-N> -CiShardCount <N> -ArchiveFile <path>`)
+- Windows (PowerShell 7): `pwsh scripts/check.ps1` (add `-Quick` for a shorter local loop; Windows CI splits checks across `-CiBuild -ArchiveFile <path>`, `-CiStatic`, `-CiLane <FaultTests|NoDefaultTests|ProductionRefusals|E5> [-EvidenceDir <dir>]`, `-CiShard <1-N> -CiShardCount <N> -ArchiveFile <path> -EvidenceDir <dir>`, and `windows_qualify` running `pqvcs-feature-qualification-adapter --verify-evidence <dir>`)
 
 ### Prerequisites
 
@@ -33,6 +33,7 @@ When iterating on a targeted change, you can run the individual guardrails direc
 - Lint (fault injection): `cargo clippy --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings`
 - Lint (no default features): `cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --all-targets --no-default-features -- -D warnings`
 - Dependency and license policy: `cargo deny --locked --all-features check`
+- Feature qualification (exact-selector comparison): `cargo run -q --locked -p pqvcs-feature-qualification-adapter --`
 - GitHub Actions SHA pinning: `python3 scripts/check-action-pins.py`
 
 ### Git hooks

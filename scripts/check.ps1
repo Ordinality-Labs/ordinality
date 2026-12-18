@@ -1,6 +1,6 @@
 # Runs every static check and test for the workspace. Exits non-zero on the
 # first failure. Usage (from anywhere):
-#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-CiBuild] [-CiStatic] [-CiLane <FaultTests|NoDefaultTests|E5>] [-CiShard <1-N>] [-CiShardCount <N>] [-ArchiveFile <path>]
+#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-CiBuild] [-CiStatic] [-CiLane <FaultTests|NoDefaultTests|ProductionRefusals|E5>] [-CiShard <1-N>] [-CiShardCount <N>] [-ArchiveFile <path>] [-EvidenceDir <dir>]
 #
 #   -Features     extra Cargo features for pqvcs-kernel (for example "mldsa-context")
 #   -Quick        skip the no-default-features test runs (they still compile and
@@ -9,38 +9,42 @@
 #                 tests on every check; checkpoint tasks use the full run.
 #                 Also runs at most 16 cases per property test (PROPTEST_CASES),
 #                 since Linux CI runs the full counts on every PR.
-#   -CiBuild      build the workspace nextest archive at -ArchiveFile for
-#                 Windows CI shards (or the FaultTests archive when combined
-#                 with -CiLane FaultTests).
+#   -CiBuild      build the full workspace nextest archive at -ArchiveFile and
+#                 pqvcs-feature-qualification-adapter for Windows CI shards (or
+#                 the FaultTests archive and adapter when combined with
+#                 -CiLane FaultTests).
 #   -CiStatic     run the Windows CI static checks (fmt, build firewall, all
 #                 three Clippy passes, standalone format conformance, doctests,
 #                 and cargo-deny).
 #   -CiLane       run a single Windows CI secondary test suite (FaultTests,
-#                 NoDefaultTests, or E5). FaultTests may also be combined with
-#                 -CiBuild and -ArchiveFile to build a shared fault archive, or
-#                 with -CiShard, -CiShardCount, and optional -ArchiveFile to run
-#                 a balanced partition.
-#   -CiShard      run this Windows CI shard's balanced partition of the main
-#                 nextest suite (plus EvidenceGate on shard 1 when configured),
-#                 or of FaultTests when combined with -CiLane FaultTests.
-#                 The default 0 runs everything locally.
+#                 NoDefaultTests, ProductionRefusals, or E5). FaultTests may
+#                 also be combined with -CiBuild and -ArchiveFile to build a
+#                 shared fault archive, or with -CiShard, -CiShardCount, and
+#                 optional -ArchiveFile to run a partitioned fault shard.
+#   -CiShard      run this Windows CI shard's balanced partition of
+#                 DefaultWorkspace (plus ProductionRefusals and optional
+#                 EvidenceGate on shard 1), or of FaultTests when combined with
+#                 -CiLane FaultTests. The default 0 runs everything locally.
 #   -CiShardCount total number of Windows CI shards (default 4, minimum 1).
 #   -ArchiveFile  path to the nextest .tar.zst archive to write (with -CiBuild)
 #                 or execute via --archive-file and --workspace-remap (with
-#                 -CiShard, optionally combined with -CiLane FaultTests).
+#                 -CiShard, -CiLane FaultTests, or -CiLane ProductionRefusals).
+#   -EvidenceDir  directory for serialized feature-qualification evidence JSON
+#                 files (or set PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR).
 
 param(
     [string]$Features = "",
     [switch]$Quick,
     [switch]$CiBuild,
     [switch]$CiStatic,
-    [ValidateSet("", "FaultTests", "NoDefaultTests", "E5")]
+    [ValidateSet("", "FaultTests", "NoDefaultTests", "ProductionRefusals", "E5")]
     [string]$CiLane = "",
     [ValidateRange(0, [int]::MaxValue)]
     [int]$CiShard = 0,
     [ValidateRange(1, [int]::MaxValue)]
     [int]$CiShardCount = 4,
-    [string]$ArchiveFile = ""
+    [string]$ArchiveFile = "",
+    [string]$EvidenceDir = ""
 )
 
 $isFaultBuild = ($CiBuild -and $CiLane -eq "FaultTests")
@@ -62,10 +66,10 @@ if ($CiShard -ne 0 -and $CiShard -gt $CiShardCount) {
 if ($Quick -and ($CiBuild -or $CiStatic -or $CiLane -ne "")) {
     throw "-Quick cannot be used with -CiBuild, -CiStatic, or -CiLane."
 }
-if ($ArchiveFile -ne "" -and -not $CiBuild -and $CiShard -eq 0) {
-    throw "-ArchiveFile requires -CiBuild (optionally with -CiLane FaultTests) or -CiShard <1-N> (optionally with -CiLane FaultTests and -CiShardCount <N>)."
+if ($ArchiveFile -ne "" -and -not $CiBuild -and $CiShard -eq 0 -and $CiLane -ne "FaultTests" -and $CiLane -ne "ProductionRefusals") {
+    throw "-ArchiveFile requires -CiBuild (optionally with -CiLane FaultTests), -CiShard <1-N> (optionally with -CiLane FaultTests), -CiLane FaultTests, or -CiLane ProductionRefusals."
 }
-if ($ArchiveFile -ne "" -and $CiLane -ne "" -and $CiLane -ne "FaultTests") {
+if ($ArchiveFile -ne "" -and $CiLane -ne "" -and $CiLane -ne "FaultTests" -and $CiLane -ne "ProductionRefusals") {
     throw "-ArchiveFile cannot be combined with -CiLane $CiLane."
 }
 if ($CiBuild -and $ArchiveFile -eq "") {
@@ -74,8 +78,14 @@ if ($CiBuild -and $ArchiveFile -eq "") {
 if ($ArchiveFile -ne "" -and $CiShard -ne 0 -and $Features -ne "") {
     throw "-Features cannot be combined with -ArchiveFile when running a shard; pass -Features to -CiBuild instead."
 }
+if ($EvidenceDir -ne "" -and ($CiBuild -or $CiStatic -or ($CiShard -eq 0 -and $CiLane -ne "FaultTests" -and $CiLane -ne "NoDefaultTests" -and $CiLane -ne "ProductionRefusals"))) {
+    throw "-EvidenceDir requires -CiShard <1-N> or -CiLane <FaultTests|NoDefaultTests|ProductionRefusals>."
+}
 if ($ArchiveFile -ne "" -and -not [IO.Path]::IsPathRooted($ArchiveFile)) {
     $ArchiveFile = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $ArchiveFile))
+}
+if ($EvidenceDir -ne "" -and -not [IO.Path]::IsPathRooted($EvidenceDir)) {
+    $EvidenceDir = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $EvidenceDir))
 }
 
 $ErrorActionPreference = "Stop"
@@ -353,42 +363,18 @@ try {
     if ($Features -ne "") { $featureArgs = @("--features", "pqvcs-kernel/$Features") }
     $nextestProfileArgs = @()
     if ($env:CI) { $nextestProfileArgs = @("--profile", "ci") }
-    $nextestHeavyPropertyFilter = 'package(=pqvcs-cli) & test(/^(backend_)?prop_.*::/)'
-    $nextestShardedPropertyFilter = 'package(=pqvcs-cli) & test(/^(backend_)?prop_.*::/) & test(/^(backend_)?prop_.*_shard_[0-7]$/)'
-    $nextestNonShardedPropertyFilter = "($nextestHeavyPropertyFilter) & not ($nextestShardedPropertyFilter)"
-    $nextestRemainingFilter = "not ($nextestHeavyPropertyFilter)"
-    $nextestShardedPropertyRunFilter = $nextestShardedPropertyFilter
-    $nextestShardedPartitionArgs = @()
-    $nextestNonShardedPartitionArgs = @()
-    $nextestRemainingPartitionArgs = @()
     $nextestShardSuffix = ""
     if ($CiShard -ne 0) {
-        # Split heavy pqvcs-cli property tests into two disjoint sets:
-        # 1. 8-way sharded tests (_shard_0.._shard_7): assign deterministically
-        #    by suffix (_shard_<k-1> for runner k) when CiShardCount is 8 so
-        #    each runner gets exactly one shard per module without collisions;
-        #    fall back to hash partitioning when CiShardCount is not 8.
-        # 2. Non-sharded property tests: hash-partition independently so adding
-        #    helper tests inside prop_* modules never shifts shard assignments.
-        # 3. Remaining workspace tests: hash-partition independently so the
-        #    union covers 100% of workspace tests with zero overlap or omissions.
-        if ($CiShardCount -eq 8) {
-            $shardIndex = $CiShard - 1
-            $nextestShardedPropertyRunFilter = "($nextestShardedPropertyFilter) & test(/_shard_${shardIndex}`$/)"
-        } else {
-            $nextestShardedPartitionArgs = @("--partition", "hash:${CiShard}/${CiShardCount}")
-        }
-        $nextestNonShardedPartitionArgs = @("--partition", "hash:${CiShard}/${CiShardCount}")
-        $nextestRemainingPartitionArgs = @("--partition", "hash:${CiShard}/${CiShardCount}")
         $nextestShardSuffix = " (shard $CiShard/$CiShardCount)"
     }
 
     # Single-owner Windows CI step assignments:
     # - windows_static (-CiStatic) runs static checks and doctests.
-    # - windows_secondary (-CiLane <lane>) runs NoDefaultTests and E5.
-    # - windows_fault_build (-CiBuild -CiLane FaultTests -ArchiveFile <path>) builds the FaultTests archive.
-    # - windows_fault (-CiLane FaultTests -CiShard <1-N> -CiShardCount <N> -ArchiveFile <path>) runs sharded FaultTests from the archive.
-    # - windows_shard (-CiShard <1-N> -CiShardCount <N> -ArchiveFile <path>) runs archive partitions (and EvidenceGate on shard 1).
+    # - windows_secondary (-CiLane <lane>) runs NoDefaultTests (qualification evidence) and E5.
+    # - windows_fault_build (-CiBuild -CiLane FaultTests -ArchiveFile <path>) builds the FaultTests archive and qualification adapter.
+    # - windows_fault (-CiLane FaultTests -CiShard <1-N> -CiShardCount <N> -ArchiveFile <path> -EvidenceDir <dir>) records sharded FaultInjection evidence from the archive.
+    # - windows_shard (-CiShard <1-N> -CiShardCount <N> -ArchiveFile <path> -EvidenceDir <dir>) records windows-balanced DefaultWorkspace shard evidence (plus ProductionRefusals and EvidenceGate on shard 1).
+    # - windows_qualify runs pqvcs-feature-qualification-adapter --verify-evidence on the merged lane/shard evidence.
     $ciStepOwner = @{
         Format = "static"
         BuildFirewall = "static"
@@ -401,6 +387,7 @@ try {
         CargoDeny = "static"
         FaultTests = "lane:FaultTests"
         NoDefaultTests = "lane:NoDefaultTests"
+        ProductionRefusals = "lane:ProductionRefusals"
         E5 = "lane:E5"
         EvidenceGate = 1
     }
@@ -439,6 +426,27 @@ try {
         if ($LASTEXITCODE -ne 0) {
             Write-Host "FAILED: $name" -ForegroundColor Red
             exit $LASTEXITCODE
+        }
+    }
+
+    function Resolve-EvidenceDir([string]$context) {
+        if ($EvidenceDir -ne "") {
+            return $EvidenceDir
+        }
+        if ($env:PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR) {
+            return $env:PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR
+        }
+        throw "$context requires -EvidenceDir <dir> or PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR."
+    }
+
+    function Invoke-QualificationAdapter([string[]]$adapterArgs) {
+        if ($env:PQVCS_FEATURE_QUALIFICATION_ADAPTER_BIN) {
+            if (-not (Test-Path -LiteralPath $env:PQVCS_FEATURE_QUALIFICATION_ADAPTER_BIN -PathType Leaf)) {
+                throw "PQVCS_FEATURE_QUALIFICATION_ADAPTER_BIN not found: $env:PQVCS_FEATURE_QUALIFICATION_ADAPTER_BIN"
+            }
+            & $env:PQVCS_FEATURE_QUALIFICATION_ADAPTER_BIN @adapterArgs
+        } else {
+            cargo run @cargoWrapperArgs -q --locked -p pqvcs-feature-qualification-adapter -- @adapterArgs
         }
     }
 
@@ -576,8 +584,9 @@ try {
         if ($CiLane -eq "FaultTests") {
             Step "cargo nextest archive (fault injection)" { cargo nextest archive --archive-file $ArchiveFile --locked @cargoWrapperArgs -p pqvcs-cli --features fault-injection --lib --test fault_integration }
         } else {
-            Step "cargo nextest archive" { cargo nextest archive --archive-file $ArchiveFile --locked @cargoWrapperArgs --workspace --exclude pqvcs-server-core @featureArgs }
+            Step "cargo nextest archive" { cargo nextest archive --archive-file $ArchiveFile --locked @cargoWrapperArgs --workspace @featureArgs }
         }
+        Step "cargo build (pqvcs-feature-qualification-adapter)" { cargo build @cargoWrapperArgs --locked -p pqvcs-feature-qualification-adapter }
     } elseif ($CiStatic) {
         if (Test-StepEnabled "DocTests") {
             Step "cargo test --doc" { Invoke-DocTests }
@@ -589,79 +598,46 @@ try {
             Step "E5 qualified-test execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-e5-test-adapter -- @e5AdapterArgs @cargoWrapperArgs @featureArgs }
         }
         if (Test-StepEnabled "NoDefaultTests") {
-            Step-TestRun "cargo nextest run (no default features, backend_ tests)" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @interim --lib --test integration --test backend_integration -E 'test(backend_)' }
+            $targetEvidenceDir = Resolve-EvidenceDir "-CiLane NoDefaultTests"
+            $noDefaultAdapterArgs = @("--lane", "NoDefaultBackend", "--write-evidence", $targetEvidenceDir) + $cargoWrapperArgs
+            Step "feature qualification lane (NoDefaultBackend)" { Invoke-QualificationAdapter $noDefaultAdapterArgs }
         }
-        if (Test-StepEnabled "FaultTests") {
-            $hadOrdTestWorkers = Test-Path Env:ORD_TEST_WORKERS
-            $originalOrdTestWorkers = $env:ORD_TEST_WORKERS
-            $faultPartitionArgs = @()
-            if ($CiShard -ne 0) {
-                $faultPartitionArgs = @("--partition", "count:${CiShard}/${CiShardCount}")
-            }
+        if (Test-StepEnabled "ProductionRefusals") {
+            $targetEvidenceDir = Resolve-EvidenceDir "-CiLane ProductionRefusals"
+            $refusalAdapterArgs = @("--lane", "ProductionRefusals")
             if ($ArchiveFile -ne "") {
                 if (-not (Test-Path -LiteralPath $ArchiveFile -PathType Leaf)) {
                     throw "Nextest archive not found: $ArchiveFile"
                 }
-                $workspaceRoot = (Get-Location).Path
-                try {
-                    $env:ORD_TEST_WORKERS = "1"
-                    Step-TestRun "cargo nextest run (archive, checkout, bridge and export fault injection)$nextestShardSuffix" { cargo nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot --profile ci-fault @faultPartitionArgs -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env) | test(fault::process)' }
-                } finally {
-                    if ($hadOrdTestWorkers) {
-                        $env:ORD_TEST_WORKERS = $originalOrdTestWorkers
-                    } else {
-                        Remove-Item Env:ORD_TEST_WORKERS -ErrorAction SilentlyContinue
-                    }
-                }
-            } else {
-                try {
-                    $env:ORD_TEST_WORKERS = "1"
-                    Step-TestRun "cargo nextest run (checkout, bridge and export fault injection)$nextestShardSuffix" { cargo nextest run --locked --profile ci-fault @cargoWrapperArgs @faultPartitionArgs -p pqvcs-cli --features fault-injection --lib --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env) | test(fault::process)' }
-                } finally {
-                    if ($hadOrdTestWorkers) {
-                        $env:ORD_TEST_WORKERS = $originalOrdTestWorkers
-                    } else {
-                        Remove-Item Env:ORD_TEST_WORKERS -ErrorAction SilentlyContinue
-                    }
-                }
+                $refusalAdapterArgs += @("--archive-file", $ArchiveFile)
             }
+            $refusalAdapterArgs += @("--write-evidence", $targetEvidenceDir)
+            if ($ArchiveFile -eq "") {
+                $refusalAdapterArgs += $cargoWrapperArgs
+            }
+            Step "feature qualification lane (ProductionRefusals)" { Invoke-QualificationAdapter $refusalAdapterArgs }
         }
-    } elseif ($CiShard -ne 0) {
-        $hadOrdTestWorkers = Test-Path Env:ORD_TEST_WORKERS
-        $originalOrdTestWorkers = $env:ORD_TEST_WORKERS
-        if ($ArchiveFile -ne "") {
-            if (-not (Test-Path -LiteralPath $ArchiveFile -PathType Leaf)) {
-                throw "Nextest archive not found: $ArchiveFile"
-            }
-            $workspaceRoot = (Get-Location).Path
-            $extractBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
-            $extractDir = Join-Path $extractBase ("nextest-extract-" + [Guid]::NewGuid().ToString("N"))
-            New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
-            try {
-                $extractedTargetDir = Join-Path $extractDir "target"
-                $extractedNextestDir = Join-Path $extractedTargetDir "nextest"
-                $cargoMetadataPath = Join-Path $extractedNextestDir "cargo-metadata.json"
-                $binariesMetadataPath = Join-Path $extractedNextestDir "binaries-metadata.json"
-                try {
-                    $env:ORD_TEST_WORKERS = "2"
-                    Step-TestRun "cargo nextest run (archive, sharded properties)$nextestShardSuffix" { cargo nextest run --archive-file $ArchiveFile --extract-to $extractDir --workspace-remap $workspaceRoot --profile ci-windows-shard @nextestShardedPartitionArgs -E $nextestShardedPropertyRunFilter }
-                    Step-TestRun "cargo nextest run (archive, non-sharded properties)$nextestShardSuffix" { cargo nextest run --cargo-metadata $cargoMetadataPath --binaries-metadata $binariesMetadataPath --target-dir-remap $extractedTargetDir --workspace-remap $workspaceRoot --profile ci-windows-shard @nextestNonShardedPartitionArgs -E $nextestNonShardedPropertyFilter }
-                } finally {
-                    if ($hadOrdTestWorkers) {
-                        $env:ORD_TEST_WORKERS = $originalOrdTestWorkers
-                    } else {
-                        Remove-Item Env:ORD_TEST_WORKERS -ErrorAction SilentlyContinue
-                    }
+        if (Test-StepEnabled "FaultTests") {
+            $targetEvidenceDir = Resolve-EvidenceDir "-CiLane FaultTests"
+            $hadOrdTestWorkers = Test-Path Env:ORD_TEST_WORKERS
+            $originalOrdTestWorkers = $env:ORD_TEST_WORKERS
+            $faultAdapterArgs = @("--lane", "FaultInjection", "--profile", "ci-fault")
+            if ($ArchiveFile -ne "") {
+                if (-not (Test-Path -LiteralPath $ArchiveFile -PathType Leaf)) {
+                    throw "Nextest archive not found: $ArchiveFile"
                 }
-                Step-TestRun "cargo nextest run (archive, remaining workspace)$nextestShardSuffix" { cargo nextest run --cargo-metadata $cargoMetadataPath --binaries-metadata $binariesMetadataPath --target-dir-remap $extractedTargetDir --workspace-remap $workspaceRoot @nextestProfileArgs @nextestRemainingPartitionArgs -E $nextestRemainingFilter }
-            } finally {
-                Remove-Item -LiteralPath $extractDir -Recurse -Force -ErrorAction SilentlyContinue
+                $faultAdapterArgs += @("--archive-file", $ArchiveFile)
             }
-        } else {
+            if ($CiShard -ne 0) {
+                $faultAdapterArgs += @("--partition", "count:${CiShard}/${CiShardCount}")
+            }
+            $faultAdapterArgs += @("--write-evidence", $targetEvidenceDir)
+            if ($ArchiveFile -eq "") {
+                $faultAdapterArgs += $cargoWrapperArgs
+            }
             try {
-                $env:ORD_TEST_WORKERS = "2"
-                Step-TestRun "cargo nextest run (sharded properties)$nextestShardSuffix" { cargo nextest run --locked --profile ci-windows-shard @cargoWrapperArgs @nextestShardedPartitionArgs --workspace --exclude pqvcs-server-core @featureArgs -E $nextestShardedPropertyRunFilter }
-                Step-TestRun "cargo nextest run (non-sharded properties)$nextestShardSuffix" { cargo nextest run --locked --profile ci-windows-shard @cargoWrapperArgs @nextestNonShardedPartitionArgs --workspace --exclude pqvcs-server-core @featureArgs -E $nextestNonShardedPropertyFilter }
+                $env:ORD_TEST_WORKERS = "1"
+                Step "feature qualification lane (FaultInjection)$nextestShardSuffix" { Invoke-QualificationAdapter $faultAdapterArgs }
             } finally {
                 if ($hadOrdTestWorkers) {
                     $env:ORD_TEST_WORKERS = $originalOrdTestWorkers
@@ -669,7 +645,31 @@ try {
                     Remove-Item Env:ORD_TEST_WORKERS -ErrorAction SilentlyContinue
                 }
             }
-            Step-TestRun "cargo nextest run (remaining workspace)$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @nextestRemainingPartitionArgs --workspace --exclude pqvcs-server-core @featureArgs -E $nextestRemainingFilter }
+        }
+    } elseif ($CiShard -ne 0) {
+        $targetEvidenceDir = Resolve-EvidenceDir "-CiShard"
+        if ($ArchiveFile -ne "") {
+            if (-not (Test-Path -LiteralPath $ArchiveFile -PathType Leaf)) {
+                throw "Nextest archive not found: $ArchiveFile"
+            }
+            $extractBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
+            $extractDir = Join-Path $extractBase ("nextest-extract-" + [Guid]::NewGuid().ToString("N"))
+            New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
+            try {
+                Step "feature qualification lane (DefaultWorkspace shard $CiShard/$CiShardCount)" { Invoke-QualificationAdapter @("--lane", "DefaultWorkspace", "--archive-file", $ArchiveFile, "--extract-to", $extractDir, "--partition", "windows-balanced:${CiShard}/${CiShardCount}", "--write-evidence", $targetEvidenceDir) }
+                if ($CiShard -eq 1) {
+                    Step "feature qualification lane (ProductionRefusals)" { Invoke-QualificationAdapter @("--lane", "ProductionRefusals", "--extracted-archive-dir", $extractDir, "--write-evidence", $targetEvidenceDir) }
+                }
+            } finally {
+                Remove-Item -LiteralPath $extractDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        } else {
+            $shardAdapterArgs = @("--lane", "DefaultWorkspace", "--partition", "windows-balanced:${CiShard}/${CiShardCount}", "--write-evidence", $targetEvidenceDir) + $cargoWrapperArgs
+            Step "feature qualification lane (DefaultWorkspace shard $CiShard/$CiShardCount)" { Invoke-QualificationAdapter $shardAdapterArgs }
+            if ($CiShard -eq 1) {
+                $refusalAdapterArgs = @("--lane", "ProductionRefusals", "--write-evidence", $targetEvidenceDir) + $cargoWrapperArgs
+                Step "feature qualification lane (ProductionRefusals)" { Invoke-QualificationAdapter $refusalAdapterArgs }
+            }
         }
         if ($env:EVIDENCE_GATE_ARTIFACTS -and (Test-StepEnabled "EvidenceGate")) {
             Step "evidence-only gate artifact validation" { ./scripts/evidence-gate.ps1 -ArtifactDir $env:EVIDENCE_GATE_ARTIFACTS }

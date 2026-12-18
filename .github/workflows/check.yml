@@ -725,6 +725,13 @@ jobs:
           path: ${{ runner.temp }}/windows-nextest-archive.tar.zst
           retention-days: 1
           if-no-files-found: error
+      - name: Upload Windows qualification adapter
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-qualification-adapter
+          path: target/debug/pqvcs-feature-qualification-adapter.exe
+          retention-days: 1
+          if-no-files-found: error
       - name: Prune stale target artifacts
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         shell: pwsh
@@ -841,6 +848,13 @@ jobs:
         with:
           name: windows-fault-nextest-archive
           path: ${{ runner.temp }}/windows-fault-nextest-archive.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+      - name: Upload Windows fault qualification adapter
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-fault-qualification-adapter
+          path: target/debug/pqvcs-feature-qualification-adapter.exe
           retention-days: 1
           if-no-files-found: error
 
@@ -1074,7 +1088,20 @@ jobs:
           tool: nextest@0.9.152
       - name: Run scripts/check.ps1 (-CiLane ${{ matrix.lane }})
         shell: pwsh
-        run: ./scripts/check.ps1 -CiLane ${{ matrix.lane }}
+        run: |
+          if ("${{ matrix.lane }}" -eq "E5") {
+            ./scripts/check.ps1 -CiLane E5
+          } else {
+            ./scripts/check.ps1 -CiLane ${{ matrix.lane }} -EvidenceDir "$env:RUNNER_TEMP\qualification-evidence"
+          }
+      - name: Upload Windows qualification evidence (${{ matrix.lane }})
+        if: matrix.lane != 'E5'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-qualification-evidence-${{ matrix.lane }}
+          path: ${{ runner.temp }}/qualification-evidence
+          retention-days: 1
+          if-no-files-found: error
       - name: Prune stale target artifacts
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         shell: pwsh
@@ -1212,9 +1239,23 @@ jobs:
         with:
           name: windows-fault-nextest-archive
           path: ${{ runner.temp }}
+      - name: Download Windows fault qualification adapter
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-fault-qualification-adapter
+          path: ${{ runner.temp }}/adapter
       - name: Run scripts/check.ps1 (-CiLane FaultTests -CiShard ${{ matrix.shard }} -CiShardCount 4)
         shell: pwsh
-        run: ./scripts/check.ps1 -CiLane FaultTests -CiShard ${{ matrix.shard }} -CiShardCount 4 -ArchiveFile "$env:RUNNER_TEMP\windows-fault-nextest-archive.tar.zst"
+        env:
+          PQVCS_FEATURE_QUALIFICATION_ADAPTER_BIN: ${{ runner.temp }}\adapter\pqvcs-feature-qualification-adapter.exe
+        run: ./scripts/check.ps1 -CiLane FaultTests -CiShard ${{ matrix.shard }} -CiShardCount 4 -ArchiveFile "$env:RUNNER_TEMP\windows-fault-nextest-archive.tar.zst" -EvidenceDir "$env:RUNNER_TEMP\qualification-evidence"
+      - name: Upload Windows qualification evidence (fault shard ${{ matrix.shard }})
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-qualification-evidence-fault-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/qualification-evidence
+          retention-days: 1
+          if-no-files-found: error
 
   windows_shard:
     name: check (windows shard ${{ matrix.shard }})
@@ -1336,13 +1377,51 @@ jobs:
         with:
           name: windows-nextest-archive
           path: ${{ runner.temp }}
+      - name: Download Windows qualification adapter
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-qualification-adapter
+          path: ${{ runner.temp }}/adapter
       - name: Run scripts/check.ps1
         shell: pwsh
-        run: ./scripts/check.ps1 -CiShard ${{ matrix.shard }} -CiShardCount 8 -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst"
+        env:
+          PQVCS_FEATURE_QUALIFICATION_ADAPTER_BIN: ${{ runner.temp }}\adapter\pqvcs-feature-qualification-adapter.exe
+        run: ./scripts/check.ps1 -CiShard ${{ matrix.shard }} -CiShardCount 8 -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst" -EvidenceDir "$env:RUNNER_TEMP\qualification-evidence"
+      - name: Upload Windows qualification evidence (shard ${{ matrix.shard }})
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-qualification-evidence-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/qualification-evidence
+          retention-days: 1
+          if-no-files-found: error
+
+  windows_qualify:
+    name: check (windows qualify)
+    needs: [windows_scope, windows_build, windows_fault_build, windows_secondary, windows_fault, windows_shard]
+    if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.rust == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download Windows qualification evidence
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: windows-qualification-evidence-*
+          path: ${{ runner.temp }}/qualification-evidence
+          merge-multiple: true
+      - name: Download Windows qualification adapter
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-qualification-adapter
+          path: ${{ runner.temp }}/adapter
+      - name: Verify merged feature qualification evidence
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP\adapter\pqvcs-feature-qualification-adapter.exe" --verify-evidence "$env:RUNNER_TEMP\qualification-evidence"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   windows:
     name: check (windows)
-    needs: [windows_scope, windows_build, windows_fault_build, windows_static, windows_secondary, windows_fault, windows_shard]
+    needs: [windows_scope, windows_build, windows_fault_build, windows_static, windows_secondary, windows_fault, windows_shard, windows_qualify]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1359,6 +1438,7 @@ jobs:
           WINDOWS_SECONDARY_RESULT: ${{ needs.windows_secondary.result }}
           WINDOWS_FAULT_RESULT: ${{ needs.windows_fault.result }}
           WINDOWS_SHARD_RESULT: ${{ needs.windows_shard.result }}
+          WINDOWS_QUALIFY_RESULT: ${{ needs.windows_qualify.result }}
         run: |
           echo "windows_scope result: $WINDOWS_SCOPE_RESULT (skip=$WINDOWS_SCOPE_SKIP, rust=$WINDOWS_SCOPE_RUST)"
           echo "windows_build result: $WINDOWS_BUILD_RESULT"
@@ -1367,6 +1447,7 @@ jobs:
           echo "windows_secondary result: $WINDOWS_SECONDARY_RESULT"
           echo "windows_fault result: $WINDOWS_FAULT_RESULT"
           echo "windows_shard result: $WINDOWS_SHARD_RESULT"
+          echo "windows_qualify result: $WINDOWS_QUALIFY_RESULT"
           if [[ "$WINDOWS_SCOPE_RESULT" != "success" ]]; then
             echo "Windows scope classification failed, was cancelled, or did not complete."
             exit 1
@@ -1377,7 +1458,8 @@ jobs:
                   ( "$WINDOWS_STATIC_RESULT" == "skipped" || "$WINDOWS_STATIC_RESULT" == "success" ) &&
                   ( "$WINDOWS_SECONDARY_RESULT" == "skipped" || "$WINDOWS_SECONDARY_RESULT" == "success" ) &&
                   ( "$WINDOWS_FAULT_RESULT" == "skipped" || "$WINDOWS_FAULT_RESULT" == "success" ) &&
-                  ( "$WINDOWS_SHARD_RESULT" == "skipped" || "$WINDOWS_SHARD_RESULT" == "success" ) ]]; then
+                  ( "$WINDOWS_SHARD_RESULT" == "skipped" || "$WINDOWS_SHARD_RESULT" == "success" ) &&
+                  ( "$WINDOWS_QUALIFY_RESULT" == "skipped" || "$WINDOWS_QUALIFY_RESULT" == "success" ) ]]; then
               echo "Windows checks were skipped because this run did not require Rust checks."
               exit 0
             fi
@@ -1389,7 +1471,8 @@ jobs:
             "windows_static:$WINDOWS_STATIC_RESULT" \
             "windows_secondary:$WINDOWS_SECONDARY_RESULT" \
             "windows_fault:$WINDOWS_FAULT_RESULT" \
-            "windows_shard:$WINDOWS_SHARD_RESULT"; do
+            "windows_shard:$WINDOWS_SHARD_RESULT" \
+            "windows_qualify:$WINDOWS_QUALIFY_RESULT"; do
             job="${pair%%:*}"
             result="${pair#*:}"
             if [[ "$result" != "success" ]]; then
