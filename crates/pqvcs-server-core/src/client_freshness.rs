@@ -994,11 +994,6 @@ impl<S: StorageFs> ClientFreshnessClock<S> {
         self.head.as_ref().map(|head| head.head.serial)
     }
 
-    /// Complete exact head pin retained for downstream consistency reconciliation.
-    pub fn current_observed_head(&self) -> Option<ObservedPublicationHead> {
-        self.head.as_ref().map(|head| head.head.clone())
-    }
-
     /// Earliest independent observation of the current exact head.
     pub fn earliest_observation(&self) -> Option<TimeIntervalMs> {
         self.head
