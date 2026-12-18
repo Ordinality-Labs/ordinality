@@ -613,7 +613,7 @@ impl GroupPaths {
 
     /// Deterministic sharded path for the immutable group frame segment of `descriptor`.
     pub fn segment_path(&self, descriptor: &Descriptor) -> Result<StoragePath, GroupInstallError> {
-        let root_hex = lower_hex(&descriptor.new.root);
+        let root_hex = hex_lower_bytes(&descriptor.new.root);
         let shard = shard_prefix(&root_hex)?;
         let span = format!("{}-{}", descriptor.old.count, descriptor.old.end).into_bytes();
         join_path(
@@ -631,7 +631,7 @@ impl GroupPaths {
 
     /// Deterministic sharded path for the immutable Merkle frontier checkpoint at `tuple`.
     pub fn frontier_path(&self, tuple: &Tuple) -> Result<StoragePath, GroupInstallError> {
-        let root_hex = lower_hex(&tuple.root);
+        let root_hex = hex_lower_bytes(&tuple.root);
         let shard = shard_prefix(&root_hex)?;
         join_path(
             &self.descriptor_directory,
@@ -682,7 +682,7 @@ impl GroupPaths {
         let mut key = descriptor_key(descriptor);
         key.push(b"journal-segment".to_vec());
         let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, segment);
-        key.push(lower_hex(digest.as_ref()));
+        key.push(hex_lower_bytes(digest.as_ref()));
         join_path(&self.quarantine_directory, &key)
     }
 }
