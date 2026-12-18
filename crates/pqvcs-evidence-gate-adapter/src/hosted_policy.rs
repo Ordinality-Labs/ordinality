@@ -18,8 +18,9 @@ use pqvcs_server_core::hosted_policy::{
 };
 use serde_json::Value;
 
+use crate::json_util::shape;
 use crate::strict_json::{exact_keys, lowercase_hex_field, reject_duplicate_keys};
-use crate::{shape, AdapterError};
+use crate::AdapterError;
 
 /// Exact schema identifier for the strict hosted-policy response projection.
 pub const HOSTED_POLICY_ADAPTER_SCHEMA: &str = "pqvcs/hosted-policy-adapter/v1";
