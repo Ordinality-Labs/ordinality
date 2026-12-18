@@ -774,6 +774,57 @@ pub(crate) fn append(
     Ok(())
 }
 
+/// Appends every body in `bodies` as contiguous frames starting at `end` with
+/// one `seek_to`, one `write_frame`, and one `sync_data` call. `frames` and
+/// `end` are updated only after `sync_data` succeeds. If the write or sync
+/// fails, the file is cut back to the pre-batch offset and that rollback is
+/// flushed; a rollback failure poisons `state` exactly as in [`append`].
+pub(crate) fn append_batch(
+    file: &mut impl AppendIo,
+    frames: &mut Vec<Frame>,
+    end: &mut u64,
+    state: &mut AppendState,
+    bodies: &[impl AsRef<[u8]>],
+) -> Result<(), KernelError> {
+    state.refuse_if_uncertain()?;
+    if bodies.is_empty() {
+        return Ok(());
+    }
+    let batch_start = *end;
+    let mut total_bytes: usize = 0;
+    for body in bodies {
+        let frame_bytes = body.as_ref().len().saturating_add(8);
+        total_bytes = total_bytes.saturating_add(frame_bytes);
+    }
+    let mut buf = Vec::with_capacity(total_bytes);
+    let mut pending_frames = Vec::with_capacity(bodies.len());
+    let mut offset = batch_start;
+    for body in bodies {
+        let body = body.as_ref();
+        let len = u32::try_from(body.len())
+            .map_err(|_| KernelError::InvalidParams("frame body is longer than u32::MAX bytes"))?;
+        let frame_len = frame_size(len);
+        let next_offset = offset
+            .checked_add(frame_len)
+            .ok_or(KernelError::InvalidParams("log file is too long"))?;
+        buf.extend_from_slice(&len.to_be_bytes());
+        buf.extend_from_slice(body);
+        buf.extend_from_slice(&crc32c::crc32c(body).to_be_bytes());
+        pending_frames.push(Frame { offset, len });
+        offset = next_offset;
+    }
+    if let Err(source) = write_durably(file, batch_start, &buf) {
+        if let Err(rollback) = rollback_append(file, batch_start) {
+            state.mark_uncertain();
+            return Err(KernelError::AppendRollbackUncertain { source, rollback });
+        }
+        return Err(source.into());
+    }
+    frames.extend(pending_frames);
+    *end = offset;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1012,5 +1063,148 @@ mod tests {
         assert!(!hides_a_frame(&[0; 100]));
         assert!(!hides_a_frame(&frame(b"")));
         assert!(!hides_a_frame(&[]));
+    }
+
+    #[test]
+    fn append_batch_writes_all_frames_with_one_sync_and_exact_wire_format() {
+        let dir = TestDir::new("frames-batch-ok");
+        let path = dir.path().join("log");
+        let (mut file, mut frames, mut end, mut state) = first_frame_file(&path);
+        let expected_before = fs::read(&path).unwrap();
+
+        let batch = [
+            b"second".as_slice(),
+            b"third".as_slice(),
+            b"fourth".as_slice(),
+        ];
+        append_batch(&mut file, &mut frames, &mut end, &mut state, &batch).unwrap();
+
+        assert_eq!(file.sync_calls, 1, "one sync_data for the whole batch");
+        assert_eq!(frames.len(), 4);
+
+        let mut expected = expected_before;
+        for body in batch {
+            expected.extend_from_slice(&frame(body));
+        }
+        assert_eq!(fs::read(&path).unwrap(), expected);
+        assert_eq!(end, expected.len() as u64);
+
+        let reread = read(&path, TailRule::M1, |body| Some(body.to_vec())).unwrap();
+        assert_eq!(
+            reread.bodies,
+            vec![
+                b"first".to_vec(),
+                b"second".to_vec(),
+                b"third".to_vec(),
+                b"fourth".to_vec(),
+            ]
+        );
+    }
+
+    #[test]
+    fn append_batch_write_failure_truncates_entire_batch_and_allows_retry() {
+        let dir = TestDir::new("frames-batch-write-fail");
+        let path = dir.path().join("log");
+        let (mut file, mut frames, mut end, mut state) = first_frame_file(&path);
+        let bytes_before = fs::read(&path).unwrap();
+        let end_before = end;
+        // Cut partway through the second frame of the batch.
+        file.write_error_after = Some(frame(b"second").len() + 3);
+
+        let batch = [b"second".as_slice(), b"third".as_slice()];
+        let err = append_batch(&mut file, &mut frames, &mut end, &mut state, &batch).unwrap_err();
+        assert!(matches!(err, KernelError::Io(_)), "{err:?}");
+        assert_eq!(fs::read(&path).unwrap(), bytes_before);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(end, end_before);
+
+        append_batch(&mut file, &mut frames, &mut end, &mut state, &batch).unwrap();
+        let reread = read(&path, TailRule::M1, |body| Some(body.to_vec())).unwrap();
+        assert_eq!(
+            reread.bodies,
+            vec![b"first".to_vec(), b"second".to_vec(), b"third".to_vec()]
+        );
+    }
+
+    #[test]
+    fn append_batch_sync_failure_truncates_entire_batch_and_allows_retry() {
+        let dir = TestDir::new("frames-batch-sync-fail");
+        let path = dir.path().join("log");
+        let (mut file, mut frames, mut end, mut state) = first_frame_file(&path);
+        let bytes_before = fs::read(&path).unwrap();
+        let end_before = end;
+        file.fail_sync_calls.insert(1);
+
+        let batch = [b"second".as_slice(), b"third".as_slice()];
+        let err = append_batch(&mut file, &mut frames, &mut end, &mut state, &batch).unwrap_err();
+        assert!(matches!(err, KernelError::Io(_)), "{err:?}");
+        assert_eq!(fs::read(&path).unwrap(), bytes_before);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(end, end_before);
+
+        append_batch(&mut file, &mut frames, &mut end, &mut state, &batch).unwrap();
+        assert_eq!(frames.len(), 3);
+        let reread = read(&path, TailRule::M1, |body| Some(body.to_vec())).unwrap();
+        assert_eq!(
+            reread.bodies,
+            vec![b"first".to_vec(), b"second".to_vec(), b"third".to_vec()]
+        );
+    }
+
+    #[test]
+    fn append_batch_rollback_truncation_failure_poisons_state() {
+        let dir = TestDir::new("frames-batch-truncate-fail");
+        let path = dir.path().join("log");
+        let (mut file, mut frames, mut end, mut state) = first_frame_file(&path);
+        let end_before = end;
+        file.write_error_after = Some(5);
+        file.fail_truncate = true;
+
+        let batch = [b"second".as_slice(), b"third".as_slice()];
+        let err = append_batch(&mut file, &mut frames, &mut end, &mut state, &batch).unwrap_err();
+        assert!(
+            matches!(err, KernelError::AppendRollbackUncertain { .. }),
+            "{err:?}"
+        );
+        assert_eq!(frames.len(), 1);
+        assert_eq!(end, end_before);
+        let with_tail = fs::read(&path).unwrap();
+        assert!(with_tail.len() > end as usize);
+
+        let err =
+            append_batch(&mut file, &mut frames, &mut end, &mut state, &[b"fourth"]).unwrap_err();
+        assert!(matches!(err, KernelError::AppendStateUncertain), "{err:?}");
+        let err = append(&mut file, &mut frames, &mut end, &mut state, b"fourth").unwrap_err();
+        assert!(matches!(err, KernelError::AppendStateUncertain), "{err:?}");
+        assert_eq!(fs::read(&path).unwrap(), with_tail);
+
+        drop(file);
+        let reopened = open(&path, TailRule::M1, |body| Some(body.to_vec())).unwrap();
+        assert_eq!(reopened.bodies, vec![b"first".to_vec()]);
+        assert!(reopened.report.discarded_tail_bytes > 0);
+        assert!(reopened.report.sidecar.is_some());
+    }
+
+    #[test]
+    fn append_batch_rollback_sync_failure_poisons_state() {
+        let dir = TestDir::new("frames-batch-rollback-sync-fail");
+        let path = dir.path().join("log");
+        let (mut file, mut frames, mut end, mut state) = first_frame_file(&path);
+        let clean = fs::read(&path).unwrap();
+        file.fail_sync_calls.insert(1);
+        file.fail_sync_calls.insert(2);
+
+        let batch = [b"second".as_slice(), b"third".as_slice()];
+        let err = append_batch(&mut file, &mut frames, &mut end, &mut state, &batch).unwrap_err();
+        assert!(
+            matches!(err, KernelError::AppendRollbackUncertain { .. }),
+            "{err:?}"
+        );
+        assert_eq!(frames.len(), 1);
+        assert_eq!(fs::read(&path).unwrap(), clean);
+
+        let err =
+            append_batch(&mut file, &mut frames, &mut end, &mut state, &[b"fourth"]).unwrap_err();
+        assert!(matches!(err, KernelError::AppendStateUncertain), "{err:?}");
     }
 }

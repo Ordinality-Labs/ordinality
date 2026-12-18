@@ -1888,3 +1888,346 @@ fn concealment_acl_resolves_exact_replayed_composite_signer() {
         }
     }
 }
+
+fn aws_lc_digest(algorithm: &[u8], bytes: &[u8]) -> Option<Vec<u8>> {
+    match algorithm {
+        b"sha384" => Some(
+            aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA384, bytes)
+                .as_ref()
+                .to_vec(),
+        ),
+        b"sha512" => Some(
+            aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA512, bytes)
+                .as_ref()
+                .to_vec(),
+        ),
+        _ => None,
+    }
+}
+
+struct ScaleJournal {
+    rootdigest: Vec<u8>,
+    events: Vec<Vec<u8>>,
+    subjects: Vec<Vec<u8>>,
+    leaves: Vec<Vec<u8>>,
+    final_identity_root: Vec<u8>,
+}
+
+fn enroll_subject_for(index: u64) -> ([u8; 48], Vec<u8>) {
+    let mut account = [0u8; 16];
+    account[..8].copy_from_slice(&index.to_be_bytes());
+    account[8..].copy_from_slice(&0xac_u64.to_be_bytes());
+    let mut lineage = [0u8; 16];
+    lineage[..8].copy_from_slice(&index.to_be_bytes());
+    lineage[8..].copy_from_slice(&0x11_u64.to_be_bytes());
+    let mut key = [0u8; 48];
+    key[..8].copy_from_slice(&index.to_be_bytes());
+    key[8] = 0x0a;
+    let subject = [
+        identity_v2::TAG.to_vec(),
+        e::sh_strict(0x0a),
+        e::d(0xd0),
+        e::d(0x1d),
+        e::b(&account),
+        e::b(&lineage),
+        e::u(0),
+        e::u(1),
+        e::u(2),
+        e::u(0),
+        e::b(&key),
+        typed(&key),
+        e::u(1),
+        e::u(PURPOSE_LAND | PURPOSE_IDENTITY),
+        e::u(900_000),
+        e::b(b""),
+        e::b(b""),
+        e::list(&[]),
+        vec![0],
+    ]
+    .concat();
+    (key, subject)
+}
+
+fn build_scale_journal<D: NativeDigest + ?Sized>(count: usize, digester: &D) -> ScaleJournal {
+    let hash_bytes = |bytes: &[u8]| digester.digest(SHA384, bytes).expect("sha384 digest");
+    let genesis = genesis_event();
+    let rootdigest =
+        rootdigest_v2::encode(RootPurpose::AuthorityGenesis, &genesis).expect("genesis rootdigest");
+    let mut prev_header = hash_bytes(&genesis[..113]);
+    let mut events = Vec::with_capacity(count + 1);
+    let mut subjects = Vec::with_capacity(count);
+    let mut leaves = Vec::with_capacity(count);
+    events.push(genesis);
+
+    let mut frontier = IdentityMerkleFrontier::default();
+    let mut identity_root = hash_bytes(b"");
+
+    for index in 0..count {
+        let seq = (index + 1) as u64;
+        let identity_size = index as u64;
+        let (key, subject) = enroll_subject_for(seq);
+        let leaf = format!("scale-identity-leaf-{seq}").into_bytes();
+        let event = [
+            projection_prefix(1, seq, &prev_header),
+            e::d(0x10),
+            e::d(0x01),
+            e::b(&key),
+            e::b(&hash_bytes(&subject)),
+            e::d(0),
+            e::b(&[0u8; 48]),
+            e::b(&[0u8; 48]),
+            e::u(identity_size),
+            e::b(&hash_bytes(&leaf)),
+            e::u(identity_size),
+            e::b(&identity_root),
+            e::b(&hash_bytes(b"policy")),
+            e::b(&hash_bytes(b"decision")),
+            e::b(&hash_bytes(b"evidence")),
+            e::b(&hash_bytes(b"objects")),
+            e::k(0x77),
+            e::u(100 + seq),
+        ]
+        .concat();
+        prev_header = hash_bytes(&event[..113]);
+        events.push(event);
+        subjects.push(subject);
+
+        frontier
+            .push(digester, SHA384, &leaf, seq)
+            .expect("frontier push");
+        identity_root = frontier.root(digester, SHA384, seq).expect("frontier root");
+        leaves.push(leaf);
+    }
+
+    ScaleJournal {
+        rootdigest,
+        events,
+        subjects,
+        leaves,
+        final_identity_root: identity_root,
+    }
+}
+
+impl ScaleJournal {
+    fn inputs(&self) -> Vec<JournalEventInput<'_>> {
+        let mut out = Vec::with_capacity(self.events.len());
+        out.push(JournalEventInput {
+            payload: &self.events[0],
+            identity_delta: None,
+            action: None,
+        });
+        for i in 0..self.subjects.len() {
+            out.push(JournalEventInput {
+                payload: &self.events[i + 1],
+                identity_delta: Some(IdentityDelta {
+                    leaf: Some(&self.leaves[i]),
+                    subject: Some(&self.subjects[i]),
+                    approval_pin: None,
+                    recovery_authorization: None,
+                }),
+                action: None,
+            });
+        }
+        out
+    }
+
+    fn config<'a>(&'a self, enabled: &'a ProfileSet) -> ReplayConfig<'a> {
+        ReplayConfig {
+            domain: AuthorityDomainId::from_array(DOMAIN),
+            journal_log: JLOG,
+            identity_log: ILOG,
+            enabled,
+            genesis_rootdigest: Some(&self.rootdigest),
+        }
+    }
+}
+
+struct CountingDigest<D> {
+    inner: D,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl<D> CountingDigest<D> {
+    fn new(inner: D) -> Self {
+        Self {
+            inner,
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    fn count(&self) -> usize {
+        self.calls.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn reset(&self) {
+        self.calls.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+impl<D: NativeDigest> NativeDigest for CountingDigest<D> {
+    fn digest(&self, algorithm: &[u8], bytes: &[u8]) -> Option<Vec<u8>> {
+        self.calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.inner.digest(algorithm, bytes)
+    }
+}
+
+#[test]
+fn identity_merkle_frontier_matches_reference_merkle_for_0_to_257_leaves() {
+    let owned_leaves: Vec<Vec<u8>> = (0..257usize)
+        .map(|i| format!("identity-frontier-leaf-{i}").into_bytes())
+        .collect();
+    let leaf_slices: Vec<&[u8]> = owned_leaves.iter().map(Vec::as_slice).collect();
+
+    // Verify exact equality against test reference `merkle` (sha384) and zero root merges on powers of two.
+    let counter = CountingDigest::new(digest);
+    let mut frontier = IdentityMerkleFrontier::default();
+    assert_eq!(
+        frontier.root(&counter, SHA384, 0).expect("empty root"),
+        merkle(&[])
+    );
+    for count in 1..=257usize {
+        frontier
+            .push(&counter, SHA384, leaf_slices[count - 1], count as u64)
+            .expect("push leaf");
+        let before_root = counter.count();
+        let got = frontier
+            .root(&counter, SHA384, count as u64)
+            .expect("frontier root");
+        let root_digests = counter.count() - before_root;
+        if count.is_power_of_two() {
+            assert_eq!(
+                root_digests, 0,
+                "power-of-two count {count} must do 0 root merges"
+            );
+        }
+        assert_eq!(
+            got,
+            merkle(&leaf_slices[..count]),
+            "sha384 reference mismatch at leaf count {count}"
+        );
+    }
+
+    // Verify exact equality against `merkle_root` with real AWS-LC sha384 and sha512.
+    for algorithm in [b"sha384".as_slice(), b"sha512".as_slice()] {
+        let mut frontier = IdentityMerkleFrontier::default();
+        assert_eq!(
+            frontier
+                .root(&aws_lc_digest, algorithm, 0)
+                .expect("empty aws-lc root"),
+            merkle_root(&aws_lc_digest, algorithm, &[], 0).expect("ref empty root")
+        );
+        for count in 1..=257usize {
+            frontier
+                .push(
+                    &aws_lc_digest,
+                    algorithm,
+                    leaf_slices[count - 1],
+                    count as u64,
+                )
+                .expect("aws-lc push");
+            let got = frontier
+                .root(&aws_lc_digest, algorithm, count as u64)
+                .expect("aws-lc root");
+            let expected = merkle_root(
+                &aws_lc_digest,
+                algorithm,
+                &leaf_slices[..count],
+                count as u64,
+            )
+            .expect("ref merkle_root");
+            assert_eq!(
+                got,
+                expected,
+                "aws-lc {} mismatch at leaf count {count}",
+                String::from_utf8_lossy(algorithm)
+            );
+        }
+    }
+
+    // Verify `None` from NativeDigest propagates as ReplayFailure(Incomplete) at `position`.
+    let fail_all = |_: &[u8], _: &[u8]| -> Option<Vec<u8>> { None };
+    let mut empty = IdentityMerkleFrontier::default();
+    let err = empty
+        .root(&fail_all, SHA384, 42)
+        .expect_err("empty root failure");
+    assert_kind(&err, RecordErrorKind::Incomplete, 42);
+    let err = empty
+        .push(&fail_all, SHA384, b"leaf", 77)
+        .expect_err("push failure");
+    assert_kind(&err, RecordErrorKind::Incomplete, 77);
+
+    let mut non_pow2 = IdentityMerkleFrontier::default();
+    for i in 0..3u64 {
+        non_pow2
+            .push(&digest, SHA384, &[i as u8], i)
+            .expect("seed 3 leaves");
+    }
+    let err = non_pow2
+        .root(&fail_all, SHA384, 99)
+        .expect_err("non-power-of-two root fold failure");
+    assert_kind(&err, RecordErrorKind::Incomplete, 99);
+}
+
+#[test]
+fn identity_replay_merkle_frontier_digest_count_regression_m1000() {
+    const M: usize = 1_000;
+
+    // Frontier-only digest count for M=1,000: 1,000 leaf hashes + 994 push merges + 3,938 root merges = 5,932.
+    let frontier_counter = CountingDigest::new(digest);
+    let mut frontier = IdentityMerkleFrontier::default();
+    for i in 1..=M {
+        let leaf = format!("count-leaf-{i}").into_bytes();
+        frontier
+            .push(&frontier_counter, SHA384, &leaf, i as u64)
+            .expect("push");
+        let _ = frontier
+            .root(&frontier_counter, SHA384, i as u64)
+            .expect("root");
+    }
+    assert_eq!(frontier_counter.count(), 5_932);
+    assert!(
+        frontier_counter.count() < 10_000,
+        "frontier digests {} must stay below 10,000 (1,000,000 quadratic baseline)",
+        frontier_counter.count()
+    );
+
+    // End-to-end replay_prefix digest count for M=1,000 identity events.
+    let journal = build_scale_journal(M, &digest);
+    let enabled = profiles();
+    let config = journal.config(&enabled);
+    let inputs = journal.inputs();
+    let cut = inputs.len() as u64;
+
+    let replay_counter = CountingDigest::new(digest);
+    replay_counter.reset();
+    let prestate = replay_prefix(&config, &inputs, cut, &replay_counter, &key_id)
+        .expect("M=1,000 replay succeeds");
+    assert_eq!(prestate.identity_size, M as u64);
+    assert_eq!(prestate.identity_root, journal.final_identity_root);
+    // 2 (genesis) + 4*1000 (per-event checks) + 5932 (identity frontier) + 2001 (journal_root) = 11,935
+    // vs 1,006,003 with quadratic per-event merkle_root.
+    assert_eq!(replay_counter.count(), 11_935);
+}
+
+#[test]
+#[ignore = "release wall-clock benchmark for replay_prefix at M=1,000 and M=10,000"]
+fn bench_replay_prefix_identity_merkle_aws_lc_sha384() {
+    let enabled = profiles();
+    for count in [1_000usize, 10_000usize] {
+        let journal = build_scale_journal(count, &aws_lc_digest);
+        let config = journal.config(&enabled);
+        let inputs = journal.inputs();
+        let cut = inputs.len() as u64;
+        let started = std::time::Instant::now();
+        let prestate = replay_prefix(&config, &inputs, cut, &aws_lc_digest, &key_id)
+            .expect("scale replay succeeds");
+        let elapsed = started.elapsed();
+        assert_eq!(prestate.identity_size, count as u64);
+        assert_eq!(prestate.identity_root, journal.final_identity_root);
+        println!(
+            "replay_prefix M={count}: {:.2} ms",
+            elapsed.as_secs_f64() * 1_000.0
+        );
+    }
+}
