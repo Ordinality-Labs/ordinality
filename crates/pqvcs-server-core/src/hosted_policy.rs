@@ -13,8 +13,12 @@
 //! JSON projections and transport mechanics belong to the adapter crate.
 
 use std::fmt;
+use std::fmt::Write as _;
 
 use crate::change_proof::{canonical_policy_digest, Digest384};
+use crate::hosted_enrollment::HostedPolicyPin;
+use crate::id::hex_lower;
+use crate::policy::{Policy, Rule};
 
 /// Exact repository-ID length at this boundary.
 pub const HOSTED_POLICY_REPOSITORY_LEN: usize = 16;
@@ -108,6 +112,8 @@ impl std::error::Error for HostedPolicyError {}
 /// from the hosted response itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HostedPolicyExpected<'a> {
+    /// Exact hosted team ID pinned by local enrollment.
+    pub team_id: [u8; HOSTED_POLICY_REPOSITORY_LEN],
     /// Exact repository ID.
     pub repository: [u8; HOSTED_POLICY_REPOSITORY_LEN],
     /// Canonical branch or target-log name bytes.
@@ -127,6 +133,8 @@ pub struct HostedPolicyExpected<'a> {
 /// Typed facts extracted from one authenticated portable policy release.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostedPolicyReleaseFacts {
+    /// Team ID claimed by the signed release.
+    pub team_id: Vec<u8>,
     /// Repository ID claimed by the signed release.
     pub repository: Vec<u8>,
     /// Branch or target claimed by the signed release.
@@ -206,7 +214,8 @@ fn release_binds_expected(
     expected: &HostedPolicyExpected<'_>,
     release: &HostedPolicyReleaseFacts,
 ) -> bool {
-    release.repository == expected.repository.as_slice()
+    release.team_id == expected.team_id.as_slice()
+        && release.repository == expected.repository.as_slice()
         && release.branch_or_target == expected.branch_or_target
         && release.policy_id == expected.policy_id.as_slice()
         && release.epoch == expected.epoch
@@ -405,6 +414,348 @@ pub fn evaluate_hosted_policy_boundary(
     })
 }
 
+fn escaped_preview(bytes: &[u8]) -> String {
+    const LIMIT: usize = 96;
+    let mut out = String::new();
+    for byte in bytes.iter().take(LIMIT) {
+        match *byte {
+            0x5c => out.push_str("\\\\"),
+            0x0a => out.push_str("\\n"),
+            0x0d => out.push_str("\\r"),
+            0x09 => out.push_str("\\t"),
+            0x20..=0x7e => out.push(char::from(*byte)),
+            _ => {
+                let _ = write!(out, "\\x{byte:02x}");
+            }
+        }
+    }
+    if bytes.len() > LIMIT {
+        out.push_str("...");
+    }
+    out
+}
+fn rule_summary(rule: &Rule) -> String {
+    match rule {
+        Rule::Grant {
+            purpose,
+            account,
+            pattern,
+            effect,
+        } => format!(
+            "grant purpose=0x{purpose:x} account={} pattern=\"{}\" effect={effect}",
+            hex_lower(account),
+            escaped_preview(pattern)
+        ),
+        Rule::Merge { pattern, mode } => format!(
+            "merge pattern=\"{}\" mode={mode}",
+            escaped_preview(pattern)
+        ),
+        Rule::Hold {
+            trigger,
+            pattern,
+            parameter,
+            threshold,
+            eligible,
+            assurance,
+            ttl_ms,
+            review_required,
+        } => format!(
+            "hold trigger={trigger} pattern=\"{}\" parameter={parameter} threshold={threshold} eligible=[{}] assurance={assurance} ttl_ms={ttl_ms} review_required={review_required}",
+            escaped_preview(pattern),
+            eligible.iter().map(|account| hex_lower(account)).collect::<Vec<_>>().join(",")
+        ),
+        Rule::Service {
+            usage,
+            service_account,
+            enrolled_key,
+            region,
+            copy_id,
+        } => format!(
+            "service usage={usage} account={} key={} region=\"{}\" copy={}",
+            hex_lower(service_account),
+            hex_lower(enrolled_key),
+            escaped_preview(region),
+            hex_lower(copy_id)
+        ),
+        Rule::Detector { engine, rule_set } => format!(
+            "detector engine={} rule_set={}",
+            hex_lower(engine),
+            hex_lower(rule_set)
+        ),
+        Rule::Custody {
+            operator,
+            floor_key,
+        } => format!(
+            "custody operator={} floor_key=<{} bytes>",
+            hex_lower(operator),
+            floor_key.len()
+        ),
+    }
+}
+
+/// Builds a bounded human preview of the exact rule set change between two
+/// canonical `policy/v1` payloads.
+///
+/// The preview is derived only after the complete signed release has been
+/// verified. It is diagnostic output, not evidence: activation continues to
+/// use the canonical bytes and digest. `None` means either payload is not a
+/// decodable canonical policy, in which case callers must not guess a diff.
+pub fn policy_rule_delta_preview(previous: Option<&[u8]>, candidate: &[u8]) -> Option<String> {
+    let candidate_policy = Policy::decode(candidate).ok()?;
+    let previous_rules = match previous {
+        None => Vec::new(),
+        Some(bytes) => Policy::decode(bytes).ok()?.rules,
+    };
+    let added = candidate_policy
+        .rules
+        .iter()
+        .filter(|rule| !previous_rules.contains(rule))
+        .map(rule_summary)
+        .collect::<Vec<_>>();
+    let removed = previous_rules
+        .iter()
+        .filter(|rule| !candidate_policy.rules.contains(rule))
+        .map(rule_summary)
+        .collect::<Vec<_>>();
+    if added.is_empty() && removed.is_empty() {
+        return Some("rules unchanged".to_owned());
+    }
+    Some(format!(
+        "rules added=[{}]; removed=[{}]",
+        added.join(" | "),
+        removed.join(" | ")
+    ))
+}
+
+/// Exact failure of client-side policy-chain activation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PolicyActivationErrorKind {
+    /// Caller-supplied pins or typed facts are outside the required shape.
+    MalformedInput,
+    /// The authenticated signer is not the enrollment-pinned policy publisher.
+    WrongSigner,
+    /// The release does not bind the enrolled repository or target exactly.
+    ReleaseBindingMismatch,
+    /// The declared policy digest does not match the inline canonical policy bytes.
+    PolicyDigestMismatch,
+    /// The release is older than the active epoch.
+    PolicyRollback,
+    /// The release repeats the active epoch with different canonical policy bytes.
+    SameEpochDivergence,
+    /// The release does not name the active policy digest as its predecessor.
+    PredecessorMismatch,
+    /// One or more predecessor releases needed for continuity are absent.
+    ChainGap,
+}
+
+impl PolicyActivationErrorKind {
+    /// Stable machine-readable refusal code.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::MalformedInput => "ERR_HOSTED_POLICY_MALFORMED",
+            Self::WrongSigner => "ERR_HOSTED_POLICY_WRONG_SIGNER",
+            Self::ReleaseBindingMismatch => "ERR_HOSTED_POLICY_RELEASE_BINDING",
+            Self::PolicyDigestMismatch => "ERR_HOSTED_POLICY_DIGEST",
+            Self::PolicyRollback => "ERR_HOSTED_POLICY_ROLLBACK",
+            Self::SameEpochDivergence => "ERR_HOSTED_POLICY_FORK",
+            Self::PredecessorMismatch => "ERR_HOSTED_POLICY_PREDECESSOR",
+            Self::ChainGap => "ERR_HOSTED_POLICY_CHAIN_GAP",
+        }
+    }
+}
+
+/// One typed policy-activation refusal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PolicyActivationError {
+    /// Failure kind.
+    pub kind: PolicyActivationErrorKind,
+    /// Stable field or comparison useful for diagnostics.
+    pub position: &'static str,
+}
+
+impl PolicyActivationError {
+    fn new(kind: PolicyActivationErrorKind, position: &'static str) -> Self {
+        Self { kind, position }
+    }
+
+    /// Stable machine-readable refusal code.
+    pub const fn code(&self) -> &'static str {
+        self.kind.code()
+    }
+}
+
+impl fmt::Display for PolicyActivationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} at {}", self.kind.code(), self.position)
+    }
+}
+
+impl std::error::Error for PolicyActivationError {}
+
+/// Caller-pinned inputs for one policy activation decision.
+///
+/// The trusted publisher key identifier and active pin come from the local
+/// enrollment pin, never from hosted metadata. `branch_or_target` is the exact
+/// target binding expected by the caller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PolicyActivationPins<'a> {
+    /// Exact hosted team ID from the approved enrollment.
+    pub team_id: [u8; HOSTED_POLICY_REPOSITORY_LEN],
+    /// Exact repository ID.
+    pub repository: [u8; HOSTED_POLICY_REPOSITORY_LEN],
+    /// Canonical branch or target-log name bytes.
+    pub branch_or_target: &'a [u8],
+    /// Key_ID of the policy publisher approved at enrollment.
+    pub trusted_policy_publisher: [u8; HOSTED_POLICY_DIGEST_LEN],
+    /// Currently active verified policy pin, if any.
+    pub active_policy: Option<HostedPolicyPin>,
+}
+
+/// Typed facts from a release whose signature has already been verified by an adapter.
+#[derive(Debug, Clone, Copy)]
+pub struct AuthenticatedPolicyRelease<'a> {
+    /// Key_ID of the public key that verified the exact signed release bytes.
+    pub signer_key_id: [u8; HOSTED_POLICY_DIGEST_LEN],
+    /// Typed release facts decoded from those exact signed bytes.
+    pub facts: &'a HostedPolicyReleaseFacts,
+}
+
+/// Result of comparing one authenticated release with the local active pin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PolicyActivationDecision {
+    /// The release is the next chain element and may be activated atomically.
+    Activate(HostedPolicyPin),
+    /// The exact active pin is already installed; activation performs no write.
+    AlreadyActive(HostedPolicyPin),
+}
+
+fn fixed_digest(bytes: &[u8]) -> Option<[u8; HOSTED_POLICY_DIGEST_LEN]> {
+    bytes.try_into().ok()
+}
+
+/// Evaluates one authenticated release against the local chain pin.
+///
+/// This function is deliberately signature-agnostic: signature verification and
+/// signer-key selection are adapter responsibilities. It binds the authenticated
+/// signer, repository, target, canonical policy digest, predecessor digest and
+/// epoch ordering before returning an activation decision. The exact policy
+/// bytes are transported byte-agnostically; semantic validation of those bytes
+/// remains the local policy evaluator's responsibility. Equal epochs with
+/// different policy digests are divergence, lower epochs are rollback, and a
+/// missing predecessor is a chain gap. No service health or freshness claim is
+/// consumed as evidence.
+pub fn evaluate_policy_activation(
+    pins: &PolicyActivationPins<'_>,
+    release: AuthenticatedPolicyRelease<'_>,
+) -> Result<PolicyActivationDecision, PolicyActivationError> {
+    let facts = release.facts;
+    if pins.branch_or_target.is_empty()
+        || pins.branch_or_target.len() > MAX_HOSTED_POLICY_TARGET_BYTES
+        || facts.repository.len() != HOSTED_POLICY_REPOSITORY_LEN
+        || facts.team_id.len() != HOSTED_POLICY_REPOSITORY_LEN
+        || facts.branch_or_target.is_empty()
+        || facts.branch_or_target.len() > MAX_HOSTED_POLICY_TARGET_BYTES
+        || facts.policy_id.len() != HOSTED_POLICY_DIGEST_LEN
+        || facts.policy_digest.len() != HOSTED_POLICY_DIGEST_LEN
+        || facts.policy_bytes.is_empty()
+        || facts.policy_bytes.len() > MAX_HOSTED_POLICY_BYTES
+    {
+        return Err(PolicyActivationError::new(
+            PolicyActivationErrorKind::MalformedInput,
+            "release shape",
+        ));
+    }
+    if release.signer_key_id != pins.trusted_policy_publisher {
+        return Err(PolicyActivationError::new(
+            PolicyActivationErrorKind::WrongSigner,
+            "trusted policy publisher",
+        ));
+    }
+    if facts.team_id != pins.team_id.as_slice()
+        || facts.repository != pins.repository.as_slice()
+        || facts.branch_or_target != pins.branch_or_target
+    {
+        return Err(PolicyActivationError::new(
+            PolicyActivationErrorKind::ReleaseBindingMismatch,
+            "team, repository or target",
+        ));
+    }
+    let computed = canonical_policy_digest(&facts.policy_bytes);
+    if fixed_digest(&facts.policy_digest) != Some(computed) {
+        return Err(PolicyActivationError::new(
+            PolicyActivationErrorKind::PolicyDigestMismatch,
+            "policy digest",
+        ));
+    }
+    let predecessor_valid = if facts.epoch == 0 {
+        facts.predecessor_policy_digest.is_empty()
+    } else {
+        facts.predecessor_policy_digest.len() == HOSTED_POLICY_DIGEST_LEN
+    };
+    if !predecessor_valid {
+        return Err(PolicyActivationError::new(
+            PolicyActivationErrorKind::PredecessorMismatch,
+            "predecessor policy digest",
+        ));
+    }
+    let digest_array = fixed_digest(&facts.policy_digest).ok_or_else(|| {
+        PolicyActivationError::new(PolicyActivationErrorKind::MalformedInput, "policy digest")
+    })?;
+    let policy_id = fixed_digest(&facts.policy_id).ok_or_else(|| {
+        PolicyActivationError::new(PolicyActivationErrorKind::MalformedInput, "policy id")
+    })?;
+    let candidate = HostedPolicyPin {
+        policy_id,
+        epoch: facts.epoch,
+        digest: digest_array,
+    };
+    let Some(active) = pins.active_policy else {
+        return if facts.epoch == 0 {
+            Ok(PolicyActivationDecision::Activate(candidate))
+        } else {
+            Err(PolicyActivationError::new(
+                PolicyActivationErrorKind::ChainGap,
+                "initial epoch",
+            ))
+        };
+    };
+    if policy_id != active.policy_id {
+        return Err(PolicyActivationError::new(
+            PolicyActivationErrorKind::ReleaseBindingMismatch,
+            "policy id",
+        ));
+    }
+    if facts.epoch < active.epoch {
+        return Err(PolicyActivationError::new(
+            PolicyActivationErrorKind::PolicyRollback,
+            "epoch",
+        ));
+    }
+    if facts.epoch == active.epoch {
+        return if candidate.digest == active.digest {
+            Ok(PolicyActivationDecision::AlreadyActive(active))
+        } else {
+            Err(PolicyActivationError::new(
+                PolicyActivationErrorKind::SameEpochDivergence,
+                "epoch",
+            ))
+        };
+    }
+    if facts.epoch != active.epoch.saturating_add(1) {
+        return Err(PolicyActivationError::new(
+            PolicyActivationErrorKind::ChainGap,
+            "epoch continuity",
+        ));
+    }
+    if fixed_digest(&facts.predecessor_policy_digest) != Some(active.digest) {
+        return Err(PolicyActivationError::new(
+            PolicyActivationErrorKind::PredecessorMismatch,
+            "predecessor policy digest",
+        ));
+    }
+    Ok(PolicyActivationDecision::Activate(candidate))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -426,6 +777,7 @@ mod tests {
         let policy_bytes = b"portable policy bytes".to_vec();
         let digest = canonical_policy_digest(&policy_bytes);
         let expected = HostedPolicyExpected {
+            team_id: [1; 16],
             repository: [7; 16],
             branch_or_target: b"refs/heads/main",
             policy_id: [8; 48],
@@ -435,6 +787,7 @@ mod tests {
             proposal_digest: [5; 48],
         };
         let release = HostedPolicyReleaseFacts {
+            team_id: vec![1; 16],
             repository: vec![7; 16],
             branch_or_target: b"refs/heads/main".to_vec(),
             policy_id: vec![8; 48],
@@ -548,6 +901,188 @@ mod tests {
                 .unwrap_err()
                 .kind,
             HostedPolicyErrorKind::DecisionFrameMalformed
+        );
+    }
+    fn strict_typed_pk() -> Vec<u8> {
+        let mut out = Vec::new();
+        crate::rec_codec::put_b(&mut out, b"ML-DSA-87").unwrap();
+        crate::rec_codec::put_b(&mut out, &vec![1; 2_592]).unwrap();
+        out
+    }
+
+    fn canonical_policy(with_grant: bool) -> Vec<u8> {
+        let mut rules = vec![Rule::Merge {
+            pattern: b"**".to_vec(),
+            mode: 1,
+        }];
+        if with_grant {
+            rules.insert(
+                0,
+                Rule::Grant {
+                    purpose: 1,
+                    account: [30; 16],
+                    pattern: b"src/**".to_vec(),
+                    effect: 1,
+                },
+            );
+        }
+        Policy {
+            domain: [1; 16],
+            repo: None,
+            epoch: 0,
+            previous: Vec::new(),
+            proposer_account: [10; 16],
+            proposer_key: [17; 48],
+            update_threshold: 1,
+            voters: vec![crate::policy::Voter {
+                account: [20; 16],
+                typed_pk: strict_typed_pk(),
+                role: 1,
+            }],
+            e5_human: 1,
+            e5_agent: 2,
+            wait_enabled: false,
+            max_requests: 8,
+            request_lifetime_ms: 3_600_000,
+            rules,
+        }
+        .encode()
+        .unwrap()
+    }
+
+    #[test]
+    fn policy_rule_delta_preview_reports_added_removed_and_unchanged_rules() {
+        let before = canonical_policy(false);
+        let after = canonical_policy(true);
+        let preview = policy_rule_delta_preview(Some(&before), &after).unwrap();
+        assert!(preview.starts_with("rules added=[grant"));
+        assert!(preview.contains("pattern=\"src/**\""));
+        assert!(preview.ends_with("removed=[]"));
+        assert_eq!(
+            policy_rule_delta_preview(Some(&after), &after),
+            Some("rules unchanged".to_owned())
+        );
+        assert!(policy_rule_delta_preview(Some(b"not a policy"), &after).is_none());
+    }
+
+    fn activation_fixture(epoch: u64, fill: u8, predecessor: &[u8]) -> HostedPolicyReleaseFacts {
+        let policy_bytes = vec![fill; 32];
+        HostedPolicyReleaseFacts {
+            team_id: vec![1; 16],
+            repository: vec![2; 16],
+            branch_or_target: b"refs/heads/main".to_vec(),
+            policy_id: vec![8; 48],
+            epoch,
+            version: epoch,
+            policy_digest: canonical_policy_digest(&policy_bytes).to_vec(),
+            predecessor_policy_digest: predecessor.to_vec(),
+            policy_bytes,
+        }
+    }
+
+    fn activation_pins(active: Option<HostedPolicyPin>) -> PolicyActivationPins<'static> {
+        PolicyActivationPins {
+            team_id: [1; 16],
+            repository: [2; 16],
+            branch_or_target: b"refs/heads/main",
+            trusted_policy_publisher: [4; 48],
+            active_policy: active,
+        }
+    }
+
+    fn authenticated(facts: &HostedPolicyReleaseFacts) -> AuthenticatedPolicyRelease<'_> {
+        AuthenticatedPolicyRelease {
+            signer_key_id: [4; 48],
+            facts,
+        }
+    }
+
+    #[test]
+    fn policy_activation_accepts_genesis_and_next_predecessor() {
+        let genesis = activation_fixture(0, 10, &[]);
+        let decision = evaluate_policy_activation(&activation_pins(None), authenticated(&genesis))
+            .expect("genesis activation");
+        let PolicyActivationDecision::Activate(active) = decision else {
+            panic!("genesis must activate");
+        };
+        assert_eq!(active.epoch, 0);
+
+        let next = activation_fixture(1, 11, &active.digest);
+        let decision =
+            evaluate_policy_activation(&activation_pins(Some(active)), authenticated(&next))
+                .expect("next activation");
+        assert!(matches!(decision, PolicyActivationDecision::Activate(_)));
+    }
+
+    #[test]
+    fn policy_activation_rejects_rollback_fork_gap_and_wrong_signer() {
+        let genesis = activation_fixture(0, 10, &[]);
+        let PolicyActivationDecision::Activate(active) =
+            evaluate_policy_activation(&activation_pins(None), authenticated(&genesis)).unwrap()
+        else {
+            panic!("genesis must activate");
+        };
+        let next = activation_fixture(1, 11, &active.digest);
+        let PolicyActivationDecision::Activate(current) =
+            evaluate_policy_activation(&activation_pins(Some(active)), authenticated(&next))
+                .unwrap()
+        else {
+            panic!("next must activate");
+        };
+
+        assert_eq!(
+            evaluate_policy_activation(&activation_pins(Some(current)), authenticated(&genesis))
+                .unwrap_err()
+                .kind,
+            PolicyActivationErrorKind::PolicyRollback
+        );
+
+        let fork = activation_fixture(1, 12, &active.digest);
+        assert_eq!(
+            evaluate_policy_activation(&activation_pins(Some(current)), authenticated(&fork))
+                .unwrap_err()
+                .kind,
+            PolicyActivationErrorKind::SameEpochDivergence
+        );
+
+        let gap = activation_fixture(3, 13, &current.digest);
+        assert_eq!(
+            evaluate_policy_activation(&activation_pins(Some(current)), authenticated(&gap))
+                .unwrap_err()
+                .kind,
+            PolicyActivationErrorKind::ChainGap
+        );
+
+        let mut wrong = authenticated(&next);
+        wrong.signer_key_id = [9; 48];
+        assert_eq!(
+            evaluate_policy_activation(&activation_pins(Some(active)), wrong)
+                .unwrap_err()
+                .kind,
+            PolicyActivationErrorKind::WrongSigner
+        );
+    }
+
+    #[test]
+    fn policy_activation_identical_pin_is_inert_and_bad_predecessor_is_refused() {
+        let genesis = activation_fixture(0, 10, &[]);
+        let PolicyActivationDecision::Activate(active) =
+            evaluate_policy_activation(&activation_pins(None), authenticated(&genesis)).unwrap()
+        else {
+            panic!("genesis must activate");
+        };
+        assert_eq!(
+            evaluate_policy_activation(&activation_pins(Some(active)), authenticated(&genesis))
+                .unwrap(),
+            PolicyActivationDecision::AlreadyActive(active)
+        );
+
+        let bad = activation_fixture(1, 11, &[7; 48]);
+        assert_eq!(
+            evaluate_policy_activation(&activation_pins(Some(active)), authenticated(&bad))
+                .unwrap_err()
+                .kind,
+            PolicyActivationErrorKind::PredecessorMismatch
         );
     }
 }

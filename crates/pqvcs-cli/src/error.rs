@@ -57,6 +57,10 @@ pub enum CliError {
     /// `ord undo` found no Operation that can be undone.
     #[error("nothing to undo")]
     NothingToUndo,
+    /// A path given to `ord restore` does not exist in the working copy or
+    /// source revision.
+    #[error("path not found: {}", crate::display::escape(.0))]
+    PathNotFound(Vec<u8>),
     /// A revision expression names nothing.
     #[error("unknown revision {0}")]
     UnknownRevision(String),
@@ -77,6 +81,17 @@ pub enum CliError {
         /// The escaped path already holding a conflict.
         path: String,
     },
+    /// `ord resolve` was given a path that is not currently conflicted.
+    #[error("{}", format_not_conflicted(.path, .conflicted))]
+    NotConflicted {
+        /// The escaped path that is not conflicted.
+        path: String,
+        /// The escaped paths that are currently conflicted.
+        conflicted: Vec<String>,
+    },
+    /// `ord resolve` was given invalid arguments or an unsupported side operation.
+    #[error("{0}")]
+    Resolve(String),
     /// The agent environment variables are inconsistent.
     #[error("agent environment: {0}")]
     AgentEnv(&'static str),
@@ -193,10 +208,13 @@ impl CliError {
             Self::NothingToSave => "nothing_to_save",
             Self::Proof(_) => "proof_error",
             Self::NothingToUndo => "nothing_to_undo",
+            Self::PathNotFound(_) => "path_not_found",
             Self::UnknownRevision(_) => "unknown_revision",
             Self::AmbiguousRevision { .. } => "ambiguous_revision",
             Self::UnknownRun(_) => "unknown_run",
             Self::UndoRunExistingConflict { .. } => "undo_run_existing_conflict",
+            Self::NotConflicted { .. } => "not_conflicted",
+            Self::Resolve(_) => "resolve_error",
             Self::AgentEnv(_) => "agent_environment",
             Self::DeadRunRecovery => "dead_run_recovery",
             Self::AgentWindow => "agent_window",
@@ -222,6 +240,17 @@ impl CliError {
 /// The directory that holds `path` (the path itself if it has no parent).
 fn containing_dir(path: &Path) -> &Path {
     path.parent().unwrap_or(path)
+}
+
+fn format_not_conflicted(path: &str, conflicted: &[String]) -> String {
+    if conflicted.is_empty() {
+        format!("{path} is not conflicted (there are no conflicted paths)")
+    } else {
+        format!(
+            "{path} is not conflicted; conflicted paths: {}",
+            conflicted.join(", ")
+        )
+    }
 }
 
 #[cfg(test)]
@@ -262,5 +291,14 @@ mod tests {
         let shown = err.to_string();
         assert!(shown.starts_with("repo\\x1b[31m\\x0a: "), "{shown}");
         assert!(!shown.contains('\x1b'));
+    }
+
+    #[test]
+    fn path_not_found_escapes_control_bytes_and_has_stable_kind() {
+        let err = CliError::PathNotFound(b"line\nfeed\x1b[31m".to_vec());
+        let shown = err.to_string();
+        assert_eq!(shown, "path not found: line\\x0afeed\\x1b[31m");
+        assert!(!shown.contains(['\n', '\x1b']));
+        assert_eq!(err.stable_kind(), "path_not_found");
     }
 }

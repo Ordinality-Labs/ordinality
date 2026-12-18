@@ -92,6 +92,7 @@ struct Target {
     tree: ObjectId,
     revision: ObjectId,
     view: View,
+    has_non_text_conflict: bool,
 }
 
 /// Reverts one agent run's file changes, keeping later work.
@@ -166,7 +167,7 @@ pub fn undo_run(args: &UndoArgs) -> Result<(), CliError> {
         source: Box::new(source),
     })?;
 
-    let text = render_done(&prepared, &checkout_report);
+    let text = render_done(&prepared, &target, &checkout_report);
     write_stdout(&text)
         .and_then(|()| super::finish(&repo, &mut idx, &signer))
         .map_err(|source| CliError::RecordedThenFailed {
@@ -668,6 +669,7 @@ fn confirm_in(
 /// after confirmation; before that the preview writes no objects.
 fn build_target(repo: &Repo, prepared: &Prepared) -> Result<Target, CliError> {
     let mut target_flat = prepared.current_flat.clone();
+    let mut has_non_text_conflict = false;
     for plan in &prepared.plans {
         match plan.action {
             Action::Conflict => {
@@ -677,6 +679,9 @@ fn build_target(repo: &Repo, prepared: &Prepared) -> Result<Target, CliError> {
                     current: conflict_side(plan.current.as_ref())?,
                     other: conflict_side(plan.before.as_ref())?,
                 };
+                if !crate::wc::conflict::classify(repo.store(), &conflict)?.is_text() {
+                    has_non_text_conflict = true;
+                }
                 let id = repo.store().put(&conflict.encode()?)?;
                 apply_shape(
                     &mut target_flat,
@@ -712,6 +717,7 @@ fn build_target(repo: &Repo, prepared: &Prepared) -> Result<Target, CliError> {
         tree,
         revision,
         view,
+        has_non_text_conflict,
     })
 }
 
@@ -731,14 +737,20 @@ fn conflict_side(entry: Option<&Entry>) -> Result<ConflictSide, CliError> {
 }
 
 /// What happened, including Checkout's recovery and follow-up information.
-fn render_done(prepared: &Prepared, report: &checkout::CheckoutReport) -> String {
+fn render_done(prepared: &Prepared, target: &Target, report: &checkout::CheckoutReport) -> String {
     let mut out = format!("undid agent run {}\n", prepared.run_hex);
     if prepared
         .plans
         .iter()
         .any(|plan| plan.action == Action::Conflict)
     {
-        out.push_str("conflict files written; edit them, then run 'ord save'\n");
+        if target.has_non_text_conflict {
+            out.push_str(
+                "conflicts recorded; inspect with 'ord resolve --list' and resolve with 'ord resolve --take <side> <path>', then run 'ord save'\n",
+            );
+        } else {
+            out.push_str("conflict files written; edit them, then run 'ord save'\n");
+        }
     }
     out.push_str(&crate::display::format_checkout_report(report));
     out
