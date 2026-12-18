@@ -2,8 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, OpenOptions};
-use std::io;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::git::{GitId, HeadState, ObjectFormat};
@@ -210,14 +210,145 @@ fn os_name(c: &[u8]) -> Option<&OsStr> {
     std::str::from_utf8(c).ok().map(OsStr::new)
 }
 
+const MAX_REF_FILE_BYTES: u64 = 8 << 10;
+const MAX_PACKED_REFS_BYTES: u64 = 32 << 20;
+const MAX_LOOSE_REF_DEPTH: usize = 64;
+const MAX_LOOSE_REF_ENTRIES: usize = 100_000;
+
+#[derive(Debug)]
+struct LooseRefBudget {
+    max_depth: usize,
+    remaining_entries: usize,
+}
+
+impl Default for LooseRefBudget {
+    fn default() -> Self {
+        Self {
+            max_depth: MAX_LOOSE_REF_DEPTH,
+            remaining_entries: MAX_LOOSE_REF_ENTRIES,
+        }
+    }
+}
+
+impl LooseRefBudget {
+    fn take_entry(&mut self) -> bool {
+        let Some(remaining) = self.remaining_entries.checked_sub(1) else {
+            return false;
+        };
+        self.remaining_entries = remaining;
+        true
+    }
+
+    fn allows_depth(&self, depth: usize) -> bool {
+        depth <= self.max_depth
+    }
+}
+
+#[derive(Debug)]
+enum OpenRegular {
+    File(File, fs::Metadata),
+    NotFound,
+    NotRegular,
+}
+
+#[derive(Debug)]
+enum BoundedFile {
+    Bytes(Vec<u8>),
+    NotFound,
+    NotRegular,
+    TooLarge,
+}
+
+#[cfg(unix)]
+fn open_regular_nofollow(path: &Path) -> io::Result<OpenRegular> {
+    use rustix::fs::{open, Mode, OFlags};
+    use rustix::io::Errno;
+
+    let fd = match open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT) => return Ok(OpenRegular::NotFound),
+        Err(Errno::LOOP) => return Ok(OpenRegular::NotRegular),
+        Err(err) => return Err(io::Error::from(err)),
+    };
+    let file = File::from(fd);
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Ok(OpenRegular::NotRegular);
+    }
+    Ok(OpenRegular::File(file, metadata))
+}
+
+#[cfg(windows)]
+fn open_regular_nofollow(path: &Path) -> io::Result<OpenRegular> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(OpenRegular::NotFound),
+        Err(err) => return Err(err),
+    };
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Ok(OpenRegular::NotRegular);
+    }
+    Ok(OpenRegular::File(file, metadata))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn open_regular_nofollow(path: &Path) -> io::Result<OpenRegular> {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(OpenRegular::NotFound),
+        Err(err) => return Err(err),
+    };
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Ok(OpenRegular::NotRegular);
+    }
+    Ok(OpenRegular::File(file, metadata))
+}
+
+fn read_regular_file_bounded(path: &Path, max_bytes: u64) -> io::Result<BoundedFile> {
+    let (file, metadata) = match open_regular_nofollow(path)? {
+        OpenRegular::File(file, metadata) => (file, metadata),
+        OpenRegular::NotFound => return Ok(BoundedFile::NotFound),
+        OpenRegular::NotRegular => return Ok(BoundedFile::NotRegular),
+    };
+    if metadata.len() > max_bytes {
+        return Ok(BoundedFile::TooLarge);
+    }
+    let mut data = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut data)?;
+    if u64::try_from(data.len()).map_or(true, |len| len > max_bytes) {
+        return Ok(BoundedFile::TooLarge);
+    }
+    Ok(BoundedFile::Bytes(data))
+}
+
 fn scan_loose_dir(
     dir: &Path,
     prefix: &[u8],
     format: ObjectFormat,
     refs: &mut BTreeMap<Vec<u8>, GitId>,
+    budget: &mut LooseRefBudget,
 ) -> Result<bool, CliError> {
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
+    match fs::symlink_metadata(dir) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(CliError::GitData("Git loose ref is not a regular file"));
+        }
+        Ok(_) => return Ok(false),
         Err(e)
             if matches!(
                 e.kind(),
@@ -227,46 +358,77 @@ fn scan_loose_dir(
             return Ok(false);
         }
         Err(e) => return Err(io_err(dir, e)),
-    };
-    for entry in entries {
-        let entry = entry.map_err(|e| io_err(dir, e))?;
-        let file_type = entry.file_type().map_err(|e| io_err(&entry.path(), e))?;
-        let path = entry.path();
-        let os = entry.file_name();
-        let Some(name) = os_bytes(&os) else {
-            return Ok(true);
-        };
-        let mut ref_name = prefix.to_vec();
-        ref_name.push(b'/');
-        ref_name.extend_from_slice(&name);
-        if file_type.is_dir() {
-            if scan_loose_dir(&entry.path(), &ref_name, format, refs)? {
-                return Ok(true);
-            }
-        } else if file_type.is_file() {
-            if !is_managed_ref_name(&ref_name) {
+    }
+
+    let mut stack = vec![(dir.to_path_buf(), prefix.to_vec(), 0usize)];
+    while let Some((current_dir, current_prefix, depth)) = stack.pop() {
+        let entries = match fs::read_dir(&current_dir) {
+            Ok(entries) => entries,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
                 continue;
             }
-            if !valid_ref_name(&ref_name) {
+            Err(e) => return Err(io_err(&current_dir, e)),
+        };
+        for entry in entries {
+            if !budget.take_entry() {
                 return Ok(true);
             }
-            let data = fs::read(path.as_path()).map_err(|e| io_err(&path, e))?;
-            if data.starts_with(b"ref:") {
-                return Ok(true);
-            }
-            let lines = byte_lines(&data);
-            let Some(line) = lines.first() else {
+            let entry = entry.map_err(|e| io_err(&current_dir, e))?;
+            let path = entry.path();
+            let file_type = entry.file_type().map_err(|e| io_err(&path, e))?;
+            let os = entry.file_name();
+            let Some(name) = os_bytes(&os) else {
                 return Ok(true);
             };
-            if lines.len() != 1 {
-                return Ok(true);
+            let mut ref_name = current_prefix.clone();
+            ref_name.push(b'/');
+            ref_name.extend_from_slice(&name);
+            if file_type.is_dir() {
+                let next_depth = depth.saturating_add(1);
+                if !budget.allows_depth(next_depth) {
+                    return Ok(true);
+                }
+                stack.push((path, ref_name, next_depth));
+            } else if file_type.is_file() {
+                if !is_managed_ref_name(&ref_name) {
+                    continue;
+                }
+                if !valid_ref_name(&ref_name) {
+                    return Ok(true);
+                }
+                let data = match read_regular_file_bounded(&path, MAX_REF_FILE_BYTES) {
+                    Ok(BoundedFile::Bytes(data)) => data,
+                    Ok(BoundedFile::NotFound) => return Ok(true),
+                    Ok(BoundedFile::NotRegular) => {
+                        return Err(CliError::GitData("Git loose ref is not a regular file"));
+                    }
+                    Ok(BoundedFile::TooLarge) => {
+                        return Err(CliError::GitData("Git loose ref exceeds size limit"));
+                    }
+                    Err(e) => return Err(io_err(&path, e)),
+                };
+                if data.starts_with(b"ref:") {
+                    return Ok(true);
+                }
+                let lines = byte_lines(&data);
+                let Some(line) = lines.first() else {
+                    return Ok(true);
+                };
+                if lines.len() != 1 {
+                    return Ok(true);
+                }
+                let Some(id) = parse_git_id(format, line) else {
+                    return Ok(true);
+                };
+                refs.insert(ref_name, id);
+            } else {
+                return Err(CliError::GitData("Git loose ref is not a regular file"));
             }
-            let Some(id) = parse_git_id(format, line) else {
-                return Ok(true);
-            };
-            refs.insert(ref_name, id);
-        } else {
-            return Ok(true);
         }
     }
     Ok(false)
@@ -276,13 +438,14 @@ fn scan_loose_refs(
     git_dir: &Path,
     format: ObjectFormat,
     refs: &mut BTreeMap<Vec<u8>, GitId>,
+    budget: &mut LooseRefBudget,
 ) -> Result<bool, CliError> {
     let heads = git_dir.join("refs").join("heads");
-    if scan_loose_dir(&heads, b"refs/heads", format, refs)? {
+    if scan_loose_dir(&heads, b"refs/heads", format, refs, budget)? {
         return Ok(true);
     }
     let parked = git_dir.join("refs").join("sor").join("parked");
-    scan_loose_dir(&parked, b"refs/sor/parked", format, refs)
+    scan_loose_dir(&parked, b"refs/sor/parked", format, refs, budget)
 }
 
 fn parse_files_head(
@@ -310,23 +473,47 @@ fn parse_files_head(
 }
 
 fn read_files_state(git_dir: &Path, format: ObjectFormat) -> Result<FastRead, CliError> {
+    read_files_state_with_limits(
+        git_dir,
+        format,
+        MAX_PACKED_REFS_BYTES,
+        &mut LooseRefBudget::default(),
+    )
+}
+
+fn read_files_state_with_limits(
+    git_dir: &Path,
+    format: ObjectFormat,
+    max_packed_refs_bytes: u64,
+    budget: &mut LooseRefBudget,
+) -> Result<FastRead, CliError> {
     let packed_path = git_dir.join("packed-refs");
-    let mut refs = match fs::read(&packed_path) {
-        Ok(data) => match packed_refs(&data, format) {
+    let mut refs = match read_regular_file_bounded(&packed_path, max_packed_refs_bytes) {
+        Ok(BoundedFile::Bytes(data)) => match packed_refs(&data, format) {
             Ok(refs) => refs,
             Err(()) => return Ok(FastRead::Fallback),
         },
-        Err(e) if e.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
+        Ok(BoundedFile::NotFound) => BTreeMap::new(),
+        Ok(BoundedFile::NotRegular) => {
+            return Err(CliError::GitData("Git packed-refs is not a regular file"));
+        }
+        Ok(BoundedFile::TooLarge) => return Ok(FastRead::Fallback),
         Err(e) => return Err(io_err(&packed_path, e)),
     };
-    if scan_loose_refs(git_dir, format, &mut refs)? {
+    if scan_loose_refs(git_dir, format, &mut refs, budget)? {
         return Ok(FastRead::Fallback);
     }
     let head_path = git_dir.join("HEAD");
-    let head_data = match fs::read(&head_path) {
-        Ok(data) => data,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+    let head_data = match read_regular_file_bounded(&head_path, MAX_REF_FILE_BYTES) {
+        Ok(BoundedFile::Bytes(data)) => data,
+        Ok(BoundedFile::NotFound) => {
             return Err(CliError::GitData("missing Git HEAD"));
+        }
+        Ok(BoundedFile::NotRegular) => {
+            return Err(CliError::GitData("Git HEAD is not a regular file"));
+        }
+        Ok(BoundedFile::TooLarge) => {
+            return Err(CliError::GitData("Git HEAD exceeds size limit"));
         }
         Err(e) => return Err(io_err(&head_path, e)),
     };
@@ -443,17 +630,19 @@ fn parse_head_file(data: &[u8]) -> Result<HeadLink, CliError> {
 
 fn read_files_head_link(git_dir: &Path) -> Result<HeadLink, CliError> {
     let path = git_dir.join("HEAD");
-    let meta = match fs::symlink_metadata(&path) {
-        Ok(meta) => meta,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+    let data = match read_regular_file_bounded(&path, MAX_REF_FILE_BYTES) {
+        Ok(BoundedFile::Bytes(data)) => data,
+        Ok(BoundedFile::NotFound) => {
             return Err(CliError::GitData("missing Git HEAD"));
+        }
+        Ok(BoundedFile::NotRegular) => {
+            return Err(CliError::GitData("Git HEAD is not a regular file"));
+        }
+        Ok(BoundedFile::TooLarge) => {
+            return Err(CliError::GitData("Git HEAD exceeds size limit"));
         }
         Err(e) => return Err(io_err(&path, e)),
     };
-    if !meta.is_file() {
-        return Err(CliError::GitData("Git HEAD is not a regular file"));
-    }
-    let data = fs::read(&path).map_err(|e| io_err(&path, e))?;
     parse_head_file(&data)
 }
 
@@ -2368,6 +2557,254 @@ commit: ok
         assert!(
             matches!(result, Err(CliError::GitData("invalid Git HEAD ref name"))),
             "expected invalid Git HEAD ref name, got {result:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    fn make_fifo(path: &Path) {
+        let status = Command::new("mkfifo").arg(path).status().unwrap();
+        assert!(status.success(), "mkfifo failed for {}", path.display());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fifo_packed_refs_fails_closed_without_blocking() {
+        let scratch = init_scratch("fifo-packed-refs");
+        commit_file(&scratch, "x", "first");
+        let packed_path = scratch.git_dir().join("packed-refs");
+        let _ = fs::remove_file(&packed_path);
+        make_fifo(&packed_path);
+
+        let fast = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1);
+        assert!(
+            matches!(
+                fast,
+                Err(CliError::GitData("Git packed-refs is not a regular file"))
+            ),
+            "expected non-regular packed-refs error, got {fast:?}"
+        );
+
+        let Some(git) = find_git(&scratch) else {
+            return;
+        };
+        let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
+        let state = read_state(&scratch.git_dir(), &cfg, &git);
+        assert!(
+            matches!(
+                state,
+                Err(CliError::GitData("Git packed-refs is not a regular file"))
+            ),
+            "read_state must not fall back to git on FIFO packed-refs, got {state:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fifo_head_fails_closed_without_blocking() {
+        let scratch = init_scratch("fifo-head");
+        commit_file(&scratch, "x", "first");
+        let head_path = scratch.git_dir().join("HEAD");
+        fs::remove_file(&head_path).unwrap();
+        make_fifo(&head_path);
+
+        let fast = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1);
+        assert!(
+            matches!(
+                fast,
+                Err(CliError::GitData("Git HEAD is not a regular file"))
+            ),
+            "expected non-regular HEAD error from read_files_state, got {fast:?}"
+        );
+
+        let link = read_files_head_link(&scratch.git_dir());
+        assert!(
+            matches!(
+                link,
+                Err(CliError::GitData("Git HEAD is not a regular file"))
+            ),
+            "expected non-regular HEAD error from read_files_head_link, got {link:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fifo_loose_ref_fails_closed_without_blocking() {
+        let scratch = init_scratch("fifo-loose-ref");
+        commit_file(&scratch, "x", "first");
+        let fifo_ref = scratch.git_dir().join("refs/heads/fifo-branch");
+        make_fifo(&fifo_ref);
+
+        let fast = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1);
+        assert!(
+            matches!(
+                fast,
+                Err(CliError::GitData("Git loose ref is not a regular file"))
+            ),
+            "expected non-regular loose ref error, got {fast:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_ref_files_fail_closed_without_following() {
+        use std::os::unix::fs::symlink;
+
+        let scratch = init_scratch("symlink-refs");
+        let id = commit_file(&scratch, "x", "first");
+        let target = scratch.root.join("outside-target");
+        fs::write(&target, format!("{}\n", hex::encode(id.bytes()))).unwrap();
+
+        // Symlinked loose ref file
+        let loose_sym = scratch.git_dir().join("refs/heads/sym-branch");
+        symlink(&target, &loose_sym).unwrap();
+        let loose_res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1);
+        assert!(
+            matches!(
+                loose_res,
+                Err(CliError::GitData("Git loose ref is not a regular file"))
+            ),
+            "expected symlinked loose ref rejection, got {loose_res:?}"
+        );
+        fs::remove_file(&loose_sym).unwrap();
+
+        // Symlinked packed-refs
+        let packed_sym = scratch.git_dir().join("packed-refs");
+        symlink(&target, &packed_sym).unwrap();
+        let packed_res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1);
+        assert!(
+            matches!(
+                packed_res,
+                Err(CliError::GitData("Git packed-refs is not a regular file"))
+            ),
+            "expected symlinked packed-refs rejection, got {packed_res:?}"
+        );
+        fs::remove_file(&packed_sym).unwrap();
+
+        // Symlinked HEAD
+        let head_path = scratch.git_dir().join("HEAD");
+        fs::remove_file(&head_path).unwrap();
+        symlink(&target, &head_path).unwrap();
+        let head_state_res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1);
+        assert!(
+            matches!(
+                head_state_res,
+                Err(CliError::GitData("Git HEAD is not a regular file"))
+            ),
+            "expected symlinked HEAD rejection in read_files_state, got {head_state_res:?}"
+        );
+        let head_link_res = read_files_head_link(&scratch.git_dir());
+        assert!(
+            matches!(
+                head_link_res,
+                Err(CliError::GitData("Git HEAD is not a regular file"))
+            ),
+            "expected symlinked HEAD rejection in read_files_head_link, got {head_link_res:?}"
+        );
+    }
+
+    #[test]
+    fn oversized_loose_ref_and_head_fail_closed() {
+        let scratch = init_scratch("oversized-ref");
+        commit_file(&scratch, "x", "first");
+        let oversized = vec![b'a'; (MAX_REF_FILE_BYTES as usize) + 1];
+
+        let loose_path = scratch.git_dir().join("refs/heads/huge");
+        fs::write(&loose_path, &oversized).unwrap();
+        let loose_res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1);
+        assert!(
+            matches!(
+                loose_res,
+                Err(CliError::GitData("Git loose ref exceeds size limit"))
+            ),
+            "expected oversized loose ref error, got {loose_res:?}"
+        );
+        fs::remove_file(&loose_path).unwrap();
+
+        let head_path = scratch.git_dir().join("HEAD");
+        fs::write(&head_path, &oversized).unwrap();
+        let head_state_res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1);
+        assert!(
+            matches!(
+                head_state_res,
+                Err(CliError::GitData("Git HEAD exceeds size limit"))
+            ),
+            "expected oversized HEAD error in read_files_state, got {head_state_res:?}"
+        );
+        let head_link_res = read_files_head_link(&scratch.git_dir());
+        assert!(
+            matches!(
+                head_link_res,
+                Err(CliError::GitData("Git HEAD exceeds size limit"))
+            ),
+            "expected oversized HEAD error in read_files_head_link, got {head_link_res:?}"
+        );
+    }
+
+    #[test]
+    fn oversized_packed_refs_falls_back_cleanly() {
+        let scratch = init_scratch("oversized-packed-refs");
+        commit_file(&scratch, "x", "first");
+        git_ok(&scratch, &["pack-refs", "--all"]);
+        let packed_len = fs::metadata(scratch.git_dir().join("packed-refs"))
+            .unwrap()
+            .len();
+        assert!(packed_len > 16);
+
+        let mut budget = LooseRefBudget::default();
+        let res = read_files_state_with_limits(
+            &scratch.git_dir(),
+            ObjectFormat::Sha1,
+            packed_len - 1,
+            &mut budget,
+        )
+        .unwrap();
+        assert!(
+            matches!(res, FastRead::Fallback),
+            "oversized packed-refs must fall back cleanly, got {res:?}"
+        );
+    }
+
+    #[test]
+    fn deeply_nested_loose_ref_dirs_fall_back_without_recursion() {
+        let scratch = init_scratch("deep-loose-dirs");
+        let id = commit_file(&scratch, "x", "first");
+        let mut dir = scratch.git_dir().join("refs/heads");
+        for _ in 0..=MAX_LOOSE_REF_DEPTH {
+            dir.push("a");
+        }
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("leaf"), format!("{}\n", hex::encode(id.bytes()))).unwrap();
+
+        let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1).unwrap();
+        assert!(
+            matches!(res, FastRead::Fallback),
+            "deeply nested loose ref directories must fall back, got {res:?}"
+        );
+    }
+
+    #[test]
+    fn loose_ref_entry_budget_exhaustion_falls_back() {
+        let scratch = init_scratch("loose-entry-budget");
+        let id = commit_file(&scratch, "x", "first");
+        let hex = format!("{}\n", hex::encode(id.bytes()));
+        for i in 0..5 {
+            fs::write(scratch.git_dir().join(format!("refs/heads/b{i}")), &hex).unwrap();
+        }
+
+        let mut tight_budget = LooseRefBudget {
+            max_depth: MAX_LOOSE_REF_DEPTH,
+            remaining_entries: 3,
+        };
+        let res = read_files_state_with_limits(
+            &scratch.git_dir(),
+            ObjectFormat::Sha1,
+            MAX_PACKED_REFS_BYTES,
+            &mut tight_budget,
+        )
+        .unwrap();
+        assert!(
+            matches!(res, FastRead::Fallback),
+            "exhausted loose ref entry budget must fall back, got {res:?}"
         );
     }
 }

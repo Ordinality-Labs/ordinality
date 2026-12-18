@@ -15,9 +15,10 @@ import argparse
 import hashlib
 import json
 import sys
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any
 
 PUBLICATION_SCHEMA = "m4-standalone-format-manifest/v1"
 REGISTRY_SCHEMA = "m4-standalone-registry/v1"
@@ -28,7 +29,7 @@ PUBLICATION_DIR = Path("docs/m4/standalone-format")
 WIRE_MD = Path("docs/m4/approved-wire-table.md")
 WIRE_JSON = Path("docs/m4/approved-wire-table.json")
 FIXTURE_MANIFEST = Path("docs/m4/df09-vectors/manifest.json")
-PREREQUISITE_SOURCES: Tuple[Tuple[str, str], ...] = (
+PREREQUISITE_SOURCES: tuple[tuple[str, str], ...] = (
     ("1.48", "crates/pqvcs-server-qualification/src/conformance_index.rs"),
     ("4.11", "crates/pqvcs-server-core/src/offline_bundle.rs"),
     ("4.32", "crates/pqvcs-server-core/src/artifact_warm.rs"),
@@ -52,7 +53,7 @@ REQUIRED_CANONICAL_ERRORS = (
     "Incomplete",
 )
 
-CHAPTERS: Tuple[Tuple[str, str, Optional[str]], ...] = (
+CHAPTERS: tuple[tuple[str, str, str | None], ...] = (
     ("primitives-rules", "# M4 approved wire table", "## 4. Formats"),
     ("record-formats", "## 4. Formats", "## 5. Supporting and reserved formats"),
     ("supporting-proof-formats", "## 5. Supporting and reserved formats", "## 6. Decisions"),
@@ -62,7 +63,7 @@ CHAPTERS: Tuple[Tuple[str, str, Optional[str]], ...] = (
 # The grammars below are the standalone statement of the kind-2 proof capsule
 # sections.  `evidence` names the verifier implementation whose tests pin the
 # same grammar; it is provenance, not a substitute for the byte grammar.
-PROOF_SECTIONS: Tuple[Mapping[str, Any], ...] = (
+PROOF_SECTIONS: tuple[Mapping[str, Any], ...] = (
     {
         "section": 1,
         "name": "subject receipt",
@@ -161,7 +162,7 @@ PROOF_SECTIONS: Tuple[Mapping[str, Any], ...] = (
     },
 )
 
-PROOF_ERROR_NAMESPACES: Tuple[Mapping[str, str], ...] = (
+PROOF_ERROR_NAMESPACES: tuple[Mapping[str, str], ...] = (
     {"family": "sections 1/2 subject replay", "prefix": "ERR_SUBJECT_REPLAY_"},
     {"family": "sections 3/4 native roles", "prefix": "ERR_NATIVE_ROLE_"},
     {"family": "sections 5/6 journal history", "prefix": "ERR_HISTORY_"},
@@ -222,8 +223,8 @@ def marker_range(data: bytes, marker: str, whole: str) -> int:
     return at
 
 
-def extract_chapters(markdown: bytes) -> List[Dict[str, Any]]:
-    positions: List[Tuple[str, int, int]] = []
+def extract_chapters(markdown: bytes) -> list[dict[str, Any]]:
+    positions: list[tuple[str, int, int]] = []
     for index, (name, start, end) in enumerate(CHAPTERS):
         start_at = 0 if index == 0 else marker_range(markdown, start, "byteChapters")
         end_at = len(markdown) if end is None else marker_range(markdown, end, "byteChapters")
@@ -256,22 +257,22 @@ def extract_chapters(markdown: bytes) -> List[Dict[str, Any]]:
     return out
 
 
-def activation_counts(rows: Iterable[Mapping[str, Any]]) -> Dict[str, int]:
-    counts: Dict[str, int] = {}
+def activation_counts(rows: Iterable[Mapping[str, Any]]) -> dict[str, int]:
+    counts: dict[str, int] = {}
     for row in rows:
         activation = str(row.get("activation", ""))
         counts[activation] = counts.get(activation, 0) + 1
     return dict(sorted(counts.items()))
 
 
-def build_registry(wire_json: bytes, wire_sha256: str) -> Dict[str, Any]:
+def build_registry(wire_json: bytes, wire_sha256: str) -> dict[str, Any]:
     table = load_json_bytes(wire_json, "registry.source")
     formats = table.get("formats")
     supporting = table.get("supporting")
     errors = table.get("errors")
     if not isinstance(formats, list) or not isinstance(supporting, list) or not isinstance(errors, list):
         raise PublicationError("Malformed", "registry.source", 0, "wire table lacks formats, supporting rows or errors")
-    rows: List[Dict[str, Any]] = []
+    rows: list[dict[str, Any]] = []
     seen: set[str] = set()
     for class_name, source_rows in (("format", formats), ("supporting", supporting)):
         for row in source_rows:
@@ -351,7 +352,7 @@ def validate_registry(registry: Mapping[str, Any]) -> None:
         raise PublicationError("InvalidValue", "registry.rowCount", 0, "rowCount does not equal the exact row inventory")
 
 
-def build_error_map(wire_json: bytes, wire_sha256: str) -> Dict[str, Any]:
+def build_error_map(wire_json: bytes, wire_sha256: str) -> dict[str, Any]:
     table = load_json_bytes(wire_json, "errorMap.source")
     errors = table.get("errors")
     if not isinstance(errors, list):
@@ -380,7 +381,7 @@ def validate_error_map(error_map: Mapping[str, Any]) -> None:
         raise PublicationError("RegistryIncomplete", "errorMap.proofErrorNamespaces", 0, "proof error namespace inventory is incomplete")
 
 
-def build_proof_sections() -> Dict[str, Any]:
+def build_proof_sections() -> dict[str, Any]:
     return {
         "schema": PROOF_SCHEMA,
         "status": "private-candidate",
@@ -427,13 +428,13 @@ def canonical_case_hash(case: Mapping[str, Any]) -> str:
     return hashlib.sha384(encoded).hexdigest()
 
 
-def fixture_summary(fixture_bytes: bytes, wire_sha256: str) -> Dict[str, Any]:
+def fixture_summary(fixture_bytes: bytes, wire_sha256: str) -> dict[str, Any]:
     manifest = load_json_bytes(fixture_bytes, "fixtures.manifest")
     cases = manifest.get("cases")
     conformance = manifest.get("conformance")
     if not isinstance(cases, list) or not cases or not isinstance(conformance, Mapping):
         raise PublicationError("RegistryIncomplete", "fixtures.manifest", 0, "fixture manifest lacks cases or conformance")
-    family_counts: Dict[str, int] = {}
+    family_counts: dict[str, int] = {}
     positive_types: set[str] = set()
     mutation_count = 0
     for case in cases:
@@ -573,11 +574,11 @@ The builder uses byte I/O and LF-preserving deterministic JSON. It has no networ
     return text.encode("utf-8")
 
 
-def source_artifact(path: Path, data: bytes) -> Dict[str, Any]:
+def source_artifact(path: Path, data: bytes) -> dict[str, Any]:
     return {"path": path.as_posix(), "byteLength": len(data), "sha256": sha256(data)}
 
 
-def prerequisite_evidence(root: Path) -> Dict[str, Any]:
+def prerequisite_evidence(root: Path) -> dict[str, Any]:
     rows = []
     for task, rel_text in PREREQUISITE_SOURCES:
         rel = Path(rel_text)
@@ -592,7 +593,7 @@ def prerequisite_evidence(root: Path) -> Dict[str, Any]:
     }
 
 
-def build_publication(root: Path) -> Dict[str, bytes]:
+def build_publication(root: Path) -> dict[str, bytes]:
     wire_md_bytes = read_required(root, WIRE_MD)
     wire_json_bytes = read_required(root, WIRE_JSON)
     fixture_bytes = read_required(root, FIXTURE_MANIFEST)
@@ -612,7 +613,7 @@ def build_publication(root: Path) -> Dict[str, bytes]:
         "wireTableJson": source_artifact(WIRE_JSON, wire_json_bytes),
         "independentFixtureManifest": source_artifact(FIXTURE_MANIFEST, fixture_bytes),
     }
-    generated: Dict[str, bytes] = {
+    generated: dict[str, bytes] = {
         "README.md": build_readme(source_pins),
         "registry.json": canonical_json(registry),
         "proof-sections.json": canonical_json(proofs),
@@ -726,7 +727,7 @@ def validate_publication(root: Path) -> None:
     validate_manifest(root, expected)
 
 
-def write_publication(root: Path) -> List[Path]:
+def write_publication(root: Path) -> list[Path]:
     expected = build_publication(root)
     directory = root / PUBLICATION_DIR
     directory.mkdir(parents=True, exist_ok=True)
@@ -742,7 +743,7 @@ def repository_root(start: Path) -> Path:
     return start.resolve()
 
 
-def _cli(argv: Optional[Sequence[str]] = None) -> int:
+def _cli(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="repository root (default: current directory)")
     group = parser.add_mutually_exclusive_group()
