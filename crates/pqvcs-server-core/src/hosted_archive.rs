@@ -239,6 +239,8 @@ pub fn preview_proof_set(input: &ProofSetInput) -> Result<ArchivePreview, Hosted
     let mut source = SliceBundleBytes::new(&input.proof_bytes);
     let bundle = read_change_proof_bundle(&mut source, &OfflineBundleBudget::default())
         .map_err(|error| HostedArchiveError::ProofRefused(error.code()))?;
+    let closure_roots = crate::change_proof::checked_object_closure_roots(&bundle.envelope)
+        .map_err(|error| HostedArchiveError::ProofRefused(error.code_str()))?;
     let mut items = Vec::new();
     items.push(ArchivePreviewItem {
         name: input.proof_name.clone(),
@@ -256,8 +258,7 @@ pub fn preview_proof_set(input: &ProofSetInput) -> Result<ArchivePreview, Hosted
             class: object.class,
             object_id: object.object_id,
             byte_len: u64_len(object.bytes.len())?,
-            in_declared_closure: crate::change_proof::object_closure_roots(&bundle.envelope)
-                .contains(&object.object_id),
+            in_declared_closure: closure_roots.contains(&object.object_id),
         });
     }
     let aggregate_bytes = items.iter().try_fold(0_u64, |total, item| {
@@ -889,7 +890,7 @@ impl HostedArchiveService {
             if entry.state == EntryState::Pending {
                 return Ok(HostOutcome::Indeterminate);
             }
-            if object_closure_incomplete(&entry.proof.object_roots, &entry.proof.objects)? {
+            if object_closure_incomplete(&entry.proof.objects)? {
                 return Ok(HostOutcome::Incomplete);
             }
             object_count = object_count
@@ -1236,7 +1237,9 @@ fn prepare_proof_set(
         }
         ProofVerdict::Incomplete(_) => return Err(HostedArchiveError::ProofIncomplete),
     };
-    if !input.object_roots.is_empty() && supplied_closure != closure_roots {
+    let closure_roots = crate::change_proof::checked_object_closure_roots(&bundle.envelope)
+        .map_err(|error| HostedArchiveError::ProofRefused(error.code_str()))?;
+    if supplied_closure != closure_roots {
         return Err(HostedArchiveError::ProofIncomplete);
     }
     let terms = scope_service
@@ -1278,13 +1281,7 @@ fn prepare_proof_set(
     })
 }
 
-fn object_closure_incomplete(
-    object_roots: &[String],
-    objects: &[ArchivedObject],
-) -> Result<bool, HostedArchiveError> {
-    if object_roots.is_empty() {
-        return Ok(false);
-    }
+fn object_closure_incomplete(objects: &[ArchivedObject]) -> Result<bool, HostedArchiveError> {
     let Some(proof) = objects
         .iter()
         .find(|object| object.kind == ArchiveObjectKind::Proof)
@@ -1294,7 +1291,8 @@ fn object_closure_incomplete(
     let mut source = SliceBundleBytes::new(&proof.bytes);
     let bundle = read_change_proof_bundle(&mut source, &OfflineBundleBudget::default())
         .map_err(|error| HostedArchiveError::ProofRefused(error.code()))?;
-    let required = crate::change_proof::object_closure_roots(&bundle.envelope);
+    let required = crate::change_proof::checked_object_closure_roots(&bundle.envelope)
+        .map_err(|error| HostedArchiveError::ProofRefused(error.code_str()))?;
     let supplied = objects
         .iter()
         .filter(|object| {
@@ -1490,7 +1488,7 @@ fn decode_proof_set(
         }
         previous = Some(&object.name);
     }
-    if object_closure_incomplete(&object_roots, &objects)? {
+    if object_closure_incomplete(&objects)? {
         return Err(HostedArchiveError::ProofIncomplete);
     }
     Ok(ExportedProofSet {
@@ -1537,4 +1535,317 @@ pub fn decode_export_package(bytes: &[u8]) -> Result<DecodedExport, HostedArchiv
         proof_ids,
         proof_sets,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::change_proof::{
+        decode as decode_change_proof, encode as encode_change_proof, PccValue, RecordKind,
+    };
+    use crate::hosted_enrollment::{
+        EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, RetentionTerms,
+        TransferChoices, TransferKind,
+    };
+
+    const POSITIVE_PROOF: &[u8] =
+        include_bytes!("../../pqvcs-cli/tests/fixtures/positive-agent-change.ocp");
+
+    fn scope_service() -> (HostedScopeService, HostedScope, HostedCaller) {
+        let scope = HostedScope::new(
+            [1; 16],
+            HostedRepositoryIdentity::new(
+                [2; 16],
+                1,
+                b"sha384".to_vec(),
+                b"pqvcs-profile-strict-v1".to_vec(),
+            )
+            .unwrap(),
+            [3; 16],
+            [4; 16],
+            b"refs/heads/main".to_vec(),
+        )
+        .unwrap();
+        let preview = EnrollmentPreview::new(
+            scope.clone(),
+            [7; 48],
+            BTreeSet::from([
+                HostedGrant::EnrolledReader,
+                HostedGrant::EvidenceWriter,
+                HostedGrant::EvidenceReader,
+                HostedGrant::Exporter,
+            ]),
+            TransferChoices::none().with(TransferKind::EvidenceRetention),
+            BTreeSet::from([
+                EvidenceClass::AcceptedProofBytes,
+                EvidenceClass::DependencyObjects,
+            ]),
+            RetentionTerms {
+                retention_ms: 100_000,
+                cancellation_export_ms: 10_000,
+            },
+            [8; 48],
+        )
+        .unwrap();
+        let caller = HostedCaller::enrolled(scope.team_id, [11; 16]);
+        let mut service = HostedScopeService::new();
+        assert!(matches!(
+            service
+                .enroll(
+                    &HostedRequestId::new(b"enroll".to_vec()).unwrap(),
+                    preview,
+                    vec![(
+                        caller.principal_id,
+                        BTreeSet::from([
+                            HostedGrant::EnrolledReader,
+                            HostedGrant::EvidenceWriter,
+                            HostedGrant::EvidenceReader,
+                            HostedGrant::Exporter,
+                        ])
+                    )],
+                )
+                .unwrap(),
+            HostOutcome::Accepted(_)
+        ));
+        (service, scope, caller)
+    }
+
+    fn strip_capsule_objects(capsule_bytes: &[u8]) -> (Vec<u8>, Vec<u8>, [u8; 48], [u8; 48]) {
+        let capsule = crate::capsule::decode(capsule_bytes).unwrap();
+        let m = &capsule.manifest;
+        let mut manifest = Vec::new();
+        put_u64(&mut manifest, 1); // SubjectKind::Land
+        put_b(&mut manifest, &m.domain).unwrap();
+        put_b(&mut manifest, &m.repo).unwrap();
+        for (alg, digest) in [&m.subject, &m.result] {
+            put_b(&mut manifest, alg).unwrap();
+            put_b(&mut manifest, digest).unwrap();
+        }
+        put_u64(&mut manifest, m.seq);
+        put_u64(&mut manifest, m.index);
+        put_n(&mut manifest, 0).unwrap(); // objects = []
+        put_n(&mut manifest, m.statements.len()).unwrap();
+        for (alg, digest) in &m.statements {
+            put_b(&mut manifest, alg).unwrap();
+            put_b(&mut manifest, digest).unwrap();
+        }
+        let manifest_hash = sha384(&manifest);
+        let mut out = Vec::new();
+        out.extend_from_slice(crate::capsule::TAG);
+        put_u64(&mut out, crate::capsule::KIND_PROVENANCE_RECEIPT);
+        put_b(&mut out, &manifest).unwrap();
+        put_b(&mut out, &manifest_hash).unwrap();
+        let sections_offset = capsule.manifest_hash_at + 48;
+        out.extend_from_slice(&capsule_bytes[sections_offset..]);
+        let capsule_digest = sha384(&out);
+        (manifest, out, manifest_hash, capsule_digest)
+    }
+
+    fn self_contained_proof_bytes() -> Vec<u8> {
+        let mut source = SliceBundleBytes::new(POSITIVE_PROOF);
+        let bundle =
+            read_change_proof_bundle(&mut source, &OfflineBundleBudget::default()).unwrap();
+        let mut envelope =
+            decode_change_proof(&encode_change_proof(&bundle.envelope).unwrap()).unwrap();
+        let mut rebuilt_capsule = None;
+        for record in &mut envelope.records {
+            match record.kind {
+                RecordKind::Proposal => {
+                    for field in &mut record.fields {
+                        if field.id == 4 || field.id == 5 {
+                            field.value = PccValue::BytesList(Vec::new());
+                        }
+                    }
+                }
+                RecordKind::Policy => {
+                    for field in &mut record.fields {
+                        if field.id == 5 {
+                            field.value = PccValue::Bytes(Vec::new());
+                        }
+                    }
+                }
+                RecordKind::Capsule => {
+                    if let Some(PccValue::Bytes(bytes)) = record
+                        .fields
+                        .iter()
+                        .find(|field| field.id == 4)
+                        .map(|field| &field.value)
+                    {
+                        rebuilt_capsule = Some(strip_capsule_objects(bytes));
+                    }
+                    if let Some((new_manifest, new_bytes, new_manifest_hash, new_capsule_digest)) =
+                        rebuilt_capsule.take()
+                    {
+                        for field in &mut record.fields {
+                            match field.id {
+                                2 => field.value = PccValue::Bytes(new_manifest.clone()),
+                                3 => field.value = PccValue::Bytes(new_manifest_hash.to_vec()),
+                                4 => field.value = PccValue::Bytes(new_bytes.clone()),
+                                5 => field.value = PccValue::Bytes(new_capsule_digest.to_vec()),
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let provisional = encode_change_proof(&envelope).unwrap();
+        let envelope_digest = decode_change_proof(&provisional).unwrap().transport_digest;
+        let capsule_digest = envelope
+            .record(RecordKind::Capsule)
+            .and_then(|record| record.bytes(5))
+            .unwrap()
+            .to_vec();
+        if let Some(result) = envelope
+            .records
+            .iter_mut()
+            .find(|record| record.kind == RecordKind::Result)
+        {
+            for field in &mut result.fields {
+                match field.id {
+                    6 => field.value = PccValue::Bytes(envelope_digest.to_vec()),
+                    14 => field.value = PccValue::Bytes(capsule_digest.clone()),
+                    _ => {}
+                }
+            }
+        }
+        encode_change_proof(&envelope).unwrap()
+    }
+
+    #[test]
+    fn positive_proof_with_empty_object_roots_is_refused_at_intake() {
+        let mut source = SliceBundleBytes::new(POSITIVE_PROOF);
+        let bundle =
+            read_change_proof_bundle(&mut source, &OfflineBundleBudget::default()).unwrap();
+        assert!(
+            !crate::change_proof::object_closure_roots(&bundle.envelope).is_empty(),
+            "positive-agent-change.ocp must declare closure roots for this regression test"
+        );
+        let (scopes, scope, _) = scope_service();
+        let input = ProofSetInput {
+            scope,
+            target: b"refs/heads/main".to_vec(),
+            proof_name: "objects/positive.ocp".to_owned(),
+            proof_bytes: POSITIVE_PROOF.to_vec(),
+            objects: Vec::new(),
+            evaluation_time_ms: None,
+            object_roots: Vec::new(),
+        };
+        assert!(
+            matches!(
+                prepare_proof_set(&input, 1_000, &scopes),
+                Err(HostedArchiveError::ProofIncomplete)
+            ),
+            "intake must refuse missing closure objects even when object_roots is empty"
+        );
+    }
+
+    #[test]
+    fn self_contained_proof_with_no_closure_roots_remains_complete() {
+        let proof_bytes = self_contained_proof_bytes();
+        let mut source = SliceBundleBytes::new(&proof_bytes);
+        let bundle =
+            read_change_proof_bundle(&mut source, &OfflineBundleBudget::default()).unwrap();
+        assert!(
+            crate::change_proof::object_closure_roots(&bundle.envelope).is_empty(),
+            "stripped envelope must declare zero closure roots"
+        );
+        let proof_id = sha384(&proof_bytes);
+        let (_scopes, scope, _caller) = scope_service();
+        let proof_set = ArchivedProofSet {
+            scope,
+            target: b"refs/heads/main".to_vec(),
+            proof_id,
+            proof_digest: [9; 48],
+            inventory_revision: 1,
+            intake_time_ms: 1_000,
+            expires_at_ms: 101_000,
+            evaluation_time_ms: None,
+            object_roots: Vec::new(),
+            objects: vec![ArchivedObject {
+                name: "objects/self-contained.ocp".to_owned(),
+                kind: ArchiveObjectKind::Proof,
+                class: EvidenceClass::AcceptedProofBytes,
+                object_id: proof_id,
+                bytes: proof_bytes,
+            }],
+        };
+        assert!(!object_closure_incomplete(&proof_set.objects).unwrap());
+        let exported = encode_export_package(1, &[proof_set]).unwrap();
+        assert!(decode_export_package(&exported).is_ok());
+    }
+
+    #[test]
+    fn empty_object_roots_does_not_skip_closure_check_at_export_or_decode() {
+        let proof_bytes = POSITIVE_PROOF.to_vec();
+        let proof_id = sha384(&proof_bytes);
+        let (scopes, scope, caller) = scope_service();
+        let proof_set = ArchivedProofSet {
+            scope: scope.clone(),
+            target: b"refs/heads/main".to_vec(),
+            proof_id,
+            proof_digest: [9; 48],
+            inventory_revision: 1,
+            intake_time_ms: 1_000,
+            expires_at_ms: 101_000,
+            evaluation_time_ms: None,
+            object_roots: Vec::new(),
+            objects: vec![ArchivedObject {
+                name: "objects/incomplete.ocp".to_owned(),
+                kind: ArchiveObjectKind::Proof,
+                class: EvidenceClass::AcceptedProofBytes,
+                object_id: proof_id,
+                bytes: proof_bytes,
+            }],
+        };
+
+        assert!(
+            object_closure_incomplete(&proof_set.objects).unwrap(),
+            "empty object_roots must not bypass closure completeness check"
+        );
+
+        let exported = encode_export_package(1, std::slice::from_ref(&proof_set)).unwrap();
+        assert!(
+            matches!(
+                decode_export_package(&exported),
+                Err(HostedArchiveError::ProofIncomplete)
+            ),
+            "decode_export_package must refuse missing closure objects even when object_roots is empty"
+        );
+
+        let mut archive = HostedArchiveService::new();
+        archive.entries.insert(
+            (scope.clone(), proof_id),
+            ArchiveEntry {
+                state: EntryState::Stored,
+                proof: proof_set,
+                input_digest: [4; 48],
+                package_digest: [5; 48],
+                package_len: 0,
+                receipt: ArchiveReceipt {
+                    proof_id,
+                    proof_digest: [9; 48],
+                    inventory_revision: 1,
+                    package_digest: [5; 48],
+                    expires_at_ms: 101_000,
+                },
+            },
+        );
+        let selected = BTreeSet::from([proof_id]);
+        let outcome = archive
+            .create_export(
+                caller,
+                &HostedRequestId::new(b"export-incomplete".to_vec()).unwrap(),
+                &scope,
+                &selected,
+                1_000,
+                &scopes,
+            )
+            .unwrap();
+        assert!(
+            matches!(outcome, HostOutcome::Incomplete),
+            "create_export must return Incomplete for missing closure objects even when object_roots is empty, got {outcome:?}"
+        );
+    }
 }
