@@ -9,6 +9,7 @@
 - `docs/m5/demo_contract.py` - executable demo contract and schema checks.
 - `docs/m5/verifier-contract.md` - offline verifier inputs, outputs, ordering, fixtures.
 - `docs/m5/verifier_contract.py` - executable fixture verifier contract.
+- `docs/m5/hosted-witness-operations.md` - paid-tier hosted witness operations, retention, export, tenant-isolation, and replay proposal.
 - `docs/m5/schema-test-plan.md` - malformed, mutation, resource-bound, and refusal matrix.
 - `docs/m5/test_*.py` - executable contract and fixture tests.
 
