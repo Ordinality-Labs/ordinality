@@ -399,14 +399,14 @@ impl DelegationV2 {
             let mut previous_path: Option<&[u8]> = None;
             for _ in 0..path_count {
                 let path_span = reader.b("scope.pathPattern")?;
-                if let Some(previous) = previous_path {
-                    if compare_encoded_b(previous, path_span.bytes) != Ordering::Less {
-                        return Err(WireError::new(
-                            ErrorLabel::InvalidValue,
-                            "scope.pathPattern",
-                            path_span.content,
-                        ));
-                    }
+                if let Some(previous) = previous_path
+                    && compare_encoded_b(previous, path_span.bytes) != Ordering::Less
+                {
+                    return Err(WireError::new(
+                        ErrorLabel::InvalidValue,
+                        "scope.pathPattern",
+                        path_span.content,
+                    ));
                 }
                 previous_path = Some(path_span.bytes);
                 path_patterns.push(path_span.bytes.to_vec());
@@ -465,14 +465,14 @@ impl DelegationV2 {
                     deny_span.content,
                 ));
             }
-            if let Some(previous) = previous_deny {
-                if compare_encoded_b(previous, deny_span.bytes) != Ordering::Less {
-                    return Err(WireError::new(
-                        ErrorLabel::InvalidValue,
-                        "denyPattern",
-                        deny_span.content,
-                    ));
-                }
+            if let Some(previous) = previous_deny
+                && compare_encoded_b(previous, deny_span.bytes) != Ordering::Less
+            {
+                return Err(WireError::new(
+                    ErrorLabel::InvalidValue,
+                    "denyPattern",
+                    deny_span.content,
+                ));
             }
             previous_deny = Some(deny_span.bytes);
             deny_patterns.push(deny_span.bytes.to_vec());
@@ -558,14 +558,14 @@ impl DelegationV2 {
             let mut previous_path: Option<&[u8]> = None;
             for pattern in &scope.path_patterns {
                 let path_at = put_b(&mut out, pattern, "scope.pathPattern")?;
-                if let Some(previous) = previous_path {
-                    if compare_encoded_b(previous, pattern) != Ordering::Less {
-                        return Err(WireError::new(
-                            ErrorLabel::InvalidValue,
-                            "scope.pathPattern",
-                            path_at,
-                        ));
-                    }
+                if let Some(previous) = previous_path
+                    && compare_encoded_b(previous, pattern) != Ordering::Less
+                {
+                    return Err(WireError::new(
+                        ErrorLabel::InvalidValue,
+                        "scope.pathPattern",
+                        path_at,
+                    ));
                 }
                 previous_path = Some(pattern);
             }
@@ -623,14 +623,14 @@ impl DelegationV2 {
                     deny_at,
                 ));
             }
-            if let Some(previous) = previous_deny {
-                if compare_encoded_b(previous, pattern) != Ordering::Less {
-                    return Err(WireError::new(
-                        ErrorLabel::InvalidValue,
-                        "denyPattern",
-                        deny_at,
-                    ));
-                }
+            if let Some(previous) = previous_deny
+                && compare_encoded_b(previous, pattern) != Ordering::Less
+            {
+                return Err(WireError::new(
+                    ErrorLabel::InvalidValue,
+                    "denyPattern",
+                    deny_at,
+                ));
             }
             previous_deny = Some(pattern);
         }

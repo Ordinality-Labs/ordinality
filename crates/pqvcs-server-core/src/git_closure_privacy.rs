@@ -445,14 +445,14 @@ pub fn admit_git_closure_privacy(
     if input.body_mode == GitBodyMode::AuthorizedRegional {
         check_regional_mode(input)?;
     }
-    if input.body_mode != GitBodyMode::AuthorizedRegional {
-        if let Some(index) = replayed.first_body {
-            return Err(GitClosurePrivacyError::new(
-                GitClosurePrivacyErrorKind::BodyBearingClosureRefused,
-                "object.gitCommitBody",
-                index,
-            ));
-        }
+    if input.body_mode != GitBodyMode::AuthorizedRegional
+        && let Some(index) = replayed.first_body
+    {
+        return Err(GitClosurePrivacyError::new(
+            GitClosurePrivacyErrorKind::BodyBearingClosureRefused,
+            "object.gitCommitBody",
+            index,
+        ));
     }
 
     Ok(GitClosureAdmission {

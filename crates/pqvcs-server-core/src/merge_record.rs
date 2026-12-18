@@ -237,19 +237,20 @@ impl MergeRecord {
         let mut first_base_mismatch = None;
         for _ in 0..base_count {
             let base_span = reader.b("bases.item")?;
-            if let Some(previous) = previous_base {
-                if compare_encoded_b(previous, base_span.bytes) != Ordering::Less {
-                    return Err(WireError::new(
-                        ErrorLabel::InvalidValue,
-                        "bases.item",
-                        base_span.content,
-                    ));
-                }
+            if let Some(previous) = previous_base
+                && compare_encoded_b(previous, base_span.bytes) != Ordering::Less
+            {
+                return Err(WireError::new(
+                    ErrorLabel::InvalidValue,
+                    "bases.item",
+                    base_span.content,
+                ));
             }
-            if let Some(expected) = expected_bases.as_mut().and_then(Iterator::next) {
-                if expected.as_slice() != base_span.bytes && first_base_mismatch.is_none() {
-                    first_base_mismatch = Some(base_span.content);
-                }
+            if let Some(expected) = expected_bases.as_mut().and_then(Iterator::next)
+                && expected.as_slice() != base_span.bytes
+                && first_base_mismatch.is_none()
+            {
+                first_base_mismatch = Some(base_span.content);
             }
             previous_base = Some(base_span.bytes);
             bases.push(base_span.bytes.to_vec());
@@ -273,14 +274,14 @@ impl MergeRecord {
                 "resolutions.item.alg",
                 "resolutions.item.digest",
             )?;
-            if let Some(previous) = previous_resolution {
-                if compare_encoded_id_parts(previous, decoded.ordering) != Ordering::Less {
-                    return Err(WireError::new(
-                        ErrorLabel::InvalidValue,
-                        "resolutions.item.alg",
-                        decoded.content,
-                    ));
-                }
+            if let Some(previous) = previous_resolution
+                && compare_encoded_id_parts(previous, decoded.ordering) != Ordering::Less
+            {
+                return Err(WireError::new(
+                    ErrorLabel::InvalidValue,
+                    "resolutions.item.alg",
+                    decoded.content,
+                ));
             }
             previous_resolution = Some(decoded.ordering);
             resolutions.push(decoded.id);
@@ -320,14 +321,14 @@ impl MergeRecord {
         let mut previous_base: Option<&[u8]> = None;
         for base in &self.bases {
             let content_at = put_b(&mut out, base, "bases.item")?;
-            if let Some(previous) = previous_base {
-                if compare_encoded_b(previous, base) != Ordering::Less {
-                    return Err(WireError::new(
-                        ErrorLabel::InvalidValue,
-                        "bases.item",
-                        content_at,
-                    ));
-                }
+            if let Some(previous) = previous_base
+                && compare_encoded_b(previous, base) != Ordering::Less
+            {
+                return Err(WireError::new(
+                    ErrorLabel::InvalidValue,
+                    "bases.item",
+                    content_at,
+                ));
             }
             previous_base = Some(base);
         }
@@ -343,14 +344,14 @@ impl MergeRecord {
                 "resolutions.item.alg",
                 "resolutions.item.digest",
             )?;
-            if let Some(previous) = previous_resolution {
-                if compare_object_ids(previous, resolution) != Ordering::Less {
-                    return Err(WireError::new(
-                        ErrorLabel::InvalidValue,
-                        "resolutions.item.alg",
-                        content_at,
-                    ));
-                }
+            if let Some(previous) = previous_resolution
+                && compare_object_ids(previous, resolution) != Ordering::Less
+            {
+                return Err(WireError::new(
+                    ErrorLabel::InvalidValue,
+                    "resolutions.item.alg",
+                    content_at,
+                ));
             }
             previous_resolution = Some(resolution);
         }

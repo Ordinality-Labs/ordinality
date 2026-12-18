@@ -454,10 +454,11 @@ pub fn path_matches(pattern: &[u8], path: &[u8]) -> bool {
             }
         } else {
             for (j, seg) in segs.iter().enumerate() {
-                if ok.get(j).copied().unwrap_or(false) && segment_matches(p, seg) {
-                    if let Some(n) = next.get_mut(j.saturating_add(1)) {
-                        *n = true;
-                    }
+                if ok.get(j).copied().unwrap_or(false)
+                    && segment_matches(p, seg)
+                    && let Some(n) = next.get_mut(j.saturating_add(1))
+                {
+                    *n = true;
                 }
             }
         }

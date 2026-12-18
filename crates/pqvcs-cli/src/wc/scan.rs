@@ -824,10 +824,10 @@ impl Scan<'_> {
         known: Option<(&WcRecord, &ObjectId)>,
         link: bool,
     ) -> Result<Read, CliError> {
-        if let Some((rec, id)) = known {
-            if self.old_state.is_fresh(rec, meta.len(), mtime_ns(meta)) {
-                return Ok(Read::Stored(id.clone(), meta.len()));
-            }
+        if let Some((rec, id)) = known
+            && self.old_state.is_fresh(rec, meta.len(), mtime_ns(meta))
+        {
+            return Ok(Read::Stored(id.clone(), meta.len()));
         }
         // shortcut: store_file takes a slice, so a file is read whole into
         // memory; add streaming when tracked files over a few hundred MiB matter.
@@ -1197,11 +1197,11 @@ mod tests {
     fn visible_file_supported(path: &str) -> bool {
         let dir = TestDir::new();
         let p = dir.0.join(path);
-        if let Some(parent) = p.parent() {
-            if fs::create_dir_all(parent).is_err() {
-                eprintln!("skipping {path}: this OS does not create directory entries for reserved device names");
-                return false;
-            }
+        if let Some(parent) = p.parent()
+            && fs::create_dir_all(parent).is_err()
+        {
+            eprintln!("skipping {path}: this OS does not create directory entries for reserved device names");
+            return false;
         }
         let visible = fs::write(&p, b"x").is_ok()
             && p.parent().is_some_and(|parent| {

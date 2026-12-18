@@ -1061,15 +1061,15 @@ impl<S: FloorStorageFs> ProjectionInstaller<S> {
             }
         }
 
-        if let Some(current) = &current {
-            if current.bytes == head_bytes {
-                let _tiles_created = self.ensure_tiles(&rebuilt.tiles, hasher)?;
-                let head_path = self.paths.head().clone();
-                self.storage
-                    .sync_dir(&head_path.parent())
-                    .map_err(ProjectionError::Storage)?;
-                return Ok(ProjectionPublishOutcome::AlreadyPublished(rebuilt.head));
-            }
+        if let Some(current) = &current
+            && current.bytes == head_bytes
+        {
+            let _tiles_created = self.ensure_tiles(&rebuilt.tiles, hasher)?;
+            let head_path = self.paths.head().clone();
+            self.storage
+                .sync_dir(&head_path.parent())
+                .map_err(ProjectionError::Storage)?;
+            return Ok(ProjectionPublishOutcome::AlreadyPublished(rebuilt.head));
         }
 
         let publish_mode = match (mode, &current) {

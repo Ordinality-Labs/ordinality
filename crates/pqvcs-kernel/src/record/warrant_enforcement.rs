@@ -454,27 +454,26 @@ pub fn enforce_warrant(
     if warrant.paths != proposed_paths {
         return Err(WarrantEnforcementError::PathSetMismatch);
     }
-    if let Some(previous) = &context.use_state.accepted {
-        if previous.repository == warrant.repository
-            && (previous.warrant_id == warrant.warrant_id || previous.nonce == warrant.nonce)
-        {
-            let same = previous.proposal == *context.proposal
-                && previous.branch_or_target == context.branch_or_target
-                && previous.policy_digest == *context.policy_digest
-                && previous.policy_epoch == context.policy_epoch
-                && previous.previous_revision == *context.previous_revision
-                && previous.previous_tree == *context.previous_tree
-                && previous.paths == action.scope.paths
-                && previous.warrant_payload == signed_warrant.payload
-                && previous.action_payload == context.action.payload;
-            return if same {
-                Ok(WarrantEnforcementResult::ExactRetry {
-                    receipt: previous.receipt.clone(),
-                })
-            } else {
-                Err(WarrantEnforcementError::AlreadyUsed)
-            };
-        }
+    if let Some(previous) = &context.use_state.accepted
+        && previous.repository == warrant.repository
+        && (previous.warrant_id == warrant.warrant_id || previous.nonce == warrant.nonce)
+    {
+        let same = previous.proposal == *context.proposal
+            && previous.branch_or_target == context.branch_or_target
+            && previous.policy_digest == *context.policy_digest
+            && previous.policy_epoch == context.policy_epoch
+            && previous.previous_revision == *context.previous_revision
+            && previous.previous_tree == *context.previous_tree
+            && previous.paths == action.scope.paths
+            && previous.warrant_payload == signed_warrant.payload
+            && previous.action_payload == context.action.payload;
+        return if same {
+            Ok(WarrantEnforcementResult::ExactRetry {
+                receipt: previous.receipt.clone(),
+            })
+        } else {
+            Err(WarrantEnforcementError::AlreadyUsed)
+        };
     }
     if warrant.previous_revision != *context.previous_revision
         || warrant.previous_tree != *context.previous_tree

@@ -865,15 +865,16 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
             }
             return Ok(BeginRootOperation::Complete(Box::new(outcome)));
         }
-        if let Some(intent) = self.pending_dispatch.as_ref() {
-            if self.in_flight() == Some(request_id) && intent.request_id == request_id {
-                if intent.purpose != purpose || intent.digest48 != digest48 {
-                    return Err(RootOperationError::ConflictingRequestId);
-                }
-                let intent = intent.clone();
-                self.pending_dispatch = None;
-                return Ok(BeginRootOperation::Dispatch(Box::new(intent)));
+        if let Some(intent) = self.pending_dispatch.as_ref()
+            && self.in_flight() == Some(request_id)
+            && intent.request_id == request_id
+        {
+            if intent.purpose != purpose || intent.digest48 != digest48 {
+                return Err(RootOperationError::ConflictingRequestId);
             }
+            let intent = intent.clone();
+            self.pending_dispatch = None;
+            return Ok(BeginRootOperation::Dispatch(Box::new(intent)));
         }
         match self.head.state.unwrap_or(HeadState::Idle) {
             HeadState::Quarantined => return Err(RootOperationError::Quarantined),
@@ -1066,10 +1067,10 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
         let outcome = RootOperationOutcome::Success(Box::new(package));
         self.write_result(id, purpose, digest48, &outcome)?;
         let mut head = self.head.clone();
-        if self.key_type == RootKeyType::HssL1 {
-            if let Some(leaf) = head.leaves.iter_mut().find(|leaf| leaf.q == entry.q) {
-                leaf.state = LeafState::Issued;
-            }
+        if self.key_type == RootKeyType::HssL1
+            && let Some(leaf) = head.leaves.iter_mut().find(|leaf| leaf.q == entry.q)
+        {
+            leaf.state = LeafState::Issued;
         }
         head.state = Some(HeadState::Idle);
         self.publish_head(head)

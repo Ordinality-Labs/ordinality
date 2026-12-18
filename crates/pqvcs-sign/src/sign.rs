@@ -254,10 +254,10 @@ fn plan(args: &SignArgs) -> Result<Vec<Plan<'_>>, ToolError> {
             out,
         });
     }
-    if !args.force {
-        if let Some(p) = plans.iter().find(|p| fs::symlink_metadata(&p.out).is_ok()) {
-            return Err(ToolError::OutputExists(p.out.clone()));
-        }
+    if !args.force
+        && let Some(p) = plans.iter().find(|p| fs::symlink_metadata(&p.out).is_ok())
+    {
+        return Err(ToolError::OutputExists(p.out.clone()));
     }
     Ok(plans)
 }

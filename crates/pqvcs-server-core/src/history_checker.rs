@@ -341,15 +341,15 @@ impl CommitFact {
     }
 
     fn compatible_with(&self, other: &Self) -> bool {
-        if let (Some(left), Some(right)) = (&self.head, &other.head) {
-            if left != right {
-                return false;
-            }
+        if let (Some(left), Some(right)) = (&self.head, &other.head)
+            && left != right
+        {
+            return false;
         }
-        if let (Some(left), Some(right)) = (&self.receipt, &other.receipt) {
-            if left != right {
-                return false;
-            }
+        if let (Some(left), Some(right)) = (&self.receipt, &other.receipt)
+            && left != right
+        {
+            return false;
         }
         true
     }
@@ -481,18 +481,18 @@ fn apply_land(
             .as_ref()
             .map(|value| &value.expected_head)
         {
-            if let Some(current) = &state.current_head {
-                if current != expected {
-                    return Err(StepRefusal::ConditionalHeadMismatch);
-                }
+            if let Some(current) = &state.current_head
+                && current != expected
+            {
+                return Err(StepRefusal::ConditionalHeadMismatch);
             }
             if !forward_successor(expected, result_head) {
                 return Err(StepRefusal::HeadRegression);
             }
-        } else if let Some(current) = &state.current_head {
-            if !forward_successor(current, result_head) {
-                return Err(StepRefusal::HeadRegression);
-            }
+        } else if let Some(current) = &state.current_head
+            && !forward_successor(current, result_head)
+        {
+            return Err(StepRefusal::HeadRegression);
         }
         next.current_head = Some(result_head.clone());
         next.token_states.insert(
@@ -531,18 +531,18 @@ fn apply_untokenized_land(
             .as_ref()
             .map(|value| &value.expected_head)
         {
-            if let Some(current) = &state.current_head {
-                if current != expected {
-                    return Err(StepRefusal::ConditionalHeadMismatch);
-                }
+            if let Some(current) = &state.current_head
+                && current != expected
+            {
+                return Err(StepRefusal::ConditionalHeadMismatch);
             }
             if !forward_successor(expected, &result_head) {
                 return Err(StepRefusal::HeadRegression);
             }
-        } else if let Some(current) = &state.current_head {
-            if !forward_successor(current, &result_head) {
-                return Err(StepRefusal::HeadRegression);
-            }
+        } else if let Some(current) = &state.current_head
+            && !forward_successor(current, &result_head)
+        {
+            return Err(StepRefusal::HeadRegression);
         }
         next.current_head = Some(result_head);
     }
@@ -590,18 +590,17 @@ fn apply_operation(
                 Ok(next)
             }
             OperationClass::SyncFetch | OperationClass::MonitorRead => {
-                if successful_response(outcome.class) {
-                    if let Some(head) = &outcome.head {
-                        if let Some(current) = &state.current_head {
-                            if head.index > current.index
-                                || (head.index == current.index
-                                    && head.entry_id != current.entry_id)
-                            {
-                                return Err(StepRefusal::LostAcknowledgedPrefix);
-                            }
-                        } else {
-                            next.current_head = Some(head.clone());
+                if successful_response(outcome.class)
+                    && let Some(head) = &outcome.head
+                {
+                    if let Some(current) = &state.current_head {
+                        if head.index > current.index
+                            || (head.index == current.index && head.entry_id != current.entry_id)
+                        {
+                            return Err(StepRefusal::LostAcknowledgedPrefix);
                         }
+                    } else {
+                        next.current_head = Some(head.clone());
                     }
                 }
                 next.serialization.push(op_index);
@@ -612,31 +611,30 @@ fn apply_operation(
             | OperationClass::PolicyUpdate
             | OperationClass::HoldTransition
             | OperationClass::OtherAuthenticated => {
-                if successful_response(outcome.class) {
-                    if let (Some(token), Some(payload_digest)) =
+                if successful_response(outcome.class)
+                    && let (Some(token), Some(payload_digest)) =
                         (operation.idempotency, op.request_digest.as_ref())
-                    {
-                        if let Some(existing) = state.token_states.get(&token) {
-                            if existing.payload_digest != *payload_digest {
-                                return Err(StepRefusal::TwinCommit);
-                            }
-                            if existing.effect.is_some()
-                                && !existing
-                                    .effect
-                                    .as_ref()
-                                    .is_some_and(|effect| observed_fact_matches(effect, outcome))
-                            {
-                                return Err(StepRefusal::RetryDivergence);
-                            }
+                {
+                    if let Some(existing) = state.token_states.get(&token) {
+                        if existing.payload_digest != *payload_digest {
+                            return Err(StepRefusal::TwinCommit);
                         }
-                        next.token_states.insert(
-                            token,
-                            TokenState {
-                                payload_digest: payload_digest.clone(),
-                                effect: Some(CommitFact::from_outcome(outcome)),
-                            },
-                        );
+                        if existing.effect.is_some()
+                            && !existing
+                                .effect
+                                .as_ref()
+                                .is_some_and(|effect| observed_fact_matches(effect, outcome))
+                        {
+                            return Err(StepRefusal::RetryDivergence);
+                        }
                     }
+                    next.token_states.insert(
+                        token,
+                        TokenState {
+                            payload_digest: payload_digest.clone(),
+                            effect: Some(CommitFact::from_outcome(outcome)),
+                        },
+                    );
                 }
                 next.serialization.push(op_index);
                 Ok(next)
@@ -779,14 +777,12 @@ fn build_precedence(ops: &[ObservedOperation]) -> Vec<Vec<bool>> {
             if left_index == right_index {
                 continue;
             }
-            if let Some(end) = left.end_sequence {
-                if end < right.start_sequence {
-                    if let Some(row) = before.get_mut(left_index) {
-                        if let Some(cell) = row.get_mut(right_index) {
-                            *cell = true;
-                        }
-                    }
-                }
+            if let Some(end) = left.end_sequence
+                && end < right.start_sequence
+                && let Some(row) = before.get_mut(left_index)
+                && let Some(cell) = row.get_mut(right_index)
+            {
+                *cell = true;
             }
         }
     }
@@ -922,19 +918,19 @@ fn direct_contradiction(
         } else {
             exact_facts.insert(key, (fact.clone(), index));
         }
-        if operation.class == OperationClass::LandSubmit {
-            if let Some(head) = &outcome.head {
-                let logical_key = (Some(token), Some(payload.clone()), None);
-                if let Some((entry, existing_key, existing_index)) = positions.get(&head.index) {
-                    if existing_key != &logical_key || entry != &head.entry_id {
-                        return Some((
-                            HistoryContradictionKind::TwinCommit,
-                            pair_request_ids(ops, *existing_index, index),
-                        ));
-                    }
-                } else {
-                    positions.insert(head.index, (head.entry_id.clone(), logical_key, index));
+        if operation.class == OperationClass::LandSubmit
+            && let Some(head) = &outcome.head
+        {
+            let logical_key = (Some(token), Some(payload.clone()), None);
+            if let Some((entry, existing_key, existing_index)) = positions.get(&head.index) {
+                if existing_key != &logical_key || entry != &head.entry_id {
+                    return Some((
+                        HistoryContradictionKind::TwinCommit,
+                        pair_request_ids(ops, *existing_index, index),
+                    ));
                 }
+            } else {
+                positions.insert(head.index, (head.entry_id.clone(), logical_key, index));
             }
         }
     }

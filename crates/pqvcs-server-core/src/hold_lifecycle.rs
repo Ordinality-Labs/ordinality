@@ -634,10 +634,10 @@ impl HoldLifecycle {
             7 if receipt.decision.reason == 10 => TerminalOutcome::Canceled,
             _ => return Err(HoldError::InvalidReceipt),
         };
-        if let Some(record) = &self.terminal {
-            if record.receipt != *receipt || record.outcome != outcome {
-                return Err(HoldError::InvalidReceipt);
-            }
+        if let Some(record) = &self.terminal
+            && (record.receipt != *receipt || record.outcome != outcome)
+        {
+            return Err(HoldError::InvalidReceipt);
         }
         Ok(ReceiptClass::Terminal(outcome))
     }

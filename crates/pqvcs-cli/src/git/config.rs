@@ -79,10 +79,11 @@ pub struct GitConfig {
 pub fn read(git: &Git, repo: &Repo) -> Result<GitConfig, CliError> {
     let cache_path = repo.dir().join("git").join("config-cache");
     let binary = stat_key(git.exe()).map_err(|e| io_err(git.exe(), e))?;
-    if let Some(cache) = read_cache(&cache_path) {
-        if cache.version == git.version() && cache_key_matches(&cache, &binary) {
-            return Ok(cache.config);
-        }
+    if let Some(cache) = read_cache(&cache_path)
+        && cache.version == git.version()
+        && cache_key_matches(&cache, &binary)
+    {
+        return Ok(cache.config);
     }
 
     // A fresh reading first lets Git discover the repository itself, so its
@@ -137,10 +138,10 @@ pub(crate) fn cached_version(root: &Path, exe: &Path) -> Option<(u32, u32, u32)>
 pub(crate) fn read_cache_valid(repo: &Repo) -> Option<GitConfig> {
     let cache_path = repo.dir().join("git").join("config-cache");
     let cache = read_cache(&cache_path)?;
-    if let Some(selected) = super::binary::selected_executable() {
-        if selected != cache.binary.path {
-            return None;
-        }
+    if let Some(selected) = super::binary::selected_executable()
+        && selected != cache.binary.path
+    {
+        return None;
     }
     let binary = stat_key(&cache.binary.path).ok()?;
     cache_key_matches(&cache, &binary).then_some(cache.config)
@@ -513,10 +514,10 @@ fn optional_config_path(entry: &ConfigEntry) -> Result<Option<PathBuf>, CliError
 
 /// Expands a leading `~/` in a configured path and converts it to a host path.
 fn expand_tilde_path(bytes: &[u8]) -> Result<PathBuf, CliError> {
-    if bytes == b"~" {
-        if let Some(home) = home_dir() {
-            return Ok(home);
-        }
+    if bytes == b"~"
+        && let Some(home) = home_dir()
+    {
+        return Ok(home);
     }
     let rest = bytes
         .strip_prefix(b"~/")

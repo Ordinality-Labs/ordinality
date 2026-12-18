@@ -673,10 +673,10 @@ fn validate_evidence(
     hasher: &dyn NativeHasher,
     budget: &OfflineBundleBudget,
 ) -> Result<(ProofCompletion, TypedId, TypedId, [u8; 48]), ArtifactExportError> {
-    if let ArtifactEvidenceProvenance::IncludesPrivateParent { domain } = evidence.provenance {
-        if domain != permit.scope.domain {
-            return Err(ArtifactExportError::PrivateParentDomain);
-        }
+    if let ArtifactEvidenceProvenance::IncludesPrivateParent { domain } = evidence.provenance
+        && domain != permit.scope.domain
+    {
+        return Err(ArtifactExportError::PrivateParentDomain);
     }
     if section(&evidence.bundle, 1)
         .map(|section| !section.items.is_empty())

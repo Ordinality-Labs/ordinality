@@ -137,11 +137,11 @@ impl Git {
             git_dir: root.join(".git"),
             work_tree: root,
         };
-        if let Some(version) = cached_version {
-            if version >= MINIMUM_VERSION {
-                cache_process_version(git.exe.clone(), version);
-                return Ok(Git { version, ..git });
-            }
+        if let Some(version) = cached_version
+            && version >= MINIMUM_VERSION
+        {
+            cache_process_version(git.exe.clone(), version);
+            return Ok(Git { version, ..git });
         }
         let output = git
             .run(&[OsStr::new("version")], b"")

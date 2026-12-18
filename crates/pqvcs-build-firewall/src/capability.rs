@@ -166,12 +166,12 @@ impl CapabilityManifest {
 
     /// Validates the selected profile at startup.
     pub fn validate_startup(&self) -> Result<(), StartupRefusal> {
-        if self.profile == BuildProfile::Release {
-            if let Some(capability) = self.built.iter().find(|c| c.is_test_double()) {
-                return Err(StartupRefusal::TestDoubleInRelease {
-                    capability: *capability,
-                });
-            }
+        if self.profile == BuildProfile::Release
+            && let Some(capability) = self.built.iter().find(|c| c.is_test_double())
+        {
+            return Err(StartupRefusal::TestDoubleInRelease {
+                capability: *capability,
+            });
         }
         Ok(())
     }

@@ -453,14 +453,13 @@ impl Conversion<'_> {
                 .find(|parent| parent.name == entry.name);
             let parent_sor_entry = parent_sor_tree.get(&entry.name);
             if parent_entry.is_some_and(|parent| parent.mode == entry.mode && parent.id == entry.id)
+                && let Some(parent_sor_entry) = parent_sor_entry
             {
-                if let Some(parent_sor_entry) = parent_sor_entry {
-                    if entry.mode == 0o040000 {
-                        self.carry_foreign(&path, commit);
-                    }
-                    converted.push(parent_sor_entry.clone());
-                    continue;
+                if entry.mode == 0o040000 {
+                    self.carry_foreign(&path, commit);
                 }
+                converted.push(parent_sor_entry.clone());
+                continue;
             }
             let child_parent_git = parent_entry
                 .filter(|parent| parent.mode == 0o040000)
@@ -863,10 +862,10 @@ fn changed_values(state: &GitState, sync: Option<&GitSyncRecord>) -> Vec<GitId> 
     names.extend(old_refs.keys().map(Vec::as_slice));
     let mut values = Vec::new();
     for name in names {
-        if state.refs.get(name) != old_refs.get(name) {
-            if let Some(id) = state.refs.get(name) {
-                values.push(id.clone());
-            }
+        if state.refs.get(name) != old_refs.get(name)
+            && let Some(id) = state.refs.get(name)
+        {
+            values.push(id.clone());
         }
     }
     let old_head = head_commit(&sync.head, &old_refs);
@@ -1056,14 +1055,11 @@ fn filter_wc_state(repo: &Repo, tree: &ObjectId) -> Result<(), CliError> {
     let mut flat = BTreeMap::new();
     flatten_tree(repo, tree, b"", &mut flat)?;
     let mut state = WcState::load(repo)?;
-    state.records.retain(|path, record| {
-        let keep_special = match &record.state {
-            PathState::Unmaterialized { .. }
-            | PathState::Pending { .. }
-            | PathState::ConflictWritten { .. } => flat.get(path) == record.state.entry().as_ref(),
-            PathState::Normal(_) | PathState::SymlinkAsFile { .. } => true,
-        };
-        keep_special
+    state.records.retain(|path, record| match &record.state {
+        PathState::Unmaterialized { .. }
+        | PathState::Pending { .. }
+        | PathState::ConflictWritten { .. } => flat.get(path) == record.state.entry().as_ref(),
+        PathState::Normal(_) | PathState::SymlinkAsFile { .. } => true,
     });
     state.save(repo)
 }
@@ -1318,26 +1314,27 @@ fn prepare_import(
             working_copy = revision;
             filter_wc_state(repo, &tree)?;
         }
-    } else if git_head_changed && repo_head_changed {
-        if let Some(head_git) = &new_head {
-            let head_revision = revision_for_git(mapping, &imported, head_git)
-                .ok_or(CliError::GitData("imported HEAD has no Revision"))?;
-            let mut branch_reaches = false;
-            for branch_revision in branches.values() {
-                if revision_reaches(repo, branch_revision, &head_revision)? {
-                    branch_reaches = true;
-                    break;
-                }
+    } else if git_head_changed
+        && repo_head_changed
+        && let Some(head_git) = &new_head
+    {
+        let head_revision = revision_for_git(mapping, &imported, head_git)
+            .ok_or(CliError::GitData("imported HEAD has no Revision"))?;
+        let mut branch_reaches = false;
+        for branch_revision in branches.values() {
+            if revision_reaches(repo, branch_revision, &head_revision)? {
+                branch_reaches = true;
+                break;
             }
-            if !branch_reaches {
-                let name = numbering.allocate(b"HEAD");
-                branches.insert(name.branch.clone(), head_revision.clone());
-                parked.push(Parked {
-                    branch: name.branch,
-                    git_ref: name.git_ref,
-                    revision: head_revision,
-                });
-            }
+        }
+        if !branch_reaches {
+            let name = numbering.allocate(b"HEAD");
+            branches.insert(name.branch.clone(), head_revision.clone());
+            parked.push(Parked {
+                branch: name.branch,
+                git_ref: name.git_ref,
+                revision: head_revision,
+            });
         }
     }
 
@@ -1386,16 +1383,13 @@ fn import_impl(
     }
     let mapping = super::mapping::load(repo, idx)?;
     let effective_sync = baseline.or_else(|| mapping.sync_point());
-    if baseline.is_none() {
-        if let Some(sync) = effective_sync {
-            if let Some(bridge) = super::colocate::read_config(repo)? {
-                if let Some(state) = fast_files_state(repo, bridge.object_format) {
-                    if same_state(&state, sync) {
-                        return Ok(Some(state));
-                    }
-                }
-            }
-        }
+    if baseline.is_none()
+        && let Some(sync) = effective_sync
+        && let Some(bridge) = super::colocate::read_config(repo)?
+        && let Some(state) = fast_files_state(repo, bridge.object_format)
+        && same_state(&state, sync)
+    {
+        return Ok(Some(state));
     }
     let git = match Git::find(repo.root()) {
         Ok(git) => git,

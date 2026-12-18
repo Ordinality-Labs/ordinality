@@ -1462,10 +1462,10 @@ impl<S: StorageFs> IndependentMonitorF3<S> {
     }
 
     fn publish_candidate(&mut self, candidate: DurableState) -> Result<(), MonitorF3Error> {
-        if let Some(pending) = &self.pending_state {
-            if pending.candidate != candidate {
-                return Err(MonitorF3Error::Conflict("pendingState"));
-            }
+        if let Some(pending) = &self.pending_state
+            && pending.candidate != candidate
+        {
+            return Err(MonitorF3Error::Conflict("pendingState"));
         }
         if self.pending_state.is_some() {
             return self.finish_pending_state();

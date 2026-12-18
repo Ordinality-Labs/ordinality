@@ -819,20 +819,20 @@ pub fn compose_proof(
         if !section.subject_matches(pin) {
             return Err(scope_error("subject-pin", kind));
         }
-        if let Some(domain) = section.domain() {
-            if domain != pin.domain {
-                return Err(scope_error("domain", kind));
-            }
+        if let Some(domain) = section.domain()
+            && domain != pin.domain
+        {
+            return Err(scope_error("domain", kind));
         }
-        if let Some(journal) = section.journal_log() {
-            if journal != pin.journal_log {
-                return Err(scope_error("journal-log", kind));
-            }
+        if let Some(journal) = section.journal_log()
+            && journal != pin.journal_log
+        {
+            return Err(scope_error("journal-log", kind));
         }
-        if let Some(target) = section.target_log() {
-            if target != pin.target_log {
-                return Err(scope_error("target-log", kind));
-            }
+        if let Some(target) = section.target_log()
+            && target != pin.target_log
+        {
+            return Err(scope_error("target-log", kind));
         }
         if !section.registry_matches(pin) {
             return Err(scope_error("subject-registry", kind));
@@ -935,10 +935,9 @@ pub fn compose_proof(
             if let (Some(native_payload), Some(strict_payload)) = (
                 native.native_head_payload(role),
                 strict.native_head_payload(role),
-            ) {
-                if native_payload != strict_payload {
-                    return Err(scope_error("strict.native-head", ProofSection::StrictHeads));
-                }
+            ) && native_payload != strict_payload
+            {
+                return Err(scope_error("strict.native-head", ProofSection::StrictHeads));
             }
         }
     }

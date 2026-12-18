@@ -16,14 +16,13 @@ fn locked_version(lock: &str, name: &str) -> String {
     let wanted = format!("name = \"{name}\"");
     let mut lines = lock.lines();
     while let Some(line) = lines.next() {
-        if line.trim() == wanted {
-            if let Some(v) = lines
+        if line.trim() == wanted
+            && let Some(v) = lines
                 .next()
                 .and_then(|l| l.trim().strip_prefix("version = \""))
                 .and_then(|l| l.strip_suffix('"'))
-            {
-                return v.to_string();
-            }
+        {
+            return v.to_string();
         }
     }
     "unknown".to_string()

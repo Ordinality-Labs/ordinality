@@ -117,10 +117,10 @@ fn bytes16(rng: &mut Rng) -> Vec<u8> {
 }
 
 fn distinct(mut value: Vec<u8>, other: &[u8]) -> Vec<u8> {
-    if value == other {
-        if let Some(first) = value.first_mut() {
-            *first ^= 1;
-        }
+    if value == other
+        && let Some(first) = value.first_mut()
+    {
+        *first ^= 1;
     }
     value
 }
@@ -703,10 +703,8 @@ fn verify_agent_operations(input: VerificationInput<'_>) -> Result<(), CheckFail
                         break;
                     }
                 }
-                if !placed {
-                    if let Some((position, _)) = group.first() {
-                        failures.push(failure(*position, Reason::ChainFailure));
-                    }
+                if !placed && let Some((position, _)) = group.first() {
+                    failures.push(failure(*position, Reason::ChainFailure));
                 }
             }
         }

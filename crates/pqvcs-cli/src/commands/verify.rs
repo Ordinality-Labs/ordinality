@@ -695,14 +695,14 @@ impl<'a> Verify<'a> {
                 );
                 return;
             }
-            if let Some(prev) = previous {
-                if rec.inputs.first() != prev.rec.outputs.first() {
-                    self.fail(
-                        k,
-                        "the operation's input view is not the previous operation's view",
-                    );
-                    return;
-                }
+            if let Some(prev) = previous
+                && rec.inputs.first() != prev.rec.outputs.first()
+            {
+                self.fail(
+                    k,
+                    "the operation's input view is not the previous operation's view",
+                );
+                return;
             }
             let second = rec.inputs.get(1);
             let target = second

@@ -673,10 +673,10 @@ fn consume_restored_stop(state: &mut IdentityState, tx: &IdentityV2) {
     state
         .stops
         .consume_inbound_through(&tx.lineage, tx.generation);
-    if state.stops.inbound(&tx.lineage).is_none() {
-        if let Some(lineage) = state.lineages.get_mut(&tx.lineage) {
-            lineage.stop_generation = 0;
-        }
+    if state.stops.inbound(&tx.lineage).is_none()
+        && let Some(lineage) = state.lineages.get_mut(&tx.lineage)
+    {
+        lineage.stop_generation = 0;
     }
 }
 
@@ -762,10 +762,10 @@ fn apply_recovery<K: KeyIdDerivation + ?Sized>(
         return fail(RecordErrorKind::ScopeMismatch, position);
     }
     for row in &suffix.rows {
-        if let Some(lineage) = state.lineages.get(&row.lineage) {
-            if lineage.account != owner {
-                return fail(RecordErrorKind::ScopeMismatch, position);
-            }
+        if let Some(lineage) = state.lineages.get(&row.lineage)
+            && lineage.account != owner
+        {
+            return fail(RecordErrorKind::ScopeMismatch, position);
         }
     }
 
@@ -999,12 +999,11 @@ fn apply_identity<K: KeyIdDerivation + ?Sized>(
             state
                 .pending
                 .insert(tx.lineage, (kind, subject_id.to_vec(), proposer));
-            if kind == IdentityKind::Revoke {
-                if let Some(lineage) = state.lineages.get_mut(&tx.lineage) {
-                    if lineage.status == KeyStatus::Active {
-                        lineage.status = KeyStatus::Suspended;
-                    }
-                }
+            if kind == IdentityKind::Revoke
+                && let Some(lineage) = state.lineages.get_mut(&tx.lineage)
+                && lineage.status == KeyStatus::Active
+            {
+                lineage.status = KeyStatus::Suspended;
             }
         }
         (IdentityKind::Add | IdentityKind::Restore | IdentityKind::Revoke, Phase::Withdraw) => {
@@ -1438,15 +1437,14 @@ pub fn replay_prefix<D: NativeDigest + ?Sized, K: KeyIdDerivation + ?Sized>(
             check_prestate(pb, config, identity_size, &identity_root, position)?;
         }
 
-        if event.event_type == EventType::RepoAccepted {
-            if let Body::Projection(pb) = &event.body {
-                if pb.actor != [0; 48] {
-                    let evidence = input.action.ok_or_else(|| {
-                        ReplayFailure::new(RecordErrorKind::Incomplete, 0, position)
-                    })?;
-                    identity.authorize(&pb.actor, &evidence, position)?;
-                }
-            }
+        if event.event_type == EventType::RepoAccepted
+            && let Body::Projection(pb) = &event.body
+            && pb.actor != [0; 48]
+        {
+            let evidence = input
+                .action
+                .ok_or_else(|| ReplayFailure::new(RecordErrorKind::Incomplete, 0, position))?;
+            identity.authorize(&pb.actor, &evidence, position)?;
         }
 
         if event.event_type == EventType::IdentityCommitted {
@@ -1460,14 +1458,13 @@ pub fn replay_prefix<D: NativeDigest + ?Sized, K: KeyIdDerivation + ?Sized>(
                 .subject
                 .ok_or_else(|| ReplayFailure::new(RecordErrorKind::Incomplete, 0, position))?;
             let subject_id = digest(digester, algorithm, subject, position)?;
-            if let Body::Projection(pb) = &event.body {
-                if subject_id != pb.candidate
+            if let Body::Projection(pb) = &event.body
+                && (subject_id != pb.candidate
                     || digest(digester, algorithm, leaf, position)? != pb.envelope_digest
                     || pb.repo_index != identity_size
-                    || pb.repo != [0; 16]
-                {
-                    return fail(RecordErrorKind::ScopeMismatch, position);
-                }
+                    || pb.repo != [0; 16])
+            {
+                return fail(RecordErrorKind::ScopeMismatch, position);
             }
             let at_ms = if let Body::Projection(pb) = &event.body {
                 pb.stamp
@@ -1493,16 +1490,16 @@ pub fn replay_prefix<D: NativeDigest + ?Sized, K: KeyIdDerivation + ?Sized>(
             identity_root = merkle_root(digester, algorithm, &identity_leaves, position)?;
         }
 
-        if event.event_type == EventType::StopDisposition {
-            if let Body::StopDisposition(disposition) = &event.body {
-                apply_stop_disposition(
-                    &mut identity,
-                    disposition,
-                    config.journal_log,
-                    algorithm,
-                    position,
-                )?;
-            }
+        if event.event_type == EventType::StopDisposition
+            && let Body::StopDisposition(disposition) = &event.body
+        {
+            apply_stop_disposition(
+                &mut identity,
+                disposition,
+                config.journal_log,
+                algorithm,
+                position,
+            )?;
         }
 
         journal_leaves.push(input.payload);
@@ -1673,10 +1670,10 @@ pub fn validate_publication_suffix<D: NativeDigest + ?Sized>(
                 if p != checkpoint.identity_size {
                     return fail(RecordErrorKind::ScopeMismatch, position);
                 }
-                if let Some((prior_p, prior_cut)) = positions.get(&checkpoint.log) {
-                    if *prior_p > p || *prior_cut > checkpoint.cut_size {
-                        return fail(RecordErrorKind::MonotonicityViolation, position);
-                    }
+                if let Some((prior_p, prior_cut)) = positions.get(&checkpoint.log)
+                    && (*prior_p > p || *prior_cut > checkpoint.cut_size)
+                {
+                    return fail(RecordErrorKind::MonotonicityViolation, position);
                 }
                 positions.insert(checkpoint.log, (p, checkpoint.cut_size));
                 dependent_pairs = dependent_pairs.checked_add(1).ok_or_else(|| {

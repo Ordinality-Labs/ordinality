@@ -725,10 +725,10 @@ impl<S: GroupStorageFs, V: JournalRootVerifier> GroupInstaller<S, V> {
                 return Err(GroupInstallError::InvalidInput("checkpoint.bounds"));
             }
         }
-        if let Some(binding) = input.install_binding() {
-            if binding.is_empty() || binding.len() > 512 {
-                return Err(GroupInstallError::InvalidInput("installBinding.length"));
-            }
+        if let Some(binding) = input.install_binding()
+            && (binding.is_empty() || binding.len() > 512)
+        {
+            return Err(GroupInstallError::InvalidInput("installBinding.length"));
         }
         if input.lease_deny_generation() != descriptor.deny_generation {
             return Err(GroupInstallError::LeaseMismatch {

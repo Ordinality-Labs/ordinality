@@ -204,13 +204,12 @@ impl Exporter<'_> {
                             .insert(id, Err("it names the working-copy change".to_owned()));
                         continue;
                     }
-                    if let Some(git) = self.mapping.git_for_revision(&id) {
-                        if loose_object_exists(self.objects.git, git)
-                            || self.objects.read(git, GitObjectType::Commit)?.is_some()
-                        {
-                            self.resolved.insert(id, Ok(git.clone()));
-                            continue;
-                        }
+                    if let Some(git) = self.mapping.git_for_revision(&id)
+                        && (loose_object_exists(self.objects.git, git)
+                            || self.objects.read(git, GitObjectType::Commit)?.is_some())
+                    {
+                        self.resolved.insert(id, Ok(git.clone()));
+                        continue;
                     }
                     let change = load::<Change>(self.objects.repo, &id).map_err(BuildError::from);
                     let Some(change) = self.remember_missing(&id, change)? else {
@@ -722,10 +721,12 @@ const MAIN_REF: &[u8] = b"refs/heads/main";
 fn ref_name(branch: &[u8]) -> Vec<u8> {
     if let Some(parked) = branch.strip_prefix(b"parked:") {
         let mut parts = parked.rsplitn(2, |&byte| byte == b':');
-        if let (Some(number), Some(name)) = (parts.next(), parts.next()) {
-            if !name.is_empty() && !number.is_empty() && number.iter().all(u8::is_ascii_digit) {
-                return [b"refs/sor/parked/", name, b"/", number].concat();
-            }
+        if let (Some(number), Some(name)) = (parts.next(), parts.next())
+            && !name.is_empty()
+            && !number.is_empty()
+            && number.iter().all(u8::is_ascii_digit)
+        {
+            return [b"refs/sor/parked/", name, b"/", number].concat();
         }
     }
     [b"refs/heads/", branch].concat()
@@ -984,10 +985,10 @@ fn target_head(
     git: &GitId,
 ) -> HeadState {
     let points_to_head = |name: &[u8]| branches.get(name).and_then(Option::as_ref) == Some(git);
-    if let Some(HeadState::Attached(name)) = mapping.sync_point().map(|sync| &sync.head) {
-        if points_to_head(name) {
-            return HeadState::Attached(name.clone());
-        }
+    if let Some(HeadState::Attached(name)) = mapping.sync_point().map(|sync| &sync.head)
+        && points_to_head(name)
+    {
+        return HeadState::Attached(name.clone());
     }
     if points_to_head(MAIN_REF) {
         HeadState::Attached(MAIN_REF.to_vec())

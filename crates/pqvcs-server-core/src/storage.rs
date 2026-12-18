@@ -543,15 +543,14 @@ pub(crate) fn read_bounded_object_with_scratch<S: StorageFs + ?Sized>(
     let mut chunk_size = options.chunk_bytes;
 
     loop {
-        if options.stop_at_limit {
-            if let Some(limit) = options.max_bytes {
-                if bytes.len() >= limit {
-                    return Ok(BoundedReadOutput {
-                        bytes,
-                        effective_chunk_bytes: chunk_size,
-                    });
-                }
-            }
+        if options.stop_at_limit
+            && let Some(limit) = options.max_bytes
+            && bytes.len() >= limit
+        {
+            return Ok(BoundedReadOutput {
+                bytes,
+                effective_chunk_bytes: chunk_size,
+            });
         }
 
         let mut buf_len = if options.clamp_to_adapter_max {
@@ -559,10 +558,10 @@ pub(crate) fn read_bounded_object_with_scratch<S: StorageFs + ?Sized>(
         } else {
             chunk_size
         };
-        if options.stop_at_limit {
-            if let Some(limit) = options.max_bytes {
-                buf_len = buf_len.min(limit.saturating_sub(bytes.len()));
-            }
+        if options.stop_at_limit
+            && let Some(limit) = options.max_bytes
+        {
+            buf_len = buf_len.min(limit.saturating_sub(bytes.len()));
         }
         if buf_len == 0 {
             return Err(BoundedReadError::ZeroReadBound);

@@ -329,10 +329,10 @@ fn check_independent(
             return Err(PersonalRecoveryError::OverlappingRecoveryFactor);
         }
     }
-    if let (Some(replacement), Some(notice)) = (replacement, notice) {
-        if overlaps(replacement, notice) {
-            return Err(PersonalRecoveryError::OverlappingRecoveryFactor);
-        }
+    if let (Some(replacement), Some(notice)) = (replacement, notice)
+        && overlaps(replacement, notice)
+    {
+        return Err(PersonalRecoveryError::OverlappingRecoveryFactor);
     }
     Ok(())
 }
@@ -470,10 +470,10 @@ pub fn build_personal_recovery(
         .transpose()?;
     check_independent(&old, replacement_key.as_ref(), notice_key.as_ref())?;
     check_independent(&new, replacement_key.as_ref(), notice_key.as_ref())?;
-    if let Some(replacement) = replacement_key.as_ref() {
-        if pins.state.used_keys.contains(&replacement.key_id) {
-            return Err(PersonalRecoveryError::NonFreshRecoveryCredential);
-        }
+    if let Some(replacement) = replacement_key.as_ref()
+        && pins.state.used_keys.contains(&replacement.key_id)
+    {
+        return Err(PersonalRecoveryError::NonFreshRecoveryCredential);
     }
 
     let suffix = RecoverySuffix {
@@ -488,12 +488,11 @@ pub fn build_personal_recovery(
     let redemption_plan = plan_redeem(&pins.state.as_installed(), &suffix)
         .map_err(PersonalRecoveryError::Redemption)?;
     let suffix_bytes = crate::recovery_claim::encode_suffix(&suffix)?;
-    if let Some(replacement) = suffix.replacement.as_ref() {
-        if replacement.not_before_ms > input.acceptance.lower_ms
-            || input.acceptance.upper_ms >= replacement.not_after_ms
-        {
-            return Err(PersonalRecoveryError::InvalidWindow);
-        }
+    if let Some(replacement) = suffix.replacement.as_ref()
+        && (replacement.not_before_ms > input.acceptance.lower_ms
+            || input.acceptance.upper_ms >= replacement.not_after_ms)
+    {
+        return Err(PersonalRecoveryError::InvalidWindow);
     }
 
     let header = encode_header(&old)?;

@@ -1686,13 +1686,13 @@ impl<S: StorageFs> UnpublishedWorkLedger<S> {
         consumed: HeadroomCharge,
         outcome: ResolutionOutcome,
     ) -> Result<WorkResolution, UnpublishedWorkError> {
-        if let Some(expected) = self.earliest_unpaid() {
-            if expected != id {
-                return Err(UnpublishedWorkError::RecoveryOrderViolation {
-                    expected,
-                    actual: id,
-                });
-            }
+        if let Some(expected) = self.earliest_unpaid()
+            && expected != id
+        {
+            return Err(UnpublishedWorkError::RecoveryOrderViolation {
+                expected,
+                actual: id,
+            });
         }
         self.resolve(id, generation, consumed, outcome)
     }

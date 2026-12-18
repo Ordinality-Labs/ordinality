@@ -134,10 +134,10 @@ impl OfflineBundleChunkSink for MemorySpool {
 impl OfflineBundleExportSpool for MemorySpool {
     fn sync_data(&mut self) -> Result<(), StorageFailure> {
         self.events.push("sync-data");
-        if self.corrupt_after_sync {
-            if let Some(byte) = self.staged.last_mut() {
-                *byte = byte.wrapping_add(1);
-            }
+        if self.corrupt_after_sync
+            && let Some(byte) = self.staged.last_mut()
+        {
+            *byte = byte.wrapping_add(1);
         }
         Ok(())
     }

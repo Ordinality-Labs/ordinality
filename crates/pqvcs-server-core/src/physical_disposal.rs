@@ -541,11 +541,11 @@ fn validate_journal(
             if list.len() >= MAX_PHYSICAL_DISPOSAL_ATTEMPTS {
                 return Err(corrupt("attempt bound exceeded"));
             }
-            if let Some(open) = list.last().filter(|attempt| attempt.outcome.is_none()) {
-                if open.intent.intent_payload == record.intent_payload || !open.progress.is_empty()
-                {
-                    return Err(corrupt("overlapping intents"));
-                }
+            if let Some(open) = list.last().filter(|attempt| attempt.outcome.is_none())
+                && (open.intent.intent_payload == record.intent_payload
+                    || !open.progress.is_empty())
+            {
+                return Err(corrupt("overlapping intents"));
             }
             if let Some(previous) = list.last() {
                 let same_witness = record.intent_payload == previous.intent.intent_payload
@@ -1104,11 +1104,11 @@ impl<S: PhysicalDisposalFs> PhysicalDisposalStore<S> {
                 .sync_dir(&self.journal_parent())
                 .map_err(PhysicalDisposalError::Storage)?;
         }
-        if let Some(first) = journal.records.first() {
-            if first.original != redaction.original || first.original_seq != redaction.original_seq
-            {
-                return Err(PhysicalDisposalError::EvidenceConflict("original"));
-            }
+        if let Some(first) = journal.records.first()
+            && (first.original != redaction.original
+                || first.original_seq != redaction.original_seq)
+        {
+            return Err(PhysicalDisposalError::EvidenceConflict("original"));
         }
         let context = OutcomeContext {
             redaction,
@@ -1118,28 +1118,18 @@ impl<S: PhysicalDisposalFs> PhysicalDisposalStore<S> {
             hold_digest: &request.hold.hold_digest,
         };
 
-        if let Some(attempts) = journal.attempts.get(&key) {
-            if let Some(latest) = attempts.last() {
-                if let Some(outcome) = &latest.outcome {
-                    let reusable = matches!(outcome.outcome, OUTCOME_REMOVED | OUTCOME_MISSING)
-                        || (outcome.outcome == OUTCOME_RETAINED_UNDER_HOLD
-                            && request.hold.open_hold);
-                    Self::request_matches_intent(
-                        &latest.intent,
-                        redaction,
-                        row,
-                        &request,
-                        reusable,
-                    )?;
-                    if reusable {
-                        if let Some(report) = Self::report_existing(latest) {
-                            return Ok(report);
-                        }
-                    }
-                    if attempts.len() >= MAX_PHYSICAL_DISPOSAL_ATTEMPTS {
-                        return Err(PhysicalDisposalError::RetryExhausted);
-                    }
-                }
+        if let Some(attempts) = journal.attempts.get(&key)
+            && let Some(latest) = attempts.last()
+            && let Some(outcome) = &latest.outcome
+        {
+            let reusable = matches!(outcome.outcome, OUTCOME_REMOVED | OUTCOME_MISSING)
+                || (outcome.outcome == OUTCOME_RETAINED_UNDER_HOLD && request.hold.open_hold);
+            Self::request_matches_intent(&latest.intent, redaction, row, &request, reusable)?;
+            if reusable && let Some(report) = Self::report_existing(latest) {
+                return Ok(report);
+            }
+            if attempts.len() >= MAX_PHYSICAL_DISPOSAL_ATTEMPTS {
+                return Err(PhysicalDisposalError::RetryExhausted);
             }
         }
 
@@ -1249,12 +1239,11 @@ impl<S: PhysicalDisposalFs> PhysicalDisposalStore<S> {
             );
         }
 
-        if let Some(metadata) = current {
-            if metadata.generation != intent.copy_generation
-                || metadata.fence.get() != intent.copy_fence
-            {
-                return Err(PhysicalDisposalError::StaleObjectFence);
-            }
+        if let Some(metadata) = current
+            && (metadata.generation != intent.copy_generation
+                || metadata.fence.get() != intent.copy_fence)
+        {
+            return Err(PhysicalDisposalError::StaleObjectFence);
         }
 
         if sync_pending {

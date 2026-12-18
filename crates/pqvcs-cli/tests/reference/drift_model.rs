@@ -242,10 +242,10 @@ fn repository_head(
     let Some(commit) = wanted else {
         return Head::Unborn(b"refs/heads/main".to_vec());
     };
-    if let Some(name) = sync_head_link(sync) {
-        if branch_has_commit(branches, name, commit) {
-            return Head::Attached(name.clone());
-        }
+    if let Some(name) = sync_head_link(sync)
+        && branch_has_commit(branches, name, commit)
+    {
+        return Head::Attached(name.clone());
     }
     if branches.get(b"main".as_slice()) == Some(&commit) {
         return Head::Attached(b"refs/heads/main".to_vec());

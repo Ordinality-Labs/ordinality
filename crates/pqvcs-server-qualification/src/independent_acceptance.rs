@@ -1116,13 +1116,11 @@ fn check_platforms(
             .platforms
             .iter()
             .find(|row| row.platform == HostPlatform::Windows),
-    ) {
-        if linux.positive_cases != windows.positive_cases
-            || linux.intended_mutant_cases != windows.intended_mutant_cases
-        {
-            out.platform_failures
-                .push("Linux/Windows acceptance counts diverge".to_string());
-        }
+    ) && (linux.positive_cases != windows.positive_cases
+        || linux.intended_mutant_cases != windows.intended_mutant_cases)
+    {
+        out.platform_failures
+            .push("Linux/Windows acceptance counts diverge".to_string());
     }
 }
 

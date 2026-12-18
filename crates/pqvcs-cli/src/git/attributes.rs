@@ -143,10 +143,9 @@ impl Attributes {
             if let (Some(dir), Some(relative)) = (
                 path.get(..offset),
                 normalized.get(offset.saturating_add(1)..),
-            ) {
-                if let Some(rules) = self.files.get(dir) {
-                    self.collect(rules, relative, &mut values);
-                }
+            ) && let Some(rules) = self.files.get(dir)
+            {
+                self.collect(rules, relative, &mut values);
             }
         }
         if let Some(root) = self.files.get(b"".as_slice()) {
@@ -213,10 +212,10 @@ impl Attributes {
             while let Some(attr) = pending.pop() {
                 if let Entry::Vacant(slot) = values.entry(&attr.name) {
                     slot.insert(&attr.value);
-                    if matches!(attr.value, Value::Set) {
-                        if let Some(body) = self.macros.get(&attr.name) {
-                            pending.extend(body);
-                        }
+                    if matches!(attr.value, Value::Set)
+                        && let Some(body) = self.macros.get(&attr.name)
+                    {
+                        pending.extend(body);
                     }
                 }
             }
@@ -245,10 +244,10 @@ fn pattern_and_fields(line: &[u8]) -> Option<(Cow<'_, [u8]>, &[u8])> {
     if line.starts_with(b"#") {
         return None;
     }
-    if let Some(rest) = line.strip_prefix(b"\"") {
-        if let Some((pattern, fields)) = unquote(rest) {
-            return Some((Cow::Owned(pattern), fields));
-        }
+    if let Some(rest) = line.strip_prefix(b"\"")
+        && let Some((pattern, fields)) = unquote(rest)
+    {
+        return Some((Cow::Owned(pattern), fields));
     }
     let end = line
         .iter()

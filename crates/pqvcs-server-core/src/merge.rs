@@ -872,18 +872,18 @@ fn decide_path(
     let Some(uniform_base) = uniform_base_state(base_states) else {
         return Ok(PathDecision::Conflict(MergeConflictReason::DivergentBases));
     };
-    if let Some(base) = uniform_base {
-        if base.mode == TreeObjectMode::Directory {
-            let delete_versus_subtree_edit = match (main_state, source_state) {
-                (None, Some(retained)) | (Some(retained), None) => {
-                    retained.mode == TreeObjectMode::Directory
-                        && retained.object_digest != base.object_digest
-                }
-                _ => false,
-            };
-            if delete_versus_subtree_edit {
-                return Ok(PathDecision::Conflict(MergeConflictReason::DeleteModify));
+    if let Some(base) = uniform_base
+        && base.mode == TreeObjectMode::Directory
+    {
+        let delete_versus_subtree_edit = match (main_state, source_state) {
+            (None, Some(retained)) | (Some(retained), None) => {
+                retained.mode == TreeObjectMode::Directory
+                    && retained.object_digest != base.object_digest
             }
+            _ => false,
+        };
+        if delete_versus_subtree_edit {
+            return Ok(PathDecision::Conflict(MergeConflictReason::DeleteModify));
         }
     }
     if same_state(source_state, uniform_base) {

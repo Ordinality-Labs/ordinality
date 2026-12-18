@@ -171,13 +171,13 @@ pub fn select_key_with_env(
             None => laptop_key(profile.unwrap_or(Profile::Default), ci_is_set(&env), &env)?,
         }
     };
-    if let Some(asked) = profile {
-        if selected.pair.profile() != asked {
-            return Err(ToolError::ProfileFixed {
-                key: selected.pair.profile(),
-                asked,
-            });
-        }
+    if let Some(asked) = profile
+        && selected.pair.profile() != asked
+    {
+        return Err(ToolError::ProfileFixed {
+            key: selected.pair.profile(),
+            asked,
+        });
     }
     Ok(selected)
 }

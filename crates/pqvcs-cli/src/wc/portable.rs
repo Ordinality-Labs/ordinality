@@ -333,10 +333,10 @@ fn exact_utf16_units(bytes: &[u8]) -> usize {
             }
             Err(error) => {
                 let valid_len = error.valid_up_to();
-                if let Some(valid) = rest.get(..valid_len) {
-                    if let Ok(valid) = std::str::from_utf8(valid) {
-                        units = units.saturating_add(valid.encode_utf16().count());
-                    }
+                if let Some(valid) = rest.get(..valid_len)
+                    && let Ok(valid) = std::str::from_utf8(valid)
+                {
+                    units = units.saturating_add(valid.encode_utf16().count());
                 }
                 let invalid_len = error
                     .error_len()

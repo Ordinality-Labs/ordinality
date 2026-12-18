@@ -327,10 +327,10 @@ fn branch_to_move(
         None => true,
         Some(tip) => Some(tip) == parent,
     };
-    if let Some(branch) = attached {
-        if view.branch(branch).is_some_and(|tip| Some(tip) == parent) {
-            return Some(branch.to_vec());
-        }
+    if let Some(branch) = attached
+        && view.branch(branch).is_some_and(|tip| Some(tip) == parent)
+    {
+        return Some(branch.to_vec());
     }
     if follows(b"main") {
         Some(b"main".to_vec())

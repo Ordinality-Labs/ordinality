@@ -410,19 +410,19 @@ fn render_parked_branches(out: &mut String, state: &GitState, view: &View) {
         .iter()
         .filter(|(name, _)| name.starts_with(b"parked:"))
     {
-        if let Some(refname) = parked_git_ref(name) {
-            if let Some(id) = state.refs.get(&refname) {
-                line(
-                    out,
-                    &format!(
-                        "  parked branch {}: {} {}",
-                        escape(name),
-                        escape(&refname),
-                        git_prefix(id)
-                    ),
-                );
-                continue;
-            }
+        if let Some(refname) = parked_git_ref(name)
+            && let Some(id) = state.refs.get(&refname)
+        {
+            line(
+                out,
+                &format!(
+                    "  parked branch {}: {} {}",
+                    escape(name),
+                    escape(&refname),
+                    git_prefix(id)
+                ),
+            );
+            continue;
         }
         line(
             out,
@@ -552,10 +552,10 @@ fn line_endings(
     if before == after || normalize_crlf(&before) != normalize_crlf(&after) {
         return LineEndings::No;
     }
-    if let Some((attrs, config)) = git {
-        if clean_removes_difference(attrs, config, path, &before, &after) == Some(true) {
-            return LineEndings::GitIgnoresOnly;
-        }
+    if let Some((attrs, config)) = git
+        && clean_removes_difference(attrs, config, path, &before, &after) == Some(true)
+    {
+        return LineEndings::GitIgnoresOnly;
     }
     LineEndings::Only
 }

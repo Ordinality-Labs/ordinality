@@ -280,10 +280,11 @@ impl IgnoreRules {
         let mut prev_slash: Option<usize> = None;
         for (i, &b) in path.iter().enumerate() {
             if b == b'/' {
-                if let Some(parent) = path.get(..i) {
-                    if !parent.is_empty() && self.verdict_at(parent, prev_slash, true) {
-                        return true;
-                    }
+                if let Some(parent) = path.get(..i)
+                    && !parent.is_empty()
+                    && self.verdict_at(parent, prev_slash, true)
+                {
+                    return true;
                 }
                 prev_slash = Some(i);
             }
@@ -312,39 +313,38 @@ impl IgnoreRules {
             Some(idx) => path.get(idx.saturating_add(1)..).unwrap_or_default(),
             None => path,
         };
-        if !self.nested.is_empty() {
-            if let Some(last) = last_slash {
-                // Walk ancestor directories deepest-first by scanning `/` from
-                // the right, stopping hash lookups once `i` exceeds the
-                // longest nested `.gitignore` directory path.
-                let scan_end = last.min(self.max_nested_dir_len);
-                for i in (1..=scan_end).rev() {
-                    if path.get(i) == Some(&b'/') {
-                        let Some(dir) = path.get(..i) else { continue };
-                        let Some(rel) = path.get(i.saturating_add(1)..) else {
-                            continue;
-                        };
-                        if rel.is_empty() {
-                            continue;
-                        }
-                        if let Some(list) = self.nested.get(dir) {
-                            let rel_has_slash = i < last;
-                            if let Some(answer) =
-                                verdict_in_list(list, rel, basename, rel_has_slash, is_dir)
-                            {
-                                return answer;
-                            }
+        if !self.nested.is_empty()
+            && let Some(last) = last_slash
+        {
+            // Walk ancestor directories deepest-first by scanning `/` from
+            // the right, stopping hash lookups once `i` exceeds the
+            // longest nested `.gitignore` directory path.
+            let scan_end = last.min(self.max_nested_dir_len);
+            for i in (1..=scan_end).rev() {
+                if path.get(i) == Some(&b'/') {
+                    let Some(dir) = path.get(..i) else { continue };
+                    let Some(rel) = path.get(i.saturating_add(1)..) else {
+                        continue;
+                    };
+                    if rel.is_empty() {
+                        continue;
+                    }
+                    if let Some(list) = self.nested.get(dir) {
+                        let rel_has_slash = i < last;
+                        if let Some(answer) =
+                            verdict_in_list(list, rel, basename, rel_has_slash, is_dir)
+                        {
+                            return answer;
                         }
                     }
                 }
             }
         }
-        if !self.root.is_empty() {
-            if let Some(answer) =
+        if !self.root.is_empty()
+            && let Some(answer) =
                 verdict_in_list(&self.root, path, basename, last_slash.is_some(), is_dir)
-            {
-                return answer;
-            }
+        {
+            return answer;
         }
         // Git's own files come last: either can hold a negation that a
         // `.gitignore` overrides, but not the other way round.
@@ -688,10 +688,10 @@ impl Pattern {
                         return false;
                     }
                 }
-                if let Some(Seg::Matcher(last_m)) = segs.last() {
-                    if !last_m.matches(basename) {
-                        return false;
-                    }
+                if let Some(Seg::Matcher(last_m)) = segs.last()
+                    && !last_m.matches(basename)
+                {
+                    return false;
                 }
                 let path_segs = segs_buf.get_or_init(rel);
                 star_match(
@@ -814,15 +814,16 @@ fn parse_line(line: &[u8]) -> Option<Pattern> {
 }
 
 fn classify_segs(mut segs: Vec<Seg>) -> PatternKind {
-    if segs.len() == 2 && matches!(segs.first(), Some(Seg::AnyDepth)) {
-        if let Some(Seg::Matcher(m)) = segs.pop() {
-            return PatternKind::Basename(m);
-        }
+    if segs.len() == 2
+        && matches!(segs.first(), Some(Seg::AnyDepth))
+        && let Some(Seg::Matcher(m)) = segs.pop()
+    {
+        return PatternKind::Basename(m);
     }
-    if segs.len() == 1 {
-        if let Some(Seg::Matcher(m)) = segs.pop() {
-            return PatternKind::RootSingle(m);
-        }
+    if segs.len() == 1
+        && let Some(Seg::Matcher(m)) = segs.pop()
+    {
+        return PatternKind::RootSingle(m);
     }
     if !segs.iter().any(|s| matches!(s, Seg::AnyDepth)) {
         let matchers = segs
@@ -917,16 +918,16 @@ fn parse_class(mut rest: &[u8]) -> Option<(Tok, &[u8])> {
             c
         };
         let mut hi = lo;
-        if let Some((b'-', after_dash)) = rest.split_first() {
-            if let Some((&h, tail)) = after_dash.split_first() {
-                if h == b'\\' {
-                    let (&escaped, tail) = tail.split_first()?;
-                    hi = escaped;
-                    rest = tail;
-                } else if h != b']' {
-                    hi = h;
-                    rest = tail;
-                }
+        if let Some((b'-', after_dash)) = rest.split_first()
+            && let Some((&h, tail)) = after_dash.split_first()
+        {
+            if h == b'\\' {
+                let (&escaped, tail) = tail.split_first()?;
+                hi = escaped;
+                rest = tail;
+            } else if h != b']' {
+                hi = h;
+                rest = tail;
             }
         }
         ranges.push((lo, hi));

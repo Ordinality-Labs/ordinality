@@ -376,13 +376,13 @@ pub(crate) fn validate_delta(delta: &TreeDelta) -> Result<(), AuthorizationError
                 index,
             ));
         }
-        if let Some(source) = entry.rename_source.as_ref() {
-            if !valid_path(source, false) || source == &entry.path {
-                return Err(AuthorizationError::new(
-                    AuthorizationErrorKind::MalformedDelta,
-                    index,
-                ));
-            }
+        if let Some(source) = entry.rename_source.as_ref()
+            && (!valid_path(source, false) || source == &entry.path)
+        {
+            return Err(AuthorizationError::new(
+                AuthorizationErrorKind::MalformedDelta,
+                index,
+            ));
         }
         let shape = match entry.change {
             DeltaChange::Add => entry.before_kind.absent() && !entry.after_kind.absent(),
@@ -706,10 +706,10 @@ fn matched_paths(entry: &TreeDeltaEntry, pattern: &[u8]) -> Vec<Vec<u8>> {
     if endpoint_matches(pattern, &entry.path) {
         out.push(entry.path.clone());
     }
-    if let Some(source) = entry.rename_source.as_ref() {
-        if endpoint_matches(pattern, source) {
-            out.push(source.clone());
-        }
+    if let Some(source) = entry.rename_source.as_ref()
+        && endpoint_matches(pattern, source)
+    {
+        out.push(source.clone());
     }
     out
 }

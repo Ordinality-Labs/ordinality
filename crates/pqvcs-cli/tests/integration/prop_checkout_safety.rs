@@ -113,11 +113,11 @@ fn flatten(
 ) {
     for e in tree.entries() {
         let path = join(prefix, &e.name);
-        if e.kind == EntryKind::Directory {
-            if let Ok(sub) = Tree::decode(&store.get(&e.target).unwrap()) {
-                flatten(store, &sub, &path, out);
-                continue;
-            }
+        if e.kind == EntryKind::Directory
+            && let Ok(sub) = Tree::decode(&store.get(&e.target).unwrap())
+        {
+            flatten(store, &sub, &path, out);
+            continue;
         }
         out.insert(
             path,
@@ -662,11 +662,12 @@ fn run_case(case: u64, device: &Signer) {
     let mut checkout_result = None;
     {
         fault::set(move |point| {
-            if let fault::Point::BeforeReplace(path) = point {
-                if *path == late_hook_path && !late_written_hook.get() {
-                    fs::write(&late_abs, &late_for_hook).unwrap();
-                    late_written_hook.set(true);
-                }
+            if let fault::Point::BeforeReplace(path) = point
+                && *path == late_hook_path
+                && !late_written_hook.get()
+            {
+                fs::write(&late_abs, &late_for_hook).unwrap();
+                late_written_hook.set(true);
             }
             let stop = match (crash, point) {
                 (CrashKind::MarkerWritten, fault::Point::MarkerWritten) => true,

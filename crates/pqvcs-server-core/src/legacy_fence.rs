@@ -688,14 +688,14 @@ pub fn legacy_key_state(
     if added_at >= position {
         return LegacyKeyState::NotYetAdded;
     }
-    if let Some((ended_at, revoked)) = ended {
-        if ended_at < position {
-            return if revoked {
-                LegacyKeyState::Revoked
-            } else {
-                LegacyKeyState::Expired
-            };
-        }
+    if let Some((ended_at, revoked)) = ended
+        && ended_at < position
+    {
+        return if revoked {
+            LegacyKeyState::Revoked
+        } else {
+            LegacyKeyState::Expired
+        };
     }
     LegacyKeyState::Valid
 }
@@ -1410,10 +1410,11 @@ pub fn legacy_pattern_matches(pattern: &[u8], path: &[u8]) -> bool {
             }
         } else {
             for (j, segment) in path_segments.iter().enumerate() {
-                if ok.get(j).copied().unwrap_or(false) && glob_segment(pattern_segment, segment) {
-                    if let Some(n) = next.get_mut(j.saturating_add(1)) {
-                        *n = true;
-                    }
+                if ok.get(j).copied().unwrap_or(false)
+                    && glob_segment(pattern_segment, segment)
+                    && let Some(n) = next.get_mut(j.saturating_add(1))
+                {
+                    *n = true;
                 }
             }
         }

@@ -1073,14 +1073,14 @@ impl CertificateLifecycle {
         self.check_live()?;
         let decoded = logkeycert_v2::decode_package(package_bytes, &self.enabled)?;
         let decoded_id = sha384(&decoded.payload);
-        if let Some(existing) = self.certificates.get(&decoded_id) {
-            if existing.package_bytes == package_bytes {
-                return Ok(CertificateAdmission {
-                    certificate_id: existing.cert_id,
-                    epoch: existing.cert.epoch,
-                    q: existing.q,
-                });
-            }
+        if let Some(existing) = self.certificates.get(&decoded_id)
+            && existing.package_bytes == package_bytes
+        {
+            return Ok(CertificateAdmission {
+                certificate_id: existing.cert_id,
+                epoch: existing.cert.epoch,
+                q: existing.q,
+            });
         }
         let pending = self.verify_package(package_bytes, composite_verifier)?;
         self.record_q_or_halt(&pending, ledger)?;
@@ -1304,10 +1304,8 @@ impl CertificateLifecycle {
                 cert: cert_id,
                 kind: transition_kind,
             });
-        if !activation {
-            if let Some(record) = self.certificates.get_mut(&cert_id) {
-                record.revoked_at = Some(event.seq);
-            }
+        if !activation && let Some(record) = self.certificates.get_mut(&cert_id) {
+            record.revoked_at = Some(event.seq);
         }
         self.note_position(event.seq);
         Ok(LifecycleTransitionResult {

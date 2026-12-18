@@ -825,14 +825,14 @@ fn validate_crypto_exclusivity(
                 instances,
             });
         }
-        if let Some(actual) = versions.iter().next() {
-            if actual != &pin.version {
-                return Err(QualificationRefusal::CryptoProviderVersion {
-                    package: pin.name.clone(),
-                    expected: pin.version.clone(),
-                    actual: actual.clone(),
-                });
-            }
+        if let Some(actual) = versions.iter().next()
+            && actual != &pin.version
+        {
+            return Err(QualificationRefusal::CryptoProviderVersion {
+                package: pin.name.clone(),
+                expected: pin.version.clone(),
+                actual: actual.clone(),
+            });
         }
     }
 

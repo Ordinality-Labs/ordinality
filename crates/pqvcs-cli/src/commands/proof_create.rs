@@ -812,10 +812,9 @@ pub fn create(args: &ProofCreateArgs) -> Result<(), CliError> {
         .records
         .iter_mut()
         .find(|record| record.kind == RecordKind::Result)
+        && let Some(field) = result.fields.iter_mut().find(|field| field.id == 6)
     {
-        if let Some(field) = result.fields.iter_mut().find(|field| field.id == 6) {
-            field.value = change_proof::PccValue::Bytes(proof_digest.to_vec());
-        }
+        field.value = change_proof::PccValue::Bytes(proof_digest.to_vec());
     }
     let envelope_bytes =
         change_proof::encode(&envelope).map_err(|error| CliError::Proof(error.to_string()))?;

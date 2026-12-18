@@ -690,10 +690,10 @@ fn validate_result_delta(delta: &ResultDelta) -> Result<(), GuardFailure> {
         if rename != entry.rename_source.is_some() {
             return fail(GuardFailureKind::ResultDeltaMalformed, index);
         }
-        if let Some(source) = entry.rename_source.as_ref() {
-            if !valid_guard_path(source, false) || source == &entry.path {
-                return fail(GuardFailureKind::ResultDeltaMalformed, index);
-            }
+        if let Some(source) = entry.rename_source.as_ref()
+            && (!valid_guard_path(source, false) || source == &entry.path)
+        {
+            return fail(GuardFailureKind::ResultDeltaMalformed, index);
         }
         let shape = match entry.change {
             ResultDeltaKind::Add => entry.before_kind.absent() && !entry.after_kind.absent(),
@@ -1046,18 +1046,17 @@ fn check_delegation_budget(
                 "path",
             ));
         }
-        if let Some(source) = entry.rename_source.as_ref() {
-            if delegation
+        if let Some(source) = entry.rename_source.as_ref()
+            && delegation
                 .deny_patterns
                 .iter()
                 .any(|pattern| path_pattern_matches(pattern, source))
-            {
-                return Err(GuardFailure::detailed(
-                    GuardFailureKind::DelegationDeniedPath,
-                    index,
-                    "renameSource",
-                ));
-            }
+        {
+            return Err(GuardFailure::detailed(
+                GuardFailureKind::DelegationDeniedPath,
+                index,
+                "renameSource",
+            ));
         }
 
         files_changed = files_changed

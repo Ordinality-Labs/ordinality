@@ -647,12 +647,11 @@ fn validate_persistent_relationships(state: &DurableState) -> Result<(), ClientF
         }
         _ => {}
     }
-    if let Some(age) = evaluation.age_interval_ms {
-        if classify_age(age, state.pin.delta_ms) != evaluation.freshness
-            && evaluation.continuity == ClockContinuity::Continuous
-        {
-            return Err(cross_field());
-        }
+    if let Some(age) = evaluation.age_interval_ms
+        && classify_age(age, state.pin.delta_ms) != evaluation.freshness
+        && evaluation.continuity == ClockContinuity::Continuous
+    {
+        return Err(cross_field());
     }
     Ok(())
 }
@@ -1218,17 +1217,17 @@ impl<S: StorageFs> ClientFreshnessClock<S> {
                 Some(FreshnessUnknownReason::UnboundedNewerHead),
             );
         }
-        if let Some(observed) = observation {
-            if now.end_ms() < observed.start_ms() {
-                return FreshnessEvaluation::new(
-                    FreshnessStatus::Unknown,
-                    None,
-                    now,
-                    observation,
-                    continuity,
-                    Some(FreshnessUnknownReason::FutureObservation),
-                );
-            }
+        if let Some(observed) = observation
+            && now.end_ms() < observed.start_ms()
+        {
+            return FreshnessEvaluation::new(
+                FreshnessStatus::Unknown,
+                None,
+                now,
+                observation,
+                continuity,
+                Some(FreshnessUnknownReason::FutureObservation),
+            );
         }
         if continuity != ClockContinuity::Continuous {
             return FreshnessEvaluation::new(
@@ -1315,10 +1314,10 @@ impl<S: StorageFs> ClientFreshnessClock<S> {
     }
 
     fn publish_candidate(&mut self, candidate: DurableState) -> Result<(), ClientFreshnessError> {
-        if let Some(pending) = &self.pending_state {
-            if pending.candidate != candidate {
-                return Err(ClientFreshnessError::Conflict("pendingState"));
-            }
+        if let Some(pending) = &self.pending_state
+            && pending.candidate != candidate
+        {
+            return Err(ClientFreshnessError::Conflict("pendingState"));
         }
         if self.pending_state.is_some() {
             return self.finish_pending_state();

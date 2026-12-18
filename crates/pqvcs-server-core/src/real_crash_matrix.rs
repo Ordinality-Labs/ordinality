@@ -816,24 +816,24 @@ fn validate_environment_consistency(
             }
         };
         let identity = host_identity(host);
-        if let Some(existing) = identities.insert((lane, filesystem), identity) {
-            if existing != identity {
-                return Err(matrix_error(
-                    RealCrashMatrixErrorKind::EnvironmentMismatch,
-                    "host.identity",
-                    position,
-                ));
-            }
+        if let Some(existing) = identities.insert((lane, filesystem), identity)
+            && existing != identity
+        {
+            return Err(matrix_error(
+                RealCrashMatrixErrorKind::EnvironmentMismatch,
+                "host.identity",
+                position,
+            ));
         }
         let manifest_key = (lane, host.filesystem_manifest_digest);
-        if let Some(existing_filesystem) = filesystem_manifests.insert(manifest_key, filesystem) {
-            if existing_filesystem != filesystem {
-                return Err(matrix_error(
-                    RealCrashMatrixErrorKind::EnvironmentMismatch,
-                    "host.filesystem_manifest_digest",
-                    position,
-                ));
-            }
+        if let Some(existing_filesystem) = filesystem_manifests.insert(manifest_key, filesystem)
+            && existing_filesystem != filesystem
+        {
+            return Err(matrix_error(
+                RealCrashMatrixErrorKind::EnvironmentMismatch,
+                "host.filesystem_manifest_digest",
+                position,
+            ));
         }
     }
     Ok(())

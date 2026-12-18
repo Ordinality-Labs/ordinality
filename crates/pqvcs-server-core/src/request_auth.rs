@@ -563,10 +563,10 @@ where
             ChallengeState::Pending(pending) => &pending.binding,
             ChallengeState::Consumed(consumed) => &consumed.binding,
         };
-        if let ChallengeState::Consumed(_) = &state {
-            if binding.session != input.session {
-                return Err(RequestAuthError::BindingMismatch("session"));
-            }
+        if let ChallengeState::Consumed(_) = &state
+            && binding.session != input.session
+        {
+            return Err(RequestAuthError::BindingMismatch("session"));
         }
 
         let pending = match state {

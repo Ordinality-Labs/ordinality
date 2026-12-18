@@ -103,10 +103,10 @@ impl Coordinator {
         report: &ProviderReport,
         enrolled: &[[u8; 16]],
     ) -> Result<Verdict, CoordinatorError> {
-        if let Some(bound) = self.runs.get(&run.run_id) {
-            if *bound != request.digest {
-                return Err(CoordinatorError::RunRebound);
-            }
+        if let Some(bound) = self.runs.get(&run.run_id)
+            && *bound != request.digest
+        {
+            return Err(CoordinatorError::RunRebound);
         }
         let verdict = match report {
             ProviderReport::Failed(why) => Verdict::ProviderFailed(*why),

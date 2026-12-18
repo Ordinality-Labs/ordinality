@@ -1105,8 +1105,8 @@ fn validate_persistent_relationships(state: &DurableState) -> Result<(), Reconci
                 return Err(cross_field());
             }
         }
-        if let Some(prior) = previous {
-            if evidence.head.heartbeat_serial <= prior.heartbeat_serial
+        if let Some(prior) = previous
+            && (evidence.head.heartbeat_serial <= prior.heartbeat_serial
                 || evidence.head.anchor_position <= prior.anchor_position
                 || evidence.head.dependent_position <= prior.dependent_position
                 || evidence.head.publication_size <= prior.publication_size
@@ -1114,10 +1114,9 @@ fn validate_persistent_relationships(state: &DurableState) -> Result<(), Reconci
                 || (evidence.head.native_size == prior.native_size
                     && evidence.head.native_root != prior.native_root)
                 || evidence.head.checkpoint_ms < prior.checkpoint_ms
-                || evidence.head.covered_through_ms < prior.covered_through_ms
-            {
-                return Err(ReconciliationError::Codec(monotone(0)));
-            }
+                || evidence.head.covered_through_ms < prior.covered_through_ms)
+        {
+            return Err(ReconciliationError::Codec(monotone(0)));
         }
         previous = Some(&evidence.head);
     }
@@ -2217,10 +2216,10 @@ impl<S: StorageFs> WitnessIntakeReconciliation<S> {
     }
 
     fn publish_candidate(&mut self, candidate: DurableState) -> Result<(), ReconciliationError> {
-        if let Some(pending) = &self.pending_state {
-            if pending.candidate != candidate {
-                return Err(ReconciliationError::Conflict("pendingState"));
-            }
+        if let Some(pending) = &self.pending_state
+            && pending.candidate != candidate
+        {
+            return Err(ReconciliationError::Conflict("pendingState"));
         }
         if self.pending_state.is_some() {
             return self.finish_pending_state();

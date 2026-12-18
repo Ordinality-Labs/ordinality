@@ -1585,13 +1585,13 @@ impl FloorRecovery {
             .chain(quorum_floor)
             .max()
             .ok_or(FloorCustodyError::QuorumUnavailable)?;
-        if let Some(minimum) = self.floor_watermark {
-            if candidate < minimum {
-                return Err(FloorCustodyError::StaleFloor {
-                    fence: candidate,
-                    minimum,
-                });
-            }
+        if let Some(minimum) = self.floor_watermark
+            && candidate < minimum
+        {
+            return Err(FloorCustodyError::StaleFloor {
+                fence: candidate,
+                minimum,
+            });
         }
         if candidate > tip {
             return Err(FloorCustodyError::MissingEntry { fence: tip });
@@ -1688,13 +1688,13 @@ impl FloorRecovery {
                 "completion plan not issued by this recovery session",
             ));
         }
-        if let Some(minimum) = self.floor_watermark {
-            if plan.fence < minimum {
-                return Err(FloorCustodyError::StaleFloor {
-                    fence: plan.fence,
-                    minimum,
-                });
-            }
+        if let Some(minimum) = self.floor_watermark
+            && plan.fence < minimum
+        {
+            return Err(FloorCustodyError::StaleFloor {
+                fence: plan.fence,
+                minimum,
+            });
         }
         validate_exact_prefix(&plan.entries, &self.quorum, digester)?;
         let tip = entry_at(&plan.entries, plan.fence)

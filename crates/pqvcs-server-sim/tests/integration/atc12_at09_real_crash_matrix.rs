@@ -388,10 +388,10 @@ fn negative_adapter_and_environment_substitutions_never_mint_permit() {
 
     let mut copied_filesystem_pin = matrix_input();
     for row in &mut copied_filesystem_pin.rows {
-        if let RealCrashLaneFacts::DmFlakey(facts) = &mut row.facts {
-            if facts.host.filesystem == RealCrashFilesystem::Xfs {
-                facts.host.filesystem_manifest_digest = digest(23, 11);
-            }
+        if let RealCrashLaneFacts::DmFlakey(facts) = &mut row.facts
+            && facts.host.filesystem == RealCrashFilesystem::Xfs
+        {
+            facts.host.filesystem_manifest_digest = digest(23, 11);
         }
     }
     let error = verify_real_crash_matrix(&copied_filesystem_pin)
@@ -413,13 +413,13 @@ fn negative_inconsistent_real_host_identity_fails_exactly() {
     let mut input = matrix_input();
     let mut seen = 0usize;
     for row in &mut input.rows {
-        if let RealCrashLaneFacts::DmFlakey(facts) = &mut row.facts {
-            if facts.host.filesystem == RealCrashFilesystem::Ext4 {
-                seen += 1;
-                if seen == 2 {
-                    facts.host.hardware_manifest_digest = digest(99, 99);
-                    break;
-                }
+        if let RealCrashLaneFacts::DmFlakey(facts) = &mut row.facts
+            && facts.host.filesystem == RealCrashFilesystem::Ext4
+        {
+            seen += 1;
+            if seen == 2 {
+                facts.host.hardware_manifest_digest = digest(99, 99);
+                break;
             }
         }
     }

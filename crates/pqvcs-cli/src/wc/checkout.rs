@@ -531,10 +531,10 @@ pub fn retry_pending_report(
         for dir in &empty_dirs {
             if let (Disk::Dir(_), Some(abs)) =
                 (ctx.inspect(dir, false)?, abs_path(repo.root(), dir))
+                && ctx.actual_disk_path(dir)?.is_none()
+                && fs::remove_dir(abs).is_ok()
             {
-                if ctx.actual_disk_path(dir)?.is_none() && fs::remove_dir(abs).is_ok() {
-                    ctx.note_listing(dir, false);
-                }
+                ctx.note_listing(dir, false);
             }
         }
     }
@@ -572,10 +572,10 @@ pub fn retry_pending_report(
         revisit.sort_by(|a, b| depth(&a.0).cmp(&depth(&b.0)).then_with(|| a.0.cmp(&b.0)));
         for (path, entry) in revisit {
             let disk = ctx.inspect(&path, true)?;
-            if let Some(id) = disk.content() {
-                if ctx.is_stored(&path, id) {
-                    ctx.known.insert(path.clone(), id.clone());
-                }
+            if let Some(id) = disk.content()
+                && ctx.is_stored(&path, id)
+            {
+                ctx.known.insert(path.clone(), id.clone());
             }
             ctx.write(&path, &entry)?;
         }
@@ -2108,13 +2108,13 @@ impl<'a> Ctx<'a> {
                     return Ok(());
                 }
                 Err(e) if is_busy(&e) => {
-                    if self.retry {
-                        if let Some(&ms) = waits.next() {
-                            fault::hit(Point::RetryWait(path.to_vec()))?;
-                            wait_for_retry(ms);
-                            retrying = true;
-                            continue;
-                        }
+                    if self.retry
+                        && let Some(&ms) = waits.next()
+                    {
+                        fault::hit(Point::RetryWait(path.to_vec()))?;
+                        wait_for_retry(ms);
+                        retrying = true;
+                        continue;
                     }
                     self.pending(path, None, state::reason::IN_USE);
                     return Ok(());
@@ -2161,13 +2161,13 @@ impl<'a> Ctx<'a> {
                     return Ok(true);
                 }
                 Err(e) if is_busy(&e) => {
-                    if self.retry {
-                        if let Some(&ms) = waits.next() {
-                            fault::hit(Point::RetryWait(path.to_vec()))?;
-                            wait_for_retry(ms);
-                            retrying = true;
-                            continue;
-                        }
+                    if self.retry
+                        && let Some(&ms) = waits.next()
+                    {
+                        fault::hit(Point::RetryWait(path.to_vec()))?;
+                        wait_for_retry(ms);
+                        retrying = true;
+                        continue;
                     }
                     return Ok(false);
                 }
@@ -2401,10 +2401,10 @@ impl<'a> Ctx<'a> {
                     continue;
                 }
                 let entry_path = entry.path();
-                if let Ok(m) = fs::symlink_metadata(&entry_path) {
-                    if !is_real_dir(&m) {
-                        let _ = remove_entry(&entry_path, is_dir_link(&m));
-                    }
+                if let Ok(m) = fs::symlink_metadata(&entry_path)
+                    && !is_real_dir(&m)
+                {
+                    let _ = remove_entry(&entry_path, is_dir_link(&m));
                 }
             }
         }
@@ -2539,15 +2539,16 @@ impl<'a> Ctx<'a> {
             // Another spelling with the same fold key answers on a disk that
             // folds names. Only that very entry is cleared: a distinct sibling
             // the disk keeps apart (NTFS keeps NFC and NFD apart) stays.
-            if self.folding.any() && !disk.is_absent() {
-                if let Some(other) = self.other_alias_of(path, &abs)? {
-                    if !self.clear_in_the_way(&other)? {
-                        staged.cleanup();
-                        self.unmat(path, e, reason::PATH_IN_THE_WAY);
-                        return Ok(());
-                    }
-                    disk = self.inspect(path, false)?;
+            if self.folding.any()
+                && !disk.is_absent()
+                && let Some(other) = self.other_alias_of(path, &abs)?
+            {
+                if !self.clear_in_the_way(&other)? {
+                    staged.cleanup();
+                    self.unmat(path, e, reason::PATH_IN_THE_WAY);
+                    return Ok(());
                 }
+                disk = self.inspect(path, false)?;
             }
             match &disk {
                 Disk::Alias => {
@@ -2614,13 +2615,13 @@ impl<'a> Ctx<'a> {
                     return Ok(());
                 }
                 Err(err) if is_busy(&err) => {
-                    if self.retry {
-                        if let Some(&ms) = waits.next() {
-                            fault::hit(Point::RetryWait(path.to_vec()))?;
-                            wait_for_retry(ms);
-                            retrying = true;
-                            continue;
-                        }
+                    if self.retry
+                        && let Some(&ms) = waits.next()
+                    {
+                        fault::hit(Point::RetryWait(path.to_vec()))?;
+                        wait_for_retry(ms);
+                        retrying = true;
+                        continue;
                     }
                     staged.cleanup();
                     self.pending(path, Some(e), state::reason::IN_USE);
@@ -2826,14 +2827,14 @@ fn run(
         .collect();
     // The write plan is a function of the Trees and the WC_State saved
     // before the interrupted run, so its parents are where that run staged.
-    if mode == Mode::Resume {
-        if let Some(nonce) = marker_nonce.as_deref() {
-            let staging: BTreeSet<Vec<u8>> = writes
-                .iter()
-                .map(|(p, _)| split_last(p).0.to_vec())
-                .collect();
-            ctx.cleanup_abandoned_temps(nonce, &staging)?;
-        }
+    if mode == Mode::Resume
+        && let Some(nonce) = marker_nonce.as_deref()
+    {
+        let staging: BTreeSet<Vec<u8>> = writes
+            .iter()
+            .map(|(p, _)| split_last(p).0.to_vec())
+            .collect();
+        ctx.cleanup_abandoned_temps(nonce, &staging)?;
     }
     removals.sort_by(|a, b| depth(b).cmp(&depth(a)).then_with(|| b.cmp(a)));
     writes.sort_by(|a, b| depth(&a.0).cmp(&depth(&b.0)).then_with(|| a.0.cmp(&b.0)));
@@ -2898,21 +2899,21 @@ fn run(
         // to dependent writes so recovery never removes an edited or newly
         // created parent file. The blocker is looked up by its on-disk
         // spelling: on a case-insensitive disk `CONFIG` blocks `config/x`.
-        if let (Disk::Blocked(a), Some(_), Action::Proceed) = (&disk, want, action) {
-            if mode == Mode::Resume {
-                let a = ctx.actual_disk_path(a)?.unwrap_or_else(|| a.clone());
-                let leave_blocker = match actions.get(&a) {
-                    Some(Action::Left) => true,
-                    Some(Action::Proceed) => false,
-                    _ => {
-                        let in_way = ctx.inspect(&a, true)?;
-                        let had_a = ctx.from.get(&a).filter(|_| ctx.was_materialized(&a));
-                        !ctx.holds(&in_way, had_a, false)?
-                    }
-                };
-                if leave_blocker {
-                    action = Action::Left;
+        if let (Disk::Blocked(a), Some(_), Action::Proceed) = (&disk, want, action)
+            && mode == Mode::Resume
+        {
+            let a = ctx.actual_disk_path(a)?.unwrap_or_else(|| a.clone());
+            let leave_blocker = match actions.get(&a) {
+                Some(Action::Left) => true,
+                Some(Action::Proceed) => false,
+                _ => {
+                    let in_way = ctx.inspect(&a, true)?;
+                    let had_a = ctx.from.get(&a).filter(|_| ctx.was_materialized(&a));
+                    !ctx.holds(&in_way, had_a, false)?
                 }
+            };
+            if leave_blocker {
+                action = Action::Left;
             }
         }
         looked.insert(path.clone());
@@ -2929,12 +2930,12 @@ fn run(
         }
         actions.insert(path.clone(), action);
         // Something that isn't a directory where a directory must go.
-        if let (Disk::Blocked(a), Some(_), Action::Proceed) = (&disk, want, action) {
-            if looked.insert(a.clone()) {
-                let in_way = ctx.inspect(a, true)?;
-                // What can't be stored there stays, and the write is refused later.
-                let _ = ctx.prepass_content(a, &in_way, &mut rescue);
-            }
+        if let (Disk::Blocked(a), Some(_), Action::Proceed) = (&disk, want, action)
+            && looked.insert(a.clone())
+        {
+            let in_way = ctx.inspect(a, true)?;
+            // What can't be stored there stays, and the write is refused later.
+            let _ = ctx.prepass_content(a, &in_way, &mut rescue);
         }
     }
     ctx.rescue(rescue)?;

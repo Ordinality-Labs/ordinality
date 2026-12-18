@@ -621,10 +621,10 @@ pub fn compile_qualification(
     }
 
     for expected in &canonical {
-        if let Some(actual) = by_kind.get(&expected.kind) {
-            if actual != expected {
-                report.wrong_run_configurations.push(expected.kind.id());
-            }
+        if let Some(actual) = by_kind.get(&expected.kind)
+            && actual != expected
+        {
+            report.wrong_run_configurations.push(expected.kind.id());
         }
     }
 

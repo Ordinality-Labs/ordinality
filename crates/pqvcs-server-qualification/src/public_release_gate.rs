@@ -851,14 +851,13 @@ fn validate_signoffs<'a>(
 
     let counsel = approved.get(&SignoffKind::LegalCounsel);
     let clearance = approved.get(&SignoffKind::ReleaseClearance);
-    if let (Some(counsel), Some(clearance)) = (counsel, clearance) {
-        if counsel.signer_key_id == clearance.signer_key_id
-            || counsel.signer_identity == clearance.signer_identity
-        {
-            report
-                .non_separate_authorities
-                .push("signoffs.decision.signer:not-separate".to_owned());
-        }
+    if let (Some(counsel), Some(clearance)) = (counsel, clearance)
+        && (counsel.signer_key_id == clearance.signer_key_id
+            || counsel.signer_identity == clearance.signer_identity)
+    {
+        report
+            .non_separate_authorities
+            .push("signoffs.decision.signer:not-separate".to_owned());
     }
     let mut producer_keys = packet
         .platform_provenance

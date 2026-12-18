@@ -509,10 +509,10 @@ pub fn verify_artifact(
     if record.claims.name.as_deref() != Some(opts.expected_name) {
         return Err(ArtifactError::NameMismatch);
     }
-    if let Some(tag) = opts.expected_tag {
-        if record.claims.release_tag.as_deref() != Some(tag) {
-            return Err(ArtifactError::TagMismatch);
-        }
+    if let Some(tag) = opts.expected_tag
+        && record.claims.release_tag.as_deref() != Some(tag)
+    {
+        return Err(ArtifactError::TagMismatch);
     }
     // 9.
     if let Some(pin) = opts.digest_pin {

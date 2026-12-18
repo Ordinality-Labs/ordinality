@@ -99,26 +99,25 @@ fn flatten_at(
     budget.enter(tree, prefix)?;
     for entry in tree.entries() {
         let path = join(prefix, &entry.name);
-        if entry.kind == EntryKind::Directory {
-            if let Ok(sub) = Tree::decode(&store.get(&entry.target)?) {
-                if !matches!(empty_dirs, EmptyDirs::Keep) || !sub.entries().is_empty() {
-                    flatten_at(
-                        store,
-                        &sub,
-                        &path,
-                        out.as_deref_mut(),
-                        opaque.as_deref_mut(),
-                        empty_dirs,
-                        budget,
-                    )?;
-                    continue;
-                }
-            }
+        if entry.kind == EntryKind::Directory
+            && let Ok(sub) = Tree::decode(&store.get(&entry.target)?)
+            && (!matches!(empty_dirs, EmptyDirs::Keep) || !sub.entries().is_empty())
+        {
+            flatten_at(
+                store,
+                &sub,
+                &path,
+                out.as_deref_mut(),
+                opaque.as_deref_mut(),
+                empty_dirs,
+                budget,
+            )?;
+            continue;
         }
-        if matches!(entry.kind, EntryKind::Directory | EntryKind::Submodule) {
-            if let Some(opaque) = opaque.as_deref_mut() {
-                opaque.push(path.clone());
-            }
+        if matches!(entry.kind, EntryKind::Directory | EntryKind::Submodule)
+            && let Some(opaque) = opaque.as_deref_mut()
+        {
+            opaque.push(path.clone());
         }
         if let Some(out) = out.as_deref_mut() {
             out.insert(

@@ -293,12 +293,12 @@ fn scan_checked<T>(
 ) -> Result<(Scan<T>, u64), KernelError> {
     let file_len = file.metadata()?.len();
     let mut scanned = scan(file, file_len, decode)?;
-    if scanned.corruption.is_none() {
-        if let TailRule::Strict { max_tail } = rule {
-            if file_len > scanned.end && !strict_tail_ok(file, scanned.end, file_len, max_tail)? {
-                scanned.corruption = Some(frame_index(&scanned.frames));
-            }
-        }
+    if scanned.corruption.is_none()
+        && let TailRule::Strict { max_tail } = rule
+        && file_len > scanned.end
+        && !strict_tail_ok(file, scanned.end, file_len, max_tail)?
+    {
+        scanned.corruption = Some(frame_index(&scanned.frames));
     }
     Ok((scanned, file_len))
 }

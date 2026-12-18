@@ -1621,12 +1621,12 @@ impl<S: StorageFs> QuotaLedger<S> {
         for sequence in 0..MAX_LEDGER_EVENTS {
             let path = event_path(sequence)?;
             let Some(bytes) = read_optional_object(&mut ledger.storage, &path)? else {
-                if let Some(probe_sequence) = sequence.checked_add(1) {
-                    if probe_sequence < MAX_LEDGER_EVENTS {
-                        let probe_path = event_path(probe_sequence)?;
-                        if read_optional_object(&mut ledger.storage, &probe_path)?.is_some() {
-                            return Err(QuotaError::LedgerCorrupted("non-prefix event sequence"));
-                        }
+                if let Some(probe_sequence) = sequence.checked_add(1)
+                    && probe_sequence < MAX_LEDGER_EVENTS
+                {
+                    let probe_path = event_path(probe_sequence)?;
+                    if read_optional_object(&mut ledger.storage, &probe_path)?.is_some() {
+                        return Err(QuotaError::LedgerCorrupted("non-prefix event sequence"));
                     }
                 }
                 break;

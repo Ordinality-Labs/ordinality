@@ -675,14 +675,13 @@ impl State {
     }
 
     fn validate_invariants(&self) -> Result<(), PublicationPairError> {
-        if let Some(reservation) = &self.reservation {
-            if reservation.pair.anchor_position != self.tree_size
+        if let Some(reservation) = &self.reservation
+            && (reservation.pair.anchor_position != self.tree_size
                 || reservation.pair.dependent_position != self.tree_size.saturating_add(1)
                 || reservation.pair.dependent_position
-                    != reservation.pair.anchor_position.saturating_add(1)
-            {
-                return Err(PublicationPairError::InvalidState("reservation.position"));
-            }
+                    != reservation.pair.anchor_position.saturating_add(1))
+        {
+            return Err(PublicationPairError::InvalidState("reservation.position"));
         }
         if !self.tree_size.is_multiple_of(2) {
             return Err(PublicationPairError::InvalidState("treeSize.pair"));

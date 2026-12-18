@@ -581,14 +581,14 @@ fn check_crypto_provider(metadata: &Metadata) -> Vec<Violation> {
                 package,
                 versions: versions.iter().map(|v| (*v).to_owned()).collect(),
             });
-        } else if let Some(actual) = versions.iter().next() {
-            if *actual != expected {
-                out.push(Violation::CryptoProviderVersion {
-                    package,
-                    expected,
-                    actual: (*actual).to_owned(),
-                });
-            }
+        } else if let Some(actual) = versions.iter().next()
+            && *actual != expected
+        {
+            out.push(Violation::CryptoProviderVersion {
+                package,
+                expected,
+                actual: (*actual).to_owned(),
+            });
         }
     }
 
@@ -912,10 +912,10 @@ fn feature_test_double_hits(metadata: &Metadata, root: &Package) -> BTreeMap<Str
     let activation = resolve_feature_activation(metadata, root);
     let mut hits = BTreeMap::new();
     for ((_, feature), evidence) in activation.features {
-        if is_test_double_feature(&feature) {
-            if let Some(evidence) = evidence.iter().next() {
-                hits.entry(feature).or_insert_with(|| evidence.clone());
-            }
+        if is_test_double_feature(&feature)
+            && let Some(evidence) = evidence.iter().next()
+        {
+            hits.entry(feature).or_insert_with(|| evidence.clone());
         }
     }
     hits
@@ -1100,12 +1100,12 @@ fn check_server_core(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violati
                 }
             }
         }
-        if roots.is_empty() {
-            if let Some(dir) = &core_dir {
-                out.push(Violation::ServerCoreUnsafe {
-                    path: dir.join("src").join("lib.rs"),
-                });
-            }
+        if roots.is_empty()
+            && let Some(dir) = &core_dir
+        {
+            out.push(Violation::ServerCoreUnsafe {
+                path: dir.join("src").join("lib.rs"),
+            });
         }
         for (path, source) in roots {
             let compact: String = source

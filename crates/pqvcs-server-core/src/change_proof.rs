@@ -3347,23 +3347,21 @@ fn intrinsic_missing_dependencies(envelope: &ProofEnvelope) -> BTreeSet<MissingD
     if policy_bytes_empty && policy_object_empty {
         missing.insert(MissingDependency::PolicyEvidence);
     }
-    if let Ok(authorization) = record_field(envelope, RecordKind::Authorization) {
-        if authorization.bytes(1).is_none_or(|bytes| bytes.is_empty())
+    if let Ok(authorization) = record_field(envelope, RecordKind::Authorization)
+        && (authorization.bytes(1).is_none_or(|bytes| bytes.is_empty())
             || (!explicit_human_warrant_absence(envelope)
                 && authorization
                     .bytes(A_DELEGATION_BYTES)
-                    .is_none_or(|bytes| bytes.is_empty()))
-        {
-            missing.insert(MissingDependency::AuthorizationEvidence);
-        }
+                    .is_none_or(|bytes| bytes.is_empty())))
+    {
+        missing.insert(MissingDependency::AuthorizationEvidence);
     }
-    if let Ok(durability) = record_field(envelope, RecordKind::Durability) {
-        if durability.bytes(7).is_none_or(|bytes| bytes.is_empty())
+    if let Ok(durability) = record_field(envelope, RecordKind::Durability)
+        && (durability.bytes(7).is_none_or(|bytes| bytes.is_empty())
             || durability.bool(12) != Some(true)
-            || durability.bool(13) != Some(true)
-        {
-            missing.insert(MissingDependency::DurabilityEvidence);
-        }
+            || durability.bool(13) != Some(true))
+    {
+        missing.insert(MissingDependency::DurabilityEvidence);
     }
     if let Ok(publication) = record_field(envelope, RecordKind::Publication) {
         if publication.bytes(8).is_none_or(|bytes| bytes.is_empty())
@@ -3439,19 +3437,17 @@ pub fn missing_dependencies(
         .ok()
         .and_then(|record| record.bytes(POLICY_BYTES))
         .is_none_or(|bytes| bytes.is_empty());
-    if policy_needs_object {
-        if let Some(object_id) = record_field(envelope, RecordKind::Policy)
+    if policy_needs_object
+        && let Some(object_id) = record_field(envelope, RecordKind::Policy)
             .ok()
             .and_then(|record| record.bytes(5))
             .filter(|object_id| !object_id.is_empty())
-        {
-            if !available_objects.contains(object_id) {
-                missing.insert(MissingDependency::Object {
-                    field: "policy.evidenceObjectId",
-                    object_id: object_id.to_vec(),
-                });
-            }
-        }
+        && !available_objects.contains(object_id)
+    {
+        missing.insert(MissingDependency::Object {
+            field: "policy.evidenceObjectId",
+            object_id: object_id.to_vec(),
+        });
     }
     missing
 }
@@ -4035,14 +4031,14 @@ fn evaluate_inner_impl(
         )
         .into());
     }
-    if let Some(capsule) = decoded_capsule.as_ref() {
-        if capsule.manifest.result.1 != integrated_tree {
-            return Err(refusal(
-                RefusalCode::PccIntegrationMismatch,
-                "integration.integratedTree",
-            )
-            .into());
-        }
+    if let Some(capsule) = decoded_capsule.as_ref()
+        && capsule.manifest.result.1 != integrated_tree
+    {
+        return Err(refusal(
+            RefusalCode::PccIntegrationMismatch,
+            "integration.integratedTree",
+        )
+        .into());
     }
     let integration_digest = check_evidence_digest(
         envelope,
@@ -5245,13 +5241,14 @@ pub fn evaluate_pcc(input: &PccEvaluationInput<'_>) -> PccEvaluation {
         let inline = bytes_field(envelope, RecordKind::Policy, POLICY_BYTES, "policy.bytes");
         let evidence_object =
             bytes_field(envelope, RecordKind::Policy, 5, "policy.evidenceObjectId");
-        if let (Ok(inline), Ok(object_id)) = (inline, evidence_object) {
-            if inline.is_empty() && object_id == sha384(canonical).as_slice() {
-                missing.remove(&MissingDependency::Object {
-                    field: "policy.evidenceObjectId",
-                    object_id: object_id.to_vec(),
-                });
-            }
+        if let (Ok(inline), Ok(object_id)) = (inline, evidence_object)
+            && inline.is_empty()
+            && object_id == sha384(canonical).as_slice()
+        {
+            missing.remove(&MissingDependency::Object {
+                field: "policy.evidenceObjectId",
+                object_id: object_id.to_vec(),
+            });
         }
     }
 
@@ -5305,21 +5302,21 @@ pub fn evaluate_pcc(input: &PccEvaluationInput<'_>) -> PccEvaluation {
         push_hard_or_missing(&mut hard, &mut missing, category, error);
     }
 
-    if let Some(capability) = input.build_evidence {
-        if let Err(error) = check_build_evidence(envelope, capability) {
-            push_hard_or_missing(
-                &mut hard,
-                &mut missing,
-                PccEvidenceCategory::Repository,
-                error,
-            );
-        }
+    if let Some(capability) = input.build_evidence
+        && let Err(error) = check_build_evidence(envelope, capability)
+    {
+        push_hard_or_missing(
+            &mut hard,
+            &mut missing,
+            PccEvidenceCategory::Repository,
+            error,
+        );
     }
 
-    if let Some(policy) = input.policy {
-        if let Err(error) = check_policy_facts(envelope, policy) {
-            push_hard_or_missing(&mut hard, &mut missing, PccEvidenceCategory::Policy, error);
-        }
+    if let Some(policy) = input.policy
+        && let Err(error) = check_policy_facts(envelope, policy)
+    {
+        push_hard_or_missing(&mut hard, &mut missing, PccEvidenceCategory::Policy, error);
     }
     if let Some(warrant) = input.warrant {
         let warrant_required = input.policy.map(|policy| policy.warrant_required);
@@ -5327,15 +5324,15 @@ pub fn evaluate_pcc(input: &PccEvaluationInput<'_>) -> PccEvaluation {
             push_hard_or_missing(&mut hard, &mut missing, PccEvidenceCategory::Warrant, error);
         }
     }
-    if let Some(ref authorization) = input.authorization {
-        if let Err(error) = check_authorization_facts(authorization) {
-            push_hard_or_missing(
-                &mut hard,
-                &mut missing,
-                PccEvidenceCategory::Authorization,
-                error,
-            );
-        }
+    if let Some(ref authorization) = input.authorization
+        && let Err(error) = check_authorization_facts(authorization)
+    {
+        push_hard_or_missing(
+            &mut hard,
+            &mut missing,
+            PccEvidenceCategory::Authorization,
+            error,
+        );
     }
     if let Some(ref integration) = input.integration {
         if let Err(error) = check_integration_facts(envelope, integration) {
@@ -5358,35 +5355,35 @@ pub fn evaluate_pcc(input: &PccEvaluationInput<'_>) -> PccEvaluation {
             refusal(RefusalCode::PccMergeConflict, "integration.conflictSet"),
         );
     }
-    if let Some(ref durability) = input.durability {
-        if let Err(error) = check_durability_facts(envelope, durability) {
-            push_hard_or_missing(
-                &mut hard,
-                &mut missing,
-                PccEvidenceCategory::Durability,
-                error,
-            );
-        }
+    if let Some(ref durability) = input.durability
+        && let Err(error) = check_durability_facts(envelope, durability)
+    {
+        push_hard_or_missing(
+            &mut hard,
+            &mut missing,
+            PccEvidenceCategory::Durability,
+            error,
+        );
     }
-    if let Some(ref publication) = input.publication {
-        if let Err(error) = check_publication_facts(envelope, publication) {
-            push_hard_or_missing(
-                &mut hard,
-                &mut missing,
-                PccEvidenceCategory::Publication,
-                error,
-            );
-        }
+    if let Some(ref publication) = input.publication
+        && let Err(error) = check_publication_facts(envelope, publication)
+    {
+        push_hard_or_missing(
+            &mut hard,
+            &mut missing,
+            PccEvidenceCategory::Publication,
+            error,
+        );
     }
-    if let (Some(warrant), Some(durability)) = (input.warrant, input.durability.as_ref()) {
-        if let Err(error) = check_warrant_durability_binding(warrant, durability) {
-            push_hard_or_missing(
-                &mut hard,
-                &mut missing,
-                PccEvidenceCategory::Durability,
-                error,
-            );
-        }
+    if let (Some(warrant), Some(durability)) = (input.warrant, input.durability.as_ref())
+        && let Err(error) = check_warrant_durability_binding(warrant, durability)
+    {
+        push_hard_or_missing(
+            &mut hard,
+            &mut missing,
+            PccEvidenceCategory::Durability,
+            error,
+        );
     }
 
     let witness_required = bool_field(

@@ -958,14 +958,14 @@ fn validate_positive(
             .invalid_text_fields
             .push(format!("{prefix}.owning-task: invalid bounded text"));
     }
-    if let Some(required_platform) = spec.platform {
-        if positive.platform != required_platform {
-            incomplete.wrong_platform.push(format!(
-                "{prefix}.platform: expected {}, got {}",
-                required_platform.id(),
-                positive.platform.id()
-            ));
-        }
+    if let Some(required_platform) = spec.platform
+        && positive.platform != required_platform
+    {
+        incomplete.wrong_platform.push(format!(
+            "{prefix}.platform: expected {}, got {}",
+            required_platform.id(),
+            positive.platform.id()
+        ));
     }
     if positive.comparison != EXACT_PASS || positive.assertions == 0 {
         incomplete.invalid_positive_evidence.push(format!(
@@ -1168,17 +1168,15 @@ fn validate_positive(
             "{prefix}.production-profile: measurement checkpoint evidence must not grant production enablement"
         ));
     }
-    if REQUIRED_PREREQUISITE_TASKS.contains(&positive.owning_task) {
-        if let Some(task) = prerequisite(packet, positive.owning_task) {
-            if task.artifact_sha256 != positive.owning_task_bundle_sha256
-                || task.report_sha256 != positive.owning_task_report_sha256
-            {
-                incomplete.cross_binding_failures.push(format!(
-                    "{prefix}.owning-task-binding: artifact/report does not match task {}",
-                    positive.owning_task
-                ));
-            }
-        }
+    if REQUIRED_PREREQUISITE_TASKS.contains(&positive.owning_task)
+        && let Some(task) = prerequisite(packet, positive.owning_task)
+        && (task.artifact_sha256 != positive.owning_task_bundle_sha256
+            || task.report_sha256 != positive.owning_task_report_sha256)
+    {
+        incomplete.cross_binding_failures.push(format!(
+            "{prefix}.owning-task-binding: artifact/report does not match task {}",
+            positive.owning_task
+        ));
     }
 }
 

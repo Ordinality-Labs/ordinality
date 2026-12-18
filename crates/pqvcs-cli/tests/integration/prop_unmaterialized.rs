@@ -185,11 +185,11 @@ fn flatten(
             path.push(b'/');
         }
         path.extend_from_slice(&e.name);
-        if e.kind == EntryKind::Directory {
-            if let Ok(sub) = Tree::decode(&store.get(&e.target).unwrap()) {
-                flatten(store, &sub, &path, out);
-                continue;
-            }
+        if e.kind == EntryKind::Directory
+            && let Ok(sub) = Tree::decode(&store.get(&e.target).unwrap())
+        {
+            flatten(store, &sub, &path, out);
+            continue;
         }
         out.insert(
             path,

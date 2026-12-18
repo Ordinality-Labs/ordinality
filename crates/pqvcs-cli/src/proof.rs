@@ -877,31 +877,29 @@ pub fn capture_git_publication(
         let parsed =
             parse_commit_body(git_config.object_format, &body).map_err(KernelError::from)?;
         git_tree = parsed.tree.bytes().to_vec();
-        if let HeadState::Attached(name) = &sync.head {
-            if sync_refs.get(name) != Some(commit) {
-                return Err(publication_refusal(
-                    RefusalCode::PccPublicationMismatch,
-                    "publication.targetRef",
-                ));
-            }
+        if let HeadState::Attached(name) = &sync.head
+            && sync_refs.get(name) != Some(commit)
+        {
+            return Err(publication_refusal(
+                RefusalCode::PccPublicationMismatch,
+                "publication.targetRef",
+            ));
         }
     }
 
-    if state_matches {
-        if let Some(commit) = &head_commit {
-            let mapping = mapping::load(repo, idx)?;
-            let mapped = mapping.revision_for_git(commit).ok_or_else(|| {
-                publication_refusal(
-                    RefusalCode::PccPublicationMismatch,
-                    "publication.ordinalHead",
-                )
-            })?;
-            if object48(mapped)? != input.ordinal_head {
-                return Err(publication_refusal(
-                    RefusalCode::PccPublicationMismatch,
-                    "publication.ordinalHead",
-                ));
-            }
+    if state_matches && let Some(commit) = &head_commit {
+        let mapping = mapping::load(repo, idx)?;
+        let mapped = mapping.revision_for_git(commit).ok_or_else(|| {
+            publication_refusal(
+                RefusalCode::PccPublicationMismatch,
+                "publication.ordinalHead",
+            )
+        })?;
+        if object48(mapped)? != input.ordinal_head {
+            return Err(publication_refusal(
+                RefusalCode::PccPublicationMismatch,
+                "publication.ordinalHead",
+            ));
         }
     }
     if outcome == PccPublicationOutcome::Race && head_commit.is_none() {

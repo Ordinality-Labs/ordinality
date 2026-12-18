@@ -1419,15 +1419,15 @@ fn parse_review_subject(value: &Value, path: &str) -> Result<PortableReviewSubje
         .ok_or_else(|| shape(path, "unsupported review subject kind"))?;
     let proof_digest = nullable_hex(value, path, "proofDigestHex")?;
     let report_digest = nullable_hex(value, path, "reportDigestHex")?;
-    if let Some(digest) = &proof_digest {
-        if digest.len() != 48 {
-            return Err(shape(path, "proofDigestHex is not a SHA-384 digest"));
-        }
+    if let Some(digest) = &proof_digest
+        && digest.len() != 48
+    {
+        return Err(shape(path, "proofDigestHex is not a SHA-384 digest"));
     }
-    if let Some(digest) = &report_digest {
-        if digest.len() != 48 {
-            return Err(shape(path, "reportDigestHex is not a SHA-384 digest"));
-        }
+    if let Some(digest) = &report_digest
+        && digest.len() != 48
+    {
+        return Err(shape(path, "reportDigestHex is not a SHA-384 digest"));
     }
     match kind {
         PortableReviewSubjectKind::AcceptedProof

@@ -456,12 +456,12 @@ impl ReleaseMonotonicity {
                 .check_successor(None)
                 .map_err(ReleaseMonotonicityError::Record)?;
         }
-        if let Some(previous) = &manifest.previous {
-            if previous.alg != prestate.native_hash {
-                return Err(ReleaseMonotonicityError::ScopeMismatch(
-                    "previousManifest.hash",
-                ));
-            }
+        if let Some(previous) = &manifest.previous
+            && previous.alg != prestate.native_hash
+        {
+            return Err(ReleaseMonotonicityError::ScopeMismatch(
+                "previousManifest.hash",
+            ));
         }
 
         let digest_bytes = native_digest

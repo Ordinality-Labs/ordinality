@@ -1061,11 +1061,11 @@ where
         .group
         .clone()
         .with_install_binding(install_binding_bytes(input));
-    if input.kind == SealedInstallKind::Land {
-        if let Some(land_input) = input.land_seal {
-            group_input = group_input
-                .with_additional_checkpoint(land_input.preseal.binding().reserved_prefix.clone());
-        }
+    if input.kind == SealedInstallKind::Land
+        && let Some(land_input) = input.land_seal
+    {
+        group_input = group_input
+            .with_additional_checkpoint(land_input.preseal.binding().reserved_prefix.clone());
     }
     if input.quota_reservation.retained().journal_frame_bytes < group_frame_bytes {
         return Err(malformed("quotaJournalFrameReservation"));

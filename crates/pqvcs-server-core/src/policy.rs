@@ -630,10 +630,10 @@ impl Policy {
             }
         }
         for (rule, at) in self.rules.iter().zip(&layout.rules) {
-            if let Rule::Custody { floor_key, .. } = rule {
-                if inactive(floor_key) {
-                    return Err(RecordError::new(RecordErrorKind::NotEnabled, *at));
-                }
+            if let Rule::Custody { floor_key, .. } = rule
+                && inactive(floor_key)
+            {
+                return Err(RecordError::new(RecordErrorKind::NotEnabled, *at));
             }
         }
         Ok(())

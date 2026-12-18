@@ -1299,10 +1299,10 @@ fn path_segments(
             segment_start = index.saturating_add(1);
         }
     }
-    if segment_start < path.len() {
-        if let Some(segment) = path.get(segment_start..) {
-            segments.push((segment_start, segment));
-        }
+    if segment_start < path.len()
+        && let Some(segment) = path.get(segment_start..)
+    {
+        segments.push((segment_start, segment));
     }
     segments
 }

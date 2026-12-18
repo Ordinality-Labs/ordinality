@@ -321,14 +321,14 @@ impl DetectorPromotionSubject {
                 "subject.ruleManifest.id",
             ));
         }
-        if let Some(allowlist) = &self.allowlist_manifest {
-            if !valid_identifier(&allowlist.manifest_id) {
-                return Err(PromotionError::new(
-                    PromotionErrorKind::MalformedInput,
-                    0,
-                    "subject.allowlistManifest.id",
-                ));
-            }
+        if let Some(allowlist) = &self.allowlist_manifest
+            && !valid_identifier(&allowlist.manifest_id)
+        {
+            return Err(PromotionError::new(
+                PromotionErrorKind::MalformedInput,
+                0,
+                "subject.allowlistManifest.id",
+            ));
         }
         if !valid_identifier(&self.threshold_profile) {
             return Err(PromotionError::new(
@@ -2170,14 +2170,13 @@ pub fn evaluate_detector_promotion(
         prior_rule_manifest_digest,
         ..
     } = input.confidence.lineage
+        && prior_rule_manifest_digest == input.subject.rule_manifest.digest
     {
-        if prior_rule_manifest_digest == input.subject.rule_manifest.digest {
-            return Err(PromotionError::new(
-                PromotionErrorKind::InconsistentEvidence,
-                0,
-                "confidence.lineage.ruleManifestUnchanged",
-            ));
-        }
+        return Err(PromotionError::new(
+            PromotionErrorKind::InconsistentEvidence,
+            0,
+            "confidence.lineage.ruleManifestUnchanged",
+        ));
     }
 
     let target = target_population(&selected_rollup).unwrap_or(PopulationMetrics {
