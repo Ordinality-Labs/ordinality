@@ -606,7 +606,6 @@ fn policy_import(repo: &Repo, args: &PolicyImportArgs) -> Result<(), CliError> {
                     "policy release refused: ERR_HOSTED_POLICY_MALFORMED at canonical policy bytes",
                 )
             })?;
-    stage_policy_release(repo, candidate_policy.digest, &release_bytes)?;
     let preview_line = format!(
         "hosted policy preview: epoch {} -> {}; digest {} -> {}; rule_delta = {}",
         pin.active_policy
