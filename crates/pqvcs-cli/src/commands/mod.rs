@@ -34,7 +34,7 @@ use crate::keys::Signer;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
 use crate::wc;
-use crate::wc::scan::SnapshotReport;
+use crate::wc::scan::{PreparedSnapshot, SnapshotReport};
 
 /// What every writing command does before its own work, in this order
 /// (M3 design.md, "Architecture"): retry Pending_Paths, resume a pending
@@ -49,18 +49,49 @@ pub fn prepare(
     key_store: &KeyStore,
     include: &[Vec<u8>],
 ) -> Result<SnapshotReport, CliError> {
+    prepare_with_state(repo, idx, signer, key_store, include).map(|prepared| prepared.report)
+}
+
+/// [`prepare`], threading the loaded [`WcState`](crate::wc::state::WcState)
+/// from `retry_pending` into `snapshot_with_state` (invalidating it if any
+/// intermediate step mutates repository or working-copy state) and returning
+/// the active `WcState` and flattened working-copy entries alongside the
+/// [`SnapshotReport`].
+pub(crate) fn prepare_with_state(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+    key_store: &KeyStore,
+    include: &[Vec<u8>],
+) -> Result<PreparedSnapshot, CliError> {
     crate::keys::ensure_key_store_outside_repo(repo.root(), key_store)?;
-    wc::checkout::retry_pending(repo, idx, signer)?;
-    wc::checkout::resume(repo, idx, signer)?;
+    let (_, mut wc_state) = wc::checkout::retry_pending_with_state(repo, idx, signer)?;
+    if wc::checkout::resume_report(repo, idx, signer)?.is_some() {
+        wc_state = None;
+    }
     let colocated = has_colocated_git(repo);
     if colocated {
-        crate::git::sync::resume_export(repo, idx, signer)?;
+        let ops_before = idx.ops().len();
+        if crate::git::sync::resume_export_changed(repo, idx, signer)?
+            || idx.ops().len() != ops_before
+        {
+            wc_state = None;
+        }
     }
-    agent::close_dead_runs(repo, idx, key_store, signer)?;
+    let ops_before = idx.ops().len();
+    if agent::close_dead_runs_changed(repo, idx, key_store, signer)?
+        || idx.ops().len() != ops_before
+    {
+        wc_state = None;
+    }
     if colocated {
+        let ops_before = idx.ops().len();
         crate::git::sync::import_before_snapshot(repo, idx, signer)?;
+        if idx.ops().len() != ops_before {
+            wc_state = None;
+        }
     }
-    wc::scan::snapshot_with(repo, idx, signer, include)
+    wc::scan::snapshot_with_state(repo, idx, signer, include, wc_state)
 }
 
 /// Whether the Bridge runs for this Repository (Requirement 4.8).

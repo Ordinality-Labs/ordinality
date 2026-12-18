@@ -186,6 +186,14 @@ pub fn path(repo: &Repo) -> PathBuf {
     repo.dir().join(FILE_NAME)
 }
 
+/// A decoded `.sor/wc-state` together with whether the file already existed on
+/// disk when loaded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LoadedWcState {
+    pub(crate) state: WcState,
+    pub(crate) existed: bool,
+}
+
 impl WcState {
     /// An empty cache taken at `written_ms`.
     pub fn new(written_ms: u64) -> Self {
@@ -202,18 +210,39 @@ impl WcState {
         Self::load_from(&path(repo))
     }
 
+    /// [`load`](Self::load), also reporting whether `.sor/wc-state` already
+    /// existed on disk.
+    pub(crate) fn load_with_presence(repo: &Repo) -> Result<LoadedWcState, CliError> {
+        Self::load_from_with_presence(&path(repo))
+    }
+
     /// [`load`](Self::load) from an explicit file.
     pub fn load_from(file: &Path) -> Result<Self, CliError> {
+        Self::load_from_with_presence(file).map(|loaded| loaded.state)
+    }
+
+    /// [`load_from`](Self::load_from), also reporting whether `file` existed on
+    /// disk.
+    pub(crate) fn load_from_with_presence(file: &Path) -> Result<LoadedWcState, CliError> {
         let bytes = match fs::read(file) {
             Ok(b) => b,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Ok(LoadedWcState {
+                    state: Self::default(),
+                    existed: false,
+                });
+            }
             Err(e) => return Err(io_err(file, e)),
         };
-        Self::decode(&bytes).map_err(|e| {
+        let state = Self::decode(&bytes).map_err(|e| {
             io_err(
                 file,
                 io::Error::new(io::ErrorKind::InvalidData, format!("corrupt wc-state: {e}")),
             )
+        })?;
+        Ok(LoadedWcState {
+            state,
+            existed: true,
         })
     }
 
@@ -256,6 +285,20 @@ impl WcState {
             && rec.mtime_ns == mtime_ns
             && rec.mtime_ns != 0
             && matches!((taken, needed), (Some(t), Some(n)) if t >= n)
+    }
+
+    /// Whether any record with a known modification time (`mtime_ns != 0`) was
+    /// taken within [`FAST_PATH_MARGIN_NS`] of `self.written_ms` and therefore
+    /// still needs a cache write to graduate onto the fast path.
+    pub(crate) fn has_racily_clean_records(&self) -> bool {
+        let taken = self.written_ms.checked_mul(1_000_000);
+        self.records.values().any(|rec| {
+            rec.mtime_ns != 0
+                && !matches!(
+                    (taken, rec.mtime_ns.checked_add(FAST_PATH_MARGIN_NS)),
+                    (Some(t), Some(n)) if t >= n
+                )
+        })
     }
 }
 

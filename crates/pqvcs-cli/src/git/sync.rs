@@ -2411,21 +2411,31 @@ pub(crate) fn import_before_snapshot(
 
 /// Resumes an interrupted export or pending Git index update before import.
 pub fn resume_export(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<(), CliError> {
+    resume_export_changed(repo, idx, signer).map(|_| ())
+}
+
+/// [`resume_export`], returning `true` when an interrupted export existed and
+/// recovery ran (which may have mutated repository or working-copy state).
+pub(crate) fn resume_export_changed(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+) -> Result<bool, CliError> {
     if !marker_exists(repo) {
-        return Ok(());
+        return Ok(false);
     }
     let git = match Git::find(repo.root()) {
         Ok(git) => git,
         Err(unavailable) => {
             print_git_unavailable(unavailable.0);
-            return Ok(());
+            return Ok(false);
         }
     };
     let cfg = match config::read(&git, repo) {
         Ok(cfg) => cfg,
         Err(CliError::GitOwnershipRefused(message)) => {
             print_git_ownership_refused(&message);
-            return Ok(());
+            return Ok(false);
         }
         Err(error) => return Err(error),
     };
@@ -2454,7 +2464,7 @@ pub fn resume_export(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<
             print_warning(&format!(
                 "left the interrupted Git export unfinished while a Git {operation} is in progress; finish or abort it in Git, then run 'ord git sync'"
             ));
-            return Ok(());
+            return Ok(false);
         }
         for warning in super::export::rehydrate_commits(repo, &git, &cfg, &planned.commits)? {
             print_warning(&warning);
@@ -2526,7 +2536,7 @@ pub fn resume_export(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<
     } else {
         remove_marker(repo)?;
     }
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]

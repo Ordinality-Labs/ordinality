@@ -51,14 +51,14 @@ pub fn status() -> Result<(), CliError> {
     ensure_key_store_outside_repo(repo.root(), &key_store)?;
     let signer = current_signer(&repo, &key_store, SystemClock.now())?;
     let ops_before = idx.ops().len();
-    let snapshot = super::prepare(&repo, &mut idx, &signer, &key_store, &[]);
+    let snapshot = super::prepare_with_state(&repo, &mut idx, &signer, &key_store, &[]);
     let snapshot_op = if idx.ops().len() == ops_before {
         None
     } else {
         idx.ops().last().map(|op| op.op_id.clone())
     };
-    let report = match snapshot {
-        Ok(report) => report,
+    let prepared = match snapshot {
+        Ok(prepared) => prepared,
         Err(source) => {
             return Err(match snapshot_op {
                 Some(op) => CliError::RecordedThenFailed {
@@ -70,13 +70,18 @@ pub fn status() -> Result<(), CliError> {
         }
     };
     let result = (|| {
-        for warning in &report.warnings {
+        for warning in &prepared.report.warnings {
             if !matches!(warning, Warning::Portability { .. }) {
                 write_warning(&warning.to_string());
             }
         }
-        let state = WcState::load(&repo)?;
-        let text = render_status(&repo, &idx, &report, &state)?;
+        let text = render_status(
+            &repo,
+            &idx,
+            &prepared.report,
+            &prepared.state,
+            &prepared.current_entries,
+        )?;
         write_stdout(&text)?;
         super::finish(&repo, &mut idx, &signer)
     })();
@@ -97,50 +102,49 @@ fn render_status(
     idx: &OpIndex,
     report: &scan::SnapshotReport,
     state: &WcState,
+    current_entries: &BTreeMap<Vec<u8>, Entry>,
 ) -> Result<String, CliError> {
     let view_id = idx.current_view().ok_or(KernelError::InvalidParams(
         "status needs the init operation first",
     ))?;
     let view = load_view(repo, view_id)?;
     let change = load_change(repo, &view.working_copy)?;
-    let current_tree = load_tree(repo, &change.tree)?;
-    let (parent_revision, parent_tree) = match change.parents.first() {
+    let (parent_revision, parent_tree_id) = match change.parents.first() {
         Some(parent) => {
             let parent_change = load_change(repo, parent)?;
-            (Some(parent.clone()), load_tree(repo, &parent_change.tree)?)
+            (Some(parent.clone()), Some(parent_change.tree))
         }
-        None => (None, Tree::empty()),
+        None => (None, None),
     };
-    let mut parent_entries = BTreeMap::new();
-    flatten(
-        repo.store(),
-        &parent_tree,
-        &mut parent_entries,
-        None,
-        EmptyDirs::Omit,
-    )?;
-    let mut current_entries = BTreeMap::new();
-    flatten(
-        repo.store(),
-        &current_tree,
-        &mut current_entries,
-        None,
-        EmptyDirs::Omit,
-    )?;
     let git = observe_git(repo)?;
-    let attrs = match &git {
-        Some(GitObservation::Active { config, .. }) => {
-            status_attributes(repo, &change.tree, config)?
+    let changes = if parent_tree_id.as_ref() == Some(&change.tree) {
+        Vec::new()
+    } else {
+        let mut parent_entries = BTreeMap::new();
+        if let Some(parent_tree_id) = &parent_tree_id {
+            let parent_tree = load_tree(repo, parent_tree_id)?;
+            flatten(
+                repo.store(),
+                &parent_tree,
+                &mut parent_entries,
+                None,
+                EmptyDirs::Omit,
+            )?;
         }
-        _ => None,
+        let attrs = match &git {
+            Some(GitObservation::Active { config, .. }) => {
+                status_attributes(repo, &change.tree, config)?
+            }
+            _ => None,
+        };
+        let git_line_endings = match (&git, attrs.as_ref()) {
+            (Some(GitObservation::Active { config, .. }), Some(attrs)) => {
+                Some((attrs, config.as_ref()))
+            }
+            _ => None,
+        };
+        changed_paths(repo, &parent_entries, current_entries, git_line_endings)
     };
-    let git_line_endings = match (&git, attrs.as_ref()) {
-        (Some(GitObservation::Active { config, .. }), Some(attrs)) => {
-            Some((attrs, config.as_ref()))
-        }
-        _ => None,
-    };
-    let changes = changed_paths(repo, &parent_entries, &current_entries, git_line_endings);
     let conflicts: Vec<&Vec<u8>> = current_entries
         .iter()
         .filter(|(_, entry)| entry.kind == EntryKind::Conflict)

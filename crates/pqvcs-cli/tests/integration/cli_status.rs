@@ -369,3 +369,161 @@ fn status_refuses_when_key_store_is_inside_working_copy_without_snapshotting_key
         "key directory must never be recorded in the working copy tree"
     );
 }
+
+#[test]
+fn status_detects_same_size_edit_within_fast_path_margin_after_sleep() {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let sor = Sor::new("status-racily-clean");
+    init(&sor);
+    let file = sor.work().join("a.txt");
+    fs::write(&file, b"aaaa").unwrap();
+    let save = sor.run(["save", "-m", "initial"]);
+    assert_eq!(save.status.code(), Some(0), "{}", text(&save.stderr));
+
+    // Read the mtime recorded in wc-state right after save (within FAST_PATH_MARGIN_NS).
+    let repo = open_repo(&sor, LockMode::Read);
+    let recorded = WcState::load(&repo).unwrap();
+    let rec = recorded.records.get(&b"a.txt"[..]).unwrap();
+    let recorded_mtime = UNIX_EPOCH + Duration::from_nanos(rec.mtime_ns);
+    drop(repo);
+
+    // Make a same-size edit with the exact same mtime (simulating a same-tick
+    // edit within FAST_PATH_MARGIN_NS of the save), then sleep > 2 seconds.
+    fs::write(&file, b"bbbb").unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(recorded_mtime)
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(2_100));
+
+    let out = sor.run(["status"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    assert!(
+        stdout.contains("modified  a.txt") || stdout.contains("modified a.txt"),
+        "expected same-size racily-clean edit to be detected, got:\n{stdout}"
+    );
+}
+
+#[test]
+fn steady_state_clean_status_does_not_rewrite_wc_state() {
+    use std::time::Duration;
+
+    let sor = Sor::new("status-steady-no-rewrite");
+    init(&sor);
+    fs::write(sor.work().join("tracked.txt"), b"hello").unwrap();
+    let save = sor.run(["save", "-m", "initial"]);
+    assert_eq!(save.status.code(), Some(0), "{}", text(&save.stderr));
+
+    // Wait past FAST_PATH_MARGIN_NS so the first status graduates wc-state.
+    std::thread::sleep(Duration::from_millis(2_100));
+    let first = sor.run(["status"]);
+    assert_eq!(first.status.code(), Some(0), "{}", text(&first.stderr));
+
+    let wc_state_path = sor.work().join(".sor/wc-state");
+    let meta_before = fs::metadata(&wc_state_path).unwrap();
+    let mtime_before = meta_before.modified().unwrap();
+    #[cfg(unix)]
+    let ino_before = {
+        use std::os::unix::fs::MetadataExt;
+        meta_before.ino()
+    };
+
+    let second = sor.run(["status"]);
+    assert_eq!(second.status.code(), Some(0), "{}", text(&second.stderr));
+    assert_eq!(second.stdout, first.stdout);
+    assert_eq!(second.stderr, first.stderr);
+
+    let meta_after = fs::metadata(&wc_state_path).unwrap();
+    assert_eq!(meta_after.modified().unwrap(), mtime_before);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(meta_after.ino(), ino_before);
+    }
+}
+
+#[test]
+fn status_omits_empty_directory_markers_from_portability_and_conflicts() {
+    let sor = Sor::new("status-empty-dir-marker");
+    init(&sor);
+    fs::write(sor.work().join("ok.txt"), b"ok").unwrap();
+    let save = sor.run(["save", "-m", "initial"]);
+    assert_eq!(save.status.code(), Some(0), "{}", text(&save.stderr));
+
+    // Inject an empty-directory marker with a Windows-reserved name ("CON")
+    // into both the working copy and its parent revision so change.tree ==
+    // parent_change.tree and render_status reuses prepared.current_entries.
+    let repo = open_repo(&sor, LockMode::Write);
+    let (mut idx, _) = OpIndex::open(&repo).unwrap();
+    let signer = device(&sor, &repo);
+    let (view, change) = current(&repo, &idx);
+    let old_tree = Tree::decode(&repo.store().get(&change.tree).unwrap()).unwrap();
+    let empty_tree_id = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
+    let mut entries = old_tree.entries().to_vec();
+    entries.push(TreeEntry {
+        name: b"CON".to_vec(),
+        kind: EntryKind::Directory,
+        target: empty_tree_id,
+    });
+    let new_tree = Tree::new(entries).unwrap();
+    let new_tree_id = repo.store().put(&new_tree.encode().unwrap()).unwrap();
+
+    let parent_change = Change {
+        id: ChangeId::random().unwrap(),
+        parents: change.parents.clone(),
+        predecessors: Vec::new(),
+        tree: new_tree_id.clone(),
+        description: b"with empty dir marker".to_vec(),
+        time: SystemClock.now(),
+    };
+    let parent_id = repo.store().put(&parent_change.encode().unwrap()).unwrap();
+    let wc_change = Change {
+        id: change.id,
+        parents: vec![parent_id.clone()],
+        predecessors: vec![view.working_copy.clone()],
+        tree: new_tree_id.clone(),
+        description: Vec::new(),
+        time: SystemClock.now(),
+    };
+    let wc_id = repo.store().put(&wc_change.encode().unwrap()).unwrap();
+    let next_view = View::new(wc_id.clone(), vec![(b"main".to_vec(), parent_id.clone())]).unwrap();
+    record(
+        &repo,
+        &mut idx,
+        &signer,
+        op_type::SAVE,
+        &next_view,
+        &[parent_id, wc_id],
+        None,
+    )
+    .unwrap();
+    drop(idx);
+    drop(repo);
+
+    let out = sor.run(["status"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    assert!(stdout.contains("changes: none"), "{stdout}");
+    assert!(
+        !stdout.contains("portability warnings:"),
+        "empty-directory marker leaked into portability warnings:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("CON"),
+        "empty-directory marker leaked into status output:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("conflicts:"),
+        "empty-directory marker leaked into conflicts:\n{stdout}"
+    );
+
+    // The empty-directory marker must still be preserved in the tree itself.
+    let repo = open_repo(&sor, LockMode::Read);
+    let (idx, _) = OpIndex::open(&repo).unwrap();
+    let (_, after_change) = current(&repo, &idx);
+    assert_eq!(after_change.tree, new_tree_id);
+}

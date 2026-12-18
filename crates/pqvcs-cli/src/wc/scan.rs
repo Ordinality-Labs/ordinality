@@ -26,8 +26,10 @@ use crate::ops::{record, OpIndex};
 use crate::repo::Repo;
 use crate::wc::ignore::{git_excludes, IgnoreRules};
 use crate::wc::portable::{fold_key, is_hfs_repository_alias, portability_warnings, Problem};
-use crate::wc::state::{mtime_ns, reason, Entry, PathState, WcRecord, WcState};
-use crate::wc::tree::{build_tree, flatten, join, validate, EmptyDirs};
+use crate::wc::state::{mtime_ns, reason, Entry, LoadedWcState, PathState, WcRecord, WcState};
+use crate::wc::tree::{
+    build_tree, flatten_subtree_omit, flatten_with_empty_dirs, join, validate, EmptyDirs,
+};
 
 /// Something a Snapshot skipped or kept, named for the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,6 +135,21 @@ pub fn snapshot(
     Ok(report.op)
 }
 
+/// What [`snapshot_with_state`] produced for callers (such as `ord status`)
+/// that also need the active [`WcState`] and flattened working-copy entries.
+pub(crate) struct PreparedSnapshot {
+    pub(crate) report: SnapshotReport,
+    pub(crate) state: WcState,
+    pub(crate) current_entries: BTreeMap<Vec<u8>, Entry>,
+}
+
+struct ScanInternal {
+    scan: RevisionScan,
+    state_existed: bool,
+    old_state: WcState,
+    current_entries: BTreeMap<Vec<u8>, Entry>,
+}
+
 /// [`snapshot`], adding the untracked paths in `include` (and below them)
 /// whatever their size (`ord save --include`, Requirement 8.11), and
 /// returning the warnings and too-large files instead of printing them.
@@ -153,11 +170,33 @@ pub fn snapshot_with(
     signer: &Signer,
     include: &[Vec<u8>],
 ) -> Result<SnapshotReport, CliError> {
-    let RevisionScan {
-        changed,
-        state,
-        mut report,
-    } = scan_revision(repo, idx, include)?;
+    snapshot_with_state(repo, idx, signer, include, None).map(|prepared| prepared.report)
+}
+
+/// [`snapshot_with`], reusing a preloaded [`LoadedWcState`] when available,
+/// skipping `.sor/wc-state` rewrites on clean graduated scans, and returning
+/// the active [`WcState`] and `EmptyDirs::Omit` working-copy entries.
+pub(crate) fn snapshot_with_state(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+    include: &[Vec<u8>],
+    preloaded_state: Option<LoadedWcState>,
+) -> Result<PreparedSnapshot, CliError> {
+    let batch = repo.store().batch();
+    let ScanInternal {
+        scan:
+            RevisionScan {
+                changed,
+                state,
+                mut report,
+            },
+        state_existed,
+        old_state,
+        current_entries,
+    } = scan_revision_internal(repo, idx, include, &batch, preloaded_state, true)?;
+    batch.finish()?;
+    let had_change = changed.is_some();
     if let Some((view, rev)) = changed {
         report.op = Some(record(
             repo,
@@ -169,8 +208,21 @@ pub fn snapshot_with(
             None,
         )?);
     }
-    state.save(repo)?;
-    Ok(report)
+    let skip_save = !had_change
+        && state_existed
+        && state.records == old_state.records
+        && !old_state.has_racily_clean_records();
+    let active_state = if skip_save {
+        old_state
+    } else {
+        state.save(repo)?;
+        state
+    };
+    Ok(PreparedSnapshot {
+        report,
+        state: active_state,
+        current_entries,
+    })
 }
 
 /// What [`scan_revision`] found, before any Operation is recorded.
@@ -270,6 +322,57 @@ pub(crate) fn scan_revision_with_store(
     include: &[Vec<u8>],
     scan_store: &dyn ObjectStore,
 ) -> Result<RevisionScan, CliError> {
+    scan_revision_internal(repo, idx, include, scan_store, None, false).map(|out| out.scan)
+}
+
+fn entries_for_status(
+    store: &dyn ObjectStore,
+    old: &BTreeMap<Vec<u8>, Entry>,
+    empty_dirs: &BTreeSet<Vec<u8>>,
+    mut new: BTreeMap<Vec<u8>, Entry>,
+) -> Result<BTreeMap<Vec<u8>, Entry>, CliError> {
+    let has_dirs = new.values().any(|entry| entry.kind == EntryKind::Directory);
+    if !has_dirs {
+        return Ok(new);
+    }
+    let all_known_empty = new
+        .iter()
+        .filter(|(_, entry)| entry.kind == EntryKind::Directory)
+        .all(|(path, entry)| empty_dirs.contains(path) && old.get(path) == Some(entry));
+    if all_known_empty {
+        new.retain(|path, entry| {
+            !(entry.kind == EntryKind::Directory && empty_dirs.contains(path))
+        });
+        return Ok(new);
+    }
+    let mut out = BTreeMap::new();
+    for (path, entry) in new {
+        if entry.kind != EntryKind::Directory {
+            out.insert(path, entry);
+            continue;
+        }
+        if empty_dirs.contains(&path) && old.get(&path) == Some(&entry) {
+            continue;
+        }
+        if let Ok(sub) = Tree::decode(&store.get(&entry.target)?) {
+            if !sub.entries().is_empty() {
+                flatten_subtree_omit(store, &sub, &path, &mut out)?;
+            }
+        } else {
+            out.insert(path, entry);
+        }
+    }
+    Ok(out)
+}
+
+fn scan_revision_internal(
+    repo: &Repo,
+    idx: &OpIndex,
+    include: &[Vec<u8>],
+    scan_store: &dyn ObjectStore,
+    preloaded_state: Option<LoadedWcState>,
+    need_current_entries: bool,
+) -> Result<ScanInternal, CliError> {
     let started = SystemClock.now();
     let store = repo.store();
     let view_id = idx
@@ -283,16 +386,24 @@ pub(crate) fn scan_revision_with_store(
     let old_root = Tree::decode(&store.get(&old_rev.tree)?).map_err(KernelError::from)?;
     let mut old = BTreeMap::new();
     let mut opaque = Vec::new();
+    let mut empty_dirs = BTreeSet::new();
     // Empty-directory markers can carry Git foreign-only structure that the
     // filesystem scan cannot observe; keep them as opaque entries.
-    flatten(
+    flatten_with_empty_dirs(
         store,
         &old_root,
         &mut old,
         Some(&mut opaque),
+        &mut empty_dirs,
         EmptyDirs::Keep,
     )?;
-    let old_state = WcState::load(repo)?;
+    let LoadedWcState {
+        state: old_state,
+        existed: state_existed,
+    } = match preloaded_state {
+        Some(loaded) => loaded,
+        None => WcState::load_with_presence(repo)?,
+    };
 
     let resolved_include: Vec<Vec<u8>> = if repo.config().case_insensitive {
         include
@@ -330,33 +441,38 @@ pub(crate) fn scan_revision_with_store(
     // Step 4.
     scan.add_back(&opaque);
     // Step 5.
-    let root = build_tree(scan_store, &scan.new)?;
     let Scan {
         new,
         new_state,
         mut report,
         ..
     } = scan;
-    let changed = if root != old_rev.tree {
-        let tree = Tree::decode(&scan_store.get(&root)?).map_err(KernelError::from)?;
-        validate(scan_store, &tree)?;
-        let change = Change {
-            id: old_rev.id,
-            parents: old_rev.parents.clone(),
-            predecessors: vec![view.working_copy.clone()],
-            tree: root,
-            description: old_rev.description.clone(),
-            time: SystemClock.now(),
-        };
-        let rev = scan_store.put(&change.encode()?)?;
-        let new_view = View::new(rev.clone(), view.branches().to_vec())?;
-        scan_store.put(&new_view.encode()?)?;
-        Some((new_view, rev))
-    } else {
+    let unchanged_entries = new == old;
+    let changed = if unchanged_entries {
         None
+    } else {
+        let root = build_tree(scan_store, &new)?;
+        if root != old_rev.tree {
+            let tree = Tree::decode(&scan_store.get(&root)?).map_err(KernelError::from)?;
+            validate(scan_store, &tree)?;
+            let change = Change {
+                id: old_rev.id,
+                parents: old_rev.parents.clone(),
+                predecessors: vec![view.working_copy.clone()],
+                tree: root,
+                description: old_rev.description.clone(),
+                time: SystemClock.now(),
+            };
+            let rev = scan_store.put(&change.encode()?)?;
+            let new_view = View::new(rev.clone(), view.branches().to_vec())?;
+            scan_store.put(&new_view.encode()?)?;
+            Some((new_view, rev))
+        } else {
+            None
+        }
     };
     // Step 6.
-    if new.keys().any(|p| !old.contains_key(p)) {
+    if !unchanged_entries && new.keys().any(|p| !old.contains_key(p)) {
         let paths: Vec<Vec<u8>> = new.keys().cloned().collect();
         for (path, problem) in portability_warnings(repo.root(), &paths) {
             if !old.contains_key(&path) {
@@ -364,10 +480,20 @@ pub(crate) fn scan_revision_with_store(
             }
         }
     }
-    Ok(RevisionScan {
-        changed,
-        state: new_state,
-        report,
+    let current_entries = if need_current_entries {
+        entries_for_status(scan_store, &old, &empty_dirs, new)?
+    } else {
+        BTreeMap::new()
+    };
+    Ok(ScanInternal {
+        scan: RevisionScan {
+            changed,
+            state: new_state,
+            report,
+        },
+        state_existed,
+        old_state,
+        current_entries,
     })
 }
 
@@ -1150,6 +1276,7 @@ mod tests {
     use super::*;
     use crate::git::binary::test_support::{isolate_git_env, EnvGuard, TestDir as GitTestDir};
     use crate::ops::test_support::{fixture, init, Fixture, TestDir};
+    use crate::wc::tree::flatten;
 
     fn setup() -> Fixture {
         let mut f = fixture();

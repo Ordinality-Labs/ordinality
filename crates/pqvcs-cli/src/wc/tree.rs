@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -70,7 +70,51 @@ pub(crate) fn flatten(
         b"",
         Some(out),
         opaque,
+        None,
         empty_dirs,
+        &mut TreeBudget::default(),
+    )
+}
+
+/// [`flatten`], also recording the paths of empty-directory markers emitted
+/// when `empty_dirs` is [`EmptyDirs::Keep`]. Directory entries whose target
+/// does not decode as a [`Tree`] are not recorded in `empty_dir_paths`, so
+/// callers can filter out only the entries that [`EmptyDirs::Omit`] omits.
+pub(crate) fn flatten_with_empty_dirs(
+    store: &dyn ObjectStore,
+    tree: &Tree,
+    out: &mut BTreeMap<Vec<u8>, Entry>,
+    opaque: Option<&mut Vec<Vec<u8>>>,
+    empty_dir_paths: &mut BTreeSet<Vec<u8>>,
+    empty_dirs: EmptyDirs,
+) -> Result<(), CliError> {
+    flatten_at(
+        store,
+        tree,
+        b"",
+        Some(out),
+        opaque,
+        Some(empty_dir_paths),
+        empty_dirs,
+        &mut TreeBudget::default(),
+    )
+}
+
+/// Flattens a subtree rooted at `prefix` with [`EmptyDirs::Omit`].
+pub(crate) fn flatten_subtree_omit(
+    store: &dyn ObjectStore,
+    tree: &Tree,
+    prefix: &[u8],
+    out: &mut BTreeMap<Vec<u8>, Entry>,
+) -> Result<(), CliError> {
+    flatten_at(
+        store,
+        tree,
+        prefix,
+        Some(out),
+        None,
+        None,
+        EmptyDirs::Omit,
         &mut TreeBudget::default(),
     )
 }
@@ -82,23 +126,27 @@ pub(super) fn validate(store: &dyn ObjectStore, root: &Tree) -> Result<(), CliEr
         b"",
         None,
         None,
+        None,
         EmptyDirs::Omit,
         &mut TreeBudget::default(),
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn flatten_at(
     store: &dyn ObjectStore,
     tree: &Tree,
     prefix: &[u8],
     mut out: Option<&mut BTreeMap<Vec<u8>, Entry>>,
     mut opaque: Option<&mut Vec<Vec<u8>>>,
+    mut empty_dir_paths: Option<&mut BTreeSet<Vec<u8>>>,
     empty_dirs: EmptyDirs,
     budget: &mut TreeBudget,
 ) -> Result<(), CliError> {
     budget.enter(tree, prefix)?;
     for entry in tree.entries() {
         let path = join(prefix, &entry.name);
+        let mut is_empty_dir_marker = false;
         if entry.kind == EntryKind::Directory {
             if let Ok(sub) = Tree::decode(&store.get(&entry.target)?) {
                 if !matches!(empty_dirs, EmptyDirs::Keep) || !sub.entries().is_empty() {
@@ -108,11 +156,18 @@ fn flatten_at(
                         &path,
                         out.as_deref_mut(),
                         opaque.as_deref_mut(),
+                        empty_dir_paths.as_deref_mut(),
                         empty_dirs,
                         budget,
                     )?;
                     continue;
                 }
+                is_empty_dir_marker = true;
+            }
+        }
+        if is_empty_dir_marker {
+            if let Some(empty_dir_paths) = empty_dir_paths.as_deref_mut() {
+                empty_dir_paths.insert(path.clone());
             }
         }
         if matches!(entry.kind, EntryKind::Directory | EntryKind::Submodule) {
@@ -229,6 +284,7 @@ mod tests {
                 &root,
                 b"",
                 Some(&mut flat),
+                None,
                 None,
                 EmptyDirs::Omit,
                 &mut budget

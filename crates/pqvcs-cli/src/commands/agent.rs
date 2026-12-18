@@ -399,6 +399,16 @@ pub fn close_dead_runs(
     key_store: &KeyStore,
     current_signer: &Signer,
 ) -> Result<(), CliError> {
+    close_dead_runs_changed(repo, idx, key_store, current_signer).map(|_| ())
+}
+
+/// [`close_dead_runs`], returning `true` when at least one dead run was closed.
+pub(crate) fn close_dead_runs_changed(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    key_store: &KeyStore,
+    current_signer: &Signer,
+) -> Result<bool, CliError> {
     // shortcut: std can't catch Ctrl-C; if a signal-handling crate is ever pinned, the wrapper can close its own runs instead.
     struct OpenRun {
         start: ObjectId,
@@ -433,7 +443,7 @@ pub fn close_dead_runs(
         }
     }
     if open.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
 
     let existing_device;
@@ -476,7 +486,7 @@ pub fn close_dead_runs(
         // Operation naming its Revision is durable.
         scan.state.save(repo)?;
     }
-    Ok(())
+    Ok(true)
 }
 
 fn io_err(path: &Path, source: io::Error) -> CliError {
