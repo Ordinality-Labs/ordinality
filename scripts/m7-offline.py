@@ -105,10 +105,15 @@ APPCONTAINER_NETWORK_PROBE_PS1 = r"""param(
     [string]$Actor
 )
 
+function New-JsonSerializer {
+    [void][System.Reflection.Assembly]::Load("System.Web.Extensions, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35")
+    return [System.Web.Script.Serialization.JavaScriptSerializer]::new()
+}
+
 function Test-TcpEndpoint {
     param([string]$EndpointHost, [int]$Port, [string]$Token)
     try {
-        $client = New-Object System.Net.Sockets.TcpClient
+        $client = [System.Net.Sockets.TcpClient]::new()
         $async = $client.BeginConnect($EndpointHost, $Port, $null, $null)
         if ($async.AsyncWaitHandle.WaitOne(500, $false)) {
             $client.EndConnect($async)
@@ -131,7 +136,7 @@ function Test-TcpEndpoint {
 function Send-UdpEndpoint {
     param([string]$EndpointHost, [int]$Port, [string]$Token)
     try {
-        $client = New-Object System.Net.Sockets.UdpClient
+        $client = [System.Net.Sockets.UdpClient]::new()
         $bytes = [System.Text.Encoding]::ASCII.GetBytes($Token)
         $sent = $client.Send($bytes, $bytes.Length, $EndpointHost, $Port)
         $client.Close()
@@ -141,22 +146,23 @@ function Send-UdpEndpoint {
     }
 }
 
-$job = [System.IO.File]::ReadAllText($JobPath) | ConvertFrom-Json
-$endpointHost = [string]$job.endpoint.host
-$loopbackHost = [string]$job.endpoint.loopback_host
+$serializer = New-JsonSerializer
+$job = $serializer.DeserializeObject([System.IO.File]::ReadAllText($JobPath))
+$endpoint = $job["endpoint"]
+$endpointHost = [string]$endpoint["host"]
+$loopbackHost = if ($endpoint.Contains("loopback_host")) { [string]$endpoint["loopback_host"] } else { "" }
 if ([string]::IsNullOrEmpty($loopbackHost)) { $loopbackHost = "127.0.0.1" }
-$port = [int]$job.endpoint.port
-$udpPort = [int]$job.endpoint.udp_port
-$token = [string]$job.endpoint.token
-$result = [ordered]@{
-    actor = $Actor
-    tcp_primary_connected = (Test-TcpEndpoint -EndpointHost $endpointHost -Port $port -Token ($token + ":" + $Actor + ":tcp-primary"))
-    udp_primary_send_completed = (Send-UdpEndpoint -EndpointHost $endpointHost -Port $udpPort -Token ($token + ":" + $Actor + ":udp-primary"))
-    tcp_loopback_connected = (Test-TcpEndpoint -EndpointHost $loopbackHost -Port $port -Token ($token + ":" + $Actor + ":tcp-loopback"))
-    udp_loopback_send_completed = (Send-UdpEndpoint -EndpointHost $loopbackHost -Port $udpPort -Token ($token + ":" + $Actor + ":udp-loopback"))
-}
-$json = $result | ConvertTo-Json -Compress
-[System.IO.File]::WriteAllText($OutputPath, $json, (New-Object System.Text.UTF8Encoding($false)))
+$port = [int]$endpoint["port"]
+$udpPort = [int]$endpoint["udp_port"]
+$token = [string]$endpoint["token"]
+$result = [System.Collections.Generic.Dictionary[string, object]]::new()
+$result["actor"] = $Actor
+$result["tcp_primary_connected"] = (Test-TcpEndpoint -EndpointHost $endpointHost -Port $port -Token ($token + ":" + $Actor + ":tcp-primary"))
+$result["udp_primary_send_completed"] = (Send-UdpEndpoint -EndpointHost $endpointHost -Port $udpPort -Token ($token + ":" + $Actor + ":udp-primary"))
+$result["tcp_loopback_connected"] = (Test-TcpEndpoint -EndpointHost $loopbackHost -Port $port -Token ($token + ":" + $Actor + ":tcp-loopback"))
+$result["udp_loopback_send_completed"] = (Send-UdpEndpoint -EndpointHost $loopbackHost -Port $udpPort -Token ($token + ":" + $Actor + ":udp-loopback"))
+$json = $serializer.Serialize($result)
+[System.IO.File]::WriteAllText($OutputPath, $json, [System.Text.UTF8Encoding]::new($false))
 """
 
 APPCONTAINER_PROBE_PS1 = r"""param(
@@ -165,10 +171,15 @@ APPCONTAINER_PROBE_PS1 = r"""param(
     [string[]]$ProbeArgs
 )
 
+function New-JsonSerializer {
+    [void][System.Reflection.Assembly]::Load("System.Web.Extensions, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35")
+    return [System.Web.Script.Serialization.JavaScriptSerializer]::new()
+}
+
 function Test-TcpEndpoint {
     param([string]$EndpointHost, [int]$Port, [string]$Token)
     try {
-        $client = New-Object System.Net.Sockets.TcpClient
+        $client = [System.Net.Sockets.TcpClient]::new()
         $async = $client.BeginConnect($EndpointHost, $Port, $null, $null)
         if ($async.AsyncWaitHandle.WaitOne(500, $false)) {
             $client.EndConnect($async)
@@ -191,7 +202,7 @@ function Test-TcpEndpoint {
 function Send-UdpEndpoint {
     param([string]$EndpointHost, [int]$Port, [string]$Token)
     try {
-        $client = New-Object System.Net.Sockets.UdpClient
+        $client = [System.Net.Sockets.UdpClient]::new()
         $bytes = [System.Text.Encoding]::ASCII.GetBytes($Token)
         $sent = $client.Send($bytes, $bytes.Length, $EndpointHost, $Port)
         $client.Close()
@@ -206,7 +217,7 @@ function Quote-ProcessArgument {
     $arg = [string]$Value
     if ($arg.Length -eq 0) { return '""' }
     if ($arg -notmatch '[\s"]') { return $arg }
-    $builder = New-Object System.Text.StringBuilder
+    $builder = [System.Text.StringBuilder]::new()
     [void]$builder.Append('"')
     $slashes = 0
     foreach ($char in $arg.ToCharArray()) {
@@ -244,9 +255,9 @@ function Join-ProcessArguments {
 
 function Test-ReadOnlyInput {
     param([string]$Root)
-    $probePath = Join-Path $Root "write-probe.tmp"
+    $probePath = [System.IO.Path]::Combine($Root, "write-probe.tmp")
     try {
-        [System.IO.File]::WriteAllText($probePath, "write", (New-Object System.Text.UTF8Encoding($false)))
+        [System.IO.File]::WriteAllText($probePath, "write", [System.Text.UTF8Encoding]::new($false))
         return $false
     } catch {
         return $true
@@ -255,9 +266,9 @@ function Test-ReadOnlyInput {
 
 function Test-WritableOutput {
     param([string]$Root)
-    $probePath = Join-Path $Root "output-write-probe.tmp"
+    $probePath = [System.IO.Path]::Combine($Root, "output-write-probe.tmp")
     try {
-        [System.IO.File]::WriteAllText($probePath, "write", (New-Object System.Text.UTF8Encoding($false)))
+        [System.IO.File]::WriteAllText($probePath, "write", [System.Text.UTF8Encoding]::new($false))
         return $true
     } catch {
         return $false
@@ -267,20 +278,22 @@ function Test-WritableOutput {
 function Test-DescendantConnected {
     param([object]$Payload, [string]$Name)
     if ($null -eq $Payload) { return $true }
-    $property = $Payload.PSObject.Properties[$Name]
-    if ($null -eq $property) { return $true }
-    return [bool]$property.Value
+    if ($Payload -isnot [System.Collections.IDictionary]) { return $true }
+    if (-not $Payload.Contains($Name)) { return $true }
+    return [bool]$Payload[$Name]
 }
 
-$job = [System.IO.File]::ReadAllText($JobPath) | ConvertFrom-Json
-$inputRoot = [string]$job.input_root
-$outputRoot = [string]$job.output_root
-$endpointHost = [string]$job.endpoint.host
-$loopbackHost = [string]$job.endpoint.loopback_host
+$serializer = New-JsonSerializer
+$job = $serializer.DeserializeObject([System.IO.File]::ReadAllText($JobPath))
+$inputRoot = [string]$job["input_root"]
+$outputRoot = [string]$job["output_root"]
+$endpoint = $job["endpoint"]
+$endpointHost = [string]$endpoint["host"]
+$loopbackHost = if ($endpoint.Contains("loopback_host")) { [string]$endpoint["loopback_host"] } else { "" }
 if ([string]::IsNullOrEmpty($loopbackHost)) { $loopbackHost = "127.0.0.1" }
-$port = [int]$job.endpoint.port
-$udpPort = [int]$job.endpoint.udp_port
-$token = [string]$job.endpoint.token
+$port = [int]$endpoint["port"]
+$udpPort = [int]$endpoint["udp_port"]
+$token = [string]$endpoint["token"]
 $actor = "direct"
 
 $tcpPrimary = Test-TcpEndpoint -EndpointHost $endpointHost -Port $port -Token ($token + ":" + $actor + ":tcp-primary")
@@ -288,10 +301,12 @@ $udpPrimary = Send-UdpEndpoint -EndpointHost $endpointHost -Port $udpPort -Token
 $tcpLoopback = Test-TcpEndpoint -EndpointHost $loopbackHost -Port $port -Token ($token + ":" + $actor + ":tcp-loopback")
 $udpLoopback = Send-UdpEndpoint -EndpointHost $loopbackHost -Port $udpPort -Token ($token + ":" + $actor + ":udp-loopback")
 
-$descendantPath = Join-Path $outputRoot "descendant-network.json"
-if (Test-Path $descendantPath) { Remove-Item $descendantPath -Force -ErrorAction SilentlyContinue }
-$networkProbe = Join-Path $inputRoot "runner\appcontainer-network-probe.ps1"
-$powershell = Join-Path $PSHOME "powershell.exe"
+$descendantPath = [System.IO.Path]::Combine($outputRoot, "descendant-network.json")
+if ([System.IO.File]::Exists($descendantPath)) {
+    try { [System.IO.File]::Delete($descendantPath) } catch { }
+}
+$networkProbe = [System.IO.Path]::Combine($inputRoot, "runner\appcontainer-network-probe.ps1")
+$powershell = [System.IO.Path]::Combine($PSHOME, "powershell.exe")
 $descArgs = @(
     "-NoProfile",
     "-NonInteractive",
@@ -305,38 +320,44 @@ $descLine = Join-ProcessArguments -Arguments $descArgs
 $descendantStartError = $null
 $descendantExitCode = $null
 try {
-    $descendantProcess = Start-Process -FilePath $powershell -ArgumentList $descLine -WorkingDirectory ([string]$job.cwd) -Wait -NoNewWindow -PassThru -ErrorAction Stop
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = $powershell
+    $psi.Arguments = $descLine
+    $psi.WorkingDirectory = [string]$job["cwd"]
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $descendantProcess = [System.Diagnostics.Process]::Start($psi)
+    $descendantProcess.WaitForExit()
     $descendantExitCode = $descendantProcess.ExitCode
 } catch {
     $descendantStartError = $_.Exception.Message
 }
 $descendantPayload = $null
-if (Test-Path $descendantPath) {
+if ([System.IO.File]::Exists($descendantPath)) {
     try {
-        $descendantPayload = [System.IO.File]::ReadAllText($descendantPath) | ConvertFrom-Json
+        $descendantPayload = $serializer.DeserializeObject([System.IO.File]::ReadAllText($descendantPath))
     } catch {
         $descendantPayload = $null
     }
 }
 
-$payload = [ordered]@{
-    count = $ProbeArgs.Count
-    args = @($ProbeArgs)
-    tcp_primary_connected = $tcpPrimary
-    udp_primary_send_completed = $udpPrimary
-    tcp_loopback_connected = $tcpLoopback
-    udp_loopback_send_completed = $udpLoopback
-    input_read_only = (Test-ReadOnlyInput -Root $inputRoot)
-    output_writable = (Test-WritableOutput -Root $outputRoot)
-    descendant_payload_present = ($null -ne $descendantPayload)
-    descendant_start_error = $descendantStartError
-    descendant_exit_code = $descendantExitCode
-    descendant_tcp_primary_connected = (Test-DescendantConnected -Payload $descendantPayload -Name "tcp_primary_connected")
-    descendant_udp_primary_send_completed = (Test-DescendantConnected -Payload $descendantPayload -Name "udp_primary_send_completed")
-    descendant_tcp_loopback_connected = (Test-DescendantConnected -Payload $descendantPayload -Name "tcp_loopback_connected")
-    descendant_udp_loopback_send_completed = (Test-DescendantConnected -Payload $descendantPayload -Name "udp_loopback_send_completed")
-}
-$payload | ConvertTo-Json -Compress -Depth 5 | Write-Output
+$payload = [System.Collections.Generic.Dictionary[string, object]]::new()
+$payload["count"] = $ProbeArgs.Count
+$payload["args"] = [string[]]@($ProbeArgs)
+$payload["tcp_primary_connected"] = $tcpPrimary
+$payload["udp_primary_send_completed"] = $udpPrimary
+$payload["tcp_loopback_connected"] = $tcpLoopback
+$payload["udp_loopback_send_completed"] = $udpLoopback
+$payload["input_read_only"] = (Test-ReadOnlyInput -Root $inputRoot)
+$payload["output_writable"] = (Test-WritableOutput -Root $outputRoot)
+$payload["descendant_payload_present"] = ($null -ne $descendantPayload)
+$payload["descendant_start_error"] = $descendantStartError
+$payload["descendant_exit_code"] = $descendantExitCode
+$payload["descendant_tcp_primary_connected"] = (Test-DescendantConnected -Payload $descendantPayload -Name "tcp_primary_connected")
+$payload["descendant_udp_primary_send_completed"] = (Test-DescendantConnected -Payload $descendantPayload -Name "udp_primary_send_completed")
+$payload["descendant_tcp_loopback_connected"] = (Test-DescendantConnected -Payload $descendantPayload -Name "tcp_loopback_connected")
+$payload["descendant_udp_loopback_send_completed"] = (Test-DescendantConnected -Payload $descendantPayload -Name "udp_loopback_send_completed")
+[Console]::Out.WriteLine($serializer.Serialize($payload))
 exit 17
 """
 
