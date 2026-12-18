@@ -16,7 +16,7 @@ use pqvcs_kernel::KernelError;
 use super::config::{Eol, GitConfig};
 use crate::repo::Repo;
 use crate::wc::ignore::IgnoreRules;
-use crate::wc::tree::{join, TreeBudget};
+use crate::wc::tree::{join, validate_ord_tree_budget, TreeBudget};
 use crate::CliError;
 
 /// Parsed attribute rules for one tree.
@@ -95,6 +95,7 @@ type Values<'a> = HashMap<&'a [u8], &'a Value>;
 impl Attributes {
     /// Loads rules from the tree and Git's attribute files.
     pub fn from_tree(repo: &Repo, tree: &ObjectId, cfg: &GitConfig) -> Result<Self, CliError> {
+        validate_ord_tree_budget(repo.store(), tree, b"")?;
         let mut attrs = Self::new(cfg.ignorecase);
         if let Some(file) = &cfg.attributes_file {
             attrs.add_file(b"", &read_optional(&repo.root().join(file))?);
