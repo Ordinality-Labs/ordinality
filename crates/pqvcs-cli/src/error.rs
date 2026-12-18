@@ -147,6 +147,9 @@ pub enum CliError {
         "cannot colocate with Git: {0}; use a regular Git clone or keep using ord without Git"
     )]
     NotColocatable(&'static str),
+    /// Hosted enrollment preview, pinning or local sync-state handling failed.
+    #[error("hosted enrollment failed: {0}")]
+    HostedEnrollment(String),
     /// A file system operation failed. The path is escaped for display
     /// (Requirement 18.3): a repository or file name can hold control bytes.
     #[error("{}: {source}", crate::display::escape(.path.as_os_str().as_encoded_bytes()))]
@@ -208,6 +211,7 @@ impl CliError {
             Self::GitBusy => "git_busy",
             Self::GitInProgress(_) => "git_in_progress",
             Self::NotColocatable(_) => "not_colocatable",
+            Self::HostedEnrollment(_) => "hosted_enrollment_failed",
             Self::Io { .. } => "io_error",
             Self::ProofCreate { .. } => "proof_creation_failed",
             Self::ProofVerify { .. } => "proof_verification_failed",
