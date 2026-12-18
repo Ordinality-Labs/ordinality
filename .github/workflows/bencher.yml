@@ -75,14 +75,13 @@ jobs:
       - name: Publish to Bencher (when BENCHER_API_TOKEN is configured)
         env:
           BENCHER_API_TOKEN: ${{ secrets.BENCHER_API_TOKEN }}
+          BENCHER_BRANCH: ${{ github.ref_name }}
         if: env.BENCHER_API_TOKEN != ''
         uses: bencherdev/bencher@c1af422ce465c0caec8070ec00e1966ba24c0ef1 # v0.6.19
         with:
           args: >
             run
             --project ordinality
-            --token ${{ secrets.BENCHER_API_TOKEN }}
-            --branch ${{ github.ref_name }}
             --testbed ubuntu-latest
             --adapter json
             "cat /tmp/bench-out/bmf.json"
