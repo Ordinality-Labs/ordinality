@@ -394,3 +394,60 @@ fn agent_imports_git_work_inside_and_at_end_as_the_agent_key() {
     );
     assert_eq!(git_ok(&sor, &["show", "HEAD:agent-two.txt"]), b"two\n");
 }
+
+#[test]
+fn status_rejects_leading_hyphen_symbolic_head_in_reftable_repo() {
+    let version_out = Command::new("git").arg("version").output().unwrap();
+    assert!(version_out.status.success(), "{version_out:?}");
+    let version_text = String::from_utf8_lossy(&version_out.stdout);
+    let version = version_text.strip_prefix("git version ").unwrap();
+    let mut parts = version.split('.');
+    let major = parts.next().unwrap().parse::<u32>().unwrap();
+    let minor = parts.next().unwrap().parse::<u32>().unwrap();
+    if (major, minor) < (2, 45) {
+        eprintln!("skipping reftable status test: installed git is older than 2.45");
+        return;
+    }
+
+    let sor = Sor::new("git-status-reftable-leading-hyphen");
+    git_ok(
+        &sor,
+        &[
+            "init",
+            "--quiet",
+            "--template=",
+            "--ref-format=reftable",
+            "-b",
+            "main",
+        ],
+    );
+    git_ok(&sor, &["config", "--local", "core.autocrlf", "false"]);
+    git_ok(&sor, &["commit", "--allow-empty", "-q", "-m", "initial"]);
+    ok(sor_command(&sor, &["init"]));
+
+    let reftable_dir = sor.work().join(".git").join("reftable");
+    let old_target = b"refs/heads/main";
+    let new_target = b"--sort=bad/keys";
+    assert_eq!(old_target.len(), new_target.len());
+    let mut patched = false;
+    for entry in fs::read_dir(&reftable_dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("ref") {
+            continue;
+        }
+        let mut data = fs::read(&path).unwrap();
+        if let Some(pos) = data.windows(old_target.len()).position(|w| w == old_target) {
+            data[pos..pos + old_target.len()].copy_from_slice(new_target);
+            fs::write(&path, &data).unwrap();
+            patched = true;
+            break;
+        }
+    }
+    assert!(patched, "failed to locate refs/heads/main in reftable");
+
+    let out = run_sor(&sor, &["status"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("invalid Git HEAD ref name"), "{stderr}");
+    assert!(!stderr.contains("unknown field name"), "{stderr}");
+}

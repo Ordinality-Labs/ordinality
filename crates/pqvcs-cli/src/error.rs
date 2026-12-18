@@ -60,6 +60,10 @@ pub enum CliError {
     /// `ord redo` found no undone Operation that can be redone.
     #[error("nothing to redo")]
     NothingToRedo,
+    /// A path given to `ord restore` does not exist in the working copy or
+    /// source revision.
+    #[error("path not found: {}", crate::display::escape(.0))]
+    PathNotFound(Vec<u8>),
     /// A revision expression names nothing.
     #[error("unknown revision {0}")]
     UnknownRevision(String),
@@ -197,6 +201,7 @@ impl CliError {
             Self::Proof(_) => "proof_error",
             Self::NothingToUndo => "nothing_to_undo",
             Self::NothingToRedo => "nothing_to_redo",
+            Self::PathNotFound(_) => "path_not_found",
             Self::UnknownRevision(_) => "unknown_revision",
             Self::AmbiguousRevision { .. } => "ambiguous_revision",
             Self::UnknownRun(_) => "unknown_run",
@@ -266,5 +271,14 @@ mod tests {
         let shown = err.to_string();
         assert!(shown.starts_with("repo\\x1b[31m\\x0a: "), "{shown}");
         assert!(!shown.contains('\x1b'));
+    }
+
+    #[test]
+    fn path_not_found_escapes_control_bytes_and_has_stable_kind() {
+        let err = CliError::PathNotFound(b"line\nfeed\x1b[31m".to_vec());
+        let shown = err.to_string();
+        assert_eq!(shown, "path not found: line\\x0afeed\\x1b[31m");
+        assert!(!shown.contains(['\n', '\x1b']));
+        assert_eq!(err.stable_kind(), "path_not_found");
     }
 }
