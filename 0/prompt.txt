@@ -1,0 +1,5 @@
+you can kill the devin process that spawned that subagent
+
+---
+
+while we wait, what can I expect from the end of this swarm run in entirety?
