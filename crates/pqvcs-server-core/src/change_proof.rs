@@ -3497,16 +3497,35 @@ fn insert_missing_object_list(
     }
 }
 
-/// Returns the exact object closure roots declared by a decoded proof envelope.
+/// Returns the SHA-384 object closure roots declared by a decoded proof envelope.
 ///
 /// The set combines proposal input/output object IDs, an externally referenced
-/// policy-evidence object, and the CAS objects declared by the embedded provenance
-/// capsule. These are content-addressed object roots only: callers that retain a
-/// portable proof set must supply the corresponding bytes explicitly and must not
-/// treat diagnostic JSON or object-root names as proof input. Malformed capsule or
-/// object-ID widths are ignored here because semantic verification reports them
-/// through the authoritative refusal path.
+/// policy-evidence object, and the SHA-384 CAS objects declared by the embedded
+/// provenance capsule. These are content-addressed object roots only: callers
+/// that retain a portable proof set must supply the corresponding bytes
+/// explicitly and must not treat diagnostic JSON or object-root names as proof
+/// input. Malformed capsule or object-ID widths are ignored here because
+/// semantic verification reports them through the authoritative refusal path.
+/// Callers enforcing closure completeness outside `evaluate_at` should use
+/// `checked_object_closure_roots` so non-SHA-384 capsule object IDs fail closed
+/// instead of being omitted.
 pub fn object_closure_roots(envelope: &ProofEnvelope) -> BTreeSet<[u8; 48]> {
+    collect_object_closure_roots(envelope, false).unwrap_or_default()
+}
+
+/// Returns the SHA-384 object closure roots declared by a decoded proof
+/// envelope, refusing any decodable capsule whose manifest declares a
+/// non-SHA-384 object ID instead of omitting it from the closure set.
+pub(crate) fn checked_object_closure_roots(
+    envelope: &ProofEnvelope,
+) -> Result<BTreeSet<[u8; 48]>, PccRefusal> {
+    collect_object_closure_roots(envelope, true)
+}
+
+fn collect_object_closure_roots(
+    envelope: &ProofEnvelope,
+    reject_non_sha384_capsule_objects: bool,
+) -> Result<BTreeSet<[u8; 48]>, PccRefusal> {
     let mut roots = BTreeSet::new();
     if let Some(proposal) = envelope.record(RecordKind::Proposal) {
         for field_id in [P_INPUT_OBJECTS, P_OUTPUT_OBJECTS] {
@@ -3532,15 +3551,27 @@ pub fn object_closure_roots(envelope: &ProofEnvelope) -> BTreeSet<[u8; 48]> {
     {
         if let Ok(capsule) = crate::capsule::decode(capsule_bytes) {
             for (algorithm, digest) in &capsule.manifest.objects {
-                if algorithm == b"sha384" {
-                    if let Ok(object_id) = <[u8; 48]>::try_from(digest.as_slice()) {
-                        roots.insert(object_id);
+                if algorithm != b"sha384" {
+                    if reject_non_sha384_capsule_objects {
+                        return Err(refusal(
+                            RefusalCode::PccCapsuleMismatch,
+                            "capsule.manifest.objects",
+                        ));
                     }
+                    continue;
+                }
+                if let Ok(object_id) = <[u8; 48]>::try_from(digest.as_slice()) {
+                    roots.insert(object_id);
+                } else if reject_non_sha384_capsule_objects {
+                    return Err(refusal(
+                        RefusalCode::PccCapsuleMalformed,
+                        "capsule.manifest.objects",
+                    ));
                 }
             }
         }
     }
-    roots
+    Ok(roots)
 }
 
 /// Computes the typed missing-dependency state for a decoded envelope and a
@@ -8073,6 +8104,176 @@ pub(crate) mod tests {
         assert_eq!(
             RefusalCode::PccCapsuleMismatch.next_action(),
             "rebind-capsule"
+        );
+    }
+
+    #[test]
+    fn sha512_capsule_objects_are_refused_by_verifier_and_archive_closure() {
+        let mut envelope = positive_envelope();
+        let domain = record_bytes(&envelope, RecordKind::Repository, 1);
+        let repo = record_bytes(&envelope, RecordKind::Repository, R_REPOSITORY_ID);
+        let sha512_id = |fill: u8| TypedId {
+            alg: HashAlg::Sha512,
+            digest: patterned(fill, 64),
+        };
+
+        // 1. Mixed sha384 subject/result with a sha512 manifest object fails capsule decoding.
+        let mut mixed_manifest = Vec::new();
+        put_u64(&mut mixed_manifest, 1);
+        put_b(&mut mixed_manifest, &domain).unwrap();
+        put_b(&mut mixed_manifest, &repo).unwrap();
+        put_id(
+            &mut mixed_manifest,
+            &typed_id(record_bytes(&envelope, RecordKind::Proposal, P_CHANGE_ID)),
+        )
+        .unwrap();
+        put_id(
+            &mut mixed_manifest,
+            &typed_id(record_bytes(
+                &envelope,
+                RecordKind::Integration,
+                I_INTEGRATED_TREE,
+            )),
+        )
+        .unwrap();
+        put_u64(&mut mixed_manifest, 41);
+        put_u64(&mut mixed_manifest, 6);
+        put_n(&mut mixed_manifest, 1).unwrap();
+        put_id(&mut mixed_manifest, &sha512_id(0x71)).unwrap();
+        put_n(&mut mixed_manifest, 1).unwrap();
+        put_id(&mut mixed_manifest, &typed_id(id48(0x62))).unwrap();
+        let mixed_hash = sha384(&mixed_manifest);
+        let mut mixed_capsule = Vec::new();
+        mixed_capsule.extend_from_slice(crate::capsule::TAG);
+        put_u64(&mut mixed_capsule, crate::capsule::KIND_PROVENANCE_RECEIPT);
+        put_b(&mut mixed_capsule, &mixed_manifest).unwrap();
+        put_b(&mut mixed_capsule, &mixed_hash).unwrap();
+        put_n(&mut mixed_capsule, crate::capsule::SECTION_COUNT).unwrap();
+        for section in 1..=crate::capsule::SECTION_COUNT {
+            put_u64(&mut mixed_capsule, u64::try_from(section).unwrap());
+            let mut body = Vec::new();
+            put_n(&mut body, 1).unwrap();
+            put_b(&mut body, &patterned(section as u8, 24)).unwrap();
+            put_b(&mut mixed_capsule, &body).unwrap();
+        }
+        let mut mixed_env = positive_envelope();
+        replace_bytes(&mut mixed_env, RecordKind::Capsule, 2, mixed_manifest);
+        replace_bytes(&mut mixed_env, RecordKind::Capsule, 3, mixed_hash.to_vec());
+        replace_bytes(&mut mixed_env, RecordKind::Capsule, C_BYTES, mixed_capsule);
+        refresh_fixture_digests(&mut mixed_env);
+        let mixed_bytes = encode(&mixed_env).unwrap();
+        assert!(matches!(
+            evaluate_at(&mixed_bytes, Some(150)),
+            ProofVerdict::Refused(refusal)
+                if refusal.code == RefusalCode::PccCapsuleMalformed
+                    && refusal.field == "capsule.bytes"
+        ));
+
+        // 2. Valid pure sha512 capsule declaring a sha512 object is still refused by evaluate_at.
+        let mut manifest = Vec::new();
+        put_u64(&mut manifest, 1);
+        put_b(&mut manifest, &domain).unwrap();
+        put_b(&mut manifest, &repo).unwrap();
+        put_id(&mut manifest, &sha512_id(0x31)).unwrap();
+        put_id(&mut manifest, &sha512_id(0x32)).unwrap();
+        put_u64(&mut manifest, 41);
+        put_u64(&mut manifest, 6);
+        put_n(&mut manifest, 1).unwrap();
+        put_id(&mut manifest, &sha512_id(0x61)).unwrap();
+        put_n(&mut manifest, 1).unwrap();
+        put_id(&mut manifest, &sha512_id(0x62)).unwrap();
+        let manifest_hash = sha384(&manifest);
+        let mut capsule = Vec::new();
+        capsule.extend_from_slice(crate::capsule::TAG);
+        put_u64(&mut capsule, crate::capsule::KIND_PROVENANCE_RECEIPT);
+        put_b(&mut capsule, &manifest).unwrap();
+        put_b(&mut capsule, &manifest_hash).unwrap();
+        put_n(&mut capsule, crate::capsule::SECTION_COUNT).unwrap();
+        for section in 1..=crate::capsule::SECTION_COUNT {
+            put_u64(&mut capsule, u64::try_from(section).unwrap());
+            let mut body = Vec::new();
+            put_n(&mut body, 1).unwrap();
+            put_b(&mut body, &patterned(section as u8, 24)).unwrap();
+            put_b(&mut capsule, &body).unwrap();
+        }
+        assert!(crate::capsule::decode(&capsule).is_ok());
+
+        replace_bytes(&mut envelope, RecordKind::Capsule, 2, manifest);
+        replace_bytes(
+            &mut envelope,
+            RecordKind::Capsule,
+            3,
+            manifest_hash.to_vec(),
+        );
+        replace_bytes(&mut envelope, RecordKind::Capsule, C_BYTES, capsule);
+        refresh_fixture_digests(&mut envelope);
+        let proof_bytes = encode(&envelope).unwrap();
+        let proof_id = sha384(&proof_bytes);
+        let proof_digest = decode(&proof_bytes).unwrap().transport_digest;
+
+        assert!(matches!(
+            evaluate_at(&proof_bytes, Some(150)),
+            ProofVerdict::Refused(refusal)
+                if refusal.code == RefusalCode::PccIntegrationMismatch
+                    && refusal.field == "integration.integratedTree"
+        ));
+
+        // 3. Hosted archive preview and export-package decode must fail closed
+        //    instead of silently dropping valid sha512 capsule object IDs.
+        let scope = crate::hosted_enrollment::HostedScope::new(
+            [1; 16],
+            crate::hosted_enrollment::HostedRepositoryIdentity::new(
+                [2; 16],
+                1,
+                b"sha384".to_vec(),
+                STRICT_PROFILE.to_vec(),
+            )
+            .unwrap(),
+            [3; 16],
+            [4; 16],
+            b"refs/heads/main".to_vec(),
+        )
+        .unwrap();
+        let preview_input = crate::hosted_archive::ProofSetInput {
+            scope: scope.clone(),
+            target: b"refs/heads/main".to_vec(),
+            proof_name: "proof.ocp".to_owned(),
+            proof_bytes: proof_bytes.clone(),
+            objects: Vec::new(),
+            evaluation_time_ms: Some(150),
+            object_roots: vec!["root".to_owned()],
+        };
+        assert_eq!(
+            crate::hosted_archive::preview_proof_set(&preview_input),
+            Err(crate::hosted_archive::HostedArchiveError::ProofRefused(
+                "ERR_PCC_CAPSULE_MISMATCH"
+            ))
+        );
+
+        let mut export = Vec::new();
+        export.extend_from_slice(crate::hosted_archive::EXPORT_PACKAGE_TAG);
+        put_u64(&mut export, 1);
+        put_n(&mut export, 1).unwrap();
+        scope.encode(&mut export).unwrap();
+        put_b(&mut export, b"refs/heads/main").unwrap();
+        put_b(&mut export, &proof_id).unwrap();
+        put_b(&mut export, &proof_digest).unwrap();
+        put_u64(&mut export, 0);
+        put_u64(&mut export, 1);
+        put_u64(&mut export, 150);
+        put_n(&mut export, 1).unwrap();
+        put_b(&mut export, b"root").unwrap();
+        put_n(&mut export, 1).unwrap();
+        put_u64(&mut export, 1); // ArchiveObjectKind::Proof
+        put_u64(&mut export, 4); // EvidenceClass::AcceptedProofBytes
+        put_b(&mut export, &proof_id).unwrap();
+        put_b(&mut export, b"proof.ocp").unwrap();
+        put_b(&mut export, &proof_bytes).unwrap();
+        assert_eq!(
+            crate::hosted_archive::decode_export_package(&export),
+            Err(crate::hosted_archive::HostedArchiveError::ProofRefused(
+                "ERR_PCC_CAPSULE_MISMATCH"
+            ))
         );
     }
 

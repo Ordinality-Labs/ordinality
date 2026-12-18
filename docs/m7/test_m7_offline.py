@@ -271,6 +271,24 @@ class ProbeValidationTests(unittest.TestCase):
         self.assertNotEqual(m7_offline.APPCONTAINER_WRITE_DENY & m7_offline.FILE_GENERIC_WRITE, 0)
         self.assertNotEqual(m7_offline.APPCONTAINER_READ_EXECUTE & m7_offline.FILE_GENERIC_EXECUTE, 0)
 
+    def test_appcontainer_probes_avoid_powershell_module_cmdlets(self) -> None:
+        for name, script in (
+            ("APPCONTAINER_PROBE_PS1", m7_offline.APPCONTAINER_PROBE_PS1),
+            ("APPCONTAINER_NETWORK_PROBE_PS1", m7_offline.APPCONTAINER_NETWORK_PROBE_PS1),
+        ):
+            for cmdlet in (
+                "ConvertTo-Json",
+                "ConvertFrom-Json",
+                "Start-Process",
+                "Join-Path",
+                "Test-Path",
+                "Remove-Item",
+                "Write-Output",
+                "New-Object",
+            ):
+                with self.subTest(script=name, cmdlet=cmdlet):
+                    self.assertNotIn(cmdlet, script)
+
 
 class HarnessPropagationTests(unittest.TestCase):
     def test_m5_and_m6_harnesses_label_and_prepend_m7_runner(self) -> None:

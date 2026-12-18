@@ -21,10 +21,14 @@ use crate::rec_codec::{
     check_record_size, put_b, put_n, put_u64, Reader, RecordError, RecordErrorKind,
 };
 
-/// Canonical enrollment-preview record tag, including its terminal NUL.
-pub const PREVIEW_TAG: &[u8] = b"pqvcs/hosted-enrollment-preview/v1\0";
-/// Canonical local enrollment-pin record tag, including its terminal NUL.
-pub const PIN_TAG: &[u8] = b"pqvcs/hosted-enrollment-pin/v1\0";
+/// Canonical enrollment-preview record tag (v2), including its terminal NUL.
+pub const PREVIEW_TAG: &[u8] = b"pqvcs/hosted-enrollment-preview/v2\0";
+/// Legacy v1 enrollment-preview record tag (pre-target), accepted on decode only.
+pub const PREVIEW_TAG_V1: &[u8] = b"pqvcs/hosted-enrollment-preview/v1\0";
+/// Canonical local enrollment-pin record tag (v2), including its terminal NUL.
+pub const PIN_TAG: &[u8] = b"pqvcs/hosted-enrollment-pin/v2\0";
+/// Legacy v1 local enrollment-pin record tag (pre-target, pre-`policy_id`), accepted on decode only.
+pub const PIN_TAG_V1: &[u8] = b"pqvcs/hosted-enrollment-pin/v1\0";
 /// Maximum bytes in the repository hash-algorithm or signature-profile names.
 pub const MAX_HOSTED_NAME_BYTES: usize = 128;
 /// Maximum grants or evidence classes in one preview.
@@ -173,6 +177,14 @@ impl HostedScope {
         Ok(out)
     }
 
+    fn encode_v1(&self, out: &mut Vec<u8>) -> Result<(), RecordError> {
+        put_b(out, &self.team_id)?;
+        self.repository.encode(out)?;
+        put_b(out, &self.authority_journal_id)?;
+        put_b(out, &self.target_log_id)?;
+        Ok(())
+    }
+
     /// Decodes a canonical exact hosted scope.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, RecordError> {
         Ok(Self {
@@ -188,6 +200,16 @@ impl HostedScope {
                 }
                 target
             },
+        })
+    }
+
+    fn decode_v1(reader: &mut Reader<'_>) -> Result<Self, RecordError> {
+        Ok(Self {
+            team_id: reader.d()?,
+            repository: HostedRepositoryIdentity::decode(reader)?,
+            authority_journal_id: reader.d()?,
+            target_log_id: reader.d()?,
+            target: Vec::new(),
         })
     }
 }
@@ -549,8 +571,13 @@ impl EnrollmentPreview {
 
     /// Appends canonical preview bytes.
     pub fn encode(&self, out: &mut Vec<u8>) -> Result<(), RecordError> {
-        out.extend_from_slice(PREVIEW_TAG);
-        self.scope.encode(out)?;
+        if self.scope.target.is_empty() {
+            out.extend_from_slice(PREVIEW_TAG_V1);
+            self.scope.encode_v1(out)?;
+        } else {
+            out.extend_from_slice(PREVIEW_TAG);
+            self.scope.encode(out)?;
+        }
         put_b(out, &self.trusted_policy_publisher)?;
         put_n(out, self.requested_grants.len())?;
         for grant in &self.requested_grants {
@@ -574,12 +601,29 @@ impl EnrollmentPreview {
         Ok(out)
     }
 
-    /// Decodes canonical preview bytes with strict trailing-byte and bound checks.
+    /// Decodes canonical preview bytes (v2 or legacy v1) with strict trailing-byte and bound checks.
     pub fn decode(bytes: &[u8]) -> Result<Self, RecordError> {
+        if bytes.starts_with(PREVIEW_TAG) {
+            Self::decode_with_tag(bytes, PREVIEW_TAG, false)
+        } else if bytes.starts_with(PREVIEW_TAG_V1) {
+            Self::decode_with_tag(bytes, PREVIEW_TAG_V1, true)
+        } else {
+            check_record_size(bytes)?;
+            let mut reader = Reader::new(bytes);
+            reader.tag(PREVIEW_TAG)?;
+            unreachable!("tag mismatch must return an error")
+        }
+    }
+
+    fn decode_with_tag(bytes: &[u8], tag: &[u8], legacy_v1: bool) -> Result<Self, RecordError> {
         check_record_size(bytes)?;
         let mut reader = Reader::new(bytes);
-        reader.tag(PREVIEW_TAG)?;
-        let scope = HostedScope::decode(&mut reader)?;
+        reader.tag(tag)?;
+        let scope = if legacy_v1 {
+            HostedScope::decode_v1(&mut reader)?
+        } else {
+            HostedScope::decode(&mut reader)?
+        };
         let trusted_policy_publisher = reader.k()?;
         let grants = decode_grants(&mut reader)?;
         let transfer_choices = TransferChoices::decode(&mut reader)?;
@@ -777,10 +821,14 @@ impl LocalEnrollmentPin {
         self.last_sync = health;
     }
 
-    /// Encodes the complete local pin.
+    /// Encodes the complete local pin (v2, or preserves legacy v1 when `scope.target` is empty).
     pub fn encode_vec(&self) -> Result<Vec<u8>, RecordError> {
+        let legacy_v1 = self.preview.scope.target.is_empty();
+        if legacy_v1 && self.active_policy.is_some_and(|p| p.policy_id != [0; 48]) {
+            return Err(invalid(0));
+        }
         let mut out = Vec::new();
-        out.extend_from_slice(PIN_TAG);
+        out.extend_from_slice(if legacy_v1 { PIN_TAG_V1 } else { PIN_TAG });
         let preview = self.preview.encode_vec()?;
         put_b(&mut out, &preview)?;
         put_b(&mut out, &self.preview_digest)?;
@@ -788,22 +836,47 @@ impl LocalEnrollmentPin {
         put_u64(&mut out, u64::from(self.active_policy.is_some()));
         if let Some(active) = self.active_policy {
             put_u64(&mut out, active.epoch);
-            put_b(&mut out, &active.policy_id)?;
+            if !legacy_v1 {
+                put_b(&mut out, &active.policy_id)?;
+            }
             put_b(&mut out, &active.digest)?;
         }
         put_u64(&mut out, self.last_sync.code());
         Ok(out)
     }
 
-    /// Decodes and validates a complete local pin.
+    /// Decodes and validates a complete local pin (v2 or legacy pre-PR-#391 v1).
     pub fn decode(bytes: &[u8]) -> Result<Self, RecordError> {
+        if bytes.starts_with(PIN_TAG) {
+            Self::decode_with_tag(bytes, PIN_TAG, false)
+        } else if bytes.starts_with(PIN_TAG_V1) {
+            Self::decode_with_tag(bytes, PIN_TAG_V1, true)
+        } else {
+            check_record_size(bytes)?;
+            let mut reader = Reader::new(bytes);
+            reader.tag(PIN_TAG)?;
+            unreachable!("tag mismatch must return an error")
+        }
+    }
+
+    fn decode_with_tag(bytes: &[u8], tag: &[u8], legacy_v1: bool) -> Result<Self, RecordError> {
         check_record_size(bytes)?;
         let mut reader = Reader::new(bytes);
-        reader.tag(PIN_TAG)?;
+        reader.tag(tag)?;
         let preview_span = reader.b()?;
-        let preview = EnrollmentPreview::decode(preview_span.bytes)?;
+        let preview_tag = if legacy_v1 {
+            PREVIEW_TAG_V1
+        } else {
+            PREVIEW_TAG
+        };
+        let preview =
+            EnrollmentPreview::decode_with_tag(preview_span.bytes, preview_tag, legacy_v1)?;
         let stored_digest = reader.k()?;
-        let digest = preview.digest().map_err(|_| malformed(0))?;
+        let digest = if legacy_v1 {
+            sha384(preview_span.bytes)
+        } else {
+            preview.digest().map_err(|_| malformed(0))?
+        };
         if digest != stored_digest {
             return Err(RecordError::new(
                 RecordErrorKind::ScopeMismatch,
@@ -821,10 +894,13 @@ impl LocalEnrollmentPin {
             _ => return Err(invalid(reader.pos().saturating_sub(1))),
         };
         let active_policy = if has_policy {
+            let epoch = reader.u64()?;
+            let policy_id = if legacy_v1 { [0; 48] } else { reader.k()? };
+            let digest = reader.k()?;
             Some(HostedPolicyPin {
-                epoch: reader.u64()?,
-                policy_id: reader.k()?,
-                digest: reader.k()?,
+                policy_id,
+                epoch,
+                digest,
             })
         } else {
             None
@@ -1000,5 +1076,234 @@ mod tests {
             EnrollmentPreview::decode(&bytes).unwrap_err().kind,
             RecordErrorKind::TrailingBytes
         );
+    }
+
+    fn legacy_v1_preview_bytes(fill: u8) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"pqvcs/hosted-enrollment-preview/v1\0");
+        put_b(&mut out, &[fill; 16]).unwrap();
+        identity(fill.wrapping_add(1)).encode(&mut out).unwrap();
+        put_b(&mut out, &[fill.wrapping_add(2); 16]).unwrap();
+        put_b(&mut out, &[fill.wrapping_add(3); 16]).unwrap();
+        put_b(&mut out, &[fill.wrapping_add(4); 48]).unwrap();
+        let grants = [HostedGrant::EnrolledReader, HostedGrant::Exporter];
+        put_n(&mut out, grants.len()).unwrap();
+        for grant in grants {
+            put_u64(&mut out, grant.code());
+        }
+        TransferChoices::none()
+            .with(TransferKind::PolicyDistribution)
+            .encode(&mut out);
+        let evidence = [
+            EvidenceClass::EnrollmentMetadata,
+            EvidenceClass::PolicyReleases,
+        ];
+        put_n(&mut out, evidence.len()).unwrap();
+        for class in evidence {
+            put_u64(&mut out, class.code());
+        }
+        put_u64(&mut out, 14);
+        put_u64(&mut out, 7);
+        put_b(&mut out, &[fill.wrapping_add(5); 48]).unwrap();
+        out
+    }
+
+    fn legacy_v1_pin_bytes(
+        preview_bytes: &[u8],
+        preview_digest: [u8; 48],
+        sync_enabled: bool,
+        active_policy: Option<(u64, [u8; 48])>,
+        last_sync: SyncHealth,
+    ) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"pqvcs/hosted-enrollment-pin/v1\0");
+        put_b(&mut out, preview_bytes).unwrap();
+        put_b(&mut out, &preview_digest).unwrap();
+        put_u64(&mut out, u64::from(sync_enabled));
+        put_u64(&mut out, u64::from(active_policy.is_some()));
+        if let Some((epoch, policy_digest)) = active_policy {
+            put_u64(&mut out, epoch);
+            put_b(&mut out, &policy_digest).unwrap();
+        }
+        put_u64(&mut out, last_sync.code());
+        out
+    }
+
+    #[test]
+    fn hosted_enrollment_decodes_legacy_v1_pin_without_policy() {
+        let preview_bytes = legacy_v1_preview_bytes(10);
+        let preview_digest = sha384(&preview_bytes);
+        let pin_bytes = legacy_v1_pin_bytes(
+            &preview_bytes,
+            preview_digest,
+            true,
+            None,
+            SyncHealth::NeverSynced,
+        );
+        let decoded = LocalEnrollmentPin::decode(&pin_bytes).unwrap();
+        assert_eq!(decoded.preview.scope.team_id, [10; 16]);
+        assert_eq!(decoded.preview.scope.authority_journal_id, [12; 16]);
+        assert_eq!(decoded.preview.scope.target_log_id, [13; 16]);
+        assert!(decoded.preview.scope.target.is_empty());
+        assert_eq!(decoded.preview_digest, preview_digest);
+        assert!(decoded.sync_enabled);
+        assert_eq!(decoded.active_policy, None);
+        assert_eq!(decoded.last_sync, SyncHealth::NeverSynced);
+        assert_eq!(decoded.encode_vec().unwrap(), pin_bytes);
+    }
+
+    #[test]
+    fn hosted_enrollment_decodes_legacy_v1_pin_with_policy_and_fails_closed() {
+        let preview_bytes = legacy_v1_preview_bytes(20);
+        let preview_digest = sha384(&preview_bytes);
+        let pin_bytes = legacy_v1_pin_bytes(
+            &preview_bytes,
+            preview_digest,
+            true,
+            Some((3, [9; 48])),
+            SyncHealth::Synced,
+        );
+        let mut decoded = LocalEnrollmentPin::decode(&pin_bytes).unwrap();
+        assert!(decoded.preview.scope.target.is_empty());
+        assert_eq!(
+            decoded.active_policy,
+            Some(HostedPolicyPin {
+                policy_id: [0; 48],
+                epoch: 3,
+                digest: [9; 48],
+            })
+        );
+        assert_eq!(decoded.last_sync, SyncHealth::Synced);
+        assert_eq!(
+            decoded
+                .activate_policy(HostedPolicyPin {
+                    policy_id: [8; 48],
+                    epoch: 4,
+                    digest: [7; 48],
+                })
+                .unwrap_err(),
+            HostedEnrollmentError::PolicyConflict
+        );
+        decoded.disable_sync();
+        let reencoded = decoded.encode_vec().unwrap();
+        assert!(reencoded.starts_with(b"pqvcs/hosted-enrollment-pin/v1\0"));
+        assert_eq!(LocalEnrollmentPin::decode(&reencoded).unwrap(), decoded);
+    }
+
+    #[test]
+    fn hosted_enrollment_rejects_malformed_truncated_and_mixed_version_pins() {
+        let preview_bytes = legacy_v1_preview_bytes(30);
+        let preview_digest = sha384(&preview_bytes);
+        let v1_pin = legacy_v1_pin_bytes(
+            &preview_bytes,
+            preview_digest,
+            true,
+            Some((2, [5; 48])),
+            SyncHealth::Synced,
+        );
+
+        let mut trailing = v1_pin.clone();
+        trailing.push(0);
+        assert_eq!(
+            LocalEnrollmentPin::decode(&trailing).unwrap_err().kind,
+            RecordErrorKind::TrailingBytes
+        );
+
+        let truncated_digest = &v1_pin[..v1_pin.len() - 16];
+        assert_eq!(
+            LocalEnrollmentPin::decode(truncated_digest)
+                .unwrap_err()
+                .kind,
+            RecordErrorKind::Malformed
+        );
+
+        let truncated_health = &v1_pin[..v1_pin.len() - 4];
+        assert_eq!(
+            LocalEnrollmentPin::decode(truncated_health)
+                .unwrap_err()
+                .kind,
+            RecordErrorKind::Truncated
+        );
+
+        let mut bad_digest = preview_digest;
+        bad_digest[0] ^= 0xff;
+        let mismatch = legacy_v1_pin_bytes(
+            &preview_bytes,
+            bad_digest,
+            true,
+            Some((2, [5; 48])),
+            SyncHealth::Synced,
+        );
+        assert_eq!(
+            LocalEnrollmentPin::decode(&mismatch).unwrap_err().kind,
+            RecordErrorKind::ScopeMismatch
+        );
+
+        let v2_preview = preview(30).encode_vec().unwrap();
+        assert!(v2_preview.starts_with(b"pqvcs/hosted-enrollment-preview/v2\0"));
+        let v1_with_v2_preview = legacy_v1_pin_bytes(
+            &v2_preview,
+            sha384(&v2_preview),
+            true,
+            None,
+            SyncHealth::NeverSynced,
+        );
+        assert_eq!(
+            LocalEnrollmentPin::decode(&v1_with_v2_preview)
+                .unwrap_err()
+                .kind,
+            RecordErrorKind::UnknownRecord
+        );
+
+        let mut v2_pin = Vec::new();
+        v2_pin.extend_from_slice(b"pqvcs/hosted-enrollment-pin/v2\0");
+        put_b(&mut v2_pin, &preview_bytes).unwrap();
+        put_b(&mut v2_pin, &preview_digest).unwrap();
+        put_u64(&mut v2_pin, 1);
+        put_u64(&mut v2_pin, 0);
+        put_u64(&mut v2_pin, SyncHealth::NeverSynced.code());
+        assert_eq!(
+            LocalEnrollmentPin::decode(&v2_pin).unwrap_err().kind,
+            RecordErrorKind::UnknownRecord
+        );
+
+        let encoded_v2 = preview(30);
+        let v2_pin_valid =
+            LocalEnrollmentPin::approve(encoded_v2.clone(), encoded_v2.digest().unwrap())
+                .unwrap()
+                .encode_vec()
+                .unwrap();
+        assert!(v2_pin_valid.starts_with(b"pqvcs/hosted-enrollment-pin/v2\0"));
+        assert_eq!(
+            LocalEnrollmentPin::decode(&v2_pin_valid)
+                .unwrap()
+                .preview
+                .scope
+                .target,
+            b"refs/heads/main"
+        );
+        let mut v1_policy_with_id = decoded_v1_pin_helper();
+        v1_policy_with_id.active_policy = Some(HostedPolicyPin {
+            policy_id: [1; 48],
+            epoch: 1,
+            digest: [2; 48],
+        });
+        assert_eq!(
+            v1_policy_with_id.encode_vec().unwrap_err().kind,
+            RecordErrorKind::InvalidValue
+        );
+    }
+
+    fn decoded_v1_pin_helper() -> LocalEnrollmentPin {
+        let preview_bytes = legacy_v1_preview_bytes(31);
+        let preview_digest = sha384(&preview_bytes);
+        let pin_bytes = legacy_v1_pin_bytes(
+            &preview_bytes,
+            preview_digest,
+            true,
+            None,
+            SyncHealth::NeverSynced,
+        );
+        LocalEnrollmentPin::decode(&pin_bytes).unwrap()
     }
 }

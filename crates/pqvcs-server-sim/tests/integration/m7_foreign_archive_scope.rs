@@ -5,9 +5,12 @@
 //! creates retry, inventory, storage, audit or quota-visible effects.
 
 use std::collections::BTreeSet;
+use std::sync::OnceLock;
 
 use pqvcs_server_core::change_proof::{decode, sha384, RecordKind};
-use pqvcs_server_core::hosted_archive::{ArchiveReceipt, HostedArchiveService, ProofSetInput};
+use pqvcs_server_core::hosted_archive::{
+    ArchiveObjectInput, ArchiveReceipt, HostedArchiveService, ProofSetInput,
+};
 use pqvcs_server_core::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
     RetentionTerms, TransferChoices, TransferKind,
@@ -17,8 +20,26 @@ use pqvcs_server_core::hosted_scope::{
 };
 use pqvcs_server_sim::{SimArchiveCounts, SimArchiveStore};
 
-const POSITIVE_PROOF: &[u8] =
-    include_bytes!("../../../pqvcs-cli/tests/fixtures/positive-agent-change.ocp");
+use crate::m6_export::{produce_real_proof, ProducedProof};
+
+fn real_proof() -> &'static ProducedProof {
+    static PROOF: OnceLock<ProducedProof> = OnceLock::new();
+    PROOF.get_or_init(produce_real_proof)
+}
+
+fn positive_proof_bytes() -> &'static [u8] {
+    &real_proof().proof_bytes
+}
+
+fn closure_objects() -> Vec<ArchiveObjectInput> {
+    real_proof()
+        .objects
+        .iter()
+        .filter(|object| object.in_declared_closure)
+        .cloned()
+        .collect()
+}
+
 const CLIENT_A1: [u8; 16] = [11; 16];
 const CLIENT_B1: [u8; 16] = [21; 16];
 const NOW_MS: u64 = 10_000;
@@ -28,7 +49,7 @@ fn digest(fill: u8) -> [u8; 48] {
 }
 
 fn proof_scope(team_id: [u8; 16]) -> HostedScope {
-    let envelope = decode(POSITIVE_PROOF).expect("positive fixture decodes");
+    let envelope = decode(positive_proof_bytes()).expect("positive fixture decodes");
     let header = envelope.record(RecordKind::Header).expect("header");
     let repository = envelope.record(RecordKind::Repository).expect("repository");
     let publication = envelope
@@ -158,9 +179,9 @@ fn proof_input(scope: &HostedScope) -> ProofSetInput {
         scope: scope.clone(),
         target: scope.target.clone(),
         proof_name: "objects/proof-a-1-copy.ocp".to_owned(),
-        proof_bytes: POSITIVE_PROOF.to_vec(),
-        objects: Vec::new(),
-        object_roots: Vec::new(),
+        proof_bytes: positive_proof_bytes().to_vec(),
+        objects: closure_objects(),
+        object_roots: vec!["objects".to_owned()],
         evaluation_time_ms: None,
     }
 }
@@ -174,7 +195,7 @@ fn assert_no_intake_effects(
     assert_eq!(archive.mutation_count(scope), 0);
     assert!(archive.audit_operations().is_empty());
     assert!(archive
-        .archived_package_len(scope, sha384(POSITIVE_PROOF))
+        .archived_package_len(scope, sha384(positive_proof_bytes()))
         .is_none());
 }
 
@@ -200,7 +221,7 @@ fn m7_foreign_archive_beta_copy_denies_before_intake_effects() {
     assert_eq!(outcome.token(), "host-deny-scope");
     assert_no_intake_effects(&archive, &store, &beta);
     assert_eq!(
-        archive.read_proof_set(b1, &beta, sha384(POSITIVE_PROOF), NOW_MS, &scopes),
+        archive.read_proof_set(b1, &beta, sha384(positive_proof_bytes()), NOW_MS, &scopes),
         HostOutcome::Incomplete
     );
 }

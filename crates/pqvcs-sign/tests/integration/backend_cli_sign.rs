@@ -56,7 +56,10 @@ fn verify(
         profile: None,
         digest_pin: None,
         expected_name: name,
+        expected_repo: None,
+        expected_revision: None,
         expected_tag: tag,
+        expected_run: None,
     };
     let mut file = std::fs::File::open(artifact).unwrap();
     verify_artifact(&bytes, &mut file, &opts).unwrap()

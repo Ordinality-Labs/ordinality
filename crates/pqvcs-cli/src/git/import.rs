@@ -365,12 +365,30 @@ fn foreign_warning(path: &[u8], commit: &GitId) -> Option<String> {
     })
 }
 
+type TreeBudgetCache = HashMap<(GitId, bool), TreeStats>;
+
+#[cfg(test)]
+std::thread_local! {
+    static TREE_BUDGET_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn record_tree_budget_read() {
+    TREE_BUDGET_READS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+fn take_tree_budget_reads() -> usize {
+    TREE_BUDGET_READS.with(|count| count.replace(0))
+}
+
 fn validate_git_tree_budget(
     reader: &mut CatFile,
     format: ObjectFormat,
     tree_id: &GitId,
     prefix: &[u8],
     skip_invalid_names: bool,
+    cache: &mut TreeBudgetCache,
 ) -> Result<(), CliError> {
     struct Frame {
         id: GitId,
@@ -385,6 +403,10 @@ fn validate_git_tree_budget(
     } else {
         prefix.split(|&b| b == b'/').count()
     };
+    if let Some(&stats) = cache.get(&(tree_id.clone(), skip_invalid_names)) {
+        stats.check_at(initial_depth, prefix.len())?;
+        return Ok(());
+    }
     let budget = TreeBudget::default();
     let enter = |reader: &mut CatFile,
                  id: GitId,
@@ -392,6 +414,8 @@ fn validate_git_tree_budget(
                  depth: usize|
      -> Result<Frame, CliError> {
         budget.check_depth(depth)?;
+        #[cfg(test)]
+        record_tree_budget_read();
         let body = object(reader, &id, GitObjectType::Tree)?;
         let entries = parse_tree(format, &body)?;
         let mut stats = TreeStats::default();
@@ -414,7 +438,6 @@ fn validate_git_tree_budget(
         })
     };
 
-    let mut memo: HashMap<GitId, TreeStats> = HashMap::new();
     let mut stack = vec![enter(reader, tree_id.clone(), None, initial_depth)?];
     loop {
         let mut next_child = None;
@@ -425,7 +448,8 @@ fn validate_git_tree_budget(
             while let Some((name_len, child_id)) = frame.pending_dirs.pop() {
                 let child_depth = frame.depth.saturating_add(1);
                 budget.check_depth(child_depth)?;
-                if let Some(&child_stats) = memo.get(&child_id) {
+                if let Some(&child_stats) = cache.get(&(child_id.clone(), skip_invalid_names)) {
+                    child_stats.check_at(child_depth, 0)?;
                     frame.stats.add_entry(name_len, Some(child_stats))?;
                     continue;
                 }
@@ -440,13 +464,14 @@ fn validate_git_tree_budget(
         let Some(frame) = stack.pop() else {
             return Ok(());
         };
-        memo.insert(frame.id, frame.stats);
         if let Some(parent) = stack.last_mut() {
+            cache.insert((frame.id, skip_invalid_names), frame.stats);
             if let Some(name_len) = frame.parent_name_len {
                 parent.stats.add_entry(name_len, Some(frame.stats))?;
             }
         } else {
             frame.stats.check_at(initial_depth, prefix.len())?;
+            cache.insert((frame.id, skip_invalid_names), frame.stats);
             return Ok(());
         }
     }
@@ -458,6 +483,7 @@ struct Conversion<'a> {
     cfg: &'a GitConfig,
     attrs: &'a Attributes,
     reader: &'a mut CatFile,
+    budget_cache: &'a mut TreeBudgetCache,
     /// The first parent's foreign entries, carried into reused directories.
     inherited: &'a [ForeignEntry],
     scratch: AttributeScratch,
@@ -545,7 +571,10 @@ impl Conversion<'_> {
             .as_deref()
             .map(|body| parse_tree(self.cfg.object_format, body))
             .transpose()?
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .into_iter()
+            .map(|entry| (entry.name, (entry.mode, entry.id)))
+            .collect();
         let parent_sor_tree = parent_sor
             .map(|id| load::<Tree>(self.repo, id))
             .transpose()?
@@ -569,7 +598,14 @@ impl Conversion<'_> {
         parent_sor: Option<&ObjectId>,
         commit: &GitId,
     ) -> Result<ObjectId, CliError> {
-        validate_git_tree_budget(self.reader, self.cfg.object_format, tree_id, prefix, true)?;
+        validate_git_tree_budget(
+            self.reader,
+            self.cfg.object_format,
+            tree_id,
+            prefix,
+            true,
+            self.budget_cache,
+        )?;
         let mut budget = TreeBudget::default();
         let initial_depth = if prefix.is_empty() {
             0
@@ -603,13 +639,9 @@ impl Conversion<'_> {
                         self.foreign(path, entry.mode, entry.id, commit);
                         continue;
                     }
-                    let parent_entry = frame
-                        .parent_git_entries
-                        .iter()
-                        .find(|parent| parent.name == entry.name);
+                    let parent_entry = frame.parent_git_entries.get(&entry.name);
                     let parent_sor_entry = frame.parent_sor_tree.get(&entry.name);
-                    if parent_entry
-                        .is_some_and(|parent| parent.mode == entry.mode && parent.id == entry.id)
+                    if parent_entry.is_some_and(|(mode, id)| *mode == entry.mode && *id == entry.id)
                     {
                         if let Some(parent_sor_entry) = parent_sor_entry {
                             if entry.mode == 0o040000 {
@@ -621,8 +653,8 @@ impl Conversion<'_> {
                     }
                     if entry.mode == 0o040000 {
                         let child_parent_git = parent_entry
-                            .filter(|parent| parent.mode == 0o040000)
-                            .map(|parent| parent.id.clone());
+                            .filter(|(mode, _)| *mode == 0o040000)
+                            .map(|(_, id)| id.clone());
                         let child_parent_sor = parent_sor_entry
                             .filter(|entry| entry.kind == EntryKind::Directory)
                             .map(|entry| entry.target.clone());
@@ -712,7 +744,7 @@ struct ConvertFrame {
     prefix: Vec<u8>,
     depth: usize,
     entries: std::vec::IntoIter<super::objects::GitTreeEntry>,
-    parent_git_entries: Vec<super::objects::GitTreeEntry>,
+    parent_git_entries: HashMap<Vec<u8>, (u64, GitId)>,
     parent_sor_tree: Tree,
     converted: Vec<TreeEntry>,
 }
@@ -732,9 +764,10 @@ fn flatten_git_tree(
     tree: &GitId,
     prefix: &[u8],
     representable_path: bool,
+    budget_cache: &mut TreeBudgetCache,
     out: &mut GitTreeShape,
 ) -> Result<(), CliError> {
-    validate_git_tree_budget(reader, format, tree, prefix, false)?;
+    validate_git_tree_budget(reader, format, tree, prefix, false, budget_cache)?;
     let mut budget = TreeBudget::default();
     let initial_depth = if prefix.is_empty() {
         0
@@ -855,6 +888,7 @@ struct CheckoutMove<'a> {
 /// Reusing either the whole target Revision or a whole fresh-checkout
 /// conversion is wrong when conversion changes bytes at the Git boundary,
 /// because checkout rewrites only changed entries.
+#[allow(clippy::too_many_arguments)]
 fn checkout_tree_for_move(
     repo: &Repo,
     git: &Git,
@@ -863,6 +897,7 @@ fn checkout_tree_for_move(
     empty_tree: &ObjectId,
     checkout: CheckoutMove<'_>,
     probe_cache: &mut ProbeCache,
+    budget_cache: &mut TreeBudgetCache,
 ) -> Result<ObjectId, CliError> {
     let old_git_tree = match checkout.old_commit {
         None => None,
@@ -898,6 +933,7 @@ fn checkout_tree_for_move(
         cfg,
         attrs: &attrs,
         reader,
+        budget_cache,
         inherited: &[],
         scratch: AttributeScratch::new(repo, cfg),
         foreign: Vec::new(),
@@ -919,7 +955,15 @@ fn checkout_tree_for_move(
     let mut hybrid = old_working_flat.clone();
     let mut old_shape = GitTreeShape::default();
     if let Some(tree) = old_git_tree.as_ref() {
-        flatten_git_tree(reader, cfg.object_format, tree, b"", true, &mut old_shape)?;
+        flatten_git_tree(
+            reader,
+            cfg.object_format,
+            tree,
+            b"",
+            true,
+            budget_cache,
+            &mut old_shape,
+        )?;
     }
     let mut new_shape = GitTreeShape::default();
     flatten_git_tree(
@@ -928,6 +972,7 @@ fn checkout_tree_for_move(
         &parsed.tree,
         b"",
         true,
+        budget_cache,
         &mut new_shape,
     )?;
 
@@ -1581,6 +1626,7 @@ fn prepare_import(
 
     let empty_tree = store(repo, &Tree::empty())?;
     let mut probe_cache: ProbeCache = HashMap::new();
+    let mut budget_cache: TreeBudgetCache = HashMap::new();
     let mut imported: HashMap<GitId, ObjectId> = HashMap::new();
     let mut imported_foreign: HashMap<GitId, Vec<ForeignEntry>> = HashMap::new();
     let mut latest = latest_revisions(repo, idx)?;
@@ -1680,6 +1726,7 @@ fn prepare_import(
             cfg,
             attrs: &attrs,
             reader: &mut reader,
+            budget_cache: &mut budget_cache,
             inherited: &inherited,
             scratch: AttributeScratch::new(repo, cfg),
             foreign: Vec::new(),
@@ -1784,6 +1831,7 @@ fn prepare_import(
                     fallback_tree: &parent_change.tree,
                 },
                 &mut probe_cache,
+                &mut budget_cache,
             )?;
             let revision = store(
                 repo,
@@ -3080,6 +3128,7 @@ mod tests {
             )))
         ));
         let mut shape = GitTreeShape::default();
+        let mut budget_cache = TreeBudgetCache::new();
         assert!(matches!(
             flatten_git_tree(
                 &mut reader,
@@ -3087,6 +3136,7 @@ mod tests {
                 &tree_id,
                 b"",
                 true,
+                &mut budget_cache,
                 &mut shape
             ),
             Err(CliError::Kernel(KernelError::Decode(
@@ -3145,6 +3195,7 @@ mod tests {
             )))
         ));
         let mut shape = GitTreeShape::default();
+        let mut budget_cache = TreeBudgetCache::new();
         assert!(matches!(
             flatten_git_tree(
                 &mut reader,
@@ -3152,6 +3203,7 @@ mod tests {
                 &tree_id,
                 b"",
                 true,
+                &mut budget_cache,
                 &mut shape
             ),
             Err(CliError::Kernel(KernelError::Decode(
@@ -3373,6 +3425,7 @@ mod tests {
         git(&root, &["add", "sub/added.txt"]);
         let c3 = commit_empty(&f, "c3");
         let c3_id = GitId::new(cfg.object_format, &hex::decode(&c3).unwrap()).unwrap();
+        let mut budget_cache = TreeBudgetCache::new();
         let wc_tree = checkout_tree_for_move(
             &f.repo,
             &git_bin,
@@ -3386,6 +3439,7 @@ mod tests {
                 fallback_tree: &empty_tree,
             },
             &mut cache,
+            &mut budget_cache,
         )
         .unwrap();
         let wc_flat = flat(&f, &wc_tree);
@@ -3525,5 +3579,163 @@ mod tests {
             0,
             "cached full probe should perform zero Git tree reads"
         );
+    }
+
+    #[test]
+    fn incremental_import_does_not_reread_unchanged_subtrees_in_budget_validation() {
+        let (mut f, _env) = start_repo("budget-incremental-read-count");
+        let root = root(&f);
+        let dir_count = 64_usize;
+        for i in 0..dir_count {
+            let dir = root.join(format!("d{i:03}"));
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("file.txt"), format!("initial {i}\n")).unwrap();
+        }
+        git(&root, &["add", "."]);
+        commit_empty(&f, "initial 64 dirs");
+        super::super::colocate::colocate(&f.repo).unwrap();
+        import_now(&mut f);
+
+        let commit_count = 5_usize;
+        for step in 0..commit_count {
+            let target = root.join(format!("d{step:03}/file.txt"));
+            fs::write(&target, format!("updated {step}\n")).unwrap();
+            git(&root, &["add", &format!("d{step:03}/file.txt")]);
+            commit_empty(&f, &format!("update {step}"));
+        }
+
+        let _ = take_tree_budget_reads();
+        import_now(&mut f);
+        let reads = take_tree_budget_reads();
+        // First imported commit walks all 64 dirs + root (65 reads) for skip_invalid_names=true,
+        // each of the remaining 4 commits walks only root + 1 changed dir (8 reads),
+        // and checkout_tree_for_move's flatten_git_tree walks old + new roots plus dirs once
+        // for skip_invalid_names=false (<= dir_count + commit_count + 2 reads).
+        // Without cross-commit caching, 5 commits + 3 checkout walks would read > 500 trees.
+        let max_expected = 2 * dir_count + 4 * commit_count + 10;
+        assert!(
+            reads <= max_expected,
+            "unchanged subtrees should not be re-read across commits (expected <= {max_expected}, got {reads})"
+        );
+    }
+
+    #[test]
+    fn cached_tree_budget_still_enforces_depth_and_path_byte_limits() {
+        let (f, _env) = start_repo("budget-cached-limits");
+        let root = root(&f);
+        let (deep_tree, _) = build_nested_git_tree(&root, 200);
+
+        let git_handle = Git::find(&root).unwrap();
+        let mut reader = CatFile::start_without_replacements(&git_handle).unwrap();
+        let mut cache = TreeBudgetCache::new();
+
+        // Depth 200 fits at root (depth 0) and populates the cache.
+        validate_git_tree_budget(
+            &mut reader,
+            ObjectFormat::Sha1,
+            &deep_tree,
+            b"",
+            true,
+            &mut cache,
+        )
+        .unwrap();
+        assert!(cache.contains_key(&(deep_tree.clone(), true)));
+
+        // Reusing the cached subtree at a prefix of depth 60 exceeds MAX_DEPTH (256)
+        // without performing any additional Git tree reads.
+        let deep_prefix = vec!["p"; 60].join("/");
+        let _ = take_tree_budget_reads();
+        assert!(matches!(
+            validate_git_tree_budget(
+                &mut reader,
+                ObjectFormat::Sha1,
+                &deep_tree,
+                deep_prefix.as_bytes(),
+                true,
+                &mut cache,
+            ),
+            Err(CliError::Kernel(KernelError::Decode(
+                pqvcs_kernel::DecodeError::InvalidValue {
+                    field: "working-copy tree depth limit",
+                }
+            )))
+        ));
+        assert_eq!(take_tree_budget_reads(), 0);
+
+        // Also verify nesting a cached subtree inside a new parent tree enforces MAX_DEPTH.
+        let blob_id = git_object_id(ObjectFormat::Sha1, GitObjectType::Blob, b"x");
+        let writer = super::super::objects::LooseWriter::new(
+            root.join(".git").join("objects"),
+            ObjectFormat::Sha1,
+        );
+        let _ = writer.write(GitObjectType::Blob, b"x").unwrap();
+        let mut wrapped = deep_tree.clone();
+        for _ in 0..60 {
+            let body = super::super::objects::tree_body(&[super::super::objects::GitTreeEntry {
+                mode: 0o040000,
+                name: b"w".to_vec(),
+                id: wrapped,
+            }])
+            .unwrap();
+            wrapped = writer.write(GitObjectType::Tree, &body).unwrap();
+        }
+        assert!(matches!(
+            validate_git_tree_budget(
+                &mut reader,
+                ObjectFormat::Sha1,
+                &wrapped,
+                b"",
+                true,
+                &mut cache,
+            ),
+            Err(CliError::Kernel(KernelError::Decode(
+                pqvcs_kernel::DecodeError::InvalidValue {
+                    field: "working-copy tree depth limit",
+                }
+            )))
+        ));
+
+        // Build a wide single-level tree (2000 entries), cache it at root, then verify
+        // a large prefix still triggers the path byte limit (128 MiB) on cache hit.
+        let wide_entries: Vec<_> = (0..2000)
+            .map(|i| super::super::objects::GitTreeEntry {
+                mode: 0o100644,
+                name: format!("f{i:04}").into_bytes(),
+                id: blob_id.clone(),
+            })
+            .collect();
+        let wide_tree = writer
+            .write(
+                GitObjectType::Tree,
+                &super::super::objects::tree_body(&wide_entries).unwrap(),
+            )
+            .unwrap();
+        validate_git_tree_budget(
+            &mut reader,
+            ObjectFormat::Sha1,
+            &wide_tree,
+            b"",
+            true,
+            &mut cache,
+        )
+        .unwrap();
+        let huge_prefix = vec![b'a'; 70_000];
+        let _ = take_tree_budget_reads();
+        assert!(matches!(
+            validate_git_tree_budget(
+                &mut reader,
+                ObjectFormat::Sha1,
+                &wide_tree,
+                &huge_prefix,
+                true,
+                &mut cache,
+            ),
+            Err(CliError::Kernel(KernelError::Decode(
+                pqvcs_kernel::DecodeError::InvalidValue {
+                    field: "working-copy tree path byte limit",
+                }
+            )))
+        ));
+        assert_eq!(take_tree_budget_reads(), 0);
     }
 }
