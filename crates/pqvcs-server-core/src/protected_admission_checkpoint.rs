@@ -15,9 +15,6 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-/// Schema/version identifier for this checkpoint plan.
-pub const PROTECTED_ADMISSION_CHECKPOINT_SCHEMA_VERSION: &str =
-    "m4-protected-admission-checkpoint/v1";
 /// Schema/version identifier required on runner execution evidence.
 pub const PROTECTED_ADMISSION_CHECKPOINT_EXECUTION_SCHEMA_VERSION: &str =
     "m4-protected-admission-checkpoint-execution/v1";

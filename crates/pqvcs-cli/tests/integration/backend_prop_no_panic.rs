@@ -8,7 +8,7 @@ use std::fs;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::Output;
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 use pqvcs_cli::keys::{
     delegation_path, publish_delegation, signer_path, Signer, LOCAL_WORKLOAD_PREFIX,
@@ -354,13 +354,12 @@ fn build_template() -> Template {
 }
 
 fn template() -> &'static Template {
-    static TEMPLATE: OnceLock<Template> = OnceLock::new();
-    TEMPLATE.get_or_init(build_template)
+    static TEMPLATE: LazyLock<Template> = LazyLock::new(build_template);
+    &TEMPLATE
 }
 
 fn golden_encodings() -> &'static [Vec<u8>] {
-    static GOLDEN: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
-    GOLDEN.get_or_init(|| {
+    static GOLDEN: LazyLock<Vec<Vec<u8>>> = LazyLock::new(|| {
         let texts = [
             include_str!("../../../pqvcs-kernel/vectors/history/tree.txt"),
             include_str!("../../../pqvcs-kernel/vectors/history/change.txt"),
@@ -383,7 +382,8 @@ fn golden_encodings() -> &'static [Vec<u8>] {
         }
         assert!(!out.is_empty());
         out
-    })
+    });
+    GOLDEN.as_slice()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

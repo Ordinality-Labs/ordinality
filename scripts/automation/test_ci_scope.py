@@ -97,41 +97,66 @@ class CiScopeTest(unittest.TestCase):
         return repo, git(repo, "rev-parse", "HEAD")
 
     def test_classify_stdin_empty_diff_fails_open(self) -> None:
-        self.assertEqual(
-            self.run_classify_stdin("", mode="codeql"),
-            {"rust": "true", "deps": "true", "actions": "true"},
-        )
-        self.assertEqual(
-            self.run_classify_stdin("\n  \n", mode="codeql"),
-            {"rust": "true", "deps": "true", "actions": "true"},
-        )
+        expected = {
+            "rust": "true",
+            "deps": "true",
+            "actions": "true",
+            "action_pins": "true",
+            "automation": "true",
+        }
+        self.assertEqual(self.run_classify_stdin("", mode="codeql"), expected)
+        self.assertEqual(self.run_classify_stdin("\n  \n", mode="codeql"), expected)
 
     def test_classify_stdin_codeql_workflow_edit_fails_open(self) -> None:
         self.assertEqual(
             self.run_classify_stdin(".github/workflows/codeql.yml\n", mode="codeql"),
-            {"rust": "true", "deps": "false", "actions": "true"},
+            {
+                "rust": "true",
+                "deps": "false",
+                "actions": "true",
+                "action_pins": "true",
+                "automation": "false",
+            },
         )
 
     def test_classify_stdin_codeql_config_triggers_rust(self) -> None:
         self.assertEqual(
             self.run_classify_stdin(".github/codeql/codeql-config.yml\n", mode="codeql"),
-            {"rust": "true", "deps": "false", "actions": "false"},
+            {
+                "rust": "true",
+                "deps": "false",
+                "actions": "false",
+                "action_pins": "false",
+                "automation": "false",
+            },
         )
 
     def test_classify_stdin_scripts_in_codeql_and_check_modes(self) -> None:
-        for path in (
-            "scripts/check.ps1",
-            "scripts/check.sh",
-            "scripts/ci-scope.sh",
+        for path, expected_automation in (
+            ("scripts/check.ps1", "false"),
+            ("scripts/check.sh", "false"),
+            ("scripts/ci-scope.sh", "true"),
         ):
             with self.subTest(path=path):
                 self.assertEqual(
                     self.run_classify_stdin(f"{path}\n", mode="codeql"),
-                    {"rust": "false", "deps": "false", "actions": "false"},
+                    {
+                        "rust": "false",
+                        "deps": "false",
+                        "actions": "false",
+                        "action_pins": "false",
+                        "automation": expected_automation,
+                    },
                 )
                 self.assertEqual(
                     self.run_classify_stdin(f"{path}\n", mode="check"),
-                    {"rust": "true", "deps": "false", "actions": "false"},
+                    {
+                        "rust": "true",
+                        "deps": "false",
+                        "actions": "false",
+                        "action_pins": "false",
+                        "automation": expected_automation,
+                    },
                 )
 
         for rust_script_path in (
@@ -141,26 +166,91 @@ class CiScopeTest(unittest.TestCase):
             with self.subTest(path=rust_script_path):
                 self.assertEqual(
                     self.run_classify_stdin(f"{rust_script_path}\n", mode="codeql"),
-                    {"rust": "true", "deps": "false", "actions": "false"},
+                    {
+                        "rust": "true",
+                        "deps": "false",
+                        "actions": "false",
+                        "action_pins": "false",
+                        "automation": "false",
+                    },
                 )
 
     def test_classify_stdin_non_rust_workflow_and_docs(self) -> None:
         self.assertEqual(
             self.run_classify_stdin(".github/workflows/check.yml\n", mode="codeql"),
-            {"rust": "false", "deps": "true", "actions": "true"},
+            {
+                "rust": "false",
+                "deps": "true",
+                "actions": "true",
+                "action_pins": "true",
+                "automation": "false",
+            },
         )
         self.assertEqual(
             self.run_classify_stdin(".github/workflows/check.yml\n", mode="check"),
-            {"rust": "true", "deps": "true", "actions": "true"},
+            {
+                "rust": "true",
+                "deps": "true",
+                "actions": "true",
+                "action_pins": "true",
+                "automation": "false",
+            },
         )
         self.assertEqual(
             self.run_classify_stdin("actions/sign/action.yml\n", mode="codeql"),
-            {"rust": "false", "deps": "false", "actions": "true"},
+            {
+                "rust": "false",
+                "deps": "false",
+                "actions": "true",
+                "action_pins": "true",
+                "automation": "false",
+            },
         )
         self.assertEqual(
             self.run_classify_stdin("docs/architecture.md\nREADME.md\n", mode="codeql"),
-            {"rust": "false", "deps": "false", "actions": "false"},
+            {
+                "rust": "false",
+                "deps": "false",
+                "actions": "false",
+                "action_pins": "false",
+                "automation": "false",
+            },
         )
+
+    def test_classify_stdin_action_pins_and_automation_paths(self) -> None:
+        for path in (
+            ".github/workflows/privacy-guard.yml",
+            "actions/sign/action.yml",
+            "actions/custom/action.yaml",
+            "scripts/check-action-pins.py",
+        ):
+            with self.subTest(action_pin_path=path):
+                out = self.run_classify_stdin(f"{path}\n", mode="check")
+                self.assertEqual(out["action_pins"], "true")
+                self.assertEqual(out["automation"], "false")
+
+        for path in (
+            "scripts/automation/test_githooks.py",
+            ".githooks/pre-commit",
+            ".githooks/pre-push",
+            "scripts/ci-scope.sh",
+        ):
+            with self.subTest(automation_path=path):
+                out = self.run_classify_stdin(f"{path}\n", mode="check")
+                self.assertEqual(out["action_pins"], "false")
+                self.assertEqual(out["automation"], "true")
+
+        workflow_only = self.run_classify_stdin(
+            ".github/workflows/privacy-guard.yml\n", mode="check"
+        )
+        self.assertEqual(workflow_only["rust"], "false")
+        self.assertEqual(workflow_only["deps"], "false")
+
+        automation_only = self.run_classify_stdin(
+            "scripts/automation/test_githooks.py\n", mode="check"
+        )
+        self.assertEqual(automation_only["rust"], "false")
+        self.assertEqual(automation_only["deps"], "false")
 
     def test_classify_stdin_rust_and_sidecar_paths(self) -> None:
         for path in (

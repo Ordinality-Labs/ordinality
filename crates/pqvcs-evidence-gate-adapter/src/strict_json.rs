@@ -9,7 +9,8 @@ use std::collections::BTreeSet;
 
 use serde_json::Value;
 
-use crate::{shape, AdapterError};
+use crate::json_util::shape;
+use crate::AdapterError;
 
 /// Requires an object's key set to be exactly the closed schema key set.
 pub(crate) fn exact_keys(value: &Value, path: &str, expected: &[&str]) -> Result<(), AdapterError> {

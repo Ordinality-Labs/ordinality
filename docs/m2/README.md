@@ -426,17 +426,20 @@ A binary conflict writes the current side. A text conflict uses marker lines `<<
 
 Undo by run is a forward change. The run's operations, revisions and branch moves remain in the operation log.
 
-### `ord resolve [--list | --ours | --theirs | --base | --tool <command>] [--force] [<path>...]`
+### `ord resolve [--list | --extract <dest> --side <side> | --take <side> | --mark-resolved | --ours | --theirs | --base | --tool <command>] [--force] [<path>...]`
 
-Lists or resolves conflicts in the working copy.
+Lists, inspects, or resolves conflicts in the working copy.
 
-- `ord resolve --list` prints every conflicted path, its conflict kind (`text`, `binary`, or `directory`), and the entry kind (or `absent`) of its `current`, `base`, and `other` sides.
+- `ord resolve --list [<path>...]` prints every conflicted path, its conflict kind (`text`, `binary`, `directory`, or `absent`), and the entry kind and size/entry count (or `absent`) of its `current`, `after` (`base`), and `before` (`other`) sides.
+- `ord resolve --extract <dest> --side <current|after|before> <path>` writes one side of a conflicted path to `<dest>` without changing repository state.
+- `ord resolve --take <current|after|before> <path>...` resolves the given conflicted paths by taking the chosen side.
+- `ord resolve --mark-resolved <path>...` resolves the given conflicted paths using their current on-disk state.
 - `ord resolve --ours [<path>...]` keeps the `current` side.
 - `ord resolve --theirs [<path>...]` takes the `other` side (the before-run side for `ord undo --run`).
 - `ord resolve --base [<path>...]` takes the `base` side (the after-run side for `ord undo --run`).
-- `ord resolve --tool <command> [<path>...]` (or setting `ORD_MERGE_TOOL`) materializes temporary `base`, `current`, `other`, and `output` files for text conflicts, runs the merge tool, and applies the output when the tool exits with status 0. Binary and directory conflicts require `--ours`, `--theirs`, or `--base`.
+- `ord resolve --tool <command> [<path>...]` (or setting `ORD_MERGE_TOOL`) materializes temporary `base`, `current`, `other`, and `output` files for text conflicts, runs the merge tool, and applies the output when the tool exits with status 0. Non-text conflicts require `--ours`, `--theirs`, `--base`, `--take`, or `--mark-resolved`.
 
-When no `<path>` is given, `ord resolve` acts on every conflicted path. Each resolution is recorded as a signed operation that `ord undo` can reverse.
+When no `<path>` is given to `--list`, `--ours`, `--theirs`, `--base`, or `--tool`, `ord resolve` acts on every conflicted path. Each resolution is recorded as a signed operation that `ord undo` can reverse.
 
 ### `ord log [-n <count>] [--ops | [-r <revision>] [<path>...]]`
 

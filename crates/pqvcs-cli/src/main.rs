@@ -53,10 +53,10 @@ enum Command {
     Status,
     /// Describe the current change and start a new one.
     Save(SaveArgs),
+    /// Inspect and resolve working-copy conflicts.
+    Resolve(ResolveArgs),
     /// Take files back from another revision.
     Restore(RestoreArgs),
-    /// List or resolve conflicts in the working copy.
-    Resolve(ResolveArgs),
     /// Take back the last step, files included.
     Undo(UndoArgs),
     /// List revisions or operations.
@@ -72,9 +72,9 @@ enum Command {
     Version(VersionArgs),
     /// Run a command (a coding agent) under its own key.
     Agent(AgentArgs),
-    /// Preview or pin hosted enrollment and control local sync.
+    /// Preview or pin hosted enrollment, import signed policy, and control local sync.
     #[command(subcommand)]
-    Hosted(HostedCommand),
+    Hosted(Box<HostedCommand>),
     /// Set up or sync a colocated Git repository.
     #[command(subcommand)]
     Git(GitCommand),
@@ -85,8 +85,8 @@ fn run(command: &Command) -> Result<(), CliError> {
         Command::Init(a) => init::init(a),
         Command::Status => status::status(),
         Command::Save(a) => save::save(a),
-        Command::Restore(a) => restore::restore(a),
         Command::Resolve(a) => resolve::resolve(a),
+        Command::Restore(a) => restore::restore(a),
         Command::Undo(a) if a.run.is_some() => undo_run::undo_run(a),
         Command::Undo(a) => undo::undo(a),
         Command::Log(a) => log::log(a),
@@ -107,8 +107,12 @@ fn json_command(command: &Command) -> Option<&'static str> {
         Command::Proof(ProofCommand::Create(args)) if args.json => Some("proof create"),
         Command::Proof(ProofCommand::Verify(args)) if args.json => Some("proof verify"),
         Command::Proof(ProofCommand::Show(args)) if args.json => Some("proof show"),
-        Command::Hosted(HostedCommand::Preview(args)) if args.json => Some("hosted preview"),
-        Command::Hosted(HostedCommand::Status(args)) if args.json => Some("hosted status"),
+        Command::Hosted(command) => match &**command {
+            HostedCommand::Preview(args) if args.json => Some("hosted preview"),
+            HostedCommand::Status(args) if args.json => Some("hosted status"),
+            HostedCommand::PolicyImport(args) if args.json => Some("hosted policy-import"),
+            _ => None,
+        },
         Command::Git(GitCommand::Mapping(args)) if args.json => Some("git mapping"),
         _ => None,
     }

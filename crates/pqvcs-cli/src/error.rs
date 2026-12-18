@@ -82,11 +82,16 @@ pub enum CliError {
         path: String,
     },
     /// `ord resolve` was given a path that is not currently conflicted.
-    #[error("path is not conflicted: {path}")]
+    #[error("{}", format_not_conflicted(.path, .conflicted))]
     NotConflicted {
-        /// The escaped path.
+        /// The escaped path that is not conflicted.
         path: String,
+        /// The escaped paths that are currently conflicted.
+        conflicted: Vec<String>,
     },
+    /// `ord resolve` was given invalid arguments or an unsupported side operation.
+    #[error("{0}")]
+    Resolve(String),
     /// `ord resolve` was invoked without a side selector or merge tool.
     #[error("no merge tool configured; pass --tool <command>, set ORD_MERGE_TOOL, or choose --ours, --theirs, or --base")]
     NoMergeTool,
@@ -95,7 +100,7 @@ pub enum CliError {
     MergeToolUnsupportedKind {
         /// The escaped path holding the conflict.
         path: String,
-        /// The conflict kind (`binary` or `directory`).
+        /// The conflict kind (`binary`, `directory`, or `absent`).
         kind: &'static str,
     },
     /// An external merge tool invocation failed or exited non-zero.
@@ -226,6 +231,7 @@ impl CliError {
             Self::UnknownRun(_) => "unknown_run",
             Self::UndoRunExistingConflict { .. } => "undo_run_existing_conflict",
             Self::NotConflicted { .. } => "not_conflicted",
+            Self::Resolve(_) => "resolve_error",
             Self::NoMergeTool => "no_merge_tool",
             Self::MergeToolUnsupportedKind { .. } => "merge_tool_unsupported_kind",
             Self::MergeTool { .. } => "merge_tool_failed",
@@ -254,6 +260,17 @@ impl CliError {
 /// The directory that holds `path` (the path itself if it has no parent).
 fn containing_dir(path: &Path) -> &Path {
     path.parent().unwrap_or(path)
+}
+
+fn format_not_conflicted(path: &str, conflicted: &[String]) -> String {
+    if conflicted.is_empty() {
+        format!("{path} is not conflicted (there are no conflicted paths)")
+    } else {
+        format!(
+            "{path} is not conflicted; conflicted paths: {}",
+            conflicted.join(", ")
+        )
+    }
 }
 
 #[cfg(test)]

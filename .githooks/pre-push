@@ -1,16 +1,37 @@
 #!/usr/bin/env sh
-# Pre-push hook: classifies pushed ref ranges with scripts/ci-scope.sh and runs
-# the full workspace validation suite matching CI (scripts/check.sh on POSIX
-# hosts, pwsh scripts/check.ps1 on Windows hosts) unless every non-delete ref
-# update has a resolvable diff affecting only non-Rust paths. Fails open on
-# detached HEAD, ref-resolution errors, empty ranges, or branch creations with
-# no resolvable upstream base.
+# Pre-push hook: classifies pushed ref ranges with scripts/ci-scope.sh, runs
+# workflow action-pin and automation unit-test checks when relevant paths
+# change, and runs the full workspace validation suite matching CI
+# (scripts/check.sh on POSIX hosts, pwsh scripts/check.ps1 on Windows hosts)
+# unless every non-delete ref update has a resolvable diff affecting only
+# non-Rust paths. Fails open on detached HEAD, ref-resolution errors, empty
+# ranges, or branch creations with no resolvable upstream base.
 set -eu
 
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
 remote_name="${1:-}"
+
+step() {
+    name="$1"
+    shift
+    printf '==> [pre-push] %s\n' "$name"
+    if ! "$@"; then
+        printf 'FAILED [pre-push]: %s\n' "$name" >&2
+        exit 1
+    fi
+}
+
+resolve_python() {
+    if command -v python3 >/dev/null 2>&1; then
+        printf '%s\n' "python3"
+    elif command -v python >/dev/null 2>&1; then
+        printf '%s\n' "python"
+    else
+        return 1
+    fi
+}
 
 is_zero_oid() {
     case "$1" in
@@ -19,19 +40,41 @@ is_zero_oid() {
     esac
 }
 
-classify_diff_non_rust() {
+fail_open_all() {
+    needs_rust=true
+    needs_action_pins=true
+    needs_automation=true
+}
+
+classify_diff() {
     diff_output="$1"
     if [ -z "$diff_output" ]; then
         return 1
     fi
     scope_out="$(printf '%s\n' "$diff_output" | bash "$repo_root/scripts/ci-scope.sh" --classify-stdin 2>/dev/null | tr -d '\r')" || return 1
     parsed_rust=""
+    parsed_action_pins=""
+    parsed_automation=""
     for line in $scope_out; do
         case "$line" in
             rust=true|rust=false) parsed_rust="${line#rust=}" ;;
+            action_pins=true|action_pins=false) parsed_action_pins="${line#action_pins=}" ;;
+            automation=true|automation=false) parsed_automation="${line#automation=}" ;;
         esac
     done
-    [ "$parsed_rust" = "false" ]
+    if [ -z "$parsed_rust" ] || [ -z "$parsed_action_pins" ] || [ -z "$parsed_automation" ]; then
+        return 1
+    fi
+    if [ "$parsed_rust" = "true" ]; then
+        needs_rust=true
+    fi
+    if [ "$parsed_action_pins" = "true" ]; then
+        needs_action_pins=true
+    fi
+    if [ "$parsed_automation" = "true" ]; then
+        needs_automation=true
+    fi
+    return 0
 }
 
 resolve_upstream_base() {
@@ -56,9 +99,11 @@ resolve_upstream_base() {
 
 saw_line=false
 needs_rust=false
+needs_action_pins=false
+needs_automation=false
 
 if ! git symbolic-ref -q HEAD >/dev/null 2>&1; then
-    needs_rust=true
+    fail_open_all
 else
     while read -r local_ref local_sha remote_ref remote_sha || [ -n "${local_ref:-}" ]; do
         if [ -z "${local_ref:-}" ] && [ -z "${local_sha:-}" ]; then
@@ -68,7 +113,7 @@ else
 
         remote_sha="$(printf '%s' "${remote_sha:-}" | tr -d '\r')"
         if [ -z "${local_sha:-}" ] || [ -z "${remote_ref:-}" ] || [ -z "$remote_sha" ]; then
-            needs_rust=true
+            fail_open_all
             break
         fi
 
@@ -78,33 +123,55 @@ else
         fi
 
         if ! git cat-file -e "${local_sha}^{commit}" 2>/dev/null; then
-            needs_rust=true
+            fail_open_all
             break
         fi
 
         if is_zero_oid "$remote_sha"; then
             base_sha="$(resolve_upstream_base "$local_sha" || true)"
             if [ -z "$base_sha" ]; then
-                needs_rust=true
+                fail_open_all
                 break
             fi
             changed="$(git diff --name-only --no-renames "$base_sha..$local_sha" 2>/dev/null || true)"
         else
             if ! git cat-file -e "${remote_sha}^{commit}" 2>/dev/null; then
-                needs_rust=true
+                fail_open_all
                 break
             fi
             changed="$(git diff --name-only --no-renames "$remote_sha...$local_sha" 2>/dev/null || true)"
         fi
 
-        if ! classify_diff_non_rust "$changed"; then
-            needs_rust=true
+        if ! classify_diff "$changed"; then
+            fail_open_all
+            break
+        fi
+
+        if [ "$needs_rust" = "true" ] && [ "$needs_action_pins" = "true" ] && [ "$needs_automation" = "true" ]; then
             break
         fi
     done
 
     if [ "$saw_line" = "false" ]; then
-        needs_rust=true
+        fail_open_all
+    fi
+fi
+
+if [ "$needs_rust" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$needs_automation" = "false" ]; then
+    printf '==> [pre-push] no Rust, workflow, or automation files changed; skipping checks\n'
+    exit 0
+fi
+
+if [ "$needs_action_pins" = "true" ] || [ "$needs_automation" = "true" ]; then
+    if ! python_bin="$(resolve_python)"; then
+        printf 'FAILED [pre-push]: Python (python3 or python) is required for action-pin and automation checks but was not found on PATH.\n' >&2
+        exit 1
+    fi
+    if [ "$needs_action_pins" = "true" ]; then
+        step "GitHub Actions SHA pinning" "$python_bin" scripts/check-action-pins.py
+    fi
+    if [ "$needs_automation" = "true" ]; then
+        step "automation unit tests" "$python_bin" -m unittest discover -s scripts/automation
     fi
 fi
 

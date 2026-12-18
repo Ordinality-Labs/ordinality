@@ -14,8 +14,10 @@
 //! tells an untouched conflict file from a resolved one (Requirement 8.10).
 
 use pqvcs_kernel::chunk::read_file;
-use pqvcs_kernel::history::{Conflict, ConflictSide, EntryKind};
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::history::{Conflict, ConflictSide, EntryKind, Tree};
 use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::KernelError;
 
 use crate::error::CliError;
 
@@ -63,60 +65,6 @@ impl Side {
     }
 }
 
-/// High-level classification of a [`Conflict`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConflictKind {
-    /// Every present side is valid UTF-8 without a zero byte.
-    Text,
-    /// At least one side is non-UTF-8, contains a zero byte, or is opaque (non-directory).
-    Binary,
-    /// At least one side is a directory subtree.
-    Directory,
-}
-
-impl ConflictKind {
-    /// Human-readable label printed by `ord resolve --list` and error messages.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Text => "text",
-            Self::Binary => "binary",
-            Self::Directory => "directory",
-        }
-    }
-}
-
-/// Classifies a [`Conflict`] from its metadata and already-loaded sides.
-pub fn classify_sides(
-    conflict: &Conflict,
-    current: &Side,
-    base: &Side,
-    other: &Side,
-) -> ConflictKind {
-    if [
-        conflict.current.kind,
-        conflict.base.kind,
-        conflict.other.kind,
-    ]
-    .into_iter()
-    .any(|kind| kind == Some(EntryKind::Directory))
-    {
-        return ConflictKind::Directory;
-    }
-    if current.is_text() && base.is_text() && other.is_text() {
-        ConflictKind::Text
-    } else {
-        ConflictKind::Binary
-    }
-}
-
-/// Classifies `conflict` by loading its sides from `store`.
-pub fn classify(store: &dyn ObjectStore, conflict: &Conflict) -> Result<ConflictKind, CliError> {
-    let current = Side::load(store, &conflict.current)?;
-    let base = Side::load(store, &conflict.base)?;
-    let other = Side::load(store, &conflict.other)?;
-    Ok(classify_sides(conflict, &current, &base, &other))
-}
-
 /// The content of the conflict file for these sides, or `None` when no file
 /// is written (a binary conflict whose current side is absent or a
 /// directory).
@@ -155,6 +103,169 @@ pub fn render(store: &dyn ObjectStore, conflict: &Conflict) -> Result<Option<Vec
     let base = Side::load(store, &conflict.base)?;
     let other = Side::load(store, &conflict.other)?;
     Ok(render_sides(&current, &base, &other))
+}
+
+/// High-level classification of a [`Conflict`] for inspection and user guidance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConflictKind {
+    /// Every present side is a UTF-8 file or symlink without NUL bytes;
+    /// checkout writes editable conflict markers.
+    Text,
+    /// At least one side is non-text binary content and `current` is present;
+    /// checkout writes only the raw `current` bytes.
+    Binary,
+    /// At least one side is a directory.
+    Directory,
+    /// Non-text conflict with `current` absent (or all sides absent);
+    /// checkout writes no file.
+    Absent,
+}
+
+impl ConflictKind {
+    /// Short human-readable label for CLI output.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Binary => "binary",
+            Self::Directory => "directory",
+            Self::Absent => "absent",
+        }
+    }
+
+    /// Whether checkout writes editable text conflict markers for this conflict.
+    pub fn is_text(self) -> bool {
+        matches!(self, Self::Text)
+    }
+}
+
+/// Human-readable summary of one [`ConflictSide`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SideSummary {
+    /// The entry kind label (`file`, `executable`, `symlink`, `directory`, `submodule`, `absent`).
+    pub kind_name: &'static str,
+    /// Size or entry-count detail when present.
+    pub detail: Option<String>,
+}
+
+impl SideSummary {
+    /// Renders this side with its size/entry-count detail for `ord resolve --list`.
+    pub fn render_detailed(&self) -> String {
+        match &self.detail {
+            Some(detail) => format!("{} ({detail})", self.kind_name),
+            None => self.kind_name.to_owned(),
+        }
+    }
+}
+
+/// Summary of a [`Conflict`], its kind, and all three sides.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConflictSummary {
+    /// High-level conflict type.
+    pub kind: ConflictKind,
+    /// The `current` side (working copy before the conflicting undo).
+    pub current: SideSummary,
+    /// The `after` side (`conflict.base`, after the agent run).
+    pub after: SideSummary,
+    /// The `before` side (`conflict.other`, before the agent run).
+    pub before: SideSummary,
+}
+
+fn entry_kind_name(kind: Option<EntryKind>) -> &'static str {
+    match kind {
+        None => "absent",
+        Some(EntryKind::File) => "file",
+        Some(EntryKind::Executable) => "executable",
+        Some(EntryKind::Symlink) => "symlink",
+        Some(EntryKind::Directory) => "directory",
+        Some(EntryKind::Submodule) => "submodule",
+        Some(EntryKind::Conflict) => "conflict",
+    }
+}
+
+/// Classifies a [`Conflict`] from its metadata and already-loaded sides.
+pub fn classify_sides(
+    conflict: &Conflict,
+    current: &Side,
+    base: &Side,
+    other: &Side,
+) -> ConflictKind {
+    classify_loaded(conflict, current, base, other)
+}
+
+fn classify_loaded(conflict: &Conflict, current: &Side, base: &Side, other: &Side) -> ConflictKind {
+    if [
+        conflict.current.kind,
+        conflict.base.kind,
+        conflict.other.kind,
+    ]
+    .into_iter()
+    .any(|kind| kind == Some(EntryKind::Directory))
+    {
+        return ConflictKind::Directory;
+    }
+    let all_absent = matches!(
+        (current, base, other),
+        (Side::Absent, Side::Absent, Side::Absent)
+    );
+    if all_absent {
+        return ConflictKind::Absent;
+    }
+    if current.is_text() && base.is_text() && other.is_text() {
+        return ConflictKind::Text;
+    }
+    if matches!(current, Side::Absent) {
+        return ConflictKind::Absent;
+    }
+    ConflictKind::Binary
+}
+
+fn summarize_side(
+    store: &dyn ObjectStore,
+    side: &ConflictSide,
+    loaded: &Side,
+) -> Result<SideSummary, CliError> {
+    let kind_name = entry_kind_name(side.kind);
+    let detail = match (side.kind, &side.target, loaded) {
+        (Some(EntryKind::File | EntryKind::Executable | EntryKind::Symlink), _, Side::Bytes(b)) => {
+            let len = b.len();
+            Some(format!("{len} {}", if len == 1 { "byte" } else { "bytes" }))
+        }
+        (Some(EntryKind::Directory), Some(target), _) => {
+            let tree = Tree::decode(&store.get(target)?).map_err(KernelError::from)?;
+            let count = tree.entries().len();
+            Some(format!(
+                "{count} {}",
+                if count == 1 { "entry" } else { "entries" }
+            ))
+        }
+        _ => None,
+    };
+    Ok(SideSummary { kind_name, detail })
+}
+
+/// Classifies `conflict` into text, binary, directory, or absent.
+pub fn classify(store: &dyn ObjectStore, conflict: &Conflict) -> Result<ConflictKind, CliError> {
+    let current = Side::load(store, &conflict.current)?;
+    let base = Side::load(store, &conflict.base)?;
+    let other = Side::load(store, &conflict.other)?;
+    Ok(classify_loaded(conflict, &current, &base, &other))
+}
+
+/// Summarizes `conflict` for `ord resolve --list` and `ord status`.
+pub fn summarize(
+    store: &dyn ObjectStore,
+    conflict: &Conflict,
+) -> Result<ConflictSummary, CliError> {
+    let current_loaded = Side::load(store, &conflict.current)?;
+    let base_loaded = Side::load(store, &conflict.base)?;
+    let other_loaded = Side::load(store, &conflict.other)?;
+    let kind = classify_loaded(conflict, &current_loaded, &base_loaded, &other_loaded);
+    Ok(ConflictSummary {
+        kind,
+        current: summarize_side(store, &conflict.current, &current_loaded)?,
+        after: summarize_side(store, &conflict.base, &base_loaded)?,
+        before: summarize_side(store, &conflict.other, &other_loaded)?,
+    })
 }
 
 #[cfg(test)]
@@ -265,5 +376,65 @@ mod tests {
             classify(&store, &directory).unwrap(),
             ConflictKind::Directory
         );
+    }
+
+    #[test]
+    fn summarize_classifies_text_binary_directory_and_absent_conflicts() {
+        let alg = HashAlgorithm::Sha384;
+        let store = MemoryStore::new(alg);
+        let put = |b: &[u8]| store_file(&store, alg, b, &ChunkerParams::default()).unwrap();
+        let dir_tree = Tree::new(vec![pqvcs_kernel::history::TreeEntry {
+            name: b"a.txt".to_vec(),
+            kind: EntryKind::File,
+            target: put(b"hi"),
+        }])
+        .unwrap();
+        let dir_id = store.put(&dir_tree.encode().unwrap()).unwrap();
+
+        let text_conflict = Conflict {
+            origin: ConflictOrigin::UndoRun,
+            current: ConflictSide::entry(EntryKind::File, put(b"cur")),
+            base: ConflictSide::entry(EntryKind::File, put(b"after")),
+            other: ConflictSide::entry(EntryKind::Symlink, put(b"target")),
+        };
+        let text_sum = summarize(&store, &text_conflict).unwrap();
+        assert_eq!(text_sum.kind, ConflictKind::Text);
+        assert_eq!(text_sum.current.render_detailed(), "file (3 bytes)");
+        assert_eq!(text_sum.after.render_detailed(), "file (5 bytes)");
+        assert_eq!(text_sum.before.render_detailed(), "symlink (6 bytes)");
+
+        let binary_conflict = Conflict {
+            origin: ConflictOrigin::UndoRun,
+            current: ConflictSide::entry(EntryKind::File, put(b"\x00\x01")),
+            base: ConflictSide::entry(EntryKind::File, put(b"\x00\x02\x03")),
+            other: ConflictSide::absent(),
+        };
+        let bin_sum = summarize(&store, &binary_conflict).unwrap();
+        assert_eq!(bin_sum.kind, ConflictKind::Binary);
+        assert_eq!(bin_sum.current.render_detailed(), "file (2 bytes)");
+        assert_eq!(bin_sum.after.render_detailed(), "file (3 bytes)");
+        assert_eq!(bin_sum.before.render_detailed(), "absent");
+
+        let absent_conflict = Conflict {
+            origin: ConflictOrigin::UndoRun,
+            current: ConflictSide::absent(),
+            base: ConflictSide::entry(EntryKind::File, put(b"\x00")),
+            other: ConflictSide::entry(EntryKind::File, put(b"\xff")),
+        };
+        let absent_sum = summarize(&store, &absent_conflict).unwrap();
+        assert_eq!(absent_sum.kind, ConflictKind::Absent);
+        assert_eq!(absent_sum.current.render_detailed(), "absent");
+
+        let dir_conflict = Conflict {
+            origin: ConflictOrigin::UndoRun,
+            current: ConflictSide::entry(EntryKind::Directory, dir_id),
+            base: ConflictSide::absent(),
+            other: ConflictSide::entry(EntryKind::File, put(b"x")),
+        };
+        let dir_sum = summarize(&store, &dir_conflict).unwrap();
+        assert_eq!(dir_sum.kind, ConflictKind::Directory);
+        assert_eq!(dir_sum.current.render_detailed(), "directory (1 entry)");
+        assert_eq!(dir_sum.after.render_detailed(), "absent");
+        assert_eq!(dir_sum.before.render_detailed(), "file (1 byte)");
     }
 }
