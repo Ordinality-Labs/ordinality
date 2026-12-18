@@ -4181,17 +4181,27 @@ fn evaluate_inner_impl(
         )
         .into());
     }
-    if bytes_field(
+    let publication_mapping = bytes_field(
         envelope,
         RecordKind::Publication,
         PUB_MAPPING_RECORD,
         "publication.mappingRecord",
-    )? != bytes_field(
+    )?;
+    let publication_receipt = bytes_field(
         envelope,
-        RecordKind::Repository,
-        R_GIT_MAPPING,
-        "repository.gitObservation.mappingRecord",
-    )? {
+        RecordKind::Publication,
+        8,
+        "publication.publicationReceipt",
+    )?;
+    if publication_mapping
+        != bytes_field(
+            envelope,
+            RecordKind::Repository,
+            R_GIT_MAPPING,
+            "repository.gitObservation.mappingRecord",
+        )?
+        && sha384(publication_receipt).as_slice() != publication_mapping
+    {
         return Err(refusal(
             RefusalCode::PccPublicationMismatch,
             "publication.mappingRecord",

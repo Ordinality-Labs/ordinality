@@ -19,7 +19,8 @@ use std::fmt;
 use pqvcs_kernel::crypto::Profile;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{
-    parse_commit_body, GitId, GitObjectType, GitSyncRecord, HeadState, ObjectFormat,
+    git_object_id, parse_commit_body, GitCommitRecord, GitId, GitObjectType, GitSyncRecord,
+    HeadState, ObjectFormat, Origin,
 };
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, EntryKind, Tree, View};
@@ -832,7 +833,11 @@ pub fn capture_git_publication(
         return Err(ProofSnapshotError::GitFormatMismatch);
     }
 
-    let Some(sync_id) = idx.git_syncs().last().cloned() else {
+    let (reread_idx, _) = OpIndex::open_read_only(repo)?;
+    if reread_idx.git_syncs() != idx.git_syncs() {
+        return Err(ProofSnapshotError::InconsistentScan);
+    }
+    let Some(sync_id) = reread_idx.git_syncs().last().cloned() else {
         return Err(ProofSnapshotError::GitPublicationUnavailable(
             "no durable Git sync operation",
         ));
@@ -861,6 +866,12 @@ pub fn capture_git_publication(
     let head_commit = publication_head_commit(&sync.head, &sync_refs);
     let mut after_git_commit = Vec::new();
     let mut git_tree = Vec::new();
+    if target_ref != input.before.branch {
+        return Err(publication_refusal(
+            RefusalCode::PccPublicationMismatch,
+            "publication.targetRef",
+        ));
+    }
     if let Some(commit) = &head_commit {
         if commit.format() != git_config.object_format {
             return Err(ProofSnapshotError::GitFormatMismatch);
@@ -874,6 +885,12 @@ pub fn capture_git_publication(
                 "publication.afterGitCommit",
             ));
         };
+        if git_object_id(git_config.object_format, GitObjectType::Commit, &body) != *commit {
+            return Err(publication_refusal(
+                RefusalCode::PccPublicationMismatch,
+                "publication.afterGitCommit",
+            ));
+        }
         let parsed =
             parse_commit_body(git_config.object_format, &body).map_err(KernelError::from)?;
         git_tree = parsed.tree.bytes().to_vec();
@@ -885,24 +902,73 @@ pub fn capture_git_publication(
                 ));
             }
         }
-    }
 
-    if state_matches {
-        if let Some(commit) = &head_commit {
-            let mapping = mapping::load(repo, idx)?;
-            let mapped = mapping.revision_for_git(commit).ok_or_else(|| {
-                publication_refusal(
-                    RefusalCode::PccPublicationMismatch,
-                    "publication.ordinalHead",
-                )
-            })?;
-            if object48(mapped)? != input.ordinal_head {
-                return Err(publication_refusal(
-                    RefusalCode::PccPublicationMismatch,
-                    "publication.ordinalHead",
-                ));
+        let ordinal_id = ObjectId::from_digest(HashAlgorithm::Sha384, &input.ordinal_head)?;
+        let ordinal_change = decode_change(repo.store(), &ordinal_id)?;
+        if parsed.sor_change != Some(ordinal_change.id) {
+            return Err(publication_refusal(
+                RefusalCode::PccPublicationMismatch,
+                "publication.ordinalHead",
+            ));
+        }
+        let before_commit = if input.before.head.is_empty() {
+            None
+        } else {
+            Some(GitId::new(git_config.object_format, &input.before.head)?)
+        };
+        if parsed.parents.first() != before_commit.as_ref() {
+            return Err(publication_refusal(
+                RefusalCode::PccPublicationMismatch,
+                "publication.beforeGitHead",
+            ));
+        }
+
+        let mut matching_records = 0usize;
+        for record_id in &sync.commits {
+            let record_bytes = repo.store().get(record_id)?;
+            if ObjectId::of_encoded(repo.config().hash, &record_bytes) != *record_id {
+                return Err(ProofSnapshotError::InconsistentScan);
+            }
+            let record = GitCommitRecord::decode(&record_bytes).map_err(KernelError::from)?;
+            if record.id == *commit {
+                matching_records = matching_records.saturating_add(1);
+                if record.body != body
+                    || record.revision != ordinal_id
+                    || record.origin != Origin::Exported
+                {
+                    return Err(publication_refusal(
+                        RefusalCode::PccPublicationMismatch,
+                        "publication.mappingRecord",
+                    ));
+                }
             }
         }
+        if matching_records != 1 {
+            return Err(publication_refusal(
+                RefusalCode::PccPublicationMismatch,
+                "publication.mappingRecord",
+            ));
+        }
+        let mapping = mapping::load(repo, &reread_idx)?;
+        let mapped = mapping.revision_for_git(commit).ok_or_else(|| {
+            publication_refusal(
+                RefusalCode::PccPublicationMismatch,
+                "publication.ordinalHead",
+            )
+        })?;
+        if object48(mapped)? != input.ordinal_head
+            || mapping.git_for_revision(&ordinal_id) != Some(commit)
+        {
+            return Err(publication_refusal(
+                RefusalCode::PccPublicationMismatch,
+                "publication.ordinalHead",
+            ));
+        }
+    } else if !input.before.head.is_empty() {
+        return Err(publication_refusal(
+            RefusalCode::PccPublicationIndeterminate,
+            "publication.afterGitCommit",
+        ));
     }
     if outcome == PccPublicationOutcome::Race && head_commit.is_none() {
         outcome = PccPublicationOutcome::Indeterminate;
@@ -1185,8 +1251,12 @@ pub fn capture_scan_with_store(
         .ok_or(ProofSnapshotError::NoCurrentView)?;
     let view = View::decode(&store.get(&view_id)?).map_err(KernelError::from)?;
     let previous_change = decode_change(store, &view.working_copy)?;
-    let previous_revision = view.working_copy.clone();
-    let previous_tree = previous_change.tree.clone();
+    let previous_revision = previous_change
+        .parents
+        .first()
+        .cloned()
+        .unwrap_or_else(|| view.working_copy.clone());
+    let previous_tree = decode_change(store, &previous_revision)?.tree;
     let last = idx.ops().last().ok_or(ProofSnapshotError::NoCurrentView)?;
     let previous_log_position =
         u64::try_from(last.position).map_err(|_| ProofSnapshotError::InconsistentScan)?;
@@ -1585,8 +1655,15 @@ mod tests {
         snapshot.repository_record().unwrap();
     }
 
-    #[test]
-    fn proof_git_publication_capture_binds_sync_record_after_durable_acceptance() {
+    struct FirstPublication {
+        _env: EnvGuard,
+        fixture: Fixture,
+        before: GitObservationSnapshot,
+        described: ObjectId,
+        publication: PublicationSnapshot,
+    }
+
+    fn first_publication() -> FirstPublication {
         let mut env = EnvGuard::new();
         let mut f = fixture();
         let home = f.repo.dir().join("proof-git-home");
@@ -1659,8 +1736,6 @@ mod tests {
         .unwrap();
         crate::commands::finish(&f.repo, &mut f.idx, &f.device).unwrap();
 
-        let sync_id = f.idx.git_syncs().last().cloned().unwrap();
-        let operation_count = f.idx.ops().len();
         let publication = capture_git_publication(
             &f.repo,
             &f.idx,
@@ -1670,16 +1745,32 @@ mod tests {
             },
         )
         .unwrap();
+        FirstPublication {
+            _env: env,
+            fixture: f,
+            before,
+            described,
+            publication,
+        }
+    }
+
+    #[test]
+    fn m7_git_publication_capture_binds_first_unborn_sync_record_after_durable_acceptance() {
+        let first = first_publication();
+        let f = &first.fixture;
+        let publication = &first.publication;
+        let sync_id = f.idx.git_syncs().last().cloned().unwrap();
+        let operation_count = f.idx.ops().len();
 
         assert_eq!(publication.facts.outcome, PccPublicationOutcome::Published);
         assert_eq!(publication.fields.kind, b"git-colocation");
         assert_eq!(publication.fields.target_ref, b"refs/heads/main");
-        assert_eq!(publication.fields.before_git_head, before.head);
+        assert_eq!(publication.fields.before_git_head, first.before.head);
         assert_eq!(publication.fields.after_git_commit.len(), 20);
         assert_eq!(publication.fields.git_tree.len(), 20);
         assert_eq!(
             publication.fields.ordinal_head,
-            object48(&described).unwrap()
+            object48(&first.described).unwrap()
         );
         assert_eq!(
             publication.fields.mapping_record,
@@ -1709,6 +1800,148 @@ mod tests {
         // bridge recovery state is advanced or rewritten.
         assert_eq!(f.idx.ops().len(), operation_count);
         assert!(!f.repo.dir().join("git/export-pending").exists());
+    }
+
+    #[test]
+    fn m7_git_publication_rejects_a_stale_previous_head() {
+        let first = first_publication();
+        let mut stale = first.before.clone();
+        stale.head = vec![0; 20];
+        let error = capture_git_publication(
+            &first.fixture.repo,
+            &first.fixture.idx,
+            GitPublicationInput {
+                before: &stale,
+                ordinal_head: object48(&first.described).unwrap(),
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            ProofSnapshotError::Pcc(PccRefusal {
+                code: RefusalCode::PccPublicationMismatch,
+                field: "publication.beforeGitHead",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn m7_git_publication_rejects_an_unbound_ordinal_result() {
+        let first = first_publication();
+        let current =
+            Change::decode(&first.fixture.repo.store().get(&first.described).unwrap()).unwrap();
+        let wrong_change = Change {
+            id: pqvcs_kernel::history::ChangeId::random().unwrap(),
+            parents: Vec::new(),
+            predecessors: Vec::new(),
+            tree: current.tree,
+            description: b"wrong ordinal result".to_vec(),
+            time: current.time,
+        };
+        let wrong = first
+            .fixture
+            .repo
+            .store()
+            .put(&wrong_change.encode().unwrap())
+            .unwrap();
+        let error = capture_git_publication(
+            &first.fixture.repo,
+            &first.fixture.idx,
+            GitPublicationInput {
+                before: &first.before,
+                ordinal_head: object48(&wrong).unwrap(),
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            ProofSnapshotError::Pcc(PccRefusal {
+                code: RefusalCode::PccPublicationMismatch,
+                field: "publication.ordinalHead",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn m7_git_publication_rejects_a_partial_mapping_receipt() {
+        let mut first = first_publication();
+        let sync = first.publication.sync_record.clone();
+        let partial = GitSyncRecord::new(
+            sync.format,
+            sync.head.clone(),
+            sync.refs().to_vec(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+        let partial_id = first
+            .fixture
+            .repo
+            .store()
+            .put(&partial.encode().unwrap())
+            .unwrap();
+        let view_id = first.fixture.idx.current_view().cloned().unwrap();
+        let view = View::decode(&first.fixture.repo.store().get(&view_id).unwrap()).unwrap();
+        record(
+            &first.fixture.repo,
+            &mut first.fixture.idx,
+            &first.fixture.device,
+            op_type::GIT_EXPORT,
+            &view,
+            std::slice::from_ref(&partial_id),
+            None,
+        )
+        .unwrap();
+        let error = capture_git_publication(
+            &first.fixture.repo,
+            &first.fixture.idx,
+            GitPublicationInput {
+                before: &first.before,
+                ordinal_head: object48(&first.described).unwrap(),
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            ProofSnapshotError::Pcc(PccRefusal {
+                code: RefusalCode::PccPublicationMismatch,
+                field: "publication.mappingRecord",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn m7_git_publication_reports_a_raced_ref_without_accepting_it() {
+        let first = first_publication();
+        let out = real_git(
+            first.fixture.repo.root(),
+            &[
+                "-c",
+                "user.name=Proof",
+                "-c",
+                "user.email=proof@example.com",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "race",
+            ],
+        );
+        assert!(out.status.success(), "git race commit: {out:?}");
+        let raced = capture_git_publication(
+            &first.fixture.repo,
+            &first.fixture.idx,
+            GitPublicationInput {
+                before: &first.before,
+                ordinal_head: object48(&first.described).unwrap(),
+            },
+        )
+        .unwrap();
+        assert_eq!(raced.facts.outcome, PccPublicationOutcome::Race);
+        assert_eq!(raced.fields.publication_status, b"race");
     }
 
     #[test]

@@ -2759,7 +2759,7 @@ mod tests {
     }
 
     #[test]
-    fn crash_after_operation_is_resumed_without_a_duplicate_export() {
+    fn m7_git_publication_lost_acknowledgement_reconciles_without_a_duplicate_export() {
         let mut scratch = Scratch::new();
         scratch.save_empty(1);
         fault::set(|point| matches!(point, fault::Point::OperationRecorded));
