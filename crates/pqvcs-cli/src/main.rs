@@ -26,6 +26,7 @@ use pqvcs_cli::commands::hosted::{self, HostedCommand};
 use pqvcs_cli::commands::init::{self, InitArgs};
 use pqvcs_cli::commands::log::{self, LogArgs};
 use pqvcs_cli::commands::proof_show::{self, ProofCommand};
+use pqvcs_cli::commands::resolve::{self, ResolveArgs};
 use pqvcs_cli::commands::restore::{self, RestoreArgs};
 use pqvcs_cli::commands::save::{self, SaveArgs};
 use pqvcs_cli::commands::undo::{self, UndoArgs};
@@ -52,6 +53,8 @@ enum Command {
     Status,
     /// Describe the current change and start a new one.
     Save(SaveArgs),
+    /// Inspect and resolve working-copy conflicts.
+    Resolve(ResolveArgs),
     /// Take files back from another revision.
     Restore(RestoreArgs),
     /// Take back the last step, files included.
@@ -82,6 +85,7 @@ fn run(command: &Command) -> Result<(), CliError> {
         Command::Init(a) => init::init(a),
         Command::Status => status::status(),
         Command::Save(a) => save::save(a),
+        Command::Resolve(a) => resolve::resolve(a),
         Command::Restore(a) => restore::restore(a),
         Command::Undo(a) if a.run.is_some() => undo_run::undo_run(a),
         Command::Undo(a) => undo::undo(a),
