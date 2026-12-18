@@ -12,7 +12,9 @@ use pqvcs_keystore::KeyStoreError;
 #[derive(thiserror::Error, Debug)]
 pub enum CliError {
     /// No `.sor` directory here or in any parent directory.
-    #[error("not in a ord repository (no .sor directory here or above)")]
+    #[error(
+        "not in an ord repository (no .sor directory here or above); run 'ord init' to create one"
+    )]
     NoRepository,
     /// `ord init` found an existing repository.
     ///
@@ -30,8 +32,13 @@ pub enum CliError {
         value: String,
     },
     /// Another `ord` process held the repository lock for 30 seconds.
-    #[error("the repository is locked by another ord process")]
-    Locked,
+    #[error("{}", format_locked(.path, *.holder_pid))]
+    Locked {
+        /// The path to `.sor/lock`.
+        path: PathBuf,
+        /// The PID recorded in `.sor/lock`, if available.
+        holder_pid: Option<u32>,
+    },
     /// A kernel operation failed.
     #[error(transparent)]
     Kernel(#[from] KernelError),
@@ -49,16 +56,16 @@ pub enum CliError {
         guidance: String,
     },
     /// `ord save` found no change against the parent Revision.
-    #[error("nothing to save")]
+    #[error("nothing to save; run 'ord save --allow-empty' to record an empty revision")]
     NothingToSave,
     /// A local proof artifact could not be constructed.
     #[error("proof creation failed: {0}")]
     Proof(String),
     /// `ord undo` found no Operation that can be undone.
-    #[error("nothing to undo")]
+    #[error("nothing to undo; run 'ord log --ops' to inspect recorded operations")]
     NothingToUndo,
     /// A revision expression names nothing.
-    #[error("unknown revision {0}")]
+    #[error("unknown revision {0}; run 'ord log' to list revisions")]
     UnknownRevision(String),
     /// A revision prefix names more than one Revision.
     #[error("ambiguous revision {prefix}: {}", .candidates.join(", "))]
@@ -69,7 +76,7 @@ pub enum CliError {
         candidates: Vec<String>,
     },
     /// No Agent_Run has this Run_ID prefix.
-    #[error("unknown agent run {0}")]
+    #[error("unknown agent run {0}; run 'ord log --ops' to list agent runs")]
     UnknownRun(String),
     /// `ord undo --run` met an existing conflict entry it cannot nest.
     #[error("undo --run refused at {path}; resolve the conflict, then run 'ord save'")]
@@ -186,7 +193,7 @@ impl CliError {
             Self::NoRepository => "no_repository",
             Self::RepositoryExists(_) => "repository_exists",
             Self::Config { .. } => "invalid_config",
-            Self::Locked => "locked",
+            Self::Locked { .. } => "locked",
             Self::Kernel(_) => "kernel_error",
             Self::KeyStore(_) => "key_store_error",
             Self::KeyStoreInWorkingCopy { .. } => "key_store_in_working_copy",
@@ -216,6 +223,20 @@ impl CliError {
             Self::ProofCreate { .. } => "proof_creation_failed",
             Self::ProofVerify { .. } => "proof_verification_failed",
         }
+    }
+}
+
+/// Formats [`CliError::Locked`] with the escaped lock path, optional holder
+/// PID, and guidance to wait for or stop the holding process.
+fn format_locked(path: &Path, holder_pid: Option<u32>) -> String {
+    let escaped = crate::display::escape(path.as_os_str().as_encoded_bytes());
+    match holder_pid {
+        Some(pid) => format!(
+            "the repository is locked by another ord process (PID {pid}, lock {escaped}); wait for that process to finish or stop it and retry"
+        ),
+        None => format!(
+            "the repository is locked by another ord process (lock {escaped}); wait for that process to finish or stop it and retry"
+        ),
     }
 }
 
@@ -262,5 +283,53 @@ mod tests {
         let shown = err.to_string();
         assert!(shown.starts_with("repo\\x1b[31m\\x0a: "), "{shown}");
         assert!(!shown.contains('\x1b'));
+    }
+
+    #[test]
+    fn locked_error_formats_escaped_path_optional_pid_and_stable_kind() {
+        let with_pid = CliError::Locked {
+            path: PathBuf::from("/tmp/repo\x1b[31m/.sor/lock"),
+            holder_pid: Some(4242),
+        };
+        assert_eq!(with_pid.stable_kind(), "locked");
+        let shown = with_pid.to_string();
+        assert!(shown.contains("locked by another ord process"), "{shown}");
+        assert!(shown.contains("PID 4242"), "{shown}");
+        assert!(shown.contains(r"/tmp/repo\x1b[31m/.sor/lock"), "{shown}");
+        assert!(shown.contains("wait for that process"), "{shown}");
+        assert!(!shown.contains('\x1b'));
+
+        let without_pid = CliError::Locked {
+            path: PathBuf::from("/tmp/repo/.sor/lock"),
+            holder_pid: None,
+        };
+        assert_eq!(without_pid.stable_kind(), "locked");
+        let shown = without_pid.to_string();
+        assert!(shown.contains("lock /tmp/repo/.sor/lock"), "{shown}");
+        assert!(!shown.contains("PID "), "{shown}");
+    }
+
+    #[test]
+    fn common_errors_include_recovery_hints_and_keep_stable_kinds() {
+        let no_repo = CliError::NoRepository;
+        assert_eq!(no_repo.stable_kind(), "no_repository");
+        assert!(no_repo.to_string().contains("not in an ord repository"));
+        assert!(no_repo.to_string().contains("ord init"));
+
+        let nothing_save = CliError::NothingToSave;
+        assert_eq!(nothing_save.stable_kind(), "nothing_to_save");
+        assert!(nothing_save.to_string().contains("ord save --allow-empty"));
+
+        let nothing_undo = CliError::NothingToUndo;
+        assert_eq!(nothing_undo.stable_kind(), "nothing_to_undo");
+        assert!(nothing_undo.to_string().contains("ord log --ops"));
+
+        let unknown_rev = CliError::UnknownRevision("abc".to_owned());
+        assert_eq!(unknown_rev.stable_kind(), "unknown_revision");
+        assert!(unknown_rev.to_string().contains("ord log"));
+
+        let unknown_run = CliError::UnknownRun("deadbeef".to_owned());
+        assert_eq!(unknown_run.stable_kind(), "unknown_run");
+        assert!(unknown_run.to_string().contains("ord log --ops"));
     }
 }

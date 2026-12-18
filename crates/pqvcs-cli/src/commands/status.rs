@@ -639,10 +639,9 @@ fn rescue_lines(repo: &Repo, idx: &OpIndex) -> Result<Vec<String>, CliError> {
                 }
                 None => 0,
             };
+            let id = change_prefix(&change.id);
             out.push(format!(
-                "rescued {} files into {}",
-                count,
-                change_prefix(&change.id)
+                "rescued {count} files into {id}; restore with: ord restore --from {id}"
             ));
         }
     }

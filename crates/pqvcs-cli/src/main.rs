@@ -112,6 +112,8 @@ fn json_command(command: &Command) -> Option<&'static str> {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    let json_cmd = json_command(&cli.command);
+    let _suppress_lock_notices = json_cmd.map(|_| pqvcs_cli::repo::suppress_lock_wait_notices());
     match run(&cli.command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -128,7 +130,7 @@ fn main() -> ExitCode {
                 eprintln!("ord: {e}");
                 return ExitCode::from(74);
             }
-            if let Some(command) = json_command(&cli.command) {
+            if let Some(command) = json_cmd {
                 eprintln!("{}", pqvcs_cli::json::error(command, &e).trim_end());
             } else {
                 eprintln!("ord: {e}");

@@ -1,5 +1,7 @@
 //! FD-17's stable JSON envelope and exit-code contract examples.
 
+use pqvcs_cli::repo::{LockMode, Repo, LOCK_WAIT_ENV};
+
 use crate::common::Sor;
 
 fn stdout(out: &std::process::Output) -> String {
@@ -76,8 +78,64 @@ fn json_runtime_errors_are_enveloped_on_stderr_with_exit_one() {
     assert_eq!(out.stdout, b"");
     assert_eq!(
         stderr(&out),
-        "{\"schema\":\"ordinality.cli.v1\",\"command\":\"verify\",\"ok\":false,\"error\":{\"kind\":\"no_repository\",\"message\":\"not in a ord repository (no .sor directory here or above)\"}}\n"
+        "{\"schema\":\"ordinality.cli.v1\",\"command\":\"verify\",\"ok\":false,\"error\":{\"kind\":\"no_repository\",\"message\":\"not in an ord repository (no .sor directory here or above); run 'ord init' to create one\"}}\n"
     );
+}
+
+#[test]
+fn lock_wait_notice_is_emitted_in_text_mode_and_suppressed_in_json_mode() {
+    let sor = Sor::new("json-lock-wait");
+    let init = sor.run(["init", "--no-git"]);
+    assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+
+    let held = Repo::open(&sor.work(), LockMode::Write).unwrap();
+    let lock_path = sor.work().join(".sor").join("lock");
+    let expected_lock = pqvcs_cli::display::escape(lock_path.as_os_str().as_encoded_bytes());
+
+    let mut text_cmd = sor.command(["verify"]);
+    text_cmd.env(LOCK_WAIT_ENV, "700");
+    let text_out = text_cmd.output().unwrap();
+    assert_eq!(text_out.status.code(), Some(1));
+    let text_err = stderr(&text_out);
+    let notice_lines: Vec<&str> = text_err
+        .lines()
+        .filter(|line| line.starts_with("ord: waiting for repository lock at "))
+        .collect();
+    assert_eq!(notice_lines.len(), 1, "{text_err}");
+    assert!(notice_lines[0].contains(&expected_lock), "{text_err}");
+    #[cfg(not(windows))]
+    assert!(
+        notice_lines[0].contains(&format!("held by PID {}", std::process::id())),
+        "{text_err}"
+    );
+    assert!(
+        text_err.contains("ord: the repository is locked by another ord process"),
+        "{text_err}"
+    );
+    assert!(
+        text_err.contains("wait for that process to finish or stop it and retry"),
+        "{text_err}"
+    );
+
+    let mut json_cmd = sor.command(["verify", "--json"]);
+    json_cmd.env(LOCK_WAIT_ENV, "700");
+    let json_out = json_cmd.output().unwrap();
+    assert_eq!(json_out.status.code(), Some(1));
+    assert_eq!(json_out.stdout, b"");
+    let json_err = stderr(&json_out);
+    assert_eq!(json_err.lines().count(), 1, "{json_err}");
+    assert!(
+        !json_err.contains("waiting for repository lock"),
+        "{json_err}"
+    );
+    assert!(
+        json_err.starts_with(
+            "{\"schema\":\"ordinality.cli.v1\",\"command\":\"verify\",\"ok\":false,\"error\":{\"kind\":\"locked\",\"message\":\""
+        ),
+        "{json_err}"
+    );
+    assert!(json_err.ends_with("\"}}\n"), "{json_err}");
+    drop(held);
 }
 
 #[test]

@@ -8,8 +8,9 @@
 //! The init Operation, the signer file and the device key belong to later
 //! tasks (6.2, 6.3, 9.1): this module builds the empty layout only.
 
+use std::cell::Cell;
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -33,10 +34,41 @@ pub const DEFAULT_MAX_NEW_FILE_SIZE: u64 = 1_048_576;
 const MAX_CONFIG_LEN: u64 = 4096;
 /// How long a command waits for the lock (Requirement 6.8).
 const LOCK_WAIT: Duration = Duration::from_secs(30);
+/// How long a command waits for the lock before emitting a stderr notice.
+const LOCK_WAIT_NOTICE: Duration = Duration::from_millis(500);
 /// How often a waiting command retries the lock.
 const LOCK_POLL: Duration = Duration::from_millis(100);
+/// Maximum bytes read from `.sor/lock` when inspecting the holder PID.
+const MAX_LOCK_PID_LEN: u64 = 32;
 /// Test-only: the lock wait in milliseconds, in place of 30 seconds.
 pub const LOCK_WAIT_ENV: &str = "ORD_TEST_LOCK_WAIT_MS";
+
+thread_local! {
+    static SUPPRESS_LOCK_WAIT_NOTICE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Restores the previous lock-wait-notice suppression state on drop.
+#[derive(Debug)]
+pub struct LockWaitNoticeGuard {
+    previous: bool,
+}
+
+impl Drop for LockWaitNoticeGuard {
+    fn drop(&mut self) {
+        SUPPRESS_LOCK_WAIT_NOTICE.with(|flag| flag.set(self.previous));
+    }
+}
+
+/// Suppresses plain-text stderr lock wait notices on the current thread until
+/// the returned guard is dropped (used for `--json` commands).
+pub fn suppress_lock_wait_notices() -> LockWaitNoticeGuard {
+    let previous = SUPPRESS_LOCK_WAIT_NOTICE.with(|flag| flag.replace(true));
+    LockWaitNoticeGuard { previous }
+}
+
+fn lock_wait_notices_suppressed() -> bool {
+    SUPPRESS_LOCK_WAIT_NOTICE.with(Cell::get)
+}
 /// Attempts at a fresh temporary directory name before `init` gives up.
 const INIT_TRIES: u32 = 16;
 
@@ -198,6 +230,22 @@ fn parse_size(s: &str) -> Option<u64> {
         .flatten()
 }
 
+/// Holds `.sor/lock` until dropped, truncating it on write-lock release so
+/// stale writer PIDs do not persist for later readers.
+#[derive(Debug)]
+struct RepoLock {
+    file: File,
+    mode: LockMode,
+}
+
+impl Drop for RepoLock {
+    fn drop(&mut self) {
+        if self.mode == LockMode::Write {
+            let _ = self.file.set_len(0);
+        }
+    }
+}
+
 /// An opened repository: its root, config, object store and lock.
 #[derive(Debug)]
 pub struct Repo {
@@ -206,7 +254,7 @@ pub struct Repo {
     config: Config,
     store: FsStore,
     /// Holds the lock until the `Repo` is dropped, or the process dies.
-    _lock: File,
+    _lock: RepoLock,
 }
 
 impl Repo {
@@ -731,28 +779,98 @@ fn read_config(path: &Path) -> Result<Config, CliError> {
 }
 
 /// Opens `path` and takes the lock, retrying every 100 ms until `wait` is up.
-fn lock_file(path: &Path, mode: LockMode, wait: Duration) -> Result<File, CliError> {
-    let file = match mode {
+/// After [`LOCK_WAIT_NOTICE`], emits one stderr notice unless suppressed (for
+/// example in `--json` mode).
+fn lock_file(path: &Path, mode: LockMode, wait: Duration) -> Result<RepoLock, CliError> {
+    lock_file_with(path, mode, wait, LOCK_WAIT_NOTICE, |notice| {
+        if !lock_wait_notices_suppressed() {
+            let mut err = io::stderr().lock();
+            let _ = writeln!(err, "{notice}");
+        }
+    })
+}
+
+/// Opens `path` and takes the lock, invoking `on_wait` once after
+/// `notice_after` if contention continues.
+fn lock_file_with(
+    path: &Path,
+    mode: LockMode,
+    wait: Duration,
+    notice_after: Duration,
+    mut on_wait: impl FnMut(&str),
+) -> Result<RepoLock, CliError> {
+    let mut file = match mode {
         LockMode::Write => OpenOptions::new().read(true).write(true).open(path),
         LockMode::Read => File::open(path),
     }
     .map_err(|e| io_err(path, e))?;
     let started = Instant::now();
+    let mut noticed = false;
     loop {
         let tried = match mode {
             LockMode::Write => file.try_lock(),
             LockMode::Read => file.try_lock_shared(),
         };
         match tried {
-            Ok(()) => return Ok(file),
-            Err(TryLockError::WouldBlock) => {
-                if started.elapsed() >= wait {
-                    return Err(CliError::Locked);
+            Ok(()) => {
+                if mode == LockMode::Write {
+                    record_holder_pid(&mut file);
                 }
-                std::thread::sleep(LOCK_POLL.min(wait.saturating_sub(started.elapsed())));
+                return Ok(RepoLock { file, mode });
+            }
+            Err(TryLockError::WouldBlock) => {
+                let elapsed = started.elapsed();
+                if elapsed >= wait {
+                    return Err(CliError::Locked {
+                        path: path.to_path_buf(),
+                        holder_pid: read_holder_pid(path),
+                    });
+                }
+                if !noticed && elapsed >= notice_after {
+                    noticed = true;
+                    on_wait(&format_lock_wait_notice(path, read_holder_pid(path)));
+                }
+                std::thread::sleep(LOCK_POLL.min(wait.saturating_sub(elapsed)));
             }
             Err(TryLockError::Error(e)) => return Err(io_err(path, e)),
         }
+    }
+}
+
+/// Writes the current process ID to an exclusively locked `.sor/lock` file.
+fn record_holder_pid(file: &mut File) {
+    let pid = format!("{}\n", std::process::id());
+    let _ = file
+        .set_len(0)
+        .and_then(|()| file.seek(SeekFrom::Start(0)))
+        .and_then(|_| file.write_all(pid.as_bytes()))
+        .and_then(|()| file.flush());
+}
+
+/// Best-effort read of the holder PID from `.sor/lock`. Returns `None` on any
+/// I/O error (such as Windows mandatory locking), empty file, or invalid text.
+fn read_holder_pid(path: &Path) -> Option<u32> {
+    let mut bytes = Vec::new();
+    File::open(path)
+        .ok()?
+        .take(MAX_LOCK_PID_LEN)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    std::str::from_utf8(&bytes)
+        .ok()?
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|&pid| pid > 0)
+}
+
+/// Formats the one-time stderr wait notice with the escaped lock path and
+/// optional holder PID.
+fn format_lock_wait_notice(path: &Path, holder_pid: Option<u32>) -> String {
+    let escaped = crate::display::escape(path.as_os_str().as_encoded_bytes());
+    match holder_pid {
+        Some(pid) => format!("ord: waiting for repository lock at {escaped} (held by PID {pid})"),
+        None => format!("ord: waiting for repository lock at {escaped}"),
     }
 }
 
@@ -1422,27 +1540,85 @@ mod tests {
     fn a_second_writer_gives_up_with_locked_and_readers_share() {
         let dir = TestDir::new();
         let writer = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+        let lock_path = dir.0.join(".sor/lock");
         let wait = Duration::from_millis(250);
         let started = Instant::now();
-        assert!(matches!(
-            Repo::open_with(&dir.0, LockMode::Write, wait),
-            Err(CliError::Locked)
-        ));
+        let writer_err = Repo::open_with(&dir.0, LockMode::Write, wait).unwrap_err();
+        assert!(
+            matches!(
+                &writer_err,
+                CliError::Locked { path, holder_pid }
+                    if path == &lock_path && holder_pid.is_none_or(|pid| pid == std::process::id())
+            ),
+            "{writer_err:?}"
+        );
         assert!(started.elapsed() >= wait);
-        assert!(matches!(
-            Repo::open_with(&dir.0, LockMode::Read, wait),
-            Err(CliError::Locked)
-        ));
+        let reader_err = Repo::open_with(&dir.0, LockMode::Read, wait).unwrap_err();
+        assert!(
+            matches!(
+                &reader_err,
+                CliError::Locked { path, .. } if path == &lock_path
+            ),
+            "{reader_err:?}"
+        );
         drop(writer);
+        // Dropping the write lock clears the recorded PID so later readers do
+        // not leave a stale writer PID in `.sor/lock`.
+        assert_eq!(read_holder_pid(&lock_path), None);
 
         let r1 = Repo::open_with(&dir.0, LockMode::Read, wait).unwrap();
         let r2 = Repo::open_with(&dir.0, LockMode::Read, wait).unwrap();
-        assert!(matches!(
-            Repo::open_with(&dir.0, LockMode::Write, wait),
-            Err(CliError::Locked)
-        ));
+        let blocked_writer = Repo::open_with(&dir.0, LockMode::Write, wait).unwrap_err();
+        assert!(
+            matches!(
+                &blocked_writer,
+                CliError::Locked { path, holder_pid: None } if path == &lock_path
+            ),
+            "{blocked_writer:?}"
+        );
         drop((r1, r2));
         assert!(Repo::open_with(&dir.0, LockMode::Write, wait).is_ok());
+    }
+
+    #[test]
+    fn lock_file_emits_one_wait_notice_after_threshold_with_escaped_path_and_pid() {
+        let dir = TestDir::new();
+        let writer = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+        let lock_path = dir.0.join(".sor/lock");
+        let mut notices = Vec::new();
+        let err = lock_file_with(
+            &lock_path,
+            LockMode::Read,
+            Duration::from_millis(350),
+            Duration::from_millis(120),
+            |notice| notices.push(notice.to_owned()),
+        )
+        .unwrap_err();
+        assert!(matches!(err, CliError::Locked { .. }), "{err:?}");
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        let expected_path = crate::display::escape(lock_path.as_os_str().as_encoded_bytes());
+        assert!(notices[0].contains(&expected_path), "{notices:?}");
+        #[cfg(not(windows))]
+        assert!(
+            notices[0].contains(&format!("held by PID {}", std::process::id())),
+            "{notices:?}"
+        );
+        drop(writer);
+    }
+
+    #[test]
+    fn wait_notice_escapes_control_bytes_and_handles_missing_pid() {
+        let path = Path::new("/tmp/repo\x1b[31m/.sor/lock");
+        let with_pid = format_lock_wait_notice(path, Some(1234));
+        assert_eq!(
+            with_pid,
+            r"ord: waiting for repository lock at /tmp/repo\x1b[31m/.sor/lock (held by PID 1234)"
+        );
+        let without_pid = format_lock_wait_notice(path, None);
+        assert_eq!(
+            without_pid,
+            r"ord: waiting for repository lock at /tmp/repo\x1b[31m/.sor/lock"
+        );
     }
 
     #[test]

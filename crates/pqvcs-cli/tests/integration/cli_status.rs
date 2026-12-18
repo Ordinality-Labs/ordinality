@@ -316,6 +316,18 @@ fn status_shows_conflicts_special_paths_large_files_rescues_and_portability() {
         stdout.contains("rescues:\n  rescued 1 files into "),
         "{stdout}"
     );
+    let rescue_line = stdout
+        .lines()
+        .find(|line| line.starts_with("  rescued 1 files into "))
+        .expect("rescue line present");
+    let rest = rescue_line
+        .strip_prefix("  rescued 1 files into ")
+        .expect("rescue prefix");
+    let (id, hint) = rest
+        .split_once("; restore with: ord restore --from ")
+        .expect("rescue restore hint");
+    assert!(!id.is_empty(), "{rescue_line}");
+    assert_eq!(hint, id, "{rescue_line}");
     assert!(
         stdout.contains("portability warnings:\n  NUL: reserved name"),
         "{stdout}"
