@@ -241,6 +241,8 @@ pub fn preview_proof_set(input: &ProofSetInput) -> Result<ArchivePreview, Hosted
     let mut source = SliceBundleBytes::new(&input.proof_bytes);
     let bundle = read_change_proof_bundle(&mut source, &OfflineBundleBudget::default())
         .map_err(|error| HostedArchiveError::ProofRefused(error.code()))?;
+    let closure_roots = crate::change_proof::checked_object_closure_roots(&bundle.envelope)
+        .map_err(|error| HostedArchiveError::ProofRefused(error.code_str()))?;
     let mut items = Vec::new();
     items.push(ArchivePreviewItem {
         name: input.proof_name.clone(),
@@ -258,8 +260,7 @@ pub fn preview_proof_set(input: &ProofSetInput) -> Result<ArchivePreview, Hosted
             class: object.class,
             object_id: object.object_id,
             byte_len: u64_len(object.bytes.len())?,
-            in_declared_closure: crate::change_proof::object_closure_roots(&bundle.envelope)
-                .contains(&object.object_id),
+            in_declared_closure: closure_roots.contains(&object.object_id),
         });
     }
     let aggregate_bytes = items.iter().try_fold(0_u64, |total, item| {
@@ -1307,6 +1308,8 @@ fn prepare_proof_set(
             }
         }
     }
+    let closure_roots = crate::change_proof::checked_object_closure_roots(&bundle.envelope)
+        .map_err(|error| HostedArchiveError::ProofRefused(error.code_str()))?;
     if !closure_roots.is_empty() && supplied_closure != closure_roots {
         return Err(HostedArchiveError::ProofIncomplete);
     }
@@ -1362,7 +1365,8 @@ fn object_closure_incomplete(
     let mut source = SliceBundleBytes::new(&proof.bytes);
     let bundle = read_change_proof_bundle(&mut source, &OfflineBundleBudget::default())
         .map_err(|error| HostedArchiveError::ProofRefused(error.code()))?;
-    let required = crate::change_proof::object_closure_roots(&bundle.envelope);
+    let required = crate::change_proof::checked_object_closure_roots(&bundle.envelope)
+        .map_err(|error| HostedArchiveError::ProofRefused(error.code_str()))?;
     if required.is_empty() {
         return Ok(false);
     }
