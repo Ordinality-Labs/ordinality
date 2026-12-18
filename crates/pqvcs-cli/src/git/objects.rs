@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -234,20 +234,19 @@ impl CatFileCheck {
     }
 }
 
-fn read_cat_file_header(input: &mut impl Read) -> Result<Vec<u8>, CliError> {
+fn read_cat_file_header(input: &mut impl BufRead) -> Result<Vec<u8>, CliError> {
     let mut header = Vec::with_capacity(CAT_FILE_HEADER_LIMIT);
-    for _ in 0..CAT_FILE_HEADER_LIMIT {
-        let mut byte = [0];
-        input
-            .read_exact(&mut byte)
-            .map_err(|_| CliError::GitData("incomplete cat-file header"))?;
-        let [byte] = byte;
-        if byte == b'\n' {
-            return Ok(header);
-        }
-        header.push(byte);
+    let read = Read::take(&mut *input, CAT_FILE_HEADER_LIMIT as u64)
+        .read_until(b'\n', &mut header)
+        .map_err(|_| CliError::GitData("incomplete cat-file header"))?;
+    if header.last() == Some(&b'\n') {
+        header.pop();
+        return Ok(header);
     }
-    Err(CliError::GitData("cat-file header exceeds size limit"))
+    if read == CAT_FILE_HEADER_LIMIT {
+        return Err(CliError::GitData("cat-file header exceeds size limit"));
+    }
+    Err(CliError::GitData("incomplete cat-file header"))
 }
 
 fn parse_cat_file_header(
@@ -284,7 +283,7 @@ fn parse_cat_file_header(
 }
 
 fn read_cat_file_check_response(
-    input: &mut impl Read,
+    input: &mut impl BufRead,
     requested_hex: &[u8],
 ) -> Result<Option<GitObjectType>, CliError> {
     let header = read_cat_file_header(input)?;
@@ -292,7 +291,7 @@ fn read_cat_file_check_response(
 }
 
 fn read_cat_file_response(
-    input: &mut impl Read,
+    input: &mut impl BufRead,
     requested_hex: &[u8],
 ) -> Result<Option<(GitObjectType, Vec<u8>)>, CliError> {
     let header = read_cat_file_header(input)?;
@@ -703,6 +702,48 @@ mod tests {
             ))
         ));
         assert_eq!(input, b"body");
+    }
+
+    #[test]
+    fn cat_file_header_enforces_exact_boundary_limits_and_alignment() {
+        let max_body = vec![b'a'; CAT_FILE_HEADER_LIMIT - 1];
+        let mut at_limit = max_body.clone();
+        at_limit.push(b'\n');
+        at_limit.extend_from_slice(b"next");
+        let mut input = at_limit.as_slice();
+        assert_eq!(read_cat_file_header(&mut input).unwrap(), max_body);
+        assert_eq!(input, b"next");
+
+        let exact_limit_no_nl = vec![b'b'; CAT_FILE_HEADER_LIMIT];
+        let mut input = exact_limit_no_nl.as_slice();
+        assert!(matches!(
+            read_cat_file_header(&mut input),
+            Err(CliError::GitData("cat-file header exceeds size limit"))
+        ));
+
+        let mut over_limit_with_nl = vec![b'c'; CAT_FILE_HEADER_LIMIT];
+        over_limit_with_nl.push(b'\n');
+        let mut input = over_limit_with_nl.as_slice();
+        assert!(matches!(
+            read_cat_file_header(&mut input),
+            Err(CliError::GitData("cat-file header exceeds size limit"))
+        ));
+
+        for truncated in [
+            Vec::new(),
+            b"truncated".to_vec(),
+            vec![b'd'; CAT_FILE_HEADER_LIMIT - 1],
+        ] {
+            let mut input = truncated.as_slice();
+            assert!(
+                matches!(
+                    read_cat_file_header(&mut input),
+                    Err(CliError::GitData("incomplete cat-file header"))
+                ),
+                "unexpected result for truncated header of len {}",
+                truncated.len()
+            );
+        }
     }
 
     #[cfg(unix)]
