@@ -523,6 +523,7 @@ dependencies = [
  "pqvcs-kernel",
  "pqvcs-server-error",
  "pqvcs-server-qualification",
+ "serde_json",
  "zeroize",
 ]
 
