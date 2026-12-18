@@ -27,6 +27,7 @@ use std::fmt;
 use crate::envelope_v2::NativeHash;
 use crate::error::{BackendError, BackendErrorKind, DomainError, StorageFailure};
 use crate::group_boundary::{crc32c, Hwm, StorageRole, Tuple};
+use crate::id::hex_lower;
 use crate::storage::{PublishMode, StorageFs, StoragePath};
 use crate::wire::{WireError, WireErrorKind};
 
@@ -239,35 +240,6 @@ pub fn empty_hwm_bytes(role: StorageRole, hash: NativeHash) -> Result<Vec<u8>, W
     empty_hwm(role, hash).encode(role, hash)
 }
 
-fn push_hex_digit(out: &mut String, nibble: u8) {
-    let digit = match nibble {
-        0 => '0',
-        1 => '1',
-        2 => '2',
-        3 => '3',
-        4 => '4',
-        5 => '5',
-        6 => '6',
-        7 => '7',
-        8 => '8',
-        9 => '9',
-        10 => 'a',
-        11 => 'b',
-        12 => 'c',
-        13 => 'd',
-        14 => 'e',
-        _ => 'f',
-    };
-    out.push(digit);
-}
-
-fn push_hex(out: &mut String, bytes: &[u8]) {
-    for byte in bytes {
-        push_hex_digit(out, byte >> 4);
-        push_hex_digit(out, byte & 0x0f);
-    }
-}
-
 /// Caller-supplied unique nonce naming one unsigned bootstrap staging attempt.
 ///
 /// The nonce names an attempt but carries no authority. An exact retry may
@@ -300,9 +272,7 @@ impl LogBootstrapNonce {
 
     /// Lowercase hexadecimal form used in staging path names.
     pub fn hex(&self) -> String {
-        let mut out = String::new();
-        push_hex(&mut out, &self.0);
-        out
+        hex_lower(&self.0)
     }
 }
 
@@ -352,14 +322,11 @@ impl LogBootstrapPaths {
     /// root `staging/` namespace. The nonce makes independent attempts distinct
     /// while keeping every attempt observable and unsigned.
     pub fn authority(domain: [u8; 16], nonce: LogBootstrapNonce) -> Result<Self, DomainError> {
-        let mut directory_text = String::from("authority/");
-        push_hex(&mut directory_text, &domain);
+        let domain_hex = hex_lower(&domain);
+        let directory_text = format!("authority/{domain_hex}");
         let directory = StoragePath::parse(directory_text.as_bytes())?;
 
-        let mut staging_text = String::from("staging/log-bootstrap-");
-        push_hex(&mut staging_text, &domain);
-        staging_text.push('-');
-        push_hex(&mut staging_text, nonce.as_bytes());
+        let staging_text = format!("staging/log-bootstrap-{domain_hex}-{}", nonce.hex());
         let staging = StoragePath::parse(staging_text.as_bytes())?;
 
         Self::new(&directory, &staging)

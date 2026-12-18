@@ -34,6 +34,7 @@ use crate::field_wire::{
 };
 use crate::rec_codec::MAX_RECORD_BYTES;
 use crate::run_delegation_guard::valid_guard_path;
+use crate::wire::{profile_from_id, PROFILE_DEFAULT_ID, PROFILE_STRICT_ID};
 
 /// Exact record tag, including its terminal NUL (20 bytes).
 pub const TAG: &[u8] = b"pqvcs/delegation/v2\0";
@@ -44,8 +45,6 @@ pub const REPO_ID_LEN: usize = 16;
 /// Length of a Key_ID in bytes.
 pub const KEY_ID_LEN: usize = 48;
 
-const PROFILE_DEFAULT_ID: &[u8] = b"pqvcs-profile-default-v1";
-const PROFILE_STRICT_ID: &[u8] = b"pqvcs-profile-strict-v1";
 const SH_PROFILE_CONTENT_OFFSET: usize = 24;
 const MIN_SCOPE_LEN: usize = 12;
 const MIN_B_ITEM_LEN: usize = 4;
@@ -833,16 +832,6 @@ fn encode_ctx(ctx: &Ctx, out: &mut Vec<u8>) -> Result<(), WireError> {
     put_b(out, &ctx.target_log, "ctx.targetLog")?;
     put_u(out, ctx.policy_epoch)?;
     Ok(())
-}
-
-fn profile_from_id(id: &[u8]) -> Option<Profile> {
-    if id == PROFILE_DEFAULT_ID {
-        Some(Profile::Default)
-    } else if id == PROFILE_STRICT_ID {
-        Some(Profile::Strict)
-    } else {
-        None
-    }
 }
 
 fn array16(bytes: &[u8]) -> [u8; REPO_ID_LEN] {

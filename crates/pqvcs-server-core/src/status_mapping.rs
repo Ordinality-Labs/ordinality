@@ -26,6 +26,7 @@ use std::fmt;
 use crate::client_land_sync::LandNextAction;
 use crate::concealment_acl::{ConcealmentAclError, ConcealmentAclErrorKind};
 use crate::delivery_predicate::VerifiedFinalityCursor;
+use crate::encoding::push_json_string;
 use crate::error::{BackendErrorKind, DomainError, StorageFailure};
 use crate::landing_status_routing::{
     LandingHttpResponse, LandingStatusKind, OpaqueNext, LANDING_STATUS_MEDIA_TYPE,
@@ -66,24 +67,6 @@ const HTTP_SUCCESS: u16 = 200;
 const HTTP_PAYLOAD_TOO_LARGE: u16 = 413;
 const HTTP_ACCEPTED: u16 = 202;
 const HTTP_TOO_MANY_REQUESTS: u16 = 429;
-
-fn push_json_string(out: &mut Vec<u8>, value: &str) {
-    out.push(b'"');
-    for byte in value.as_bytes() {
-        match *byte {
-            b'"' => out.extend_from_slice(b"\\\""),
-            b'\\' => out.extend_from_slice(b"\\\\"),
-            0x00..=0x1f => {
-                const HEX: &[u8; 16] = b"0123456789abcdef";
-                out.extend_from_slice(b"\\u00");
-                out.push(HEX.get(usize::from(byte >> 4)).copied().unwrap_or(b'0'));
-                out.push(HEX.get(usize::from(byte & 0x0f)).copied().unwrap_or(b'0'));
-            }
-            other => out.push(other),
-        }
-    }
-    out.push(b'"');
-}
 
 fn json_error_body(code: &str, retry_after_ms: Option<BoundedRetryAfter>) -> Vec<u8> {
     let mut out = Vec::new();

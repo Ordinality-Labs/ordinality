@@ -25,6 +25,7 @@ use crate::config::{Profile, ProfileSet};
 use crate::envelope_v2::NativeHash;
 use crate::error::StorageFailure;
 use crate::group_boundary::{Hwm, StorageRole, Tuple};
+use crate::id::hex_lower;
 use crate::identity_replay::NativeDigest;
 use crate::intake_fence::{
     check_floor_entry, verify_floor_read_response, DenyEntry, FloorChallenge, FloorPins,
@@ -722,21 +723,17 @@ impl FloorHead {
     }
 }
 
-fn hex16(bytes: &[u8; 16]) -> String {
-    let mut out = String::with_capacity(32);
-    for byte in bytes {
-        out.push_str(&format!("{byte:02x}"));
-    }
-    out
-}
-
 fn custody_path(parts: &[String]) -> Result<StoragePath, FloorCustodyError> {
     StoragePath::parse(parts.join("/").as_bytes())
         .map_err(|_| FloorCustodyError::MalformedInput("custody path"))
 }
 
 fn paths(operator: &[u8; 16], domain: &[u8; 16]) -> (String, String, String) {
-    let base = format!("floor-custody/{}/{}", hex16(operator), hex16(domain));
+    let base = format!(
+        "floor-custody/{}/{}",
+        hex_lower(operator),
+        hex_lower(domain)
+    );
     let entries = format!("{base}/entries");
     let statements = format!("{base}/statements");
     (base, entries, statements)

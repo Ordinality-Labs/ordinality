@@ -22,13 +22,13 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 
-use aws_lc_rs::digest;
-
 use crate::change_proof::{
     durability_digest, durability_record, DurabilityRecordFields, PccDurabilityFacts,
     PccDurabilityOutcome, PccRefusal, ProofRecord, PCC_MAX_OBJECTS,
 };
+use crate::encoding::sha384;
 use crate::error::StorageFailure;
+use crate::id::hex_lower;
 use crate::rec_codec::{
     put_b, put_n, put_u64, Reader, RecordError, RecordErrorKind, MAX_RECORD_BYTES,
 };
@@ -248,43 +248,6 @@ struct PreparedAcceptance<'a> {
     objects: Vec<PreparedObject<'a>>,
     record_bytes: Vec<u8>,
     staged_path: StoragePath,
-}
-
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let digest = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    out
-}
-
-fn hex_digit(nibble: u8) -> char {
-    match nibble {
-        0 => '0',
-        1 => '1',
-        2 => '2',
-        3 => '3',
-        4 => '4',
-        5 => '5',
-        6 => '6',
-        7 => '7',
-        8 => '8',
-        9 => '9',
-        10 => 'a',
-        11 => 'b',
-        12 => 'c',
-        13 => 'd',
-        14 => 'e',
-        _ => 'f',
-    }
-}
-
-fn hex_lower(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
-    for byte in bytes {
-        out.push(hex_digit(byte >> 4));
-        out.push(hex_digit(byte & 0x0f));
-    }
-    out
 }
 
 fn content_path(

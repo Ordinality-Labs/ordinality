@@ -29,6 +29,7 @@ use std::fmt;
 use zeroize::Zeroizing;
 
 use crate::delegation_v2::MAX_WINDOW_MS;
+use crate::id::hex_lower_bytes;
 
 /// Environment variable containing the lowercase hexadecimal run identifier.
 pub const AGENT_RUN_VAR: &str = "ORD_AGENT_RUN";
@@ -62,7 +63,6 @@ const ENV_TMP: &str = "TMP";
 const ENV_SYSTEMROOT: &str = "SYSTEMROOT";
 const ENV_PATHEXT: &str = "PATHEXT";
 const WINDOWS_PATHEXT: &[u8] = b".COM;.EXE;.BAT;.CMD";
-const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
 
 /// Platform syntax and fixed essential-variable schema.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -587,7 +587,7 @@ pub fn construct_agent_environment(
             }
         }
     }
-    push_public(&mut entries, AGENT_RUN_VAR, hex_lower(&material.run));
+    push_public(&mut entries, AGENT_RUN_VAR, hex_lower_bytes(&material.run));
     push_secret(&mut entries, AGENT_KEY_VAR, material.key_text().to_vec());
     entries.sort_by(|left, right| left.name.cmp(right.name));
     let files = vec![AgentFile {
@@ -621,7 +621,7 @@ impl ValidatedEssentials {
             "essentials.repositoryRoot",
         )?;
         validate_absolute_path(platform, &essentials.run_root, "essentials.runRoot")?;
-        let run_hex = hex_lower(&material.run);
+        let run_hex = hex_lower_bytes(&material.run);
         let (_, final_segment) = final_path_segment(platform, &essentials.run_root);
         if final_segment != run_hex.as_slice() {
             return Err(EnvironmentError::new(
@@ -1449,22 +1449,6 @@ fn join_child_path(platform: Platform, root: &[u8], child: &[u8]) -> Vec<u8> {
     }
     joined.extend_from_slice(child);
     joined
-}
-
-fn hex_lower(bytes: &[u8]) -> Vec<u8> {
-    let mut encoded = Vec::with_capacity(bytes.len().saturating_mul(2));
-    for byte in bytes {
-        encoded.push(hex_digit(byte >> 4));
-        encoded.push(hex_digit(byte & 0x0f));
-    }
-    encoded
-}
-
-fn hex_digit(nibble: u8) -> u8 {
-    HEX_DIGITS
-        .get(usize::from(nibble & 0x0f))
-        .copied()
-        .unwrap_or(b'0')
 }
 
 #[cfg(test)]

@@ -25,6 +25,7 @@ use crate::envelope_v2::NativeHash;
 use crate::error::StorageFailure;
 use crate::floor_custody::FloorStorageFs;
 use crate::group_boundary::{crc32c, Descriptor, Hwm, StorageRole, Tuple};
+use crate::id::hex_lower_bytes;
 use crate::log_bootstrap::header_bytes;
 use crate::storage::{FenceToken, PublishMode, PublishReceipt, StorageFs, StoragePath};
 use crate::wire::{WireError, WireErrorKind};
@@ -369,7 +370,7 @@ impl GroupPaths {
         let mut key = descriptor_key(descriptor);
         key.push(b"journal-tail".to_vec());
         let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, tail);
-        key.push(lower_hex(digest.as_ref()));
+        key.push(hex_lower_bytes(digest.as_ref()));
         join_path(&self.quarantine_directory, &key)
     }
 }
@@ -1426,7 +1427,7 @@ fn descriptor_key(descriptor: &Descriptor) -> Vec<Vec<u8>> {
     vec![
         descriptor.new.count.to_string().into_bytes(),
         descriptor.new.end.to_string().into_bytes(),
-        lower_hex(&descriptor.new.root),
+        hex_lower_bytes(&descriptor.new.root),
     ]
 }
 
@@ -1434,22 +1435,6 @@ fn boundary_key(tuple: &Tuple) -> Vec<Vec<u8>> {
     vec![
         tuple.count.to_string().into_bytes(),
         tuple.end.to_string().into_bytes(),
-        lower_hex(&tuple.root),
+        hex_lower_bytes(&tuple.root),
     ]
-}
-
-fn lower_hex(bytes: &[u8]) -> Vec<u8> {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = Vec::with_capacity(bytes.len().saturating_mul(2));
-    for byte in bytes {
-        let high = usize::from(byte >> 4);
-        let low = usize::from(byte & 0x0f);
-        if let Some(value) = HEX.get(high) {
-            out.push(*value);
-        }
-        if let Some(value) = HEX.get(low) {
-            out.push(*value);
-        }
-    }
-    out
 }

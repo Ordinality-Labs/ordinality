@@ -15,8 +15,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use aws_lc_rs::digest;
-
+use crate::encoding::sha384;
 use crate::rec_codec::{
     check_record_size, put_b, put_n, put_u64, Reader, RecordError, RecordErrorKind,
 };
@@ -36,13 +35,6 @@ fn invalid(at: usize) -> RecordError {
 
 fn malformed(at: usize) -> RecordError {
     RecordError::new(RecordErrorKind::Malformed, at)
-}
-
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let digest = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    out
 }
 
 /// Exact Ordinality repository identity enrolled in a team scope.

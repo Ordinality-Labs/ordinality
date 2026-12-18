@@ -49,6 +49,7 @@ use crate::error::{DomainError, RefusalReason};
 use crate::field_wire::{
     put_b, put_n, put_u, CoreWireLabel, ErrorLabelCode, FieldWireError, FromCoreWireLabel, Reader,
 };
+use crate::wire::{profile_from_id, PROFILE_DEFAULT_ID, PROFILE_STRICT_ID};
 
 /// Exact record tag, including its terminal NUL (26 bytes).
 pub const TAG: &[u8] = b"pqvcs/merge-resolution/v1\0";
@@ -65,8 +66,6 @@ pub const MAX_PATH_BYTES: usize = crate::path::MAX_PATH_BYTES;
 /// Largest single non-authority-event record payload in bytes (table bound W2).
 pub const MAX_RECORD_BYTES: usize = 262_144;
 
-const PROFILE_DEFAULT_ID: &[u8] = b"pqvcs-profile-default-v1";
-const PROFILE_STRICT_ID: &[u8] = b"pqvcs-profile-strict-v1";
 const SH_PROFILE_CONTENT_OFFSET: usize = 30;
 const MIN_KEY_ID_ITEM_LEN: usize = 52;
 
@@ -637,16 +636,6 @@ fn digest_shape_ok(mode: MergeMode, digest: &[u8]) -> bool {
         digest.is_empty()
     } else {
         !digest.is_empty()
-    }
-}
-
-fn profile_from_id(id: &[u8]) -> Option<Profile> {
-    if id == PROFILE_DEFAULT_ID {
-        Some(Profile::Default)
-    } else if id == PROFILE_STRICT_ID {
-        Some(Profile::Strict)
-    } else {
-        None
     }
 }
 

@@ -24,13 +24,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
 
-use aws_lc_rs::digest;
-
 use crate::detector_provider_adapter::ActualUseFact;
 use crate::differential_harness::{
     canonical_case_inventory_digest, BarDimension, BarEvaluation, BarKind, BlindCaseInventoryEntry,
     DifferentialRunOutcome, DifferentialRunReport, PairwiseRelation,
 };
+use crate::encoding::sha384;
 use crate::error::ErrorClass;
 use crate::hard_authorization::PolicyScope;
 use crate::rule_manifest::RuleTier;
@@ -142,13 +141,6 @@ impl fmt::Display for PromotionError {
     }
 }
 impl Error for PromotionError {}
-
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let digest = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    out
-}
 
 fn artifact_digest_present(digest: &[u8; 48]) -> bool {
     digest.iter().any(|byte| *byte != 0)

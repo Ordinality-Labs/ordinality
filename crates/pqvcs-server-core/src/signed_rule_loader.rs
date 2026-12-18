@@ -31,20 +31,12 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use aws_lc_rs::digest;
-
+use crate::encoding::sha384;
 use crate::error::ErrorClass;
 use crate::hard_authorization::PolicyScope;
 use crate::policy::{Policy, Rule};
 use crate::rec_codec::{RecordError, RecordErrorKind};
 use crate::rule_manifest::{RuleManifest, RuleTier};
-
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let digest = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    out
-}
 
 /// Why signed rule loading was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

@@ -27,6 +27,7 @@ use crate::endorsement::{Package, Role, MAX_PACKAGES, MAX_SIG_ALG_BYTES};
 use crate::envelope_v2::{self, NativeHash};
 use crate::error::StorageFailure;
 use crate::floor_custody::FloorStorageFs;
+use crate::id::hex_lower_bytes;
 use crate::projected_carrier::{
     admit, CarrierError, CarrierKind, EvidenceHasher, Offered, PrimarySlot,
 };
@@ -946,7 +947,7 @@ impl ProjectionPaths {
         if !bytes.is_empty() {
             bytes.push(b'/');
         }
-        bytes.extend_from_slice(&lower_hex(digest));
+        bytes.extend_from_slice(&hex_lower_bytes(digest));
         StoragePath::parse(&bytes).map_err(|_| ProjectionError::InvalidInput("paths.tile"))
     }
 }
@@ -1213,20 +1214,6 @@ fn read_object_limited<S: StorageFs>(
         ) => Err(ProjectionError::Storage(StorageFailure::Corrupted)),
         Err(BoundedReadError::Storage(error)) => Err(ProjectionError::Storage(error)),
     }
-}
-
-fn lower_hex(bytes: &[u8]) -> Vec<u8> {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = Vec::with_capacity(bytes.len().saturating_mul(2));
-    for byte in bytes {
-        if let Some(high) = HEX.get(usize::from(byte >> 4)) {
-            out.push(*high);
-        }
-        if let Some(low) = HEX.get(usize::from(byte & 0x0f)) {
-            out.push(*low);
-        }
-    }
-    out
 }
 
 #[cfg(test)]

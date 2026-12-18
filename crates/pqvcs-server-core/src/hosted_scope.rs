@@ -23,8 +23,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use aws_lc_rs::digest;
-
+use crate::encoding::sha384;
 use crate::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedScope, RetentionTerms, TransferKind,
 };
@@ -45,13 +44,6 @@ pub const MAX_EXPORT_LABELS: usize = 1024;
 
 const MUTATION_TAG: &[u8] = b"pqvcs/hosted-scope/mutation/v1\0";
 const EXPORT_TAG: &[u8] = b"pqvcs/hosted-scope/export/v1\0";
-
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let digest = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    out
-}
 
 fn sha384_parts(parts: &[&[u8]]) -> [u8; 48] {
     let mut bytes = Vec::new();

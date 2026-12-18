@@ -23,7 +23,9 @@ use crate::capsule::{
     SECTION_COUNT, TAG,
 };
 use crate::config::Profile;
+use crate::encoding::sha384;
 use crate::error::StorageFailure;
+use crate::id::hex_lower;
 use crate::storage::{PublishReceipt, StorageFs, StoragePath};
 use crate::strict_heads::STRICT_HEAD_SECTION;
 use crate::wire::{WireError, WireErrorKind};
@@ -396,7 +398,7 @@ impl LocalProofArtifact {
 
     /// Lowercase hexadecimal SHA-384 digest for stable CLI output.
     pub fn proof_digest_hex(&self) -> String {
-        artifact_hex(&self.proof_digest)
+        hex_lower(&self.proof_digest)
     }
 }
 
@@ -669,13 +671,6 @@ impl<'a, R: OfflineBundleBytes + ?Sized> SequentialReader<'a, R> {
         out.copy_from_slice(digest.as_ref());
         Ok(out)
     }
-}
-
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let digest = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    out
 }
 
 fn strict_section_error(
@@ -1449,23 +1444,6 @@ fn proof_bundle_integrity(
     Ok((sha384(bytes), capsule.manifest_hash))
 }
 
-fn artifact_hex(bytes: &[u8]) -> String {
-    fn digit(nibble: u8) -> char {
-        let byte = if nibble < 10 {
-            b'0'.saturating_add(nibble)
-        } else {
-            b'a'.saturating_add(nibble.saturating_sub(10))
-        };
-        char::from(byte)
-    }
-    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
-    for byte in bytes {
-        out.push(digit(byte >> 4));
-        out.push(digit(byte & 0x0f));
-    }
-    out
-}
-
 /// Validates a complete PCC envelope and derives its deterministic local
 /// artifact identity and default publication paths.
 ///
@@ -1483,7 +1461,7 @@ pub fn prepare_local_proof_artifact(
         .record(crate::change_proof::RecordKind::Capsule)
         .and_then(|record| record.bytes(4).map(sha384))
         .ok_or(OfflineBundleError::InvalidInput("missing capsule bytes"))?;
-    let hex = artifact_hex(&proof_digest);
+    let hex = hex_lower(&proof_digest);
     let target_bytes = format!(
         "{}/{}{}",
         String::from_utf8_lossy(LOCAL_PROOF_ARTIFACT_DIRECTORY),
@@ -1493,7 +1471,7 @@ pub fn prepare_local_proof_artifact(
     let temporary_bytes = format!(
         "{}/.{}.{}.tmp",
         String::from_utf8_lossy(LOCAL_PROOF_ARTIFACT_DIRECTORY),
-        artifact_hex(&proof_digest),
+        hex,
         attempt
     );
     let target_path = StoragePath::parse(target_bytes.as_bytes())

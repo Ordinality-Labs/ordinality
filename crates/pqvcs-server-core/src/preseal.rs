@@ -15,7 +15,7 @@ use crate::cas::ObjectHasher;
 use crate::config::ProfileSet;
 use crate::error::{SignFailure, StorageFailure};
 use crate::group_boundary::Tuple;
-use crate::id::{Digest48, SignRequestId};
+use crate::id::{hex_lower, Digest48, SignRequestId};
 use crate::land_receipt::{self, Id as NativeId, ReceiptPin};
 use crate::rec_codec::{put_b, put_u64, Reader, RecordError, RecordErrorKind};
 use crate::sign::{Remaining, SignPurpose, VerifiedPackage, MAX_SIGNATURE_BYTES};
@@ -75,20 +75,12 @@ fn signed_receipt_bytes(
     Ok(out)
 }
 
-fn hex(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
-    for byte in bytes {
-        out.push_str(&format!("{byte:02x}"));
-    }
-    out
-}
-
 fn object_path(pin: &ReceiptPin, seq: u64, fence: FenceToken) -> Result<StoragePath, PresealError> {
     let text = format!(
         "preseal/private/{}/{}/{}/{seq:016x}/{:016x}",
-        hex(&pin.domain),
-        hex(&pin.repo),
-        hex(&pin.journal_log),
+        hex_lower(&pin.domain),
+        hex_lower(&pin.repo),
+        hex_lower(&pin.journal_log),
         fence.get()
     );
     StoragePath::parse(text.as_bytes()).map_err(|_| malformed("preseal storage path"))

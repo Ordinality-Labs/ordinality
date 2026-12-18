@@ -32,6 +32,7 @@ use crate::endorsement::Role;
 use crate::envelope_v2::NativeHash;
 use crate::error::StorageFailure;
 use crate::group_boundary::{Descriptor, StorageRole, Tuple};
+use crate::id::hex_lower_bytes;
 use crate::land_receipt::{self, LandReceiptV1, ReceiptPin};
 use crate::merkle_projection::LeafCut;
 use crate::native_role_paths::HistoricalPathNeed;
@@ -70,20 +71,6 @@ fn invalid_input(field: &'static str) -> ClosureBackupError {
     ClosureBackupError::InvalidInput(field)
 }
 
-fn lower_hex(bytes: &[u8]) -> Vec<u8> {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = Vec::with_capacity(bytes.len().saturating_mul(2));
-    for byte in bytes {
-        if let Some(high) = HEX.get(usize::from(byte >> 4)) {
-            out.push(*high);
-        }
-        if let Some(low) = HEX.get(usize::from(byte & 0x0f)) {
-            out.push(*low);
-        }
-    }
-    out
-}
-
 fn join_path(base: &StoragePath, segments: &[Vec<u8>]) -> Result<StoragePath, ClosureBackupError> {
     let mut bytes = base.as_bytes();
     for segment in segments {
@@ -108,7 +95,7 @@ fn paths_prefix_related(left: &StoragePath, right: &StoragePath) -> bool {
 }
 
 fn object_key_segments(id: &TypedId) -> Vec<Vec<u8>> {
-    vec![id.alg.name().to_vec(), lower_hex(&id.digest)]
+    vec![id.alg.name().to_vec(), hex_lower_bytes(&id.digest)]
 }
 
 fn occurrence_key_segments(key: &OccurrenceKey) -> Vec<Vec<u8>> {

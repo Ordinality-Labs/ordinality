@@ -35,6 +35,7 @@ use crate::floor_custody::{
     FloorSignatureVerifier, FloorStorageFs,
 };
 use crate::group_boundary::{Hwm, Tuple};
+use crate::id::hex_lower;
 use crate::identity_replay::NativeDigest;
 use crate::intake_fence::{DenyEntry, DenyPackage, FloorChallenge, FloorReadResponse, Signed};
 use crate::lineage_stop::{LineageStops, StopEdgeId, StopError, StopLineage, StopRequest};
@@ -337,25 +338,13 @@ struct HeadState {
     fence: FenceToken,
 }
 
-fn hex_bytes(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
-    for byte in bytes {
-        out.push_str(&format!("{byte:02x}"));
-    }
-    out
-}
-
-fn hex16(bytes: &[u8; 16]) -> String {
-    hex_bytes(bytes)
-}
-
 fn path(parts: &[String]) -> Result<StoragePath, StopPriorityError> {
     StoragePath::parse(parts.join("/").as_bytes())
         .map_err(|_| StopPriorityError::MalformedInput("stop-priority path"))
 }
 
 fn base_path(domain: &[u8; 16]) -> String {
-    format!("stop-priority/{}", hex16(domain))
+    format!("stop-priority/{}", hex_lower(domain))
 }
 
 fn state_path(domain: &[u8; 16]) -> Result<StoragePath, StopPriorityError> {
@@ -367,7 +356,7 @@ fn entries_dir(domain: &[u8; 16]) -> String {
 }
 
 fn entry_path(domain: &[u8; 16], digest: &[u8]) -> Result<StoragePath, StopPriorityError> {
-    path(&[entries_dir(domain), hex_bytes(digest)])
+    path(&[entries_dir(domain), hex_lower(digest)])
 }
 
 fn read_object<S: StorageFs>(

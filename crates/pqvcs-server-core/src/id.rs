@@ -53,6 +53,10 @@ pub(crate) fn hex_lower(bytes: &[u8]) -> String {
     out
 }
 
+pub(crate) fn hex_lower_bytes(bytes: &[u8]) -> Vec<u8> {
+    hex_lower(bytes).into_bytes()
+}
+
 macro_rules! fixed_id {
     ($name:ident, $len:expr, $doc:literal) => {
         #[doc = $doc]

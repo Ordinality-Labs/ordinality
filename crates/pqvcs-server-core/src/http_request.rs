@@ -43,6 +43,7 @@ use crate::error::{DomainError, RefusalReason};
 use crate::field_wire::{
     put_b, put_n, put_u, CoreWireLabel, ErrorLabelCode, FieldWireError, FromCoreWireLabel, Reader,
 };
+use crate::wire::{profile_from_id, PROFILE_DEFAULT_ID, PROFILE_STRICT_ID};
 
 /// Exact record tag, including its terminal NUL (22 bytes).
 pub const TAG: &[u8] = b"pqvcs/http-request/v1\0";
@@ -55,8 +56,6 @@ pub const SHA384_DIGEST_LEN: usize = 48;
 /// Digest width for SHA-512 object IDs.
 pub const SHA512_DIGEST_LEN: usize = 64;
 
-const PROFILE_DEFAULT_ID: &[u8] = b"pqvcs-profile-default-v1";
-const PROFILE_STRICT_ID: &[u8] = b"pqvcs-profile-strict-v1";
 const SH_PROFILE_CONTENT_OFFSET: usize = 26;
 const MIN_KEY_ID_ITEM_LEN: usize = 52;
 
@@ -719,16 +718,6 @@ fn route_byte_ok(byte: u8) -> bool {
                 | b':'
                 | b'@'
         )
-}
-
-fn profile_from_id(id: &[u8]) -> Option<Profile> {
-    if id == PROFILE_DEFAULT_ID {
-        Some(Profile::Default)
-    } else if id == PROFILE_STRICT_ID {
-        Some(Profile::Strict)
-    } else {
-        None
-    }
 }
 
 fn array16(bytes: &[u8]) -> [u8; CTX_ID_LEN] {

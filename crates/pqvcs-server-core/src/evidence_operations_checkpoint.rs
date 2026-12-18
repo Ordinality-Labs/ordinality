@@ -1265,11 +1265,7 @@ pub fn canonical_unresolved_items_sha256(items: &[UnresolvedItemCheckpointRow<'_
         out.push(u8::from(item.explicit_status));
     }
     let digest = digest::digest(&digest::SHA256, &out);
-    let mut hex = String::with_capacity(digest.as_ref().len().saturating_mul(2));
-    for byte in digest.as_ref() {
-        hex.push_str(&format!("{byte:02x}"));
-    }
-    hex
+    crate::id::hex_lower(digest.as_ref())
 }
 
 fn validate_unresolved_items(

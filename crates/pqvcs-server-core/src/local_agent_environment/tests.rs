@@ -19,7 +19,7 @@ fn material() -> AgentRunMaterial {
 }
 
 fn run_hex() -> String {
-    String::from_utf8(hex_lower(&RUN)).expect("hex is utf-8")
+    String::from_utf8(hex_lower_bytes(&RUN)).expect("hex is utf-8")
 }
 
 fn posix_essentials() -> LaunchEssentials {

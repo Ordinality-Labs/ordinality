@@ -36,6 +36,7 @@ use crate::config::ProfileSet;
 use crate::enrollment_pins::{EnrollmentPinError, EnrollmentPins};
 use crate::envelope_v2::EnvelopeV2;
 use crate::error::StorageFailure;
+use crate::id::hex_lower_bytes;
 use crate::land_receipt::{self, LandReceiptV1, ReceiptPin};
 use crate::rec_codec::{
     check_record_size, put_b, put_id, put_n, put_u64, HashAlg, Reader, RecordError,
@@ -91,16 +92,6 @@ fn object_id(alg: HashAlg, bytes: &[u8]) -> TypedId {
         alg,
         digest: digest_bytes(alg, bytes),
     }
-}
-
-fn hex_lower(bytes: &[u8]) -> Vec<u8> {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = Vec::with_capacity(bytes.len().saturating_mul(2));
-    for byte in bytes {
-        out.push(HEX.get(usize::from(byte >> 4)).copied().unwrap_or(b'0'));
-        out.push(HEX.get(usize::from(byte & 0x0f)).copied().unwrap_or(b'0'));
-    }
-    out
 }
 
 /// Exact reducer failure with stable machine-readable reason codes.
@@ -293,7 +284,7 @@ impl ClientRemotePaths {
         bytes.push(b'/');
         bytes.extend_from_slice(id.alg.name());
         bytes.push(b'/');
-        bytes.extend_from_slice(&hex_lower(&id.digest));
+        bytes.extend_from_slice(&hex_lower_bytes(&id.digest));
         StoragePath::parse(&bytes).map_err(|_| ClientLandSyncError::InvalidInput("object.path"))
     }
 }
