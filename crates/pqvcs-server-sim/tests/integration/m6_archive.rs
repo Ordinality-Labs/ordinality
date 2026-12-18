@@ -5,12 +5,15 @@
 
 use std::collections::BTreeSet;
 
-use pqvcs_server_core::change_proof::{evaluate, sha384, ProofVerdict};
+use pqvcs_server_core::change_proof::{
+    decode, encode, evaluate, publication_digest, sha384, PccValue, ProofVerdict, RecordKind,
+};
 use pqvcs_server_core::error::StorageFailure;
 use pqvcs_server_core::hosted_archive::{
     decode_export_package, preview_proof_set, ArchiveObjectInput, ArchiveObjectKind,
     ArchiveReceipt, HostedArchiveError, HostedArchiveService, HostedArchiveStore, ProofSetInput,
     EXPORT_PACKAGE_TAG, MAX_ARCHIVE_OBJECTS_PER_PROOF, MAX_ARCHIVE_REQUEST_BYTES,
+    MAX_OUTSTANDING_ARCHIVE_JOBS,
 };
 use pqvcs_server_core::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
@@ -126,6 +129,7 @@ fn admin_grants() -> BTreeSet<HostedGrant> {
 struct Fixture {
     scopes: HostedScopeService,
     alpha: HostedScope,
+    beta: HostedScope,
     admin_a: HostedCaller,
     a1: HostedCaller,
     b1: HostedCaller,
@@ -156,6 +160,7 @@ fn m6_fixture() -> Fixture {
         a1: HostedCaller::enrolled(alpha.team_id, CLIENT_A1),
         b1: HostedCaller::enrolled(beta.team_id, CLIENT_B1),
         alpha,
+        beta,
         scopes,
     }
 }
@@ -1257,5 +1262,470 @@ fn m6_archive_cancellation_window_denies_hosted_access_but_not_offline_verify() 
     assert!(matches!(
         evaluate(&exported_proof_bytes(&artifact)),
         ProofVerdict::Accepted(_)
+    ));
+}
+
+fn distinct_proof_bytes(seed: u32) -> Vec<u8> {
+    let mut envelope = decode(POSITIVE_PROOF).expect("positive fixture decodes");
+    let publication = envelope
+        .records
+        .iter_mut()
+        .find(|record| record.kind == RecordKind::Publication)
+        .expect("publication record");
+    let mut marker = [0x42u8; 32];
+    marker[..4].copy_from_slice(&seed.to_be_bytes());
+    for field in &mut publication.fields {
+        if field.id == 4 {
+            field.value = PccValue::Bytes(marker.to_vec());
+        }
+    }
+    let digest = publication_digest(publication).expect("recomputed publication digest");
+    for field in &mut publication.fields {
+        if field.id == 14 {
+            field.value = PccValue::Bytes(digest.to_vec());
+        }
+    }
+    let provisional = encode(&envelope).expect("provisional fixture encodes");
+    let transport_digest = decode(&provisional)
+        .expect("provisional fixture decodes")
+        .transport_digest;
+    let result = envelope
+        .records
+        .iter_mut()
+        .find(|record| record.kind == RecordKind::Result)
+        .expect("result record");
+    for field in &mut result.fields {
+        if field.id == 6 {
+            field.value = PccValue::Bytes(transport_digest.to_vec());
+        }
+    }
+    let bytes = encode(&envelope).expect("distinct fixture encodes");
+    assert!(matches!(evaluate(&bytes), ProofVerdict::Accepted(_)));
+    bytes
+}
+
+fn distinct_proof_input(scope: &HostedScope, seed: u32) -> ProofSetInput {
+    ProofSetInput {
+        scope: scope.clone(),
+        target: b"refs/strict/main".to_vec(),
+        proof_name: format!("objects/proof-{seed}.ocp"),
+        proof_bytes: distinct_proof_bytes(seed),
+        objects: Vec::new(),
+        evaluation_time_ms: None,
+        object_roots: Vec::new(),
+    }
+}
+
+#[test]
+fn m6_archive_pending_quota_enforced_per_scope_and_released_after_reconcile() {
+    let fixture = m6_fixture();
+    let mut archive = HostedArchiveService::new();
+    let mut store = SimArchiveStore::new();
+    store.inject_failure(SimArchiveOperation::SyncParent, StorageFailure::Corrupted);
+
+    let mut inputs = Vec::new();
+    for i in 0..MAX_OUTSTANDING_ARCHIVE_JOBS {
+        let input = distinct_proof_input(&fixture.alpha, i as u32 + 1);
+        let outcome = archive
+            .retain_proof_set(
+                fixture.a1,
+                &request(&format!("alpha-pending-{i}")),
+                &input,
+                SVC_T6_ARCHIVE_INTAKE_MS,
+                &fixture.scopes,
+                &mut store,
+            )
+            .unwrap();
+        assert!(matches!(outcome, HostOutcome::Indeterminate));
+        inputs.push(input);
+    }
+
+    let overflow_input = distinct_proof_input(&fixture.alpha, 100);
+    let overflow = archive
+        .retain_proof_set(
+            fixture.a1,
+            &request("alpha-pending-overflow"),
+            &overflow_input,
+            SVC_T6_ARCHIVE_INTAKE_MS,
+            &fixture.scopes,
+            &mut store,
+        )
+        .unwrap_err();
+    assert_eq!(
+        overflow,
+        HostedArchiveError::ResourceLimit("outstanding archive jobs")
+    );
+
+    // Pending quota is scoped: beta is unaffected by alpha reaching the limit.
+    let beta_input = distinct_proof_input(&fixture.beta, 200);
+    let beta_outcome = archive
+        .retain_proof_set(
+            fixture.b1,
+            &request("beta-pending-0"),
+            &beta_input,
+            SVC_T6_ARCHIVE_INTAKE_MS,
+            &fixture.scopes,
+            &mut store,
+        )
+        .unwrap();
+    assert!(matches!(beta_outcome, HostOutcome::Indeterminate));
+
+    // Reconcile one pending entry in alpha and verify quota is freed and intake promoted.
+    store.clear_failure(SimArchiveOperation::SyncParent);
+    let first_proof_id = sha384(&inputs[0].proof_bytes);
+    let reconciled = archive
+        .reconcile_archive(
+            fixture.a1,
+            &fixture.alpha,
+            first_proof_id,
+            SVC_T6_ARCHIVE_INTAKE_MS,
+            &fixture.scopes,
+            &mut store,
+        )
+        .unwrap();
+    let HostOutcome::Accepted(receipt) = reconciled else {
+        panic!("expected reconciliation acceptance, got {reconciled:?}");
+    };
+
+    let retry = archive
+        .retain_proof_set(
+            fixture.a1,
+            &request("alpha-pending-0"),
+            &inputs[0],
+            SVC_T6_ARCHIVE_INTAKE_MS,
+            &fixture.scopes,
+            &mut store,
+        )
+        .unwrap();
+    assert_eq!(retry, HostOutcome::InertRetry(receipt));
+
+    // A new pending job is now permitted in alpha, and the next one hits the limit again.
+    store.inject_failure(SimArchiveOperation::SyncParent, StorageFailure::Corrupted);
+    let allowed = archive
+        .retain_proof_set(
+            fixture.a1,
+            &request("alpha-pending-replacement"),
+            &overflow_input,
+            SVC_T6_ARCHIVE_INTAKE_MS,
+            &fixture.scopes,
+            &mut store,
+        )
+        .unwrap();
+    assert!(matches!(allowed, HostOutcome::Indeterminate));
+
+    let second_overflow = archive
+        .retain_proof_set(
+            fixture.a1,
+            &request("alpha-pending-overflow-2"),
+            &distinct_proof_input(&fixture.alpha, 101),
+            SVC_T6_ARCHIVE_INTAKE_MS,
+            &fixture.scopes,
+            &mut store,
+        )
+        .unwrap_err();
+    assert_eq!(
+        second_overflow,
+        HostedArchiveError::ResourceLimit("outstanding archive jobs")
+    );
+}
+
+#[test]
+fn m6_archive_expiry_deletion_of_pending_entries_releases_quota_and_leaves_tombstones() {
+    let fixture = m6_fixture();
+    let mut archive = HostedArchiveService::new();
+    let mut store = SimArchiveStore::new();
+    store.inject_failure(SimArchiveOperation::SyncParent, StorageFailure::Corrupted);
+
+    let mut pending_inputs = Vec::new();
+    let mut expected_ids = Vec::new();
+    for i in 0..MAX_OUTSTANDING_ARCHIVE_JOBS {
+        let input = distinct_proof_input(&fixture.alpha, i as u32 + 10);
+        expected_ids.push(sha384(&input.proof_bytes));
+        let outcome = archive
+            .retain_proof_set(
+                fixture.a1,
+                &request(&format!("pending-expiry-{i}")),
+                &input,
+                SVC_T6_ARCHIVE_INTAKE_MS,
+                &fixture.scopes,
+                &mut store,
+            )
+            .unwrap();
+        assert!(matches!(outcome, HostOutcome::Indeterminate));
+        pending_inputs.push(input);
+    }
+    expected_ids.sort();
+
+    let blocked = archive
+        .retain_proof_set(
+            fixture.a1,
+            &request("pending-expiry-blocked"),
+            &distinct_proof_input(&fixture.alpha, 99),
+            SVC_T6_ARCHIVE_INTAKE_MS,
+            &fixture.scopes,
+            &mut store,
+        )
+        .unwrap_err();
+    assert_eq!(
+        blocked,
+        HostedArchiveError::ResourceLimit("outstanding archive jobs")
+    );
+
+    let after_expiry = SVC_T6_ARCHIVE_INTAKE_MS + FIXTURE_RETENTION_MS + 1;
+    let report = archive
+        .run_deletion_job(&fixture.alpha, after_expiry, &mut store)
+        .unwrap();
+    assert_eq!(report.purged_proof_ids, expected_ids);
+    assert_eq!(report.purged_exports, 0);
+    for proof_id in &expected_ids {
+        assert!(!store.is_published(&fixture.alpha, *proof_id));
+        assert!(archive
+            .deletion_marker_times(&fixture.alpha, *proof_id)
+            .is_some());
+    }
+
+    let retry_deleted = archive
+        .retain_proof_set(
+            fixture.a1,
+            &request("pending-expiry-0"),
+            &pending_inputs[0],
+            after_expiry,
+            &fixture.scopes,
+            &mut store,
+        )
+        .unwrap();
+    assert!(matches!(retry_deleted, HostOutcome::RetentionExpired));
+
+    // Pending quota was released when expired pending entries were deleted.
+    store.clear_failure(SimArchiveOperation::SyncParent);
+    let fresh_input = distinct_proof_input(&fixture.alpha, 100);
+    let fresh_outcome = archive
+        .retain_proof_set(
+            fixture.a1,
+            &request("fresh-after-pending-expiry"),
+            &fresh_input,
+            after_expiry,
+            &fixture.scopes,
+            &mut store,
+        )
+        .unwrap();
+    assert!(matches!(fresh_outcome, HostOutcome::Accepted(_)));
+}
+
+#[test]
+fn m6_archive_multi_scope_deletion_isolation_preserves_other_scopes() {
+    let fixture = m6_fixture();
+    let mut archive = HostedArchiveService::new();
+    let mut store = SimArchiveStore::new();
+
+    let alpha_input = distinct_proof_input(&fixture.alpha, 1);
+    let alpha_receipt = archive_receipt(
+        &mut archive,
+        &fixture,
+        &mut store,
+        "alpha-iso",
+        &alpha_input,
+        SVC_T6_ARCHIVE_INTAKE_MS,
+    );
+    assert!(matches!(
+        archive
+            .create_export(
+                fixture.a1,
+                &request("alpha-export"),
+                &fixture.alpha,
+                &BTreeSet::from([alpha_receipt.proof_id]),
+                SVC_T6_ARCHIVE_INTAKE_MS,
+                &fixture.scopes,
+            )
+            .unwrap(),
+        HostOutcome::Accepted(_)
+    ));
+
+    let beta_input = distinct_proof_input(&fixture.beta, 2);
+    let beta_receipt = match archive
+        .retain_proof_set(
+            fixture.b1,
+            &request("beta-iso"),
+            &beta_input,
+            SVC_T6_ARCHIVE_INTAKE_MS,
+            &fixture.scopes,
+            &mut store,
+        )
+        .unwrap()
+    {
+        HostOutcome::Accepted(receipt) => receipt,
+        other => panic!("expected beta acceptance, got {other:?}"),
+    };
+    assert!(matches!(
+        archive
+            .create_export(
+                fixture.b1,
+                &request("beta-export"),
+                &fixture.beta,
+                &BTreeSet::from([beta_receipt.proof_id]),
+                SVC_T6_ARCHIVE_INTAKE_MS,
+                &fixture.scopes,
+            )
+            .unwrap(),
+        HostOutcome::Accepted(_)
+    ));
+
+    store.inject_failure(SimArchiveOperation::SyncParent, StorageFailure::Corrupted);
+    let beta_pending = distinct_proof_input(&fixture.beta, 3);
+    let beta_pending_id = sha384(&beta_pending.proof_bytes);
+    assert!(matches!(
+        archive
+            .retain_proof_set(
+                fixture.b1,
+                &request("beta-pending"),
+                &beta_pending,
+                SVC_T6_ARCHIVE_INTAKE_MS,
+                &fixture.scopes,
+                &mut store,
+            )
+            .unwrap(),
+        HostOutcome::Indeterminate
+    ));
+    store.clear_failure(SimArchiveOperation::SyncParent);
+
+    let after_expiry = SVC_T6_ARCHIVE_INTAKE_MS + FIXTURE_RETENTION_MS + 1;
+    let report = archive
+        .run_deletion_job(&fixture.alpha, after_expiry, &mut store)
+        .unwrap();
+    assert_eq!(report.purged_proof_ids, vec![alpha_receipt.proof_id]);
+    assert_eq!(report.purged_exports, 1);
+    assert!(!store.is_published(&fixture.alpha, alpha_receipt.proof_id));
+    assert!(archive
+        .archived_package_len(&fixture.alpha, alpha_receipt.proof_id)
+        .is_none());
+
+    // Beta entries, exports, and pending state remain intact.
+    assert!(store.is_published(&fixture.beta, beta_receipt.proof_id));
+    assert!(archive
+        .archived_package_len(&fixture.beta, beta_receipt.proof_id)
+        .is_some());
+    assert!(archive
+        .deletion_marker_times(&fixture.beta, beta_receipt.proof_id)
+        .is_none());
+    assert!(matches!(
+        archive.read_proof_set(
+            fixture.b1,
+            &fixture.beta,
+            beta_receipt.proof_id,
+            SVC_T6_ARCHIVE_INTAKE_MS,
+            &fixture.scopes,
+        ),
+        HostOutcome::Accepted(_)
+    ));
+    assert!(matches!(
+        archive.download_export(
+            fixture.b1,
+            &fixture.beta,
+            &request("beta-export"),
+            SVC_T6_ARCHIVE_INTAKE_MS,
+            &fixture.scopes,
+        ),
+        HostOutcome::InertRetry(_)
+    ));
+    assert!(matches!(
+        archive
+            .reconcile_archive(
+                fixture.b1,
+                &fixture.beta,
+                beta_pending_id,
+                SVC_T6_ARCHIVE_INTAKE_MS,
+                &fixture.scopes,
+                &mut store,
+            )
+            .unwrap(),
+        HostOutcome::Accepted(_)
+    ));
+}
+
+#[test]
+fn m6_archive_deletion_report_ordering_is_deterministic_and_purges_only_affected_exports() {
+    let fixture = m6_fixture();
+    let mut archive = HostedArchiveService::new();
+    let mut store = SimArchiveStore::new();
+
+    let mut expiring_ids = Vec::new();
+    for seed in [50_u32, 12, 99, 3, 77] {
+        let input = distinct_proof_input(&fixture.alpha, seed);
+        let receipt = archive_receipt(
+            &mut archive,
+            &fixture,
+            &mut store,
+            &format!("expire-{seed}"),
+            &input,
+            SVC_T6_ARCHIVE_INTAKE_MS,
+        );
+        expiring_ids.push(receipt.proof_id);
+    }
+    let fresh_intake_ms = SVC_T6_ARCHIVE_INTAKE_MS + 10_000;
+    let fresh_input = distinct_proof_input(&fixture.alpha, 500);
+    let fresh_receipt = archive_receipt(
+        &mut archive,
+        &fixture,
+        &mut store,
+        "fresh-500",
+        &fresh_input,
+        fresh_intake_ms,
+    );
+
+    assert!(matches!(
+        archive
+            .create_export(
+                fixture.a1,
+                &request("export-expired"),
+                &fixture.alpha,
+                &BTreeSet::from([expiring_ids[0], expiring_ids[2]]),
+                SVC_T6_ARCHIVE_INTAKE_MS,
+                &fixture.scopes,
+            )
+            .unwrap(),
+        HostOutcome::Accepted(_)
+    ));
+    assert!(matches!(
+        archive
+            .create_export(
+                fixture.a1,
+                &request("export-fresh"),
+                &fixture.alpha,
+                &BTreeSet::from([fresh_receipt.proof_id]),
+                fresh_intake_ms,
+                &fixture.scopes,
+            )
+            .unwrap(),
+        HostOutcome::Accepted(_)
+    ));
+
+    let delete_now = SVC_T6_ARCHIVE_INTAKE_MS + FIXTURE_RETENTION_MS + 1;
+    let report = archive
+        .run_deletion_job(&fixture.alpha, delete_now, &mut store)
+        .unwrap();
+
+    expiring_ids.sort();
+    assert_eq!(report.purged_proof_ids, expiring_ids);
+    assert_eq!(report.purged_exports, 1);
+
+    assert!(matches!(
+        archive.download_export(
+            fixture.a1,
+            &fixture.alpha,
+            &request("export-expired"),
+            delete_now,
+            &fixture.scopes,
+        ),
+        HostOutcome::Incomplete
+    ));
+    assert!(matches!(
+        archive.download_export(
+            fixture.a1,
+            &fixture.alpha,
+            &request("export-fresh"),
+            delete_now,
+            &fixture.scopes,
+        ),
+        HostOutcome::InertRetry(_)
     ));
 }

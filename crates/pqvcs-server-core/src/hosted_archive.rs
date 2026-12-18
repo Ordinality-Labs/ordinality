@@ -522,9 +522,11 @@ struct DeletionMarker {
 /// expiry and deletion tombstones are reapplied before service resumes.
 #[derive(Debug, Clone, Default)]
 pub struct HostedArchiveService {
-    intakes: BTreeMap<(HostedScope, Vec<u8>), IntakeRecord>,
-    entries: BTreeMap<(HostedScope, [u8; 48]), ArchiveEntry>,
-    exports: BTreeMap<(HostedScope, Vec<u8>), ExportRecord>,
+    intakes: BTreeMap<HostedScope, BTreeMap<Vec<u8>, IntakeRecord>>,
+    entries: BTreeMap<HostedScope, BTreeMap<[u8; 48], ArchiveEntry>>,
+    exports: BTreeMap<HostedScope, BTreeMap<Vec<u8>, ExportRecord>>,
+    pending_entries: BTreeMap<HostedScope, BTreeSet<[u8; 48]>>,
+    pending_intakes: BTreeMap<(HostedScope, [u8; 48]), BTreeSet<Vec<u8>>>,
     cancellations: BTreeMap<HostedScope, CancellationState>,
     deletion_markers: BTreeMap<(HostedScope, [u8; 48]), DeletionMarker>,
     inventory_revisions: BTreeMap<HostedScope, u64>,
@@ -592,11 +594,24 @@ impl HostedArchiveService {
         now_ms > entry.proof.expires_at_ms
     }
 
+    fn remove_pending_entry(&mut self, scope: &HostedScope, proof_id: [u8; 48]) {
+        let remove_scope = if let Some(pending) = self.pending_entries.get_mut(scope) {
+            pending.remove(&proof_id);
+            pending.is_empty()
+        } else {
+            false
+        };
+        if remove_scope {
+            self.pending_entries.remove(scope);
+        }
+    }
+
     /// Length of the immutable staged archive package for a stored proof, when
     /// present. This is metadata-only audit state, not proof evidence.
     pub fn archived_package_len(&self, scope: &HostedScope, proof_id: [u8; 48]) -> Option<u64> {
         self.entries
-            .get(&(scope.clone(), proof_id))
+            .get(scope)
+            .and_then(|entries| entries.get(&proof_id))
             .map(|entry| entry.package_len)
     }
 
@@ -633,8 +648,11 @@ impl HostedArchiveService {
         if self.marker_expired(scope, &proof_id) {
             return Ok(HostOutcome::RetentionExpired);
         }
-        let intake_key = (scope.clone(), request_id.as_bytes().to_vec());
-        match self.intakes.get(&intake_key) {
+        match self
+            .intakes
+            .get(scope)
+            .and_then(|intakes| intakes.get(request_id.as_bytes()))
+        {
             Some(IntakeRecord::Completed {
                 input_digest: existing,
                 receipt,
@@ -652,7 +670,11 @@ impl HostedArchiveService {
             Some(_) => return Ok(HostOutcome::Conflict),
             None => {}
         }
-        if let Some(existing) = self.entries.get(&(scope.clone(), proof_id)) {
+        if let Some(existing) = self
+            .entries
+            .get(scope)
+            .and_then(|entries| entries.get(&proof_id))
+        {
             return if existing.input_digest == input_digest {
                 if Self::entry_expired(existing, now_ms) {
                     Ok(HostOutcome::RetentionExpired)
@@ -665,11 +687,7 @@ impl HostedArchiveService {
                 Ok(HostOutcome::Conflict)
             };
         }
-        let pending_count = self
-            .entries
-            .values()
-            .filter(|entry| entry.proof.scope == *scope && entry.state == EntryState::Pending)
-            .count();
+        let pending_count = self.pending_entries.get(scope).map_or(0, BTreeSet::len);
         if pending_count >= MAX_OUTSTANDING_ARCHIVE_JOBS {
             return Err(HostedArchiveError::ResourceLimit(
                 "outstanding archive jobs",
@@ -721,9 +739,12 @@ impl HostedArchiveService {
                     receipt: receipt.clone(),
                     state: EntryState::Stored,
                 };
-                self.entries.insert((scope.clone(), proof_id), entry);
-                self.intakes.insert(
-                    intake_key,
+                self.entries
+                    .entry(scope.clone())
+                    .or_default()
+                    .insert(proof_id, entry);
+                self.intakes.entry(scope.clone()).or_default().insert(
+                    request_id.as_bytes().to_vec(),
                     IntakeRecord::Completed {
                         input_digest,
                         receipt: receipt.clone(),
@@ -742,14 +763,26 @@ impl HostedArchiveService {
                     receipt,
                     state: EntryState::Pending,
                 };
-                self.entries.insert((scope.clone(), proof_id), entry);
-                self.intakes.insert(
-                    intake_key,
+                let intake_key = request_id.as_bytes().to_vec();
+                self.entries
+                    .entry(scope.clone())
+                    .or_default()
+                    .insert(proof_id, entry);
+                self.intakes.entry(scope.clone()).or_default().insert(
+                    intake_key.clone(),
                     IntakeRecord::Pending {
                         input_digest,
                         proof_id,
                     },
                 );
+                self.pending_entries
+                    .entry(scope.clone())
+                    .or_default()
+                    .insert(proof_id);
+                self.pending_intakes
+                    .entry((scope.clone(), proof_id))
+                    .or_default()
+                    .insert(intake_key);
                 Ok(HostOutcome::Indeterminate)
             }
             Err(_) => Ok(HostOutcome::Unavailable),
@@ -776,8 +809,11 @@ impl HostedArchiveService {
         if self.marker_expired(scope, &proof_id) {
             return Ok(HostOutcome::RetentionExpired);
         }
-        let key = (scope.clone(), proof_id);
-        let Some(entry) = self.entries.get(&key) else {
+        let Some(entry) = self
+            .entries
+            .get(scope)
+            .and_then(|entries| entries.get(&proof_id))
+        else {
             return Ok(HostOutcome::Incomplete);
         };
         if Self::entry_expired(entry, now_ms) {
@@ -797,21 +833,30 @@ impl HostedArchiveService {
             return Ok(HostOutcome::Indeterminate);
         }
         let receipt = entry.receipt.clone();
-        if let Some(entry) = self.entries.get_mut(&key) {
+        if let Some(entry) = self
+            .entries
+            .get_mut(scope)
+            .and_then(|entries| entries.get_mut(&proof_id))
+        {
             entry.state = EntryState::Stored;
         }
-        for ((intake_scope, _), record) in self.intakes.iter_mut() {
-            if intake_scope == scope {
-                if let IntakeRecord::Pending {
-                    input_digest,
-                    proof_id: pending_proof,
-                } = record
-                {
-                    if *pending_proof == proof_id {
-                        *record = IntakeRecord::Completed {
-                            input_digest: *input_digest,
-                            receipt: receipt.clone(),
-                        };
+        self.remove_pending_entry(scope, proof_id);
+        if let Some(intake_keys) = self.pending_intakes.remove(&(scope.clone(), proof_id)) {
+            if let Some(scope_intakes) = self.intakes.get_mut(scope) {
+                for intake_key in intake_keys {
+                    if let Some(record) = scope_intakes.get_mut(&intake_key) {
+                        if let IntakeRecord::Pending {
+                            input_digest,
+                            proof_id: pending_proof,
+                        } = record
+                        {
+                            if *pending_proof == proof_id {
+                                *record = IntakeRecord::Completed {
+                                    input_digest: *input_digest,
+                                    receipt: receipt.clone(),
+                                };
+                            }
+                        }
                     }
                 }
             }
@@ -838,7 +883,11 @@ impl HostedArchiveService {
         if self.marker_expired(scope, &proof_id) {
             return HostOutcome::RetentionExpired;
         }
-        let Some(entry) = self.entries.get(&(scope.clone(), proof_id)) else {
+        let Some(entry) = self
+            .entries
+            .get(scope)
+            .and_then(|entries| entries.get(&proof_id))
+        else {
             return HostOutcome::Incomplete;
         };
         if Self::entry_expired(entry, now_ms) {
@@ -871,7 +920,7 @@ impl HostedArchiveService {
             ));
         }
         let input_digest = export_input_digest(scope, proof_ids)?;
-        let key = (scope.clone(), request_id.as_bytes().to_vec());
+        let scope_entries = self.entries.get(scope);
         let mut sets = Vec::new();
         let mut aggregate_bytes = 0_u64;
         let mut object_count = 0_usize;
@@ -880,7 +929,7 @@ impl HostedArchiveService {
             if self.marker_expired(scope, proof_id) {
                 return Ok(HostOutcome::RetentionExpired);
             }
-            let Some(entry) = self.entries.get(&(scope.clone(), *proof_id)) else {
+            let Some(entry) = scope_entries.and_then(|entries| entries.get(proof_id)) else {
                 return Ok(HostOutcome::Incomplete);
             };
             if Self::entry_expired(entry, now_ms) {
@@ -907,7 +956,11 @@ impl HostedArchiveService {
             }
             sets.push(entry.proof.clone());
         }
-        if let Some(record) = self.exports.get(&key) {
+        if let Some(record) = self
+            .exports
+            .get(scope)
+            .and_then(|exports| exports.get(request_id.as_bytes()))
+        {
             return if record.input_digest == input_digest {
                 Ok(HostOutcome::InertRetry(record.artifact.clone()))
             } else {
@@ -930,8 +983,8 @@ impl HostedArchiveService {
             export_digest: sha384(&bytes),
         };
         let artifact = ExportArtifact { receipt, bytes };
-        self.exports.insert(
-            key,
+        self.exports.entry(scope.clone()).or_default().insert(
+            request_id.as_bytes().to_vec(),
             ExportRecord {
                 input_digest,
                 artifact: artifact.clone(),
@@ -956,15 +1009,19 @@ impl HostedArchiveService {
         {
             return HostOutcome::DenyScope;
         }
-        let key = (scope.clone(), request_id.as_bytes().to_vec());
-        let Some(record) = self.exports.get(&key) else {
+        let Some(record) = self
+            .exports
+            .get(scope)
+            .and_then(|exports| exports.get(request_id.as_bytes()))
+        else {
             return HostOutcome::Incomplete;
         };
+        let scope_entries = self.entries.get(scope);
         for proof_id in &record.artifact.receipt.proof_ids {
             if self.marker_expired(scope, proof_id) {
                 return HostOutcome::RetentionExpired;
             }
-            if let Some(entry) = self.entries.get(&(scope.clone(), *proof_id)) {
+            if let Some(entry) = scope_entries.and_then(|entries| entries.get(proof_id)) {
                 if Self::entry_expired(entry, now_ms) {
                     return HostOutcome::RetentionExpired;
                 }
@@ -1021,16 +1078,30 @@ impl HostedArchiveService {
     ) -> Result<DeletionReport, HostedArchiveError> {
         let expired = self
             .entries
-            .iter()
-            .filter(|((entry_scope, _), entry)| {
-                entry_scope == scope && Self::entry_expired(entry, now_ms)
+            .get(scope)
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter(|(_, entry)| Self::entry_expired(entry, now_ms))
+                    .map(|(proof_id, entry)| (*proof_id, entry.proof.expires_at_ms))
+                    .collect::<Vec<_>>()
             })
-            .map(|((_, proof_id), entry)| (*proof_id, entry.proof.expires_at_ms))
-            .collect::<Vec<_>>();
+            .unwrap_or_default();
         let mut purged = Vec::new();
+        let mut purged_set = BTreeSet::new();
         for (proof_id, expires_at_ms) in expired {
             store.delete_package(scope, &proof_id)?;
-            self.entries.remove(&(scope.clone(), proof_id));
+            let remove_entry_scope = if let Some(scope_entries) = self.entries.get_mut(scope) {
+                scope_entries.remove(&proof_id);
+                scope_entries.is_empty()
+            } else {
+                false
+            };
+            if remove_entry_scope {
+                self.entries.remove(scope);
+            }
+            self.remove_pending_entry(scope, proof_id);
+            self.pending_intakes.remove(&(scope.clone(), proof_id));
             self.deletion_markers.insert(
                 (scope.clone(), proof_id),
                 DeletionMarker {
@@ -1039,21 +1110,28 @@ impl HostedArchiveService {
                 },
             );
             purged.push(proof_id);
+            purged_set.insert(proof_id);
         }
-        let before_exports = self.exports.len();
-        if !purged.is_empty() {
-            self.exports.retain(|(export_scope, _), record| {
-                export_scope != scope
-                    || !record
+        let mut purged_exports = 0_usize;
+        if !purged_set.is_empty() {
+            let remove_export_scope = if let Some(scope_exports) = self.exports.get_mut(scope) {
+                let before_exports = scope_exports.len();
+                scope_exports.retain(|_, record| {
+                    !record
                         .artifact
                         .receipt
                         .proof_ids
                         .iter()
-                        .any(|proof_id| purged.contains(proof_id))
-            });
-        }
-        let purged_exports = before_exports.saturating_sub(self.exports.len());
-        if !purged.is_empty() {
+                        .any(|proof_id| purged_set.contains(proof_id))
+                });
+                purged_exports = before_exports.saturating_sub(scope_exports.len());
+                scope_exports.is_empty()
+            } else {
+                false
+            };
+            if remove_export_scope {
+                self.exports.remove(scope);
+            }
             self.record_mutation(scope, "archive-expiry-delete");
         }
         Ok(DeletionReport {
@@ -1070,7 +1148,7 @@ impl HostedArchiveService {
         mut backup: Self,
         now_ms: u64,
     ) -> Result<ArchiveRestoreReport, HostedArchiveError> {
-        for entry in backup.entries.values() {
+        for entry in backup.entries.values().flat_map(BTreeMap::values) {
             let expected = entry
                 .proof
                 .intake_time_ms
@@ -1088,10 +1166,11 @@ impl HostedArchiveService {
         for (scope, cancellation) in current_cancellations {
             backup.cancellations.entry(scope).or_insert(cancellation);
         }
-        let restored_entries = backup.entries.len();
+        let restored_entries = backup.entries.values().map(BTreeMap::len).sum();
         let expired_entries = backup
             .entries
             .values()
+            .flat_map(BTreeMap::values)
             .filter(|entry| Self::entry_expired(entry, now_ms))
             .count();
         let deletion_markers_preserved = backup.deletion_markers.len();
