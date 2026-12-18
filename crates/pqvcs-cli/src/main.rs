@@ -19,8 +19,9 @@
 
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 use pqvcs_cli::commands::agent::{self, AgentArgs};
+use pqvcs_cli::commands::completions::{self, CompletionsArgs};
 use pqvcs_cli::commands::git::{self, GitCommand};
 use pqvcs_cli::commands::hosted::{self, HostedCommand};
 use pqvcs_cli::commands::init::{self, InitArgs};
@@ -33,6 +34,7 @@ use pqvcs_cli::commands::verify::VerifyArgs;
 use pqvcs_cli::commands::version::{self, VersionArgs};
 use pqvcs_cli::commands::who::{self, WhoArgs};
 use pqvcs_cli::commands::{status, undo_run, verify};
+use pqvcs_cli::output::{ColorChoice, OutputConfig};
 use pqvcs_cli::CliError;
 
 /// Signed, undoable version control for one computer. Every change is
@@ -40,6 +42,12 @@ use pqvcs_cli::CliError;
 #[derive(Debug, Parser)]
 #[command(name = "ord", arg_required_else_help = true)]
 struct Cli {
+    /// When to emit ANSI color output (`auto`, `always`, or `never`).
+    #[arg(long, global = true, value_enum, default_value_t = ColorChoice::Auto)]
+    color: ColorChoice,
+    /// Disable paging of output on interactive terminals.
+    #[arg(long, global = true)]
+    no_pager: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -75,24 +83,27 @@ enum Command {
     /// Set up or sync a colocated Git repository.
     #[command(subcommand)]
     Git(GitCommand),
+    /// Generate shell completion scripts for `ord` and `ordinality`.
+    Completions(CompletionsArgs),
 }
 
-fn run(command: &Command) -> Result<(), CliError> {
+fn run(command: &Command, output: OutputConfig) -> Result<(), CliError> {
     match command {
         Command::Init(a) => init::init(a),
-        Command::Status => status::status(),
+        Command::Status => status::status_with(output),
         Command::Save(a) => save::save(a),
         Command::Restore(a) => restore::restore(a),
         Command::Undo(a) if a.run.is_some() => undo_run::undo_run(a),
         Command::Undo(a) => undo::undo(a),
-        Command::Log(a) => log::log(a),
-        Command::Who(a) => who::who(a),
+        Command::Log(a) => log::log_with(a, output),
+        Command::Who(a) => who::who_with(a, output),
         Command::Verify(a) => verify::verify(a),
         Command::Proof(command) => proof_show::proof(command),
         Command::Version(a) => version::version(a),
         Command::Agent(a) => agent::agent(a),
         Command::Hosted(command) => hosted::hosted(command),
         Command::Git(command) => git::git(command),
+        Command::Completions(a) => completions::completions(a, &Cli::command()),
     }
 }
 
@@ -112,7 +123,8 @@ fn json_command(command: &Command) -> Option<&'static str> {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    match run(&cli.command) {
+    let output = OutputConfig::new(cli.color, cli.no_pager);
+    match run(&cli.command, output) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             if let CliError::ProofCreate { exit_code } = &e {

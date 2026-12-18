@@ -5,35 +5,47 @@
 use pqvcs_cli::display::escape;
 use proptest::prelude::*;
 
+fn is_bidi_control(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{061C}' | '\u{200E}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+fn is_safe_terminal_char(ch: char) -> bool {
+    !ch.is_control() && !is_bidi_control(ch)
+}
+
 /// The reference unescaper: `\\` is a backslash, `\xHH` (two lowercase hex
-/// digits) is one byte, any other printable ASCII byte is itself, and
-/// anything else is not the output of `escape`.
+/// digits) is one byte, any other safe printable UTF-8 character is its UTF-8
+/// bytes, and anything else is not the output of `escape`.
 fn unescape(shown: &str) -> Option<Vec<u8>> {
-    let b = shown.as_bytes();
     let mut out = Vec::new();
-    let mut i = 0;
-    while i < b.len() {
-        match b[i] {
-            b'\\' => match b.get(i + 1) {
-                Some(b'\\') => {
-                    out.push(b'\\');
-                    i += 2;
-                }
-                Some(b'x') => {
-                    let hex = shown.get(i + 2..i + 4)?;
-                    if !hex.bytes().all(|d| matches!(d, b'0'..=b'9' | b'a'..=b'f')) {
+    let mut chars = shown.chars();
+    let mut utf8_buf = [0u8; 4];
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next()? {
+                '\\' => out.push(b'\\'),
+                'x' => {
+                    let h = chars.next()?;
+                    let l = chars.next()?;
+                    if !(h.is_ascii_digit() || matches!(h, 'a'..='f'))
+                        || !(l.is_ascii_digit() || matches!(l, 'a'..='f'))
+                    {
                         return None;
                     }
-                    out.push(u8::from_str_radix(hex, 16).ok()?);
-                    i += 4;
+                    let mut hex = String::with_capacity(2);
+                    hex.push(h);
+                    hex.push(l);
+                    out.push(u8::from_str_radix(&hex, 16).ok()?);
                 }
                 _ => return None,
-            },
-            0x20..=0x7e => {
-                out.push(b[i]);
-                i += 1;
             }
-            _ => return None,
+        } else if is_safe_terminal_char(ch) {
+            out.extend_from_slice(ch.encode_utf8(&mut utf8_buf).as_bytes());
+        } else {
+            return None;
         }
     }
     Some(out)
@@ -42,8 +54,8 @@ fn unescape(shown: &str) -> Option<Vec<u8>> {
 fn check(bytes: &[u8]) {
     let shown = escape(bytes);
     assert!(
-        shown.bytes().all(|b| (0x20..=0x7e).contains(&b)),
-        "not printable ASCII: {bytes:?}"
+        shown.chars().all(is_safe_terminal_char),
+        "unsafe terminal character in {shown:?} for {bytes:?}"
     );
     assert_eq!(
         unescape(&shown).as_deref(),
@@ -75,8 +87,9 @@ proptest! {
     fn displayed_text_is_printable_and_reversible(bytes in prop::collection::vec(byte(), 0..65)) {
         let shown = escape(&bytes);
         prop_assert!(
-            shown.bytes().all(|b| (0x20..=0x7e).contains(&b)),
-            "not printable ASCII: {:?}",
+            shown.chars().all(is_safe_terminal_char),
+            "unsafe terminal character in {:?} for {:?}",
+            shown,
             bytes
         );
         let roundtrip = unescape(&shown);
@@ -87,6 +100,20 @@ proptest! {
             bytes,
             shown
         );
+    }
+
+    #[test]
+    fn displayed_utf8_text_is_safe_and_reversible(text in ".{0,64}") {
+        let bytes = text.as_bytes();
+        let shown = escape(bytes);
+        prop_assert!(
+            shown.chars().all(is_safe_terminal_char),
+            "unsafe terminal character in {:?} for {:?}",
+            shown,
+            text
+        );
+        let roundtrip = unescape(&shown);
+        prop_assert_eq!(roundtrip.as_deref(), Some(bytes));
     }
 }
 
@@ -102,6 +129,10 @@ fn every_short_string_is_reversible() {
     }
     check(b"");
     check("é\u{1F600}\u{202e}".as_bytes());
+    assert_eq!(
+        escape("é\u{1F600}\u{202e}".as_bytes()),
+        "é😀\\xe2\\x80\\xae"
+    );
 }
 
 #[test]

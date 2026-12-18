@@ -28,12 +28,11 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
-use super::log::{
-    device_algorithm, device_key, io_err, open_index, print, warn_unreadable_key, Listing,
-};
+use super::log::{device_algorithm, device_key, io_err, open_index, warn_unreadable_key, Listing};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::keys::AGENT_RUN_VAR;
+use crate::output::{self, OutputConfig, Styler};
 use crate::repo::{LockMode, Repo};
 
 /// Arguments of `ord who`.
@@ -45,17 +44,24 @@ pub struct WhoArgs {
 
 /// Shows the device key, or who changed a path (Requirements 15.4, 15.5).
 pub fn who(args: &WhoArgs) -> Result<(), CliError> {
+    who_with(args, OutputConfig::default())
+}
+
+/// Shows the device key, or who changed a path, with explicit color and pager
+/// settings.
+pub fn who_with(args: &WhoArgs, output_config: OutputConfig) -> Result<(), CliError> {
     let cwd = std::env::current_dir().map_err(|e| io_err(PathBuf::from("."), e))?;
     let repo = Repo::open(&cwd, LockMode::Read)?;
+    let styler = output_config.styler();
     let text = match &args.path {
-        None => key_report(&repo)?,
-        Some(path) => path_report(&repo, &cwd, path)?,
+        None => key_report(&repo, styler)?,
+        Some(path) => path_report(&repo, &cwd, path, styler)?,
     };
-    print(&text)
+    output::write_paged(&text, output_config)
 }
 
 /// The Device_Key, one `name: value` line each.
-fn key_report(repo: &Repo) -> Result<String, CliError> {
+fn key_report(repo: &Repo, styler: Styler) -> Result<String, CliError> {
     let store = KeyStore::device_default()?;
     let config = repo.config();
     let (key_id, alg) = match device_key(repo, &store)? {
@@ -70,12 +76,12 @@ fn key_report(repo: &Repo) -> Result<String, CliError> {
         Profile::Strict => "strict",
     };
     let mut out = String::new();
-    let _ = writeln!(out, "Key_ID:    {key_id}");
-    let _ = writeln!(out, "Profile:   {profile}");
-    let _ = writeln!(out, "Algorithm: {}", escape(alg.id()));
-    let _ = writeln!(out, "Key store: {}", store.describe());
+    let _ = writeln!(out, "{}    {key_id}", styler.label("Key_ID:"));
+    let _ = writeln!(out, "{}   {profile}", styler.label("Profile:"));
+    let _ = writeln!(out, "{} {}", styler.label("Algorithm:"), escape(alg.id()));
+    let _ = writeln!(out, "{} {}", styler.label("Key store:"), store.describe());
     if let Some(run) = agent_run() {
-        let _ = writeln!(out, "Run_ID:    {run}");
+        let _ = writeln!(out, "{}    {run}", styler.label("Run_ID:"));
     }
     Ok(out)
 }
@@ -94,16 +100,16 @@ fn agent_run() -> Option<String> {
 type Entry = Option<(EntryKind, ObjectId)>;
 
 /// How a Revision changed the path against its first parent.
-fn change_name(here: &Entry, before: &Entry) -> &'static str {
+fn styled_change_name(here: &Entry, before: &Entry, styler: Styler) -> String {
     match (here, before) {
-        (Some(_), None) => "added",
-        (None, _) => "deleted",
-        (Some(_), Some(_)) => "changed",
+        (Some(_), None) => styler.added("added"),
+        (None, _) => styler.deleted("deleted"),
+        (Some(_), Some(_)) => styler.modified("changed"),
     }
 }
 
 /// Revisions where `path` changed, newest first.
-fn path_report(repo: &Repo, cwd: &Path, path: &Path) -> Result<String, CliError> {
+fn path_report(repo: &Repo, cwd: &Path, path: &Path, styler: Styler) -> Result<String, CliError> {
     let names = repo_names(repo.root(), cwd, path)?;
     let idx = open_index(repo)?;
     let mut listing = Listing::open(repo, &idx, warn_unreadable_key)?;
@@ -126,8 +132,9 @@ fn path_report(repo: &Repo, cwd: &Path, path: &Path) -> Result<String, CliError>
         };
         let before = parent.as_ref().and_then(|(_, _, entry)| entry.clone());
         if here != before {
-            let row = listing.revision_row(&id, &change);
-            let _ = writeln!(out, "{} {row}", change_name(&here, &before));
+            let row = listing.revision_row_styled(&id, &change, styler);
+            let verb = styled_change_name(&here, &before, styler);
+            let _ = writeln!(out, "{verb} {row}");
         }
         match parent {
             Some((parent_id, parent_change, entry)) => {

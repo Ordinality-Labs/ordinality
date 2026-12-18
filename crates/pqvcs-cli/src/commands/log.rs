@@ -23,7 +23,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::path::PathBuf;
 
 use clap::Args;
@@ -42,6 +42,7 @@ use crate::error::CliError;
 use crate::git::mapping::{self, Mapping};
 use crate::keys::delegation_path;
 use crate::ops::{IndexedOp, OpIndex};
+use crate::output::{self, OutputConfig, Styler};
 use crate::repo::{LockMode, Repo};
 
 /// Hex digits of a Revision, Op_ID or Key_ID prefix. Longer than the shortest
@@ -67,6 +68,11 @@ pub struct LogArgs {
 
 /// Lists Revisions or Operations (Requirements 15.1 to 15.3).
 pub fn log(args: &LogArgs) -> Result<(), CliError> {
+    log_with(args, OutputConfig::default())
+}
+
+/// Lists Revisions or Operations with explicit color and pager settings.
+pub fn log_with(args: &LogArgs, output_config: OutputConfig) -> Result<(), CliError> {
     let cwd = std::env::current_dir().map_err(|e| io_err(PathBuf::from("."), e))?;
     let repo = Repo::open(&cwd, LockMode::Read)?;
     let idx = open_index(&repo)?;
@@ -74,12 +80,13 @@ pub fn log(args: &LogArgs) -> Result<(), CliError> {
     let limit = args
         .count
         .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
+    let styler = output_config.styler();
     let text = if args.ops {
-        listing.operations(limit)
+        listing.operations_styled(limit, styler)
     } else {
-        listing.revisions(limit)?
+        listing.revisions_styled(limit, styler)?
     };
-    print(&text)
+    output::write_paged(&text, output_config)
 }
 
 /// Replays the Operation_Log for a listing without changing it, so it works
@@ -166,13 +173,7 @@ pub(crate) fn warn_unreadable_key(repo: &Repo) -> Option<KeyId> {
 /// Writes `text` to standard output. A closed pipe (`ord log | head`) ends
 /// the output quietly.
 pub(crate) fn print(text: &str) -> Result<(), CliError> {
-    let mut out = io::stdout().lock();
-    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
-        Err(e) if e.kind() != io::ErrorKind::BrokenPipe => {
-            Err(io_err(PathBuf::from("standard output"), e))
-        }
-        _ => Ok(()),
-    }
+    output::write_stdout(text)
 }
 
 pub(crate) fn io_err(path: PathBuf, source: io::Error) -> CliError {
@@ -305,7 +306,7 @@ impl<'a> Listing<'a> {
 
     /// The Revisions from the Working_Copy_Change back along first parents,
     /// at most `limit`, one line each.
-    fn revisions(&mut self, limit: usize) -> Result<String, CliError> {
+    fn revisions_styled(&mut self, limit: usize, styler: Styler) -> Result<String, CliError> {
         let mut out = String::new();
         let Some(view) = self.view()? else {
             return Ok(out);
@@ -316,8 +317,12 @@ impl<'a> Listing<'a> {
                 break;
             };
             let change = self.change(&id)?;
-            let marker = if shown == 0 { '@' } else { ' ' };
-            let row = self.revision_row(&id, &change);
+            let marker = if shown == 0 {
+                styler.marker("@")
+            } else {
+                " ".to_owned()
+            };
+            let row = self.revision_row_styled(&id, &change, styler);
             let _ = writeln!(out, "{marker} {row}");
             next = change.parents.into_iter().next();
         }
@@ -325,7 +330,14 @@ impl<'a> Listing<'a> {
     }
 
     /// Every Operation, newest first, at most `limit`.
+    #[cfg(test)]
     fn operations(&mut self, limit: usize) -> String {
+        self.operations_styled(limit, Styler::plain())
+    }
+
+    /// Every Operation, newest first, at most `limit`, with optional ANSI
+    /// styling.
+    fn operations_styled(&mut self, limit: usize, styler: Styler) -> String {
         let mut out = String::new();
         for op in self.idx.ops().iter().rev().take(limit) {
             let time = self.time(op);
@@ -336,12 +348,16 @@ impl<'a> Listing<'a> {
                 .map_or_else(String::new, |info| {
                     format!("  {}", render_git_operation(op.op_type, info))
                 });
-            let undone = if op.undone { "  (undone)" } else { "" };
+            let undone = if op.undone {
+                format!("  {}", styler.warning("(undone)"))
+            } else {
+                String::new()
+            };
             let _ = writeln!(
                 out,
                 "{}  {}  {:<10}  {}{}{}",
-                hex_prefix(op.op_id.digest(), HEX_PREFIX),
-                format_time(time),
+                styler.revision_id(&hex_prefix(op.op_id.digest(), HEX_PREFIX)),
+                styler.dim(&format_time(time)),
                 type_name(op.op_type),
                 signer,
                 git,
@@ -353,29 +369,51 @@ impl<'a> Listing<'a> {
 
     /// `<Change_ID prefix> <Revision prefix> <time> <signer>[ [tag]]  <description>`
     /// for a Revision.
+    #[cfg(test)]
     pub(crate) fn revision_row(&mut self, id: &ObjectId, change: &Change) -> String {
+        self.revision_row_styled(id, change, Styler::plain())
+    }
+
+    /// `<Change_ID prefix> <Revision prefix> <time> <signer>[ [tag]]  <description>`
+    /// for a Revision, with optional ANSI styling.
+    pub(crate) fn revision_row_styled(
+        &mut self,
+        id: &ObjectId,
+        change: &Change,
+        styler: Styler,
+    ) -> String {
         let (time, signer, tag) = self.revision_origin(id, change);
         let git = self
             .mapping
             .git_for_revision(id)
             .map_or_else(String::new, |git| {
-                format!(" git:{}", hex_prefix(git.bytes(), HEX_PREFIX))
+                let label = format!("git:{}", hex_prefix(git.bytes(), HEX_PREFIX));
+                format!(" {}", styler.git_ref(&label))
             });
+        let styled_tag = if tag.is_empty() {
+            String::new()
+        } else {
+            format!(" {}", styler.warning(tag.trim_start()))
+        };
         let mut row = format!(
             "{} {}{} {} {}{}",
-            prefix(&change.id.render(), CHANGE_PREFIX),
-            hex_prefix(id.digest(), HEX_PREFIX),
+            styler.change_id(prefix(&change.id.render(), CHANGE_PREFIX)),
+            styler.revision_id(&hex_prefix(id.digest(), HEX_PREFIX)),
             git,
-            format_time(time),
+            styler.dim(&format_time(time)),
             signer,
-            tag,
+            styled_tag,
         );
         if let Some(identity) = self.observed.get(id) {
+            let unverified = styler.warning("(unverified)");
             row.push_str("  git author ");
             row.push_str(&escape(&identity.author));
-            row.push_str(" (unverified); git committer ");
+            row.push(' ');
+            row.push_str(&unverified);
+            row.push_str("; git committer ");
             row.push_str(&escape(&identity.committer));
-            row.push_str(" (unverified)");
+            row.push(' ');
+            row.push_str(&unverified);
         }
         // Nothing follows an empty description, so no line ends in spaces
         // that could be mistaken for part of one.

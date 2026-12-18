@@ -209,3 +209,15 @@ fi
 write_target "$alias_target"
 
 printf 'install-ord: explicit Ordinality invocation: %s\n' "$alias_target"
+
+if [ "$alias_only" -eq 0 ]; then
+    hint_cmd="ord"
+else
+    hint_cmd="ordinality"
+fi
+cat <<EOF2
+install-ord: shell completions (bash, zsh, fish, powershell):
+  bash: source <($hint_cmd completions bash)
+  zsh:  $hint_cmd completions zsh > "\${ZDOTDIR:-\$HOME}/.zfunc/_ord"
+  fish: $hint_cmd completions fish > ~/.config/fish/completions/ord.fish
+EOF2

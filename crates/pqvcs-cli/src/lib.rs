@@ -29,6 +29,7 @@ pub mod git;
 pub mod json;
 pub mod keys;
 pub mod ops;
+pub mod output;
 pub mod proof;
 pub mod repo;
 pub mod revset;

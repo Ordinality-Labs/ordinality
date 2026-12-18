@@ -9,6 +9,7 @@ mod cli_hosted;
 mod cli_init;
 mod cli_json;
 mod cli_log_who;
+mod cli_output_completions;
 mod cli_restore;
 mod cli_save;
 mod cli_status;

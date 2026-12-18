@@ -27,6 +27,7 @@ use crate::git::refs::{self, GitState};
 use crate::git::{colocate, index};
 use crate::keys::{current_signer, ensure_key_store_outside_repo};
 use crate::ops::OpIndex;
+use crate::output::{self, OutputConfig, Styler};
 use crate::repo::{LockMode, Repo};
 use crate::wc::portable::portability_warnings;
 use crate::wc::scan::{self, Warning};
@@ -38,6 +39,12 @@ const CHANGE_PREFIX_CHARS: usize = 8;
 
 /// Snapshots the working copy and shows what changed.
 pub fn status() -> Result<(), CliError> {
+    status_with(OutputConfig::default())
+}
+
+/// Snapshots the working copy and shows what changed with explicit color and
+/// pager settings.
+pub fn status_with(output_config: OutputConfig) -> Result<(), CliError> {
     let cwd = env::current_dir().map_err(|source| CliError::Io {
         path: PathBuf::from("<current directory>"),
         source,
@@ -76,8 +83,8 @@ pub fn status() -> Result<(), CliError> {
             }
         }
         let state = WcState::load(&repo)?;
-        let text = render_status(&repo, &idx, &report, &state)?;
-        write_stdout(&text)?;
+        let text = render_status(&repo, &idx, &report, &state, output_config.styler())?;
+        output::write_paged(&text, output_config)?;
         super::finish(&repo, &mut idx, &signer)
     })();
     if let Err(source) = result {
@@ -97,6 +104,7 @@ fn render_status(
     idx: &OpIndex,
     report: &scan::SnapshotReport,
     state: &WcState,
+    styler: Styler,
 ) -> Result<String, CliError> {
     let view_id = idx.current_view().ok_or(KernelError::InvalidParams(
         "status needs the init operation first",
@@ -153,28 +161,31 @@ fn render_status(
     let mut out = String::new();
     line(
         &mut out,
-        &format!("working copy: {}", change_prefix(&change.id)),
+        &format!(
+            "working copy: {}",
+            styler.change_id(&change_prefix(&change.id))
+        ),
     );
     line(
         &mut out,
         &match parent_revision {
-            Some(parent) => format!("parent: {}", revision_prefix(&parent)),
+            Some(parent) => format!("parent: {}", styler.revision_id(&revision_prefix(&parent))),
             None => "parent: none".to_owned(),
         },
     );
     if let Some(observation) = &git {
-        render_git_section(&mut out, observation, &view);
+        render_git_section(&mut out, observation, &view, styler);
     }
     if changes.is_empty() {
         line(&mut out, "changes: none");
     } else {
         line(&mut out, "changes:");
         for change in &changes {
-            line(&mut out, &change.render());
+            line(&mut out, &change.render_styled(styler));
         }
     }
     if !conflicts.is_empty() {
-        line(&mut out, "conflicts:");
+        line(&mut out, &styler.warning("conflicts:"));
         for path in conflicts {
             line(&mut out, &format!("  {}", escape(path)));
         }
@@ -188,7 +199,7 @@ fn render_status(
         });
     let mut unmaterialized = unmaterialized.peekable();
     if unmaterialized.peek().is_some() {
-        line(&mut out, "unmaterialized paths:");
+        line(&mut out, &styler.warning("unmaterialized paths:"));
         for (path, reason) in unmaterialized {
             line(&mut out, &format!("  {}: {}", escape(path), escape(reason)));
         }
@@ -202,13 +213,13 @@ fn render_status(
         });
     let mut pending = pending.peekable();
     if pending.peek().is_some() {
-        line(&mut out, "pending paths:");
+        line(&mut out, &styler.warning("pending paths:"));
         for (path, reason) in pending {
             line(&mut out, &format!("  {}: {}", escape(path), escape(reason)));
         }
     }
     if !report.too_large.is_empty() {
-        line(&mut out, "too large to add automatically:");
+        line(&mut out, &styler.warning("too large to add automatically:"));
         for (path, size) in &report.too_large {
             line(
                 &mut out,
@@ -222,13 +233,13 @@ fn render_status(
         }
     }
     if !rescues.is_empty() {
-        line(&mut out, "rescues:");
+        line(&mut out, &styler.warning("rescues:"));
         for rescue in rescues {
             line(&mut out, &format!("  {rescue}"));
         }
     }
     if !portable.is_empty() {
-        line(&mut out, "portability warnings:");
+        line(&mut out, &styler.warning("portability warnings:"));
         for (path, problem) in portable {
             line(
                 &mut out,
@@ -335,19 +346,21 @@ fn pending_index_update(repo: &Repo) -> Result<bool, CliError> {
 }
 
 /// Writes the `git:` section. Every byte string Git supplied is escaped.
-fn render_git_section(out: &mut String, observation: &GitObservation, view: &View) {
+fn render_git_section(out: &mut String, observation: &GitObservation, view: &View, styler: Styler) {
     line(out, "git:");
     match observation {
         GitObservation::Unavailable(reason) => line(
             out,
             &format!(
-                "  bridge off: {reason}; install or repair Git 2.34 or newer, then run 'ord git sync'"
+                "  {} {reason}; install or repair Git 2.34 or newer, then run 'ord git sync'",
+                styler.warning("bridge off:")
             ),
         ),
         GitObservation::OwnershipRefused(message) => line(
             out,
             &format!(
-                "  bridge off: Git refused the repository ({}); review safe.directory, then run 'ord git sync'",
+                "  {} Git refused the repository ({}); review safe.directory, then run 'ord git sync'",
+                styler.warning("bridge off:"),
                 escape(message.trim().as_bytes())
             ),
         ),
@@ -358,16 +371,22 @@ fn render_git_section(out: &mut String, observation: &GitObservation, view: &Vie
             pending_index,
             ..
         } => {
-            render_git_head(out, state);
-            render_parked_branches(out, state, view);
+            render_git_head(out, state, styler);
+            render_parked_branches(out, state, view, styler);
             if *pending_index {
                 line(
                     out,
-                    "  index update: pending; it will retry at the start of the next command",
+                    &format!(
+                        "  {}; it will retry at the start of the next command",
+                        styler.warning("index update: pending")
+                    ),
                 );
             }
             if let Some(operation) = operation {
-                line(out, &format!("  git {operation} in progress"));
+                line(
+                    out,
+                    &format!("  {}", styler.warning(&format!("git {operation} in progress"))),
+                );
             }
             if !sparse.is_empty() {
                 line(out, "  outside Git's sparse checkout:");
@@ -379,7 +398,7 @@ fn render_git_section(out: &mut String, observation: &GitObservation, view: &Vie
     }
 }
 
-fn render_git_head(out: &mut String, state: &GitState) {
+fn render_git_head(out: &mut String, state: &GitState, styler: Styler) {
     match &state.head {
         HeadState::Attached(name) => {
             let branch = name
@@ -387,12 +406,15 @@ fn render_git_head(out: &mut String, state: &GitState) {
                 .map_or(name.as_slice(), |branch| branch);
             line(out, &format!("  branch: {}", escape(branch)));
             match state.refs.get(name) {
-                Some(id) => line(out, &format!("  HEAD: {}", git_prefix(id))),
+                Some(id) => line(out, &format!("  HEAD: {}", styler.git_ref(&git_prefix(id)))),
                 None => line(out, "  HEAD: none"),
             }
         }
         HeadState::Detached(id) => {
-            line(out, &format!("  detached HEAD: {}", git_prefix(id)));
+            line(
+                out,
+                &format!("  detached HEAD: {}", styler.git_ref(&git_prefix(id))),
+            );
         }
         HeadState::Unborn(name) => {
             let branch = name
@@ -404,7 +426,7 @@ fn render_git_head(out: &mut String, state: &GitState) {
     }
 }
 
-fn render_parked_branches(out: &mut String, state: &GitState, view: &View) {
+fn render_parked_branches(out: &mut String, state: &GitState, view: &View, styler: Styler) {
     for (name, revision) in view
         .branches()
         .iter()
@@ -418,7 +440,7 @@ fn render_parked_branches(out: &mut String, state: &GitState, view: &View) {
                         "  parked branch {}: {} {}",
                         escape(name),
                         escape(&refname),
-                        git_prefix(id)
+                        styler.git_ref(&git_prefix(id))
                     ),
                 );
                 continue;
@@ -429,7 +451,7 @@ fn render_parked_branches(out: &mut String, state: &GitState, view: &View) {
             &format!(
                 "  parked branch {}: revision {} (no Git ref yet)",
                 escape(name),
-                revision_prefix(revision)
+                styler.revision_id(&revision_prefix(revision))
             ),
         );
     }
@@ -481,20 +503,29 @@ struct PathChange {
 }
 
 impl PathChange {
+    #[cfg(test)]
     fn render(&self) -> String {
+        self.render_styled(Styler::plain())
+    }
+
+    fn render_styled(&self, styler: Styler) -> String {
         let path = escape(&self.path);
         match self.kind {
-            PathChangeKind::Added => format!("  added {path}"),
-            PathChangeKind::Modified { line_endings } => match line_endings {
-                LineEndings::No => format!("  modified {path}"),
-                LineEndings::Only => format!("  modified {path} (line endings only)"),
-                LineEndings::GitIgnoresOnly => {
-                    format!("  modified {path} (line endings only (Git sees no change))")
+            PathChangeKind::Added => format!("  {} {path}", styler.added("added")),
+            PathChangeKind::Modified { line_endings } => {
+                let verb = styler.modified("modified");
+                match line_endings {
+                    LineEndings::No => format!("  {verb} {path}"),
+                    LineEndings::Only => format!("  {verb} {path} (line endings only)"),
+                    LineEndings::GitIgnoresOnly => {
+                        format!("  {verb} {path} (line endings only (Git sees no change))")
+                    }
                 }
-            },
-            PathChangeKind::Deleted => format!("  deleted {path}"),
+            }
+            PathChangeKind::Deleted => format!("  {} {path}", styler.deleted("deleted")),
             PathChangeKind::KindChanged { from, to } => format!(
-                "  kind changed {path} ({} -> {})",
+                "  {} {path} ({} -> {})",
+                styler.kind_changed("kind changed"),
                 kind_name(from),
                 kind_name(to)
             ),
@@ -675,16 +706,6 @@ fn line(out: &mut String, text: &str) {
     out.push('\n');
 }
 
-fn write_stdout(text: &str) -> Result<(), CliError> {
-    let mut out = io::stdout().lock();
-    out.write_all(text.as_bytes())
-        .and_then(|()| out.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard output>"),
-            source,
-        })
-}
-
 fn write_warning(text: &str) {
     let mut err = io::stderr().lock();
     let _ = writeln!(err, "ord: warning: {text}");
@@ -810,7 +831,7 @@ mod tests {
             pending_index: true,
         };
         let mut out = String::new();
-        render_git_section(&mut out, &observation, &view);
+        render_git_section(&mut out, &observation, &view, Styler::plain());
         assert!(out.contains("git:\n"), "{out}");
         assert!(out.contains("  branch: fe\\x1bature\n"), "{out}");
         assert!(out.contains("  HEAD: abababababab\n"), "{out}");

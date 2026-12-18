@@ -286,7 +286,7 @@ struct History {
 
 const T0: u64 = 1_000_000_000_000; // 2001-09-09T01:46:40Z
 const HOSTILE: &[u8] = b"edit\x1b[2J\n\\x41 \xff\xc3\xa9\x00";
-const HOSTILE_SHOWN: &str = "edit\\x1b[2J\\x0a\\\\x41 \\xff\\xc3\\xa9\\x00";
+const HOSTILE_SHOWN: &str = "edit\\x1b[2J\\x0a\\\\x41 \\xff\u{e9}\\x00";
 const WORKLOAD: &[u8] = b"local:ci\x1b[31m\\bot";
 const WORKLOAD_SHOWN: &str = "local:ci\\x1b[31m\\\\bot";
 
@@ -526,11 +526,20 @@ fn every_listing_is_printable_ascii() {
     let h = history();
     for args in [&["log"][..], &["log", "--ops"]] {
         let out = ok(h.sor.run(args));
+        let shown = text(&out);
         assert!(
-            out.stdout
-                .iter()
-                .all(|&b| b == b'\n' || (0x20..=0x7e).contains(&b)),
-            "ord {args:?}"
+            shown.chars().all(|ch| {
+                ch == '\n'
+                    || (!ch.is_control()
+                        && !matches!(
+                            ch,
+                            '\u{061C}'
+                                | '\u{200E}'..='\u{200F}'
+                                | '\u{202A}'..='\u{202E}'
+                                | '\u{2066}'..='\u{2069}'
+                        ))
+            }),
+            "ord {args:?}: {shown:?}"
         );
     }
     // The hostile description and workload are shown as `escape` shows them.
@@ -840,7 +849,8 @@ fn who_path_shows_hostile_names_escaped() {
     // A name no Revision has is shown as `escape` shows it.
     for (name, shown) in [
         ("ghost\u{1b}[31m", "ghost\\x1b[31m"),
-        ("caf\u{e9}", "caf\\xc3\\xa9"),
+        ("caf\u{e9}", "caf\u{e9}"),
+        ("spoof\u{202e}txt", "spoof\\xe2\\x80\\xaetxt"),
     ] {
         let out = ok(f.sor.run(["who", name]));
         assert_eq!(text(&out), format!("no revision changed {shown}\n"));
