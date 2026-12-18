@@ -171,6 +171,7 @@ pub fn evaluate_hosted_policy_response(
     )?;
 
     let release = HostedPolicyReleaseFacts {
+        team_id: release_record.team_id,
         repository: release_record.repository,
         branch_or_target: release_record.branch_or_target,
         policy_id: release_record.policy_id,
