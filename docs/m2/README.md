@@ -257,10 +257,10 @@ Without paths, it restores every path. With paths, it restores only those paths.
 Revision names are:
 
 - `@`: the working-copy change's current revision;
-- `@-`: its first parent;
-- `main`: the `main` branch;
+- any local branch name in the current view (such as `main`, `topic`, `fix-auth`, or `parked:HEAD:1`); exact branch names are matched before suffix parsing and prefix matching;
 - a unique Change_ID prefix of at least 4 letters from `k` through `z`;
-- a unique revision digest prefix of at least 6 lowercase hex digits, optionally prefixed with the repository hash name and a colon, such as `sha384:`.
+- a unique revision digest prefix of at least 6 lowercase hex digits, optionally prefixed with the repository hash name and a colon, such as `sha384:`;
+- parent and ancestor offsets appended to any base revision: repeated `-` suffixes (such as `@-`, `@--`, `topic-`) or `~<n>` offsets with `n >= 1` (such as `@~2`, `main~3`, `topic~2`), each stepping along first parents.
 
 A successful restore prints one line per path:
 
@@ -438,11 +438,11 @@ Lists or resolves conflicts in the working copy.
 
 When no `<path>` is given, `ord resolve` acts on every conflicted path. Each resolution is recorded as a signed operation that `ord undo` can reverse.
 
-### `ord log [-n <count>] [--ops]`
+### `ord log [-n <count>] [--ops | [-r <revision>] [<path>...]]`
 
-Without `--ops`, lists revisions from the working-copy change back along first parents. `-n <count>` limits the number shown.
+Without `--ops`, lists revisions back along first parents starting from `-r` / `--revision <revision>` (default `@`, using the same revision syntax as `ord restore --from`). `-n <count>` limits the number shown. When one or more `<path>` arguments are given, only revisions where at least one requested file or directory changed relative to its first parent are shown; paths are read relative to the current directory and do not need to exist. `-r` / `--revision` and `<path>...` cannot be combined with `--ops`.
 
-The first line starts with `@` for the current revision. Each line has:
+The working-copy revision (`@`) is marked with `@` when it appears in the listing; other revisions start with a space. Each line has:
 
 ```text
 <marker> <Change_ID prefix> <Revision prefix> <time> <signer>  <description>
@@ -468,7 +468,7 @@ With `--ops`, operations are listed newest first:
 
 `ord log` is a listing, not a proof. A tampered operation log can make a false claim about a signer. Use `ord verify` to check it.
 
-### `ord who [<path>]`
+### `ord who [[-r <revision>] [-n <count>] <path>]`
 
 Without a path, shows this computer's device key information. It never creates a key:
 
@@ -491,7 +491,7 @@ If no device key exists yet, the first line is:
 Key_ID:    none yet (ord creates it when it first records a change)
 ```
 
-With a path, `ord who <path>` lists revisions newest first where that path changed along the first-parent line. Each row starts with `added`, `changed` or `deleted`, followed by the same revision row used by `ord log`. If the path never changed, the output is:
+With a path, `ord who <path>` lists revisions newest first where that path changed along the first-parent line, starting from `-r` / `--revision <revision>` (default `@`). `-n <count>` limits the number of matching revisions shown. Both `-r` / `--revision` and `-n` require `<path>`. Each row starts with `added`, `changed` or `deleted`, followed by the same revision row used by `ord log`. If the path never changed, the output is:
 
 ```text
 no revision changed <path>

@@ -13,6 +13,7 @@ pub mod resolve;
 pub mod restore;
 pub mod save;
 pub mod status;
+pub(crate) mod tree_path;
 pub mod undo;
 pub mod undo_run;
 pub mod verify;
