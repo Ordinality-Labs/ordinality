@@ -193,6 +193,8 @@ pub struct SimFs {
     faults: BTreeMap<SimStorageOperation, StorageFailure>,
     faults_after: BTreeMap<SimStorageOperation, (u64, StorageFailure)>,
     counts: SimStorageCounts,
+    bytes_read: u64,
+    bytes_written: u64,
     metadata_reads: Cell<u64>,
     operation_ordinal: u64,
     crash_mode: CrashMode,
@@ -489,6 +491,8 @@ impl SimFs {
             faults: self.faults.clone(),
             faults_after: self.faults_after.clone(),
             counts: self.counts,
+            bytes_read: self.bytes_read,
+            bytes_written: self.bytes_written,
             metadata_reads: Cell::new(self.metadata_reads.get()),
             operation_ordinal: self.operation_ordinal,
             crash_mode: self.crash_mode,
@@ -592,6 +596,9 @@ impl SimFs {
             )));
         };
         destination.copy_from_slice(source);
+        self.bytes_read = self
+            .bytes_read
+            .saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
         Ok(count)
     }
 
@@ -629,6 +636,9 @@ impl SimFs {
                 data_durable: true,
             },
         );
+        self.bytes_written = self
+            .bytes_written
+            .saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
         Ok(())
     }
 
@@ -659,6 +669,9 @@ impl SimFs {
                         data_durable: true,
                     },
                 );
+                self.bytes_written = self
+                    .bytes_written
+                    .saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
                 Ok(receipt)
             }
             PublishMode::ReplaceExpected { generation, fence } => {
@@ -697,6 +710,9 @@ impl SimFs {
                         data_durable: true,
                     },
                 );
+                self.bytes_written = self
+                    .bytes_written
+                    .saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
                 Ok(receipt)
             }
         }
@@ -735,6 +751,16 @@ impl SimFs {
         }
         self.synced_dirs.insert(path.clone());
         Ok(())
+    }
+
+    /// Total payload bytes returned by `read_at`.
+    pub const fn bytes_read(&self) -> u64 {
+        self.bytes_read
+    }
+
+    /// Total payload bytes written by `create_exclusive` and `publish`.
+    pub const fn bytes_written(&self) -> u64 {
+        self.bytes_written
     }
 
     fn list_prefix_impl(

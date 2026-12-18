@@ -26,7 +26,6 @@ use std::io::{self, BufReader, Write};
 use std::path::{Path, PathBuf};
 
 use clap::{Args, ValueEnum};
-use pqvcs_cli_json::Json;
 use pqvcs_kernel::artifact::{
     read_signature_file, verify_artifact, ArtifactDigest, Claims, SignatureFile, VerifyOptions,
 };
@@ -36,11 +35,12 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::HashAlgorithm;
 
 use crate::display::escape;
-use crate::error::{SignedFile, ToolError};
+use crate::error::ToolError;
+use crate::json::{self, Json};
 use crate::keys::{
-    create_temp, profile_name, select_key_with_env_quiet, sync_dir, ProfileArg, SelectedKey,
+    create_temp, profile_name, select_key_with_env_and_mode, sync_dir, ProfileArg, SelectedKey,
 };
-use crate::output::BatchOut;
+use crate::output::{self, BatchOut, OutputMode};
 
 /// The Signature_File suffix (Requirement 7.3).
 pub const SIGNATURE_SUFFIX: &str = ".pqsig";
@@ -99,9 +99,6 @@ pub struct SignArgs {
     /// The profile the key must have.
     #[arg(long, value_enum, value_name = "P")]
     pub profile: Option<ProfileArg>,
-    /// Emit one minified JSON envelope on standard output.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// One input and where its Signature_File goes.
@@ -117,7 +114,12 @@ struct Plan<'a> {
 
 /// `pqvcs-sign sign`: signs each file (Requirement 8).
 pub fn sign(args: &SignArgs) -> Result<(), ToolError> {
-    sign_with_env(args, |name| std::env::var_os(name)).map(|_| ())
+    sign_with_mode(args, OutputMode::Human)
+}
+
+/// Like [`sign`], formatting output according to `mode`.
+pub fn sign_with_mode(args: &SignArgs, mode: OutputMode) -> Result<(), ToolError> {
+    sign_with_env_and_mode(args, |name| std::env::var_os(name), mode).map(|_| ())
 }
 
 /// Like [`sign`], but reads environment variables from `env` and returns the
@@ -126,6 +128,15 @@ pub fn sign_with_env(
     args: &SignArgs,
     env: impl Fn(&str) -> Option<OsString>,
 ) -> Result<SelectedKey, ToolError> {
+    sign_with_env_and_mode(args, env, OutputMode::Human)
+}
+
+/// Like [`sign_with_env`], formatting output according to `mode`.
+pub fn sign_with_env_and_mode(
+    args: &SignArgs,
+    env: impl Fn(&str) -> Option<OsString>,
+    mode: OutputMode,
+) -> Result<SelectedKey, ToolError> {
     if args.name.is_some() && args.files.len() != 1 {
         clap::Error::raw(
             clap::error::ErrorKind::ArgumentConflict,
@@ -133,11 +144,11 @@ pub fn sign_with_env(
         )
         .exit();
     }
-    let selected = select_key_with_env_quiet(
+    let selected = select_key_with_env_and_mode(
         args.key_file.as_deref(),
         args.profile.map(Profile::from),
         env,
-        args.json,
+        mode,
     )?;
     let key = &selected.pair;
     for input in &args.files {
@@ -149,112 +160,89 @@ pub fn sign_with_env(
     let plans = plan(args)?;
 
     let mut signed: Vec<&Path> = Vec::new();
-    let mut signed_items: Vec<SignedFile> = Vec::new();
     let mut uncertain: Vec<&Path> = Vec::new();
     let mut signatures: Vec<&Path> = Vec::new();
+    let mut json_files: Vec<Json> = Vec::new();
     // A closed standard output stops the printing, never the signing.
     let mut out = BatchOut::default();
+    let key_id_hex = hex::encode(key.key_id().as_bytes());
     for (i, p) in plans.iter().enumerate() {
         match sign_one(p, key, args) {
             Ok(digest) => {
-                if args.json {
-                    signed_items.push(SignedFile {
-                        file: p.input.to_path_buf(),
-                        digest,
-                        signature: p.out.clone(),
-                    });
-                } else {
-                    out.line(format_args!("signed {}", p.input.display()));
-                    out.line(format_args!("  digest {digest}"));
-                    out.line(format_args!(
-                        "  key {}",
-                        hex::encode(key.key_id().as_bytes())
-                    ));
-                    out.line(format_args!("  signature {}", p.out.display()));
+                match mode {
+                    OutputMode::Human => {
+                        out.line(format_args!("signed {}", p.input.display()));
+                        out.line(format_args!("  digest {digest}"));
+                        out.line(format_args!("  key {key_id_hex}"));
+                        out.line(format_args!("  signature {}", p.out.display()));
+                    }
+                    OutputMode::Json => {
+                        json_files.push(Json::Object(vec![
+                            ("file", Json::text(p.input.display().to_string())),
+                            ("signature", Json::text(p.out.display().to_string())),
+                            ("digest", Json::text(digest)),
+                        ]));
+                    }
+                    OutputMode::Quiet => {}
                 }
                 signed.push(p.input);
                 signatures.push(&p.out);
             }
             Err(e) => {
-                if args.json {
-                    let mut uncertain_paths: Vec<PathBuf> =
-                        uncertain.iter().map(|path| path.to_path_buf()).collect();
-                    let not_signed_slice = if matches!(e, ToolError::PublicationUncertain { .. }) {
-                        uncertain_paths.push(p.input.to_path_buf());
-                        plans.get(i.saturating_add(1)..).unwrap_or_default()
-                    } else {
-                        plans.get(i..).unwrap_or_default()
-                    };
-                    let not_signed = not_signed_slice
-                        .iter()
-                        .map(|plan| plan.input.to_path_buf())
-                        .collect();
-                    return Err(ToolError::PartialBatch {
-                        failed_file: p.input.to_path_buf(),
-                        signed: signed_items,
-                        uncertain: uncertain_paths,
-                        not_signed,
+                let not_signed = if matches!(e, ToolError::PublicationUncertain { .. }) {
+                    uncertain.push(p.input);
+                    plans.get(i.saturating_add(1)..).unwrap_or_default()
+                } else {
+                    plans.get(i..).unwrap_or_default()
+                };
+                if mode.is_json() {
+                    return Err(ToolError::BatchSign {
+                        failed: p.input.to_path_buf(),
                         source: Box::new(e),
+                        signed: signed.into_iter().map(Path::to_path_buf).collect(),
+                        uncertain: uncertain.into_iter().map(Path::to_path_buf).collect(),
+                        not_signed: not_signed
+                            .iter()
+                            .map(|plan| plan.input.to_path_buf())
+                            .collect(),
                     });
                 }
                 errln!("pqvcs-sign: could not sign {}", p.input.display());
-                if matches!(e, ToolError::PublicationUncertain { .. }) {
-                    uncertain.push(p.input);
-                    report_partial(
-                        &signed,
-                        &uncertain,
-                        plans.get(i.saturating_add(1)..).unwrap_or_default(),
-                    );
-                } else {
-                    report_partial(&signed, &uncertain, plans.get(i..).unwrap_or_default());
-                }
+                report_partial(&signed, &uncertain, not_signed);
                 return Err(e);
             }
         }
     }
-    if args.json {
-        let rendered = pqvcs_cli_json::success(
-            "sign",
-            Json::Object(vec![
-                ("key_id", Json::text(hex::encode(key.key_id().as_bytes()))),
-                ("profile", Json::text(profile_name(key.profile()))),
-                ("algorithm", Json::text(escape(key.alg().id()))),
-                (
-                    "files",
-                    Json::Array(
-                        signed_items
-                            .into_iter()
-                            .map(|item| {
-                                Json::Object(vec![
-                                    ("file", Json::text(item.file.display().to_string())),
-                                    ("digest", Json::text(item.digest)),
-                                    (
-                                        "signature",
-                                        Json::text(item.signature.display().to_string()),
-                                    ),
-                                ])
-                            })
-                            .collect(),
-                    ),
-                ),
-            ]),
-        );
-        out.line(format_args!("{}", rendered.trim_end()));
-        out.finish()?;
-        return Ok(selected);
-    }
-    if let Some(tag) = &args.tag {
+    let upload_command = args.tag.as_ref().map(|tag| {
         let mut command = String::from("gh release upload -- ");
         command.push_str(&shell_quote(tag));
         for sig in &signatures {
             command.push(' ');
             command.push_str(&shell_quote(&sig.to_string_lossy()));
         }
-        out.line(format_args!(
-            "Attach the signatures to the release with:\n  {command}"
-        ));
+        command
+    });
+    match mode {
+        OutputMode::Human => {
+            if let Some(command) = &upload_command {
+                out.line(format_args!(
+                    "Attach the signatures to the release with:\n  {command}"
+                ));
+            }
+            out.finish()?;
+        }
+        OutputMode::Quiet => {}
+        OutputMode::Json => {
+            let data = Json::Object(vec![
+                ("key_id", Json::text(key_id_hex)),
+                ("profile", Json::text(profile_name(key.profile()))),
+                ("algorithm", Json::text(escape(key.alg().id()))),
+                ("files", Json::Array(json_files)),
+                ("upload_command", Json::optional_text(upload_command)),
+            ]);
+            output::write_raw_out(&json::success("sign", data))?;
+        }
     }
-    out.finish()?;
     Ok(selected)
 }
 
@@ -482,7 +470,6 @@ mod backend_tests {
             force,
             key_file: None,
             profile: None,
-            json: false,
         }
     }
 

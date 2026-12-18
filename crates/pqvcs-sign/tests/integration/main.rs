@@ -6,7 +6,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
-mod backend_cli_json;
+mod backend_cli_json_quiet;
 mod backend_cli_keys;
 mod backend_cli_output;
 mod backend_cli_setup_ci;

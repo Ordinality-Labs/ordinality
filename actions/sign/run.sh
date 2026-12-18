@@ -143,29 +143,23 @@ fi
 if [ -n "$repo" ] && [ -n "${GITHUB_RUN_ID-}" ]; then
     args+=(--run "$server/$repo/actions/runs/$GITHUB_RUN_ID/attempts/${GITHUB_RUN_ATTEMPT:-1}")
 fi
-sign_out="$(PQVCS_SIGNING_KEY="$key" "$bin" "${args[@]}" -- "${files[@]}")" || fail "signing failed"
+sign_json="$(PQVCS_SIGNING_KEY="$key" "$bin" "${args[@]}" -- "${files[@]}")" || fail "signing failed"
 unset key
-printf '%s\n' "$sign_out"
-command -v jq >/dev/null 2>&1 || fail "jq is required to parse pqvcs-sign --json output"
-key_id="$(printf '%s\n' "$sign_out" | jq -r '.data.key_id // empty')"
+key_id="$(printf '%s\n' "$sign_json" | jq -er '.data.key_id')" || fail "could not read the signing Key_ID"
 [ -n "$key_id" ] || fail "could not read the signing Key_ID"
 
 # Verify every signature against the key's own Key_ID (Requirement 12.9).
 sigs=()
 digests=()
-for ((i = 0; i < ${#files[@]}; i++)); do
-    f="${files[$i]}"
-    sig="$(printf '%s\n' "$sign_out" | jq -r --argjson i "$i" '.data.files[$i].signature // empty')"
-    digest="$(printf '%s\n' "$sign_out" | jq -r --argjson i "$i" '.data.files[$i].digest // empty')"
-    [ -n "$sig" ] || fail "could not read the signature path for $f"
-    [ -n "$digest" ] || fail "could not read the digest for $f"
+while IFS= read -r -d '' f && IFS= read -r -d '' sig && IFS= read -r -d '' digest; do
     # --opt=value, so a value starting with '-' isn't read as an option.
-    verify=("$bin" verify --key "$key_id" "--sig=$sig")
+    verify=("$bin" verify --quiet --key "$key_id" "--sig=$sig")
     [ -n "$tag" ] && verify+=("--tag=$tag")
-    "${verify[@]}" -- "$f" >/dev/null || fail "the signature $sig did not verify"
+    "${verify[@]}" -- "$f" || fail "the signature $sig did not verify"
     sigs+=("$sig")
     digests+=("$digest  $f")
-done
+done < <(printf '%s\n' "$sign_json" | jq -rj '.data.files[] | .file, "\u0000", .signature, "\u0000", .digest, "\u0000"')
+[ "${#sigs[@]}" -eq "${#files[@]}" ] || fail "could not parse signing output"
 
 # Outputs, with random heredoc delimiters (Requirement 12.14).
 delimiter() { printf 'PQVCS_%s' "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"; }
