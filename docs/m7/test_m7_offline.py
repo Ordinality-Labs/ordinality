@@ -353,6 +353,55 @@ class WindowsStagingTests(unittest.TestCase):
                 "copied-proof.ocp",
             )
 
+    def test_windows_run_preflight_failure_surfaces_diagnostic_details(self) -> None:
+        fake_result = {
+            "ok": False,
+            "error": m7_offline.ERR_PROBE,
+            "isolation": {
+                "probe_exit_code": 1,
+                "descendant_payload_present": False,
+                "descendant_start_error": "access denied",
+                "descendant_exit_code": None,
+                "checks": {
+                    "read_only_inputs": True,
+                    "descendant_network_denied": False,
+                },
+            },
+        }
+        fake_stderr = ("x" * 350 + "tail-probe-error").encode("utf-8")
+
+        class FakeEndpoint:
+            def __enter__(self) -> "FakeEndpoint":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+        with (
+            unittest.mock.patch.object(m7_offline, "windows_backend_order", return_value=["appcontainer"]),
+            unittest.mock.patch.object(m7_offline, "HarnessEndpoint", return_value=FakeEndpoint()),
+            unittest.mock.patch.object(m7_offline, "endpoint_ready_for_backend", return_value=True),
+            unittest.mock.patch.object(
+                m7_offline,
+                "run_windows_backend_job",
+                return_value=(fake_result, b"", fake_stderr, "windows-appcontainer"),
+            ),
+            self.assertRaises(m7_offline.RunnerFailure) as raised,
+        ):
+            m7_offline.windows_run(["ord.exe", "proof", "verify"], 60)
+        error = raised.exception
+        self.assertEqual(error.code, m7_offline.ERR_PROBE)
+        self.assertEqual(error.field, "run.isolation")
+        self.assertIn("descendant_network_denied", error.message)
+        self.assertNotIn('"read_only_inputs"', error.message)
+        self.assertIn('"descendant_start_error": "access denied"', error.message)
+        self.assertIn('"descendant_exit_code": null', error.message)
+        self.assertIn('"probe_exit_code": 1', error.message)
+        self.assertIn("tail-probe-error", error.message)
+        self.assertLess(error.message.count("x"), 300)
+        self.assertIsNotNone(error.hint)
+        self.assertIn('"descendant_payload_present": false', error.hint or "")
+
     def test_windows_symlink_escape_outside_working_directory_fails_closed(self) -> None:
         long_root = r"C:\Users\runner\AppData\Local\Temp\ord-m6-baseline\verifier-only"
         link_arg = long_root + r"\escape.ocp"
