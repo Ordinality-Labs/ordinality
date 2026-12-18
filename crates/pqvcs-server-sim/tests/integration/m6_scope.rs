@@ -7,6 +7,7 @@
 
 use std::collections::BTreeSet;
 
+use pqvcs_server_core::change_proof::canonical_policy_digest;
 use pqvcs_server_core::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
     LocalEnrollmentPin, RetentionTerms, TransferChoices, TransferKind,
@@ -43,6 +44,7 @@ fn scope(team: u8, repo: u8) -> HostedScope {
         repository(repo),
         [team.wrapping_add(30); 16],
         [repo.wrapping_add(60); 16],
+        b"refs/heads/main".to_vec(),
     )
     .unwrap()
 }
@@ -173,11 +175,20 @@ fn fixture() -> Fixture {
 }
 
 fn policy(scope: &HostedScope, epoch: u64, fill: u8) -> ScopedPolicyRelease {
+    let policy_bytes = vec![fill; 32];
     ScopedPolicyRelease {
         scope: scope.clone(),
+        team_id: scope.team_id,
+        repository: scope.repository.repository_id,
+        branch_or_target: scope.target.clone(),
+        policy_id: digest(40),
         epoch,
-        digest: digest(fill),
-        bytes: vec![fill; 32],
+        version: epoch,
+        digest: canonical_policy_digest(&policy_bytes),
+        predecessor_policy_digest: (epoch != 0).then(|| digest(fill.wrapping_sub(1))),
+        policy_bytes,
+        signer_key_id: digest(41),
+        bytes: vec![fill; 64],
     }
 }
 
@@ -284,7 +295,7 @@ fn m6_scope_cross_team_reads_and_writes_are_denied_without_existence() {
                 fx.a1,
                 &fx.alpha,
                 &request("alpha-policy-1"),
-                policy(&fx.alpha, 1, 50),
+                policy(&fx.alpha, 0, 50),
             )
             .unwrap(),
     );
@@ -481,7 +492,7 @@ fn m6_scope_exports_with_identical_labels_remain_team_scoped() {
 #[test]
 fn m6_scope_role_boundaries_and_mutation_retries() {
     let mut fx = fixture();
-    let first = policy(&fx.alpha, 1, 100);
+    let first = policy(&fx.alpha, 0, 100);
     accepted_receipt(
         fx.service
             .publish_policy(fx.a1, &fx.alpha, &request("policy-a1"), first.clone())
@@ -652,7 +663,7 @@ fn m6_scope_unselected_transfer_choices_are_denied_despite_grants() {
                 a1,
                 &alpha,
                 &request("narrow-policy"),
-                policy(&alpha, 1, 140),
+                policy(&alpha, 0, 140),
             )
             .unwrap(),
     );
@@ -688,6 +699,7 @@ fn m6_scope_sync_disable_preserves_policy_pin_and_stops_client_transfers() {
     let pin_digest = preview.digest().unwrap();
     let mut local = LocalEnrollmentPin::approve(preview, pin_digest).unwrap();
     let active_policy = pqvcs_server_core::hosted_enrollment::HostedPolicyPin {
+        policy_id: digest(40),
         epoch: 3,
         digest: digest(131),
     };
