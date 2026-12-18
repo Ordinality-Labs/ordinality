@@ -2,7 +2,7 @@
 //! Properties 10 to 14). Signing keys are generated once per profile and
 //! reused across the 100 cases per property.
 
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 use crate::reference;
 use crate::spec_records;
@@ -23,21 +23,21 @@ fn signing() -> ProptestConfig {
 /// Two distinct key pairs per profile, generated once per test binary so the
 /// 100-case property tests don't pay key generation on every case.
 fn shared_keys(profile: Profile) -> &'static (KeyPair, KeyPair) {
-    static DEFAULT: OnceLock<(KeyPair, KeyPair)> = OnceLock::new();
-    static STRICT: OnceLock<(KeyPair, KeyPair)> = OnceLock::new();
+    static DEFAULT: LazyLock<(KeyPair, KeyPair)> = LazyLock::new(|| {
+        (
+            KeyPair::generate(Profile::Default).unwrap(),
+            KeyPair::generate(Profile::Default).unwrap(),
+        )
+    });
+    static STRICT: LazyLock<(KeyPair, KeyPair)> = LazyLock::new(|| {
+        (
+            KeyPair::generate(Profile::Strict).unwrap(),
+            KeyPair::generate(Profile::Strict).unwrap(),
+        )
+    });
     match profile {
-        Profile::Default => DEFAULT.get_or_init(|| {
-            (
-                KeyPair::generate(Profile::Default).unwrap(),
-                KeyPair::generate(Profile::Default).unwrap(),
-            )
-        }),
-        Profile::Strict => STRICT.get_or_init(|| {
-            (
-                KeyPair::generate(Profile::Strict).unwrap(),
-                KeyPair::generate(Profile::Strict).unwrap(),
-            )
-        }),
+        Profile::Default => &DEFAULT,
+        Profile::Strict => &STRICT,
     }
 }
 

@@ -4,7 +4,6 @@
 //! the sans-I/O checker. It never executes review, treats artifact presence as
 //! approval, closes an item, or grants deployment/public-release authority.
 
-use std::fs;
 use std::path::Path;
 
 use pqvcs_server_qualification::evidence_gate::FreezeTree;
@@ -16,38 +15,12 @@ use pqvcs_server_qualification::final_unresolved_register::{
 };
 use serde_json::Value;
 
-use crate::{array, boolean, count, input, shape, text, AdapterError};
+use crate::json_util::{
+    array, boolean, count, count_u64, object, parse_freeze, read_json_file, require_keys, shape,
+    text,
+};
+use crate::AdapterError;
 
-fn require_keys(value: &Value, path: &str, keys: &[&str]) -> Result<(), AdapterError> {
-    let object = value
-        .as_object()
-        .ok_or_else(|| shape(path, "expected object"))?;
-    for key in object.keys() {
-        if !keys.contains(&key.as_str()) {
-            return Err(shape(path, format!("unexpected field {key}")));
-        }
-    }
-    Ok(())
-}
-fn object<'a>(value: &'a Value, path: &str, key: &str) -> Result<&'a Value, AdapterError> {
-    value
-        .get(key)
-        .filter(|value| value.is_object())
-        .ok_or_else(|| shape(path, format!("missing object field {key}")))
-}
-fn line_number(value: &Value, path: &str, key: &str) -> Result<u64, AdapterError> {
-    value
-        .get(key)
-        .and_then(Value::as_u64)
-        .ok_or_else(|| shape(path, format!("missing nonnegative integer field {key}")))
-}
-fn parse_freeze<'a>(value: &'a Value, path: &str) -> Result<FreezeTree<'a>, AdapterError> {
-    require_keys(value, path, &["commit", "tree"])?;
-    Ok(FreezeTree {
-        commit: text(value, path, "commit")?,
-        tree: text(value, path, "tree")?,
-    })
-}
 fn parse_scope(value: &Value, path: &str) -> Result<ApprovalScope, AdapterError> {
     match text(value, path, "scope")? {
         "research-text" => Ok(ApprovalScope::ResearchText),
@@ -304,8 +277,8 @@ fn parse_coordinate<'a>(
             )?;
             Ok(EvidenceCoordinate::ExtractedLineRange {
                 source_object_sha256: text(value, path, "source_object_sha256")?,
-                start_line: line_number(value, path, "start_line")?,
-                end_line: line_number(value, path, "end_line")?,
+                start_line: count_u64(value, path, "start_line")?,
+                end_line: count_u64(value, path, "end_line")?,
                 extracted_text_sha256: text(value, path, "extracted_text_sha256")?,
             })
         }
@@ -512,8 +485,7 @@ pub fn verify_final_unresolved_register_packet(
     commit: &str,
     tree: &str,
 ) -> Result<FinalUnresolvedRegisterVerification, AdapterError> {
-    let bytes = fs::read(path).map_err(|error| input(path, error))?;
-    let value: Value = serde_json::from_slice(&bytes).map_err(|error| input(path, error))?;
+    let value = read_json_file(path)?;
     let mut parts = parse_packet(&value)?;
     parts.approval.scope_dispositions = &parts.scopes;
     parts.register.items = &parts.items;

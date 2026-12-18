@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Path-scoping classifier shared by GitHub Actions and local Git hooks.
 # Decides whether changed files can affect Rust checks (rust), dependency /
-# build-firewall / policy checks (deps), or GitHub Actions workflows/actions
-# (actions). Fails open when the diff cannot be read or classified so a
-# checkout or history problem never becomes a silent skipped check.
+# build-firewall / policy checks (deps), GitHub Actions workflows/actions
+# (actions), action SHA pin validation (action_pins), or automation / hook
+# scripts (automation). Fails open when the diff cannot be read or classified
+# so a checkout or history problem never becomes a silent skipped check.
 #
 # Modes:
 #   scripts/ci-scope.sh [--mode check|codeql]
@@ -11,7 +12,8 @@
 #                                       actions=<bool> to GITHUB_OUTPUT)
 #   scripts/ci-scope.sh [--mode check|codeql] --classify-stdin
 #                                       Reads newline-delimited paths from stdin and prints
-#                                       rust=<bool>, deps=<bool>, and actions=<bool> to stdout.
+#                                       rust=<bool>, deps=<bool>, actions=<bool>,
+#                                       action_pins=<bool>, and automation=<bool> to stdout.
 set -euo pipefail
 
 mode="${SCOPE_MODE:-check}"
@@ -66,6 +68,8 @@ classify_paths() {
     rust=true
     deps=true
     actions=true
+    action_pins=true
+    automation=true
 
     if [[ -z "$changed" ]]; then
         return 0
@@ -75,6 +79,8 @@ classify_paths() {
     rust=false
     deps=false
     actions=false
+    action_pins=false
+    automation=false
     while IFS= read -r path; do
         path="${path%$'\r'}"
         [[ -z "${path//[[:space:]]/}" ]] && continue
@@ -82,6 +88,16 @@ classify_paths() {
         case "$path" in
             .github/workflows/*|.github/actions/*|actions/*)
                 actions=true
+                ;;
+        esac
+        case "$path" in
+            .github/workflows/*|actions/*/action.yml|actions/*/action.yaml|scripts/check-action-pins.py)
+                action_pins=true
+                ;;
+        esac
+        case "$path" in
+            scripts/automation/*|.githooks/*|scripts/ci-scope.sh)
+                automation=true
                 ;;
         esac
         if [[ "$mode" == "codeql" ]]; then
@@ -117,6 +133,8 @@ classify_paths() {
         rust=true
         deps=true
         actions=true
+        action_pins=true
+        automation=true
     fi
 }
 
@@ -127,8 +145,10 @@ if [[ "$classify_stdin" == true ]]; then
         rust=true
         deps=true
         actions=true
+        action_pins=true
+        automation=true
     fi
-    printf 'rust=%s\ndeps=%s\nactions=%s\n' "$rust" "$deps" "$actions"
+    printf 'rust=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\n' "$rust" "$deps" "$actions" "$action_pins" "$automation"
     exit 0
 fi
 
