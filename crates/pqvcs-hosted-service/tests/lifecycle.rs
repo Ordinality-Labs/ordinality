@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::time::Instant;
 
 use aws_lc_rs::aead::{Aad, Nonce, RandomizedNonceKey, AES_256_GCM};
@@ -34,7 +35,14 @@ use pqvcs_server_core::hosted_scope::{
 use pqvcs_server_core::storage::FenceToken;
 use pqvcs_server_sim::{SimArchiveOperation, SimArchiveStore};
 
-const PROOF: &[u8] = include_bytes!("../../pqvcs-cli/tests/fixtures/positive-agent-change.ocp");
+#[path = "support/real_proof.rs"]
+mod real_proof;
+
+fn produced() -> &'static real_proof::ProducedProof {
+    static PROOF: OnceLock<real_proof::ProducedProof> = OnceLock::new();
+    PROOF.get_or_init(real_proof::produce_real_proof)
+}
+
 const NOW: u64 = 10_000;
 const RETENTION: u64 = 1_209_600_000;
 const CANCEL_EXPORT: u64 = 300_000;
@@ -227,7 +235,7 @@ impl HostedStateStore for TestStore {
 }
 
 fn proof_scope(team: [u8; 16]) -> HostedScope {
-    let envelope = decode(PROOF).unwrap();
+    let envelope = decode(&produced().proof_bytes).unwrap();
     let header = envelope.record(RecordKind::Header).unwrap();
     let repository = envelope.record(RecordKind::Repository).unwrap();
     let publication = envelope.record(RecordKind::Publication).unwrap();
@@ -335,10 +343,10 @@ fn input(scope: &HostedScope) -> ProofSetInput {
         scope: scope.clone(),
         target: scope.target.clone(),
         proof_name: "objects/proof.ocp".to_owned(),
-        proof_bytes: PROOF.to_vec(),
-        objects: Vec::new(),
+        proof_bytes: produced().proof_bytes.clone(),
+        objects: produced().objects.clone(),
         evaluation_time_ms: None,
-        object_roots: Vec::new(),
+        object_roots: vec!["objects".to_owned()],
     }
 }
 

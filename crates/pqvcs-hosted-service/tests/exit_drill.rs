@@ -2,6 +2,7 @@
 //! time; no test sleeps or reads a wall clock.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 use pqvcs_hosted_service::{ExpectedArchiveInventory, LifecycleWorker};
 use pqvcs_hosted_store::{HostedStateStore, PendingResolution, StateCommit, StateSnapshot};
@@ -18,7 +19,14 @@ use pqvcs_server_core::hosted_scope::{
 use pqvcs_server_core::storage::FenceToken;
 use pqvcs_server_sim::SimArchiveStore;
 
-const PROOF: &[u8] = include_bytes!("../../pqvcs-cli/tests/fixtures/positive-agent-change.ocp");
+#[path = "support/real_proof.rs"]
+mod real_proof;
+
+fn produced() -> &'static real_proof::ProducedProof {
+    static PROOF: OnceLock<real_proof::ProducedProof> = OnceLock::new();
+    PROOF.get_or_init(real_proof::produce_real_proof)
+}
+
 const ADMIN: [u8; 16] = [10; 16];
 const CLIENT: [u8; 16] = [11; 16];
 
@@ -203,7 +211,7 @@ impl HostedStateStore for TestStore {
 }
 
 fn proof_scope(team: [u8; 16]) -> HostedScope {
-    let envelope = decode(PROOF).unwrap();
+    let envelope = decode(&produced().proof_bytes).unwrap();
     let header = envelope.record(RecordKind::Header).unwrap();
     let repository = envelope.record(RecordKind::Repository).unwrap();
     let publication = envelope.record(RecordKind::Publication).unwrap();
@@ -239,10 +247,10 @@ fn input(scope: &HostedScope) -> ProofSetInput {
         scope: scope.clone(),
         target: scope.target.clone(),
         proof_name: "objects/proof.ocp".to_owned(),
-        proof_bytes: PROOF.to_vec(),
-        objects: Vec::new(),
+        proof_bytes: produced().proof_bytes.clone(),
+        objects: produced().objects.clone(),
         evaluation_time_ms: None,
-        object_roots: Vec::new(),
+        object_roots: vec!["objects".to_owned()],
     }
 }
 
@@ -521,7 +529,7 @@ fn m7exit_cutoff_before_expiry_exit_drill() {
     let decoded = decode_export_package(&export.bytes).unwrap();
     assert_eq!(decoded.proof_ids, vec![receipt.proof_id]);
     assert_eq!(decoded.proof_sets.len(), 1);
-    assert_eq!(decoded.proof_sets[0].objects.len(), 1);
+    assert_eq!(decoded.proof_sets[0].objects.len(), input.objects.len() + 1);
 
     let initial = artifact_from(
         worker
