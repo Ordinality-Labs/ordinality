@@ -1,13 +1,10 @@
-use aws_lc_rs::digest;
-use pqvcs_server_core::bounded_proof_harness::{merkle_root_oracle, HarnessLimits};
 use pqvcs_server_core::envelope_v2::NativeHash;
 use pqvcs_server_core::group_boundary::{crc32c, Descriptor, Hwm, StorageRole, Tuple};
 use pqvcs_server_core::group_install::{
-    GroupInstallInput, GroupInstaller, GroupPaths, JournalRootVerifier,
+    GroupInstallInput, GroupInstaller, GroupPaths, JournalRootVerifier, MerkleFrontier,
+    Rfc9162FrontierVerifier,
 };
 use pqvcs_server_core::log_bootstrap::{LogBootstrap, LogBootstrapPaths};
-use pqvcs_server_core::proof_preimage::NativeHasher;
-use pqvcs_server_core::rec_codec::HashAlg;
 use pqvcs_server_core::sealed_recovery::{
     DenyRecoveryFacts, KnownReceiptFloor, SealedGroupRecovery, SealedRecoveryError,
     SealedRecoveryInput, SealedRecoveryOutcome,
@@ -38,45 +35,33 @@ pub(crate) fn bootstrap_fs() -> SimFs {
     boot.into_storage()
 }
 
-#[derive(Default)]
-pub(crate) struct Rfc9162Roots {
-    leaves: Vec<Vec<u8>>,
-}
+pub(crate) struct Rfc9162Roots(Rfc9162FrontierVerifier);
 
-impl NativeHasher for Rfc9162Roots {
-    fn hash(&self, alg: HashAlg, bytes: &[u8]) -> Option<Vec<u8>> {
-        let algorithm = match alg {
-            HashAlg::Sha384 => &digest::SHA384,
-            HashAlg::Sha512 => &digest::SHA512,
-        };
-        Some(digest::digest(algorithm, bytes).as_ref().to_vec())
+impl Default for Rfc9162Roots {
+    fn default() -> Self {
+        Self(Rfc9162FrontierVerifier::new(NativeHash::Sha384))
     }
 }
 
 impl JournalRootVerifier for Rfc9162Roots {
     fn reset(&mut self) {
-        self.leaves.clear();
+        self.0.reset();
     }
 
-    fn add_frame(&mut self, _position: u64, payload: &[u8]) {
-        self.leaves.push(payload.to_vec());
+    fn restore_frontier(&mut self, frontier: &MerkleFrontier) -> bool {
+        self.0.restore_frontier(frontier)
+    }
+
+    fn snapshot_frontier(&self) -> Option<MerkleFrontier> {
+        self.0.snapshot_frontier()
+    }
+
+    fn add_frame(&mut self, position: u64, payload: &[u8]) {
+        self.0.add_frame(position, payload);
     }
 
     fn root(&self) -> Option<Vec<u8>> {
-        merkle_root_oracle(
-            self,
-            HashAlg::Sha384,
-            &self.leaves,
-            self.leaves.len() as u64,
-            &HarnessLimits {
-                max_input_bytes: 1_048_568,
-                max_tree_leaves: 1_000_000,
-                max_proof_nodes: 64,
-                max_cases: 1,
-                max_artifact_bytes: 1024,
-            },
-        )
-        .ok()
+        self.0.root()
     }
 }
 
@@ -235,7 +220,11 @@ fn at09_unprotected_old_mark_aborts_partial_tail_without_promoting_any_frame() {
     assert_eq!(
         fs.volatile_bytes(paths().journal())
             .map(|bytes| bytes.len() as u64),
-        Some(first.descriptor().new.end)
+        Some(16)
+    );
+    assert_eq!(
+        fs.volatile_bytes(&paths().segment_path(first.descriptor()).expect("segment")),
+        Some(first.frame_bytes())
     );
     assert!(fs
         .volatile_snapshot()
@@ -273,7 +262,15 @@ fn at09_known_receipt_floor_restores_whole_group_from_original_bytes_without_sig
     assert_eq!(
         fs.volatile_bytes(paths().journal())
             .map(|bytes| bytes.len() as u64),
-        Some(candidate.descriptor().new.end)
+        Some(16)
+    );
+    assert_eq!(
+        fs.volatile_bytes(
+            &paths()
+                .segment_path(candidate.descriptor())
+                .expect("segment")
+        ),
+        Some(candidate.frame_bytes())
     );
     assert!(fs
         .volatile_snapshot()
@@ -412,11 +409,12 @@ fn at11_corrupt_installed_replay_is_failstop() {
     let (candidate, _) = candidate_input(first.descriptor().new.clone(), true);
     installer.install(&candidate).expect("install candidate");
     let mut fs = installer.into_storage();
-    let journal = paths().journal().clone();
-    let mut corrupted = fs.volatile_bytes(&journal).expect("journal").to_vec();
-    let offset = usize::try_from(candidate.descriptor().old.end + 9).expect("small offset");
-    corrupted[offset] ^= 1;
-    overwrite(&journal, &mut fs, &corrupted);
+    let segment = paths()
+        .segment_path(candidate.descriptor())
+        .expect("segment path");
+    let mut corrupted = fs.volatile_bytes(&segment).expect("segment").to_vec();
+    corrupted[9] ^= 1;
+    overwrite(&segment, &mut fs, &corrupted);
     let mut recovery = recovery(fs);
     let error = recovery
         .recover(&input_for(
@@ -490,14 +488,20 @@ fn at09_at10_at11_crash_closure_proves_old_abort_or_whole_installed_replay() {
                 assert_eq!(
                     fs.volatile_bytes(paths().journal())
                         .map(|bytes| bytes.len() as u64),
-                    Some(first.descriptor().new.end),
-                    "old journal end at {plan:?}"
+                    Some(16),
+                    "header-only journal at {plan:?}"
+                );
+                assert_eq!(
+                    fs.volatile_bytes(&paths().segment_path(first.descriptor()).expect("segment")),
+                    Some(first.frame_bytes()),
+                    "committed first segment intact at {plan:?}"
                 );
                 if report.tail_quarantined {
-                    assert!(fs
-                        .volatile_snapshot()
-                        .keys()
-                        .any(|path| { path.segments().any(|segment| segment == b"journal-tail") }));
+                    assert!(fs.volatile_snapshot().keys().any(|path| {
+                        path.segments().any(|segment| {
+                            segment == b"journal-tail" || segment == b"journal-segment"
+                        })
+                    }));
                 }
             }
             SealedRecoveryOutcome::InstalledReplayed(report) => {
@@ -512,8 +516,17 @@ fn at09_at10_at11_crash_closure_proves_old_abort_or_whole_installed_replay() {
                 assert_eq!(
                     fs.volatile_bytes(paths().journal())
                         .map(|bytes| bytes.len() as u64),
-                    Some(candidate.descriptor().new.end),
-                    "new journal end at {plan:?}"
+                    Some(16),
+                    "header-only journal at {plan:?}"
+                );
+                assert_eq!(
+                    fs.volatile_bytes(
+                        &paths()
+                            .segment_path(candidate.descriptor())
+                            .expect("segment")
+                    ),
+                    Some(candidate.frame_bytes()),
+                    "new segment intact at {plan:?}"
                 );
             }
         }
@@ -549,6 +562,14 @@ fn at09_new_mark_replay_isolates_uncommitted_later_tail() {
     assert_eq!(
         fs.volatile_bytes(paths().journal())
             .map(|bytes| bytes.len() as u64),
-        Some(candidate.descriptor().new.end)
+        Some(16)
+    );
+    assert_eq!(
+        fs.volatile_bytes(
+            &paths()
+                .segment_path(candidate.descriptor())
+                .expect("segment")
+        ),
+        Some(candidate.frame_bytes())
     );
 }

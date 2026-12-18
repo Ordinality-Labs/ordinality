@@ -339,12 +339,9 @@ impl<S: GroupStorageFs, V: JournalRootVerifier> SealedGroupRecovery<S, V> {
                 if supplied != input.group.frame_bytes() {
                     return Err(GroupInstallError::InvalidInput("frameBytes.retryMismatch").into());
                 }
-                let committed = self
+                tail_quarantined = self
                     .installer
-                    .read_valid_committed_prefix(&descriptor.new)?;
-                tail_quarantined =
-                    self.installer
-                        .abort_staged_tail(&descriptor.new, &committed, descriptor)?;
+                    .abort_legacy_tail_at(&descriptor.new, descriptor)?;
             } else {
                 let installed = self.installer.exact_group_is_installed(input.group)?;
                 if !installed {
@@ -375,12 +372,10 @@ impl<S: GroupStorageFs, V: JournalRootVerifier> SealedGroupRecovery<S, V> {
             ));
         }
 
-        let old_prefix = self
+        self.installer.validate_committed_mark(&descriptor.old)?;
+        let tail_quarantined = self
             .installer
-            .read_valid_committed_prefix(&descriptor.old)?;
-        let tail_quarantined =
-            self.installer
-                .abort_staged_tail(&descriptor.old, &old_prefix, descriptor)?;
+            .abort_uncommitted_work(&descriptor.old, descriptor)?;
         Ok(SealedRecoveryOutcome::OldMarkAborted(OldAbortReport {
             tail_quarantined,
             deny_reconciliation_required: reconciliation,
