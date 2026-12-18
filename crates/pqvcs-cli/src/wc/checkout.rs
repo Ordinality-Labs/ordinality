@@ -27,12 +27,13 @@
 //! The invariant: no byte that isn't in the Object_Store is replaced or
 //! removed, and nothing is written outside the Working_Copy root.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::fs::{self, File, Metadata};
 use std::io::{self, Write};
 use std::ops::Bound::{Excluded, Included};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 #[cfg(any(test, not(feature = "fault-injection")))]
 use std::time::Duration;
 
@@ -86,6 +87,14 @@ pub mod reason {
 }
 
 const REPOSITORY_ALIAS: &[u8] = b"repository directory alias";
+
+/// Maximum number of same-depth write entries staged before running parallel
+/// `File::sync_all()` calls, capping open file descriptors and temporary files.
+const WRITE_BATCH_SIZE: usize = 64;
+
+/// Maximum number of scoped worker threads used to overlap `sync_all()` calls
+/// for staged files and dirty directories.
+const SYNC_WORKERS: usize = 16;
 
 /// One rescue Operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1486,9 +1495,10 @@ impl<'a> Ctx<'a> {
     /// barrier and the WC_State write both succeed, the checkout marker stays
     /// in place and recovery remains responsible for the materialization.
     fn flush_dirty_dirs(&self) -> Result<(), CliError> {
+        let mut surviving: Vec<&PathBuf> = Vec::with_capacity(self.dirty_dirs.len());
         for dir in &self.dirty_dirs {
             match fs::symlink_metadata(dir) {
-                Ok(metadata) if is_real_dir(&metadata) => flush_dir(dir)?,
+                Ok(metadata) if is_real_dir(&metadata) => surviving.push(dir),
                 // A later checkout step can replace or remove a directory
                 // whose entries changed earlier. Its own parent is recorded
                 // for that later mutation, so only still-existing directories
@@ -1501,6 +1511,52 @@ impl<'a> Ctx<'a> {
                     ) => {}
                 Err(e) => return Err(io_err(dir, e)),
             }
+        }
+        if surviving.is_empty() {
+            return Ok(());
+        }
+        if let [only] = surviving.as_slice() {
+            return flush_dir(only);
+        }
+        #[cfg(test)]
+        for dir in &surviving {
+            crate::repo::dir_flush_log::record(dir);
+        }
+        let mut queue_items: Vec<(usize, &Path)> = surviving
+            .iter()
+            .enumerate()
+            .map(|(idx, dir)| (idx, dir.as_path()))
+            .collect();
+        queue_items.reverse();
+        let workers = queue_items.len().min(SYNC_WORKERS);
+        let queue = Mutex::new(queue_items);
+        let first_err: Mutex<Option<(usize, CliError)>> = Mutex::new(None);
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| loop {
+                    if first_err
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .is_some()
+                    {
+                        break;
+                    }
+                    let item = queue.lock().unwrap_or_else(|e| e.into_inner()).pop();
+                    let Some((idx, dir)) = item else {
+                        break;
+                    };
+                    if let Err(err) = crate::repo::flush_dir_raw(dir) {
+                        let mut guard = first_err.lock().unwrap_or_else(|e| e.into_inner());
+                        if guard.as_ref().is_none_or(|(prev, _)| idx < *prev) {
+                            *guard = Some((idx, err));
+                        }
+                        break;
+                    }
+                });
+            }
+        });
+        if let Some((_, err)) = first_err.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            return Err(err);
         }
         Ok(())
     }
@@ -2230,16 +2286,32 @@ impl<'a> Ctx<'a> {
         Ok(Ok(()))
     }
 
-    /// Stages `bytes` into a temporary file next to `abs` and `sync_all`s it
+    /// Stages `bytes` into a temporary file next to `abs` without calling
+    /// `sync_all()` yet, returning the temporary path and open `File` handle
+    /// so the caller can flush a batch concurrently before renaming
     /// (Requirements 9.2, 9.9). Removes the temporary file if staging fails.
-    fn stage_file(&mut self, abs: &Path, bytes: &[u8], exec: bool) -> io::Result<PathBuf> {
+    fn stage_file(&mut self, abs: &Path, bytes: &[u8], exec: bool) -> io::Result<(PathBuf, File)> {
         let temp = self.temp_path(abs);
         let result = File::create_new(&temp).and_then(|mut f| {
             f.write_all(bytes)?;
             set_exec(&f, exec)?;
-            f.sync_all()
+            Ok(f)
         });
-        if let Err(e) = result {
+        match result {
+            Ok(file) => Ok((temp, file)),
+            Err(e) => {
+                let _ = fs::remove_file(&temp);
+                Err(e)
+            }
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn stage_file_synced(&mut self, abs: &Path, bytes: &[u8], exec: bool) -> io::Result<PathBuf> {
+        let (temp, file) = self.stage_file(abs, bytes, exec)?;
+        let res = file.sync_all();
+        drop(file);
+        if let Err(e) = res {
             let _ = fs::remove_file(&temp);
             return Err(e);
         }
@@ -2311,7 +2383,7 @@ impl<'a> Ctx<'a> {
         target: &[u8],
     ) -> io::Result<(PathBuf, bool, bool)> {
         let Ok(text) = std::str::from_utf8(target) else {
-            let temp = self.stage_file(abs, target, false)?;
+            let temp = self.stage_file_synced(abs, target, false)?;
             return Ok((temp, false, true));
         };
         let is_dir = self.link_names_dir(path, target);
@@ -2324,7 +2396,7 @@ impl<'a> Ctx<'a> {
         match made {
             Ok(()) => Ok((temp, is_dir, false)),
             Err(e) if no_link_privilege(&e) => {
-                let temp = self.stage_file(abs, target, false)?;
+                let temp = self.stage_file_synced(abs, target, false)?;
                 Ok((temp, false, true))
             }
             Err(e) => Err(e),
@@ -2338,7 +2410,7 @@ impl<'a> Ctx<'a> {
         abs: &Path,
         target: &[u8],
     ) -> io::Result<(PathBuf, bool, bool)> {
-        let temp = self.stage_file(abs, target, false)?;
+        let temp = self.stage_file_synced(abs, target, false)?;
         Ok((temp, false, true))
     }
 
@@ -2424,73 +2496,52 @@ impl<'a> Ctx<'a> {
         Ok(())
     }
 
-    /// Writes the target entry `e` at `path` (design.md, "CLI: checkout",
-    /// step 4).
-    fn write(&mut self, path: &[u8], e: &Entry) -> Result<(), CliError> {
+    /// Prepares (stages) the target entry `e` at `path` on the main thread
+    /// without calling `File::sync_all()` yet.
+    fn stage_write(&mut self, path: &[u8], e: &Entry) -> Result<PreparedWrite, CliError> {
         if path.split(|&b| b == b'/').any(is_hfs_repository_alias) {
-            self.unmat(path, e, REPOSITORY_ALIAS);
-            return Ok(());
+            return Ok(PreparedWrite::Unmat(REPOSITORY_ALIAS.to_vec()));
         }
         if let Err(r) = self.make_parents(path)? {
-            self.unmat(path, e, &r);
-            return Ok(());
+            return Ok(PreparedWrite::Unmat(r));
         }
         let Some(abs) = abs_path(self.root(), path) else {
-            self.unmat(path, e, &reason_of(Problem::NotUtf8));
-            return Ok(());
+            return Ok(PreparedWrite::Unmat(reason_of(Problem::NotUtf8)));
         };
 
-        enum Staged {
-            Temp {
-                temp: PathBuf,
-                dir_link: bool,
-                state: PathState,
-            },
-            Absent {
-                state: PathState,
-            },
-        }
-        impl Staged {
-            fn cleanup(&self) {
-                if let Self::Temp { temp, dir_link, .. } = self {
-                    let _ = remove_entry(temp, *dir_link);
-                }
-            }
-        }
-
-        let staged = match e.kind {
+        match e.kind {
             EntryKind::File | EntryKind::Executable => {
                 let bytes = read_file(self.store(), &e.target)?;
-                let temp = match self.stage_file(&abs, &bytes, e.kind == EntryKind::Executable) {
-                    Ok(temp) => temp,
-                    Err(err) if is_busy(&err) => {
-                        self.pending(path, Some(e), state::reason::IN_USE);
-                        return Ok(());
-                    }
-                    Err(err) => return Err(io_err(&abs, err)),
-                };
-                fault::hit(Point::TempCreated(path.to_vec()))?;
-                Staged::Temp {
-                    temp,
-                    dir_link: false,
-                    state: PathState::Normal(e.clone()),
-                }
+                let (temp, file) =
+                    match self.stage_file(&abs, &bytes, e.kind == EntryKind::Executable) {
+                        Ok(staged) => staged,
+                        Err(err) if is_busy(&err) => {
+                            return Ok(PreparedWrite::Pending(state::reason::IN_USE));
+                        }
+                        Err(err) => return Err(io_err(&abs, err)),
+                    };
+                Ok(PreparedWrite::Staged {
+                    abs,
+                    staged: Staged::Temp {
+                        temp,
+                        dir_link: false,
+                        state: PathState::Normal(e.clone()),
+                    },
+                    pending_sync: Some(file),
+                })
             }
             EntryKind::Symlink => {
                 let bytes = read_file(self.store(), &e.target)?;
                 if cfg!(windows) && std::str::from_utf8(&bytes).is_err() {
-                    self.unmat(path, e, &reason_of(Problem::NotUtf8));
-                    return Ok(());
+                    return Ok(PreparedWrite::Unmat(reason_of(Problem::NotUtf8)));
                 }
                 let (temp, dir_link, as_file) = match self.stage_link(path, &abs, &bytes) {
                     Ok(v) => v,
                     Err(err) if is_busy(&err) => {
-                        self.pending(path, Some(e), state::reason::IN_USE);
-                        return Ok(());
+                        return Ok(PreparedWrite::Pending(state::reason::IN_USE));
                     }
                     Err(err) => return Err(io_err(&abs, err)),
                 };
-                fault::hit(Point::TempCreated(path.to_vec()))?;
                 let state = if as_file {
                     PathState::SymlinkAsFile {
                         target: e.target.clone(),
@@ -2498,54 +2549,102 @@ impl<'a> Ctx<'a> {
                 } else {
                     PathState::Normal(e.clone())
                 };
-                Staged::Temp {
-                    temp,
-                    dir_link,
-                    state,
-                }
+                Ok(PreparedWrite::Staged {
+                    abs,
+                    staged: Staged::Temp {
+                        temp,
+                        dir_link,
+                        state,
+                    },
+                    pending_sync: None,
+                })
             }
             EntryKind::Conflict => match self.conflict_content(&e.target)? {
                 Some((id, bytes)) => {
-                    let temp = match self.stage_file(&abs, &bytes, false) {
-                        Ok(temp) => temp,
+                    let (temp, file) = match self.stage_file(&abs, &bytes, false) {
+                        Ok(staged) => staged,
                         Err(err) if is_busy(&err) => {
-                            self.pending(path, Some(e), state::reason::IN_USE);
-                            return Ok(());
+                            return Ok(PreparedWrite::Pending(state::reason::IN_USE));
                         }
                         Err(err) => return Err(io_err(&abs, err)),
                     };
-                    fault::hit(Point::TempCreated(path.to_vec()))?;
-                    Staged::Temp {
-                        temp,
-                        dir_link: false,
+                    Ok(PreparedWrite::Staged {
+                        abs,
+                        staged: Staged::Temp {
+                            temp,
+                            dir_link: false,
+                            state: PathState::ConflictWritten {
+                                conflict: e.target.clone(),
+                                written: Some(id),
+                            },
+                        },
+                        pending_sync: Some(file),
+                    })
+                }
+                None => Ok(PreparedWrite::Staged {
+                    abs,
+                    staged: Staged::Absent {
                         state: PathState::ConflictWritten {
                             conflict: e.target.clone(),
-                            written: Some(id),
+                            written: None,
                         },
-                    }
-                }
-                None => Staged::Absent {
-                    state: PathState::ConflictWritten {
-                        conflict: e.target.clone(),
-                        written: None,
                     },
-                },
+                    pending_sync: None,
+                }),
             },
-            EntryKind::Submodule => {
-                self.unmat(path, e, state::reason::UNSUPPORTED_KIND);
+            EntryKind::Submodule => Ok(PreparedWrite::Unmat(
+                state::reason::UNSUPPORTED_KIND.to_vec(),
+            )),
+            EntryKind::Directory => Ok(PreparedWrite::Unmat(state::reason::KIND_MISMATCH.to_vec())),
+        }
+    }
+
+    /// Commits a previously staged (and already synced) write on the main thread
+    /// in deterministic order.
+    fn commit_prepared_write(
+        &mut self,
+        path: &[u8],
+        e: &Entry,
+        prepared: PreparedWrite,
+    ) -> Result<(), CliError> {
+        let (abs, staged) = match prepared {
+            PreparedWrite::Skip => return Ok(()),
+            PreparedWrite::Leave => {
+                self.leave(path);
                 return Ok(());
             }
-            EntryKind::Directory => {
-                self.unmat(path, e, state::reason::KIND_MISMATCH);
+            PreparedWrite::Unmat(why) => {
+                self.unmat(path, e, &why);
                 return Ok(());
+            }
+            PreparedWrite::Pending(why) => {
+                self.pending(path, Some(e), why);
+                return Ok(());
+            }
+            PreparedWrite::Staged {
+                abs,
+                staged,
+                pending_sync,
+            } => {
+                debug_assert!(pending_sync.is_none(), "staged file must be synced first");
+                (abs, staged)
             }
         };
 
+        if matches!(staged, Staged::Temp { .. }) {
+            // Preserve `Point::TempCreated` crash semantics: if this hook stops
+            // the checkout, this item's synced temp file remains on disk as an
+            // abandoned temp for recovery while any remaining items in the
+            // batch are cleaned up by the caller's `BatchGuard`.
+            fault::hit(Point::TempCreated(path.to_vec()))?;
+        }
+
+        let mut staged_guard = StagedGuard(Some(staged));
         let mut waits = BACKOFF_MS.iter();
         let mut retrying = false;
         loop {
             let Some(mut disk) = self.recheck_attempt(path, retrying)? else {
-                staged.cleanup();
+                staged_guard.cleanup();
                 self.leave(path);
                 return Ok(());
             };
@@ -2555,7 +2654,7 @@ impl<'a> Ctx<'a> {
             if self.folding.any() && !disk.is_absent() {
                 if let Some(other) = self.other_alias_of(path, &abs)? {
                     if !self.clear_in_the_way(&other)? {
-                        staged.cleanup();
+                        staged_guard.cleanup();
                         self.unmat(path, e, reason::PATH_IN_THE_WAY);
                         return Ok(());
                     }
@@ -2564,12 +2663,12 @@ impl<'a> Ctx<'a> {
             }
             match &disk {
                 Disk::Alias => {
-                    staged.cleanup();
+                    staged_guard.cleanup();
                     self.unmat(path, e, &reason_of(Problem::ShortNameAlias));
                     return Ok(());
                 }
                 Disk::Blocked(_) => {
-                    staged.cleanup();
+                    staged_guard.cleanup();
                     self.unmat(path, e, reason::PATH_IN_THE_WAY);
                     return Ok(());
                 }
@@ -2577,26 +2676,26 @@ impl<'a> Ctx<'a> {
                     // An empty directory holds nothing to lose; one with ignored or
                     // untracked files stays (Requirement 9.12).
                     if fs::remove_dir(&abs).is_err() {
-                        staged.cleanup();
+                        staged_guard.cleanup();
                         self.unmat(path, e, reason::DIRECTORY_IN_THE_WAY);
                         return Ok(());
                     }
                     self.note_dirty_parent(&abs);
                 }
                 Disk::Other(_) => {
-                    staged.cleanup();
+                    staged_guard.cleanup();
                     self.leave(path);
                     return Ok(());
                 }
                 Disk::File { stat, .. } if stat.readonly => {
-                    staged.cleanup();
+                    staged_guard.cleanup();
                     self.pending(path, Some(e), state::reason::READ_ONLY);
                     return Ok(());
                 }
                 Disk::Link { dir_link: true, .. } => {
                     // rename can't replace a directory link; remove the link first.
                     if !self.clear_in_the_way(path)? {
-                        staged.cleanup();
+                        staged_guard.cleanup();
                         self.pending(path, Some(e), state::reason::IN_USE);
                         return Ok(());
                     }
@@ -2604,26 +2703,29 @@ impl<'a> Ctx<'a> {
                 _ => {}
             }
 
-            let op_res = match &staged {
-                Staged::Temp { temp, .. } => fs::rename(temp, &abs),
-                Staged::Absent { .. } => match &disk {
+            let op_res = match staged_guard.0.as_ref() {
+                Some(Staged::Temp { temp, .. }) => fs::rename(temp, &abs),
+                Some(Staged::Absent { .. }) => match &disk {
                     Disk::File { .. } | Disk::Link { .. } => {
                         let dir_link = matches!(disk, Disk::Link { dir_link: true, .. });
                         remove_entry(&abs, dir_link)
                     }
                     _ => Ok(()),
                 },
+                None => Ok(()),
             };
             match op_res {
                 Ok(()) => {
                     self.note_dirty_parent(&abs);
-                    let (st, present) = match staged {
-                        Staged::Temp { state, .. } => (state, true),
-                        Staged::Absent { state } => (state, false),
-                    };
-                    self.set_record(path, st);
-                    self.note_listing(path, present);
-                    self.report.written.push(path.to_vec());
+                    if let Some(staged) = staged_guard.0.take() {
+                        let (st, present) = match staged {
+                            Staged::Temp { state, .. } => (state, true),
+                            Staged::Absent { state } => (state, false),
+                        };
+                        self.set_record(path, st);
+                        self.note_listing(path, present);
+                        self.report.written.push(path.to_vec());
+                    }
                     return Ok(());
                 }
                 Err(err) if is_busy(&err) => {
@@ -2635,17 +2737,201 @@ impl<'a> Ctx<'a> {
                             continue;
                         }
                     }
-                    staged.cleanup();
+                    staged_guard.cleanup();
                     self.pending(path, Some(e), state::reason::IN_USE);
                     return Ok(());
                 }
                 Err(err) => {
-                    staged.cleanup();
+                    staged_guard.cleanup();
                     return Err(io_err(&abs, err));
                 }
             }
         }
     }
+
+    /// Writes the target entry `e` at `path` (design.md, "CLI: checkout",
+    /// step 4).
+    fn write(&mut self, path: &[u8], e: &Entry) -> Result<(), CliError> {
+        let mut prepared = self.stage_write(path, e)?;
+        if let PreparedWrite::Staged {
+            abs,
+            staged,
+            pending_sync,
+        } = &mut prepared
+        {
+            if let Some(file) = pending_sync.take() {
+                let res = file.sync_all();
+                drop(file);
+                if let Err(err) = res {
+                    staged.cleanup();
+                    return Err(io_err(abs, err));
+                }
+            }
+        }
+        self.commit_prepared_write(path, e, prepared)
+    }
+
+    /// Stages a bounded batch of same-depth writes on the main thread, runs
+    /// `File::sync_all()` concurrently across the batch, and commits each item
+    /// in deterministic order on the main thread. Any early error cleans up all
+    /// remaining staged temporary files in the batch.
+    fn write_batch(
+        &mut self,
+        batch: &[(Vec<u8>, Entry)],
+        actions: &HashMap<Vec<u8>, Action>,
+    ) -> Result<(), CliError> {
+        let mut guard = BatchGuard(VecDeque::with_capacity(batch.len()));
+        let mut pending_syncs: Vec<(usize, PathBuf, File)> = Vec::new();
+
+        for (idx, (path, e)) in batch.iter().enumerate() {
+            let mut prepared = match actions.get(path) {
+                Some(Action::Proceed) => self.stage_write(path, e)?,
+                Some(Action::Left) => PreparedWrite::Leave,
+                _ => PreparedWrite::Skip,
+            };
+            if let PreparedWrite::Staged {
+                abs, pending_sync, ..
+            } = &mut prepared
+            {
+                if let Some(file) = pending_sync.take() {
+                    pending_syncs.push((idx, abs.clone(), file));
+                }
+            }
+            guard.0.push_back(prepared);
+        }
+
+        sync_staged_files(pending_syncs)?;
+
+        for (path, e) in batch {
+            if let Some(prepared) = guard.0.pop_front() {
+                self.commit_prepared_write(path, e, prepared)?;
+            }
+            self.path_done()?;
+        }
+        Ok(())
+    }
+}
+
+enum Staged {
+    Temp {
+        temp: PathBuf,
+        dir_link: bool,
+        state: PathState,
+    },
+    Absent {
+        state: PathState,
+    },
+}
+
+impl Staged {
+    fn cleanup(&self) {
+        if let Self::Temp { temp, dir_link, .. } = self {
+            let _ = remove_entry(temp, *dir_link);
+        }
+    }
+}
+
+struct StagedGuard(Option<Staged>);
+
+impl StagedGuard {
+    fn cleanup(&mut self) {
+        if let Some(staged) = self.0.take() {
+            staged.cleanup();
+        }
+    }
+}
+
+impl Drop for StagedGuard {
+    fn drop(&mut self) {
+        self.cleanup();
+    }
+}
+
+enum PreparedWrite {
+    Skip,
+    Leave,
+    Unmat(Vec<u8>),
+    Pending(&'static [u8]),
+    Staged {
+        abs: PathBuf,
+        staged: Staged,
+        pending_sync: Option<File>,
+    },
+}
+
+impl PreparedWrite {
+    fn cleanup(&mut self) {
+        if let Self::Staged {
+            staged,
+            pending_sync,
+            ..
+        } = self
+        {
+            drop(pending_sync.take());
+            staged.cleanup();
+        }
+    }
+}
+
+struct BatchGuard(VecDeque<PreparedWrite>);
+
+impl Drop for BatchGuard {
+    fn drop(&mut self) {
+        for item in &mut self.0 {
+            item.cleanup();
+        }
+    }
+}
+
+/// Flushes a batch of staged temporary files concurrently using a bounded
+/// `std::thread::scope` worker pool, closing each handle as its sync completes.
+fn sync_staged_files(mut pending: Vec<(usize, PathBuf, File)>) -> Result<(), CliError> {
+    if pending.is_empty() {
+        return Ok(());
+    }
+    if pending.len() == 1 {
+        if let Some((_, abs, file)) = pending.pop() {
+            let res = file.sync_all();
+            drop(file);
+            return res.map_err(|err| io_err(&abs, err));
+        }
+        return Ok(());
+    }
+    pending.reverse();
+    let workers = pending.len().min(SYNC_WORKERS);
+    let queue = Mutex::new(pending);
+    let first_err: Mutex<Option<(usize, PathBuf, io::Error)>> = Mutex::new(None);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                if first_err
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_some()
+                {
+                    break;
+                }
+                let item = queue.lock().unwrap_or_else(|e| e.into_inner()).pop();
+                let Some((idx, abs, file)) = item else {
+                    break;
+                };
+                let res = file.sync_all();
+                drop(file);
+                if let Err(err) = res {
+                    let mut guard = first_err.lock().unwrap_or_else(|e| e.into_inner());
+                    if guard.as_ref().is_none_or(|(prev, _, _)| idx < *prev) {
+                        *guard = Some((idx, abs, err));
+                    }
+                    break;
+                }
+            });
+        }
+    });
+    drop(queue);
+    if let Some((_, abs, err)) = first_err.into_inner().unwrap_or_else(|e| e.into_inner()) {
+        return Err(io_err(&abs, err));
+    }
+    Ok(())
 }
 
 /// The Rescue_Revisions' parent: the Working_Copy_Change's Revision before
@@ -3002,13 +3288,10 @@ fn run(
             }
         }
     }
-    for (path, e) in &writes {
-        match actions.get(path) {
-            Some(Action::Proceed) => ctx.write(path, e)?,
-            Some(Action::Left) => ctx.leave(path),
-            _ => {}
+    for same_depth in writes.chunk_by(|a, b| depth(&a.0) == depth(&b.0)) {
+        for batch in same_depth.chunks(WRITE_BATCH_SIZE) {
+            ctx.write_batch(batch, &actions)?;
         }
-        ctx.path_done()?;
     }
 
     // Step 5: WC_State and the marker.
@@ -5733,6 +6016,124 @@ mod tests {
         );
         assert!(ctx2.link_names_dir(b"l", b"Docs"));
     }
+
+    #[test]
+    fn batched_checkout_cleans_up_unused_temps_on_mid_batch_fault_and_flushes_dirty_dirs() {
+        let mut f = setup();
+        let paths = [
+            "d1/a.txt", "d1/b.txt", "d2/c.txt", "d2/d.txt", "d3/e.txt", "d3/f.txt",
+        ];
+        for p in paths {
+            write(&f, p, b"v1");
+        }
+        assert!(snap(&mut f));
+
+        let mut map = current_flat(&f);
+        for p in paths {
+            map = with(map, p, Some(file(&f, format!("v2-{p}").as_bytes())));
+        }
+        let to_v2 = tree_of(&f, &map);
+        let from = record_restore(&mut f, &to_v2);
+
+        // Mid-batch fault at BeforeReplace on the 3rd file of a 6-file same-depth batch:
+        // its own temp and all remaining unused staged temps must be cleaned up immediately.
+        fault::set(|p| matches!(p, Point::BeforeReplace(path) if path == b"d2/c.txt"));
+        let crashed = checkout(&f.repo, &mut f.idx, &f.device, &from, &to_v2);
+        fault::clear();
+        assert!(crashed.is_err());
+        assert_no_temp_files(&root(&f));
+        assert_eq!(read(&f, "d1/a.txt").unwrap(), b"v2-d1/a.txt");
+        assert_eq!(read(&f, "d1/b.txt").unwrap(), b"v2-d1/b.txt");
+        assert_eq!(read(&f, "d2/c.txt").unwrap(), b"v1");
+
+        // Resuming finishes the remaining files and flushes all dirty directories before WC_State.
+        crate::repo::dir_flush_log::take();
+        let report = resume_report(&f.repo, &mut f.idx, &f.device)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            report.written,
+            vec![
+                b"d2/c.txt".to_vec(),
+                b"d2/d.txt".to_vec(),
+                b"d3/e.txt".to_vec(),
+                b"d3/f.txt".to_vec(),
+            ]
+        );
+        assert_no_temp_files(&root(&f));
+        for p in paths {
+            assert_eq!(read(&f, p).unwrap(), format!("v2-{p}").as_bytes());
+        }
+        let flushed = crate::repo::dir_flush_log::take();
+        let sor_flushes: Vec<usize> = flushed
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, d)| (d == f.repo.dir()).then_some(idx))
+            .collect();
+        assert!(
+            sor_flushes.len() >= 3,
+            "resume must flush .sor for marker durability, WC_State, and marker removal: {flushed:?}"
+        );
+        let state_flush = sor_flushes[sor_flushes.len() - 2];
+        for expected in [
+            root(&f).join("d1"),
+            root(&f).join("d2"),
+            root(&f).join("d3"),
+        ] {
+            let position = flushed.iter().position(|d| *d == expected);
+            assert!(
+                position.is_some_and(|position| position < state_flush),
+                "{expected:?} was not flushed before WC_State on resume: {flushed:?}"
+            );
+        }
+
+        // Mid-batch fault at TempCreated on the 3rd file: only that file's abandoned temp
+        // remains for recovery, while unused staged temps for later files are cleaned up.
+        let mut map3 = current_flat(&f);
+        for p in paths {
+            map3 = with(map3, p, Some(file(&f, format!("v3-{p}").as_bytes())));
+        }
+        let to_v3 = tree_of(&f, &map3);
+        let from3 = record_restore(&mut f, &to_v3);
+        fault::set(|p| matches!(p, Point::TempCreated(path) if path == b"d2/c.txt"));
+        let crashed3 = checkout(&f.repo, &mut f.idx, &f.device, &from3, &to_v3);
+        fault::clear();
+        assert!(crashed3.is_err());
+
+        let d2_temps: Vec<String> = dir_entries(root(&f).join("d2"))
+            .into_iter()
+            .filter(|n| n.contains(".sor-tmp-"))
+            .collect();
+        let d3_temps: Vec<String> = dir_entries(root(&f).join("d3"))
+            .into_iter()
+            .filter(|n| n.contains(".sor-tmp-"))
+            .collect();
+        assert_eq!(
+            d2_temps.len(),
+            1,
+            "expected only d2/c.txt abandoned temp in d2: {d2_temps:?}"
+        );
+        assert!(
+            d2_temps[0].starts_with(".c.txt.sor-tmp-"),
+            "unexpected temp in d2: {d2_temps:?}"
+        );
+        assert!(
+            d3_temps.is_empty(),
+            "unused temps in d3 should be cleaned up on mid-batch fault: {d3_temps:?}"
+        );
+
+        let report3 = resume_report(&f.repo, &mut f.idx, &f.device)
+            .unwrap()
+            .unwrap();
+        assert_eq!(report3.written.len(), 4);
+        assert_no_temp_files(&root(&f));
+        for p in paths {
+            assert_eq!(read(&f, p).unwrap(), format!("v3-{p}").as_bytes());
+        }
+        assert!(!snap(&mut f));
+        assert_eq!(current_tree(&f), to_v3);
+    }
+
     /// Signature-dependent tests for the M3 submodule checkout rules: they
     /// record restore Operations, so the backend filter includes them.
     #[cfg(test)]

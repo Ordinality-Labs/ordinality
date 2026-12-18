@@ -275,7 +275,6 @@ pub struct StopObservationPaths {
     state: StoragePath,
     preimages: StoragePath,
     tickets: StoragePath,
-    responses: StoragePath,
 }
 
 impl StopObservationPaths {
@@ -284,17 +283,12 @@ impl StopObservationPaths {
         state: StoragePath,
         preimages: StoragePath,
         tickets: StoragePath,
-        responses: StoragePath,
     ) -> Result<Self, StopObservationError> {
         if preimages.is_root()
             || tickets.is_root()
-            || responses.is_root()
             || preimages == tickets
-            || preimages == responses
-            || tickets == responses
             || state == preimages
             || state == tickets
-            || state == responses
         {
             return Err(StopObservationError::Malformed { offset: 0 });
         }
@@ -302,7 +296,6 @@ impl StopObservationPaths {
             state,
             preimages,
             tickets,
-            responses,
         })
     }
 
@@ -326,19 +319,6 @@ impl StopObservationPaths {
         child(
             &child(&self.tickets, &hex_bytes(account))?,
             &format!("{serial:020}.ticket"),
-        )
-    }
-
-    #[allow(dead_code)]
-    fn response(
-        &self,
-        account: &[u8; 16],
-        nonce: &[u8; 16],
-        expires_ms: u64,
-    ) -> Result<StoragePath, StopObservationError> {
-        child(
-            &child(&self.responses, &hex_bytes(account))?,
-            &format!("{}-{expires_ms:020}.response", hex_bytes(nonce)),
         )
     }
 }

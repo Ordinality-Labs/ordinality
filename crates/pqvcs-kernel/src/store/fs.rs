@@ -17,6 +17,8 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+#[cfg(any(test, all(unix, not(target_os = "linux"))))]
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
@@ -40,11 +42,29 @@ fn check_object_len(len: u64) -> io::Result<()> {
     Ok(())
 }
 
+// Extra spare capacity so `read_to_end` can probe for EOF without a trailing reallocation.
+const READ_EOF_HEADROOM: u64 = 32;
+
 fn read_object(path: &Path) -> io::Result<Vec<u8>> {
     let file = regular_file::open(path, false)?;
-    check_object_len(file.metadata()?.len())?;
+    let len = file.metadata()?.len();
+    read_object_from(file, len)
+}
+
+fn read_object_from(reader: impl Read, hinted_len: u64) -> io::Result<Vec<u8>> {
+    check_object_len(hinted_len)?;
+    let capacity = usize::try_from(hinted_len.saturating_add(READ_EOF_HEADROOM)).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::OutOfMemory,
+            "object length exceeds addressable memory",
+        )
+    })?;
     let mut bytes = Vec::new();
-    file.take(MAX_OBJECT_LEN.saturating_add(1))
+    bytes
+        .try_reserve_exact(capacity)
+        .map_err(|e| io::Error::new(io::ErrorKind::OutOfMemory, e))?;
+    reader
+        .take(MAX_OBJECT_LEN.saturating_add(1))
         .read_to_end(&mut bytes)?;
     if u64::try_from(bytes.len()).map_or(true, |len| len > MAX_OBJECT_LEN) {
         return Err(object_too_large());
@@ -108,17 +128,24 @@ impl FsStore {
     }
 }
 
-/// Maximum number of temporary files held open per staging chunk.
+/// Maximum number of temporary files held open per staging chunk on non-Linux
+/// platforms.
 ///
 /// Keeps open file descriptors well below common OS limits (such as `ulimit -n`
 /// of 256 or 1024) even when a batch writes tens of thousands of objects.
+#[cfg(any(test, not(target_os = "linux")))]
 const BATCH_CHUNK_SIZE: usize = 64;
 
-/// A staged temporary file waiting for `sync_data` and `rename`.
+/// Maximum number of concurrent sync workers used on non-Linux Unix platforms.
+#[cfg(any(test, all(unix, not(target_os = "linux"))))]
+const MAX_SYNC_WORKERS: usize = 8;
+
+/// A staged temporary file waiting to be flushed and renamed into place.
 struct StagedWrite {
     temp: PathBuf,
     target: PathBuf,
     dir: PathBuf,
+    #[cfg(not(target_os = "linux"))]
     file: File,
 }
 
@@ -128,16 +155,24 @@ struct BatchState {
     staged_paths: HashMap<ObjectId, PathBuf>,
     known_dirs: HashSet<PathBuf>,
     touched_dirs: HashSet<PathBuf>,
+    #[cfg(not(target_os = "linux"))]
     created_parents: HashSet<PathBuf>,
 }
 
-/// A batched writer for [`FsStore`] that uses `sync_data` and deduplicated
-/// per-shard `sync_dir` calls before the commit point.
+/// A batched writer for [`FsStore`] that defers durability barriers until
+/// [`finish`](Self::finish) before the commit point.
 ///
-/// Each staged object is flushed with [`File::sync_data`] before it is renamed
-/// into its final content-addressed path, so a crash can never leave a torn or
-/// zero-length file at an object path. Directory entries are made durable once
-/// per touched 2-hex shard directory when [`finish`](Self::finish) runs.
+/// On Linux, staged files are written and closed immediately, and
+/// [`finish`](Self::finish) executes a two-phase `syncfs` protocol on the
+/// store's `objects` directory descriptor: one `syncfs` before renaming any
+/// staged file (making all payloads durable before publication) and one
+/// `syncfs` after all renames (making all directory entries and lazily created
+/// parent directories durable).
+///
+/// On non-Linux Unix platforms, each staged object is flushed with
+/// [`File::sync_data`] before rename and touched directories are synced with
+/// bounded parallel workers. On Windows, staged objects are flushed with
+/// [`File::sync_data`] before rename.
 ///
 /// Dropping a batch without calling [`finish`](Self::finish) removes any
 /// uncommitted temporary files still in the staging buffer.
@@ -159,12 +194,60 @@ impl fmt::Debug for FsStoreBatch<'_> {
 }
 
 impl FsStoreBatch<'_> {
+    /// Flushes any remaining staged objects and makes all renamed entries and
+    /// lazily created parent directories durable.
+    ///
+    /// Call this before appending the commit-point operation that references
+    /// the stored objects.
+    #[cfg(target_os = "linux")]
+    pub fn finish(self) -> Result<(), KernelError> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.staged.is_empty() {
+            return Ok(());
+        }
+        let staged = std::mem::take(&mut state.staged);
+        state.staged_paths.clear();
+
+        let objects_dir = match File::open(self.store.root.join("objects")) {
+            Ok(dir) => dir,
+            Err(e) => {
+                cleanup_staged(staged);
+                return Err(e.into());
+            }
+        };
+
+        // Phase 1: make all staged file payloads durable before publishing any
+        // content-addressed entry via rename.
+        if let Err(e) = syncfs_dir(&objects_dir) {
+            cleanup_staged(staged);
+            return Err(e.into());
+        }
+
+        // Phase 2: publish all staged files and make all renamed entries and
+        // lazily created parent directories durable in a second syncfs barrier.
+        let mut iter = staged.into_iter();
+        while let Some(item) = iter.next() {
+            let StagedWrite { temp, target, dir } = item;
+            if let Err(e) = fs::rename(&temp, &target) {
+                let _ = fs::remove_file(&temp);
+                cleanup_staged(iter);
+                return Err(e.into());
+            }
+            state.touched_dirs.insert(dir);
+        }
+        drop(state);
+
+        syncfs_dir(&objects_dir)?;
+        Ok(())
+    }
+
     /// Flushes any remaining staged objects (`sync_data` + `rename`) and syncs
     /// each touched 2-hex shard directory once, along with any parent
     /// directories whose entries were lazily created during the batch.
     ///
     /// Call this before appending the commit-point operation that references
     /// the stored objects.
+    #[cfg(not(target_os = "linux"))]
     pub fn finish(self) -> Result<(), KernelError> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         flush_staged(&mut state)?;
@@ -186,6 +269,7 @@ impl Drop for FsStoreBatch<'_> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.staged_paths.clear();
         for item in state.staged.drain(..) {
+            #[cfg(not(target_os = "linux"))]
             drop(item.file);
             let _ = fs::remove_file(&item.temp);
         }
@@ -233,6 +317,7 @@ impl ObjectStore for FsStoreBatch<'_> {
         } else {
             let existed = dir.try_exists()?;
             if !existed {
+                #[cfg(not(target_os = "linux"))]
                 record_missing_parents(&dir, &mut state.created_parents)?;
                 fs::create_dir_all(&dir)?;
             }
@@ -250,15 +335,24 @@ impl ObjectStore for FsStoreBatch<'_> {
             return Err(e.into());
         }
 
-        state.staged_paths.insert(id.clone(), temp.clone());
-        state.staged.push(StagedWrite {
-            temp,
-            target,
-            dir,
-            file,
-        });
-        if state.staged.len() >= BATCH_CHUNK_SIZE {
-            flush_staged(&mut state)?;
+        #[cfg(target_os = "linux")]
+        {
+            drop(file);
+            state.staged_paths.insert(id.clone(), temp.clone());
+            state.staged.push(StagedWrite { temp, target, dir });
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            state.staged_paths.insert(id.clone(), temp.clone());
+            state.staged.push(StagedWrite {
+                temp,
+                target,
+                dir,
+                file,
+            });
+            if state.staged.len() >= BATCH_CHUNK_SIZE {
+                flush_staged(&mut state)?;
+            }
         }
         Ok(id)
     }
@@ -298,9 +392,75 @@ impl ObjectStore for FsStoreBatch<'_> {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn cleanup_staged(staged: impl IntoIterator<Item = StagedWrite>) {
+    for item in staged {
+        let _ = fs::remove_file(&item.temp);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn syncfs_dir(dir: &File) -> io::Result<()> {
+    #[cfg(test)]
+    syncfs_hook::before_call()?;
+    rustix::fs::syncfs(dir).map_err(io::Error::from)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod syncfs_hook {
+    use std::cell::RefCell;
+    use std::io;
+
+    #[derive(Default)]
+    struct State {
+        calls: usize,
+        fail_on_call: Option<usize>,
+    }
+
+    thread_local! {
+        static STATE: RefCell<State> = RefCell::new(State::default());
+    }
+
+    pub(super) fn reset() {
+        STATE.with(|s| *s.borrow_mut() = State::default());
+    }
+
+    pub(super) fn fail_on_call(call_index: usize) {
+        STATE.with(|s| {
+            let mut state = s.borrow_mut();
+            state.calls = 0;
+            state.fail_on_call = Some(call_index);
+        });
+    }
+
+    pub(super) fn take_count() -> usize {
+        STATE.with(|s| {
+            let mut state = s.borrow_mut();
+            let calls = state.calls;
+            state.calls = 0;
+            state.fail_on_call = None;
+            calls
+        })
+    }
+
+    pub(super) fn before_call() -> io::Result<()> {
+        STATE.with(|s| {
+            let mut state = s.borrow_mut();
+            let current = state.calls;
+            state.calls = state.calls.saturating_add(1);
+            if state.fail_on_call == Some(current) {
+                state.fail_on_call = None;
+                return Err(io::Error::other("injected syncfs failure"));
+            }
+            Ok(())
+        })
+    }
+}
+
 /// Records every parent directory that will receive a new subdirectory entry
 /// when `dir` is created via [`fs::create_dir_all`], walking up to the first
 /// already-existing ancestor.
+#[cfg(any(test, not(target_os = "linux")))]
 fn record_missing_parents(dir: &Path, parents: &mut HashSet<PathBuf>) -> io::Result<()> {
     let mut cur = dir;
     while let Some(parent) = cur.parent() {
@@ -316,6 +476,61 @@ fn record_missing_parents(dir: &Path, parents: &mut HashSet<PathBuf>) -> io::Res
     Ok(())
 }
 
+#[cfg(any(test, all(unix, not(target_os = "linux"))))]
+fn run_bounded_parallel<T: Sync>(
+    items: &[T],
+    f: impl Fn(&T) -> io::Result<()> + Sync,
+) -> io::Result<()> {
+    if items.len() <= 1 {
+        for item in items {
+            f(item)?;
+        }
+        return Ok(());
+    }
+    let worker_count = items.len().min(MAX_SYNC_WORKERS);
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(worker_count);
+        for _ in 0..worker_count {
+            handles.push(scope.spawn(|| -> io::Result<()> {
+                while !failed.load(Ordering::Relaxed) {
+                    let idx = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = items.get(idx) else {
+                        break;
+                    };
+                    if let Err(e) = f(item) {
+                        failed.store(true, Ordering::Relaxed);
+                        return Err(e);
+                    }
+                }
+                Ok(())
+            }));
+        }
+        let mut first_err: Option<io::Error> = None;
+        for handle in handles {
+            match handle.join() {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+                Err(_) => {
+                    if first_err.is_none() {
+                        first_err = Some(io::Error::other("sync worker panicked"));
+                    }
+                }
+            }
+        }
+        match first_err {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
 fn flush_staged(state: &mut BatchState) -> io::Result<()> {
     if state.staged.is_empty() {
         return Ok(());
@@ -323,14 +538,17 @@ fn flush_staged(state: &mut BatchState) -> io::Result<()> {
     let staged = std::mem::take(&mut state.staged);
     state.staged_paths.clear();
 
-    for item in &staged {
-        if let Err(e) = item.file.sync_data() {
-            for item in staged {
-                drop(item.file);
-                let _ = fs::remove_file(&item.temp);
-            }
-            return Err(e);
+    #[cfg(unix)]
+    let sync_result = run_bounded_parallel(&staged, |item| item.file.sync_data());
+    #[cfg(not(unix))]
+    let sync_result = staged.iter().try_for_each(|item| item.file.sync_data());
+
+    if let Err(e) = sync_result {
+        for item in staged {
+            drop(item.file);
+            let _ = fs::remove_file(&item.temp);
         }
+        return Err(e);
     }
 
     let mut iter = staged.into_iter();
@@ -355,12 +573,9 @@ fn flush_staged(state: &mut BatchState) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "linux")))]
 fn sync_dirs(dirs: &[PathBuf]) -> io::Result<()> {
-    for dir in dirs {
-        sync_dir(dir)?;
-    }
-    Ok(())
+    run_bounded_parallel(dirs, |dir| sync_dir(dir))
 }
 
 #[cfg(not(unix))]
@@ -529,6 +744,87 @@ mod tests {
             store.get(&id),
             Err(KernelError::Io(e)) if e.kind() == io::ErrorKind::InvalidData
         ));
+    }
+
+    struct CountingReader<R> {
+        inner: R,
+        reads: usize,
+    }
+
+    impl<R> CountingReader<R> {
+        fn new(inner: R) -> Self {
+            Self { inner, reads: 0 }
+        }
+    }
+
+    impl<R: Read> Read for CountingReader<R> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.reads += 1;
+            self.inner.read(buf)
+        }
+    }
+
+    #[test]
+    fn read_object_from_preallocates_for_typical_object() {
+        let payload = vec![0x5Au8; 4_114];
+        let mut reader = CountingReader::new(payload.as_slice());
+
+        let bytes = read_object_from(&mut reader, payload.len() as u64).unwrap();
+
+        assert_eq!(bytes, payload);
+        assert!(
+            reader.reads <= 2,
+            "expected at most 2 read() calls, got {}",
+            reader.reads
+        );
+    }
+
+    #[test]
+    fn read_object_from_handles_empty_object() {
+        let mut reader = CountingReader::new([].as_slice());
+
+        let bytes = read_object_from(&mut reader, 0).unwrap();
+
+        assert!(bytes.is_empty());
+        assert!(
+            reader.reads <= 2,
+            "expected at most 2 read() calls, got {}",
+            reader.reads
+        );
+    }
+
+    #[test]
+    fn read_object_from_handles_toctou_shrink() {
+        let payload = vec![0xA5u8; 128];
+        let mut reader = CountingReader::new(payload.as_slice());
+
+        let bytes = read_object_from(&mut reader, 4_114).unwrap();
+
+        assert_eq!(bytes, payload);
+        assert!(
+            reader.reads <= 2,
+            "expected at most 2 read() calls, got {}",
+            reader.reads
+        );
+    }
+
+    #[test]
+    fn read_object_from_rejects_toctou_growth_past_max_object_len() {
+        let mut reader = CountingReader::new(io::repeat(0xAB));
+
+        let err = read_object_from(&mut reader, 64).unwrap_err();
+
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn read_object_from_rejects_oversized_hint_before_reading() {
+        let mut reader = CountingReader::new(io::repeat(0xAB));
+
+        let err = read_object_from(&mut reader, MAX_OBJECT_LEN + 1).unwrap_err();
+
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(reader.reads, 0);
     }
 
     #[cfg(unix)]
@@ -781,6 +1077,7 @@ mod tests {
         let temp = item.temp.clone();
         let target = item.target.clone();
         batch_get_hook::set(move || {
+            #[cfg(not(target_os = "linux"))]
             drop(item.file);
             fs::rename(&temp, &target).unwrap();
         });
@@ -885,22 +1182,106 @@ mod tests {
             );
         }
 
-        {
-            let mut state = batch.state.lock().unwrap_or_else(PoisonError::into_inner);
-            for item in &mut state.staged {
-                // fsync on /dev/null fails with EINVAL on Unix, making the
-                // flush's sync_data branch deterministic without a product hook.
-                let replacement = File::open("/dev/null").unwrap();
-                drop(std::mem::replace(&mut item.file, replacement));
-            }
-        }
-
+        // Inject a failure on Phase 1 syncfs (call index 0), before any rename.
+        syncfs_hook::fail_on_call(0);
         let err = batch.finish().unwrap_err();
         assert!(matches!(err, KernelError::Io(_)), "{err:?}");
+        assert_eq!(syncfs_hook::take_count(), 1);
         assert_no_temp_files(dir.path());
         for id in &ids {
             assert!(!store.contains(id).unwrap());
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn batch_finish_uses_at_most_two_syncfs_barriers_regardless_of_object_count() {
+        let dir = TestDir::new("fs-batch-syncfs-count");
+        let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+
+        // Empty batch skips both syncfs calls.
+        syncfs_hook::reset();
+        store.batch().finish().unwrap();
+        assert_eq!(syncfs_hook::take_count(), 0);
+
+        // Varying object counts (including well above BATCH_CHUNK_SIZE) all use
+        // exactly 2 syncfs barriers per non-empty batch and zero sync_dir calls.
+        for count in [1, 5, BATCH_CHUNK_SIZE * 2 + 17] {
+            synced::take();
+            syncfs_hook::reset();
+            let batch = store.batch();
+            let mut ids = Vec::with_capacity(count);
+            for i in 0..count {
+                let bytes = encoded_blob(format!("syncfs-count-{count}-{i}").as_bytes());
+                ids.push((batch.put(&bytes).unwrap(), bytes));
+            }
+            batch.finish().unwrap();
+            assert_eq!(syncfs_hook::take_count(), 2, "count={count}");
+            assert!(synced::take().is_empty(), "count={count}");
+            assert_no_temp_files(dir.path());
+            for (id, bytes) in &ids {
+                assert_eq!(store.get(id).unwrap(), *bytes);
+            }
+        }
+
+        // Batch containing only already-existing objects skips both syncfs calls.
+        syncfs_hook::reset();
+        let batch = store.batch();
+        batch.put(&encoded_blob(b"syncfs-count-1-0")).unwrap();
+        batch.finish().unwrap();
+        assert_eq!(syncfs_hook::take_count(), 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn batch_finish_large_rename_failure_cleans_every_unrenamed_temp_file() {
+        let dir = TestDir::new("fs-batch-large-rename-failure");
+        let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+        let batch = store.batch();
+        let mut first = None;
+        for i in 0..BATCH_CHUNK_SIZE + 5 {
+            let encoded = encoded_blob(format!("large-rename-failure-{i}").as_bytes());
+            let id = batch.put(&encoded).unwrap();
+            first.get_or_insert(id);
+        }
+        fs::create_dir(store.object_path(first.as_ref().unwrap())).unwrap();
+
+        syncfs_hook::reset();
+        let err = batch.finish().unwrap_err();
+        assert!(matches!(err, KernelError::Io(_)), "{err:?}");
+        // Phase 1 syncfs ran, rename failed on the first item, Phase 2 skipped.
+        assert_eq!(syncfs_hook::take_count(), 1);
+        assert_no_temp_files(dir.path());
+    }
+
+    #[test]
+    fn run_bounded_parallel_processes_all_items_and_propagates_errors() {
+        run_bounded_parallel::<usize>(&[], |_| Ok(())).unwrap();
+        let single = AtomicUsize::new(0);
+        run_bounded_parallel(&[1usize], |v| {
+            single.fetch_add(*v, Ordering::Relaxed);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(single.load(Ordering::Relaxed), 1);
+
+        let items: Vec<usize> = (1..=32).collect();
+        let sum = AtomicUsize::new(0);
+        run_bounded_parallel(&items, |v| {
+            sum.fetch_add(*v, Ordering::Relaxed);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(sum.load(Ordering::Relaxed), 32 * 33 / 2);
+
+        let err = run_bounded_parallel(&items, |v| {
+            if *v == 17 {
+                return Err(io::Error::other("boom"));
+            }
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Other);
     }
 
     #[test]
@@ -942,6 +1323,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn batch_put_chunk_flush_rename_failure_cleans_every_temp_file() {
         let dir = TestDir::new("fs-batch-put-flush-rename-failure");
