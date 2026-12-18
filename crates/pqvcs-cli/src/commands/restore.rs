@@ -134,7 +134,10 @@ fn load_change(repo: &Repo, id: &ObjectId) -> Result<Change, CliError> {
     Ok(Change::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
 }
 
-fn load_flat(repo: &Repo, tree: &ObjectId) -> Result<BTreeMap<Vec<u8>, Entry>, CliError> {
+pub(crate) fn load_flat(
+    repo: &Repo,
+    tree: &ObjectId,
+) -> Result<BTreeMap<Vec<u8>, Entry>, CliError> {
     let root = Tree::decode(&repo.store().get(tree)?).map_err(KernelError::from)?;
     let mut flat = BTreeMap::new();
     flatten(repo.store(), &root, &mut flat, None, EmptyDirs::Omit)?;
@@ -146,7 +149,7 @@ fn load_flat(repo: &Repo, tree: &ObjectId) -> Result<BTreeMap<Vec<u8>, Entry>, C
 /// On case-insensitive repositories, prefers an exact match in `source` or
 /// `current`; otherwise falls back to an unambiguous case-folded match and
 /// errors if multiple distinct spellings match.
-fn resolve_restore_path(
+pub(crate) fn resolve_restore_path(
     current: &BTreeMap<Vec<u8>, Entry>,
     source: &BTreeMap<Vec<u8>, Entry>,
     path: &[u8],
@@ -334,7 +337,7 @@ fn folded_prefix_spelling<'a>(key: &'a [u8], wanted: &[Component]) -> Option<&'a
     None
 }
 
-fn replace_path(
+pub(crate) fn replace_path(
     target: &mut BTreeMap<Vec<u8>, Entry>,
     source: &BTreeMap<Vec<u8>, Entry>,
     path: &[u8],

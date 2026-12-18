@@ -405,3 +405,125 @@ fn include_case_alias_works_on_ntfs_by_default() {
     ok(sor.run(["save", "--include", &abs_other, "-m", "abs-big"]));
     assert!(config_path_exists(&sor, "Sub/Other.bin"));
 }
+
+#[test]
+fn path_scoped_save_commits_selected_paths_and_leaves_unselected_in_working_copy() {
+    let sor = Sor::new("save-path-scoped");
+    init_repo(&sor);
+    write(&sor, "path/a.txt", b"a-v1");
+    write(&sor, "path/b.txt", b"b-v1");
+    ok(sor.run(["save", "-m", "base"]));
+
+    write(&sor, "path/a.txt", b"a-v2");
+    write(&sor, "path/b.txt", b"b-v2");
+    ok(sor.run(["save", "-m", "Part 1", "path/a.txt"]));
+
+    let (described, child, view) = saved_description_and_child(&sor);
+    assert_eq!(described.description, b"Part 1");
+    assert_eq!(view.branch(b"main"), Some(&save_op_created(&sor)[0]));
+    assert_ne!(described.tree, child.tree);
+
+    // Saved revision has new a.txt and old b.txt; working copy keeps both new edits.
+    inspect(&sor, |repo, _| {
+        let base_rev = described.parents.first().unwrap();
+        let base: Change = get(repo, base_rev);
+        assert_ne!(
+            tree_entry(repo, &described.tree, "path/a.txt"),
+            tree_entry(repo, &base.tree, "path/a.txt")
+        );
+        assert_eq!(
+            tree_entry(repo, &described.tree, "path/b.txt"),
+            tree_entry(repo, &base.tree, "path/b.txt")
+        );
+        assert_eq!(
+            tree_entry(repo, &child.tree, "path/a.txt"),
+            tree_entry(repo, &described.tree, "path/a.txt")
+        );
+        assert_ne!(
+            tree_entry(repo, &child.tree, "path/b.txt"),
+            tree_entry(repo, &described.tree, "path/b.txt")
+        );
+    });
+    // Disk files were not modified.
+    assert_eq!(fs::read(sor.work().join("path/a.txt")).unwrap(), b"a-v2");
+    assert_eq!(fs::read(sor.work().join("path/b.txt")).unwrap(), b"b-v2");
+
+    // Status shows only path/b.txt dirty.
+    let status = stdout(&ok(sor.run(["status"])));
+    assert!(status.contains("path/b.txt"), "{status}");
+    assert!(!status.contains("path/a.txt"), "{status}");
+
+    // Saving path/a.txt again fails with nothing to save unless --allow-empty is passed.
+    let out = sor.run(["save", "-m", "dup", "path/a.txt"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("nothing to save"));
+    ok(sor.run(["save", "--allow-empty", "-m", "empty-a", "path/a.txt"]));
+
+    ok(sor.run(["verify"]));
+
+    // Undo restores the pre-save state cleanly.
+    ok(sor.run(["undo"]));
+    ok(sor.run(["undo"]));
+    let status_after_undo = stdout(&ok(sor.run(["status"])));
+    assert!(
+        status_after_undo.contains("path/a.txt"),
+        "{status_after_undo}"
+    );
+    assert!(
+        status_after_undo.contains("path/b.txt"),
+        "{status_after_undo}"
+    );
+    ok(sor.run(["verify"]));
+}
+
+#[test]
+fn path_scoped_save_with_include_overrides_size_cap_while_saving_only_selected_path() {
+    let sor = Sor::new("save-include-and-path");
+    init_repo(&sor);
+    let big = vec![3u8; 2 * 1024 * 1024];
+    write(&sor, "large.bin", &big);
+    write(&sor, "path/a.txt", b"hello");
+
+    ok(sor.run([
+        "save",
+        "--include",
+        "large.bin",
+        "-m",
+        "only-a",
+        "path/a.txt",
+    ]));
+
+    let (described, child, _) = saved_description_and_child(&sor);
+    inspect(&sor, |repo, _| {
+        assert!(tree_entry(repo, &described.tree, "path/a.txt").is_some());
+        assert!(tree_entry(repo, &described.tree, "large.bin").is_none());
+        assert!(tree_entry(repo, &child.tree, "large.bin").is_some());
+    });
+    ok(sor.run(["verify"]));
+}
+
+#[test]
+fn path_scoped_save_handles_deletions_and_case_insensitive_aliases() {
+    let sor = Sor::new("save-path-delete-ci");
+    init_repo(&sor);
+    set_case_insensitive(&sor, true);
+    write(&sor, "Dir/Keep.txt", b"keep");
+    write(&sor, "Dir/Drop.txt", b"drop");
+    ok(sor.run(["save", "-m", "init-files"]));
+
+    fs::remove_file(sor.work().join("Dir/Drop.txt")).unwrap();
+    write(&sor, "Dir/Keep.txt", b"keep-edited");
+
+    ok(sor.run(["save", "-m", "drop-only", "dir/drop.txt"]));
+
+    let (described, child, _) = saved_description_and_child(&sor);
+    inspect(&sor, |repo, _| {
+        assert!(tree_entry(repo, &described.tree, "Dir/Drop.txt").is_none());
+        assert!(tree_entry(repo, &described.tree, "Dir/Keep.txt").is_some());
+        assert_ne!(
+            tree_entry(repo, &described.tree, "Dir/Keep.txt"),
+            tree_entry(repo, &child.tree, "Dir/Keep.txt")
+        );
+    });
+    ok(sor.run(["verify"]));
+}

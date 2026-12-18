@@ -968,21 +968,39 @@ fn decode_stored<T: Canonical>(
     Ok(T::decode(&bytes).map_err(|e| format!("object {shown} doesn't decode: {e}")))
 }
 
+#[derive(Clone, Copy)]
+enum OutputCount {
+    Exact(&'static [usize]),
+    AtLeast(usize),
+}
+
+impl OutputCount {
+    fn allows(self, count: usize) -> bool {
+        match self {
+            Self::Exact(allowed) => allowed.contains(&count),
+            Self::AtLeast(min) => count >= min,
+        }
+    }
+}
+
 /// The type's inputs, outputs and signer kind (design.md, Data Models,
 /// "Operation"). Init is first and only first.
 fn shape(op: &Op, position: usize) -> Result<(), String> {
     let rec = &op.rec;
     let t = rec.operation_type;
     // (inputs, allowed created Revisions, signer: Some(true) agent only, Some(false) device only)
-    let (inputs, created, agent): (usize, &[usize], Option<bool>) = match t {
-        op_type::INIT => (0, &[1], Some(false)),
-        op_type::SNAPSHOT | op_type::RESTORE | op_type::RESCUE => (1, &[1], None),
-        op_type::SAVE => (1, &[2], None),
-        op_type::UNDO => (2, &[0], None),
-        op_type::RUN_START | op_type::RUN_END => (1, &[0], Some(true)),
-        op_type::UNDO_RUN => (2, &[1], None),
-        op_type::RUN_CLOSED => (2, &[0, 1], Some(false)),
-        op_type::GIT_IMPORT | op_type::GIT_EXPORT => (1, &[1], None),
+    let (inputs, created, agent): (usize, OutputCount, Option<bool>) = match t {
+        op_type::INIT => (0, OutputCount::Exact(&[1]), Some(false)),
+        op_type::SNAPSHOT | op_type::RESTORE | op_type::RESCUE => {
+            (1, OutputCount::Exact(&[1]), None)
+        }
+        op_type::SAVE => (1, OutputCount::Exact(&[2]), None),
+        op_type::UNDO => (2, OutputCount::Exact(&[0]), None),
+        op_type::RUN_START | op_type::RUN_END => (1, OutputCount::Exact(&[0]), Some(true)),
+        op_type::UNDO_RUN => (2, OutputCount::Exact(&[1]), None),
+        op_type::RUN_CLOSED => (2, OutputCount::Exact(&[0, 1]), Some(false)),
+        op_type::GIT_IMPORT | op_type::GIT_EXPORT => (1, OutputCount::Exact(&[1]), None),
+        op_type::SQUASH | op_type::ABANDON => (1, OutputCount::AtLeast(1), None),
         _ => return Err(format!("unknown operation type {t}")),
     };
     if (position == 0) != (t == op_type::INIT) {
@@ -992,7 +1010,7 @@ fn shape(op: &Op, position: usize) -> Result<(), String> {
         return Err(format!("operation type {t} has the wrong number of inputs"));
     }
     let n_created = rec.outputs.len().checked_sub(1);
-    if !n_created.is_some_and(|n| created.contains(&n)) {
+    if !n_created.is_some_and(|n| created.allows(n)) {
         return Err(format!(
             "operation type {t} has the wrong number of outputs"
         ));
@@ -1406,6 +1424,19 @@ mod tests {
         for (op, position, expected) in cases {
             let err = shape(&op, position).unwrap_err();
             assert!(err.contains(expected), "{err}");
+        }
+    }
+
+    #[test]
+    fn shape_accepts_squash_and_abandon_with_one_or_more_created_revisions() {
+        for op_type_code in [op_type::SQUASH, op_type::ABANDON] {
+            let one = operation(op_type_code, ids(1..=1), ids(2..=3), None, None);
+            assert!(shape(&one, 1).is_ok());
+            let three = operation(op_type_code, ids(1..=1), ids(2..=5), None, None);
+            assert!(shape(&three, 1).is_ok());
+            let none = operation(op_type_code, ids(1..=1), ids(2..=2), None, None);
+            let err = shape(&none, 1).unwrap_err();
+            assert!(err.contains("wrong number of outputs"), "{err}");
         }
     }
 }

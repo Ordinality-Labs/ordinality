@@ -26,6 +26,8 @@ fn commands_outside_a_repository_exit_1() {
     for args in [
         &["status"][..],
         &["save", "-m", "x", "--allow-empty"],
+        &["squash"],
+        &["abandon"],
         &["restore", "--from", "@-", "a"],
         &["undo"],
         &["undo", "--op", "abcdef"],

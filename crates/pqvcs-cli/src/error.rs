@@ -51,6 +51,12 @@ pub enum CliError {
     /// `ord save` found no change against the parent Revision.
     #[error("nothing to save")]
     NothingToSave,
+    /// `ord squash` found no change to fold into the target Revision.
+    #[error("nothing to squash")]
+    NothingToSquash,
+    /// `ord squash` or `ord abandon` refused a non-linear or unsupported history rewrite.
+    #[error("{0}")]
+    HistoryRewrite(&'static str),
     /// A local proof artifact could not be constructed.
     #[error("proof creation failed: {0}")]
     Proof(String),
@@ -191,6 +197,8 @@ impl CliError {
             Self::KeyStore(_) => "key_store_error",
             Self::KeyStoreInWorkingCopy { .. } => "key_store_in_working_copy",
             Self::NothingToSave => "nothing_to_save",
+            Self::NothingToSquash => "nothing_to_squash",
+            Self::HistoryRewrite(_) => "history_rewrite_refused",
             Self::Proof(_) => "proof_error",
             Self::NothingToUndo => "nothing_to_undo",
             Self::UnknownRevision(_) => "unknown_revision",

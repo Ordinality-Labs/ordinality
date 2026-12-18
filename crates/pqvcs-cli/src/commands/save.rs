@@ -1,6 +1,7 @@
-//! `ord save [-m M] [--include P...] [--allow-empty]` (Requirements 11.1 to
+//! `ord save [-m M] [--include P...] [--allow-empty] [PATHS...]` (Requirements 11.1 to
 //! 11.3).
 
+use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsStr;
 use std::io::{self, Write};
@@ -28,6 +29,9 @@ use crate::proof::{self, AuthorityScope, CaptureInput};
 use crate::repo::{LockMode, Repo};
 use crate::wc::portable::{fold_key, is_hfs_repository_alias};
 use crate::wc::scan::SnapshotReport;
+use crate::wc::tree::build_tree;
+
+use super::restore::{load_flat, replace_path, resolve_restore_path};
 
 /// Arguments of `ord save`.
 #[derive(Debug, Args)]
@@ -36,11 +40,13 @@ pub struct SaveArgs {
     #[arg(short = 'm', long = "message")]
     pub message: Option<String>,
     /// Add these files whatever their size.
-    #[arg(long, num_args = 1..)]
+    #[arg(long)]
     pub include: Vec<PathBuf>,
     /// Save even when nothing changed.
     #[arg(long)]
     pub allow_empty: bool,
+    /// Save only changes under these paths (default: all changes).
+    pub paths: Vec<PathBuf>,
 }
 
 /// Describes the working-copy change and starts a new one.
@@ -54,6 +60,7 @@ pub fn save(args: &SaveArgs) -> Result<(), CliError> {
     let key_store = KeyStore::device_default()?;
     let signer = current_signer(&repo, &key_store, SystemClock.now())?;
     let include = paths_for_repo(&repo, &cwd, &args.include)?;
+    let paths = paths_for_repo(&repo, &cwd, &args.paths)?;
     let proof_path = match &signer {
         crate::keys::Signer::Agent { .. } => {
             let intent = args.message.as_deref().unwrap_or("").as_bytes();
@@ -95,14 +102,35 @@ pub fn save(args: &SaveArgs) -> Result<(), CliError> {
         ))?;
     let view = load_view(&repo, &view_id)?;
     let current = load_change(&repo, &view.working_copy)?;
-    let parent_tree = match current.parents.first() {
-        Some(parent) => Some(load_change(&repo, parent)?.tree),
-        None => None,
+    let parent_tree_id = match current.parents.first() {
+        Some(parent) => load_change(&repo, parent)?.tree,
+        None => empty_tree_id(&repo)?,
     };
-    let unchanged = match parent_tree {
-        Some(tree) => current.tree == tree,
-        None => current.tree == empty_tree_id(&repo)?,
+    let saved_tree = if paths.is_empty() {
+        current.tree.clone()
+    } else {
+        let parent_flat = match current.parents.first() {
+            Some(_) => load_flat(&repo, &parent_tree_id)?,
+            None => BTreeMap::new(),
+        };
+        let current_flat = load_flat(&repo, &current.tree)?;
+        let case_insensitive = repo.config().case_insensitive;
+        let mut resolved_paths = Vec::with_capacity(paths.len());
+        for path in &paths {
+            resolved_paths.push(resolve_restore_path(
+                &parent_flat,
+                &current_flat,
+                path,
+                case_insensitive,
+            )?);
+        }
+        let mut saved_flat = parent_flat;
+        for path in &resolved_paths {
+            replace_path(&mut saved_flat, &current_flat, path);
+        }
+        build_tree(repo.store(), &saved_flat)?
     };
+    let unchanged = saved_tree == parent_tree_id;
     if unchanged && !args.allow_empty {
         return Err(CliError::NothingToSave);
     }
@@ -113,7 +141,7 @@ pub fn save(args: &SaveArgs) -> Result<(), CliError> {
         id: current.id,
         parents: current.parents.clone(),
         predecessors: vec![view.working_copy.clone()],
-        tree: current.tree.clone(),
+        tree: saved_tree,
         description: description.clone(),
         time: now,
     };

@@ -11,6 +11,7 @@ mod cli_json;
 mod cli_log_who;
 mod cli_restore;
 mod cli_save;
+mod cli_squash_abandon;
 mod cli_status;
 mod cli_undo;
 mod cli_usage;

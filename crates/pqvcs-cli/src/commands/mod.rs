@@ -1,6 +1,7 @@
 //! One module per command (design.md, "CLI: commands"). Each command's
 //! arguments are defined next to it, so `main.rs` only dispatches.
 
+pub mod abandon;
 pub mod agent;
 pub mod git;
 pub mod hosted;
@@ -11,6 +12,7 @@ pub mod proof_show;
 pub mod proof_verify;
 pub mod restore;
 pub mod save;
+pub mod squash;
 pub mod status;
 pub mod undo;
 pub mod undo_run;

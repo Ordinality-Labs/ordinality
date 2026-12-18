@@ -503,6 +503,7 @@ fn rescue_order_child() {
         message: Some(SAVE_ADVANCE[2].to_owned()),
         include: vec![],
         allow_empty: false,
+        paths: vec![],
     });
     fault::clear();
     result.unwrap();

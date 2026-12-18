@@ -20,6 +20,7 @@
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
+use pqvcs_cli::commands::abandon::{self, AbandonArgs};
 use pqvcs_cli::commands::agent::{self, AgentArgs};
 use pqvcs_cli::commands::git::{self, GitCommand};
 use pqvcs_cli::commands::hosted::{self, HostedCommand};
@@ -28,6 +29,7 @@ use pqvcs_cli::commands::log::{self, LogArgs};
 use pqvcs_cli::commands::proof_show::{self, ProofCommand};
 use pqvcs_cli::commands::restore::{self, RestoreArgs};
 use pqvcs_cli::commands::save::{self, SaveArgs};
+use pqvcs_cli::commands::squash::{self, SquashArgs};
 use pqvcs_cli::commands::undo::{self, UndoArgs};
 use pqvcs_cli::commands::verify::VerifyArgs;
 use pqvcs_cli::commands::version::{self, VersionArgs};
@@ -52,6 +54,10 @@ enum Command {
     Status,
     /// Describe the current change and start a new one.
     Save(SaveArgs),
+    /// Fold changes from one revision into an ancestor revision.
+    Squash(SquashArgs),
+    /// Drop a revision from the active history chain.
+    Abandon(AbandonArgs),
     /// Take files back from another revision.
     Restore(RestoreArgs),
     /// Take back the last step, files included.
@@ -82,6 +88,8 @@ fn run(command: &Command) -> Result<(), CliError> {
         Command::Init(a) => init::init(a),
         Command::Status => status::status(),
         Command::Save(a) => save::save(a),
+        Command::Squash(a) => squash::squash(a),
+        Command::Abandon(a) => abandon::abandon(a),
         Command::Restore(a) => restore::restore(a),
         Command::Undo(a) if a.run.is_some() => undo_run::undo_run(a),
         Command::Undo(a) => undo::undo(a),

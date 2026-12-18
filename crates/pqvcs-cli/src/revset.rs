@@ -38,19 +38,24 @@ pub fn resolve(repo: &Repo, idx: &OpIndex, expr: &str) -> Result<ObjectId, CliEr
     let unknown = || CliError::UnknownRevision(expr.to_owned());
     match expr {
         "@" => Ok(current_view(repo, idx)?.working_copy),
-        "@-" => {
-            let wc = current_view(repo, idx)?.working_copy;
-            load_change(repo, &wc)?
-                .parents
-                .into_iter()
-                .next()
-                .ok_or_else(unknown)
-        }
         "main" => current_view(repo, idx)?
             .branch(b"main")
             .cloned()
             .ok_or_else(unknown),
         _ => {
+            if let Some(rest) = expr.strip_prefix('@') {
+                if !rest.is_empty() && rest.bytes().all(|b| b == b'-') {
+                    let mut rev = current_view(repo, idx)?.working_copy;
+                    for _ in 0..rest.len() {
+                        rev = load_change(repo, &rev)?
+                            .parents
+                            .into_iter()
+                            .next()
+                            .ok_or_else(unknown)?;
+                    }
+                    return Ok(rev);
+                }
+            }
             if let Some(nibbles) = ChangeId::parse_prefix(expr) {
                 if nibbles.len() >= MIN_CHANGE_PREFIX {
                     return by_change_prefix(repo, idx, expr, &nibbles);
@@ -180,6 +185,31 @@ mod backend_tests {
         assert_eq!(resolve(&f.repo, &f.idx, "@").unwrap(), wc);
         assert_eq!(resolve(&f.repo, &f.idx, "@-").unwrap(), parent);
         assert_eq!(resolve(&f.repo, &f.idx, "main").unwrap(), parent);
+    }
+
+    #[test]
+    fn multi_minus_walks_first_parents() {
+        let mut f = fixture();
+        init(&mut f);
+        let root = revision(&f.repo, ChangeId::random().unwrap(), None, b"root");
+        let mid = revision(&f.repo, ChangeId::random().unwrap(), Some(&root), b"mid");
+        let wc = revision(&f.repo, ChangeId::random().unwrap(), Some(&mid), b"wc");
+        record(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            op_type::SAVE,
+            &view(&wc, Some(&mid)),
+            &[mid.clone(), wc.clone()],
+            None,
+        )
+        .unwrap();
+        assert_eq!(resolve(&f.repo, &f.idx, "@-").unwrap(), mid);
+        assert_eq!(resolve(&f.repo, &f.idx, "@--").unwrap(), root);
+        assert!(matches!(
+            resolve(&f.repo, &f.idx, "@---"),
+            Err(CliError::UnknownRevision(e)) if e == "@---"
+        ));
     }
 
     #[test]
