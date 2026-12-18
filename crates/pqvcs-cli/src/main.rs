@@ -21,6 +21,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use pqvcs_cli::commands::agent::{self, AgentArgs};
+use pqvcs_cli::commands::diff::{self, DiffArgs};
 use pqvcs_cli::commands::git::{self, GitCommand};
 use pqvcs_cli::commands::hosted::{self, HostedCommand};
 use pqvcs_cli::commands::init::{self, InitArgs};
@@ -28,6 +29,7 @@ use pqvcs_cli::commands::log::{self, LogArgs};
 use pqvcs_cli::commands::proof_show::{self, ProofCommand};
 use pqvcs_cli::commands::restore::{self, RestoreArgs};
 use pqvcs_cli::commands::save::{self, SaveArgs};
+use pqvcs_cli::commands::show::{self, ShowArgs};
 use pqvcs_cli::commands::undo::{self, UndoArgs};
 use pqvcs_cli::commands::verify::VerifyArgs;
 use pqvcs_cli::commands::version::{self, VersionArgs};
@@ -50,6 +52,10 @@ enum Command {
     Init(InitArgs),
     /// Show what changed in the working copy.
     Status,
+    /// Show line-level changes in the working copy or between revisions.
+    Diff(DiffArgs),
+    /// Show a revision's metadata and patch.
+    Show(ShowArgs),
     /// Describe the current change and start a new one.
     Save(SaveArgs),
     /// Take files back from another revision.
@@ -81,6 +87,8 @@ fn run(command: &Command) -> Result<(), CliError> {
     match command {
         Command::Init(a) => init::init(a),
         Command::Status => status::status(),
+        Command::Diff(a) => diff::diff(a),
+        Command::Show(a) => show::show(a),
         Command::Save(a) => save::save(a),
         Command::Restore(a) => restore::restore(a),
         Command::Undo(a) if a.run.is_some() => undo_run::undo_run(a),

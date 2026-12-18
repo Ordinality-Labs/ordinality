@@ -22,6 +22,7 @@
 #![warn(missing_docs, missing_debug_implementations)]
 
 pub mod commands;
+pub mod diff;
 pub mod display;
 pub(crate) mod env;
 pub mod error;

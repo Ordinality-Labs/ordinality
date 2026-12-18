@@ -37,6 +37,8 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::{device_entry_name, KeyStore, KeyStoreError};
 
+use crate::commands::diff::{load_flat, load_parent_flat};
+use crate::diff::{collect_tree_diffs, render, ColorChoice, DiffFormat, DiffOptions};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::git::mapping::{self, Mapping};
@@ -63,6 +65,24 @@ pub struct LogArgs {
     /// List Operations instead of Revisions.
     #[arg(long)]
     pub ops: bool,
+    /// Show unified patches for each Revision.
+    #[arg(short = 'p', long = "patch", conflicts_with = "ops")]
+    pub patch: bool,
+    /// Show a diffstat summary for each Revision.
+    #[arg(long, conflicts_with = "ops")]
+    pub stat: bool,
+    /// Number of context lines around each hunk.
+    #[arg(
+        short = 'U',
+        long = "unified",
+        value_name = "N",
+        default_value_t = 3,
+        conflicts_with = "ops"
+    )]
+    pub unified: usize,
+    /// When to emit ANSI color escape codes.
+    #[arg(long, value_enum, default_value_t = ColorChoice::Auto)]
+    pub color: ColorChoice,
 }
 
 /// Lists Revisions or Operations (Requirements 15.1 to 15.3).
@@ -76,6 +96,14 @@ pub fn log(args: &LogArgs) -> Result<(), CliError> {
         .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
     let text = if args.ops {
         listing.operations(limit)
+    } else if args.patch || args.stat {
+        listing.revisions_with_diff(
+            limit,
+            args.patch,
+            args.stat,
+            args.unified,
+            args.color.should_color(),
+        )?
     } else {
         listing.revisions(limit)?
     };
@@ -306,6 +334,19 @@ impl<'a> Listing<'a> {
     /// The Revisions from the Working_Copy_Change back along first parents,
     /// at most `limit`, one line each.
     fn revisions(&mut self, limit: usize) -> Result<String, CliError> {
+        self.revisions_with_diff(limit, false, false, 3, false)
+    }
+
+    /// The Revisions from the Working_Copy_Change back along first parents,
+    /// optionally followed by diffstat and/or unified patch output.
+    fn revisions_with_diff(
+        &mut self,
+        limit: usize,
+        show_patch: bool,
+        show_stat: bool,
+        context: usize,
+        color: bool,
+    ) -> Result<String, CliError> {
         let mut out = String::new();
         let Some(view) = self.view()? else {
             return Ok(out);
@@ -319,6 +360,33 @@ impl<'a> Listing<'a> {
             let marker = if shown == 0 { '@' } else { ' ' };
             let row = self.revision_row(&id, &change);
             let _ = writeln!(out, "{marker} {row}");
+            if show_patch || show_stat {
+                let old_flat = load_parent_flat(self.repo, &change)?;
+                let new_flat = load_flat(self.repo, &change.tree)?;
+                let diffs =
+                    collect_tree_diffs(self.repo.store(), &old_flat, &new_flat, &[], context)?;
+                if !diffs.is_empty() {
+                    if show_stat {
+                        let stat_opts = DiffOptions {
+                            format: DiffFormat::Stat,
+                            context,
+                            color,
+                        };
+                        out.push_str(&render::render_stat(&diffs, &stat_opts));
+                    }
+                    if show_patch {
+                        let patch_opts = DiffOptions {
+                            format: DiffFormat::Unified,
+                            context,
+                            color,
+                        };
+                        if show_stat {
+                            out.push('\n');
+                        }
+                        out.push_str(&render::render_unified(&diffs, &patch_opts));
+                    }
+                }
+            }
             next = change.parents.into_iter().next();
         }
         Ok(out)

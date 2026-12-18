@@ -2,6 +2,7 @@
 //! arguments are defined next to it, so `main.rs` only dispatches.
 
 pub mod agent;
+pub mod diff;
 pub mod git;
 pub mod hosted;
 pub mod init;
@@ -11,6 +12,7 @@ pub mod proof_show;
 pub mod proof_verify;
 pub mod restore;
 pub mod save;
+pub mod show;
 pub mod status;
 pub mod undo;
 pub mod undo_run;

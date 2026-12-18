@@ -25,6 +25,7 @@ use pqvcs_keystore::KeyStore;
 
 use crate::commands::save::print_snapshot_warnings;
 use crate::commands::undo::UndoArgs;
+use crate::diff::{diff_entries, render, DiffFormat, DiffOptions};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::keys::current_signer;
@@ -134,6 +135,15 @@ pub fn undo_run(args: &UndoArgs) -> Result<(), CliError> {
                 path: escape(&plan.path),
             },
         ));
+    }
+    if args.stat || args.patch {
+        let diff_text = render_plan_diff(&repo, &prepared.plans, args)
+            .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+        if !diff_text.is_empty() {
+            if let Err(e) = write_stdout(&diff_text) {
+                return Err(after_snapshot(snapshot_op.as_ref(), e));
+            }
+        }
     }
     let confirmed = confirm(args.yes).map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     if !confirmed {
@@ -611,6 +621,52 @@ fn render_preview(plans: &[Plan]) -> String {
         count(Action::Conflict),
     ));
     out
+}
+
+/// Renders diffstat and/or unified hunks for every planned non-refused change,
+/// showing the transition from the current working-copy entry to the pre-run
+/// entry. Reads objects only; nothing is written.
+fn render_plan_diff(repo: &Repo, plans: &[Plan], args: &UndoArgs) -> Result<String, CliError> {
+    let mut diffs = Vec::new();
+    for plan in plans {
+        if plan.action == Action::Refuse {
+            continue;
+        }
+        if let Some(file_diff) = diff_entries(
+            repo.store(),
+            &plan.path,
+            plan.current.as_ref(),
+            plan.before.as_ref(),
+            args.unified,
+        )? {
+            diffs.push(file_diff);
+        }
+    }
+    if diffs.is_empty() {
+        return Ok(String::new());
+    }
+    let color = args.color.should_color();
+    let mut out = String::new();
+    if args.stat {
+        let stat_opts = DiffOptions {
+            format: DiffFormat::Stat,
+            context: args.unified,
+            color,
+        };
+        out.push_str(&render::render_stat(&diffs, &stat_opts));
+    }
+    if args.patch {
+        if args.stat {
+            out.push('\n');
+        }
+        let patch_opts = DiffOptions {
+            format: DiffFormat::Unified,
+            context: args.unified,
+            color,
+        };
+        out.push_str(&render::render_unified(&diffs, &patch_opts));
+    }
+    Ok(out)
 }
 
 /// The confirmation rule (Requirement 14.2). On a terminal the answer must be

@@ -15,6 +15,7 @@ use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
 use crate::commands::prepare;
+use crate::diff::ColorChoice;
 use crate::error::CliError;
 use crate::keys::current_signer;
 use crate::ops::{record, IndexedOp, OpIndex};
@@ -33,6 +34,24 @@ pub struct UndoArgs {
     /// Apply an undo by agent run without asking.
     #[arg(long, requires = "run")]
     pub yes: bool,
+    /// Show unified hunks for planned changes before prompting (requires `--run`).
+    #[arg(long, requires = "run")]
+    pub patch: bool,
+    /// Show a diffstat summary for planned changes before prompting (requires `--run`).
+    #[arg(long, requires = "run")]
+    pub stat: bool,
+    /// Number of context lines around each hunk in `--patch` (requires `--run`).
+    #[arg(
+        short = 'U',
+        long = "unified",
+        value_name = "N",
+        default_value_t = 3,
+        requires = "run"
+    )]
+    pub unified: usize,
+    /// When to emit ANSI color escape codes in `--patch` or `--stat`.
+    #[arg(long, value_enum, default_value_t = ColorChoice::Auto)]
+    pub color: ColorChoice,
     /// Allow undo during a Git operation (reserved for the Git bridge).
     #[arg(long)]
     pub force: bool,
