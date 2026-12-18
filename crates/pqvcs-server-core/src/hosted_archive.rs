@@ -1599,9 +1599,7 @@ mod tests {
     fn positive_scope() -> HostedScope {
         let envelope = decode_change_proof(POSITIVE_PROOF).expect("positive fixture decodes");
         let header = envelope.record(RecordKind::Header).expect("header");
-        let repository = envelope
-            .record(RecordKind::Repository)
-            .expect("repository");
+        let repository = envelope.record(RecordKind::Repository).expect("repository");
         let publication = envelope
             .record(RecordKind::Publication)
             .expect("publication");
