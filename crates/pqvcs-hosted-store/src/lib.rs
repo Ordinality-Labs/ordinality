@@ -59,7 +59,7 @@ CREATE TABLE IF NOT EXISTS pqvcs_hosted_store.pending (
  request_digest BYTEA NOT NULL CHECK(octet_length(request_digest)=48), status SMALLINT NOT NULL CHECK(status IN (0,1)), result BYTEA,
  PRIMARY KEY(scope_key,operation,request_id), CHECK((status=0 AND result IS NULL) OR (status=1 AND result IS NOT NULL)));
 CREATE UNIQUE INDEX IF NOT EXISTS pending_scope_operation_subject
- ON pqvcs_hosted_store.pending(scope_key,operation,subject);
+ ON pqvcs_hosted_store.pending(scope_key,operation,subject) WHERE status=0;
 ";
 
 const UNAVAILABLE: StorageFailure =

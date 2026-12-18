@@ -7,6 +7,9 @@ use pqvcs_hosted_net::{
     CancellationToken, HostedRequest, HostedResponse, PeerCredential, ServiceConfig,
     ServiceListener, TransportError,
 };
+use pqvcs_hosted_service::ControlPlaneService;
+use pqvcs_hosted_store::{PgHostedStore, StoreConfig};
+use pqvcs_server_core::hosted_enrollment::{HostedRepositoryIdentity, HostedScope};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
@@ -24,11 +27,6 @@ fn run(args: Vec<String>) -> Result<(), TransportError> {
         .parse::<SocketAddr>()
         .map_err(|_| TransportError::Rejected("invalid --bind".into()))?;
     let identity = parse_value(&args, "--identity")?.unwrap_or_else(|| "service".to_owned());
-    if !has_flag(&args, "--echo") {
-        return Err(TransportError::Rejected(
-            "the transport qualification listener requires explicit --echo".into(),
-        ));
-    }
     let peers = parse_peers(&args)?;
     let config = ServiceConfig {
         bind,
@@ -36,6 +34,35 @@ fn run(args: Vec<String>) -> Result<(), TransportError> {
         service_identity: identity,
         peers,
     };
+    if has_flag(&args, "--control-plane") {
+        let connection = parse_value(&args, "--postgres")?.ok_or_else(|| {
+            TransportError::Rejected("--control-plane requires --postgres".into())
+        })?;
+        let scope = parse_scope(&args)?;
+        let store_config = StoreConfig::new(connection)
+            .map_err(|_| TransportError::Rejected("invalid --postgres configuration".into()))?;
+        let store = PgHostedStore::new(store_config, scope).map_err(|error| {
+            TransportError::Rejected(format!("cannot open hosted store: {error}"))
+        })?;
+        if has_flag(&args, "--install-schema") {
+            store.install_schema().map_err(|error| {
+                TransportError::Rejected(format!("cannot install hosted schema: {error}"))
+            })?;
+        }
+        let service = ControlPlaneService::open(store)?;
+        let listener = ServiceListener::bind(config, service)?;
+        eprintln!(
+            "pqvcs-hosted-service control plane listening on {}",
+            listener.local_addr()?
+        );
+        return listener.serve_until(&CancellationToken::new());
+    }
+    if !has_flag(&args, "--echo") {
+        return Err(TransportError::Rejected(
+            "the transport qualification listener requires explicit --echo or --control-plane"
+                .into(),
+        ));
+    }
     let listener = ServiceListener::bind(config, |_role, request: HostedRequest| {
         HostedResponse::accepted(request.request_id, request.payload)
     })?;
@@ -44,6 +71,45 @@ fn run(args: Vec<String>) -> Result<(), TransportError> {
         listener.local_addr()?
     );
     listener.serve_until(&CancellationToken::new())
+}
+
+fn parse_scope(args: &[String]) -> Result<HostedScope, TransportError> {
+    let team = hex16(&required(args, "--scope-team")?)?;
+    let repository = hex16(&required(args, "--scope-repository")?)?;
+    let journal = hex16(&required(args, "--scope-journal")?)?;
+    let target_log = hex16(&required(args, "--scope-target-log")?)?;
+    let target = required(args, "--scope-target")?.into_bytes();
+    let format = required(args, "--repository-format")?
+        .parse::<u64>()
+        .map_err(|_| TransportError::Rejected("invalid --repository-format".into()))?;
+    let identity = HostedRepositoryIdentity::new(
+        repository,
+        format,
+        required(args, "--hash-algorithm")?.into_bytes(),
+        required(args, "--signature-profile")?.into_bytes(),
+    )
+    .map_err(|error| TransportError::Rejected(error.to_string()))?;
+    HostedScope::new(team, identity, journal, target_log, target)
+        .map_err(|error| TransportError::Rejected(error.to_string()))
+}
+
+fn required(args: &[String], name: &str) -> Result<String, TransportError> {
+    parse_value(args, name)?.ok_or_else(|| TransportError::Rejected(format!("missing {name}")))
+}
+
+fn hex16(text: &str) -> Result<[u8; 16], TransportError> {
+    if text.len() != 32 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(TransportError::Rejected(
+            "expected 16 lowercase hex bytes".into(),
+        ));
+    }
+    let mut out = [0u8; 16];
+    for (index, pair) in text.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+        let hi = (pair[0] as char).to_digit(16).unwrap_or(0) as u8;
+        let lo = (pair[1] as char).to_digit(16).unwrap_or(0) as u8;
+        out[index] = (hi << 4) | lo;
+    }
+    Ok(out)
 }
 
 fn parse_peers(args: &[String]) -> Result<Vec<PeerCredential>, TransportError> {

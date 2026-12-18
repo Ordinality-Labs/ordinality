@@ -13,6 +13,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{Read, Write};
@@ -535,6 +536,17 @@ impl PeerCredential {
     }
 }
 
+thread_local! {
+    static CURRENT_PEER_IDENTITY: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Returns the transport-authenticated peer identity while a [`ServiceHandler`]
+/// is synchronously handling its request. Outside that handler callback this
+/// returns `None`; the value is never a client-supplied frame field.
+pub fn current_peer_identity() -> Option<String> {
+    CURRENT_PEER_IDENTITY.with(|slot| slot.borrow().clone())
+}
+
 /// A request handler behind the socket listener.
 pub trait ServiceHandler: Send + Sync + 'static {
     /// Handles a fully authenticated request.
@@ -823,7 +835,14 @@ impl<H: ServiceHandler> ServiceListener<H> {
         challenge.used = true;
         let session = challenge.session;
         drop(state);
-        let response = match self.handler.handle(peer.role, request) {
+        CURRENT_PEER_IDENTITY.with(|slot| {
+            *slot.borrow_mut() = Some(identity.clone());
+        });
+        let handled = self.handler.handle(peer.role, request);
+        CURRENT_PEER_IDENTITY.with(|slot| {
+            *slot.borrow_mut() = None;
+        });
+        let response = match handled {
             Ok(response) => response,
             Err(error) => {
                 let _ = write_frame(

@@ -7,5 +7,9 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+aws-lc-rs.workspace = true
 pqvcs-hosted-net.workspace = true
+pqvcs-hosted-store.workspace = true
+pqvcs-kernel.workspace = true
+pqvcs-server-core.workspace = true
 

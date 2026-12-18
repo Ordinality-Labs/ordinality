@@ -919,7 +919,11 @@ dependencies = [
 name = "pqvcs-hosted-service"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "pqvcs-hosted-net",
+ "pqvcs-hosted-store",
+ "pqvcs-kernel",
+ "pqvcs-server-core",
 ]
 
 [[package]]
