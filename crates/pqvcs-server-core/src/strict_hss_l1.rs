@@ -521,16 +521,6 @@ impl StrictHssL1Verifier {
         Self
     }
 
-    /// Strictly decodes both XDR objects and verifies a signature.
-    pub fn verify_bytes(
-        &self,
-        public_key: &[u8],
-        message: &[u8],
-        signature: &[u8],
-    ) -> Result<(), HssL1Error> {
-        verify_hss_l1(public_key, message, signature)
-    }
-
     /// Verifies already decoded values.
     pub fn verify(
         &self,

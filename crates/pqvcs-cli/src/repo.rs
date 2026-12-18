@@ -594,16 +594,9 @@ fn set_owner(path: &Path, user: &crate::windows_owner::Sid) -> Result<(), CliErr
     crate::windows_owner::set_file_owner_sid(&handle, user).map_err(|e| io_err(path, e))
 }
 
-/// Makes a new file or directory entry in `dir` durable (Requirement 5.9).
-///
-/// Call it after creating `config`, `oplog`, a file in `signers/` or `runs/`,
-/// or a `runs/<id>` directory, with the directory that holds the new entry,
-/// after the file itself was flushed with `sync_all`. Does nothing on Windows,
-/// which has no portable directory fsync.
+/// Performs the OS directory `sync_all` without recording in `dir_flush_log`.
 #[cfg(unix)]
-pub fn flush_dir(dir: &Path) -> Result<(), CliError> {
-    #[cfg(test)]
-    dir_flush_log::record(dir);
+pub(crate) fn flush_dir_raw(dir: &Path) -> Result<(), CliError> {
     File::open(dir)
         .and_then(|d| d.sync_all())
         .map_err(|e| io_err(dir, e))
@@ -611,11 +604,21 @@ pub fn flush_dir(dir: &Path) -> Result<(), CliError> {
 
 /// See the Unix version: Windows has no portable directory fsync.
 #[cfg(not(unix))]
+pub(crate) fn flush_dir_raw(dir: &Path) -> Result<(), CliError> {
+    let _ = dir;
+    Ok(())
+}
+
+/// Makes a new file or directory entry in `dir` durable (Requirement 5.9).
+///
+/// Call it after creating `config`, `oplog`, a file in `signers/` or `runs/`,
+/// or a `runs/<id>` directory, with the directory that holds the new entry,
+/// after the file itself was flushed with `sync_all`. Does nothing on Windows,
+/// which has no portable directory fsync.
 pub fn flush_dir(dir: &Path) -> Result<(), CliError> {
     #[cfg(test)]
     dir_flush_log::record(dir);
-    let _ = dir;
-    Ok(())
+    flush_dir_raw(dir)
 }
 
 /// Test-only record of directory barriers, thread-local because unit tests

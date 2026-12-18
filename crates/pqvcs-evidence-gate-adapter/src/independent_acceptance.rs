@@ -4,13 +4,12 @@
 //! the sans-I/O checker. It never executes acceptance tests, infers evidence
 //! from process success, or authorizes a public release.
 
-use std::fs;
 use std::path::Path;
 
 use pqvcs_server_qualification::contract_vector_checkpoint::{
     IndependentProducer, VectorFamilyCoverage,
 };
-use pqvcs_server_qualification::evidence_gate::{FreezeTree, HostPlatform};
+use pqvcs_server_qualification::evidence_gate::FreezeTree;
 use pqvcs_server_qualification::independent_acceptance::{
     evaluate_independent_acceptance, CorpusAcceptance, DesignChangeEvidence, GuidePublication,
     HeaderCoverage, IndependentAcceptancePacket, IndependentAcceptanceVerification,
@@ -19,42 +18,11 @@ use pqvcs_server_qualification::independent_acceptance::{
 };
 use serde_json::Value;
 
-use crate::{array, boolean, count, input, shape, text, AdapterError};
-
-fn require_keys(value: &Value, path: &str, keys: &[&str]) -> Result<(), AdapterError> {
-    let object = value
-        .as_object()
-        .ok_or_else(|| shape(path, "expected object"))?;
-    for key in object.keys() {
-        if !keys.contains(&key.as_str()) {
-            return Err(shape(path, format!("unexpected field {key}")));
-        }
-    }
-    Ok(())
-}
-
-fn object<'a>(value: &'a Value, path: &str, key: &str) -> Result<&'a Value, AdapterError> {
-    value
-        .get(key)
-        .filter(|value| value.is_object())
-        .ok_or_else(|| shape(path, format!("missing object field {key}")))
-}
-
-fn parse_freeze<'a>(value: &'a Value, path: &str) -> Result<FreezeTree<'a>, AdapterError> {
-    require_keys(value, path, &["commit", "tree"])?;
-    Ok(FreezeTree {
-        commit: text(value, path, "commit")?,
-        tree: text(value, path, "tree")?,
-    })
-}
-
-fn parse_platform(value: &Value, path: &str) -> Result<HostPlatform, AdapterError> {
-    match text(value, path, "platform")? {
-        "linux" => Ok(HostPlatform::Linux),
-        "windows" => Ok(HostPlatform::Windows),
-        other => Err(shape(path, format!("unsupported platform {other}"))),
-    }
-}
+use crate::json_util::{
+    array, boolean, count, object, parse_freeze, parse_host_platform, read_json_file, require_keys,
+    shape, text,
+};
+use crate::AdapterError;
 
 fn parse_header_role(value: &Value, path: &str) -> Result<NativeHeaderRole, AdapterError> {
     match text(value, path, "role")? {
@@ -434,7 +402,7 @@ fn parse_platform_run<'a>(
     Ok(PlatformAcceptanceRun {
         schema_version: text(value, path, "schema_version")?,
         freeze: parse_freeze(freeze, &format!("{path}.freeze"))?,
-        platform: parse_platform(value, path)?,
+        platform: parse_host_platform(value, path)?,
         artifact_sha256: text(value, path, "artifact_sha256")?,
         guide_sha256: text(value, path, "guide_sha256")?,
         dossier_sha256: text(value, path, "dossier_sha256")?,
@@ -631,8 +599,7 @@ pub fn verify_independent_acceptance_packet(
     commit: &str,
     tree: &str,
 ) -> Result<IndependentAcceptanceVerification, AdapterError> {
-    let bytes = fs::read(path).map_err(|error| input(path, error))?;
-    let value: Value = serde_json::from_slice(&bytes).map_err(|error| input(path, error))?;
+    let value = read_json_file(path)?;
     let packet = parse_packet(&value)?;
     evaluate_independent_acceptance(FreezeTree { commit, tree }, &packet)
         .map_err(AdapterError::IndependentAcceptance)
@@ -657,6 +624,7 @@ mod tests {
         REQUIRED_PREREQUISITE_TASKS, REQUIRED_REQUIREMENTS, TEST_DOSSIER_SCHEMA,
     };
     use serde_json::json;
+    use std::fs;
 
     const A40: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const B40: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";

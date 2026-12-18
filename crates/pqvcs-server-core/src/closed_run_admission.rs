@@ -760,11 +760,6 @@ impl ClosedRunAdmission {
         self.by_key.get(key)
     }
 
-    /// Looks up the winning record for one exclusive terminal slot.
-    pub fn terminal_record(&self, scope: &RunTerminalScope) -> Option<&ClosedRunConsumptionRecord> {
-        self.by_terminal.get(scope)
-    }
-
     /// Pure compare-before-mutate admission transition.
     pub fn transition(
         &self,

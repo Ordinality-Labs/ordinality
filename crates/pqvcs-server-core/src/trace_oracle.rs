@@ -29,9 +29,6 @@ use crate::HeadPosition;
 /// Conservative default maximum number of events in one checked trace.
 pub const DEFAULT_TRACE_ORACLE_MAX_EVENTS: usize = 4096;
 
-/// Stable schema identifier for trace fixtures and diagnostics.
-pub const TRACE_ORACLE_SCHEMA_VERSION: &str = "pqvcs/trace-oracle/v1";
-
 /// Exact pin of immutable bytes whose disclosure or internal binding is compared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ExactBytesPin {

@@ -20,8 +20,6 @@ use std::fmt;
 
 use crate::unpublished_work::{HARD_MAX_COLD_BUNDLE_BYTES, HARD_MAX_JOURNAL_EVENTS};
 
-/// Schema/version identifier for this qualification plan.
-pub const HISTORY_HORIZON_SCHEMA_VERSION: &str = "m4-history-horizon/v1";
 /// Schema/version identifier required on runner execution evidence.
 pub const HISTORY_HORIZON_EXECUTION_SCHEMA_VERSION: &str = "m4-history-horizon-execution/v1";
 

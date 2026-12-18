@@ -229,21 +229,6 @@ impl CliVerbInventory {
         render_envelope("capabilities", true, data, None)
     }
 
-    /// Renders human capability advertisement without color or inactive rows.
-    pub fn advertised_text(&self) -> String {
-        let mut out = String::from("capabilities:\n");
-        for verb in self.advertised_verbs() {
-            out.push_str("  ");
-            out.push_str(verb.name());
-            out.push_str(" shape=");
-            out.push_str(verb.shape().as_str());
-            out.push_str(" feature=");
-            out.push_str(verb.feature());
-            out.push('\n');
-        }
-        out
-    }
-
     /// Renders one output payload as the stable JSON envelope.
     ///
     /// The command must be active and the payload shape must match the verb's

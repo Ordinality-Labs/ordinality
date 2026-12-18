@@ -26,6 +26,7 @@ use pqvcs_cli::commands::hosted::{self, HostedCommand};
 use pqvcs_cli::commands::init::{self, InitArgs};
 use pqvcs_cli::commands::log::{self, LogArgs};
 use pqvcs_cli::commands::proof_show::{self, ProofCommand};
+use pqvcs_cli::commands::resolve::{self, ResolveArgs};
 use pqvcs_cli::commands::restore::{self, RestoreArgs};
 use pqvcs_cli::commands::save::{self, SaveArgs};
 use pqvcs_cli::commands::undo::{self, UndoArgs};
@@ -52,6 +53,8 @@ enum Command {
     Status,
     /// Describe the current change and start a new one.
     Save(SaveArgs),
+    /// Inspect and resolve working-copy conflicts.
+    Resolve(ResolveArgs),
     /// Take files back from another revision.
     Restore(RestoreArgs),
     /// Take back the last step, files included.
@@ -69,9 +72,9 @@ enum Command {
     Version(VersionArgs),
     /// Run a command (a coding agent) under its own key.
     Agent(AgentArgs),
-    /// Preview or pin hosted enrollment and control local sync.
+    /// Preview or pin hosted enrollment, import signed policy, and control local sync.
     #[command(subcommand)]
-    Hosted(HostedCommand),
+    Hosted(Box<HostedCommand>),
     /// Set up or sync a colocated Git repository.
     #[command(subcommand)]
     Git(GitCommand),
@@ -82,6 +85,7 @@ fn run(command: &Command) -> Result<(), CliError> {
         Command::Init(a) => init::init(a),
         Command::Status => status::status(),
         Command::Save(a) => save::save(a),
+        Command::Resolve(a) => resolve::resolve(a),
         Command::Restore(a) => restore::restore(a),
         Command::Undo(a) if a.run.is_some() => undo_run::undo_run(a),
         Command::Undo(a) => undo::undo(a),
@@ -101,6 +105,7 @@ fn command_name(command: &Command) -> &'static str {
         Command::Init(_) => "init",
         Command::Status => "status",
         Command::Save(_) => "save",
+        Command::Resolve(_) => "resolve",
         Command::Restore(_) => "restore",
         Command::Undo(a) if a.run.is_some() => "undo --run",
         Command::Undo(_) => "undo",
@@ -112,11 +117,14 @@ fn command_name(command: &Command) -> &'static str {
         Command::Proof(ProofCommand::Show(_)) => "proof show",
         Command::Version(_) => "version",
         Command::Agent(_) => "agent",
-        Command::Hosted(HostedCommand::Preview(_)) => "hosted preview",
-        Command::Hosted(HostedCommand::Enroll(_)) => "hosted enroll",
-        Command::Hosted(HostedCommand::Status(_)) => "hosted status",
-        Command::Hosted(HostedCommand::DisableSync) => "hosted disable-sync",
-        Command::Hosted(HostedCommand::EnableSync) => "hosted enable-sync",
+        Command::Hosted(command) => match &**command {
+            HostedCommand::Preview(_) => "hosted preview",
+            HostedCommand::Enroll(_) => "hosted enroll",
+            HostedCommand::Status(_) => "hosted status",
+            HostedCommand::PolicyImport(_) => "hosted policy-import",
+            HostedCommand::DisableSync => "hosted disable-sync",
+            HostedCommand::EnableSync => "hosted enable-sync",
+        },
         Command::Git(GitCommand::Colocate) => "git colocate",
         Command::Git(GitCommand::Sync) => "git sync",
         Command::Git(GitCommand::Mapping(_)) => "git mapping",
@@ -130,8 +138,12 @@ fn json_command(command: &Command) -> Option<&'static str> {
         Command::Proof(ProofCommand::Create(args)) if args.json => Some("proof create"),
         Command::Proof(ProofCommand::Verify(args)) if args.json => Some("proof verify"),
         Command::Proof(ProofCommand::Show(args)) if args.json => Some("proof show"),
-        Command::Hosted(HostedCommand::Preview(args)) if args.json => Some("hosted preview"),
-        Command::Hosted(HostedCommand::Status(args)) if args.json => Some("hosted status"),
+        Command::Hosted(command) => match &**command {
+            HostedCommand::Preview(args) if args.json => Some("hosted preview"),
+            HostedCommand::Status(args) if args.json => Some("hosted status"),
+            HostedCommand::PolicyImport(args) if args.json => Some("hosted policy-import"),
+            _ => None,
+        },
         Command::Git(GitCommand::Mapping(args)) if args.json => Some("git mapping"),
         _ => None,
     }

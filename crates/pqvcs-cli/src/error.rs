@@ -100,6 +100,17 @@ pub enum CliError {
         /// The run prefix or ID to pass when re-running `ord undo --run`.
         run: String,
     },
+    /// `ord resolve` was given a path that is not currently conflicted.
+    #[error("{}", format_not_conflicted(.path, .conflicted))]
+    NotConflicted {
+        /// The escaped path that is not conflicted.
+        path: String,
+        /// The escaped paths that are currently conflicted.
+        conflicted: Vec<String>,
+    },
+    /// `ord resolve` was given invalid arguments or an unsupported side operation.
+    #[error("{0}")]
+    Resolve(String),
     /// The agent environment variables are inconsistent.
     #[error("agent environment: {0}")]
     AgentEnv(&'static str),
@@ -222,6 +233,8 @@ impl CliError {
             Self::UnknownRun(_) => "unknown_run",
             Self::UndoRunExistingConflict { .. } => "undo_run_existing_conflict",
             Self::UndoRunStalePreview { .. } => "undo_run_stale_preview",
+            Self::NotConflicted { .. } => "not_conflicted",
+            Self::Resolve(_) => "resolve_error",
             Self::AgentEnv(_) => "agent_environment",
             Self::DeadRunRecovery => "dead_run_recovery",
             Self::AgentWindow => "agent_window",
@@ -285,6 +298,17 @@ fn format_locked(
         _ => format!(
             "the repository is locked at {escaped_path} by another ord process (waited {duration}); wait for the other ord process to finish or stop it, then retry"
         ),
+    }
+}
+
+fn format_not_conflicted(path: &str, conflicted: &[String]) -> String {
+    if conflicted.is_empty() {
+        format!("{path} is not conflicted (there are no conflicted paths)")
+    } else {
+        format!(
+            "{path} is not conflicted; conflicted paths: {}",
+            conflicted.join(", ")
+        )
     }
 }
 
