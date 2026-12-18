@@ -770,6 +770,7 @@ pub fn create(args: &ProofCreateArgs) -> Result<(), CliError> {
         ],
     };
     let envelope = ProofEnvelope {
+        version: change_proof::ProofVersion::V1,
         records: vec![
             ProofRecord {
                 kind: RecordKind::Header,
