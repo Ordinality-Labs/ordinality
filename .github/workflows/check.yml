@@ -152,14 +152,14 @@ jobs:
       - name: Build Linux nextest archive
         run: scripts/check.sh --ci-build --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst"
       - name: Upload Linux nextest archive
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-nextest-archive
           path: ${{ runner.temp }}/linux-nextest-archive.tar.zst
           retention-days: 1
           if-no-files-found: error
       - name: Upload Linux qualification adapter
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-qualification-adapter
           path: target/debug/pqvcs-feature-qualification-adapter
@@ -388,7 +388,7 @@ jobs:
           fi
       - name: Upload Linux qualification evidence (${{ matrix.lane }})
         if: matrix.lane != 'E5'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-qualification-evidence-${{ matrix.lane }}
           path: ${{ runner.temp }}/qualification-evidence
@@ -499,7 +499,7 @@ jobs:
             --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" \
             --evidence-dir "${RUNNER_TEMP}/qualification-evidence"
       - name: Upload Linux qualification evidence (shard ${{ matrix.shard }})
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-qualification-evidence-shard-${{ matrix.shard }}
           path: ${{ runner.temp }}/qualification-evidence
@@ -721,7 +721,7 @@ jobs:
         shell: pwsh
         run: ./scripts/check.ps1 -CiBuild -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst"
       - name: Upload Windows nextest archive
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-nextest-archive
           path: ${{ runner.temp }}/windows-nextest-archive.tar.zst
@@ -847,7 +847,7 @@ jobs:
         shell: pwsh
         run: ./scripts/check.ps1 -CiBuild -CiLane FaultTests -ArchiveFile "$env:RUNNER_TEMP\windows-fault-nextest-archive.tar.zst"
       - name: Upload Windows fault nextest archive
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-fault-nextest-archive
           path: ${{ runner.temp }}/windows-fault-nextest-archive.tar.zst
