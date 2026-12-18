@@ -24,7 +24,7 @@ mod frames;
 mod memory;
 mod oplog;
 
-pub use action_log::{ActionLog, KeyResolver, LogConfig, LogKind};
+pub use action_log::{ActionLog, ConcurrentActionLog, KeyResolver, LogConfig, LogKind};
 pub use checkpoint::{verify_checkpoint, Checkpoint};
 pub use envelope::ServerEnvelope;
 pub use file::FileLogStorage;
@@ -90,6 +90,17 @@ pub trait LogStorage {
     /// Appends `stored` as the next entry. For durable storage the entry is
     /// on stable storage when this returns `Ok`.
     fn append(&mut self, stored: &StoredEntry) -> Result<(), KernelError>;
+
+    /// Appends `entries` in order as the next entries. For durable storage,
+    /// every entry is on stable storage when this returns `Ok`.
+    ///
+    /// The default implementation calls [`append`](Self::append) for each entry.
+    fn append_batch(&mut self, entries: &[StoredEntry]) -> Result<(), KernelError> {
+        for entry in entries {
+            self.append(entry)?;
+        }
+        Ok(())
+    }
 
     /// The number of entries.
     fn len(&self) -> u64;
