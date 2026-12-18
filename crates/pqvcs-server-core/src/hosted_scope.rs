@@ -25,8 +25,10 @@ use std::fmt;
 
 use aws_lc_rs::digest;
 
+use crate::change_proof::canonical_policy_digest;
 use crate::hosted_enrollment::{
-    EnrollmentPreview, EvidenceClass, HostedGrant, HostedScope, RetentionTerms, TransferKind,
+    EnrollmentPreview, EvidenceClass, HostedGrant, HostedPolicyPin, HostedScope, RetentionTerms,
+    TransferKind,
 };
 use crate::rec_codec::{put_b, put_n, put_u64, RecordError};
 
@@ -255,18 +257,38 @@ pub struct EnrollmentReceipt {
     pub revision: u64,
 }
 
-/// A signed policy release placeholder scoped by exact repository identity.
+/// Typed facts of one signed policy release scoped by exact repository identity.
 ///
-/// M6-1.1 checks tenancy and grants. Chain continuity, signer authorization and
-/// verification are policy-distribution responsibilities implemented separately.
+/// The transport adapter supplies these fields only after authenticating the
+/// caller and verifying the signature over `bytes`. This reducer does not treat
+/// hosted possession of the bytes as evidence: it binds the authenticated signer
+/// to the enrollment-pinned publisher, recomputes the canonical policy digest,
+/// stores immutable release bytes and advances the active pin only when the
+/// predecessor-chain comparison wins.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScopedPolicyRelease {
     /// Exact scope to which these bytes belong.
     pub scope: HostedScope,
+    /// Team ID carried by the signed release preimage.
+    pub team_id: [u8; 16],
+    /// Repository ID carried by the signed release.
+    pub repository: [u8; 16],
+    /// Canonical branch or target-log name bytes carried by the signed release.
+    pub branch_or_target: Vec<u8>,
+    /// Stable policy identity digest.
+    pub policy_id: [u8; 48],
     /// Policy epoch.
     pub epoch: u64,
+    /// Monotonic policy version within the epoch.
+    pub version: u64,
     /// Canonical policy digest.
     pub digest: [u8; 48],
+    /// Empty for epoch zero, otherwise the exact predecessor policy digest.
+    pub predecessor_policy_digest: Option<[u8; 48]>,
+    /// Complete inline canonical policy bytes.
+    pub policy_bytes: Vec<u8>,
+    /// Key_ID authenticated by the adapter for the exact signed release bytes.
+    pub signer_key_id: [u8; 48],
     /// Exact signed release bytes.
     pub bytes: Vec<u8>,
 }
@@ -416,6 +438,38 @@ enum Replay {
     Conflict,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct PolicyDistributionState {
+    releases: BTreeMap<(u64, [u8; 48]), ScopedPolicyRelease>,
+    active: Option<HostedPolicyPin>,
+    activation_count: u64,
+}
+
+/// Stable diagnostic next action returned with a policy publication conflict.
+///
+/// The current pin is authoritative; the action tells the stale writer to
+/// fetch that pin and sign any replacement as a higher-epoch successor rather
+/// than overwrite the winner.
+pub const POLICY_CONFLICT_NEXT_ACTION: &str = "fetch-current-pin-and-publish-successor";
+
+/// Current-pin and next-action information returned to a conflicting policy writer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PolicyConflictAdvice {
+    /// Current active policy pin observed after compare-and-publish rejected the release.
+    pub current_pin: Option<HostedPolicyPin>,
+    /// Stable bounded diagnostic action for the stale writer.
+    pub next_action: &'static str,
+}
+
+/// Policy publication outcome plus conflict diagnostics for the transport adapter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PolicyPublishReport {
+    /// Underlying hosted operation outcome.
+    pub outcome: HostOutcome<MutationReceipt>,
+    /// Present only when the outcome is `host-conflict`.
+    pub conflict: Option<PolicyConflictAdvice>,
+}
+
 /// Deterministic sans-I/O hosted control-plane state.
 #[derive(Debug, Default)]
 pub struct HostedScopeService {
@@ -423,7 +477,7 @@ pub struct HostedScopeService {
     grants: BTreeMap<(HostedScope, [u8; 16]), BTreeSet<HostedGrant>>,
     mutations: BTreeMap<MutationKey, IdempotencyRecord>,
     enrollment_mutations: BTreeMap<EnrollmentKey, IdempotencyRecord>,
-    policies: BTreeMap<HostedScope, Vec<ScopedPolicyRelease>>,
+    policies: BTreeMap<HostedScope, PolicyDistributionState>,
     evidence: BTreeMap<(HostedScope, Vec<u8>), ScopedEvidence>,
     reviews: BTreeMap<(HostedScope, [u8; 16]), ScopedReviewSubject>,
     exports: BTreeMap<(HostedScope, [u8; 16]), HostedExportJob>,
@@ -520,7 +574,7 @@ impl HostedScopeService {
         }))
     }
 
-    /// Reads the latest active policy only after enrolled-reader authorization.
+    /// Reads the active policy only after enrolled-reader authorization.
     pub fn read_policy(
         &self,
         caller: HostedCaller,
@@ -531,12 +585,23 @@ impl HostedScopeService {
         }
         self.policies
             .get(scope)
-            .and_then(|releases| releases.iter().max_by_key(|release| release.epoch))
+            .and_then(|state| {
+                state
+                    .active
+                    .and_then(|active| state.releases.get(&(active.epoch, active.digest)))
+            })
             .cloned()
             .map_or(HostOutcome::Incomplete, HostOutcome::Accepted)
     }
 
-    /// Publishes a policy release inside its exact scope.
+    /// Publishes a verified policy release and advances the active pin by chain comparison.
+    ///
+    /// A release is immutable once stored. The active pointer advances only from
+    /// no active pin to epoch zero, or to the immediate next epoch whose signed
+    /// predecessor digest is exactly the active policy digest. Exact request
+    /// retries are inert through the generic idempotency reducer; rollback,
+    /// same-epoch divergence, predecessor mismatch and chain gaps are conflicts
+    /// and mutate neither the release set nor the active pin.
     pub fn publish_policy(
         &mut self,
         caller: HostedCaller,
@@ -547,12 +612,20 @@ impl HostedScopeService {
         if !self.authorized(caller, scope, HostedOperation::PublishPolicy) {
             return Ok(HostOutcome::DenyScope);
         }
-        if release.scope != *scope {
+        let Some(preview) = self.enrollments.get(scope) else {
+            return Ok(HostOutcome::DenyScope);
+        };
+        if release.scope != *scope
+            || release.team_id != scope.team_id
+            || release.repository != scope.repository.repository_id
+            || release.branch_or_target != scope.target
+        {
             return Ok(HostOutcome::DenyScope);
         }
-        if release.bytes.len() > MAX_HOSTED_CONTROL_BYTES {
-            return Err(HostedScopeError::MalformedInput("policy release"));
+        if release.signer_key_id != preview.trusted_policy_publisher {
+            return Ok(HostOutcome::DenyScope);
         }
+        validate_policy_release(&release)?;
         let payload = encode_policy_payload(&release)?;
         self.mutate(
             scope,
@@ -561,26 +634,36 @@ impl HostedScopeService {
             &payload,
             MutationObject::new(release.digest, None),
             |service, receipt| {
-                let latest = service
-                    .policies
-                    .get(scope)
-                    .and_then(|releases| releases.iter().map(|item| item.epoch).max());
-                if latest.is_some_and(|epoch| release.epoch <= epoch) {
+                let state = service.policies.entry(scope.clone()).or_default();
+                let chain_wins = match state.active {
+                    None => release.epoch == 0 && release.predecessor_policy_digest.is_none(),
+                    Some(active) => {
+                        release.policy_id == active.policy_id
+                            && release.epoch == active.epoch.saturating_add(1)
+                            && release.predecessor_policy_digest == Some(active.digest)
+                    }
+                };
+                if !chain_wins {
                     return false;
                 }
-                service
-                    .policies
-                    .entry(scope.clone())
-                    .or_default()
-                    .push(release.clone());
+                state
+                    .releases
+                    .insert((release.epoch, release.digest), release.clone());
+                state.active = Some(HostedPolicyPin {
+                    policy_id: release.policy_id,
+                    epoch: release.epoch,
+                    digest: release.digest,
+                });
+                state.activation_count = state.activation_count.saturating_add(1);
                 service.audit(caller, scope, HostedOperation::PublishPolicy, receipt);
                 true
             },
         )
     }
 
-    /// Submits a bounded witness request. Witness execution is a later milestone;
-    /// this operation exists so its independent grant is already enforced uniformly.
+    /// Submits a bounded witness request. Witness execution is implemented by
+    /// `hosted_witness`; this operation enforces its independent grant and
+    /// control-plane retry isolation before an adapter drives that executor.
     pub fn submit_witness_request(
         &mut self,
         caller: HostedCaller,
@@ -896,6 +979,43 @@ impl HostedScopeService {
         self.mutation_counts.get(scope).copied().unwrap_or(0)
     }
 
+    /// Active policy pin in an exact scope. Adapter-internal inspection only.
+    pub fn active_policy_pin(&self, scope: &HostedScope) -> Option<HostedPolicyPin> {
+        self.policies.get(scope).and_then(|state| state.active)
+    }
+
+    /// Number of immutable policy releases stored in an exact scope. Adapter-internal inspection only.
+    pub fn policy_release_count(&self, scope: &HostedScope) -> usize {
+        self.policies
+            .get(scope)
+            .map_or(0, |state| state.releases.len())
+    }
+
+    /// Number of active policy-pointer advancements. Adapter-internal inspection only.
+    pub fn policy_activation_count(&self, scope: &HostedScope) -> u64 {
+        self.policies
+            .get(scope)
+            .map_or(0, |state| state.activation_count)
+    }
+
+    /// Publishes policy and returns current-pin/next-action diagnostics when the
+    /// compare-and-publish or idempotency comparison conflicts. This is the
+    /// adapter-facing form of `publish_policy`; it performs exactly one publish attempt.
+    pub fn publish_policy_with_report(
+        &mut self,
+        caller: HostedCaller,
+        scope: &HostedScope,
+        request_id: &HostedRequestId,
+        release: ScopedPolicyRelease,
+    ) -> Result<PolicyPublishReport, HostedScopeError> {
+        let outcome = self.publish_policy(caller, scope, request_id, release)?;
+        let conflict = matches!(outcome, HostOutcome::Conflict).then(|| PolicyConflictAdvice {
+            current_pin: self.active_policy_pin(scope),
+            next_action: POLICY_CONFLICT_NEXT_ACTION,
+        });
+        Ok(PolicyPublishReport { outcome, conflict })
+    }
+
     /// Number of first-effect hosted transfer events represented by this reducer.
     pub fn transfer_events(&self) -> u64 {
         self.transfer_events
@@ -913,7 +1033,7 @@ impl HostedScopeService {
             .is_some_and(|grants| grants.contains(&grant))
     }
 
-    fn authorized(
+    pub(crate) fn authorized(
         &self,
         caller: HostedCaller,
         scope: &HostedScope,
@@ -941,10 +1061,19 @@ impl HostedScopeService {
                 .is_some_and(|grants| grants.contains(&required))
     }
 
-    fn evidence_class_permitted(&self, scope: &HostedScope, class: EvidenceClass) -> bool {
+    pub(crate) fn evidence_class_permitted(
+        &self,
+        scope: &HostedScope,
+        class: EvidenceClass,
+    ) -> bool {
         self.enrollments
             .get(scope)
             .is_some_and(|preview| preview.selected_evidence.contains(&class))
+    }
+
+    /// Current pinned retention terms for an enrolled scope, when present.
+    pub(crate) fn retention_terms(&self, scope: &HostedScope) -> Option<RetentionTerms> {
+        self.retention.get(scope).map(|(_, terms)| *terms)
     }
 
     fn mutate(
@@ -1108,10 +1237,50 @@ fn mutation_digest(
     Ok(sha384(&bytes))
 }
 
+fn validate_policy_release(release: &ScopedPolicyRelease) -> Result<(), HostedScopeError> {
+    if release.branch_or_target.is_empty()
+        || release.branch_or_target.len() > 4_096
+        || release.policy_bytes.is_empty()
+        || release.policy_bytes.len() > 262_144
+        || release.bytes.is_empty()
+        || release.bytes.len() > MAX_HOSTED_CONTROL_BYTES
+    {
+        return Err(HostedScopeError::MalformedInput("policy release"));
+    }
+    if canonical_policy_digest(&release.policy_bytes) != release.digest {
+        return Err(HostedScopeError::MalformedInput("policy digest"));
+    }
+    let predecessor_valid = if release.epoch == 0 {
+        release.predecessor_policy_digest.is_none()
+    } else {
+        release.predecessor_policy_digest.is_some()
+    };
+    if !predecessor_valid {
+        return Err(HostedScopeError::MalformedInput(
+            "predecessor policy digest",
+        ));
+    }
+    Ok(())
+}
+
 fn encode_policy_payload(release: &ScopedPolicyRelease) -> Result<Vec<u8>, HostedScopeError> {
     let mut out = Vec::new();
+    put_b(&mut out, &release.team_id)?;
+    put_b(&mut out, &release.repository)?;
+    put_b(&mut out, &release.branch_or_target)?;
+    put_b(&mut out, &release.policy_id)?;
     put_u64(&mut out, release.epoch);
+    put_u64(&mut out, release.version);
     put_b(&mut out, &release.digest)?;
+    put_u64(
+        &mut out,
+        u64::from(release.predecessor_policy_digest.is_some()),
+    );
+    if let Some(predecessor) = release.predecessor_policy_digest {
+        put_b(&mut out, &predecessor)?;
+    }
+    put_b(&mut out, &release.policy_bytes)?;
+    put_b(&mut out, &release.signer_key_id)?;
     put_b(&mut out, &release.bytes)?;
     Ok(out)
 }
@@ -1167,6 +1336,7 @@ mod tests {
             .unwrap(),
             [team.wrapping_add(8); 16],
             [repo.wrapping_add(8); 16],
+            b"refs/heads/main".to_vec(),
         )
         .unwrap()
     }

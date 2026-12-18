@@ -203,6 +203,9 @@ pub struct PublicKey {
     mldsa: Vec<u8>,
     /// Empty for strict keys.
     ecdsa: Vec<u8>,
+    key_id: KeyId,
+    mldsa_key_id: KeyId,
+    ecdsa_key_id: Option<KeyId>,
 }
 
 impl PublicKey {
@@ -222,10 +225,16 @@ impl PublicKey {
         }
         // The 0x04 prefix rules out the DER (0x30) form AWS-LC would also take.
         ParsedPublicKey::new(&ECDSA_P384_SHA384_ASN1, ecdsa).map_err(|_| SigError::Malformed)?;
+        let key_id = composite_key_id(alg, mldsa, ecdsa);
+        let mldsa_key_id = component_key_id(SigAlgorithmComponent::MlDsa87, mldsa);
+        let ecdsa_key_id = Some(component_key_id(SigAlgorithmComponent::EcdsaP384, ecdsa));
         Ok(Self {
             alg,
             mldsa: mldsa.to_vec(),
             ecdsa: ecdsa.to_vec(),
+            key_id,
+            mldsa_key_id,
+            ecdsa_key_id,
         })
     }
 
@@ -234,10 +243,14 @@ impl PublicKey {
         if mldsa.len() != MLDSA87_PUBLIC_KEY_LEN {
             return Err(SigError::Malformed);
         }
+        let mldsa_key_id = component_key_id(SigAlgorithmComponent::MlDsa87, mldsa);
         Ok(Self {
             alg: SigAlgorithm::MlDsa87,
             mldsa: mldsa.to_vec(),
             ecdsa: Vec::new(),
+            key_id: mldsa_key_id,
+            mldsa_key_id,
+            ecdsa_key_id: None,
         })
     }
 
@@ -289,26 +302,22 @@ impl PublicKey {
     /// The key's Key_ID: the composite Key_ID for composite keys, the ML-DSA-87
     /// component Key_ID for strict keys.
     pub fn key_id(&self) -> KeyId {
-        if self.alg.is_composite() {
-            composite_key_id(self.alg, &self.mldsa, &self.ecdsa)
-        } else {
-            component_key_id(SigAlgorithmComponent::MlDsa87, &self.mldsa)
-        }
+        self.key_id
     }
 
     /// The component Key_IDs, ML-DSA-87 first, then ECDSA P-384 for composite keys.
     pub fn component_key_ids(&self) -> Vec<(SigAlgorithmComponent, KeyId)> {
-        let mut out = vec![(
-            SigAlgorithmComponent::MlDsa87,
-            component_key_id(SigAlgorithmComponent::MlDsa87, &self.mldsa),
-        )];
-        if self.alg.is_composite() {
-            out.push((
-                SigAlgorithmComponent::EcdsaP384,
-                component_key_id(SigAlgorithmComponent::EcdsaP384, &self.ecdsa),
-            ));
+        let mut out = Vec::with_capacity(if self.ecdsa_key_id.is_some() { 2 } else { 1 });
+        out.push((SigAlgorithmComponent::MlDsa87, self.mldsa_key_id));
+        if let Some(ecdsa) = self.ecdsa_key_id {
+            out.push((SigAlgorithmComponent::EcdsaP384, ecdsa));
         }
         out
+    }
+
+    /// The precomputed component Key_IDs without allocating.
+    pub(crate) fn component_key_id_pair(&self) -> (KeyId, Option<KeyId>) {
+        (self.mldsa_key_id, self.ecdsa_key_id)
     }
 }
 

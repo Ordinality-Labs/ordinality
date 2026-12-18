@@ -110,6 +110,15 @@ version, exact byte length, SHA-384 canonical domain-separated policy digest,
 predecessor digest, signer key ID, release signature digest, and activation
 state. Those recorded values are the pins for the rest of the run.
 
+The signed release preimage includes the exact 16-byte team identifier before
+the repository and target fields. Each client compares that signed team value
+with its locally approved enrollment before staging or activating the release.
+Team-bound releases use the versioned `pqvcs/hosted-policy-release/v2` domain
+tag so older unscoped release bytes cannot be interpreted as the new format.
+The fixture must import an alpha release under beta enrollment with the same
+publisher, repository, and target and observe a release-binding refusal with
+the beta pin unchanged.
+
 | Alias | Epoch | Predecessor | Fixture semantics | Required use |
 | --- | ---: | --- | --- | --- |
 | `POL-A-000` | 0 | empty | Baseline alpha policy. Automated actor requires an exact ACW; the explicitly permitted human/device path may omit one. No hosted witness requirement. | Initial enrollment and the free/local baseline comparison. |

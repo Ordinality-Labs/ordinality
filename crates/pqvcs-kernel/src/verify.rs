@@ -49,21 +49,29 @@
 //! flagged ([`FlagReason::UnderFlaggedDelegation`]): a delegation made with
 //! a stolen key hands its power to the agent.
 use std::collections::HashMap;
+use std::sync::Arc;
 
+use crate::crypto::sign::{verify_signatures_parallel, ParsedVerifyKey, SigTask};
 use crate::crypto::{KeyId, Profile, PublicKey};
 use crate::encoding::Canonical;
-use crate::error::{DecodeError, KernelError, SigError};
+use crate::error::{DecodeError, DelegationError, KernelError, SigError};
 use crate::hash::HashAlgorithm;
-use crate::identity::{KeyState, KeyStateModel, RecoveryPolicy};
+use crate::identity::{
+    delegation_covers, KeyState, KeyStateModel, RecoveryPolicy, MAX_DELEGATION_MS,
+};
 use crate::log::authorize::{
-    authorize_repo_entry, check_profile, record_type, IdentityState, RecordType,
+    check_header_binding, check_profile, decode_repo_entry, record_type, DecodedRepoEntry,
+    IdentityState,
 };
 use crate::log::{KeyResolver, ServerEnvelope, StoredEntry};
 use crate::merkle::MerkleTree;
 use crate::record::{
-    previous_operation_hash, ActionRecord, DelegationRecord, LocalOperationRecord, Payload,
-    SignedRecord,
+    previous_operation_hash, DelegationRecord, LocalOperationRecord, SignedRecord,
 };
+
+/// Maximum number of entries queued per parallel signature verification batch,
+/// keeping memory bounded for streaming iterators.
+const VERIFY_BATCH_SIZE: usize = 128;
 
 /// Why a log entry failed a full-log check (Requirement 9.10).
 #[derive(thiserror::Error, Debug)]
@@ -190,12 +198,30 @@ impl Chain {
         stored: &StoredEntry,
         identity_log: bool,
     ) -> Result<(ServerEnvelope, Vec<u8>), VerifyFailure> {
-        let index = self.passed;
+        self.check_at(
+            stored,
+            identity_log,
+            self.passed,
+            &self.prev_entry_hash,
+            None,
+        )
+    }
+
+    /// Checks 1 to 7 for an entry at tentative position `index` with
+    /// `prev_entry_hash` and optional uncommitted intra-batch `extra_entry_ids`.
+    fn check_at(
+        &self,
+        stored: &StoredEntry,
+        identity_log: bool,
+        index: u64,
+        prev_entry_hash: &[u8],
+        extra_entry_ids: Option<&HashMap<Vec<u8>, u64>>,
+    ) -> Result<(ServerEnvelope, Vec<u8>), VerifyFailure> {
         let env = ServerEnvelope::decode(&stored.envelope).map_err(VerifyFailure::Envelope)?;
         if env.index != index {
             return Err(VerifyFailure::Index { found: env.index });
         }
-        if env.prev_entry_hash != self.prev_entry_hash {
+        if env.prev_entry_hash != prev_entry_hash {
             return Err(VerifyFailure::PrevEntryHash);
         }
         let entry_id = self.alg.digest(&stored.payload);
@@ -213,7 +239,11 @@ impl Chain {
                 found: env.identity_position,
             });
         }
-        if let Some(&first) = self.entry_ids.get(&entry_id) {
+        if let Some(&first) = self
+            .entry_ids
+            .get(&entry_id)
+            .or_else(|| extra_entry_ids.and_then(|m| m.get(&entry_id)))
+        {
             return Err(VerifyFailure::DuplicateEntry { first });
         }
         Ok((env, entry_id))
@@ -252,22 +282,81 @@ impl Chain {
     }
 }
 
-/// Public keys from the caller's resolver, key state from the Identity_Log's
-/// model. A resolved key must still have the Key_ID asked for, so any key
-/// source will do; key state is only ever taken from the model.
-struct IdentityKeys<'a> {
-    keys: &'a dyn KeyResolver,
-    identity: &'a KeyStateModel,
+/// Verification-scoped cache of resolved and parsed public keys, keyed by
+/// `KeyId`. Avoids repeated `KeyResolver::public_key` clones, SHA-384 Key_ID
+/// recomputation, and AWS-LC FFI key parsing across entries.
+struct VerifiedKeyCache {
+    keys: HashMap<KeyId, Arc<ParsedVerifyKey>>,
 }
 
-impl KeyResolver for IdentityKeys<'_> {
-    fn public_key(&self, key_id: &KeyId) -> Option<PublicKey> {
-        self.keys.public_key(key_id)
+impl VerifiedKeyCache {
+    fn new() -> Self {
+        Self {
+            keys: HashMap::new(),
+        }
     }
 
-    fn key_state(&self, key_id: &KeyId, identity_position: u64) -> KeyState {
-        self.identity.state(key_id, identity_position)
+    fn resolve(
+        &mut self,
+        keys: &dyn KeyResolver,
+        identity: &KeyStateModel,
+        id: &KeyId,
+        identity_position: u64,
+    ) -> Result<Arc<ParsedVerifyKey>, KernelError> {
+        if let Some(cached) = self.keys.get(id) {
+            return Ok(Arc::clone(cached));
+        }
+        match keys.public_key(id) {
+            Some(pk) if pk.key_id() == *id => {
+                let parsed = Arc::new(ParsedVerifyKey::from_public_key(&pk));
+                self.keys.insert(*id, Arc::clone(&parsed));
+                Ok(parsed)
+            }
+            Some(_) => Err(SigError::KeyIdMismatch.into()),
+            None => Err(KernelError::KeyState {
+                key: *id,
+                state: match identity.state(id, identity_position) {
+                    // A key the resolver can't produce can't sign.
+                    KeyState::Valid => KeyState::NotYetAdded,
+                    other => other,
+                },
+            }),
+        }
     }
+}
+
+/// [`KernelError::KeyState`] unless `id` is `Valid` at `identity_position`.
+fn require_valid(
+    identity: &KeyStateModel,
+    id: &KeyId,
+    identity_position: u64,
+) -> Result<(), KernelError> {
+    match identity.state(id, identity_position) {
+        KeyState::Valid => Ok(()),
+        state => Err(KernelError::KeyState { key: *id, state }),
+    }
+}
+
+/// A delegation entry whose signature and duration are verified as part of
+/// `verify_full_log`, cached with its decoded record and pre-parsed agent key.
+#[derive(Clone)]
+struct VerifiedDelegation {
+    record: DelegationRecord,
+    delegator: KeyId,
+    agent_key: Arc<ParsedVerifyKey>,
+}
+
+/// A repository-log entry prepared in Phase 1 and awaiting Phase 2 signature
+/// verification and Phase 3 ordered commitment.
+struct PendingRepoEntry {
+    index: u64,
+    stored: StoredEntry,
+    entry_id: Vec<u8>,
+    verify_key: Arc<ParsedVerifyKey>,
+    post_sig_error: Option<KernelError>,
+    own_flag: Option<FlagReason>,
+    under_flagged_delegation: Option<u64>,
+    verified_delegation: Option<VerifiedDelegation>,
 }
 
 /// The flag for an entry signed by `key` with this envelope, if any.
@@ -322,65 +411,269 @@ impl Verifier {
         identity: &KeyStateModel,
         expected_root: Option<&[u8]>,
     ) -> LogVerificationReport {
-        let resolver = IdentityKeys { keys, identity };
         let mut chain = Chain::new(self.alg);
-        // The delegation entries already checked, by Entry_ID.
-        let mut delegations: HashMap<Vec<u8>, SignedRecord<DelegationRecord>> = HashMap::new();
-        // The flagged delegation entries, by Entry_ID, with their indexes.
+        let mut key_cache = VerifiedKeyCache::new();
+        // The verified delegation entries already committed, by Entry_ID.
+        let mut delegations: HashMap<Vec<u8>, VerifiedDelegation> = HashMap::new();
+        // The flagged delegation entries already committed, by Entry_ID, with their indexes.
         let mut flagged_delegations: HashMap<Vec<u8>, u64> = HashMap::new();
         let mut flagged = Vec::new();
-        for stored in entries {
-            let index = chain.passed;
-            let checked = chain.check(&stored, false).and_then(|(env, entry_id)| {
-                let (kind, tag) = record_type(false, &stored.payload).map_err(KernelError::from)?;
-                check_profile(&stored.payload, tag, self.profile)?;
-                let lookup = |id: &[u8]| Ok(delegations.get(id).cloned());
-                let signer = authorize_repo_entry(
-                    kind,
-                    self.profile,
-                    &stored.payload,
-                    &stored.signature,
-                    &resolver,
-                    env.identity_position,
-                    env.server_time,
-                    &lookup,
-                )?;
-                Ok((env, entry_id, kind, signer))
-            });
-            let (env, entry_id, kind, signer) = match checked {
-                Ok(c) => c,
-                Err(failure) => return chain.report(Some((index, failure)), flagged, None),
-            };
-            let own_flag =
-                compromise_flag(identity, &signer, env.server_time, env.identity_position);
-            let own_flagged = own_flag.is_some();
-            if let Some(reason) = own_flag {
-                flagged.push((index, reason));
-            }
-            if kind == RecordType::Action {
-                // The action decoded during authorization; a named delegation
-                // passed earlier, or the action would have been rejected.
-                let named = Payload::<ActionRecord>::decode(&stored.payload)
-                    .ok()
-                    .and_then(|p| p.record.delegation);
-                if let Some(&delegation_index) = named.and_then(|id| flagged_delegations.get(&id)) {
-                    flagged.push((
+        let mut iter = entries.into_iter();
+        let mut batch: Vec<PendingRepoEntry> = Vec::with_capacity(VERIFY_BATCH_SIZE);
+        let mut batch_entry_ids: HashMap<Vec<u8>, u64> = HashMap::new();
+        let mut batch_delegations: HashMap<Vec<u8>, VerifiedDelegation> = HashMap::new();
+        let mut batch_flagged_delegations: HashMap<Vec<u8>, u64> = HashMap::new();
+
+        loop {
+            batch.clear();
+            batch_entry_ids.clear();
+            batch_delegations.clear();
+            batch_flagged_delegations.clear();
+
+            let mut next_index = chain.passed;
+            let mut prev_entry_hash = chain.prev_entry_hash.clone();
+            let mut phase1_failure: Option<(u64, VerifyFailure)> = None;
+            let mut exhausted = false;
+
+            // Phase 1 (caller thread, sequential): chain checks, single-pass
+            // decode, key resolution, header validation, and delegation lookup.
+            while batch.len() < VERIFY_BATCH_SIZE {
+                let Some(stored) = iter.next() else {
+                    exhausted = true;
+                    break;
+                };
+                let index = next_index;
+                let prepared = chain
+                    .check_at(
+                        &stored,
+                        false,
                         index,
+                        &prev_entry_hash,
+                        Some(&batch_entry_ids),
+                    )
+                    .and_then(|(env, entry_id)| {
+                        let decoded = decode_repo_entry(self.profile, &stored.payload)?;
+                        match decoded {
+                            DecodedRepoEntry::Action { header, record } => match &record.delegation
+                            {
+                                None => {
+                                    let actor_key = key_cache.resolve(
+                                        keys,
+                                        identity,
+                                        &record.actor,
+                                        env.identity_position,
+                                    )?;
+                                    check_header_binding(&header, &actor_key, &stored.signature)?;
+                                    let post_sig_error = require_valid(
+                                        identity,
+                                        &record.actor,
+                                        env.identity_position,
+                                    )
+                                    .err();
+                                    let own_flag = compromise_flag(
+                                        identity,
+                                        &record.actor,
+                                        env.server_time,
+                                        env.identity_position,
+                                    );
+                                    Ok((entry_id, actor_key, post_sig_error, own_flag, None, None))
+                                }
+                                Some(delegation_id) => {
+                                    let del = delegations
+                                        .get(delegation_id)
+                                        .or_else(|| batch_delegations.get(delegation_id))
+                                        .ok_or_else(|| {
+                                            KernelError::from(DelegationError::Missing)
+                                        })?;
+                                    let _delegator = key_cache.resolve(
+                                        keys,
+                                        identity,
+                                        &del.delegator,
+                                        env.identity_position,
+                                    )?;
+                                    require_valid(identity, &del.delegator, env.identity_position)?;
+                                    if record.actor != del.agent_key.key_id() {
+                                        return Err(KernelError::from(
+                                            DelegationError::NotCovered {
+                                                reason: "agent key",
+                                            },
+                                        )
+                                        .into());
+                                    }
+                                    check_header_binding(
+                                        &header,
+                                        &del.agent_key,
+                                        &stored.signature,
+                                    )?;
+                                    let post_sig_error =
+                                        delegation_covers(&del.record, &record, env.server_time)
+                                            .map_err(KernelError::from)
+                                            .err();
+                                    let own_flag = compromise_flag(
+                                        identity,
+                                        &record.actor,
+                                        env.server_time,
+                                        env.identity_position,
+                                    );
+                                    let under_flagged = flagged_delegations
+                                        .get(delegation_id)
+                                        .or_else(|| batch_flagged_delegations.get(delegation_id))
+                                        .copied();
+                                    Ok((
+                                        entry_id,
+                                        Arc::clone(&del.agent_key),
+                                        post_sig_error,
+                                        own_flag,
+                                        under_flagged,
+                                        None,
+                                    ))
+                                }
+                            },
+                            DecodedRepoEntry::Delegation { header, record } => {
+                                let delegator_key = key_cache.resolve(
+                                    keys,
+                                    identity,
+                                    &record.delegator,
+                                    env.identity_position,
+                                )?;
+                                check_header_binding(&header, &delegator_key, &stored.signature)?;
+                                let post_sig_error = require_valid(
+                                    identity,
+                                    &record.delegator,
+                                    env.identity_position,
+                                )
+                                .and_then(|()| {
+                                    if record.expiry.saturating_sub(record.not_before)
+                                        > MAX_DELEGATION_MS
+                                    {
+                                        Err(DelegationError::TooLong.into())
+                                    } else {
+                                        Ok(())
+                                    }
+                                })
+                                .err();
+                                let own_flag = compromise_flag(
+                                    identity,
+                                    &record.delegator,
+                                    env.server_time,
+                                    env.identity_position,
+                                );
+                                let agent_key = Arc::new(ParsedVerifyKey::from_public_key(
+                                    &record.agent_public_key,
+                                ));
+                                let delegator = record.delegator;
+                                let verified_del = VerifiedDelegation {
+                                    record,
+                                    delegator,
+                                    agent_key,
+                                };
+                                Ok((
+                                    entry_id,
+                                    delegator_key,
+                                    post_sig_error,
+                                    own_flag,
+                                    None,
+                                    Some(verified_del),
+                                ))
+                            }
+                        }
+                    });
+
+                match prepared {
+                    Ok((
+                        entry_id,
+                        verify_key,
+                        post_sig_error,
+                        own_flag,
+                        under_flagged_delegation,
+                        verified_delegation,
+                    )) => {
+                        let stop_batch = post_sig_error.is_some();
+                        prev_entry_hash = self.alg.digest(&stored.envelope);
+                        batch_entry_ids.insert(entry_id.clone(), index);
+                        if let Some(ref del) = verified_delegation {
+                            if own_flag.is_some() {
+                                batch_flagged_delegations.insert(entry_id.clone(), index);
+                            }
+                            batch_delegations.insert(entry_id.clone(), del.clone());
+                        }
+                        next_index = next_index.saturating_add(1);
+                        batch.push(PendingRepoEntry {
+                            index,
+                            stored,
+                            entry_id,
+                            verify_key,
+                            post_sig_error,
+                            own_flag,
+                            under_flagged_delegation,
+                            verified_delegation,
+                        });
+                        if stop_batch {
+                            break;
+                        }
+                    }
+                    Err(failure) => {
+                        phase1_failure = Some((index, failure));
+                        break;
+                    }
+                }
+            }
+
+            // Phase 2 (parallel): verify all queued signatures across available cores.
+            let sig_tasks: Vec<SigTask<'_>> = batch
+                .iter()
+                .map(|item| SigTask {
+                    key: &item.verify_key,
+                    payload: &item.stored.payload,
+                    signature: &item.stored.signature,
+                })
+                .collect();
+            let sig_results = verify_signatures_parallel(&sig_tasks);
+
+            // Phase 3 (caller thread, exact index order): report signature errors
+            // before post-signature authorization errors, commit passing entries.
+            for (item, sig_res) in batch.drain(..).zip(sig_results) {
+                if let Err(sig_err) = sig_res {
+                    return chain.report(
+                        Some((item.index, VerifyFailure::Rejected(sig_err.into()))),
+                        flagged,
+                        None,
+                    );
+                }
+                if let Some(post_err) = item.post_sig_error {
+                    return chain.report(
+                        Some((item.index, VerifyFailure::Rejected(post_err))),
+                        flagged,
+                        None,
+                    );
+                }
+                let own_flagged = item.own_flag.is_some();
+                if let Some(reason) = item.own_flag {
+                    flagged.push((item.index, reason));
+                }
+                if let Some(delegation_index) = item.under_flagged_delegation {
+                    flagged.push((
+                        item.index,
                         FlagReason::UnderFlaggedDelegation { delegation_index },
                     ));
                 }
-            }
-            chain.accept(entry_id.clone(), &stored.envelope);
-            if kind == RecordType::Delegation {
-                if own_flagged {
-                    flagged_delegations.insert(entry_id.clone(), index);
+                chain.accept(item.entry_id.clone(), &item.stored.envelope);
+                if let Some(del) = item.verified_delegation {
+                    if own_flagged {
+                        flagged_delegations.insert(item.entry_id.clone(), item.index);
+                    }
+                    delegations.insert(item.entry_id, del);
                 }
-                delegations.insert(
-                    entry_id,
-                    SignedRecord::from_parts(stored.payload, stored.signature),
-                );
+            }
+
+            if let Some(failure) = phase1_failure {
+                return chain.report(Some(failure), flagged, None);
+            }
+            if exhausted {
+                break;
             }
         }
+
         chain.report(None, flagged, expected_root)
     }
 
@@ -465,18 +758,61 @@ impl Verifier {
         ops: &[SignedRecord<LocalOperationRecord>],
         device_key: &PublicKey,
     ) -> Result<(), KernelError> {
-        let key_id = device_key.key_id();
-        let mut previous = None;
-        for (position, op) in (0u64..).zip(ops) {
-            let record = op.decode_record()?;
-            if record.previous != previous_operation_hash(previous, self.alg) {
-                return Err(KernelError::BrokenChain { position });
+        if ops.is_empty() {
+            return Ok(());
+        }
+        let parsed_key = ParsedVerifyKey::from_public_key(device_key);
+        let key_id = parsed_key.key_id();
+        let mut previous: Option<&SignedRecord<LocalOperationRecord>> = None;
+        let mut position: u64 = 0;
+
+        for chunk in ops.chunks(VERIFY_BATCH_SIZE) {
+            let mut tasks: Vec<SigTask<'_>> = Vec::with_capacity(chunk.len());
+            let mut phase1_err: Option<KernelError> = None;
+
+            for op in chunk {
+                let decoded = match op.decode_payload() {
+                    Ok(p) => p,
+                    Err(e) => {
+                        phase1_err = Some(e.into());
+                        break;
+                    }
+                };
+                if decoded.record.previous != previous_operation_hash(previous, self.alg) {
+                    phase1_err = Some(KernelError::BrokenChain { position });
+                    break;
+                }
+                if decoded.record.signer != key_id {
+                    phase1_err = Some(SigError::KeyIdMismatch.into());
+                    break;
+                }
+                if decoded.header.profile != self.profile {
+                    phase1_err = Some(KernelError::ProfileMismatch {
+                        expected: self.profile,
+                        found: decoded.header.profile.id().to_vec(),
+                    });
+                    break;
+                }
+                if let Err(e) = check_header_binding(&decoded.header, &parsed_key, &op.signature) {
+                    phase1_err = Some(e);
+                    break;
+                }
+                tasks.push(SigTask {
+                    key: &parsed_key,
+                    payload: &op.payload,
+                    signature: &op.signature,
+                });
+                previous = Some(op);
+                position = position.saturating_add(1);
             }
-            if record.signer != key_id {
-                return Err(SigError::KeyIdMismatch.into());
+
+            let sig_results = verify_signatures_parallel(&tasks);
+            for res in sig_results {
+                res?;
             }
-            op.verify(self.profile, device_key)?;
-            previous = Some(op);
+            if let Some(err) = phase1_err {
+                return Err(err);
+            }
         }
         Ok(())
     }
@@ -1322,6 +1658,233 @@ mod backend_tests {
         bad.signature = Signature::new(bad.signature.alg(), bytes);
         assert!(matches!(
             v.verify_local_ops(&[first, bad], device.public()),
+            Err(KernelError::Signature(_))
+        ));
+    }
+
+    fn corrupt_sig(sig: &Signature) -> Signature {
+        let mut bytes = sig.bytes().to_vec();
+        bytes[3] ^= 1;
+        Signature::new(sig.alg(), bytes)
+    }
+
+    #[test]
+    fn error_precedence_reports_signature_before_post_sig_and_later_chain_errors() {
+        let mut w = world();
+        let agent = key();
+        let v = verifier();
+
+        // Revoke alice at index 1 with suspected compromise since T0 + 50, so
+        // entries at position 1 after T0 + 50 are flagged, and position 2 is revoked.
+        let revoke = identity_rec(
+            b"alice",
+            &w.alice,
+            IdentityChange::Revocation {
+                suspected_compromise: Some(T0 + 50),
+            },
+        );
+        w.append(&signed(&revoke, &w.alice));
+        let model = w.model();
+
+        // Entry 0: valid delegation at T0 + 60, position 1 (flagged!).
+        let d = signed(&delegation(&w.alice, &agent, 1_000), &w.alice);
+        let did = ALG.digest(&d.payload);
+        // Entry 1: valid direct action at T0 + 70, position 1 (flagged!).
+        let a1 = signed(&action(w.alice.key_id(), None, b"src/1", 1), &w.alice);
+
+        // Case 1: Entry k=2 (direct action) has BOTH a bad signature AND fails
+        // require_valid (position 2, where alice is revoked). Must report
+        // Signature error at index 2, entries_checked == 2, flagged only < 2.
+        let a2 = signed(&action(w.alice.key_id(), None, b"src/2", 2), &w.alice);
+        let a2_bad = (a2.payload.clone(), corrupt_sig(&a2.signature), T0 + 80, 2);
+        let a3_ok = signed(&action(w.alice.key_id(), None, b"src/3", 3), &w.alice);
+        let report = v.verify_full_log(
+            chained(&[
+                item(&d, T0 + 60, 1),
+                item(&a1, T0 + 70, 1),
+                a2_bad,
+                item(&a3_ok, T0 + 90, 1),
+            ]),
+            model,
+            model,
+            None,
+        );
+        assert!(matches!(
+            failure(&report),
+            (2, VerifyFailure::Rejected(KernelError::Signature(_)))
+        ));
+        assert_eq!(report.entries_checked, 2);
+        assert_eq!(report.flagged.len(), 2);
+        assert!(report.flagged.iter().all(|(idx, _)| *idx < 2));
+
+        // Case 2: Entry k=2 (delegated action) has BOTH a bad signature AND
+        // fails delegation_covers (outside window T0 + 2_000). Must report
+        // Signature error at index 2, entries_checked == 2, flagged only < 2.
+        let ag = signed(
+            &action(agent.key_id(), Some(did.clone()), b"src/ag", 4),
+            &agent,
+        );
+        let ag_bad = (
+            ag.payload.clone(),
+            corrupt_sig(&ag.signature),
+            T0 + 2_000,
+            1,
+        );
+        let report = v.verify_full_log(
+            chained(&[item(&d, T0 + 60, 1), item(&a1, T0 + 70, 1), ag_bad]),
+            model,
+            model,
+            None,
+        );
+        assert!(matches!(
+            failure(&report),
+            (2, VerifyFailure::Rejected(KernelError::Signature(_)))
+        ));
+        assert_eq!(report.entries_checked, 2);
+        assert_eq!(report.flagged.len(), 2);
+        assert!(report.flagged.iter().all(|(idx, _)| *idx < 2));
+
+        // Case 3: Entry k=2 has a bad signature AND entry k+1=3 has a bad
+        // PrevEntryHash in the same batch. Must report Signature error at index 2.
+        let mut entries = chained(&[
+            item(&d, T0 + 60, 1),
+            item(&a1, T0 + 70, 1),
+            (a2.payload.clone(), corrupt_sig(&a2.signature), T0 + 80, 1),
+            item(&a3_ok, T0 + 90, 1),
+        ]);
+        let mut env3 = ServerEnvelope::decode(&entries[3].envelope).unwrap();
+        env3.prev_entry_hash = vec![0xAA; 48];
+        entries[3].envelope = env3.encode().unwrap();
+        let report = v.verify_full_log(entries, model, model, None);
+        assert!(matches!(
+            failure(&report),
+            (2, VerifyFailure::Rejected(KernelError::Signature(_)))
+        ));
+        assert_eq!(report.entries_checked, 2);
+        assert_eq!(report.flagged.len(), 2);
+        assert!(report.flagged.iter().all(|(idx, _)| *idx < 2));
+
+        // Case 4: Entry k=0 is a Delegation with a bad signature AND TooLong,
+        // followed in the same batch by an Action referencing it. Must report
+        // Signature error at index 0.
+        let long_d = signed(
+            &delegation(&w.alice, &agent, MAX_DELEGATION_MS + 1),
+            &w.alice,
+        );
+        let long_did = ALG.digest(&long_d.payload);
+        let under_long = signed(&action(agent.key_id(), Some(long_did), b"src/x", 5), &agent);
+        let report = v.verify_full_log(
+            chained(&[
+                (
+                    long_d.payload.clone(),
+                    corrupt_sig(&long_d.signature),
+                    T0 + 10,
+                    1,
+                ),
+                item(&under_long, T0 + 20, 1),
+            ]),
+            model,
+            model,
+            None,
+        );
+        assert!(matches!(
+            failure(&report),
+            (0, VerifyFailure::Rejected(KernelError::Signature(_)))
+        ));
+        assert_eq!(report.entries_checked, 0);
+        assert!(report.flagged.is_empty());
+    }
+
+    #[test]
+    fn delegated_actions_cache_keys_and_verified_delegations_across_batches() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingResolver<'a> {
+            inner: &'a KeyStateModel,
+            public_key_calls: AtomicUsize,
+        }
+
+        impl KeyResolver for CountingResolver<'_> {
+            fn public_key(&self, key_id: &KeyId) -> Option<PublicKey> {
+                self.public_key_calls.fetch_add(1, Ordering::Relaxed);
+                self.inner.public_key(key_id).cloned()
+            }
+
+            fn key_state(&self, key_id: &KeyId, identity_position: u64) -> KeyState {
+                self.inner.state(key_id, identity_position)
+            }
+        }
+
+        let w = world();
+        let agent = key();
+        let v = verifier();
+        let pos = 1;
+
+        // 1 delegation + 140 delegated actions (> VERIFY_BATCH_SIZE = 128)
+        // so we exercise both intra-batch and cross-batch delegation caching.
+        let d = signed(&delegation(&w.alice, &agent, 10_000), &w.alice);
+        let did = ALG.digest(&d.payload);
+        let mut raw = Vec::with_capacity(141);
+        raw.push(item(&d, T0, pos));
+        for i in 0..140u64 {
+            let path = format!("src/file_{i}.rs");
+            let a = signed(
+                &action(agent.key_id(), Some(did.clone()), path.as_bytes(), i),
+                &agent,
+            );
+            raw.push(item(&a, T0 + 1 + i, pos));
+        }
+        let log_entries = chained(&raw);
+        let mut tree = MerkleTree::new(ALG);
+        for e in &log_entries {
+            tree.push(&e.envelope);
+        }
+        let expected_root = tree.root(tree.len()).unwrap();
+
+        let counting = CountingResolver {
+            inner: w.model(),
+            public_key_calls: AtomicUsize::new(0),
+        };
+        let report = v.verify_full_log(log_entries, &counting, w.model(), Some(&expected_root));
+        assert!(report.passed(), "{report:?}");
+        assert_eq!(report.entries_checked, 141);
+        // Delegator key is resolved once and cached for all 140 delegated actions.
+        assert_eq!(counting.public_key_calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn verify_local_ops_parallel_and_error_precedence() {
+        let device = key();
+        let v = verifier();
+        let make_op = |previous: Vec<u8>, n: u64| LocalOperationRecord {
+            operation_type: 1,
+            repository: b"acme/widgets".to_vec(),
+            signer: device.key_id(),
+            delegation: None,
+            agent_run: None,
+            previous,
+            inputs: vec![],
+            outputs: vec![],
+            client_time: n,
+        };
+
+        // 12 operations (> PARALLEL_THRESHOLD) verify in parallel.
+        let mut ops = Vec::with_capacity(12);
+        let mut prev = ALG.zero();
+        for n in 0..12u64 {
+            let s = signed(&make_op(prev, n), &device);
+            prev = ALG.digest(&s.payload);
+            ops.push(s);
+        }
+        v.verify_local_ops(&ops, device.public()).unwrap();
+
+        // Op 5 has a bad signature AND op 6 has a BrokenChain: must report Signature error.
+        let mut bad_ops = ops.clone();
+        bad_ops[5].signature = corrupt_sig(&bad_ops[5].signature);
+        let broken = signed(&make_op(vec![0xFF; 48], 6), &device);
+        bad_ops[6] = broken;
+        assert!(matches!(
+            v.verify_local_ops(&bad_ops, device.public()),
             Err(KernelError::Signature(_))
         ));
     }
