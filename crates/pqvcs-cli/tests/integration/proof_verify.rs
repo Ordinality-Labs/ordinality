@@ -450,18 +450,49 @@ fn human_bundle_rejects_wrong_trust_anchor_and_corrupted_signatures() {
 }
 
 #[test]
+#[ignore]
+fn agent_proof_create_child_helper() {
+    let Ok(work) = std::env::var("ORD_PROOF_VERIFY_AGENT_WORK") else {
+        return;
+    };
+    let work = PathBuf::from(work);
+    fs::create_dir_all(work.join("demo")).unwrap();
+    fs::write(work.join("demo/file.txt"), b"agent change\n").unwrap();
+    let out = std::process::Command::new(binary())
+        .args(["proof", "create", "--json"])
+        .current_dir(&work)
+        .output()
+        .expect("run ord proof create inside agent session");
+    assert!(
+        out.status.success(),
+        "ord proof create failed inside agent session: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    fs::write(work.join("agent-create.json"), &out.stdout).unwrap();
+}
+
+#[test]
 fn agent_bundle_verifies_crypto_and_refuses_tampering_and_warrant_bypass() {
     let sor = Sor::new("proof-agent-tamper");
     assert!(sor.run(["init", "--no-git"]).status.success());
     let device_anchor = first_signer_file(&sor.work());
 
-    // Run an actual agent session that creates a cryptographically signed agent proof bundle.
-    let agent_script = format!(
-        "mkdir -p demo && printf 'agent change\\n' > demo/file.txt && '{}' proof create --json > agent-create.json",
-        binary().display()
-    );
+    // Run an actual agent session that creates a cryptographically signed agent proof bundle
+    // using the current test binary as a cross-platform child helper (no /bin/sh dependency).
+    let helper = std::env::current_exe().unwrap();
+    let mut agent_args: Vec<std::ffi::OsString> = vec!["agent".into(), "--".into(), helper.into()];
+    for arg in [
+        "proof_verify::agent_proof_create_child_helper",
+        "--exact",
+        "--ignored",
+        "--nocapture",
+    ] {
+        agent_args.push(arg.into());
+    }
     let agent_run = sor
-        .command(["agent", "--", "/bin/sh", "-c", &agent_script])
+        .command(agent_args)
+        .env("ORD_PROOF_VERIFY_AGENT_WORK", sor.work())
         .output()
         .expect("run ord agent");
     assert!(
