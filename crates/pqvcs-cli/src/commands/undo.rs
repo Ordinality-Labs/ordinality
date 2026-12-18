@@ -42,7 +42,10 @@ pub(crate) fn refuse_git_in_progress(repo: &Repo, force: bool) -> Result<(), Cli
     if force || !crate::git::colocate::is_colocated(repo) {
         return Ok(());
     }
-    if let Some(operation) = crate::git::index::in_progress(&repo.root().join(".git"))? {
+    let git_dir = crate::git::binary::resolve_dot_git(repo.root())
+        .map(|dirs| dirs.git_dir)
+        .unwrap_or_else(|| repo.root().join(".git"));
+    if let Some(operation) = crate::git::index::in_progress(&git_dir)? {
         return Err(CliError::GitInProgress(operation));
     }
     Ok(())

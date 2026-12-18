@@ -372,11 +372,16 @@ fn file_patterns(contents: &[u8]) -> impl Iterator<Item = Pattern> + '_ {
 /// The exclude files Git contributes to the Repository at `root`, lowest
 /// precedence first, or `None` when `root` has no Colocated_Git.
 ///
-/// A Repository is colocated when `<root>/.git` is a directory and colocation
-/// wrote `<sor_dir>/git/config` (Requirement 4.4). Until it did, no Repository
-/// is colocated and a Snapshot reads no Git file at all.
+/// A Repository is colocated when `<root>/.git` is a directory or a linked
+/// worktree gitfile and colocation wrote `<sor_dir>/git/config`
+/// (Requirement 4.4). Until it did, no Repository is colocated and a Snapshot
+/// reads no Git file at all.
 pub fn git_excludes(root: &Path, sor_dir: &Path) -> Option<Vec<(ExcludeSource, PathBuf)>> {
-    if !root.join(".git").is_dir() || !sor_dir.join("git").join("config").is_file() {
+    if !sor_dir.join("git").join("config").is_file() {
+        return None;
+    }
+    let dirs = crate::git::binary::resolve_dot_git(root)?;
+    if !dirs.is_linked_worktree && dirs.git_dir != root.join(".git") {
         return None;
     }
     let mut files = Vec::with_capacity(2);
@@ -385,7 +390,7 @@ pub fn git_excludes(root: &Path, sor_dir: &Path) -> Option<Vec<(ExcludeSource, P
     }
     files.push((
         ExcludeSource::InfoExclude,
-        root.join(".git").join("info").join("exclude"),
+        dirs.common_dir.join("info").join("exclude"),
     ));
     Some(files)
 }
@@ -455,7 +460,10 @@ fn config_files(root: &Path) -> Vec<PathBuf> {
             }
         }
     }
-    files.push(root.join(".git").join("config"));
+    let common_dir = crate::git::binary::resolve_dot_git(root)
+        .map(|dirs| dirs.common_dir)
+        .unwrap_or_else(|| root.join(".git"));
+    files.push(common_dir.join("config"));
     files
 }
 
@@ -1246,6 +1254,49 @@ mod tests {
         )
         .unwrap();
         assert_eq!(user_excludes_file(repo.path()), Some(filename));
+    }
+
+    #[test]
+    fn git_excludes_resolves_linked_worktree_common_dir() {
+        let dir = TestDir::new("excludes-worktree");
+        let home = TestDir::new("excludes-worktree-home");
+        let mut env = EnvGuard::new();
+        isolate_git_env(&mut env, home.path());
+
+        let common = dir.path().join("main").join(".git");
+        let wt_git_dir = common.join("worktrees").join("feat");
+        let wt_root = dir.path().join("feat");
+        let wt_sor = wt_root.join(".sor");
+        fs::create_dir_all(common.join("info")).unwrap();
+        fs::create_dir_all(&wt_git_dir).unwrap();
+        fs::create_dir_all(wt_sor.join("git")).unwrap();
+
+        fs::write(
+            wt_root.join(".git"),
+            format!("gitdir: {}\n", wt_git_dir.display()),
+        )
+        .unwrap();
+        fs::write(wt_git_dir.join("commondir"), b"../..\n").unwrap();
+        fs::write(
+            common.join("config"),
+            b"[core]\n\texcludesFile = common-excludes\n",
+        )
+        .unwrap();
+        fs::write(wt_sor.join("git").join("config"), b"format = 1\n").unwrap();
+
+        assert_eq!(
+            git_excludes(&wt_root, &wt_sor),
+            Some(vec![
+                (
+                    ExcludeSource::ExcludesFile,
+                    PathBuf::from("common-excludes")
+                ),
+                (
+                    ExcludeSource::InfoExclude,
+                    common.join("info").join("exclude")
+                ),
+            ])
+        );
     }
 
     #[test]

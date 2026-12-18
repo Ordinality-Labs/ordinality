@@ -45,7 +45,7 @@ Colocation writes the `/.sor/` line in `.git/info/exclude`, writes `.sor/git/con
 
 For ordinary `ord` commands, if Git is missing or older than 2.34, the bridge turns off for that command and the command continues without Git. `ord git colocate` requires a usable Git; install Git 2.34 or newer, or set `ORD_GIT` to the full path of a suitable `git`, then retry.
 
-Colocation refuses a `.git` file, a bare repository, or a repository with `core.worktree` set; it names the reason and does not change `.git`. Use the main non-bare working repository instead. For a linked worktree, use its main repository for `ord`.
+Colocation supports standard `.git` directories and linked Git worktrees created with `git worktree add`. It refuses a `.git` file that is not a linked worktree (such as a Git submodule or `--separate-git-dir`), a bare repository, or a repository with `core.worktree` set; it names the reason and does not change `.git`.
 
 If Git refuses the repository because of ownership, run `git status` and follow Git's `safe.directory` instructions for that exact path, then run `ord git sync` again.
 
@@ -299,13 +299,17 @@ If `ord git sync` reports that a needed object is missing and leaves a ref uncha
 
 ### git worktree add
 
-A linked worktree made with Git is a plain Git worktree, not another colocated `ord` working copy:
+Linked worktrees created with Git support per-worktree colocation:
 
 ```console
-git worktree add <path> HEAD
+git worktree add ../feature feature
+cd ../feature
+ord init
 ```
 
-The new worktree has a `.git` file rather than a `.git` directory, has no `.sor`, and is not bridged. `ord` colocation refuses that layout. Use the main repository working copy for `ord` commands.
+Each linked worktree hosts its own independent `.sor` repository under its working-copy root, so concurrent `ord` commands in separate worktrees do not contend on `.sor/lock`. You can also initialize with `ord init --no-git` and run `ord git colocate` later.
+
+Inside a linked worktree, the bridge routes per-worktree state (`HEAD`, `index`, and in-progress Git operation markers) to the worktree's `git_dir` while routing shared Git state (objects, refs, `config`, `info/exclude`, `info/attributes`, and `shallow`) to the repository's `common_dir`. `/.sor/` is appended once to `<common_dir>/info/exclude`, and Git compare-and-swap ref transactions coordinate shared branch updates across worktrees.
 
 If you no longer need the linked worktree, remove it with Git:
 
@@ -313,7 +317,7 @@ If you no longer need the linked worktree, remove it with Git:
 git worktree remove <path>
 ```
 
-Then run this in the main working copy:
+Then run this in another colocated worktree (such as the main working copy) to import any remaining branch updates:
 
 ```console
 ord git sync

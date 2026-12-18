@@ -107,7 +107,7 @@ pub(crate) fn export_with_config(
             repo,
             git,
             cfg,
-            writer: LooseWriter::new(git.git_dir().join("objects"), cfg.object_format),
+            writer: LooseWriter::new(git.common_dir().join("objects"), cfg.object_format),
             reader: None,
         },
         idx,
@@ -419,7 +419,7 @@ fn loose_object_exists(git: &Git, id: &GitId) -> bool {
     let Some((shard, name)) = hex.split_at_checked(2) else {
         return false;
     };
-    fs::metadata(git.git_dir().join("objects").join(shard).join(name)).is_ok()
+    fs::metadata(git.common_dir().join("objects").join(shard).join(name)).is_ok()
 }
 
 fn identity(cfg: &GitConfig, key: KeyId) -> (Vec<u8>, Vec<u8>) {
@@ -894,7 +894,7 @@ pub(crate) fn rehydrate_commits(
         repo,
         git,
         cfg,
-        writer: LooseWriter::new(git.git_dir().join("objects"), cfg.object_format),
+        writer: LooseWriter::new(git.common_dir().join("objects"), cfg.object_format),
         reader: None,
     };
     for record_id in commit_records {

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::git::ObjectFormat;
 
-use super::binary::Git;
+use super::binary::{is_linked_worktree_dirs, Git};
 use super::config::{self, GitConfig};
 use crate::repo::{flush_dir, Repo};
 use crate::CliError;
@@ -53,9 +53,7 @@ pub fn preflight_init(root: &Path) -> Result<(), CliError> {
     match fs::symlink_metadata(&dot_git) {
         Ok(meta) if meta.is_dir() => {}
         Ok(meta) if meta.is_file() => {
-            return Err(CliError::NotColocatable(
-                ".git is a file (a linked worktree or a submodule); run `ord init --no-git` to skip colocation",
-            ));
+            validate_linked_worktree(&git, true)?;
         }
         Ok(_) => {
             return Err(CliError::NotColocatable(
@@ -107,6 +105,42 @@ impl UnsupportedLayout {
     }
 }
 
+/// Validates that a `.git` file resolves through Git discovery (preserving
+/// `safe.directory` ownership checks) to a linked Git worktree rather than a
+/// submodule, `--separate-git-dir`, or broken gitfile.
+fn validate_linked_worktree(git: &Git, no_git_hint: bool) -> Result<(), CliError> {
+    let reason = if no_git_hint {
+        ".git is a file that is not a linked worktree; run `ord init --no-git` to skip colocation"
+    } else {
+        ".git is a file that is not a linked worktree"
+    };
+    let (git_dir, common_dir) = match git.discover_dirs() {
+        Ok(Some(dirs)) => dirs,
+        Ok(None) => return Err(CliError::NotColocatable(reason)),
+        Err(CliError::GitOwnershipRefused(msg)) => {
+            return Err(CliError::GitOwnershipRefused(msg));
+        }
+        Err(CliError::Git {
+            command,
+            status,
+            stderr,
+        }) if stderr.to_ascii_lowercase().contains("unsafe repository") => {
+            return Err(CliError::Git {
+                command,
+                status,
+                stderr,
+            });
+        }
+        Err(CliError::Git { .. }) => return Err(CliError::NotColocatable(reason)),
+        Err(other) => return Err(other),
+    };
+    if is_linked_worktree_dirs(&git_dir, &common_dir) {
+        Ok(())
+    } else {
+        Err(CliError::NotColocatable(reason))
+    }
+}
+
 /// Sets up colocation at the Repository's root (Requirements 4.2 to 4.5) and
 /// returns the written `.sor/git/config`; a Repository that is already
 /// colocated is left as it is. Every check runs before anything is written to
@@ -122,9 +156,7 @@ pub fn colocate(repo: &Repo) -> Result<BridgeConfig, CliError> {
     match fs::symlink_metadata(&dot_git) {
         Ok(meta) if meta.is_dir() => {}
         Ok(meta) if meta.is_file() => {
-            return Err(CliError::NotColocatable(
-                ".git is a file (a linked worktree or a submodule)",
-            ));
+            validate_linked_worktree(&git, false)?;
         }
         Ok(_) => return Err(CliError::NotColocatable(".git is not a directory")),
         Err(source) if source.kind() == io::ErrorKind::NotFound => {
@@ -144,7 +176,7 @@ pub fn colocate(repo: &Repo) -> Result<BridgeConfig, CliError> {
         &[OsStr::new("--bare"), OsStr::new("--template=")],
         &repo.dir().join(".git"),
     )?;
-    add_exclude(&dot_git)?;
+    add_exclude(git.common_dir())?;
     let bridge = BridgeConfig {
         object_format: git_config.object_format,
     };

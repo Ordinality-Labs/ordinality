@@ -268,15 +268,15 @@ fn scan_loose_dir(
 }
 
 fn scan_loose_refs(
-    git_dir: &Path,
+    common_dir: &Path,
     format: ObjectFormat,
     refs: &mut BTreeMap<Vec<u8>, GitId>,
 ) -> Result<bool, CliError> {
-    let heads = git_dir.join("refs").join("heads");
+    let heads = common_dir.join("refs").join("heads");
     if scan_loose_dir(&heads, b"refs/heads", format, refs)? {
         return Ok(true);
     }
-    let parked = git_dir.join("refs").join("sor").join("parked");
+    let parked = common_dir.join("refs").join("sor").join("parked");
     scan_loose_dir(&parked, b"refs/sor/parked", format, refs)
 }
 
@@ -304,8 +304,12 @@ fn parse_files_head(
     }
 }
 
-fn read_files_state(git_dir: &Path, format: ObjectFormat) -> Result<FastRead, CliError> {
-    let packed_path = git_dir.join("packed-refs");
+fn read_files_state(
+    git_dir: &Path,
+    common_dir: &Path,
+    format: ObjectFormat,
+) -> Result<FastRead, CliError> {
+    let packed_path = common_dir.join("packed-refs");
     let mut refs = match fs::read(&packed_path) {
         Ok(data) => match packed_refs(&data, format) {
             Ok(refs) => refs,
@@ -314,7 +318,7 @@ fn read_files_state(git_dir: &Path, format: ObjectFormat) -> Result<FastRead, Cl
         Err(e) if e.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
         Err(e) => return Err(io_err(&packed_path, e)),
     };
-    if scan_loose_refs(git_dir, format, &mut refs)? {
+    if scan_loose_refs(common_dir, format, &mut refs)? {
         return Ok(FastRead::Fallback);
     }
     let head_path = git_dir.join("HEAD");
@@ -510,9 +514,10 @@ fn read_state_fallback(git_dir: &Path, cfg: &GitConfig, git: &Git) -> Result<Git
 /// None means the files backend cannot represent the state unambiguously.
 pub(crate) fn read_files_state_fast(
     git_dir: &Path,
+    common_dir: &Path,
     format: ObjectFormat,
 ) -> Result<Option<GitState>, CliError> {
-    Ok(match read_files_state(git_dir, format)? {
+    Ok(match read_files_state(git_dir, common_dir, format)? {
         FastRead::State(state) => Some(state),
         FastRead::Fallback => None,
     })
@@ -520,9 +525,14 @@ pub(crate) fn read_files_state_fast(
 
 /// Reads HEAD and the managed Git refs.
 pub fn read_state(git_dir: &Path, cfg: &GitConfig, git: &Git) -> Result<GitState, CliError> {
+    let common_dir = if git_dir == git.git_dir() {
+        git.common_dir()
+    } else {
+        git_dir
+    };
     match &cfg.ref_storage {
         RefStorage::Reftable => read_state_fallback(git_dir, cfg, git),
-        RefStorage::Files => match read_files_state(git_dir, cfg.object_format)? {
+        RefStorage::Files => match read_files_state(git_dir, common_dir, cfg.object_format)? {
             FastRead::State(state) => Ok(state),
             FastRead::Fallback => read_state_fallback(git_dir, cfg, git),
         },
@@ -580,7 +590,7 @@ fn reftable_symbolic_ref_present(git: &Git, name: &[u8]) -> Result<bool, CliErro
 
 fn raw_ref_present(cfg: &GitConfig, git: &Git, name: &[u8]) -> Result<bool, CliError> {
     match &cfg.ref_storage {
-        RefStorage::Files => files_ref_present(git.git_dir(), name),
+        RefStorage::Files => files_ref_present(git.common_dir(), name),
         RefStorage::Reftable => reftable_symbolic_ref_present(git, name),
     }
 }
@@ -853,16 +863,17 @@ where
         return Err(CliError::GitData("ref update is not a Managed_Ref"));
     }
     let git_dir = git.git_dir();
+    let common_dir = git.common_dir();
     let mut dirs = BTreeSet::new();
     match cfg.ref_storage {
         RefStorage::Files => {
             if !names.is_empty() {
-                sync_file_if_present(&git_dir.join("packed-refs"))?;
+                sync_file_if_present(&common_dir.join("packed-refs"))?;
                 for name in &names {
-                    let path = loose_ref_path(git_dir, name)?;
+                    let path = loose_ref_path(common_dir, name)?;
                     sync_file_if_present(&path)?;
                     if let Some(parent) = path.parent() {
-                        add_dir_chain(&mut dirs, git_dir, parent.to_path_buf());
+                        add_dir_chain(&mut dirs, common_dir, parent.to_path_buf());
                     }
                 }
             }
@@ -872,8 +883,14 @@ where
             }
         }
         RefStorage::Reftable => {
+            let mut reftable_dirs = Vec::new();
             if !names.is_empty() || flush_head {
-                let tables = git_dir.join("reftable");
+                reftable_dirs.push(common_dir.join("reftable"));
+            }
+            if flush_head && git_dir != common_dir {
+                reftable_dirs.push(git_dir.join("reftable"));
+            }
+            for tables in reftable_dirs {
                 match fs::read_dir(&tables) {
                     Ok(entries) => {
                         for entry in entries {
@@ -1168,7 +1185,7 @@ mod tests {
 
     fn files_state(scratch: &Scratch) -> GitState {
         let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
-        match read_files_state(&scratch.git_dir(), cfg.object_format).unwrap() {
+        match read_files_state(&scratch.git_dir(), &scratch.git_dir(), cfg.object_format).unwrap() {
             FastRead::State(state) => state,
             FastRead::Fallback => panic!("files backend needed the fallback"),
         }
@@ -1254,7 +1271,7 @@ mod tests {
         );
         let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
         assert!(matches!(
-            read_files_state(&scratch.git_dir(), cfg.object_format).unwrap(),
+            read_files_state(&scratch.git_dir(), &scratch.git_dir(), cfg.object_format).unwrap(),
             FastRead::Fallback
         ));
     }
@@ -1280,7 +1297,8 @@ mod tests {
             let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
             assert!(
                 matches!(
-                    read_files_state(&scratch.git_dir(), cfg.object_format).unwrap(),
+                    read_files_state(&scratch.git_dir(), &scratch.git_dir(), cfg.object_format)
+                        .unwrap(),
                     FastRead::Fallback
                 ),
                 "{file_name} must need the fallback"

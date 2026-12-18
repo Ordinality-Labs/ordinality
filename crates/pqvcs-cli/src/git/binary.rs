@@ -48,7 +48,19 @@ pub struct Git {
     exe: PathBuf,
     version: (u32, u32, u32),
     git_dir: PathBuf,
+    common_dir: PathBuf,
     work_tree: PathBuf,
+}
+
+/// Git directories resolved from `<root>/.git` without spawning a Git process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResolvedGitDirs {
+    /// The per-worktree Git directory (for `HEAD`, `index`, operation markers).
+    pub(crate) git_dir: PathBuf,
+    /// The shared common Git directory (for `objects`, `refs`, `config`, `info/*`, `shallow`).
+    pub(crate) common_dir: PathBuf,
+    /// Whether `<root>/.git` is a gitfile resolving to a linked worktree.
+    pub(crate) is_linked_worktree: bool,
 }
 
 /// Why a usable Git binary could not be selected for this command.
@@ -131,32 +143,46 @@ impl Git {
         let exe = selected_executable().ok_or(Unavailable("git not found"))?;
         let cached_version = cached_process_version(&exe)
             .or_else(|| crate::git::config::cached_version(&root, &exe));
-        let git = Git {
+        let default_git_dir = root.join(".git");
+        let mut git = Git {
             exe,
             version: (0, 0, 0),
-            git_dir: root.join(".git"),
+            git_dir: default_git_dir.clone(),
+            common_dir: default_git_dir,
             work_tree: root,
         };
-        if let Some(version) = cached_version {
-            if version >= MINIMUM_VERSION {
-                cache_process_version(git.exe.clone(), version);
-                return Ok(Git { version, ..git });
+        let version = if let Some(version) = cached_version.filter(|&v| v >= MINIMUM_VERSION) {
+            cache_process_version(git.exe.clone(), version);
+            version
+        } else {
+            let output = git
+                .run(&[OsStr::new("version")], b"")
+                .map_err(|_| Unavailable("git version failed"))?;
+            let version = parse_version(&output).ok_or(Unavailable("unrecognized git version"))?;
+            if version < MINIMUM_VERSION {
+                return Err(Unavailable("git older than 2.34"));
+            }
+            cache_process_version(git.exe.clone(), version);
+            version
+        };
+        git.version = version;
+        if fs::symlink_metadata(&git.git_dir).is_ok_and(|meta| meta.is_file()) {
+            if let Ok(Some((git_dir, common_dir))) = git.discover_dirs() {
+                git.git_dir = git_dir;
+                git.common_dir = common_dir;
             }
         }
-        let output = git
-            .run(&[OsStr::new("version")], b"")
-            .map_err(|_| Unavailable("git version failed"))?;
-        let version = parse_version(&output).ok_or(Unavailable("unrecognized git version"))?;
-        if version < MINIMUM_VERSION {
-            return Err(Unavailable("git older than 2.34"));
-        }
-        cache_process_version(git.exe.clone(), version);
-        Ok(Git { version, ..git })
+        Ok(git)
     }
 
-    /// The repository's Git directory.
+    /// The repository's per-worktree Git directory.
     pub fn git_dir(&self) -> &Path {
         &self.git_dir
+    }
+
+    /// The repository's shared common Git directory.
+    pub fn common_dir(&self) -> &Path {
+        &self.common_dir
     }
 
     /// The repository's working tree directory.
@@ -236,7 +262,19 @@ impl Git {
     /// Runs Git's repository discovery in the work tree, without naming the
     /// repository, so Git applies its `safe.directory` ownership check.
     pub(crate) fn check_discovery(&self) -> Result<(), CliError> {
-        let args = [OsStr::new("rev-parse"), OsStr::new("--absolute-git-dir")];
+        self.discover_dirs().map(|_| ())
+    }
+
+    /// Runs `git rev-parse --path-format=absolute --git-dir --git-common-dir`
+    /// in the work tree without naming `--git-dir`, so Git applies its
+    /// `safe.directory` ownership check and resolves both directories.
+    pub(crate) fn discover_dirs(&self) -> Result<Option<(PathBuf, PathBuf)>, CliError> {
+        let args = [
+            OsStr::new("rev-parse"),
+            OsStr::new("--path-format=absolute"),
+            OsStr::new("--git-dir"),
+            OsStr::new("--git-common-dir"),
+        ];
         let mut command = Command::new(&self.exe);
         command
             .args(args)
@@ -247,7 +285,7 @@ impl Git {
         crate::env::apply_to_command(&mut command);
         scrub_environment(&mut command);
         match execute(command, "rev-parse", b"") {
-            Ok(_) => Ok(()),
+            Ok(stdout) => Ok(parse_discovered_dirs(&stdout)),
             Err(CliError::Git { stderr, .. })
                 if stderr.to_ascii_lowercase().contains("dubious ownership") =>
             {
@@ -299,6 +337,146 @@ impl Git {
 /// resolves it, without starting the executable.
 pub(crate) fn selected_executable() -> Option<PathBuf> {
     select_executable().map(|path| resolved_path(&path))
+}
+
+/// Resolves `<root>/.git` and any linked-worktree `commondir` without
+/// spawning a Git process.
+pub(crate) fn resolve_dot_git(root: &Path) -> Option<ResolvedGitDirs> {
+    let dot_git = root.join(".git");
+    let meta = fs::symlink_metadata(&dot_git).ok()?;
+    if meta.is_dir() {
+        return Some(ResolvedGitDirs {
+            git_dir: dot_git.clone(),
+            common_dir: dot_git,
+            is_linked_worktree: false,
+        });
+    }
+    if !meta.is_file() {
+        return None;
+    }
+    let raw = fs::read(&dot_git).ok()?;
+    let target = parse_gitfile_target(&raw)?;
+    let git_dir = if target.is_absolute() {
+        normalize_path(&target)
+    } else {
+        normalize_path(&root.join(target))
+    };
+    if !git_dir.is_dir() {
+        return None;
+    }
+    let commondir_path = git_dir.join("commondir");
+    match fs::symlink_metadata(&commondir_path) {
+        Ok(cm) if cm.is_file() => {
+            let common_raw = fs::read(&commondir_path).ok()?;
+            let common_target = parse_single_line_path(&common_raw)?;
+            let common_dir = if common_target.is_absolute() {
+                normalize_path(&common_target)
+            } else {
+                normalize_path(&git_dir.join(common_target))
+            };
+            if !common_dir.is_dir() {
+                return None;
+            }
+            let is_linked_worktree = !same_dir(&git_dir, &common_dir);
+            Some(ResolvedGitDirs {
+                git_dir,
+                common_dir,
+                is_linked_worktree,
+            })
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(ResolvedGitDirs {
+            git_dir: git_dir.clone(),
+            common_dir: git_dir,
+            is_linked_worktree: false,
+        }),
+        _ => None,
+    }
+}
+
+/// Whether `(git_dir, common_dir)` represent a valid linked Git worktree
+/// (`git_dir != common_dir` with a `commondir` file inside `git_dir`).
+pub(crate) fn is_linked_worktree_dirs(git_dir: &Path, common_dir: &Path) -> bool {
+    !same_dir(git_dir, common_dir)
+        && fs::symlink_metadata(git_dir.join("commondir")).is_ok_and(|meta| meta.is_file())
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => normalize_path(a) == normalize_path(b),
+    }
+}
+
+fn normalize_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                } else {
+                    out.push(component);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn parse_discovered_dirs(stdout: &[u8]) -> Option<(PathBuf, PathBuf)> {
+    let mut lines = stdout
+        .split(|&b| b == b'\n')
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+        .filter(|line| !line.is_empty());
+    let git_dir = bytes_to_path(lines.next()?)?;
+    let common_dir = bytes_to_path(lines.next()?)?;
+    if lines.next().is_some() {
+        return None;
+    }
+    Some((git_dir, common_dir))
+}
+
+fn parse_gitfile_target(bytes: &[u8]) -> Option<PathBuf> {
+    let trimmed = bytes
+        .strip_suffix(b"\n")
+        .unwrap_or(bytes)
+        .strip_suffix(b"\r")
+        .unwrap_or_else(|| bytes.strip_suffix(b"\n").unwrap_or(bytes));
+    if trimmed.contains(&b'\n') {
+        return None;
+    }
+    let rest = trimmed.strip_prefix(b"gitdir:")?;
+    let rest = rest.trim_ascii_start();
+    if rest.is_empty() {
+        return None;
+    }
+    bytes_to_path(rest)
+}
+
+fn parse_single_line_path(bytes: &[u8]) -> Option<PathBuf> {
+    let trimmed = bytes
+        .strip_suffix(b"\n")
+        .unwrap_or(bytes)
+        .strip_suffix(b"\r")
+        .unwrap_or_else(|| bytes.strip_suffix(b"\n").unwrap_or(bytes));
+    if trimmed.is_empty() || trimmed.contains(&b'\n') {
+        return None;
+    }
+    bytes_to_path(trimmed)
+}
+
+#[cfg(unix)]
+fn bytes_to_path(bytes: &[u8]) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    Some(PathBuf::from(OsStr::from_bytes(bytes)))
+}
+
+#[cfg(not(unix))]
+fn bytes_to_path(bytes: &[u8]) -> Option<PathBuf> {
+    std::str::from_utf8(bytes).ok().map(PathBuf::from)
 }
 
 /// Parses the first three dot-separated numbers after `git version `.
@@ -1009,5 +1187,74 @@ if [ "${ORD_AGENT_KEY+x}" = x ]; then echo ORD_AGENT_KEY=present; else echo ORD_
         env.set("PATHEXT", ".EXE");
 
         assert_eq!(find_on_path(), Some(mingw_bin.join("git.exe")));
+    }
+
+    #[test]
+    fn find_and_resolve_dot_git_handle_linked_worktree() {
+        let dir = TestDir::new("linked-worktree-find");
+        let mut env = EnvGuard::new();
+        isolate_git_env(&mut env, dir.path());
+        env.remove("ORD_GIT");
+        let main_root = dir.path().join("main");
+        let wt_root = dir.path().join("wt");
+        init_git(&main_root);
+        let commit = real_git(
+            &main_root,
+            &["commit", "--allow-empty", "-qm", "initial commit"],
+        );
+        assert!(commit.status.success(), "{commit:?}");
+        let add = real_git(
+            &main_root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "feat",
+                wt_root.to_str().unwrap(),
+            ],
+        );
+        assert!(add.status.success(), "{add:?}");
+
+        let git = Git::find(&wt_root).unwrap();
+        assert_ne!(git.git_dir(), git.common_dir());
+        assert_eq!(
+            fs::canonicalize(git.common_dir()).unwrap(),
+            fs::canonicalize(main_root.join(".git")).unwrap()
+        );
+        assert!(is_linked_worktree_dirs(git.git_dir(), git.common_dir()));
+
+        let resolved = resolve_dot_git(&wt_root).unwrap();
+        assert!(resolved.is_linked_worktree);
+        assert_eq!(
+            fs::canonicalize(&resolved.git_dir).unwrap(),
+            fs::canonicalize(git.git_dir()).unwrap()
+        );
+        assert_eq!(
+            fs::canonicalize(&resolved.common_dir).unwrap(),
+            fs::canonicalize(git.common_dir()).unwrap()
+        );
+
+        let main_resolved = resolve_dot_git(&main_root).unwrap();
+        assert!(!main_resolved.is_linked_worktree);
+        assert_eq!(main_resolved.git_dir, main_resolved.common_dir);
+    }
+
+    #[test]
+    fn resolve_dot_git_distinguishes_non_worktree_gitfile() {
+        let dir = TestDir::new("non-worktree-gitfile");
+        let backing = dir.path().join("backing-git");
+        fs::create_dir_all(&backing).unwrap();
+        let root = dir.path().join("sub");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            root.join(".git"),
+            format!("gitdir: {}\n", backing.display()),
+        )
+        .unwrap();
+
+        let resolved = resolve_dot_git(&root).unwrap();
+        assert!(!resolved.is_linked_worktree);
+        assert_eq!(resolved.git_dir, resolved.common_dir);
     }
 }

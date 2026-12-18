@@ -118,10 +118,10 @@ impl Attributes {
                 }
             }
         }
-        attrs.info = attrs.parse(
-            &read_optional(&repo.root().join(".git/info/attributes"))?,
-            true,
-        );
+        let info_attributes = super::binary::resolve_dot_git(repo.root())
+            .map(|dirs| dirs.common_dir.join("info").join("attributes"))
+            .unwrap_or_else(|| repo.root().join(".git").join("info").join("attributes"));
+        attrs.info = attrs.parse(&read_optional(&info_attributes)?, true);
         Ok(attrs)
     }
 

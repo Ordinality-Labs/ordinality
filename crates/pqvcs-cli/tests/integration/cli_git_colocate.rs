@@ -821,4 +821,338 @@ mod tests {
             "explicit 'ord git sync' must not silently resurrect a branch deleted in Git"
         );
     }
+
+    fn sor_in(sor: &Sor, dir: &std::path::Path, args: &[&str]) -> Command {
+        let mut cmd = sor_command(sor, args);
+        cmd.current_dir(dir);
+        cmd
+    }
+
+    fn git_in_ok(sor: &Sor, dir: &std::path::Path, args: &[&str]) -> Vec<u8> {
+        let dir_str = dir.to_str().unwrap();
+        let mut full = vec!["-C", dir_str];
+        full.extend_from_slice(args);
+        git_ok(sor, &full)
+    }
+
+    fn create_linked_worktree(sor: &Sor, name: &str, branch: &str) -> PathBuf {
+        let wt = sor.dir().join(name);
+        git_ok(
+            sor,
+            &["worktree", "add", "-q", "-b", branch, wt.to_str().unwrap()],
+        );
+        wt
+    }
+
+    #[test]
+    fn linked_worktree_init_save_sync_and_verify() {
+        let sor = Sor::new("colocate-worktree-init");
+        init_git(&sor, "false");
+        fs::write(sor.work().join("base.txt"), b"base\n").unwrap();
+        git_ok(&sor, &["add", "base.txt"]);
+        git_ok(&sor, &["commit", "-qm", "base"]);
+
+        let wt = create_linked_worktree(&sor, "wt-feature", "feature");
+        let common_dir = sor.work().join(".git");
+        let wt_git_dir = PathBuf::from(
+            String::from_utf8(git_in_ok(
+                &sor,
+                &wt,
+                &["rev-parse", "--path-format=absolute", "--git-dir"],
+            ))
+            .unwrap()
+            .trim(),
+        );
+        assert_ne!(wt_git_dir, common_dir);
+
+        // 1. `ord init` inside linked worktree succeeds and creates independent `.sor`.
+        ok(sor_in(&sor, &wt, &["init"]));
+        assert!(wt.join(".sor/git/config").is_file());
+        assert!(!sor.work().join(".sor").exists());
+
+        // `/.sor/` is written once in `<common_dir>/info/exclude`.
+        let exclude_path = common_dir.join("info/exclude");
+        let exclude = fs::read_to_string(&exclude_path).unwrap();
+        assert_eq!(exclude.lines().filter(|&l| l == "/.sor/").count(), 1);
+
+        // `ord status`, `ord git sync`, `ord verify`, and `git status --porcelain` pass.
+        ok(sor_in(&sor, &wt, &["status"]));
+        ok(sor_in(&sor, &wt, &["git", "sync"]));
+        ok(sor_in(&sor, &wt, &["verify"]));
+        assert_eq!(git_in_ok(&sor, &wt, &["status", "--porcelain"]), b"");
+
+        // 2. `ord save` + `ord git sync` writes loose objects to `<common_dir>/objects`,
+        //    updates refs in `<common_dir>/refs`, and updates `HEAD` and `index` in `wt_git_dir`.
+        fs::write(wt.join("feature.txt"), b"from worktree\n").unwrap();
+        ok(sor_in(&sor, &wt, &["save", "-m", "worktree change"]));
+        ok(sor_in(&sor, &wt, &["git", "sync"]));
+        ok(sor_in(&sor, &wt, &["verify"]));
+        assert_eq!(git_in_ok(&sor, &wt, &["status", "--porcelain"]), b"");
+
+        let commit_hex = String::from_utf8(git_in_ok(&sor, &wt, &["rev-parse", "HEAD"]))
+            .unwrap()
+            .trim()
+            .to_owned();
+        let (shard, rest) = commit_hex.split_at(2);
+        assert!(
+            common_dir.join("objects").join(shard).join(rest).is_file(),
+            "exported commit object must be in common_dir/objects"
+        );
+        assert_eq!(
+            fs::read_to_string(common_dir.join("refs/heads/feature"))
+                .unwrap()
+                .trim(),
+            commit_hex
+        );
+        assert_eq!(
+            fs::read_to_string(wt_git_dir.join("HEAD")).unwrap().trim(),
+            "ref: refs/heads/feature"
+        );
+        assert!(wt_git_dir.join("index").is_file());
+        assert!(
+            !wt_git_dir.join("objects").exists(),
+            "objects must not be written into per-worktree git_dir"
+        );
+    }
+
+    #[test]
+    fn linked_worktree_no_git_then_colocate_syncs_bidirectionally() {
+        let sor = Sor::new("colocate-worktree-late");
+        init_git(&sor, "false");
+        fs::write(sor.work().join("base.txt"), b"base\n").unwrap();
+        git_ok(&sor, &["add", "base.txt"]);
+        git_ok(&sor, &["commit", "-qm", "base"]);
+
+        let wt = create_linked_worktree(&sor, "wt-late", "late");
+        ok(sor_in(&sor, &wt, &["init", "--no-git"]));
+        assert!(!wt.join(".sor/git/config").exists());
+
+        ok(sor_in(&sor, &wt, &["git", "colocate"]));
+        assert!(wt.join(".sor/git/config").is_file());
+
+        // Git -> ord import
+        fs::write(wt.join("from-git.txt"), b"git side\n").unwrap();
+        git_in_ok(&sor, &wt, &["add", "from-git.txt"]);
+        git_in_ok(&sor, &wt, &["commit", "-qm", "git commit in worktree"]);
+        let git_commit = String::from_utf8(git_in_ok(&sor, &wt, &["rev-parse", "HEAD"]))
+            .unwrap()
+            .trim()
+            .to_owned();
+        ok(sor_in(&sor, &wt, &["git", "sync"]));
+        let mapping_out =
+            String::from_utf8(ok(sor_in(&sor, &wt, &["git", "mapping"])).stdout).unwrap();
+        assert!(
+            mapping_out.contains(&git_commit),
+            "ord git mapping should contain imported Git commit {git_commit}: {mapping_out}"
+        );
+
+        // ord -> Git export
+        fs::write(wt.join("from-ord.txt"), b"ord side\n").unwrap();
+        ok(sor_in(&sor, &wt, &["save", "-m", "ord save in worktree"]));
+        let git_msg =
+            String::from_utf8(git_in_ok(&sor, &wt, &["log", "-1", "--format=%s"])).unwrap();
+        assert_eq!(git_msg.trim(), "ord save in worktree");
+        ok(sor_in(&sor, &wt, &["verify"]));
+    }
+
+    #[test]
+    fn linked_worktree_undo_detects_in_progress_merge_unless_forced() {
+        let sor = Sor::new("colocate-worktree-undo");
+        init_git(&sor, "false");
+        fs::write(sor.work().join("base.txt"), b"base\n").unwrap();
+        git_ok(&sor, &["add", "base.txt"]);
+        git_ok(&sor, &["commit", "-qm", "base"]);
+
+        let wt = create_linked_worktree(&sor, "wt-undo", "wt-branch");
+        ok(sor_in(&sor, &wt, &["init"]));
+        fs::write(wt.join("work.txt"), b"v1\n").unwrap();
+        ok(sor_in(&sor, &wt, &["save", "-m", "v1"]));
+
+        // Simulate an in-progress merge in the linked worktree's git_dir.
+        let wt_git_dir = PathBuf::from(
+            String::from_utf8(git_in_ok(
+                &sor,
+                &wt,
+                &["rev-parse", "--path-format=absolute", "--git-dir"],
+            ))
+            .unwrap()
+            .trim(),
+        );
+        let head_hex = git_in_ok(&sor, &wt, &["rev-parse", "HEAD"]);
+        fs::write(wt_git_dir.join("MERGE_HEAD"), &head_hex).unwrap();
+
+        let refused = sor_in(&sor, &wt, &["undo"]).output().unwrap();
+        assert!(
+            !refused.status.success(),
+            "ord undo must refuse during in-progress merge in linked worktree"
+        );
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains("merge") || stderr.contains("in progress"),
+            "unexpected stderr: {stderr}"
+        );
+
+        // `--force` bypasses the in-progress guard.
+        ok(sor_in(&sor, &wt, &["undo", "--force"]));
+    }
+
+    #[test]
+    fn linked_worktree_honors_common_dir_exclude_attributes_config_and_shallow() {
+        let sor = Sor::new("colocate-worktree-common-files");
+        init_git(&sor, "false");
+        fs::write(sor.work().join("base.txt"), b"line1\n").unwrap();
+        git_ok(&sor, &["add", "base.txt"]);
+        git_ok(&sor, &["commit", "-qm", "root"]);
+        fs::write(sor.work().join("base.txt"), b"line1\nline2\n").unwrap();
+        git_ok(&sor, &["add", "base.txt"]);
+        git_ok(&sor, &["commit", "-qm", "second"]);
+        let second_hex = String::from_utf8(git_ok(&sor, &["rev-parse", "HEAD"]))
+            .unwrap()
+            .trim()
+            .to_owned();
+
+        let common_dir = sor.work().join(".git");
+        fs::create_dir_all(common_dir.join("info")).unwrap();
+        fs::write(common_dir.join("info/exclude"), b"*.ignored-common\n").unwrap();
+        fs::write(common_dir.join("info/attributes"), b"*.bin -text\n").unwrap();
+        fs::write(common_dir.join("shallow"), format!("{second_hex}\n")).unwrap();
+        git_ok(&sor, &["config", "--local", "core.autocrlf", "true"]);
+
+        let wt = create_linked_worktree(&sor, "wt-common", "common-check");
+        ok(sor_in(&sor, &wt, &["init"]));
+
+        // Ignored file matching `<common_dir>/info/exclude` is excluded from snapshot.
+        fs::write(wt.join("skip.ignored-common"), b"ignore me\n").unwrap();
+        // Binary file matching `<common_dir>/info/attributes` `-text` keeps CRLF verbatim despite core.autocrlf=true.
+        fs::write(wt.join("raw.bin"), b"a\r\nb\r\n").unwrap();
+        ok(sor_in(&sor, &wt, &["save", "-m", "check common files"]));
+
+        let tree_files = String::from_utf8(git_in_ok(
+            &sor,
+            &wt,
+            &["ls-tree", "-r", "--name-only", "HEAD"],
+        ))
+        .unwrap();
+        assert!(
+            !tree_files.contains("skip.ignored-common"),
+            "common_dir/info/exclude must be honored: {tree_files}"
+        );
+        assert!(tree_files.contains("raw.bin"), "{tree_files}");
+        let raw_blob = git_in_ok(&sor, &wt, &["show", "HEAD:raw.bin"]);
+        assert_eq!(
+            raw_blob, b"a\r\nb\r\n",
+            "common_dir/info/attributes `-text` must prevent autocrlf normalization"
+        );
+        ok(sor_in(&sor, &wt, &["verify"]));
+    }
+
+    #[test]
+    fn git_submodule_is_refused_without_modifying_git() {
+        let sor = Sor::new("colocate-submodule-refused");
+        let sub_origin = sor.dir().join("sub-origin");
+        fs::create_dir_all(&sub_origin).unwrap();
+        git_in_ok(&sor, &sub_origin, &["init", "-q", "--template="]);
+        fs::write(sub_origin.join("a.txt"), b"sub\n").unwrap();
+        git_in_ok(&sor, &sub_origin, &["add", "a.txt"]);
+        git_in_ok(&sor, &sub_origin, &["commit", "-qm", "sub init"]);
+
+        init_git(&sor, "false");
+        git_ok(
+            &sor,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                sub_origin.to_str().unwrap(),
+                "submod",
+            ],
+        );
+
+        let sub_dir = sor.work().join("submod");
+        let sub_dot_git = sub_dir.join(".git");
+        assert!(sub_dot_git.is_file());
+        let before = fs::read(&sub_dot_git).unwrap();
+
+        let init_out = sor_in(&sor, &sub_dir, &["init"]).output().unwrap();
+        assert_eq!(init_out.status.code(), Some(1), "{init_out:?}");
+        let stderr = String::from_utf8_lossy(&init_out.stderr);
+        assert!(stderr.contains(".git is a file"), "{stderr}");
+        assert!(stderr.contains("ord init --no-git"), "{stderr}");
+        assert!(!sub_dir.join(".sor").exists());
+        assert_eq!(fs::read(&sub_dot_git).unwrap(), before);
+
+        ok(sor_in(&sor, &sub_dir, &["init", "--no-git"]));
+        let colocate_out = sor_in(&sor, &sub_dir, &["git", "colocate"])
+            .output()
+            .unwrap();
+        assert_eq!(colocate_out.status.code(), Some(1), "{colocate_out:?}");
+        assert!(
+            String::from_utf8_lossy(&colocate_out.stderr).contains(".git is a file"),
+            "{colocate_out:?}"
+        );
+        assert_eq!(fs::read(&sub_dot_git).unwrap(), before);
+        assert!(!sub_dir.join(".sor/git/config").exists());
+    }
+
+    #[test]
+    fn concurrent_linked_worktrees_run_without_lock_contention_or_ref_corruption() {
+        let sor = Sor::new("colocate-worktree-concurrent");
+        init_git(&sor, "false");
+        fs::write(sor.work().join("base.txt"), b"base\n").unwrap();
+        git_ok(&sor, &["add", "base.txt"]);
+        git_ok(&sor, &["commit", "-qm", "base"]);
+
+        let wt_a = create_linked_worktree(&sor, "wt-a", "branch-a");
+        let wt_b = create_linked_worktree(&sor, "wt-b", "branch-b");
+
+        ok(sor_in(&sor, &wt_a, &["init"]));
+        ok(sor_in(&sor, &wt_b, &["init"]));
+
+        // `/.sor/` must still appear only once in `<common_dir>/info/exclude`.
+        let exclude = fs::read_to_string(sor.work().join(".git/info/exclude")).unwrap();
+        assert_eq!(exclude.lines().filter(|&l| l == "/.sor/").count(), 1);
+
+        // Run saves concurrently in both linked worktrees.
+        fs::write(wt_a.join("a.txt"), b"from a\n").unwrap();
+        fs::write(wt_b.join("b.txt"), b"from b\n").unwrap();
+        let child_a = sor_in(&sor, &wt_a, &["save", "-m", "save a"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let child_b = sor_in(&sor, &wt_b, &["save", "-m", "save b"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let out_a = child_a.wait_with_output().unwrap();
+        let out_b = child_b.wait_with_output().unwrap();
+        assert!(out_a.status.success(), "wt-a failed: {out_a:?}");
+        assert!(out_b.status.success(), "wt-b failed: {out_b:?}");
+
+        // Both branches exist and point to their respective commits; `git fsck` and `ord verify` pass.
+        assert_eq!(
+            String::from_utf8(git_ok(
+                &sor,
+                &["log", "-1", "--format=%s", "refs/heads/branch-a"]
+            ))
+            .unwrap()
+            .trim(),
+            "save a"
+        );
+        assert_eq!(
+            String::from_utf8(git_ok(
+                &sor,
+                &["log", "-1", "--format=%s", "refs/heads/branch-b"]
+            ))
+            .unwrap()
+            .trim(),
+            "save b"
+        );
+        git_ok(&sor, &["fsck", "--strict"]);
+        ok(sor_in(&sor, &wt_a, &["verify"]));
+        ok(sor_in(&sor, &wt_b, &["verify"]));
+    }
 }

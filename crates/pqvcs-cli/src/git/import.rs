@@ -44,11 +44,11 @@ fn print_warning(message: &str) {
 }
 
 fn fast_files_state(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Option<GitState> {
-    let git_dir = repo.root().join(".git");
-    if !git_dir.is_dir() {
+    let dirs = super::binary::resolve_dot_git(repo.root())?;
+    if !dirs.is_linked_worktree && dirs.git_dir != repo.root().join(".git") {
         return None;
     }
-    let config = std::fs::read(git_dir.join("config")).ok()?;
+    let config = std::fs::read(dirs.common_dir.join("config")).ok()?;
     let lower = config.to_ascii_lowercase();
     if lower
         .windows(b"refstorage".len())
@@ -57,7 +57,9 @@ fn fast_files_state(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Opt
     {
         return None;
     }
-    refs::read_files_state_fast(&git_dir, format).ok().flatten()
+    refs::read_files_state_fast(&dirs.git_dir, &dirs.common_dir, format)
+        .ok()
+        .flatten()
 }
 
 fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> Result<T, CliError> {
@@ -176,7 +178,7 @@ fn available_commit_tree(reader: &mut CatFile, commit: &GitId) -> Result<Option<
 /// The commits Git's shallow file declares as history boundaries: Git treats
 /// them as roots although their bodies still name the omitted parents.
 fn shallow_commits(git: &Git, format: ObjectFormat) -> Result<HashSet<GitId>, CliError> {
-    let path = git.git_dir().join("shallow");
+    let path = git.common_dir().join("shallow");
     let text = match std::fs::read(&path) {
         Ok(text) => text,
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(HashSet::new()),
