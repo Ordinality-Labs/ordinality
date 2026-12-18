@@ -75,3 +75,129 @@ fn independent_verifier_accepts_copied_bundle_in_another_process_and_directory()
     assert_eq!(snapshot(producer.path()), producer_before);
     assert_eq!(snapshot(&verifier_dir), verifier_before);
 }
+
+fn proof_path(output: &[u8]) -> String {
+    let text = String::from_utf8(output.to_vec()).unwrap();
+    let marker = "\"proof_path\":\"";
+    let start = text.find(marker).unwrap() + marker.len();
+    let end = text[start..].find('"').unwrap() + start;
+    text[start..end].to_owned()
+}
+
+fn assert_human_create_json(output: &[u8], git_present: bool) {
+    let text = String::from_utf8(output.to_vec()).unwrap();
+    for required in [
+        "\"schema\":\"pqvcs/proof-create-result/v1\"",
+        "\"accepted\":true",
+        "\"code\":\"OK\"",
+        "\"warrant_id\":null",
+        "\"warrant_path\":null",
+        "\"warrant\":{\"status\":\"verified\",\"present\":false,\"absence\":\"explicit_human_device\"}",
+    ] {
+        assert!(text.contains(required), "missing {required}: {text}");
+    }
+    let mapping = format!("\"git_mapping\":{{\"present\":{git_present}");
+    assert!(text.contains(&mapping), "missing {mapping}: {text}");
+}
+
+fn copied_verify_matches(
+    sor: &crate::common::Sor,
+    relative_proof: &str,
+    label: &str,
+) -> (Vec<u8>, Vec<u8>) {
+    let original_verify = sor.run(["proof", "verify", relative_proof, "--json"]);
+    assert!(
+        original_verify.status.success(),
+        "{label} original verify: {}",
+        String::from_utf8_lossy(&original_verify.stderr)
+    );
+    let outside = sor.dir().join(format!("{label}-verifier"));
+    fs::create_dir(&outside).unwrap();
+    let copied = outside.join("copied-proof.ocp");
+    fs::copy(sor.work().join(relative_proof), &copied).unwrap();
+    let copied_verify = sor
+        .command_in(&outside, ["proof", "verify"])
+        .arg(&copied)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert!(
+        copied_verify.status.success(),
+        "{label} copied verify: {}",
+        String::from_utf8_lossy(&copied_verify.stderr)
+    );
+    assert_eq!(copied_verify.stdout, original_verify.stdout);
+    (original_verify.stdout, copied_verify.stdout)
+}
+
+#[test]
+fn human_proof_create_and_verify_work_in_a_standalone_repository() {
+    let sor = crate::common::Sor::new("proof-human-standalone");
+    let init = sor.run(["init", "--no-git"]);
+    assert!(
+        init.status.success(),
+        "ord init: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    fs::write(sor.work().join("human.txt"), b"human proof\n").unwrap();
+    let create = sor.run(["proof", "create", "--json"]);
+    assert!(
+        create.status.success(),
+        "proof create: {}",
+        String::from_utf8_lossy(&create.stderr)
+    );
+    assert_human_create_json(&create.stdout, false);
+    let proof = proof_path(&create.stdout);
+    assert!(!sor.work().join(".sor/proofs/warrants").exists());
+    let (original, copied) = copied_verify_matches(&sor, &proof, "standalone");
+    assert!(original.windows(15).any(|w| w == b"\"accepted\":true"));
+    assert_eq!(original, copied);
+}
+
+#[test]
+fn human_proof_create_and_verify_work_in_a_colocated_repository() {
+    let sor = crate::common::Sor::new("proof-human-colocated");
+    crate::git_common::init_git(&sor, "true");
+    let mut init_command = sor.command(["init", "--git"]);
+    crate::git_common::isolate_git(&mut init_command, &sor);
+    let init = init_command.output().unwrap();
+    assert!(
+        init.status.success(),
+        "ord init --git: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    fs::write(sor.work().join("human.txt"), b"human proof\n").unwrap();
+    let mut create_command = sor.command(["proof", "create", "--json"]);
+    crate::git_common::isolate_git(&mut create_command, &sor);
+    let create = create_command.output().unwrap();
+    assert!(
+        create.status.success(),
+        "proof create: {}",
+        String::from_utf8_lossy(&create.stderr)
+    );
+    assert_human_create_json(&create.stdout, true);
+    let proof = proof_path(&create.stdout);
+    copied_verify_matches(&sor, &proof, "colocated");
+}
+
+#[test]
+fn human_proof_create_rejects_an_agent_warrant_before_mutation() {
+    let sor = crate::common::Sor::new("proof-human-warrant-rejected");
+    let init = sor.run(["init", "--no-git"]);
+    assert!(init.status.success());
+    fs::write(sor.work().join("human.txt"), b"human proof\n").unwrap();
+    fs::write(sor.dir().join("supplied.acw"), b"not a warrant").unwrap();
+    let before = snapshot(&sor.work());
+    let create = sor
+        .command(["proof", "create", "--json", "--warrant"])
+        .arg(sor.dir().join("supplied.acw"))
+        .output()
+        .unwrap();
+    assert!(!create.status.success());
+    assert!(
+        String::from_utf8_lossy(&create.stderr).contains("active agent run"),
+        "stderr: {}",
+        String::from_utf8_lossy(&create.stderr)
+    );
+    assert_eq!(snapshot(&sor.work()), before);
+}
