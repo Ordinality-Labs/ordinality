@@ -561,3 +561,79 @@ fn undo_run_unknown_prefix_is_refused() {
         "stderr: {stderr}"
     );
 }
+
+#[test]
+fn undo_prints_reversed_operation_type_and_op_id_prefix() {
+    let sor = Sor::new("undo-stdout-summary");
+    init_repo(&sor);
+    write_work(&sor, "a.txt", b"one");
+    snapshot(&sor);
+    write_work(&sor, "a.txt", b"two");
+    let second = snapshot(&sor);
+
+    let out = sor.run(["undo"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "ord undo failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        stdout,
+        format!("undid snapshot sha384:{}\n", op_prefix(&second.op))
+    );
+}
+
+#[test]
+fn undo_prints_checkout_report_for_rescued_and_pending_paths() {
+    let sor = Sor::new("undo-checkout-report");
+    init_repo(&sor);
+    write_work(&sor, "a.txt", b"one");
+    write_work(&sor, "big.bin", b"small-initial");
+    snapshot(&sor);
+
+    fs::remove_file(sor.work().join("big.bin")).unwrap();
+    write_work(&sor, "a.txt", b"two");
+    let second = snapshot(&sor);
+
+    // Lower max_new_file_size so the new big.bin is skipped by prepare's
+    // snapshot and rescued by checkout when undo restores big.bin.
+    let config_path = sor.work().join(".sor/config");
+    let config = fs::read_to_string(&config_path)
+        .unwrap()
+        .replace("max_new_file_size = 1048576", "max_new_file_size = 16");
+    fs::write(&config_path, config).unwrap();
+    write_work(&sor, "big.bin", &[b'x'; 24]);
+
+    // Make a.txt read-only so checkout records it as a pending path on undo.
+    let a_path = sor.work().join("a.txt");
+    let mut perms = fs::metadata(&a_path).unwrap().permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(&a_path, perms).unwrap();
+
+    let out = sor.run(["undo"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "ord undo failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.starts_with(&format!(
+            "undid snapshot sha384:{}\n",
+            op_prefix(&second.op)
+        )),
+        "stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("rescued 1 file into ")
+            && stdout.contains("; restore with: ord restore --from "),
+        "expected rescue summary in undo stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("pending a.txt\n"),
+        "expected pending path in undo stdout: {stdout}"
+    );
+}

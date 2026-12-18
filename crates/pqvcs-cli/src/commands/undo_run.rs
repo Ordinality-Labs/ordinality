@@ -740,23 +740,7 @@ fn render_done(prepared: &Prepared, report: &checkout::CheckoutReport) -> String
     {
         out.push_str("conflict files written; edit them, then run 'ord save'\n");
     }
-    for rescue in &report.rescues {
-        let change: String = rescue.change.render().chars().take(8).collect();
-        out.push_str(&format!(
-            "rescued {} files into {change}\n",
-            rescue.paths.len()
-        ));
-    }
-    for path in &report.unmaterialized {
-        out.push_str("unmaterialized ");
-        out.push_str(&escape(path));
-        out.push('\n');
-    }
-    for path in &report.pending {
-        out.push_str("pending ");
-        out.push_str(&escape(path));
-        out.push('\n');
-    }
+    out.push_str(&crate::display::format_checkout_report(report));
     out
 }
 

@@ -35,17 +35,21 @@ use super::index::{self, CaptureOutcome, MarkOutcome, PendingReset, ResetOutcome
 use super::mapping::Mapping;
 use super::objects::{parse_tree, CatFile};
 use super::refs::{self, GitState, HeadUpdate, RefError, RefUpdate};
-use crate::display::escape;
+use crate::commands::rescue::rescued_file_count;
+use crate::commands::save::write_stdout;
+use crate::display::{escape, format_rescue_summary};
 use crate::keys::Signer;
 use crate::ops::{record, OpIndex};
 use crate::repo::{flush_dir, Repo};
-use crate::wc::checkout::RESCUE_DESCRIPTION;
 use crate::wc::portable::is_hfs_repository_alias;
 use crate::wc::state::{PathState, WcState};
 use crate::CliError;
 
 /// The marker's file name in `.sor/git` (Requirement 13.2).
 pub const MARKER: &str = "export-pending";
+
+/// The description of every Git index `Rescue_Revision`.
+pub const GIT_INDEX_RESCUE_DESCRIPTION: &[u8] = b"rescued staged Git index by ord before reset";
 
 /// Test-only: overrides each index-lock retry sleep in milliseconds in place of
 /// `INDEX_LOCK_BACKOFF_MS` when built with debug assertions or `test-utils`.
@@ -1098,6 +1102,8 @@ fn record_rescue_operation(
         return Ok(());
     }
     let view = current_view(repo, idx)?;
+    let change: Change = load(repo, revision)?;
+    let count = rescued_file_count(repo, &view, &change)?;
     record(
         repo,
         idx,
@@ -1107,6 +1113,8 @@ fn record_rescue_operation(
         std::slice::from_ref(revision),
         None,
     )?;
+    let line = format!("{}\n", format_rescue_summary(count, &change.id));
+    write_stdout(&line)?;
     fault::hit(fault::Point::RescueRecorded)
 }
 
@@ -1145,7 +1153,7 @@ fn ensure_rescue(
         parents: vec![parent],
         predecessors: vec![],
         tree,
-        description: RESCUE_DESCRIPTION.to_vec(),
+        description: GIT_INDEX_RESCUE_DESCRIPTION.to_vec(),
         time: SystemClock.now(),
     };
     let revision = store(repo, &change)?;

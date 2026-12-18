@@ -12,12 +12,12 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitId, HeadState};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, Tree, View};
-use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
-use crate::display::{escape, shell_quote};
+use crate::commands::rescue::{collect_rescues, DismissedRescues};
+use crate::display::{change_prefix, escape, format_rescue_summary, shell_quote};
 use crate::error::CliError;
 use crate::git::attributes::Attributes;
 use crate::git::binary::Git;
@@ -34,7 +34,6 @@ use crate::wc::state::{Entry, PathState, WcState};
 use crate::wc::tree::{flatten, EmptyDirs};
 
 const REVISION_PREFIX_CHARS: usize = 12;
-const CHANGE_PREFIX_CHARS: usize = 8;
 
 /// Snapshots the working copy and shows what changed.
 pub fn status() -> Result<(), CliError> {
@@ -609,59 +608,15 @@ fn kind_name(kind: EntryKind) -> &'static str {
 }
 
 fn rescue_lines(repo: &Repo, idx: &OpIndex) -> Result<Vec<String>, CliError> {
+    let dismissed = DismissedRescues::load(repo)?;
     let mut out = Vec::new();
-    for op in idx.ops().iter().filter(|op| op.op_type == op_type::RESCUE) {
-        for revision in &op.created {
-            let change = load_change(repo, revision)?;
-            let count = match &op.input_view {
-                Some(input_view) => {
-                    let before_view = load_view(repo, input_view)?;
-                    let before_change = load_change(repo, &before_view.working_copy)?;
-                    let before_tree = load_tree(repo, &before_change.tree)?;
-                    let rescue_tree = load_tree(repo, &change.tree)?;
-                    let mut before = BTreeMap::new();
-                    flatten(
-                        repo.store(),
-                        &before_tree,
-                        &mut before,
-                        None,
-                        EmptyDirs::Omit,
-                    )?;
-                    let mut after = BTreeMap::new();
-                    flatten(
-                        repo.store(),
-                        &rescue_tree,
-                        &mut after,
-                        None,
-                        EmptyDirs::Omit,
-                    )?;
-                    changed_entry_count(&before, &after)
-                }
-                None => 0,
-            };
-            out.push(format!(
-                "rescued {} files into {}",
-                count,
-                change_prefix(&change.id)
-            ));
+    for entry in collect_rescues(repo, idx)? {
+        if dismissed.contains(&entry.change_id) {
+            continue;
         }
+        out.push(format_rescue_summary(entry.file_count, &entry.change_id));
     }
     Ok(out)
-}
-
-fn changed_entry_count(
-    before: &BTreeMap<Vec<u8>, Entry>,
-    after: &BTreeMap<Vec<u8>, Entry>,
-) -> usize {
-    let paths: BTreeSet<Vec<u8>> = before.keys().chain(after.keys()).cloned().collect();
-    paths
-        .iter()
-        .filter(|path| before.get(path.as_slice()) != after.get(path.as_slice()))
-        .count()
-}
-
-fn change_prefix(id: &pqvcs_kernel::history::ChangeId) -> String {
-    id.render().chars().take(CHANGE_PREFIX_CHARS).collect()
 }
 
 fn revision_prefix(id: &ObjectId) -> String {

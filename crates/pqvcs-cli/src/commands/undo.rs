@@ -93,12 +93,30 @@ pub fn undo(args: &UndoArgs) -> Result<(), CliError> {
         &[],
         Some(&target.op_id),
     )?;
-    checkout::checkout(&repo, &mut idx, &signer, &from, &to)
-        .and_then(|_| super::finish(&repo, &mut idx, &signer))
+    let checkout_report =
+        checkout::checkout(&repo, &mut idx, &signer, &from, &to).map_err(|source| {
+            CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            }
+        })?;
+    let text = render_undo(&target, &checkout_report);
+    super::save::write_stdout(&text)
+        .and_then(|()| super::finish(&repo, &mut idx, &signer))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),
         })
+}
+
+fn render_undo(target: &IndexedOp, report: &checkout::CheckoutReport) -> String {
+    let mut out = format!(
+        "undid {} {}\n",
+        super::log::type_name(target.op_type),
+        id_prefix(&target.op_id),
+    );
+    out.push_str(&crate::display::format_checkout_report(report));
+    out
 }
 
 /// The Operation named by an Op_ID digest prefix: lowercase hex, at least six

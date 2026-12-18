@@ -313,7 +313,8 @@ fn status_shows_conflicts_special_paths_large_files_rescues_and_portability() {
         "{stdout}"
     );
     assert!(
-        stdout.contains("rescues:\n  rescued 1 files into "),
+        stdout.contains("rescues:\n  rescued 1 file into ")
+            && stdout.contains("; restore with: ord restore --from "),
         "{stdout}"
     );
     assert!(
@@ -367,5 +368,171 @@ fn status_refuses_when_key_store_is_inside_working_copy_without_snapshotting_key
     assert!(
         tree.entries().iter().all(|e| e.name != b".keys"),
         "key directory must never be recorded in the working copy tree"
+    );
+}
+
+fn rescue_fixture_with_files(sor: &Sor, files: &[(&[u8], &[u8])]) -> ChangeId {
+    let repo = open_repo(sor, LockMode::Write);
+    let (mut idx, _) = OpIndex::open(&repo).unwrap();
+    let signer = device(sor, &repo);
+    let (view, change) = current(&repo, &idx);
+    let tree = Tree::decode(&repo.store().get(&change.tree).unwrap()).unwrap();
+    let mut entries = tree.entries().to_vec();
+    for (name, bytes) in files {
+        let blob = put_blob(&repo, bytes);
+        entries.push(TreeEntry {
+            name: name.to_vec(),
+            kind: EntryKind::File,
+            target: blob,
+        });
+    }
+    let rescue_tree = Tree::new(entries).unwrap();
+    let rescue_tree_id = repo.store().put(&rescue_tree.encode().unwrap()).unwrap();
+    let change_id = ChangeId::random().unwrap();
+    let rescue_change = Change {
+        id: change_id,
+        parents: vec![view.working_copy.clone()],
+        predecessors: Vec::new(),
+        tree: rescue_tree_id,
+        description: b"rescued by ord before checkout".to_vec(),
+        time: SystemClock.now(),
+    };
+    let rescue_revision = repo.store().put(&rescue_change.encode().unwrap()).unwrap();
+    record(
+        &repo,
+        &mut idx,
+        &signer,
+        op_type::RESCUE,
+        &view,
+        std::slice::from_ref(&rescue_revision),
+        None,
+    )
+    .unwrap();
+    change_id
+}
+
+#[test]
+fn rescue_list_and_dismiss_hide_from_status_while_preserving_history_and_restore() {
+    let sor = Sor::new("status-rescue-dismiss");
+    init(&sor);
+    let first = rescue_fixture_with_files(&sor, &[(b"one.txt", b"rescued one\n")]);
+    let second = rescue_fixture_with_files(
+        &sor,
+        &[
+            (b"two-a.txt", b"rescued two a\n"),
+            (b"two-b.txt", b"rescued two b\n"),
+        ],
+    );
+    let first_prefix: String = first.render().chars().take(8).collect();
+    let second_prefix: String = second.render().chars().take(8).collect();
+
+    let status_before = sor.run(["status"]);
+    assert_eq!(
+        status_before.status.code(),
+        Some(0),
+        "{}",
+        text(&status_before.stderr)
+    );
+    let stdout_before = text(&status_before.stdout);
+    assert!(
+        stdout_before.contains(&format!(
+            "  rescued 1 file into {first_prefix}; restore with: ord restore --from {first_prefix} <path>"
+        )),
+        "{stdout_before}"
+    );
+    assert!(
+        stdout_before.contains(&format!(
+            "  rescued 2 files into {second_prefix}; restore with: ord restore --from {second_prefix} <path>"
+        )),
+        "{stdout_before}"
+    );
+
+    // Dismiss the first rescue by prefix.
+    let dismiss_one = sor.run(["rescue", "dismiss", &first_prefix]);
+    assert_eq!(
+        dismiss_one.status.code(),
+        Some(0),
+        "{}",
+        text(&dismiss_one.stderr)
+    );
+    assert!(
+        text(&dismiss_one.stdout).contains(&format!("dismissed rescue {first_prefix}")),
+        "{}",
+        text(&dismiss_one.stdout)
+    );
+
+    let status_after_one = sor.run(["status"]);
+    assert_eq!(status_after_one.status.code(), Some(0));
+    let stdout_after_one = text(&status_after_one.stdout);
+    assert!(
+        !stdout_after_one.contains(&first_prefix),
+        "dismissed rescue still appeared in status:\n{stdout_after_one}"
+    );
+    assert!(
+        stdout_after_one.contains(&format!("rescued 2 files into {second_prefix}")),
+        "{stdout_after_one}"
+    );
+
+    // `ord rescue list` still shows both rescues and marks the first dismissed.
+    let listed = sor.run(["rescue", "list"]);
+    assert_eq!(listed.status.code(), Some(0), "{}", text(&listed.stderr));
+    let list_stdout = text(&listed.stdout);
+    assert!(
+        list_stdout.contains(&format!(
+            "rescued 1 file into {first_prefix}; restore with: ord restore --from {first_prefix} <path> [dismissed]"
+        )),
+        "{list_stdout}"
+    );
+    assert!(
+        list_stdout.contains(&format!(
+            "rescued 2 files into {second_prefix}; restore with: ord restore --from {second_prefix} <path>\n"
+        )),
+        "{list_stdout}"
+    );
+
+    // Dismissed rescue remains restorable via `ord restore --from`.
+    let restored = sor.run(["restore", "--from", &first_prefix, "one.txt"]);
+    assert_eq!(
+        restored.status.code(),
+        Some(0),
+        "{}",
+        text(&restored.stderr)
+    );
+    assert_eq!(
+        fs::read(sor.work().join("one.txt")).unwrap(),
+        b"rescued one\n"
+    );
+
+    // Dismiss all remaining rescues.
+    let dismiss_all = sor.run(["rescue", "dismiss", "--all"]);
+    assert_eq!(
+        dismiss_all.status.code(),
+        Some(0),
+        "{}",
+        text(&dismiss_all.stderr)
+    );
+    assert!(
+        text(&dismiss_all.stdout).contains("dismissed 1 rescue"),
+        "{}",
+        text(&dismiss_all.stdout)
+    );
+
+    let status_after_all = sor.run(["status"]);
+    assert_eq!(status_after_all.status.code(), Some(0));
+    let stdout_after_all = text(&status_after_all.stdout);
+    assert!(
+        !stdout_after_all.contains("rescues:"),
+        "all rescues were dismissed but status still printed rescues:\n{stdout_after_all}"
+    );
+
+    // Signed history and `ord verify` remain intact.
+    let verify = sor.run(["verify"]);
+    assert_eq!(verify.status.code(), Some(0), "{}", text(&verify.stderr));
+    let log_ops = sor.run(["log", "--ops"]);
+    assert_eq!(log_ops.status.code(), Some(0), "{}", text(&log_ops.stderr));
+    assert!(
+        text(&log_ops.stdout).contains("rescue"),
+        "{}",
+        text(&log_ops.stdout)
     );
 }

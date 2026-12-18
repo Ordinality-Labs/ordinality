@@ -9,6 +9,7 @@ pub mod log;
 pub mod proof_create;
 pub mod proof_show;
 pub mod proof_verify;
+pub mod rescue;
 pub mod restore;
 pub mod save;
 pub mod status;

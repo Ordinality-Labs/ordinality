@@ -626,7 +626,8 @@ mod tests {
         fs::write(sor.work().join("note.txt"), "staged\n").unwrap();
         git_ok(&sor, &["add", "note.txt"]);
         fs::write(sor.work().join("note.txt"), "unstaged\n").unwrap();
-        ok(probe.command(&sor, &["save", "-m", "after staging"]));
+        let save_out = ok(probe.command(&sor, &["save", "-m", "after staging"]));
+        let save_stdout = String::from_utf8_lossy(&save_out.stdout);
         let starts = probe.starts();
         assert!(
             starts.lines().any(|verb| verb == "write-tree"),
@@ -634,14 +635,80 @@ mod tests {
         );
         let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
         let (index, _) = OpIndex::open_read_only(&repo).unwrap();
+        let rescues: Vec<_> = index
+            .ops()
+            .iter()
+            .filter(|op| op.op_type == op_type::RESCUE)
+            .collect();
+        assert_eq!(rescues.len(), 1);
+        let rescue_rev = rescues[0].created.first().unwrap();
+        let rescue_change =
+            pqvcs_kernel::history::Change::decode(&repo.store().get(rescue_rev).unwrap()).unwrap();
         assert_eq!(
-            index
-                .ops()
-                .iter()
-                .filter(|op| op.op_type == op_type::RESCUE)
-                .count(),
-            1
+            rescue_change.description,
+            pqvcs_cli::git::sync::GIT_INDEX_RESCUE_DESCRIPTION
         );
+        let prefix: String = rescue_change.id.render().chars().take(8).collect();
+        assert!(
+            save_stdout.contains(&format!(
+                "rescued 1 file into {prefix}; restore with: ord restore --from {prefix} <path>"
+            )),
+            "expected Git index rescue summary in stdout: {save_stdout}"
+        );
+        drop(repo);
+
+        // A follow-up sync must not duplicate the rescue output.
+        let sync_out = ok(sor_command(&sor, &["git", "sync"]));
+        let sync_stdout = String::from_utf8_lossy(&sync_out.stdout);
+        assert!(
+            !sync_stdout.contains("rescued "),
+            "unexpected duplicate rescue output on follow-up sync: {sync_stdout}"
+        );
+    }
+
+    #[test]
+    fn git_index_rescue_pluralizes_multiple_staged_files() {
+        let sor = Sor::new("export-index-rescue-plural");
+        ok(sor_command(&sor, &["init"]));
+        save(&sor, "first\n");
+
+        fs::write(sor.work().join("one.txt"), "staged one\n").unwrap();
+        fs::write(sor.work().join("two.txt"), "staged two\n").unwrap();
+        git_ok(&sor, &["add", "one.txt", "two.txt"]);
+        fs::write(sor.work().join("one.txt"), "work one\n").unwrap();
+        fs::write(sor.work().join("two.txt"), "work two\n").unwrap();
+
+        let save_out = ok(sor_command(&sor, &["save", "-m", "after two staged"]));
+        let save_stdout = String::from_utf8_lossy(&save_out.stdout);
+        let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+        let (index, _) = OpIndex::open_read_only(&repo).unwrap();
+        let rescue_op = index
+            .ops()
+            .iter()
+            .rev()
+            .find(|op| op.op_type == op_type::RESCUE)
+            .expect("expected rescue operation");
+        let rescue_change = pqvcs_kernel::history::Change::decode(
+            &repo
+                .store()
+                .get(rescue_op.created.first().unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            rescue_change.description,
+            pqvcs_cli::git::sync::GIT_INDEX_RESCUE_DESCRIPTION
+        );
+        let prefix: String = rescue_change.id.render().chars().take(8).collect();
+        assert!(
+            save_stdout.contains(&format!(
+                "rescued 2 files into {prefix}; restore with: ord restore --from {prefix} <path>"
+            )),
+            "expected plural Git index rescue summary in stdout: {save_stdout}"
+        );
+        drop(repo);
+
+        ok(sor_command(&sor, &["verify"]));
     }
 
     #[test]
