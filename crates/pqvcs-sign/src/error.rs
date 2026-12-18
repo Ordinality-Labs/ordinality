@@ -103,14 +103,32 @@ pub enum ToolError {
         /// The underlying error.
         source: std::io::Error,
     },
+    /// Batch signing failed after planning succeeded, carrying partial progress
+    /// for structured JSON error reporting.
+    #[error("{source}")]
+    BatchSign {
+        /// The input file whose signing failed.
+        failed: PathBuf,
+        /// The underlying error.
+        source: Box<ToolError>,
+        /// Input files signed before the failure.
+        signed: Vec<PathBuf>,
+        /// Input files published whose directory flush failed.
+        uncertain: Vec<PathBuf>,
+        /// Input files that were not signed.
+        not_signed: Vec<PathBuf>,
+    },
 }
 
 impl ToolError {
-    /// The stable machine-readable kind used in `ordinality.cli.v1` JSON error envelopes.
+    /// The stable machine-readable kind used in JSON error envelopes.
+    ///
+    /// These values identify the failure category for programmatic handling
+    /// without making every human message word part of the stable interface.
     pub fn stable_kind(&self) -> &'static str {
         match self {
             Self::Kernel(_) => "kernel_error",
-            Self::Verify(_) => "verification_failed",
+            Self::Verify(e) => artifact_error_kind(e),
             Self::KeyStore { .. } => "key_store_error",
             Self::CiNeedsKey => "ci_needs_key",
             Self::ProfileFixed { .. } => "profile_fixed",
@@ -122,7 +140,26 @@ impl ToolError {
             Self::PublicationUncertain { .. } => "publication_uncertain",
             Self::NotRegularFile(_) => "not_regular_file",
             Self::Io { .. } => "io_error",
+            Self::BatchSign { source, .. } => source.stable_kind(),
         }
+    }
+}
+
+fn artifact_error_kind(e: &ArtifactError) -> &'static str {
+    match e {
+        ArtifactError::NoPins => "no_pins",
+        ArtifactError::TooLarge => "signature_too_large",
+        ArtifactError::Malformed(_) => "malformed_signature",
+        ArtifactError::KeyNotPinned { .. } => "key_not_pinned",
+        ArtifactError::ProfileMismatch { .. } => "profile_mismatch",
+        ArtifactError::UnsupportedInThisBuild { .. } => "unsupported_in_this_build",
+        ArtifactError::BadSignature(_) => "bad_signature",
+        ArtifactError::LengthMismatch { .. } => "length_mismatch",
+        ArtifactError::DigestMismatch => "digest_mismatch",
+        ArtifactError::NameMismatch => "name_mismatch",
+        ArtifactError::TagMismatch => "tag_mismatch",
+        ArtifactError::DigestNotPinned => "digest_not_pinned",
+        ArtifactError::Io(_) => "io_error",
     }
 }
 

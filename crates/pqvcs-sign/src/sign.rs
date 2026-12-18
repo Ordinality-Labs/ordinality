@@ -33,10 +33,13 @@ use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 
-use crate::display::escape_path;
+use crate::display::{escape, escape_path};
 use crate::error::ToolError;
-use crate::keys::{create_temp, select_key_with_env, sync_dir, ProfileArg, SelectedKey};
-use crate::output::BatchOut;
+use crate::json::{self, Json};
+use crate::keys::{
+    create_temp, profile_name, select_key_with_env_and_mode, sync_dir, ProfileArg, SelectedKey,
+};
+use crate::output::{self, BatchOut, OutputMode};
 
 pub use pqvcs_cli_common::args::HashArg;
 pub use pqvcs_cli_common::display::shell_quote;
@@ -95,7 +98,12 @@ struct Plan<'a> {
 
 /// `pqvcs-sign sign`: signs each file (Requirement 8).
 pub fn sign(args: &SignArgs) -> Result<(), ToolError> {
-    sign_with_env(args, |name| std::env::var_os(name)).map(|_| ())
+    sign_with_mode(args, OutputMode::Human)
+}
+
+/// Like [`sign`], formatting output according to `mode`.
+pub fn sign_with_mode(args: &SignArgs, mode: OutputMode) -> Result<(), ToolError> {
+    sign_with_env_and_mode(args, |name| std::env::var_os(name), mode).map(|_| ())
 }
 
 /// Like [`sign`], but reads environment variables from `env` and returns the
@@ -104,6 +112,15 @@ pub fn sign_with_env(
     args: &SignArgs,
     env: impl Fn(&str) -> Option<OsString>,
 ) -> Result<SelectedKey, ToolError> {
+    sign_with_env_and_mode(args, env, OutputMode::Human)
+}
+
+/// Like [`sign_with_env`], formatting output according to `mode`.
+pub fn sign_with_env_and_mode(
+    args: &SignArgs,
+    env: impl Fn(&str) -> Option<OsString>,
+    mode: OutputMode,
+) -> Result<SelectedKey, ToolError> {
     if args.name.is_some() && args.files.len() != 1 {
         clap::Error::raw(
             clap::error::ErrorKind::ArgumentConflict,
@@ -111,10 +128,11 @@ pub fn sign_with_env(
         )
         .exit();
     }
-    let selected = select_key_with_env(
+    let selected = select_key_with_env_and_mode(
         args.key_file.as_deref(),
         args.profile.map(Profile::from),
         env,
+        mode,
     )?;
     let key = &selected.pair;
     for input in &args.files {
@@ -128,49 +146,87 @@ pub fn sign_with_env(
     let mut signed: Vec<&Path> = Vec::new();
     let mut uncertain: Vec<&Path> = Vec::new();
     let mut signatures: Vec<&Path> = Vec::new();
+    let mut json_files: Vec<Json> = Vec::new();
     // A closed standard output stops the printing, never the signing.
     let mut out = BatchOut::default();
+    let key_id_hex = hex::encode(key.key_id().as_bytes());
     for (i, p) in plans.iter().enumerate() {
         match sign_one(p, key, args) {
             Ok(digest) => {
-                out.line(format_args!("signed {}", p.input.display()));
-                out.line(format_args!("  digest {digest}"));
-                out.line(format_args!(
-                    "  key {}",
-                    hex::encode(key.key_id().as_bytes())
-                ));
-                out.line(format_args!("  signature {}", p.out.display()));
+                match mode {
+                    OutputMode::Human => {
+                        out.line(format_args!("signed {}", p.input.display()));
+                        out.line(format_args!("  digest {digest}"));
+                        out.line(format_args!("  key {key_id_hex}"));
+                        out.line(format_args!("  signature {}", p.out.display()));
+                    }
+                    OutputMode::Json => {
+                        json_files.push(Json::Object(vec![
+                            ("file", Json::text(p.input.display().to_string())),
+                            ("signature", Json::text(p.out.display().to_string())),
+                            ("digest", Json::text(digest)),
+                        ]));
+                    }
+                    OutputMode::Quiet => {}
+                }
                 signed.push(p.input);
                 signatures.push(&p.out);
             }
             Err(e) => {
-                errln!("pqvcs-sign: could not sign {}", escape_path(p.input));
-                if matches!(e, ToolError::PublicationUncertain { .. }) {
+                let not_signed = if matches!(e, ToolError::PublicationUncertain { .. }) {
                     uncertain.push(p.input);
-                    report_partial(
-                        &signed,
-                        &uncertain,
-                        plans.get(i.saturating_add(1)..).unwrap_or_default(),
-                    );
+                    plans.get(i.saturating_add(1)..).unwrap_or_default()
                 } else {
-                    report_partial(&signed, &uncertain, plans.get(i..).unwrap_or_default());
+                    plans.get(i..).unwrap_or_default()
+                };
+                if mode.is_json() {
+                    return Err(ToolError::BatchSign {
+                        failed: p.input.to_path_buf(),
+                        source: Box::new(e),
+                        signed: signed.into_iter().map(Path::to_path_buf).collect(),
+                        uncertain: uncertain.into_iter().map(Path::to_path_buf).collect(),
+                        not_signed: not_signed
+                            .iter()
+                            .map(|plan| plan.input.to_path_buf())
+                            .collect(),
+                    });
                 }
+                errln!("pqvcs-sign: could not sign {}", escape_path(p.input));
+                report_partial(&signed, &uncertain, not_signed);
                 return Err(e);
             }
         }
     }
-    if let Some(tag) = &args.tag {
+    let upload_command = args.tag.as_ref().map(|tag| {
         let mut command = String::from("gh release upload -- ");
         command.push_str(&shell_quote(tag));
         for sig in &signatures {
             command.push(' ');
             command.push_str(&shell_quote(&sig.to_string_lossy()));
         }
-        out.line(format_args!(
-            "Attach the signatures to the release with:\n  {command}"
-        ));
+        command
+    });
+    match mode {
+        OutputMode::Human => {
+            if let Some(command) = &upload_command {
+                out.line(format_args!(
+                    "Attach the signatures to the release with:\n  {command}"
+                ));
+            }
+            out.finish()?;
+        }
+        OutputMode::Quiet => {}
+        OutputMode::Json => {
+            let data = Json::Object(vec![
+                ("key_id", Json::text(key_id_hex)),
+                ("profile", Json::text(profile_name(key.profile()))),
+                ("algorithm", Json::text(escape(key.alg().id()))),
+                ("files", Json::Array(json_files)),
+                ("upload_command", Json::opt_text(upload_command)),
+            ]);
+            output::write_raw_out(&json::success("sign", data))?;
+        }
     }
-    out.finish()?;
     Ok(selected)
 }
 

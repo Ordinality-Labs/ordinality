@@ -258,6 +258,28 @@ pub fn shard_indices_with_offset(
     (start..u64::from(total)).step_by(shards).collect()
 }
 
+/// Partitions sequential `0..total` case indices into `shards` disjoint
+/// contiguous balanced ranges without dropping or duplicating any index.
+///
+/// Unlike strided [`shard_indices`], contiguous ranges preserve consecutive
+/// seed residues (`seed % 8`, `seed % 2`, etc.) within every shard so each
+/// shard exercises every mutation mode.
+pub fn shard_range(total: u32, shard: usize, shards: usize) -> std::ops::Range<u64> {
+    assert!(shards > 0, "shard count must be positive");
+    assert!(
+        shard < shards,
+        "shard index {shard} out of range for {shards} shards"
+    );
+    let total = u64::from(total);
+    let shards = u64::try_from(shards).expect("shard count fits in u64");
+    let shard = u64::try_from(shard).expect("shard index fits in u64");
+    let base = total / shards;
+    let remainder = total % shards;
+    let start = shard * base + shard.min(remainder);
+    let len = base + u64::from(shard < remainder);
+    start..(start + len)
+}
+
 /// Threads [`run_parallel`] and property test worker pools use:
 /// `ORD_TEST_WORKERS` when set, else at most 2 under `cargo-nextest` (matching
 /// `threads-required = 2` in `.config/nextest.toml` so sharded tests do not

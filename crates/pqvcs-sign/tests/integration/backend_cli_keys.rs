@@ -492,14 +492,16 @@ fn key_json_emits_envelope_and_enveloped_errors() {
     let text = stdout(&out);
     assert!(
         text.starts_with(
-            "{\"schema\":\"ordinality.cli.v1\",\"command\":\"key\",\"ok\":true,\"data\":{"
+            "{\"schema\":\"ordinality.sign.v1\",\"command\":\"key\",\"ok\":true,\"data\":{"
         ),
         "{text}"
     );
     assert!(text.contains("\"key_id\":\""), "{text}");
     assert!(text.contains("\"profile\":\"default\""), "{text}");
     assert!(text.contains("\"algorithm\":\""), "{text}");
-    assert!(text.contains("\"source\":\""), "{text}");
+    assert!(text.contains("\"source_kind\":\"laptop_key\""), "{text}");
+    assert!(text.contains("\"source_path\":\""), "{text}");
+    assert!(text.contains("\"created\":true"), "{text}");
     assert!(text.ends_with("}}\n"), "{text}");
 
     let missing = tool.dir().join("missing-key");
@@ -513,7 +515,7 @@ fn key_json_emits_envelope_and_enveloped_errors() {
     let err_json = stderr(&err_out);
     assert!(
         err_json.starts_with(
-            "{\"schema\":\"ordinality.cli.v1\",\"command\":\"key\",\"ok\":false,\"error\":{\"kind\":\"io_error\",\"message\":"
+            "{\"schema\":\"ordinality.sign.v1\",\"command\":\"key\",\"ok\":false,\"error\":{\"kind\":\"io_error\",\"message\":"
         ),
         "{err_json}"
     );

@@ -21,12 +21,13 @@ use std::process::ExitCode;
 
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser, Subcommand};
+use pqvcs_sign::json;
 use pqvcs_sign::keys::{self, KeyArgs};
+use pqvcs_sign::output::{self, OutputMode};
 use pqvcs_sign::setup_ci::{self, KeygenArgs, SetupCiArgs};
 use pqvcs_sign::sign::{self, SignArgs};
 use pqvcs_sign::verify::{self, InspectArgs, VerifyArgs};
-use pqvcs_sign::version::{self, VersionArgs};
-use pqvcs_sign::{errln, output, ToolError};
+use pqvcs_sign::{errln, version, ToolError};
 
 /// Signs release files and CI artifacts with post-quantum signatures, and
 /// verifies them against Key_IDs a project publishes.
@@ -40,6 +41,12 @@ struct Cli {
     /// Print the version, the build kind and the composite algorithm ID.
     #[arg(short = 'V', long)]
     version: bool,
+    /// Write one minified JSON envelope (`ordinality.sign.v1`) instead of human prose.
+    #[arg(long, global = true, conflicts_with = "quiet")]
+    json: bool,
+    /// Suppress standard output on success.
+    #[arg(short = 'q', long, global = true, conflicts_with = "json")]
+    quiet: bool,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -59,34 +66,65 @@ enum Command {
     /// Write a new CI signing key to a new file.
     Keygen(KeygenArgs),
     /// Identify this Ordinality signing binary.
-    Version(VersionArgs),
+    Version,
 }
 
-fn run(command: &Command) -> Result<(), ToolError> {
-    match command {
-        Command::Sign(a) => sign::sign(a),
-        Command::Verify(a) => verify::verify(a),
-        Command::Inspect(a) => verify::inspect(a),
-        Command::Key(a) => keys::key(a),
-        Command::SetupCi(a) => setup_ci::setup_ci(a),
-        Command::Keygen(a) => setup_ci::keygen(a),
-        Command::Version(a) => version::version_cmd(a),
+impl Command {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Sign(_) => "sign",
+            Self::Verify(_) => "verify",
+            Self::Inspect(_) => "inspect",
+            Self::Key(_) => "key",
+            Self::SetupCi(_) => "setup-ci",
+            Self::Keygen(_) => "keygen",
+            Self::Version => "version",
+        }
     }
 }
 
-fn json_command(command: &Command) -> Option<&'static str> {
+fn run(command: &Command, mode: OutputMode) -> Result<(), ToolError> {
     match command {
-        Command::Key(args) if args.json => Some("key"),
-        Command::Version(args) if args.json => Some("version"),
-        _ => None,
+        Command::Sign(a) => sign::sign_with_mode(a, mode),
+        Command::Verify(a) => verify::verify_with_mode(a, mode),
+        Command::Inspect(a) => verify::inspect_with_mode(a, mode),
+        Command::Key(a) => keys::key_with_mode(a, mode),
+        Command::SetupCi(a) => setup_ci::setup_ci_with_mode(a, mode),
+        Command::Keygen(a) => setup_ci::keygen_with_mode(a, mode),
+        Command::Version => version::version_with_mode(mode),
     }
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let result = match (&cli.command, cli.version) {
-        (None, true) => version::version(),
-        (Some(command), false) => run(command),
+    if cli.json && cli.quiet {
+        Cli::command()
+            .error(
+                ErrorKind::ArgumentConflict,
+                "--json can't be combined with --quiet",
+            )
+            .exit();
+    }
+    if matches!(cli.command, Some(Command::SetupCi(ref a)) if a.print_secret)
+        && (cli.json || cli.quiet)
+    {
+        Cli::command()
+            .error(
+                ErrorKind::ArgumentConflict,
+                "--print-secret can't be combined with --json or --quiet",
+            )
+            .exit();
+    }
+    let mode = if cli.json {
+        OutputMode::Json
+    } else if cli.quiet {
+        OutputMode::Quiet
+    } else {
+        OutputMode::Human
+    };
+    let (command_name, result) = match (&cli.command, cli.version) {
+        (None, true) => ("version", version::version_with_mode(mode)),
+        (Some(command), false) => (command.name(), run(command, mode)),
         // Both exit with status 2.
         (Some(_), true) => Cli::command()
             .error(
@@ -102,25 +140,17 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         // Whoever read the output stopped reading (`| head`): a clean exit.
         Err(e) if output::is_closed_stdout(&e) => ExitCode::SUCCESS,
+        Err(e) if mode.is_json() => {
+            output::write_raw_err(&json::error(command_name, &e));
+            ExitCode::FAILURE
+        }
         // Requirement 9.8: one typed reason, on standard error.
         Err(e) if matches!(cli.command, Some(Command::Verify(_))) => {
             errln!("pqvcs-sign: verification failed: {e}");
             ExitCode::FAILURE
         }
         Err(e) => {
-            if let Some(command) = cli.command.as_ref().and_then(json_command) {
-                errln!(
-                    "{}",
-                    pqvcs_cli_common::json::error_envelope(
-                        command,
-                        e.stable_kind(),
-                        &e.to_string(),
-                    )
-                    .trim_end()
-                );
-            } else {
-                errln!("pqvcs-sign: {e}");
-            }
+            errln!("pqvcs-sign: {e}");
             ExitCode::FAILURE
         }
     }

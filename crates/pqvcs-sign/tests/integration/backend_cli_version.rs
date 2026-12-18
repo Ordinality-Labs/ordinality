@@ -70,7 +70,7 @@ fn version_subcommand_matches_flag_and_supports_json() {
     assert_eq!(
         text,
         format!(
-            "{{\"schema\":\"ordinality.cli.v1\",\"command\":\"version\",\"ok\":true,\"data\":{{\"product\":\"Ordinality\",\"binary\":\"pqvcs-sign\",\"version\":\"{}\",\"package\":\"pqvcs-sign\",\"build\":\"{expected_build}\",\"composite_algorithm\":\"{expected_alg}\"}}}}\n",
+            "{{\"schema\":\"ordinality.sign.v1\",\"command\":\"version\",\"ok\":true,\"data\":{{\"product\":\"pqvcs-sign\",\"version\":\"{}\",\"build_kind\":\"{expected_build}\",\"composite_algorithm\":\"{expected_alg}\"}}}}\n",
             env!("CARGO_PKG_VERSION")
         )
     );

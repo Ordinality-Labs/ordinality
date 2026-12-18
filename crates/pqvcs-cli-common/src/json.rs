@@ -37,6 +37,14 @@ impl Json {
         Self::String(value.into())
     }
 
+    /// Convenience constructor for a nullable string value.
+    pub fn opt_text(value: Option<impl Into<String>>) -> Self {
+        match value {
+            Some(v) => Self::String(v.into()),
+            None => Self::Null,
+        }
+    }
+
     /// Serialize exactly as one minified JSON value.
     pub fn render(&self) -> String {
         let mut out = String::new();
