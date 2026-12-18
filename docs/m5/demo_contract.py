@@ -1002,6 +1002,8 @@ def base_env(root: Path) -> dict[str, str]:
         "LANG",
         "LC_ALL",
         "ORD_M7_OFFLINE_BACKEND",
+        "ORD_M7_OFFLINE_SUDO",
+        "GITHUB_ACTIONS",
     ):
         value = os.environ.get(key)
         if value is not None:

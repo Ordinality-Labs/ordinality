@@ -1920,11 +1920,20 @@ def resolve_windows_executable(raw: str, cwd: Path) -> Path:
     return path
 
 
-def translate_windows_argument(argument: str, cwd: Path) -> str:
+def canonicalize_windows_path(raw: str) -> str:
+    resolved = os.path.realpath(raw) if os.name == "nt" else ntpath.abspath(raw)
+    if resolved.startswith("\\\\?\\UNC\\"):
+        resolved = "\\\\" + resolved[8:]
+    elif resolved.startswith("\\\\?\\") and re.match(r"^[A-Za-z]:[\\/]", resolved[4:]):
+        resolved = resolved[4:]
+    return ntpath.normcase(ntpath.normpath(resolved))
+
+
+def translate_windows_argument(argument: str, cwd: Path | str) -> str:
     if not re.match(r"^[A-Za-z]:[\\/]", argument) and not argument.startswith(("\\\\", "//")):
         return argument
-    normalized_arg = ntpath.normcase(ntpath.abspath(argument))
-    normalized_cwd = ntpath.normcase(ntpath.abspath(str(cwd)))
+    normalized_arg = canonicalize_windows_path(argument)
+    normalized_cwd = canonicalize_windows_path(str(cwd))
     try:
         relative = ntpath.relpath(normalized_arg, normalized_cwd)
     except ValueError as error:
