@@ -8,8 +8,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import python_reader as pr  # noqa: E402
@@ -58,8 +59,8 @@ def ctx_bytes(first: int = 0x40) -> bytes:
     return d(first) + d(first + 1) + d(first + 2) + d(first + 3) + u(0)
 
 
-def split_parts(expr: str) -> List[str]:
-    parts: List[str] = []
+def split_parts(expr: str) -> list[str]:
+    parts: list[str] = []
     depth = 0
     start = 0
     i = 0
@@ -229,7 +230,7 @@ def encode_legal_target() -> bytes:
     return oid(0x7B) + u(1)
 
 
-def expr_inner(expr: str, name: str) -> Optional[str]:
+def expr_inner(expr: str, name: str) -> str | None:
     if expr.startswith(name + "(") and expr.endswith(")"):
         return expr[len(name) + 1 : -1].strip()
     return None
@@ -303,7 +304,7 @@ def encode_expr(expr: str, record_type: str, field: str, strict: bool = False) -
     raise AssertionError(f"test encoder does not understand {expr!r}")
 
 
-def authority_sublayout(name_part: str) -> List[Mapping[str, Any]]:
+def authority_sublayout(name_part: str) -> list[Mapping[str, Any]]:
     spec = pr.spec_for("authority-event/v1")
     for sub in spec.get("sublayouts", []):
         if name_part in str(sub.get("name", "")):
@@ -485,7 +486,7 @@ def build_record(record_type: str, strict: bool = False, authority_type: int = 1
     return out
 
 
-def positive_vectors(strict: bool = False) -> Dict[str, bytes]:
+def positive_vectors(strict: bool = False) -> dict[str, bytes]:
     return {
         record_type: build_record(record_type, strict=strict)
         for record_type in pr.known_record_types()
@@ -532,9 +533,9 @@ class PositiveRoundTripTests(unittest.TestCase):
         self.assertIn("roundtrip=byte-exact", result.stdout)
 
 
-def vector_cases(path: Path) -> List[Dict[str, str]]:
-    cases: List[Dict[str, str]] = []
-    current: Dict[str, str] = {}
+def vector_cases(path: Path) -> list[dict[str, str]]:
+    cases: list[dict[str, str]] = []
+    current: dict[str, str] = {}
     for raw in path.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
         if not line or line.startswith("#") or "=" not in line:

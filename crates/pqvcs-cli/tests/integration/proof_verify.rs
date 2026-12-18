@@ -453,7 +453,7 @@ fn object_root_rejects_oversized_required_file() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("invalid data"),
+        String::from_utf8_lossy(&output.stderr).contains("exceeds per-file limit"),
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
