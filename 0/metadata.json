@@ -1,0 +1,46 @@
+{
+  "cli_version": "0.14.0",
+  "checkpoint_id": "01MA5ER706RVQTF9VZ7BQ8ZQ8R",
+  "session_id": "2fe00b9a-afea-4ea1-94e3-50bdd8df999c",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-18T20:51:01.5480365Z",
+  "branch": "fix/pr391-qodo-archive-policy",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "crates/pqvcs-cli/src/commands/hosted.rs",
+    "crates/pqvcs-server-core/src/hosted_archive.rs",
+    "crates/pqvcs-server-core/src/hosted_policy.rs",
+    "crates/pqvcs-server-core/src/hosted_scope.rs"
+  ],
+  "agent": "Antigravity",
+  "model": "gemini-helium-high",
+  "turn_id": "282d1177c89e",
+  "token_usage": {
+    "input_tokens": 127563,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 595227,
+    "output_tokens": 16172,
+    "api_call_count": 10
+  },
+  "session_token_usage": {
+    "input_tokens": 127563,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 595227,
+    "output_tokens": 16172,
+    "api_call_count": 10
+  },
+  "redaction": {
+    "replacements": 3,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 3,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
