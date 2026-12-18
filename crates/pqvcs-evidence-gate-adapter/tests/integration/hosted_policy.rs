@@ -40,6 +40,7 @@ struct Fixture {
 
 fn release_record(fixture_policy: &[u8], digest: [u8; 48]) -> HostedPolicyRelease {
     HostedPolicyRelease {
+        team_id: vec![1; 16],
         repository: vec![7; 16],
         branch_or_target: b"refs/heads/main".to_vec(),
         policy_id: vec![8; 48],
@@ -108,6 +109,7 @@ fn fixture() -> Fixture {
 impl Fixture {
     fn expected(&self) -> HostedPolicyExpected<'_> {
         HostedPolicyExpected {
+            team_id: [1; 16],
             repository: self.repository,
             branch_or_target: &self.target,
             policy_id: self.policy_id,
