@@ -26,11 +26,10 @@
 
 use std::cmp::Ordering;
 
-use crate::config::{Profile, ProfileSet};
-use crate::error::{DomainError, RefusalReason};
+use crate::config::ProfileSet;
 use crate::field_wire::{
-    put_b_bounded as put_b, put_list_count, put_u_bounded as put_u, CoreWireLabel, ErrorLabelCode,
-    FieldWireError, FromCoreWireLabel, Reader,
+    decode_signed_header, encode_repo_ctx, encode_signed_header, put_b_bounded as put_b,
+    put_list_count, put_u_bounded as put_u, FieldWireError, Reader, SignedHeaderPolicy,
 };
 use crate::rec_codec::MAX_RECORD_BYTES;
 use crate::run_delegation_guard::valid_guard_path;
@@ -44,158 +43,27 @@ pub const REPO_ID_LEN: usize = 16;
 /// Length of a Key_ID in bytes.
 pub const KEY_ID_LEN: usize = 48;
 
-const PROFILE_DEFAULT_ID: &[u8] = b"pqvcs-profile-default-v1";
-const PROFILE_STRICT_ID: &[u8] = b"pqvcs-profile-strict-v1";
 const SH_PROFILE_CONTENT_OFFSET: usize = 24;
 const MIN_SCOPE_LEN: usize = 12;
 const MIN_B_ITEM_LEN: usize = 4;
 const MIN_U_ITEM_LEN: usize = 8;
-const MIN_KEY_ID_ITEM_LEN: usize = 52;
 const ATTEMPT_WORKLOAD_HEX_LEN: usize = 32;
+const SIGNED_HEADER_POLICY: SignedHeaderPolicy = SignedHeaderPolicy {
+    bounded: true,
+    reject_adjacent_duplicate_key_ids: false,
+};
 
 /// Refusal labels used by this wire format, from table section 3.1.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum ErrorLabel {
-    /// The tag is not exactly `pqvcs/delegation/v2\0`.
-    UnknownRecord,
-    /// The record's signed-header profile is not active.
-    NotEnabled,
-    /// Input ends inside a fixed-width scalar or length prefix.
-    Truncated,
-    /// Bytes remain after the final field.
-    TrailingBytes,
-    /// A length or count exceeds the remaining input or a stated bound.
-    Malformed,
-    /// A value is outside its closed set, range or canonical form.
-    InvalidValue,
-    /// A bound context or repository identifier differs from its pin.
-    ScopeMismatch,
-}
-
-impl ErrorLabel {
-    /// Stable machine-readable refusal code.
-    pub const fn code(self) -> &'static str {
-        match self {
-            Self::UnknownRecord => "ERR_WIRE_UNKNOWN_RECORD",
-            Self::NotEnabled => "ERR_WIRE_NOT_ENABLED",
-            Self::Truncated => "ERR_WIRE_TRUNCATED",
-            Self::TrailingBytes => "ERR_WIRE_TRAILING_BYTES",
-            Self::Malformed => "ERR_WIRE_MALFORMED",
-            Self::InvalidValue => "ERR_WIRE_INVALID_VALUE",
-            Self::ScopeMismatch => "ERR_WIRE_SCOPE_MISMATCH",
-        }
-    }
-}
-
-impl ErrorLabelCode for ErrorLabel {
-    fn code(self) -> &'static str {
-        ErrorLabel::code(self)
-    }
-}
-
-impl FromCoreWireLabel for ErrorLabel {
-    fn from_core(label: CoreWireLabel) -> Self {
-        match label {
-            CoreWireLabel::UnknownRecord => Self::UnknownRecord,
-            CoreWireLabel::Truncated => Self::Truncated,
-            CoreWireLabel::TrailingBytes => Self::TrailingBytes,
-            CoreWireLabel::Malformed => Self::Malformed,
-        }
-    }
-}
+pub use crate::field_wire::BaseErrorLabel as ErrorLabel;
 
 /// A wire refusal with the table field name and decisive byte offset.
 pub type WireError = FieldWireError<ErrorLabel>;
 
-impl From<WireError> for DomainError {
-    fn from(error: WireError) -> Self {
-        let reason = match error.label {
-            ErrorLabel::NotEnabled => RefusalReason::CapabilityUnavailable,
-            ErrorLabel::ScopeMismatch => match error.field {
-                "ctx.domain" => RefusalReason::AuthorityDomainMismatch,
-                "ctx.repo" | "scope.repoID" => RefusalReason::RepoLogMismatch,
-                "ctx.journal" | "ctx.targetLog" => RefusalReason::LogIdMismatch,
-                "ctx.policyEpoch" => RefusalReason::AuthorityEraMismatch,
-                _ => RefusalReason::MalformedInput,
-            },
-            ErrorLabel::UnknownRecord
-            | ErrorLabel::Truncated
-            | ErrorLabel::TrailingBytes
-            | ErrorLabel::Malformed
-            | ErrorLabel::InvalidValue => RefusalReason::MalformedInput,
-        };
-        DomainError::refused(reason)
-    }
-}
-
 /// Signature algorithms that may be named in a signed header or agent key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum SignatureAlgorithm {
-    /// Pure ML-DSA-87, the strict-profile algorithm (`ML-DSA-87`).
-    MlDsa87,
-    /// RFC 10073 composite ML-DSA-87 + ECDSA P-384 algorithm.
-    CompositeMlDsa87EcdsaP384,
-    /// Interim empty-context composite ML-DSA-87 + ECDSA P-384 algorithm.
-    InterimMlDsa87EcdsaP384,
-}
-
-impl SignatureAlgorithm {
-    /// ASCII algorithm identifier on the wire.
-    pub const fn id(self) -> &'static [u8] {
-        match self {
-            Self::MlDsa87 => b"ML-DSA-87",
-            Self::CompositeMlDsa87EcdsaP384 => b"id-MLDSA87-ECDSA-P384-SHA512",
-            Self::InterimMlDsa87EcdsaP384 => b"pqvcs-interim-MLDSA87-ECDSA-P384-SHA512",
-        }
-    }
-
-    /// Profile this algorithm belongs to.
-    pub const fn profile(self) -> Profile {
-        match self {
-            Self::MlDsa87 => Profile::Strict,
-            Self::CompositeMlDsa87EcdsaP384 | Self::InterimMlDsa87EcdsaP384 => Profile::Default,
-        }
-    }
-
-    fn from_id(id: &[u8]) -> Option<Self> {
-        Self::ALL
-            .iter()
-            .copied()
-            .find(|algorithm| algorithm.id() == id)
-    }
-
-    const ALL: [Self; 3] = [
-        Self::MlDsa87,
-        Self::CompositeMlDsa87EcdsaP384,
-        Self::InterimMlDsa87EcdsaP384,
-    ];
-}
-
-/// A validated signed header (`SH`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SignedHeader {
-    /// Profile named by H2.
-    pub profile: Profile,
-    /// Signature algorithm named by H3.
-    pub algorithm: SignatureAlgorithm,
-    /// Component Key_IDs: one for strict ML-DSA-87, exactly two for composite.
-    pub key_ids: Vec<[u8; KEY_ID_LEN]>,
-}
+pub use crate::field_wire::{SignatureAlgorithm, SignedHeader};
 
 /// The record context (`CTX`) pinned to the grant's repository.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Ctx {
-    /// Authority domain identifier.
-    pub domain: [u8; REPO_ID_LEN],
-    /// Domain journal identifier.
-    pub journal: [u8; REPO_ID_LEN],
-    /// Raw 16-byte repository identifier.
-    pub repo: [u8; REPO_ID_LEN],
-    /// Target log identifier.
-    pub target_log: [u8; REPO_ID_LEN],
-    /// Policy epoch.
-    pub policy_epoch: u64,
-}
+pub use crate::field_wire::RepoCtx as Ctx;
 
 /// Verifier pins supplied to decoding.
 ///
@@ -340,7 +208,7 @@ impl DelegationV2 {
         }
         let mut reader = Reader::new(bytes);
         reader.tag(TAG)?;
-        let signed_header = decode_signed_header(&mut reader)?;
+        let signed_header = decode_signed_header(&mut reader, SIGNED_HEADER_POLICY)?;
         let ctx = decode_ctx(&mut reader, expect)?;
         let delegator_span = reader.fixed_b(KEY_ID_LEN, "delegator")?;
         let delegator = array48(delegator_span.bytes);
@@ -511,8 +379,8 @@ impl DelegationV2 {
     fn encode_impl(&self, refuse_forbidden: bool) -> Result<Vec<u8>, WireError> {
         let mut out = Vec::new();
         out.extend_from_slice(TAG);
-        encode_signed_header(&self.signed_header, &mut out)?;
-        encode_ctx(&self.ctx, &mut out)?;
+        encode_signed_header(&self.signed_header, &mut out, SIGNED_HEADER_POLICY)?;
+        encode_repo_ctx(&self.ctx, &mut out, true)?;
         put_b(&mut out, &self.delegator, "delegator")?;
 
         let agent_alg_at = put_b(&mut out, self.agent_key.algorithm.id(), "agentKey.alg")?;
@@ -688,85 +556,6 @@ fn compare_encoded_b(left: &[u8], right: &[u8]) -> Ordering {
     left.len().cmp(&right.len()).then_with(|| left.cmp(right))
 }
 
-fn decode_signed_header(reader: &mut Reader<'_>) -> Result<SignedHeader, WireError> {
-    let profile_span = reader.b("sh.profile")?;
-    let profile = profile_from_id(profile_span.bytes).ok_or_else(|| {
-        WireError::new(ErrorLabel::InvalidValue, "sh.profile", profile_span.content)
-    })?;
-
-    let algorithm_span = reader.b("sh.algorithm")?;
-    let algorithm = SignatureAlgorithm::from_id(algorithm_span.bytes).ok_or_else(|| {
-        WireError::new(
-            ErrorLabel::InvalidValue,
-            "sh.algorithm",
-            algorithm_span.content,
-        )
-    })?;
-    if algorithm.profile() != profile {
-        return Err(WireError::new(
-            ErrorLabel::InvalidValue,
-            "sh.algorithm",
-            algorithm_span.content,
-        ));
-    }
-
-    let (count, count_at) = reader.count_bounded(MIN_KEY_ID_ITEM_LEN, "sh.keyIDs")?;
-    let expected_count = match profile {
-        Profile::Strict => 1,
-        Profile::Default => 2,
-    };
-    if count != expected_count {
-        return Err(WireError::new(
-            ErrorLabel::InvalidValue,
-            "sh.keyIDs",
-            count_at,
-        ));
-    }
-    let mut key_ids = Vec::with_capacity(count);
-    for _ in 0..count {
-        let key_span = reader.fixed_b(KEY_ID_LEN, "sh.keyID")?;
-        key_ids.push(array48(key_span.bytes));
-    }
-    Ok(SignedHeader {
-        profile,
-        algorithm,
-        key_ids,
-    })
-}
-
-fn encode_signed_header(header: &SignedHeader, out: &mut Vec<u8>) -> Result<(), WireError> {
-    let profile_id = match header.profile {
-        Profile::Default => PROFILE_DEFAULT_ID,
-        Profile::Strict => PROFILE_STRICT_ID,
-    };
-    put_b(out, profile_id, "sh.profile")?;
-    let algorithm_at = put_b(out, header.algorithm.id(), "sh.algorithm")?;
-    if header.algorithm.profile() != header.profile {
-        return Err(WireError::new(
-            ErrorLabel::InvalidValue,
-            "sh.algorithm",
-            algorithm_at,
-        ));
-    }
-    let count_at = out.len();
-    let expected_count = match header.profile {
-        Profile::Strict => 1,
-        Profile::Default => 2,
-    };
-    if header.key_ids.len() != expected_count {
-        return Err(WireError::new(
-            ErrorLabel::InvalidValue,
-            "sh.keyIDs",
-            count_at,
-        ));
-    }
-    put_list_count(out, header.key_ids.len(), "sh.keyIDs")?;
-    for key_id in &header.key_ids {
-        put_b(out, key_id, "sh.keyID")?;
-    }
-    Ok(())
-}
-
 fn decode_ctx(reader: &mut Reader<'_>, expect: &Expect) -> Result<Ctx, WireError> {
     let domain_span = reader.fixed_b(REPO_ID_LEN, "ctx.domain")?;
     let domain = array16(domain_span.bytes);
@@ -826,25 +615,6 @@ fn decode_ctx(reader: &mut Reader<'_>, expect: &Expect) -> Result<Ctx, WireError
     })
 }
 
-fn encode_ctx(ctx: &Ctx, out: &mut Vec<u8>) -> Result<(), WireError> {
-    put_b(out, &ctx.domain, "ctx.domain")?;
-    put_b(out, &ctx.journal, "ctx.journal")?;
-    put_b(out, &ctx.repo, "ctx.repo")?;
-    put_b(out, &ctx.target_log, "ctx.targetLog")?;
-    put_u(out, ctx.policy_epoch)?;
-    Ok(())
-}
-
-fn profile_from_id(id: &[u8]) -> Option<Profile> {
-    if id == PROFILE_DEFAULT_ID {
-        Some(Profile::Default)
-    } else if id == PROFILE_STRICT_ID {
-        Some(Profile::Strict)
-    } else {
-        None
-    }
-}
-
 fn array16(bytes: &[u8]) -> [u8; REPO_ID_LEN] {
     let mut out = [0u8; REPO_ID_LEN];
     out.copy_from_slice(bytes);
@@ -862,6 +632,7 @@ mod tests {
     // Feature: m4-server-core, Property AT-13/AT-C11/AT-16: delegation/v2 wire codec and admission
     use super::*;
     use crate::config::{Profile, ProfileSet};
+    use crate::field_wire::test_b;
     use crate::rec_codec::testenc::Parts;
     use crate::rec_codec::MAX_LIST_ITEMS;
 
@@ -905,12 +676,6 @@ mod tests {
 
     fn test_u(value: u64) -> Vec<u8> {
         value.to_be_bytes().to_vec()
-    }
-
-    fn test_b(bytes: &[u8]) -> Vec<u8> {
-        let mut out = test_n(bytes.len());
-        out.extend_from_slice(bytes);
-        out
     }
 
     fn test_d(fill: u8) -> Vec<u8> {

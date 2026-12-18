@@ -31,20 +31,36 @@ pub fn success(command: &str, data: Json) -> String {
 /// One runtime-error envelope, terminated by a newline. `message` is a human
 /// diagnostic; `error.kind` is the stable machine-readable field.
 pub fn error(command: &str, error: &ToolError) -> String {
-    let extra_fields = if let ToolError::BatchSign {
-        signed,
-        uncertain,
-        not_signed,
-        ..
-    } = error
-    {
-        vec![
+    let extra_fields = match error {
+        ToolError::BatchSign {
+            signed,
+            uncertain,
+            not_signed,
+            ..
+        } => vec![
             ("signed", path_array(signed)),
             ("uncertain", path_array(uncertain)),
             ("not_signed", path_array(not_signed)),
-        ]
-    } else {
-        Vec::new()
+        ],
+        ToolError::BatchVerify { verified, failed } => vec![
+            ("verified", path_array(verified)),
+            (
+                "failed",
+                Json::Array(
+                    failed
+                        .iter()
+                        .map(|(path, source)| {
+                            Json::Object(vec![
+                                ("file", Json::text(path.display().to_string())),
+                                ("kind", Json::text(source.stable_kind())),
+                                ("message", Json::text(source.to_string())),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
+        ],
+        _ => Vec::new(),
     };
     pqvcs_kernel::json::error_envelope(
         SCHEMA,
@@ -95,5 +111,22 @@ mod tests {
         assert!(rendered.contains("\"signed\":[\"a\"]"));
         assert!(rendered.contains("\"uncertain\":[]"));
         assert!(rendered.contains("\"not_signed\":[\"b\",\"c\"]"));
+    }
+
+    #[test]
+    fn batch_verify_error_envelope_includes_verified_and_failed() {
+        let err = ToolError::BatchVerify {
+            verified: vec![PathBuf::from("a")],
+            failed: vec![(
+                PathBuf::from("b"),
+                ToolError::Verify(ArtifactError::RepoMismatch),
+            )],
+        };
+        let rendered = error("verify", &err);
+        assert!(rendered.ends_with('\n'));
+        assert!(rendered.contains("\"kind\":\"repo_mismatch\""));
+        assert!(rendered.contains("\"verified\":[\"a\"]"));
+        assert!(rendered.contains("\"file\":\"b\""));
+        assert!(rendered.contains("\"failed\":[{\"file\":\"b\",\"kind\":\"repo_mismatch\""));
     }
 }

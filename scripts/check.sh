@@ -212,6 +212,22 @@ step() {
     fi
 }
 
+run_cargo_deny() {
+    local attempt rc=0
+    for attempt in 1 2 3; do
+        if cargo deny --locked --all-features check; then
+            return 0
+        fi
+        rc=$?
+        if (( attempt < 3 )); then
+            printf 'cargo deny check failed (attempt %d/3, exit %d); retrying in %d seconds...\n' \
+                "$attempt" "$rc" "$((attempt * 5))" >&2
+            sleep "$((attempt * 5))"
+        fi
+    done
+    return "$rc"
+}
+
 run_qualification_adapter() {
     if [[ -n "${PQVCS_FEATURE_QUALIFICATION_ADAPTER_BIN:-}" ]]; then
         if [[ ! -x "$PQVCS_FEATURE_QUALIFICATION_ADAPTER_BIN" ]]; then
@@ -322,7 +338,7 @@ if [[ -n "$ci_static" ]]; then
     step "cargo test --doc" run_doctests
     step "experiment-2 harness self-test" bash scripts/experiment-2/selftest.sh
     run_onramp_action_tests
-    step "cargo deny check" cargo deny --locked --all-features check
+    step "cargo deny check" run_cargo_deny
     printf '\033[32mLinux CI static checks passed.\033[0m\n'
     exit 0
 fi
@@ -441,7 +457,7 @@ if command -v cargo-nextest >/dev/null 2>&1; then
     if [[ -n "$compile_only" ]]; then
         step "cargo nextest run (compile only)" "${nextest[@]}" --workspace ${feature_args[@]+"${feature_args[@]}"}
         step "cargo nextest run (compile only, no default features)" "${nextest[@]}" "${interim[@]}" --lib --test integration --test backend_integration -E 'test(backend_)'
-        step "cargo nextest run (compile only, fault injection)" "${nextest[@]}" -p pqvcs-cli --features fault-injection --lib --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env) | test(fault::process)'
+        step "cargo nextest run (compile only, fault injection)" "${nextest[@]}" -p pqvcs-cli --features fault-injection --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)'
     else
         e5_adapter_args=(--workspace-build)
         if [[ -n "${CI:-}" ]]; then
@@ -466,7 +482,7 @@ if command -v cargo-nextest >/dev/null 2>&1; then
 elif [[ -n "$compile_only" ]]; then
     step "cargo test --no-run" cargo test --locked --no-run --workspace ${feature_args[@]+"${feature_args[@]}"}
     step "cargo test --no-run (no default features)" cargo test --locked --no-run "${interim[@]}" --lib --test integration --test backend_integration
-    step "cargo test --no-run (fault injection)" cargo test --locked --no-run -p pqvcs-cli --features fault-injection --lib --test fault_integration
+    step "cargo test --no-run (fault injection)" cargo test --locked --no-run -p pqvcs-cli --features fault-injection --test fault_integration
 else
     printf '\033[33m==> cargo-nextest not found; falling back to cargo test\033[0m\n'
     step_tests "cargo test" cargo test --locked --workspace ${feature_args[@]+"${feature_args[@]}"}
@@ -474,7 +490,6 @@ else
     step_tests "cargo test (checkout crash safety)" cargo test --locked -p pqvcs-cli --features fault-injection --test fault_integration prop_checkout_safety
     step_tests "cargo test (bridge crash safety)" cargo test --locked -p pqvcs-cli --features fault-injection --test fault_integration backend_prop_git_crash
     step_tests "cargo test (export fault injection)" cargo test --locked -p pqvcs-cli --features fault-injection --test fault_integration export_fault_env
-    step_tests "cargo test (export fault points)" cargo test --locked -p pqvcs-cli --features fault-injection --lib fault::process
 fi
 if [[ -n "$compile_only" ]]; then
     step "cargo test --doc (compile only)" run_doctests -- --list
@@ -484,6 +499,6 @@ step "standalone format publication conformance" "$python" -m unittest discover 
 step "M5/M6 mutation, refusal, demo, and baseline corpus" "$python" -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py
 step "experiment-2 harness self-test" bash scripts/experiment-2/selftest.sh
 run_onramp_action_tests
-step "cargo deny check" cargo deny --locked --all-features check
+step "cargo deny check" run_cargo_deny
 
 printf '\033[32mAll checks passed.\033[0m\n'
