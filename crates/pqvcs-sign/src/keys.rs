@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use clap::{Args, ValueEnum};
 use pqvcs_kernel::crypto::{KeyPair, Profile, SecretKey};
 use pqvcs_kernel::KernelError;
-use pqvcs_keystore::error::{DAMAGED, NO_ATOMIC_CREATE, OWNER_UNKNOWN, PERMISSIONS, WRONG_OWNER};
+use pqvcs_keystore::error::{NO_ATOMIC_CREATE, OWNER_UNKNOWN, PERMISSIONS, WRONG_OWNER};
 use pqvcs_keystore::file::{check_private, read_key_file};
 use pqvcs_keystore::{Created, KeyStore, KeyStoreError};
 use zeroize::Zeroizing;
@@ -290,7 +290,7 @@ fn laptop_key(
     if created {
         errln!(
             "Created a laptop signing key {} ({})\n  in {}\n\
-             Publish this Key_ID, for example in your README, so others can verify \
+             Publish this key ID, for example in your README, so others can verify \
              your files.",
             hex::encode(pair.key_id().as_bytes()),
             profile_label(&pair),
@@ -306,6 +306,11 @@ fn laptop_key(
     })
 }
 
+/// Why a stored laptop key was refused: it exists but doesn't load (on-ramp Requirement 3.5).
+const LAPTOP_KEY_DAMAGED: &str = "this key file is damaged or incomplete. If no release was ever \
+                                  signed with it, delete it and run again; otherwise restore it \
+                                  from a backup";
+
 /// The on-ramp's error for a key store failure. `key_path` is the key file
 /// the failure is about.
 fn store_error(e: KeyStoreError, key_path: &Path) -> ToolError {
@@ -315,9 +320,9 @@ fn store_error(e: KeyStoreError, key_path: &Path) -> ToolError {
             reason: "no place for the laptop key was found; set this variable to a directory",
         },
         KeyStoreError::Unreadable { source, .. } => io_error(key_path, source),
-        KeyStoreError::Damaged { .. } => ToolError::KeyStore {
-            path: key_path.to_path_buf(),
-            reason: DAMAGED,
+        KeyStoreError::Damaged { path, .. } => ToolError::KeyStore {
+            path,
+            reason: LAPTOP_KEY_DAMAGED,
         },
         KeyStoreError::Permissions { path } => ToolError::KeyStore {
             path,

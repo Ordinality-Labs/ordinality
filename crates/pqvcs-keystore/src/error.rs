@@ -19,10 +19,9 @@ pub const WRONG_OWNER: &str = "is owned by a different user than your home direc
 pub const OWNER_UNKNOWN: &str = "can't be checked for its owner because HOME is unset or can't \
                                  be read; set HOME to your home directory";
 
-/// Why a stored key entry was refused: it exists but doesn't load. The
-/// on-ramp's message for its laptop key (on-ramp Requirement 3.5).
-pub const DAMAGED: &str = "this key file is damaged or incomplete. If no release was ever signed \
-                           with it, delete it and run again; otherwise restore it from a backup";
+/// Why a stored key entry was refused: it exists but doesn't load.
+pub const DAMAGED: &str = "this key file is damaged or incomplete. Restore it from a backup, or \
+                           delete it to generate a new key on the next run";
 
 /// Why a new key file was refused: hard links failed and no rename that
 /// refuses to replace a file is available (issue #30).
@@ -47,10 +46,12 @@ pub enum KeyStoreError {
     },
     /// A stored entry doesn't parse, is too long, or its Key_ID doesn't match
     /// its private key. Never echoes the content.
-    #[error("key entry {entry}: {DAMAGED}")]
+    #[error("key entry {entry} ({}): {DAMAGED}", path.display())]
     Damaged {
         /// The entry's name.
         entry: String,
+        /// The key file's path.
+        path: PathBuf,
     },
     /// A key file or its directory grants group or others access (Unix).
     #[error("{}: {PERMISSIONS}", path.display())]

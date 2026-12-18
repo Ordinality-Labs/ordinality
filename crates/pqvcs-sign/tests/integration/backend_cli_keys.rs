@@ -82,7 +82,7 @@ fn creates_a_laptop_key_once_and_keeps_using_it() {
         note.contains(&format!("Created a laptop signing key {id}")),
         "{note}"
     );
-    assert!(note.contains("Publish this Key_ID"), "{note}");
+    assert!(note.contains("Publish this key ID"), "{note}");
     let path = default_store(&tool).join("signing-key");
     assert!(stdout(&first).contains(&format!("laptop key {}", path.display())));
     let text = std::fs::read_to_string(&path).unwrap();

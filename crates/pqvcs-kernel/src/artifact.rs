@@ -507,11 +507,17 @@ pub fn verify_artifact(
     }
     // 8.
     if record.claims.name.as_deref() != Some(opts.expected_name) {
-        return Err(ArtifactError::NameMismatch);
+        return Err(ArtifactError::NameMismatch {
+            expected: opts.expected_name.to_vec(),
+            signed: record.claims.name,
+        });
     }
     if let Some(tag) = opts.expected_tag {
         if record.claims.release_tag.as_deref() != Some(tag) {
-            return Err(ArtifactError::TagMismatch);
+            return Err(ArtifactError::TagMismatch {
+                expected: tag.to_vec(),
+                signed: record.claims.release_tag,
+            });
         }
     }
     // 9.

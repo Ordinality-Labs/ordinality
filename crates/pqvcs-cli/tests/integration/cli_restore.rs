@@ -148,6 +148,18 @@ fn two_save_history(sor: &Sor) -> Vec<(ObjectId, Change)> {
 }
 
 #[test]
+fn restore_without_parent_revision_explains_next_steps() {
+    let sor = Sor::new("restore-no-parent");
+    init_repo(&sor);
+    let out = sor.run(["restore"]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("no parent revision"), "stderr: {stderr}");
+    assert!(stderr.contains("ord save"), "stderr: {stderr}");
+    assert!(stderr.contains("--from"), "stderr: {stderr}");
+}
+
+#[test]
 fn restore_defaults_to_parent_restores_everything_and_records_one_revision() {
     let sor = Sor::new("restore-default-all");
     two_save_history(&sor);

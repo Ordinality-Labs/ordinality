@@ -153,33 +153,50 @@ proptest! {
 
         // Another expected name, or a statement without a name.
         if other_name != name {
-            prop_assert!(matches!(
-                verify(&file, &data, &pins, &other_name, None),
-                Err(ArtifactError::NameMismatch)
-            ));
+            prop_assert!(
+                matches!(
+                    verify(&file, &data, &pins, &other_name, None),
+                    Err(ArtifactError::NameMismatch { ref expected, ref signed })
+                        if expected == &other_name && signed.as_deref() == Some(name.as_slice())
+                ),
+                "expected a name mismatch"
+            );
         }
         let unnamed = sign(&key, hash, &data, Claims { name: None, ..claims.clone() });
-        prop_assert!(matches!(
-            verify(&unnamed, &data, &pins, &name, None),
-            Err(ArtifactError::NameMismatch)
-        ));
-        prop_assert!(matches!(
-            verify(&unnamed, &data, &pins, b"", None),
-            Err(ArtifactError::NameMismatch)
-        ));
+        prop_assert!(
+            matches!(
+                verify(&unnamed, &data, &pins, &name, None),
+                Err(ArtifactError::NameMismatch { ref expected, signed: None }) if expected == &name
+            ),
+            "expected a name mismatch for unnamed statement"
+        );
+        prop_assert!(
+            matches!(
+                verify(&unnamed, &data, &pins, b"", None),
+                Err(ArtifactError::NameMismatch { ref expected, signed: None }) if expected.is_empty()
+            ),
+            "expected a name mismatch for empty expected name"
+        );
 
         // Another expected tag, or a statement without a tag.
         if claims.release_tag.as_deref() != Some(&other_tag[..]) {
-            prop_assert!(matches!(
-                verify(&file, &data, &pins, &name, Some(&other_tag)),
-                Err(ArtifactError::TagMismatch)
-            ));
+            prop_assert!(
+                matches!(
+                    verify(&file, &data, &pins, &name, Some(&other_tag)),
+                    Err(ArtifactError::TagMismatch { ref expected, ref signed })
+                        if expected == &other_tag && signed == &claims.release_tag
+                ),
+                "expected a tag mismatch"
+            );
         }
         let untagged = sign(&key, hash, &data, Claims { release_tag: None, ..claims.clone() });
-        prop_assert!(matches!(
-            verify(&untagged, &data, &pins, &name, Some(&other_tag)),
-            Err(ArtifactError::TagMismatch)
-        ));
+        prop_assert!(
+            matches!(
+                verify(&untagged, &data, &pins, &name, Some(&other_tag)),
+                Err(ArtifactError::TagMismatch { ref expected, signed: None }) if expected == &other_tag
+            ),
+            "expected a tag mismatch for untagged statement"
+        );
     }
 }
 

@@ -24,16 +24,16 @@ use crate::wc::checkout;
 /// Arguments of `ord undo`, shared with `ord undo --run`.
 #[derive(Debug, Args)]
 pub struct UndoArgs {
-    /// Undo this Operation (an Op_ID prefix) instead of the latest one.
+    /// Undo this operation (an operation ID prefix) instead of the latest one.
     #[arg(long, conflicts_with = "run")]
     pub op: Option<String>,
-    /// Undo one agent run's file changes (a Run_ID prefix).
+    /// Undo one agent run's file changes (a run ID prefix).
     #[arg(long)]
     pub run: Option<String>,
     /// Apply an undo by agent run without asking.
     #[arg(long, requires = "run")]
     pub yes: bool,
-    /// Allow undo during a Git operation (reserved for the Git bridge).
+    /// Override an active Git operation and proceed with undo.
     #[arg(long)]
     pub force: bool,
 }
@@ -101,10 +101,13 @@ pub fn undo(args: &UndoArgs) -> Result<(), CliError> {
         })
 }
 
+/// Most candidates listed for an ambiguous operation prefix.
+const MAX_CANDIDATES: usize = 5;
+
 /// The Operation named by an Op_ID digest prefix: lowercase hex, at least six
 /// digits, optionally after the Repository's hash name and a colon.
 fn resolve_op(idx: &OpIndex, prefix: &str) -> Result<IndexedOp, CliError> {
-    let unknown = || CliError::Kernel(KernelError::InvalidParams("unknown operation"));
+    let unknown = || CliError::UnknownOperation(prefix.to_owned());
     let digits = match prefix.split_once(':') {
         Some((name, digits)) => {
             let matches = idx
@@ -132,9 +135,14 @@ fn resolve_op(idx: &OpIndex, prefix: &str) -> Result<IndexedOp, CliError> {
     match matches.as_slice() {
         [one] => Ok((*one).clone()),
         [] => Err(unknown()),
-        _ => Err(CliError::Kernel(KernelError::InvalidParams(
-            "ambiguous operation",
-        ))),
+        many => Err(CliError::AmbiguousOperation {
+            prefix: prefix.to_owned(),
+            candidates: many
+                .iter()
+                .take(MAX_CANDIDATES)
+                .map(|op| op.op_id.render())
+                .collect(),
+        }),
     }
 }
 

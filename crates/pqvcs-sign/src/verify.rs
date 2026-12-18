@@ -28,7 +28,7 @@ pub struct VerifyArgs {
     /// The file to verify.
     #[arg(value_name = "FILE")]
     pub file: PathBuf,
-    /// A Key_ID the project publishes (96 hex characters). Repeat for several.
+    /// A key ID the project publishes (96 hex characters). Repeat for several.
     #[arg(long = "key", required = true, value_name = "KEY_ID", value_parser = parse_key_id)]
     pub keys: Vec<KeyId>,
     /// The signature file (default: FILE.pqsig).
@@ -58,7 +58,7 @@ pub struct InspectArgs {
 
 /// A Key_ID: exactly 96 hexadecimal characters, either case.
 fn parse_key_id(s: &str) -> Result<KeyId, String> {
-    let bad = || "expected a Key_ID: 96 hexadecimal characters".to_owned();
+    let bad = || "expected a key ID: 96 hexadecimal characters".to_owned();
     if s.len() != KeyId::LEN.saturating_mul(2) || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(bad());
     }
@@ -158,8 +158,8 @@ pub fn inspect(args: &InspectArgs) -> Result<(), ToolError> {
     outln!("claims made by the signer (not checked by anyone):");
     print_claims(&s.claims)?;
     outln!(
-        "To trust this file, check it with `pqvcs-sign verify <file> --key <Key_ID>`, using a \
-         Key_ID the project publishes, not the one above."
+        "To trust this file, check it with `pqvcs-sign verify <file> --key <key-id>`, using a \
+         key ID the project publishes, not the one above."
     );
     Ok(())
 }

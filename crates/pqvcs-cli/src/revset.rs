@@ -44,7 +44,7 @@ pub fn resolve(repo: &Repo, idx: &OpIndex, expr: &str) -> Result<ObjectId, CliEr
                 .parents
                 .into_iter()
                 .next()
-                .ok_or_else(unknown)
+                .ok_or(CliError::NoParentRevision)
         }
         "main" => current_view(repo, idx)?
             .branch(b"main")
@@ -183,13 +183,13 @@ mod backend_tests {
     }
 
     #[test]
-    fn at_minus_and_main_unset_are_unknown() {
+    fn at_minus_without_parent_and_main_unset_return_distinct_errors() {
         let mut f = fixture();
         init(&mut f);
-        for expr in ["@-", "main"] {
-            let err = resolve(&f.repo, &f.idx, expr).unwrap_err();
-            assert!(matches!(err, CliError::UnknownRevision(e) if e == expr));
-        }
+        let err = resolve(&f.repo, &f.idx, "@-").unwrap_err();
+        assert!(matches!(err, CliError::NoParentRevision), "{err}");
+        let err = resolve(&f.repo, &f.idx, "main").unwrap_err();
+        assert!(matches!(err, CliError::UnknownRevision(e) if e == "main"));
     }
 
     #[test]

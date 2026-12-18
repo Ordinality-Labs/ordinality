@@ -153,6 +153,7 @@ pub fn device_signer(
         // The entry name fixes the binding; a key bound otherwise is not this entry's.
         return Err(KeyStoreError::Damaged {
             entry: entry.to_owned(),
+            path: store.path(entry),
         }
         .into());
     }
@@ -184,6 +185,7 @@ pub fn existing_device_signer(repo: &Repo, store: &KeyStore) -> Result<Option<Si
         // The entry name fixes the binding; a key bound otherwise is not this entry's.
         return Err(KeyStoreError::Damaged {
             entry: entry.to_owned(),
+            path: store.path(entry),
         }
         .into());
     }

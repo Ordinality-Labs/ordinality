@@ -57,6 +57,29 @@ pub enum CliError {
     /// `ord undo` found no Operation that can be undone.
     #[error("nothing to undo")]
     NothingToUndo,
+    /// An operation ID prefix names no recorded operation.
+    #[error(
+        "unknown operation {}: run 'ord log --ops' to list operation IDs",
+        crate::display::escape(.0.as_bytes())
+    )]
+    UnknownOperation(String),
+    /// An operation ID prefix names more than one recorded operation.
+    #[error(
+        "ambiguous operation {}: {} (pass a longer prefix from 'ord log --ops')",
+        crate::display::escape(.prefix.as_bytes()),
+        .candidates.join(", ")
+    )]
+    AmbiguousOperation {
+        /// The prefix given.
+        prefix: String,
+        /// Up to five matching candidates.
+        candidates: Vec<String>,
+    },
+    /// `@-` was requested when the working copy has no parent revision.
+    #[error(
+        "working copy has no parent revision (@-); run 'ord save' first or pass --from <revision>"
+    )]
+    NoParentRevision,
     /// A revision expression names nothing.
     #[error("unknown revision {0}")]
     UnknownRevision(String),
@@ -81,7 +104,7 @@ pub enum CliError {
     #[error("agent environment: {0}")]
     AgentEnv(&'static str),
     /// A dead run cannot be attributed safely from this agent process.
-    #[error("a dead agent run needs recovery by a device-mode writing command, or by an agent whose own delegating device key is available; otherwise run a writing ord command outside the agent first")]
+    #[error("a dead agent run needs recovery by a device-mode writing command, or by an agent whose own delegating device key is available; run 'ord status' outside the agent to recover it first")]
     DeadRunRecovery,
     /// The current time is outside the agent's Delegation window.
     #[error("the agent run's delegation is not valid now")]
@@ -193,6 +216,9 @@ impl CliError {
             Self::NothingToSave => "nothing_to_save",
             Self::Proof(_) => "proof_error",
             Self::NothingToUndo => "nothing_to_undo",
+            Self::UnknownOperation(_) => "unknown_operation",
+            Self::AmbiguousOperation { .. } => "ambiguous_operation",
+            Self::NoParentRevision => "no_parent_revision",
             Self::UnknownRevision(_) => "unknown_revision",
             Self::AmbiguousRevision { .. } => "ambiguous_revision",
             Self::UnknownRun(_) => "unknown_run",
@@ -262,5 +288,44 @@ mod tests {
         let shown = err.to_string();
         assert!(shown.starts_with("repo\\x1b[31m\\x0a: "), "{shown}");
         assert!(!shown.contains('\x1b'));
+    }
+
+    #[test]
+    fn operation_lookup_errors_escape_prefix_and_include_recovery_context() {
+        let unknown = CliError::UnknownOperation("bad\x1b[31m\n".to_owned());
+        assert_eq!(unknown.stable_kind(), "unknown_operation");
+        let shown = unknown.to_string();
+        assert!(
+            shown.contains(r"unknown operation bad\x1b[31m\x0a"),
+            "{shown}"
+        );
+        assert!(shown.contains("ord log --ops"), "{shown}");
+        assert!(!shown.contains(['\x1b', '\n']));
+
+        let ambiguous = CliError::AmbiguousOperation {
+            prefix: "abc\x1b[2J".to_owned(),
+            candidates: vec!["sha384:abc111".to_owned(), "sha384:abc222".to_owned()],
+        };
+        assert_eq!(ambiguous.stable_kind(), "ambiguous_operation");
+        let shown = ambiguous.to_string();
+        assert!(
+            shown.contains(r"ambiguous operation abc\x1b[2J: sha384:abc111, sha384:abc222"),
+            "{shown}"
+        );
+        assert!(shown.contains("ord log --ops"), "{shown}");
+        assert!(!shown.contains('\x1b'));
+    }
+
+    #[test]
+    fn no_parent_revision_and_dead_run_recovery_name_next_steps() {
+        let no_parent = CliError::NoParentRevision;
+        assert_eq!(no_parent.stable_kind(), "no_parent_revision");
+        let shown = no_parent.to_string();
+        assert!(shown.contains("ord save"), "{shown}");
+        assert!(shown.contains("--from"), "{shown}");
+
+        let dead_run = CliError::DeadRunRecovery;
+        assert_eq!(dead_run.stable_kind(), "dead_run_recovery");
+        assert!(dead_run.to_string().contains("ord status"), "{dead_run}");
     }
 }

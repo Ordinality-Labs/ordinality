@@ -389,11 +389,12 @@ fn verification_failures_have_their_typed_reasons() {
             None,
             artifact
         ),
-        Err(ArtifactError::NameMismatch)
+        Err(ArtifactError::NameMismatch { ref expected, ref signed })
+            if expected == b"onramp-artifact-2.txt" && signed.as_deref() == Some(name)
     ));
     assert!(matches!(
         verify_case(&strict, &pin, name, Some(b"v9.9.9"), None, artifact),
-        Err(ArtifactError::TagMismatch)
+        Err(ArtifactError::TagMismatch { ref expected, .. }) if expected == b"v9.9.9"
     ));
     // Changed, longer and shorter artifacts.
     let mut changed = artifact.to_vec();

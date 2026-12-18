@@ -352,7 +352,11 @@ fn undo_op_accepts_the_hash_algorithm_prefix_and_refuses_bad_or_unknown_prefixes
         assert_eq!(out.status.code(), Some(1), "ord undo --op {argument}");
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            stderr.contains("unknown operation"),
+            stderr.contains(&format!("unknown operation {argument}")),
+            "--op {argument}, stderr: {stderr}"
+        );
+        assert!(
+            stderr.contains("ord log --ops"),
             "--op {argument}, stderr: {stderr}"
         );
         assert_eq!(inspect(&sor, |_, idx| idx.ops().len()), before);
@@ -396,11 +400,40 @@ fn undo_op_refuses_a_prefix_matching_two_operations() {
 
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("ambiguous operation"), "stderr: {stderr}");
+    let rendered = first.op.render();
+    assert!(
+        stderr.contains(&format!(
+            "ambiguous operation {prefix}: {rendered}, {rendered}"
+        )),
+        "stderr: {stderr}"
+    );
+    assert!(stderr.contains("ord log --ops"), "stderr: {stderr}");
     inspect(&sor, |_, idx| {
         assert_eq!(idx.ops().len(), before);
         assert!(!idx.ops().iter().any(|op| op.op_type == op_type::UNDO));
     });
+
+    // Appending five more duplicates yields seven matching operations, capped at five candidates.
+    let (mut log, _) = OpLogFile::open(&log_path).unwrap();
+    let duplicate = log.records().last().unwrap().clone();
+    for _ in 0..5 {
+        log.append(&duplicate).unwrap();
+    }
+    drop(log);
+    let out = sor.run(["undo", "--op", &prefix]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(stderr.matches(&rendered).count(), 5, "stderr: {stderr}");
+
+    // Untrusted control bytes in --op are escaped.
+    let out = sor.run(["undo", "--op", "bad\x1b[31m"]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(r"unknown operation bad\x1b[31m"),
+        "stderr: {stderr}"
+    );
+    assert!(!stderr.contains('\x1b'), "stderr: {stderr}");
 }
 
 #[test]

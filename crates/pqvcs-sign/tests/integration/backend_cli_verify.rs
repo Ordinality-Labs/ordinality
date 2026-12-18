@@ -152,7 +152,7 @@ fn key_not_pinned_names_the_claimed_key_and_warns() {
         &out,
         &format!(
             "key not pinned: this file claims to be signed by key {}, which you did not pin. \
-             Pin only a Key_ID the project publishes, never one read from a signature file.",
+             Pin only a key ID the project publishes, never one read from a signature file.",
             s.key_id
         ),
     );
@@ -191,7 +191,16 @@ fn a_renamed_file_is_rejected_unless_name_is_given() {
     let dir = s.tool.dir();
     std::fs::rename(dir.join("app-1.0.zip"), dir.join("app-2.0.zip")).unwrap();
     std::fs::rename(dir.join("app-1.0.zip.pqsig"), dir.join("app-2.0.zip.pqsig")).unwrap();
-    assert_not_verified(&s.verify("app-2.0.zip", &[]), "name mismatch");
+    assert_not_verified(
+        &s.verify("app-2.0.zip", &[]),
+        "name mismatch: expected \"app-2.0.zip\", signature signed \"app-1.0.zip\"",
+    );
+    let escaped = s.verify("app-2.0.zip", &["--name", "bad\x1b[31m\n"]);
+    assert_not_verified(
+        &escaped,
+        "name mismatch: expected \"bad\\x1b[31m\\x0a\", signature signed \"app-1.0.zip\"",
+    );
+    assert!(!stderr(&escaped).contains('\x1b'));
     let out = s.verify("app-2.0.zip", &["--name", "app-1.0.zip"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
 }
@@ -200,9 +209,22 @@ fn a_renamed_file_is_rejected_unless_name_is_given() {
 fn tag_must_match_when_given() {
     let s = signed(Profile::Strict, "a", b"a", &["--tag", "v1.0"]);
     assert_eq!(s.verify("a", &["--tag", "v1.0"]).status.code(), Some(0));
-    assert_not_verified(&s.verify("a", &["--tag", "v2.0"]), "tag mismatch");
+    assert_not_verified(
+        &s.verify("a", &["--tag", "v2.0"]),
+        "tag mismatch: expected \"v2.0\", signature signed \"v1.0\"",
+    );
     let untagged = signed(Profile::Strict, "b", b"b", &[]);
-    assert_not_verified(&untagged.verify("b", &["--tag", "v1.0"]), "tag mismatch");
+    assert_not_verified(
+        &untagged.verify("b", &["--tag", "v1.0"]),
+        "tag mismatch: expected \"v1.0\", signature signed (none)",
+    );
+    let hostile = signed(Profile::Strict, "c", b"c", &["--tag", "v1\x1b[2J"]);
+    let out = hostile.verify("c", &["--tag", "v2\n"]);
+    assert_not_verified(
+        &out,
+        "tag mismatch: expected \"v2\\x0a\", signature signed \"v1\\x1b[2J\"",
+    );
+    assert!(!stderr(&out).contains('\x1b'));
 }
 
 #[test]

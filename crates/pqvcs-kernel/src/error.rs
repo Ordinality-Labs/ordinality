@@ -22,6 +22,15 @@ fn show(bytes: &[u8]) -> String {
     s
 }
 
+/// Renders an optional untrusted claim for an error message, showing `(none)`
+/// when absent.
+fn show_opt(bytes: Option<&[u8]>) -> String {
+    match bytes {
+        Some(b) => format!("\"{}\"", show(b)),
+        None => "(none)".to_owned(),
+    }
+}
+
 /// Errors from decoding canonical bytes (Requirement 1).
 #[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
 pub enum DecodeError {
@@ -183,11 +192,29 @@ pub enum ArtifactError {
     #[error("digest mismatch")]
     DigestMismatch,
     /// The signed artifact name is absent or differs from the expected one (Requirement 9.11).
-    #[error("name mismatch")]
-    NameMismatch,
+    #[error(
+        "name mismatch: expected \"{}\", signature signed {}",
+        show(.expected),
+        show_opt(.signed.as_deref())
+    )]
+    NameMismatch {
+        /// The expected artifact name.
+        expected: Vec<u8>,
+        /// The signed artifact name claim, if present.
+        signed: Option<Vec<u8>>,
+    },
     /// The signed release tag is absent or differs from the expected one (Requirement 9.12).
-    #[error("tag mismatch")]
-    TagMismatch,
+    #[error(
+        "tag mismatch: expected \"{}\", signature signed {}",
+        show(.expected),
+        show_opt(.signed.as_deref())
+    )]
+    TagMismatch {
+        /// The expected release tag.
+        expected: Vec<u8>,
+        /// The signed release tag claim, if present.
+        signed: Option<Vec<u8>>,
+    },
     /// The artifact's digest differs from the pinned digest (Requirement 9.4).
     #[error("digest not pinned")]
     DigestNotPinned,

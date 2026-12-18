@@ -610,7 +610,7 @@ fn who_shows_the_device_key() {
     assert_eq!(
         lines(&out),
         [
-            format!("Key_ID:    {key_id}"),
+            format!("Key ID:    {key_id}"),
             "Profile:   default".to_owned(),
             format!("Algorithm: {alg}"),
             format!("Key store: {}", sor.key_dir().display()),
@@ -631,7 +631,7 @@ fn who_shows_the_run_inside_an_agent_run() {
         .unwrap());
     let rows = lines(&out);
     assert_eq!(rows.len(), 5);
-    assert_eq!(rows[4], format!("Run_ID:    {}", run.to_ascii_lowercase()));
+    assert_eq!(rows[4], format!("Run ID:    {}", run.to_ascii_lowercase()));
     // A value that is not a Run_ID is not shown, and does not fail `who`.
     for bad in ["nothex", "\u{1b}[31m", "0123456789abcdef"] {
         let out = ok(sor
@@ -655,7 +655,7 @@ fn who_never_creates_a_device_key() {
         let sor = b.finish();
         let out = ok(sor.run(["who"]));
         let rows = lines(&out);
-        assert!(rows[0].starts_with("Key_ID:    none yet"), "{rows:?}");
+        assert!(rows[0].starts_with("Key ID:    none yet"), "{rows:?}");
         assert_eq!(rows[1], name);
         assert_eq!(rows[2], format!("Algorithm: {alg}"));
         ok(sor.run(["log"]));

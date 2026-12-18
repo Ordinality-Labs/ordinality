@@ -143,7 +143,7 @@ pub fn setup_ci(args: &SetupCiArgs) -> Result<(), ToolError> {
     )?;
     if exists {
         outln!(
-            "The old key in {name} is gone for good. Tell your users to pin the new Key_ID \
+            "The old key in {name} is gone for good. Tell your users to pin the new key ID \
              instead of the old one."
         );
     }

@@ -232,11 +232,13 @@ proptest! {
                 Call::LoadOrCreate => store.load_or_create(entry, p).map(|_| ()).unwrap_err(),
             };
             prop_assert!(
-                matches!(&err, KeyStoreError::Damaged { entry: e } if e == entry),
+                matches!(&err, KeyStoreError::Damaged { entry: e, path: p } if e == entry && p == &path),
                 "{:?}",
                 err
             );
-            prop_assert!(err.to_string().contains(entry), "{}", err);
+            let shown = err.to_string();
+            prop_assert!(shown.contains(entry), "{}", shown);
+            prop_assert!(shown.contains(&path.display().to_string()), "{}", shown);
             prop_assert_eq!(&std::fs::read(&path).unwrap(), &bytes);
             prop_assert_eq!(names(store.dir()), vec![OsString::from(entry)]);
         }

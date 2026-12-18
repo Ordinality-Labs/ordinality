@@ -70,12 +70,12 @@ fn key_report(repo: &Repo) -> Result<String, CliError> {
         Profile::Strict => "strict",
     };
     let mut out = String::new();
-    let _ = writeln!(out, "Key_ID:    {key_id}");
+    let _ = writeln!(out, "Key ID:    {key_id}");
     let _ = writeln!(out, "Profile:   {profile}");
     let _ = writeln!(out, "Algorithm: {}", escape(alg.id()));
     let _ = writeln!(out, "Key store: {}", store.describe());
     if let Some(run) = agent_run() {
-        let _ = writeln!(out, "Run_ID:    {run}");
+        let _ = writeln!(out, "Run ID:    {run}");
     }
     Ok(out)
 }

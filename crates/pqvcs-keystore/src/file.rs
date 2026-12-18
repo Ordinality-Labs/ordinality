@@ -294,6 +294,7 @@ impl KeyStore {
         check_private(&path, &meta)?;
         let damaged = || KeyStoreError::Damaged {
             entry: entry.to_owned(),
+            path: path.clone(),
         };
         let bytes = read_key_file(&path)
             .map_err(|source| unreadable(entry, source))?

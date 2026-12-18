@@ -429,11 +429,14 @@ fn a_damaged_entry_is_named_and_left_unchanged() {
         ] {
             let err = result.unwrap_err();
             assert!(
-                matches!(&err, KeyStoreError::Damaged { entry } if entry == "device-key-strict"),
+                matches!(&err, KeyStoreError::Damaged { entry, path } if entry == "device-key-strict" && path == &file),
                 "case {n}: {err:?}"
             );
-            assert!(err.to_string().contains("device-key-strict"), "{err}");
-            assert!(err.to_string().contains("damaged or incomplete"), "{err}");
+            let shown = err.to_string();
+            assert!(shown.contains("device-key-strict"), "{shown}");
+            assert!(shown.contains(&file.display().to_string()), "{shown}");
+            assert!(shown.contains("damaged or incomplete"), "{shown}");
+            assert!(!shown.contains("release"), "{shown}");
         }
         assert_eq!(std::fs::read(&file).unwrap(), bytes, "case {n}");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "case {n}");

@@ -31,7 +31,7 @@ pub struct InitArgs {
     /// Opt out of Git colocation.
     #[arg(long)]
     pub no_git: bool,
-    /// Use the Strict_Profile (ML-DSA-87 only) instead of the default composite profile.
+    /// Use the strict signing profile (ML-DSA-87 only) instead of the default composite profile.
     #[arg(long)]
     pub strict: bool,
     /// Use SHA-512 instead of SHA-384 for object IDs.

@@ -28,7 +28,7 @@ use pqvcs_sign::verify::{self, InspectArgs, VerifyArgs};
 use pqvcs_sign::{errln, output, version, ToolError};
 
 /// Signs release files and CI artifacts with post-quantum signatures, and
-/// verifies them against Key_IDs a project publishes.
+/// verifies them against key IDs a project publishes.
 #[derive(Debug, Parser)]
 #[command(
     name = "pqvcs-sign",
@@ -47,11 +47,11 @@ struct Cli {
 enum Command {
     /// Sign files: writes <file>.pqsig for each one.
     Sign(SignArgs),
-    /// Verify a file against Key_IDs the project publishes.
+    /// Verify a file against key IDs the project publishes.
     Verify(VerifyArgs),
     /// Show what a .pqsig file says, without verifying anything.
     Inspect(InspectArgs),
-    /// Show the Key_ID and profile this computer would sign with.
+    /// Show the key ID and profile this computer would sign with.
     Key(KeyArgs),
     /// Create a CI signing key and save it as a GitHub Actions secret.
     SetupCi(SetupCiArgs),

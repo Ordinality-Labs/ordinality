@@ -52,7 +52,7 @@ pub enum ToolError {
     /// The Actions secret already exists and `--replace` was not given (Requirement 4.10).
     #[error(
         "The secret {name} already exists. Replacing it destroys the old signing key for good, \
-         and everyone who pinned its Key_ID will reject new releases until they pin the new \
+         and everyone who pinned its key ID will reject new releases until they pin the new \
          one. Run again with --replace to do that."
     )]
     SecretExists {
@@ -109,22 +109,33 @@ fn verify_reason(e: &ArtifactError) -> String {
     match e {
         ArtifactError::KeyNotPinned { signer } => format!(
             "key not pinned: this file claims to be signed by key {}, which you did not pin. \
-             Pin only a Key_ID the project publishes, never one read from a signature file.",
+             Pin only a key ID the project publishes, never one read from a signature file.",
             hex::encode(signer.as_bytes())
         ),
         ArtifactError::DigestMismatch => {
             "digest mismatch: the file's bytes differ from the signed ones".to_owned()
         }
-        ArtifactError::NameMismatch => {
-            "name mismatch: the signature was not made for a file with this name".to_owned()
-        }
-        ArtifactError::TagMismatch => {
-            "tag mismatch: the signature was not made for this release tag".to_owned()
-        }
+        ArtifactError::NameMismatch { expected, signed } => format!(
+            "name mismatch: expected \"{}\", signature signed {}",
+            crate::display::escape(expected),
+            format_signed_claim(signed.as_deref())
+        ),
+        ArtifactError::TagMismatch { expected, signed } => format!(
+            "tag mismatch: expected \"{}\", signature signed {}",
+            crate::display::escape(expected),
+            format_signed_claim(signed.as_deref())
+        ),
         ArtifactError::DigestNotPinned => {
             "digest not pinned: the file's digest differs from the one given with --digest"
                 .to_owned()
         }
         other => other.to_string(),
+    }
+}
+
+fn format_signed_claim(value: Option<&[u8]>) -> String {
+    match value {
+        Some(bytes) => format!("\"{}\"", crate::display::escape(bytes)),
+        None => "(none)".to_owned(),
     }
 }
