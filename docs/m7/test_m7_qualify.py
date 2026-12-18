@@ -244,24 +244,39 @@ class ManifestTests(M7QualifyTestCase):
 
     def test_fixture_cases_are_unique_and_cover_all_frozen_references(self) -> None:
         cases = self.manifest["cases"]
-        self.assertEqual(len(cases), 8)
-        self.assertEqual([case["caseId"] for case in cases], [f"M7Q-FIX-{index:03d}" for index in range(1, 9)])
-        self.assertTrue(all(case["suite"] == "fixtures" for case in cases))
-        self.assertTrue(all(case["mode"] == "contract" for case in cases))
-        self.assertTrue(all(case["expectedOutcome"] == "oracle-passed" for case in cases))
-        self.assertGreaterEqual(sum(len(case["assertions"]) for case in cases), 32)
+        self.assertEqual(len(cases), 15)
+        fixture_cases = [case for case in cases if case["suite"] == "fixtures"]
         self.assertEqual(
-            {ref for case in cases for ref in case["revocations"]},
+            [case["caseId"] for case in fixture_cases],
+            [f"M7Q-FIX-{index:03d}" for index in range(1, 9)],
+        )
+        self.assertTrue(all(case["mode"] == "contract" for case in fixture_cases))
+        self.assertTrue(all(case["expectedOutcome"] == "oracle-passed" for case in fixture_cases))
+        self.assertGreaterEqual(sum(len(case["assertions"]) for case in fixture_cases), 32)
+        self.assertEqual(
+            {ref for case in fixture_cases for ref in case["revocations"]},
             {row["id"] for row in self.manifest["revocations"]},
         )
         self.assertEqual(
-            {ref for case in cases for ref in case["capacityEdges"]},
+            {ref for case in fixture_cases for ref in case["capacityEdges"]},
             {row["id"] for row in self.manifest["capacityEdges"]},
         )
         self.assertEqual(
-            {ref for case in cases for ref in case["faultPoints"]},
+            {ref for case in fixture_cases for ref in case["faultPoints"]},
             {row["id"] for row in self.manifest["faultPoints"]},
         )
+
+    def test_terms_and_exit_cases_are_registered_under_their_owning_rows(self) -> None:
+        cases = self.manifest["cases"]
+        terms = [case for case in cases if case["suite"] == "terms"]
+        exit_cases = [case for case in cases if case["suite"] == "exit"]
+        self.assertEqual([case["caseId"] for case in terms], [f"M7Q-TERMS-{index:03d}" for index in range(1, 4)])
+        self.assertEqual([case["caseId"] for case in exit_cases], [f"M7Q-EXIT-{index:03d}" for index in range(1, 5)])
+        self.assertTrue(all(case["mode"] == "contract" for case in terms))
+        self.assertTrue(all(case["ownerTask"] == "M7-1.3" for case in terms))
+        self.assertTrue(all(case["mode"] == "real" for case in exit_cases))
+        self.assertTrue(all(case["ownerTask"] == "M7-3.2" for case in exit_cases))
+        self.assertTrue(all(case["status"] == "frozen-real-case" for case in exit_cases))
 
     def test_manifest_negative_validation_fails_closed(self) -> None:
         bad = copy.deepcopy(self.manifest)

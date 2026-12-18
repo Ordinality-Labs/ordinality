@@ -900,7 +900,7 @@ impl HostedArchiveService {
         scope_service: &HostedScopeService,
     ) -> Result<HostOutcome<ExportArtifact>, HostedArchiveError> {
         if !scope_service.authorized(caller, scope, HostedOperation::ExportEvidence)
-            || self.cancellation_cutoff(scope, now_ms).is_some()
+            || self.cancelled(scope, now_ms)
         {
             return Ok(HostOutcome::DenyScope);
         }

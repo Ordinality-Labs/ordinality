@@ -1900,6 +1900,24 @@ def oracle_signals_contract(manifest: dict[str, Any], case: dict[str, Any]) -> l
     return _case_assertion_ids(case)
 
 
+def oracle_terms_contract(manifest: dict[str, Any], case: dict[str, Any]) -> list[str]:
+    validate_case_manifest(manifest)
+    identity = manifest["fixtureIdentity"]
+    if not identity["syntheticOnly"] or identity["externalAdmission"] != "closed-pending-g1-g2-g3":
+        fail(ERR_MANIFEST, "terms oracle lost the synthetic closed-external boundary", "$.fixtureIdentity")
+    required_assertions = {
+        "M7Q-TERMS-001": {"distinct-custodians", "external-boundary-closed", "exact-scope-revision"},
+        "M7Q-TERMS-002": {"three-role-separation", "tenant-acknowledgement", "g2-and-rollout-separate"},
+        "M7Q-TERMS-003": {"whole-interval-rule", "revoked-signer-denied", "unknown-time-denied"},
+    }
+    required = required_assertions.get(case["caseId"])
+    if required is None or set(_case_assertion_ids(case)) != required:
+        fail(ERR_MANIFEST, "terms case assertions drifted from the frozen G1 boundary matrix", f"$.cases.{case['caseId']}")
+    if case["mutationBudget"] == "" or "zero" not in case["mutationBudget"]:
+        fail(ERR_MANIFEST, "terms contract case does not pin a zero-mutation boundary", f"$.cases.{case['caseId']}")
+    return _case_assertion_ids(case)
+
+
 CONTRACT_ORACLES = {
     "M7Q-FIX-001": oracle_topology,
     "M7Q-FIX-002": oracle_clocks_revocations,
@@ -1912,6 +1930,8 @@ CONTRACT_ORACLES = {
 }
 for _signal_index in range(1, 9):
     CONTRACT_ORACLES[f"M7Q-SIG-{_signal_index:03d}"] = oracle_signals_contract
+for _terms_index in range(1, 4):
+    CONTRACT_ORACLES[f"M7Q-TERMS-{_terms_index:03d}"] = oracle_terms_contract
 
 
 def validate_evidence_matches_cases(evidence: dict[str, Any], cases: list[dict[str, Any]]) -> None:
