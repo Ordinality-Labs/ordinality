@@ -31,6 +31,7 @@ use crate::keys::Signer;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
 use crate::wc::conflict;
+use crate::wc::tree::{validate_ord_tree_budget, TreeBudget};
 use crate::CliError;
 
 /// A Git commit and its stored record, ready to be named by the sync step.
@@ -155,6 +156,7 @@ fn store(repo: &Repo, object: &impl Canonical) -> Result<ObjectId, CliError> {
     Ok(repo.store().put(&object.encode()?)?)
 }
 
+#[derive(Debug)]
 enum BuildError {
     Cli(CliError),
     Missing(String),
@@ -493,14 +495,28 @@ impl Objects<'_> {
     }
 
     fn require_foreign(&mut self, entry: &ForeignEntry) -> BuildResult<()> {
-        let mut work = vec![(u64::from(entry.mode), entry.id.clone())];
+        let mut budget = TreeBudget::default();
+        let initial_depth = if entry.path.is_empty() {
+            0
+        } else {
+            entry.path.split(|&b| b == b'/').count()
+        };
+        let mut work = vec![(
+            initial_depth,
+            entry.path.len(),
+            u64::from(entry.mode),
+            entry.id.clone(),
+        )];
         let mut visited = HashSet::new();
-        while let Some((mode, id)) = work.pop() {
+        while let Some((depth, prefix_len, mode, id)) = work.pop() {
             let kind = match mode & 0o170000 {
                 0o160000 => continue,
                 0o040000 => GitObjectType::Tree,
                 _ => GitObjectType::Blob,
             };
+            if kind == GitObjectType::Tree {
+                budget.check_depth(depth)?;
+            }
             if !visited.insert((kind, id.clone())) {
                 continue;
             }
@@ -512,11 +528,18 @@ impl Objects<'_> {
                 )));
             };
             if kind == GitObjectType::Tree {
-                work.extend(
-                    parse_tree(self.cfg.object_format, &body)?
-                        .into_iter()
-                        .map(|entry| (entry.mode, entry.id)),
-                );
+                let entries = parse_tree(self.cfg.object_format, &body)?;
+                budget.enter_raw(
+                    depth,
+                    prefix_len,
+                    entries.iter().map(|entry| entry.name.len()),
+                )?;
+                let child_depth = depth.saturating_add(1);
+                let sep_prefix_len = prefix_len.saturating_add(usize::from(prefix_len > 0));
+                for child in entries.into_iter().rev() {
+                    let child_prefix_len = sep_prefix_len.saturating_add(child.name.len());
+                    work.push((child_depth, child_prefix_len, child.mode, child.id));
+                }
             }
         }
         Ok(())
@@ -537,15 +560,39 @@ struct TreeBuilder<'a, 'repo> {
     kept: Vec<ForeignEntry>,
 }
 
+enum EnterDir<'f> {
+    Reused(GitId),
+    Frame(DirFrame<'f>),
+}
+
+struct DirFrame<'f> {
+    parent_name: Option<Vec<u8>>,
+    path: Vec<u8>,
+    prefix: Vec<u8>,
+    depth: usize,
+    tree: Tree,
+    tree_index: usize,
+    parent_sor: Tree,
+    parent_git: BTreeMap<Vec<u8>, GitTreeEntry>,
+    foreign: &'f [ForeignEntry],
+    foreign_rest: &'f [ForeignEntry],
+    entries: Vec<GitTreeEntry>,
+}
+
 impl TreeBuilder<'_, '_> {
-    fn directory(
+    #[allow(clippy::too_many_arguments)]
+    fn enter_directory<'f>(
         &mut self,
-        path: &[u8],
+        budget: &mut TreeBudget,
+        parent_name: Option<Vec<u8>>,
+        path: Vec<u8>,
+        depth: usize,
         sor: Option<&ObjectId>,
         parent: Option<ParentDir>,
-        foreign: &[ForeignEntry],
-    ) -> BuildResult<GitId> {
-        let prefix = join(path, b"");
+        foreign: &'f [ForeignEntry],
+    ) -> BuildResult<EnterDir<'f>> {
+        budget.check_depth(depth)?;
+        let prefix = join(&path, b"");
         let parent_git = if let Some(parent) = &parent {
             if let Some(body) = self.objects.read(&parent.git, GitObjectType::Tree)? {
                 if sor == parent.sor.as_ref() && foreign == below(self.inherited, &prefix) {
@@ -553,7 +600,7 @@ impl TreeBuilder<'_, '_> {
                         self.objects.require_foreign(entry)?;
                     }
                     self.kept.extend_from_slice(foreign);
-                    return Ok(parent.git.clone());
+                    return Ok(EnterDir::Reused(parent.git.clone()));
                 }
                 parse_tree(self.objects.cfg.object_format, &body)?
             } else {
@@ -562,9 +609,9 @@ impl TreeBuilder<'_, '_> {
         } else {
             Vec::new()
         };
-        let parent_git: BTreeMap<_, _> = parent_git
-            .iter()
-            .map(|entry| (entry.name.as_slice(), entry))
+        let parent_git: BTreeMap<Vec<u8>, GitTreeEntry> = parent_git
+            .into_iter()
+            .map(|entry| (entry.name.clone(), entry))
             .collect();
         let parent_sor = parent
             .and_then(|parent| parent.sor)
@@ -575,84 +622,190 @@ impl TreeBuilder<'_, '_> {
             .map(|id| load::<Tree>(self.objects.repo, id))
             .transpose()?
             .unwrap_or_default();
-        let mut entries = Vec::new();
-        for entry in tree.entries() {
-            let child_path = join(path, &entry.name);
-            let had = parent_git.get(entry.name.as_slice()).copied();
-            let id = if entry.kind == EntryKind::Directory {
-                let child_prefix = join(&child_path, b"");
-                self.directory(
-                    &child_path,
-                    Some(&entry.target),
-                    parent_dir(parent_sor.get(&entry.name), had),
-                    below(foreign, &child_prefix),
-                )?
-            } else if let Some(id) =
-                self.leaf(&child_path, entry, parent_sor.get(&entry.name), had)?
-            {
-                id
-            } else {
-                continue;
-            };
-            entries.push(GitTreeEntry {
-                mode: mode(entry.kind),
-                name: entry.name.clone(),
-                id,
-            });
-        }
+        budget.enter(&tree, &path)?;
+        Ok(EnterDir::Frame(DirFrame {
+            parent_name,
+            path,
+            prefix,
+            depth,
+            tree,
+            tree_index: 0,
+            parent_sor,
+            parent_git,
+            foreign,
+            foreign_rest: foreign,
+            entries: Vec::new(),
+        }))
+    }
 
-        let mut rest = foreign;
-        while let Some(entry) = rest.first() {
-            let relative = entry
-                .path
-                .strip_prefix(prefix.as_slice())
-                .ok_or(CliError::GitData("foreign entry path"))?;
-            let mut parts = relative.splitn(2, |&byte| byte == b'/');
-            let name = parts
-                .next()
-                .filter(|name| !name.is_empty())
-                .ok_or(CliError::GitData("empty foreign entry path component"))?;
-            let child_path = join(path, name);
-            let (width, entry_mode, id) = if parts.next().is_none() {
-                let id = if tree.get(name).is_some() {
-                    None
-                } else {
-                    self.objects.require_foreign(entry)?;
-                    self.kept.push(entry.clone());
-                    Some(entry.id.clone())
+    fn directory(
+        &mut self,
+        path: &[u8],
+        sor: Option<&ObjectId>,
+        parent: Option<ParentDir>,
+        foreign: &[ForeignEntry],
+    ) -> BuildResult<GitId> {
+        let mut budget = TreeBudget::default();
+        let initial_depth = if path.is_empty() {
+            0
+        } else {
+            path.split(|&b| b == b'/').count()
+        };
+        let root = match self.enter_directory(
+            &mut budget,
+            None,
+            path.to_vec(),
+            initial_depth,
+            sor,
+            parent,
+            foreign,
+        )? {
+            EnterDir::Reused(id) => return Ok(id),
+            EnterDir::Frame(frame) => frame,
+        };
+        if let Some(sor_id) = sor {
+            validate_ord_tree_budget(self.objects.repo.store(), sor_id, path)?;
+        }
+        let mut stack = vec![root];
+        loop {
+            let mut next_child = None;
+            {
+                let Some(frame) = stack.last_mut() else {
+                    return Err(CliError::GitData("empty export tree stack").into());
                 };
-                (1, u64::from(entry.mode), id)
-            } else {
-                let child_prefix = join(&child_path, b"");
-                let group = below(rest, &child_prefix);
-                let id = if tree.get(name).is_some() {
-                    None
-                } else {
-                    let had = parent_git.get(name).copied();
-                    Some(self.directory(
-                        &child_path,
-                        None,
-                        parent_dir(parent_sor.get(name), had),
-                        group,
-                    )?)
-                };
-                (group.len(), mode(EntryKind::Directory), id)
+                while let Some(entry) = frame.tree.entries().get(frame.tree_index) {
+                    frame.tree_index = frame.tree_index.saturating_add(1);
+                    let child_path = join(&frame.path, &entry.name);
+                    let had = frame.parent_git.get(entry.name.as_slice());
+                    if entry.kind == EntryKind::Directory {
+                        let child_prefix = join(&child_path, b"");
+                        let child_parent = parent_dir(frame.parent_sor.get(&entry.name), had);
+                        let child_foreign = below(frame.foreign, &child_prefix);
+                        next_child = Some((
+                            entry.name.clone(),
+                            child_path,
+                            frame.depth.saturating_add(1),
+                            Some(entry.target.clone()),
+                            child_parent,
+                            child_foreign,
+                        ));
+                        break;
+                    }
+                    if let Some(id) =
+                        self.leaf(&child_path, entry, frame.parent_sor.get(&entry.name), had)?
+                    {
+                        frame.entries.push(GitTreeEntry {
+                            mode: mode(entry.kind),
+                            name: entry.name.clone(),
+                            id,
+                        });
+                    }
+                }
+                if next_child.is_none() {
+                    while let Some(entry) = frame.foreign_rest.first() {
+                        let relative = entry
+                            .path
+                            .strip_prefix(frame.prefix.as_slice())
+                            .ok_or(CliError::GitData("foreign entry path"))?;
+                        let mut parts = relative.splitn(2, |&byte| byte == b'/');
+                        let name = parts
+                            .next()
+                            .filter(|name| !name.is_empty())
+                            .ok_or(CliError::GitData("empty foreign entry path component"))?;
+                        let child_path = join(&frame.path, name);
+                        if parts.next().is_none() {
+                            frame.foreign_rest = frame
+                                .foreign_rest
+                                .get(1..)
+                                .ok_or(CliError::GitData("foreign entry range"))?;
+                            if frame.tree.get(name).is_none() {
+                                budget.enter_raw(
+                                    frame.depth,
+                                    frame.path.len(),
+                                    std::iter::once(name.len()),
+                                )?;
+                                self.objects.require_foreign(entry)?;
+                                self.kept.push(entry.clone());
+                                frame.entries.push(GitTreeEntry {
+                                    mode: u64::from(entry.mode),
+                                    name: name.to_vec(),
+                                    id: entry.id.clone(),
+                                });
+                            }
+                        } else {
+                            let child_prefix = join(&child_path, b"");
+                            let group = below(frame.foreign_rest, &child_prefix);
+                            frame.foreign_rest = frame
+                                .foreign_rest
+                                .get(group.len()..)
+                                .ok_or(CliError::GitData("foreign entry range"))?;
+                            if frame.tree.get(name).is_none() {
+                                budget.enter_raw(
+                                    frame.depth,
+                                    frame.path.len(),
+                                    std::iter::once(name.len()),
+                                )?;
+                                let had = frame.parent_git.get(name);
+                                let child_parent = parent_dir(frame.parent_sor.get(name), had);
+                                next_child = Some((
+                                    name.to_vec(),
+                                    child_path,
+                                    frame.depth.saturating_add(1),
+                                    None,
+                                    child_parent,
+                                    group,
+                                ));
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some((name, child_path, child_depth, child_sor, child_parent, child_foreign)) =
+                next_child
+            {
+                match self.enter_directory(
+                    &mut budget,
+                    Some(name.clone()),
+                    child_path,
+                    child_depth,
+                    child_sor.as_ref(),
+                    child_parent,
+                    child_foreign,
+                )? {
+                    EnterDir::Reused(id) => {
+                        if let Some(parent) = stack.last_mut() {
+                            parent.entries.push(GitTreeEntry {
+                                mode: mode(EntryKind::Directory),
+                                name,
+                                id,
+                            });
+                        }
+                    }
+                    EnterDir::Frame(child) => stack.push(child),
+                }
+                continue;
+            }
+            let Some(frame) = stack.pop() else {
+                return Err(CliError::GitData("empty export tree stack").into());
             };
-            rest = rest
-                .get(width..)
-                .ok_or(CliError::GitData("foreign entry range"))?;
-            if let Some(id) = id {
-                entries.push(GitTreeEntry {
-                    mode: entry_mode,
-                    name: name.to_vec(),
+            let id = self
+                .objects
+                .writer
+                .write(GitObjectType::Tree, &tree_body(&frame.entries)?)?;
+            if let Some(parent) = stack.last_mut() {
+                let name = frame
+                    .parent_name
+                    .ok_or(CliError::GitData("missing directory entry name"))?;
+                parent.entries.push(GitTreeEntry {
+                    mode: mode(EntryKind::Directory),
+                    name,
                     id,
                 });
+            } else {
+                return Ok(id);
             }
         }
-        Ok(self
-            .objects
-            .writer
-            .write(GitObjectType::Tree, &tree_body(&entries)?)?)
     }
 
     fn reuse_parent_blob(
@@ -1733,6 +1886,152 @@ mod tests {
             let entries = scratch.tree_of(&tree);
             assert_eq!(scratch.raw("blob", &get(&entries, b"a.up").id), b"HI\n");
             assert_eq!(scratch.raw("blob", &get(&entries, b"a.off").id), b"hi\n");
+        }
+
+        #[test]
+        fn rejects_30_level_shared_subtree_dag_during_export() {
+            let mut scratch = Scratch::new();
+            let repo = &scratch.fixture.repo;
+            let file = blob(repo, b"marker\n");
+            let mut subtree = tree(repo, vec![entry(b"f.txt", EntryKind::File, file)]);
+            for _ in 0..30 {
+                subtree = tree(
+                    repo,
+                    vec![
+                        entry(b"a", EntryKind::Directory, subtree.clone()),
+                        entry(b"b", EntryKind::Directory, subtree),
+                    ],
+                );
+            }
+
+            let cfg = config::read(&scratch.git, repo).unwrap();
+            let empty = tree(repo, vec![]);
+            let attrs = Attributes::from_tree(repo, &empty, &cfg).unwrap();
+            let mut scratch_attr = AttributeScratch::new(repo, &cfg);
+            let mut objects = Objects {
+                repo,
+                git: &scratch.git,
+                cfg: &cfg,
+                writer: scratch.writer(),
+                reader: None,
+                checker: None,
+            };
+            let mut builder = TreeBuilder {
+                objects: &mut objects,
+                attrs: &attrs,
+                parent_attrs: None,
+                scratch: &mut scratch_attr,
+                inherited: &[],
+                kept: Vec::new(),
+            };
+            let direct_err = builder
+                .directory(b"", Some(&subtree), None, &[])
+                .unwrap_err();
+            assert!(
+                matches!(
+                    direct_err,
+                    BuildError::Cli(CliError::Kernel(KernelError::Decode(
+                        pqvcs_kernel::DecodeError::InvalidValue {
+                            field: "working-copy tree entry limit",
+                        }
+                    )))
+                ),
+                "unexpected error: {direct_err:?}"
+            );
+
+            let revision = scratch.revision(1, &subtree, &[]);
+            scratch.save(&revision, &[(b"main", &revision)]);
+            let f = &mut scratch.fixture;
+            let mapping = mapping::load(&f.repo, &f.idx).unwrap();
+            let export_err =
+                export(&f.repo, &mut f.idx, &f.device, &mapping, &scratch.git).unwrap_err();
+            assert!(
+                matches!(
+                    export_err,
+                    CliError::Kernel(KernelError::Decode(
+                        pqvcs_kernel::DecodeError::InvalidValue {
+                            field: "working-copy tree entry limit",
+                        }
+                    ))
+                ),
+                "unexpected error: {export_err:?}"
+            );
+        }
+
+        #[test]
+        fn rejects_300_level_nested_ord_and_foreign_trees_during_export() {
+            let scratch = Scratch::new();
+            let repo = &scratch.fixture.repo;
+            let file = blob(repo, b"deep\n");
+            let mut subtree = tree(repo, vec![entry(b"f.txt", EntryKind::File, file)]);
+            for _ in 0..300 {
+                subtree = tree(repo, vec![entry(b"d", EntryKind::Directory, subtree)]);
+            }
+
+            let cfg = config::read(&scratch.git, repo).unwrap();
+            let empty = tree(repo, vec![]);
+            let attrs = Attributes::from_tree(repo, &empty, &cfg).unwrap();
+            let mut scratch_attr = AttributeScratch::new(repo, &cfg);
+            let mut objects = Objects {
+                repo,
+                git: &scratch.git,
+                cfg: &cfg,
+                writer: scratch.writer(),
+                reader: None,
+                checker: None,
+            };
+            let mut builder = TreeBuilder {
+                objects: &mut objects,
+                attrs: &attrs,
+                parent_attrs: None,
+                scratch: &mut scratch_attr,
+                inherited: &[],
+                kept: Vec::new(),
+            };
+            let direct_err = builder
+                .directory(b"", Some(&subtree), None, &[])
+                .unwrap_err();
+            assert!(
+                matches!(
+                    direct_err,
+                    BuildError::Cli(CliError::Kernel(KernelError::Decode(
+                        pqvcs_kernel::DecodeError::InvalidValue {
+                            field: "working-copy tree depth limit",
+                        }
+                    )))
+                ),
+                "unexpected error: {direct_err:?}"
+            );
+
+            let foreign_blob = builder
+                .objects
+                .writer
+                .write(GitObjectType::Blob, b"foreign\n")
+                .unwrap();
+            let mut deep_path = Vec::new();
+            for _ in 0..300 {
+                deep_path.extend_from_slice(b"d/");
+            }
+            deep_path.extend_from_slice(b".sor");
+            let foreign = [ForeignEntry {
+                path: deep_path,
+                mode: 0o100644,
+                id: foreign_blob,
+            }];
+            let foreign_err = builder
+                .directory(b"", Some(&empty), None, &foreign)
+                .unwrap_err();
+            assert!(
+                matches!(
+                    foreign_err,
+                    BuildError::Cli(CliError::Kernel(KernelError::Decode(
+                        pqvcs_kernel::DecodeError::InvalidValue {
+                            field: "working-copy tree depth limit",
+                        }
+                    )))
+                ),
+                "unexpected error: {foreign_err:?}"
+            );
         }
 
         fn loose_object_count(git: &Git) -> usize {

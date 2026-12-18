@@ -14,11 +14,17 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
 
-use pqvcs_kernel::crypto::keys::Profile;
+use pqvcs_kernel::crypto::keys::{KeyId, Profile};
+use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::history::ChangeId;
+use pqvcs_kernel::record::{HostedPolicyRelease, PublicKeyFile, StoredRecord};
 use pqvcs_server_core::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
     LocalEnrollmentPin, RetentionTerms, TransferChoices, TransferKind,
+};
+use pqvcs_server_core::hosted_policy::{
+    evaluate_policy_activation, policy_rule_delta_preview, AuthenticatedPolicyRelease,
+    HostedPolicyReleaseFacts, PolicyActivationDecision, PolicyActivationPins,
 };
 use pqvcs_server_core::wire::{PROFILE_DEFAULT_ID, PROFILE_STRICT_ID};
 
@@ -27,7 +33,10 @@ use crate::json::{self, Json};
 use crate::repo::{flush_dir, LockMode, Repo};
 
 const PIN_FILE: &str = "hosted-enrollment";
+const POLICY_DIR: &str = "hosted-policy";
 const MAX_PIN_BYTES: u64 = 16_384;
+const MAX_SIGNER_BYTES: u64 = 16_384;
+const MAX_RELEASE_BYTES: u64 = 1_048_576;
 
 /// `ord hosted` subcommands.
 #[derive(Debug, Subcommand)]
@@ -38,6 +47,8 @@ pub enum HostedCommand {
     Enroll(EnrollArgs),
     /// Show the installed enrollment pin and sync state.
     Status(StatusArgs),
+    /// Verify and activate a signed policy release from a local file.
+    PolicyImport(PolicyImportArgs),
     /// Stop hosted transfers without changing policy or local proofs.
     DisableSync,
     /// Re-enable the transfers selected in the pinned enrollment.
@@ -74,6 +85,16 @@ pub struct StatusArgs {
     pub json: bool,
 }
 
+/// Arguments for `ord hosted policy-import`.
+#[derive(Debug, Args)]
+pub struct PolicyImportArgs {
+    /// Path to a `pqvcs/storedrecord/v1` signed hosted policy release.
+    pub release: PathBuf,
+    /// Write the stable JSON envelope instead of human-readable text.
+    #[arg(long)]
+    pub json: bool,
+}
+
 /// Complete enrollment input. Repository identity is read from `.sor/config`;
 /// every hosted identity and opt-in remains explicit on the command line.
 #[derive(Debug, Args)]
@@ -87,6 +108,9 @@ pub struct EnrollmentArgs {
     /// Lowercase hexadecimal 16-byte target log or ref identifier.
     #[arg(long, value_parser = parse_hex16)]
     pub target_log: [u8; 16],
+    /// Exact branch or target-log name bytes pinned for policy activation.
+    #[arg(long)]
+    pub target: String,
     /// Lowercase hexadecimal 48-byte trusted policy publisher key identifier.
     #[arg(long, value_parser = parse_hex48)]
     pub trusted_policy_publisher: [u8; 48],
@@ -114,9 +138,10 @@ pub struct EnrollmentArgs {
 pub fn hosted(command: &HostedCommand) -> Result<(), CliError> {
     let mode = match command {
         HostedCommand::Preview(_) | HostedCommand::Status(_) => LockMode::Read,
-        HostedCommand::Enroll(_) | HostedCommand::DisableSync | HostedCommand::EnableSync => {
-            LockMode::Write
-        }
+        HostedCommand::Enroll(_)
+        | HostedCommand::PolicyImport(_)
+        | HostedCommand::DisableSync
+        | HostedCommand::EnableSync => LockMode::Write,
     };
     let cwd = std::env::current_dir().map_err(|source| io_error(Path::new("."), source))?;
     let repo = Repo::open(&cwd, mode)?;
@@ -124,6 +149,7 @@ pub fn hosted(command: &HostedCommand) -> Result<(), CliError> {
         HostedCommand::Preview(args) => preview(&repo, args),
         HostedCommand::Enroll(args) => enroll(&repo, args),
         HostedCommand::Status(args) => status(&repo, args),
+        HostedCommand::PolicyImport(args) => policy_import(&repo, args),
         HostedCommand::DisableSync => set_sync(&repo, false),
         HostedCommand::EnableSync => set_sync(&repo, true),
     }
@@ -198,6 +224,242 @@ fn set_sync(repo: &Repo, enabled: bool) -> Result<(), CliError> {
     Ok(())
 }
 
+fn policy_import(repo: &Repo, args: &PolicyImportArgs) -> Result<(), CliError> {
+    let mut pin = read_pin(repo)?;
+    if !pin
+        .preview
+        .transfer_choices
+        .permits(TransferKind::PolicyDistribution)
+    {
+        return Err(hosted_error(
+            "policy distribution was not selected by the pinned enrollment",
+        ));
+    }
+    let release_bytes = read_bounded(&args.release, MAX_RELEASE_BYTES)?;
+    let key_id = KeyId(pin.preview.trusted_policy_publisher);
+    let signer_path = repo
+        .dir()
+        .join("signers")
+        .join(hex::encode(key_id.as_bytes()));
+    let key_bytes = read_bounded(&signer_path, MAX_SIGNER_BYTES)?;
+    let key_file = PublicKeyFile::decode(&key_bytes).map_err(|error| {
+        hosted_error(&format!("invalid trusted publisher signer file: {error}"))
+    })?;
+    if key_file.key.key_id() != key_id {
+        return Err(hosted_error(
+            "trusted publisher signer file does not match the pinned key identifier",
+        ));
+    }
+    let stored = StoredRecord::decode(&release_bytes)
+        .map_err(|error| hosted_error(&format!("invalid signed policy release: {error}")))?;
+    let signed = stored
+        .to_signed::<HostedPolicyRelease>()
+        .map_err(|error| hosted_error(&format!("invalid signed policy release: {error}")))?;
+    let payload = signed
+        .decode_payload()
+        .map_err(|error| hosted_error(&format!("invalid signed policy release: {error}")))?;
+    let expected_key_ids = key_file
+        .key
+        .component_key_ids()
+        .into_iter()
+        .map(|(_, key_id)| key_id)
+        .collect::<Vec<_>>();
+    if payload.header.component_key_ids != expected_key_ids {
+        return Err(hosted_error(
+            "policy release refused: ERR_HOSTED_POLICY_WRONG_SIGNER at trusted policy publisher",
+        ));
+    }
+    signed
+        .verify(repo.config().profile, &key_file.key)
+        .map_err(|error| hosted_error(&format!("invalid signed policy release: {error}")))?;
+    let record = payload.record;
+    let facts = HostedPolicyReleaseFacts {
+        team_id: record.team_id,
+        repository: record.repository,
+        branch_or_target: record.branch_or_target,
+        policy_id: record.policy_id,
+        epoch: record.epoch,
+        version: record.version,
+        policy_digest: record.policy_digest,
+        predecessor_policy_digest: record.predecessor_policy_digest,
+        policy_bytes: record.policy_bytes,
+    };
+    let pins = PolicyActivationPins {
+        team_id: pin.preview.scope.team_id,
+        repository: repo.config().repository,
+        branch_or_target: &pin.preview.scope.target,
+        trusted_policy_publisher: pin.preview.trusted_policy_publisher,
+        active_policy: pin.active_policy,
+    };
+    let decision = evaluate_policy_activation(
+        &pins,
+        AuthenticatedPolicyRelease {
+            signer_key_id: key_id.as_bytes().to_owned(),
+            facts: &facts,
+        },
+    )
+    .map_err(|error| hosted_error(&format!("policy release refused: {error}")))?;
+    let candidate_policy = match decision {
+        PolicyActivationDecision::AlreadyActive(policy)
+        | PolicyActivationDecision::Activate(policy) => policy,
+    };
+    stage_policy_release(repo, candidate_policy.digest, &release_bytes)?;
+    let previous_policy_bytes = match pin.active_policy {
+        None => None,
+        Some(current) => Some(staged_policy_bytes(repo, current.digest)?.ok_or_else(|| {
+            hosted_error(
+                "cannot preview the policy change because the active staged release is missing",
+            )
+        })?),
+    };
+    let rule_delta = policy_rule_delta_preview(previous_policy_bytes.as_deref(), &facts.policy_bytes)
+        .unwrap_or_else(|| {
+            let candidate_rules = policy_rules_preview(&facts.policy_bytes);
+            match &previous_policy_bytes {
+                None => format!("canonical rule preview unavailable; candidate_rules = {candidate_rules}"),
+                Some(previous) => format!(
+                    "canonical rule preview unavailable; previous_rules = {}; candidate_rules = {candidate_rules}",
+                    policy_rules_preview(previous)
+                ),
+            }
+        });
+    let preview_line = format!(
+        "hosted policy preview: epoch {} -> {}; digest {} -> {}; rule_delta = {}",
+        pin.active_policy
+            .map_or_else(|| "none".to_owned(), |policy| policy.epoch.to_string()),
+        candidate_policy.epoch,
+        pin.active_policy
+            .map_or_else(|| "none".to_owned(), |policy| hex::encode(policy.digest)),
+        hex::encode(candidate_policy.digest),
+        rule_delta,
+    );
+    let (activated, policy) = match decision {
+        PolicyActivationDecision::AlreadyActive(policy) => (false, policy),
+        PolicyActivationDecision::Activate(policy) => {
+            pin.activate_policy(policy)
+                .map_err(|error| hosted_error(&format!("policy activation refused: {error}")))?;
+            let encoded = pin
+                .encode_vec()
+                .map_err(|error| hosted_error(&format!("cannot encode enrollment pin: {error}")))?;
+            write_atomic(&pin_path(repo), &encoded)?;
+            (true, policy)
+        }
+    };
+    if args.json {
+        print!(
+            "{}",
+            json::success(
+                "hosted policy-import",
+                policy_import_json(policy, activated, &rule_delta)
+            )
+        );
+    } else {
+        println!("{preview_line}");
+        if activated {
+            println!(
+                "hosted policy activated: epoch {} digest {}",
+                policy.epoch,
+                hex::encode(policy.digest)
+            );
+        } else {
+            println!(
+                "hosted policy already active: epoch {} digest {}",
+                policy.epoch,
+                hex::encode(policy.digest)
+            );
+        }
+    }
+    Ok(())
+}
+
+fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>, CliError> {
+    let file = File::open(path).map_err(|source| io_error(path, source))?;
+    if file
+        .metadata()
+        .map_err(|source| io_error(path, source))?
+        .len()
+        > max
+    {
+        return Err(hosted_error("bounded input exceeds the size limit"));
+    }
+    let mut bytes = Vec::new();
+    file.take(max)
+        .read_to_end(&mut bytes)
+        .map_err(|source| io_error(path, source))?;
+    Ok(bytes)
+}
+
+fn staged_policy_bytes(repo: &Repo, digest: [u8; 48]) -> Result<Option<Vec<u8>>, CliError> {
+    let path = repo.dir().join(POLICY_DIR).join(hex::encode(digest));
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(io_error(&path, source)),
+    };
+    let stored = StoredRecord::decode(&bytes)
+        .map_err(|error| hosted_error(&format!("invalid staged policy release: {error}")))?;
+    let signed = stored
+        .to_signed::<HostedPolicyRelease>()
+        .map_err(|error| hosted_error(&format!("invalid staged policy release: {error}")))?;
+    let record = signed
+        .decode_record()
+        .map_err(|error| hosted_error(&format!("invalid staged policy release: {error}")))?;
+    if pqvcs_server_core::change_proof::canonical_policy_digest(&record.policy_bytes) != digest {
+        return Err(hosted_error(
+            "staged policy release does not match the active policy digest",
+        ));
+    }
+    Ok(Some(record.policy_bytes))
+}
+
+fn policy_rules_preview(bytes: &[u8]) -> String {
+    if bytes.len() <= 512
+        && let Ok(text) = std::str::from_utf8(bytes)
+    {
+        return format!("\"{}\"", text.escape_default());
+    }
+    format!("<{} canonical policy bytes>", bytes.len())
+}
+
+fn stage_policy_release(repo: &Repo, digest: [u8; 48], bytes: &[u8]) -> Result<PathBuf, CliError> {
+    let dir = repo.dir().join(POLICY_DIR);
+    fs::create_dir_all(&dir).map_err(|source| io_error(&dir, source))?;
+    let path = dir.join(hex::encode(digest));
+    if path.exists() {
+        let existing = fs::read(&path).map_err(|source| io_error(&path, source))?;
+        if existing != bytes {
+            return Err(hosted_error(
+                "a different signed release already occupies the staged policy digest",
+            ));
+        }
+    } else {
+        write_atomic(&path, bytes)?;
+    }
+    flush_dir(&dir)?;
+    let reread = fs::read(&path).map_err(|source| io_error(&path, source))?;
+    if reread != bytes {
+        return Err(hosted_error(
+            "staged policy release did not survive sync and reread",
+        ));
+    }
+    Ok(path)
+}
+
+fn policy_import_json(
+    policy: pqvcs_server_core::hosted_enrollment::HostedPolicyPin,
+    activated: bool,
+    rule_preview: &str,
+) -> Json {
+    Json::Object(vec![
+        ("schema", Json::text("ordinality.hosted-policy-import.v1")),
+        ("activated", Json::Bool(activated)),
+        ("policy_id", Json::text(hex::encode(policy.policy_id))),
+        ("epoch", Json::Number(policy.epoch)),
+        ("digest", Json::text(hex::encode(policy.digest))),
+        ("rule_preview", Json::text(rule_preview)),
+    ])
+}
+
 fn build_preview(repo: &Repo, args: &EnrollmentArgs) -> Result<EnrollmentPreview, CliError> {
     let config = repo.config();
     let profile = match config.profile {
@@ -211,8 +473,14 @@ fn build_preview(repo: &Repo, args: &EnrollmentArgs) -> Result<EnrollmentPreview
         profile,
     )
     .map_err(|error| hosted_error(&error.to_string()))?;
-    let scope = HostedScope::new(args.team, identity, args.authority_journal, args.target_log)
-        .map_err(|error| hosted_error(&error.to_string()))?;
+    let scope = HostedScope::new(
+        args.team,
+        identity,
+        args.authority_journal,
+        args.target_log,
+        args.target.as_bytes().to_vec(),
+    )
+    .map_err(|error| hosted_error(&error.to_string()))?;
     let mut transfers = TransferChoices::none();
     for transfer in &args.transfers {
         transfers = transfers.with(*transfer);
@@ -251,7 +519,11 @@ fn read_pin(repo: &Repo) -> Result<LocalEnrollmentPin, CliError> {
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
     let random = hex::encode(ChangeId::random()?.0);
-    let temp = path.with_file_name(format!("{}.tmp-{}-{random}", PIN_FILE, std::process::id()));
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(PIN_FILE);
+    let temp = path.with_file_name(format!("{file_name}.tmp-{}-{random}", std::process::id()));
     let written = File::create_new(&temp)
         .and_then(|mut file| {
             file.write_all(bytes)?;
@@ -310,6 +582,10 @@ fn preview_json(preview: &EnrollmentPreview, digest: [u8; 48]) -> Json {
             Json::text(hex::encode(preview.scope.target_log_id)),
         ),
         (
+            "target",
+            Json::text(String::from_utf8_lossy(&preview.scope.target)),
+        ),
+        (
             "trusted_policy_publisher",
             Json::text(hex::encode(preview.trusted_policy_publisher)),
         ),
@@ -364,7 +640,7 @@ fn preview_json(preview: &EnrollmentPreview, digest: [u8; 48]) -> Json {
 
 fn preview_text(preview: &EnrollmentPreview, digest: [u8; 48]) -> String {
     format!(
-        "hosted enrollment preview\npreview_digest = {}\nteam = {}\nrepository = {}\nrepository_format = {}\nhash_algorithm = {}\nsignature_profile = {}\nauthority_journal = {}\ntarget_log = {}\ntrusted_policy_publisher = {}\nrequested_grants = {}\ntransfer_choices = {}\nevidence_classes = {}\nretention_ms = {}\ncancellation_export_ms = {}\nwitness_roster_digest = {}\n",
+        "hosted enrollment preview\npreview_digest = {}\nteam = {}\nrepository = {}\nrepository_format = {}\nhash_algorithm = {}\nsignature_profile = {}\nauthority_journal = {}\ntarget_log = {}\ntarget = {}\ntrusted_policy_publisher = {}\nrequested_grants = {}\ntransfer_choices = {}\nevidence_classes = {}\nretention_ms = {}\ncancellation_export_ms = {}\nwitness_roster_digest = {}\n",
         hex::encode(digest),
         hex::encode(preview.scope.team_id),
         hex::encode(preview.scope.repository.repository_id),
@@ -373,6 +649,7 @@ fn preview_text(preview: &EnrollmentPreview, digest: [u8; 48]) -> String {
         String::from_utf8_lossy(&preview.scope.repository.signature_profile),
         hex::encode(preview.scope.authority_journal_id),
         hex::encode(preview.scope.target_log_id),
+        String::from_utf8_lossy(&preview.scope.target),
         hex::encode(preview.trusted_policy_publisher),
         names(&preview.requested_grants, |grant| grant.name()),
         transfer_names(preview).join(","),
@@ -399,6 +676,7 @@ fn status_json(pin: &LocalEnrollmentPin) -> Json {
             "active_policy",
             pin.active_policy.map_or(Json::Null, |policy| {
                 Json::Object(vec![
+                    ("policy_id", Json::text(hex::encode(policy.policy_id))),
                     ("epoch", Json::Number(policy.epoch)),
                     ("digest", Json::text(hex::encode(policy.digest))),
                 ])
@@ -411,7 +689,8 @@ fn status_json(pin: &LocalEnrollmentPin) -> Json {
 fn status_text(pin: &LocalEnrollmentPin) -> String {
     let policy = pin.active_policy.map_or("none".to_owned(), |policy| {
         format!(
-            "epoch {} digest {}",
+            "policy_id {} epoch {} digest {}",
+            hex::encode(policy.policy_id),
             policy.epoch,
             hex::encode(policy.digest)
         )

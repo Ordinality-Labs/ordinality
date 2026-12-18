@@ -1,6 +1,6 @@
 //! Hosted-policy portable signed records (M5 R8, M5-5.2).
 //!
-//! `pqvcs/hosted-policy-release/v1` carries exact policy bytes for one pinned
+//! Team-bound `pqvcs/hosted-policy-release/v2` carries exact policy bytes for one pinned
 //! repository policy version. `pqvcs/hosted-policy-decision/v1` carries exact
 //! machine-readable decision frames for one proposal under that same policy.
 //! Both are signed payloads; their signature bytes are transported separately
@@ -21,6 +21,8 @@ use crate::record::Signable;
 
 /// Exact length of a repository ID carried by the hosted-policy records.
 pub const HOSTED_POLICY_REPOSITORY_LEN: usize = 16;
+/// Exact length of the team ID carried by a hosted-policy release.
+pub const HOSTED_POLICY_TEAM_LEN: usize = 16;
 /// Exact length of the SHA-384 policy identity and binding digests used by M5.
 pub const HOSTED_POLICY_DIGEST_LEN: usize = 48;
 /// Maximum branch or target-log name bytes.
@@ -117,19 +119,22 @@ fn decode_scope(d: &mut Decoder<'_>) -> Result<ScopeFields, DecodeError> {
 ///
 /// | # | Field | Encoding |
 /// | --- | --- | --- |
-/// | 1 | repository ID | bytes, exactly 16 bytes |
-/// | 2 | branch or target | bytes, non-empty and at most 4,096 bytes |
-/// | 3 | policy ID | bytes, exactly 48 bytes |
-/// | 4 | policy epoch | u64 |
-/// | 5 | policy version | u64 |
-/// | 6 | declared policy digest | bytes, exactly 48 bytes |
-/// | 7 | predecessor policy digest | bytes, empty for epoch zero or exactly 48 bytes |
-/// | 8 | canonical policy bytes | bytes, non-empty and at most 262,144 bytes |
+/// | 1 | team ID | bytes, exactly 16 bytes |
+/// | 2 | repository ID | bytes, exactly 16 bytes |
+/// | 3 | branch or target | bytes, non-empty and at most 4,096 bytes |
+/// | 4 | policy ID | bytes, exactly 48 bytes |
+/// | 5 | policy epoch | u64 |
+/// | 6 | policy version | u64 |
+/// | 7 | declared policy digest | bytes, exactly 48 bytes |
+/// | 8 | predecessor policy digest | bytes, empty for epoch zero or exactly 48 bytes |
+/// | 9 | canonical policy bytes | bytes, non-empty and at most 262,144 bytes |
 ///
 /// The predecessor field is a binding input for the epoch-chain validator;
 /// this record does not itself prove epoch continuity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostedPolicyRelease {
+    /// Exact hosted team ID from the enrollment scope.
+    pub team_id: Vec<u8>,
     /// Exact repository ID.
     pub repository: Vec<u8>,
     /// Canonical branch or target-log name bytes.
@@ -151,6 +156,9 @@ pub struct HostedPolicyRelease {
 
 impl HostedPolicyRelease {
     fn structural_error(&self) -> Option<&'static str> {
+        if self.team_id.len() != HOSTED_POLICY_TEAM_LEN {
+            return Some("team");
+        }
         if let Some(field) = scope_error(
             &self.repository,
             &self.branch_or_target,
@@ -181,6 +189,7 @@ impl Signable for HostedPolicyRelease {
         if let Some(field) = self.structural_error() {
             e.refuse(field);
         }
+        e.bytes(&self.team_id);
         encode_scope(
             e,
             &self.repository,
@@ -195,10 +204,12 @@ impl Signable for HostedPolicyRelease {
     }
 
     fn decode_fields(d: &mut Decoder<'_>) -> Result<Self, DecodeError> {
+        let team_id = d.bytes()?.to_vec();
         let scope = decode_scope(d)?;
         let predecessor_policy_digest = d.bytes()?.to_vec();
         let policy_bytes = d.bytes()?.to_vec();
         let record = Self {
+            team_id,
             repository: scope.repository,
             branch_or_target: scope.branch_or_target,
             policy_id: scope.policy_id,
@@ -344,6 +355,7 @@ mod tests {
 
     fn release() -> HostedPolicyRelease {
         HostedPolicyRelease {
+            team_id: vec![1; 16],
             repository: vec![7; 16],
             branch_or_target: b"refs/heads/main".to_vec(),
             policy_id: vec![8; 48],
