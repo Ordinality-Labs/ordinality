@@ -3013,29 +3013,40 @@ mod tests {
     }
 
     fn build_nested_git_tree(root: &std::path::Path, levels: usize) -> (GitId, GitId) {
-        let blob_hex = text(&git_stdin(
-            root,
-            &["hash-object", "-w", "--stdin"],
-            b"deep\n",
-        ));
-        let mut tree_hex = text(&git_stdin(
-            root,
-            &["mktree"],
-            format!("100644 blob {blob_hex}\tf.txt\n").as_bytes(),
-        ));
+        let mut stream = String::with_capacity(levels * 2 + 160);
+        stream.push_str(
+            "commit refs/heads/main\n\
+             mark :1\n\
+             committer Test <test@example.com> 0 +0000\n\
+             data 16\n\
+             deep nested tree\n\
+             M 100644 inline ",
+        );
         for _ in 0..levels {
-            tree_hex = text(&git_stdin(
-                root,
-                &["mktree"],
-                format!("040000 tree {tree_hex}\td\n").as_bytes(),
-            ));
+            stream.push_str("d/");
         }
-        let commit_hex = text(&git(
+        stream.push_str(
+            "f.txt\n\
+             data 5\n\
+             deep\n\
+             \n\
+             get-mark :1\n\
+             ls :1 \"\"\n\
+             done\n",
+        );
+        let out = text(&git_stdin(
             root,
-            &["commit-tree", &tree_hex, "-m", "deep nested tree"],
+            &["fast-import", "--quiet", "--done"],
+            stream.as_bytes(),
         ));
-        git(root, &["update-ref", "refs/heads/main", &commit_hex]);
-        (parse_git_id(&tree_hex), parse_git_id(&commit_hex))
+        let mut lines = out.lines();
+        let commit_hex = lines.next().expect("fast-import commit mark").trim();
+        let tree_line = lines.next().expect("fast-import root tree");
+        let tree_hex = tree_line
+            .strip_prefix("040000 tree ")
+            .expect("fast-import tree line prefix")
+            .trim();
+        (parse_git_id(tree_hex), parse_git_id(commit_hex))
     }
 
     #[test]
@@ -3163,19 +3174,23 @@ mod tests {
             "unexpected error: {err:?}"
         );
 
-        let mut ord_tree = store(&f.repo, &Tree::empty()).unwrap();
+        let batch = f.repo.store().batch();
+        let mut ord_tree = batch.put(&Tree::empty().encode().unwrap()).unwrap();
         for _ in 0..300 {
-            ord_tree = store(
-                &f.repo,
-                &Tree::new(vec![TreeEntry {
-                    name: b"d".to_vec(),
-                    kind: EntryKind::Directory,
-                    target: ord_tree,
-                }])
-                .unwrap(),
-            )
-            .unwrap();
+            ord_tree = batch
+                .put(
+                    &Tree::new(vec![TreeEntry {
+                        name: b"d".to_vec(),
+                        kind: EntryKind::Directory,
+                        target: ord_tree,
+                    }])
+                    .unwrap()
+                    .encode()
+                    .unwrap(),
+                )
+                .unwrap();
         }
+        batch.finish().unwrap();
         let mut flat_out = BTreeMap::new();
         assert!(matches!(
             flatten_tree(&f.repo, &ord_tree, b"", &mut flat_out),
