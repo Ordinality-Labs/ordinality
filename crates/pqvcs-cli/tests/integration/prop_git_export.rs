@@ -882,14 +882,19 @@ fn run_case(seed: u64, sor: Sor) {
     sor_ok(&sor, &["save", "-m", "first"]);
     let anchor = oracle.check("first save").unwrap();
 
+    let mut story_in_parent = true;
     let order = ORDERS[usize::try_from(seed % 6).unwrap()];
     for (position, step) in order.into_iter().enumerate() {
         let input = seed.rotate_right(u32::try_from(13 * (position + 1)).unwrap());
         edit(&sor, position, input);
         match step {
-            Save => sor_ok(&sor, &["save", "--allow-empty", "-m", "next"]),
+            Save => {
+                sor_ok(&sor, &["save", "--allow-empty", "-m", "next"]);
+                story_in_parent = sor.work().join(STORY).exists();
+            }
             Restore => {
-                let path = if input & 1 == 0 {
+                let path = if input & 1 == 0 && (story_in_parent || sor.work().join(STORY).exists())
+                {
                     STORY
                 } else {
                     "stable/keep.txt"
