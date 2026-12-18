@@ -253,3 +253,85 @@ fn init_imports_existing_git_history_before_the_first_snapshot() {
         String::from_utf8_lossy(&record.body)
     );
 }
+
+#[test]
+fn init_profile_and_hash_flags_match_strict_and_sha512_aliases() {
+    let sor = Sor::new("init-profile-hash");
+    let out = sor.run([
+        "init",
+        "--no-git",
+        "--profile",
+        "strict",
+        "--hash",
+        "sha512",
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let config = fs::read_to_string(sor.work().join(".sor/config")).unwrap();
+    assert!(config.contains("hash = sha512"), "{config}");
+    assert!(config.contains("profile = strict"), "{config}");
+
+    let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+    assert_eq!(
+        repo.config().hash,
+        pqvcs_kernel::hash::HashAlgorithm::Sha512
+    );
+    assert_eq!(
+        repo.config().profile,
+        pqvcs_kernel::crypto::keys::Profile::Strict
+    );
+}
+
+#[test]
+fn init_conflicting_profile_or_hash_flags_exit_two() {
+    for args in [
+        &["init", "--no-git", "--profile", "strict", "--strict"][..],
+        &["init", "--no-git", "--profile", "default", "--strict"][..],
+        &["init", "--no-git", "--hash", "sha512", "--sha512"][..],
+        &["init", "--no-git", "--hash", "sha384", "--sha512"][..],
+    ] {
+        let sor = Sor::new("init-flag-conflict");
+        let out = sor.run(args);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "expected exit 2 for {args:?}, stderr: {}",
+            text(&out.stderr)
+        );
+        assert!(!sor.work().join(".sor").exists(), "{args:?}");
+    }
+}
+
+#[test]
+fn ord_key_dir_takes_precedence_and_ignores_sign_key_dir() {
+    let sor = Sor::new("init-ord-key-dir");
+    let ord_dir = sor.dir().join("custom-ord-keys");
+    let sign_dir = sor.dir().join("custom-sign-keys");
+
+    let out = sor
+        .command(["init", "--no-git"])
+        .env("ORD_KEY_DIR", &ord_dir)
+        .env("PQVCS_KEY_DIR", sor.key_dir())
+        .env("ORD_SIGN_KEY_DIR", &sign_dir)
+        .env("PQVCS_SIGN_KEY_DIR", &sign_dir)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+
+    // Device key must be created under ORD_KEY_DIR, not PQVCS_KEY_DIR or *_SIGN_KEY_DIR.
+    assert!(
+        fs::read_dir(&ord_dir).unwrap().any(|entry| entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("device-key-")),
+        "expected device key in ORD_KEY_DIR"
+    );
+    assert!(
+        fs::read_dir(sor.key_dir()).unwrap().next().is_none(),
+        "PQVCS_KEY_DIR must not be used when ORD_KEY_DIR is set"
+    );
+    assert!(
+        !sign_dir.exists(),
+        "ord must never read or create keys in ORD_SIGN_KEY_DIR / PQVCS_SIGN_KEY_DIR"
+    );
+}

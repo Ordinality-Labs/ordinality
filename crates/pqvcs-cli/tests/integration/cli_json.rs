@@ -139,3 +139,21 @@ fn verbs_without_stable_json_do_not_advertise_or_accept_it() {
     assert_eq!(out.stdout, b"");
     assert!(String::from_utf8_lossy(&out.stderr).contains("--json"));
 }
+
+#[test]
+fn version_flags_match_version_subcommand_and_reject_subcommand_conflict() {
+    let sor = Sor::new("version-flags");
+    let sub = sor.run(["version"]);
+    assert_eq!(sub.status.code(), Some(0));
+
+    for flag in ["-V", "--version"] {
+        let out = sor.run([flag]);
+        assert_eq!(out.status.code(), Some(0), "{flag}");
+        assert_eq!(out.stdout, sub.stdout, "{flag}");
+        assert!(out.stderr.is_empty(), "{flag}");
+    }
+
+    let conflict = sor.run(["--version", "status"]);
+    assert_eq!(conflict.status.code(), Some(2));
+    assert!(conflict.stdout.is_empty());
+}

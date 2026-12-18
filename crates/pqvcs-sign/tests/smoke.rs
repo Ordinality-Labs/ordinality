@@ -65,6 +65,8 @@ impl Env {
         Command::new(binary())
             .args(args)
             .current_dir(self.path())
+            .env_remove("ORD_SIGNING_KEY")
+            .env_remove("ORD_SIGN_KEY_DIR")
             .env_remove("PQVCS_SIGNING_KEY")
             .env_remove("PQVCS_SIGN_KEY_DIR")
             .env_remove("CI")
@@ -112,7 +114,9 @@ fn key_id_in(output: &str) -> String {
         .find_map(|l| {
             let words: Vec<&str> = l.split_whitespace().collect();
             match words.as_slice() {
-                ["Created", "CI", "signing", "key", id, ..] | ["key", id] => Some((*id).to_owned()),
+                ["Created", "CI", "signing", "key", id, ..] | ["Key_ID:", id] => {
+                    Some((*id).to_owned())
+                }
                 _ => None,
             }
         })
@@ -200,7 +204,7 @@ fn keygen_sign_and_verify_end_to_end() {
     std::fs::remove_file(env.path().join("release.tar.gz.pqsig")).unwrap();
     fails(
         &env.run(["verify", "release.tar.gz", "--key", &id]),
-        "NOT VERIFIED",
+        "pqvcs-sign: verification failed:",
     );
 }
 

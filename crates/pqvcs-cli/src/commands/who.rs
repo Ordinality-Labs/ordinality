@@ -31,7 +31,7 @@ use pqvcs_keystore::KeyStore;
 use super::log::{
     device_algorithm, device_key, io_err, open_index, print, warn_unreadable_key, Listing,
 };
-use crate::display::escape;
+use crate::display::{escape, format_kv_table};
 use crate::error::CliError;
 use crate::keys::AGENT_RUN_VAR;
 use crate::repo::{LockMode, Repo};
@@ -69,15 +69,19 @@ fn key_report(repo: &Repo) -> Result<String, CliError> {
         Profile::Default => "default",
         Profile::Strict => "strict",
     };
-    let mut out = String::new();
-    let _ = writeln!(out, "Key_ID:    {key_id}");
-    let _ = writeln!(out, "Profile:   {profile}");
-    let _ = writeln!(out, "Algorithm: {}", escape(alg.id()));
-    let _ = writeln!(out, "Key store: {}", store.describe());
-    if let Some(run) = agent_run() {
-        let _ = writeln!(out, "Run_ID:    {run}");
+    let alg = escape(alg.id());
+    let store_desc = store.describe();
+    let mut rows: Vec<(&str, &str)> = vec![
+        ("Key_ID", &key_id),
+        ("Profile", profile),
+        ("Algorithm", &alg),
+        ("Key store", &store_desc),
+    ];
+    let run = agent_run();
+    if let Some(run) = run.as_deref() {
+        rows.push(("Run_ID", run));
     }
-    Ok(out)
+    Ok(format_kv_table(&rows))
 }
 
 /// The Run_ID of the Agent_Run this process runs in: the 32 hex digits of

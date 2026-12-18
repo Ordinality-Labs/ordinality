@@ -35,7 +35,7 @@ use pqvcs_keystore::file::{DEVICE_KEY_DIR_NAME, DEVICE_KEY_DIR_VAR};
 use pqvcs_keystore::{device_entry_name, Created, KeyStore, KeyStoreError};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::display::escape;
+use crate::display::escape_path;
 #[cfg(not(windows))]
 use crate::display::shell_quote;
 use crate::error::CliError;
@@ -466,10 +466,6 @@ fn safe_default_outside(
         }
     }
     Ok(None)
-}
-
-fn escape_path(path: &Path) -> String {
-    escape(path.as_os_str().as_encoded_bytes())
 }
 
 fn key_store_in_wc_error(

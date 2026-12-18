@@ -353,7 +353,10 @@ fn keygen_never_replaces_a_file() {
     assert_eq!(out.status.code(), Some(1));
     let err = stderr(&out);
     assert!(err.contains("already exists"), "{err}");
-    assert!(err.contains(&path.display().to_string()), "{err}");
+    assert!(
+        err.contains(&pqvcs_sign::display::escape_path(&path)),
+        "{err}"
+    );
     assert_eq!(std::fs::read(&path).unwrap(), b"keep me");
 }
 

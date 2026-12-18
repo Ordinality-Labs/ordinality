@@ -150,7 +150,7 @@ proptest! {
         for (n, run) in later.iter().enumerate() {
             let err = go(&tool, *run, n + 1, None).unwrap_err();
             let msg = err.to_string();
-            prop_assert!(msg.contains(&path.display().to_string()), "{}", msg);
+            prop_assert!(msg.contains(&pqvcs_sign::display::escape_path(&path)), "{}", msg);
             prop_assert_eq!(&std::fs::read(&path).unwrap(), &bytes);
             prop_assert_eq!(std::fs::read_dir(store(&tool)).unwrap().count(), 1);
             let sig = tool.dir().join(format!("artifact-{}.pqsig", n + 1));

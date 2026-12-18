@@ -8,6 +8,8 @@ use std::path::PathBuf;
 use pqvcs_kernel::crypto::Profile;
 use pqvcs_kernel::{ArtifactError, KernelError};
 
+use crate::display::escape_path;
+
 /// Why a command failed.
 #[derive(thiserror::Error, Debug)]
 pub enum ToolError {
@@ -20,7 +22,7 @@ pub enum ToolError {
     Verify(#[from] ArtifactError),
     /// The Key_Store or a key file can't be used: unreadable, damaged, already
     /// exists, bad permissions, wrong owner, or no location found.
-    #[error("{}: {reason}", path.display())]
+    #[error("{}: {reason}", escape_path(path))]
     KeyStore {
         /// The file or directory concerned.
         path: PathBuf,
@@ -63,18 +65,18 @@ pub enum ToolError {
     #[error("gh: {0}")]
     Gh(String),
     /// A Signature_File already exists at an output path and `--force` was not given.
-    #[error("{} already exists; use --force to replace it", .0.display())]
+    #[error("{} already exists; use --force to replace it", escape_path(.0))]
     OutputExists(PathBuf),
     /// Two inputs would write the same Signature_File.
     #[error(
         "two inputs would write the same signature file {}, or it is one of the inputs",
-        .0.display()
+        escape_path(.0)
     )]
     OutputCollision(PathBuf),
     /// Signing without `--force` needs hard links, which this filesystem lacks.
     #[error(
         "{}: this filesystem has no hard links; use --force or another --out-dir",
-        .0.display()
+        escape_path(.0)
     )]
     NoHardLinks(PathBuf),
     /// An output or key file was linked or renamed into place, but the
@@ -82,7 +84,7 @@ pub enum ToolError {
     /// must not treat the operation as simply unpublished.
     #[error(
         "{} was published, but its directory could not be synchronized; durability is uncertain ({source})",
-        path.display()
+        escape_path(path)
     )]
     PublicationUncertain {
         /// The file concerned.
@@ -91,16 +93,37 @@ pub enum ToolError {
         source: std::io::Error,
     },
     /// An input is not a regular file (Requirement 5.6).
-    #[error("{} is not a regular file", .0.display())]
+    #[error("{} is not a regular file", escape_path(.0))]
     NotRegularFile(PathBuf),
     /// An I/O error on a named path.
-    #[error("{}: {source}", path.display())]
+    #[error("{}: {source}", escape_path(path))]
     Io {
         /// The path concerned.
         path: PathBuf,
         /// The underlying error.
         source: std::io::Error,
     },
+}
+
+impl ToolError {
+    /// The stable machine-readable kind used in `ordinality.cli.v1` JSON error envelopes.
+    pub fn stable_kind(&self) -> &'static str {
+        match self {
+            Self::Kernel(_) => "kernel_error",
+            Self::Verify(_) => "verification_failed",
+            Self::KeyStore { .. } => "key_store_error",
+            Self::CiNeedsKey => "ci_needs_key",
+            Self::ProfileFixed { .. } => "profile_fixed",
+            Self::SecretExists { .. } => "secret_exists",
+            Self::Gh(_) => "gh_error",
+            Self::OutputExists(_) => "output_exists",
+            Self::OutputCollision(_) => "output_collision",
+            Self::NoHardLinks(_) => "no_hard_links",
+            Self::PublicationUncertain { .. } => "publication_uncertain",
+            Self::NotRegularFile(_) => "not_regular_file",
+            Self::Io { .. } => "io_error",
+        }
+    }
 }
 
 /// The reason shown for a failed verification. The kernel's wording, except

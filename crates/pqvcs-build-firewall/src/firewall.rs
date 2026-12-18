@@ -517,7 +517,10 @@ fn allowed_trust_workspace_dependency(trust: &str, dependency: &str) -> bool {
         "pqvcs-kernel" => dependency == trust,
         "pqvcs-keystore" => dependency == trust || dependency == "pqvcs-kernel",
         "pqvcs-sign" => {
-            dependency == trust || dependency == "pqvcs-kernel" || dependency == "pqvcs-keystore"
+            dependency == trust
+                || dependency == "pqvcs-kernel"
+                || dependency == "pqvcs-keystore"
+                || dependency == "pqvcs-cli-common"
         }
         _ => false,
     }
@@ -961,6 +964,7 @@ fn is_production_scan_target(name: &str) -> bool {
         name,
         "pqvcs-kernel"
             | "pqvcs-keystore"
+            | "pqvcs-cli-common"
             | "pqvcs-sign"
             | "pqvcs-cli"
             | "pqvcs-server-core"

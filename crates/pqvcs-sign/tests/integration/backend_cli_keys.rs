@@ -26,17 +26,17 @@ fn stderr(out: &Output) -> String {
 fn key_id(out: &Output) -> String {
     assert_eq!(out.status.code(), Some(0), "{}", stderr(out));
     let text = stdout(out);
-    let line = text.lines().find(|l| l.starts_with("key ")).unwrap();
+    let line = text.lines().find(|l| l.starts_with("Key_ID:")).unwrap();
     let id = line.split_whitespace().nth(1).unwrap().to_owned();
     assert_eq!(id.len(), 96);
     id
 }
 
-/// The `profile` line's value from `pqvcs-sign key` output.
+/// The `Profile:` line's value from `pqvcs-sign key` output.
 fn profile_line(out: &Output) -> String {
     let text = stdout(out);
-    let line = text.lines().find(|l| l.starts_with("profile ")).unwrap();
-    line.trim_start_matches("profile").trim().to_owned()
+    let line = text.lines().find(|l| l.starts_with("Profile:")).unwrap();
+    line.trim_start_matches("Profile:").trim().to_owned()
 }
 
 /// The Key_Store the tool uses when `PQVCS_SIGN_KEY_DIR` is unset.
@@ -369,7 +369,10 @@ fn a_damaged_key_file_is_reported_and_left_alone() {
         let out = tool.run(["key"]);
         assert_eq!(out.status.code(), Some(1));
         let err = stderr(&out);
-        assert!(err.contains(&file.display().to_string()), "{err}");
+        assert!(
+            err.contains(&pqvcs_sign::display::escape_path(&file)),
+            "{err}"
+        );
         assert!(err.contains("damaged or incomplete"), "{err}");
         assert!(err.contains("delete it"), "{err}");
         assert!(!err.contains(&good), "{err}");
@@ -394,7 +397,7 @@ fn selection_order_is_key_file_then_environment_then_laptop_key() {
         .output()
         .unwrap();
     assert_eq!(key_id(&out), file_id);
-    assert!(stdout(&out).contains("source   key file"));
+    assert!(stdout(&out).contains("Source:  key file"));
 
     let out = tool
         .command(["key"])
@@ -402,7 +405,7 @@ fn selection_order_is_key_file_then_environment_then_laptop_key() {
         .output()
         .unwrap();
     assert_eq!(key_id(&out), env_id);
-    assert!(stdout(&out).contains("source   PQVCS_SIGNING_KEY"));
+    assert!(stdout(&out).contains("Source:  PQVCS_SIGNING_KEY"));
 
     assert_eq!(key_id(&tool.run(["key"])), laptop);
 }
@@ -479,4 +482,123 @@ fn concurrent_first_runs_agree_on_one_key() {
     assert_eq!(key_id(&tool.run(["key"])), ids[0]);
     let entries: Vec<_> = std::fs::read_dir(default_store(&tool)).unwrap().collect();
     assert_eq!(entries.len(), 1, "{entries:?}");
+}
+
+#[test]
+fn key_json_emits_envelope_and_enveloped_errors() {
+    let tool = Tool::new("keys-json");
+    let out = tool.run(["key", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(
+        text.starts_with(
+            "{\"schema\":\"ordinality.cli.v1\",\"command\":\"key\",\"ok\":true,\"data\":{"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("\"key_id\":\""), "{text}");
+    assert!(text.contains("\"profile\":\"default\""), "{text}");
+    assert!(text.contains("\"algorithm\":\""), "{text}");
+    assert!(text.contains("\"source\":\""), "{text}");
+    assert!(text.ends_with("}}\n"), "{text}");
+
+    let missing = tool.dir().join("missing-key");
+    let err_out = tool
+        .command(["key", "--json", "--key-file"])
+        .arg(&missing)
+        .output()
+        .unwrap();
+    assert_eq!(err_out.status.code(), Some(1));
+    assert!(err_out.stdout.is_empty());
+    let err_json = stderr(&err_out);
+    assert!(
+        err_json.starts_with(
+            "{\"schema\":\"ordinality.cli.v1\",\"command\":\"key\",\"ok\":false,\"error\":{\"kind\":\"io_error\",\"message\":"
+        ),
+        "{err_json}"
+    );
+    assert!(err_json.ends_with("}}\n"), "{err_json}");
+}
+
+#[test]
+fn ord_env_vars_take_precedence_and_ignore_ord_key_dir() {
+    let tool = Tool::new("keys-ord-env");
+    let ord_sign_dir = tool.dir().join("ord-sign-store");
+    let legacy_sign_dir = tool.dir().join("legacy-sign-store");
+    let ord_device_dir = tool.dir().join("ord-device-store");
+
+    // ORD_SIGN_KEY_DIR takes precedence over PQVCS_SIGN_KEY_DIR, and ORD_KEY_DIR is ignored.
+    let out = tool
+        .command(["key"])
+        .env("ORD_SIGN_KEY_DIR", &ord_sign_dir)
+        .env("PQVCS_SIGN_KEY_DIR", &legacy_sign_dir)
+        .env("ORD_KEY_DIR", &ord_device_dir)
+        .env("PQVCS_KEY_DIR", &ord_device_dir)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(ord_sign_dir.join("signing-key").is_file());
+    assert!(!legacy_sign_dir.exists());
+    assert!(!ord_device_dir.exists());
+
+    // ORD_SIGNING_KEY takes precedence over PQVCS_SIGNING_KEY.
+    let (ord_id, ord_text) = new_key(Profile::Strict);
+    let (_legacy_id, legacy_text) = new_key(Profile::Default);
+    let out = tool
+        .command(["key"])
+        .env("ORD_SIGNING_KEY", &ord_text)
+        .env("PQVCS_SIGNING_KEY", &legacy_text)
+        .output()
+        .unwrap();
+    assert_eq!(key_id(&out), ord_id);
+    assert!(stdout(&out).contains("Source:  ORD_SIGNING_KEY"));
+}
+
+#[test]
+fn help_output_uses_descriptive_value_names_everywhere() {
+    let tool = Tool::new("help-value-names");
+    for args in [
+        &["--help"][..],
+        &["sign", "--help"][..],
+        &["verify", "--help"][..],
+        &["inspect", "--help"][..],
+        &["key", "--help"][..],
+        &["setup-ci", "--help"][..],
+        &["keygen", "--help"][..],
+        &["version", "--help"][..],
+    ] {
+        let out = tool.run(args);
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        let help = stdout(&out);
+        for token in help.split_whitespace() {
+            if let Some(inner) = token
+                .trim_end_matches([',', '.', ')', ']'])
+                .strip_prefix('<')
+                .and_then(|s| s.strip_suffix('>'))
+            {
+                assert!(
+                    inner.len() > 1,
+                    "single-letter placeholder <{inner}> in `pqvcs-sign {}`:\n{help}",
+                    args.join(" ")
+                );
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn error_paths_escape_control_bytes() {
+    let tool = Tool::new("keys-escape-path");
+    let hostile = tool.dir().join("bad\x1b[31m\nkey");
+    let out = tool
+        .command(["key", "--key-file"])
+        .arg(&hostile)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let err = stderr(&out);
+    assert!(err.starts_with("pqvcs-sign: "), "{err}");
+    assert!(!err.contains('\x1b'), "raw ESC byte leaked: {err:?}");
+    assert!(err.contains("\\x1b[31m\\x0a"), "{err}");
 }

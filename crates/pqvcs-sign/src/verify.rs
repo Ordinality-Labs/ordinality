@@ -32,19 +32,19 @@ pub struct VerifyArgs {
     #[arg(long = "key", required = true, value_name = "KEY_ID", value_parser = parse_key_id)]
     pub keys: Vec<KeyId>,
     /// The signature file (default: FILE.pqsig).
-    #[arg(long, value_name = "S")]
+    #[arg(long, value_name = "FILE")]
     pub sig: Option<PathBuf>,
     /// Also require this digest, as sha384:<hex> or sha512:<hex>.
-    #[arg(long, value_name = "D", value_parser = parse_digest)]
+    #[arg(long, value_name = "DIGEST", value_parser = parse_digest)]
     pub digest: Option<ArtifactDigest>,
     /// The profile the signature must use.
-    #[arg(long, value_enum, value_name = "P")]
+    #[arg(long, value_enum, value_name = "PROFILE")]
     pub profile: Option<ProfileArg>,
     /// The signed name to expect, instead of FILE's file name.
-    #[arg(long, value_name = "N")]
+    #[arg(long, value_name = "NAME")]
     pub name: Option<String>,
     /// The signed release tag to expect.
-    #[arg(long, value_name = "T")]
+    #[arg(long, value_name = "TAG")]
     pub tag: Option<String>,
 }
 
@@ -90,7 +90,7 @@ fn read_sig(path: &Path) -> Result<Vec<u8>, ToolError> {
 }
 
 /// `pqvcs-sign verify`: verifies one file (Requirement 9). `main` prints a
-/// failure as `NOT VERIFIED: <reason>`.
+/// failure as `pqvcs-sign: verification failed: <reason>`.
 pub fn verify(args: &VerifyArgs) -> Result<(), ToolError> {
     let sig_path = args.sig.clone().unwrap_or_else(|| {
         let mut p = args.file.clone().into_os_string();

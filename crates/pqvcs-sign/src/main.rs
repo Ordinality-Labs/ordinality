@@ -25,7 +25,8 @@ use pqvcs_sign::keys::{self, KeyArgs};
 use pqvcs_sign::setup_ci::{self, KeygenArgs, SetupCiArgs};
 use pqvcs_sign::sign::{self, SignArgs};
 use pqvcs_sign::verify::{self, InspectArgs, VerifyArgs};
-use pqvcs_sign::{errln, output, version, ToolError};
+use pqvcs_sign::version::{self, VersionArgs};
+use pqvcs_sign::{errln, output, ToolError};
 
 /// Signs release files and CI artifacts with post-quantum signatures, and
 /// verifies them against Key_IDs a project publishes.
@@ -57,6 +58,8 @@ enum Command {
     SetupCi(SetupCiArgs),
     /// Write a new CI signing key to a new file.
     Keygen(KeygenArgs),
+    /// Identify this Ordinality signing binary.
+    Version(VersionArgs),
 }
 
 fn run(command: &Command) -> Result<(), ToolError> {
@@ -67,6 +70,15 @@ fn run(command: &Command) -> Result<(), ToolError> {
         Command::Key(a) => keys::key(a),
         Command::SetupCi(a) => setup_ci::setup_ci(a),
         Command::Keygen(a) => setup_ci::keygen(a),
+        Command::Version(a) => version::version_cmd(a),
+    }
+}
+
+fn json_command(command: &Command) -> Option<&'static str> {
+    match command {
+        Command::Key(args) if args.json => Some("key"),
+        Command::Version(args) if args.json => Some("version"),
+        _ => None,
     }
 }
 
@@ -92,11 +104,23 @@ fn main() -> ExitCode {
         Err(e) if output::is_closed_stdout(&e) => ExitCode::SUCCESS,
         // Requirement 9.8: one typed reason, on standard error.
         Err(e) if matches!(cli.command, Some(Command::Verify(_))) => {
-            errln!("NOT VERIFIED: {e}");
+            errln!("pqvcs-sign: verification failed: {e}");
             ExitCode::FAILURE
         }
         Err(e) => {
-            errln!("pqvcs-sign: {e}");
+            if let Some(command) = cli.command.as_ref().and_then(json_command) {
+                errln!(
+                    "{}",
+                    pqvcs_cli_common::json::error_envelope(
+                        command,
+                        e.stable_kind(),
+                        &e.to_string(),
+                    )
+                    .trim_end()
+                );
+            } else {
+                errln!("pqvcs-sign: {e}");
+            }
             ExitCode::FAILURE
         }
     }

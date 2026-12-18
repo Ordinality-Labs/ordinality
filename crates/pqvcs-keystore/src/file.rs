@@ -98,7 +98,9 @@ pub fn fail_next_dir_sync_for_test(dir: impl Into<PathBuf>, fault: DirSyncFault)
     dir_sync_faults::push(dir.into(), fault);
 }
 
-/// The environment variable that overrides the Device_Key_Dir on every platform.
+/// The preferred environment variable that overrides the Device_Key_Dir on every platform.
+pub const ORD_DEVICE_KEY_DIR_VAR: &str = "ORD_KEY_DIR";
+/// The legacy environment variable that overrides the Device_Key_Dir on every platform.
 pub const DEVICE_KEY_DIR_VAR: &str = "PQVCS_KEY_DIR";
 /// The Device_Key_Dir's name under the per-user data directory.
 pub const DEVICE_KEY_DIR_NAME: &str = "pqvcs";
@@ -177,10 +179,16 @@ impl KeyStore {
     }
 
     /// The Device_Key_Dir from the environment (Requirement 7.2).
+    ///
+    /// Checks `ORD_KEY_DIR` first, then `PQVCS_KEY_DIR`, then the platform
+    /// per-user data directory. Never reads `ORD_SIGN_KEY_DIR` or
+    /// `PQVCS_SIGN_KEY_DIR`.
     pub fn device_default() -> Result<Self, KeyStoreError> {
-        Self::locate(DEVICE_KEY_DIR_VAR, DEVICE_KEY_DIR_NAME, |name| {
-            std::env::var_os(name)
-        })
+        Self::locate_any(
+            &[ORD_DEVICE_KEY_DIR_VAR, DEVICE_KEY_DIR_VAR],
+            DEVICE_KEY_DIR_NAME,
+            |name| std::env::var_os(name),
+        )
         .ok_or(KeyStoreError::NoLocation)
     }
 
@@ -193,9 +201,21 @@ impl KeyStore {
         dir_name: &str,
         env: impl Fn(&str) -> Option<OsString>,
     ) -> Option<Self> {
+        Self::locate_any(&[var], dir_name, env)
+    }
+
+    /// Like [`KeyStore::locate`], checking each environment variable in `vars`
+    /// in order; the first non-empty variable wins.
+    pub fn locate_any(
+        vars: &[&str],
+        dir_name: &str,
+        env: impl Fn(&str) -> Option<OsString>,
+    ) -> Option<Self> {
         let non_empty = |name: &str| env(name).filter(|v| !v.is_empty());
-        if let Some(dir) = non_empty(var) {
-            return Some(Self::file(dir));
+        for var in vars {
+            if let Some(dir) = non_empty(var) {
+                return Some(Self::file(dir));
+            }
         }
         #[cfg(windows)]
         if let Some(base) = non_empty("LOCALAPPDATA") {

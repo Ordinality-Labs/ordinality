@@ -25,7 +25,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use clap::{Args, ValueEnum};
+use clap::Args;
+use pqvcs_cli_common::json::{self, Json};
 use pqvcs_kernel::crypto::{KeyPair, Profile, SecretKey};
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::error::{DAMAGED, NO_ATOMIC_CREATE, OWNER_UNKNOWN, PERMISSIONS, WRONG_OWNER};
@@ -33,47 +34,26 @@ use pqvcs_keystore::file::{check_private, read_key_file};
 use pqvcs_keystore::{Created, KeyStore, KeyStoreError};
 use zeroize::Zeroizing;
 
-use crate::display::escape;
+use crate::display::{escape, escape_path, format_kv_table};
 use crate::error::ToolError;
 use crate::version::interim_key_note;
 
+pub use pqvcs_cli_common::args::{profile_name, ProfileArg};
 pub use pqvcs_keystore::file::MAX_KEY_FILE_LEN;
 pub(crate) use pqvcs_keystore::file::{create_private, create_temp, sync_dir, write_key};
 
-/// The environment variable that carries a CI_Key's Secret_Key_Text.
+/// The preferred environment variable that carries a CI_Key's Secret_Key_Text.
+pub const ORD_SIGNING_KEY_VAR: &str = "ORD_SIGNING_KEY";
+/// The legacy environment variable that carries a CI_Key's Secret_Key_Text.
 pub const SIGNING_KEY_VAR: &str = "PQVCS_SIGNING_KEY";
-/// The environment variable that overrides the Key_Store directory.
+/// The preferred environment variable that overrides the Key_Store directory.
+pub const ORD_KEY_DIR_VAR: &str = "ORD_SIGN_KEY_DIR";
+/// The legacy environment variable that overrides the Key_Store directory.
 pub const KEY_DIR_VAR: &str = "PQVCS_SIGN_KEY_DIR";
 /// The Key_Store directory's name under the per-user data directory.
 pub const KEY_DIR_NAME: &str = "pqvcs-sign";
 /// The Laptop_Key file's name inside the Key_Store.
 pub const KEY_FILE_NAME: &str = "signing-key";
-
-/// A `--profile` value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum ProfileArg {
-    /// Composite ML-DSA-87 + ECDSA P-384.
-    Default,
-    /// ML-DSA-87 only.
-    Strict,
-}
-
-impl From<ProfileArg> for Profile {
-    fn from(p: ProfileArg) -> Self {
-        match p {
-            ProfileArg::Default => Profile::Default,
-            ProfileArg::Strict => Profile::Strict,
-        }
-    }
-}
-
-/// The profile's name as `--profile` spells it.
-pub fn profile_name(p: Profile) -> &'static str {
-    match p {
-        Profile::Default => "default",
-        Profile::Strict => "strict",
-    }
-}
 
 /// `default (id-MLDSA87-ECDSA-P384-SHA512)`: a key's profile and algorithm ID.
 pub fn profile_label(pair: &KeyPair) -> String {
@@ -87,12 +67,15 @@ pub fn profile_label(pair: &KeyPair) -> String {
 /// Flags for `pqvcs-sign key`.
 #[derive(Debug, Args)]
 pub struct KeyArgs {
-    /// Use the key in this file instead of PQVCS_SIGNING_KEY or the laptop key.
-    #[arg(long, value_name = "F")]
+    /// Use the key in this file instead of ORD_SIGNING_KEY, PQVCS_SIGNING_KEY, or the laptop key.
+    #[arg(long, value_name = "FILE")]
     pub key_file: Option<PathBuf>,
     /// The profile the key must have.
-    #[arg(long, value_enum, value_name = "P")]
+    #[arg(long, value_enum, value_name = "PROFILE")]
     pub profile: Option<ProfileArg>,
+    /// Write the stable JSON envelope instead of human-readable text.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Where the signing key came from.
@@ -100,8 +83,8 @@ pub struct KeyArgs {
 pub enum KeySource {
     /// `--key-file`.
     KeyFile(PathBuf),
-    /// `PQVCS_SIGNING_KEY`.
-    Environment,
+    /// `ORD_SIGNING_KEY` or `PQVCS_SIGNING_KEY`.
+    Environment(&'static str),
     /// The Laptop_Key file.
     LaptopKey {
         /// The key file.
@@ -116,7 +99,7 @@ impl KeySource {
     pub fn describe(&self) -> String {
         match self {
             Self::KeyFile(p) => format!("key file {}", p.display()),
-            Self::Environment => SIGNING_KEY_VAR.to_owned(),
+            Self::Environment(var) => (*var).to_owned(),
             Self::LaptopKey { path, .. } => format!("laptop key {}", path.display()),
         }
     }
@@ -157,13 +140,13 @@ pub fn select_key_with_env(
             pair: load_key_file(path)?,
             source: KeySource::KeyFile(path.to_path_buf()),
         }
-    } else if let Some(text) = key_from_environment(&env)? {
+    } else if let Some((var, text)) = key_from_environment(&env)? {
         let pair = load_text(&text).inspect_err(|_| {
-            errln!("pqvcs-sign: the key in {SIGNING_KEY_VAR} can't be used");
+            errln!("pqvcs-sign: the key in {var} can't be used");
         })?;
         SelectedKey {
             pair,
-            source: KeySource::Environment,
+            source: KeySource::Environment(var),
         }
     } else {
         laptop_key(profile.unwrap_or(Profile::Default), ci_is_set(&env), &env)?
@@ -179,16 +162,32 @@ pub fn select_key_with_env(
     Ok(selected)
 }
 
-/// `pqvcs-sign key`: prints the Key_ID and Profile it would sign with
+/// `pqvcs-sign key [--json]`: prints the Key_ID and Profile it would sign with
 /// (Requirement 3.7), creating a Laptop_Key if needed.
 pub fn key(args: &KeyArgs) -> Result<(), ToolError> {
     let selected = select_key(args.key_file.as_deref(), args.profile.map(Profile::from))?;
-    outln!(
-        "key      {}",
-        hex::encode(selected.pair.key_id().as_bytes())
-    );
-    outln!("profile  {}", profile_label(&selected.pair));
-    outln!("source   {}", selected.source.describe());
+    let key_id = hex::encode(selected.pair.key_id().as_bytes());
+    let source = selected.source.describe();
+    if args.json {
+        let rendered = json::success(
+            "key",
+            Json::Object(vec![
+                ("key_id", Json::text(key_id)),
+                ("profile", Json::text(profile_name(selected.pair.profile()))),
+                ("algorithm", Json::text(escape(selected.pair.alg().id()))),
+                ("source", Json::text(source)),
+            ]),
+        );
+        outln!("{}", rendered.trim_end_matches('\n'));
+    } else {
+        let profile = profile_label(&selected.pair);
+        let rendered = format_kv_table(&[
+            ("Key_ID", key_id.as_str()),
+            ("Profile", profile.as_str()),
+            ("Source", source.as_str()),
+        ]);
+        outln!("{}", rendered.trim_end_matches('\n'));
+    }
     Ok(())
 }
 
@@ -197,26 +196,41 @@ fn ci_is_set(env: impl Fn(&str) -> Option<OsString>) -> bool {
     env("CI").is_some_and(|v| !v.is_empty())
 }
 
-/// `PQVCS_SIGNING_KEY`, wrapped in `Zeroizing` at once. `None` when unset;
-/// an error when set but empty or not Unicode (Requirement 4.7).
+/// `ORD_SIGNING_KEY` (preferred) or `PQVCS_SIGNING_KEY`, wrapped in `Zeroizing`
+/// at once. `None` when both are unset; an error when set but empty or not
+/// Unicode (Requirement 4.7).
 fn key_from_environment(
     env: impl Fn(&str) -> Option<OsString>,
-) -> Result<Option<Zeroizing<String>>, ToolError> {
-    let Some(value) = env(SIGNING_KEY_VAR) else {
+) -> Result<Option<(&'static str, Zeroizing<String>)>, ToolError> {
+    let (var, value) = if let Some(value) = env(ORD_SIGNING_KEY_VAR) {
+        (ORD_SIGNING_KEY_VAR, value)
+    } else if let Some(value) = env(SIGNING_KEY_VAR) {
+        (SIGNING_KEY_VAR, value)
+    } else {
         return Ok(None);
     };
     match value.into_string() {
         Ok(text) => {
             let text = Zeroizing::new(text);
             if text.is_empty() {
-                Err(KernelError::SecretKey("PQVCS_SIGNING_KEY is set but empty").into())
+                let msg = if var == ORD_SIGNING_KEY_VAR {
+                    "ORD_SIGNING_KEY is set but empty"
+                } else {
+                    "PQVCS_SIGNING_KEY is set but empty"
+                };
+                Err(KernelError::SecretKey(msg).into())
             } else {
-                Ok(Some(text))
+                Ok(Some((var, text)))
             }
         }
         Err(raw) => {
             drop(Zeroizing::new(raw.into_encoded_bytes()));
-            Err(KernelError::SecretKey("PQVCS_SIGNING_KEY is not a secret key text").into())
+            let msg = if var == ORD_SIGNING_KEY_VAR {
+                "ORD_SIGNING_KEY is not a secret key text"
+            } else {
+                "PQVCS_SIGNING_KEY is not a secret key text"
+            };
+            Err(KernelError::SecretKey(msg).into())
         }
     }
 }
@@ -241,7 +255,7 @@ fn load_key_file(path: &Path) -> Result<KeyPair, ToolError> {
         .map_err(|_| KernelError::SecretKey("not a secret key text"))
         .and_then(load_text)
         .map_err(|e| {
-            errln!("pqvcs-sign: the key in {} can't be used", path.display());
+            errln!("pqvcs-sign: the key in {} can't be used", escape_path(path));
             e.into()
         })
 }
@@ -254,9 +268,11 @@ fn io_error(path: &Path, source: io::Error) -> ToolError {
 }
 
 /// The Key_Store from the environment (Requirement 3.2), using
-/// `pqvcs-keystore`'s lookup order with this tool's variable and directory.
+/// `pqvcs-keystore`'s lookup order with this tool's variables and directory.
+/// Checks `ORD_SIGN_KEY_DIR` first, then `PQVCS_SIGN_KEY_DIR`. Never reads
+/// `ORD_KEY_DIR` or `PQVCS_KEY_DIR`.
 fn locate_store(env: impl Fn(&str) -> Option<OsString>) -> Result<KeyStore, ToolError> {
-    KeyStore::locate(KEY_DIR_VAR, KEY_DIR_NAME, env)
+    KeyStore::locate_any(&[ORD_KEY_DIR_VAR, KEY_DIR_VAR], KEY_DIR_NAME, env)
         .ok_or_else(|| store_error(KeyStoreError::NoLocation, Path::new(KEY_DIR_VAR)))
 }
 
@@ -336,7 +352,7 @@ fn store_error(e: KeyStoreError, key_path: &Path) -> ToolError {
             errln!(
                 "pqvcs-sign: the laptop key {} uses the RFC 10073 algorithm, which this \
                  interim build can't sign with; use a default build",
-                key_path.display()
+                escape_path(key_path)
             );
             KernelError::ContextUnavailable.into()
         }

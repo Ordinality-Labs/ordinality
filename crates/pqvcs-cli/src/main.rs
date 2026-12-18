@@ -19,7 +19,8 @@
 
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::error::ErrorKind;
+use clap::{CommandFactory, Parser, Subcommand};
 use pqvcs_cli::commands::agent::{self, AgentArgs};
 use pqvcs_cli::commands::git::{self, GitCommand};
 use pqvcs_cli::commands::hosted::{self, HostedCommand};
@@ -38,10 +39,17 @@ use pqvcs_cli::CliError;
 /// Signed, undoable version control for one computer. Every change is
 /// recorded as a signed operation, and `ord undo` takes it back.
 #[derive(Debug, Parser)]
-#[command(name = "ord", arg_required_else_help = true)]
+#[command(
+    name = "ord",
+    disable_version_flag = true,
+    arg_required_else_help = true
+)]
 struct Cli {
+    /// Identify this Ordinality binary.
+    #[arg(short = 'V', long)]
+    version: bool,
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -112,7 +120,20 @@ fn json_command(command: &Command) -> Option<&'static str> {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    match run(&cli.command) {
+    let result = match (&cli.command, cli.version) {
+        (None, true) => version::version(&VersionArgs { json: false }),
+        (Some(command), false) => run(command),
+        (Some(_), true) => Cli::command()
+            .error(
+                ErrorKind::ArgumentConflict,
+                "--version can't be combined with a command",
+            )
+            .exit(),
+        (None, false) => Cli::command()
+            .error(ErrorKind::MissingSubcommand, "a command is required")
+            .exit(),
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             if let CliError::ProofCreate { exit_code } = &e {
@@ -122,13 +143,13 @@ fn main() -> ExitCode {
                 print!("{output}");
                 return ExitCode::from(*exit_code);
             }
-            if matches!(&cli.command, Command::Proof(ProofCommand::Verify(_)))
+            if matches!(&cli.command, Some(Command::Proof(ProofCommand::Verify(_))))
                 && matches!(e, CliError::Io { .. })
             {
                 eprintln!("ord: {e}");
                 return ExitCode::from(74);
             }
-            if let Some(command) = json_command(&cli.command) {
+            if let Some(command) = cli.command.as_ref().and_then(json_command) {
                 eprintln!("{}", pqvcs_cli::json::error(command, &e).trim_end());
             } else {
                 eprintln!("ord: {e}");

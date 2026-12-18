@@ -1,26 +1,8 @@
 //! Showing untrusted text from a Signature_File (Requirement 10.3): escaping
-//! artifact names and claims, and ISO 8601 UTC times. Task 5.5.
+//! artifact names and claims (from [`pqvcs_cli_common::display`]), and ISO 8601
+//! UTC times. Task 5.5.
 
-use std::fmt::Write as _;
-
-/// The displayed form of untrusted bytes: bytes 0x20 to 0x7E stay as they
-/// are, except `\`, which becomes `\\`; every other byte becomes `\xHH`
-/// (lowercase hex). The result is printable ASCII only, and maps back to
-/// exactly one byte string.
-pub fn escape(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len());
-    for &b in bytes {
-        match b {
-            b'\\' => out.push_str("\\\\"),
-            0x20..=0x7e => out.push(char::from(b)),
-            _ => {
-                // Writing to a String never fails.
-                let _ = write!(out, "\\x{b:02x}");
-            }
-        }
-    }
-    out
-}
+pub use pqvcs_cli_common::display::{escape, escape_path, format_kv_table, shell_quote};
 
 /// Milliseconds since the Unix epoch as ISO 8601 UTC, for example
 /// `2026-12-06T08:55:00.000Z`. Years past 9999 print with more digits.
@@ -80,14 +62,6 @@ fn civil(ms: u64) -> Option<(u64, u64, u64, u64, u64, u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn escape_examples() {
-        assert_eq!(escape(b"app-1.0.tar.gz"), "app-1.0.tar.gz");
-        assert_eq!(escape(b"a\\b"), "a\\\\b");
-        assert_eq!(escape(b"\x1b[31m\n\x7f\xff "), "\\x1b[31m\\x0a\\x7f\\xff ");
-        assert_eq!(escape(b""), "");
-    }
 
     #[test]
     fn utc_time_examples() {

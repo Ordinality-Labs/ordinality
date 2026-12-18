@@ -195,6 +195,8 @@ impl Sor {
         let mut cmd = Command::new(binary());
         cmd.args(args)
             .current_dir(cwd)
+            .env_remove("ORD_KEY_DIR")
+            .env_remove("ORD_SIGN_KEY_DIR")
             .env("PQVCS_KEY_DIR", self.key_dir())
             .env("PQVCS_SIGN_KEY_DIR", self.sign_key_dir())
             .env_remove("ORD_AGENT_RUN")

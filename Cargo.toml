@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/pqvcs-kernel", "crates/pqvcs-bench", "crates/pqvcs-sign", "crates/pqvcs-cli", "crates/pqvcs-keystore", "crates/pqvcs-build-firewall", "crates/pqvcs-server-error", "crates/pqvcs-server-qualification", "crates/pqvcs-server-core", "crates/pqvcs-server-sim", "crates/pqvcs-e5-test-adapter", "crates/pqvcs-feature-qualification-adapter", "crates/pqvcs-evidence-gate-adapter"]
+members = ["crates/pqvcs-kernel", "crates/pqvcs-bench", "crates/pqvcs-cli-common", "crates/pqvcs-sign", "crates/pqvcs-cli", "crates/pqvcs-keystore", "crates/pqvcs-build-firewall", "crates/pqvcs-server-error", "crates/pqvcs-server-qualification", "crates/pqvcs-server-core", "crates/pqvcs-server-sim", "crates/pqvcs-e5-test-adapter", "crates/pqvcs-feature-qualification-adapter", "crates/pqvcs-evidence-gate-adapter"]
 
 [workspace.package]
 version = "0.1.0"
@@ -49,6 +49,9 @@ debug-assertions = true
 overflow-checks = true
 
 [profile.dev.package.pqvcs-cli]
+opt-level = 1
+
+[profile.dev.package.pqvcs-cli-common]
 opt-level = 1
 
 [profile.dev.package.pqvcs-kernel]

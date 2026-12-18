@@ -101,6 +101,8 @@ impl Tool {
         let mut cmd = Command::new(binary());
         cmd.args(args)
             .current_dir(self.dir())
+            .env_remove("ORD_SIGNING_KEY")
+            .env_remove("ORD_SIGN_KEY_DIR")
             .env_remove("PQVCS_SIGNING_KEY")
             .env_remove("PQVCS_SIGN_KEY_DIR")
             .env_remove("CI")

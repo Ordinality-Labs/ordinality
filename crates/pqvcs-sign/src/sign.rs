@@ -25,39 +25,24 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Write};
 use std::path::{Path, PathBuf};
 
-use clap::{Args, ValueEnum};
+use clap::Args;
 use pqvcs_kernel::artifact::{
     read_signature_file, verify_artifact, ArtifactDigest, Claims, SignatureFile, VerifyOptions,
 };
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::hash::HashAlgorithm;
 
+use crate::display::escape_path;
 use crate::error::ToolError;
 use crate::keys::{create_temp, select_key_with_env, sync_dir, ProfileArg, SelectedKey};
 use crate::output::BatchOut;
 
+pub use pqvcs_cli_common::args::HashArg;
+pub use pqvcs_cli_common::display::shell_quote;
+
 /// The Signature_File suffix (Requirement 7.3).
 pub const SIGNATURE_SUFFIX: &str = ".pqsig";
-
-/// A `--hash` value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum HashArg {
-    /// SHA-384.
-    Sha384,
-    /// SHA-512.
-    Sha512,
-}
-
-impl From<HashArg> for HashAlgorithm {
-    fn from(h: HashArg) -> Self {
-        match h {
-            HashArg::Sha384 => HashAlgorithm::Sha384,
-            HashArg::Sha512 => HashAlgorithm::Sha512,
-        }
-    }
-}
 
 /// Flags for `pqvcs-sign sign`.
 #[derive(Debug, Args)]
@@ -66,34 +51,34 @@ pub struct SignArgs {
     #[arg(required = true, value_name = "FILES")]
     pub files: Vec<PathBuf>,
     /// Write the .pqsig files here instead of next to each file.
-    #[arg(long, value_name = "D")]
+    #[arg(long, value_name = "DIR")]
     pub out_dir: Option<PathBuf>,
     /// The artifact digest's hash algorithm.
     #[arg(long, value_enum, value_name = "ALG", default_value = "sha384")]
     pub hash: HashArg,
     /// The artifact name to sign, instead of the file name (one input only).
-    #[arg(long, value_name = "N")]
+    #[arg(long, value_name = "NAME")]
     pub name: Option<String>,
     /// Source repository claim.
-    #[arg(long, value_name = "R")]
+    #[arg(long, value_name = "REPO")]
     pub repo: Option<String>,
     /// Source revision claim.
-    #[arg(long, value_name = "V")]
+    #[arg(long, value_name = "REV")]
     pub revision: Option<String>,
     /// Release tag claim.
-    #[arg(long, value_name = "T")]
+    #[arg(long, value_name = "TAG")]
     pub tag: Option<String>,
     /// CI run claim.
-    #[arg(long, value_name = "U")]
+    #[arg(long, value_name = "RUN")]
     pub run: Option<String>,
     /// Replace existing .pqsig files.
     #[arg(long)]
     pub force: bool,
-    /// Use the key in this file instead of PQVCS_SIGNING_KEY or the laptop key.
-    #[arg(long, value_name = "F")]
+    /// Use the key in this file instead of ORD_SIGNING_KEY, PQVCS_SIGNING_KEY, or the laptop key.
+    #[arg(long, value_name = "FILE")]
     pub key_file: Option<PathBuf>,
     /// The profile the key must have.
-    #[arg(long, value_enum, value_name = "P")]
+    #[arg(long, value_enum, value_name = "PROFILE")]
     pub profile: Option<ProfileArg>,
 }
 
@@ -159,7 +144,7 @@ pub fn sign_with_env(
                 signatures.push(&p.out);
             }
             Err(e) => {
-                errln!("pqvcs-sign: could not sign {}", p.input.display());
+                errln!("pqvcs-sign: could not sign {}", escape_path(p.input));
                 if matches!(e, ToolError::PublicationUncertain { .. }) {
                     uncertain.push(p.input);
                     report_partial(
@@ -357,42 +342,6 @@ fn io_error(path: &Path, source: io::Error) -> ToolError {
     ToolError::Io {
         path: path.to_path_buf(),
         source,
-    }
-}
-
-/// Quotes `s` for a POSIX shell: unchanged if it has only safe characters,
-/// otherwise in single quotes with each `'` written as `'\''`.
-pub fn shell_quote(s: &str) -> String {
-    let safe = !s.is_empty()
-        && s.bytes().all(|b| {
-            b.is_ascii_alphanumeric()
-                || matches!(
-                    b,
-                    b'_' | b'@' | b'%' | b'+' | b'=' | b':' | b',' | b'.' | b'/' | b'-'
-                )
-        });
-    if safe {
-        s.to_owned()
-    } else {
-        format!("'{}'", s.replace('\'', r"'\''"))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn shell_quoting() {
-        assert_eq!(shell_quote("v1.0"), "v1.0");
-        assert_eq!(
-            shell_quote("dist/app-1.0.tar.gz.pqsig"),
-            "dist/app-1.0.tar.gz.pqsig"
-        );
-        assert_eq!(shell_quote(""), "''");
-        assert_eq!(shell_quote("a b"), "'a b'");
-        assert_eq!(shell_quote("it's"), r"'it'\''s'");
-        assert_eq!(shell_quote("$(rm -rf /)"), "'$(rm -rf /)'");
     }
 }
 

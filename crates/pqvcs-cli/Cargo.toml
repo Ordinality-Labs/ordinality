@@ -45,7 +45,7 @@ required-features = ["fault-injection"]
 # Default_Build: composite keys and signatures use the RFC 10073 algorithm ID.
 # --no-default-features gives the Interim_Build (interim algorithm ID).
 default = ["mldsa-context"]
-mldsa-context = ["pqvcs-kernel/mldsa-context", "pqvcs-keystore/mldsa-context"]
+mldsa-context = ["pqvcs-kernel/mldsa-context", "pqvcs-keystore/mldsa-context", "pqvcs-cli-common/mldsa-context"]
 # Test-only hooks that stop a Checkout or an export at chosen points
 # (design.md, "Testing Strategy"), including the ORD_TEST_FAULT process faults
 # Experiment 2 uses. Off by default; never in a release build.
@@ -60,6 +60,7 @@ test-utils = []
 pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
 # Device_Key files (M2 Requirement 1.1), with features passed on as above.
 pqvcs-keystore = { path = "../pqvcs-keystore", default-features = false }
+pqvcs-cli-common = { path = "../pqvcs-cli-common", default-features = false }
 pqvcs-server-core.workspace = true
 clap.workspace = true
 fs-mac-unicode = "=0.2.1"

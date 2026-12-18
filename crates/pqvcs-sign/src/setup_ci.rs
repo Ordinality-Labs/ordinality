@@ -14,7 +14,9 @@ use pqvcs_kernel::crypto::{KeyPair, Profile, SecretText};
 
 use crate::display::escape;
 use crate::error::ToolError;
-use crate::keys::{create_private, profile_name, write_key, ProfileArg, SIGNING_KEY_VAR};
+use crate::keys::{
+    create_private, profile_name, write_key, ProfileArg, ORD_SIGNING_KEY_VAR, SIGNING_KEY_VAR,
+};
 use crate::version::interim_key_note;
 
 /// The Actions secret `setup-ci` writes unless `--secret-name` says otherwise.
@@ -27,10 +29,10 @@ pub struct SetupCiArgs {
     #[arg(long, value_name = "OWNER/NAME", value_parser = parse_repo)]
     pub repo: String,
     /// The Actions secret's name (default PQVCS_SIGNING_KEY).
-    #[arg(long, value_name = "N", value_parser = parse_secret_name)]
+    #[arg(long, value_name = "NAME", value_parser = parse_secret_name)]
     pub secret_name: Option<String>,
     /// The new key's profile (default: default).
-    #[arg(long, value_enum, value_name = "P")]
+    #[arg(long, value_enum, value_name = "PROFILE")]
     pub profile: Option<ProfileArg>,
     /// Replace an existing secret of the same name. Destroys the old key for good.
     #[arg(long)]
@@ -47,7 +49,7 @@ pub struct KeygenArgs {
     #[arg(long, value_name = "PATH")]
     pub out: PathBuf,
     /// The new key's profile (default: default).
-    #[arg(long, value_enum, value_name = "P")]
+    #[arg(long, value_enum, value_name = "PROFILE")]
     pub profile: Option<ProfileArg>,
 }
 
@@ -238,6 +240,7 @@ fn gh(args: &[&str]) -> Command {
     let mut cmd = Command::new("gh");
     cmd.args(args)
         .env_remove(SIGNING_KEY_VAR)
+        .env_remove(ORD_SIGNING_KEY_VAR)
         .env_remove("INPUT_KEY");
     cmd
 }

@@ -24,7 +24,7 @@
 set -euo pipefail
 
 key="${INPUT_KEY-}"
-unset INPUT_KEY PQVCS_SIGNING_KEY
+unset INPUT_KEY PQVCS_SIGNING_KEY ORD_SIGNING_KEY
 
 fail() {
     echo "::error::$*" >&2
@@ -46,7 +46,7 @@ case "$dry_run" in true | false) ;; *) fail "dry-run must be true or false, not 
 
 # Every gh call: no signing key in its environment.
 run_gh() {
-    env -u PQVCS_SIGNING_KEY -u INPUT_KEY gh "$@"
+    env -u PQVCS_SIGNING_KEY -u ORD_SIGNING_KEY -u INPUT_KEY gh "$@"
 }
 
 # The tag (Requirement 12.11): the input, else the release event's tag, else
@@ -128,7 +128,7 @@ if [ -n "$repo" ] && [ -n "${GITHUB_RUN_ID-}" ]; then
 fi
 sign_out="$(PQVCS_SIGNING_KEY="$key" "$bin" "${args[@]}" -- "${files[@]}")" || fail "signing failed"
 printf '%s\n' "$sign_out"
-key_id="$(PQVCS_SIGNING_KEY="$key" "$bin" key | awk '$1 == "key" { print $2 }')"
+key_id="$(PQVCS_SIGNING_KEY="$key" "$bin" key --json | sed -n 's/.*"key_id":"\([0-9a-f]\{96\}\)".*/\1/p')"
 unset key
 [ -n "$key_id" ] || fail "could not read the signing Key_ID"
 

@@ -6,6 +6,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use clap::Args;
+use pqvcs_cli_common::args::{HashArg, ProfileArg};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::encoding::Canonical;
@@ -31,10 +32,16 @@ pub struct InitArgs {
     /// Opt out of Git colocation.
     #[arg(long)]
     pub no_git: bool,
-    /// Use the Strict_Profile (ML-DSA-87 only) instead of the default composite profile.
+    /// Signing key profile to use for the repository.
+    #[arg(long, value_enum, value_name = "PROFILE", conflicts_with = "strict")]
+    pub profile: Option<ProfileArg>,
+    /// Object ID hash algorithm to use for the repository.
+    #[arg(long, value_enum, value_name = "ALG", conflicts_with = "sha512")]
+    pub hash: Option<HashArg>,
+    /// Alias for --profile strict (ML-DSA-87 only).
     #[arg(long)]
     pub strict: bool,
-    /// Use SHA-512 instead of SHA-384 for object IDs.
+    /// Alias for --hash sha512.
     #[arg(long)]
     pub sha512: bool,
 }
@@ -42,15 +49,15 @@ pub struct InitArgs {
 /// Creates a repository in the current directory, records its init Operation
 /// and takes the first Snapshot.
 pub fn init(args: &InitArgs) -> Result<(), CliError> {
-    let hash = if args.sha512 {
-        HashAlgorithm::Sha512
-    } else {
-        HashAlgorithm::Sha384
+    let hash = match (args.hash, args.sha512) {
+        (Some(h), _) => HashAlgorithm::from(h),
+        (None, true) => HashAlgorithm::Sha512,
+        (None, false) => HashAlgorithm::Sha384,
     };
-    let profile = if args.strict {
-        Profile::Strict
-    } else {
-        Profile::Default
+    let profile = match (args.profile, args.strict) {
+        (Some(p), _) => Profile::from(p),
+        (None, true) => Profile::Strict,
+        (None, false) => Profile::Default,
     };
     let cwd = env::current_dir().map_err(|source| CliError::Io {
         path: PathBuf::from("<current directory>"),

@@ -449,6 +449,7 @@ dependencies = [
  "fs-mac-unicode",
  "hex",
  "pqvcs-cli",
+ "pqvcs-cli-common",
  "pqvcs-kernel",
  "pqvcs-keystore",
  "pqvcs-server-core",
@@ -458,6 +459,14 @@ dependencies = [
  "unicode-normalization",
  "windows-sys 0.101.0",
  "zeroize",
+]
+
+[[package]]
+name = "pqvcs-cli-common"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "pqvcs-kernel",
 ]
 
 [[package]]
@@ -555,6 +564,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "hex",
+ "pqvcs-cli-common",
  "pqvcs-kernel",
  "pqvcs-keystore",
  "proptest",

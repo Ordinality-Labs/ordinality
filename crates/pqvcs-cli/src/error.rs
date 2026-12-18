@@ -152,7 +152,7 @@ pub enum CliError {
     HostedEnrollment(String),
     /// A file system operation failed. The path is escaped for display
     /// (Requirement 18.3): a repository or file name can hold control bytes.
-    #[error("{}: {source}", crate::display::escape(.path.as_os_str().as_encoded_bytes()))]
+    #[error("{}: {source}", crate::display::escape_path(.path))]
     Io {
         /// The path the operation was on.
         path: PathBuf,

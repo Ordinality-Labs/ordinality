@@ -65,7 +65,10 @@ fn other_key_id() -> String {
 fn assert_not_verified(out: &Output, reason: &str) {
     assert_eq!(out.status.code(), Some(1), "{}", stdout(out));
     let err = stderr(out);
-    assert!(err.starts_with("NOT VERIFIED: "), "{err}");
+    assert!(
+        err.starts_with("pqvcs-sign: verification failed: "),
+        "{err}"
+    );
     assert!(err.contains(reason), "{err}");
     assert_eq!(err.lines().count(), 1, "{err}");
     assert!(!stdout(out).contains("verified"));
