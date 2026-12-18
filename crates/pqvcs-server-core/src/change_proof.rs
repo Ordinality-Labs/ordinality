@@ -3494,7 +3494,10 @@ pub fn missing_dependencies(
     missing
 }
 
-fn evaluate_decoded(envelope: &ProofEnvelope, evaluation_time: Option<u64>) -> ProofVerdict {
+pub(crate) fn evaluate_decoded(
+    envelope: &ProofEnvelope,
+    evaluation_time: Option<u64>,
+) -> ProofVerdict {
     match evaluate_inner(envelope, evaluation_time) {
         Ok(accepted) => ProofVerdict::Accepted(Box::new(accepted)),
         Err(EvalFailure::Refusal(error)) => ProofVerdict::Refused(error),
