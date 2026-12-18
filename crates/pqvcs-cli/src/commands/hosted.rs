@@ -1229,6 +1229,7 @@ mod tests {
             &repo,
             &PolicyImportArgs {
                 release: release_path,
+                dry_run: false,
                 json: false,
             },
         );
