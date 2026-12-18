@@ -25,7 +25,7 @@ use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 use pqvcs_cli::repo::Repo;
 use pqvcs_cli::CliError;
@@ -784,8 +784,7 @@ fn run_case(
 /// byte-identical to what `Repo::init` and the first recorded Operation would
 /// persist, without repeating key generation or durable-write cost per shard.
 fn shared_fixture() -> &'static (KeyPair, TestDir, PathBuf, Vec<u8>) {
-    static FIXTURE: OnceLock<(KeyPair, TestDir, PathBuf, Vec<u8>)> = OnceLock::new();
-    FIXTURE.get_or_init(|| {
+    static FIXTURE: LazyLock<(KeyPair, TestDir, PathBuf, Vec<u8>)> = LazyLock::new(|| {
         let key = KeyPair::generate(PROFILE).unwrap();
         let dir = TestDir::new("prop-git-verify-template");
         let sor_dir = dir.path().join(".sor");
@@ -802,7 +801,8 @@ fn shared_fixture() -> &'static (KeyPair, TestDir, PathBuf, Vec<u8>) {
         .unwrap();
         fs::write(signers.join(hex::encode(key.key_id().as_bytes())), encoded).unwrap();
         (key, dir, sor_dir, repository)
-    })
+    });
+    &FIXTURE
 }
 
 const VERIFY_SHARD_SEEDS: [u64; 8] = [

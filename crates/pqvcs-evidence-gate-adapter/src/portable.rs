@@ -43,8 +43,9 @@ use pqvcs_server_core::offline_bundle::{
 use pqvcs_server_core::witness_intake_reconciliation::MAX_ORIGIN_BYTES;
 use serde_json::Value;
 
+use crate::json_util::shape;
 use crate::strict_json::{exact_keys, lowercase_hex_field, reject_duplicate_keys};
-use crate::{shape, AdapterError};
+use crate::AdapterError;
 
 /// Schema identifier for the portable policy-binding contract.
 pub const POLICY_CONTRACT_SCHEMA: &str = "pqvcs/portable-policy-contract/v1";

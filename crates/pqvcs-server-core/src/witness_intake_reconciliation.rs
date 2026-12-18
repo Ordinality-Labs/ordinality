@@ -1552,14 +1552,6 @@ impl<S: StorageFs> WitnessIntakeReconciliation<S> {
             .count()
     }
 
-    /// Witnessed head evidence retained for an exact head ID.
-    pub fn witnessed_head(&self, head: &TypedId) -> Option<&WitnessedPairHead> {
-        self.heads
-            .iter()
-            .find(|evidence| evidence.head.head == *head)
-            .map(|evidence| &evidence.head)
-    }
-
     /// Records one independently gossiped witness evidence object.
     ///
     /// The same immutable evidence ID replays inertly.  Independent objects for

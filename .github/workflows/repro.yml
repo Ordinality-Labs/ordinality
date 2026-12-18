@@ -4,12 +4,41 @@ name: repro
 # machines, two checkout paths) and refuse unless the artifacts are bit-identical.
 
 on:
-  workflow_dispatch:
-  pull_request:
+  push:
+    branches: [main]
     paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.cargo/**'
+      - 'crates/pqvcs-cli/**'
+      - 'crates/pqvcs-kernel/**'
+      - 'crates/pqvcs-keystore/**'
+      - 'crates/pqvcs-server-core/**'
+      - 'crates/pqvcs-server-error/**'
+      - 'crates/pqvcs-server-qualification/**'
       - 'scripts/repro-record.ps1'
       - '.github/workflows/repro.yml'
       - 'crates/pqvcs-build-firewall/src/repro.rs'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.cargo/**'
+      - 'crates/pqvcs-cli/**'
+      - 'crates/pqvcs-kernel/**'
+      - 'crates/pqvcs-keystore/**'
+      - 'crates/pqvcs-server-core/**'
+      - 'crates/pqvcs-server-error/**'
+      - 'crates/pqvcs-server-qualification/**'
+      - 'scripts/repro-record.ps1'
+      - '.github/workflows/repro.yml'
+      - 'crates/pqvcs-build-firewall/src/repro.rs'
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -69,7 +98,7 @@ jobs:
           $work = if ('${{ matrix.env }}' -eq 'a') { 'C:\repro-a\tree' } else { 'D:\repro-b\src' }
           New-Item -ItemType Directory -Force (Split-Path $work) | Out-Null
           scripts/repro-record.ps1 -EnvId "${{ matrix.env }}-$env:COMPUTERNAME" -Work $work -Out record-${{ matrix.env }}.txt
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: record-${{ matrix.env }}
           path: record-${{ matrix.env }}.txt

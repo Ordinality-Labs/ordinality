@@ -84,8 +84,8 @@ impl DomainTag {
     pub const GIT_LINK: Self = Self("pqvcs/gitlink/v1");
     /// `pqvcs/agent-change-warrant/v1`: an M5 Agent_Change_Warrant signed payload.
     pub const AGENT_CHANGE_WARRANT: Self = Self("pqvcs/agent-change-warrant/v1");
-    /// `pqvcs/hosted-policy-release/v1`: signed portable policy bytes for the M5 hosted-policy boundary.
-    pub const HOSTED_POLICY_RELEASE: Self = Self("pqvcs/hosted-policy-release/v1");
+    /// Team-bound signed portable policy bytes.
+    pub const HOSTED_POLICY_RELEASE: Self = Self("pqvcs/hosted-policy-release/v2");
     /// `pqvcs/hosted-policy-decision/v1`: signed portable policy decision frames for the M5 hosted-policy boundary.
     pub const HOSTED_POLICY_DECISION: Self = Self("pqvcs/hosted-policy-decision/v1");
 
@@ -456,7 +456,7 @@ mod tests {
             ),
             (
                 DomainTag::HOSTED_POLICY_RELEASE,
-                "pqvcs/hosted-policy-release/v1",
+                "pqvcs/hosted-policy-release/v2",
             ),
             (
                 DomainTag::HOSTED_POLICY_DECISION,
