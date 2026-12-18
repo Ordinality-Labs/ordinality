@@ -24,6 +24,8 @@ test = false
 pqvcs-server-core.workspace = true
 
 [dev-dependencies]
+pqvcs-evidence-gate-adapter = { path = "../pqvcs-evidence-gate-adapter" }
+serde_json.workspace = true
 pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
 aws-lc-rs.workspace = true
 getrandom.workspace = true
