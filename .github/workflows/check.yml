@@ -78,8 +78,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Install pinned Rust toolchain
-        run: rustup toolchain install
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
+        with:
+          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Configure sccache
         id: sccache
         if: runner.environment != 'github-hosted'
@@ -108,6 +110,14 @@ jobs:
         uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
         with:
           tool: mold@3.0.0
+      - name: Cache Cargo registry and tools
+        if: runner.environment == 'github-hosted'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Cache only ~/.cargo/registry, ~/.cargo/git, and ~/.cargo/bin; linux_build populates on main.
+          cache-targets: false
+          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Configure mold
         if: runner.environment == 'github-hosted'
         run: |
@@ -117,14 +127,6 @@ jobs:
           else
             echo "mold unavailable; using the default linker"
           fi
-      - name: Cache Cargo registry and tools
-        if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Cache only ~/.cargo/registry, ~/.cargo/git, and ~/.cargo/bin; linux_build populates on main.
-          cache-targets: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Restore target cache
         id: target_cache
         if: runner.environment == 'github-hosted'
@@ -191,8 +193,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Install pinned Rust toolchain
-        run: rustup toolchain install
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
       - name: Configure sccache
         id: sccache
         if: runner.environment != 'github-hosted'
@@ -221,6 +223,14 @@ jobs:
         uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
         with:
           tool: mold@3.0.0
+      - name: Cache Cargo registry and tools
+        if: runner.environment == 'github-hosted'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Restore the Cargo registry/tools cache populated by linux_build on main.
+          cache-targets: false
+          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          save-if: false
       - name: Configure mold
         if: runner.environment == 'github-hosted'
         run: |
@@ -230,14 +240,6 @@ jobs:
           else
             echo "mold unavailable; using the default linker"
           fi
-      - name: Cache Cargo registry and tools
-        if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Restore the Cargo registry/tools cache populated by linux_build on main.
-          cache-targets: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
-          save-if: false
       - name: Restore target cache
         id: target_cache
         if: runner.environment == 'github-hosted'
@@ -300,8 +302,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Install pinned Rust toolchain
-        run: rustup toolchain install
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
       - name: Configure sccache
         id: sccache
         if: runner.environment != 'github-hosted'
@@ -330,6 +332,14 @@ jobs:
         uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
         with:
           tool: mold@3.0.0
+      - name: Cache Cargo registry and tools
+        if: runner.environment == 'github-hosted'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Restore the Cargo registry/tools cache populated by linux_build on main.
+          cache-targets: false
+          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          save-if: false
       - name: Configure mold
         if: runner.environment == 'github-hosted'
         run: |
@@ -339,14 +349,6 @@ jobs:
           else
             echo "mold unavailable; using the default linker"
           fi
-      - name: Cache Cargo registry and tools
-        if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Restore the Cargo registry/tools cache populated by linux_build on main.
-          cache-targets: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
-          save-if: false
       - name: Restore target cache
         id: target_cache
         if: runner.environment == 'github-hosted'
@@ -649,9 +651,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Install pinned Rust toolchain
-        shell: pwsh
-        run: rustup toolchain install
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
+        with:
+          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Cache Cargo registry and tools
+        if: runner.environment == 'github-hosted'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Cache only ~/.cargo/registry, ~/.cargo/git, and ~/.cargo/bin; windows_build populates on main.
+          cache-targets: false
+          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Configure lld-link
         shell: pwsh
         run: |
@@ -671,14 +682,6 @@ jobs:
           } else {
             Write-Host "lld-link and rust-lld are unavailable; using the default MSVC linker"
           }
-      - name: Cache Cargo registry and tools
-        if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Cache only ~/.cargo/registry, ~/.cargo/git, and ~/.cargo/bin; windows_build populates on main.
-          cache-targets: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Restore target cache
         id: target_cache
         if: runner.environment == 'github-hosted'
@@ -769,9 +772,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Install pinned Rust toolchain
-        shell: pwsh
-        run: rustup toolchain install
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
+      - name: Cache Cargo registry and tools
+        if: runner.environment == 'github-hosted'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Restore the Cargo registry/tools cache populated by windows_build on main.
+          cache-targets: false
+          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          save-if: false
       - name: Configure lld-link
         shell: pwsh
         run: |
@@ -791,14 +801,6 @@ jobs:
           } else {
             Write-Host "lld-link and rust-lld are unavailable; using the default MSVC linker"
           }
-      - name: Cache Cargo registry and tools
-        if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Restore the Cargo registry/tools cache populated by windows_build on main.
-          cache-targets: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
-          save-if: false
       - name: Restore target cache
         id: target_cache
         if: runner.environment == 'github-hosted'
@@ -889,9 +891,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Install pinned Rust toolchain
-        shell: pwsh
-        run: rustup toolchain install
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
+      - name: Cache Cargo registry and tools
+        if: runner.environment == 'github-hosted'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Restore the Cargo registry/tools cache populated by windows_build on main.
+          cache-targets: false
+          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          save-if: false
       - name: Configure lld-link
         shell: pwsh
         run: |
@@ -911,14 +920,6 @@ jobs:
           } else {
             Write-Host "lld-link and rust-lld are unavailable; using the default MSVC linker"
           }
-      - name: Cache Cargo registry and tools
-        if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Restore the Cargo registry/tools cache populated by windows_build on main.
-          cache-targets: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
-          save-if: false
       - name: Restore target cache
         id: target_cache
         if: runner.environment == 'github-hosted'
@@ -1012,9 +1013,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Install pinned Rust toolchain
-        shell: pwsh
-        run: rustup toolchain install
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
+      - name: Cache Cargo registry and tools
+        if: runner.environment == 'github-hosted'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Restore the Cargo registry/tools cache populated by windows_build on main.
+          cache-targets: false
+          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          save-if: false
       - name: Configure lld-link
         shell: pwsh
         run: |
@@ -1034,14 +1042,6 @@ jobs:
           } else {
             Write-Host "lld-link and rust-lld are unavailable; using the default MSVC linker"
           }
-      - name: Cache Cargo registry and tools
-        if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Restore the Cargo registry/tools cache populated by windows_build on main.
-          cache-targets: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
-          save-if: false
       - name: Restore target cache
         id: target_cache
         if: runner.environment == 'github-hosted'
