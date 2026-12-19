@@ -15,6 +15,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod operations;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Mutex;
