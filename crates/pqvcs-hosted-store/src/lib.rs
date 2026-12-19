@@ -234,8 +234,10 @@ impl PgHostedStore {
         if hosts.len() != 1 || ports.len() > 1 {
             return Err(UNAVAILABLE);
         }
-        let postgres::config::Host::Tcp(host) = &hosts[0] else {
-            return Err(UNAVAILABLE);
+        let host = match &hosts[0] {
+            postgres::config::Host::Tcp(host) => host,
+            #[cfg(unix)]
+            postgres::config::Host::Unix(_) => return Err(UNAVAILABLE),
         };
         let port = ports.first().copied().unwrap_or(5432);
         let mut addresses = (host.as_str(), port)
