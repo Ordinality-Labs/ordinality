@@ -16,8 +16,15 @@ pqvcs-hosted-net.workspace = true
 pqvcs-hosted-store.workspace = true
 pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
 pqvcs-server-core.workspace = true
-
+serde_json.workspace = true
 
 [dev-dependencies]
 pqvcs-server-sim = { path = "../pqvcs-server-sim", default-features = false }
-serde_json.workspace = true
+
+[[bin]]
+name = "pqvcs-m8-production-service"
+path = "src/bin/pqvcs_m8_production_service.rs"
+
+[[bin]]
+name = "pqvcs-m8-production-adapter"
+path = "src/bin/pqvcs_m8_production_adapter.rs"

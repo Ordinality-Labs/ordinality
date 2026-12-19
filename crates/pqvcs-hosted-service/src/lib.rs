@@ -821,6 +821,52 @@ impl<S: HostedStateStore + Send + 'static> ControlPlaneService<S> {
             inner: Mutex::new(Plane::open(store)?),
         })
     }
+
+    /// Returns a consistency snapshot of the replayed hosted-scope state for
+    /// admission evaluation. The clone is immutable input to one immediate
+    /// admission boundary; it is never used as an unauthenticated response.
+    pub fn admission_state(
+        &self,
+    ) -> Result<(HostedScopeService, BTreeMap<WireScope, CoreScope>), TransportError> {
+        let plane = self
+            .inner
+            .lock()
+            .map_err(|_| rej("control-plane lock poisoned"))?;
+        let mut enrolled = BTreeMap::new();
+        for scope in plane.core_scopes.values() {
+            enrolled.insert(wire_scope(scope)?, scope.clone());
+        }
+        Ok((plane.scopes.clone(), enrolled))
+    }
+
+    /// Applies one explicitly configured local bootstrap enrollment through
+    /// the normal durable control-plane journal and pending-intent pipeline.
+    ///
+    /// This is not a network operation and does not admit external tenant
+    /// data. Production service startup may use it only for operator-pinned
+    /// initial enrollment material; exact retries remain inert and conflicting
+    /// bytes remain conflicts.
+    pub fn enroll_bootstrap(
+        &self,
+        actor: &str,
+        request_id: Vec<u8>,
+        preview_bytes: &[u8],
+        identities: &[&str],
+    ) -> Result<HostedResponse, TransportError> {
+        let preview = EnrollmentPreview::decode(preview_bytes).map_err(|_| bad())?;
+        let scope = wire_scope(&preview.scope)?;
+        let request = HostedRequest {
+            scope,
+            operation: "enroll".to_owned(),
+            request_id,
+            expected_revision: 0,
+            payload: payload::enroll(preview_bytes, identities),
+        };
+        self.inner
+            .lock()
+            .map_err(|_| rej("control-plane lock poisoned"))?
+            .handle(actor, request)
+    }
 }
 
 impl<S: HostedStateStore + Send + 'static> ServiceHandler for ControlPlaneService<S> {
@@ -835,6 +881,18 @@ impl<S: HostedStateStore + Send + 'static> ServiceHandler for ControlPlaneServic
             .lock()
             .map_err(|_| rej("control-plane lock poisoned"))?
             .handle(&identity, request)
+    }
+
+    fn handle_authenticated(
+        &self,
+        _role: PeerRole,
+        identity: &str,
+        request: HostedRequest,
+    ) -> Result<HostedResponse, TransportError> {
+        self.inner
+            .lock()
+            .map_err(|_| rej("control-plane lock poisoned"))?
+            .handle(identity, request)
     }
 }
 
