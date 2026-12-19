@@ -16,6 +16,7 @@ gone. The team must be able to keep the evidence, not a subscription.
 | [Wire and compatibility decisions](wire-compatibility.md) | Implement M8-Q1 through M8-Q10, including the byte rules, reader/writer matrix and migration stops. |
 | [Design](design.md) | Trace a protected change through authorization, storage, recovery and disconnected replay. |
 | [Task DAG](tasks.md) | Assign one row per worker, expand wave dependencies and run the named checks. |
+| [Linux selector reconciliation](linux-no-default-selector-reconciliation.md) | Read the M8-0.4 no-default backend failure cause, comparison evidence, and clean non-reproduction. |
 
 ## Authority and limits
 
