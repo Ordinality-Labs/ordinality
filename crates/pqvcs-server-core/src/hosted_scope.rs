@@ -1057,6 +1057,16 @@ impl HostedScopeService {
         self.policies.get(scope).and_then(|state| state.active)
     }
 
+    /// Active policy release in an exact scope. Adapter-internal inspection only;
+    /// distribution of this release remains subject to the normal read path.
+    pub fn active_policy_release(&self, scope: &HostedScope) -> Option<&ScopedPolicyRelease> {
+        self.policies.get(scope).and_then(|state| {
+            state
+                .active
+                .and_then(|active| state.releases.get(&(active.epoch, active.digest)))
+        })
+    }
+
     /// Number of immutable policy releases stored in an exact scope. Adapter-internal inspection only.
     pub fn policy_release_count(&self, scope: &HostedScope) -> usize {
         self.policies

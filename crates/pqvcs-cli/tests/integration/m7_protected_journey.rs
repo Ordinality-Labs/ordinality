@@ -1020,21 +1020,38 @@ fn control_enroll(addr: SocketAddr, scope: &HostedScope, key: &KeyPair) {
     assert_eq!(response.outcome, "host-accepted");
 }
 
+fn proof_policy_material(proof_bytes: &[u8]) -> ([u8; 48], u64, Vec<u8>, [u8; 48]) {
+    let envelope = change_proof::decode(proof_bytes).unwrap();
+    let policy = envelope.record(RecordKind::Policy).unwrap();
+    let bytes = policy.bytes(4).unwrap().to_vec();
+    let digest: [u8; 48] = policy.bytes(7).unwrap().try_into().unwrap();
+    assert_eq!(digest, canonical_policy_digest(&bytes));
+    assert_eq!(policy.uint(2), Some(0));
+    (
+        policy.bytes(1).unwrap().try_into().unwrap(),
+        policy.uint(3).unwrap(),
+        bytes,
+        digest,
+    )
+}
+
 fn policy_release(
     key: &KeyPair,
     scope: &HostedScope,
+    policy_id: [u8; 48],
     epoch: u64,
+    version: u64,
+    policy_bytes: Vec<u8>,
     predecessor: Option<[u8; 48]>,
 ) -> (Vec<u8>, Vec<u8>, [u8; 48]) {
-    let policy_bytes = format!("m7-journey-policy-{epoch}").into_bytes();
     let digest = canonical_policy_digest(&policy_bytes);
     let record = HostedPolicyRelease {
         team_id: scope.team_id.to_vec(),
         repository: scope.repository.repository_id.to_vec(),
         branch_or_target: scope.target.clone(),
-        policy_id: vec![8; 48],
+        policy_id: policy_id.to_vec(),
         epoch,
-        version: epoch,
+        version,
         policy_digest: digest.to_vec(),
         predecessor_policy_digest: predecessor.map_or_else(Vec::new, |x| x.to_vec()),
         policy_bytes,
@@ -1583,10 +1600,37 @@ fn protected_agent_journey_across_two_roster_rotation_cuts() {
     let hosted_scope = hosted_scope_from_proof(&first_v1);
     let policy_key = KeyPair::generate(Profile::Strict).unwrap();
     control_enroll(control.addr, &hosted_scope, &policy_key);
-    let (key_file, policy0, digest0) = policy_release(&policy_key, &hosted_scope, 0, None);
+    let (policy_id, policy_version, initial_policy_bytes, initial_policy_digest) =
+        proof_policy_material(&first_v1);
+    let (key_file, policy0, digest0) = policy_release(
+        &policy_key,
+        &hosted_scope,
+        policy_id,
+        0,
+        policy_version,
+        initial_policy_bytes,
+        None,
+    );
+    assert_eq!(digest0, initial_policy_digest);
     publish_policy(control.addr, &hosted_scope, &key_file, &policy0, 0);
-    let (_, policy1, digest1) = policy_release(&policy_key, &hosted_scope, 1, Some(digest0));
-    let (_, policy2, _) = policy_release(&policy_key, &hosted_scope, 2, Some(digest1));
+    let (_, policy1, digest1) = policy_release(
+        &policy_key,
+        &hosted_scope,
+        policy_id,
+        1,
+        1,
+        b"m7-journey-policy-1".to_vec(),
+        Some(digest0),
+    );
+    let (_, policy2, _) = policy_release(
+        &policy_key,
+        &hosted_scope,
+        policy_id,
+        2,
+        2,
+        b"m7-journey-policy-2".to_vec(),
+        Some(digest1),
+    );
     let (review_subject, review_revision) = ingest_review(control.addr, &hosted_scope, &first_v1);
     let refusal_report = fs::read(artifacts.join("epoch0-acw-refusal.json")).unwrap();
     ingest_acw_refusal_report(control.addr, &hosted_scope, &refusal_report);

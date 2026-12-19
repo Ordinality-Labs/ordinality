@@ -391,6 +391,11 @@ impl<S: HostedStateStore> Plane<S> {
                 )
                 .map_err(|_| bad())?;
                 done(&r, body.len())?;
+                if let Some(active) = self.scopes.active_policy_release(&scope) {
+                    if !proof_matches_active_release(&input.proof_bytes, active) {
+                        return Ok(Applied::new("host-conflict", Vec::new(), false));
+                    }
+                }
                 let ingested = match self.queue.ingest_proof(&scope, &input) {
                     Ok(x) => x,
                     Err(pqvcs_server_core::hosted_review::HostedReviewError::ProofRefused(_)) => {
@@ -836,6 +841,19 @@ fn decode_wire_key(bytes: &[u8]) -> Result<WireScope, TransportError> {
     WireScope::new(team, repository, authority_journal, target_log, target)
 }
 
+fn proof_matches_active_release(proof_bytes: &[u8], release: &ScopedPolicyRelease) -> bool {
+    let Ok(envelope) = change_proof::decode(proof_bytes) else {
+        return false;
+    };
+    let Some(policy) = envelope.record(RecordKind::Policy) else {
+        return false;
+    };
+    policy.bytes(1) == Some(&release.policy_id[..])
+        && policy.uint(2) == Some(release.epoch)
+        && policy.uint(3) == Some(release.version)
+        && policy.bytes(7) == Some(&release.digest[..])
+}
+
 fn verify_release(
     scope: &CoreScope,
     key_bytes: &[u8],
@@ -1004,6 +1022,26 @@ fn encode_item(item: &QueueItem) -> Vec<u8> {
         let _ = put_b(&mut out, event.operation.token().as_bytes());
         let _ = put_b(&mut out, event.result.token().as_bytes());
         put_u64(&mut out, event.logical_time_ms);
+    }
+    let _ = put_b(&mut out, &s.policy.policy_id);
+    put_u64(&mut out, s.policy.epoch);
+    put_u64(&mut out, s.policy.version);
+    opt(&mut out, s.proof_digest.as_ref().map(|x| &x[..]));
+    opt(&mut out, s.report_digest.as_ref().map(|x| &x[..]));
+    let _ = put_b(&mut out, &s.next_action);
+    if let Some(exception) = &s.first_exception {
+        put_u64(&mut out, 1);
+        let _ = put_b(&mut out, &exception.code);
+        let _ = put_b(&mut out, &exception.field);
+        let _ = put_b(&mut out, &exception.next_action);
+    } else {
+        put_u64(&mut out, 0);
+    }
+    let _ = put_b(&mut out, &item.intake_attempt_id);
+    let _ = put_b(&mut out, &item.delegation_id);
+    let _ = put_n(&mut out, item.supersedes.len());
+    for old in &item.supersedes {
+        let _ = put_b(&mut out, old);
     }
     out
 }
