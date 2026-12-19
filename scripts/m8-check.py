@@ -13,18 +13,27 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "docs" / "m8"))
+
+import independent_reader as independent  # noqa: E402
+
 REGISTRY_PATH = REPO / "docs" / "m8" / "qualification-case-registry.json"
 EVIDENCE_SCHEMA_PATH = REPO / "docs" / "m8" / "qualification-evidence-schema.json"
 TOPOLOGY_CONTRACT_PATH = REPO / "docs" / "m8" / "disposable-topology-contract.md"
 TASKS_PATH = REPO / "docs" / "m8" / "tasks.md"
 M7_MANIFEST_PATH = REPO / "docs" / "m7" / "qualification-case-manifest.json"
+REPLAY_RUNNER_PATH = REPO / "scripts" / "m8_replay.py"
+REPLAY_HELPER_PATH = REPO / "docs" / "m7" / "protected_journey_evidence.py"
+REPLAY_TARGET_DIR = REPO / "target" / "m8-replay"
 
 REGISTRY_SCHEMA = "pqvcs/m8-qualification-case-registry/v1"
 FRAGMENT_SCHEMA = "pqvcs/m8-case-fragment/v1"
@@ -34,6 +43,9 @@ PACKET_SCHEMA = "pqvcs/m8-freeze-packet/v1"
 DECISION_SCHEMA = "pqvcs/m8-gate-decision/v1"
 RESULT_SCHEMA = "pqvcs/m8-check-result/v1"
 ERROR_SCHEMA = "pqvcs/m8-check-error/v1"
+REPLAY_RESULT_SCHEMA = "pqvcs/m8-replay-result/v1"
+REPLAY_BOUNDARY = "synthetic local compatibility evidence only; G1 closed; no external tenant data; no 1.0 freeze claim"
+REPLAY_EVALUATION_TIME_MS = 150
 SECRET_SCANNER = "m8-secret-scan/v1"
 M7_DISPOSABLE_ENVIRONMENT = "m7-disposable-qualification"
 M8_DISPOSABLE_TOPOLOGY = "m8-disposable-local-lab"
@@ -783,6 +795,7 @@ def validate_case_registry(registry: Any) -> dict[str, Any]:
     expected_runner_paths = {
         "qualificationRunner": "scripts/m7-qualify.py",
         "fragmentChecker": "scripts/m8-check.py",
+        "replayRunner": "scripts/m8_replay.py",
         "evidenceSchema": "docs/m8/qualification-evidence-schema.json",
         "topologyContract": "docs/m8/disposable-topology-contract.md",
         "tests": "docs/m8/test_qualification_cases.py",
@@ -1620,6 +1633,321 @@ def validate_gate_decision(decision: Any, packet_path: Path | None = None) -> di
     return root
 
 
+def _run_replay_process(argv: list[Any], cwd: Path, description: str, timeout: int = 60, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[bytes]:
+    command = [str(item) for item in argv]
+    try:
+        completed = subprocess.run(command, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        fail(ERR_PREREQUISITE, f"{description} could not execute ({type(exc).__name__})", "$.commands.replay")
+    if completed.returncode != 0:
+        detail = completed.stderr.decode("utf-8", "replace").strip()[-500:] or completed.stdout.decode("utf-8", "replace").strip()[-500:]
+        suffix = f": {detail}" if detail else ""
+        fail(ERR_PREREQUISITE, f"{description} failed{suffix}", "$.commands.replay")
+    return completed
+
+
+def _isolated_replay_env(case: Path) -> dict[str, str]:
+    env: dict[str, str] = {}
+    for key in ("PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TMP", "TEMP", "TMPDIR"):
+        if key in os.environ:
+            env[key] = os.environ[key]
+    env.update(
+        {
+            "PQVCS_KEY_DIR": str(case / "device-keys"),
+            "PQVCS_SIGN_KEY_DIR": str(case / "sign-keys"),
+            "HOME": str(case),
+            "USERPROFILE": str(case),
+            "XDG_CONFIG_HOME": str(case / ".config"),
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_ATTR_NOSYSTEM": "1",
+            "LC_ALL": "C",
+            "GIT_AUTHOR_NAME": "M8 Replay",
+            "GIT_AUTHOR_EMAIL": "m8-replay@ord.invalid",
+            "GIT_COMMITTER_NAME": "M8 Replay",
+            "GIT_COMMITTER_EMAIL": "m8-replay@ord.invalid",
+        }
+    )
+    return env
+
+
+def _read_frame_bytes(data: bytes, offset: int, field: str) -> tuple[bytes, int]:
+    if offset + 4 > len(data):
+        raise ValueError(f"truncated {field} length")
+    size = int.from_bytes(data[offset:offset + 4], "big")
+    offset += 4
+    end = offset + size
+    if end > len(data):
+        raise ValueError(f"truncated {field}")
+    return data[offset:end], end
+
+
+def _read_frame_u64(data: bytes, offset: int, field: str) -> tuple[int, int]:
+    if offset + 8 > len(data):
+        raise ValueError(f"truncated {field}")
+    return int.from_bytes(data[offset:offset + 8], "big"), offset + 8
+
+
+def _read_frame_count(data: bytes, offset: int, field: str) -> tuple[int, int]:
+    if offset + 4 > len(data):
+        raise ValueError(f"truncated {field}")
+    return int.from_bytes(data[offset:offset + 4], "big"), offset + 4
+
+
+def _read_manifest_object_id(data: bytes, offset: int) -> tuple[tuple[bytes, bytes], int]:
+    algorithm, offset = _read_frame_bytes(data, offset, "manifest.object.algorithm")
+    digest, offset = _read_frame_bytes(data, offset, "manifest.object.digest")
+    return (algorithm, digest), offset
+
+
+def _decode_object_id_list(payload: bytes) -> list[bytes]:
+    item_count, offset = _read_frame_count(payload, 0, "object.count")
+    items = []
+    for _ in range(item_count):
+        item, offset = _read_frame_bytes(payload, offset, "object.id")
+        items.append(item)
+    if offset != len(payload):
+        raise ValueError("trailing object list bytes")
+    return items
+
+
+def _capsule_manifest_object_ids(capsule: bytes) -> list[tuple[bytes, bytes]]:
+    tag = b"pqvcs/capsule/v1\0"
+    if not capsule.startswith(tag):
+        raise ValueError("capsule tag mismatch")
+    offset = len(tag)
+    kind, offset = _read_frame_u64(capsule, offset, "capsule.kind")
+    if kind != 2:
+        raise ValueError("capsule kind mismatch")
+    manifest, offset = _read_frame_bytes(capsule, offset, "capsule.manifest")
+    manifest_offset = 0
+    _, manifest_offset = _read_frame_u64(manifest, manifest_offset, "manifest.subjectKind")
+    _, manifest_offset = _read_frame_bytes(manifest, manifest_offset, "manifest.domain")
+    _, manifest_offset = _read_frame_bytes(manifest, manifest_offset, "manifest.repository")
+    _, manifest_offset = _read_manifest_object_id(manifest, manifest_offset)
+    _, manifest_offset = _read_manifest_object_id(manifest, manifest_offset)
+    _, manifest_offset = _read_frame_u64(manifest, manifest_offset, "manifest.sequence")
+    _, manifest_offset = _read_frame_u64(manifest, manifest_offset, "manifest.index")
+    object_count, manifest_offset = _read_frame_count(manifest, manifest_offset, "manifest.objectCount")
+    objects = []
+    for _ in range(object_count):
+        object_id, manifest_offset = _read_manifest_object_id(manifest, manifest_offset)
+        objects.append(object_id)
+    statement_count, manifest_offset = _read_frame_count(manifest, manifest_offset, "manifest.statementCount")
+    for _ in range(statement_count):
+        _, manifest_offset = _read_manifest_object_id(manifest, manifest_offset)
+    if manifest_offset != len(manifest):
+        raise ValueError("trailing manifest bytes")
+    return objects
+
+
+def _object_closure_roots(proof_bytes: bytes) -> set[bytes]:
+    parsed = independent.parse_pcc(proof_bytes, expected_version=2)
+    records = parsed["records"]
+    roots: set[bytes] = set()
+    proposal = independent.record_by_kind(records, 3)
+    for field_id in (4, 5):
+        for object_id in _decode_object_id_list(independent.bytes_field(proposal, field_id)):
+            if len(object_id) == 48:
+                roots.add(object_id)
+    policy_object = independent.bytes_field(independent.record_by_kind(records, 4), 5)
+    if len(policy_object) == 48:
+        roots.add(policy_object)
+    capsule = independent.bytes_field(independent.record_by_kind(records, 10), 4)
+    for algorithm, digest in _capsule_manifest_object_ids(capsule):
+        if algorithm == b"sha384" and len(digest) == 48:
+            roots.add(digest)
+    descriptor_bytes = independent.bytes_field(independent.record_by_kind(records, 9), 13)
+    if descriptor_bytes:
+        descriptor = independent.parse_evidence_descriptor(descriptor_bytes)
+        for entry in descriptor["entries"]:
+            if not entry["inline"]:
+                roots.add(bytes(entry["contentID"]))
+    return roots
+
+
+def _publication_receipt(proof: Path) -> bytes:
+    parsed = independent.parse_pcc(proof.read_bytes(), expected_version=1)
+    receipt = independent.bytes_field(independent.record_by_kind(parsed["records"], 9), 8)
+    if not receipt:
+        raise ValueError("empty publication receipt")
+    return receipt
+
+
+def _build_replay_ord() -> tuple[Path, str]:
+    _run_replay_process(
+        ["cargo", "build", "--locked", "-p", "pqvcs-cli", "--target-dir", REPLAY_TARGET_DIR],
+        REPO,
+        "replay ord build",
+        timeout=900,
+    )
+    binary = REPLAY_TARGET_DIR / "debug" / ("ord.exe" if os.name == "nt" else "ord")
+    if not binary.is_file() or (os.name != "nt" and not os.access(binary, os.X_OK)):
+        fail(ERR_PREREQUISITE, "replay ord build did not produce an executable binary", "$.commands.replay.ord")
+    return binary, sha384_file(binary)
+
+
+def _prepare_replay_export(parent: Path, name: str, self_contained: bool, binary: Path) -> Path:
+    case = parent / f"{name}-work"
+    export = parent / name
+    for subdirectory in ("device-keys", "sign-keys", "work"):
+        (case / subdirectory).mkdir(parents=True)
+    if os.name != "nt":
+        (case / "device-keys").chmod(0o700)
+        (case / "sign-keys").chmod(0o700)
+    work = case / "work"
+    env = _isolated_replay_env(case)
+    _run_replay_process(["git", "init", "--quiet", "--template="], work, "replay git initialization", env=env)
+    _run_replay_process(["git", "config", "--local", "core.autocrlf", "true"], work, "replay git configuration", env=env)
+    _run_replay_process([binary, "init", "--git"], work, "replay repository initialization", env=env)
+    (work / "human.txt").write_text(f"m8 replay {name} evidence\n", encoding="utf-8")
+    created = json.loads(_run_replay_process([binary, "proof", "create", "--json"], work, "replay source proof creation", timeout=120, env=env).stdout)
+    proof_text = created.get("proof_path")
+    if not isinstance(proof_text, str) or not proof_text or Path(proof_text).is_absolute() or ".." in Path(proof_text).parts:
+        fail(ERR_PREREQUISITE, "replay source proof path is missing or unsafe", "$.commands.replay.sourceProof")
+    source_proof = work / proof_text
+    if not source_proof.is_file():
+        fail(ERR_PREREQUISITE, "replay source proof was not written", "$.commands.replay.sourceProof")
+    git_evidence = case / "git-evidence.bin"
+    git_evidence.write_bytes(_publication_receipt(source_proof))
+    artifact = case / "artifact"
+    helper_command = [
+        sys.executable,
+        REPLAY_HELPER_PATH,
+        "--v1-proof",
+        source_proof,
+        "--git-evidence",
+        git_evidence,
+        "--output-dir",
+        artifact,
+        "--epoch",
+        "0",
+        "--tree-size",
+        "1",
+        "--evaluation-time",
+        str(REPLAY_EVALUATION_TIME_MS),
+    ]
+    if self_contained:
+        helper_command.append("--self-contained")
+    else:
+        helper_command += ["--object-source", work / ".sor" / "objects" / "sha384"]
+    _run_replay_process(helper_command, case, "replay protected-evidence generation", timeout=120, env=env)
+    protected = case / "protected.ocp"
+    protect_command = [
+        binary,
+        "proof",
+        "protect",
+        source_proof,
+        "--descriptor",
+        artifact / "descriptor.bin",
+        "--reconciliation",
+        artifact / "reconciliation.bin",
+        "--evaluation-time",
+        str(REPLAY_EVALUATION_TIME_MS),
+        "--output",
+        protected,
+    ]
+    if not self_contained:
+        protect_command += ["--object-root", artifact / "objects"]
+    _run_replay_process(protect_command, case, "replay protected proof composition", timeout=120, env=env)
+    export.mkdir()
+    shutil.copy2(protected, export / "change.ocp")
+    if not self_contained:
+        object_target = export / "objects"
+        object_target.mkdir()
+        roots = _object_closure_roots(protected.read_bytes())
+        if not roots:
+            fail(ERR_PREREQUISITE, "external replay export has an empty object closure", "$.commands.replay.exports.objects")
+        for object_id in sorted(roots):
+            source = artifact / "objects" / object_id.hex()
+            if not source.is_file():
+                fail(ERR_PREREQUISITE, "external replay export lacks a required closure object", "$.commands.replay.exports.objects")
+            shutil.copy2(source, object_target / object_id.hex())
+    metadata = {"evaluationTimeMs": REPLAY_EVALUATION_TIME_MS}
+    (export / "replay.json").write_text(json.dumps(metadata, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
+    return export
+
+
+def _validate_replay_runner_result(result: Any, ord_sha384: str) -> dict[str, Any]:
+    def invalid() -> None:
+        fail(ERR_PREREQUISITE, "replay runner emitted an incomplete result", "$.commands.replay")
+
+    if not isinstance(result, dict):
+        invalid()
+    if result.get("schema") != REPLAY_RESULT_SCHEMA or result.get("status") != "passed":
+        invalid()
+    if result.get("host") != "stopped" or result.get("boundary") != REPLAY_BOUNDARY:
+        invalid()
+    ord_info = result.get("ord")
+    if not isinstance(ord_info, dict) or ord_info.get("sha384") != ord_sha384:
+        invalid()
+    runs = result.get("runs")
+    if not isinstance(runs, list) or len(runs) != 2:
+        invalid()
+    expected_variants = [
+        ["self-contained-command", "object-root-command", "missing-dependency", "altered-inventory-entry"],
+        ["self-contained-command"],
+    ]
+    for index, expected in enumerate(expected_variants):
+        run = runs[index]
+        if not isinstance(run, dict) or run.get("evaluationTimeMs") != REPLAY_EVALUATION_TIME_MS:
+            invalid()
+        rows = run.get("rows")
+        if not isinstance(rows, list) or [row.get("variant") if isinstance(row, dict) else None for row in rows] != expected:
+            invalid()
+        for row in rows:
+            if row.get("unchangedFiles") is not True:
+                invalid()
+        if index == 0:
+            if rows[0].get("exitCode") != 2 or rows[1].get("exitCode") != 0 or rows[2].get("exitCode") != 2 or rows[3].get("exitCode") == 0:
+                invalid()
+        elif rows[0].get("exitCode") != 0:
+            invalid()
+    return result
+
+
+def _execute_registered_replay() -> dict[str, Any]:
+    registry = load_registry_bundle()["registry"]
+    if registry["runnerPaths"].get("replayRunner") != "scripts/m8_replay.py":
+        fail(ERR_REGISTRY, "replay runner path mismatch", "$.runnerPaths.replayRunner")
+    if not REPLAY_RUNNER_PATH.is_file() or not REPLAY_HELPER_PATH.is_file():
+        fail(ERR_PREREQUISITE, "registered replay runner or evidence helper is missing", "$.commands.replay")
+    binary, ord_sha384 = _build_replay_ord()
+    with tempfile.TemporaryDirectory(prefix="m8-check-replay-") as temporary:
+        staging = Path(temporary)
+        try:
+            exports = [
+                _prepare_replay_export(staging, "external-export", False, binary),
+                _prepare_replay_export(staging, "inline-export", True, binary),
+            ]
+        except HarnessFailure:
+            raise
+        except Exception as exc:
+            fail(ERR_PREREQUISITE, f"replay staging failed before runner execution ({type(exc).__name__})", "$.commands.replay")
+        command = [sys.executable, str(REPLAY_RUNNER_PATH), "--ord-binary", str(binary), "--ord-sha384", ord_sha384]
+        for export in exports:
+            command += ["--export", str(export)]
+        try:
+            completed = subprocess.run(command, cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=240)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            fail(ERR_PREREQUISITE, f"replay runner could not execute ({type(exc).__name__})", "$.commands.replay")
+        if completed.returncode != 0:
+            try:
+                runner_error = json.loads(completed.stderr.decode("utf-8"))
+                code = str(runner_error["code"])
+                message = str(runner_error["message"])
+                path = str(runner_error.get("path", "$"))
+            except Exception:
+                code = ERR_PREREQUISITE
+                message = "replay runner failed without machine-readable error output"
+                path = "$.commands.replay"
+            fail(code, message, path)
+        try:
+            result = json.loads(completed.stdout.decode("utf-8"))
+        except json.JSONDecodeError:
+            fail(ERR_PREREQUISITE, "replay runner did not emit machine-readable result JSON", "$.commands.replay")
+        return _validate_replay_runner_result(result, ord_sha384)
+
+
 def _load_input(path_text: str | None, env_var: str, description: str, evidence_filename: str) -> tuple[Path, Any]:
     selected = path_text or os.environ.get(env_var, "")
     if not selected and os.environ.get("ORD_M8_EVIDENCE_DIR"):
@@ -1676,7 +2004,7 @@ def execute(args: argparse.Namespace) -> dict[str, Any]:
         except json.JSONDecodeError:
             fail(ERR_PREREQUISITE, "matrix runner did not emit machine-readable result JSON", "$.commands.matrix")
     elif command == "replay":
-        fail(ERR_PREREQUISITE, "replay runner is owned by M8-2.2 and is not registered by M8-0.2", "$.commands.replay")
+        result = _execute_registered_replay()
     elif command in {"audit-wire", "audit-service"}:
         kind = command.removeprefix("audit-")
         env_var = "ORD_M8_AUDIT_WIRE" if kind == "wire" else "ORD_M8_AUDIT_SERVICE"

@@ -73,6 +73,7 @@ class RegistryTests(M8CaseTest):
         self.assertEqual(boundary["g3"], "ineligible")
         self.assertEqual(boundary["freeze"], "candidate-only-no-1.0-freeze")
         self.assertEqual(boundary["realResultSimulation"], "prohibited")
+        self.assertEqual(registry["runnerPaths"]["replayRunner"], "scripts/m8_replay.py")
         for relative in registry["runnerPaths"].values():
             self.assertTrue((REPO / relative).is_file(), relative)
 
@@ -488,12 +489,25 @@ class ReviewValidatorTests(M8CaseTest):
             wrong["packetDigest"] = digest("other-packet")
             self.assert_failure(m8.ERR_EVIDENCE, m8.validate_gate_decision, wrong, packet_path)
 
-    def test_unregistered_replay_subcommand_fails_closed_without_inputs(self) -> None:
-        for command in ("replay",):
-            rc, stdout, stderr = self.run_cli(command)
-            self.assertEqual(rc, 1)
-            self.assertEqual(stdout, "")
-            self.assertEqual(json.loads(stderr)["error"]["code"], m8.ERR_PREREQUISITE)
+    def test_registered_replay_subcommand_executes_real_local_replay(self) -> None:
+        rc, stdout, stderr = self.run_cli("replay")
+        self.assertEqual(rc, 0, stderr)
+        result = json.loads(stdout)
+        self.assertEqual(result["schema"], m8.REPLAY_RESULT_SCHEMA)
+        self.assertEqual(result["status"], "passed")
+        self.assertEqual(result["host"], "stopped")
+        self.assertEqual(result["boundary"], m8.REPLAY_BOUNDARY)
+        self.assertEqual(len(result["runs"]), 2)
+        variants = [[row["variant"] for row in run["rows"]] for run in result["runs"]]
+        self.assertEqual(
+            variants,
+            [
+                ["self-contained-command", "object-root-command", "missing-dependency", "altered-inventory-entry"],
+                ["self-contained-command"],
+            ],
+        )
+
+    def test_evidence_subcommands_fail_closed_without_inputs(self) -> None:
         for command in ("audit-wire", "audit-service", "packet", "decision"):
             rc, stdout, stderr = self.run_cli(command)
             self.assertEqual(rc, 1)
