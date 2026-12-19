@@ -15,6 +15,9 @@
 
 #![forbid(unsafe_code)]
 
+/// M8 scoped external-admission binding for hosted service operations.
+pub mod admission;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Mutex;
