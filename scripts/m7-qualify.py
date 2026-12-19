@@ -2222,9 +2222,12 @@ def execute_qualification(args: argparse.Namespace) -> dict[str, Any]:
             )
     else:
         evidence_path_text = args.evidence or os.environ.get("ORD_M7_EVIDENCE", "")
-        if not evidence_path_text:
-            fail(ERR_PREREQUISITE, "evidence mode requires --evidence or ORD_M7_EVIDENCE", "$.evidence")
-        evidence_path = Path(evidence_path_text)
+        if evidence_path_text:
+            evidence_path = Path(evidence_path_text)
+        else:
+            evidence_path = REPO / "docs" / "m7" / f"{suite}-evidence.json"
+            if not evidence_path.is_file():
+                fail(ERR_PREREQUISITE, "evidence mode requires --evidence or ORD_M7_EVIDENCE", "$.evidence")
         evidence = load_json_file(evidence_path, ERR_EVIDENCE)
         validate_run_evidence(
             evidence,

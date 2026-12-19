@@ -245,7 +245,7 @@ class ManifestTests(M7QualifyTestCase):
 
     def test_fixture_cases_are_unique_and_cover_all_frozen_references(self) -> None:
         cases = self.manifest["cases"]
-        self.assertEqual(len(cases), 28)
+        self.assertEqual(len(cases), 39)
         fixture_cases = [case for case in cases if case["suite"] == "fixtures"]
         self.assertEqual(
             [case["caseId"] for case in fixture_cases],
@@ -591,12 +591,20 @@ class ExecutableLaneTests(M7QualifyTestCase):
         error = json.loads(stderr)
         self.assertEqual(error["error"]["code"], m7q.ERR_MODE)
 
-    def test_unpopulated_real_and_evidence_lanes_fail_zero_cases_closed(self) -> None:
-        for suite, mode in (("store", "real"), ("audit-m6", "evidence")):
-            rc, stdout, stderr = self.run_cli(suite, "--mode", mode)
-            self.assertEqual(rc, 1)
-            self.assertEqual(stdout, "")
-            self.assertEqual(json.loads(stderr)["error"]["code"], m7q.ERR_ZERO_CASES)
+    def test_unpopulated_real_lane_fails_zero_cases_closed(self) -> None:
+        rc, stdout, stderr = self.run_cli("store", "--mode", "real")
+        self.assertEqual(rc, 1)
+        self.assertEqual(stdout, "")
+        self.assertEqual(json.loads(stderr)["error"]["code"], m7q.ERR_ZERO_CASES)
+
+    def test_registered_audit_m6_evidence_lane_uses_default_review_record(self) -> None:
+        rc, stdout, stderr = self.run_cli("audit-m6", "--mode", "evidence")
+        self.assertEqual(rc, 0, stderr)
+        self.assertEqual(stderr, "")
+        result = json.loads(stdout)
+        self.assertEqual(result["caseCount"], 11)
+        self.assertEqual(result["executedCases"], [f"M7Q-AUDIT-M6-{index:03d}" for index in range(1, 12)])
+        self.assertEqual(result["assertionCount"], 55)
 
     def test_rollout_real_lane_is_registered_and_fails_closed_without_profile(self) -> None:
         rc, stdout, stderr = self.run_cli("rollout", "--mode", "real")
@@ -747,10 +755,11 @@ class ExecutableLaneTests(M7QualifyTestCase):
 
     def test_evidence_lane_validates_immutable_case_set_without_contract_oracle_execution(self) -> None:
         manifest = copy.deepcopy(load_manifest())
+        manifest["cases"] = [case for case in manifest["cases"] if case["suite"] != "audit-m6"]
         case = copy.deepcopy(manifest["cases"][0])
         case.update(
             {
-                "caseId": "M7Q-AUDIT-M6-001",
+                "caseId": "M7Q-AUDIT-M6-900",
                 "suite": "audit-m6",
                 "mode": "evidence",
                 "ownerTask": "M7-4.1",
@@ -762,7 +771,7 @@ class ExecutableLaneTests(M7QualifyTestCase):
         )
         manifest["cases"].append(case)
         evidence = m7q.minimal_valid_evidence("evidence")
-        evidence["cases"][0]["caseId"] = "M7Q-AUDIT-M6-001"
+        evidence["cases"][0]["caseId"] = "M7Q-AUDIT-M6-900"
         evidence["cases"][0]["expectedOutcome"] = "evidence-passed"
         evidence["cases"][0]["actualOutcome"] = "evidence-passed"
         with tempfile.TemporaryDirectory() as temp:
@@ -782,7 +791,7 @@ class ExecutableLaneTests(M7QualifyTestCase):
             )
             self.assertEqual(rc, 0, stderr)
             result = json.loads(stdout)
-            self.assertEqual(result["executedCases"], ["M7Q-AUDIT-M6-001"])
+            self.assertEqual(result["executedCases"], ["M7Q-AUDIT-M6-900"])
             self.assertEqual(result["evidence"]["caseCount"], 1)
 
             evidence["cases"][0]["caseId"] = "M7Q-AUDIT-M6-999"
