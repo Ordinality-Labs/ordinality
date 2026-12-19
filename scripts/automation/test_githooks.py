@@ -135,7 +135,12 @@ class GitHooksTest(unittest.TestCase):
         self.copy_hook_support()
         write_executable(
             self.repo / "scripts" / "check.sh",
-            "#!/usr/bin/env bash\nprintf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\n",
+            "#!/usr/bin/env bash\n"
+            "if [ -n \"${GIT_DIR:-}\" ] || [ -n \"${GIT_WORK_TREE:-}\" ] || [ -n \"${GIT_INDEX_FILE:-}\" ]; then\n"
+            "  printf 'git environment leaked\\n' >&2\n"
+            "  exit 99\n"
+            "fi\n"
+            "printf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\n",
         )
         return old_sha, new_sha
 
@@ -190,7 +195,12 @@ class GitHooksTest(unittest.TestCase):
         )
         write_executable(
             self.repo / "scripts" / "check.sh",
-            "#!/usr/bin/env bash\nprintf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\n",
+            "#!/usr/bin/env bash\n"
+            "if [ -n \"${GIT_DIR:-}\" ] || [ -n \"${GIT_WORK_TREE:-}\" ] || [ -n \"${GIT_INDEX_FILE:-}\" ]; then\n"
+            "  printf 'git environment leaked\\n' >&2\n"
+            "  exit 99\n"
+            "fi\n"
+            "printf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\n",
         )
         git(self.repo, "add", ".")
         git(self.repo, "commit", "-m", "initial")

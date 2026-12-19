@@ -37,6 +37,12 @@ without_hook_git_environment() {
     "$1" -c 'import os,sys; [os.environ.pop(key, None) for key in list(os.environ) if key.startswith("GIT_")]; os.execvp(sys.argv[1], sys.argv[1:])' "$@"
 }
 
+without_hook_git_environment_command() {
+    python_bin="$1"
+    shift
+    "$python_bin" -c 'import os,sys; [os.environ.pop(key, None) for key in list(os.environ) if key.startswith("GIT_")]; os.execvp(sys.argv[2], sys.argv[2:])' hook-environment-launcher "$@"
+}
+
 is_zero_oid() {
     case "$1" in
         ""|*[!0]*) return 1 ;;
@@ -166,11 +172,12 @@ if [ "$needs_rust" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$need
     exit 0
 fi
 
+if ! python_bin="$(resolve_python)"; then
+    printf 'FAILED [pre-push]: Python (python3 or python) is required for action-pin, automation, and isolated full checks but was not found on PATH.\n' >&2
+    exit 1
+fi
+
 if [ "$needs_action_pins" = "true" ] || [ "$needs_automation" = "true" ]; then
-    if ! python_bin="$(resolve_python)"; then
-        printf 'FAILED [pre-push]: Python (python3 or python) is required for action-pin and automation checks but was not found on PATH.\n' >&2
-        exit 1
-    fi
     if [ "$needs_action_pins" = "true" ]; then
         step "GitHub Actions SHA pinning" without_hook_git_environment "$python_bin" scripts/check-action-pins.py
     fi
@@ -191,10 +198,10 @@ case "$(uname -s 2>/dev/null || printf '%s' "${OS:-}")" in
             exit 1
         fi
         printf '==> [pre-push] pwsh scripts/check.ps1\n'
-        exec pwsh scripts/check.ps1
+        without_hook_git_environment_command "$python_bin" pwsh scripts/check.ps1
         ;;
     *)
         printf '==> [pre-push] scripts/check.sh\n'
-        exec bash scripts/check.sh
+        without_hook_git_environment_command "$python_bin" bash scripts/check.sh
         ;;
 esac
