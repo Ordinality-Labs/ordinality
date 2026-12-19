@@ -18,6 +18,8 @@
 /// M8 scoped external-admission binding for hosted service operations.
 pub mod admission;
 
+pub mod operations;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Mutex;
