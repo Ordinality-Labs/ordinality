@@ -503,16 +503,16 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
         .any(|path| path == ALLOWED_PATH.as_bytes()));
     assert_eq!(trace.git.reference, b"refs/heads/main".to_vec());
     assert!(
-        trace.git.after_git_commit.is_empty(),
-        "the first colocated proof currently carries no post-export commit binding"
+        !trace.git.after_git_commit.is_empty(),
+        "the first colocated proof carries the reread post-export commit binding"
     );
     assert!(
-        trace.git.git_tree.is_empty(),
-        "the first colocated proof currently carries no exported tree binding"
+        !trace.git.git_tree.is_empty(),
+        "the first colocated proof carries the reread exported tree binding"
     );
-    assert_eq!(
+    assert_ne!(
         trace.git.mapping_record, [0; 48],
-        "the first colocated proof currently carries no mapping-record binding"
+        "the first colocated proof carries the reread mapping-record binding"
     );
     let proof_digest_text = format!("sha384:{}", hex(&trace.proof_digest));
     assert_eq!(
@@ -647,26 +647,50 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
     );
     assert!(matches!(beta_export, Ok(HostOutcome::DenyScope)));
 
+    let selected = BTreeSet::from([archive_receipt.proof_id]);
+    let export_request = request("pilot-export-before-cancellation");
+    let exported = archive
+        .create_export(
+            alpha_a2,
+            &export_request,
+            &alpha,
+            &selected,
+            SVC_CANCEL_MS - 1,
+            &scopes,
+        )
+        .expect("pre-cancellation export evaluates");
+    let HostOutcome::Accepted(export_artifact) = exported else {
+        panic!("pre-cancellation export must be accepted: {exported:?}");
+    };
+
     let cancelled = archive
         .cancel_service(alpha_admin, &alpha, SVC_CANCEL_MS, &scopes)
         .expect("cancellation evaluates");
     let HostOutcome::Accepted(cancellation) = cancelled else {
         panic!("cancellation must be accepted: {cancelled:?}");
     };
-    let selected = BTreeSet::from([archive_receipt.proof_id]);
-    let exported = archive
+    let post_cancel_create = archive
         .create_export(
             alpha_a2,
-            &request("pilot-export-at-cutoff"),
+            &request("pilot-new-export-after-cancellation"),
             &alpha,
             &selected,
             cancellation.export_cutoff_ms,
             &scopes,
         )
-        .expect("cutoff export evaluates");
-    let HostOutcome::Accepted(export_artifact) = exported else {
-        panic!("export at cutoff must be accepted: {exported:?}");
+        .expect("post-cancellation export evaluates");
+    assert!(matches!(post_cancel_create, HostOutcome::DenyScope));
+    let cutoff_download = archive.download_export(
+        alpha_a2,
+        &alpha,
+        &export_request,
+        cancellation.export_cutoff_ms,
+        &scopes,
+    );
+    let HostOutcome::InertRetry(downloaded_at_cutoff) = cutoff_download else {
+        panic!("frozen export at cutoff must download: {cutoff_download:?}");
     };
+    assert_eq!(downloaded_at_cutoff.bytes, export_artifact.bytes);
     let late_export = archive
         .create_export(
             alpha_a2,
@@ -681,7 +705,7 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
     let late_download = archive.download_export(
         alpha_a2,
         &alpha,
-        &request("pilot-export-at-cutoff"),
+        &export_request,
         cancellation.export_cutoff_ms + 1,
         &scopes,
     );
@@ -794,7 +818,7 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
                 "ordinal_head": hex(&trace.git.ordinal_head),
                 "post_export_commit_binding_present": !trace.git.after_git_commit.is_empty(),
                 "mapping_record_binding_present": trace.git.mapping_record != [0; 48],
-                "binding_note": "the first colocated proof is verifiable, but its publication record currently lacks a post-export commit/tree/mapping-record binding; this pilot treats end-to-end Git publication binding as unresolved friction",
+                "binding_note": "the first colocated proof is verifiable and its publication record carries post-export commit, tree, and mapping-record bindings",
             },
         },
         "refused_path": {
