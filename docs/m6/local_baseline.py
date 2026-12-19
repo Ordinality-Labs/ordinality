@@ -207,6 +207,8 @@ def base_env(root: Path) -> dict[str, str]:
         "LC_ALL",
         "ORD_M7_OFFLINE_BACKEND",
         "ORD_M7_OFFLINE_SUDO",
+        "ORD_M7_OFFLINE_PROBE_RECEIPT",
+        "ORD_M7_OFFLINE_PROBE_NONCE",
         "GITHUB_ACTIONS",
     ):
         value = os.environ.get(key)
