@@ -134,6 +134,8 @@ pub mod log_bootstrap;
 pub mod logkeycert_v2;
 pub use pqvcs_server_qualification::m4_experiment2;
 pub use pqvcs_server_qualification::m5_handoff;
+#[cfg(test)]
+mod m8_wire;
 pub mod machine;
 pub mod manifest_subject_replay;
 pub mod marker_verifier;
