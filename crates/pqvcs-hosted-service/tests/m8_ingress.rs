@@ -24,8 +24,8 @@ use pqvcs_hosted_service::admission::{
 };
 use pqvcs_hosted_service::ingress::{
     route_operation, DynamicIngressContext, EncryptedIntakeListener, IdentityBoundNonceGuard,
-    IngressError, IngressEvaluationSnapshot, PayloadScopeExtractor, ProductionDispatcher,
-    DENY_SCOPE_OUTCOME,
+    IngressError, IngressEvaluationSnapshot, PayloadScopeError, PayloadScopeExtractor,
+    ProductionDispatcher, DENY_SCOPE_OUTCOME,
 };
 use pqvcs_hosted_store::transaction::{
     CommitInput, FencedCommitReceipt, FencedResolution, FencedTransactionStore, ImmutableObject,
@@ -238,7 +238,11 @@ impl ServiceHandler for CountingHandler {
 
 struct StaticScopeExtractor(Option<WireScope>);
 impl PayloadScopeExtractor for StaticScopeExtractor {
-    fn extract_scope(&self, _operation: &str, _payload: &[u8]) -> Result<Option<WireScope>, ()> {
+    fn extract_scope(
+        &self,
+        _operation: &str,
+        _payload: &[u8],
+    ) -> Result<Option<WireScope>, PayloadScopeError> {
         Ok(self.0.clone())
     }
 }
@@ -447,9 +451,12 @@ fn m8_ingress_retry_and_job_rechecks_stop_after_revocation_or_unknown_time() {
     assert_eq!(counters.job_recheck_denied, 2);
 }
 
+type OperationKey = (Vec<u8>, Vec<u8>);
+type StoredIntent = (OperationIntent, Option<FencedCommitReceipt>);
+
 #[derive(Default)]
 struct MemTxStore {
-    intents: BTreeMap<(Vec<u8>, Vec<u8>), (OperationIntent, Option<FencedCommitReceipt>)>,
+    intents: BTreeMap<OperationKey, StoredIntent>,
     state_rev: u64,
     fence: u64,
 }

@@ -210,12 +210,23 @@ impl IdentityBoundNonceGuard {
     }
 }
 
+/// Error produced when an admitted payload cannot yield a canonical embedded scope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PayloadScopeError {
+    /// The embedded scope bytes are malformed or non-canonical.
+    Malformed,
+}
+
 /// Optional callback that extracts the embedded scope from a request payload
 /// *after* admission passes and *before* storage lookup.
 pub trait PayloadScopeExtractor: Send + Sync + 'static {
     /// Returns `Ok(Some(scope))` if the payload embeds a scope, `Ok(None)` if
-    /// the payload carries no separate scope header, or `Err(())` if malformed.
-    fn extract_scope(&self, operation: &str, payload: &[u8]) -> Result<Option<WireScope>, ()>;
+    /// the payload carries no separate scope header, or an error if malformed.
+    fn extract_scope(
+        &self,
+        operation: &str,
+        payload: &[u8],
+    ) -> Result<Option<WireScope>, PayloadScopeError>;
 }
 
 /// Default extractor that defers payload-specific decoding to the downstream
@@ -224,7 +235,11 @@ pub trait PayloadScopeExtractor: Send + Sync + 'static {
 pub struct NoopScopeExtractor;
 
 impl PayloadScopeExtractor for NoopScopeExtractor {
-    fn extract_scope(&self, _operation: &str, _payload: &[u8]) -> Result<Option<WireScope>, ()> {
+    fn extract_scope(
+        &self,
+        _operation: &str,
+        _payload: &[u8],
+    ) -> Result<Option<WireScope>, PayloadScopeError> {
         Ok(None)
     }
 }
@@ -601,7 +616,7 @@ where
                 self.bump(|c| c.denied_scope_mismatch = c.denied_scope_mismatch.saturating_add(1));
                 return deny_response(request.request_id, &IngressError::ScopeMismatch);
             }
-            Err(()) => {
+            Err(_) => {
                 self.bump(|c| c.denied_scope_mismatch = c.denied_scope_mismatch.saturating_add(1));
                 return deny_response(request.request_id, &IngressError::ScopeMismatch);
             }
