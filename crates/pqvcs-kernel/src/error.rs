@@ -185,9 +185,18 @@ pub enum ArtifactError {
     /// The signed artifact name is absent or differs from the expected one (Requirement 9.11).
     #[error("name mismatch")]
     NameMismatch,
+    /// The signed source repository is absent or differs from the expected one.
+    #[error("repository mismatch")]
+    RepoMismatch,
+    /// The signed source revision is absent or differs from the expected one.
+    #[error("revision mismatch")]
+    RevisionMismatch,
     /// The signed release tag is absent or differs from the expected one (Requirement 9.12).
     #[error("tag mismatch")]
     TagMismatch,
+    /// The signed CI run is absent or differs from the expected one.
+    #[error("run mismatch")]
+    RunMismatch,
     /// The artifact's digest differs from the pinned digest (Requirement 9.4).
     #[error("digest not pinned")]
     DigestNotPinned,

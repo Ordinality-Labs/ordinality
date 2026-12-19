@@ -1,25 +1,30 @@
 //! `ord undo [--op X] [--force]` (Requirement 12). `ord undo --run` is in
 //! [`undo_run`](super::undo_run).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
+use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use clap::Args;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, View};
+use pqvcs_kernel::history::{Change, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
 use crate::commands::prepare;
+use crate::display::escape;
 use crate::error::CliError;
 use crate::keys::current_signer;
 use crate::ops::{record, IndexedOp, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::wc::checkout;
+use crate::wc::state::Entry;
+use crate::wc::tree::{flatten, EmptyDirs};
 
 /// Arguments of `ord undo`, shared with `ord undo --run`.
 #[derive(Debug, Args)]
@@ -36,6 +41,9 @@ pub struct UndoArgs {
     /// Allow undo during a Git operation (reserved for the Git bridge).
     #[arg(long)]
     pub force: bool,
+    /// Show what undo would change without modifying the repository or working copy.
+    #[arg(short = 'n', long)]
+    pub dry_run: bool,
 }
 
 pub(crate) fn refuse_git_in_progress(repo: &Repo, force: bool) -> Result<(), CliError> {
@@ -50,6 +58,9 @@ pub(crate) fn refuse_git_in_progress(repo: &Repo, force: bool) -> Result<(), Cli
 
 /// Undoes the latest Operation, or the one `--op` names.
 pub fn undo(args: &UndoArgs) -> Result<(), CliError> {
+    if args.dry_run {
+        return undo_dry_run(args);
+    }
     let cwd = env::current_dir().map_err(|source| CliError::Io {
         path: PathBuf::from("<current directory>"),
         source,
@@ -99,6 +110,85 @@ pub fn undo(args: &UndoArgs) -> Result<(), CliError> {
             op: id_prefix(&op),
             source: Box::new(source),
         })
+}
+
+/// Read-only preview of `ord undo [--op <prefix>] --dry-run`. Opens under the
+/// shared lock and never mutates `.sor/oplog` or checks out files.
+fn undo_dry_run(args: &UndoArgs) -> Result<(), CliError> {
+    let cwd = env::current_dir().map_err(|source| CliError::Io {
+        path: PathBuf::from("<current directory>"),
+        source,
+    })?;
+    let repo = Repo::open(&cwd, LockMode::Read)?;
+    let idx = super::log::open_index(&repo)?;
+
+    let target = match &args.op {
+        Some(prefix) => resolve_op(&idx, prefix)?,
+        None => idx.undo_target().cloned().ok_or(CliError::NothingToUndo)?,
+    };
+    let before = target.input_view.clone().ok_or(CliError::NothingToUndo)?;
+    let view = load_view(&repo, &before)?;
+    let current = idx.current_view().cloned().ok_or(CliError::NothingToUndo)?;
+    let current_view = load_view(&repo, &current)?;
+    let from = working_copy_tree(&repo, &current_view)?;
+    let to = working_copy_tree(&repo, &view)?;
+
+    let from_flat = load_flat(&repo, &from)?;
+    let to_flat = load_flat(&repo, &to)?;
+    let all_paths: BTreeSet<&[u8]> = from_flat
+        .keys()
+        .chain(to_flat.keys())
+        .map(Vec::as_slice)
+        .collect();
+
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "would undo {} ({})",
+        id_prefix(&target.op_id),
+        super::log::type_name(target.op_type),
+    );
+
+    let mut reverts = 0usize;
+    let mut removes = 0usize;
+    let mut restores = 0usize;
+    for path in all_paths {
+        match (from_flat.get(path), to_flat.get(path)) {
+            (Some(cur), Some(tgt)) if cur == tgt => continue,
+            (Some(_), Some(_)) => {
+                reverts = reverts.saturating_add(1);
+                let _ = writeln!(out, "revert {}", escape(path));
+            }
+            (Some(_), None) => {
+                removes = removes.saturating_add(1);
+                let _ = writeln!(out, "remove {}", escape(path));
+            }
+            (None, Some(_)) => {
+                restores = restores.saturating_add(1);
+                let _ = writeln!(out, "restore {}", escape(path));
+            }
+            (None, None) => continue,
+        }
+    }
+
+    let total = reverts.saturating_add(removes).saturating_add(restores);
+    if total == 0 {
+        let _ = writeln!(out, "no working-copy path changes");
+    } else {
+        let _ = writeln!(
+            out,
+            "{total} {} to change: {reverts} revert, {removes} remove, {restores} restore",
+            if total == 1 { "path" } else { "paths" },
+        );
+    }
+    super::log::print(&out)
+}
+
+fn load_flat(repo: &Repo, tree: &ObjectId) -> Result<BTreeMap<Vec<u8>, Entry>, CliError> {
+    let root = Tree::decode(&repo.store().get(tree)?).map_err(KernelError::from)?;
+    let mut flat = BTreeMap::new();
+    flatten(repo.store(), &root, &mut flat, None, EmptyDirs::Keep)?;
+    Ok(flat)
 }
 
 /// The Operation named by an Op_ID digest prefix: lowercase hex, at least six

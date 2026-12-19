@@ -1,0 +1,705 @@
+{
+  "schema": "pqvcs/m7-qualification-evidence/v1",
+  "runId": "m7-4-1-m6-postfix-audit-9894f76",
+  "suite": "audit-m6",
+  "mode": "evidence",
+  "task": "M7-4.1",
+  "generatedAtMs": 1797646582746,
+  "candidate": {
+    "sourceRevision": "9894f76174b896f2dd15d4516977321c344c114c",
+    "sourceDirty": false,
+    "inputDigest": "sha384:7db03aeaa46dcf5eae5f7f22962488771af5cf9cc2b3f49676a5d014092b25f5484c784b414281ec5558e19378f4acd6",
+    "configurationDigest": "sha384:d037f7d67e7829c247211954b7d835f825285131adc2213c9aa68d325e6de07d8e99e36744bf9dec04a6d77c61e18f30"
+  },
+  "profile": null,
+  "fixture": {
+    "manifestDigest": "sha384:676281fcc8246831366282aee4f29943ed715742995d7ed77a1f213a97c01ddeed8aac03a58d9fd7beb20d932238e878",
+    "tenants": [
+      "TEAM-ALPHA",
+      "TEAM-BETA"
+    ],
+    "clients": [
+      "CLIENT-A1",
+      "CLIENT-A2",
+      "CLIENT-B1",
+      "CLIENT-B2"
+    ],
+    "clockLanes": [
+      "MAIN-A",
+      "CXL-A",
+      "RET-A"
+    ]
+  },
+  "execution": {
+    "adapterKind": "evidence-review",
+    "independentProcesses": true,
+    "actualNetwork": false,
+    "serviceInstances": [],
+    "networkEvents": [],
+    "authoritativeRereads": [
+      {
+        "subjectDigest": "sha384:8d9f63ee15a3dbf0b2c45722383b14a4aeecba6676349f289cebb55573e2935c0bdde45d6a8d5ac813beb585d8fcb782",
+        "freshConnection": true
+      }
+    ],
+    "faultsInjected": [
+      "FP-WITNESS-LAG",
+      "FP-STORE-BEFORE-COMMIT",
+      "FP-STORE-AFTER-COMMIT-LOST-RESPONSE"
+    ]
+  },
+  "summary": {
+    "caseCount": 11,
+    "passed": 11,
+    "failed": 0,
+    "indeterminate": 0,
+    "incomplete": 0,
+    "refused": 0,
+    "blocked": 0,
+    "unexpectedCount": 0
+  },
+  "cases": [
+    {
+      "caseId": "M7Q-AUDIT-M6-001",
+      "expectedOutcome": "evidence-passed",
+      "actualOutcome": "evidence-passed",
+      "status": "passed",
+      "assertions": [
+        {
+          "id": "file-revision-pinned",
+          "result": "passed",
+          "detailDigest": "sha384:67201bbe66bdebf2fb495791c46034c81d53cd6320ce4966d3fdd714450b6778868d622953ae3d2e1921beb63c56f9bb"
+        },
+        {
+          "id": "fixture-case-traced",
+          "result": "passed",
+          "detailDigest": "sha384:22cdc482df1b60ee523d5e384c94f02669ba7129df9a5dc53832cd094375b4a4984f6a78a2ba91a02ff3103a1d4eb5a7"
+        },
+        {
+          "id": "finding-disposition-recorded",
+          "result": "passed",
+          "detailDigest": "sha384:e49ffed23f0f46a82cf9a3f4ac2151285b41f4dc41966a67cdc2a51fbac5aca316c5a3fd4bfbc6fe44f917c07e866b97"
+        },
+        {
+          "id": "independent-postfix-verification",
+          "result": "passed",
+          "detailDigest": "sha384:1134a74d6cc692ce7b6c5fed7ce4ceaba31764231d75ff37deb4909796358c4c95b1e8dcf30dcabc319bfa1cb0737fdb"
+        },
+        {
+          "id": "boundary-preserved",
+          "result": "passed",
+          "detailDigest": "sha384:bd141c89c28cb4eaa2f6ab2173207ae0ad22ecefbde71bd54cffa12414291d24de53806021f12902c4bbbcbe980a612c"
+        }
+      ],
+      "beforeStateDigest": "sha384:4f1ea62c15afcf823878a79d90de57b0906237c39b03f551e1af57bbb851cfbcb3bb4124ad343be02624ba130fe2fbd6",
+      "afterStateDigest": "sha384:99bb8cd7f05ee8c427e3be772668b7383bc5d1f23481ad12aa301a418b86a97411c35cba185f95a858b32a2a1c885726",
+      "durableEffectCount": 0,
+      "faults": [],
+      "evidenceRefs": [
+        {
+          "kind": "ledger:docs/m7/m6-postfix-audit-ledger.md",
+          "digest": "sha384:2824ace2ef341dda70018f638f0d49b72772d0afd7f4bdc1b85f9eea2716805d144609540449f53ed2459dbdb958d4b4"
+        },
+        {
+          "kind": "source:docs/m6/local-baseline-contract.md",
+          "digest": "sha384:e7796bf1157e76bf3de6d4a941f67455cc6b9bf2979bb660c80a51ab15e2bd80a6d8312456ebbad7d27675c8a25d3b2b"
+        },
+        {
+          "kind": "source:docs/m6/local_baseline.py",
+          "digest": "sha384:d8a3643130d07379aab763e3db1e13cae4829d16bec6b522ebe44636dd4454ebdd9080783bc4e601fa267077a6c01b8e"
+        },
+        {
+          "kind": "source:docs/m6/test_local_baseline.py",
+          "digest": "sha384:3097f3bac3b0f665597fb9f16deb00a4739f7f7211ce75aacca6a01e0d5f5a47e009993db05975ecf7e978086f702149"
+        }
+      ]
+    },
+    {
+      "caseId": "M7Q-AUDIT-M6-002",
+      "expectedOutcome": "evidence-passed",
+      "actualOutcome": "evidence-passed",
+      "status": "passed",
+      "assertions": [
+        {
+          "id": "file-revision-pinned",
+          "result": "passed",
+          "detailDigest": "sha384:fcf8453c9f35d341a87d63c24c056c50ebba8bc462754ba5d79feaf7f19a1c3d093441fd4b66ed084181cea49e6eecf9"
+        },
+        {
+          "id": "fixture-case-traced",
+          "result": "passed",
+          "detailDigest": "sha384:93bea0f8051eb7246e91ba55f718d3e99269b95c880730a43deef66c87569b0c5a7d0cd69e772545c2fe237e6fd2ad4c"
+        },
+        {
+          "id": "finding-disposition-recorded",
+          "result": "passed",
+          "detailDigest": "sha384:bae454909a7517591c8e5d230b619204ccadc74eae299612fbf63c31108f75ce47e384e6ee01941ea04368086371477a"
+        },
+        {
+          "id": "independent-postfix-verification",
+          "result": "passed",
+          "detailDigest": "sha384:a797c8257b25385605f11f31e3845c966f594a27943e67359540e3979e76fcb3bfeb1e6a9f7fb92d8b8fb1d8e2b26f93"
+        },
+        {
+          "id": "boundary-preserved",
+          "result": "passed",
+          "detailDigest": "sha384:19346c46a0b1bbc8b746a12bb10a64b15b2bdfe6599c76ec6ebb7a62fa27d4485062337a8ec01a550d12c16a3cd4f4f7"
+        }
+      ],
+      "beforeStateDigest": "sha384:96b3ccfe48ec1a00cc615c4e97b81702ca97fcc8547281d8070c409a05fadcd5da7d6ac484dc124f56365e1c624e39c1",
+      "afterStateDigest": "sha384:fbb6115264a0af58e72555a46caccc343148f8c9ed381afd760f6fd19e3b20131b70fc441d809225d3a3454873452b09",
+      "durableEffectCount": 0,
+      "faults": [],
+      "evidenceRefs": [
+        {
+          "kind": "ledger:docs/m7/m6-postfix-audit-ledger.md",
+          "digest": "sha384:2824ace2ef341dda70018f638f0d49b72772d0afd7f4bdc1b85f9eea2716805d144609540449f53ed2459dbdb958d4b4"
+        },
+        {
+          "kind": "source:docs/m6/hosted-fixture-contract.md",
+          "digest": "sha384:2180baa7d3a63c53828869fed0aed316f706b3d4eb8f387801fdeca15edd80c3b766a0da4a285fd3314334e3b62298f0"
+        }
+      ]
+    },
+    {
+      "caseId": "M7Q-AUDIT-M6-003",
+      "expectedOutcome": "evidence-passed",
+      "actualOutcome": "evidence-passed",
+      "status": "passed",
+      "assertions": [
+        {
+          "id": "file-revision-pinned",
+          "result": "passed",
+          "detailDigest": "sha384:c10c298e7523e4628a24b8f522fbc70266f1c48158a1b683d6b580ed85f625121e4532074c172a78295ed1b183cb73f7"
+        },
+        {
+          "id": "fixture-case-traced",
+          "result": "passed",
+          "detailDigest": "sha384:c6d414dbfc669bef5c4a5ee3e1a6dbf949db0c9bcd61b163cc2c5c7e00c94c769edba2a09b84ba1eab6bcee8c5643684"
+        },
+        {
+          "id": "finding-disposition-recorded",
+          "result": "passed",
+          "detailDigest": "sha384:ea28d133824757432347a55ad557dd79b269e9dc736963d8c371108db1e15ac08ae6f09ec4006938b689e8a3d5da1d4d"
+        },
+        {
+          "id": "independent-postfix-verification",
+          "result": "passed",
+          "detailDigest": "sha384:caa8f1e96822d27423866b559940e3432eb4adf263d32024aa1fc7cdf155cc8a4ee2b389dc6ca03dabacf472294f1fa1"
+        },
+        {
+          "id": "boundary-preserved",
+          "result": "passed",
+          "detailDigest": "sha384:1300c84361f121376934ee79312ecb6a98a0843a65ba4eebc2af636b0a221432f8b7e8bbdfb0a0302a10722dcb4f089e"
+        }
+      ],
+      "beforeStateDigest": "sha384:2a0937af398f239982e5016be3e01fddfe7c37a0690d493992a4e82e0613ba9c7bd71f1d91e180237352c75e895fa54d",
+      "afterStateDigest": "sha384:866aec940eba4d832473d16883f70b4404248d761588ab0f270364990c60d78321b6df5261c9c6291768aec619db142f",
+      "durableEffectCount": 0,
+      "faults": [],
+      "evidenceRefs": [
+        {
+          "kind": "ledger:docs/m7/m6-postfix-audit-ledger.md",
+          "digest": "sha384:2824ace2ef341dda70018f638f0d49b72772d0afd7f4bdc1b85f9eea2716805d144609540449f53ed2459dbdb958d4b4"
+        },
+        {
+          "kind": "source:crates/pqvcs-server-core/src/hosted_scope.rs",
+          "digest": "sha384:afae484700ee264ee9367d5aa3effc1e457dc08fe3e37aaa46e9ce5880e9946b59859873aff284377916829336e1bc93"
+        },
+        {
+          "kind": "source:crates/pqvcs-server-core/src/hosted_enrollment.rs",
+          "digest": "sha384:5d72121bc2c5171519dc1fe3258bce71c55365cc81c51870c44e6a5366a93e40f14b21407f2a901075cea11ce0809ab6"
+        },
+        {
+          "kind": "source:crates/pqvcs-server-sim/tests/integration/m6_scope.rs",
+          "digest": "sha384:fd3f89fc3c8b108a9945139048f5ed5e30d420bc62ac20a85417c6d0b44cb34915a3362a9a13d515f87029e7c4ece9ac"
+        }
+      ]
+    },
+    {
+      "caseId": "M7Q-AUDIT-M6-004",
+      "expectedOutcome": "evidence-passed",
+      "actualOutcome": "evidence-passed",
+      "status": "passed",
+      "assertions": [
+        {
+          "id": "file-revision-pinned",
+          "result": "passed",
+          "detailDigest": "sha384:1f9f7c89d4cacf3f3ff969523400d279dd6bebf0db0daf2b50a0a1ef2c975cb0f750f7743da0b0406828ab879a4b18ef"
+        },
+        {
+          "id": "fixture-case-traced",
+          "result": "passed",
+          "detailDigest": "sha384:d5b367b319e359255da5f0bb5d283f1e8f99d4f0dd6ed9420e0c050e0b9f7867e010ce20a5459508c7ec2285e9cc485b"
+        },
+        {
+          "id": "finding-disposition-recorded",
+          "result": "passed",
+          "detailDigest": "sha384:63113835184ec26f942d9d504a87cf317e1187784fa223d88167e8fc1481a8e2f183e082bcd7f97d39487125318158d1"
+        },
+        {
+          "id": "independent-postfix-verification",
+          "result": "passed",
+          "detailDigest": "sha384:b84516907e21abe019bc2bbfd8bdb5cf01df9574329d61b3b6d3ce0f3193b8a5b47ead9fa911fa1abc04bc4d01531d89"
+        },
+        {
+          "id": "boundary-preserved",
+          "result": "passed",
+          "detailDigest": "sha384:57e6c491357c7180d7b9ed556ad468a61daaac4f6b84339652e5a0058d6fc5d962dd60843e4d9bb25b63a71a32ea2f3d"
+        }
+      ],
+      "beforeStateDigest": "sha384:6d6d8c7781e14ad641535d694088310ae669ff9ee3539c33aa0fed8ed42c50d2864f673ff367f7a9abebd6c7d46ad5a6",
+      "afterStateDigest": "sha384:97e9cbd11d31010cea12451c6ce616759c359d56b54694ea8cbf4dda58ff8d79396a6e98d2681942d21a9c4637b9510a",
+      "durableEffectCount": 0,
+      "faults": [],
+      "evidenceRefs": [
+        {
+          "kind": "ledger:docs/m7/m6-postfix-audit-ledger.md",
+          "digest": "sha384:2824ace2ef341dda70018f638f0d49b72772d0afd7f4bdc1b85f9eea2716805d144609540449f53ed2459dbdb958d4b4"
+        },
+        {
+          "kind": "source:crates/pqvcs-evidence-gate-adapter/src/hosted_policy.rs",
+          "digest": "sha384:958124f3fcebee7090c4318ecd7e493821330f683fbd2ef5a164a0f011f6d262fd92ebf54c89b92161b83006e15de1ed"
+        },
+        {
+          "kind": "source:crates/pqvcs-server-sim/tests/integration/m6_contracts.rs",
+          "digest": "sha384:0fae2e4697f2cf98de1c7a30e5b26b02e82e4e524d54e7e66b1649e6deb2b15b33403c71251fff541ef6cebbaa5e7b49"
+        }
+      ]
+    },
+    {
+      "caseId": "M7Q-AUDIT-M6-005",
+      "expectedOutcome": "evidence-passed",
+      "actualOutcome": "evidence-passed",
+      "status": "passed",
+      "assertions": [
+        {
+          "id": "file-revision-pinned",
+          "result": "passed",
+          "detailDigest": "sha384:c1cf5e7269c96a86bdaaa9b3df62c591f417a5c782eb810b403309901955e79dd75548ff02f116547bc2822dde2645c0"
+        },
+        {
+          "id": "fixture-case-traced",
+          "result": "passed",
+          "detailDigest": "sha384:a040a91c20aea102496a8aec28e8920d0176e70968b48edc52f9a759b6f49538c64766c481d5389746c82e93a0567657"
+        },
+        {
+          "id": "finding-disposition-recorded",
+          "result": "passed",
+          "detailDigest": "sha384:5a666da5233d6ac1691adf523369cf119307ee532e89b9498f12940ecfa65d77fce5a8af037723517b674eb3edb49d83"
+        },
+        {
+          "id": "independent-postfix-verification",
+          "result": "passed",
+          "detailDigest": "sha384:ad5ad8a4bc3480a211a9e0b2c3caa2b6c687c0c0096282773a7763716040fbf53ae483e885175c6252135d8b7cfd7b65"
+        },
+        {
+          "id": "boundary-preserved",
+          "result": "passed",
+          "detailDigest": "sha384:2c0bca294dbfcc99a09dbb4ff5b84ef6972587313e9f4521ea60549da5102200076e7aa2c70f99015de2913e9a9d47b8"
+        }
+      ],
+      "beforeStateDigest": "sha384:26dabb59e73ab459739242a787b8b8796176e223213b52540439267177d5692495ab8c8b66aec7747ef2091e1dd5debc",
+      "afterStateDigest": "sha384:85fe8a97b141b598cc6925b501e27791c3608b438d64f4838453211f87a1afac556edf1d5697e7916fbc894e778e19b5",
+      "durableEffectCount": 0,
+      "faults": [],
+      "evidenceRefs": [
+        {
+          "kind": "ledger:docs/m7/m6-postfix-audit-ledger.md",
+          "digest": "sha384:2824ace2ef341dda70018f638f0d49b72772d0afd7f4bdc1b85f9eea2716805d144609540449f53ed2459dbdb958d4b4"
+        },
+        {
+          "kind": "source:crates/pqvcs-server-core/src/hosted_policy.rs",
+          "digest": "sha384:1afb0aab5942909e2689d4b04867d90cf43fd6853c5b20e962f2a18d472fa3a8febd1e05439a0dcd1f02b6740853ddb1"
+        },
+        {
+          "kind": "source:crates/pqvcs-server-sim/tests/integration/m6_policy.rs",
+          "digest": "sha384:10ab8375a03dd19d2da9507c2de6a6c7484e863e9a671aec985eb03bad494a156486a322f7ef560cbd0197f5ac4b0f18"
+        },
+        {
+          "kind": "external-report:m6-deferred-notes.md",
+          "digest": "sha384:154cdb2571b43fb90087fdef19ab9cd4c0eff595fe85bf8682067ea31e8e316e966b724dbf27b1900ad5d26ce1464ed9"
+        }
+      ]
+    },
+    {
+      "caseId": "M7Q-AUDIT-M6-006",
+      "expectedOutcome": "evidence-passed",
+      "actualOutcome": "evidence-passed",
+      "status": "passed",
+      "assertions": [
+        {
+          "id": "file-revision-pinned",
+          "result": "passed",
+          "detailDigest": "sha384:60fa7abf0cbafbab137ef635a341d25bf36f75755aa46c61d6045dd609e4df47daa956e33bb9d97f1e85f5ea90a9b805"
+        },
+        {
+          "id": "fixture-case-traced",
+          "result": "passed",
+          "detailDigest": "sha384:e7963aa10a4bb4ffdbd14f47ce5fa80a9210a6b566631ce9f93db9cf2cdd8a34b5fc326a26a4e2877b6ca6327b31fa25"
+        },
+        {
+          "id": "finding-disposition-recorded",
+          "result": "passed",
+          "detailDigest": "sha384:813ae39bafbe28a65bf8c4fe86e80f5361263097fad87ae48186fe53a8cdec98b4fc20d03cca3983be38d76482766608"
+        },
+        {
+          "id": "independent-postfix-verification",
+          "result": "passed",
+          "detailDigest": "sha384:416bbee4e1b85f27cfd80b10457a4bb72f62aa97923e660eaaf294d3a8367a12c75968198257fb2d39bcc20d306d3e10"
+        },
+        {
+          "id": "boundary-preserved",
+          "result": "passed",
+          "detailDigest": "sha384:3fd79ded16567a4f7ba15bc65ce637281466f2629ad19176775452b69f222d2530bc6f4751ccf04f03e440223d1500a8"
+        }
+      ],
+      "beforeStateDigest": "sha384:655ad4d4c29621fbdd8f455b7790880de9f20a59212298a3e728d434f007b74ba56c8707192f23e8cb9de23c06a87bfc",
+      "afterStateDigest": "sha384:a21d77ddc540ba7ae0f1780b6f8f0b6d74b913710a100eed751c49e001fd6d089bf3bb4eb26027364a8377ff5b6d7804",
+      "durableEffectCount": 0,
+      "faults": [
+        "FP-WITNESS-LAG"
+      ],
+      "evidenceRefs": [
+        {
+          "kind": "ledger:docs/m7/m6-postfix-audit-ledger.md",
+          "digest": "sha384:2824ace2ef341dda70018f638f0d49b72772d0afd7f4bdc1b85f9eea2716805d144609540449f53ed2459dbdb958d4b4"
+        },
+        {
+          "kind": "source:crates/pqvcs-server-core/src/hosted_witness.rs",
+          "digest": "sha384:fed155465b35174de91c4e849072a2a9068f246a5f696c63ee2729e9a3a69d01225f551be05687b6961558eea6507c01"
+        },
+        {
+          "kind": "source:crates/pqvcs-server-core/src/witness_quorum.rs",
+          "digest": "sha384:be8b57d244378a91023d94815d2d9eeeb218ec86ad7622bec54b145f8cc999290c17eb1cf02fe70926b2aea615405d63"
+        },
+        {
+          "kind": "source:crates/pqvcs-server-sim/tests/integration/m6_witness.rs",
+          "digest": "sha384:27889d432d0e51bbfe63275024a648ab083db9bd9ff60d63ae71f12b0a62ce0e17f59ff45e870f78b424e06435dd56a2"
+        },
+        {
+          "kind": "external-report:reaudit-SCRUM-253-omarchy-report.md",
+          "digest": "sha384:f29bf505d26a2724ed424d9194110cab34ede5863804c44730ea8783d4652c9c15704ba8c0c0162f29b22a107b89073e"
+        },
+        {
+          "kind": "external-report:fix2-SCRUM-253-omarchy-report.md",
+          "digest": "sha384:4b0b43b2c56c0b18cb64cd0237ceeaef1f6126c16dc8805fc63c167d932c90117aae80dd6e93053d3c43c7e788ee467b"
+        }
+      ]
+    },
+    {
+      "caseId": "M7Q-AUDIT-M6-007",
+      "expectedOutcome": "evidence-passed",
+      "actualOutcome": "evidence-passed",
+      "status": "passed",
+      "assertions": [
+        {
+          "id": "file-revision-pinned",
+          "result": "passed",
+          "detailDigest": "sha384:d54748277f5d14edfea447f32d59eed8a6742be6829af90f5eb69ec24838342b59dca48e9b7d60ca69e57dbb1b707b1d"
+        },
+        {
+          "id": "fixture-case-traced",
+          "result": "passed",
+          "detailDigest": "sha384:1d96d9113088a642e07738ed599e9ecc8f5dc5c61cc155a6e96803c5ce7b2bbf3519098aa70cb94f148ae6895df2abe7"
+        },
+        {
+          "id": "finding-disposition-recorded",
+          "result": "passed",
+          "detailDigest": "sha384:1f58cd0c948acf433e71db5fe6039c43340c848b8b95b96423aa8f6e5295aa4a2d49b0f246978ef6174cb0ac0ebe98d1"
+        },
+        {
+          "id": "independent-postfix-verification",
+          "result": "passed",
+          "detailDigest": "sha384:f14a5442ae904151f8a03af65b72683485d2b123c39213e36bf7c71c49db703100432542ee537386a34050a892f910ca"
+        },
+        {
+          "id": "boundary-preserved",
+          "result": "passed",
+          "detailDigest": "sha384:00ca093edceb9502bfffaf21184a10a2d1a6b80c7d2e493e434f8d10bdadad71b0038f0f389bb64ea5d67a24e99ede3a"
+        }
+      ],
+      "beforeStateDigest": "sha384:d99165e5da923284b9f59a2bf422f0010fa8492c6557bba66fc52318f177609a1627cc16c8a76b1b61eb24eb803f351f",
+      "afterStateDigest": "sha384:7b41b5efe39b997a2a73dc7b2ba2296b58801c7d80da9c246777cdc41067ab42ef2ed6d9f8fb3d6d6212b806c33f6b65",
+      "durableEffectCount": 0,
+      "faults": [
+        "FP-STORE-BEFORE-COMMIT",
+        "FP-STORE-AFTER-COMMIT-LOST-RESPONSE"
+      ],
+      "evidenceRefs": [
+        {
+          "kind": "ledger:docs/m7/m6-postfix-audit-ledger.md",
+          "digest": "sha384:2824ace2ef341dda70018f638f0d49b72772d0afd7f4bdc1b85f9eea2716805d144609540449f53ed2459dbdb958d4b4"
+        },
+        {
+          "kind": "source:crates/pqvcs-server-core/src/hosted_archive.rs",
+          "digest": "sha384:697bea60f30b7d4f7c172a3e10fcaf5c301ed9ee6cec5caccc00b28173fd4cfeb19fca19d3a4c714bbda200aadfdd10c"
+        },
+        {
+          "kind": "source:crates/pqvcs-server-sim/tests/integration/m6_archive.rs",
+          "digest": "sha384:990f227ffc487eb1bc9a05673835a3c9517a6eeb4703b29e45e20b9ac53760da32a35c1882638231c92204d23bc10afe"
+        },
+        {
+          "kind": "source:crates/pqvcs-server-sim/tests/integration/m7_foreign_archive_scope.rs",
+          "digest": "sha384:ba3f2ce48ed625ba604c1626ee07a6e9e4259f33c96079d54fb48a54b5c25371f92e4f522867bd1bf630c29a1d6ee7c2"
+        },
+        {
+          "kind": "external-report:reaudit2-SCRUM-254-omarchy-report.md",
+          "digest": "sha384:6ce8d8adb403b4eabcf82e3c7131e0e653eab42fe7b67060a4124f42d1befe8fa93e5aeedb06e5723f94a97444d37003"
+        }
+      ]
+    },
+    {
+      "caseId": "M7Q-AUDIT-M6-008",
+      "expectedOutcome": "evidence-passed",
+      "actualOutcome": "evidence-passed",
+      "status": "passed",
+      "assertions": [
+        {
+          "id": "file-revision-pinned",
+          "result": "passed",
+          "detailDigest": "sha384:f553090a74e5afd03c39150a328ab3e1dd1b9be437e01924d307aff5858752604e49dc3a1dc42f8cce0f6842bbf2400c"
+        },
+        {
+          "id": "fixture-case-traced",
+          "result": "passed",
+          "detailDigest": "sha384:84794effefc85f6d327f938d9d4bf6c9e602ff12e836cd2038bb44f6f1e19754a6dbb5438d589c32f3a6fc0e1535fbe7"
+        },
+        {
+          "id": "finding-disposition-recorded",
+          "result": "passed",
+          "detailDigest": "sha384:5d8cfdc77218289af2fb073eba38f6b940f2322cf4fb84f20aff859ea467afd26049abf69c472392423d879e96d0a9b3"
+        },
+        {
+          "id": "independent-postfix-verification",
+          "result": "passed",
+          "detailDigest": "sha384:451c87c8a79d46b7ecf31d4e6057b20ed326ed87787cad8883f2dd7c19913101afdbfeae3d3ee3d6dcf6a61095af6fa1"
+        },
+        {
+          "id": "boundary-preserved",
+          "result": "passed",
+          "detailDigest": "sha384:f5e507d841052a3b875bae63841e021839d47ae91ac3e5af72eca65722f441a6469afeea450ffe819ee1ae7a41864c5b"
+        }
+      ],
+      "beforeStateDigest": "sha384:644fe01d69da5eca9cfb63a38a1067a918c7dbe044419c7a76656f8fec248f67753a220076c8551627a3fe70e1b2868a",
+      "afterStateDigest": "sha384:c5047e18e03c7946aa6a45a72488e7fd452509a955b32f25b8fcc675db6f1f63f69a7492feb49d2e99dd84eea13a608c",
+      "durableEffectCount": 0,
+      "faults": [],
+      "evidenceRefs": [
+        {
+          "kind": "ledger:docs/m7/m6-postfix-audit-ledger.md",
+          "digest": "sha384:2824ace2ef341dda70018f638f0d49b72772d0afd7f4bdc1b85f9eea2716805d144609540449f53ed2459dbdb958d4b4"
+        },
+        {
+          "kind": "source:crates/pqvcs-server-core/src/hosted_archive.rs",
+          "digest": "sha384:697bea60f30b7d4f7c172a3e10fcaf5c301ed9ee6cec5caccc00b28173fd4cfeb19fca19d3a4c714bbda200aadfdd10c"
+        },
+        {
+          "kind": "source:crates/pqvcs-cli/src/commands/proof_verify.rs",
+          "digest": "sha384:74f50325b1b3ee3d19e9a2aedfcf86e08c42508d0bcf302bce7ca8853dca4dc39611a1d1e0d972682c0b4959c4675d6e"
+        },
+        {
+          "kind": "source:crates/pqvcs-server-sim/tests/integration/m6_export.rs",
+          "digest": "sha384:d20a5437f3e59f3a93ec748b93c4522dd50d52d8842197d20162652ac9085e121bfdd27d8b8425b1535194c30d9a709e"
+        },
+        {
+          "kind": "source:crates/pqvcs-cli/tests/integration/m7_protected_journey.rs",
+          "digest": "sha384:450ec043424f9cf255eeaf6efc0c751b3e79f6e171b540bedb121ac74d1e0a6560d2b70e9933f54b5680804d2c1d04e7"
+        },
+        {
+          "kind": "external-report:wave3-SCRUM-255-omarchy-report.md",
+          "digest": "sha384:579f833cd78750b8a3c0d717ac0591c5b283ff666592cd3bec529ca85b70fc63452c5d600b1fb2c26dacfd5d6c89774e"
+        }
+      ]
+    },
+    {
+      "caseId": "M7Q-AUDIT-M6-009",
+      "expectedOutcome": "evidence-passed",
+      "actualOutcome": "evidence-passed",
+      "status": "passed",
+      "assertions": [
+        {
+          "id": "file-revision-pinned",
+          "result": "passed",
+          "detailDigest": "sha384:498a4840c3021ca9c1d6b8105caeacb80c2468e5b0a27ccc3073c312fcda0b11b9d5e043f8aba7ca4f81e88b8b4a9f49"
+        },
+        {
+          "id": "fixture-case-traced",
+          "result": "passed",
+          "detailDigest": "sha384:9012a5bb84871f946315ccb826fe5c64c2303d86b76df6916ad159eb76329295654f491126243e97675d79a6abe151b4"
+        },
+        {
+          "id": "finding-disposition-recorded",
+          "result": "passed",
+          "detailDigest": "sha384:10f4e29c3387f6eddfd347a989749ebc97f21b5ca7556dbf4d9fdd0c9e0ebf3e82780a547fd52703e4c866dfc7a8aea2"
+        },
+        {
+          "id": "independent-postfix-verification",
+          "result": "passed",
+          "detailDigest": "sha384:c773ac9c85942397a3871bc7e7e433888019c554739a040878a30dd5eae0296b9a715d5be4c4f54ed31b4b00025b63ed"
+        },
+        {
+          "id": "boundary-preserved",
+          "result": "passed",
+          "detailDigest": "sha384:072adc0dfe88173e67a5388d18cd54e2476d795fe91eec4d13e0f291aae5c3b23626da02a3ab872c591e9d8640aa6ee8"
+        }
+      ],
+      "beforeStateDigest": "sha384:53cb9a9e24d3abea194277c6260a15ddf352bf1cd8daffc6c37075fdac2922cf89cf7d02cb8be5f0f6b2b2bf81262c41",
+      "afterStateDigest": "sha384:3b0d82992e70ab40bdc83f77ecb03301bd919cbf4bdc6c76359903df12394d073f63e1ee25c5f432608ccd6366d86b3d",
+      "durableEffectCount": 0,
+      "faults": [],
+      "evidenceRefs": [
+        {
+          "kind": "ledger:docs/m7/m6-postfix-audit-ledger.md",
+          "digest": "sha384:2824ace2ef341dda70018f638f0d49b72772d0afd7f4bdc1b85f9eea2716805d144609540449f53ed2459dbdb958d4b4"
+        },
+        {
+          "kind": "source:crates/pqvcs-server-core/src/hosted_review.rs",
+          "digest": "sha384:e0f011ed45f287461d81b4f550ac0b23011cf361cad03f2cb9948c499a08e846585e8be94d3b97c8a8c069fdee466947"
+        },
+        {
+          "kind": "source:crates/pqvcs-server-sim/tests/integration/m6_review.rs",
+          "digest": "sha384:79c72b995b1dc2fd676006c765ec377dd4955a52d3119955318cf38dd281845e1517d86d44a55e9656f964f4c534384f"
+        },
+        {
+          "kind": "external-report:wave3-SCRUM-256-omarchy-report.md",
+          "digest": "sha384:9e725fd83693845a85c8f6ff1125a7875e7bc37a52a434512f0a4d4b87c44934e3db34c0c63ba73bd1d0c1d2c023f4c7"
+        }
+      ]
+    },
+    {
+      "caseId": "M7Q-AUDIT-M6-010",
+      "expectedOutcome": "evidence-passed",
+      "actualOutcome": "evidence-passed",
+      "status": "passed",
+      "assertions": [
+        {
+          "id": "file-revision-pinned",
+          "result": "passed",
+          "detailDigest": "sha384:e12e78e467b549e3f1a36c8f115ed010b9ab20cacf7fc725ca7514068dc1f3526dec54ecd00c5acfe9059b8f1d790b53"
+        },
+        {
+          "id": "fixture-case-traced",
+          "result": "passed",
+          "detailDigest": "sha384:f5ceecf67264dfb4c95e8e4a7bf9682fedae41a6b37db79e5563ce0764db805fa67c9a2e666e0d38d9a3b5f59f7c0c88"
+        },
+        {
+          "id": "finding-disposition-recorded",
+          "result": "passed",
+          "detailDigest": "sha384:c6ea2319d2d50dd66f6968003b84d73d3596b73a8cd22a12f814343ac64d1b389385594fa1ea95add4803bcb785f93db"
+        },
+        {
+          "id": "independent-postfix-verification",
+          "result": "passed",
+          "detailDigest": "sha384:a05fb3338885a4e83ab1472e7bcc4aea035f2784677d8536517ca9ee5b4c1935b997d80c8d6d588e5b20aa5d50943f23"
+        },
+        {
+          "id": "boundary-preserved",
+          "result": "passed",
+          "detailDigest": "sha384:9b799de0be44e21422ca847729448628bd2b07bbfc2133e6fe7887f95d8c57352814111594896da77b37cdf5ce812d2c"
+        }
+      ],
+      "beforeStateDigest": "sha384:a69b8e462f1df4175485ae50c25dc6d0d706fff1f6f3384d8cb439c59e8b885a964a0912ac010a122fbce9fe905a8600",
+      "afterStateDigest": "sha384:d71259331dc194c82273fb1e697ceef02e3b55f6c9261eb83bef5d3478da11882a722397cb0a752377b948d1bf72bb83",
+      "durableEffectCount": 0,
+      "faults": [],
+      "evidenceRefs": [
+        {
+          "kind": "ledger:docs/m7/m6-postfix-audit-ledger.md",
+          "digest": "sha384:2824ace2ef341dda70018f638f0d49b72772d0afd7f4bdc1b85f9eea2716805d144609540449f53ed2459dbdb958d4b4"
+        },
+        {
+          "kind": "source:crates/pqvcs-server-sim/tests/integration/m6_journey.rs",
+          "digest": "sha384:1dac68df25c93664c77614ec24db48f3ba5ae110ee65d9f772d60455719a5ab80803f055e5f4990fbf5f12dd89cac967"
+        },
+        {
+          "kind": "source:scripts/m7-native-rehearsal.py",
+          "digest": "sha384:9f7d559557546ab785b170120d9f1eae72faa27449cdf8bc328fb949f0a03b6aa0d4d3beeaeed79b9518fe45e25e820d"
+        },
+        {
+          "kind": "generated-evidence:target/m7-native-rehearsal/native-1797646110012/native-summary.json",
+          "digest": "sha384:3a6befb2117136c0ffd258f1b225ba3b860017424dba36add07c1c58f6f2aa6f93e3dcaa868c01ac7c7b85fb404b438f"
+        },
+        {
+          "kind": "external-report:wave4-SCRUM-257-omarchy-report.md",
+          "digest": "sha384:1f8de8b7b88a5cbbbb7c26b972503fdf5a607de39b57bcb8017033aa9f5180e58cf8606489d7dfeecdf580c4448bab43"
+        }
+      ]
+    },
+    {
+      "caseId": "M7Q-AUDIT-M6-011",
+      "expectedOutcome": "evidence-passed",
+      "actualOutcome": "evidence-passed",
+      "status": "passed",
+      "assertions": [
+        {
+          "id": "file-revision-pinned",
+          "result": "passed",
+          "detailDigest": "sha384:83b277e7508a61f78a77c5539b63671b7bd97a7248c3c144768b6fa302d9f4c26d9fe57968134fc488048c81c854cc54"
+        },
+        {
+          "id": "fixture-case-traced",
+          "result": "passed",
+          "detailDigest": "sha384:809308d06aca329c2e550317c612228f9723b9253e83d3a40aac5be0667721f0e6a3a0c1ee1d5ddc2b9da3d7ff2cd9e6"
+        },
+        {
+          "id": "finding-disposition-recorded",
+          "result": "passed",
+          "detailDigest": "sha384:9c5bc5aac8ebe095265e1dc4cee728dc16726e31d60daf09cb1bc02a62ad798eb9308f536ce1adfad7528006ced56acc"
+        },
+        {
+          "id": "independent-postfix-verification",
+          "result": "passed",
+          "detailDigest": "sha384:b5a3bc230d7a7daa301b795ad1b7ca9ff379d5f9dc315afcb1fe19c424e0ad93ddb86c31ca80bca89d2f0e2eaf44a321"
+        },
+        {
+          "id": "boundary-preserved",
+          "result": "passed",
+          "detailDigest": "sha384:3b7d6eac71cc125c6b4f4b5e47176183dba706b7793a6e2b8612b3ee4c37905386f1209bf80d89c3aa900e56fc1197e3"
+        }
+      ],
+      "beforeStateDigest": "sha384:0dd8ba81b2af525433f5ac85415fd5e1a3052a53bd345b47abc11bdf995d907271e6319f762aa5d8386eee616c2014ad",
+      "afterStateDigest": "sha384:e37661a45865b0e49805d6b5d941d85bc07e08ca50f43ad8a3d91738f2b1e65213a70d62ff3e5cd9a4741d06da4ca8cb",
+      "durableEffectCount": 0,
+      "faults": [],
+      "evidenceRefs": [
+        {
+          "kind": "ledger:docs/m7/m6-postfix-audit-ledger.md",
+          "digest": "sha384:2824ace2ef341dda70018f638f0d49b72772d0afd7f4bdc1b85f9eea2716805d144609540449f53ed2459dbdb958d4b4"
+        },
+        {
+          "kind": "source:crates/pqvcs-server-sim/tests/integration/m6_pilot.rs",
+          "digest": "sha384:c4637ad02ed132c0f19e4b75d8cc898a277b431520dffdc47329ff4a1c826337004032ecef9aabc26fd889294e5fd1f1"
+        },
+        {
+          "kind": "source:docs/m6/g1-pilot-terms.md",
+          "digest": "sha384:7bcb8c264d969561b4a3dff604c111dd12955dfa9539fefc55b6cd237e1656e2e3f5b91c16317039ed33368b61cdbd84"
+        },
+        {
+          "kind": "source:docs/m6/g2-pilot-evidence.md",
+          "digest": "sha384:bbc2beee59640cfcd888dcdf275aec1d1ad429796490dfac057b7c18ae206603a67e4923cebb3e7d9b9333057f663bf2"
+        },
+        {
+          "kind": "source:scripts/m7-native-rehearsal.py",
+          "digest": "sha384:9f7d559557546ab785b170120d9f1eae72faa27449cdf8bc328fb949f0a03b6aa0d4d3beeaeed79b9518fe45e25e820d"
+        },
+        {
+          "kind": "generated-evidence:target/m7-native-rehearsal/native-1797646110012/native-summary.json",
+          "digest": "sha384:3a6befb2117136c0ffd258f1b225ba3b860017424dba36add07c1c58f6f2aa6f93e3dcaa868c01ac7c7b85fb404b438f"
+        },
+        {
+          "kind": "external-report:wave4-SCRUM-258-omarchy-report.md",
+          "digest": "sha384:bc140d709d7baaafd26d719ceeadb345f1a95116636522389e7df043ead1267e44b45a0afdf7a58346308e39d4c87112"
+        }
+      ]
+    }
+  ],
+  "redaction": {
+    "scanner": "m7-qualify-secret-scan/v1",
+    "secretsFound": false,
+    "omittedFields": [
+      "external agent transcript paths",
+      "host-specific absolute paths in prior reports"
+    ]
+  }
+}
