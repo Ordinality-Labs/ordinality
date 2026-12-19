@@ -200,6 +200,8 @@ fn write(path: &Path, bytes: &[u8], private: bool) {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
     }
+    #[cfg(not(unix))]
+    let _ = private;
 }
 fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")

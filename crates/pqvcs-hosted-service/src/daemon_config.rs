@@ -260,6 +260,8 @@ fn read_limited(path: &Path, maximum: u64, private: bool) -> Result<Vec<u8>, Dae
             ));
         }
     }
+    #[cfg(not(unix))]
+    let _ = private;
     fs::read(path).map_err(|error| io_error(path, &error))
 }
 
