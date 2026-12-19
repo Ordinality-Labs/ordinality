@@ -11,7 +11,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::io::{Read, Write};
+use std::io::Read;
+#[cfg(test)]
+use std::io::Write;
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -242,7 +244,6 @@ trait TlsConn {
         deadline: Deadline,
         cancel: &CancellationToken,
     ) -> Result<(), TransportError>;
-    fn handshaking(&self) -> bool;
     fn negotiated_protocol_tls13(&self) -> bool;
     fn alpn(&self) -> Option<Vec<u8>>;
     fn leaf_cert(&self) -> Option<Vec<u8>>;
@@ -277,9 +278,6 @@ macro_rules! impl_tls_conn {
                     }
                 }
                 Ok(())
-            }
-            fn handshaking(&self) -> bool {
-                self.is_handshaking()
             }
             fn negotiated_protocol_tls13(&self) -> bool {
                 self.protocol_version() == Some(rustls::ProtocolVersion::TLSv1_3)
@@ -635,17 +633,14 @@ impl<H: ServiceHandler> TlsServiceListener<H> {
                 Deadline::after(Duration::from_secs(15)),
                 &CancellationToken::new(),
             )
-            .map_err(|error| {
+            .inspect_err(|_| {
                 record.failure_phase = Some(TlsPhase::Handshake);
-                error
             })?;
-            verify_negotiated(&conn, record).map_err(|error| {
+            verify_negotiated(&conn, record).inspect_err(|_| {
                 record.failure_phase = Some(TlsPhase::Handshake);
-                error
             })?;
-            verify_leaf(&conn, &self.trust, None, record).map_err(|error| {
+            verify_leaf(&conn, &self.trust, None, record).inspect_err(|_| {
                 record.failure_phase = Some(TlsPhase::PeerVerification);
-                error
             })?;
             Ok::<(), TransportError>(())
         })();
@@ -781,18 +776,17 @@ impl TlsClient {
         let mut conn = ClientConnection::new(self.client_config.clone(), self.server_name.clone())
             .map_err(|_| TransportError::AuthenticationFailed)?;
         conn.complete_io_bounded(&mut stream, deadline, cancel)
-            .map_err(|error| {
+            .inspect_err(|_| {
                 record.failure_phase = Some(TlsPhase::Handshake);
-                error
             })?;
-        verify_negotiated(&conn, record).map_err(|error| {
+        verify_negotiated(&conn, record).inspect_err(|_| {
             record.failure_phase = Some(TlsPhase::Handshake);
-            error
         })?;
-        verify_leaf(&conn, &self.trust, Some(&self.service_identity), record).map_err(|error| {
-            record.failure_phase = Some(TlsPhase::PeerVerification);
-            error
-        })?;
+        verify_leaf(&conn, &self.trust, Some(&self.service_identity), record).inspect_err(
+            |_| {
+                record.failure_phase = Some(TlsPhase::PeerVerification);
+            },
+        )?;
         let mut framed = StreamOwned::new(conn, stream);
         map_alert(client_framed_exchange(
             &mut framed,

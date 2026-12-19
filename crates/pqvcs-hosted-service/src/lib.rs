@@ -17,6 +17,8 @@
 
 /// M8 scoped external-admission binding for hosted service operations.
 pub mod admission;
+/// M8 independently operated witness rotation exchange and integration.
+pub mod operators;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
