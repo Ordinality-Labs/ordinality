@@ -1,14 +1,14 @@
 //! Offline proof verification command.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
 use pqvcs_server_core::change_proof::{
-    evaluate_at, missing_dependencies, sha384, IncompleteProof, PccRefusal, ProofVerdict,
-    RecordKind, RefusalCode,
+    evaluate_at_with_objects, missing_dependencies, sha384, IncompleteProof, PccRefusal,
+    ProofVerdict, RecordKind, RefusalCode,
 };
 use pqvcs_server_core::offline_bundle::{
     read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes,
@@ -214,11 +214,11 @@ fn candidate_object_id(path: &Path) -> Option<Vec<u8>> {
     None
 }
 
-fn object_ids_from_roots_with_budget(
+fn objects_from_roots_with_budget(
     roots: &[PathBuf],
     budget: ObjectRootBudget,
-) -> Result<BTreeSet<Vec<u8>>, CliError> {
-    let mut ids = BTreeSet::new();
+) -> Result<BTreeMap<Vec<u8>, Vec<u8>>, CliError> {
+    let mut objects = BTreeMap::new();
     let mut pending = roots.to_vec();
     let mut files_seen = 0usize;
     let mut total_bytes = 0u64;
@@ -271,17 +271,21 @@ fn object_ids_from_roots_with_budget(
                     total_bytes = total_bytes
                         .saturating_add(u64::try_from(object_bytes.len()).unwrap_or(u64::MAX));
                     if sha384(&object_bytes).as_slice() == object_id.as_slice() {
-                        ids.insert(object_id);
+                        objects.insert(object_id, object_bytes);
                     }
                 }
             }
         }
     }
-    Ok(ids)
+    Ok(objects)
 }
 
-fn object_ids_from_roots(roots: &[PathBuf]) -> Result<BTreeSet<Vec<u8>>, CliError> {
-    object_ids_from_roots_with_budget(roots, ObjectRootBudget::default())
+fn objects_from_roots(roots: &[PathBuf]) -> Result<BTreeMap<Vec<u8>, Vec<u8>>, CliError> {
+    objects_from_roots_with_budget(roots, ObjectRootBudget::default())
+}
+
+fn object_ids(objects: &BTreeMap<Vec<u8>, Vec<u8>>) -> BTreeSet<Vec<u8>> {
+    objects.keys().cloned().collect()
 }
 
 /// Verify a proof bundle without repository writes, locks, network, or clock access.
@@ -305,7 +309,6 @@ pub fn verify(args: &ProofVerifyArgs) -> Result<(), CliError> {
                 1,
             )
         })?;
-
     let mut effective_roots = args.object_roots.clone();
     if let Some(repo) = &args.repo {
         if let Some(config) = read_repo_config(repo)? {
@@ -346,20 +349,19 @@ pub fn verify(args: &ProofVerifyArgs) -> Result<(), CliError> {
         }
     }
 
-    if args.repo.is_some() || !effective_roots.is_empty() {
-        let available = object_ids_from_roots(&effective_roots)?;
+    let objects = objects_from_roots(&effective_roots)?;
+    let mut verdict = evaluate_at_with_objects(&bytes, args.evaluation_time, &objects);
+    if matches!(verdict, ProofVerdict::Accepted(_))
+        && (args.repo.is_some() || !effective_roots.is_empty())
+    {
+        let available = object_ids(&objects);
         let missing = missing_dependencies(&bundle.envelope, &available);
         if !missing.is_empty() {
-            let output = proof_output::format_verify_incomplete(
-                &IncompleteProof { missing },
-                args.evaluation_time,
-                args.json,
-            );
-            return Err(proof_output::verify_error(output, 2));
+            verdict = ProofVerdict::Incomplete(IncompleteProof { missing });
         }
     }
 
-    match evaluate_at(&bytes, args.evaluation_time) {
+    match verdict {
         ProofVerdict::Accepted(proof) => {
             let output = proof_output::format_verify_accepted(
                 &proof.digests,
@@ -437,7 +439,7 @@ mod tests {
         write_object(&dir.0, b"alpha");
         write_object(&dir.0, b"beta");
         write_object(&dir.0, b"gamma");
-        let err = object_ids_from_roots_with_budget(
+        let err = objects_from_roots_with_budget(
             std::slice::from_ref(&dir.0),
             ObjectRootBudget {
                 max_file_bytes: 1024,
@@ -457,7 +459,7 @@ mod tests {
         let dir = TempDir::new("total-bytes");
         write_object(&dir.0, &[1u8; 20]);
         write_object(&dir.0, &[2u8; 20]);
-        let err = object_ids_from_roots_with_budget(
+        let err = objects_from_roots_with_budget(
             std::slice::from_ref(&dir.0),
             ObjectRootBudget {
                 max_file_bytes: 32,
@@ -477,7 +479,7 @@ mod tests {
         let dir = TempDir::new("within-and-nonhex");
         let id1 = write_object(&dir.0, b"one");
         let id2 = write_object(&dir.0, b"two");
-        let found = object_ids_from_roots_with_budget(
+        let found = objects_from_roots_with_budget(
             std::slice::from_ref(&dir.0),
             ObjectRootBudget {
                 max_file_bytes: 16,
@@ -486,10 +488,10 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(found, BTreeSet::from([id1, id2]));
+        assert_eq!(object_ids(&found), BTreeSet::from([id1, id2]));
 
         fs::write(dir.0.join("notes.txt"), b"x").unwrap();
-        let err = object_ids_from_roots_with_budget(
+        let err = objects_from_roots_with_budget(
             std::slice::from_ref(&dir.0),
             ObjectRootBudget {
                 max_file_bytes: 16,

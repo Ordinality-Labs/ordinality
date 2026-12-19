@@ -20,7 +20,7 @@ use pqvcs_keystore::KeyStore;
 use pqvcs_server_core::capsule;
 use pqvcs_server_core::change_proof::{
     self, integration_digest, integration_record, DurabilityRecordFields, IntegrationRecordFields,
-    ProofEnvelope, ProofRecord, RecordKind, RefusalCode,
+    PccRefusal, ProofEnvelope, ProofRecord, RecordKind, RefusalCode,
 };
 use pqvcs_server_core::merge::{MERGE_ENGINE_ID, MERGE_ENGINE_VERSION};
 use pqvcs_server_core::rec_codec::{put_b, put_id, put_id_list, put_n, put_u64, HashAlg, TypedId};
@@ -323,6 +323,31 @@ fn write_atomic(path: &Path, bytes: &[u8], allow_identical: bool) -> Result<(), 
     })
 }
 
+fn capture_working_copy_for_proof<'a>(
+    repo: &Repo,
+    idx: &OpIndex,
+    message: Option<&str>,
+    input: CaptureInput<'_>,
+    backing: &'a dyn ObjectStore,
+) -> Result<(proof::CapturedSnapshot, proof::ScanOverlayStore<'a>), proof::ProofSnapshotError> {
+    let overlay = proof::ScanOverlayStore::new(backing, repo.config().hash);
+    let mut scan = crate::wc::scan::scan_revision_with_store(repo, idx, &[], &overlay)?;
+    if let Some(message) = message.filter(|message| !message.is_empty()) {
+        if let Some((scan_view, scan_revision)) = scan.changed.take() {
+            let mut change =
+                Change::decode(&overlay.get(&scan_revision)?).map_err(KernelError::from)?;
+            change.description = message.as_bytes().to_vec();
+            let described_revision = overlay.put(&change.encode()?)?;
+            let described_view =
+                View::new(described_revision.clone(), scan_view.branches().to_vec())?;
+            overlay.put(&described_view.encode()?)?;
+            scan.changed = Some((described_view, described_revision));
+        }
+    }
+    let snapshot = proof::capture_scan_with_store(repo, idx, &scan, input, &overlay)?;
+    Ok((proof::CapturedSnapshot { scan, snapshot }, overlay))
+}
+
 /// Runs proof creation. The warrant scope predicate is evaluated while every
 /// newly scanned object is still memory-only, so a refusal cannot mutate the log,
 /// object store or Git publication state.
@@ -350,13 +375,12 @@ pub fn create(args: &ProofCreateArgs) -> Result<(), CliError> {
         intent,
     };
     let (captured, overlay) =
-        proof::capture_working_copy_ephemeral(&repo, &idx, &[], input, repo.store()).map_err(
-            |error| match error {
-                proof::ProofSnapshotError::Cli(error) => error,
-                proof::ProofSnapshotError::UnchangedScan => CliError::NothingToSave,
-                error => CliError::Proof(error.to_string()),
-            },
-        )?;
+        capture_working_copy_for_proof(&repo, &idx, args.message.as_deref(), input, repo.store())
+            .map_err(|error| match error {
+            proof::ProofSnapshotError::Cli(error) => error,
+            proof::ProofSnapshotError::UnchangedScan => CliError::NothingToSave,
+            error => CliError::Proof(error.to_string()),
+        })?;
     let snapshot = &captured.snapshot;
     let policy = policy_snapshot(&repo)?;
     let mut notice = std::io::stderr();
@@ -506,15 +530,15 @@ pub fn create(args: &ProofCreateArgs) -> Result<(), CliError> {
         .cloned()
         .ok_or(KernelError::InvalidParams("proof create needs init"))?;
     let view = View::decode(&repo.store().get(&view_id)?).map_err(KernelError::from)?;
-    let description = args.message.as_deref().unwrap_or("").as_bytes();
-    let recorded = super::save::record_save_commit(
+    let now = SystemClock.now();
+    let recorded = super::save::record_saved_revision(
         &repo,
         &mut idx,
         &signer,
         &view,
         &scan_revision,
         &scan_change,
-        description,
+        now,
     )?;
     let save_op = recorded.op;
     let now = recorded.now;
@@ -594,37 +618,67 @@ pub fn create(args: &ProofCreateArgs) -> Result<(), CliError> {
         let durability = change_proof::durability_record(durability_fields)
             .map_err(|error| CliError::Proof(error.to_string()))?;
 
-        let mapping_record = if snapshot.repository.git.ordinal_revision.is_empty() {
-            vec![0; 48]
+        let publication = if snapshot.repository.git.present {
+            let publication_snapshot = proof::capture_git_publication(
+                &repo,
+                &idx,
+                proof::GitPublicationInput {
+                    before: &snapshot.repository.git,
+                    ordinal_head: snapshot.proposal.change_id,
+                },
+            )
+            .map_err(|error| CliError::Proof(error.to_string()))?;
+            match publication_snapshot.facts.outcome {
+                change_proof::PccPublicationOutcome::Published => {}
+                change_proof::PccPublicationOutcome::Race => {
+                    return Err(CliError::Proof(
+                        PccRefusal::new(RefusalCode::PccPublicationRace, "publication.targetRef")
+                            .to_string(),
+                    ));
+                }
+                change_proof::PccPublicationOutcome::Indeterminate => {
+                    return Err(CliError::Proof(
+                        PccRefusal::new(
+                            RefusalCode::PccPublicationIndeterminate,
+                            "publication.afterGitCommit",
+                        )
+                        .to_string(),
+                    ));
+                }
+            }
+            publication_snapshot
+                .record()
+                .map_err(|error| CliError::Proof(error.to_string()))?
         } else {
-            snapshot.repository.git.mapping_record.clone()
-        };
-        let publication_digest_placeholder = vec![0; 48];
-        let mut publication = ProofRecord {
-            kind: RecordKind::Publication,
-            fields: vec![
-                bytes_field(1, b"git-colocation".to_vec()),
-                bytes_field(2, snapshot.repository.git.branch.clone()),
-                bytes_field(3, snapshot.repository.git.head.clone()),
-                bytes_field(4, snapshot.repository.git.head.clone()),
-                bytes_field(5, Vec::new()),
-                bytes_field(6, snapshot.proposal.change_id.to_vec()),
-                bytes_field(7, mapping_record),
-                bytes_field(8, operation_digest.clone()),
-                bool_field(9, true),
-                bytes_field(10, b"published".to_vec()),
-                bool_field(11, false),
-                bool_field(12, false),
-                list_field(13, Vec::new()),
-                bytes_field(14, publication_digest_placeholder),
-                bytes_field(15, Vec::new()),
-            ],
+            let mut standalone = ProofRecord {
+                kind: RecordKind::Publication,
+                fields: vec![
+                    bytes_field(1, b"local-ordinal-status".to_vec()),
+                    bytes_field(2, Vec::new()),
+                    bytes_field(3, Vec::new()),
+                    bytes_field(4, Vec::new()),
+                    bytes_field(5, Vec::new()),
+                    bytes_field(6, snapshot.proposal.change_id.to_vec()),
+                    bytes_field(7, vec![0; 48]),
+                    bytes_field(8, operation_digest.clone()),
+                    bool_field(9, true),
+                    bytes_field(10, b"published".to_vec()),
+                    bool_field(11, false),
+                    bool_field(12, false),
+                    list_field(13, Vec::new()),
+                    bytes_field(14, vec![0; 48]),
+                    bytes_field(15, Vec::new()),
+                ],
+            };
+            let standalone_digest = change_proof::publication_digest(&standalone)
+                .map_err(|error| CliError::Proof(error.to_string()))?;
+            if let Some(field) = standalone.fields.iter_mut().find(|field| field.id == 14) {
+                field.value = change_proof::PccValue::Bytes(standalone_digest.to_vec());
+            }
+            standalone
         };
         let publication_digest_value = change_proof::publication_digest(&publication)
             .map_err(|error| CliError::Proof(error.to_string()))?;
-        if let Some(field) = publication.fields.iter_mut().find(|field| field.id == 14) {
-            field.value = change_proof::PccValue::Bytes(publication_digest_value.to_vec());
-        }
 
         let (capsule, manifest, manifest_hash) = capsule_bytes(
             &snapshot.authority.authority_domain,
@@ -696,6 +750,7 @@ pub fn create(args: &ProofCreateArgs) -> Result<(), CliError> {
             ],
         };
         let mut envelope = ProofEnvelope {
+            version: change_proof::ProofVersion::V1,
             records: vec![
                 ProofRecord {
                     kind: RecordKind::Header,

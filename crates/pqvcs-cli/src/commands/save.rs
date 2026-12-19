@@ -289,7 +289,6 @@ pub(super) fn record_save_commit(
     current: &Change,
     description: &[u8],
 ) -> Result<RecordedSave, CliError> {
-    let attached = attached_sync_point_branch(repo, idx)?;
     let now = SystemClock.now();
     let described_change = Change {
         id: current.id,
@@ -299,23 +298,38 @@ pub(super) fn record_save_commit(
         description: description.to_vec(),
         time: now,
     };
+    let described = repo.store().put(&described_change.encode()?)?;
+    record_saved_revision(repo, idx, signer, view, &described, &described_change, now)
+}
+
+/// Advances the resolved attached branch (or `main`) to an already-persisted
+/// revision, creates the next working-copy change, and appends `op_type::SAVE`.
+pub(super) fn record_saved_revision(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &crate::keys::Signer,
+    view: &View,
+    saved_revision: &ObjectId,
+    saved_change: &Change,
+    now: u64,
+) -> Result<RecordedSave, CliError> {
+    let attached = attached_sync_point_branch(repo, idx)?;
     let batch = repo.store().batch();
-    let described = batch.put(&described_change.encode()?)?;
     let next_change = Change {
         id: ChangeId::random()?,
-        parents: vec![described.clone()],
+        parents: vec![saved_revision.clone()],
         predecessors: Vec::new(),
-        tree: current.tree.clone(),
+        tree: saved_change.tree.clone(),
         description: Vec::new(),
         time: now,
     };
     let next = batch.put(&next_change.encode()?)?;
 
-    let branch = branch_to_move(view, current.parents.first(), attached.as_deref());
+    let branch = branch_to_move(view, saved_change.parents.first(), attached.as_deref());
     let mut branches = view.branches().to_vec();
     if let Some(branch) = branch {
         branches.retain(|(name, _)| name.as_slice() != branch.as_slice());
-        branches.push((branch, described.clone()));
+        branches.push((branch, saved_revision.clone()));
     }
     let next_view = View::new(next.clone(), branches)?;
     batch.put(&next_view.encode()?)?;
@@ -326,13 +340,13 @@ pub(super) fn record_save_commit(
         signer,
         op_type::SAVE,
         &next_view,
-        &[described.clone(), next],
+        &[saved_revision.clone(), next],
         None,
     )?;
     Ok(RecordedSave { op, now })
 }
 
-pub(super) fn attached_sync_point_branch(
+pub(crate) fn attached_sync_point_branch(
     repo: &Repo,
     idx: &OpIndex,
 ) -> Result<Option<Vec<u8>>, CliError> {
@@ -356,7 +370,7 @@ pub(super) fn attached_sync_point_branch(
     }
 }
 
-pub(super) fn branch_to_move(
+pub(crate) fn branch_to_move(
     view: &View,
     parent: Option<&ObjectId>,
     attached: Option<&[u8]>,
