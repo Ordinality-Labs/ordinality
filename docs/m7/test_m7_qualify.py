@@ -245,7 +245,7 @@ class ManifestTests(M7QualifyTestCase):
 
     def test_fixture_cases_are_unique_and_cover_all_frozen_references(self) -> None:
         cases = self.manifest["cases"]
-        self.assertEqual(len(cases), 39)
+        self.assertEqual(len(cases), 46)
         fixture_cases = [case for case in cases if case["suite"] == "fixtures"]
         self.assertEqual(
             [case["caseId"] for case in fixture_cases],
@@ -266,6 +266,19 @@ class ManifestTests(M7QualifyTestCase):
             {ref for case in fixture_cases for ref in case["faultPoints"]},
             {row["id"] for row in self.manifest["faultPoints"]},
         )
+
+    def test_audit_m7_cases_are_registered_as_evidence_records(self) -> None:
+        audit = [case for case in self.manifest["cases"] if case["suite"] == "audit-m7"]
+        self.assertEqual(
+            [case["caseId"] for case in audit],
+            [f"M7Q-AUDIT-M7-{index:03d}" for index in range(1, 8)],
+        )
+        self.assertTrue(all(case["mode"] == "evidence" for case in audit))
+        self.assertTrue(all(case["ownerTask"] == "M7-4.2" for case in audit))
+        self.assertTrue(all(case["status"] == "frozen-evidence-record" for case in audit))
+        self.assertTrue(all(case["expectedOutcome"] == "evidence-passed" for case in audit))
+        self.assertIn("AC-14", {criterion for case in audit for criterion in case["acceptanceCriteria"]})
+        self.assertEqual(sum(len(case["assertions"]) for case in audit), 26)
 
     def test_rollout_cases_are_registered_under_m7_3_4(self) -> None:
         rollout = [case for case in self.manifest["cases"] if case["suite"] == "rollout"]
