@@ -21,3 +21,16 @@ pqvcs-server-core.workspace = true
 [dev-dependencies]
 pqvcs-server-sim = { path = "../pqvcs-server-sim", default-features = false }
 serde_json.workspace = true
+rcgen.workspace = true
+
+[[bin]]
+name = "backup_custody"
+path = "src/bin/backup_custody.rs"
+
+[[bin]]
+name = "telemetry_server"
+path = "src/bin/telemetry_server.rs"
+
+[[bin]]
+name = "witness_operator"
+path = "src/bin/witness_operator.rs"
