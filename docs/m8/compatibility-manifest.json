@@ -48,8 +48,8 @@
       "path": "docs/m8/tasks.md",
       "role": "m8-contract",
       "required": true,
-      "bytes": 28825,
-      "sha384": "sha384:7055640d83289b213b1f38ad8488b8c727749f0f422bfb1c1916b7c1d1f151d52fbb613bf86b2b89475ac5fe78a4d455",
+      "bytes": 29963,
+      "sha384": "sha384:1ad3768146ba3234930b453728316b86d11e014177612f06eee8fd2a2c39fccd599fd2d2dbef73244ae2df1ad0ac781f",
       "notes": "M8 task and verification-label contract"
     },
     {
@@ -66,8 +66,8 @@
       "path": "docs/m8/README.md",
       "role": "m8-contract",
       "required": true,
-      "bytes": 2614,
-      "sha384": "sha384:55a3d25844bd1b16e60244a8395b5e64cc8496528b8d1c03e3b2294c4b54efd6105516168368fbe79df0e8cf06c8e7b7",
+      "bytes": 3282,
+      "sha384": "sha384:4243e8037df728e34f52d8572f356710caa6b03f62eefb7851a334af824351fcc68f440e5aa9076459655a1155765cd0",
       "notes": "M8 scope and gate overview"
     },
     {

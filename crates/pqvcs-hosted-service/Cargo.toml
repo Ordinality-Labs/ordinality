@@ -1,6 +1,6 @@
 [package]
 name = "pqvcs-hosted-service"
-description = "M7 authenticated hosted transport service"
+description = "M7/M8 authenticated hosted transport service with production adapter, TLS service, and daemon binaries"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
