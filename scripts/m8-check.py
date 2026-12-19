@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -1650,9 +1651,32 @@ def execute(args: argparse.Namespace) -> dict[str, Any]:
             "boundary": "synthetic-local-only; G1 closed; G3 ineligible; no 1.0 freeze approval",
             "generatedAtMs": int(time.time() * 1000),
         }
-    elif command in {"matrix", "replay"}:
-        owner = "M8-1.2" if command == "matrix" else "M8-2.2"
-        fail(ERR_PREREQUISITE, f"{command} runner is owned by {owner} and is not registered by M8-0.2", f"$.commands.{command}")
+    elif command == "matrix":
+        completed = subprocess.run(
+            [sys.executable, str(REPO / "scripts" / "m8_matrix.py")],
+            cwd=REPO,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+            timeout=1800,
+        )
+        if completed.returncode != 0:
+            try:
+                runner_error = json.loads(completed.stderr.decode("utf-8"))
+                code = str(runner_error["code"])
+                message = str(runner_error["message"])
+                path = str(runner_error.get("path", "$"))
+            except Exception:
+                code = ERR_PREREQUISITE
+                message = "matrix runner failed without machine-readable error output"
+                path = "$.commands.matrix"
+            fail(code, message, path)
+        try:
+            result = json.loads(completed.stdout.decode("utf-8"))
+        except json.JSONDecodeError:
+            fail(ERR_PREREQUISITE, "matrix runner did not emit machine-readable result JSON", "$.commands.matrix")
+    elif command == "replay":
+        fail(ERR_PREREQUISITE, "replay runner is owned by M8-2.2 and is not registered by M8-0.2", "$.commands.replay")
     elif command in {"audit-wire", "audit-service"}:
         kind = command.removeprefix("audit-")
         env_var = "ORD_M8_AUDIT_WIRE" if kind == "wire" else "ORD_M8_AUDIT_SERVICE"

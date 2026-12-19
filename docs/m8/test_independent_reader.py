@@ -254,9 +254,9 @@ class IndependentReaderPositiveTests(unittest.TestCase):
                 self.assertEqual(case["expect"]["transitionID"], reader.sha384(raw).hex())
                 self.assertEqual(case["expect"]["offsets"], parsed["offsets"])
 
-    def test_matrix_runner_module_executes_independent_rows_then_fails_closed_without_binary_pins(self) -> None:
+    def test_matrix_runner_fails_closed_for_incomplete_explicit_binary_pins(self) -> None:
         completed = subprocess.run(
-            [sys.executable, "scripts/m8_matrix.py"],
+            [sys.executable, "scripts/m8_matrix.py", "--historical-binary", "/bin/true"],
             cwd=REPO,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -268,7 +268,7 @@ class IndependentReaderPositiveTests(unittest.TestCase):
         error = json.loads(completed.stderr.decode("utf-8"))
         self.assertEqual("pqvcs/m8-matrix-error/v1", error["schema"])
         self.assertEqual("ERR_M8_MATRIX_BINARY_PIN", error["code"], completed.stderr.decode("utf-8"))
-        self.assertIn("pinned historical and candidate binaries", error["message"])
+        self.assertIn("explicit SHA-384 pin", error["message"])
 
     def test_witness_objects_and_rosters_roundtrip_and_bind_digests(self) -> None:
         seen = set()
