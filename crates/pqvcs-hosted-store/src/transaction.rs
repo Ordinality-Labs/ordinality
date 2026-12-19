@@ -976,11 +976,12 @@ impl FencedTransactionStore for PgHostedStore {
         let mut already_committed = false;
         if inserted == 0 {
             let row = tx
-                .query_one(
+                .query_opt(
                     "SELECT subject,actor,request_digest,status FROM pqvcs_hosted_store.tx_intents WHERE scope_key=$1 AND operation=$2 AND request_id=$3 FOR UPDATE",
                     &[&&self.scope_key[..], &intent.operation, &intent.request_id],
                 )
-                .map_err(crate::map_pg_error)?;
+                .map_err(crate::map_pg_error)?
+                .ok_or(StorageFailure::AlreadyExists)?;
             if row.get::<_, Vec<u8>>(0) != intent.subject
                 || row.get::<_, Vec<u8>>(1) != intent.actor
                 || row.get::<_, Vec<u8>>(2).as_slice() != intent.request_digest
