@@ -33,3 +33,5 @@ The inherited wave-2 tree failed PINS before any matrix execution because `docs/
 ## Result artifact
 
 `compatibility-matrix-result.json` is the machine-readable output of one exact MATRIX command recorded with this task. Each row has pass/fail status, and the artifact records command exit codes, output digests, source revisions, built binary digests, and the synthetic boundary. Round-trip success is explicitly not digest or transition authority; authority rows are separately identified above.
+
+Hygiene note: the committed result artifact redacts each checkout-local absolute path prefix as `<repo-root>`. That redaction does not change source revisions, binary digests, command exit codes, output digests, row outcomes, or the synthetic boundary; the local prefix is not part of any committed digest or schema pin. The candidate `sourceRevision` remains `22d4a6ab68b7bb0af17c7397348b936cfb358847` verbatim, and the matrix did not run on `3872576c7e3d987f222432bfdd20c5d5cb5ebd5e`.

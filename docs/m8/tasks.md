@@ -1,9 +1,17 @@
 # M8 task DAG: 1.0 wire stability and hosted proof qualification
 
-**Status:** implementation backlog for the [requirements](requirements.md),
-[wire contract](wire-compatibility.md) and [design](design.md). One SCRUM
-epic, 32 tasks in six waves. No implementation, qualification, freeze or
-external operation is marked complete by this plan.
+**Status:** implementation backlog and integration progress record for the
+[requirements](requirements.md), [wire contract](wire-compatibility.md) and
+[design](design.md). One SCRUM epic, 32 tasks in six waves. Through
+`3872576c7e3d987f222432bfdd20c5d5cb5ebd5e` (`3872576c`), Waves 0-2
+completed integration and passed on
+`22d4a6ab68b7bb0af17c7397348b936cfb358847` (`22d4a6ab`); the M8-3.1
+compatibility matrix passed on that wave-2 candidate with 15/15 rows, and
+Wave 3 source integration, including five standalone
+`pqvcs-hosted-service` binaries, landed at `3872576c`. M8-3.2 through
+M8-3.6 `--mode real` and Wave 4 (`M8-4.1` through `M8-4.4`) remain in
+progress. No W3 real-mode lane or Wave 4 result is marked complete, and
+this plan neither freezes 1.0 nor authorizes external operation.
 
 ## 1. Working rules
 
@@ -27,6 +35,13 @@ external operation is marked complete by this plan.
   repair under the owner and repeat affected checks and independent review.
   Report missing infrastructure as blocked, never replace a real case with
   a simulation. No silent transfer of results to a changed candidate.
+- `origin/main` synchronization decision, 2026-12-19: the five merged CI
+  performance/cache pull requests `#447`, `#448`, `#449`, `#453` and `#454`
+  (present in `origin/main` at `6562732ddb0b8dd389b7bc5f1fad169698efa715`)
+  remain unmerged into the M8 integration line at `3872576c`. Defer that
+  merge until the final pre-`M8-5.1` integration. The merge changes the
+  candidate source, so re-run the Wave 4 checks on the post-merge commit
+  under this document before using any W4 result.
 
 ## 2. Founder and external gates
 
@@ -155,15 +170,16 @@ Record blockers even if an earlier join prevents packet completion.
 
 ## 4. Verification commands
 
-Run from the repository root. These are **future task acceptance commands**,
-not results of drafting. `python` denotes Python 3 (use `python3` on Linux
+Run from the repository root. These are acceptance commands, not results
+of drafting or integration. `python` denotes Python 3 (use `python3` on Linux
 where needed). Each row owns the new test target or runner functionality it
-first names; `m8_*` tests and `scripts/m8-check.py` are **deliverables**,
-not present at the M7 baseline. M8-0.2 supplies the latter's subcommand
-registry, audit, packet and decision validators with negative controls.
-M8-1.2 supplies `matrix` with historical binary pins from M8-0.1;
-M8-2.2 supplies `replay`. Integrate them before freezing W2. Validate
-later evidence from the immutable local run
+first names. The `m8_*` tests and `scripts/m8-check.py` were M8 deliverables
+absent from the M7 baseline; they are present in the integrated tree through
+`3872576c`, but their presence is not completion evidence. M8-0.2 supplies
+the latter's subcommand registry, audit, packet and decision validators with
+negative controls. M8-1.2 supplies `matrix` with historical binary pins from
+M8-0.1; M8-2.2 supplies `replay`. They were integrated in the W2
+candidate at `22d4a6ab`. Validate later evidence from the immutable local run
 directory selected by `ORD_M8_EVIDENCE_DIR`, never from a network lookup.
 Require exit 0, expected nonzero test selection and every registered assertion;
 assert deliberate negative exits within the suite. Stop on first failed

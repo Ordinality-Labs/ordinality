@@ -1,8 +1,16 @@
 # M8: 1.0 wire stability and hosted proof qualification
 
-**Status:** specification draft, 2026-12-18. Implementation baseline:
-`78722bb0348794bec062ef55e02685144e2b1f81` (M7, #446). No 1.0 label,
-production qualification, tenant admission or release is asserted here.
+**Status:** implementation in progress through
+`3872576c7e3d987f222432bfdd20c5d5cb5ebd5e` (`3872576c`), 2026-12-19.
+Waves 0-2 completed integration and passed on
+`22d4a6ab68b7bb0af17c7397348b936cfb358847` (`22d4a6ab`); the M8-3.1
+compatibility matrix also passed on that wave-2 candidate with 15/15 rows.
+That matrix evidence remains bound to `22d4a6ab`; it did not run on
+`3872576c`. Wave 3 source integration, including five standalone
+`pqvcs-hosted-service` binaries, landed at `3872576c`. M8-3.2 through
+M8-3.6 `--mode real` and Wave 4 (`M8-4.1` through `M8-4.4`) remain in
+progress. This document does not assert any W3 real-mode lane pass, Wave 4
+pass, production qualification, tenant admission, 1.0 label or release.
 
 The test of 1.0 is whether an independent reader can explain the same
 change after the writer upgrades, the witnesses rotate and the host is
@@ -33,7 +41,9 @@ disposable local environments are in scope. "Real" means the actual
 adapter and independent processes under those constraints, not a public
 endpoint, production data or simulated customer approval. Do not provision,
 spend, contact tenants, roll out or publish. Formal external terms are
-necessary but not sufficient for a later named G3 rollout.
+necessary but not sufficient for a later named G3 rollout. G3 remains
+ineligible. All current M8 qualification evidence is synthetic/local-only and
+contains no external tenant data; no 1.0 wire freeze is claimed.
 
 The [format roadmap](../format-spec/README.md), [M6 exit evidence](../m6/g2-pilot-evidence.md),
 [M7 requirements](../m7/requirements.md), [independent audit](../m7/independent-audit-m7.md)
