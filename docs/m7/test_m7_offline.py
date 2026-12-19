@@ -875,6 +875,40 @@ class ProbeReceiptTests(unittest.TestCase):
         self.assertIn("$env:ORD_M7_OFFLINE_PROBE_NONCE", text)
         self.assertIn("Remove-Item -LiteralPath $offlineProbeReceiptPath", text)
 
+    def test_probe_receipt_validates_under_sanitized_m5_and_m6_base_env(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ord-m7-sanitized-env-") as temp_name:
+            root = Path(temp_name)
+            m5_root = root / "m5"
+            m6_root = root / "m6"
+            m5_root.mkdir()
+            m6_root.mkdir()
+            receipt_path = root / "shard-receipt.json"
+            host_env = dict(os.environ)
+            host_env.update(
+                {
+                    "COMPUTERNAME": "FV-AZ123-456",
+                    "USERNAME": "runneradmin",
+                    "USER": "runneradmin",
+                    "ORD_M7_OFFLINE_PROBE_RECEIPT": str(receipt_path),
+                    "ORD_M7_OFFLINE_PROBE_NONCE": "shard-nonce-sanitized",
+                }
+            )
+            with unittest.mock.patch.dict(os.environ, host_env, clear=True):
+                m7_offline.write_probe_receipt(receipt_path, self.passing_probe_payload())
+                sanitized_envs = {
+                    "m5": demo_contract.base_env(m5_root),
+                    "m6": local_baseline.base_env(m6_root),
+                }
+            for label, sanitized in sanitized_envs.items():
+                with self.subTest(harness=label):
+                    self.assertNotIn("COMPUTERNAME", sanitized)
+                    self.assertNotIn("USERNAME", sanitized)
+                    with unittest.mock.patch.dict(os.environ, sanitized, clear=True):
+                        validated = m7_offline.resolve_appcontainer_probe_receipt()
+                    self.assertIsNotNone(validated)
+                    assert validated is not None
+                    self.assertEqual(validated["nonce"], "shard-nonce-sanitized")
+
 
 @unittest.skipUnless(os.name == "nt", "Windows AppContainer requires Windows")
 @unittest.skipUnless(os.environ.get("ORD_M7_LIVE_TEST") == "1", "set ORD_M7_LIVE_TEST=1 for live AppContainer tests")

@@ -1848,9 +1848,7 @@ def windows_powershell_path() -> str:
 
 def current_host_identity() -> str:
     hostname = socket.gethostname().strip().lower()
-    computer = os.environ.get("COMPUTERNAME", "").strip().lower()
-    user = (os.environ.get("USERNAME") or os.environ.get("USER") or "").strip().lower()
-    return f"{sys.platform}|{hostname}|{computer}|{user}"
+    return f"{sys.platform}|{hostname}"
 
 
 def write_probe_receipt(
