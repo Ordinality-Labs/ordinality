@@ -288,11 +288,14 @@ including the operator profile or an owning-row production-adapter runner,
 fail closed with `ERR_M7_PREREQUISITE`. The harness never provisions
 infrastructure and never falls back to simulation.
 
-M7-0.4 registers only the eight `M7Q-FIX-*` contract-oracle cases. Later
-owning rows must add their own cases, executable bindings, exact expected
-assertions, and evidence without weakening the frozen topology, limits,
-profile validation, outcome vocabulary, redaction scanner, or real-mode
-boundary. Changing this manifest invalidates affected qualification evidence.
+M7-0.4 registers the eight `M7Q-FIX-*` contract-oracle cases. M7-3.5
+additionally binds the four `M7Q-NATIVE-*` real cases to
+`scripts/m7-native-rehearsal.py`; that harness is native-Linux-only and
+refuses to relabel evidence from any other platform. Later owning rows must
+add their own cases, executable bindings, exact expected assertions, and
+evidence without weakening the frozen topology, limits, profile validation,
+outcome vocabulary, redaction scanner, or real-mode boundary. Changing this
+manifest invalidates affected qualification evidence.
 
 ## 10. Acceptance mapping
 

@@ -2421,6 +2421,256 @@
         "authoritative reread and digests"
       ],
       "mutationBudget": "synthetic scoped fixture mutations only; no production target"
+    },
+    {
+      "caseId": "M7Q-NATIVE-001",
+      "suite": "native",
+      "mode": "real",
+      "ownerTask": "M7-3.5",
+      "status": "frozen-real-case",
+      "title": "native Linux isolation probe, M5 implementation demo, and M6 local baseline",
+      "acceptanceCriteria": [
+        "AC-02",
+        "AC-07"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "roles": [
+        "enrolled-reader",
+        "auditor"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [
+        "SVC-HOSTED-01"
+      ],
+      "expectedOutcome": "local-accepted",
+      "assertions": [
+        {
+          "id": "linux-isolation-probe",
+          "expect": "the native Linux probe denies direct and descendant network access, enforces read-only inputs, preserves arguments and stdout, and propagates exit status 17"
+        },
+        {
+          "id": "m5-demo-contract",
+          "expect": "the frozen M5 implementation demo completes within budget with same-run hosted refusal and offline-identical verification"
+        },
+        {
+          "id": "m6-local-baseline",
+          "expect": "the frozen M6 standalone and colocated human and agent baseline passes with hosted-environment markers absent"
+        }
+      ],
+      "evidenceRequirements": [
+        "probe JSON",
+        "demo archive digests",
+        "baseline archive digests",
+        "native Linux platform record"
+      ],
+      "mutationBudget": "synthetic local fixtures only; zero hosted external mutations"
+    },
+    {
+      "caseId": "M7Q-NATIVE-002",
+      "suite": "native",
+      "mode": "real",
+      "ownerTask": "M7-3.5",
+      "status": "frozen-real-case",
+      "title": "unenrolled, disabled, outage, cancellation, M6 journey, and pilot comparison",
+      "acceptanceCriteria": [
+        "AC-02",
+        "AC-07",
+        "AC-10"
+      ],
+      "tenants": [
+        "TEAM-ALPHA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2"
+      ],
+      "roles": [
+        "scoped-administrator",
+        "enrolled-reader",
+        "exporter",
+        "auditor"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0",
+        "SVC-CANCEL",
+        "EXPORT-CUTOFF",
+        "RETENTION-EXPIRY"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [
+        "FP-CLOCK-UNKNOWN"
+      ],
+      "backendIdentity": [
+        "SVC-HOSTED-01"
+      ],
+      "expectedOutcome": "host-accepted",
+      "assertions": [
+        {
+          "id": "unenrolled-disabled-comparison",
+          "expect": "unenrolled and disabled local verifiers keep the same offline proof verdicts, prompts, and fail-closed behavior"
+        },
+        {
+          "id": "outage-cancelled-comparison",
+          "expect": "outage and cancellation journeys preserve offline behavior while cancellation permits only frozen export access until the exact cutoff"
+        },
+        {
+          "id": "journey-pilot-replay",
+          "expect": "the complete M6 exit journey and pilot walkthrough replay exported proofs offline after cancellation with unchanged output"
+        }
+      ],
+      "evidenceRequirements": [
+        "targeted test transcripts",
+        "comparison outcomes",
+        "offline replay stdout and exit codes",
+        "before-after filesystem snapshots"
+      ],
+      "mutationBudget": "synthetic scoped fixture mutations only; no production target"
+    },
+    {
+      "caseId": "M7Q-NATIVE-003",
+      "suite": "native",
+      "mode": "real",
+      "ownerTask": "M7-3.5",
+      "status": "frozen-real-case",
+      "title": "M7 protected service journey, roster rotations, stale witness denial, restart, and portable exit drill",
+      "acceptanceCriteria": [
+        "AC-07",
+        "AC-10",
+        "AC-14"
+      ],
+      "tenants": [
+        "TEAM-ALPHA"
+      ],
+      "clients": [
+        "CLIENT-A1"
+      ],
+      "roles": [
+        "scoped-administrator",
+        "policy-publisher",
+        "witness-submitter",
+        "exporter",
+        "witness-operator",
+        "backup-custodian",
+        "restore-owner"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0",
+        "SVC-CANCEL",
+        "EXPORT-CUTOFF"
+      ],
+      "revocations": [
+        "REV-WIT-A-04-NOTE-KEY"
+      ],
+      "capacityEdges": [],
+      "faultPoints": [
+        "FP-RESTART-DURING-RESYNC",
+        "FP-STALE-WRITER"
+      ],
+      "backendIdentity": [
+        "SVC-HOSTED-01",
+        "WITNESS-OP-01",
+        "WITNESS-OP-02",
+        "WITNESS-OP-03",
+        "WITNESS-OP-04"
+      ],
+      "expectedOutcome": "host-accepted",
+      "assertions": [
+        {
+          "id": "protected-service-journey",
+          "expect": "the protected agent journey crosses two roster rotation cuts using real loopback services and independent ord agent subprocesses"
+        },
+        {
+          "id": "roster-rotation-stale-denial",
+          "expect": "stale witness submissions are denied after each rotation cut and substituted descriptor evidence is rejected"
+        },
+        {
+          "id": "exit-restart-cutoff",
+          "expect": "service restart preserves the frozen export, cancellation cutoff equality is inclusive, plus one millisecond is denied, and late access releases no bytes"
+        }
+      ],
+      "evidenceRequirements": [
+        "service journey transcript",
+        "network service restart evidence",
+        "stale denial transcript",
+        "portable exit replay evidence"
+      ],
+      "mutationBudget": "synthetic scoped fixture mutations only; no production target"
+    },
+    {
+      "caseId": "M7Q-NATIVE-004",
+      "suite": "native",
+      "mode": "real",
+      "ownerTask": "M7-3.5",
+      "status": "frozen-real-case",
+      "title": "self-contained and object-root frozen export replay is write-free, identical, and tamper-refusing",
+      "acceptanceCriteria": [
+        "AC-10"
+      ],
+      "tenants": [
+        "TEAM-ALPHA"
+      ],
+      "clients": [
+        "CLIENT-A1"
+      ],
+      "roles": [
+        "exporter",
+        "auditor"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0",
+        "EXPORT-CUTOFF"
+      ],
+      "revocations": [],
+      "capacityEdges": [
+        "CAP-EXPORT-BYTES",
+        "CAP-EXPORT-OBJECTS",
+        "CAP-INVENTORY-ENTRIES"
+      ],
+      "faultPoints": [],
+      "backendIdentity": [
+        "SVC-HOSTED-01"
+      ],
+      "expectedOutcome": "local-accepted",
+      "assertions": [
+        {
+          "id": "write-free-identical-replay",
+          "expect": "fresh read-only isolated replay writes zero files and returns the original exit status and byte-identical JSON stdout"
+        },
+        {
+          "id": "object-root-and-self-contained-parity",
+          "expect": "self-contained and object-root verification forms return identical accepted JSON and exit status"
+        },
+        {
+          "id": "tamper-and-missing-object-rejection",
+          "expect": "mutated embedded policy or witness evidence, missing objects, mutated objects, unsafe names, and truncated packages are rejected before or during replay"
+        }
+      ],
+      "evidenceRequirements": [
+        "isolated replay stdout and exit codes",
+        "before-after filesystem snapshot",
+        "tamper rejection transcript",
+        "object inventory comparison"
+      ],
+      "mutationBudget": "synthetic scoped fixture mutations only; no production target"
     }
   ],
   "harness": {

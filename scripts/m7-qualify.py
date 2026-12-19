@@ -17,6 +17,7 @@ import ipaddress
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -2012,6 +2013,58 @@ def run_contract_cases(manifest: dict[str, Any], cases: list[dict[str, Any]]) ->
     return executed, assertion_count
 
 
+def run_native_cases(cases: list[dict[str, Any]]) -> tuple[list[str], int, dict[str, Any]]:
+    """Execute the M7-3.5 native Linux rehearsal harness for its real cases."""
+    command = [sys.executable, str(REPO / "scripts" / "m7-native-rehearsal.py"), "--json"]
+    archive = os.environ.get("ORD_M7_NATIVE_REHEARSAL_ARCHIVE", "")
+    if archive:
+        command.extend(["--archive-dir", archive])
+    try:
+        proc = subprocess.run(
+            command,
+            cwd=REPO,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=3600,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as error:
+        fail(ERR_PREREQUISITE, "native Linux rehearsal exceeded the one-hour harness budget", "$.cases")
+    try:
+        payload = json.loads(proc.stdout.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        fail(ERR_EVIDENCE, "native Linux rehearsal did not emit a valid JSON result envelope", "$.cases")
+    if not isinstance(payload, dict) or payload.get("schema") != "pqvcs/m7-native-rehearsal/v1":
+        fail(ERR_EVIDENCE, "native Linux rehearsal result schema mismatch", "$.cases")
+    if proc.returncode != 0 or payload.get("ok") is not True:
+        detail = payload.get("error", {}).get("message", "native rehearsal failed") if isinstance(payload.get("error"), dict) else "native rehearsal failed"
+        stderr_tail = proc.stderr.decode("utf-8", "replace")[-400:]
+        hint = f"{detail}; harness exit={proc.returncode}; stderr-tail={stderr_tail}"
+        fail(ERR_EVIDENCE, hint, "$.cases")
+    payload_cases = payload.get("cases")
+    if not isinstance(payload_cases, list):
+        fail(ERR_EVIDENCE, "native Linux rehearsal result has no case array", "$.cases")
+    expected_ids = [case["caseId"] for case in cases]
+    actual_ids = [case.get("caseId") for case in payload_cases if isinstance(case, dict)]
+    if actual_ids != expected_ids:
+        fail(ERR_EVIDENCE, "native Linux rehearsal cases do not exactly match the immutable manifest selection", "$.cases")
+    assertion_count = 0
+    for expected, actual in zip(cases, payload_cases):
+        if actual.get("status") != "passed":
+            fail(ERR_EVIDENCE, "native Linux rehearsal contains a non-passing case", f"$.cases.{expected['caseId']}")
+        actual_assertions = actual.get("assertions")
+        if not isinstance(actual_assertions, list):
+            fail(ERR_EVIDENCE, "native Linux rehearsal case has no assertion array", f"$.cases.{expected['caseId']}")
+        expected_assertion_ids = [assertion["id"] for assertion in expected["assertions"]]
+        actual_assertion_ids = [assertion.get("id") for assertion in actual_assertions if isinstance(assertion, dict)]
+        if actual_assertion_ids != expected_assertion_ids:
+            fail(ERR_EVIDENCE, "native Linux rehearsal assertions do not exactly match the frozen case assertions", f"$.cases.{expected['caseId']}.assertions")
+        if any(not isinstance(assertion, dict) or assertion.get("result") != "passed" for assertion in actual_assertions):
+            fail(ERR_EVIDENCE, "native Linux rehearsal contains a non-passing assertion", f"$.cases.{expected['caseId']}.assertions")
+        assertion_count += len(actual_assertions)
+    return actual_ids, assertion_count, {"caseCount": len(actual_ids), "evidenceDigest": sha384_json(payload)}
+
+
 def _load_profile_for_real_mode(args: argparse.Namespace, manifest: dict[str, Any]) -> dict[str, Any]:
     profile_path_text = args.profile or os.environ.get("ORD_M7_TEST_PROFILE", "")
     if not profile_path_text:
@@ -2067,12 +2120,15 @@ def execute_qualification(args: argparse.Namespace) -> dict[str, Any]:
     if mode == "contract":
         executed, assertion_count = run_contract_cases(manifest, cases)
     elif mode == "real":
-        profile_summary = _load_profile_for_real_mode(args, manifest)
-        fail(
-            ERR_PREREQUISITE,
-            "real qualification cases are reserved for their owning M7 rows; no production-adapter runner is registered yet",
-            "$.cases",
-        )
+        if suite == "native":
+            executed, assertion_count, evidence_summary = run_native_cases(cases)
+        else:
+            profile_summary = _load_profile_for_real_mode(args, manifest)
+            fail(
+                ERR_PREREQUISITE,
+                "real qualification cases are reserved for their owning M7 rows; no production-adapter runner is registered yet",
+                "$.cases",
+            )
     else:
         evidence_path_text = args.evidence or os.environ.get("ORD_M7_EVIDENCE", "")
         if not evidence_path_text:
