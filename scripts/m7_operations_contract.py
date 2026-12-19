@@ -413,7 +413,7 @@ def _source_errors(contract: dict[str, Any]) -> list[str]:
     production_source = source.split("#[cfg(test)]", 1)[0]
     _expect(errors, "String" not in re.sub(r"&'static str|&str", "", production_source), "Rust operations observations contain owned string fields")
     implementation = contract.get("implementation", {})
-    _expect_equal(errors, implementation.get("rustModule"), str(RUST_MODULE_PATH.relative_to(REPO)), "source path pin")
+    _expect_equal(errors, implementation.get("rustModule"), RUST_MODULE_PATH.relative_to(REPO).as_posix(), "source path pin")
     return errors
 
 

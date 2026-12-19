@@ -43,6 +43,13 @@ fn free_loopback_port() -> u16 {
         .port()
 }
 
+fn service_binary() -> PathBuf {
+    std::env::var_os("NEXTEST_BIN_EXE_pqvcs-hosted-service")
+        .or_else(|| std::env::var_os("CARGO_BIN_EXE_pqvcs-hosted-service"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_pqvcs-hosted-service")))
+}
+
 fn scope() -> HostedScope {
     HostedScope::new([1; 16], [2; 16], [3; 16], [4; 16], "target").unwrap()
 }
@@ -51,7 +58,7 @@ fn scope() -> HostedScope {
 fn operator_exchange_uses_the_real_service_process() {
     let secret_path = temp_secret_file();
     let port = free_loopback_port();
-    let child = Command::new(env!("CARGO_BIN_EXE_pqvcs-hosted-service"))
+    let child = Command::new(service_binary())
         .args([
             "--bind",
             &format!("127.0.0.1:{port}"),

@@ -853,7 +853,7 @@ name = "pqvcs-hosted-service"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
-features = []
+features = ["default", "mldsa-context"]
 
 [[package]]
 name = "pqvcs-hosted-store"
