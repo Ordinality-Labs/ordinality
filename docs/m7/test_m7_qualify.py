@@ -665,16 +665,16 @@ class ExecutableLaneTests(M7QualifyTestCase):
         self.assertGreaterEqual(covered, {"AC-02", "AC-07", "AC-10", "AC-14"})
         self.assertIn("python scripts/m7-qualify.py native --mode real", TASKS_PATH.read_text(encoding="utf-8"))
 
-    def native_linux_cases(self) -> list[dict]:
+    def native_host_cases(self) -> tuple[str, str, list[dict]]:
+        lane = m7q.host_native_lane()
+        backend = "linux-unshare-user-net" if lane == "linux" else "windows-appcontainer"
+        prefix = f"M7Q-NATIVE-{lane.upper()}-"
         validated = m7q.validate_case_manifest(copy.deepcopy(load_manifest()))
-        return [
-            case
-            for case in validated["cases"]
-            if case["suite"] == "native" and case["caseId"].startswith("M7Q-NATIVE-LINUX-")
-        ]
+        cases = [case for case in validated["cases"] if case["suite"] == "native" and case["caseId"].startswith(prefix)]
+        return lane, backend, cases
 
     def test_native_real_runner_accepts_matching_passing_rehearsal(self) -> None:
-        cases = self.native_linux_cases()
+        lane, backend, cases = self.native_host_cases()
         with tempfile.TemporaryDirectory() as temporary:
             output_root = Path(temporary)
             run_dir = output_root / "native-unit"
@@ -683,9 +683,9 @@ class ExecutableLaneTests(M7QualifyTestCase):
                 "schema": "pqvcs/m7-native-rehearsal/v1",
                 "ok": True,
                 "status": "passed",
-                "lane": "linux",
-                "hostLane": "linux",
-                "backend": "linux-unshare-user-net",
+                "lane": lane,
+                "hostLane": lane,
+                "backend": backend,
                 "syntheticOnly": True,
                 "externalTenantData": False,
                 "g2ApprovalClaimed": False,
@@ -713,24 +713,24 @@ class ExecutableLaneTests(M7QualifyTestCase):
         self.assertEqual(executed, [case["caseId"] for case in cases])
         self.assertEqual(assertion_count, sum(len(case["assertions"]) for case in cases))
         self.assertEqual(summary["caseCount"], len(cases))
-        self.assertEqual(summary["nativeLane"], "linux")
-        self.assertEqual(summary["offlineBackend"], "linux-unshare-user-net")
+        self.assertEqual(summary["nativeLane"], lane)
+        self.assertEqual(summary["offlineBackend"], backend)
         self.assertEqual(profile["environment"], m7q.DISPOSABLE_ENVIRONMENT)
         command = run.call_args.args[0]
         self.assertEqual(Path(command[1]).name, "m7-native-rehearsal.py")
         self.assertIn("--json", command)
         self.assertIn("--lane", command)
-        self.assertIn("linux", command)
+        self.assertIn(lane, command)
 
     def test_native_real_runner_fails_closed_on_harness_failure(self) -> None:
-        cases = self.native_linux_cases()
+        lane, backend, cases = self.native_host_cases()
         payload = {
             "schema": "pqvcs/m7-native-rehearsal/v1",
             "ok": False,
             "status": "failed",
-            "lane": "linux",
-            "hostLane": "linux",
-            "backend": "linux-unshare-user-net",
+            "lane": lane,
+            "hostLane": lane,
+            "backend": backend,
             "error": {"message": "synthetic failure"},
             "cases": [],
         }
