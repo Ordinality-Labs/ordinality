@@ -709,6 +709,7 @@
   "runnerPaths": {
     "qualificationRunner": "scripts/m7-qualify.py",
     "fragmentChecker": "scripts/m8-check.py",
+    "replayRunner": "scripts/m8_replay.py",
     "evidenceSchema": "docs/m8/qualification-evidence-schema.json",
     "topologyContract": "docs/m8/disposable-topology-contract.md",
     "tests": "docs/m8/test_qualification_cases.py"
