@@ -17,6 +17,7 @@ import ipaddress
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -30,6 +31,7 @@ SERVICE_CONTRACT_PATH = REPO / "docs" / "m7" / "service-fixture-contract.md"
 OPERATIONS_CONTRACT_PATH = REPO / "docs" / "m7" / "operations-contract.json"
 OPERATIONS_ORACLE_PATH = REPO / "scripts" / "m7_operations_contract.py"
 INCIDENT_CONTRACT_PATH = REPO / "docs" / "m7" / "incident-contract.json"
+NATIVE_REHEARSAL_PATH = REPO / "scripts" / "m7-native-rehearsal.py"
 
 CASE_MANIFEST_SCHEMA = "pqvcs/m7-qualification-cases/v1"
 EVIDENCE_SCHEMA = "pqvcs/m7-qualification-evidence/v1"
@@ -1969,6 +1971,44 @@ def run_contract_cases(manifest: dict[str, Any], cases: list[dict[str, Any]]) ->
     return executed, assertion_count
 
 
+def run_native_cases(cases: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any], list[str], int]:
+    """Execute the M7-3.5 native offline rehearsal adapter."""
+    if not NATIVE_REHEARSAL_PATH.is_file():
+        fail(ERR_PREREQUISITE, "native rehearsal runner is missing", "$.harness.nativeRunner")
+    run_id = f"native-{int(time.time() * 1000)}"
+    output_root = REPO / "target" / "m7-native-rehearsal"
+    command = [sys.executable, str(NATIVE_REHEARSAL_PATH), "--output-dir", str(output_root), "--run-id", run_id, "--json"]
+    completed = subprocess.run(command, cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=3600)
+    output_root.mkdir(parents=True, exist_ok=True)
+    (output_root / f"{run_id}.stdout").write_bytes(completed.stdout)
+    (output_root / f"{run_id}.stderr").write_bytes(completed.stderr)
+    if completed.returncode != 0:
+        detail = completed.stderr.decode("utf-8", "replace")[-1600:] or completed.stdout.decode("utf-8", "replace")[-1600:]
+        fail(ERR_PREREQUISITE, f"native rehearsal failed: {detail}", "$.harness.nativeRunner")
+    try:
+        summary = json.loads(completed.stdout.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        fail(ERR_EVIDENCE, f"native rehearsal summary is not JSON: {error}", "$.harness.nativeRunner")
+    if summary.get("schema") != "pqvcs/m7-native-rehearsal/v1" or summary.get("status") != "passed":
+        fail(ERR_EVIDENCE, "native rehearsal did not pass", "$.harness.nativeRunner")
+    if summary.get("syntheticOnly") is not True or summary.get("externalTenantData") is not False or summary.get("g2ApprovalClaimed") is not False:
+        fail(ERR_PRODUCTION_TARGET, "native rehearsal crossed the synthetic local-only boundary", "$.harness.nativeRunner")
+    run_dir = Path(summary.get("runDirectory", output_root / run_id))
+    summary_path = run_dir / "native-summary.json"
+    if not summary_path.is_file():
+        fail(ERR_EVIDENCE, "native rehearsal summary artifact is missing", "$.harness.nativeRunner")
+    scan_for_secrets(summary, "$")
+    digest = sha384_json({"kind": "native-local-offline-rehearsal", "backend": summary.get("backend"), "platform": summary.get("platform")})
+    endpoint = "sha384:" + hashlib.sha384(b"native-offline-loopback").hexdigest()
+    profile_summary = {
+        "environment": DISPOSABLE_ENVIRONMENT,
+        "endpointPins": [{"service": "offlineRunner", "logicalId": "SVC-HOSTED-01", "identityDigest": endpoint, "hostClass": "loopback"}],
+        "profileDigest": digest,
+    }
+    evidence_summary = {"caseCount": len(cases), "evidenceDigest": sha384_file(summary_path), "nativeSummaryDigest": sha384_file(summary_path)}
+    return profile_summary, evidence_summary, [case["caseId"] for case in cases], sum(len(case["assertions"]) for case in cases)
+
+
 def _load_profile_for_real_mode(args: argparse.Namespace, manifest: dict[str, Any]) -> dict[str, Any]:
     profile_path_text = args.profile or os.environ.get("ORD_M7_TEST_PROFILE", "")
     if not profile_path_text:
@@ -2024,12 +2064,15 @@ def execute_qualification(args: argparse.Namespace) -> dict[str, Any]:
     if mode == "contract":
         executed, assertion_count = run_contract_cases(manifest, cases)
     elif mode == "real":
-        profile_summary = _load_profile_for_real_mode(args, manifest)
-        fail(
-            ERR_PREREQUISITE,
-            "real qualification cases are reserved for their owning M7 rows; no production-adapter runner is registered yet",
-            "$.cases",
-        )
+        if suite == "native":
+            profile_summary, evidence_summary, executed, assertion_count = run_native_cases(cases)
+        else:
+            profile_summary = _load_profile_for_real_mode(args, manifest)
+            fail(
+                ERR_PREREQUISITE,
+                "real qualification cases are reserved for their owning M7 rows; no production-adapter runner is registered yet",
+                "$.cases",
+            )
     else:
         evidence_path_text = args.evidence or os.environ.get("ORD_M7_EVIDENCE", "")
         if not evidence_path_text:

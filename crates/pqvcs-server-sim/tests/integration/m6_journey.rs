@@ -663,6 +663,21 @@ fn m6_journey_complete_exit_path_rehearsal() {
     );
     assert!(matches!(beta_export, Ok(HostOutcome::DenyScope)));
 
+    let selected = BTreeSet::from([archive_receipt.proof_id]);
+    let export_request = request("journey-export-before-cancel");
+    let exported = archive
+        .create_export(
+            alpha_a2,
+            &export_request,
+            &alpha,
+            &selected,
+            SVC_CANCEL_MS - 1,
+            &scopes,
+        )
+        .expect("pre-cancellation export evaluates");
+    let HostOutcome::Accepted(export_artifact) = exported else {
+        panic!("pre-cancellation export must be accepted: {exported:?}");
+    };
     let cancelled = archive
         .cancel_service(alpha_admin, &alpha, SVC_CANCEL_MS, &scopes)
         .expect("cancellation evaluates");
@@ -673,35 +688,33 @@ fn m6_journey_complete_exit_path_rehearsal() {
         cancellation.export_cutoff_ms,
         SVC_CANCEL_MS + CANCELLATION_EXPORT_MS
     );
-    let selected = BTreeSet::from([archive_receipt.proof_id]);
-    let exported = archive
+    let post_cancel_create = archive
         .create_export(
             alpha_a2,
-            &request("journey-export-at-cutoff"),
+            &request("journey-export-after-cancel"),
             &alpha,
             &selected,
-            cancellation.export_cutoff_ms,
+            SVC_CANCEL_MS + 1,
             &scopes,
         )
-        .expect("cutoff export evaluates");
-    let HostOutcome::Accepted(export_artifact) = exported else {
-        panic!("export at cutoff must be accepted: {exported:?}");
+        .expect("post-cancellation creation evaluates");
+    assert!(matches!(post_cancel_create, HostOutcome::DenyScope));
+    let cutoff_download = archive.download_export(
+        alpha_a2,
+        &alpha,
+        &export_request,
+        cancellation.export_cutoff_ms,
+        &scopes,
+    );
+    let cutoff_artifact = match cutoff_download {
+        HostOutcome::Accepted(artifact) | HostOutcome::InertRetry(artifact) => artifact,
+        other => panic!("download at cutoff must be accepted: {other:?}"),
     };
-    let late_export = archive
-        .create_export(
-            alpha_a2,
-            &request("journey-export-after-cutoff"),
-            &alpha,
-            &selected,
-            cancellation.export_cutoff_ms + 1,
-            &scopes,
-        )
-        .expect("late export evaluates");
-    assert!(matches!(late_export, HostOutcome::DenyScope));
+    assert_eq!(cutoff_artifact.bytes, export_artifact.bytes);
     let late_download = archive.download_export(
         alpha_a2,
         &alpha,
-        &request("journey-export-at-cutoff"),
+        &export_request,
         cancellation.export_cutoff_ms + 1,
         &scopes,
     );

@@ -244,7 +244,7 @@ class ManifestTests(M7QualifyTestCase):
 
     def test_fixture_cases_are_unique_and_cover_all_frozen_references(self) -> None:
         cases = self.manifest["cases"]
-        self.assertEqual(len(cases), 15)
+        self.assertEqual(len(cases), 20)
         fixture_cases = [case for case in cases if case["suite"] == "fixtures"]
         self.assertEqual(
             [case["caseId"] for case in fixture_cases],
@@ -265,6 +265,14 @@ class ManifestTests(M7QualifyTestCase):
             {ref for case in fixture_cases for ref in case["faultPoints"]},
             {row["id"] for row in self.manifest["faultPoints"]},
         )
+
+    def test_native_cases_are_registered_under_m7_3_5(self) -> None:
+        native = [case for case in self.manifest["cases"] if case["suite"] == "native"]
+        self.assertEqual([case["caseId"] for case in native], [f"M7Q-NATIVE-{index:03d}" for index in range(1, 6)])
+        self.assertTrue(all(case["mode"] == "real" for case in native))
+        self.assertTrue(all(case["ownerTask"] == "M7-3.5" for case in native))
+        self.assertTrue(all(case["status"] == "frozen-real-case" for case in native))
+        self.assertIn("python scripts/m7-qualify.py native --mode real", TASKS_PATH.read_text(encoding="utf-8"))
 
     def test_terms_and_exit_cases_are_registered_under_their_owning_rows(self) -> None:
         cases = self.manifest["cases"]

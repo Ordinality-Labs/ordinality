@@ -276,7 +276,10 @@ impl HostedArchiveStore for FileStore {
         _scope: &HostedScope,
         proof_id: &[u8; 48],
     ) -> Result<(), StorageFailure> {
-        fs::File::open(self.path.join(format!("archive-staged-{}", hex(proof_id))))
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(self.path.join(format!("archive-staged-{}", hex(proof_id))))
             .and_then(|file| file.sync_all())
             .map_err(|_| unavailable())
     }
@@ -318,9 +321,17 @@ impl HostedArchiveStore for FileStore {
         _scope: &HostedScope,
         _proof_id: &[u8; 48],
     ) -> Result<(), StorageFailure> {
-        fs::File::open(&self.path)
-            .and_then(|dir| dir.sync_all())
-            .map_err(|_| unavailable())
+        #[cfg(unix)]
+        {
+            fs::File::open(&self.path)
+                .and_then(|dir| dir.sync_all())
+                .map_err(|_| unavailable())
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = &self.path;
+            Ok(())
+        }
     }
 
     fn read_published_package(
