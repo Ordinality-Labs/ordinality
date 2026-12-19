@@ -2946,6 +2946,734 @@
         "pilot evidence digest"
       ],
       "mutationBudget": "read-only replay after synthetic export; zero verifier mutations"
+    },
+    {
+      "suite": "audit-m6",
+      "mode": "evidence",
+      "ownerTask": "M7-4.1",
+      "status": "frozen-evidence-record",
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "file-revision-pinned",
+          "expect": "the ledger item names every reviewed file and the exact integrated source revision 9894f76174b896f2dd15d4516977321c344c114c"
+        },
+        {
+          "id": "fixture-case-traced",
+          "expect": "the ledger item traces the relevant M6 task, fixture rows, implementation cases and negative cases rather than sampling only passing paths"
+        },
+        {
+          "id": "finding-disposition-recorded",
+          "expect": "prior evidence, skipped review, pre-fix finding, fix, remaining limitation or clean disposition is recorded exactly without inventing a pass"
+        },
+        {
+          "id": "independent-postfix-verification",
+          "expect": "the ledger item records independent post-fix source inspection and executable verification on the integrated candidate, with Linux and Windows evidence kept distinct"
+        },
+        {
+          "id": "boundary-preserved",
+          "expect": "the evidence remains synthetic and local-only, admits no G1 external tenant data, claims no G2 approval and weakens no security or compliance gate"
+        }
+      ],
+      "mutationBudget": "read-only independent audit; zero fixture or service mutations",
+      "caseId": "M7Q-AUDIT-M6-001",
+      "title": "M6-0.1 / SCRUM-248 local baseline freeze",
+      "acceptanceCriteria": [
+        "AC-10",
+        "AC-14"
+      ],
+      "roles": [
+        "auditor"
+      ],
+      "evidenceRequirements": [
+        "file/revision/case/finding-disposition/post-fix-verification ledger fields",
+        "integrated candidate 9894f76174b896f2dd15d4516977321c344c114c",
+        "local baseline, demo oracle, mutation counters, digest comparison and no-hosted-configuration boundary",
+        "synthetic local-only boundary; no G1 external tenant data; no G2 approval claim"
+      ]
+    },
+    {
+      "suite": "audit-m6",
+      "mode": "evidence",
+      "ownerTask": "M7-4.1",
+      "status": "frozen-evidence-record",
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "file-revision-pinned",
+          "expect": "the ledger item names every reviewed file and the exact integrated source revision 9894f76174b896f2dd15d4516977321c344c114c"
+        },
+        {
+          "id": "fixture-case-traced",
+          "expect": "the ledger item traces the relevant M6 task, fixture rows, implementation cases and negative cases rather than sampling only passing paths"
+        },
+        {
+          "id": "finding-disposition-recorded",
+          "expect": "prior evidence, skipped review, pre-fix finding, fix, remaining limitation or clean disposition is recorded exactly without inventing a pass"
+        },
+        {
+          "id": "independent-postfix-verification",
+          "expect": "the ledger item records independent post-fix source inspection and executable verification on the integrated candidate, with Linux and Windows evidence kept distinct"
+        },
+        {
+          "id": "boundary-preserved",
+          "expect": "the evidence remains synthetic and local-only, admits no G1 external tenant data, claims no G2 approval and weakens no security or compliance gate"
+        }
+      ],
+      "mutationBudget": "read-only independent audit; zero fixture or service mutations",
+      "caseId": "M7Q-AUDIT-M6-002",
+      "title": "M6-0.2 / SCRUM-249 hosted fixture and limits contract",
+      "acceptanceCriteria": [
+        "AC-03",
+        "AC-14"
+      ],
+      "roles": [
+        "auditor"
+      ],
+      "evidenceRequirements": [
+        "file/revision/case/finding-disposition/post-fix-verification ledger fields",
+        "integrated candidate 9894f76174b896f2dd15d4516977321c344c114c",
+        "two-client topology, isolated team, pinned policy/roster/clocks/limits/access matrix and failure schedule",
+        "synthetic local-only boundary; no G1 external tenant data; no G2 approval claim"
+      ]
+    },
+    {
+      "suite": "audit-m6",
+      "mode": "evidence",
+      "ownerTask": "M7-4.1",
+      "status": "frozen-evidence-record",
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "file-revision-pinned",
+          "expect": "the ledger item names every reviewed file and the exact integrated source revision 9894f76174b896f2dd15d4516977321c344c114c"
+        },
+        {
+          "id": "fixture-case-traced",
+          "expect": "the ledger item traces the relevant M6 task, fixture rows, implementation cases and negative cases rather than sampling only passing paths"
+        },
+        {
+          "id": "finding-disposition-recorded",
+          "expect": "prior evidence, skipped review, pre-fix finding, fix, remaining limitation or clean disposition is recorded exactly without inventing a pass"
+        },
+        {
+          "id": "independent-postfix-verification",
+          "expect": "the ledger item records independent post-fix source inspection and executable verification on the integrated candidate, with Linux and Windows evidence kept distinct"
+        },
+        {
+          "id": "boundary-preserved",
+          "expect": "the evidence remains synthetic and local-only, admits no G1 external tenant data, claims no G2 approval and weakens no security or compliance gate"
+        }
+      ],
+      "mutationBudget": "read-only independent audit; zero fixture or service mutations",
+      "caseId": "M7Q-AUDIT-M6-003",
+      "title": "M6-1.1 / SCRUM-250 enrollment and repository isolation",
+      "acceptanceCriteria": [
+        "AC-03",
+        "AC-14"
+      ],
+      "roles": [
+        "auditor",
+        "scoped-administrator",
+        "enrolled-reader"
+      ],
+      "evidenceRequirements": [
+        "file/revision/case/finding-disposition/post-fix-verification ledger fields",
+        "integrated candidate 9894f76174b896f2dd15d4516977321c344c114c",
+        "HF-ENROLL-01..03, HF-ACC-01/03/04/06/07/08, revocation, retry, download and sync-disable behavior",
+        "synthetic local-only boundary; no G1 external tenant data; no G2 approval claim"
+      ]
+    },
+    {
+      "suite": "audit-m6",
+      "mode": "evidence",
+      "ownerTask": "M7-4.1",
+      "status": "frozen-evidence-record",
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "file-revision-pinned",
+          "expect": "the ledger item names every reviewed file and the exact integrated source revision 9894f76174b896f2dd15d4516977321c344c114c"
+        },
+        {
+          "id": "fixture-case-traced",
+          "expect": "the ledger item traces the relevant M6 task, fixture rows, implementation cases and negative cases rather than sampling only passing paths"
+        },
+        {
+          "id": "finding-disposition-recorded",
+          "expect": "prior evidence, skipped review, pre-fix finding, fix, remaining limitation or clean disposition is recorded exactly without inventing a pass"
+        },
+        {
+          "id": "independent-postfix-verification",
+          "expect": "the ledger item records independent post-fix source inspection and executable verification on the integrated candidate, with Linux and Windows evidence kept distinct"
+        },
+        {
+          "id": "boundary-preserved",
+          "expect": "the evidence remains synthetic and local-only, admits no G1 external tenant data, claims no G2 approval and weakens no security or compliance gate"
+        }
+      ],
+      "mutationBudget": "read-only independent audit; zero fixture or service mutations",
+      "caseId": "M7Q-AUDIT-M6-004",
+      "title": "M6-1.2 / SCRUM-251 portable adapter contracts",
+      "acceptanceCriteria": [
+        "AC-03",
+        "AC-07",
+        "AC-14"
+      ],
+      "roles": [
+        "auditor",
+        "enrolled-reader"
+      ],
+      "evidenceRequirements": [
+        "file/revision/case/finding-disposition/post-fix-verification ledger fields",
+        "integrated candidate 9894f76174b896f2dd15d4516977321c344c114c",
+        "versioned policy, witness, inventory and review messages, unknown-field and cross-pin rejection plus unchanged M5 verdicts",
+        "synthetic local-only boundary; no G1 external tenant data; no G2 approval claim"
+      ]
+    },
+    {
+      "suite": "audit-m6",
+      "mode": "evidence",
+      "ownerTask": "M7-4.1",
+      "status": "frozen-evidence-record",
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "file-revision-pinned",
+          "expect": "the ledger item names every reviewed file and the exact integrated source revision 9894f76174b896f2dd15d4516977321c344c114c"
+        },
+        {
+          "id": "fixture-case-traced",
+          "expect": "the ledger item traces the relevant M6 task, fixture rows, implementation cases and negative cases rather than sampling only passing paths"
+        },
+        {
+          "id": "finding-disposition-recorded",
+          "expect": "prior evidence, skipped review, pre-fix finding, fix, remaining limitation or clean disposition is recorded exactly without inventing a pass"
+        },
+        {
+          "id": "independent-postfix-verification",
+          "expect": "the ledger item records independent post-fix source inspection and executable verification on the integrated candidate, with Linux and Windows evidence kept distinct"
+        },
+        {
+          "id": "boundary-preserved",
+          "expect": "the evidence remains synthetic and local-only, admits no G1 external tenant data, claims no G2 approval and weakens no security or compliance gate"
+        }
+      ],
+      "mutationBudget": "read-only independent audit; zero fixture or service mutations",
+      "caseId": "M7Q-AUDIT-M6-005",
+      "title": "M6-2.1 / SCRUM-252 signed policy distribution",
+      "acceptanceCriteria": [
+        "AC-05",
+        "AC-14"
+      ],
+      "roles": [
+        "auditor",
+        "policy-publisher",
+        "enrolled-reader"
+      ],
+      "evidenceRequirements": [
+        "file/revision/case/finding-disposition/post-fix-verification ledger fields",
+        "integrated candidate 9894f76174b896f2dd15d4516977321c344c114c",
+        "HF-POL-01..10, prior clean audit reference, team-bound v2 deltas, rollback/fork/stale-writer and interruption behavior",
+        "synthetic local-only boundary; no G1 external tenant data; no G2 approval claim"
+      ]
+    },
+    {
+      "suite": "audit-m6",
+      "mode": "evidence",
+      "ownerTask": "M7-4.1",
+      "status": "frozen-evidence-record",
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [
+        "FP-WITNESS-LAG"
+      ],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "file-revision-pinned",
+          "expect": "the ledger item names every reviewed file and the exact integrated source revision 9894f76174b896f2dd15d4516977321c344c114c"
+        },
+        {
+          "id": "fixture-case-traced",
+          "expect": "the ledger item traces the relevant M6 task, fixture rows, implementation cases and negative cases rather than sampling only passing paths"
+        },
+        {
+          "id": "finding-disposition-recorded",
+          "expect": "prior evidence, skipped review, pre-fix finding, fix, remaining limitation or clean disposition is recorded exactly without inventing a pass"
+        },
+        {
+          "id": "independent-postfix-verification",
+          "expect": "the ledger item records independent post-fix source inspection and executable verification on the integrated candidate, with Linux and Windows evidence kept distinct"
+        },
+        {
+          "id": "boundary-preserved",
+          "expect": "the evidence remains synthetic and local-only, admits no G1 external tenant data, claims no G2 approval and weakens no security or compliance gate"
+        }
+      ],
+      "mutationBudget": "read-only independent audit; zero fixture or service mutations",
+      "caseId": "M7Q-AUDIT-M6-006",
+      "title": "M6-2.2 / SCRUM-253 witness operation and receipts",
+      "acceptanceCriteria": [
+        "AC-06",
+        "AC-14"
+      ],
+      "roles": [
+        "auditor",
+        "witness-submitter"
+      ],
+      "evidenceRequirements": [
+        "file/revision/case/finding-disposition/post-fix-verification ledger fields",
+        "integrated candidate 9894f76174b896f2dd15d4516977321c344c114c",
+        "HF-WIT-01..10, third post-fix review of origin binding, strict-head coverage, exact message/payload signatures, rotation and durable retry",
+        "synthetic local-only boundary; no G1 external tenant data; no G2 approval claim"
+      ]
+    },
+    {
+      "suite": "audit-m6",
+      "mode": "evidence",
+      "ownerTask": "M7-4.1",
+      "status": "frozen-evidence-record",
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "clockLane": "CXL-A",
+      "clocks": [
+        "SVC-CANCEL",
+        "EXPORT-CUTOFF"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [
+        "FP-STORE-BEFORE-COMMIT",
+        "FP-STORE-AFTER-COMMIT-LOST-RESPONSE"
+      ],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "file-revision-pinned",
+          "expect": "the ledger item names every reviewed file and the exact integrated source revision 9894f76174b896f2dd15d4516977321c344c114c"
+        },
+        {
+          "id": "fixture-case-traced",
+          "expect": "the ledger item traces the relevant M6 task, fixture rows, implementation cases and negative cases rather than sampling only passing paths"
+        },
+        {
+          "id": "finding-disposition-recorded",
+          "expect": "prior evidence, skipped review, pre-fix finding, fix, remaining limitation or clean disposition is recorded exactly without inventing a pass"
+        },
+        {
+          "id": "independent-postfix-verification",
+          "expect": "the ledger item records independent post-fix source inspection and executable verification on the integrated candidate, with Linux and Windows evidence kept distinct"
+        },
+        {
+          "id": "boundary-preserved",
+          "expect": "the evidence remains synthetic and local-only, admits no G1 external tenant data, claims no G2 approval and weakens no security or compliance gate"
+        }
+      ],
+      "mutationBudget": "read-only independent audit; zero fixture or service mutations",
+      "caseId": "M7Q-AUDIT-M6-007",
+      "title": "M6-2.3 / SCRUM-254 selected proof retention",
+      "acceptanceCriteria": [
+        "AC-03",
+        "AC-10",
+        "AC-14"
+      ],
+      "roles": [
+        "auditor",
+        "evidence-writer"
+      ],
+      "evidenceRequirements": [
+        "file/revision/case/finding-disposition/post-fix-verification ledger fields",
+        "integrated candidate 9894f76174b896f2dd15d4516977321c344c114c",
+        "HF-ACC-02 and HF-ARC-01..09, scope/durability recheck, pending retry, parent-sync reconciliation, quota, expiry and tombstones",
+        "synthetic local-only boundary; no G1 external tenant data; no G2 approval claim"
+      ]
+    },
+    {
+      "suite": "audit-m6",
+      "mode": "evidence",
+      "ownerTask": "M7-4.1",
+      "status": "frozen-evidence-record",
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "clockLane": "CXL-A",
+      "clocks": [
+        "SVC-CANCEL",
+        "EXPORT-CUTOFF"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "file-revision-pinned",
+          "expect": "the ledger item names every reviewed file and the exact integrated source revision 9894f76174b896f2dd15d4516977321c344c114c"
+        },
+        {
+          "id": "fixture-case-traced",
+          "expect": "the ledger item traces the relevant M6 task, fixture rows, implementation cases and negative cases rather than sampling only passing paths"
+        },
+        {
+          "id": "finding-disposition-recorded",
+          "expect": "prior evidence, skipped review, pre-fix finding, fix, remaining limitation or clean disposition is recorded exactly without inventing a pass"
+        },
+        {
+          "id": "independent-postfix-verification",
+          "expect": "the ledger item records independent post-fix source inspection and executable verification on the integrated candidate, with Linux and Windows evidence kept distinct"
+        },
+        {
+          "id": "boundary-preserved",
+          "expect": "the evidence remains synthetic and local-only, admits no G1 external tenant data, claims no G2 approval and weakens no security or compliance gate"
+        }
+      ],
+      "mutationBudget": "read-only independent audit; zero fixture or service mutations",
+      "caseId": "M7Q-AUDIT-M6-008",
+      "title": "M6-3.1 / SCRUM-255 export and disconnected replay",
+      "acceptanceCriteria": [
+        "AC-07",
+        "AC-10",
+        "AC-14"
+      ],
+      "roles": [
+        "auditor",
+        "exporter"
+      ],
+      "evidenceRequirements": [
+        "file/revision/case/finding-disposition/post-fix-verification ledger fields",
+        "integrated candidate 9894f76174b896f2dd15d4516977321c344c114c",
+        "HF-EXP-01..08, skipped export audit, exact witness mismatch reachability, unsafe names, object digest binding, zero-write replay and cutoff",
+        "synthetic local-only boundary; no G1 external tenant data; no G2 approval claim"
+      ]
+    },
+    {
+      "suite": "audit-m6",
+      "mode": "evidence",
+      "ownerTask": "M7-4.1",
+      "status": "frozen-evidence-record",
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "file-revision-pinned",
+          "expect": "the ledger item names every reviewed file and the exact integrated source revision 9894f76174b896f2dd15d4516977321c344c114c"
+        },
+        {
+          "id": "fixture-case-traced",
+          "expect": "the ledger item traces the relevant M6 task, fixture rows, implementation cases and negative cases rather than sampling only passing paths"
+        },
+        {
+          "id": "finding-disposition-recorded",
+          "expect": "prior evidence, skipped review, pre-fix finding, fix, remaining limitation or clean disposition is recorded exactly without inventing a pass"
+        },
+        {
+          "id": "independent-postfix-verification",
+          "expect": "the ledger item records independent post-fix source inspection and executable verification on the integrated candidate, with Linux and Windows evidence kept distinct"
+        },
+        {
+          "id": "boundary-preserved",
+          "expect": "the evidence remains synthetic and local-only, admits no G1 external tenant data, claims no G2 approval and weakens no security or compliance gate"
+        }
+      ],
+      "mutationBudget": "read-only independent audit; zero fixture or service mutations",
+      "caseId": "M7Q-AUDIT-M6-009",
+      "title": "M6-3.2 / SCRUM-256 shared exception queue",
+      "acceptanceCriteria": [
+        "AC-05",
+        "AC-14"
+      ],
+      "roles": [
+        "auditor",
+        "reviewer"
+      ],
+      "evidenceRequirements": [
+        "file/revision/case/finding-disposition/post-fix-verification ledger fields",
+        "integrated candidate 9894f76174b896f2dd15d4516977321c344c114c",
+        "HF-REV-01..06, skipped queue audit, concurrency, subject isolation, duplicate grouping, report-only refusal, handoff and replacement head",
+        "synthetic local-only boundary; no G1 external tenant data; no G2 approval claim"
+      ]
+    },
+    {
+      "suite": "audit-m6",
+      "mode": "evidence",
+      "ownerTask": "M7-4.1",
+      "status": "frozen-evidence-record",
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "clockLane": "CXL-A",
+      "clocks": [
+        "SVC-CANCEL",
+        "EXPORT-CUTOFF"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "file-revision-pinned",
+          "expect": "the ledger item names every reviewed file and the exact integrated source revision 9894f76174b896f2dd15d4516977321c344c114c"
+        },
+        {
+          "id": "fixture-case-traced",
+          "expect": "the ledger item traces the relevant M6 task, fixture rows, implementation cases and negative cases rather than sampling only passing paths"
+        },
+        {
+          "id": "finding-disposition-recorded",
+          "expect": "prior evidence, skipped review, pre-fix finding, fix, remaining limitation or clean disposition is recorded exactly without inventing a pass"
+        },
+        {
+          "id": "independent-postfix-verification",
+          "expect": "the ledger item records independent post-fix source inspection and executable verification on the integrated candidate, with Linux and Windows evidence kept distinct"
+        },
+        {
+          "id": "boundary-preserved",
+          "expect": "the evidence remains synthetic and local-only, admits no G1 external tenant data, claims no G2 approval and weakens no security or compliance gate"
+        }
+      ],
+      "mutationBudget": "read-only independent audit; zero fixture or service mutations",
+      "caseId": "M7Q-AUDIT-M6-010",
+      "title": "M6-4.1 / SCRUM-257 complete exit-path rehearsal",
+      "acceptanceCriteria": [
+        "AC-03",
+        "AC-05",
+        "AC-06",
+        "AC-07",
+        "AC-10",
+        "AC-14"
+      ],
+      "roles": [
+        "auditor",
+        "exporter",
+        "reviewer",
+        "witness-submitter",
+        "evidence-writer"
+      ],
+      "evidenceRequirements": [
+        "file/revision/case/finding-disposition/post-fix-verification ledger fields",
+        "integrated candidate 9894f76174b896f2dd15d4516977321c344c114c",
+        "end-to-end journey plus Linux and Windows native lane separation, outage/disable/cancellation comparisons and isolated replay",
+        "synthetic local-only boundary; no G1 external tenant data; no G2 approval claim"
+      ]
+    },
+    {
+      "suite": "audit-m6",
+      "mode": "evidence",
+      "ownerTask": "M7-4.1",
+      "status": "frozen-evidence-record",
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "clockLane": "CXL-A",
+      "clocks": [
+        "SVC-CANCEL",
+        "EXPORT-CUTOFF"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "file-revision-pinned",
+          "expect": "the ledger item names every reviewed file and the exact integrated source revision 9894f76174b896f2dd15d4516977321c344c114c"
+        },
+        {
+          "id": "fixture-case-traced",
+          "expect": "the ledger item traces the relevant M6 task, fixture rows, implementation cases and negative cases rather than sampling only passing paths"
+        },
+        {
+          "id": "finding-disposition-recorded",
+          "expect": "prior evidence, skipped review, pre-fix finding, fix, remaining limitation or clean disposition is recorded exactly without inventing a pass"
+        },
+        {
+          "id": "independent-postfix-verification",
+          "expect": "the ledger item records independent post-fix source inspection and executable verification on the integrated candidate, with Linux and Windows evidence kept distinct"
+        },
+        {
+          "id": "boundary-preserved",
+          "expect": "the evidence remains synthetic and local-only, admits no G1 external tenant data, claims no G2 approval and weakens no security or compliance gate"
+        }
+      ],
+      "mutationBudget": "read-only independent audit; zero fixture or service mutations",
+      "caseId": "M7Q-AUDIT-M6-011",
+      "title": "M6-4.2 / SCRUM-258 synthetic pilot evidence",
+      "acceptanceCriteria": [
+        "AC-03",
+        "AC-05",
+        "AC-06",
+        "AC-07",
+        "AC-10",
+        "AC-14"
+      ],
+      "roles": [
+        "auditor",
+        "exporter",
+        "reviewer"
+      ],
+      "evidenceRequirements": [
+        "file/revision/case/finding-disposition/post-fix-verification ledger fields",
+        "integrated candidate 9894f76174b896f2dd15d4516977321c344c114c",
+        "internal synthetic pilot, real native evidence boundary, Git/witness binding deltas, pending G2 and absence of external G1 data",
+        "synthetic local-only boundary; no G1 external tenant data; no G2 approval claim"
+      ]
     }
   ],
   "harness": {
