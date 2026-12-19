@@ -103,9 +103,13 @@ pub mod hold_lifecycle;
 pub mod hold_subject;
 pub mod hosted_archive;
 pub mod hosted_enrollment;
+pub mod hosted_exit;
+pub mod hosted_incident;
+pub mod hosted_operations;
 pub mod hosted_policy;
 pub mod hosted_review;
 pub mod hosted_scope;
+pub mod hosted_terms;
 pub mod hosted_witness;
 pub mod http_export;
 pub mod http_request;
@@ -167,6 +171,7 @@ pub mod proof_preimage;
 pub mod proof_serving;
 pub mod protected_admission;
 pub mod protected_admission_checkpoint;
+pub mod protected_proof;
 pub use pqvcs_server_qualification::public_release_gate;
 pub mod publication_pair;
 pub mod publication_roles;
@@ -197,6 +202,7 @@ pub mod root_activation_replay;
 pub mod root_operation_recovery;
 pub mod root_transition;
 pub mod rootdigest_v2;
+pub mod roster_transition;
 pub mod rule_manifest;
 pub mod run_delegation_guard;
 pub mod run_terminal;
@@ -233,6 +239,7 @@ pub mod windows_history_matrix;
 pub mod wire;
 pub mod witness_intake_reconciliation;
 pub mod witness_quorum;
+pub mod witness_quorum_v2;
 
 pub use approval_basis::{
     evaluate_approval_basis, AccountApprovalBasis, ApprovalAssurance, ApprovalBasisError,
@@ -336,6 +343,13 @@ pub use git_closure_privacy::{
     admit_git_closure_privacy, GitBodyMode, GitClosureAdmission, GitClosureObject,
     GitClosureObjectKind, GitClosurePrivacyError, GitClosurePrivacyErrorKind,
     GitClosurePrivacyInput, RegionalPrivacyFacts,
+};
+pub use hosted_terms::{
+    admit_payload, evaluate_external_admission, AdmittedPayload, ExternalAdmission,
+    ExternalAdmissionContext, ExternalAdmissionError, ExternalApprovalV1, ExternalTermsV1,
+    G1Signature, G2Disposition, RolloutAuthority, TenantConsent, EXTERNAL_APPROVAL_SCHEMA_VERSION,
+    EXTERNAL_APPROVAL_TAG, EXTERNAL_TERMS_SCHEMA_VERSION, EXTERNAL_TERMS_TAG, MAX_SIGNER_ID_BYTES,
+    MAX_TERMS_FIELD_BYTES, MAX_TERMS_LIST_ITEMS,
 };
 pub use http_export::{
     authorize_http_export, stream_http_export, HttpExportAuthorizationInput, HttpExportEntitlement,

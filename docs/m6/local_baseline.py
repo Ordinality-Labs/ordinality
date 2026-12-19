@@ -191,6 +191,8 @@ def base_env(root: Path) -> dict[str, str]:
         "PATH",
         "PATHEXT",
         "COMSPEC",
+        "SystemDrive",
+        "SYSTEMDRIVE",
         "SystemRoot",
         "SYSTEMROOT",
         "WINDIR",

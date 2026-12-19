@@ -175,8 +175,8 @@ impl HostedArchiveStore for SimArchiveStore {
     ) -> Result<bool, StorageFailure> {
         self.fault(SimArchiveOperation::Publish)?;
         let key = (scope.clone(), *proof_id);
-        if self.published.contains_key(&key) {
-            return Ok(false);
+        if let Some(existing) = self.published.get(&key) {
+            return Ok(existing == bytes);
         }
         self.published.insert(key, bytes.to_vec());
         Ok(true)

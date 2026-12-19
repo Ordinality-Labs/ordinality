@@ -1689,6 +1689,2744 @@
         "oracle boundary statement"
       ],
       "mutationBudget": "read-only contract validation; zero service mutations"
+    },
+    {
+      "caseId": "M7Q-TERMS-001",
+      "suite": "terms",
+      "mode": "contract",
+      "ownerTask": "M7-1.3",
+      "status": "frozen-contract-oracle",
+      "title": "synthetic signed terms preserve the closed external tenant boundary",
+      "acceptanceCriteria": [
+        "AC-01"
+      ],
+      "tenants": [
+        "TEAM-ALPHA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2"
+      ],
+      "roles": [
+        "scoped-administrator",
+        "exporter",
+        "backup-custodian",
+        "restore-owner"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "oracle-passed",
+      "assertions": [
+        {
+          "id": "distinct-custodians",
+          "expect": "backup and primary data custody identifiers are distinct and independently pinned"
+        },
+        {
+          "id": "external-boundary-closed",
+          "expect": "synthetic terms cannot assert real external tenant admission or cohort release"
+        },
+        {
+          "id": "exact-scope-revision",
+          "expect": "tenant consent, approvers, scope, revision, predecessor, and build pins bind the same terms digest"
+        }
+      ],
+      "evidenceRequirements": [
+        "terms digest comparison",
+        "custodian matrix",
+        "external admission closure"
+      ],
+      "mutationBudget": "read-only contract validation; zero external tenant data"
+    },
+    {
+      "caseId": "M7Q-TERMS-002",
+      "suite": "terms",
+      "mode": "contract",
+      "ownerTask": "M7-1.3",
+      "status": "frozen-contract-oracle",
+      "title": "external approval requires founder operations legal tenant consent and rollout separation",
+      "acceptanceCriteria": [
+        "AC-01"
+      ],
+      "tenants": [
+        "TEAM-ALPHA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2"
+      ],
+      "roles": [
+        "scoped-administrator",
+        "exporter",
+        "backup-custodian",
+        "restore-owner"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "oracle-passed",
+      "assertions": [
+        {
+          "id": "three-role-separation",
+          "expect": "founder, operations, and legal approval facts are independently required over the same digest"
+        },
+        {
+          "id": "tenant-acknowledgement",
+          "expect": "the named tenant acknowledges the exact terms revision before any payload path"
+        },
+        {
+          "id": "g2-and-rollout-separate",
+          "expect": "G2 disposition and named rollout authority are separate inputs and never inferred from engineering status"
+        }
+      ],
+      "evidenceRequirements": [
+        "approval matrix",
+        "signer separation evidence",
+        "payload-loader denial ordering"
+      ],
+      "mutationBudget": "read-only contract validation; zero payload mutation"
+    },
+    {
+      "caseId": "M7Q-TERMS-003",
+      "suite": "terms",
+      "mode": "contract",
+      "ownerTask": "M7-1.3",
+      "status": "frozen-contract-oracle",
+      "title": "trusted time revocation and expiry intervals fail closed before admission",
+      "acceptanceCriteria": [
+        "AC-01"
+      ],
+      "tenants": [
+        "TEAM-ALPHA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2"
+      ],
+      "roles": [
+        "scoped-administrator",
+        "exporter",
+        "backup-custodian",
+        "restore-owner"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0",
+        "SVC-T1"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [
+        "FP-CLOCK-UNKNOWN",
+        "FP-CLOCK-REGRESSING"
+      ],
+      "backendIdentity": [],
+      "expectedOutcome": "oracle-passed",
+      "assertions": [
+        {
+          "id": "whole-interval-rule",
+          "expect": "the complete trusted interval must be inside terms and approval validity"
+        },
+        {
+          "id": "revoked-signer-denied",
+          "expect": "revoked founder operations or legal keys deny admission without a bypass"
+        },
+        {
+          "id": "unknown-time-denied",
+          "expect": "unknown regressing overflowing or boundary-straddling time blocks the affected operation"
+        }
+      ],
+      "evidenceRequirements": [
+        "time interval matrix",
+        "revocation matrix",
+        "loader non-invocation proof"
+      ],
+      "mutationBudget": "read-only contract validation; zero payload mutation"
+    },
+    {
+      "caseId": "M7Q-EXIT-001",
+      "suite": "exit",
+      "mode": "real",
+      "ownerTask": "M7-3.2",
+      "status": "frozen-real-case",
+      "title": "both retention expiry and cancellation cutoff orderings are exact at equality and plus one millisecond",
+      "acceptanceCriteria": [
+        "AC-09"
+      ],
+      "tenants": [
+        "TEAM-ALPHA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2"
+      ],
+      "roles": [
+        "scoped-administrator",
+        "exporter",
+        "backup-custodian",
+        "restore-owner"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0",
+        "SVC-CANCEL",
+        "EXPORT-CUTOFF",
+        "RETENTION-EXPIRY"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "host-accepted",
+      "assertions": [
+        {
+          "id": "cutoff-before-expiry",
+          "expect": "when cutoff precedes expiry equality permits the frozen exit download and plus one millisecond returns host-deny-scope"
+        },
+        {
+          "id": "expiry-before-cutoff",
+          "expect": "when expiry precedes cutoff equality permits access and plus one millisecond returns host-retention-expired"
+        },
+        {
+          "id": "unknown-time-fails-closed",
+          "expect": "unknown or boundary-straddling trusted time releases no bytes"
+        }
+      ],
+      "evidenceRequirements": [
+        "trusted interval timeline",
+        "exact outcome transcript",
+        "authoritative reread"
+      ],
+      "mutationBudget": "synthetic scoped fixture mutations only; no production target"
+    },
+    {
+      "caseId": "M7Q-EXIT-002",
+      "suite": "exit",
+      "mode": "real",
+      "ownerTask": "M7-3.2",
+      "status": "frozen-real-case",
+      "title": "revoked exporter resumed chunk and queued job never bypass cancellation or grant state",
+      "acceptanceCriteria": [
+        "AC-09"
+      ],
+      "tenants": [
+        "TEAM-ALPHA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2"
+      ],
+      "roles": [
+        "scoped-administrator",
+        "exporter",
+        "backup-custodian",
+        "restore-owner"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0",
+        "SVC-CANCEL",
+        "EXPORT-CUTOFF"
+      ],
+      "revocations": [
+        "REV-A2-EXPORTER"
+      ],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "host-accepted",
+      "assertions": [
+        {
+          "id": "revoked-exporter-denied",
+          "expect": "revoking the exporter denies later download and recreation even inside the exit window"
+        },
+        {
+          "id": "resumed-chunk-rechecked",
+          "expect": "an interrupted download resumes at the pinned chunk only after grant cancellation and expiry rechecks"
+        },
+        {
+          "id": "queued-work-stops",
+          "expect": "new paid archive or export work queued after cancellation is denied while surviving frozen reads remain scoped"
+        }
+      ],
+      "evidenceRequirements": [
+        "grant revocation record",
+        "chunk resume transcript",
+        "queued job outcomes"
+      ],
+      "mutationBudget": "synthetic scoped fixture mutations only; no production target"
+    },
+    {
+      "caseId": "M7Q-EXIT-003",
+      "suite": "exit",
+      "mode": "real",
+      "ownerTask": "M7-3.2",
+      "status": "frozen-real-case",
+      "title": "purge accounts for every copy class and backup retirement leaves only authorized markers",
+      "acceptanceCriteria": [
+        "AC-09"
+      ],
+      "tenants": [
+        "TEAM-ALPHA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2"
+      ],
+      "roles": [
+        "scoped-administrator",
+        "exporter",
+        "backup-custodian",
+        "restore-owner"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "RETENTION-EXPIRY",
+        "DELETE-JOB"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "host-accepted",
+      "assertions": [
+        {
+          "id": "every-copy-class",
+          "expect": "staging originals indexes reports projections queued copies caches exports replicas retained blobs and backups each have an explicit outcome"
+        },
+        {
+          "id": "backup-retirement",
+          "expect": "backup custody is retired by the approved deadline with per-item key erasure only when explicitly permitted and verified"
+        },
+        {
+          "id": "markers-only",
+          "expect": "after purge only authorized scoped deletion and retry markers remain and no byte-bearing copy resurrects"
+        }
+      ],
+      "evidenceRequirements": [
+        "copy class preview",
+        "per-class purge outcomes",
+        "backup retirement evidence",
+        "restore no-resurrection check"
+      ],
+      "mutationBudget": "synthetic scoped fixture mutations only; no production target"
+    },
+    {
+      "caseId": "M7Q-EXIT-004",
+      "suite": "exit",
+      "mode": "real",
+      "ownerTask": "M7-3.2",
+      "status": "frozen-real-case",
+      "title": "frozen selected export downloads once then replays offline after shutdown",
+      "acceptanceCriteria": [
+        "AC-09",
+        "AC-10"
+      ],
+      "tenants": [
+        "TEAM-ALPHA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2"
+      ],
+      "roles": [
+        "scoped-administrator",
+        "exporter",
+        "backup-custodian",
+        "restore-owner"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0",
+        "SVC-CANCEL",
+        "EXPORT-CUTOFF"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "host-accepted",
+      "assertions": [
+        {
+          "id": "exact-selection",
+          "expect": "the frozen export contains exactly the customer-selected proof identifiers and no additional objects"
+        },
+        {
+          "id": "late-access-no-bytes",
+          "expect": "after cutoff expiry and purge no read download retry queued job or restore serves bytes"
+        },
+        {
+          "id": "portable-replay",
+          "expect": "the downloaded artifact replays read-only offline with unchanged proof verdict bytes and tampering rejection"
+        }
+      ],
+      "evidenceRequirements": [
+        "frozen inventory digest",
+        "download transcript",
+        "isolated replay stdout and exit codes",
+        "before-after filesystem snapshot"
+      ],
+      "mutationBudget": "synthetic scoped fixture mutations only; no production target"
+    },
+    {
+      "caseId": "M7Q-ROLLOUT-001",
+      "suite": "rollout",
+      "mode": "real",
+      "ownerTask": "M7-3.4",
+      "status": "frozen-real-case",
+      "title": "readers-first shadow-read and synthetic-canary gates precede the design-6 qualification workload",
+      "acceptanceCriteria": [
+        "AC-04",
+        "AC-11"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "roles": [
+        "scoped-administrator",
+        "policy-publisher",
+        "enrolled-reader",
+        "witness-submitter",
+        "evidence-writer",
+        "reviewer",
+        "exporter",
+        "auditor",
+        "restore-owner",
+        "backup-custodian",
+        "witness-operator"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0",
+        "SVC-T1",
+        "SVC-WORKLOAD-MID"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [
+        "FP-TELEMETRY-LOSS"
+      ],
+      "backendIdentity": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "WITNESS-OP-01",
+        "WITNESS-OP-02",
+        "WITNESS-OP-03",
+        "WITNESS-OP-04",
+        "TELEMETRY-01"
+      ],
+      "expectedOutcome": "host-accepted",
+      "assertions": [
+        {
+          "id": "readers-first-order",
+          "expect": "readers are upgraded before writers and negotiated capabilities and schema floors are evidenced before mutation-capable rollout"
+        },
+        {
+          "id": "shadow-reads-side-effect-free",
+          "expect": "shadow reads complete before canary activation and produce no scoped mutation"
+        },
+        {
+          "id": "synthetic-canary-pass",
+          "expect": "the synthetic canary has non-zero proof and audit digests inside its deadline before activation is considered"
+        },
+        {
+          "id": "manual-approval-only",
+          "expect": "no reducer outcome performs or permits automatic promotion"
+        }
+      ],
+      "evidenceRequirements": [
+        "exact operation denominator and exclusion ledger",
+        "p50 p95 and p99 latency measurements by phase and end to end",
+        "resource ceiling transcript",
+        "alert transition timeline",
+        "authoritative reread and digests"
+      ],
+      "mutationBudget": "synthetic scoped fixture mutations only; no production target"
+    },
+    {
+      "caseId": "M7Q-ROLLOUT-002",
+      "suite": "rollout",
+      "mode": "real",
+      "ownerTask": "M7-3.4",
+      "status": "frozen-real-case",
+      "title": "design-6 load reports exact availability latency resource and alert measurements",
+      "acceptanceCriteria": [
+        "AC-04",
+        "AC-11"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "roles": [
+        "scoped-administrator",
+        "policy-publisher",
+        "enrolled-reader",
+        "witness-submitter",
+        "evidence-writer",
+        "reviewer",
+        "exporter",
+        "auditor",
+        "restore-owner",
+        "backup-custodian",
+        "witness-operator"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0",
+        "SVC-WORKLOAD-MID",
+        "SVC-WORKLOAD-END"
+      ],
+      "revocations": [],
+      "capacityEdges": [
+        "CAP-ARCHIVE-JOBS",
+        "CAP-EXPORT-JOBS",
+        "CAP-WITNESS-REQUESTS"
+      ],
+      "faultPoints": [
+        "FP-CAPACITY-SATURATION",
+        "FP-WITNESS-LAG",
+        "FP-TELEMETRY-LOSS"
+      ],
+      "backendIdentity": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "WITNESS-OP-01",
+        "WITNESS-OP-02",
+        "WITNESS-OP-03",
+        "WITNESS-OP-04",
+        "TELEMETRY-01"
+      ],
+      "expectedOutcome": "host-accepted",
+      "assertions": [
+        {
+          "id": "operation-denominator",
+          "expect": "at least 1000 eligible operations execute across two tenants two clients and every frozen operation family"
+        },
+        {
+          "id": "exclusions-separated",
+          "expect": "deliberate fault windows and expected negatives are counted outside the availability denominator"
+        },
+        {
+          "id": "percentiles-and-ceilings",
+          "expect": "p50 p95 and p99 are reported independently by phase and end to end with saturation and alert timestamps"
+        },
+        {
+          "id": "availability-target",
+          "expect": "at least 99 percent of eligible operations complete within deadline with unexpected failures counted exactly"
+        }
+      ],
+      "evidenceRequirements": [
+        "exact operation denominator and exclusion ledger",
+        "p50 p95 and p99 latency measurements by phase and end to end",
+        "resource ceiling transcript",
+        "alert transition timeline",
+        "authoritative reread and digests"
+      ],
+      "mutationBudget": "synthetic scoped fixture mutations only; no production target"
+    },
+    {
+      "caseId": "M7Q-ROLLOUT-003",
+      "suite": "rollout",
+      "mode": "real",
+      "ownerTask": "M7-3.4",
+      "status": "frozen-real-case",
+      "title": "failed canary before witness roster rotation permits compatible rollback without data rollback",
+      "acceptanceCriteria": [
+        "AC-08",
+        "AC-13"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "roles": [
+        "scoped-administrator",
+        "policy-publisher",
+        "enrolled-reader",
+        "witness-submitter",
+        "evidence-writer",
+        "reviewer",
+        "exporter",
+        "auditor",
+        "restore-owner",
+        "backup-custodian",
+        "witness-operator"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0",
+        "SVC-T7",
+        "SVC-T8"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [
+        "FP-SERVICE-CRASH-AFTER-CAS",
+        "FP-STORE-AFTER-COMMIT-LOST-RESPONSE"
+      ],
+      "backendIdentity": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "WITNESS-OP-01",
+        "WITNESS-OP-02",
+        "WITNESS-OP-03",
+        "WITNESS-OP-04",
+        "TELEMETRY-01"
+      ],
+      "expectedOutcome": "host-accepted",
+      "assertions": [
+        {
+          "id": "canary-failure-halts",
+          "expect": "failed synthetic canary evidence halts promotion before activation"
+        },
+        {
+          "id": "compatible-rollback-before-commit",
+          "expect": "before successor commit compatible binary rollback is permitted only with data and fences retained"
+        },
+        {
+          "id": "no-history-or-data-rollback",
+          "expect": "history rollback is prohibited and retained archive state remains readable after rollback"
+        },
+        {
+          "id": "manual-recovery-evidence",
+          "expect": "recovery remains manual and evidence bound"
+        }
+      ],
+      "evidenceRequirements": [
+        "exact operation denominator and exclusion ledger",
+        "p50 p95 and p99 latency measurements by phase and end to end",
+        "resource ceiling transcript",
+        "alert transition timeline",
+        "authoritative reread and digests"
+      ],
+      "mutationBudget": "synthetic scoped fixture mutations only; no production target"
+    },
+    {
+      "caseId": "M7Q-ROLLOUT-004",
+      "suite": "rollout",
+      "mode": "real",
+      "ownerTask": "M7-3.4",
+      "status": "frozen-real-case",
+      "title": "failed canary after witness roster rotation is forward-only and recovered state exits portably",
+      "acceptanceCriteria": [
+        "AC-08",
+        "AC-13"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "roles": [
+        "scoped-administrator",
+        "policy-publisher",
+        "enrolled-reader",
+        "witness-submitter",
+        "evidence-writer",
+        "reviewer",
+        "exporter",
+        "auditor",
+        "restore-owner",
+        "backup-custodian",
+        "witness-operator"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T8",
+        "SVC-T11",
+        "SVC-T12",
+        "SVC-WORKLOAD-END"
+      ],
+      "revocations": [
+        "REV-WIT-A-04-NOTE-KEY"
+      ],
+      "capacityEdges": [],
+      "faultPoints": [
+        "FP-STALE-WRITER",
+        "FP-WITNESS-LAG",
+        "FP-AUDIT-DURABILITY-LOSS"
+      ],
+      "backendIdentity": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "WITNESS-OP-01",
+        "WITNESS-OP-02",
+        "WITNESS-OP-03",
+        "WITNESS-OP-04",
+        "TELEMETRY-01"
+      ],
+      "expectedOutcome": "host-accepted",
+      "assertions": [
+        {
+          "id": "authorized-rotation",
+          "expect": "the witness roster rotation is verified through authorized policy and roster continuity evidence"
+        },
+        {
+          "id": "rollback-after-cutover-prohibited",
+          "expect": "after successor commit compatible rollback and history rollback are both prohibited"
+        },
+        {
+          "id": "legacy-writer-fenced",
+          "expect": "legacy writers remain durably fenced and stale writer commits are refused"
+        },
+        {
+          "id": "forward-exit-replay",
+          "expect": "portable exit is repeated on recovered post-canary state and offline replay passes"
+        }
+      ],
+      "evidenceRequirements": [
+        "exact operation denominator and exclusion ledger",
+        "p50 p95 and p99 latency measurements by phase and end to end",
+        "resource ceiling transcript",
+        "alert transition timeline",
+        "authoritative reread and digests"
+      ],
+      "mutationBudget": "synthetic scoped fixture mutations only; no production target"
+    },
+    {
+      "caseId": "M7Q-NATIVE-LINUX-001",
+      "suite": "native",
+      "mode": "real",
+      "ownerTask": "M7-3.5",
+      "status": "frozen-real-case",
+      "title": "native Linux isolation probe, M5 implementation demo, and M6 local baseline",
+      "acceptanceCriteria": [
+        "AC-02",
+        "AC-07"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "roles": [
+        "enrolled-reader",
+        "auditor"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [
+        "SVC-HOSTED-01"
+      ],
+      "expectedOutcome": "local-accepted",
+      "assertions": [
+        {
+          "id": "linux-isolation-probe",
+          "expect": "the native Linux probe denies direct and descendant network access, enforces read-only inputs, preserves arguments and stdout, and propagates exit status 17"
+        },
+        {
+          "id": "m5-demo-contract",
+          "expect": "the frozen M5 implementation demo completes within budget with same-run hosted refusal and offline-identical verification"
+        },
+        {
+          "id": "m6-local-baseline",
+          "expect": "the frozen M6 standalone and colocated human and agent baseline passes with hosted-environment markers absent"
+        }
+      ],
+      "evidenceRequirements": [
+        "probe JSON",
+        "demo archive digests",
+        "baseline archive digests",
+        "linux-unshare-user-net backend identity"
+      ],
+      "mutationBudget": "synthetic local fixtures only; zero hosted external mutations"
+    },
+    {
+      "caseId": "M7Q-NATIVE-LINUX-002",
+      "suite": "native",
+      "mode": "real",
+      "ownerTask": "M7-3.5",
+      "status": "frozen-real-case",
+      "title": "unenrolled, disabled, outage, cancellation, M6 journey, and pilot comparison",
+      "acceptanceCriteria": [
+        "AC-02",
+        "AC-07",
+        "AC-10"
+      ],
+      "tenants": [
+        "TEAM-ALPHA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2"
+      ],
+      "roles": [
+        "scoped-administrator",
+        "enrolled-reader",
+        "exporter",
+        "auditor"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0",
+        "SVC-CANCEL",
+        "EXPORT-CUTOFF",
+        "RETENTION-EXPIRY"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [
+        "FP-CLOCK-UNKNOWN"
+      ],
+      "backendIdentity": [
+        "SVC-HOSTED-01"
+      ],
+      "expectedOutcome": "host-accepted",
+      "assertions": [
+        {
+          "id": "unenrolled-disabled-comparison",
+          "expect": "unenrolled and disabled local verifiers keep the same offline proof verdicts, prompts, and fail-closed behavior"
+        },
+        {
+          "id": "outage-cancelled-comparison",
+          "expect": "outage and cancellation journeys preserve offline behavior while cancellation permits only frozen export access until the exact cutoff"
+        },
+        {
+          "id": "journey-pilot-replay",
+          "expect": "the complete M6 exit journey and pilot walkthrough replay exported proofs offline after cancellation with unchanged output"
+        }
+      ],
+      "evidenceRequirements": [
+        "targeted test transcripts",
+        "comparison outcomes",
+        "offline replay stdout and exit codes",
+        "before-after filesystem snapshots"
+      ],
+      "mutationBudget": "synthetic scoped fixture mutations only; no production target"
+    },
+    {
+      "caseId": "M7Q-NATIVE-LINUX-003",
+      "suite": "native",
+      "mode": "real",
+      "ownerTask": "M7-3.5",
+      "status": "frozen-real-case",
+      "title": "M7 protected service journey, roster rotations, stale witness denial, restart, and portable exit drill",
+      "acceptanceCriteria": [
+        "AC-07",
+        "AC-10",
+        "AC-14"
+      ],
+      "tenants": [
+        "TEAM-ALPHA"
+      ],
+      "clients": [
+        "CLIENT-A1"
+      ],
+      "roles": [
+        "scoped-administrator",
+        "policy-publisher",
+        "witness-submitter",
+        "exporter",
+        "witness-operator",
+        "backup-custodian",
+        "restore-owner"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0",
+        "SVC-CANCEL",
+        "EXPORT-CUTOFF"
+      ],
+      "revocations": [
+        "REV-WIT-A-04-NOTE-KEY"
+      ],
+      "capacityEdges": [],
+      "faultPoints": [
+        "FP-RESTART-DURING-RESYNC",
+        "FP-STALE-WRITER"
+      ],
+      "backendIdentity": [
+        "SVC-HOSTED-01",
+        "WITNESS-OP-01",
+        "WITNESS-OP-02",
+        "WITNESS-OP-03",
+        "WITNESS-OP-04"
+      ],
+      "expectedOutcome": "host-accepted",
+      "assertions": [
+        {
+          "id": "protected-service-journey",
+          "expect": "the protected agent journey crosses two roster rotation cuts using real loopback services and independent ord agent subprocesses"
+        },
+        {
+          "id": "roster-rotation-stale-denial",
+          "expect": "stale witness submissions are denied after each rotation cut and substituted descriptor evidence is rejected"
+        },
+        {
+          "id": "exit-restart-cutoff",
+          "expect": "service restart preserves the frozen export, cancellation cutoff equality is inclusive, plus one millisecond is denied, and late access releases no bytes"
+        }
+      ],
+      "evidenceRequirements": [
+        "service journey transcript",
+        "network service restart evidence",
+        "stale denial transcript",
+        "portable exit replay evidence"
+      ],
+      "mutationBudget": "synthetic scoped fixture mutations only; no production target"
+    },
+    {
+      "caseId": "M7Q-NATIVE-LINUX-004",
+      "suite": "native",
+      "mode": "real",
+      "ownerTask": "M7-3.5",
+      "status": "frozen-real-case",
+      "title": "self-contained and object-root frozen export replay is write-free, identical, and tamper-refusing",
+      "acceptanceCriteria": [
+        "AC-10"
+      ],
+      "tenants": [
+        "TEAM-ALPHA"
+      ],
+      "clients": [
+        "CLIENT-A1"
+      ],
+      "roles": [
+        "exporter",
+        "auditor"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0",
+        "EXPORT-CUTOFF"
+      ],
+      "revocations": [],
+      "capacityEdges": [
+        "CAP-EXPORT-BYTES",
+        "CAP-EXPORT-OBJECTS",
+        "CAP-INVENTORY-ENTRIES"
+      ],
+      "faultPoints": [],
+      "backendIdentity": [
+        "SVC-HOSTED-01"
+      ],
+      "expectedOutcome": "local-accepted",
+      "assertions": [
+        {
+          "id": "write-free-identical-replay",
+          "expect": "fresh read-only isolated replay writes zero files and returns the original exit status and byte-identical JSON stdout"
+        },
+        {
+          "id": "object-root-and-self-contained-parity",
+          "expect": "self-contained and object-root verification forms return identical accepted JSON and exit status"
+        },
+        {
+          "id": "tamper-and-missing-object-rejection",
+          "expect": "mutated embedded policy or witness evidence, missing objects, mutated objects, unsafe names, and truncated packages are rejected before or during replay"
+        }
+      ],
+      "evidenceRequirements": [
+        "isolated replay stdout and exit codes",
+        "before-after filesystem snapshot",
+        "tamper rejection transcript",
+        "object inventory comparison"
+      ],
+      "mutationBudget": "synthetic scoped fixture mutations only; no production target"
+    },
+    {
+      "caseId": "M7Q-NATIVE-WINDOWS-001",
+      "suite": "native",
+      "mode": "real",
+      "ownerTask": "M7-3.5",
+      "status": "frozen-real-case",
+      "title": "native offline isolation probe proves zero-network execution and fail-closed process semantics",
+      "acceptanceCriteria": [
+        "AC-02",
+        "AC-07"
+      ],
+      "tenants": [],
+      "clients": [],
+      "roles": [],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "local-accepted",
+      "assertions": [
+        {
+          "id": "zero-network-backend",
+          "expect": "the platform probe denies child and descendant TCP UDP and loopback access while the outside control endpoint remains reachable"
+        },
+        {
+          "id": "filesystem-boundary",
+          "expect": "staged input remains read-only output remains writable and verification leaves no writes"
+        },
+        {
+          "id": "process-fidelity",
+          "expect": "arguments exit code 17 and stdout propagate exactly through the isolated child"
+        },
+        {
+          "id": "fail-closed",
+          "expect": "no bare-process fallback is used when the native isolation backend is unavailable"
+        }
+      ],
+      "evidenceRequirements": [
+        "probe JSON",
+        "windows-appcontainer backend identity",
+        "child and descendant network denial matrix"
+      ],
+      "mutationBudget": "read-only probe; zero service mutations"
+    },
+    {
+      "caseId": "M7Q-NATIVE-WINDOWS-002",
+      "suite": "native",
+      "mode": "real",
+      "ownerTask": "M7-3.5",
+      "status": "frozen-real-case",
+      "title": "native M5 demo and M6 baseline replay copied proofs through real offline isolation",
+      "acceptanceCriteria": [
+        "AC-02"
+      ],
+      "tenants": [],
+      "clients": [],
+      "roles": [],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "local-accepted",
+      "assertions": [
+        {
+          "id": "m5-demo-production-evidence",
+          "expect": "the implementation demo passes with production evidence same-run ERR_ACW_SCOPE and zero mutations"
+        },
+        {
+          "id": "m6-four-local-baselines",
+          "expect": "all four standalone and colocated human and agent baselines pass with no hosted configuration"
+        },
+        {
+          "id": "copied-proof-identical",
+          "expect": "copied proof verification in offline isolation is byte-identical JSON and exit status"
+        },
+        {
+          "id": "prompts-unchanged",
+          "expect": "offline verification adds no interactive prompts or hosted setup requirement"
+        }
+      ],
+      "evidenceRequirements": [
+        "demo summary digest",
+        "baseline summary digest",
+        "offline isolation label"
+      ],
+      "mutationBudget": "synthetic disposable repositories only; zero hosted mutations"
+    },
+    {
+      "caseId": "M7Q-NATIVE-WINDOWS-003",
+      "suite": "native",
+      "mode": "real",
+      "ownerTask": "M7-3.5",
+      "status": "frozen-real-case",
+      "title": "native journey compares unenrolled disabled outage and cancelled local paths",
+      "acceptanceCriteria": [
+        "AC-02",
+        "AC-07"
+      ],
+      "tenants": [
+        "TEAM-ALPHA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2"
+      ],
+      "roles": [
+        "enrolled-reader",
+        "exporter"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0",
+        "SVC-CANCEL",
+        "EXPORT-CUTOFF"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "local-accepted",
+      "assertions": [
+        {
+          "id": "unenrolled-local-path",
+          "expect": "unenrolled local proof creation and verification work without hosted credentials or prompts"
+        },
+        {
+          "id": "disabled-preserves-pin",
+          "expect": "disable-sync preserves the active policy pin and stops client transfers without deleting local proof or policy"
+        },
+        {
+          "id": "outage-trace-identical",
+          "expect": "the outage local trace matches the unenrolled trace including invocation count prompts and verifier JSON"
+        },
+        {
+          "id": "cancelled-cutoff-exact",
+          "expect": "cancellation permits export at cutoff equality and denies creation and download one millisecond later"
+        }
+      ],
+      "evidenceRequirements": [
+        "m6 journey test transcript",
+        "m6 pilot evidence",
+        "disable-sync comparison transcript"
+      ],
+      "mutationBudget": "synthetic scoped fixture mutations only; no external tenant data"
+    },
+    {
+      "caseId": "M7Q-NATIVE-WINDOWS-004",
+      "suite": "native",
+      "mode": "real",
+      "ownerTask": "M7-3.5",
+      "status": "frozen-real-case",
+      "title": "native protected service journey lifecycle and exit rehearsals pass on the host platform",
+      "acceptanceCriteria": [
+        "AC-07",
+        "AC-10",
+        "AC-14"
+      ],
+      "tenants": [
+        "TEAM-ALPHA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2"
+      ],
+      "roles": [
+        "scoped-administrator",
+        "policy-publisher",
+        "reviewer",
+        "exporter",
+        "backup-custodian",
+        "restore-owner"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0",
+        "SVC-CANCEL",
+        "EXPORT-CUTOFF",
+        "RETENTION-EXPIRY"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [
+        "SVC-HOSTED-01"
+      ],
+      "expectedOutcome": "host-accepted",
+      "assertions": [
+        {
+          "id": "protected-journey",
+          "expect": "the protected agent journey survives two roster rotation cuts and replays the first proof after both cuts"
+        },
+        {
+          "id": "lifecycle-recovery",
+          "expect": "hosted lifecycle cancellation retention and deployment-recovery tests pass without resurrecting tombstones"
+        },
+        {
+          "id": "exit-drills",
+          "expect": "retention cancellation revoked exporter purge and portable exit drills pass exact boundary outcomes"
+        },
+        {
+          "id": "local-synthetic-boundary",
+          "expect": "the run is native platform evidence only and does not claim G1 external admission or G2 approval"
+        }
+      ],
+      "evidenceRequirements": [
+        "cargo test transcripts",
+        "lifecycle drill evidence digest",
+        "exit drill transcript"
+      ],
+      "mutationBudget": "synthetic scoped fixture mutations only; no production target"
+    },
+    {
+      "caseId": "M7Q-NATIVE-WINDOWS-005",
+      "suite": "native",
+      "mode": "real",
+      "ownerTask": "M7-3.5",
+      "status": "frozen-real-case",
+      "title": "clean isolated export replay is zero-write byte-identical and tamper-evident with the host stopped",
+      "acceptanceCriteria": [
+        "AC-02",
+        "AC-10"
+      ],
+      "tenants": [
+        "TEAM-ALPHA"
+      ],
+      "clients": [
+        "CLIENT-A2"
+      ],
+      "roles": [
+        "exporter"
+      ],
+      "clockLane": "CXL-A",
+      "clocks": [
+        "SVC-CANCEL",
+        "EXPORT-CUTOFF"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "local-accepted",
+      "assertions": [
+        {
+          "id": "self-contained-replay",
+          "expect": "the self-contained exported proof verifies offline with exit zero and JSON identical to its own original output"
+        },
+        {
+          "id": "object-root-replay",
+          "expect": "the external object-root exported proof verifies offline with the same exit zero and JSON as the self-contained form"
+        },
+        {
+          "id": "zero-writes-unchanged-prompts",
+          "expect": "before and after filesystem snapshots are identical and the path adds zero interactive prompts"
+        },
+        {
+          "id": "missing-and-altered-rejected",
+          "expect": "two missing-input variants and one altered-object variant are rejected in isolated verifier processes without writes"
+        }
+      ],
+      "evidenceRequirements": [
+        "offline replay stdout digest",
+        "before-after filesystem snapshot digest",
+        "negative replay exit matrix",
+        "pilot evidence digest"
+      ],
+      "mutationBudget": "read-only replay after synthetic export; zero verifier mutations"
+    },
+    {
+      "suite": "audit-m6",
+      "mode": "evidence",
+      "ownerTask": "M7-4.1",
+      "status": "frozen-evidence-record",
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "file-revision-pinned",
+          "expect": "the ledger item names every reviewed file and the exact integrated source revision 9894f76174b896f2dd15d4516977321c344c114c"
+        },
+        {
+          "id": "fixture-case-traced",
+          "expect": "the ledger item traces the relevant M6 task, fixture rows, implementation cases and negative cases rather than sampling only passing paths"
+        },
+        {
+          "id": "finding-disposition-recorded",
+          "expect": "prior evidence, skipped review, pre-fix finding, fix, remaining limitation or clean disposition is recorded exactly without inventing a pass"
+        },
+        {
+          "id": "independent-postfix-verification",
+          "expect": "the ledger item records independent post-fix source inspection and executable verification on the integrated candidate, with Linux and Windows evidence kept distinct"
+        },
+        {
+          "id": "boundary-preserved",
+          "expect": "the evidence remains synthetic and local-only, admits no G1 external tenant data, claims no G2 approval and weakens no security or compliance gate"
+        }
+      ],
+      "mutationBudget": "read-only independent audit; zero fixture or service mutations",
+      "caseId": "M7Q-AUDIT-M6-001",
+      "title": "M6-0.1 / SCRUM-248 local baseline freeze",
+      "acceptanceCriteria": [
+        "AC-10",
+        "AC-14"
+      ],
+      "roles": [
+        "auditor"
+      ],
+      "evidenceRequirements": [
+        "file/revision/case/finding-disposition/post-fix-verification ledger fields",
+        "integrated candidate 9894f76174b896f2dd15d4516977321c344c114c",
+        "local baseline, demo oracle, mutation counters, digest comparison and no-hosted-configuration boundary",
+        "synthetic local-only boundary; no G1 external tenant data; no G2 approval claim"
+      ]
+    },
+    {
+      "suite": "audit-m6",
+      "mode": "evidence",
+      "ownerTask": "M7-4.1",
+      "status": "frozen-evidence-record",
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "file-revision-pinned",
+          "expect": "the ledger item names every reviewed file and the exact integrated source revision 9894f76174b896f2dd15d4516977321c344c114c"
+        },
+        {
+          "id": "fixture-case-traced",
+          "expect": "the ledger item traces the relevant M6 task, fixture rows, implementation cases and negative cases rather than sampling only passing paths"
+        },
+        {
+          "id": "finding-disposition-recorded",
+          "expect": "prior evidence, skipped review, pre-fix finding, fix, remaining limitation or clean disposition is recorded exactly without inventing a pass"
+        },
+        {
+          "id": "independent-postfix-verification",
+          "expect": "the ledger item records independent post-fix source inspection and executable verification on the integrated candidate, with Linux and Windows evidence kept distinct"
+        },
+        {
+          "id": "boundary-preserved",
+          "expect": "the evidence remains synthetic and local-only, admits no G1 external tenant data, claims no G2 approval and weakens no security or compliance gate"
+        }
+      ],
+      "mutationBudget": "read-only independent audit; zero fixture or service mutations",
+      "caseId": "M7Q-AUDIT-M6-002",
+      "title": "M6-0.2 / SCRUM-249 hosted fixture and limits contract",
+      "acceptanceCriteria": [
+        "AC-03",
+        "AC-14"
+      ],
+      "roles": [
+        "auditor"
+      ],
+      "evidenceRequirements": [
+        "file/revision/case/finding-disposition/post-fix-verification ledger fields",
+        "integrated candidate 9894f76174b896f2dd15d4516977321c344c114c",
+        "two-client topology, isolated team, pinned policy/roster/clocks/limits/access matrix and failure schedule",
+        "synthetic local-only boundary; no G1 external tenant data; no G2 approval claim"
+      ]
+    },
+    {
+      "suite": "audit-m6",
+      "mode": "evidence",
+      "ownerTask": "M7-4.1",
+      "status": "frozen-evidence-record",
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "file-revision-pinned",
+          "expect": "the ledger item names every reviewed file and the exact integrated source revision 9894f76174b896f2dd15d4516977321c344c114c"
+        },
+        {
+          "id": "fixture-case-traced",
+          "expect": "the ledger item traces the relevant M6 task, fixture rows, implementation cases and negative cases rather than sampling only passing paths"
+        },
+        {
+          "id": "finding-disposition-recorded",
+          "expect": "prior evidence, skipped review, pre-fix finding, fix, remaining limitation or clean disposition is recorded exactly without inventing a pass"
+        },
+        {
+          "id": "independent-postfix-verification",
+          "expect": "the ledger item records independent post-fix source inspection and executable verification on the integrated candidate, with Linux and Windows evidence kept distinct"
+        },
+        {
+          "id": "boundary-preserved",
+          "expect": "the evidence remains synthetic and local-only, admits no G1 external tenant data, claims no G2 approval and weakens no security or compliance gate"
+        }
+      ],
+      "mutationBudget": "read-only independent audit; zero fixture or service mutations",
+      "caseId": "M7Q-AUDIT-M6-003",
+      "title": "M6-1.1 / SCRUM-250 enrollment and repository isolation",
+      "acceptanceCriteria": [
+        "AC-03",
+        "AC-14"
+      ],
+      "roles": [
+        "auditor",
+        "scoped-administrator",
+        "enrolled-reader"
+      ],
+      "evidenceRequirements": [
+        "file/revision/case/finding-disposition/post-fix-verification ledger fields",
+        "integrated candidate 9894f76174b896f2dd15d4516977321c344c114c",
+        "HF-ENROLL-01..03, HF-ACC-01/03/04/06/07/08, revocation, retry, download and sync-disable behavior",
+        "synthetic local-only boundary; no G1 external tenant data; no G2 approval claim"
+      ]
+    },
+    {
+      "suite": "audit-m6",
+      "mode": "evidence",
+      "ownerTask": "M7-4.1",
+      "status": "frozen-evidence-record",
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "file-revision-pinned",
+          "expect": "the ledger item names every reviewed file and the exact integrated source revision 9894f76174b896f2dd15d4516977321c344c114c"
+        },
+        {
+          "id": "fixture-case-traced",
+          "expect": "the ledger item traces the relevant M6 task, fixture rows, implementation cases and negative cases rather than sampling only passing paths"
+        },
+        {
+          "id": "finding-disposition-recorded",
+          "expect": "prior evidence, skipped review, pre-fix finding, fix, remaining limitation or clean disposition is recorded exactly without inventing a pass"
+        },
+        {
+          "id": "independent-postfix-verification",
+          "expect": "the ledger item records independent post-fix source inspection and executable verification on the integrated candidate, with Linux and Windows evidence kept distinct"
+        },
+        {
+          "id": "boundary-preserved",
+          "expect": "the evidence remains synthetic and local-only, admits no G1 external tenant data, claims no G2 approval and weakens no security or compliance gate"
+        }
+      ],
+      "mutationBudget": "read-only independent audit; zero fixture or service mutations",
+      "caseId": "M7Q-AUDIT-M6-004",
+      "title": "M6-1.2 / SCRUM-251 portable adapter contracts",
+      "acceptanceCriteria": [
+        "AC-03",
+        "AC-07",
+        "AC-14"
+      ],
+      "roles": [
+        "auditor",
+        "enrolled-reader"
+      ],
+      "evidenceRequirements": [
+        "file/revision/case/finding-disposition/post-fix-verification ledger fields",
+        "integrated candidate 9894f76174b896f2dd15d4516977321c344c114c",
+        "versioned policy, witness, inventory and review messages, unknown-field and cross-pin rejection plus unchanged M5 verdicts",
+        "synthetic local-only boundary; no G1 external tenant data; no G2 approval claim"
+      ]
+    },
+    {
+      "suite": "audit-m6",
+      "mode": "evidence",
+      "ownerTask": "M7-4.1",
+      "status": "frozen-evidence-record",
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "file-revision-pinned",
+          "expect": "the ledger item names every reviewed file and the exact integrated source revision 9894f76174b896f2dd15d4516977321c344c114c"
+        },
+        {
+          "id": "fixture-case-traced",
+          "expect": "the ledger item traces the relevant M6 task, fixture rows, implementation cases and negative cases rather than sampling only passing paths"
+        },
+        {
+          "id": "finding-disposition-recorded",
+          "expect": "prior evidence, skipped review, pre-fix finding, fix, remaining limitation or clean disposition is recorded exactly without inventing a pass"
+        },
+        {
+          "id": "independent-postfix-verification",
+          "expect": "the ledger item records independent post-fix source inspection and executable verification on the integrated candidate, with Linux and Windows evidence kept distinct"
+        },
+        {
+          "id": "boundary-preserved",
+          "expect": "the evidence remains synthetic and local-only, admits no G1 external tenant data, claims no G2 approval and weakens no security or compliance gate"
+        }
+      ],
+      "mutationBudget": "read-only independent audit; zero fixture or service mutations",
+      "caseId": "M7Q-AUDIT-M6-005",
+      "title": "M6-2.1 / SCRUM-252 signed policy distribution",
+      "acceptanceCriteria": [
+        "AC-05",
+        "AC-14"
+      ],
+      "roles": [
+        "auditor",
+        "policy-publisher",
+        "enrolled-reader"
+      ],
+      "evidenceRequirements": [
+        "file/revision/case/finding-disposition/post-fix-verification ledger fields",
+        "integrated candidate 9894f76174b896f2dd15d4516977321c344c114c",
+        "HF-POL-01..10, prior clean audit reference, team-bound v2 deltas, rollback/fork/stale-writer and interruption behavior",
+        "synthetic local-only boundary; no G1 external tenant data; no G2 approval claim"
+      ]
+    },
+    {
+      "suite": "audit-m6",
+      "mode": "evidence",
+      "ownerTask": "M7-4.1",
+      "status": "frozen-evidence-record",
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [
+        "FP-WITNESS-LAG"
+      ],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "file-revision-pinned",
+          "expect": "the ledger item names every reviewed file and the exact integrated source revision 9894f76174b896f2dd15d4516977321c344c114c"
+        },
+        {
+          "id": "fixture-case-traced",
+          "expect": "the ledger item traces the relevant M6 task, fixture rows, implementation cases and negative cases rather than sampling only passing paths"
+        },
+        {
+          "id": "finding-disposition-recorded",
+          "expect": "prior evidence, skipped review, pre-fix finding, fix, remaining limitation or clean disposition is recorded exactly without inventing a pass"
+        },
+        {
+          "id": "independent-postfix-verification",
+          "expect": "the ledger item records independent post-fix source inspection and executable verification on the integrated candidate, with Linux and Windows evidence kept distinct"
+        },
+        {
+          "id": "boundary-preserved",
+          "expect": "the evidence remains synthetic and local-only, admits no G1 external tenant data, claims no G2 approval and weakens no security or compliance gate"
+        }
+      ],
+      "mutationBudget": "read-only independent audit; zero fixture or service mutations",
+      "caseId": "M7Q-AUDIT-M6-006",
+      "title": "M6-2.2 / SCRUM-253 witness operation and receipts",
+      "acceptanceCriteria": [
+        "AC-06",
+        "AC-14"
+      ],
+      "roles": [
+        "auditor",
+        "witness-submitter"
+      ],
+      "evidenceRequirements": [
+        "file/revision/case/finding-disposition/post-fix-verification ledger fields",
+        "integrated candidate 9894f76174b896f2dd15d4516977321c344c114c",
+        "HF-WIT-01..10, third post-fix review of origin binding, strict-head coverage, exact message/payload signatures, rotation and durable retry",
+        "synthetic local-only boundary; no G1 external tenant data; no G2 approval claim"
+      ]
+    },
+    {
+      "suite": "audit-m6",
+      "mode": "evidence",
+      "ownerTask": "M7-4.1",
+      "status": "frozen-evidence-record",
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "clockLane": "CXL-A",
+      "clocks": [
+        "SVC-CANCEL",
+        "EXPORT-CUTOFF"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [
+        "FP-STORE-BEFORE-COMMIT",
+        "FP-STORE-AFTER-COMMIT-LOST-RESPONSE"
+      ],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "file-revision-pinned",
+          "expect": "the ledger item names every reviewed file and the exact integrated source revision 9894f76174b896f2dd15d4516977321c344c114c"
+        },
+        {
+          "id": "fixture-case-traced",
+          "expect": "the ledger item traces the relevant M6 task, fixture rows, implementation cases and negative cases rather than sampling only passing paths"
+        },
+        {
+          "id": "finding-disposition-recorded",
+          "expect": "prior evidence, skipped review, pre-fix finding, fix, remaining limitation or clean disposition is recorded exactly without inventing a pass"
+        },
+        {
+          "id": "independent-postfix-verification",
+          "expect": "the ledger item records independent post-fix source inspection and executable verification on the integrated candidate, with Linux and Windows evidence kept distinct"
+        },
+        {
+          "id": "boundary-preserved",
+          "expect": "the evidence remains synthetic and local-only, admits no G1 external tenant data, claims no G2 approval and weakens no security or compliance gate"
+        }
+      ],
+      "mutationBudget": "read-only independent audit; zero fixture or service mutations",
+      "caseId": "M7Q-AUDIT-M6-007",
+      "title": "M6-2.3 / SCRUM-254 selected proof retention",
+      "acceptanceCriteria": [
+        "AC-03",
+        "AC-10",
+        "AC-14"
+      ],
+      "roles": [
+        "auditor",
+        "evidence-writer"
+      ],
+      "evidenceRequirements": [
+        "file/revision/case/finding-disposition/post-fix-verification ledger fields",
+        "integrated candidate 9894f76174b896f2dd15d4516977321c344c114c",
+        "HF-ACC-02 and HF-ARC-01..09, scope/durability recheck, pending retry, parent-sync reconciliation, quota, expiry and tombstones",
+        "synthetic local-only boundary; no G1 external tenant data; no G2 approval claim"
+      ]
+    },
+    {
+      "suite": "audit-m6",
+      "mode": "evidence",
+      "ownerTask": "M7-4.1",
+      "status": "frozen-evidence-record",
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "clockLane": "CXL-A",
+      "clocks": [
+        "SVC-CANCEL",
+        "EXPORT-CUTOFF"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "file-revision-pinned",
+          "expect": "the ledger item names every reviewed file and the exact integrated source revision 9894f76174b896f2dd15d4516977321c344c114c"
+        },
+        {
+          "id": "fixture-case-traced",
+          "expect": "the ledger item traces the relevant M6 task, fixture rows, implementation cases and negative cases rather than sampling only passing paths"
+        },
+        {
+          "id": "finding-disposition-recorded",
+          "expect": "prior evidence, skipped review, pre-fix finding, fix, remaining limitation or clean disposition is recorded exactly without inventing a pass"
+        },
+        {
+          "id": "independent-postfix-verification",
+          "expect": "the ledger item records independent post-fix source inspection and executable verification on the integrated candidate, with Linux and Windows evidence kept distinct"
+        },
+        {
+          "id": "boundary-preserved",
+          "expect": "the evidence remains synthetic and local-only, admits no G1 external tenant data, claims no G2 approval and weakens no security or compliance gate"
+        }
+      ],
+      "mutationBudget": "read-only independent audit; zero fixture or service mutations",
+      "caseId": "M7Q-AUDIT-M6-008",
+      "title": "M6-3.1 / SCRUM-255 export and disconnected replay",
+      "acceptanceCriteria": [
+        "AC-07",
+        "AC-10",
+        "AC-14"
+      ],
+      "roles": [
+        "auditor",
+        "exporter"
+      ],
+      "evidenceRequirements": [
+        "file/revision/case/finding-disposition/post-fix-verification ledger fields",
+        "integrated candidate 9894f76174b896f2dd15d4516977321c344c114c",
+        "HF-EXP-01..08, skipped export audit, exact witness mismatch reachability, unsafe names, object digest binding, zero-write replay and cutoff",
+        "synthetic local-only boundary; no G1 external tenant data; no G2 approval claim"
+      ]
+    },
+    {
+      "suite": "audit-m6",
+      "mode": "evidence",
+      "ownerTask": "M7-4.1",
+      "status": "frozen-evidence-record",
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "file-revision-pinned",
+          "expect": "the ledger item names every reviewed file and the exact integrated source revision 9894f76174b896f2dd15d4516977321c344c114c"
+        },
+        {
+          "id": "fixture-case-traced",
+          "expect": "the ledger item traces the relevant M6 task, fixture rows, implementation cases and negative cases rather than sampling only passing paths"
+        },
+        {
+          "id": "finding-disposition-recorded",
+          "expect": "prior evidence, skipped review, pre-fix finding, fix, remaining limitation or clean disposition is recorded exactly without inventing a pass"
+        },
+        {
+          "id": "independent-postfix-verification",
+          "expect": "the ledger item records independent post-fix source inspection and executable verification on the integrated candidate, with Linux and Windows evidence kept distinct"
+        },
+        {
+          "id": "boundary-preserved",
+          "expect": "the evidence remains synthetic and local-only, admits no G1 external tenant data, claims no G2 approval and weakens no security or compliance gate"
+        }
+      ],
+      "mutationBudget": "read-only independent audit; zero fixture or service mutations",
+      "caseId": "M7Q-AUDIT-M6-009",
+      "title": "M6-3.2 / SCRUM-256 shared exception queue",
+      "acceptanceCriteria": [
+        "AC-05",
+        "AC-14"
+      ],
+      "roles": [
+        "auditor",
+        "reviewer"
+      ],
+      "evidenceRequirements": [
+        "file/revision/case/finding-disposition/post-fix-verification ledger fields",
+        "integrated candidate 9894f76174b896f2dd15d4516977321c344c114c",
+        "HF-REV-01..06, skipped queue audit, concurrency, subject isolation, duplicate grouping, report-only refusal, handoff and replacement head",
+        "synthetic local-only boundary; no G1 external tenant data; no G2 approval claim"
+      ]
+    },
+    {
+      "suite": "audit-m6",
+      "mode": "evidence",
+      "ownerTask": "M7-4.1",
+      "status": "frozen-evidence-record",
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "clockLane": "CXL-A",
+      "clocks": [
+        "SVC-CANCEL",
+        "EXPORT-CUTOFF"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "file-revision-pinned",
+          "expect": "the ledger item names every reviewed file and the exact integrated source revision 9894f76174b896f2dd15d4516977321c344c114c"
+        },
+        {
+          "id": "fixture-case-traced",
+          "expect": "the ledger item traces the relevant M6 task, fixture rows, implementation cases and negative cases rather than sampling only passing paths"
+        },
+        {
+          "id": "finding-disposition-recorded",
+          "expect": "prior evidence, skipped review, pre-fix finding, fix, remaining limitation or clean disposition is recorded exactly without inventing a pass"
+        },
+        {
+          "id": "independent-postfix-verification",
+          "expect": "the ledger item records independent post-fix source inspection and executable verification on the integrated candidate, with Linux and Windows evidence kept distinct"
+        },
+        {
+          "id": "boundary-preserved",
+          "expect": "the evidence remains synthetic and local-only, admits no G1 external tenant data, claims no G2 approval and weakens no security or compliance gate"
+        }
+      ],
+      "mutationBudget": "read-only independent audit; zero fixture or service mutations",
+      "caseId": "M7Q-AUDIT-M6-010",
+      "title": "M6-4.1 / SCRUM-257 complete exit-path rehearsal",
+      "acceptanceCriteria": [
+        "AC-03",
+        "AC-05",
+        "AC-06",
+        "AC-07",
+        "AC-10",
+        "AC-14"
+      ],
+      "roles": [
+        "auditor",
+        "exporter",
+        "reviewer",
+        "witness-submitter",
+        "evidence-writer"
+      ],
+      "evidenceRequirements": [
+        "file/revision/case/finding-disposition/post-fix-verification ledger fields",
+        "integrated candidate 9894f76174b896f2dd15d4516977321c344c114c",
+        "end-to-end journey plus Linux and Windows native lane separation, outage/disable/cancellation comparisons and isolated replay",
+        "synthetic local-only boundary; no G1 external tenant data; no G2 approval claim"
+      ]
+    },
+    {
+      "suite": "audit-m6",
+      "mode": "evidence",
+      "ownerTask": "M7-4.1",
+      "status": "frozen-evidence-record",
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "clockLane": "CXL-A",
+      "clocks": [
+        "SVC-CANCEL",
+        "EXPORT-CUTOFF"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "file-revision-pinned",
+          "expect": "the ledger item names every reviewed file and the exact integrated source revision 9894f76174b896f2dd15d4516977321c344c114c"
+        },
+        {
+          "id": "fixture-case-traced",
+          "expect": "the ledger item traces the relevant M6 task, fixture rows, implementation cases and negative cases rather than sampling only passing paths"
+        },
+        {
+          "id": "finding-disposition-recorded",
+          "expect": "prior evidence, skipped review, pre-fix finding, fix, remaining limitation or clean disposition is recorded exactly without inventing a pass"
+        },
+        {
+          "id": "independent-postfix-verification",
+          "expect": "the ledger item records independent post-fix source inspection and executable verification on the integrated candidate, with Linux and Windows evidence kept distinct"
+        },
+        {
+          "id": "boundary-preserved",
+          "expect": "the evidence remains synthetic and local-only, admits no G1 external tenant data, claims no G2 approval and weakens no security or compliance gate"
+        }
+      ],
+      "mutationBudget": "read-only independent audit; zero fixture or service mutations",
+      "caseId": "M7Q-AUDIT-M6-011",
+      "title": "M6-4.2 / SCRUM-258 synthetic pilot evidence",
+      "acceptanceCriteria": [
+        "AC-03",
+        "AC-05",
+        "AC-06",
+        "AC-07",
+        "AC-10",
+        "AC-14"
+      ],
+      "roles": [
+        "auditor",
+        "exporter",
+        "reviewer"
+      ],
+      "evidenceRequirements": [
+        "file/revision/case/finding-disposition/post-fix-verification ledger fields",
+        "integrated candidate 9894f76174b896f2dd15d4516977321c344c114c",
+        "internal synthetic pilot, real native evidence boundary, Git/witness binding deltas, pending G2 and absence of external G1 data",
+        "synthetic local-only boundary; no G1 external tenant data; no G2 approval claim"
+      ]
+    },
+    {
+      "caseId": "M7Q-AUDIT-M7-001",
+      "suite": "audit-m7",
+      "mode": "evidence",
+      "ownerTask": "M7-4.2",
+      "status": "frozen-evidence-record",
+      "title": "reviewer independence exact scope and complete delta inventory are recorded",
+      "acceptanceCriteria": [
+        "AC-14"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "roles": [
+        "auditor",
+        "reviewer"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "reviewer-independence-recorded",
+          "expect": "the record identifies the reviewer, authorship independence, and machine-reviewer limitation"
+        },
+        {
+          "id": "exact-candidate-and-delta-scope",
+          "expect": "the exact candidate revision delta base branch and 117-file inventory are pinned"
+        },
+        {
+          "id": "complete-implementation-delta-inventory",
+          "expect": "adapters storage transport policy wire CLI custody workers runners dependencies restore and rollout are all accounted for"
+        },
+        {
+          "id": "synthetic-local-boundary-preserved",
+          "expect": "the audit uses no G1 external tenant data and claims no G2 approval launch or format freeze"
+        }
+      ],
+      "evidenceRequirements": [
+        "audit input manifest digest",
+        "independent audit report digest",
+        "git revision and diff inventory"
+      ],
+      "mutationBudget": "read-only candidate review; audit artifacts only; zero service mutations"
+    },
+    {
+      "caseId": "M7Q-AUDIT-M7-002",
+      "suite": "audit-m7",
+      "mode": "evidence",
+      "ownerTask": "M7-4.2",
+      "status": "frozen-evidence-record",
+      "title": "every M7 requirement is mapped to implementation tests negatives and evidence",
+      "acceptanceCriteria": [
+        "AC-08",
+        "AC-14"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "roles": [
+        "auditor",
+        "reviewer"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "every-r1-r19-mapped",
+          "expect": "all nineteen requirements appear exactly once in the audit matrix"
+        },
+        {
+          "id": "source-test-negative-evidence-cited",
+          "expect": "each requirement row names exact source tests negative cases and evidence boundaries"
+        },
+        {
+          "id": "blocked-not-waived",
+          "expect": "missing real platform or gate evidence is recorded as blocked or partial rather than waived"
+        }
+      ],
+      "evidenceRequirements": [
+        "requirements matrix digest",
+        "source revision pin",
+        "negative-case trace digest"
+      ],
+      "mutationBudget": "read-only candidate review; audit artifacts only; zero service mutations"
+    },
+    {
+      "caseId": "M7Q-AUDIT-M7-003",
+      "suite": "audit-m7",
+      "mode": "evidence",
+      "ownerTask": "M7-4.2",
+      "status": "frozen-evidence-record",
+      "title": "every acceptance criterion is mapped without implied launch or approval",
+      "acceptanceCriteria": [
+        "AC-01",
+        "AC-14"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "roles": [
+        "auditor",
+        "reviewer"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "every-ac01-ac14-mapped",
+          "expect": "all fourteen acceptance criteria appear exactly once in the audit matrix"
+        },
+        {
+          "id": "positive-and-negative-evidence-cited",
+          "expect": "each acceptance row separates positive implementation evidence negative cases and missing evidence"
+        },
+        {
+          "id": "engineering-gates-separated",
+          "expect": "engineering evidence external admission G2 G3 and M8 decisions remain separate"
+        }
+      ],
+      "evidenceRequirements": [
+        "acceptance matrix digest",
+        "decision-boundary digest",
+        "candidate manifest digest"
+      ],
+      "mutationBudget": "read-only candidate review; audit artifacts only; zero service mutations"
+    },
+    {
+      "caseId": "M7Q-AUDIT-M7-004",
+      "suite": "audit-m7",
+      "mode": "evidence",
+      "ownerTask": "M7-4.2",
+      "status": "frozen-evidence-record",
+      "title": "adapters storage transport policy wire and CLI review is complete and bounded",
+      "acceptanceCriteria": [
+        "AC-03",
+        "AC-04",
+        "AC-07",
+        "AC-08"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "roles": [
+        "auditor",
+        "reviewer"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "adapter-storage-transport-reviewed",
+          "expect": "hosted store net service and CLI transport deltas are reviewed end to end"
+        },
+        {
+          "id": "policy-wire-cli-reviewed",
+          "expect": "policy review roster witness proof wire and CLI publication deltas are reviewed end to end"
+        },
+        {
+          "id": "negative-paths-traced",
+          "expect": "scope tamper replay stale fork mismatch missing and malformed negative paths are traced to tests"
+        },
+        {
+          "id": "production-boundary-not-overclaimed",
+          "expect": "custom socket file and in-memory evidence is not presented as production encrypted service evidence"
+        }
+      ],
+      "evidenceRequirements": [
+        "adapter review digest",
+        "focused rust recheck log",
+        "production-boundary findings"
+      ],
+      "mutationBudget": "read-only candidate review; audit artifacts only; zero service mutations"
+    },
+    {
+      "caseId": "M7Q-AUDIT-M7-005",
+      "suite": "audit-m7",
+      "mode": "evidence",
+      "ownerTask": "M7-4.2",
+      "status": "frozen-evidence-record",
+      "title": "custody workers platform runners dependencies restore and rollout review is complete",
+      "acceptanceCriteria": [
+        "AC-01",
+        "AC-09",
+        "AC-10",
+        "AC-11",
+        "AC-12",
+        "AC-13"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "roles": [
+        "auditor",
+        "reviewer"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "custody-lifecycle-workers-reviewed",
+          "expect": "terms custody archive export cancellation purge and lifecycle worker deltas are reviewed"
+        },
+        {
+          "id": "platform-runners-and-dependencies-reviewed",
+          "expect": "Linux Windows isolation runners native rehearsal dependency lockfile deny policy and firewall deltas are reviewed"
+        },
+        {
+          "id": "restore-and-rollout-reviewed",
+          "expect": "sealed backup quarantine restore incident rollout canary abort and forward recovery deltas are reviewed"
+        },
+        {
+          "id": "no-security-gate-weakening",
+          "expect": "the audit confirms no intentional weakening of deny policy build firewall or compliance gates"
+        }
+      ],
+      "evidenceRequirements": [
+        "custody restore rollout review digest",
+        "dependency firewall log",
+        "platform boundary digest"
+      ],
+      "mutationBudget": "read-only candidate review; audit artifacts only; zero service mutations"
+    },
+    {
+      "caseId": "M7Q-AUDIT-M7-006",
+      "suite": "audit-m7",
+      "mode": "evidence",
+      "ownerTask": "M7-4.2",
+      "status": "frozen-evidence-record",
+      "title": "findings dispositions and rechecks are exact with no sampling-only sign-off",
+      "acceptanceCriteria": [
+        "AC-01",
+        "AC-08",
+        "AC-11",
+        "AC-12",
+        "AC-13",
+        "AC-14"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "roles": [
+        "auditor",
+        "reviewer"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "findings-have-severity-scope-disposition",
+          "expect": "every finding records severity exact scope impact and open or closed disposition"
+        },
+        {
+          "id": "no-prefix-signoff",
+          "expect": "the pre-artifact ERR_M7_ZERO_CASES failure is preserved and no pre-fix sign-off is claimed"
+        },
+        {
+          "id": "high-critical-defect-disposition-exact",
+          "expect": "the audit distinguishes locally patchable defects from broad owning-row acceptance gaps"
+        },
+        {
+          "id": "independent-rechecks-recorded",
+          "expect": "focused independent rechecks and final verification exits are recorded without transferring evidence across changed candidates"
+        }
+      ],
+      "evidenceRequirements": [
+        "findings ledger digest",
+        "prefixed failure log",
+        "independent recheck log"
+      ],
+      "mutationBudget": "read-only candidate review; audit artifacts only; zero service mutations"
+    },
+    {
+      "caseId": "M7Q-AUDIT-M7-007",
+      "suite": "audit-m7",
+      "mode": "evidence",
+      "ownerTask": "M7-4.2",
+      "status": "frozen-evidence-record",
+      "title": "required verification commands execute and open blockers remain explicit",
+      "acceptanceCriteria": [
+        "AC-08",
+        "AC-11",
+        "AC-12",
+        "AC-13",
+        "AC-14"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "roles": [
+        "auditor",
+        "reviewer"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "audit7-vectors-firewall-executed",
+          "expect": "AUDIT7 VECTORS and all three FIREWALL commands execute with recorded exit codes"
+        },
+        {
+          "id": "fmt-and-diff-check-executed",
+          "expect": "cargo fmt check and git diff check execute with recorded exit codes"
+        },
+        {
+          "id": "focused-rechecks-executed",
+          "expect": "focused vector roster terms operations incident store service and CLI rechecks have recorded counts"
+        },
+        {
+          "id": "open-blockers-explicit",
+          "expect": "missing real-mode profile production runners native Windows evidence M6 audit and founder gates remain explicit"
+        }
+      ],
+      "evidenceRequirements": [
+        "final audit7 receipt",
+        "vectors log digest",
+        "firewall log digest",
+        "format diff log digest"
+      ],
+      "mutationBudget": "read-only candidate review; audit artifacts only; zero service mutations"
+    },
+    {
+      "caseId": "M7Q-DOSSIER-001",
+      "suite": "dossier",
+      "mode": "evidence",
+      "ownerTask": "M7-4.3",
+      "status": "frozen-evidence-record",
+      "title": "final candidate audit deltas and platform lanes are reconciled without overstating production evidence",
+      "acceptanceCriteria": [
+        "AC-02",
+        "AC-14"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "roles": [
+        "auditor",
+        "reviewer"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "final-candidate-pinned",
+          "expect": "the dossier pins the implementation merge revision, merge inputs, artifact-overlay boundary and dirty/self-reference limitation exactly"
+        },
+        {
+          "id": "audit-deltas-reconciled",
+          "expect": "every M7-4.1 and M7-4.2 finding, fix, remaining limitation and audit-only delta is dispositioned with no unexplained divergence"
+        },
+        {
+          "id": "native-lanes-separated",
+          "expect": "native Linux evidence is labeled Linux-only and native Windows evidence is pinned to host commit 3b58dea350e905a243ebcd1e2792227bfa9eb605 with post-merge confirmation pending"
+        },
+        {
+          "id": "production-blockers-honest",
+          "expect": "TLS production transport, live PostgreSQL/real custody, ORD_M7_TEST_PROFILE and real independent witness/backup evidence remain open blockers rather than waived or invented"
+        }
+      ],
+      "evidenceRequirements": [
+        "implementation and merge revision inventory",
+        "M6/M7 audit report and evidence digests",
+        "Linux and Windows native lane separation",
+        "open production blocker register"
+      ],
+      "mutationBudget": "read-only final evidence assembly; zero service mutations"
+    },
+    {
+      "caseId": "M7Q-DOSSIER-002",
+      "suite": "dossier",
+      "mode": "evidence",
+      "ownerTask": "M7-4.3",
+      "status": "frozen-evidence-record",
+      "title": "hashed golden inputs preimages and unchanged legacy bytes are reproducible",
+      "acceptanceCriteria": [
+        "AC-08"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "roles": [
+        "auditor",
+        "reviewer"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "golden-input-digests",
+          "expect": "the dossier records SHA-384 digests, byte lengths and stable paths for the golden wire/vector inputs and legacy pins"
+        },
+        {
+          "id": "exact-preimages-available",
+          "expect": "the vector corpus retains exact bytesHex preimages and positive decode-reencode cases prove byte-exact reproduction"
+        },
+        {
+          "id": "legacy-inputs-unchanged",
+          "expect": "M4/M5/M6 legacy inputs remain unchanged and the v1 positive agent change keeps its exact SHA-384"
+        },
+        {
+          "id": "no-format-freeze-claimed",
+          "expect": "the corpus is labeled an M8 freeze candidate only and never a 1.0 or unauthorized format freeze"
+        }
+      ],
+      "evidenceRequirements": [
+        "candidate wire table digest",
+        "wire vector manifest digest",
+        "roster transition vector manifest digest",
+        "legacy pins and exact preimage locations"
+      ],
+      "mutationBudget": "read-only final evidence assembly; zero service mutations"
+    },
+    {
+      "caseId": "M7Q-DOSSIER-003",
+      "suite": "dossier",
+      "mode": "evidence",
+      "ownerTask": "M7-4.3",
+      "status": "frozen-evidence-record",
+      "title": "reader agreement refusal offsets compatibility matrix upgrade floor recovery constraints and freeze decisions are assembled",
+      "acceptanceCriteria": [
+        "AC-08",
+        "AC-14"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "roles": [
+        "auditor",
+        "reviewer"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "rust-python-agreement",
+          "expect": "Rust and independent Python readers agree on accepted bytes, digests, offsets and outcomes for the frozen vectors"
+        },
+        {
+          "id": "refused-offsets-exact",
+          "expect": "negative vectors record exact refusal codes, fields and offsets including mixed-version offset zero and the 64/65 transition boundary"
+        },
+        {
+          "id": "reader-writer-matrix",
+          "expect": "the dossier includes the v1/v2 reader-writer compatibility matrix and downgrade/mixed-reader behavior"
+        },
+        {
+          "id": "upgrade-floor-and-recovery-constraints",
+          "expect": "the dossier states the legacy verification floor, epoch continuity floor, historical key/evidence retention and forward-only recovery constraints"
+        },
+        {
+          "id": "unresolved-freeze-decisions-explicit",
+          "expect": "the dossier lists exact unresolved founder/M8 freeze questions instead of deciding them"
+        }
+      ],
+      "evidenceRequirements": [
+        "Rust/Python agreement evidence",
+        "refusal offset table",
+        "reader/writer compatibility matrix",
+        "upgrade floor and recovery constraints",
+        "unresolved M8 freeze decision register"
+      ],
+      "mutationBudget": "read-only final evidence assembly; zero service mutations"
+    },
+    {
+      "caseId": "M7Q-DECISION-001",
+      "suite": "decision",
+      "mode": "evidence",
+      "ownerTask": "M7-4.4",
+      "status": "frozen-evidence-record",
+      "title": "all fourteen acceptance criteria receive honest final dispositions",
+      "acceptanceCriteria": [
+        "AC-01",
+        "AC-13",
+        "AC-14"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "roles": [
+        "auditor",
+        "reviewer"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "all-ac-01-through-ac-14-accounted",
+          "expect": "the decision record accounts for every acceptance criterion AC-01 through AC-14 exactly once"
+        },
+        {
+          "id": "pass-blocked-pending-distinct",
+          "expect": "PASS, BLOCKED-EXTERNAL and PENDING-FOUNDER dispositions are distinct and no blocked item is represented as a production pass"
+        },
+        {
+          "id": "no-open-acceptance-finding-waived",
+          "expect": "open TLS/PostgreSQL/real-service/platform/profile blockers are carried forward explicitly rather than waived"
+        }
+      ],
+      "evidenceRequirements": [
+        "fourteen-row acceptance matrix",
+        "evidence-index digest",
+        "production blocker register"
+      ],
+      "mutationBudget": "read-only final evidence assembly; zero service mutations"
+    },
+    {
+      "caseId": "M7Q-DECISION-002",
+      "suite": "decision",
+      "mode": "evidence",
+      "ownerTask": "M7-4.4",
+      "status": "frozen-evidence-record",
+      "title": "external gates remain separate and external enablement is absent",
+      "acceptanceCriteria": [
+        "AC-01",
+        "AC-13",
+        "AC-14"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "roles": [
+        "auditor",
+        "reviewer"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "g2-pending-founder",
+          "expect": "G2 is explicitly pending Daniel\u2019s founder decision and no continue/revise/stop outcome is invented"
+        },
+        {
+          "id": "g1-external-closed-checklist-complete",
+          "expect": "the external G1 custody, retention, export-window, limits, incident-owner, claims, legal and stop-criteria checklist is accounted for and remains closed"
+        },
+        {
+          "id": "g3-named-cohort-not-eligible",
+          "expect": "named-cohort G3 eligibility is denied because G1, G2, production evidence, cohort authority and exact build authorization are absent"
+        },
+        {
+          "id": "abort-owner-named-or-blocked",
+          "expect": "the abort-owner gap is explicit: only the synthetic release-owner role exists, no accountable external abort owner is named, and rollout remains blocked"
+        },
+        {
+          "id": "no-external-enablement-proof",
+          "expect": "the record proves no external tenant data, tenant action, public release, invented approval or unauthorized enablement occurred"
+        }
+      ],
+      "evidenceRequirements": [
+        "G1 checklist disposition",
+        "G2 pending disposition",
+        "G3 ineligibility rationale",
+        "abort owner disposition",
+        "no-external-enablement proof"
+      ],
+      "mutationBudget": "read-only final evidence assembly; zero service mutations"
+    },
+    {
+      "caseId": "M7Q-DECISION-003",
+      "suite": "decision",
+      "mode": "evidence",
+      "ownerTask": "M7-4.4",
+      "status": "frozen-evidence-record",
+      "title": "M8 freeze candidate status and exact founder questions are recorded without freezing",
+      "acceptanceCriteria": [
+        "AC-13",
+        "AC-14"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "roles": [
+        "auditor",
+        "reviewer"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "m8-candidate-status-exact",
+          "expect": "the decision record states the precise M8 wire-freeze candidate status and its evidence boundaries"
+        },
+        {
+          "id": "founder-questions-explicit",
+          "expect": "the exact founder decisions/questions for G2, external G1, G3 and M8 are enumerated for Daniel"
+        },
+        {
+          "id": "no-format-freeze-or-release-claim",
+          "expect": "the record proves no 1.0 format freeze, public release, production launch or tenant authorization is claimed"
+        }
+      ],
+      "evidenceRequirements": [
+        "M8 candidate status",
+        "exact founder question list",
+        "no-format-freeze/no-release proof"
+      ],
+      "mutationBudget": "read-only final evidence assembly; zero service mutations"
     }
   ],
   "harness": {

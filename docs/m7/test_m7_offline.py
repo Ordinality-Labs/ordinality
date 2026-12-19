@@ -156,6 +156,16 @@ class StaticContractTests(unittest.TestCase):
         ):
             self.assertIn(required, text)
 
+    def test_linux_backend_uses_mount_namespace_read_only_bootstrap(self) -> None:
+        text = RUNNER_PATH.read_text(encoding="utf-8")
+        self.assertIn('"--user", "--map-root-user", "--net", "--mount"', text)
+        self.assertIn('"--net", "--mount"', text)
+        self.assertIn('mount(["--make-rprivate", "/"])', text)
+        self.assertIn('mount(["--bind", root, root])', text)
+        self.assertIn('mount(["-o", "remount,bind,ro", root])', text)
+        self.assertIn("os.chdir(root)", text)
+        self.assertIn("os.setuid(drop_uid)", text)
+
     def test_no_environment_only_fallback_label_is_present(self) -> None:
         text = RUNNER_PATH.read_text(encoding="utf-8")
         self.assertNotIn("process-environment-only", text)

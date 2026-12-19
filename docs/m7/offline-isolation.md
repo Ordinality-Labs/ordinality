@@ -99,9 +99,22 @@ directories.
 
 ## Linux backend
 
-On Linux the runner preserves the existing namespace model. It uses
-`unshare --user --map-root-user --net` when available and otherwise tries
-`unshare --net`. Lack of namespace support is a failure, not a pass.
+On Linux the runner preserves the namespace model and additionally uses a
+private mount namespace to enforce read-only inputs. The preferred backend is
+`unshare --user --map-root-user --net --mount`; the fallback is
+`unshare --net --mount` for hosts that already have the required namespace
+privilege. A small bootstrap inside the namespace makes mount propagation
+private, bind-mounts the child working directory over itself, remounts that
+bind read-only, and re-enters the directory before executing the child. The
+re-entry is required because a process's existing current-directory mount
+reference otherwise continues to resolve through the pre-bind mount. Lack of
+namespace or read-only-mount support is a failure, not a pass.
+
+When `ORD_M7_OFFLINE_SUDO=1` (or GitHub Actions) enables the sudo fallback,
+`sudo -n unshare --net --mount` starts the same bootstrap, which drops back to
+the invoking uid/gid before executing the child. Network isolation remains the
+private network namespace in every Linux backend; the uid mapping is never
+relied on as the read-only-input enforcement mechanism.
 
 ## Probe contract
 

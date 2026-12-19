@@ -1650,7 +1650,11 @@ pub fn read_change_proof_bundle<R: OfflineBundleBytes + ?Sized>(
             "capsule.requestedProfile",
         ),
         (
-            result.and_then(|record| record.bytes(6)) == Some(envelope.transport_digest.as_slice()),
+            result.and_then(|record| record.bytes(6))
+                == crate::change_proof::projected_envelope_digest(&envelope)
+                    .ok()
+                    .as_ref()
+                    .map(|digest| digest.as_slice()),
             "result.digests.changeProofEnvelopeDigest",
         ),
         (
