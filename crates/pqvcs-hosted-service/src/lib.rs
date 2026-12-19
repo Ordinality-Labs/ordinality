@@ -17,6 +17,8 @@
 
 /// M8 scoped external-admission binding for hosted service operations.
 pub mod admission;
+/// M8-2.3 encrypted intake and fail-closed production dispatch.
+pub mod ingress;
 
 pub mod operations;
 
