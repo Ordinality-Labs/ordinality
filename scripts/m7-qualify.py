@@ -17,8 +17,10 @@ import ipaddress
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -32,6 +34,13 @@ OPERATIONS_CONTRACT_PATH = REPO / "docs" / "m7" / "operations-contract.json"
 OPERATIONS_ORACLE_PATH = REPO / "scripts" / "m7_operations_contract.py"
 INCIDENT_CONTRACT_PATH = REPO / "docs" / "m7" / "incident-contract.json"
 NATIVE_REHEARSAL_PATH = REPO / "scripts" / "m7-native-rehearsal.py"
+M8_CHECK_PATH = REPO / "scripts" / "m8-check.py"
+M8_REGISTRY_PATH = REPO / "docs" / "m8" / "qualification-case-registry.json"
+M8_ADAPTER_REQUEST_SCHEMA = "pqvcs/m8-production-adapter-request/v1"
+M8_ADAPTER_PROFILE_SCHEMA = "pqvcs/m8-adapter-profile/v1"
+M8_PROFILE_OVERLAY_KEY = "m8"
+M8_ADAPTER_RUNNER_BINARY_NAME = "adapter-runner"
+M8_DISPOSABLE_TOPOLOGY = "m8-disposable-local-lab"
 
 CASE_MANIFEST_SCHEMA = "pqvcs/m7-qualification-cases/v1"
 EVIDENCE_SCHEMA = "pqvcs/m7-qualification-evidence/v1"
@@ -418,6 +427,13 @@ def sha384_file(path: Path) -> str:
     return sha384_bytes(path.read_bytes())
 
 
+def sha384_file_or_fail(path: Path, code: str, message: str, json_path: str) -> str:
+    try:
+        return sha384_file(path)
+    except OSError:
+        fail(code, message, json_path)
+
+
 def sha384_json(value: Any) -> str:
     encoded = json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return sha384_bytes(encoded)
@@ -442,6 +458,10 @@ def current_git_text(arguments: list[str], path: str) -> str:
     if process.returncode != 0:
         fail(ERR_EVIDENCE, "cannot establish the checked-out git source: git failed", path)
     return stdout.decode("utf-8", "replace").strip()
+
+
+def current_git_worktree_is_clean() -> bool:
+    return current_git_text(["status", "--porcelain", "--untracked-files=all"], "$.candidate.sourceDirty") == ""
 
 
 def _compact_key(key: str) -> str:
@@ -483,6 +503,8 @@ def scan_for_secrets(value: Any, path: str = "$") -> None:
 def safe_error_json(error: HarnessFailure) -> dict[str, Any]:
     """Return a deterministic error object without echoing secret-shaped path text."""
     result = error.as_json()
+    if error.code.startswith("ERR_M8_"):
+        result["schema"] = "pqvcs/m8-check-error/v1"
     try:
         scan_for_secrets(result, "$")
     except HarnessFailure:
@@ -1225,6 +1247,12 @@ def _host_disposition(host: str) -> str:
         fail(ERR_ENDPOINT_NOT_DISPOSABLE, "endpoint host is not a pinned disposable loopback/private/synthetic name", "$.endpoint")
     if address.is_loopback:
         return "loopback"
+    if _ip_is_disposable_non_loopback(address):
+        return "private-ip"
+    fail(ERR_ENDPOINT_NOT_DISPOSABLE, "endpoint IP is not loopback, private, link-local, or unique-local", "$.endpoint")
+
+
+def _ip_is_disposable_non_loopback(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     private_networks = (
         ipaddress.ip_network("10.0.0.0/8"),
         ipaddress.ip_network("172.16.0.0/12"),
@@ -1233,9 +1261,7 @@ def _host_disposition(host: str) -> str:
         ipaddress.ip_network("fc00::/7"),
         ipaddress.ip_network("fe80::/10"),
     )
-    if any(address in network for network in private_networks):
-        return "private-ip"
-    fail(ERR_ENDPOINT_NOT_DISPOSABLE, "endpoint IP is not loopback, private, link-local, or unique-local", "$.endpoint")
+    return any(address in network for network in private_networks)
 
 
 def _endpoint_comparison_key(endpoint: str) -> str:
@@ -2283,6 +2309,504 @@ def run_native_cases(
     }
     return profile_summary, evidence_summary, actual_ids, assertion_count
 
+
+def load_m8_check_module() -> Any:
+    """Load the M8 registry/evidence validators without importing mutable state."""
+    if not M8_CHECK_PATH.is_file():
+        fail(ERR_PREREQUISITE, "M8 case registry validator is missing", "scripts/m8-check.py")
+    spec = importlib.util.spec_from_file_location("m8_check_runtime", M8_CHECK_PATH)
+    if spec is None or spec.loader is None:
+        fail(ERR_PREREQUISITE, "M8 case registry validator cannot be loaded", "scripts/m8-check.py")
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+    except Exception:
+        fail(ERR_PREREQUISITE, "M8 case registry validator failed to initialize", "scripts/m8-check.py")
+    return module
+
+
+def _m8_call(module: Any, fn: Any, *args: Any, **kwargs: Any) -> Any:
+    """Translate M8 validator failures without weakening their fail-closed code."""
+    try:
+        return fn(*args, **kwargs)
+    except module.HarnessFailure as error:
+        raise HarnessFailure(error.code, error.message, error.path) from error
+
+
+def load_m8_case_bundle() -> tuple[Any, dict[str, Any]]:
+    """Load and validate the digest-pinned M8 case registry and fragments."""
+    module = load_m8_check_module()
+    bundle = _m8_call(module, module.load_registry_bundle, M8_REGISTRY_PATH)
+    return module, bundle
+
+
+def select_m8_real_cases(bundle: dict[str, Any], suite: str) -> list[dict[str, Any]]:
+    """Select one non-native M8 lane after proving that it is case-complete."""
+    if suite == "native":
+        fail(ERR_MODE, "native isolation cases use the separate native runner, not the production adapter runner", "$.suite")
+    if suite not in bundle["registry"]["suiteRegistry"] or suite == "native":
+        fail(ERR_MODE, "suite is not a registered non-native real lane", "$.suite")
+    selected = [case for case in bundle["cases"] if case.get("suite") == suite and case.get("nativeSet") is None]
+    if not selected:
+        fail(ERR_ZERO_CASES, f"suite {suite} has zero registered M8 real cases", "$.cases")
+    case_ids = [case.get("caseId") for case in selected]
+    if len(case_ids) != len(set(case_ids)):
+        fail(ERR_MANIFEST, "duplicate M8 case id in selected lane", "$.cases")
+    for case in selected:
+        assertions = case.get("assertions")
+        if not isinstance(assertions, list) or not assertions:
+            fail(ERR_ZERO_CASES, "registered M8 case has zero assertions", f"$.cases.{case.get('caseId', '<unknown>')}.assertions")
+        prerequisites = set(case.get("prerequisites", []))
+        if "PREREQ-OPERATOR-PROFILE" not in prerequisites or "PREREQ-ADAPTER-RUNNER" not in prerequisites:
+            fail(ERR_PREREQUISITE, "registered M8 case does not pin the operator-profile and adapter-runner prerequisites", f"$.cases.{case.get('caseId', '<unknown>')}.prerequisites")
+    return selected
+
+
+def _adapter_label_is_forbidden(text: str) -> bool:
+    lowered = text.lower()
+    return "mock" in lowered or "simulat" in lowered or "harness" in lowered or "in-process" in lowered or "contract-oracle" in lowered
+
+
+def _validated_repo_relative_path(value: Any, path: str) -> tuple[str, Path]:
+    relative = require_string(value, path, ERR_PROFILE)
+    if "\\" in relative:
+        fail(ERR_PROFILE, "executable pin path must use portable forward slashes", path)
+    parts = [part for part in relative.split("/") if part]
+    if (
+        relative.startswith("/")
+        or re.match(r"^[A-Za-z]:/", relative)
+        or not parts
+        or len(parts) != len(relative.split("/"))
+        or any(part in {".", ".."} for part in parts)
+    ):
+        fail(ERR_PROFILE, "executable pin path must be repository-relative and non-escaping", path)
+    if any(_adapter_label_is_forbidden(part) for part in parts):
+        fail(ERR_SIMULATED_REAL_MODE, "mock, simulator, harness, oracle or in-process executable paths are refused", path)
+    root = REPO.resolve()
+    resolved = (root / "/".join(parts)).resolve()
+    try:
+        resolved.relative_to(root)
+    except ValueError:
+        fail(ERR_PROFILE, "executable pin path escapes the repository", path)
+    return "/".join(parts), resolved
+
+
+def _validate_executable_pin(value: Any, path: str, *, require_production_kind: bool) -> dict[str, Any]:
+    obj = require_object(value, path, ERR_PROFILE)
+    allowed = {"kind", "path", "sha384"} if require_production_kind else {"path", "sha384"}
+    require_keys(obj, allowed, path, ERR_PROFILE)
+    reject_unknown_keys(obj, allowed, path, ERR_PROFILE)
+    if require_production_kind and obj.get("kind") != "production-adapter":
+        fail(ERR_SIMULATED_REAL_MODE, "adapter runner must be explicitly pinned as a production adapter", f"{path}.kind")
+    relative, resolved = _validated_repo_relative_path(obj.get("path"), f"{path}.path")
+    expected_digest = require_digest(obj.get("sha384"), f"{path}.sha384", ERR_PROFILE)
+    if not resolved.is_file():
+        fail(ERR_PREREQUISITE, "pinned production executable is absent", f"{path}.path")
+    if not os.access(resolved, os.X_OK):
+        fail(ERR_PREREQUISITE, "pinned production executable is not independently executable", f"{path}.path")
+    actual_digest = sha384_file_or_fail(resolved, ERR_PREREQUISITE, "pinned production executable is unreadable", f"{path}.path")
+    if actual_digest != expected_digest:
+        fail(ERR_PREREQUISITE, "pinned production executable is stale or mismatched", f"{path}.sha384")
+    return {"path": relative, "sha384": expected_digest, "resolvedPath": resolved}
+
+
+def validate_m8_test_profile(profile: Any, manifest: dict[str, Any] | None, m8_module: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Validate the M7 disposable profile plus the M8 adapter/independence overlay.
+
+    The M8 overlay intentionally carries no credentials. It pins the production
+    adapter executable, the service executables whose digests must appear in
+    evidence, and distinct administration/access/failure/key-custody domains for
+    every independent topology identity. Validation completes before any adapter
+    process is started or endpoint is connected.
+    """
+    scan_for_secrets(profile, "$")
+    root = require_object(profile, "$", ERR_PROFILE)
+    if M8_PROFILE_OVERLAY_KEY not in root:
+        fail(ERR_PREREQUISITE, "no production-adapter runner pin is registered in the operator profile", f"$.{M8_PROFILE_OVERLAY_KEY}.adapterRunner")
+    reduced = copy.deepcopy(root)
+    overlay_value = reduced.pop(M8_PROFILE_OVERLAY_KEY)
+    base_summary = validate_test_profile(reduced, manifest)
+    authorization_ref = require_string(reduced.get("authorizationRef"), "$.authorizationRef", ERR_PROFILE)
+
+    for service_key in ("hostedService", "postgres", "backupCustody", "telemetry"):
+        service = reduced["services"][service_key]
+        for field in ("logicalId", "endpoint"):
+            if _adapter_label_is_forbidden(str(service.get(field, ""))):
+                fail(ERR_SIMULATED_REAL_MODE, "mock, simulator or harness endpoints are refused in real mode", f"$.services.{service_key}.{field}")
+    for index, witness in enumerate(reduced["services"]["witnessOperators"]):
+        for field in ("logicalId", "endpoint"):
+            if _adapter_label_is_forbidden(str(witness.get(field, ""))):
+                fail(ERR_SIMULATED_REAL_MODE, "mock, simulator or harness witness endpoints are refused in real mode", f"$.services.witnessOperators[{index}].{field}")
+
+    overlay = require_object(overlay_value, f"$.{M8_PROFILE_OVERLAY_KEY}", ERR_PROFILE)
+    overlay_keys = {"schema", "overlay", "adapterRunner", "binaryPins", "independence", "resolutions"}
+    require_keys(overlay, overlay_keys, f"$.{M8_PROFILE_OVERLAY_KEY}", ERR_PROFILE)
+    reject_unknown_keys(overlay, overlay_keys, f"$.{M8_PROFILE_OVERLAY_KEY}", ERR_PROFILE)
+    if overlay.get("schema") != M8_ADAPTER_PROFILE_SCHEMA:
+        fail(ERR_PROFILE, "M8 adapter profile overlay schema mismatch", f"$.{M8_PROFILE_OVERLAY_KEY}.schema")
+    if overlay.get("overlay") != M8_DISPOSABLE_TOPOLOGY:
+        fail(ERR_PRODUCTION_TARGET, "profile is not bound to the explicitly authorized M8 disposable local lab", f"$.{M8_PROFILE_OVERLAY_KEY}.overlay")
+
+    adapter_pin = _validate_executable_pin(overlay.get("adapterRunner"), f"$.{M8_PROFILE_OVERLAY_KEY}.adapterRunner", require_production_kind=True)
+    binary_pin_objs = require_object(overlay.get("binaryPins"), f"$.{M8_PROFILE_OVERLAY_KEY}.binaryPins", ERR_PROFILE)
+    if not binary_pin_objs:
+        fail(ERR_PREREQUISITE, "at least one production executable pin is required", f"$.{M8_PROFILE_OVERLAY_KEY}.binaryPins")
+    binary_pins: dict[str, dict[str, Any]] = {}
+    binary_paths: set[Path] = set()
+    for name, pin_value in binary_pin_objs.items():
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", str(name)) or _adapter_label_is_forbidden(str(name)):
+            fail(ERR_PROFILE, "production executable pin name is invalid or non-production", f"$.{M8_PROFILE_OVERLAY_KEY}.binaryPins")
+        pin = _validate_executable_pin(pin_value, f"$.{M8_PROFILE_OVERLAY_KEY}.binaryPins.{name}", require_production_kind=False)
+        if pin["resolvedPath"] in binary_paths:
+            fail(ERR_PROFILE, "production executable pins must name distinct executables", f"$.{M8_PROFILE_OVERLAY_KEY}.binaryPins.{name}.path")
+        binary_paths.add(pin["resolvedPath"])
+        binary_pins[str(name)] = pin
+
+    independence = require_object(overlay.get("independence"), f"$.{M8_PROFILE_OVERLAY_KEY}.independence", ERR_PROFILE)
+    topology_ids = set(m8_module.TOPOLOGY_SERVICES)
+    require_keys(independence, topology_ids, f"$.{M8_PROFILE_OVERLAY_KEY}.independence", ERR_PROFILE)
+    reject_unknown_keys(independence, topology_ids, f"$.{M8_PROFILE_OVERLAY_KEY}.independence", ERR_PROFILE)
+    dimensions = ("administration", "access", "failureDomain", "keyCustody")
+    dimension_values: dict[str, list[str]] = {dimension: [] for dimension in dimensions}
+    for service_id in sorted(topology_ids):
+        service_path = f"$.{M8_PROFILE_OVERLAY_KEY}.independence.{service_id}"
+        row = require_object(independence.get(service_id), service_path, ERR_PROFILE)
+        require_keys(row, set(dimensions), service_path, ERR_PROFILE)
+        reject_unknown_keys(row, set(dimensions), service_path, ERR_PROFILE)
+        for dimension in dimensions:
+            value = require_string(row.get(dimension), f"{service_path}.{dimension}", ERR_PROFILE)
+            if len(value) > 128 or _production_label(value):
+                fail(ERR_PROFILE, "independence domain is not a bounded non-production identifier", f"{service_path}.{dimension}")
+            dimension_values[dimension].append(value)
+    for dimension, values in dimension_values.items():
+        if len(values) != len(set(values)):
+            fail(ERR_PROFILE, "independent services must not share administration, access, failure or key-custody domains", f"$.{M8_PROFILE_OVERLAY_KEY}.independence.{dimension}")
+
+    endpoint_by_logical_id: dict[str, str] = {}
+    for service_key in ("hostedService", "postgres", "backupCustody", "telemetry"):
+        endpoint_by_logical_id[reduced["services"][service_key]["logicalId"]] = reduced["services"][service_key]["endpoint"]
+    for witness in reduced["services"]["witnessOperators"]:
+        endpoint_by_logical_id[witness["logicalId"]] = witness["endpoint"]
+    resolutions = require_object(overlay.get("resolutions"), f"$.{M8_PROFILE_OVERLAY_KEY}.resolutions", ERR_PROFILE)
+    require_keys(resolutions, topology_ids, f"$.{M8_PROFILE_OVERLAY_KEY}.resolutions", ERR_PROFILE)
+    reject_unknown_keys(resolutions, topology_ids, f"$.{M8_PROFILE_OVERLAY_KEY}.resolutions", ERR_PROFILE)
+    normalized_resolutions: dict[str, list[str]] = {}
+    for service_id in sorted(topology_ids):
+        resolution_path = f"$.{M8_PROFILE_OVERLAY_KEY}.resolutions.{service_id}"
+        addresses = require_array(resolutions.get(service_id), resolution_path, ERR_PROFILE)
+        if not addresses or len(addresses) > 8 or len(addresses) != len(set(addresses)):
+            fail(ERR_PROFILE, "resolution pin must contain one to eight unique addresses", resolution_path)
+        normalized: list[str] = []
+        for index, value in enumerate(addresses):
+            address_text = require_string(value, f"{resolution_path}[{index}]", ERR_PROFILE)
+            try:
+                address = ipaddress.ip_address(address_text)
+            except ValueError:
+                fail(ERR_ENDPOINT_NOT_DISPOSABLE, "resolution pin is not an exact IP address literal", f"{resolution_path}[{index}]")
+            if not address.is_loopback and not _ip_is_disposable_non_loopback(address):
+                fail(ERR_ENDPOINT_NOT_DISPOSABLE, "resolution pin is outside the authorized disposable local lab", f"{resolution_path}[{index}]")
+            normalized.append(address.compressed)
+        endpoint = endpoint_by_logical_id.get(service_id)
+        parsed_host = urlparse(endpoint).hostname if endpoint else None
+        try:
+            endpoint_address = ipaddress.ip_address(parsed_host.strip("[]")) if parsed_host else None
+        except ValueError:
+            endpoint_address = None
+        if endpoint_address is not None and normalized != [endpoint_address.compressed]:
+            fail(ERR_ENDPOINT_NOT_DISPOSABLE, "resolution pin does not exactly match the literal endpoint address", resolution_path)
+        if parsed_host and parsed_host.lower().rstrip(".") == "localhost" and any(not ipaddress.ip_address(item).is_loopback for item in normalized):
+            fail(ERR_ENDPOINT_NOT_DISPOSABLE, "localhost endpoint must resolve only to loopback addresses", resolution_path)
+        normalized_resolutions[service_id] = normalized
+
+    expected_binary_digests = {M8_ADAPTER_RUNNER_BINARY_NAME: adapter_pin["sha384"]}
+    expected_binary_digests.update({name: pin["sha384"] for name, pin in binary_pins.items()})
+    public_binary_pins = {name: {"path": pin["path"], "sha384": pin["sha384"]} for name, pin in binary_pins.items()}
+    public_endpoint_pins = [
+        {
+            "service": pin["service"],
+            "logicalId": pin["logicalId"],
+            "identityDigest": pin["identityDigest"],
+            "hostClass": pin["hostClass"],
+        }
+        for pin in base_summary["endpointPins"]
+    ]
+    summary = {
+        "environment": base_summary["environment"],
+        "endpointPins": public_endpoint_pins,
+        "profileDigest": sha384_json(profile),
+        "adapterRunner": {"path": adapter_pin["path"], "sha384": adapter_pin["sha384"]},
+        "binaryPins": public_binary_pins,
+        "independenceDigest": sha384_json(independence),
+        "resolutionDigest": sha384_json(normalized_resolutions),
+        "routesValidated": len(base_summary["endpointPins"]),
+        "independentIdentityCount": len(base_summary["endpointPins"]),
+    }
+    runtime = {
+        "adapterPath": adapter_pin["resolvedPath"],
+        "adapterPin": {"path": adapter_pin["path"], "sha384": adapter_pin["sha384"]},
+        "binaryPins": binary_pins,
+        "expectedBinaryDigests": expected_binary_digests,
+        "authorizationRef": authorization_ref,
+        "independence": copy.deepcopy(independence),
+    }
+    scan_for_secrets(summary, "$")
+    return summary, runtime
+
+
+def _selected_m8_fragment_ref(bundle: dict[str, Any], suite: str) -> dict[str, Any]:
+    for fragment_ref in bundle["registry"]["caseFragments"]:
+        if fragment_ref["suite"] == suite and fragment_ref.get("nativeSet") is None:
+            return fragment_ref
+    fail(ERR_ZERO_CASES, "selected M8 lane has no registered case fragment", "$.caseFragments")
+
+
+def build_m8_adapter_request(
+    suite: str,
+    cases: list[dict[str, Any]],
+    profile: dict[str, Any],
+    profile_summary: dict[str, Any],
+    runtime: dict[str, Any],
+    bundle: dict[str, Any],
+    run_id: str,
+) -> dict[str, Any]:
+    """Build the versioned request consumed by the pinned adapter executable.
+
+    Adapter contract: the executable is invoked as
+    ``adapter --request <request.json> --output <evidence.json>`` from the
+    repository root. It must exit zero and write exactly one
+    ``pqvcs/m8-qualification-evidence/v1`` object. The request carries the
+    immutable cases, candidate pins and the operator profile with scoped
+    credential references only; raw secrets invalidate the run before use.
+    """
+    fragment_ref = _selected_m8_fragment_ref(bundle, suite)
+    case_pins = [
+        {
+            "caseId": case["caseId"],
+            "expectedOutcome": case["expectedOutcome"],
+            "assertionIds": [assertion["id"] for assertion in case["assertions"]],
+        }
+        for case in cases
+    ]
+    input_digest = sha384_json({"suite": suite, "cases": case_pins, "profileDigest": profile_summary["profileDigest"]})
+    configuration_digest = sha384_json(
+        {
+            "adapterRunner": runtime["adapterPin"],
+            "binaryPins": {name: {"path": pin["path"], "sha384": pin["sha384"]} for name, pin in runtime["binaryPins"].items()},
+            "independenceDigest": profile_summary["independenceDigest"],
+            "resolutionDigest": profile_summary["resolutionDigest"],
+            "overlay": M8_DISPOSABLE_TOPOLOGY,
+        }
+    )
+    candidate_pins = {
+        "sourceRevision": current_git_text(["rev-parse", "HEAD"], "$.candidate.sourceRevision"),
+        "inputDigest": input_digest,
+        "configurationDigest": configuration_digest,
+        "lockfileDigest": sha384_file(REPO / "Cargo.lock"),
+        "toolchainDigest": sha384_file(REPO / "rust-toolchain.toml"),
+        "caseRegistryDigest": sha384_file(M8_REGISTRY_PATH),
+        "binaryDigests": copy.deepcopy(runtime["expectedBinaryDigests"]),
+    }
+    request = {
+        "schema": M8_ADAPTER_REQUEST_SCHEMA,
+        "runId": run_id,
+        "suite": suite,
+        "mode": "real",
+        "task": bundle["registry"]["suiteRegistry"][suite]["ownerTasks"][0],
+        "generatedAtMs": int(time.time() * 1000),
+        "boundary": {
+            "overlay": M8_DISPOSABLE_TOPOLOGY,
+            "environment": DISPOSABLE_ENVIRONMENT,
+            "syntheticOnly": True,
+            "externalTenantData": False,
+            "g1": "closed",
+            "g3": "ineligible",
+        },
+        "registry": {
+            "path": M8_REGISTRY_PATH.relative_to(REPO).as_posix(),
+            "digest": sha384_file(M8_REGISTRY_PATH),
+        },
+        "fragment": {"path": fragment_ref["path"], "digest": fragment_ref["digest"]},
+        "cases": copy.deepcopy(cases),
+        "profile": {
+            "profileDigest": profile_summary["profileDigest"],
+            "environment": DISPOSABLE_ENVIRONMENT,
+            "authorizationRef": runtime["authorizationRef"],
+            "endpointPins": copy.deepcopy(profile_summary["endpointPins"]),
+            "independenceDigest": profile_summary["independenceDigest"],
+            "resolutionDigest": profile_summary["resolutionDigest"],
+        },
+        "operatorProfile": copy.deepcopy(profile),
+        "candidatePins": candidate_pins,
+    }
+    scan_for_secrets(request, "$")
+    return request
+
+
+def _validate_m8_adapter_evidence(
+    evidence_path: Path,
+    request: dict[str, Any],
+    runtime: dict[str, Any],
+    bundle: dict[str, Any],
+    m8_module: Any,
+) -> dict[str, Any]:
+    suite = request["suite"]
+    cases = request["cases"]
+    evidence = load_json_file(evidence_path, ERR_EVIDENCE)
+    scan_for_secrets(evidence, "$")
+    validated = _m8_call(
+        m8_module,
+        m8_module.validate_run_evidence,
+        evidence,
+        expected_suite=suite,
+        expected_case_ids={case["caseId"] for case in cases},
+        bundle=bundle,
+    )
+    if validated.get("runId") != request["runId"]:
+        fail(ERR_EVIDENCE, "adapter evidence does not bind the immutable harness run id", "$.runId")
+    ordered_ids = [case["caseId"] for case in validated["cases"]]
+    expected_order = [case["caseId"] for case in cases]
+    if ordered_ids != expected_order:
+        fail(ERR_EVIDENCE, "adapter evidence case order does not match the immutable registry order", "$.cases")
+    candidate = validated["candidate"]
+    for key, expected in request["candidatePins"].items():
+        if candidate.get(key) != expected:
+            fail(ERR_PREREQUISITE, "adapter evidence candidate pins do not match the validated pre-connection pins", f"$.candidate.{key}")
+    if validated["task"] != request["task"]:
+        fail(ERR_EVIDENCE, "adapter evidence task owner does not match the registered lane owner", "$.task")
+    topology = validated["topology"]
+    if topology.get("authorizationRef") != runtime["authorizationRef"]:
+        fail(ERR_EVIDENCE, "observed topology authorization does not match the validated operator profile", "$.topology.authorizationRef")
+    profile_evidence = validated.get("profile")
+    if not isinstance(profile_evidence, dict):
+        fail(ERR_PREREQUISITE, "non-native adapter evidence lost the validated operator profile binding", "$.profile")
+    if profile_evidence.get("profileDigest") != request["profile"]["profileDigest"]:
+        fail(ERR_EVIDENCE, "adapter evidence does not bind the exact validated operator profile digest", "$.profile.profileDigest")
+    validated_pins = {pin["logicalId"]: pin for pin in request["profile"]["endpointPins"]}
+    for pin in profile_evidence.get("endpointPins", []):
+        if validated_pins.get(pin.get("logicalId")) != pin:
+            fail(ERR_EVIDENCE, "adapter evidence endpoint pins do not match the validated pre-connection routes and identities", "$.profile.endpointPins")
+
+    execution = validated["execution"]
+    if not execution["serviceInstances"]:
+        fail(ERR_SIMULATED_REAL_MODE, "adapter evidence lost independent process observations", "$.execution.serviceInstances")
+    if not execution["networkEvents"] and not execution["authoritativeRereads"]:
+        fail(ERR_SIMULATED_REAL_MODE, "adapter evidence lost request/connection observations", "$.execution.networkEvents")
+    durable_observations = execution["databaseSequences"] + execution["custodySequences"] + execution["stateBeforeAfter"]
+    if not durable_observations:
+        fail(ERR_SIMULATED_REAL_MODE, "adapter evidence lost durable-state sequence observations", "$.execution")
+    for case in validated["cases"]:
+        if not case["assertions"]:
+            fail(ERR_ZERO_CASES, "adapter evidence contains zero assertions", f"$.cases.{case['caseId']}.assertions")
+        if case["status"] != "PASS":
+            code = ERR_PREREQUISITE if case["status"] in {"BLOCKED-EXTERNAL", "PENDING-FOUNDER"} else ERR_EVIDENCE
+            fail(code, "adapter evidence contains a non-passing qualification case", f"$.cases.{case['caseId']}.status")
+    return validated
+
+
+def run_m8_production_adapter_cases(
+    cases: list[dict[str, Any]],
+    profile: dict[str, Any],
+    profile_summary: dict[str, Any],
+    runtime: dict[str, Any],
+    bundle: dict[str, Any],
+    m8_module: Any,
+    *,
+    output_root: Path | None = None,
+    run_id: str | None = None,
+) -> tuple[dict[str, Any], list[str], int]:
+    """Run the pinned production adapter as an independent process and validate evidence.
+
+    All profile, route, identity, case, mock and executable-pin checks complete
+    before the adapter is spawned. The adapter receives a redacted request with
+    scoped credential references only; its evidence is accepted only after the
+    M8 validator and the runner's pin/observation correlation checks pass.
+    """
+    if not cases:
+        fail(ERR_ZERO_CASES, "production adapter runner received zero cases", "$.cases")
+    suite = cases[0].get("suite")
+    if suite == "native" or any(case.get("suite") != suite or case.get("nativeSet") is not None for case in cases):
+        fail(ERR_MODE, "production adapter runner received native or mixed-lane cases", "$.cases")
+    run_id = run_id or f"m8-{suite}-{int(time.time() * 1000)}-{os.getpid()}"
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,100}", run_id):
+        fail(ERR_EVIDENCE, "adapter run id is not a bounded safe identifier", "$.runId")
+    output_root = output_root or REPO / "target" / "m8-qualification"
+    run_dir = output_root / run_id
+    request = build_m8_adapter_request(suite, cases, profile, profile_summary, runtime, bundle, run_id)
+
+    adapter_path = Path(runtime["adapterPath"])
+    adapter_digest_before = sha384_file_or_fail(adapter_path, ERR_PREREQUISITE, "production adapter binary is unreadable before connection", "$.m8.adapterRunner.path")
+    if adapter_digest_before != runtime["adapterPin"]["sha384"]:
+        fail(ERR_PREREQUISITE, "production adapter binary changed before connection", "$.m8.adapterRunner.sha384")
+    for name, pin in runtime["binaryPins"].items():
+        binary_digest = sha384_file_or_fail(Path(pin["resolvedPath"]), ERR_PREREQUISITE, "production service executable is unreadable before connection", f"$.m8.binaryPins.{name}.path")
+        if binary_digest != pin["sha384"]:
+            fail(ERR_PREREQUISITE, "production service executable is stale before connection", f"$.m8.binaryPins.{name}.sha384")
+    if not current_git_worktree_is_clean():
+        fail(ERR_PREREQUISITE, "candidate source tree is dirty; real qualification evidence cannot bind an exact clean candidate", "$.candidate.sourceDirty")
+
+    with tempfile.TemporaryDirectory(prefix="m8-adapter-") as temporary:
+        staging = Path(temporary)
+        request_path = staging / "adapter-request.json"
+        evidence_path = staging / "adapter-evidence.json"
+        try:
+            request_path.write_text(json.dumps(request, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
+        except OSError:
+            fail(ERR_PREREQUISITE, "production adapter request could not be staged", "$.m8.adapterRunner")
+        command = [str(adapter_path), "--request", str(request_path), "--output", str(evidence_path)]
+        try:
+            completed = subprocess.run(
+                command,
+                cwd=REPO,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+                timeout=3600,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            fail(ERR_PREREQUISITE, "production adapter runner did not complete as an independent executable", "$.m8.adapterRunner")
+        stdout_text = completed.stdout.decode("utf-8", "replace")
+        stderr_text = completed.stderr.decode("utf-8", "replace")
+        scan_for_secrets({"stdout": stdout_text, "stderr": stderr_text}, "$.adapterOutput")
+        adapter_digest_after = sha384_file_or_fail(adapter_path, ERR_PREREQUISITE, "production adapter binary is unreadable after execution", "$.m8.adapterRunner.path")
+        if adapter_digest_after != runtime["adapterPin"]["sha384"]:
+            fail(ERR_PREREQUISITE, "production adapter binary changed during execution", "$.m8.adapterRunner.sha384")
+        if completed.returncode != 0:
+            fail(ERR_PREREQUISITE, "production adapter exited before producing valid qualification evidence", "$.m8.adapterRunner")
+        if not evidence_path.is_file():
+            fail(ERR_EVIDENCE, "production adapter did not write run evidence", "$.evidence")
+        evidence = _validate_m8_adapter_evidence(evidence_path, request, runtime, bundle, m8_module)
+        scan_for_secrets(evidence, "$")
+
+        try:
+            output_root.mkdir(parents=True, exist_ok=True)
+            if run_dir.exists():
+                fail(ERR_EVIDENCE, "adapter run artifact directory already exists", "$.runId")
+            run_dir.mkdir(parents=True)
+            shutil.copyfile(request_path, run_dir / "adapter-request.json")
+            shutil.copyfile(evidence_path, run_dir / "adapter-evidence.json")
+            (run_dir / "adapter.stdout").write_text(stdout_text, encoding="utf-8")
+            (run_dir / "adapter.stderr").write_text(stderr_text, encoding="utf-8")
+        except OSError:
+            fail(ERR_EVIDENCE, "validated adapter observations could not be collected", "$.evidence")
+
+    execution = evidence["execution"]
+    evidence_summary = {
+        "caseCount": len(evidence["cases"]),
+        "evidenceDigest": sha384_file(run_dir / "adapter-evidence.json"),
+        "adapterRequestDigest": sha384_file(run_dir / "adapter-request.json"),
+        "caseRegistryDigest": sha384_file(M8_REGISTRY_PATH),
+        "adapterRunnerDigest": runtime["adapterPin"]["sha384"],
+        "artifactDir": run_dir.relative_to(REPO).as_posix() if run_dir.is_relative_to(REPO) else str(run_dir),
+        "processObservationCount": len(execution["serviceInstances"]),
+        "requestObservationCount": len(execution["networkEvents"]) + len(execution["authoritativeRereads"]),
+        "durableStateObservationCount": len(execution["databaseSequences"]) + len(execution["custodySequences"]) + len(execution["stateBeforeAfter"]),
+    }
+    executed = [case["caseId"] for case in evidence["cases"]]
+    assertion_count = sum(len(case["assertions"]) for case in evidence["cases"])
+    scan_for_secrets(evidence_summary, "$")
+    return evidence_summary, executed, assertion_count
+
+
 def _load_profile_for_real_mode(args: argparse.Namespace, manifest: dict[str, Any]) -> dict[str, Any]:
     profile_path_text = args.profile or os.environ.get("ORD_M7_TEST_PROFILE", "")
     if not profile_path_text:
@@ -2290,6 +2814,16 @@ def _load_profile_for_real_mode(args: argparse.Namespace, manifest: dict[str, An
     profile_path = Path(profile_path_text)
     profile = load_json_file(profile_path, ERR_PROFILE)
     return validate_test_profile(profile, manifest)
+
+
+def _load_m8_profile_for_real_mode(args: argparse.Namespace, manifest: dict[str, Any], m8_module: Any) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    profile_path_text = args.profile or os.environ.get("ORD_M7_TEST_PROFILE", "")
+    if not profile_path_text:
+        fail(ERR_PREREQUISITE, "real mode requires ORD_M7_TEST_PROFILE or --profile", "$.profile")
+    profile_path = Path(profile_path_text)
+    profile = load_json_file(profile_path, ERR_PROFILE)
+    profile_summary, runtime = validate_m8_test_profile(profile, manifest, m8_module)
+    return profile, profile_summary, runtime
 
 
 def execute_qualification(args: argparse.Namespace) -> dict[str, Any]:
@@ -2314,22 +2848,17 @@ def execute_qualification(args: argparse.Namespace) -> dict[str, Any]:
         manifest = validate_case_manifest(merged_manifest, "M7-1.6 operations contract overlay")
         manifest_digest = sha384_json(manifest)
         operations_contract_digest = sha384_file(OPERATIONS_CONTRACT_PATH)
-    if suite == "incident" and not args.case_manifest:
-        incident_contract = load_json_file(INCIDENT_CONTRACT_PATH, ERR_MANIFEST)
-        scan_for_secrets(incident_contract, "$")
-        incident_cases = incident_contract.get("qualificationCases") if isinstance(incident_contract, dict) else None
-        if not isinstance(incident_cases, list):
-            fail(ERR_MANIFEST, "M7-2.6 incident contract has no qualification case array", "$.qualificationCases")
-        merged_manifest = copy.deepcopy(manifest)
-        merged_manifest["cases"] = copy.deepcopy(manifest["cases"]) + copy.deepcopy(incident_cases)
-        manifest = validate_case_manifest(merged_manifest, "M7-2.6 incident contract overlay")
-        manifest_digest = sha384_json(manifest)
-        incident_contract_digest = sha384_file(INCIDENT_CONTRACT_PATH)
     if SUITE_MODES[suite] != mode:
         fail(ERR_MODE, f"suite {suite} is registered for --mode {SUITE_MODES[suite]}, not {mode}", "$.mode")
-    cases = select_cases(manifest, suite, mode)
-    if not cases:
-        fail(ERR_ZERO_CASES, f"suite {suite} has zero registered {mode} cases", "$.cases")
+    m8_module = None
+    m8_bundle = None
+    if mode == "real" and suite != "native":
+        m8_module, m8_bundle = load_m8_case_bundle()
+        cases = select_m8_real_cases(m8_bundle, suite)
+    else:
+        cases = select_cases(manifest, suite, mode)
+        if not cases:
+            fail(ERR_ZERO_CASES, f"suite {suite} has zero registered {mode} cases", "$.cases")
     if suite == "native" and mode == "real":
         _native_lane, cases = select_native_cases_for_host(cases)
 
@@ -2343,11 +2872,14 @@ def execute_qualification(args: argparse.Namespace) -> dict[str, Any]:
         if suite == "native":
             profile_summary, evidence_summary, executed, assertion_count = run_native_cases(cases)
         else:
-            profile_summary = _load_profile_for_real_mode(args, manifest)
-            fail(
-                ERR_PREREQUISITE,
-                "real qualification cases are reserved for their owning M7 rows; no production-adapter runner is registered yet",
-                "$.cases",
+            profile, profile_summary, adapter_runtime = _load_m8_profile_for_real_mode(args, manifest, m8_module)
+            evidence_summary, executed, assertion_count = run_m8_production_adapter_cases(
+                cases,
+                profile,
+                profile_summary,
+                adapter_runtime,
+                m8_bundle,
+                m8_module,
             )
     else:
         evidence_path_text = args.evidence or os.environ.get("ORD_M7_EVIDENCE", "")
@@ -2378,12 +2910,17 @@ def execute_qualification(args: argparse.Namespace) -> dict[str, Any]:
         "executedCases": executed,
         "assertionCount": assertion_count,
         "manifestDigest": manifest_digest,
+        "caseRegistryDigest": sha384_file(M8_REGISTRY_PATH) if m8_bundle is not None else None,
         "operationsContractDigest": operations_contract_digest,
         "incidentContractDigest": incident_contract_digest,
         "evidenceSchemaDigest": sha384_file(schema_path),
         "profile": profile_summary,
         "evidence": evidence_summary,
-        "oracleBoundary": "M7Q-FIX cases qualify only the frozen fixture harness; later service features require their own real or evidence cases",
+        "oracleBoundary": (
+            "M7Q-FIX cases qualify only the frozen fixture harness; later service features require their own real or evidence cases"
+            if mode == "contract"
+            else "M8 real lanes require pinned production-adapter evidence; contract or simulated results cannot substitute"
+        ),
         "generatedAtMs": int(time.time() * 1000),
     }
     scan_for_secrets(result, "$")

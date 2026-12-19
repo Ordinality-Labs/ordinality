@@ -621,11 +621,14 @@ class ExecutableLaneTests(M7QualifyTestCase):
         error = json.loads(stderr)
         self.assertEqual(error["error"]["code"], m7q.ERR_MODE)
 
-    def test_unpopulated_real_lane_fails_zero_cases_closed(self) -> None:
-        rc, stdout, stderr = self.run_cli("store", "--mode", "real")
+    def test_m8_registered_real_lane_fails_closed_without_profile(self) -> None:
+        with mock.patch.dict(os.environ, {"ORD_M7_TEST_PROFILE": ""}):
+            rc, stdout, stderr = self.run_cli("store", "--mode", "real")
         self.assertEqual(rc, 1)
         self.assertEqual(stdout, "")
-        self.assertEqual(json.loads(stderr)["error"]["code"], m7q.ERR_ZERO_CASES)
+        error = json.loads(stderr)
+        self.assertEqual(error["error"]["code"], m7q.ERR_PREREQUISITE)
+        self.assertIn("requires ORD_M7_TEST_PROFILE", error["error"]["message"])
 
     def test_registered_audit_m6_evidence_lane_uses_default_review_record(self) -> None:
         rc, stdout, stderr = self.run_cli("audit-m6", "--mode", "evidence")
