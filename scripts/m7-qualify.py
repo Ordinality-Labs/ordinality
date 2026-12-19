@@ -216,6 +216,31 @@ CASE_STATUS_BY_MODE = {
     "evidence": "frozen-evidence-record",
 }
 
+# Evidence lanes are review records, but they still must point at the exact
+# durable artifacts being reviewed.  These pins make dossier/decision lanes
+# fail closed when a case envelope is well-formed yet omits the artifact it
+# claims to qualify.  Digests remain per-case because the frozen evidence
+# schema intentionally carries artifact references inside each case.
+EVIDENCE_SUITE_REQUIRED_REFS = {
+    "dossier": {
+        "artifact:docs/m7/m8-wire-dossier.md",
+        "artifact:docs/m7/m8-wire-dossier.json",
+        "artifact:docs/m7/candidate-wire-table.json",
+        "artifact:docs/m7/wire-vectors/manifest.json",
+        "artifact:docs/m7/roster-transition-vectors/manifest.json",
+        "ledger:docs/m7/m6-postfix-audit-ledger.md",
+        "audit:docs/m7/independent-audit-m7.md",
+    },
+    "decision": {
+        "artifact:docs/m7/founder-decision-record.md",
+        "artifact:docs/m7/decision-evidence-index.json",
+        "artifact:docs/m7/m8-wire-dossier.md",
+        "evidence:docs/m7/dossier-evidence.json",
+        "audit:docs/m7/m6-postfix-audit-ledger.md",
+        "audit:docs/m7/independent-audit-m7.md",
+    },
+}
+
 SERVICE_OUTCOMES = [
     "host-accepted",
     "host-inert-retry",
@@ -1993,6 +2018,21 @@ for _terms_index in range(1, 4):
     CONTRACT_ORACLES[f"M7Q-TERMS-{_terms_index:03d}"] = oracle_terms_contract
 
 
+def validate_suite_evidence_refs(suite: str, evidence: dict[str, Any]) -> None:
+    """Require suite-specific durable artifact references in evidence mode."""
+    required = EVIDENCE_SUITE_REQUIRED_REFS.get(suite, set())
+    if not required:
+        return
+    present = {
+        ref["kind"]
+        for case in evidence["cases"]
+        for ref in case["evidenceRefs"]
+    }
+    missing = sorted(required - present)
+    if missing:
+        fail(ERR_EVIDENCE, f"evidence lane omits required durable artifact references: {', '.join(missing)}", "$.cases.evidenceRefs")
+
+
 def validate_evidence_matches_cases(evidence: dict[str, Any], cases: list[dict[str, Any]]) -> None:
     """Bind run evidence to the immutable expected outcomes and assertions."""
     expected_by_id = {case["caseId"]: case for case in cases}
@@ -2236,6 +2276,7 @@ def execute_qualification(args: argparse.Namespace) -> dict[str, Any]:
             expected_case_ids={case["caseId"] for case in cases},
         )
         validate_evidence_matches_cases(evidence, cases)
+        validate_suite_evidence_refs(suite, evidence)
         executed = [case["caseId"] for case in evidence["cases"]]
         assertion_count = sum(len(case["assertions"]) for case in evidence["cases"])
         evidence_summary = {"caseCount": len(evidence["cases"]), "evidenceDigest": sha384_file(evidence_path)}

@@ -245,7 +245,7 @@ class ManifestTests(M7QualifyTestCase):
 
     def test_fixture_cases_are_unique_and_cover_all_frozen_references(self) -> None:
         cases = self.manifest["cases"]
-        self.assertEqual(len(cases), 46)
+        self.assertEqual(len(cases), 52)
         fixture_cases = [case for case in cases if case["suite"] == "fixtures"]
         self.assertEqual(
             [case["caseId"] for case in fixture_cases],
@@ -279,6 +279,23 @@ class ManifestTests(M7QualifyTestCase):
         self.assertTrue(all(case["expectedOutcome"] == "evidence-passed" for case in audit))
         self.assertIn("AC-14", {criterion for case in audit for criterion in case["acceptanceCriteria"]})
         self.assertEqual(sum(len(case["assertions"]) for case in audit), 26)
+
+    def test_dossier_and_decision_cases_are_registered_as_evidence_records(self) -> None:
+        dossier = [case for case in self.manifest["cases"] if case["suite"] == "dossier"]
+        decision = [case for case in self.manifest["cases"] if case["suite"] == "decision"]
+        self.assertEqual([case["caseId"] for case in dossier], [f"M7Q-DOSSIER-{index:03d}" for index in range(1, 4)])
+        self.assertEqual([case["caseId"] for case in decision], [f"M7Q-DECISION-{index:03d}" for index in range(1, 4)])
+        self.assertTrue(all(case["mode"] == "evidence" for case in dossier + decision))
+        self.assertTrue(all(case["status"] == "frozen-evidence-record" for case in dossier + decision))
+        self.assertTrue(all(case["expectedOutcome"] == "evidence-passed" for case in dossier + decision))
+        self.assertTrue(all(case["ownerTask"] == "M7-4.3" for case in dossier))
+        self.assertTrue(all(case["ownerTask"] == "M7-4.4" for case in decision))
+        self.assertEqual(sum(len(case["assertions"]) for case in dossier), 13)
+        self.assertEqual(sum(len(case["assertions"]) for case in decision), 11)
+        dossier_ac = {criterion for case in dossier for criterion in case["acceptanceCriteria"]}
+        decision_ac = {criterion for case in decision for criterion in case["acceptanceCriteria"]}
+        self.assertGreaterEqual(dossier_ac, {"AC-02", "AC-08", "AC-14"})
+        self.assertGreaterEqual(decision_ac, {"AC-01", "AC-13", "AC-14"})
 
     def test_rollout_cases_are_registered_under_m7_3_4(self) -> None:
         rollout = [case for case in self.manifest["cases"] if case["suite"] == "rollout"]
@@ -618,6 +635,28 @@ class ExecutableLaneTests(M7QualifyTestCase):
         self.assertEqual(result["caseCount"], 11)
         self.assertEqual(result["executedCases"], [f"M7Q-AUDIT-M6-{index:03d}" for index in range(1, 12)])
         self.assertEqual(result["assertionCount"], 55)
+
+    def test_registered_dossier_and_decision_evidence_lanes_use_default_records(self) -> None:
+        for suite, count, assertions in (("dossier", 3, 13), ("decision", 3, 11)):
+            rc, stdout, stderr = self.run_cli(suite, "--mode", "evidence")
+            self.assertEqual(rc, 0, stderr)
+            self.assertEqual(stderr, "")
+            result = json.loads(stdout)
+            self.assertEqual(result["caseCount"], count)
+            self.assertEqual(result["assertionCount"], assertions)
+            self.assertEqual(result["executedCases"], [f"M7Q-{suite.upper()}-{index:03d}" for index in range(1, count + 1)])
+
+    def test_evidence_lane_requires_durable_artifact_refs_for_dossier(self) -> None:
+        evidence = json.loads((REPO / "docs" / "m7" / "dossier-evidence.json").read_text(encoding="utf-8"))
+        for case in evidence["cases"]:
+            case["evidenceRefs"] = [ref for ref in case["evidenceRefs"] if not ref["kind"].startswith("artifact:docs/m7/m8-wire-dossier")]
+        with tempfile.TemporaryDirectory() as temp:
+            evidence_path = Path(temp) / "evidence.json"
+            evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
+            rc, stdout, stderr = self.run_cli("dossier", "--mode", "evidence", "--evidence", str(evidence_path))
+        self.assertEqual(rc, 1)
+        self.assertEqual(stdout, "")
+        self.assertEqual(json.loads(stderr)["error"]["code"], m7q.ERR_EVIDENCE)
 
     def test_rollout_real_lane_is_registered_and_fails_closed_without_profile(self) -> None:
         rc, stdout, stderr = self.run_cli("rollout", "--mode", "real")

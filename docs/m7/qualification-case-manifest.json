@@ -4078,6 +4078,355 @@
         "format diff log digest"
       ],
       "mutationBudget": "read-only candidate review; audit artifacts only; zero service mutations"
+    },
+    {
+      "caseId": "M7Q-DOSSIER-001",
+      "suite": "dossier",
+      "mode": "evidence",
+      "ownerTask": "M7-4.3",
+      "status": "frozen-evidence-record",
+      "title": "final candidate audit deltas and platform lanes are reconciled without overstating production evidence",
+      "acceptanceCriteria": [
+        "AC-02",
+        "AC-14"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "roles": [
+        "auditor",
+        "reviewer"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "final-candidate-pinned",
+          "expect": "the dossier pins the implementation merge revision, merge inputs, artifact-overlay boundary and dirty/self-reference limitation exactly"
+        },
+        {
+          "id": "audit-deltas-reconciled",
+          "expect": "every M7-4.1 and M7-4.2 finding, fix, remaining limitation and audit-only delta is dispositioned with no unexplained divergence"
+        },
+        {
+          "id": "native-lanes-separated",
+          "expect": "native Linux evidence is labeled Linux-only and native Windows evidence is pinned to host commit 3b58dea350e905a243ebcd1e2792227bfa9eb605 with post-merge confirmation pending"
+        },
+        {
+          "id": "production-blockers-honest",
+          "expect": "TLS production transport, live PostgreSQL/real custody, ORD_M7_TEST_PROFILE and real independent witness/backup evidence remain open blockers rather than waived or invented"
+        }
+      ],
+      "evidenceRequirements": [
+        "implementation and merge revision inventory",
+        "M6/M7 audit report and evidence digests",
+        "Linux and Windows native lane separation",
+        "open production blocker register"
+      ],
+      "mutationBudget": "read-only final evidence assembly; zero service mutations"
+    },
+    {
+      "caseId": "M7Q-DOSSIER-002",
+      "suite": "dossier",
+      "mode": "evidence",
+      "ownerTask": "M7-4.3",
+      "status": "frozen-evidence-record",
+      "title": "hashed golden inputs preimages and unchanged legacy bytes are reproducible",
+      "acceptanceCriteria": [
+        "AC-08"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "roles": [
+        "auditor",
+        "reviewer"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "golden-input-digests",
+          "expect": "the dossier records SHA-384 digests, byte lengths and stable paths for the golden wire/vector inputs and legacy pins"
+        },
+        {
+          "id": "exact-preimages-available",
+          "expect": "the vector corpus retains exact bytesHex preimages and positive decode-reencode cases prove byte-exact reproduction"
+        },
+        {
+          "id": "legacy-inputs-unchanged",
+          "expect": "M4/M5/M6 legacy inputs remain unchanged and the v1 positive agent change keeps its exact SHA-384"
+        },
+        {
+          "id": "no-format-freeze-claimed",
+          "expect": "the corpus is labeled an M8 freeze candidate only and never a 1.0 or unauthorized format freeze"
+        }
+      ],
+      "evidenceRequirements": [
+        "candidate wire table digest",
+        "wire vector manifest digest",
+        "roster transition vector manifest digest",
+        "legacy pins and exact preimage locations"
+      ],
+      "mutationBudget": "read-only final evidence assembly; zero service mutations"
+    },
+    {
+      "caseId": "M7Q-DOSSIER-003",
+      "suite": "dossier",
+      "mode": "evidence",
+      "ownerTask": "M7-4.3",
+      "status": "frozen-evidence-record",
+      "title": "reader agreement refusal offsets compatibility matrix upgrade floor recovery constraints and freeze decisions are assembled",
+      "acceptanceCriteria": [
+        "AC-08",
+        "AC-14"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "roles": [
+        "auditor",
+        "reviewer"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "rust-python-agreement",
+          "expect": "Rust and independent Python readers agree on accepted bytes, digests, offsets and outcomes for the frozen vectors"
+        },
+        {
+          "id": "refused-offsets-exact",
+          "expect": "negative vectors record exact refusal codes, fields and offsets including mixed-version offset zero and the 64/65 transition boundary"
+        },
+        {
+          "id": "reader-writer-matrix",
+          "expect": "the dossier includes the v1/v2 reader-writer compatibility matrix and downgrade/mixed-reader behavior"
+        },
+        {
+          "id": "upgrade-floor-and-recovery-constraints",
+          "expect": "the dossier states the legacy verification floor, epoch continuity floor, historical key/evidence retention and forward-only recovery constraints"
+        },
+        {
+          "id": "unresolved-freeze-decisions-explicit",
+          "expect": "the dossier lists exact unresolved founder/M8 freeze questions instead of deciding them"
+        }
+      ],
+      "evidenceRequirements": [
+        "Rust/Python agreement evidence",
+        "refusal offset table",
+        "reader/writer compatibility matrix",
+        "upgrade floor and recovery constraints",
+        "unresolved M8 freeze decision register"
+      ],
+      "mutationBudget": "read-only final evidence assembly; zero service mutations"
+    },
+    {
+      "caseId": "M7Q-DECISION-001",
+      "suite": "decision",
+      "mode": "evidence",
+      "ownerTask": "M7-4.4",
+      "status": "frozen-evidence-record",
+      "title": "all fourteen acceptance criteria receive honest final dispositions",
+      "acceptanceCriteria": [
+        "AC-01",
+        "AC-13",
+        "AC-14"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "roles": [
+        "auditor",
+        "reviewer"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "all-ac-01-through-ac-14-accounted",
+          "expect": "the decision record accounts for every acceptance criterion AC-01 through AC-14 exactly once"
+        },
+        {
+          "id": "pass-blocked-pending-distinct",
+          "expect": "PASS, BLOCKED-EXTERNAL and PENDING-FOUNDER dispositions are distinct and no blocked item is represented as a production pass"
+        },
+        {
+          "id": "no-open-acceptance-finding-waived",
+          "expect": "open TLS/PostgreSQL/real-service/platform/profile blockers are carried forward explicitly rather than waived"
+        }
+      ],
+      "evidenceRequirements": [
+        "fourteen-row acceptance matrix",
+        "evidence-index digest",
+        "production blocker register"
+      ],
+      "mutationBudget": "read-only final evidence assembly; zero service mutations"
+    },
+    {
+      "caseId": "M7Q-DECISION-002",
+      "suite": "decision",
+      "mode": "evidence",
+      "ownerTask": "M7-4.4",
+      "status": "frozen-evidence-record",
+      "title": "external gates remain separate and external enablement is absent",
+      "acceptanceCriteria": [
+        "AC-01",
+        "AC-13",
+        "AC-14"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "roles": [
+        "auditor",
+        "reviewer"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "g2-pending-founder",
+          "expect": "G2 is explicitly pending Daniel\u2019s founder decision and no continue/revise/stop outcome is invented"
+        },
+        {
+          "id": "g1-external-closed-checklist-complete",
+          "expect": "the external G1 custody, retention, export-window, limits, incident-owner, claims, legal and stop-criteria checklist is accounted for and remains closed"
+        },
+        {
+          "id": "g3-named-cohort-not-eligible",
+          "expect": "named-cohort G3 eligibility is denied because G1, G2, production evidence, cohort authority and exact build authorization are absent"
+        },
+        {
+          "id": "abort-owner-named-or-blocked",
+          "expect": "the abort-owner gap is explicit: only the synthetic release-owner role exists, no accountable external abort owner is named, and rollout remains blocked"
+        },
+        {
+          "id": "no-external-enablement-proof",
+          "expect": "the record proves no external tenant data, tenant action, public release, invented approval or unauthorized enablement occurred"
+        }
+      ],
+      "evidenceRequirements": [
+        "G1 checklist disposition",
+        "G2 pending disposition",
+        "G3 ineligibility rationale",
+        "abort owner disposition",
+        "no-external-enablement proof"
+      ],
+      "mutationBudget": "read-only final evidence assembly; zero service mutations"
+    },
+    {
+      "caseId": "M7Q-DECISION-003",
+      "suite": "decision",
+      "mode": "evidence",
+      "ownerTask": "M7-4.4",
+      "status": "frozen-evidence-record",
+      "title": "M8 freeze candidate status and exact founder questions are recorded without freezing",
+      "acceptanceCriteria": [
+        "AC-13",
+        "AC-14"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "roles": [
+        "auditor",
+        "reviewer"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "m8-candidate-status-exact",
+          "expect": "the decision record states the precise M8 wire-freeze candidate status and its evidence boundaries"
+        },
+        {
+          "id": "founder-questions-explicit",
+          "expect": "the exact founder decisions/questions for G2, external G1, G3 and M8 are enumerated for Daniel"
+        },
+        {
+          "id": "no-format-freeze-or-release-claim",
+          "expect": "the record proves no 1.0 format freeze, public release, production launch or tenant authorization is claimed"
+        }
+      ],
+      "evidenceRequirements": [
+        "M8 candidate status",
+        "exact founder question list",
+        "no-format-freeze/no-release proof"
+      ],
+      "mutationBudget": "read-only final evidence assembly; zero service mutations"
     }
   ],
   "harness": {
