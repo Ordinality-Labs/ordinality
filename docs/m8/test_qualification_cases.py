@@ -488,8 +488,8 @@ class ReviewValidatorTests(M8CaseTest):
             wrong["packetDigest"] = digest("other-packet")
             self.assert_failure(m8.ERR_EVIDENCE, m8.validate_gate_decision, wrong, packet_path)
 
-    def test_future_subcommands_fail_closed_without_inputs(self) -> None:
-        for command in ("matrix", "replay"):
+    def test_unregistered_replay_subcommand_fails_closed_without_inputs(self) -> None:
+        for command in ("replay",):
             rc, stdout, stderr = self.run_cli(command)
             self.assertEqual(rc, 1)
             self.assertEqual(stdout, "")

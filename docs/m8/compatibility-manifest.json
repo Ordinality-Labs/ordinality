@@ -1112,8 +1112,8 @@
       "path": "docs/m7/m7_wire.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 40387,
-      "sha384": "sha384:f311a25d2159aa37e0edfe07c39ddfd9d522e5dc007bd75bb4335dffcd48344237f9ebe017788f8f00efd12bc13c1e09",
+      "bytes": 45192,
+      "sha384": "sha384:78cae0d44aa48063675b7af93f4b19ee1b0aaaeadbe614f1d92cd203c04927c486eef2ef0dd701153328beb2d07674a0",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
