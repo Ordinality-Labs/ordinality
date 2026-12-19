@@ -2946,6 +2946,410 @@
         "pilot evidence digest"
       ],
       "mutationBudget": "read-only replay after synthetic export; zero verifier mutations"
+    },
+    {
+      "caseId": "M7Q-AUDIT-M7-001",
+      "suite": "audit-m7",
+      "mode": "evidence",
+      "ownerTask": "M7-4.2",
+      "status": "frozen-evidence-record",
+      "title": "reviewer independence exact scope and complete delta inventory are recorded",
+      "acceptanceCriteria": [
+        "AC-14"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "roles": [
+        "auditor",
+        "reviewer"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "reviewer-independence-recorded",
+          "expect": "the record identifies the reviewer, authorship independence, and machine-reviewer limitation"
+        },
+        {
+          "id": "exact-candidate-and-delta-scope",
+          "expect": "the exact candidate revision delta base branch and 117-file inventory are pinned"
+        },
+        {
+          "id": "complete-implementation-delta-inventory",
+          "expect": "adapters storage transport policy wire CLI custody workers runners dependencies restore and rollout are all accounted for"
+        },
+        {
+          "id": "synthetic-local-boundary-preserved",
+          "expect": "the audit uses no G1 external tenant data and claims no G2 approval launch or format freeze"
+        }
+      ],
+      "evidenceRequirements": [
+        "audit input manifest digest",
+        "independent audit report digest",
+        "git revision and diff inventory"
+      ],
+      "mutationBudget": "read-only candidate review; audit artifacts only; zero service mutations"
+    },
+    {
+      "caseId": "M7Q-AUDIT-M7-002",
+      "suite": "audit-m7",
+      "mode": "evidence",
+      "ownerTask": "M7-4.2",
+      "status": "frozen-evidence-record",
+      "title": "every M7 requirement is mapped to implementation tests negatives and evidence",
+      "acceptanceCriteria": [
+        "AC-08",
+        "AC-14"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "roles": [
+        "auditor",
+        "reviewer"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "every-r1-r19-mapped",
+          "expect": "all nineteen requirements appear exactly once in the audit matrix"
+        },
+        {
+          "id": "source-test-negative-evidence-cited",
+          "expect": "each requirement row names exact source tests negative cases and evidence boundaries"
+        },
+        {
+          "id": "blocked-not-waived",
+          "expect": "missing real platform or gate evidence is recorded as blocked or partial rather than waived"
+        }
+      ],
+      "evidenceRequirements": [
+        "requirements matrix digest",
+        "source revision pin",
+        "negative-case trace digest"
+      ],
+      "mutationBudget": "read-only candidate review; audit artifacts only; zero service mutations"
+    },
+    {
+      "caseId": "M7Q-AUDIT-M7-003",
+      "suite": "audit-m7",
+      "mode": "evidence",
+      "ownerTask": "M7-4.2",
+      "status": "frozen-evidence-record",
+      "title": "every acceptance criterion is mapped without implied launch or approval",
+      "acceptanceCriteria": [
+        "AC-01",
+        "AC-14"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "roles": [
+        "auditor",
+        "reviewer"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "every-ac01-ac14-mapped",
+          "expect": "all fourteen acceptance criteria appear exactly once in the audit matrix"
+        },
+        {
+          "id": "positive-and-negative-evidence-cited",
+          "expect": "each acceptance row separates positive implementation evidence negative cases and missing evidence"
+        },
+        {
+          "id": "engineering-gates-separated",
+          "expect": "engineering evidence external admission G2 G3 and M8 decisions remain separate"
+        }
+      ],
+      "evidenceRequirements": [
+        "acceptance matrix digest",
+        "decision-boundary digest",
+        "candidate manifest digest"
+      ],
+      "mutationBudget": "read-only candidate review; audit artifacts only; zero service mutations"
+    },
+    {
+      "caseId": "M7Q-AUDIT-M7-004",
+      "suite": "audit-m7",
+      "mode": "evidence",
+      "ownerTask": "M7-4.2",
+      "status": "frozen-evidence-record",
+      "title": "adapters storage transport policy wire and CLI review is complete and bounded",
+      "acceptanceCriteria": [
+        "AC-03",
+        "AC-04",
+        "AC-07",
+        "AC-08"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "roles": [
+        "auditor",
+        "reviewer"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "adapter-storage-transport-reviewed",
+          "expect": "hosted store net service and CLI transport deltas are reviewed end to end"
+        },
+        {
+          "id": "policy-wire-cli-reviewed",
+          "expect": "policy review roster witness proof wire and CLI publication deltas are reviewed end to end"
+        },
+        {
+          "id": "negative-paths-traced",
+          "expect": "scope tamper replay stale fork mismatch missing and malformed negative paths are traced to tests"
+        },
+        {
+          "id": "production-boundary-not-overclaimed",
+          "expect": "custom socket file and in-memory evidence is not presented as production encrypted service evidence"
+        }
+      ],
+      "evidenceRequirements": [
+        "adapter review digest",
+        "focused rust recheck log",
+        "production-boundary findings"
+      ],
+      "mutationBudget": "read-only candidate review; audit artifacts only; zero service mutations"
+    },
+    {
+      "caseId": "M7Q-AUDIT-M7-005",
+      "suite": "audit-m7",
+      "mode": "evidence",
+      "ownerTask": "M7-4.2",
+      "status": "frozen-evidence-record",
+      "title": "custody workers platform runners dependencies restore and rollout review is complete",
+      "acceptanceCriteria": [
+        "AC-01",
+        "AC-09",
+        "AC-10",
+        "AC-11",
+        "AC-12",
+        "AC-13"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "roles": [
+        "auditor",
+        "reviewer"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "custody-lifecycle-workers-reviewed",
+          "expect": "terms custody archive export cancellation purge and lifecycle worker deltas are reviewed"
+        },
+        {
+          "id": "platform-runners-and-dependencies-reviewed",
+          "expect": "Linux Windows isolation runners native rehearsal dependency lockfile deny policy and firewall deltas are reviewed"
+        },
+        {
+          "id": "restore-and-rollout-reviewed",
+          "expect": "sealed backup quarantine restore incident rollout canary abort and forward recovery deltas are reviewed"
+        },
+        {
+          "id": "no-security-gate-weakening",
+          "expect": "the audit confirms no intentional weakening of deny policy build firewall or compliance gates"
+        }
+      ],
+      "evidenceRequirements": [
+        "custody restore rollout review digest",
+        "dependency firewall log",
+        "platform boundary digest"
+      ],
+      "mutationBudget": "read-only candidate review; audit artifacts only; zero service mutations"
+    },
+    {
+      "caseId": "M7Q-AUDIT-M7-006",
+      "suite": "audit-m7",
+      "mode": "evidence",
+      "ownerTask": "M7-4.2",
+      "status": "frozen-evidence-record",
+      "title": "findings dispositions and rechecks are exact with no sampling-only sign-off",
+      "acceptanceCriteria": [
+        "AC-01",
+        "AC-08",
+        "AC-11",
+        "AC-12",
+        "AC-13",
+        "AC-14"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "roles": [
+        "auditor",
+        "reviewer"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "findings-have-severity-scope-disposition",
+          "expect": "every finding records severity exact scope impact and open or closed disposition"
+        },
+        {
+          "id": "no-prefix-signoff",
+          "expect": "the pre-artifact ERR_M7_ZERO_CASES failure is preserved and no pre-fix sign-off is claimed"
+        },
+        {
+          "id": "high-critical-defect-disposition-exact",
+          "expect": "the audit distinguishes locally patchable defects from broad owning-row acceptance gaps"
+        },
+        {
+          "id": "independent-rechecks-recorded",
+          "expect": "focused independent rechecks and final verification exits are recorded without transferring evidence across changed candidates"
+        }
+      ],
+      "evidenceRequirements": [
+        "findings ledger digest",
+        "prefixed failure log",
+        "independent recheck log"
+      ],
+      "mutationBudget": "read-only candidate review; audit artifacts only; zero service mutations"
+    },
+    {
+      "caseId": "M7Q-AUDIT-M7-007",
+      "suite": "audit-m7",
+      "mode": "evidence",
+      "ownerTask": "M7-4.2",
+      "status": "frozen-evidence-record",
+      "title": "required verification commands execute and open blockers remain explicit",
+      "acceptanceCriteria": [
+        "AC-08",
+        "AC-11",
+        "AC-12",
+        "AC-13",
+        "AC-14"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "roles": [
+        "auditor",
+        "reviewer"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "evidence-passed",
+      "assertions": [
+        {
+          "id": "audit7-vectors-firewall-executed",
+          "expect": "AUDIT7 VECTORS and all three FIREWALL commands execute with recorded exit codes"
+        },
+        {
+          "id": "fmt-and-diff-check-executed",
+          "expect": "cargo fmt check and git diff check execute with recorded exit codes"
+        },
+        {
+          "id": "focused-rechecks-executed",
+          "expect": "focused vector roster terms operations incident store service and CLI rechecks have recorded counts"
+        },
+        {
+          "id": "open-blockers-explicit",
+          "expect": "missing real-mode profile production runners native Windows evidence M6 audit and founder gates remain explicit"
+        }
+      ],
+      "evidenceRequirements": [
+        "final audit7 receipt",
+        "vectors log digest",
+        "firewall log digest",
+        "format diff log digest"
+      ],
+      "mutationBudget": "read-only candidate review; audit artifacts only; zero service mutations"
     }
   ],
   "harness": {
