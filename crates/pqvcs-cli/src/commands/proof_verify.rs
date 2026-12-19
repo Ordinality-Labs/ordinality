@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 use pqvcs_server_core::change_proof::{
     evaluate_at_with_objects, missing_dependencies, sha384, IncompleteProof, MissingDependency,
-    ProofVerdict, RefusalCode,
+    ProofVerdict, ProofVersion, RefusalCode,
 };
 use pqvcs_server_core::offline_bundle::{
     read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes,
@@ -55,14 +55,21 @@ fn budget_json() -> Json {
     ])
 }
 
-fn input_json() -> Json {
-    Json::Object(vec![
-        ("format", Json::text("pqvcs/change-proof/v1")),
-        ("canonical", Json::Bool(true)),
-        (
-            "digest_basis",
-            Json::text("pqvcs/change-proof/envelope-transport-digest/v1"),
+fn input_json(version: ProofVersion) -> Json {
+    let (format, digest_basis) = match version {
+        ProofVersion::V1 => (
+            "pqvcs/change-proof/v1",
+            "pqvcs/change-proof/envelope-transport-digest/v1",
         ),
+        ProofVersion::V2 => (
+            "pqvcs/change-proof/v2",
+            "pqvcs/change-proof/envelope-digest/v2",
+        ),
+    };
+    Json::Object(vec![
+        ("format", Json::text(format)),
+        ("canonical", Json::Bool(true)),
+        ("digest_basis", Json::text(digest_basis)),
     ])
 }
 
@@ -115,7 +122,11 @@ fn missing_json(missing: &BTreeSet<MissingDependency>) -> Json {
     )
 }
 
-fn incomplete_output(incomplete: &IncompleteProof, evaluation_time: Option<u64>) -> String {
+fn incomplete_output(
+    incomplete: &IncompleteProof,
+    evaluation_time: Option<u64>,
+    version: ProofVersion,
+) -> String {
     Json::Object(vec![
         ("schema", Json::text(INCOMPLETE_SCHEMA)),
         ("contract", Json::text(CONTRACT)),
@@ -132,7 +143,7 @@ fn incomplete_output(incomplete: &IncompleteProof, evaluation_time: Option<u64>)
             "evaluation_time",
             evaluation_time.map_or(Json::Null, Json::Number),
         ),
-        ("input", input_json()),
+        ("input", input_json(version)),
         ("offset", Json::Null),
     ])
     .render()
@@ -142,6 +153,7 @@ fn incomplete_output(incomplete: &IncompleteProof, evaluation_time: Option<u64>)
 fn refusal_output(
     refusal: &pqvcs_server_core::change_proof::PccRefusal,
     evaluation_time: Option<u64>,
+    version: ProofVersion,
 ) -> String {
     let mut statuses = ["not_checked"; 8];
     let category = if refusal.field.starts_with("repository.") {
@@ -191,7 +203,7 @@ fn refusal_output(
             "evaluation_time",
             evaluation_time.map_or(Json::Null, Json::Number),
         ),
-        ("input", input_json()),
+        ("input", input_json(version)),
         (
             "offset",
             refusal
@@ -206,6 +218,7 @@ fn refusal_output(
 fn accepted_output(
     digests: &pqvcs_server_core::change_proof::ProofDigests,
     evaluation_time: Option<u64>,
+    version: ProofVersion,
 ) -> String {
     Json::Object(vec![
         ("schema", Json::text(RESULT_SCHEMA)),
@@ -230,7 +243,7 @@ fn accepted_output(
             "evaluation_time",
             evaluation_time.map_or(Json::Null, Json::Number),
         ),
-        ("input", input_json()),
+        ("input", input_json(version)),
     ])
     .render()
         + "\n"
@@ -428,7 +441,9 @@ fn objects_from_roots_with_budget(
     Ok(objects)
 }
 
-fn objects_from_roots(roots: &[PathBuf]) -> Result<BTreeMap<Vec<u8>, Vec<u8>>, CliError> {
+pub(crate) fn objects_from_roots(
+    roots: &[PathBuf],
+) -> Result<BTreeMap<Vec<u8>, Vec<u8>>, CliError> {
     objects_from_roots_with_budget(roots, ObjectRootBudget::default())
 }
 
@@ -458,11 +473,13 @@ pub fn verify(args: &ProofVerifyArgs) -> Result<(), CliError> {
                         "envelope.bytes",
                     ),
                     args.evaluation_time,
+                    ProofVersion::V1,
                 ),
                 exit_code: 1,
             }
         })?;
     let objects = objects_from_roots(&args.object_roots)?;
+    let version = bundle.envelope.version;
     let mut verdict = evaluate_at_with_objects(&bytes, args.evaluation_time, &objects);
     if matches!(verdict, ProofVerdict::Accepted(_)) && !args.object_roots.is_empty() {
         let available = object_ids(&objects);
@@ -473,7 +490,7 @@ pub fn verify(args: &ProofVerifyArgs) -> Result<(), CliError> {
     }
     let (output, exit_code, human) = match verdict {
         ProofVerdict::Accepted(proof) => (
-            accepted_output(&proof.digests, args.evaluation_time),
+            accepted_output(&proof.digests, args.evaluation_time, version),
             0,
             "proof accepted\n".to_owned(),
         ),
@@ -483,10 +500,14 @@ pub fn verify(args: &ProofVerifyArgs) -> Result<(), CliError> {
                 refusal.code_str(),
                 refusal.field
             );
-            (refusal_output(&refusal, args.evaluation_time), 1, human)
+            (
+                refusal_output(&refusal, args.evaluation_time, version),
+                1,
+                human,
+            )
         }
         ProofVerdict::Incomplete(incomplete) => (
-            incomplete_output(&incomplete, args.evaluation_time),
+            incomplete_output(&incomplete, args.evaluation_time, version),
             2,
             "proof incomplete: supply the missing evidence\n".to_owned(),
         ),
@@ -543,7 +564,7 @@ mod tests {
             RefusalCode::PccSchemaUnsupported,
             "header.schema",
         );
-        let output = refusal_output(&refusal, None);
+        let output = refusal_output(&refusal, None, ProofVersion::V1);
         assert!(output.contains("pqvcs/proof-refusal/v1"));
         assert!(output.contains("ERR_PCC_SCHEMA_UNSUPPORTED"));
         assert!(output.ends_with('\n'));

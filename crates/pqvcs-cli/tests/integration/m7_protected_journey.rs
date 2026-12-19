@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::digest;
 use pqvcs_hosted_net::{
@@ -848,6 +848,11 @@ fn run_evidence_helper(
     cut_sizes: &[u64],
     prior_receipts: &[PathBuf],
 ) {
+    let evaluation_time = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+        + 1_000;
     let mut command = Command::new("python3");
     command
         .arg(root.join("docs/m7/protected_journey_evidence.py"))
@@ -862,7 +867,9 @@ fn run_evidence_helper(
         .arg("--epoch")
         .arg(epoch.to_string())
         .arg("--tree-size")
-        .arg(tree_size.to_string());
+        .arg(tree_size.to_string())
+        .arg("--evaluation-time")
+        .arg(evaluation_time.to_string());
     for cut in cut_sizes {
         command.arg("--cut-size").arg(cut.to_string());
     }
@@ -876,6 +883,17 @@ fn run_evidence_helper(
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+fn evaluation_time(artifact: &Path) -> String {
+    let metadata = fs::read_to_string(artifact.join("metadata.json")).unwrap();
+    let key = "\"evaluationTimeMs\": ";
+    let start = metadata.find(key).unwrap() + key.len();
+    let end = metadata[start..]
+        .find(|c: char| !c.is_ascii_digit())
+        .map(|offset| start + offset)
+        .unwrap();
+    metadata[start..end].to_owned()
 }
 
 static VERIFY_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -899,6 +917,8 @@ fn verify_protected(artifact: &Path) -> Vec<u8> {
             .arg(&copied_proof)
             .arg("--object-root")
             .arg(&copied_objects)
+            .arg("--evaluation-time")
+            .arg(evaluation_time(artifact))
             .arg("--json")
             .current_dir(&verifier)
             .output()
@@ -939,6 +959,8 @@ fn assert_missing_receipt_incomplete(artifact: &Path) {
         .arg(incomplete_dir.join("proof.ocp"))
         .arg("--object-root")
         .arg(incomplete_dir.join("objects"))
+        .arg("--evaluation-time")
+        .arg(evaluation_time(artifact))
         .arg("--json")
         .current_dir(&incomplete_dir)
         .output()
@@ -1364,7 +1386,7 @@ impl ArchiveJourney {
             proof_name: format!("objects/protected-proof-{index}.ocp"),
             proof_bytes: protected_bytes,
             objects,
-            evaluation_time_ms: None,
+            evaluation_time_ms: Some(evaluation_time(artifact).parse().unwrap()),
             object_roots: vec!["objects".to_owned()],
         };
         let preview = preview_proof_set(&input).unwrap();
@@ -1506,6 +1528,8 @@ fn build_substituted(
         .arg(base_v1_proof)
         .arg("--base-descriptor")
         .arg(base.artifact.join("descriptor.bin"))
+        .arg("--base-reconciliation")
+        .arg(base.artifact.join("reconciliation.bin"))
         .arg("--donor-request")
         .arg(donor.artifact.join("request.bin"))
         .arg("--donor-receipt")
@@ -1520,7 +1544,9 @@ fn build_substituted(
         .arg("--epoch")
         .arg("0")
         .arg("--tree-size")
-        .arg("1");
+        .arg("1")
+        .arg("--evaluation-time")
+        .arg(evaluation_time(&base.artifact));
     let out = command.output().unwrap();
     assert!(
         out.status.success(),
@@ -1533,6 +1559,8 @@ fn build_substituted(
         .arg(output.join("proof.ocp"))
         .arg("--object-root")
         .arg(output.join("objects"))
+        .arg("--evaluation-time")
+        .arg(evaluation_time(output))
         .arg("--json")
         .current_dir(output)
         .output()
