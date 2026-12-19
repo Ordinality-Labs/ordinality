@@ -1,0 +1,782 @@
+{
+  "schema": "pqvcs/m8-qualification-case-registry/v1",
+  "task": "M8-0.2",
+  "status": "registered-real-lane-case-overlay",
+  "revision": 1,
+  "acceptanceCriteria": [
+    "AC-01",
+    "AC-03",
+    "AC-14"
+  ],
+  "boundary": {
+    "syntheticOnly": true,
+    "externalTenantData": false,
+    "externalAdmission": "closed-prohibited",
+    "g1": "closed",
+    "g2": "continue-local-engineering-only",
+    "g3": "ineligible",
+    "freeze": "candidate-only-no-1.0-freeze",
+    "realResultSimulation": "prohibited",
+    "contractResultSubstitution": "prohibited",
+    "productionDeployment": "prohibited"
+  },
+  "contractReferences": {
+    "requirements": "docs/m8/requirements.md",
+    "design": "docs/m8/design.md",
+    "tasks": "docs/m8/tasks.md",
+    "wireCompatibility": "docs/m8/wire-compatibility.md",
+    "m7Manifest": "docs/m7/qualification-case-manifest.json",
+    "m7EvidenceSchema": "docs/m7/qualification-evidence-schema.json",
+    "m7ServiceFixtureContract": "docs/m7/service-fixture-contract.md"
+  },
+  "m7Baseline": {
+    "manifestPath": "docs/m7/qualification-case-manifest.json",
+    "manifestDigest": "sha384:9860648131021fe080cdbf6ef76ae6acfc78ed9abc8c70bbb93283fa4b68fe6f56d1b0e64aa3adae49d709aba78a1945",
+    "suiteIds": [
+      "network",
+      "store",
+      "policy",
+      "review",
+      "witness",
+      "protected",
+      "lifecycle",
+      "exit",
+      "backup",
+      "restore",
+      "incident",
+      "rollout",
+      "native"
+    ],
+    "suiteModes": {
+      "network": "real",
+      "store": "real",
+      "policy": "real",
+      "review": "real",
+      "witness": "real",
+      "protected": "real",
+      "lifecycle": "real",
+      "exit": "real",
+      "backup": "real",
+      "restore": "real",
+      "incident": "real",
+      "rollout": "real",
+      "native": "real"
+    }
+  },
+  "topology": {
+    "environment": "m7-disposable-qualification",
+    "overlay": "m8-disposable-local-lab",
+    "services": {
+      "SVC-HOSTED-01": {
+        "kind": "hosted-service",
+        "independence": "independent operating-system process running the production adapter",
+        "required": true
+      },
+      "STORE-PG-01": {
+        "kind": "postgresql-store",
+        "independence": "separately operated local PostgreSQL process over authenticated encryption; no embedded database or driver mock",
+        "required": true
+      },
+      "BACKUP-CUSTODY-01": {
+        "kind": "backup-custody",
+        "independence": "separate encrypted custody, key control and failure domain",
+        "required": true
+      },
+      "WITNESS-OP-01": {
+        "kind": "witness-operator",
+        "independence": "independent witness operator process and key-custody domain 1",
+        "required": true
+      },
+      "WITNESS-OP-02": {
+        "kind": "witness-operator",
+        "independence": "independent witness operator process and key-custody domain 2",
+        "required": true
+      },
+      "WITNESS-OP-03": {
+        "kind": "witness-operator",
+        "independence": "independent witness operator process and key-custody domain 3",
+        "required": true
+      },
+      "WITNESS-OP-04": {
+        "kind": "witness-operator",
+        "independence": "independent witness operator process and key-custody domain 4",
+        "required": true
+      },
+      "TELEMETRY-01": {
+        "kind": "telemetry",
+        "independence": "separate observability sink whose optional loss never changes proof or authorization verdicts",
+        "required": true
+      }
+    },
+    "teams": [
+      "TEAM-ALPHA",
+      "TEAM-BETA"
+    ],
+    "clients": [
+      "CLIENT-A1",
+      "CLIENT-A2",
+      "CLIENT-B1",
+      "CLIENT-B2"
+    ],
+    "operatorProfileVariable": "ORD_M7_TEST_PROFILE",
+    "profileRequiredForNative": false
+  },
+  "suiteRegistry": {
+    "network": {
+      "mode": "real",
+      "native": false,
+      "ownerTasks": [
+        "M8-3.2"
+      ],
+      "verificationLabel": "NETWORK",
+      "command": "python scripts/m7-qualify.py network --mode real",
+      "inheritedM7SuiteId": "network",
+      "inheritedM7Mode": "real",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "minimumCaseCount": 5,
+      "purpose": "authenticated TLS 1.3 transport, signed intake, scope mediation, framing and bounded retries"
+    },
+    "store": {
+      "mode": "real",
+      "native": false,
+      "ownerTasks": [
+        "M8-3.2"
+      ],
+      "verificationLabel": "STORE",
+      "command": "python scripts/m7-qualify.py store --mode real",
+      "inheritedM7SuiteId": "store",
+      "inheritedM7Mode": "real",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "minimumCaseCount": 6,
+      "purpose": "live PostgreSQL fencing, idempotency, contention, capacity, authoritative rereads and exactly-one durable effect"
+    },
+    "policy": {
+      "mode": "real",
+      "native": false,
+      "ownerTasks": [
+        "M8-3.2"
+      ],
+      "verificationLabel": "POLICY",
+      "command": "python scripts/m7-qualify.py policy --mode real",
+      "inheritedM7SuiteId": "policy",
+      "inheritedM7Mode": "real",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "minimumCaseCount": 4,
+      "purpose": "two-client policy pin convergence, fresh warrants, CAS loss and restart persistence"
+    },
+    "review": {
+      "mode": "real",
+      "native": false,
+      "ownerTasks": [
+        "M8-3.2"
+      ],
+      "verificationLabel": "REVIEW",
+      "command": "python scripts/m7-qualify.py review --mode real",
+      "inheritedM7SuiteId": "review",
+      "inheritedM7Mode": "real",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "minimumCaseCount": 4,
+      "purpose": "exception review revision continuity, grouped refusals, handoff and replacement without inherited approval"
+    },
+    "witness": {
+      "mode": "real",
+      "native": false,
+      "ownerTasks": [
+        "M8-3.3"
+      ],
+      "verificationLabel": "WITNESS",
+      "command": "python scripts/m7-qualify.py witness --mode real",
+      "inheritedM7SuiteId": "witness",
+      "inheritedM7Mode": "real",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "minimumCaseCount": 5,
+      "purpose": "independent operator epochs zero through two, HF-WIT-07, strict intersections and cut recovery"
+    },
+    "protected": {
+      "mode": "real",
+      "native": false,
+      "ownerTasks": [
+        "M8-3.3"
+      ],
+      "verificationLabel": "PROTECTED",
+      "command": "python scripts/m7-qualify.py protected --mode real",
+      "inheritedM7SuiteId": "protected",
+      "inheritedM7Mode": "real",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "minimumCaseCount": 5,
+      "purpose": "protected publication, witness closure replay, Git rereads and portable verdicts"
+    },
+    "lifecycle": {
+      "mode": "real",
+      "native": false,
+      "ownerTasks": [
+        "M8-3.4"
+      ],
+      "verificationLabel": "LIFECYCLE",
+      "command": "python scripts/m7-qualify.py lifecycle --mode real",
+      "inheritedM7SuiteId": "lifecycle",
+      "inheritedM7Mode": "real",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "minimumCaseCount": 4,
+      "purpose": "retention, cancellation, revocation, purge and no-resurrection lifecycle enforcement"
+    },
+    "exit": {
+      "mode": "real",
+      "native": false,
+      "ownerTasks": [
+        "M8-3.4"
+      ],
+      "verificationLabel": "EXIT",
+      "command": "python scripts/m7-qualify.py exit --mode real",
+      "inheritedM7SuiteId": "exit",
+      "inheritedM7Mode": "real",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "minimumCaseCount": 4,
+      "purpose": "self-contained and object-root disconnected exit replay after service shutdown"
+    },
+    "backup": {
+      "mode": "real",
+      "native": false,
+      "ownerTasks": [
+        "M8-3.5"
+      ],
+      "verificationLabel": "BACKUP",
+      "command": "python scripts/m7-qualify.py backup --mode real",
+      "inheritedM7SuiteId": "backup",
+      "inheritedM7Mode": "real",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "minimumCaseCount": 4,
+      "purpose": "encrypted snapshots, continuous journal coverage, key separation and corrupt-backup quarantine"
+    },
+    "restore": {
+      "mode": "real",
+      "native": false,
+      "ownerTasks": [
+        "M8-3.5"
+      ],
+      "verificationLabel": "RESTORE",
+      "command": "python scripts/m7-qualify.py restore --mode real",
+      "inheritedM7SuiteId": "restore",
+      "inheritedM7Mode": "real",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "minimumCaseCount": 5,
+      "purpose": "timed forward restore, pending intent reconciliation, floors, tombstones and quarantined readiness"
+    },
+    "incident": {
+      "mode": "real",
+      "native": false,
+      "ownerTasks": [
+        "M8-3.5"
+      ],
+      "verificationLabel": "INCIDENT",
+      "command": "python scripts/m7-qualify.py incident --mode real",
+      "inheritedM7SuiteId": "incident",
+      "inheritedM7Mode": "real",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "minimumCaseCount": 5,
+      "purpose": "SEV containment, disclosure and fork response, audit loss, telemetry uncertainty and dual approval"
+    },
+    "rollout": {
+      "mode": "real",
+      "native": false,
+      "ownerTasks": [
+        "M8-3.6"
+      ],
+      "verificationLabel": "ROLLOUT",
+      "command": "python scripts/m7-qualify.py rollout --mode real",
+      "inheritedM7SuiteId": "rollout",
+      "inheritedM7Mode": "real",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "minimumCaseCount": 5,
+      "purpose": "readers-first canary, measured workload, abort on both sides of activation and forward recovery"
+    },
+    "native": {
+      "mode": "real",
+      "native": true,
+      "ownerTasks": [
+        "M8-4.3",
+        "M8-4.4"
+      ],
+      "verificationLabel": "NATIVE",
+      "command": "python scripts/m7-qualify.py native --mode real",
+      "inheritedM7SuiteId": "native",
+      "inheritedM7Mode": "real",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-SECRET-REDACTION",
+        "PREREQ-NATIVE-ISOLATION"
+      ],
+      "minimumCaseCount": 9,
+      "purpose": "native Linux and Windows offline isolation, local journey and portable export controls"
+    }
+  },
+  "nativeSets": {
+    "linux": {
+      "suite": "native",
+      "mode": "real",
+      "host": "linux",
+      "backend": "linux-unshare-user-net",
+      "ownerTask": "M8-4.3",
+      "verificationLabel": "NATIVE",
+      "command": "python scripts/m7-qualify.py native --mode real",
+      "profileRequired": false,
+      "fragment": "docs/m8/case-fragments/native-linux.json",
+      "registeredCaseIds": [
+        "M8Q-NATIVE-LINUX-001",
+        "M8Q-NATIVE-LINUX-002",
+        "M8Q-NATIVE-LINUX-003",
+        "M8Q-NATIVE-LINUX-004"
+      ],
+      "inheritedM7CaseIds": [
+        "M7Q-NATIVE-LINUX-001",
+        "M7Q-NATIVE-LINUX-002",
+        "M7Q-NATIVE-LINUX-003",
+        "M7Q-NATIVE-LINUX-004"
+      ]
+    },
+    "windows": {
+      "suite": "native",
+      "mode": "real",
+      "host": "windows",
+      "backend": "windows-appcontainer",
+      "ownerTask": "M8-4.4",
+      "verificationLabel": "NATIVE",
+      "command": "python scripts/m7-qualify.py native --mode real",
+      "profileRequired": false,
+      "fragment": "docs/m8/case-fragments/native-windows.json",
+      "registeredCaseIds": [
+        "M8Q-NATIVE-WINDOWS-001",
+        "M8Q-NATIVE-WINDOWS-002",
+        "M8Q-NATIVE-WINDOWS-003",
+        "M8Q-NATIVE-WINDOWS-004",
+        "M8Q-NATIVE-WINDOWS-005"
+      ],
+      "inheritedM7CaseIds": [
+        "M7Q-NATIVE-WINDOWS-001",
+        "M7Q-NATIVE-WINDOWS-002",
+        "M7Q-NATIVE-WINDOWS-003",
+        "M7Q-NATIVE-WINDOWS-004",
+        "M7Q-NATIVE-WINDOWS-005"
+      ]
+    }
+  },
+  "prerequisites": {
+    "PREREQ-SYNTHETIC-BOUNDARY": {
+      "appliesTo": "all-real-and-native-cases",
+      "failure": "external tenant data, a production target, an open-G1/G3 claim, or a freeze/release claim appears in configuration or evidence",
+      "effect": "FAIL before payload access with zero cases executed, zero durable effects, no external connection and no approval relabeling",
+      "runnerCode": "ERR_M8_PRODUCTION_TARGET",
+      "zeroDurableEffects": true
+    },
+    "PREREQ-OPERATOR-PROFILE": {
+      "appliesTo": "non-native-real-cases",
+      "failure": "ORD_M7_TEST_PROFILE or --profile is absent, unreadable, malformed, secret-bearing or not operator supplied",
+      "effect": "BLOCKED-EXTERNAL before name resolution or connection; zero cases execute and no provisioning, payload access or mutation occurs",
+      "runnerCode": "ERR_M8_PREREQUISITE",
+      "zeroDurableEffects": true
+    },
+    "PREREQ-LOCAL-APPROVAL": {
+      "appliesTo": "non-native-real-cases",
+      "failure": "the disposable-environment authorization reference, destruction authorization, scope or exact local-lab binding is absent or stale",
+      "effect": "BLOCKED-EXTERNAL before connection; the runner does not provision a replacement or infer permission",
+      "runnerCode": "ERR_M8_PREREQUISITE",
+      "zeroDurableEffects": true
+    },
+    "PREREQ-RESOLUTION-ISOLATION": {
+      "appliesTo": "non-native-real-cases",
+      "failure": "an endpoint resolves outside the authorized local lab, uses a public route, carries userinfo/query/fragment data or lacks an exact identity pin",
+      "effect": "BLOCKED-EXTERNAL before the first connection; no application bytes are sent and no state is allocated",
+      "runnerCode": "ERR_M8_PRODUCTION_TARGET",
+      "zeroDurableEffects": true
+    },
+    "PREREQ-DISTINCT-CUSTODY": {
+      "appliesTo": "non-native-real-cases",
+      "failure": "service, database, backup and witness administration, key custody or failure domains cannot be shown to be distinct",
+      "effect": "BLOCKED-EXTERNAL before execution; process IDs alone are not independence evidence",
+      "runnerCode": "ERR_M8_PREREQUISITE",
+      "zeroDurableEffects": true
+    },
+    "PREREQ-LIVE-SERVICES": {
+      "appliesTo": "non-native-real-cases",
+      "failure": "any required hosted, PostgreSQL, backup, telemetry or witness process is absent, embedded, mocked or not independently observable",
+      "effect": "BLOCKED-EXTERNAL before case execution; a contract oracle or simulator cannot substitute",
+      "runnerCode": "ERR_M8_PREREQUISITE",
+      "zeroDurableEffects": true
+    },
+    "PREREQ-CASE-REGISTRATION": {
+      "appliesTo": "all-real-and-native-cases",
+      "failure": "the selected suite is empty, has duplicate IDs, omits assertions, or selects a case outside the immutable M8 registry",
+      "effect": "FAIL closed with ERR_M8_ZERO_CASES or ERR_M8_DUPLICATE_ID before any adapter connects",
+      "runnerCode": "ERR_M8_ZERO_CASES",
+      "zeroDurableEffects": true
+    },
+    "PREREQ-ADAPTER-RUNNER": {
+      "appliesTo": "non-native-real-cases",
+      "failure": "the owning production-adapter runner is absent, stale, mismatched to the candidate or not independently executable",
+      "effect": "BLOCKED-EXTERNAL after profile validation but before connection; the missing runner remains a failed prerequisite",
+      "runnerCode": "ERR_M8_PREREQUISITE",
+      "zeroDurableEffects": true
+    },
+    "PREREQ-CANDIDATE-PINS": {
+      "appliesTo": "all-real-and-native-cases",
+      "failure": "source, lockfile, toolchain, binary, configuration, fixture, case or fragment digests are missing, dirty, stale or inconsistent",
+      "effect": "BLOCKED-EXTERNAL before execution; evidence cannot transfer silently to a changed candidate",
+      "runnerCode": "ERR_M8_PREREQUISITE",
+      "zeroDurableEffects": true
+    },
+    "PREREQ-REAL-OBSERVABILITY": {
+      "appliesTo": "non-native-real-cases",
+      "failure": "process, network, database or custody sequence, before/after state, authoritative reread or durable effect observation is missing",
+      "effect": "FAIL or BLOCKED-EXTERNAL without qualification credit; unobserved actions are never real results",
+      "runnerCode": "ERR_M8_SIMULATED_REAL_MODE",
+      "zeroDurableEffects": true
+    },
+    "PREREQ-SECRET-REDACTION": {
+      "appliesTo": "all-profiles-artifacts-evidence-and-output",
+      "failure": "raw credentials, private keys, bearer material, embedded endpoint credentials or secret-shaped literals appear",
+      "effect": "FAIL before use or printing with redacted error output; scoped credential references and digests carry no secret value",
+      "runnerCode": "ERR_M8_SECRET_IN_OUTPUT",
+      "zeroDurableEffects": true
+    },
+    "PREREQ-NATIVE-ISOLATION": {
+      "appliesTo": "native-cases-only",
+      "failure": "the actual Linux network-namespace or Windows AppContainer probe, read-only input, spaced-path or exit-propagation control is unavailable",
+      "effect": "BLOCKED-EXTERNAL on the affected native host only; no proxy-only, emulated or inherited host result qualifies",
+      "runnerCode": "ERR_M8_PREREQUISITE",
+      "zeroDurableEffects": true
+    }
+  },
+  "caseFragments": [
+    {
+      "suite": "network",
+      "nativeSet": null,
+      "path": "docs/m8/case-fragments/network.json",
+      "digest": "sha384:a8417be2c082773c35df39362d7bb280efbb056b50495f2be051e4b5a79bad6f0e18d7842972b6b708e956d42c258567",
+      "caseCount": 5,
+      "status": "registered"
+    },
+    {
+      "suite": "store",
+      "nativeSet": null,
+      "path": "docs/m8/case-fragments/store.json",
+      "digest": "sha384:0fd27a4f51b375c3f5c9c71e34b367ae83e24868e09e77e4a4061d1dc31985cdfb2733adbda33beb2c66cc6778d0a479",
+      "caseCount": 6,
+      "status": "registered"
+    },
+    {
+      "suite": "policy",
+      "nativeSet": null,
+      "path": "docs/m8/case-fragments/policy.json",
+      "digest": "sha384:0f1ce3cd5c884ca2a47d6ac17d9aea20e5bab1ca170a9630fc884c8088c214cebdb934533ec168a90b5d57826de1e300",
+      "caseCount": 4,
+      "status": "registered"
+    },
+    {
+      "suite": "review",
+      "nativeSet": null,
+      "path": "docs/m8/case-fragments/review.json",
+      "digest": "sha384:afa87c38841e8d0969893146945b76e87d80cc54bfc40f5889b67b4d2ed13c786970ce3749e067f353a3b331cc8b6f9f",
+      "caseCount": 4,
+      "status": "registered"
+    },
+    {
+      "suite": "witness",
+      "nativeSet": null,
+      "path": "docs/m8/case-fragments/witness.json",
+      "digest": "sha384:cdfe9c830de0554547e001590a01e7254a393c93dfb04a68b2d24f1d8702d2e073f233e05c51641604469ab854d3d650",
+      "caseCount": 5,
+      "status": "registered"
+    },
+    {
+      "suite": "protected",
+      "nativeSet": null,
+      "path": "docs/m8/case-fragments/protected.json",
+      "digest": "sha384:582555837ef9f5e722f6d1a06ab80dbcf6c8447e1850e454ae4493d1ad5cd53b3fff8c8db91fe6ebb6242a62b056b5c0",
+      "caseCount": 5,
+      "status": "registered"
+    },
+    {
+      "suite": "lifecycle",
+      "nativeSet": null,
+      "path": "docs/m8/case-fragments/lifecycle.json",
+      "digest": "sha384:8aebdcae1168616647e56b63da6b4d85a536e55755577a6fb9e24f5bb3f6816bc30ecb03e560e897ee871a7d85924686",
+      "caseCount": 4,
+      "status": "registered"
+    },
+    {
+      "suite": "exit",
+      "nativeSet": null,
+      "path": "docs/m8/case-fragments/exit.json",
+      "digest": "sha384:2cc2207db9bbc02254b11492215c3b092c369d799b21e45fce77f0bff37400f8cae0180339625d15ca4ea74afc7cda2e",
+      "caseCount": 4,
+      "status": "registered"
+    },
+    {
+      "suite": "backup",
+      "nativeSet": null,
+      "path": "docs/m8/case-fragments/backup.json",
+      "digest": "sha384:07ac9cba10b8bb6e2621aeda4e65d046dd0446a4c0fca6284541fbffcf2db1b3791eaf3a3a8634f63cf3ebb5ac28eec6",
+      "caseCount": 4,
+      "status": "registered"
+    },
+    {
+      "suite": "restore",
+      "nativeSet": null,
+      "path": "docs/m8/case-fragments/restore.json",
+      "digest": "sha384:012911a848f6587ed2d3d7146c52360895684d74be2052c4f290e9f8b8b9b0be07d8c1aa551588eca12e5310a3d84718",
+      "caseCount": 5,
+      "status": "registered"
+    },
+    {
+      "suite": "incident",
+      "nativeSet": null,
+      "path": "docs/m8/case-fragments/incident.json",
+      "digest": "sha384:2efbd9db8221beff5179e6a0194d4f82a15f7e18679cebb6752a89b7d99d1e401e388d099eeef45912959a10f66d7378",
+      "caseCount": 5,
+      "status": "registered"
+    },
+    {
+      "suite": "rollout",
+      "nativeSet": null,
+      "path": "docs/m8/case-fragments/rollout.json",
+      "digest": "sha384:74ca1518d628d55a05d8a98d47ba34ea194f5e306abfdc0fc9bb0a7f03036eccd20db3de264b36c765efe99b1ea70fb6",
+      "caseCount": 5,
+      "status": "registered"
+    },
+    {
+      "suite": "native",
+      "nativeSet": "linux",
+      "path": "docs/m8/case-fragments/native-linux.json",
+      "digest": "sha384:f1f2dc7a98531c7d11ee86a961c90db61cad93fbb6e6412831b38a51740094030154ea7a06beaaf2b7a1672659baae93",
+      "caseCount": 4,
+      "status": "registered"
+    },
+    {
+      "suite": "native",
+      "nativeSet": "windows",
+      "path": "docs/m8/case-fragments/native-windows.json",
+      "digest": "sha384:4086ff4d3a0a1343202c13b1a57ef5e07c5f07e9729be4fcf50be05baede962b09c49db984993e4d39db1ac0cc36fab0",
+      "caseCount": 5,
+      "status": "registered"
+    }
+  ],
+  "runnerPaths": {
+    "qualificationRunner": "scripts/m7-qualify.py",
+    "fragmentChecker": "scripts/m8-check.py",
+    "evidenceSchema": "docs/m8/qualification-evidence-schema.json",
+    "topologyContract": "docs/m8/disposable-topology-contract.md",
+    "tests": "docs/m8/test_qualification_cases.py"
+  },
+  "evidenceOverlay": {
+    "schema": "pqvcs/m8-qualification-evidence/v1",
+    "statuses": [
+      "PASS",
+      "FAIL",
+      "BLOCKED-EXTERNAL",
+      "PENDING-FOUNDER"
+    ],
+    "outcomeVocabulary": [
+      "host-accepted",
+      "host-inert-retry",
+      "host-conflict",
+      "host-deny-scope",
+      "host-incomplete",
+      "host-indeterminate",
+      "host-unavailable",
+      "host-retention-expired",
+      "local-accepted",
+      "local-refused",
+      "local-incomplete"
+    ],
+    "negativeOutcomeVocabulary": [
+      "host-accepted",
+      "host-inert-retry",
+      "host-conflict",
+      "host-deny-scope",
+      "host-incomplete",
+      "host-indeterminate",
+      "host-unavailable",
+      "host-retention-expired",
+      "local-accepted",
+      "local-refused",
+      "local-incomplete",
+      "FAIL",
+      "refused-before-effect",
+      "blocked-external",
+      "no-activation",
+      "exit-1",
+      "exit-2"
+    ],
+    "observationKinds": [
+      "authoritative-reread",
+      "custody-journal",
+      "database-transaction",
+      "durable-effect-count",
+      "independent-process",
+      "native-isolation-probe",
+      "network-event",
+      "offline-replay",
+      "state-before-after",
+      "telemetry-audit"
+    ],
+    "evidenceBinding": {
+      "runDirectoryVariable": "ORD_M8_EVIDENCE_DIR",
+      "networkLookup": "prohibited",
+      "selfSigning": "prohibited"
+    },
+    "realExecutionRules": [
+      "production-adapter-only-for-non-native-real-cases",
+      "native-isolation-adapter-only-for-native-cases",
+      "simulated-mock-and-in-process-results-rejected",
+      "contract-oracles-never-substitute-for-real-runs",
+      "authoritative-fresh-reread-required-before-acknowledgement",
+      "empty-suites-duplicate-ids-and-secret-bearing-evidence-rejected"
+    ]
+  }
+}
