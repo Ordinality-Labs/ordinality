@@ -151,6 +151,9 @@ class StaticContractTests(unittest.TestCase):
             "UDP",
             "loopback",
             "ORD_M7_OFFLINE_BACKEND",
+            "ORD_M7_OFFLINE_PROBE_RECEIPT",
+            "ORD_M7_OFFLINE_PROBE_NONCE",
+            "--receipt-out",
             "ORD_M6_OFFLINE_RUNNER",
             "ERR_M7_OFFLINE_*",
         ):
@@ -329,6 +332,8 @@ class HarnessPropagationTests(unittest.TestCase):
         overrides = {
             "ORD_M7_OFFLINE_BACKEND": "auto",
             "ORD_M7_OFFLINE_SUDO": "1",
+            "ORD_M7_OFFLINE_PROBE_RECEIPT": "/tmp/ord-m7-probe-receipt.json",
+            "ORD_M7_OFFLINE_PROBE_NONCE": "shard-nonce-123",
             "GITHUB_ACTIONS": "true",
         }
         with tempfile.TemporaryDirectory() as temp_name, unittest.mock.patch.dict(os.environ, overrides, clear=False):
@@ -579,6 +584,330 @@ class WindowsStagingTests(unittest.TestCase):
                 timeout=30,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+
+
+class ProbeReceiptTests(unittest.TestCase):
+    def passing_probe_payload(self, backend: str = "windows-appcontainer") -> dict:
+        return {
+            "schema": m7_offline.SCHEMA,
+            "ok": True,
+            "platform": sys.platform,
+            "backend": backend,
+            "checks": {
+                "endpoint_reachable_outside": True,
+                "endpoint_unreachable_inside": True,
+                "read_only_inputs": True,
+            },
+            "probe_exit_code": m7_offline.PROBE_EXIT,
+        }
+
+    def test_write_and_validate_probe_receipt_roundtrip(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ord-m7-receipt-") as temp_name:
+            receipt_path = Path(temp_name) / "probe-receipt.json"
+            written = m7_offline.write_probe_receipt(receipt_path, self.passing_probe_payload(), nonce="nonce-abc")
+            self.assertTrue(receipt_path.is_file())
+            self.assertEqual(written["schema"], m7_offline.RECEIPT_SCHEMA)
+            self.assertEqual(written["backend"], "windows-appcontainer")
+            self.assertEqual(written["host_identity"], m7_offline.current_host_identity())
+            self.assertEqual(written["nonce"], "nonce-abc")
+
+            validated = m7_offline.validate_probe_receipt(
+                receipt_path,
+                expected_backend="windows-appcontainer",
+                expected_nonce="nonce-abc",
+            )
+            self.assertEqual(validated["nonce"], "nonce-abc")
+            self.assertTrue(validated["ok"])
+
+    def test_main_probe_writes_receipt_only_after_passing_probe(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ord-m7-receipt-cli-") as temp_name:
+            receipt_path = Path(temp_name) / "cli-receipt.json"
+            payload = self.passing_probe_payload()
+            probe_fn = "windows_probe" if os.name == "nt" else "linux_probe"
+            with (
+                unittest.mock.patch.object(m7_offline, probe_fn, return_value=payload),
+                unittest.mock.patch.object(m7_offline, "write_json_stdout"),
+                unittest.mock.patch.dict(os.environ, {"ORD_M7_OFFLINE_PROBE_NONCE": "shard-nonce-1"}, clear=False),
+            ):
+                rc = m7_offline.main(["probe", "--receipt-out", str(receipt_path)])
+            self.assertEqual(rc, 0)
+            saved = json.loads(receipt_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["nonce"], "shard-nonce-1")
+            self.assertEqual(saved["backend"], "windows-appcontainer")
+
+            failed_receipt_path = Path(temp_name) / "failed-receipt.json"
+            with (
+                unittest.mock.patch.object(
+                    m7_offline,
+                    probe_fn,
+                    side_effect=m7_offline.RunnerFailure(m7_offline.ERR_PROBE, "probe.checks", "probe failed"),
+                ),
+                unittest.mock.patch.object(m7_offline, "write_json_stdout"),
+            ):
+                rc = m7_offline.main(["probe", "--receipt-out", str(failed_receipt_path)])
+            self.assertEqual(rc, 2)
+            self.assertFalse(failed_receipt_path.exists())
+
+    def test_tampered_or_mismatched_receipt_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ord-m7-receipt-bad-") as temp_name:
+            base = Path(temp_name)
+            receipt_path = base / "receipt.json"
+            m7_offline.write_probe_receipt(receipt_path, self.passing_probe_payload(), nonce="good-nonce")
+            valid_data = json.loads(receipt_path.read_text(encoding="utf-8"))
+
+            mutations = {
+                "wrong_backend": {**valid_data, "backend": "windows-sandbox-wsb"},
+                "wrong_host": {**valid_data, "host_identity": "other-host|other-user"},
+                "wrong_nonce": {**valid_data, "nonce": "other-nonce"},
+                "ok_false": {**valid_data, "ok": False},
+                "failed_check": {**valid_data, "checks": {**valid_data["checks"], "read_only_inputs": False}},
+                "empty_checks": {**valid_data, "checks": {}},
+                "expired": {**valid_data, "created_at": time.time() - 7200, "ttl_seconds": 3600},
+                "future": {**valid_data, "created_at": time.time() + 600, "ttl_seconds": 3600},
+                "excessive_ttl": {**valid_data, "ttl_seconds": m7_offline.MAX_RECEIPT_TTL_SECONDS + 1},
+                "wrong_schema": {**valid_data, "schema": "other/schema/v1"},
+            }
+            for label, mutated in mutations.items():
+                with self.subTest(case=label):
+                    mutated_path = base / f"{label}.json"
+                    mutated_path.write_text(json.dumps(mutated) + "\n", encoding="utf-8")
+                    with self.assertRaises(m7_offline.RunnerFailure) as raised:
+                        m7_offline.validate_probe_receipt(
+                            mutated_path,
+                            expected_backend="windows-appcontainer",
+                            expected_nonce="good-nonce",
+                        )
+                    self.assertEqual(raised.exception.code, m7_offline.ERR_PROBE)
+
+            with self.subTest(case="missing_nonce_env"):
+                with (
+                    unittest.mock.patch.dict(
+                        os.environ,
+                        {"ORD_M7_OFFLINE_PROBE_RECEIPT": str(receipt_path), "ORD_M7_OFFLINE_PROBE_NONCE": ""},
+                        clear=False,
+                    ),
+                    self.assertRaises(m7_offline.RunnerFailure) as raised,
+                ):
+                    m7_offline.resolve_appcontainer_probe_receipt()
+                self.assertEqual(raised.exception.code, m7_offline.ERR_PROBE)
+
+            with self.subTest(case="malformed_json"):
+                bad_json = base / "bad.json"
+                bad_json.write_text("{not-json", encoding="utf-8")
+                with self.assertRaises(m7_offline.RunnerFailure) as raised:
+                    m7_offline.validate_probe_receipt(
+                        bad_json,
+                        expected_backend="windows-appcontainer",
+                        expected_nonce="good-nonce",
+                    )
+                self.assertEqual(raised.exception.code, m7_offline.ERR_PROBE)
+
+            with self.subTest(case="missing_file"):
+                with self.assertRaises(m7_offline.RunnerFailure) as raised:
+                    m7_offline.validate_probe_receipt(
+                        base / "does-not-exist.json",
+                        expected_backend="windows-appcontainer",
+                        expected_nonce="good-nonce",
+                    )
+                self.assertEqual(raised.exception.code, m7_offline.ERR_PROBE)
+
+    def test_run_appcontainer_job_skips_preflight_only_with_valid_receipt(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ord-m7-skip-preflight-") as temp_name:
+            temp = Path(temp_name)
+            receipt_path = temp / "receipt.json"
+            m7_offline.write_probe_receipt(receipt_path, self.passing_probe_payload(), nonce="shard-nonce-ok")
+
+            fake_stage = tempfile.TemporaryDirectory(prefix="ord-m7-fake-stage-")
+            stage_root = Path(fake_stage.name)
+            input_host = stage_root / "input"
+            output_host = stage_root / "output"
+            input_host.mkdir()
+            output_host.mkdir()
+            job = {
+                "executable": r"C:\stage\bin\ord.exe",
+                "arguments": ["proof", "verify", "change.ocp", "--json"],
+                "cwd": str(input_host / "work"),
+            }
+            launched: list[tuple[str, list[str]]] = []
+            isolation_entered = []
+
+            class FakeIsolation:
+                def __init__(self, inp: Path, out: Path) -> None:
+                    self.profile = "fake-profile"
+                    self.inp = inp
+                    self.out = out
+
+                def __enter__(self) -> "FakeIsolation":
+                    isolation_entered.append((self.inp, self.out))
+                    return self
+
+                def __exit__(self, *args: object) -> None:
+                    return None
+
+            def fake_launch(profile: object, executable: str, arguments: list[str], cwd: str, stdout_path: Path, stderr_path: Path, timeout: int) -> int:
+                del profile, cwd, timeout
+                launched.append((executable, list(arguments)))
+                stdout_path.write_bytes(b'{"verified":true}\n')
+                stderr_path.write_bytes(b"")
+                return 0
+
+            with (
+                unittest.mock.patch.dict(
+                    os.environ,
+                    {
+                        "ORD_M7_OFFLINE_PROBE_RECEIPT": str(receipt_path),
+                        "ORD_M7_OFFLINE_PROBE_NONCE": "shard-nonce-ok",
+                    },
+                    clear=False,
+                ),
+                unittest.mock.patch.object(
+                    m7_offline,
+                    "prepare_appcontainer_stage",
+                    return_value=(fake_stage, input_host, output_host, input_host / "runner" / "job.json", job),
+                ) as mock_stage,
+                unittest.mock.patch.object(m7_offline, "AppContainerIsolation", FakeIsolation),
+                unittest.mock.patch.object(m7_offline, "launch_appcontainer_process", side_effect=fake_launch),
+                unittest.mock.patch.object(m7_offline, "windows_powershell_path", side_effect=AssertionError("powershell should not be invoked")),
+            ):
+                result, stdout, stderr, backend = m7_offline.run_appcontainer_job(
+                    ["ord.exe", "proof", "verify", "change.ocp", "--json"],
+                    endpoint=None,
+                    timeout=60,
+                    probe_job=False,
+                )
+            self.assertTrue(result["ok"])
+            self.assertEqual(backend, "windows-appcontainer")
+            self.assertEqual(result["child"]["exit_code"], 0)
+            self.assertTrue(result["isolation"]["probe_receipt_verified"])
+            self.assertEqual(stdout, b'{"verified":true}\n')
+            self.assertEqual(stderr, b"")
+            self.assertEqual(len(isolation_entered), 1)
+            self.assertEqual(launched, [(r"C:\stage\bin\ord.exe", ["proof", "verify", "change.ocp", "--json"])])
+            self.assertTrue(mock_stage.call_args.kwargs["skip_preflight"])
+
+    def test_run_appcontainer_job_without_receipt_runs_full_powershell_preflight(self) -> None:
+        fake_stage = tempfile.TemporaryDirectory(prefix="ord-m7-no-receipt-")
+        stage_root = Path(fake_stage.name)
+        input_host = stage_root / "input"
+        output_host = stage_root / "output"
+        input_host.mkdir()
+        output_host.mkdir()
+        job = {
+            "executable": r"C:\stage\bin\ord.exe",
+            "arguments": ["proof", "verify", "change.ocp", "--json"],
+            "cwd": str(input_host / "work"),
+        }
+        launched: list[str] = []
+
+        class FakeIsolation:
+            def __init__(self, inp: Path, out: Path) -> None:
+                del inp, out
+                self.profile = "fake-profile"
+
+            def __enter__(self) -> "FakeIsolation":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+        def fake_launch(profile: object, executable: str, arguments: list[str], cwd: str, stdout_path: Path, stderr_path: Path, timeout: int) -> int:
+            del profile, arguments, cwd, timeout
+            launched.append(executable)
+            if executable.endswith("powershell.exe"):
+                stdout_path.write_bytes(b"{}\n")
+                stderr_path.write_bytes(b"preflight failed\n")
+                return 1
+            raise AssertionError("child executable must not run when preflight fails")
+
+        env_clear = {
+            "ORD_M7_OFFLINE_PROBE_RECEIPT": "",
+            "ORD_M7_OFFLINE_PROBE_NONCE": "",
+        }
+        with (
+            unittest.mock.patch.dict(os.environ, env_clear, clear=False),
+            unittest.mock.patch.object(
+                m7_offline,
+                "prepare_appcontainer_stage",
+                return_value=(fake_stage, input_host, output_host, input_host / "runner" / "job.json", job),
+            ),
+            unittest.mock.patch.object(m7_offline, "AppContainerIsolation", FakeIsolation),
+            unittest.mock.patch.object(m7_offline, "windows_powershell_path", return_value=r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"),
+            unittest.mock.patch.object(m7_offline, "launch_appcontainer_process", side_effect=fake_launch),
+        ):
+            result, stdout, stderr, backend = m7_offline.run_appcontainer_job(
+                ["ord.exe", "proof", "verify", "change.ocp", "--json"],
+                endpoint=FakeAppContainerEndpoint(),
+                timeout=60,
+                probe_job=False,
+            )
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error"], m7_offline.ERR_PROBE)
+        self.assertEqual(backend, "windows-appcontainer")
+        self.assertEqual(stdout, b"")
+        self.assertIn(b"preflight failed", stderr)
+        self.assertEqual(launched, [r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"])
+
+    def test_windows_run_with_tampered_receipt_fails_closed_before_launching_child(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ord-m7-winrun-bad-") as temp_name:
+            receipt_path = Path(temp_name) / "tampered.json"
+            receipt_path.write_text('{"schema":"wrong","ok":true}\n', encoding="utf-8")
+            with (
+                unittest.mock.patch.dict(
+                    os.environ,
+                    {
+                        "ORD_M7_OFFLINE_PROBE_RECEIPT": str(receipt_path),
+                        "ORD_M7_OFFLINE_PROBE_NONCE": "nonce-1",
+                    },
+                    clear=False,
+                ),
+                unittest.mock.patch.object(m7_offline, "windows_backend_order", return_value=["appcontainer"]),
+                unittest.mock.patch.object(m7_offline, "run_windows_backend_job", side_effect=AssertionError("must not launch child")),
+                self.assertRaises(m7_offline.RunnerFailure) as raised,
+            ):
+                m7_offline.windows_run(["ord.exe", "proof", "verify"], 60)
+            self.assertEqual(raised.exception.code, m7_offline.ERR_PROBE)
+            self.assertEqual(raised.exception.field, "run.probe_receipt")
+
+    def test_check_ps1_wires_shard_probe_receipt_and_cleanup(self) -> None:
+        text = (REPO / "scripts" / "check.ps1").read_text(encoding="utf-8")
+        self.assertIn("probe --receipt-out $offlineProbeReceiptPath", text)
+        self.assertIn("$env:ORD_M7_OFFLINE_PROBE_RECEIPT", text)
+        self.assertIn("$env:ORD_M7_OFFLINE_PROBE_NONCE", text)
+        self.assertIn("Remove-Item -LiteralPath $offlineProbeReceiptPath", text)
+
+    def test_probe_receipt_validates_under_sanitized_m5_and_m6_base_env(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ord-m7-sanitized-env-") as temp_name:
+            root = Path(temp_name)
+            m5_root = root / "m5"
+            m6_root = root / "m6"
+            m5_root.mkdir()
+            m6_root.mkdir()
+            receipt_path = root / "shard-receipt.json"
+            host_env = dict(os.environ)
+            host_env.update(
+                {
+                    "COMPUTERNAME": "FV-AZ123-456",
+                    "USERNAME": "runneradmin",
+                    "USER": "runneradmin",
+                    "ORD_M7_OFFLINE_PROBE_RECEIPT": str(receipt_path),
+                    "ORD_M7_OFFLINE_PROBE_NONCE": "shard-nonce-sanitized",
+                }
+            )
+            with unittest.mock.patch.dict(os.environ, host_env, clear=True):
+                m7_offline.write_probe_receipt(receipt_path, self.passing_probe_payload())
+                sanitized_envs = {
+                    "m5": demo_contract.base_env(m5_root),
+                    "m6": local_baseline.base_env(m6_root),
+                }
+            for label, sanitized in sanitized_envs.items():
+                with self.subTest(harness=label):
+                    self.assertNotIn("COMPUTERNAME", sanitized)
+                    self.assertNotIn("USERNAME", sanitized)
+                    with unittest.mock.patch.dict(os.environ, sanitized, clear=True):
+                        validated = m7_offline.resolve_appcontainer_probe_receipt()
+                    self.assertIsNotNone(validated)
+                    assert validated is not None
+                    self.assertEqual(validated["nonce"], "shard-nonce-sanitized")
 
 
 @unittest.skipUnless(os.name == "nt", "Windows AppContainer requires Windows")
