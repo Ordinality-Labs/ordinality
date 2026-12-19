@@ -2423,7 +2423,7 @@
       "mutationBudget": "synthetic scoped fixture mutations only; no production target"
     },
     {
-      "caseId": "M7Q-NATIVE-001",
+      "caseId": "M7Q-NATIVE-LINUX-001",
       "suite": "native",
       "mode": "real",
       "ownerTask": "M7-3.5",
@@ -2476,12 +2476,12 @@
         "probe JSON",
         "demo archive digests",
         "baseline archive digests",
-        "native Linux platform record"
+        "linux-unshare-user-net backend identity"
       ],
       "mutationBudget": "synthetic local fixtures only; zero hosted external mutations"
     },
     {
-      "caseId": "M7Q-NATIVE-002",
+      "caseId": "M7Q-NATIVE-LINUX-002",
       "suite": "native",
       "mode": "real",
       "ownerTask": "M7-3.5",
@@ -2544,7 +2544,7 @@
       "mutationBudget": "synthetic scoped fixture mutations only; no production target"
     },
     {
-      "caseId": "M7Q-NATIVE-003",
+      "caseId": "M7Q-NATIVE-LINUX-003",
       "suite": "native",
       "mode": "real",
       "ownerTask": "M7-3.5",
@@ -2615,7 +2615,7 @@
       "mutationBudget": "synthetic scoped fixture mutations only; no production target"
     },
     {
-      "caseId": "M7Q-NATIVE-004",
+      "caseId": "M7Q-NATIVE-LINUX-004",
       "suite": "native",
       "mode": "real",
       "ownerTask": "M7-3.5",
@@ -2671,6 +2671,281 @@
         "object inventory comparison"
       ],
       "mutationBudget": "synthetic scoped fixture mutations only; no production target"
+    },
+    {
+      "caseId": "M7Q-NATIVE-WINDOWS-001",
+      "suite": "native",
+      "mode": "real",
+      "ownerTask": "M7-3.5",
+      "status": "frozen-real-case",
+      "title": "native offline isolation probe proves zero-network execution and fail-closed process semantics",
+      "acceptanceCriteria": [
+        "AC-02",
+        "AC-07"
+      ],
+      "tenants": [],
+      "clients": [],
+      "roles": [],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "local-accepted",
+      "assertions": [
+        {
+          "id": "zero-network-backend",
+          "expect": "the platform probe denies child and descendant TCP UDP and loopback access while the outside control endpoint remains reachable"
+        },
+        {
+          "id": "filesystem-boundary",
+          "expect": "staged input remains read-only output remains writable and verification leaves no writes"
+        },
+        {
+          "id": "process-fidelity",
+          "expect": "arguments exit code 17 and stdout propagate exactly through the isolated child"
+        },
+        {
+          "id": "fail-closed",
+          "expect": "no bare-process fallback is used when the native isolation backend is unavailable"
+        }
+      ],
+      "evidenceRequirements": [
+        "probe JSON",
+        "windows-appcontainer backend identity",
+        "child and descendant network denial matrix"
+      ],
+      "mutationBudget": "read-only probe; zero service mutations"
+    },
+    {
+      "caseId": "M7Q-NATIVE-WINDOWS-002",
+      "suite": "native",
+      "mode": "real",
+      "ownerTask": "M7-3.5",
+      "status": "frozen-real-case",
+      "title": "native M5 demo and M6 baseline replay copied proofs through real offline isolation",
+      "acceptanceCriteria": [
+        "AC-02"
+      ],
+      "tenants": [],
+      "clients": [],
+      "roles": [],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "local-accepted",
+      "assertions": [
+        {
+          "id": "m5-demo-production-evidence",
+          "expect": "the implementation demo passes with production evidence same-run ERR_ACW_SCOPE and zero mutations"
+        },
+        {
+          "id": "m6-four-local-baselines",
+          "expect": "all four standalone and colocated human and agent baselines pass with no hosted configuration"
+        },
+        {
+          "id": "copied-proof-identical",
+          "expect": "copied proof verification in offline isolation is byte-identical JSON and exit status"
+        },
+        {
+          "id": "prompts-unchanged",
+          "expect": "offline verification adds no interactive prompts or hosted setup requirement"
+        }
+      ],
+      "evidenceRequirements": [
+        "demo summary digest",
+        "baseline summary digest",
+        "offline isolation label"
+      ],
+      "mutationBudget": "synthetic disposable repositories only; zero hosted mutations"
+    },
+    {
+      "caseId": "M7Q-NATIVE-WINDOWS-003",
+      "suite": "native",
+      "mode": "real",
+      "ownerTask": "M7-3.5",
+      "status": "frozen-real-case",
+      "title": "native journey compares unenrolled disabled outage and cancelled local paths",
+      "acceptanceCriteria": [
+        "AC-02",
+        "AC-07"
+      ],
+      "tenants": [
+        "TEAM-ALPHA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2"
+      ],
+      "roles": [
+        "enrolled-reader",
+        "exporter"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0",
+        "SVC-CANCEL",
+        "EXPORT-CUTOFF"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "local-accepted",
+      "assertions": [
+        {
+          "id": "unenrolled-local-path",
+          "expect": "unenrolled local proof creation and verification work without hosted credentials or prompts"
+        },
+        {
+          "id": "disabled-preserves-pin",
+          "expect": "disable-sync preserves the active policy pin and stops client transfers without deleting local proof or policy"
+        },
+        {
+          "id": "outage-trace-identical",
+          "expect": "the outage local trace matches the unenrolled trace including invocation count prompts and verifier JSON"
+        },
+        {
+          "id": "cancelled-cutoff-exact",
+          "expect": "cancellation permits export at cutoff equality and denies creation and download one millisecond later"
+        }
+      ],
+      "evidenceRequirements": [
+        "m6 journey test transcript",
+        "m6 pilot evidence",
+        "disable-sync comparison transcript"
+      ],
+      "mutationBudget": "synthetic scoped fixture mutations only; no external tenant data"
+    },
+    {
+      "caseId": "M7Q-NATIVE-WINDOWS-004",
+      "suite": "native",
+      "mode": "real",
+      "ownerTask": "M7-3.5",
+      "status": "frozen-real-case",
+      "title": "native protected service journey lifecycle and exit rehearsals pass on the host platform",
+      "acceptanceCriteria": [
+        "AC-07",
+        "AC-10",
+        "AC-14"
+      ],
+      "tenants": [
+        "TEAM-ALPHA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2"
+      ],
+      "roles": [
+        "scoped-administrator",
+        "policy-publisher",
+        "reviewer",
+        "exporter",
+        "backup-custodian",
+        "restore-owner"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0",
+        "SVC-CANCEL",
+        "EXPORT-CUTOFF",
+        "RETENTION-EXPIRY"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [
+        "SVC-HOSTED-01"
+      ],
+      "expectedOutcome": "host-accepted",
+      "assertions": [
+        {
+          "id": "protected-journey",
+          "expect": "the protected agent journey survives two roster rotation cuts and replays the first proof after both cuts"
+        },
+        {
+          "id": "lifecycle-recovery",
+          "expect": "hosted lifecycle cancellation retention and deployment-recovery tests pass without resurrecting tombstones"
+        },
+        {
+          "id": "exit-drills",
+          "expect": "retention cancellation revoked exporter purge and portable exit drills pass exact boundary outcomes"
+        },
+        {
+          "id": "local-synthetic-boundary",
+          "expect": "the run is native platform evidence only and does not claim G1 external admission or G2 approval"
+        }
+      ],
+      "evidenceRequirements": [
+        "cargo test transcripts",
+        "lifecycle drill evidence digest",
+        "exit drill transcript"
+      ],
+      "mutationBudget": "synthetic scoped fixture mutations only; no production target"
+    },
+    {
+      "caseId": "M7Q-NATIVE-WINDOWS-005",
+      "suite": "native",
+      "mode": "real",
+      "ownerTask": "M7-3.5",
+      "status": "frozen-real-case",
+      "title": "clean isolated export replay is zero-write byte-identical and tamper-evident with the host stopped",
+      "acceptanceCriteria": [
+        "AC-02",
+        "AC-10"
+      ],
+      "tenants": [
+        "TEAM-ALPHA"
+      ],
+      "clients": [
+        "CLIENT-A2"
+      ],
+      "roles": [
+        "exporter"
+      ],
+      "clockLane": "CXL-A",
+      "clocks": [
+        "SVC-CANCEL",
+        "EXPORT-CUTOFF"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [],
+      "expectedOutcome": "local-accepted",
+      "assertions": [
+        {
+          "id": "self-contained-replay",
+          "expect": "the self-contained exported proof verifies offline with exit zero and JSON identical to its own original output"
+        },
+        {
+          "id": "object-root-replay",
+          "expect": "the external object-root exported proof verifies offline with the same exit zero and JSON as the self-contained form"
+        },
+        {
+          "id": "zero-writes-unchanged-prompts",
+          "expect": "before and after filesystem snapshots are identical and the path adds zero interactive prompts"
+        },
+        {
+          "id": "missing-and-altered-rejected",
+          "expect": "two missing-input variants and one altered-object variant are rejected in isolated verifier processes without writes"
+        }
+      ],
+      "evidenceRequirements": [
+        "offline replay stdout digest",
+        "before-after filesystem snapshot digest",
+        "negative replay exit matrix",
+        "pilot evidence digest"
+      ],
+      "mutationBudget": "read-only replay after synthetic export; zero verifier mutations"
     }
   ],
   "harness": {

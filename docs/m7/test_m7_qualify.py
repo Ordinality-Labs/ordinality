@@ -245,7 +245,7 @@ class ManifestTests(M7QualifyTestCase):
 
     def test_fixture_cases_are_unique_and_cover_all_frozen_references(self) -> None:
         cases = self.manifest["cases"]
-        self.assertEqual(len(cases), 23)
+        self.assertEqual(len(cases), 28)
         fixture_cases = [case for case in cases if case["suite"] == "fixtures"]
         self.assertEqual(
             [case["caseId"] for case in fixture_cases],
@@ -648,50 +648,102 @@ class ExecutableLaneTests(M7QualifyTestCase):
             self.assertEqual(error["error"]["code"], m7q.ERR_PREREQUISITE)
             self.assertIn("no production-adapter runner", error["error"]["message"])
 
-    def test_native_cases_are_registered_for_m7_3_5(self) -> None:
+    def test_native_cases_are_registered_for_m7_3_5_by_lane(self) -> None:
         native = [case for case in load_manifest()["cases"] if case["suite"] == "native"]
-        self.assertEqual([case["caseId"] for case in native], [f"M7Q-NATIVE-{index:03d}" for index in range(1, 5)])
+        linux = [case for case in native if case["caseId"].startswith("M7Q-NATIVE-LINUX-")]
+        windows = [case for case in native if case["caseId"].startswith("M7Q-NATIVE-WINDOWS-")]
+        self.assertEqual([case["caseId"] for case in linux], [f"M7Q-NATIVE-LINUX-{index:03d}" for index in range(1, 5)])
+        self.assertEqual([case["caseId"] for case in windows], [f"M7Q-NATIVE-WINDOWS-{index:03d}" for index in range(1, 6)])
         for case in native:
             self.assertEqual(case["mode"], "real")
             self.assertEqual(case["ownerTask"], "M7-3.5")
             self.assertEqual(case["status"], "frozen-real-case")
             self.assertTrue(case["acceptanceCriteria"])
+        self.assertIn("linux-unshare-user-net backend identity", linux[0]["evidenceRequirements"])
+        self.assertIn("windows-appcontainer backend identity", windows[0]["evidenceRequirements"])
         covered = {criterion for case in native for criterion in case["acceptanceCriteria"]}
         self.assertGreaterEqual(covered, {"AC-02", "AC-07", "AC-10", "AC-14"})
+        self.assertIn("python scripts/m7-qualify.py native --mode real", TASKS_PATH.read_text(encoding="utf-8"))
+
+    def native_linux_cases(self) -> list[dict]:
+        validated = m7q.validate_case_manifest(copy.deepcopy(load_manifest()))
+        return [
+            case
+            for case in validated["cases"]
+            if case["suite"] == "native" and case["caseId"].startswith("M7Q-NATIVE-LINUX-")
+        ]
 
     def test_native_real_runner_accepts_matching_passing_rehearsal(self) -> None:
-        cases = [case for case in m7q.validate_case_manifest(copy.deepcopy(load_manifest()))["cases"] if case["suite"] == "native"]
-        payload = {
-            "schema": "pqvcs/m7-native-rehearsal/v1",
-            "ok": True,
-            "cases": [
-                {
-                    "caseId": case["caseId"],
-                    "status": "passed",
-                    "assertions": [
-                        {"id": assertion["id"], "result": "passed", "detailDigest": "sha384:" + "a" * 96}
-                        for assertion in case["assertions"]
-                    ],
-                }
-                for case in cases
-            ],
-        }
-        completed = SimpleNamespace(returncode=0, stdout=json.dumps(payload).encode(), stderr=b"")
-        with mock.patch.object(m7q.subprocess, "run", return_value=completed) as run:
-            executed, assertion_count, summary = m7q.run_native_cases(cases)
+        cases = self.native_linux_cases()
+        with tempfile.TemporaryDirectory() as temporary:
+            output_root = Path(temporary)
+            run_dir = output_root / "native-unit"
+            run_dir.mkdir()
+            payload = {
+                "schema": "pqvcs/m7-native-rehearsal/v1",
+                "ok": True,
+                "status": "passed",
+                "lane": "linux",
+                "hostLane": "linux",
+                "backend": "linux-unshare-user-net",
+                "syntheticOnly": True,
+                "externalTenantData": False,
+                "g2ApprovalClaimed": False,
+                "runDirectory": str(run_dir),
+                "cases": [
+                    {
+                        "caseId": case["caseId"],
+                        "status": "passed",
+                        "assertions": [
+                            {"id": assertion["id"], "result": "passed", "detailDigest": "sha384:" + "a" * 96}
+                            for assertion in case["assertions"]
+                        ],
+                    }
+                    for case in cases
+                ],
+            }
+            (run_dir / "native-summary.json").write_text(json.dumps(payload), encoding="utf-8")
+            completed = SimpleNamespace(returncode=0, stdout=json.dumps(payload).encode(), stderr=b"")
+            with mock.patch.object(m7q.subprocess, "run", return_value=completed) as run:
+                profile, summary, executed, assertion_count = m7q.run_native_cases(
+                    cases,
+                    output_root=output_root,
+                    run_id="native-unit",
+                )
         self.assertEqual(executed, [case["caseId"] for case in cases])
         self.assertEqual(assertion_count, sum(len(case["assertions"]) for case in cases))
         self.assertEqual(summary["caseCount"], len(cases))
+        self.assertEqual(summary["nativeLane"], "linux")
+        self.assertEqual(summary["offlineBackend"], "linux-unshare-user-net")
+        self.assertEqual(profile["environment"], m7q.DISPOSABLE_ENVIRONMENT)
         command = run.call_args.args[0]
         self.assertEqual(Path(command[1]).name, "m7-native-rehearsal.py")
         self.assertIn("--json", command)
+        self.assertIn("--lane", command)
+        self.assertIn("linux", command)
 
     def test_native_real_runner_fails_closed_on_harness_failure(self) -> None:
-        cases = [case for case in m7q.validate_case_manifest(copy.deepcopy(load_manifest()))["cases"] if case["suite"] == "native"]
-        payload = {"schema": "pqvcs/m7-native-rehearsal/v1", "ok": False, "error": {"message": "synthetic failure"}, "cases": []}
+        cases = self.native_linux_cases()
+        payload = {
+            "schema": "pqvcs/m7-native-rehearsal/v1",
+            "ok": False,
+            "status": "failed",
+            "lane": "linux",
+            "hostLane": "linux",
+            "backend": "linux-unshare-user-net",
+            "error": {"message": "synthetic failure"},
+            "cases": [],
+        }
         completed = SimpleNamespace(returncode=1, stdout=json.dumps(payload).encode(), stderr=b"")
-        with mock.patch.object(m7q.subprocess, "run", return_value=completed):
-            self.assert_failure(m7q.ERR_EVIDENCE, m7q.run_native_cases, cases)
+        with tempfile.TemporaryDirectory() as temporary:
+            with mock.patch.object(m7q.subprocess, "run", return_value=completed):
+                self.assert_failure(
+                    m7q.ERR_EVIDENCE,
+                    m7q.run_native_cases,
+                    cases,
+                    output_root=Path(temporary),
+                    run_id="native-unit",
+                )
 
     def test_evidence_lane_validates_immutable_case_set_without_contract_oracle_execution(self) -> None:
         manifest = copy.deepcopy(load_manifest())

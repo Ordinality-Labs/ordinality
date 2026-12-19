@@ -31,6 +31,7 @@ SERVICE_CONTRACT_PATH = REPO / "docs" / "m7" / "service-fixture-contract.md"
 OPERATIONS_CONTRACT_PATH = REPO / "docs" / "m7" / "operations-contract.json"
 OPERATIONS_ORACLE_PATH = REPO / "scripts" / "m7_operations_contract.py"
 INCIDENT_CONTRACT_PATH = REPO / "docs" / "m7" / "incident-contract.json"
+NATIVE_REHEARSAL_PATH = REPO / "scripts" / "m7-native-rehearsal.py"
 
 CASE_MANIFEST_SCHEMA = "pqvcs/m7-qualification-cases/v1"
 EVIDENCE_SCHEMA = "pqvcs/m7-qualification-evidence/v1"
@@ -1018,6 +1019,20 @@ def validate_case_manifest(manifest: Any, source: str = "case manifest") -> dict
     if "REV-WIT-A-04-NOTE-KEY" not in rollout_cases[3]["revocations"] or "FP-STALE-WRITER" not in rollout_cases[3]["faultPoints"]:
         fail(ERR_MANIFEST, "post-rotation rollout case must pin witness revocation and stale-writer faults", "$.cases.M7Q-ROLLOUT-004")
 
+    native_cases = [case for case in root["cases"] if case.get("suite") == "native"]
+    if native_cases:
+        expected_native_ids = [f"M7Q-NATIVE-LINUX-{index:03d}" for index in range(1, 5)] + [
+            f"M7Q-NATIVE-WINDOWS-{index:03d}" for index in range(1, 6)
+        ]
+        if [case["caseId"] for case in native_cases] != expected_native_ids:
+            fail(ERR_MANIFEST, "native suite must pin the Linux 001-004 and Windows 001-005 lane cases in order", "$.cases")
+        first_linux = native_cases[0]
+        first_windows = native_cases[4]
+        if "linux-unshare-user-net backend identity" not in first_linux["evidenceRequirements"]:
+            fail(ERR_MANIFEST, "native Linux probe case must pin linux-unshare-user-net evidence", "$.cases.M7Q-NATIVE-LINUX-001")
+        if "windows-appcontainer backend identity" not in first_windows["evidenceRequirements"]:
+            fail(ERR_MANIFEST, "native Windows probe case must pin windows-appcontainer evidence", "$.cases.M7Q-NATIVE-WINDOWS-001")
+
     if all_revocation_refs != revocation_ids:
         fail(ERR_MANIFEST, "not every pinned revocation is covered by a fixture case", "$.cases")
     if all_capacity_refs != capacity_ids:
@@ -1998,6 +2013,27 @@ def select_cases(manifest: dict[str, Any], suite: str, mode: str) -> list[dict[s
     return [case for case in manifest["cases"] if case["suite"] == suite and case["mode"] == mode]
 
 
+def host_native_lane() -> str:
+    if os.name == "nt":
+        return "windows"
+    if sys.platform.startswith("linux"):
+        return "linux"
+    fail(ERR_PREREQUISITE, "native qualification requires a native Linux or native Windows host", "$.harness.nativeRunner")
+
+
+def select_native_cases_for_host(cases: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
+    lane = host_native_lane()
+    prefix = f"M7Q-NATIVE-{lane.upper()}-"
+    selected = [case for case in cases if case["caseId"].startswith(prefix)]
+    if not selected:
+        fail(ERR_ZERO_CASES, f"native suite has zero registered {lane} cases", "$.cases")
+    if len(selected) != len(cases):
+        non_host = [case["caseId"] for case in cases if not case["caseId"].startswith(prefix)]
+        if any(not case_id.startswith("M7Q-NATIVE-") for case_id in non_host):
+            fail(ERR_MANIFEST, "native suite contains a case outside the lane namespace", "$.cases")
+    return lane, selected
+
+
 def run_contract_cases(manifest: dict[str, Any], cases: list[dict[str, Any]]) -> tuple[list[str], int]:
     executed: list[str] = []
     assertion_count = 0
@@ -2013,57 +2049,110 @@ def run_contract_cases(manifest: dict[str, Any], cases: list[dict[str, Any]]) ->
     return executed, assertion_count
 
 
-def run_native_cases(cases: list[dict[str, Any]]) -> tuple[list[str], int, dict[str, Any]]:
-    """Execute the M7-3.5 native Linux rehearsal harness for its real cases."""
-    command = [sys.executable, str(REPO / "scripts" / "m7-native-rehearsal.py"), "--json"]
-    archive = os.environ.get("ORD_M7_NATIVE_REHEARSAL_ARCHIVE", "")
-    if archive:
-        command.extend(["--archive-dir", archive])
+def run_native_cases(
+    cases: list[dict[str, Any]],
+    *,
+    output_root: Path | None = None,
+    run_id: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any], list[str], int]:
+    """Execute the host-lane M7-3.5 native offline rehearsal adapter."""
+    if not NATIVE_REHEARSAL_PATH.is_file():
+        fail(ERR_PREREQUISITE, "native rehearsal runner is missing", "$.harness.nativeRunner")
+    lane = host_native_lane()
+    prefix = f"M7Q-NATIVE-{lane.upper()}-"
+    if any(not case["caseId"].startswith(prefix) for case in cases):
+        fail(ERR_MANIFEST, "native runner received cases outside the host lane", "$.cases")
+    run_id = run_id or f"native-{int(time.time() * 1000)}"
+    output_root = output_root or REPO / "target" / "m7-native-rehearsal"
+    command = [
+        sys.executable,
+        str(NATIVE_REHEARSAL_PATH),
+        "--output-dir",
+        str(output_root),
+        "--run-id",
+        run_id,
+        "--lane",
+        lane,
+        "--json",
+    ]
     try:
-        proc = subprocess.run(
+        completed = subprocess.run(
             command,
             cwd=REPO,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            timeout=3600,
             check=False,
+            timeout=3600,
         )
-    except subprocess.TimeoutExpired as error:
-        fail(ERR_PREREQUISITE, "native Linux rehearsal exceeded the one-hour harness budget", "$.cases")
+    except subprocess.TimeoutExpired:
+        fail(ERR_PREREQUISITE, f"native {lane} rehearsal exceeded the one-hour harness budget", "$.harness.nativeRunner")
+    output_root.mkdir(parents=True, exist_ok=True)
+    (output_root / f"{run_id}.stdout").write_bytes(completed.stdout)
+    (output_root / f"{run_id}.stderr").write_bytes(completed.stderr)
     try:
-        payload = json.loads(proc.stdout.decode("utf-8"))
+        summary = json.loads(completed.stdout.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
-        fail(ERR_EVIDENCE, "native Linux rehearsal did not emit a valid JSON result envelope", "$.cases")
-    if not isinstance(payload, dict) or payload.get("schema") != "pqvcs/m7-native-rehearsal/v1":
-        fail(ERR_EVIDENCE, "native Linux rehearsal result schema mismatch", "$.cases")
-    if proc.returncode != 0 or payload.get("ok") is not True:
-        detail = payload.get("error", {}).get("message", "native rehearsal failed") if isinstance(payload.get("error"), dict) else "native rehearsal failed"
-        stderr_tail = proc.stderr.decode("utf-8", "replace")[-400:]
-        hint = f"{detail}; harness exit={proc.returncode}; stderr-tail={stderr_tail}"
-        fail(ERR_EVIDENCE, hint, "$.cases")
-    payload_cases = payload.get("cases")
+        fail(ERR_EVIDENCE, f"native rehearsal summary is not JSON: {error}", "$.harness.nativeRunner")
+    if not isinstance(summary, dict) or summary.get("schema") != "pqvcs/m7-native-rehearsal/v1":
+        fail(ERR_EVIDENCE, "native rehearsal result schema mismatch", "$.harness.nativeRunner")
+    if completed.returncode != 0 or summary.get("ok") is not True or summary.get("status") != "passed":
+        detail = ""
+        if isinstance(summary.get("error"), dict):
+            detail = str(summary["error"].get("message", ""))
+        if not detail:
+            detail = completed.stderr.decode("utf-8", "replace")[-800:] or completed.stdout.decode("utf-8", "replace")[-800:]
+        fail(ERR_EVIDENCE, f"native {lane} rehearsal failed: {detail}", "$.harness.nativeRunner")
+    if summary.get("lane") != lane or summary.get("hostLane") != lane:
+        fail(ERR_EVIDENCE, "native rehearsal lane does not match the host lane", "$.harness.nativeRunner")
+    expected_backend = "linux-unshare-user-net" if lane == "linux" else "windows-appcontainer"
+    if summary.get("backend") != expected_backend:
+        fail(ERR_EVIDENCE, f"native {lane} rehearsal did not use the {expected_backend} lane", "$.harness.nativeRunner")
+    if summary.get("syntheticOnly") is not True or summary.get("externalTenantData") is not False or summary.get("g2ApprovalClaimed") is not False:
+        fail(ERR_PRODUCTION_TARGET, "native rehearsal crossed the synthetic local-only boundary", "$.harness.nativeRunner")
+
+    payload_cases = summary.get("cases")
     if not isinstance(payload_cases, list):
-        fail(ERR_EVIDENCE, "native Linux rehearsal result has no case array", "$.cases")
+        fail(ERR_EVIDENCE, "native rehearsal result has no case array", "$.cases")
     expected_ids = [case["caseId"] for case in cases]
     actual_ids = [case.get("caseId") for case in payload_cases if isinstance(case, dict)]
     if actual_ids != expected_ids:
-        fail(ERR_EVIDENCE, "native Linux rehearsal cases do not exactly match the immutable manifest selection", "$.cases")
+        fail(ERR_EVIDENCE, "native rehearsal cases do not exactly match the immutable host-lane manifest selection", "$.cases")
     assertion_count = 0
     for expected, actual in zip(cases, payload_cases):
+        case_id = expected["caseId"]
         if actual.get("status") != "passed":
-            fail(ERR_EVIDENCE, "native Linux rehearsal contains a non-passing case", f"$.cases.{expected['caseId']}")
+            fail(ERR_EVIDENCE, "native rehearsal contains a non-passing case", f"$.cases.{case_id}")
         actual_assertions = actual.get("assertions")
         if not isinstance(actual_assertions, list):
-            fail(ERR_EVIDENCE, "native Linux rehearsal case has no assertion array", f"$.cases.{expected['caseId']}")
+            fail(ERR_EVIDENCE, "native rehearsal case has no assertion array", f"$.cases.{case_id}")
         expected_assertion_ids = [assertion["id"] for assertion in expected["assertions"]]
         actual_assertion_ids = [assertion.get("id") for assertion in actual_assertions if isinstance(assertion, dict)]
         if actual_assertion_ids != expected_assertion_ids:
-            fail(ERR_EVIDENCE, "native Linux rehearsal assertions do not exactly match the frozen case assertions", f"$.cases.{expected['caseId']}.assertions")
+            fail(ERR_EVIDENCE, "native rehearsal assertions do not exactly match the frozen case assertions", f"$.cases.{case_id}.assertions")
         if any(not isinstance(assertion, dict) or assertion.get("result") != "passed" for assertion in actual_assertions):
-            fail(ERR_EVIDENCE, "native Linux rehearsal contains a non-passing assertion", f"$.cases.{expected['caseId']}.assertions")
+            fail(ERR_EVIDENCE, "native rehearsal contains a non-passing assertion", f"$.cases.{case_id}.assertions")
         assertion_count += len(actual_assertions)
-    return actual_ids, assertion_count, {"caseCount": len(actual_ids), "evidenceDigest": sha384_json(payload)}
 
+    run_dir = Path(summary.get("runDirectory", output_root / run_id))
+    summary_path = run_dir / "native-summary.json"
+    if not summary_path.is_file():
+        fail(ERR_EVIDENCE, "native rehearsal summary artifact is missing", "$.harness.nativeRunner")
+    scan_for_secrets(summary, "$")
+    digest = sha384_json({"kind": "native-local-offline-rehearsal", "backend": summary.get("backend"), "lane": lane, "platform": summary.get("platform")})
+    endpoint = "sha384:" + hashlib.sha384(f"native-offline-loopback-{lane}".encode("utf-8")).hexdigest()
+    profile_summary = {
+        "environment": DISPOSABLE_ENVIRONMENT,
+        "endpointPins": [{"service": "offlineRunner", "logicalId": "SVC-HOSTED-01", "identityDigest": endpoint, "hostClass": "loopback"}],
+        "profileDigest": digest,
+    }
+    evidence_summary = {
+        "caseCount": len(actual_ids),
+        "evidenceDigest": sha384_file(summary_path),
+        "nativeSummaryDigest": sha384_file(summary_path),
+        "nativeLane": lane,
+        "offlineBackend": summary.get("backend"),
+    }
+    return profile_summary, evidence_summary, actual_ids, assertion_count
 
 def _load_profile_for_real_mode(args: argparse.Namespace, manifest: dict[str, Any]) -> dict[str, Any]:
     profile_path_text = args.profile or os.environ.get("ORD_M7_TEST_PROFILE", "")
@@ -2112,6 +2201,8 @@ def execute_qualification(args: argparse.Namespace) -> dict[str, Any]:
     cases = select_cases(manifest, suite, mode)
     if not cases:
         fail(ERR_ZERO_CASES, f"suite {suite} has zero registered {mode} cases", "$.cases")
+    if suite == "native" and mode == "real":
+        _native_lane, cases = select_native_cases_for_host(cases)
 
     profile_summary = None
     evidence_summary = None
@@ -2121,7 +2212,7 @@ def execute_qualification(args: argparse.Namespace) -> dict[str, Any]:
         executed, assertion_count = run_contract_cases(manifest, cases)
     elif mode == "real":
         if suite == "native":
-            executed, assertion_count, evidence_summary = run_native_cases(cases)
+            profile_summary, evidence_summary, executed, assertion_count = run_native_cases(cases)
         else:
             profile_summary = _load_profile_for_real_mode(args, manifest)
             fail(
