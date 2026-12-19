@@ -21,6 +21,8 @@ pub mod admission;
 pub mod ingress;
 
 pub mod operations;
+/// M8 independently operated witness rotation exchange and integration.
+pub mod operators;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
