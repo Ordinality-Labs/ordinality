@@ -6826,7 +6826,12 @@ pub(crate) mod tests {
             capsule_digest.to_vec(),
         );
 
-        let envelope_digest = projected_envelope_digest(envelope).unwrap();
+        let envelope_digest = if envelope.version == ProofVersion::V1 {
+            let provisional = encode(envelope).unwrap();
+            decode(&provisional).unwrap().transport_digest
+        } else {
+            projected_envelope_digest(envelope).unwrap()
+        };
         let digests = [
             (6, envelope_digest.to_vec()),
             (7, record_bytes(envelope, RecordKind::Proposal, P_DIGEST)),

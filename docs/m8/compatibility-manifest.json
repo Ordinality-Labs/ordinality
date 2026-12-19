@@ -66,8 +66,8 @@
       "path": "docs/m8/README.md",
       "role": "m8-contract",
       "required": true,
-      "bytes": 2432,
-      "sha384": "sha384:5cbd0ac397d05f109cfa0c16f7df2e2f03e7a6e1de5d9cea3fa5175db207230d94325027daeddb7c22ce028d99177026",
+      "bytes": 2614,
+      "sha384": "sha384:55a3d25844bd1b16e60244a8395b5e64cc8496528b8d1c03e3b2294c4b54efd6105516168368fbe79df0e8cf06c8e7b7",
       "notes": "M8 scope and gate overview"
     },
     {
@@ -273,8 +273,8 @@
       "path": "crates/pqvcs-server-core/src/change_proof.rs",
       "role": "implementation-reference",
       "required": true,
-      "bytes": 310037,
-      "sha384": "sha384:46ce8b6a725004d80f7924424670133fea8e1cc61e760a79c42ff0f577bcb263b5ae05619a2463910cb09070534e5d8d",
+      "bytes": 313976,
+      "sha384": "sha384:0ac0c3fed0b384705ed060ffaa542bbdabecae5eb6934d32f2e4e5642d9b1e7bf0b80b81deaf9fd24d2ed02451880334",
       "notes": "Rust PCC implementation containing digest-domain vocabulary"
     },
     {
@@ -1202,8 +1202,8 @@
       "path": "docs/m7/test_m7_qualify.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 50187,
-      "sha384": "sha384:ad2b9b18e87f17765ec22f2c1bac6dbdde41a03788a71f8b8a00284bb9d471edfedb0693e7396b74884148fb9478a412",
+      "bytes": 52328,
+      "sha384": "sha384:f7657a6264fdcaad7a9f6ec1453d92aafa69919fc442a8ac9df0868e9c5e0946d434478976e80decb85b675a86ca5c8f",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -1211,8 +1211,8 @@
       "path": "scripts/m7-qualify.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 127857,
-      "sha384": "sha384:1ac01cd686615e4ff4ffde08211004c835c31dde69574cc8ba4926b20a023b90afb98ba59c6ca3ec6dde81c5b72d0493",
+      "bytes": 162859,
+      "sha384": "sha384:a60e58d9d4076fc008c0501c89910028d6a6f8728071433c545e95ccc2ec65ea3090accb5d1876738bc17435464c0820",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
