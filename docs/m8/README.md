@@ -17,6 +17,7 @@ gone. The team must be able to keep the evidence, not a subscription.
 | [Design](design.md) | Trace a protected change through authorization, storage, recovery and disconnected replay. |
 | [Task DAG](tasks.md) | Assign one row per worker, expand wave dependencies and run the named checks. |
 | [Linux selector reconciliation](linux-no-default-selector-reconciliation.md) | Read the M8-0.4 no-default backend failure cause, comparison evidence, and clean non-reproduction. |
+| [M8-4.3 native Linux verification](linux-native-verification-m8-4-3.md) | Read the exact native Linux pass/blocked results and evidence digests for candidate `3872576c`. |
 
 ## Authority and limits
 
