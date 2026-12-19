@@ -29,6 +29,8 @@ use pqvcs_server_core::{
 
 /// Sealed backup, continuous journal, scoped rotation, and quarantined restore support.
 pub mod recovery;
+/// Fenced operation transactions, atomic rereads, and acknowledgement coverage.
+pub mod transaction;
 
 /// Maximum canonical scope encoding accepted by the adapter.
 pub const MAX_SCOPE_BYTES: usize = 16_384;
@@ -200,6 +202,8 @@ impl PgHostedStore {
         let mut tx = client.transaction().map_err(map_pg_error)?;
         tx.batch_execute(SCHEMA_SQL).map_err(map_pg_error)?;
         tx.batch_execute(recovery::RECOVERY_SCHEMA_SQL)
+            .map_err(map_pg_error)?;
+        tx.batch_execute(transaction::TRANSACTION_SCHEMA_SQL)
             .map_err(map_pg_error)?;
         tx.commit().map_err(map_pg_error)
     }
