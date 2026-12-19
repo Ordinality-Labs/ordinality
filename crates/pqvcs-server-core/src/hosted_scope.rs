@@ -544,7 +544,7 @@ pub struct PolicyPublishReport {
 }
 
 /// Deterministic sans-I/O hosted control-plane state.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct HostedScopeService {
     enrollments: BTreeMap<HostedScope, EnrollmentPreview>,
     grants: BTreeMap<(HostedScope, [u8; 16]), BTreeSet<HostedGrant>>,
