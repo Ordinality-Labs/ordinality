@@ -105,9 +105,12 @@ fn integer(value: &Value, field: &str) -> Result<u64, String> {
         .ok_or_else(|| format!("ERR_M8_SERVICE_CONFIG: {field} must be an unsigned integer"))
 }
 
-fn hex_bytes(value: &Value, field: &str) -> Result<Vec<u8>, String> {
-    let text = string(value, field)?;
-    if text.len() % 2 != 0 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+fn hex_bytes_direct(text: &str, field: &str) -> Result<Vec<u8>, String> {
+    if !text.len().is_multiple_of(2)
+        || !text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
         return fail(
             "ERR_M8_SERVICE_CONFIG",
             format!("{field} must be lowercase hex"),
@@ -123,10 +126,31 @@ fn hex_bytes(value: &Value, field: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+fn hex_bytes(value: &Value, field: &str) -> Result<Vec<u8>, String> {
+    hex_bytes_direct(&string(value, field)?, field)
+}
+
 fn fixed_hex<const N: usize>(value: &Value, field: &str) -> Result<[u8; N], String> {
     hex_bytes(value, field)?
         .try_into()
         .map_err(|_| format!("ERR_M8_SERVICE_CONFIG: {field} must be {} bytes", N))
+}
+
+fn fixed_hex_array<const N: usize>(
+    values: &[Value],
+    field: &str,
+) -> Result<BTreeSet<[u8; N]>, String> {
+    values
+        .iter()
+        .map(|value| {
+            let text = value.as_str().ok_or_else(|| {
+                format!("ERR_M8_SERVICE_CONFIG: {field} entries must be lowercase hex strings")
+            })?;
+            hex_bytes_direct(text, field)?
+                .try_into()
+                .map_err(|_| format!("ERR_M8_SERVICE_CONFIG: {field} must be {} bytes", N))
+        })
+        .collect()
 }
 
 fn resolve_path(base: &Path, text: &str) -> Result<PathBuf, String> {
@@ -540,21 +564,10 @@ fn run(config_path: &Path) -> Result<(), String> {
     let time = object(admission_config, "trustedTime")?;
     let trusted_time = TimeIntervalMs::new(integer(time, "loMs")?, integer(time, "hiMs")?)
         .map_err(|_| "ERR_M8_SERVICE_CONFIG: trusted time interval".to_owned())?;
-    let revoked_signer_keys = array(admission_config, "revokedSignerKeyIdsHex")?
-        .iter()
-        .map(|value| {
-            value
-                .as_str()
-                .ok_or_else(|| "ERR_M8_SERVICE_CONFIG: revoked signer key must be hex".to_owned())
-                .and_then(|text| {
-                    hex_bytes(&Value::String(text.to_owned()), "revokedSignerKeyIdsHex[]")?
-                        .try_into()
-                        .map_err(|_| {
-                            "ERR_M8_SERVICE_CONFIG: revoked signer key must be 48 bytes".to_owned()
-                        })
-                })
-        })
-        .collect::<Result<BTreeSet<_>, _>>()?;
+    let revoked_signer_keys = fixed_hex_array::<48>(
+        array(admission_config, "revokedSignerKeyIdsHex")?,
+        "revokedSignerKeyIdsHex[]",
+    )?;
     let build_digest = if admission_config.get("buildDigestHex").is_some() {
         Some(fixed_hex::<48>(admission_config, "buildDigestHex")?)
     } else {
@@ -611,21 +624,10 @@ fn run(config_path: &Path) -> Result<(), String> {
         })
         .collect::<Result<Vec<_>, _>>()?;
     let mut pins = BTreeMap::new();
-    let service_leaf_digests: BTreeSet<[u8; 48]> = array(tls, "serviceLeafDigestsHex")?
-        .iter()
-        .map(|value| {
-            value
-                .as_str()
-                .ok_or_else(|| "ERR_M8_SERVICE_CONFIG: service leaf digest must be hex".to_owned())
-                .and_then(|text| {
-                    hex_bytes(&Value::String(text.to_owned()), "serviceLeafDigestsHex[]")?
-                        .try_into()
-                        .map_err(|_| {
-                            "ERR_M8_SERVICE_CONFIG: service leaf digest must be 48 bytes".to_owned()
-                        })
-                })
-        })
-        .collect::<Result<BTreeSet<_>, _>>()?;
+    let service_leaf_digests = fixed_hex_array::<48>(
+        array(tls, "serviceLeafDigestsHex")?,
+        "serviceLeafDigestsHex[]",
+    )?;
     if service_leaf_digests.is_empty() {
         return fail(
             "ERR_M8_SERVICE_CONFIG",
@@ -668,22 +670,8 @@ fn run(config_path: &Path) -> Result<(), String> {
             }
         }
         framed_peers.push(credential);
-        let leaf_digests = array(peer, "leafDigestsHex")?
-            .iter()
-            .map(|value| {
-                value
-                    .as_str()
-                    .ok_or_else(|| "ERR_M8_SERVICE_CONFIG: peer leaf digest must be hex".to_owned())
-                    .and_then(|text| {
-                        hex_bytes(&Value::String(text.to_owned()), "leafDigestsHex[]")?
-                            .try_into()
-                            .map_err(|_| {
-                                "ERR_M8_SERVICE_CONFIG: peer leaf digest must be 48 bytes"
-                                    .to_owned()
-                            })
-                    })
-            })
-            .collect::<Result<BTreeSet<_>, _>>()?;
+        let leaf_digests =
+            fixed_hex_array::<48>(array(peer, "leafDigestsHex")?, "leafDigestsHex[]")?;
         if leaf_digests.is_empty() {
             return fail(
                 "ERR_M8_SERVICE_CONFIG",
@@ -697,21 +685,10 @@ fn run(config_path: &Path) -> Result<(), String> {
             return fail("ERR_M8_SERVICE_CONFIG", "duplicate TLS peer identity");
         }
     }
-    let revoked_leaf_digests = array(tls, "revokedLeafDigestsHex")?
-        .iter()
-        .map(|value| {
-            value
-                .as_str()
-                .ok_or_else(|| "ERR_M8_SERVICE_CONFIG: revoked leaf digest must be hex".to_owned())
-                .and_then(|text| {
-                    hex_bytes(&Value::String(text.to_owned()), "revokedLeafDigestsHex[]")?
-                        .try_into()
-                        .map_err(|_| {
-                            "ERR_M8_SERVICE_CONFIG: revoked leaf digest must be 48 bytes".to_owned()
-                        })
-                })
-        })
-        .collect::<Result<BTreeSet<_>, _>>()?;
+    let revoked_leaf_digests = fixed_hex_array::<48>(
+        array(tls, "revokedLeafDigestsHex")?,
+        "revokedLeafDigestsHex[]",
+    )?;
     let tls_config = TlsServiceConfig {
         bind,
         service_material,
@@ -860,6 +837,34 @@ mod tests {
         let value = json!({"x":"0102"});
         assert!(fixed_hex::<2>(&value, "x").is_ok());
         assert!(fixed_hex::<3>(&value, "x").is_err());
+    }
+
+    #[test]
+    fn digest_array_accepts_string_entries_and_fails_closed() {
+        let valid = json!([
+            "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        ]);
+        let values = valid.as_array().expect("array");
+        let digests = fixed_hex_array::<48>(values, "serviceLeafDigestsHex[]")
+            .expect("valid string digest array");
+        assert_eq!(digests.len(), 2);
+        assert!(digests.contains(&[0; 48]));
+        assert!(digests.contains(&[0xff; 48]));
+
+        for invalid in [
+            json!(["00"]),
+            json!(["00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000g"]),
+            json!(["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"]),
+            json!([0]),
+            json!([{"serviceLeafDigestsHex[]": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}]),
+        ] {
+            let values = invalid.as_array().expect("array");
+            assert!(
+                fixed_hex_array::<48>(values, "serviceLeafDigestsHex[]").is_err(),
+                "invalid digest array accepted: {invalid}"
+            );
+        }
     }
     #[test]
     fn scope_parser_preserves_wire_and_repository_identity() {
