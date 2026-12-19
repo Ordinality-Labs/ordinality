@@ -1,0 +1,3869 @@
+{
+  "schema": "pqvcs/m8-compatibility-manifest/v1",
+  "task": "M8-0.1",
+  "scrum": "SCRUM-287",
+  "title": "1.0 compatibility inventory and legacy replay-oracle pins",
+  "status": "pinned synthetic inventory for M8 evaluation; not a freeze",
+  "acceptanceCriteria": [
+    "AC-08",
+    "AC-14"
+  ],
+  "base": {
+    "m8SpecRevision": "89d385f32606b03ce4b89ead1271b305632a2ffb",
+    "m7ImplementationMergeRevision": "62ab439af3f376fdf954e4cf4a105336a2997fed",
+    "m7AuditedImplementationRevision": "9894f76174b896f2dd15d4516977321c344c114c"
+  },
+  "boundary": {
+    "syntheticOnly": true,
+    "externalTenantData": false,
+    "externalServiceDependency": false,
+    "g1ExternalApproval": "closed; not claimed",
+    "g2ApprovalClaimed": false,
+    "formatFreeze": false,
+    "publicRelease": false,
+    "statement": "This manifest pins local synthetic inputs and replay oracles for evaluation. It neither freezes any format nor asserts production, hosted, tenant, or external-witness compatibility.",
+    "selfReference": "The manifest does not pin itself or the git commit containing it. Post-commit revision evidence belongs in the external run report, not inside this artifact."
+  },
+  "inputPins": [
+    {
+      "id": "m8/requirements",
+      "path": "docs/m8/requirements.md",
+      "role": "m8-contract",
+      "required": true,
+      "bytes": 11926,
+      "sha384": "sha384:68636be0910f1c37eb0349a36a5f237466c79029a08708920d03653272796a45b944538bb68f374593dcb52ee71e952d",
+      "notes": "M8 requirements governing the compatibility inventory"
+    },
+    {
+      "id": "m8/design",
+      "path": "docs/m8/design.md",
+      "role": "m8-contract",
+      "required": true,
+      "bytes": 19966,
+      "sha384": "sha384:3ec2c60a4407bedbd8e50232d9e96354aef928cd71a26d43d073abe79ff9c2a4f2efcbad707afcf89cd0ce0414b81417",
+      "notes": "M8 design governing the compatibility inventory"
+    },
+    {
+      "id": "m8/tasks",
+      "path": "docs/m8/tasks.md",
+      "role": "m8-contract",
+      "required": true,
+      "bytes": 28825,
+      "sha384": "sha384:7055640d83289b213b1f38ad8488b8c727749f0f422bfb1c1916b7c1d1f151d52fbb613bf86b2b89475ac5fe78a4d455",
+      "notes": "M8 task and verification-label contract"
+    },
+    {
+      "id": "m8/wire-compatibility",
+      "path": "docs/m8/wire-compatibility.md",
+      "role": "m8-contract",
+      "required": true,
+      "bytes": 18677,
+      "sha384": "sha384:045939756dd531703fdfe914a4eef2d482320941ce344cf0dc2e4fb7162bd527300b16ef2fddda5fef05f5613c3a3c02",
+      "notes": "M8 wire compatibility rules inventory source"
+    },
+    {
+      "id": "m8/readme",
+      "path": "docs/m8/README.md",
+      "role": "m8-contract",
+      "required": true,
+      "bytes": 2432,
+      "sha384": "sha384:5cbd0ac397d05f109cfa0c16f7df2e2f03e7a6e1de5d9cea3fa5175db207230d94325027daeddb7c22ce028d99177026",
+      "notes": "M8 scope and gate overview"
+    },
+    {
+      "id": "dossier/machine",
+      "path": "docs/m7/m8-wire-dossier.json",
+      "role": "dossier",
+      "required": true,
+      "bytes": 22725,
+      "sha384": "sha384:8f5d95ad7bad655f0970d7d135386a30ce660f5a2421ec2c44210f9113bb977c2b84054eae1f9a42088337b3b5cec16e",
+      "notes": "machine-readable M7 dossier; primary input to this inventory"
+    },
+    {
+      "id": "dossier/human",
+      "path": "docs/m7/m8-wire-dossier.md",
+      "role": "dossier",
+      "required": true,
+      "bytes": 14545,
+      "sha384": "sha384:7aedea4b244f3fa77937ffdf78cb93c2e0b4765a03d7237fed88f6ae90052bcd483778d3a7f9a932c1faac9d2d183163",
+      "notes": "human-readable dossier companion"
+    },
+    {
+      "id": "golden/wire-vector-manifest",
+      "path": "docs/m7/wire-vectors/manifest.json",
+      "role": "golden-corpus",
+      "required": true,
+      "bytes": 1517092,
+      "sha384": "sha384:e9b73fc3c7fdb519cb69c411dd34e9f406c5f602fc7b8efa8de0148f52a8d0a1a9b964fe702f8b42e191821fa42a7001",
+      "notes": "47-case wire-vector corpus manifest with 76 embedded objects"
+    },
+    {
+      "id": "golden/roster-transition-vector-manifest",
+      "path": "docs/m7/roster-transition-vectors/manifest.json",
+      "role": "golden-corpus",
+      "required": true,
+      "bytes": 118870,
+      "sha384": "sha384:5f7236aed5ec2e41ac75877bb6f024961e625d22781e858176a62ffaae2b7e3bcace21d4e652a09874ffa8f4309cf9f9",
+      "notes": "28-case roster transition vector manifest"
+    },
+    {
+      "id": "golden/candidate-wire-table-json",
+      "path": "docs/m7/candidate-wire-table.json",
+      "role": "candidate-table",
+      "required": true,
+      "bytes": 16961,
+      "sha384": "sha384:90597cd97ae94049d01870586685dc9f113f2f00f5b49084de6469d233744615f9d1bc63ef50cac181569d3f9cbc1fbc",
+      "notes": "machine-readable proposed compatibility-unit table"
+    },
+    {
+      "id": "golden/candidate-wire-table-markdown",
+      "path": "docs/m7/candidate-wire-table.md",
+      "role": "candidate-table",
+      "required": true,
+      "bytes": 12110,
+      "sha384": "sha384:829a824dbe7de4249ca3681b597f6b838239475cd23d8e8594280c81aaa204d7acc8cae60b31a9e04f85ccd5975d5b8b",
+      "notes": "human-readable proposed compatibility-unit table"
+    },
+    {
+      "id": "golden/roster-transition-wire-table",
+      "path": "docs/m7/roster-transition-wire-table.json",
+      "role": "candidate-table",
+      "required": true,
+      "bytes": 1884,
+      "sha384": "sha384:34208622bbf4be81e0dcd58e57129b0e6778bfdc2502869a4d2ef47668ace4bd070317d93452b342cbb0442a1415c718",
+      "notes": "standalone roster transition fragment table"
+    },
+    {
+      "id": "dossier/evidence",
+      "path": "docs/m7/dossier-evidence.json",
+      "role": "dossier-evidence",
+      "required": true,
+      "bytes": 10670,
+      "sha384": "sha384:132d945aa98f7981d0bbe26cea2c28a1cf2328e9f1c9465ae83ba2978bf67c493c3d8a2c50710fe54f7f8637f4f5c635",
+      "notes": "machine evidence backing the M7 dossier"
+    },
+    {
+      "id": "dossier/founder-decision-record",
+      "path": "docs/m7/founder-decision-record.md",
+      "role": "dossier-evidence",
+      "required": true,
+      "bytes": 10412,
+      "sha384": "sha384:c3fac519ede4061e635f819e8f87a95944004688f2052a13835114dc5198ba286752c6f6c5896eadf76a4e8c920643d3",
+      "notes": "founder decision record referenced by the dossier"
+    },
+    {
+      "id": "dossier/decision-evidence-index",
+      "path": "docs/m7/decision-evidence-index.json",
+      "role": "dossier-evidence",
+      "required": true,
+      "bytes": 16030,
+      "sha384": "sha384:efdd196beb3f95d7818855fa93fbb080261ea504975978e7ca51fe0db486f19d72d7d6d2287ec8d00cc52a6bc8496452",
+      "notes": "decision evidence index referenced by the dossier"
+    },
+    {
+      "id": "dossier/decision-evidence",
+      "path": "docs/m7/decision-evidence.json",
+      "role": "dossier-evidence",
+      "required": true,
+      "bytes": 9603,
+      "sha384": "sha384:9bd2029f5e07a0dd65d1fbc846a630bc4f193c85f99cc549582046cab5774d1e9665a405f4a694c5c5e49fa96565e33b",
+      "notes": "decision evidence referenced by the dossier"
+    },
+    {
+      "id": "dossier/qualification-case-manifest",
+      "path": "docs/m7/qualification-case-manifest.json",
+      "role": "dossier-evidence",
+      "required": true,
+      "bytes": 142262,
+      "sha384": "sha384:9860648131021fe080cdbf6ef76ae6acfc78ed9abc8c70bbb93283fa4b68fe6f56d1b0e64aa3adae49d709aba78a1945",
+      "notes": "M7 qualification case manifest referenced by the dossier"
+    },
+    {
+      "id": "dossier/qualification-evidence-schema",
+      "path": "docs/m7/qualification-evidence-schema.json",
+      "role": "dossier-evidence",
+      "required": true,
+      "bytes": 12240,
+      "sha384": "sha384:3e4dc8a8761aa13c71b637edf88435173a6aae91071cfa41ece6f2f5f1d2948a0726ca8a4ab79b450bf2ad3aba0eb3a2",
+      "notes": "qualification evidence schema referenced by the pinned case manifest"
+    },
+    {
+      "id": "dossier/service-fixture-contract",
+      "path": "docs/m7/service-fixture-contract.md",
+      "role": "dossier-evidence",
+      "required": true,
+      "bytes": 18153,
+      "sha384": "sha384:595874cd07f8cc7ad4ec6044633cb96bc503a9e83f978edcd5458a710ad758a3af01ff4816a91513cc71faf2c350e334",
+      "notes": "service fixture contract referenced by the pinned case manifest"
+    },
+    {
+      "id": "legacy/m7-requirements",
+      "path": "docs/m7/requirements.md",
+      "role": "legacy-contract",
+      "required": true,
+      "bytes": 15083,
+      "sha384": "sha384:0a4fabd3e639d294c7d5ea5a0d09cff01813b6a9d695ffe16e8ab0513705de5178c57f979cf17b2f969a8604cf157543",
+      "notes": "M7 requirements input to the pinned qualification contract"
+    },
+    {
+      "id": "legacy/m7-design",
+      "path": "docs/m7/design.md",
+      "role": "legacy-contract",
+      "required": true,
+      "bytes": 38054,
+      "sha384": "sha384:1c13181c82083de3dcfb71c33f85af515548a308394d9550806f783a6aa5caa34c85e50da988d0dc76a85bbae05db7d1",
+      "notes": "M7 design input to the pinned qualification contract"
+    },
+    {
+      "id": "legacy/m7-tasks",
+      "path": "docs/m7/tasks.md",
+      "role": "legacy-contract",
+      "required": true,
+      "bytes": 28243,
+      "sha384": "sha384:938b2110200ca749ee91b0e14494b464b0355c29d9be168f299dfcbcfaacade7680077a2dcd80d25c1415e27ecf8e2e6",
+      "notes": "M7 task contract input to the pinned qualification contract"
+    },
+    {
+      "id": "audit/m6-postfix-ledger",
+      "path": "docs/m7/m6-postfix-audit-ledger.md",
+      "role": "audit-evidence",
+      "required": true,
+      "bytes": 17945,
+      "sha384": "sha384:2824ace2ef341dda70018f638f0d49b72772d0afd7f4bdc1b85f9eea2716805d144609540449f53ed2459dbdb958d4b4",
+      "notes": "M6 postfix audit ledger reconciled by the dossier"
+    },
+    {
+      "id": "audit/m6-evidence",
+      "path": "docs/m7/audit-m6-evidence.json",
+      "role": "audit-evidence",
+      "required": true,
+      "bytes": 31399,
+      "sha384": "sha384:8766702d7ded2b3519ea6bf975a824050811003553fbc70be5a6942d7ed36a85782f3f102f78ead5d6b9d61ec5e9965a",
+      "notes": "M6 audit evidence reconciled by the dossier"
+    },
+    {
+      "id": "audit/m7-independent-report",
+      "path": "docs/m7/independent-audit-m7.md",
+      "role": "audit-evidence",
+      "required": true,
+      "bytes": 23982,
+      "sha384": "sha384:3940fb89a4cb3e65cd653283b1e58e60b0f335efa35f6b926c538afcc7439d626ade407f8666bf72fbd6cafdb53bda6e",
+      "notes": "independent M7 audit report reconciled by the dossier"
+    },
+    {
+      "id": "audit/m7-evidence",
+      "path": "docs/m7/audit-m7-evidence.json",
+      "role": "audit-evidence",
+      "required": true,
+      "bytes": 17666,
+      "sha384": "sha384:8e85e23f1373cd99f04a6d8acd00ad41407140a3f467aa8fbb88aadd62f9391c66d7c116c29336e1ad8745d0f3b69cea",
+      "notes": "M7 audit evidence reconciled by the dossier"
+    },
+    {
+      "id": "audit/m7-input-manifest",
+      "path": "docs/m7/audit-m7-input-manifest.json",
+      "role": "audit-evidence",
+      "required": true,
+      "bytes": 27599,
+      "sha384": "sha384:1eb07c15e4bc6ab115ba7b88075d159e5d3eb0fe6260acb4e72578795d4a782c7db01a6c8155068976b1730caebf4713",
+      "notes": "M7 audit input manifest reconciled by the dossier"
+    },
+    {
+      "id": "implementation/change-proof-rust",
+      "path": "crates/pqvcs-server-core/src/change_proof.rs",
+      "role": "implementation-reference",
+      "required": true,
+      "bytes": 310037,
+      "sha384": "sha384:46ce8b6a725004d80f7924424670133fea8e1cc61e760a79c42ff0f577bcb263b5ae05619a2463910cb09070534e5d8d",
+      "notes": "Rust PCC implementation containing digest-domain vocabulary"
+    },
+    {
+      "id": "implementation/roster-transition-rust",
+      "path": "crates/pqvcs-server-core/src/roster_transition.rs",
+      "role": "implementation-reference",
+      "required": true,
+      "bytes": 52946,
+      "sha384": "sha384:d7d7312c7210467f8b12dcbea2ed49d1be1b62e7792357c0341edd2bf5a75a57d841a994ab34e73c3f92b90240a5eb92",
+      "notes": "Rust standalone roster-transition decoder containing the historical package ceiling"
+    },
+    {
+      "id": "legacy/m4-approved-wire-table",
+      "path": "docs/m4/approved-wire-table.md",
+      "role": "legacy-contract",
+      "required": true,
+      "bytes": 64721,
+      "sha384": "sha384:c273a694daf57d6f1896915131df1130a6b0b2a7623a1962fdea20ed667c29a4e41158d52addab3e67cadef25fc5c541",
+      "notes": "dossier legacy pin: approved authority wire table"
+    },
+    {
+      "id": "legacy/m4-approved-wire-table-json",
+      "path": "docs/m4/approved-wire-table.json",
+      "role": "legacy-contract",
+      "required": true,
+      "bytes": 105484,
+      "sha384": "sha384:6db312c96c23fd38b6ab87e423028da9526082f70c3febd59c16a1aaf2f278cf5f76245d76776fe631ee974de36c3f26",
+      "notes": "machine-readable approved authority wire table"
+    },
+    {
+      "id": "legacy/m4-df09-vector-manifest",
+      "path": "docs/m4/df09-vectors/manifest.json",
+      "role": "legacy-fixture",
+      "required": true,
+      "bytes": 440797,
+      "sha384": "sha384:8f2b930106e2105f9ae3eaea803b6a529f07c7bb5bf058bcb1886b2add7236e7f84232f69df1bcead4e64186d21e2785",
+      "notes": "M4 structural/refusal vector corpus including reserved and unallocated wire names"
+    },
+    {
+      "id": "legacy/m5-positive-agent-change-ocp",
+      "path": "crates/pqvcs-cli/tests/fixtures/positive-agent-change.ocp",
+      "role": "legacy-fixture",
+      "required": true,
+      "bytes": 8825,
+      "sha384": "sha384:b8de236ecd07a082f72ff07e1e39d8274a37375596b398bcf8212796cc672b9b4680f95d035904b7d1ea3c1402b3bab3",
+      "notes": "dossier legacy pin: unchanged v1 positive proof bytes"
+    },
+    {
+      "id": "legacy/m5-proof-fixture-manifest",
+      "path": "docs/m5/proof-fixtures/manifest.json",
+      "role": "legacy-fixture",
+      "required": true,
+      "bytes": 4867,
+      "sha384": "sha384:1dd5851767d33ae39772af18ea731c1c7c43960ae39773574348ab209a112a1355a0f5836510251776e9a33f907e1a64",
+      "notes": "dossier legacy pin: M5 mutation fixture manifest"
+    },
+    {
+      "id": "legacy/m5-demo-contract",
+      "path": "docs/m5/demo-contract.md",
+      "role": "legacy-contract",
+      "required": true,
+      "bytes": 9295,
+      "sha384": "sha384:bc07f921b0b8619bb743f1330ccd0a90b6b2c4a845779a2e8e2ed7c70e012725fe07241e1ed8d37e04fb2e1d113a11ad",
+      "notes": "M5 proof-create/proof-verify demo oracle contract"
+    },
+    {
+      "id": "legacy/m5-verifier-contract",
+      "path": "docs/m5/verifier-contract.md",
+      "role": "legacy-contract",
+      "required": true,
+      "bytes": 20278,
+      "sha384": "sha384:c30c416930850c56ba950c91aed3a66b1a2ba6c34695b0dde7d14072ad2fcd7660f93857eacbfbc6eef419748552a0e7",
+      "notes": "M5 read-only verifier oracle contract"
+    },
+    {
+      "id": "legacy/m6-hosted-fixture-contract",
+      "path": "docs/m6/hosted-fixture-contract.md",
+      "role": "legacy-contract",
+      "required": true,
+      "bytes": 45484,
+      "sha384": "sha384:2180baa7d3a63c53828869fed0aed316f706b3d4eb8f387801fdeca15edd80c3b766a0da4a285fd3314334e3b62298f0",
+      "notes": "dossier legacy pin: hosted fixture contract"
+    },
+    {
+      "id": "legacy/m6-local-baseline-contract",
+      "path": "docs/m6/local-baseline-contract.md",
+      "role": "legacy-contract",
+      "required": true,
+      "bytes": 6618,
+      "sha384": "sha384:e7796bf1157e76bf3de6d4a941f67455cc6b9bf2979bb660c80a51ab15e2bd80a6d8312456ebbad7d27675c8a25d3b2b",
+      "notes": "M6 local baseline oracle contract"
+    },
+    {
+      "id": "legacy/m6-local-baseline-manifest",
+      "path": "docs/m6/local-baseline-manifest.json",
+      "role": "legacy-fixture",
+      "required": true,
+      "bytes": 5744,
+      "sha384": "sha384:2fb558df8ec6af90c1739ac710e8a5af743fea2b6f76403538f2be2d1c6c2adb1d77606fed62c7dfd52521d352e47a1a",
+      "notes": "M6 local baseline machine-readable manifest"
+    },
+    {
+      "id": "format-spec/readme",
+      "path": "docs/format-spec/README.md",
+      "role": "kernel-contract",
+      "required": true,
+      "bytes": 4797,
+      "sha384": "sha384:7e440c9a5d2ad4ff593ab21221b9f4f551f174739f25e2aa74298175796f89a9cc4f8caf4fbe6d5765c6909e41531c83",
+      "notes": "kernel format-spec index and open points"
+    },
+    {
+      "id": "format-spec/encoding",
+      "path": "docs/format-spec/01-encoding.md",
+      "role": "kernel-contract",
+      "required": true,
+      "bytes": 8870,
+      "sha384": "sha384:96a1c82832c0c8f601d91eeec2f3f96df68b413352d9b50edae9542e825ba3d33b43bf7303f4c6beead234cc3396898d",
+      "notes": "canonical encoding and domain-tag rules"
+    },
+    {
+      "id": "format-spec/objects",
+      "path": "docs/format-spec/02-objects.md",
+      "role": "kernel-contract",
+      "required": true,
+      "bytes": 10586,
+      "sha384": "sha384:129ae7b9a6fb01d3c6477167e45c2dec90b26477779b898ca3315abfd19218fdcfd12372782fd33b20db2b17a00937ee",
+      "notes": "object formats and chunker contract"
+    },
+    {
+      "id": "format-spec/keys-signatures",
+      "path": "docs/format-spec/03-keys-and-signatures.md",
+      "role": "kernel-contract",
+      "required": true,
+      "bytes": 12872,
+      "sha384": "sha384:2d5eaa7fe3adcdd618a273392f2d4034d2557a4cc2a4162b381254e08aca5c2ae06d8caea457a544bd67452677bbb454",
+      "notes": "profiles, algorithms, key encodings"
+    },
+    {
+      "id": "format-spec/signed-records",
+      "path": "docs/format-spec/04-signed-records.md",
+      "role": "kernel-contract",
+      "required": true,
+      "bytes": 19126,
+      "sha384": "sha384:40672e7c058878183ac35a61ee804fbab18f919ccf5f27237f97519073aec965e1a499fb58585267b4051fc877e381d1",
+      "notes": "v1 signed-record layouts"
+    },
+    {
+      "id": "format-spec/logs",
+      "path": "docs/format-spec/05-logs.md",
+      "role": "kernel-contract",
+      "required": true,
+      "bytes": 13660,
+      "sha384": "sha384:23e0876d6d3f9a10bbddda26c625a61b270b88e644d6980f55511a22d53c99f6b495d41a67c9a45e8a2574885e83b4c9",
+      "notes": "v1 log record layouts"
+    },
+    {
+      "id": "format-spec/verifier",
+      "path": "docs/format-spec/06-verifier.md",
+      "role": "kernel-contract",
+      "required": true,
+      "bytes": 15711,
+      "sha384": "sha384:a5c62e94b472eb1ac76b0b0d2771d5e605a363daf813399743a1f7c108cb504543921a8dd9ce5f244266e6f3884d6160",
+      "notes": "kernel verifier contract"
+    },
+    {
+      "id": "kernel/fastcdc-boundary-vector",
+      "path": "crates/pqvcs-kernel/vectors/chunking/fastcdc-2020-seeded-4mib.txt",
+      "role": "kernel-vector",
+      "required": true,
+      "bytes": 2125,
+      "sha384": "sha384:847ea401efa05817488a103d7fa0eaeabbe951c390953d35e3c7e8db9cce552a4199436cb4e00ce4963d7cb947322582",
+      "notes": "only executable boundary oracle for the referenced fastcdc-2020 chunker"
+    },
+    {
+      "id": "legacy/m2-format",
+      "path": "docs/m2/format.md",
+      "role": "legacy-contract",
+      "required": true,
+      "bytes": 41732,
+      "sha384": "sha384:38812a31e379cb0907224a0fc6bf15edd2f0be4b2c6d3137bf623843cbb7663991ce899d3b1c2b8aca1985ab83b66051",
+      "notes": "M2 local daily-driver formats"
+    },
+    {
+      "id": "legacy/onramp-format",
+      "path": "docs/onramp/format.md",
+      "role": "legacy-contract",
+      "required": true,
+      "bytes": 19886,
+      "sha384": "sha384:2f02a406d0915f9ecf9c0f8af471aef16bbdb93c7deed183b10f835a2cd9316cb17babbbbf764cab48a3a3aace2c639b",
+      "notes": "signing on-ramp formats"
+    },
+    {
+      "id": "legacy/m3-format",
+      "path": "docs/m3/format.md",
+      "role": "legacy-contract",
+      "required": true,
+      "bytes": 49906,
+      "sha384": "sha384:bca3750c2135be2c22a8c5410baf9f19b673cdbde5ceae94b895954516a36154c5a83104d13472faf8dd9ad372d64ac6",
+      "notes": "M3 Git bridge formats"
+    },
+    {
+      "id": "legacy/m4-standalone-format/README.md",
+      "path": "docs/m4/standalone-format/README.md",
+      "role": "legacy-fixture",
+      "required": true,
+      "bytes": 1829,
+      "sha384": "sha384:7a9f25bc681db063b0469719f7d855a3995be734beff5833257414ea8488187e9704e3b6f55de8818abc3e51c7b0bda7",
+      "notes": "M4 standalone-format replay input"
+    },
+    {
+      "id": "legacy/m4-standalone-format/error-mapping.json",
+      "path": "docs/m4/standalone-format/error-mapping.json",
+      "role": "legacy-fixture",
+      "required": true,
+      "bytes": 5660,
+      "sha384": "sha384:071cea8711da1115d2ff009794329c6aba7acf7bccc33468eed175f4effda7eba6c62c96dc1cd498919f22ee60f6fbe9",
+      "notes": "M4 standalone-format replay input"
+    },
+    {
+      "id": "legacy/m4-standalone-format/independent-fixtures.json",
+      "path": "docs/m4/standalone-format/independent-fixtures.json",
+      "role": "legacy-fixture",
+      "required": true,
+      "bytes": 2406,
+      "sha384": "sha384:4719615199ea9321b384da72cc5f503e6c9d0f833e89cf95ce927cfd6547fd146c8459e01dd32759bed67f14058f3f90",
+      "notes": "M4 standalone-format replay input"
+    },
+    {
+      "id": "legacy/m4-standalone-format/manifest.json",
+      "path": "docs/m4/standalone-format/manifest.json",
+      "role": "legacy-fixture",
+      "required": true,
+      "bytes": 4512,
+      "sha384": "sha384:4b1ac3a1a86403545d195f619b0eb1b999fcc1efc0694c7a54c1f8e69c938087b82a187a78386ac28d0e7df8524fc434",
+      "notes": "M4 standalone-format replay input"
+    },
+    {
+      "id": "legacy/m4-standalone-format/proof-sections.json",
+      "path": "docs/m4/standalone-format/proof-sections.json",
+      "role": "legacy-fixture",
+      "required": true,
+      "bytes": 7373,
+      "sha384": "sha384:bb6e03e5407cd816b12433ae93da318df5ce2ef6cf6fc31440eac33313ca0c325bc149955e467f24d2b68bf6c054e689",
+      "notes": "M4 standalone-format replay input"
+    },
+    {
+      "id": "legacy/m4-standalone-format/proof-sections.md",
+      "path": "docs/m4/standalone-format/proof-sections.md",
+      "role": "legacy-fixture",
+      "required": true,
+      "bytes": 5213,
+      "sha384": "sha384:8a90b608ff4314e8f9da1b70f6d7fedde45ad1e9e4114477e2930362f7e1dc57824e3bd768ba7e0cbdbea3e91760b202",
+      "notes": "M4 standalone-format replay input"
+    },
+    {
+      "id": "legacy/m4-standalone-format/registry.json",
+      "path": "docs/m4/standalone-format/registry.json",
+      "role": "legacy-fixture",
+      "required": true,
+      "bytes": 23957,
+      "sha384": "sha384:1453f2c6c2995bfe965b4c98710bcd5b3ee72f4f960e631f5af21738d3ed24bac039a24495070c0bbe92854790454eae",
+      "notes": "M4 standalone-format replay input"
+    },
+    {
+      "id": "legacy/m5-proof-fixture/mutant-action-type",
+      "path": "docs/m5/proof-fixtures/mutant-action-type.json",
+      "role": "legacy-fixture",
+      "required": true,
+      "bytes": 21380,
+      "sha384": "sha384:f087d7908f7e1841cf9adbd8101e9f6ac25291fd6d3b183ce8fdedc03a89b0aea56635789d4a863863cd2ba121ae6eb6",
+      "notes": "M5 one-field mutation fixture input"
+    },
+    {
+      "id": "legacy/m5-proof-fixture/mutant-capsule-bytes",
+      "path": "docs/m5/proof-fixtures/mutant-capsule-bytes.json",
+      "role": "legacy-fixture",
+      "required": true,
+      "bytes": 21359,
+      "sha384": "sha384:6335f3e19db40a817894a57fa7ed9f06981094a216e3a5e866d87857e3f135e75f4876ab68918e74e83dd288fe263f34",
+      "notes": "M5 one-field mutation fixture input"
+    },
+    {
+      "id": "legacy/m5-proof-fixture/mutant-durability-receipt",
+      "path": "docs/m5/proof-fixtures/mutant-durability-receipt.json",
+      "role": "legacy-fixture",
+      "required": true,
+      "bytes": 21414,
+      "sha384": "sha384:f1be79b117e115607eab61e98cc311f932557c915331a5b9426d7fefc9a9dfb585a916f6acac702c3eec4f8cf37e0bb7",
+      "notes": "M5 one-field mutation fixture input"
+    },
+    {
+      "id": "legacy/m5-proof-fixture/mutant-integration-result",
+      "path": "docs/m5/proof-fixtures/mutant-integration-result.json",
+      "role": "legacy-fixture",
+      "required": true,
+      "bytes": 21392,
+      "sha384": "sha384:3c9d89f8efe16b5eb723188491e52dfee9e4fb00a12b571526b9c287c6e6411c8de6ca5340444f008afc4439fe32cbc2",
+      "notes": "M5 one-field mutation fixture input"
+    },
+    {
+      "id": "legacy/m5-proof-fixture/mutant-policy-bytes",
+      "path": "docs/m5/proof-fixtures/mutant-policy-bytes.json",
+      "role": "legacy-fixture",
+      "required": true,
+      "bytes": 21353,
+      "sha384": "sha384:b509c59e9194843ef59a94449563ecb98b1e1527d59d93b6b8325a77f719f2923774129efc28a031b1255427370599b9",
+      "notes": "M5 one-field mutation fixture input"
+    },
+    {
+      "id": "legacy/m5-proof-fixture/mutant-previous-state",
+      "path": "docs/m5/proof-fixtures/mutant-previous-state.json",
+      "role": "legacy-fixture",
+      "required": true,
+      "bytes": 21397,
+      "sha384": "sha384:28775cd378b37601d758a8871d14666ffa96ad66b789eae6ef413043d5b967d1c235ce35a4aabf94e91a18083fd17407",
+      "notes": "M5 one-field mutation fixture input"
+    },
+    {
+      "id": "legacy/m5-proof-fixture/mutant-publication-mapping",
+      "path": "docs/m5/proof-fixtures/mutant-publication-mapping.json",
+      "role": "legacy-fixture",
+      "required": true,
+      "bytes": 21394,
+      "sha384": "sha384:3c382511e432abdda871856e9499f9ef5d16a8c4d7fd943c8a76d5403859e2773e1ebd43eaa48deef81f2e03d87b0211",
+      "notes": "M5 one-field mutation fixture input"
+    },
+    {
+      "id": "legacy/m5-proof-fixture/mutant-repository-id",
+      "path": "docs/m5/proof-fixtures/mutant-repository-id.json",
+      "role": "legacy-fixture",
+      "required": true,
+      "bytes": 21402,
+      "sha384": "sha384:9543c30c35b11fd5753353eedaf1d560648a5c2a71f424cbf5d7f4ad8184ccc97530252f29004ef066afbe11d1500144",
+      "notes": "M5 one-field mutation fixture input"
+    },
+    {
+      "id": "legacy/m5-proof-fixture/mutant-warrant-scope",
+      "path": "docs/m5/proof-fixtures/mutant-warrant-scope.json",
+      "role": "legacy-fixture",
+      "required": true,
+      "bytes": 21368,
+      "sha384": "sha384:6f6fc2a2fdcbff068a17dbacf11526654b9df6d3c8ca4cf1fa03f90a93950f601e9260aa0e490f0d9bd5adb00250f24a",
+      "notes": "M5 one-field mutation fixture input"
+    },
+    {
+      "id": "legacy/m5-proof-fixture/positive-agent-change",
+      "path": "docs/m5/proof-fixtures/positive-agent-change.json",
+      "role": "legacy-fixture",
+      "required": true,
+      "bytes": 21154,
+      "sha384": "sha384:458e59d14e2ea9ccca4ab95e3bf5c67d08212754ce21a9c1cb33f5818f4050e141dff7b74a398af656c6a2977f36b261",
+      "notes": "M5 one-field mutation fixture input"
+    },
+    {
+      "id": "roster-transition-vector/accept-epoch-1-default-profile",
+      "path": "docs/m7/roster-transition-vectors/accept-epoch-1-default-profile.bin",
+      "role": "golden-vector-bytes",
+      "required": true,
+      "bytes": 21913,
+      "sha384": "sha384:46db0e99e59663c119265c322cbda314eb37c14bd763b564812a5264353f7eacb51f85d69992e270fcf24c424561131d",
+      "notes": "byte-exact roster transition vector input"
+    },
+    {
+      "id": "roster-transition-vector/accept-epoch-1",
+      "path": "docs/m7/roster-transition-vectors/accept-epoch-1.bin",
+      "role": "golden-vector-bytes",
+      "required": true,
+      "bytes": 21822,
+      "sha384": "sha384:35540144be37841d23eff2dfbc994d7dc04e966fde591ba1cc53908f9849e2bcd4babbb9442834c541347ed8be7c91fe",
+      "notes": "byte-exact roster transition vector input"
+    },
+    {
+      "id": "roster-transition-vector/accept-epoch-2",
+      "path": "docs/m7/roster-transition-vectors/accept-epoch-2.bin",
+      "role": "golden-vector-bytes",
+      "required": true,
+      "bytes": 21822,
+      "sha384": "sha384:bc86c3bc7ab4683436102d7bcff58840170f4394ec4178b4c8d8c61f61ef372a7106aeded823756fd304aa1109f2322e",
+      "notes": "byte-exact roster transition vector input"
+    },
+    {
+      "id": "roster-transition-vector/genesis-roster",
+      "path": "docs/m7/roster-transition-vectors/genesis-roster.bin",
+      "role": "golden-vector-bytes",
+      "required": true,
+      "bytes": 21125,
+      "sha384": "sha384:1b9490e0490f18ec9e1bdaab9f2855cae65a2142da789e1f13d21d0ec2d829819a1c13baa421c6ef379384e6124e99df",
+      "notes": "byte-exact roster transition vector input"
+    },
+    {
+      "id": "roster-transition-vector/reject-chain-bound",
+      "path": "docs/m7/roster-transition-vectors/reject-chain-bound.bin",
+      "role": "golden-vector-bytes",
+      "required": true,
+      "bytes": 21822,
+      "sha384": "sha384:bc86c3bc7ab4683436102d7bcff58840170f4394ec4178b4c8d8c61f61ef372a7106aeded823756fd304aa1109f2322e",
+      "notes": "byte-exact roster transition vector input"
+    },
+    {
+      "id": "roster-transition-vector/reject-cut-regression",
+      "path": "docs/m7/roster-transition-vectors/reject-cut-regression.bin",
+      "role": "golden-vector-bytes",
+      "required": true,
+      "bytes": 21822,
+      "sha384": "sha384:91902fc1357dbe90cfd2c825a0566c69a0e38d78bc9ee3e8f69f04b640df783d439e6b4fafc5c4cfe7d2fa34d0270092",
+      "notes": "byte-exact roster transition vector input"
+    },
+    {
+      "id": "roster-transition-vector/reject-cut-root-mismatch",
+      "path": "docs/m7/roster-transition-vectors/reject-cut-root-mismatch.bin",
+      "role": "golden-vector-bytes",
+      "required": true,
+      "bytes": 21822,
+      "sha384": "sha384:35540144be37841d23eff2dfbc994d7dc04e966fde591ba1cc53908f9849e2bcd4babbb9442834c541347ed8be7c91fe",
+      "notes": "byte-exact roster transition vector input"
+    },
+    {
+      "id": "roster-transition-vector/reject-digest",
+      "path": "docs/m7/roster-transition-vectors/reject-digest.bin",
+      "role": "golden-vector-bytes",
+      "required": true,
+      "bytes": 21822,
+      "sha384": "sha384:e26b5389327a240c87644747ff44aae086306b0dbfa87d9c7ae38ded1789b80eef4ad0f164ee0492d88e3fd96047acd2",
+      "notes": "byte-exact roster transition vector input"
+    },
+    {
+      "id": "roster-transition-vector/reject-duplicate-key",
+      "path": "docs/m7/roster-transition-vectors/reject-duplicate-key.bin",
+      "role": "golden-vector-bytes",
+      "required": true,
+      "bytes": 21822,
+      "sha384": "sha384:5bb9d3154770e08bc46ab1a06491a4d10900f522f65ba6d054ccaf8047b59624aa2aa7b981d6dc5d489050ae6562d459",
+      "notes": "byte-exact roster transition vector input"
+    },
+    {
+      "id": "roster-transition-vector/reject-fork",
+      "path": "docs/m7/roster-transition-vectors/reject-fork.bin",
+      "role": "golden-vector-bytes",
+      "required": true,
+      "bytes": 21822,
+      "sha384": "sha384:4fddc9b54495c2aef8fb5d11a3b27d8ff7e69851e9a3424766a70c75f5c794e3a8ffbd15746b812ce6a96deeb7bb3fcd",
+      "notes": "byte-exact roster transition vector input"
+    },
+    {
+      "id": "roster-transition-vector/reject-gap",
+      "path": "docs/m7/roster-transition-vectors/reject-gap.bin",
+      "role": "golden-vector-bytes",
+      "required": true,
+      "bytes": 21822,
+      "sha384": "sha384:4985b7234deacb95553574e207ace6f00bb84455be59aa58d048466ad0819948cce67e9af6c50cfeebe9fc82c05e9ba5",
+      "notes": "byte-exact roster transition vector input"
+    },
+    {
+      "id": "roster-transition-vector/reject-key-reassignment",
+      "path": "docs/m7/roster-transition-vectors/reject-key-reassignment.bin",
+      "role": "golden-vector-bytes",
+      "required": true,
+      "bytes": 21822,
+      "sha384": "sha384:9d41d0c4551cf1d426cadbbe035d6c36b2744189620eaa2ac7be4edd9718f284ad19d6ed3aab167b510b0dcb18d0b384",
+      "notes": "byte-exact roster transition vector input"
+    },
+    {
+      "id": "roster-transition-vector/reject-missing-authority",
+      "path": "docs/m7/roster-transition-vectors/reject-missing-authority.bin",
+      "role": "golden-vector-bytes",
+      "required": true,
+      "bytes": 21822,
+      "sha384": "sha384:35540144be37841d23eff2dfbc994d7dc04e966fde591ba1cc53908f9849e2bcd4babbb9442834c541347ed8be7c91fe",
+      "notes": "byte-exact roster transition vector input"
+    },
+    {
+      "id": "roster-transition-vector/reject-operator-id",
+      "path": "docs/m7/roster-transition-vectors/reject-operator-id.bin",
+      "role": "golden-vector-bytes",
+      "required": true,
+      "bytes": 21822,
+      "sha384": "sha384:782efc0fe97066a13f0f77dd61c96d649d16589c6bb7a18c31983f999d3340209ae5ddd98be7fe50f35a28de8ee5fc30",
+      "notes": "byte-exact roster transition vector input"
+    },
+    {
+      "id": "roster-transition-vector/reject-origin-scope",
+      "path": "docs/m7/roster-transition-vectors/reject-origin-scope.bin",
+      "role": "golden-vector-bytes",
+      "required": true,
+      "bytes": 21816,
+      "sha384": "sha384:0d21216574551f1bec9998acd3fc67a68a8dcf0000f3e1d181dd86ceb94fc8fa66ac1e9357f58028c7a782a0936782f3",
+      "notes": "byte-exact roster transition vector input"
+    },
+    {
+      "id": "roster-transition-vector/reject-overflow",
+      "path": "docs/m7/roster-transition-vectors/reject-overflow.bin",
+      "role": "golden-vector-bytes",
+      "required": true,
+      "bytes": 21822,
+      "sha384": "sha384:08b65ff1dbd8d1c0606fad1b177e7f1201801b2c8ff50fd8cfeb015208cd263c938ea837a32beea79aaf6be1e260af74",
+      "notes": "byte-exact roster transition vector input"
+    },
+    {
+      "id": "roster-transition-vector/reject-policy-rollback",
+      "path": "docs/m7/roster-transition-vectors/reject-policy-rollback.bin",
+      "role": "golden-vector-bytes",
+      "required": true,
+      "bytes": 21822,
+      "sha384": "sha384:bc86c3bc7ab4683436102d7bcff58840170f4394ec4178b4c8d8c61f61ef372a7106aeded823756fd304aa1109f2322e",
+      "notes": "byte-exact roster transition vector input"
+    },
+    {
+      "id": "roster-transition-vector/reject-policy-roster-mismatch",
+      "path": "docs/m7/roster-transition-vectors/reject-policy-roster-mismatch.bin",
+      "role": "golden-vector-bytes",
+      "required": true,
+      "bytes": 21822,
+      "sha384": "sha384:35540144be37841d23eff2dfbc994d7dc04e966fde591ba1cc53908f9849e2bcd4babbb9442834c541347ed8be7c91fe",
+      "notes": "byte-exact roster transition vector input"
+    },
+    {
+      "id": "roster-transition-vector/reject-profile-change",
+      "path": "docs/m7/roster-transition-vectors/reject-profile-change.bin",
+      "role": "golden-vector-bytes",
+      "required": true,
+      "bytes": 21822,
+      "sha384": "sha384:bc86c3bc7ab4683436102d7bcff58840170f4394ec4178b4c8d8c61f61ef372a7106aeded823756fd304aa1109f2322e",
+      "notes": "byte-exact roster transition vector input"
+    },
+    {
+      "id": "roster-transition-vector/reject-publisher-as-operator",
+      "path": "docs/m7/roster-transition-vectors/reject-publisher-as-operator.bin",
+      "role": "golden-vector-bytes",
+      "required": true,
+      "bytes": 21823,
+      "sha384": "sha384:1651e45d708b0d8b614cfaf5e95fb50682a8337a160f2ea908d99ee4148e3c01a44623949b5ca84a04918453171191bc",
+      "notes": "byte-exact roster transition vector input"
+    },
+    {
+      "id": "roster-transition-vector/reject-quorum-weakening",
+      "path": "docs/m7/roster-transition-vectors/reject-quorum-weakening.bin",
+      "role": "golden-vector-bytes",
+      "required": true,
+      "bytes": 21822,
+      "sha384": "sha384:a90b513520a2b1331b4e71031a1ad1adcd6f2b2d973407389eea969c41f2b4d2578d249606c3496945443806306b3491",
+      "notes": "byte-exact roster transition vector input"
+    },
+    {
+      "id": "roster-transition-vector/reject-retired-key",
+      "path": "docs/m7/roster-transition-vectors/reject-retired-key.bin",
+      "role": "golden-vector-bytes",
+      "required": true,
+      "bytes": 21822,
+      "sha384": "sha384:75ab8b11b56aacc0b1dbd6070457a8b1bbe511361a3e99e8f02b3d8fdcb80ec608a2d03deafd1e6eef0de809fc5c0766",
+      "notes": "byte-exact roster transition vector input"
+    },
+    {
+      "id": "roster-transition-vector/reject-signature",
+      "path": "docs/m7/roster-transition-vectors/reject-signature.bin",
+      "role": "golden-vector-bytes",
+      "required": true,
+      "bytes": 21822,
+      "sha384": "sha384:35540144be37841d23eff2dfbc994d7dc04e966fde591ba1cc53908f9849e2bcd4babbb9442834c541347ed8be7c91fe",
+      "notes": "byte-exact roster transition vector input"
+    },
+    {
+      "id": "roster-transition-vector/reject-signer-key",
+      "path": "docs/m7/roster-transition-vectors/reject-signer-key.bin",
+      "role": "golden-vector-bytes",
+      "required": true,
+      "bytes": 21822,
+      "sha384": "sha384:51b83311683017376c1c34b93681788785dbbf34a5869e1fbf542b5d0196279e1d095f91b89cb26ec0f5b1ed2d714a1e",
+      "notes": "byte-exact roster transition vector input"
+    },
+    {
+      "id": "roster-transition-vector/reject-target-log-scope",
+      "path": "docs/m7/roster-transition-vectors/reject-target-log-scope.bin",
+      "role": "golden-vector-bytes",
+      "required": true,
+      "bytes": 21822,
+      "sha384": "sha384:add1bf69d0cc09846907b08dceed48d93eec13b82d76e8388016012cc52afacc67603ec4cd2c0d202609abb23989dc1e",
+      "notes": "byte-exact roster transition vector input"
+    },
+    {
+      "id": "roster-transition-vector/reject-trailing-package",
+      "path": "docs/m7/roster-transition-vectors/reject-trailing-package.bin",
+      "role": "golden-vector-bytes",
+      "required": true,
+      "bytes": 21823,
+      "sha384": "sha384:dac649e2ac8b845ed84a308025013b1d800e71749d7c743ae5a6b5214194962299264b945e18fb74b5c1285bd0a496df",
+      "notes": "byte-exact roster transition vector input"
+    },
+    {
+      "id": "roster-transition-vector/reject-truncated-package",
+      "path": "docs/m7/roster-transition-vectors/reject-truncated-package.bin",
+      "role": "golden-vector-bytes",
+      "required": true,
+      "bytes": 21821,
+      "sha384": "sha384:47d1eef9b009212dc189ce26cbb158f36891f756bf6190cb0179e587c29cc3543eef59d9364ee1744aa7952ce5e0b766",
+      "notes": "byte-exact roster transition vector input"
+    },
+    {
+      "id": "roster-transition-vector/reject-unknown-transition-tag",
+      "path": "docs/m7/roster-transition-vectors/reject-unknown-transition-tag.bin",
+      "role": "golden-vector-bytes",
+      "required": true,
+      "bytes": 21822,
+      "sha384": "sha384:c4e7fedffb271e1e81370895646096caf2cc392c00e4840127e63a61f6e1b14830805dca45a03398550b371fddaf66d8",
+      "notes": "byte-exact roster transition vector input"
+    },
+    {
+      "id": "roster-transition-vector/reject-zero-cut",
+      "path": "docs/m7/roster-transition-vectors/reject-zero-cut.bin",
+      "role": "golden-vector-bytes",
+      "required": true,
+      "bytes": 21822,
+      "sha384": "sha384:b1a89b6e3b84c8f18b43ad39ad032f068f3d29095371dcfb2eb8ee7c9174b619d0c1ba4e5ac4fb0c97a6721baf088b47",
+      "notes": "byte-exact roster transition vector input"
+    }
+  ],
+  "oraclePins": [
+    {
+      "id": "oracle/m4-gen-wire-table",
+      "path": "docs/m4/gen_wire_table.py",
+      "role": "replay-oracle",
+      "required": true,
+      "bytes": 7823,
+      "sha384": "sha384:7b6837ca49565bfed8de488198b436e747ba432f2687e09e18cf0704471e9ae9811eb8c7ac076616162c24d9033f1524",
+      "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
+    },
+    {
+      "id": "oracle/m4-wire-table-data",
+      "path": "docs/m4/wire_table_data.py",
+      "role": "replay-oracle",
+      "required": true,
+      "bytes": 63850,
+      "sha384": "sha384:e4a05cfaa87b7919f6ea05ae38c0847acfa31a9234f24daf73ee9aa187b748ff7e9e581f97dc7354aa15c53de11afb03",
+      "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
+    },
+    {
+      "id": "oracle/m4-standalone-format",
+      "path": "docs/m4/standalone_format.py",
+      "role": "replay-oracle",
+      "required": true,
+      "bytes": 38465,
+      "sha384": "sha384:a73acedb888503356457bbfccc979945baf436acf32d25f7e5473cf8a9e875d200fadc700e076236650fe00418301973",
+      "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
+    },
+    {
+      "id": "oracle/m4-test-standalone-format",
+      "path": "docs/m4/test_standalone_format.py",
+      "role": "replay-oracle",
+      "required": true,
+      "bytes": 13475,
+      "sha384": "sha384:873d95d61af542b31f4ab2eca0c11bcdb7548858eb594efe256a6bec5669b5bd0d870958d21fc7dd6c01642ae67858d8",
+      "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
+    },
+    {
+      "id": "oracle/m4-python-trust",
+      "path": "docs/m4/python_trust.py",
+      "role": "replay-oracle",
+      "required": true,
+      "bytes": 42112,
+      "sha384": "sha384:7d138c9c4f5e52730ecadc711d80ce1b8d3ab63bb74f11d21b448af97958ce7eb251e85a982ed300d1b4ebff42287190",
+      "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
+    },
+    {
+      "id": "oracle/m4-df09-vector-generator",
+      "path": "docs/m4/df09_vector_generator.py",
+      "role": "replay-oracle",
+      "required": true,
+      "bytes": 29063,
+      "sha384": "sha384:02eab20c7d5e250c8b375bf23e5885bb096fd8a6e1270c2c5f3366aac0ca8591fec5d628eb93bc45734809f4ae1e8d82",
+      "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
+    },
+    {
+      "id": "oracle/m4-full-verifier",
+      "path": "docs/m4/full_verifier.py",
+      "role": "replay-oracle",
+      "required": true,
+      "bytes": 33542,
+      "sha384": "sha384:19710b3341d8458ae461b820b232fcb2eaba6ad9d81048a99ad497f287945fae02199efb49883292f17e444b6bb68e0f",
+      "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
+    },
+    {
+      "id": "oracle/m4-test-full-verifier",
+      "path": "docs/m4/test_full_verifier.py",
+      "role": "replay-oracle",
+      "required": true,
+      "bytes": 12946,
+      "sha384": "sha384:3adae3cd2a8d95294b8e694853ee4863594de8d89812ee8b3d2710a0d5fc17883bd28f74f2f3d6254c79948209d24e04",
+      "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
+    },
+    {
+      "id": "oracle/m4-python-legacy-v1",
+      "path": "docs/m4/python_legacy_v1.py",
+      "role": "replay-oracle",
+      "required": true,
+      "bytes": 32273,
+      "sha384": "sha384:0a8616106448702aac162828255601ed3ea6dba5f271657fc917443dd9b65842c2b4dc2d8498287d2c02ea8fd3233bcf",
+      "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
+    },
+    {
+      "id": "oracle/m4-python-reader",
+      "path": "docs/m4/python_reader.py",
+      "role": "replay-oracle",
+      "required": true,
+      "bytes": 58738,
+      "sha384": "sha384:b7e9f3cfa1783e9ab79de27fc452989cb1e8d3e4e1f712fa21e4e35ef2a7a638ea5c0948a219acc47c899db43ac329f4",
+      "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
+    },
+    {
+      "id": "oracle/m4-python-replay",
+      "path": "docs/m4/python_replay.py",
+      "role": "replay-oracle",
+      "required": true,
+      "bytes": 68141,
+      "sha384": "sha384:d7ff655535a13fb0d349e480a30f7f20016f80644f54265df3b5f2dfbfc2de8018b04974ecc4e5f12d28b92b08adcafd",
+      "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
+    },
+    {
+      "id": "oracle/m4-test-python-reader",
+      "path": "docs/m4/test_python_reader.py",
+      "role": "replay-oracle",
+      "required": true,
+      "bytes": 29183,
+      "sha384": "sha384:7a7ccf29a4cb057857c083c21f80de2aaeeb371f5e8e1081f9d97a4b9d045e9774c0edf0114bd6fb40dd2a2789e560f7",
+      "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
+    },
+    {
+      "id": "oracle/m4-test-python-replay",
+      "path": "docs/m4/test_python_replay.py",
+      "role": "replay-oracle",
+      "required": true,
+      "bytes": 47057,
+      "sha384": "sha384:69909fe2ec68d0297b0b29880171fa0e2fdad86d85ee8f9e2ecd218fc298aca3b922110e4e148074f0c9f5a86a45c980",
+      "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
+    },
+    {
+      "id": "oracle/m4-test-python-trust",
+      "path": "docs/m4/test_python_trust.py",
+      "role": "replay-oracle",
+      "required": true,
+      "bytes": 24125,
+      "sha384": "sha384:e80e859260dd35bbe55a10a182531e91d362efebd58ebaa95252f45807fcf686d9351d2e0e798c29d39f29eecc718ea9",
+      "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
+    },
+    {
+      "id": "oracle/m5-proof-fixture-reader",
+      "path": "docs/m5/proof_fixture_reader.py",
+      "role": "replay-oracle",
+      "required": true,
+      "bytes": 28204,
+      "sha384": "sha384:ee8ade1dfa6773a9f9da193966cc2072ce84a5c6abf52c1cee04cddc1de289b1c9f191e6d54359f9a626692b18b91541",
+      "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
+    },
+    {
+      "id": "oracle/m5-test-proof-fixtures",
+      "path": "docs/m5/test_proof_fixtures.py",
+      "role": "replay-oracle",
+      "required": true,
+      "bytes": 3539,
+      "sha384": "sha384:350f4046588f2cffb0156ab02dda8730ed847d6f9413165193bf83ef5fe1775cee35cc5e040db295c696445aed66e6ba",
+      "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
+    },
+    {
+      "id": "oracle/m5-demo-contract",
+      "path": "docs/m5/demo_contract.py",
+      "role": "replay-oracle",
+      "required": true,
+      "bytes": 55680,
+      "sha384": "sha384:0edd80d56ccc4be03d2bae757bf93fd7742de85c8eb8dbf2b9c4bbf3b30cf39c16846b147ae2d962086f77243661b632",
+      "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
+    },
+    {
+      "id": "oracle/m5-test-demo-contract",
+      "path": "docs/m5/test_demo_contract.py",
+      "role": "replay-oracle",
+      "required": true,
+      "bytes": 19397,
+      "sha384": "sha384:bad10b9ab68c55adca87e06eba926d59749f40ebef8ec801cff491ebed551032f56e7711793f9e6bb53286c01b099b8f",
+      "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
+    },
+    {
+      "id": "oracle/m5-verifier-contract",
+      "path": "docs/m5/verifier_contract.py",
+      "role": "replay-oracle",
+      "required": true,
+      "bytes": 52969,
+      "sha384": "sha384:6c3ef00045e940e1338f3306f3c60f364c59a86d621ccba80a3acf7750ab7a497d10fdce99a24c9ee5945f3fc98fff49",
+      "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
+    },
+    {
+      "id": "oracle/m5-test-verifier-contract",
+      "path": "docs/m5/test_verifier_contract.py",
+      "role": "replay-oracle",
+      "required": true,
+      "bytes": 29431,
+      "sha384": "sha384:1947fe2521855e10a844c135c77a75176c349ef81dd712ae5fabbd5a227733444a20934eb8ed0ea58ccef5341b2adb6f",
+      "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
+    },
+    {
+      "id": "oracle/m6-local-baseline",
+      "path": "docs/m6/local_baseline.py",
+      "role": "replay-oracle",
+      "required": true,
+      "bytes": 33877,
+      "sha384": "sha384:4365b0fe8cbf93a243e71752e5da2d9ff9c57da157a543ab3548ceac9ceaeb697e9d06c096573e1979ebb1831dcfa0f9",
+      "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
+    },
+    {
+      "id": "oracle/m6-test-local-baseline",
+      "path": "docs/m6/test_local_baseline.py",
+      "role": "replay-oracle",
+      "required": true,
+      "bytes": 9508,
+      "sha384": "sha384:3097f3bac3b0f665597fb9f16deb00a4739f7f7211ce75aacca6a01e0d5f5a47e009993db05975ecf7e978086f702149",
+      "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
+    },
+    {
+      "id": "oracle/m6-local-baseline-sh",
+      "path": "scripts/m6-local-baseline.sh",
+      "role": "replay-oracle",
+      "required": true,
+      "bytes": 338,
+      "sha384": "sha384:4a04b6a2e6018019a62ae2dc9f724954b0fb918d0e1e77966e0c9de8d7e4af0d3cca8f269a585975d293bf05f03be698",
+      "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
+    },
+    {
+      "id": "oracle/m6-local-baseline-ps1",
+      "path": "scripts/m6-local-baseline.ps1",
+      "role": "replay-oracle",
+      "required": true,
+      "bytes": 554,
+      "sha384": "sha384:86716926819ef8c2ff6567fec78fca4d2d615a79b5c76d2d2cc6c9c3a71af0e4afab6260211cd9067ae86cf6f1a32c95",
+      "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
+    },
+    {
+      "id": "oracle/m7-wire-codec",
+      "path": "docs/m7/m7_wire.py",
+      "role": "replay-oracle",
+      "required": true,
+      "bytes": 40387,
+      "sha384": "sha384:f311a25d2159aa37e0edfe07c39ddfd9d522e5dc007bd75bb4335dffcd48344237f9ebe017788f8f00efd12bc13c1e09",
+      "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
+    },
+    {
+      "id": "oracle/m7-wire-vector-generator",
+      "path": "docs/m7/wire_vector_generator.py",
+      "role": "replay-oracle",
+      "required": true,
+      "bytes": 39394,
+      "sha384": "sha384:b5be8ea6d26d27d1ca1aa3196287a24cc62f2844314184264604a244644a6fc1fbd1e23d484ef58ae3b7d5aab001c022",
+      "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
+    },
+    {
+      "id": "oracle/m7-test-wire-vectors",
+      "path": "docs/m7/test_wire_vectors.py",
+      "role": "replay-oracle",
+      "required": true,
+      "bytes": 18591,
+      "sha384": "sha384:f5cfa220046185876528bddeb2367847a077a88b84a1ae108ec7271208e690fafd5fde9d6bb1dc774d49d490c5af014c",
+      "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
+    },
+    {
+      "id": "oracle/m7-test-wire-independent-reader",
+      "path": "docs/m7/test_wire_independent_reader.py",
+      "role": "replay-oracle",
+      "required": true,
+      "bytes": 5552,
+      "sha384": "sha384:0bdabd4710a7baa26f40e44e5e60e176259e92e41e0785a26b944a1a89088f82812f4f204dd8a290a2d00c90a6ed73aa",
+      "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
+    },
+    {
+      "id": "oracle/m7-test-wire-table",
+      "path": "docs/m7/test_wire_table.py",
+      "role": "replay-oracle",
+      "required": true,
+      "bytes": 3153,
+      "sha384": "sha384:f76aa4d312b68da837da6904a32220ded22148ee2fda8575897fe7498c68269869b435a4b2b1a91a5e7b429d7820b717",
+      "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
+    },
+    {
+      "id": "oracle/m7-gen-wire-table",
+      "path": "docs/m7/gen_wire_table.py",
+      "role": "replay-oracle",
+      "required": true,
+      "bytes": 3288,
+      "sha384": "sha384:caf5341fda0f67b054ef2cf98c20d5ac57f8044d796d21198c2b23bdb2e7348ff1ae431b858e677732d8ba65de226813",
+      "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
+    },
+    {
+      "id": "oracle/m7-wire-table-data",
+      "path": "docs/m7/wire_table_data.py",
+      "role": "replay-oracle",
+      "required": true,
+      "bytes": 13912,
+      "sha384": "sha384:e65e35b7ad4f3b012fd39511bc3062d982a42f9654ed9e6aec733aad2a788b2ef1471bc081a6310f9717987f227fbea6",
+      "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
+    },
+    {
+      "id": "oracle/m7-roster-transition-reader",
+      "path": "docs/m7/roster_transition_reader.py",
+      "role": "replay-oracle",
+      "required": true,
+      "bytes": 30255,
+      "sha384": "sha384:3a2779a0706761f2df145d003a5ed4c8d2954e8207985e85c902743bc3452a7460af9844205e2dae168e5b9d810405ff",
+      "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
+    },
+    {
+      "id": "oracle/m7-generate-roster-transition-vectors",
+      "path": "docs/m7/generate_roster_transition_vectors.py",
+      "role": "replay-oracle",
+      "required": true,
+      "bytes": 18379,
+      "sha384": "sha384:d0c2222627dd69890742b5354dc9455ba2d531d40548215d0ff776604eb9d14a1b33b0e8c80d4b76a50b9f95e9d7023c",
+      "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
+    },
+    {
+      "id": "oracle/m7-test-roster-transition-vectors",
+      "path": "docs/m7/test_roster_transition_vectors.py",
+      "role": "replay-oracle",
+      "required": true,
+      "bytes": 5666,
+      "sha384": "sha384:6346c725bbffd3a5dc15dce6a0a8618c08c2616a22c027e7800e342ca4977dcb5f0528eb43c528e75ed34b6eed9b2d3b",
+      "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
+    },
+    {
+      "id": "oracle/m7-qualification-test",
+      "path": "docs/m7/test_m7_qualify.py",
+      "role": "replay-oracle",
+      "required": true,
+      "bytes": 50187,
+      "sha384": "sha384:ad2b9b18e87f17765ec22f2c1bac6dbdde41a03788a71f8b8a00284bb9d471edfedb0693e7396b74884148fb9478a412",
+      "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
+    },
+    {
+      "id": "oracle/m7-qualification-script",
+      "path": "scripts/m7-qualify.py",
+      "role": "replay-oracle",
+      "required": true,
+      "bytes": 127857,
+      "sha384": "sha384:1ac01cd686615e4ff4ffde08211004c835c31dde69574cc8ba4926b20a023b90afb98ba59c6ca3ec6dde81c5b72d0493",
+      "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
+    },
+    {
+      "id": "oracle/roster-transition-rust-tests",
+      "path": "crates/pqvcs-server-core/src/roster_transition/tests.rs",
+      "role": "replay-oracle",
+      "required": true,
+      "bytes": 27606,
+      "sha384": "sha384:f35402e5030dec1a5e04612e573d3f32c064df009e3a6d5a8bb29c83e0566277d76650b0f96a42f846494dc56027c02b",
+      "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
+    }
+  ],
+  "corpora": {
+    "wireVectors": {
+      "manifestPin": "golden/wire-vector-manifest",
+      "schema": "m7-wire-vector-corpus/v1",
+      "objectCount": 76,
+      "caseCount": 47,
+      "positiveCases": 21,
+      "negativeCases": 26,
+      "byteEncoding": "each object carries exact bytesHex plus SHA-256 and SHA-384 digests; no external object references",
+      "legacyBaseProof": "crates/pqvcs-cli/tests/fixtures/positive-agent-change.ocp"
+    },
+    "rosterTransitionVectors": {
+      "manifestPin": "golden/roster-transition-vector-manifest",
+      "schema": "pqvcs-m7-roster-transition-vectors/v1",
+      "caseCount": 28,
+      "acceptCases": 3,
+      "rejectCases": 25,
+      "genesisRosterFile": "genesis-roster.bin",
+      "genesisRosterSha384": "1b9490e0490f18ec9e1bdaab9f2855cae65a2142da789e1f13d21d0ec2d829819a1c13baa421c6ef379384e6124e99df",
+      "zeroTransitionId": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "maximumTransitionsPerPath": 64,
+      "packageLayout": "S(T) || B(authorityEvidence) || B(policyCommitEvidence)",
+      "transitionTag": "pqvcs/rostertransition/v1"
+    }
+  },
+  "caseClassification": {
+    "definition": {
+      "codec": "byte-level schema dispatch, canonical decoding/re-encoding, digest-preimage shape, or resource-bound oracle; it does not by itself establish authorization",
+      "semantic": "signature, authority, policy, quorum, witness, replay, rollback, cutover, or scenario oracle requiring meaning beyond byte structure",
+      "rule": "a case may carry signed bytes and still be codec when its declared oracle is only byte-exact decode/re-encode or structural refusal"
+    },
+    "wireCases": [
+      {
+        "id": "negative/transition/strict/same-epoch-fork",
+        "type": "scenario-negative",
+        "class": "semantic",
+        "basis": "stateful replay, rollback, cutover, or intersection scenario oracle",
+        "expectedOutcome": "refusal",
+        "expectedCode": "ERR_TRANSITION_FORK",
+        "expectedOffset": null,
+        "oracleObject": null
+      },
+      {
+        "id": "positive/strict/protected-proof-epoch0",
+        "type": "positive",
+        "class": "codec",
+        "basis": "canonical decode/re-encode control; no authorization verdict",
+        "expectedOutcome": "decode-reencode-byte-exact",
+        "expectedCode": null,
+        "expectedOffset": null,
+        "oracleObject": "strict/change-proof-v2/epoch0"
+      },
+      {
+        "id": "positive/strict/protected-proof-epoch1",
+        "type": "positive",
+        "class": "codec",
+        "basis": "canonical decode/re-encode control; no authorization verdict",
+        "expectedOutcome": "decode-reencode-byte-exact",
+        "expectedCode": null,
+        "expectedOffset": null,
+        "oracleObject": "strict/change-proof-v2/epoch1"
+      },
+      {
+        "id": "positive/strict/protected-proof-epoch2",
+        "type": "positive",
+        "class": "codec",
+        "basis": "canonical decode/re-encode control; no authorization verdict",
+        "expectedOutcome": "decode-reencode-byte-exact",
+        "expectedCode": null,
+        "expectedOffset": null,
+        "oracleObject": "strict/change-proof-v2/epoch2"
+      },
+      {
+        "id": "negative/transition/composite/same-epoch-fork",
+        "type": "scenario-negative",
+        "class": "semantic",
+        "basis": "stateful replay, rollback, cutover, or intersection scenario oracle",
+        "expectedOutcome": "refusal",
+        "expectedCode": "ERR_TRANSITION_FORK",
+        "expectedOffset": null,
+        "oracleObject": null
+      },
+      {
+        "id": "positive/composite/protected-proof-epoch0",
+        "type": "positive",
+        "class": "codec",
+        "basis": "canonical decode/re-encode control; no authorization verdict",
+        "expectedOutcome": "decode-reencode-byte-exact",
+        "expectedCode": null,
+        "expectedOffset": null,
+        "oracleObject": "composite/change-proof-v2/epoch0"
+      },
+      {
+        "id": "positive/composite/protected-proof-epoch1",
+        "type": "positive",
+        "class": "codec",
+        "basis": "canonical decode/re-encode control; no authorization verdict",
+        "expectedOutcome": "decode-reencode-byte-exact",
+        "expectedCode": null,
+        "expectedOffset": null,
+        "oracleObject": "composite/change-proof-v2/epoch1"
+      },
+      {
+        "id": "positive/composite/protected-proof-epoch2",
+        "type": "positive",
+        "class": "codec",
+        "basis": "canonical decode/re-encode control; no authorization verdict",
+        "expectedOutcome": "decode-reencode-byte-exact",
+        "expectedCode": null,
+        "expectedOffset": null,
+        "oracleObject": "composite/change-proof-v2/epoch2"
+      },
+      {
+        "id": "positive/strict/signed-transition-epoch1",
+        "type": "positive",
+        "class": "semantic",
+        "basis": "signature and authority validation oracle",
+        "expectedOutcome": "signature-valid",
+        "expectedCode": null,
+        "expectedOffset": null,
+        "oracleObject": "strict/transition-package/epoch1"
+      },
+      {
+        "id": "positive/strict/signed-transition-epoch2",
+        "type": "positive",
+        "class": "semantic",
+        "basis": "signature and authority validation oracle",
+        "expectedOutcome": "signature-valid",
+        "expectedCode": null,
+        "expectedOffset": null,
+        "oracleObject": "strict/transition-package/epoch2"
+      },
+      {
+        "id": "positive/strict/policy-release-epoch0",
+        "type": "positive",
+        "class": "semantic",
+        "basis": "signature and authority validation oracle",
+        "expectedOutcome": "signature-valid",
+        "expectedCode": null,
+        "expectedOffset": null,
+        "oracleObject": "strict/policy-release/epoch0"
+      },
+      {
+        "id": "positive/strict/policy-release-epoch1",
+        "type": "positive",
+        "class": "semantic",
+        "basis": "signature and authority validation oracle",
+        "expectedOutcome": "signature-valid",
+        "expectedCode": null,
+        "expectedOffset": null,
+        "oracleObject": "strict/policy-release/epoch1"
+      },
+      {
+        "id": "positive/strict/policy-release-epoch2",
+        "type": "positive",
+        "class": "semantic",
+        "basis": "signature and authority validation oracle",
+        "expectedOutcome": "signature-valid",
+        "expectedCode": null,
+        "expectedOffset": null,
+        "oracleObject": "strict/policy-release/epoch2"
+      },
+      {
+        "id": "positive/composite/signed-transition-epoch1",
+        "type": "positive",
+        "class": "semantic",
+        "basis": "signature and authority validation oracle",
+        "expectedOutcome": "signature-valid",
+        "expectedCode": null,
+        "expectedOffset": null,
+        "oracleObject": "composite/transition-package/epoch1"
+      },
+      {
+        "id": "positive/composite/signed-transition-epoch2",
+        "type": "positive",
+        "class": "semantic",
+        "basis": "signature and authority validation oracle",
+        "expectedOutcome": "signature-valid",
+        "expectedCode": null,
+        "expectedOffset": null,
+        "oracleObject": "composite/transition-package/epoch2"
+      },
+      {
+        "id": "positive/composite/policy-release-epoch0",
+        "type": "positive",
+        "class": "semantic",
+        "basis": "signature and authority validation oracle",
+        "expectedOutcome": "signature-valid",
+        "expectedCode": null,
+        "expectedOffset": null,
+        "oracleObject": "composite/policy-release/epoch0"
+      },
+      {
+        "id": "positive/composite/policy-release-epoch1",
+        "type": "positive",
+        "class": "semantic",
+        "basis": "signature and authority validation oracle",
+        "expectedOutcome": "signature-valid",
+        "expectedCode": null,
+        "expectedOffset": null,
+        "oracleObject": "composite/policy-release/epoch1"
+      },
+      {
+        "id": "positive/composite/policy-release-epoch2",
+        "type": "positive",
+        "class": "semantic",
+        "basis": "signature and authority validation oracle",
+        "expectedOutcome": "signature-valid",
+        "expectedCode": null,
+        "expectedOffset": null,
+        "oracleObject": "composite/policy-release/epoch2"
+      },
+      {
+        "id": "positive/scenario/strict/epoch-zero-proof-replay-after-two-transitions",
+        "type": "scenario-positive",
+        "class": "semantic",
+        "basis": "stateful replay, rollback, cutover, or intersection scenario oracle",
+        "expectedOutcome": "historical-replay-byte-stable",
+        "expectedCode": null,
+        "expectedOffset": null,
+        "oracleObject": null
+      },
+      {
+        "id": "negative/scenario/strict/rollback-cannot-reactivate-epoch-zero-pointer",
+        "type": "scenario-negative",
+        "class": "semantic",
+        "basis": "stateful replay, rollback, cutover, or intersection scenario oracle",
+        "expectedOutcome": "refusal",
+        "expectedCode": "ERR_POLICY_ROLLBACK_REACTIVATION",
+        "expectedOffset": null,
+        "oracleObject": null
+      },
+      {
+        "id": "positive/scenario/strict/two-id-intersection-across-cut",
+        "type": "scenario-positive",
+        "class": "semantic",
+        "basis": "stateful replay, rollback, cutover, or intersection scenario oracle",
+        "expectedOutcome": "intersection-at-least-f-plus-one",
+        "expectedCode": null,
+        "expectedOffset": null,
+        "oracleObject": null
+      },
+      {
+        "id": "positive/scenario/composite/epoch-zero-proof-replay-after-two-transitions",
+        "type": "scenario-positive",
+        "class": "semantic",
+        "basis": "stateful replay, rollback, cutover, or intersection scenario oracle",
+        "expectedOutcome": "historical-replay-byte-stable",
+        "expectedCode": null,
+        "expectedOffset": null,
+        "oracleObject": null
+      },
+      {
+        "id": "negative/scenario/composite/rollback-cannot-reactivate-epoch-zero-pointer",
+        "type": "scenario-negative",
+        "class": "semantic",
+        "basis": "stateful replay, rollback, cutover, or intersection scenario oracle",
+        "expectedOutcome": "refusal",
+        "expectedCode": "ERR_POLICY_ROLLBACK_REACTIVATION",
+        "expectedOffset": null,
+        "oracleObject": null
+      },
+      {
+        "id": "positive/scenario/composite/two-id-intersection-across-cut",
+        "type": "scenario-positive",
+        "class": "semantic",
+        "basis": "stateful replay, rollback, cutover, or intersection scenario oracle",
+        "expectedOutcome": "intersection-at-least-f-plus-one",
+        "expectedCode": null,
+        "expectedOffset": null,
+        "oracleObject": null
+      },
+      {
+        "id": "negative/transition/epoch-gap",
+        "type": "negative",
+        "class": "semantic",
+        "basis": "transition continuity, cut, key, epoch, or signature semantics",
+        "expectedOutcome": "refusal",
+        "expectedCode": "ERR_TRANSITION_EPOCH_GAP",
+        "expectedOffset": 468,
+        "oracleObject": "negative-object/transition/epoch-gap"
+      },
+      {
+        "id": "negative/transition/previous-nonzero-at-genesis",
+        "type": "negative",
+        "class": "semantic",
+        "basis": "transition continuity, cut, key, epoch, or signature semantics",
+        "expectedOutcome": "refusal",
+        "expectedCode": "ERR_TRANSITION_PREVIOUS",
+        "expectedOffset": 420,
+        "oracleObject": "negative-object/transition/previous-nonzero-at-genesis"
+      },
+      {
+        "id": "negative/transition/successor-roster-digest",
+        "type": "negative",
+        "class": "semantic",
+        "basis": "transition continuity, cut, key, epoch, or signature semantics",
+        "expectedOutcome": "refusal",
+        "expectedCode": "ERR_TRANSITION_DIGEST",
+        "expectedOffset": 480,
+        "oracleObject": "negative-object/transition/successor-roster-digest"
+      },
+      {
+        "id": "negative/transition/cut-receipt",
+        "type": "negative",
+        "class": "semantic",
+        "basis": "transition continuity, cut, key, epoch, or signature semantics",
+        "expectedOutcome": "refusal",
+        "expectedCode": "ERR_TRANSITION_CUT",
+        "expectedOffset": 21801,
+        "oracleObject": "negative-object/transition/cut-receipt"
+      },
+      {
+        "id": "negative/transition/cut-root-target",
+        "type": "negative",
+        "class": "semantic",
+        "basis": "transition continuity, cut, key, epoch, or signature semantics",
+        "expectedOutcome": "refusal",
+        "expectedCode": "ERR_TRANSITION_CUT",
+        "expectedOffset": 21749,
+        "oracleObject": "negative-object/transition/cut-root-target"
+      },
+      {
+        "id": "negative/transition/epoch-overflow",
+        "type": "negative",
+        "class": "semantic",
+        "basis": "transition continuity, cut, key, epoch, or signature semantics",
+        "expectedOutcome": "refusal",
+        "expectedCode": "ERR_TRANSITION_EPOCH_OVERFLOW",
+        "expectedOffset": 468,
+        "oracleObject": "negative-object/transition/epoch-overflow"
+      },
+      {
+        "id": "negative/transition/bad-signature",
+        "type": "negative",
+        "class": "semantic",
+        "basis": "transition continuity, cut, key, epoch, or signature semantics",
+        "expectedOutcome": "refusal",
+        "expectedCode": "ERR_SIGNATURE_INVALID",
+        "expectedOffset": 26496,
+        "oracleObject": "negative-object/transition/bad-signature"
+      },
+      {
+        "id": "negative/transition/old-key-replayed-after-cut",
+        "type": "scenario-negative",
+        "class": "semantic",
+        "basis": "stateful replay, rollback, cutover, or intersection scenario oracle",
+        "expectedOutcome": "refusal",
+        "expectedCode": "ERR_EPOCH_RETIRED_KEY",
+        "expectedOffset": null,
+        "oracleObject": null
+      },
+      {
+        "id": "negative/transition/mixed-epoch-evidence",
+        "type": "scenario-negative",
+        "class": "semantic",
+        "basis": "stateful replay, rollback, cutover, or intersection scenario oracle",
+        "expectedOutcome": "refusal",
+        "expectedCode": "ERR_EPOCH_MIXED",
+        "expectedOffset": null,
+        "oracleObject": null
+      },
+      {
+        "id": "negative/transition/missing-authority",
+        "type": "scenario-negative",
+        "class": "semantic",
+        "basis": "stateful replay, rollback, cutover, or intersection scenario oracle",
+        "expectedOutcome": "refusal",
+        "expectedCode": "ERR_TRANSITION_AUTHORITY",
+        "expectedOffset": null,
+        "oracleObject": null
+      },
+      {
+        "id": "negative/quorum/strict-native-head-missing",
+        "type": "scenario-negative",
+        "class": "semantic",
+        "basis": "stateful replay, rollback, cutover, or intersection scenario oracle",
+        "expectedOutcome": "refusal",
+        "expectedCode": "ERR_STRICT_NATIVE_HEAD_QUORUM",
+        "expectedOffset": null,
+        "oracleObject": null
+      },
+      {
+        "id": "negative/descriptor/missing-request",
+        "type": "negative",
+        "class": "semantic",
+        "basis": "witness descriptor shape, ordering, or inline/conflicting-copy control",
+        "expectedOutcome": "refusal",
+        "expectedCode": "ERR_WITNESS_REQUEST_MISSING",
+        "expectedOffset": null,
+        "oracleObject": "negative-object/descriptor/missing-request"
+      },
+      {
+        "id": "negative/descriptor/duplicate-kind-index",
+        "type": "negative",
+        "class": "codec",
+        "basis": "witness descriptor shape, ordering, or inline/conflicting-copy control",
+        "expectedOutcome": "refusal",
+        "expectedCode": "ERR_WITNESS_EVIDENCE_DUPLICATE",
+        "expectedOffset": 1336,
+        "oracleObject": "negative-object/descriptor/duplicate-kind-index"
+      },
+      {
+        "id": "negative/descriptor/unknown-kind",
+        "type": "negative",
+        "class": "codec",
+        "basis": "witness descriptor shape, ordering, or inline/conflicting-copy control",
+        "expectedOutcome": "refusal",
+        "expectedCode": "ERR_WITNESS_EVIDENCE_KIND",
+        "expectedOffset": 297,
+        "oracleObject": "negative-object/descriptor/unknown-kind"
+      },
+      {
+        "id": "negative/descriptor/inline-content-conflict",
+        "type": "negative",
+        "class": "codec",
+        "basis": "witness descriptor shape, ordering, or inline/conflicting-copy control",
+        "expectedOutcome": "refusal",
+        "expectedCode": "ERR_WITNESS_EVIDENCE_CONTENT",
+        "expectedOffset": 999,
+        "oracleObject": "negative-object/descriptor/inline-content-conflict"
+      },
+      {
+        "id": "negative/mixed-version/v1-read-as-v2",
+        "type": "negative",
+        "class": "codec",
+        "basis": "schema/version dispatch at the outer tag",
+        "expectedOutcome": "refusal",
+        "expectedCode": "ERR_PCC_SCHEMA_VERSION",
+        "expectedOffset": 0,
+        "oracleObject": "legacy/change-proof-v1"
+      },
+      {
+        "id": "negative/mixed-version/v2-read-as-v1",
+        "type": "negative",
+        "class": "codec",
+        "basis": "schema/version dispatch at the outer tag",
+        "expectedOutcome": "refusal",
+        "expectedCode": "ERR_PCC_SCHEMA_VERSION",
+        "expectedOffset": 0,
+        "oracleObject": "strict/change-proof-v2/epoch1"
+      },
+      {
+        "id": "negative/pcc/publication-field13-list-shape",
+        "type": "negative",
+        "class": "codec",
+        "basis": "publication field 13 exact-shape control",
+        "expectedOutcome": "refusal",
+        "expectedCode": "ERR_PCC_PUBLICATION_SHAPE",
+        "expectedOffset": null,
+        "oracleObject": "negative-object/pcc/publication-field13-list-shape"
+      },
+      {
+        "id": "negative/pcc/publication-v1-digest-domain",
+        "type": "negative",
+        "class": "codec",
+        "basis": "digest-domain preimage control",
+        "expectedOutcome": "refusal",
+        "expectedCode": "ERR_PCC_DIGEST_MISMATCH",
+        "expectedOffset": null,
+        "oracleObject": "negative-object/pcc/publication-v1-digest-domain"
+      },
+      {
+        "id": "negative/pcc/required-evidence-missing",
+        "type": "negative",
+        "class": "semantic",
+        "basis": "policy-required witness-closure semantics",
+        "expectedOutcome": "refusal",
+        "expectedCode": "ERR_WITNESS_EVIDENCE_REQUIRED",
+        "expectedOffset": null,
+        "oracleObject": "negative-object/pcc/required-evidence-missing"
+      },
+      {
+        "id": "negative/pcc/stripped-required-flag",
+        "type": "negative",
+        "class": "semantic",
+        "basis": "policy-required witness-closure semantics",
+        "expectedOutcome": "refusal",
+        "expectedCode": "ERR_WITNESS_EVIDENCE_REQUIRED",
+        "expectedOffset": null,
+        "oracleObject": "negative-object/pcc/stripped-required-flag"
+      },
+      {
+        "id": "positive/chain/64-transitions-at-bound",
+        "type": "chain-positive",
+        "class": "codec",
+        "basis": "verification-path resource bound independent of authority",
+        "expectedOutcome": "within-resource-bound",
+        "expectedCode": null,
+        "expectedOffset": null,
+        "oracleObject": null
+      },
+      {
+        "id": "negative/chain/65-transitions-over-bound",
+        "type": "chain-negative",
+        "class": "codec",
+        "basis": "verification-path resource bound independent of authority",
+        "expectedOutcome": "refusal",
+        "expectedCode": "ERR_TRANSITION_CHAIN_BOUND",
+        "expectedOffset": 64,
+        "oracleObject": null
+      }
+    ],
+    "wireCounts": {
+      "total": 47,
+      "codec": 15,
+      "semantic": 32,
+      "positive": 21,
+      "negative": 26
+    },
+    "rosterTransitionCases": [
+      {
+        "id": "accept-epoch-1",
+        "class": "semantic",
+        "expectedStatus": "accept",
+        "expectedKind": null,
+        "expectedField": null,
+        "expectedOffset": null,
+        "expectedTransitionId": "bab8c094f269f59c0bf900f091e4c6d29935c14690c56e17a7fd23232c0cba29eec568aea780a79b9318996deac75151",
+        "expectedRosterSha384": "99a4d147359c96ea540329242f5dfa4319ddf25bbb74b6385e66567e437ec260802a2ccbcb2374a27d730732a4bf0b09",
+        "expectedToRoster": "99a4d147359c96ea540329242f5dfa4319ddf25bbb74b6385e66567e437ec260802a2ccbcb2374a27d730732a4bf0b09",
+        "basis": "signed authority, roster continuity, policy, cut, quorum, or key semantics"
+      },
+      {
+        "id": "accept-epoch-2",
+        "class": "semantic",
+        "expectedStatus": "accept",
+        "expectedKind": null,
+        "expectedField": null,
+        "expectedOffset": null,
+        "expectedTransitionId": "c0a4e423a790667d1a85567d3b5e20e58bde55de0babf2ebf9f96c47622ec838f2ae8622c8d9c1dc9d2708ea9a80148b",
+        "expectedRosterSha384": "c8e00a76a96de9e0f02c114ed16bb4ac23360bba6dffa2e888bae7be5c28e0379f78a2487423d9beca30ff3e2566bf45",
+        "expectedToRoster": "c8e00a76a96de9e0f02c114ed16bb4ac23360bba6dffa2e888bae7be5c28e0379f78a2487423d9beca30ff3e2566bf45",
+        "basis": "signed authority, roster continuity, policy, cut, quorum, or key semantics"
+      },
+      {
+        "id": "accept-epoch-1-default-profile",
+        "class": "semantic",
+        "expectedStatus": "accept",
+        "expectedKind": null,
+        "expectedField": null,
+        "expectedOffset": null,
+        "expectedTransitionId": "c5db6027c3a874511489dd417c25d5f91cd96d891ebd7c1866a4cba177a3eb10fc9e9d8d961349e6255b5e8c5425172b",
+        "expectedRosterSha384": "99a4d147359c96ea540329242f5dfa4319ddf25bbb74b6385e66567e437ec260802a2ccbcb2374a27d730732a4bf0b09",
+        "expectedToRoster": "99a4d147359c96ea540329242f5dfa4319ddf25bbb74b6385e66567e437ec260802a2ccbcb2374a27d730732a4bf0b09",
+        "basis": "signed authority, roster continuity, policy, cut, quorum, or key semantics"
+      },
+      {
+        "id": "reject-gap",
+        "class": "semantic",
+        "expectedStatus": "reject",
+        "expectedKind": "MonotonicityViolation",
+        "expectedField": "fromEpoch",
+        "expectedOffset": 351,
+        "expectedTransitionId": null,
+        "expectedRosterSha384": null,
+        "expectedToRoster": null,
+        "basis": "signed authority, roster continuity, policy, cut, quorum, or key semantics"
+      },
+      {
+        "id": "reject-overflow",
+        "class": "semantic",
+        "expectedStatus": "reject",
+        "expectedKind": "MonotonicityViolation",
+        "expectedField": "toEpoch",
+        "expectedOffset": 463,
+        "expectedTransitionId": null,
+        "expectedRosterSha384": null,
+        "expectedToRoster": null,
+        "basis": "signed authority, roster continuity, policy, cut, quorum, or key semantics"
+      },
+      {
+        "id": "reject-fork",
+        "class": "semantic",
+        "expectedStatus": "reject",
+        "expectedKind": "ScopeMismatch",
+        "expectedField": "previousTransition",
+        "expectedOffset": 408,
+        "expectedTransitionId": null,
+        "expectedRosterSha384": null,
+        "expectedToRoster": null,
+        "basis": "signed authority, roster continuity, policy, cut, quorum, or key semantics"
+      },
+      {
+        "id": "reject-digest",
+        "class": "semantic",
+        "expectedStatus": "reject",
+        "expectedKind": "ScopeMismatch",
+        "expectedField": "toRoster",
+        "expectedOffset": 468,
+        "expectedTransitionId": null,
+        "expectedRosterSha384": null,
+        "expectedToRoster": null,
+        "basis": "signed authority, roster continuity, policy, cut, quorum, or key semantics"
+      },
+      {
+        "id": "reject-origin-scope",
+        "class": "semantic",
+        "expectedStatus": "reject",
+        "expectedKind": "ScopeMismatch",
+        "expectedField": "origin",
+        "expectedOffset": 274,
+        "expectedTransitionId": null,
+        "expectedRosterSha384": null,
+        "expectedToRoster": null,
+        "basis": "signed authority, roster continuity, policy, cut, quorum, or key semantics"
+      },
+      {
+        "id": "reject-zero-cut",
+        "class": "semantic",
+        "expectedStatus": "reject",
+        "expectedKind": "InvalidValue",
+        "expectedField": "lastOldSize",
+        "expectedOffset": 21652,
+        "expectedTransitionId": null,
+        "expectedRosterSha384": null,
+        "expectedToRoster": null,
+        "basis": "signed authority, roster continuity, policy, cut, quorum, or key semantics"
+      },
+      {
+        "id": "reject-operator-id",
+        "class": "semantic",
+        "expectedStatus": "reject",
+        "expectedKind": "ScopeMismatch",
+        "expectedField": "nextRosterBytes.roster.operator.id",
+        "expectedOffset": 16388,
+        "expectedTransitionId": null,
+        "expectedRosterSha384": null,
+        "expectedToRoster": null,
+        "basis": "signed authority, roster continuity, policy, cut, quorum, or key semantics"
+      },
+      {
+        "id": "reject-quorum-weakening",
+        "class": "semantic",
+        "expectedStatus": "reject",
+        "expectedKind": "ScopeMismatch",
+        "expectedField": "nextRosterBytes.roster.f",
+        "expectedOffset": 577,
+        "expectedTransitionId": null,
+        "expectedRosterSha384": null,
+        "expectedToRoster": null,
+        "basis": "signed authority, roster continuity, policy, cut, quorum, or key semantics"
+      },
+      {
+        "id": "reject-retired-key",
+        "class": "semantic",
+        "expectedStatus": "reject",
+        "expectedKind": "InvalidValue",
+        "expectedField": "nextRosterBytes.roster.retiredKey",
+        "expectedOffset": 16423,
+        "expectedTransitionId": null,
+        "expectedRosterSha384": null,
+        "expectedToRoster": null,
+        "basis": "signed authority, roster continuity, policy, cut, quorum, or key semantics"
+      },
+      {
+        "id": "reject-duplicate-key",
+        "class": "semantic",
+        "expectedStatus": "reject",
+        "expectedKind": "InvalidValue",
+        "expectedField": "nextRosterBytes.roster",
+        "expectedOffset": 16423,
+        "expectedTransitionId": null,
+        "expectedRosterSha384": null,
+        "expectedToRoster": null,
+        "basis": "signed authority, roster continuity, policy, cut, quorum, or key semantics"
+      },
+      {
+        "id": "reject-cut-regression",
+        "class": "semantic",
+        "expectedStatus": "reject",
+        "expectedKind": "MonotonicityViolation",
+        "expectedField": "lastOldSize",
+        "expectedOffset": 21652,
+        "expectedTransitionId": null,
+        "expectedRosterSha384": null,
+        "expectedToRoster": null,
+        "basis": "signed authority, roster continuity, policy, cut, quorum, or key semantics"
+      },
+      {
+        "id": "reject-target-log-scope",
+        "class": "semantic",
+        "expectedStatus": "reject",
+        "expectedKind": "ScopeMismatch",
+        "expectedField": "CTX.targetLog",
+        "expectedOffset": 190,
+        "expectedTransitionId": null,
+        "expectedRosterSha384": null,
+        "expectedToRoster": null,
+        "basis": "signed authority, roster continuity, policy, cut, quorum, or key semantics"
+      },
+      {
+        "id": "reject-signer-key",
+        "class": "semantic",
+        "expectedStatus": "reject",
+        "expectedKind": "ScopeMismatch",
+        "expectedField": "SH.keyIds",
+        "expectedOffset": 78,
+        "expectedTransitionId": null,
+        "expectedRosterSha384": null,
+        "expectedToRoster": null,
+        "basis": "signed authority, roster continuity, policy, cut, quorum, or key semantics"
+      },
+      {
+        "id": "reject-publisher-as-operator",
+        "class": "semantic",
+        "expectedStatus": "reject",
+        "expectedKind": "ScopeMismatch",
+        "expectedField": "nextRosterBytes.roster.publisher",
+        "expectedOffset": 618,
+        "expectedTransitionId": null,
+        "expectedRosterSha384": null,
+        "expectedToRoster": null,
+        "basis": "signed authority, roster continuity, policy, cut, quorum, or key semantics"
+      },
+      {
+        "id": "reject-key-reassignment",
+        "class": "semantic",
+        "expectedStatus": "reject",
+        "expectedKind": "ScopeMismatch",
+        "expectedField": "nextRosterBytes.roster.keyBinding",
+        "expectedOffset": 11162,
+        "expectedTransitionId": null,
+        "expectedRosterSha384": null,
+        "expectedToRoster": null,
+        "basis": "signed authority, roster continuity, policy, cut, quorum, or key semantics"
+      },
+      {
+        "id": "reject-cut-root-mismatch",
+        "class": "semantic",
+        "expectedStatus": "reject",
+        "expectedKind": "ScopeMismatch",
+        "expectedField": "lastOldRoot",
+        "expectedOffset": 21667,
+        "expectedTransitionId": null,
+        "expectedRosterSha384": null,
+        "expectedToRoster": null,
+        "basis": "signed authority, roster continuity, policy, cut, quorum, or key semantics"
+      },
+      {
+        "id": "reject-signature",
+        "class": "semantic",
+        "expectedStatus": "reject",
+        "expectedKind": "NotEnabled",
+        "expectedField": "S.signature",
+        "expectedOffset": 21784,
+        "expectedTransitionId": null,
+        "expectedRosterSha384": null,
+        "expectedToRoster": null,
+        "basis": "signed authority, roster continuity, policy, cut, quorum, or key semantics"
+      },
+      {
+        "id": "reject-missing-authority",
+        "class": "semantic",
+        "expectedStatus": "reject",
+        "expectedKind": "NotEnabled",
+        "expectedField": "authorityEvidence",
+        "expectedOffset": 21803,
+        "expectedTransitionId": null,
+        "expectedRosterSha384": null,
+        "expectedToRoster": null,
+        "basis": "signed authority, roster continuity, policy, cut, quorum, or key semantics"
+      },
+      {
+        "id": "reject-policy-roster-mismatch",
+        "class": "semantic",
+        "expectedStatus": "reject",
+        "expectedKind": "ScopeMismatch",
+        "expectedField": "toRoster",
+        "expectedOffset": 468,
+        "expectedTransitionId": null,
+        "expectedRosterSha384": null,
+        "expectedToRoster": null,
+        "basis": "signed authority, roster continuity, policy, cut, quorum, or key semantics"
+      },
+      {
+        "id": "reject-policy-rollback",
+        "class": "semantic",
+        "expectedStatus": "reject",
+        "expectedKind": "MonotonicityViolation",
+        "expectedField": "priorPolicyDigest",
+        "expectedOffset": 296,
+        "expectedTransitionId": null,
+        "expectedRosterSha384": null,
+        "expectedToRoster": null,
+        "basis": "signed authority, roster continuity, policy, cut, quorum, or key semantics"
+      },
+      {
+        "id": "reject-profile-change",
+        "class": "semantic",
+        "expectedStatus": "reject",
+        "expectedKind": "ScopeMismatch",
+        "expectedField": "profile",
+        "expectedOffset": 34,
+        "expectedTransitionId": null,
+        "expectedRosterSha384": null,
+        "expectedToRoster": null,
+        "basis": "signed authority, roster continuity, policy, cut, quorum, or key semantics"
+      },
+      {
+        "id": "reject-chain-bound",
+        "class": "semantic",
+        "expectedStatus": "reject",
+        "expectedKind": "Malformed",
+        "expectedField": "chain",
+        "expectedOffset": 0,
+        "expectedTransitionId": null,
+        "expectedRosterSha384": null,
+        "expectedToRoster": null,
+        "basis": "signed authority, roster continuity, policy, cut, quorum, or key semantics"
+      },
+      {
+        "id": "reject-unknown-transition-tag",
+        "class": "codec",
+        "expectedStatus": "reject",
+        "expectedKind": "UnknownRecord",
+        "expectedField": "tag",
+        "expectedOffset": 4,
+        "expectedTransitionId": null,
+        "expectedRosterSha384": null,
+        "expectedToRoster": null,
+        "basis": "package tag, truncation, or trailing-byte structure"
+      },
+      {
+        "id": "reject-truncated-package",
+        "class": "codec",
+        "expectedStatus": "reject",
+        "expectedKind": "Malformed",
+        "expectedField": "policyCommitEvidence",
+        "expectedOffset": 21812,
+        "expectedTransitionId": null,
+        "expectedRosterSha384": null,
+        "expectedToRoster": null,
+        "basis": "package tag, truncation, or trailing-byte structure"
+      },
+      {
+        "id": "reject-trailing-package",
+        "class": "codec",
+        "expectedStatus": "reject",
+        "expectedKind": "TrailingBytes",
+        "expectedField": "transitionPackage",
+        "expectedOffset": 21822,
+        "expectedTransitionId": null,
+        "expectedRosterSha384": null,
+        "expectedToRoster": null,
+        "basis": "package tag, truncation, or trailing-byte structure"
+      }
+    ],
+    "rosterTransitionCounts": {
+      "total": 28,
+      "codec": 3,
+      "semantic": 25,
+      "accept": 3,
+      "reject": 25
+    }
+  },
+  "tagInventory": {
+    "statusCounts": {
+      "disabled-companion-gated": 7,
+      "disabled-inactive-kind": 1,
+      "disabled-reserved-refused": 11,
+      "disabled-unallocated-refused": 5,
+      "enabled-constrained": 4,
+      "enabled-contract-schema": 9,
+      "enabled-core": 24,
+      "enabled-legacy-replay": 15,
+      "enabled-local": 13,
+      "proposed-candidate-not-frozen": 8
+    },
+    "encodingRule": "NUL-terminated canonical wire records use the exact ASCII tag bytes followed by one 0x00 byte. JSON schema identifiers are marked nulTerminated=false and are not wire record tags.",
+    "unknownTagRule": "unknown, reserved, unallocated, mixed-version, or future-version tags are refused; no fallback schema retry is permitted",
+    "entries": [
+      {
+        "id": "authority-event/v1",
+        "wireTag": "pqvcs/authority-event/v1",
+        "nulTerminated": true,
+        "family": "m4-approved-authority-wire",
+        "status": "enabled-core",
+        "activation": "core",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "enabled-core",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "journal event payload (frame = N(len) || payload || N(CRC32C(payload)); the leaf is the payload only)"
+      },
+      {
+        "id": "envelope/v2",
+        "wireTag": "pqvcs/envelope/v2",
+        "nulTerminated": true,
+        "family": "m4-approved-authority-wire",
+        "status": "enabled-core",
+        "activation": "core",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "enabled-core",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "envelope field stored with R/I/Flog frames, anchored in J"
+      },
+      {
+        "id": "logkeycert/v2",
+        "wireTag": "pqvcs/logkeycert/v2",
+        "nulTerminated": true,
+        "family": "m4-approved-authority-wire",
+        "status": "enabled-core",
+        "activation": "core",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "enabled-core",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "certificate object plus detached package"
+      },
+      {
+        "id": "rootdigest/v2",
+        "wireTag": "pqvcs/rootdigest/v2",
+        "nulTerminated": true,
+        "family": "m4-approved-authority-wire",
+        "status": "enabled-core",
+        "activation": "core",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "enabled-core",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "signature-input field (never stored as an entry)"
+      },
+      {
+        "id": "checkpoint/v2",
+        "wireTag": "pqvcs/checkpoint/v2",
+        "nulTerminated": true,
+        "family": "m4-approved-authority-wire",
+        "status": "enabled-core",
+        "activation": "core",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "enabled-core",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "checkpoint object; payload is the publication leaf"
+      },
+      {
+        "id": "strict-witness/v1",
+        "wireTag": "pqvcs/strict-witness/v1",
+        "nulTerminated": true,
+        "family": "m4-approved-authority-wire",
+        "status": "enabled-core",
+        "activation": "core",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "enabled-core",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "detached statement object"
+      },
+      {
+        "id": "identity/v2",
+        "wireTag": "pqvcs/identity/v2",
+        "nulTerminated": true,
+        "family": "m4-approved-authority-wire",
+        "status": "enabled-core",
+        "activation": "core",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "enabled-core",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "entry (IdentityCommitted -> I)"
+      },
+      {
+        "id": "approval/v2",
+        "wireTag": "pqvcs/approval/v2",
+        "nulTerminated": true,
+        "family": "m4-approved-authority-wire",
+        "status": "enabled-core",
+        "activation": "core",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "enabled-core",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "entry before its target (IdentityCommitted -> I only)"
+      },
+      {
+        "id": "delegation/v2",
+        "wireTag": "pqvcs/delegation/v2",
+        "nulTerminated": true,
+        "family": "m4-approved-authority-wire",
+        "status": "enabled-core",
+        "activation": "core",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "enabled-core",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "entry before the first agent action (RepoAccepted -> R)"
+      },
+      {
+        "id": "delegation-revocation/v1",
+        "wireTag": "pqvcs/delegation-revocation/v1",
+        "nulTerminated": true,
+        "family": "m4-approved-authority-wire",
+        "status": "enabled-core",
+        "activation": "core",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "enabled-core",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "entry (RepoAccepted -> R, invalidates only the named grant)"
+      },
+      {
+        "id": "repo-binding/v1",
+        "wireTag": "pqvcs/repo-binding/v1",
+        "nulTerminated": true,
+        "family": "m4-approved-authority-wire",
+        "status": "enabled-core",
+        "activation": "core",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "enabled-core",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "inline payload of RepoBound (authority-event type 8)"
+      },
+      {
+        "id": "http-request/v1",
+        "wireTag": "pqvcs/http-request/v1",
+        "nulTerminated": true,
+        "family": "m4-approved-authority-wire",
+        "status": "enabled-core",
+        "activation": "core",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "enabled-core",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "API request authentication only; never a log record"
+      },
+      {
+        "id": "merge-record/v1",
+        "wireTag": "pqvcs/merge-record/v1",
+        "nulTerminated": true,
+        "family": "m4-approved-authority-wire",
+        "status": "enabled-core",
+        "activation": "core",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "enabled-core",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "inline envelope/v2 mergeRecord field, successful merge only"
+      },
+      {
+        "id": "merge-conflict/v1",
+        "wireTag": "pqvcs/merge-conflict/v1",
+        "nulTerminated": true,
+        "family": "m4-approved-authority-wire",
+        "status": "enabled-core",
+        "activation": "core",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "enabled-core",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "object in a rejected API result; never a log entry"
+      },
+      {
+        "id": "merge-resolution/v1",
+        "wireTag": "pqvcs/merge-resolution/v1",
+        "nulTerminated": true,
+        "family": "m4-approved-authority-wire",
+        "status": "enabled-core",
+        "activation": "core",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "enabled-core",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "signed object referenced by change/evidence (form 3)"
+      },
+      {
+        "id": "monitor-state/v1",
+        "wireTag": "pqvcs/monitor-state/v1",
+        "nulTerminated": true,
+        "family": "m4-approved-authority-wire",
+        "status": "enabled-core",
+        "activation": "core",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "enabled-core",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "local derived index object; never exported authority"
+      },
+      {
+        "id": "fork-evidence/v1",
+        "wireTag": "pqvcs/fork-evidence/v1",
+        "nulTerminated": true,
+        "family": "m4-approved-authority-wire",
+        "status": "enabled-core",
+        "activation": "core",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "enabled-core",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "signed export/API object"
+      },
+      {
+        "id": "policy/v1",
+        "wireTag": "pqvcs/policy/v1",
+        "nulTerminated": true,
+        "family": "m4-approved-authority-wire",
+        "status": "enabled-core",
+        "activation": "core",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "enabled-core",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "governance payload (genesis template, PolicyCommitted)"
+      },
+      {
+        "id": "policyreceipt/v1",
+        "wireTag": "pqvcs/policyreceipt/v1",
+        "nulTerminated": true,
+        "family": "m4-approved-authority-wire",
+        "status": "enabled-core",
+        "activation": "core",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "enabled-core",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "generated projected PB subject only; never client-supplied"
+      },
+      {
+        "id": "holdsubject/v1",
+        "wireTag": "pqvcs/holdsubject/v1",
+        "nulTerminated": true,
+        "family": "m4-approved-authority-wire",
+        "status": "enabled-core",
+        "activation": "core",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "enabled-core",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "object or event field; no direct entry"
+      },
+      {
+        "id": "holdapproval/v1",
+        "wireTag": "pqvcs/holdapproval/v1",
+        "nulTerminated": true,
+        "family": "m4-approved-authority-wire",
+        "status": "enabled-core",
+        "activation": "core",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "enabled-core",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "entry (RepoAccepted -> R, no main change)"
+      },
+      {
+        "id": "release-manifest/v1",
+        "wireTag": "pqvcs/release-manifest/v1",
+        "nulTerminated": true,
+        "family": "m4-approved-authority-wire",
+        "status": "disabled-companion-gated",
+        "activation": "companion-gated",
+        "readReplay": "disabled-until-companion-gate",
+        "newAuthorityAdmission": "disabled-companion-gated",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "signed object inside an ArtifactAccepted event"
+      },
+      {
+        "id": "review-verdict/v1",
+        "wireTag": "pqvcs/review-verdict/v1",
+        "nulTerminated": true,
+        "family": "m4-approved-authority-wire",
+        "status": "disabled-companion-gated",
+        "activation": "companion-gated",
+        "readReplay": "disabled-until-companion-gate",
+        "newAuthorityAdmission": "disabled-companion-gated",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "entry (RepoAccepted -> R, no main change)"
+      },
+      {
+        "id": "checkstmt/v1",
+        "wireTag": "pqvcs/checkstmt/v1",
+        "nulTerminated": true,
+        "family": "m4-approved-authority-wire",
+        "status": "disabled-companion-gated",
+        "activation": "companion-gated",
+        "readReplay": "disabled-until-companion-gate",
+        "newAuthorityAdmission": "disabled-companion-gated",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "signed evidence object, referenced by the R evidence set"
+      },
+      {
+        "id": "evidencemanifest/v1",
+        "wireTag": "pqvcs/evidencemanifest/v1",
+        "nulTerminated": true,
+        "family": "m4-approved-authority-wire",
+        "status": "disabled-companion-gated",
+        "activation": "companion-gated",
+        "readReplay": "disabled-until-companion-gate",
+        "newAuthorityAdmission": "disabled-companion-gated",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "signed object, referenced by the R evidence set"
+      },
+      {
+        "id": "rulemanifest/v1",
+        "wireTag": "pqvcs/rulemanifest/v1",
+        "nulTerminated": true,
+        "family": "m4-approved-authority-wire",
+        "status": "disabled-companion-gated",
+        "activation": "companion-gated",
+        "readReplay": "disabled-until-companion-gate",
+        "newAuthorityAdmission": "disabled-companion-gated",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "object; exact hash authorized by a signed policy rule (k=5)"
+      },
+      {
+        "id": "scanevidence/v1",
+        "wireTag": "pqvcs/scanevidence/v1",
+        "nulTerminated": true,
+        "family": "m4-approved-authority-wire",
+        "status": "disabled-companion-gated",
+        "activation": "companion-gated",
+        "readReplay": "disabled-until-companion-gate",
+        "newAuthorityAdmission": "disabled-companion-gated",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "object, deterministic scanner output bound by policyreceipt"
+      },
+      {
+        "id": "redaction/v1",
+        "wireTag": "pqvcs/redaction/v1",
+        "nulTerminated": true,
+        "family": "m4-approved-authority-wire",
+        "status": "enabled-constrained",
+        "activation": "core (execution refused, D-03)",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "enabled-only-under-exact-constraint",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "entry (RedactionCommitted -> R)"
+      },
+      {
+        "id": "redacted/v1",
+        "wireTag": "pqvcs/redacted/v1",
+        "nulTerminated": true,
+        "family": "m4-approved-authority-wire",
+        "status": "enabled-constrained",
+        "activation": "core (execution refused, D-03)",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "enabled-only-under-exact-constraint",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "signed object or API field in place of bytes"
+      },
+      {
+        "id": "legalhold/v1",
+        "wireTag": "pqvcs/legalhold/v1",
+        "nulTerminated": true,
+        "family": "m4-approved-authority-wire",
+        "status": "enabled-core",
+        "activation": "core",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "enabled-core",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "entry (LegalHoldCommitted -> R)"
+      },
+      {
+        "id": "intent/v1",
+        "wireTag": "pqvcs/intent/v1",
+        "nulTerminated": true,
+        "family": "m4-approved-authority-wire",
+        "status": "disabled-companion-gated",
+        "activation": "companion-gated",
+        "readReplay": "disabled-until-companion-gate",
+        "newAuthorityAdmission": "disabled-companion-gated",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "object referenced by the action's intent field (field 10)"
+      },
+      {
+        "id": "agentrun/v1",
+        "wireTag": "pqvcs/agentrun/v1",
+        "nulTerminated": true,
+        "family": "m4-approved-authority-wire",
+        "status": "enabled-constrained",
+        "activation": "core kind 3; extended kinds companion-gated",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "enabled-only-under-exact-constraint",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "kind 3: signed summary attachment (never an entry); extended: companion-only entries"
+      },
+      {
+        "id": "action/v2",
+        "wireTag": "pqvcs/action/v2",
+        "nulTerminated": true,
+        "family": "m4-approved-authority-wire",
+        "status": "enabled-core",
+        "activation": "core",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "enabled-core",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "supporting approved-wire-table record"
+      },
+      {
+        "id": "land-receipt/v1",
+        "wireTag": "pqvcs/land-receipt/v1",
+        "nulTerminated": true,
+        "family": "m4-approved-authority-wire",
+        "status": "enabled-core",
+        "activation": "core",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "enabled-core",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "supporting approved-wire-table record"
+      },
+      {
+        "id": "capsule/v1 (kind 2 only)",
+        "wireTag": "pqvcs/capsule/v1",
+        "nulTerminated": true,
+        "family": "m4-approved-authority-wire",
+        "status": "enabled-constrained",
+        "activation": "core (kind 2 only)",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "enabled-only-under-exact-constraint",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "supporting approved-wire-table record"
+      },
+      {
+        "id": "kernel-blob/v1",
+        "wireTag": "pqvcs/blob/v1",
+        "nulTerminated": true,
+        "family": "kernel-v1-format-spec",
+        "status": "enabled-legacy-replay",
+        "activation": "historical kernel v1 read/replay",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-non-authority",
+        "source": "docs/format-spec/01-encoding.md",
+        "notes": "object; v1 verification stays byte-stable, while M4 does not admit v1 authority as new hosted authority"
+      },
+      {
+        "id": "kernel-chunk/v1",
+        "wireTag": "pqvcs/chunk/v1",
+        "nulTerminated": true,
+        "family": "kernel-v1-format-spec",
+        "status": "enabled-legacy-replay",
+        "activation": "historical kernel v1 read/replay",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-non-authority",
+        "source": "docs/format-spec/01-encoding.md",
+        "notes": "object; v1 verification stays byte-stable, while M4 does not admit v1 authority as new hosted authority"
+      },
+      {
+        "id": "kernel-manifest/v1",
+        "wireTag": "pqvcs/manifest/v1",
+        "nulTerminated": true,
+        "family": "kernel-v1-format-spec",
+        "status": "enabled-legacy-replay",
+        "activation": "historical kernel v1 read/replay",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-non-authority",
+        "source": "docs/format-spec/01-encoding.md",
+        "notes": "object; v1 verification stays byte-stable, while M4 does not admit v1 authority as new hosted authority"
+      },
+      {
+        "id": "kernel-action/v1",
+        "wireTag": "pqvcs/action/v1",
+        "nulTerminated": true,
+        "family": "kernel-v1-format-spec",
+        "status": "enabled-legacy-replay",
+        "activation": "historical kernel v1 read/replay",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "disabled-historical-v1",
+        "source": "docs/format-spec/01-encoding.md",
+        "notes": "signed-record; v1 verification stays byte-stable, while M4 does not admit v1 authority as new hosted authority"
+      },
+      {
+        "id": "kernel-approval/v1",
+        "wireTag": "pqvcs/approval/v1",
+        "nulTerminated": true,
+        "family": "kernel-v1-format-spec",
+        "status": "enabled-legacy-replay",
+        "activation": "historical kernel v1 read/replay",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "disabled-historical-v1",
+        "source": "docs/format-spec/01-encoding.md",
+        "notes": "signed-record; v1 verification stays byte-stable, while M4 does not admit v1 authority as new hosted authority"
+      },
+      {
+        "id": "kernel-delegation/v1",
+        "wireTag": "pqvcs/delegation/v1",
+        "nulTerminated": true,
+        "family": "kernel-v1-format-spec",
+        "status": "enabled-legacy-replay",
+        "activation": "historical kernel v1 read/replay",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "disabled-historical-v1",
+        "source": "docs/format-spec/01-encoding.md",
+        "notes": "signed-record; v1 verification stays byte-stable, while M4 does not admit v1 authority as new hosted authority"
+      },
+      {
+        "id": "kernel-identity/v1",
+        "wireTag": "pqvcs/identity/v1",
+        "nulTerminated": true,
+        "family": "kernel-v1-format-spec",
+        "status": "enabled-legacy-replay",
+        "activation": "historical kernel v1 read/replay",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "disabled-historical-v1",
+        "source": "docs/format-spec/01-encoding.md",
+        "notes": "signed-record; v1 verification stays byte-stable, while M4 does not admit v1 authority as new hosted authority"
+      },
+      {
+        "id": "kernel-localop/v1",
+        "wireTag": "pqvcs/localop/v1",
+        "nulTerminated": true,
+        "family": "kernel-v1-format-spec",
+        "status": "enabled-legacy-replay",
+        "activation": "historical kernel v1 read/replay",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "disabled-historical-v1",
+        "source": "docs/format-spec/01-encoding.md",
+        "notes": "signed-record; v1 verification stays byte-stable, while M4 does not admit v1 authority as new hosted authority"
+      },
+      {
+        "id": "kernel-envelope/v1",
+        "wireTag": "pqvcs/envelope/v1",
+        "nulTerminated": true,
+        "family": "kernel-v1-format-spec",
+        "status": "enabled-legacy-replay",
+        "activation": "historical kernel v1 read/replay",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "disabled-historical-v1",
+        "source": "docs/format-spec/01-encoding.md",
+        "notes": "log-record; v1 verification stays byte-stable, while M4 does not admit v1 authority as new hosted authority"
+      },
+      {
+        "id": "kernel-checkpoint/v1",
+        "wireTag": "pqvcs/checkpoint/v1",
+        "nulTerminated": true,
+        "family": "kernel-v1-format-spec",
+        "status": "enabled-legacy-replay",
+        "activation": "historical kernel v1 read/replay",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "disabled-historical-v1",
+        "source": "docs/format-spec/01-encoding.md",
+        "notes": "log-record; v1 verification stays byte-stable, while M4 does not admit v1 authority as new hosted authority"
+      },
+      {
+        "id": "kernel-logkeycert/v1",
+        "wireTag": "pqvcs/logkeycert/v1",
+        "nulTerminated": true,
+        "family": "kernel-v1-format-spec",
+        "status": "enabled-legacy-replay",
+        "activation": "historical kernel v1 read/replay",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "disabled-historical-v1",
+        "source": "docs/format-spec/01-encoding.md",
+        "notes": "log-record; v1 verification stays byte-stable, while M4 does not admit v1 authority as new hosted authority"
+      },
+      {
+        "id": "kernel-rootdigest/v1",
+        "wireTag": "pqvcs/rootdigest/v1",
+        "nulTerminated": true,
+        "family": "kernel-v1-format-spec",
+        "status": "enabled-legacy-replay",
+        "activation": "historical kernel v1 read/replay",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "disabled-historical-v1",
+        "source": "docs/format-spec/01-encoding.md",
+        "notes": "log-record; v1 verification stays byte-stable, while M4 does not admit v1 authority as new hosted authority"
+      },
+      {
+        "id": "kernel-storedentry/v1",
+        "wireTag": "pqvcs/storedentry/v1",
+        "nulTerminated": true,
+        "family": "kernel-v1-format-spec",
+        "status": "enabled-legacy-replay",
+        "activation": "historical kernel v1 read/replay",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-non-authority",
+        "source": "docs/format-spec/01-encoding.md",
+        "notes": "container; v1 verification stays byte-stable, while M4 does not admit v1 authority as new hosted authority"
+      },
+      {
+        "id": "m2-tree/v1",
+        "wireTag": "pqvcs/tree/v1",
+        "nulTerminated": true,
+        "family": "m2-local-format",
+        "status": "enabled-local",
+        "activation": "M2 local daily driver",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-local-format",
+        "source": "docs/m2/format.md",
+        "notes": "M2 object-store tree"
+      },
+      {
+        "id": "m2-change/v1",
+        "wireTag": "pqvcs/change/v1",
+        "nulTerminated": true,
+        "family": "m2-local-format",
+        "status": "enabled-local",
+        "activation": "M2 local daily driver",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-local-format",
+        "source": "docs/m2/format.md",
+        "notes": "M2 change object"
+      },
+      {
+        "id": "m2-view/v1",
+        "wireTag": "pqvcs/view/v1",
+        "nulTerminated": true,
+        "family": "m2-local-format",
+        "status": "enabled-local",
+        "activation": "M2 local daily driver",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-local-format",
+        "source": "docs/m2/format.md",
+        "notes": "M2 view object"
+      },
+      {
+        "id": "m2-conflict/v1",
+        "wireTag": "pqvcs/conflict/v1",
+        "nulTerminated": true,
+        "family": "m2-local-format",
+        "status": "enabled-local",
+        "activation": "M2 local daily driver",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-local-format",
+        "source": "docs/m2/format.md",
+        "notes": "M2 conflict object"
+      },
+      {
+        "id": "m2-storedrecord/v1",
+        "wireTag": "pqvcs/storedrecord/v1",
+        "nulTerminated": true,
+        "family": "m2-local-format",
+        "status": "enabled-local",
+        "activation": "M2 local daily driver",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-local-format",
+        "source": "docs/m2/format.md",
+        "notes": "M2 operation-log container"
+      },
+      {
+        "id": "m2-publickey/v1",
+        "wireTag": "pqvcs/publickey/v1",
+        "nulTerminated": true,
+        "family": "m2-local-format",
+        "status": "enabled-local",
+        "activation": "M2 local daily driver",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-local-format",
+        "source": "docs/m2/format.md",
+        "notes": "M2 signer-key container"
+      },
+      {
+        "id": "m2-wcstate/v1",
+        "wireTag": "pqvcs/wcstate/v1",
+        "nulTerminated": true,
+        "family": "m2-local-format",
+        "status": "enabled-local",
+        "activation": "M2 local daily driver",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-local-format",
+        "source": "docs/m2/format.md",
+        "notes": "M2 local-only cache container"
+      },
+      {
+        "id": "onramp-artifactsig/v1",
+        "wireTag": "pqvcs/artifactsig/v1",
+        "nulTerminated": true,
+        "family": "signing-onramp-format",
+        "status": "enabled-local",
+        "activation": "signing on-ramp",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-local-format",
+        "source": "docs/onramp/format.md",
+        "notes": "signed artifact statement"
+      },
+      {
+        "id": "onramp-artifactsigfile/v1",
+        "wireTag": "pqvcs/artifactsigfile/v1",
+        "nulTerminated": true,
+        "family": "signing-onramp-format",
+        "status": "enabled-local",
+        "activation": "signing on-ramp",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-local-format",
+        "source": "docs/onramp/format.md",
+        "notes": "signature-file container"
+      },
+      {
+        "id": "onramp-secretkey/v1",
+        "wireTag": "pqvcs/secretkey/v1",
+        "nulTerminated": true,
+        "family": "signing-onramp-format",
+        "status": "enabled-local",
+        "activation": "signing on-ramp",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-local-format",
+        "source": "docs/onramp/format.md",
+        "notes": "secret-key container"
+      },
+      {
+        "id": "m3-gitcommit/v1",
+        "wireTag": "pqvcs/gitcommit/v1",
+        "nulTerminated": true,
+        "family": "m3-git-bridge-format",
+        "status": "enabled-local",
+        "activation": "M3 Git bridge object",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-local-format",
+        "source": "docs/m3/format.md",
+        "notes": "M3 unsigned Git bridge object"
+      },
+      {
+        "id": "m3-gitsync/v1",
+        "wireTag": "pqvcs/gitsync/v1",
+        "nulTerminated": true,
+        "family": "m3-git-bridge-format",
+        "status": "enabled-local",
+        "activation": "M3 Git bridge object",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-local-format",
+        "source": "docs/m3/format.md",
+        "notes": "M3 unsigned Git bridge object"
+      },
+      {
+        "id": "m3-gitlink/v1",
+        "wireTag": "pqvcs/gitlink/v1",
+        "nulTerminated": true,
+        "family": "m3-git-bridge-format",
+        "status": "enabled-local",
+        "activation": "M3 Git bridge object",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-local-format",
+        "source": "docs/m3/format.md",
+        "notes": "M3 unsigned Git bridge object"
+      },
+      {
+        "id": "m5-change-proof/v1",
+        "wireTag": "pqvcs/change-proof/v1",
+        "nulTerminated": true,
+        "family": "m5-proof-wire-format",
+        "status": "enabled-legacy-replay",
+        "activation": "M5 local proof creation and verification",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-local-proof",
+        "source": "docs/m5/verifier-contract.md",
+        "notes": "self-contained v1 proof wire envelope"
+      },
+      {
+        "id": "m5-agent-change-warrant/v1",
+        "wireTag": "pqvcs/agent-change-warrant/v1",
+        "nulTerminated": true,
+        "family": "m5-proof-wire-format",
+        "status": "enabled-legacy-replay",
+        "activation": "M5 local proof creation and verification",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-local-proof",
+        "source": "docs/m5/verifier-contract.md",
+        "notes": "agent change warrant artifact"
+      },
+      {
+        "id": "contract-proof-create-result/v1",
+        "wireTag": "pqvcs/proof-create-result/v1",
+        "nulTerminated": false,
+        "family": "json-contract-schema",
+        "status": "enabled-contract-schema",
+        "activation": "local/hosted oracle output schema",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-json-schema",
+        "source": "docs/m5/demo-contract.md",
+        "notes": "schema identifier, not a NUL-terminated canonical wire record"
+      },
+      {
+        "id": "contract-proof-refusal/v1",
+        "wireTag": "pqvcs/proof-refusal/v1",
+        "nulTerminated": false,
+        "family": "json-contract-schema",
+        "status": "enabled-contract-schema",
+        "activation": "local/hosted oracle output schema",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-json-schema",
+        "source": "docs/m5/verifier-contract.md",
+        "notes": "schema identifier, not a NUL-terminated canonical wire record"
+      },
+      {
+        "id": "contract-proof-verify-result/v1",
+        "wireTag": "pqvcs/proof-verify-result/v1",
+        "nulTerminated": false,
+        "family": "json-contract-schema",
+        "status": "enabled-contract-schema",
+        "activation": "local/hosted oracle output schema",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-json-schema",
+        "source": "docs/m5/verifier-contract.md",
+        "notes": "schema identifier, not a NUL-terminated canonical wire record"
+      },
+      {
+        "id": "contract-proof-incomplete/v1",
+        "wireTag": "pqvcs/proof-incomplete/v1",
+        "nulTerminated": false,
+        "family": "json-contract-schema",
+        "status": "enabled-contract-schema",
+        "activation": "local/hosted oracle output schema",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-json-schema",
+        "source": "docs/m5/verifier-contract.md",
+        "notes": "schema identifier, not a NUL-terminated canonical wire record"
+      },
+      {
+        "id": "contract-read-only-verifier-contract/v1",
+        "wireTag": "pqvcs/read-only-verifier-contract/v1",
+        "nulTerminated": false,
+        "family": "json-contract-schema",
+        "status": "enabled-contract-schema",
+        "activation": "local/hosted oracle output schema",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-json-schema",
+        "source": "docs/m5/verifier-contract.md",
+        "notes": "schema identifier, not a NUL-terminated canonical wire record"
+      },
+      {
+        "id": "contract-hosted-fixture-contract/v1",
+        "wireTag": "pqvcs/hosted-fixture-contract/v1",
+        "nulTerminated": false,
+        "family": "json-contract-schema",
+        "status": "enabled-contract-schema",
+        "activation": "local/hosted oracle output schema",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-json-schema",
+        "source": "docs/m6/hosted-fixture-contract.md",
+        "notes": "schema identifier, not a NUL-terminated canonical wire record"
+      },
+      {
+        "id": "contract-hosted-fixture-run/v1",
+        "wireTag": "pqvcs/hosted-fixture-run/v1",
+        "nulTerminated": false,
+        "family": "json-contract-schema",
+        "status": "enabled-contract-schema",
+        "activation": "local/hosted oracle output schema",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-json-schema",
+        "source": "docs/m6/hosted-fixture-contract.md",
+        "notes": "schema identifier, not a NUL-terminated canonical wire record"
+      },
+      {
+        "id": "contract-m6-local-baseline-archive-digests/v1",
+        "wireTag": "pqvcs/m6-local-baseline-archive-digests/v1",
+        "nulTerminated": false,
+        "family": "json-contract-schema",
+        "status": "enabled-contract-schema",
+        "activation": "local/hosted oracle output schema",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-json-schema",
+        "source": "docs/m6/local-baseline-contract.md",
+        "notes": "schema identifier, not a NUL-terminated canonical wire record"
+      },
+      {
+        "id": "contract-m6-local-baseline-result/v1",
+        "wireTag": "pqvcs/m6-local-baseline-result/v1",
+        "nulTerminated": false,
+        "family": "json-contract-schema",
+        "status": "enabled-contract-schema",
+        "activation": "local/hosted oracle output schema",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-json-schema",
+        "source": "docs/m6/local-baseline-contract.md",
+        "notes": "schema identifier, not a NUL-terminated canonical wire record"
+      },
+      {
+        "id": "candidate-witness-roster-bootstrap/v1",
+        "wireTag": "none-inherited-m4-bootstrap-package",
+        "nulTerminated": false,
+        "family": "m7-proposed-compatibility-unit",
+        "status": "proposed-candidate-not-frozen",
+        "activation": "no activation or freeze claimed by this manifest",
+        "readReplay": "candidate-oracle-only",
+        "newAuthorityAdmission": "disabled-until-explicit-1.0-ratification",
+        "source": "docs/m7/candidate-wire-table.json",
+        "notes": "untagged inherited M4 bootstrap package"
+      },
+      {
+        "id": "candidate-hosted-witness/request/v1",
+        "wireTag": "pqvcs/hosted-witness/request/v1",
+        "nulTerminated": true,
+        "family": "m7-proposed-compatibility-unit",
+        "status": "proposed-candidate-not-frozen",
+        "activation": "no activation or freeze claimed by this manifest",
+        "readReplay": "candidate-oracle-only",
+        "newAuthorityAdmission": "disabled-until-explicit-1.0-ratification",
+        "source": "docs/m7/candidate-wire-table.json",
+        "notes": "inherited canonical M6 witness request"
+      },
+      {
+        "id": "candidate-hosted-witness/receipt/v1",
+        "wireTag": "pqvcs/hosted-witness/receipt/v1",
+        "nulTerminated": true,
+        "family": "m7-proposed-compatibility-unit",
+        "status": "proposed-candidate-not-frozen",
+        "activation": "no activation or freeze claimed by this manifest",
+        "readReplay": "candidate-oracle-only",
+        "newAuthorityAdmission": "disabled-until-explicit-1.0-ratification",
+        "source": "docs/m7/candidate-wire-table.json",
+        "notes": "inherited canonical M6 witness receipt"
+      },
+      {
+        "id": "candidate-hosted-policy-release/v2",
+        "wireTag": "pqvcs/hosted-policy-release/v2",
+        "nulTerminated": true,
+        "family": "m7-proposed-compatibility-unit",
+        "status": "proposed-candidate-not-frozen",
+        "activation": "no activation or freeze claimed by this manifest",
+        "readReplay": "candidate-oracle-only",
+        "newAuthorityAdmission": "disabled-until-explicit-1.0-ratification",
+        "source": "docs/m7/candidate-wire-table.json",
+        "notes": "candidate signed policy release"
+      },
+      {
+        "id": "candidate-rostertransition/v1",
+        "wireTag": "pqvcs/rostertransition/v1",
+        "nulTerminated": true,
+        "family": "m7-proposed-compatibility-unit",
+        "status": "proposed-candidate-not-frozen",
+        "activation": "no activation or freeze claimed by this manifest",
+        "readReplay": "candidate-oracle-only",
+        "newAuthorityAdmission": "disabled-until-explicit-1.0-ratification",
+        "source": "docs/m7/candidate-wire-table.json",
+        "notes": "candidate signed roster transition payload"
+      },
+      {
+        "id": "candidate-witnessstate/v2",
+        "wireTag": "pqvcs/witnessstate/v2",
+        "nulTerminated": true,
+        "family": "m7-proposed-compatibility-unit",
+        "status": "proposed-candidate-not-frozen",
+        "activation": "no activation or freeze claimed by this manifest",
+        "readReplay": "candidate-oracle-only",
+        "newAuthorityAdmission": "disabled-until-explicit-1.0-ratification",
+        "source": "docs/m7/candidate-wire-table.json",
+        "notes": "candidate storage compatibility state; not a new public trust root"
+      },
+      {
+        "id": "candidate-witnessevidence/v1",
+        "wireTag": "pqvcs/witnessevidence/v1",
+        "nulTerminated": true,
+        "family": "m7-proposed-compatibility-unit",
+        "status": "proposed-candidate-not-frozen",
+        "activation": "no activation or freeze claimed by this manifest",
+        "readReplay": "candidate-oracle-only",
+        "newAuthorityAdmission": "disabled-until-explicit-1.0-ratification",
+        "source": "docs/m7/candidate-wire-table.json",
+        "notes": "candidate witness evidence closure descriptor"
+      },
+      {
+        "id": "candidate-change-proof/v2",
+        "wireTag": "pqvcs/change-proof/v2",
+        "nulTerminated": true,
+        "family": "m7-proposed-compatibility-unit",
+        "status": "proposed-candidate-not-frozen",
+        "activation": "no activation or freeze claimed by this manifest",
+        "readReplay": "candidate-oracle-only",
+        "newAuthorityAdmission": "disabled-until-explicit-1.0-ratification",
+        "source": "docs/m7/candidate-wire-table.json",
+        "notes": "candidate protected proof envelope"
+      },
+      {
+        "id": "reserved-tag/v1",
+        "wireTag": "pqvcs/tag/v1",
+        "nulTerminated": true,
+        "family": "m4-reserved-or-future",
+        "status": "disabled-reserved-refused",
+        "activation": "reserved by M4; no execution or admission",
+        "readReplay": "disabled",
+        "newAuthorityAdmission": "disabled-reserved-refused",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "reserved/unallocated vocabulary must remain refused"
+      },
+      {
+        "id": "reserved-coauthorattestation/v1",
+        "wireTag": "pqvcs/coauthorattestation/v1",
+        "nulTerminated": true,
+        "family": "m4-reserved-or-future",
+        "status": "disabled-reserved-refused",
+        "activation": "reserved by M4; no execution or admission",
+        "readReplay": "disabled",
+        "newAuthorityAdmission": "disabled-reserved-refused",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "reserved/unallocated vocabulary must remain refused"
+      },
+      {
+        "id": "reserved-deppointer/v1",
+        "wireTag": "pqvcs/deppointer/v1",
+        "nulTerminated": true,
+        "family": "m4-reserved-or-future",
+        "status": "disabled-reserved-refused",
+        "activation": "reserved by M4; no execution or admission",
+        "readReplay": "disabled",
+        "newAuthorityAdmission": "disabled-reserved-refused",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "reserved/unallocated vocabulary must remain refused"
+      },
+      {
+        "id": "reserved-logfreeze/v1",
+        "wireTag": "pqvcs/logfreeze/v1",
+        "nulTerminated": true,
+        "family": "m4-reserved-or-future",
+        "status": "disabled-reserved-refused",
+        "activation": "reserved by M4; no execution or admission",
+        "readReplay": "disabled",
+        "newAuthorityAdmission": "disabled-reserved-refused",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "reserved/unallocated vocabulary must remain refused"
+      },
+      {
+        "id": "reserved-segmentgenesis/v1",
+        "wireTag": "pqvcs/segmentgenesis/v1",
+        "nulTerminated": true,
+        "family": "m4-reserved-or-future",
+        "status": "disabled-reserved-refused",
+        "activation": "reserved by M4; no execution or admission",
+        "readReplay": "disabled",
+        "newAuthorityAdmission": "disabled-reserved-refused",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "reserved/unallocated vocabulary must remain refused"
+      },
+      {
+        "id": "reserved-hashtranslation/v1",
+        "wireTag": "pqvcs/hashtranslation/v1",
+        "nulTerminated": true,
+        "family": "m4-reserved-or-future",
+        "status": "disabled-reserved-refused",
+        "activation": "reserved by M4; no execution or admission",
+        "readReplay": "disabled",
+        "newAuthorityAdmission": "disabled-reserved-refused",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "reserved/unallocated vocabulary must remain refused"
+      },
+      {
+        "id": "reserved-hashmigration/v1",
+        "wireTag": "pqvcs/hashmigration/v1",
+        "nulTerminated": true,
+        "family": "m4-reserved-or-future",
+        "status": "disabled-reserved-refused",
+        "activation": "reserved by M4; no execution or admission",
+        "readReplay": "disabled",
+        "newAuthorityAdmission": "disabled-reserved-refused",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "reserved/unallocated vocabulary must remain refused"
+      },
+      {
+        "id": "reserved-workspace/v1",
+        "wireTag": "pqvcs/workspace/v1",
+        "nulTerminated": true,
+        "family": "m4-reserved-or-future",
+        "status": "disabled-reserved-refused",
+        "activation": "reserved by M4; no execution or admission",
+        "readReplay": "disabled",
+        "newAuthorityAdmission": "disabled-reserved-refused",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "reserved/unallocated vocabulary must remain refused"
+      },
+      {
+        "id": "reserved-workattempt/v1",
+        "wireTag": "pqvcs/workattempt/v1",
+        "nulTerminated": true,
+        "family": "m4-reserved-or-future",
+        "status": "disabled-reserved-refused",
+        "activation": "reserved by M4; no execution or admission",
+        "readReplay": "disabled",
+        "newAuthorityAdmission": "disabled-reserved-refused",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "reserved/unallocated vocabulary must remain refused"
+      },
+      {
+        "id": "reserved-workcheckpoint/v1",
+        "wireTag": "pqvcs/workcheckpoint/v1",
+        "nulTerminated": true,
+        "family": "m4-reserved-or-future",
+        "status": "disabled-reserved-refused",
+        "activation": "reserved by M4; no execution or admission",
+        "readReplay": "disabled",
+        "newAuthorityAdmission": "disabled-reserved-refused",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "reserved/unallocated vocabulary must remain refused"
+      },
+      {
+        "id": "reserved-localop/v2",
+        "wireTag": "pqvcs/localop/v2",
+        "nulTerminated": true,
+        "family": "m4-reserved-or-future",
+        "status": "disabled-reserved-refused",
+        "activation": "reserved by M4; no execution or admission",
+        "readReplay": "disabled",
+        "newAuthorityAdmission": "disabled-reserved-refused",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "reserved/unallocated vocabulary must remain refused"
+      },
+      {
+        "id": "inactive-capsule-kinds",
+        "wireTag": "pqvcs/capsule/v1",
+        "nulTerminated": true,
+        "family": "m4-reserved-or-future",
+        "status": "disabled-inactive-kind",
+        "activation": "only capsule kind 2 is enabled; all other kinds refused",
+        "readReplay": "disabled-inactive-kind",
+        "newAuthorityAdmission": "disabled-inactive-kind",
+        "source": "docs/m4/approved-wire-table.json",
+        "notes": "inactive capsule kinds are part of the reserved refusal vocabulary"
+      },
+      {
+        "id": "unallocated-review-comments",
+        "wireTag": "pqvcs/review-comments",
+        "nulTerminated": true,
+        "family": "unallocated-or-future",
+        "status": "disabled-unallocated-refused",
+        "activation": "no allocated 1.0 meaning",
+        "readReplay": "disabled",
+        "newAuthorityAdmission": "disabled-unallocated-refused",
+        "source": "docs/m8/wire-compatibility.md",
+        "notes": "unallocated namespace from the M8 disabled-tag inventory"
+      },
+      {
+        "id": "unallocated-artifact-provenance-ref",
+        "wireTag": "pqvcs/artifact-provenance-ref",
+        "nulTerminated": true,
+        "family": "unallocated-or-future",
+        "status": "disabled-unallocated-refused",
+        "activation": "no allocated 1.0 meaning",
+        "readReplay": "disabled",
+        "newAuthorityAdmission": "disabled-unallocated-refused",
+        "source": "docs/m8/wire-compatibility.md",
+        "notes": "unallocated namespace from the M8 disabled-tag inventory"
+      },
+      {
+        "id": "unallocated-namespace-event",
+        "wireTag": "pqvcs/namespace-event",
+        "nulTerminated": true,
+        "family": "unallocated-or-future",
+        "status": "disabled-unallocated-refused",
+        "activation": "no allocated 1.0 meaning",
+        "readReplay": "disabled",
+        "newAuthorityAdmission": "disabled-unallocated-refused",
+        "source": "docs/m8/wire-compatibility.md",
+        "notes": "unallocated namespace from the M8 disabled-tag inventory"
+      },
+      {
+        "id": "unallocated-sealed-v1",
+        "wireTag": "pqvcs/sealed/v1",
+        "nulTerminated": true,
+        "family": "unallocated-or-future",
+        "status": "disabled-unallocated-refused",
+        "activation": "illustrative unknown object only; no decoder meaning allocated",
+        "readReplay": "disabled",
+        "newAuthorityAdmission": "disabled-unallocated-refused",
+        "source": "docs/m2/format.md",
+        "notes": "appears only as an unknown-target example and must stay unknown to the object store"
+      },
+      {
+        "id": "future-tree-v2",
+        "wireTag": "pqvcs/tree/v2",
+        "nulTerminated": true,
+        "family": "unallocated-or-future",
+        "status": "disabled-unallocated-refused",
+        "activation": "future version explicitly unknown to M2 object store",
+        "readReplay": "disabled",
+        "newAuthorityAdmission": "disabled-unallocated-refused",
+        "source": "docs/m2/format.md",
+        "notes": "M2 requires unknown-version failure"
+      }
+    ]
+  },
+  "signatureProfiles": [
+    {
+      "id": "pqvcs-profile-default-v1",
+      "byteLength": 24,
+      "components": [
+        "ML-DSA-87",
+        "ECDSA P-384"
+      ],
+      "algorithms": [
+        {
+          "id": "id-MLDSA87-ECDSA-P384-SHA512",
+          "kind": "RFC 10073 composite",
+          "status": "candidate; builds without context support must refuse rather than fall back"
+        },
+        {
+          "id": "pqvcs-interim-MLDSA87-ECDSA-P384-SHA512",
+          "kind": "historical interim composite with empty ML-DSA context",
+          "status": "preserve replay indefinitely; never relabel as RFC"
+        }
+      ]
+    },
+    {
+      "id": "pqvcs-profile-strict-v1",
+      "byteLength": 23,
+      "components": [
+        "ML-DSA-87"
+      ],
+      "algorithms": [
+        {
+          "id": "ML-DSA-87",
+          "kind": "strict single-algorithm",
+          "status": "candidate strict profile"
+        }
+      ]
+    }
+  ],
+  "digestDomains": {
+    "pccV1": [
+      "pqvcs/change-proof/envelope-digest/v1\\0",
+      "pqvcs/change-proof/proposal-digest/v1\\0",
+      "pqvcs/change-proof/policy-digest/v1\\0",
+      "pqvcs/change-proof/warrant-digest/v1\\0",
+      "pqvcs/change-proof/authorization-digest/v1\\0",
+      "pqvcs/change-proof/integration-digest/v1\\0",
+      "pqvcs/change-proof/durability-digest/v1\\0",
+      "pqvcs/change-proof/publication-digest/v1\\0",
+      "pqvcs/change-proof/capsule-digest/v1\\0"
+    ],
+    "pccV2": [
+      "pqvcs/change-proof/publication-digest/v2\\0",
+      "pqvcs/change-proof/envelope-digest/v2\\0"
+    ],
+    "rules": [
+      "v2 publication digest excludes publication field 14",
+      "v2 envelope digest prefix includes the full canonical publication record including field 14",
+      "transport checksum is outside both v2 hashes",
+      "digest vocabularies are exact domain strings and are never merged across versions"
+    ]
+  },
+  "transitionPayload": {
+    "tag": "pqvcs/rostertransition/v1\\0",
+    "packageLayout": "S(T) || B(authorityEvidence) || B(policyCommitEvidence)",
+    "transitionId": "SHA-384(T), where T is the exact canonical signed transition payload bytes",
+    "maximumTransitionsPerPath": 64
+  },
+  "limits": {
+    "inclusiveBounds": {
+      "transitionsPerVerificationPath": 64,
+      "witnessEvidenceEntries": 1024,
+      "witnessEvidenceDescriptorBytes": 1048576,
+      "witnessEvidenceObjectBytes": 1048576,
+      "canonicalRosterBytes": 262144,
+      "signedTransitionPayloadBytes": 262144,
+      "authorityEvidenceBytes": 262144,
+      "policyCommitEvidenceBytes": 262144,
+      "signedTransitionPackageBytes": 262144,
+      "changeProofBytes": 16777216,
+      "operatorsPerRoster": 64,
+      "originBytes": 1024,
+      "targetBytes": 4096,
+      "noteVerifierKeyBytes": 512,
+      "witnessRequestIdBytes": 128,
+      "trackedHeads": 32,
+      "witnessStrictHeads": 32,
+      "gossipItemsPerHead": 128
+    },
+    "mixedWriterDefaults": [
+      {
+        "kind": 1,
+        "coverage": "one independently pinned anchor",
+        "default": "inline"
+      },
+      {
+        "kind": 2,
+        "coverage": "complete authenticated policy chain in order",
+        "default": "external"
+      },
+      {
+        "kind": 3,
+        "coverage": "every intervening transition package, none at genesis",
+        "default": "external"
+      },
+      {
+        "kind": 4,
+        "coverage": "every required canonical roster",
+        "default": "external"
+      },
+      {
+        "kind": 5,
+        "coverage": "one exact request",
+        "default": "external"
+      },
+      {
+        "kind": 6,
+        "coverage": "one exact receipt",
+        "default": "external"
+      },
+      {
+        "kind": 7,
+        "coverage": "native checkpoints and inclusion evidence",
+        "default": "inline"
+      },
+      {
+        "kind": 8,
+        "coverage": "all required strict items by head",
+        "default": "inline"
+      },
+      {
+        "kind": 9,
+        "coverage": "every prior receipt link needed for continuity",
+        "default": "external"
+      },
+      {
+        "kind": 10,
+        "coverage": "Git mapping and publication evidence for Git claims",
+        "default": "inline"
+      },
+      {
+        "kind": 11,
+        "coverage": "recorded live-check inputs needed for reconciliation",
+        "default": "inline"
+      }
+    ],
+    "packageDiscrepancy": {
+      "id": "M8-Q5-package-ceiling",
+      "candidateUnitBytes": 262144,
+      "standaloneHistoricalDecoderBytes": 1048576,
+      "candidateSource": "docs/m7/candidate-wire-table.json signedTransitionPackageBytes",
+      "standaloneSources": [
+        "docs/m7/roster-transition-wire-table.json packageBytes",
+        "crates/pqvcs-server-core/src/roster_transition.rs MAX_TRANSITION_PACKAGE_BYTES"
+      ],
+      "boundaryProbeValues": [
+        262144,
+        262145,
+        1048576,
+        1048577
+      ],
+      "rule": "propose the smaller common bound for new 1.0 packages before signing or activation; preserve historical standalone decoding under its own contract and never silently admit it to the narrower unit"
+    }
+  },
+  "kernelOpenPoints": [
+    {
+      "id": "kernel-open-log-key-cert-scope",
+      "source": "docs/format-spec/README.md",
+      "point": "Log_Key_Certificate names no log; any certified log key can sign a valid-looking checkpoint for any log (E17).",
+      "inventoryImpact": "checkpoint verification must retain this unbound-scope hazard; no 1.0 reader may treat a certificate as log-scoped until resolved",
+      "status": "open; mapped, not resolved"
+    },
+    {
+      "id": "kernel-open-identity-position",
+      "source": "docs/format-spec/README.md",
+      "point": "Identity_Position in the envelope is server-chosen and has no honesty check (E15).",
+      "inventoryImpact": "position equality alone is not evidence of honest identity ordering; preserve the refusal/verification boundary",
+      "status": "open; mapped, not resolved"
+    },
+    {
+      "id": "kernel-open-fastcdc-reference",
+      "source": "docs/format-spec/README.md",
+      "point": "fastcdc-2020 is defined only by reference to the fastcdc 5.0.0 crate plus the seeded 4 MiB boundary vector; the algorithm is not restated.",
+      "inventoryImpact": "the boundary vector is pinned as a required input; implementations must not invent a replacement chunker definition",
+      "status": "open; mapped, not resolved",
+      "requiredInputPin": "kernel/fastcdc-boundary-vector"
+    }
+  ],
+  "compatibilityUnit": {
+    "status": "proposed as one candidate unit for evaluation; not ratified",
+    "formats": [
+      {
+        "id": "witness-roster-bootstrap/v1",
+        "tag": "none (inherited M4 bootstrap package)",
+        "status": "proposed candidate only; not frozen or activated"
+      },
+      {
+        "id": "hosted-witness/request/v1",
+        "tag": "pqvcs/hosted-witness/request/v1\\0",
+        "status": "proposed candidate only; not frozen or activated"
+      },
+      {
+        "id": "hosted-witness/receipt/v1",
+        "tag": "pqvcs/hosted-witness/receipt/v1\\0",
+        "status": "proposed candidate only; not frozen or activated"
+      },
+      {
+        "id": "hosted-policy-release/v2",
+        "tag": "pqvcs/hosted-policy-release/v2\\0",
+        "status": "proposed candidate only; not frozen or activated"
+      },
+      {
+        "id": "rostertransition/v1",
+        "tag": "pqvcs/rostertransition/v1\\0",
+        "status": "proposed candidate only; not frozen or activated"
+      },
+      {
+        "id": "witnessstate/v2",
+        "tag": "pqvcs/witnessstate/v2\\0",
+        "status": "proposed candidate only; not frozen or activated"
+      },
+      {
+        "id": "witnessevidence/v1",
+        "tag": "pqvcs/witnessevidence/v1\\0",
+        "status": "proposed candidate only; not frozen or activated"
+      },
+      {
+        "id": "change-proof/v2",
+        "tag": "pqvcs/change-proof/v2\\0",
+        "status": "proposed candidate only; not frozen or activated"
+      }
+    ],
+    "versioningQuestion": "M8-Q7 asks whether these formats freeze together or independently with a negotiated capability matrix"
+  },
+  "readerWriterMatrix": [
+    {
+      "writerOrInput": "original v1",
+      "readerOrTarget": "legacy v1 and dual reader",
+      "requiredResult": "replay byte-exact under original policy, same verdict, JSON and exit"
+    },
+    {
+      "writerOrInput": "original v1",
+      "readerOrTarget": "v2-only parser",
+      "requiredResult": "ERR_PCC_SCHEMA_VERSION at offset 0; no conversion"
+    },
+    {
+      "writerOrInput": "protected v2",
+      "readerOrTarget": "v1-only parser",
+      "requiredResult": "ERR_PCC_SCHEMA_VERSION at offset 0 in the dossier oracle; historical consumer refuses without writes"
+    },
+    {
+      "writerOrInput": "protected v2",
+      "readerOrTarget": "v2 and dual readers",
+      "requiredResult": "exact re-encoding; accept only after full evidence and policy replay"
+    },
+    {
+      "writerOrInput": "successor release, transition or state",
+      "readerOrTarget": "legacy or partial-capability peer",
+      "requiredResult": "no activation or mutation; no implicit epoch-zero pin"
+    },
+    {
+      "writerOrInput": "valid transition package",
+      "readerOrTarget": "Rust and independent reader",
+      "requiredResult": "same signed payload, ID, digest, cut, epoch and authority decision"
+    },
+    {
+      "writerOrInput": "historical interim composite / candidate RFC composite",
+      "readerOrTarget": "default and interim builds",
+      "requiredResult": "preserve interim replay; a build lacking required context refuses the RFC ID with no fallback or false capability advertisement"
+    },
+    {
+      "writerOrInput": "unknown, mixed tag/header, stripped flags, profile swap or future version",
+      "readerOrTarget": "any supported dispatcher",
+      "requiredResult": "refuse at first failing binding; never retry another schema"
+    },
+    {
+      "writerOrInput": "v1 writer or queued stale generation",
+      "readerOrTarget": "activated target",
+      "requiredResult": "storage fence refuses even a well-formed new request; exact completed retry is read-only under current access"
+    },
+    {
+      "writerOrInput": "new writer with old data",
+      "readerOrTarget": "before activation",
+      "requiredResult": "shadow reads only for the new unit; unchanged authorized old path continues"
+    },
+    {
+      "writerOrInput": "restored older binary or snapshot",
+      "readerOrTarget": "after activation",
+      "requiredResult": "quarantine, retain floors, recover forward; never roll back acknowledged state"
+    }
+  ],
+  "legacyReplayOracles": {
+    "legacyBaseProof": {
+      "path": "crates/pqvcs-cli/tests/fixtures/positive-agent-change.ocp",
+      "pin": "legacy/m5-positive-agent-change-ocp",
+      "expectedOutcome": "pqvcs proof-verify exits 0 and reports accepted=true, code=OK under the unchanged v1 verifier"
+    },
+    "m5MutationCorpus": {
+      "manifestPin": "legacy/m5-proof-fixture-manifest",
+      "fixtureCount": 10,
+      "positiveFixture": "positive-agent-change",
+      "mutantCount": 9,
+      "rule": "exactly one leaf changes per mutant; canonical JSON re-encoding and exact refusal vocabulary are preserved"
+    },
+    "m4StandaloneFormat": {
+      "manifestPin": "legacy/m4-standalone-format/manifest.json",
+      "rule": "independent standalone format publication fixtures and registry remain byte-pinned"
+    },
+    "m6LocalBaseline": {
+      "manifestPin": "legacy/m6-local-baseline-manifest",
+      "rule": "local baseline archive/result contracts remain pinned and synthetic-only"
+    }
+  },
+  "refusalOracles": {
+    "wireRefusedOffsets": [
+      {
+        "case": "negative/transition/epoch-gap",
+        "code": "ERR_TRANSITION_EPOCH_GAP",
+        "offset": 468,
+        "field": null
+      },
+      {
+        "case": "negative/transition/previous-nonzero-at-genesis",
+        "code": "ERR_TRANSITION_PREVIOUS",
+        "offset": 420,
+        "field": null
+      },
+      {
+        "case": "negative/transition/successor-roster-digest",
+        "code": "ERR_TRANSITION_DIGEST",
+        "offset": 480,
+        "field": null
+      },
+      {
+        "case": "negative/transition/cut-receipt",
+        "code": "ERR_TRANSITION_CUT",
+        "offset": 21801,
+        "field": null
+      },
+      {
+        "case": "negative/transition/cut-root-target",
+        "code": "ERR_TRANSITION_CUT",
+        "offset": 21749,
+        "field": null
+      },
+      {
+        "case": "negative/transition/epoch-overflow",
+        "code": "ERR_TRANSITION_EPOCH_OVERFLOW",
+        "offset": 468,
+        "field": null
+      },
+      {
+        "case": "negative/transition/bad-signature",
+        "code": "ERR_SIGNATURE_INVALID",
+        "offset": 26496,
+        "field": null
+      },
+      {
+        "case": "negative/descriptor/duplicate-kind-index",
+        "code": "ERR_WITNESS_EVIDENCE_DUPLICATE",
+        "offset": 1336,
+        "field": null
+      },
+      {
+        "case": "negative/descriptor/unknown-kind",
+        "code": "ERR_WITNESS_EVIDENCE_KIND",
+        "offset": 297,
+        "field": null
+      },
+      {
+        "case": "negative/descriptor/inline-content-conflict",
+        "code": "ERR_WITNESS_EVIDENCE_CONTENT",
+        "offset": 999,
+        "field": null
+      },
+      {
+        "case": "negative/mixed-version/v1-read-as-v2",
+        "code": "ERR_PCC_SCHEMA_VERSION",
+        "offset": 0,
+        "field": null
+      },
+      {
+        "case": "negative/mixed-version/v2-read-as-v1",
+        "code": "ERR_PCC_SCHEMA_VERSION",
+        "offset": 0,
+        "field": null
+      },
+      {
+        "case": "negative/chain/65-transitions-over-bound",
+        "code": "ERR_TRANSITION_CHAIN_BOUND",
+        "offset": 64,
+        "field": null
+      }
+    ],
+    "rosterTransitionRefusals": [
+      {
+        "case": "reject-gap",
+        "kind": "MonotonicityViolation",
+        "field": "fromEpoch",
+        "offset": 351
+      },
+      {
+        "case": "reject-overflow",
+        "kind": "MonotonicityViolation",
+        "field": "toEpoch",
+        "offset": 463
+      },
+      {
+        "case": "reject-fork",
+        "kind": "ScopeMismatch",
+        "field": "previousTransition",
+        "offset": 408
+      },
+      {
+        "case": "reject-digest",
+        "kind": "ScopeMismatch",
+        "field": "toRoster",
+        "offset": 468
+      },
+      {
+        "case": "reject-origin-scope",
+        "kind": "ScopeMismatch",
+        "field": "origin",
+        "offset": 274
+      },
+      {
+        "case": "reject-zero-cut",
+        "kind": "InvalidValue",
+        "field": "lastOldSize",
+        "offset": 21652
+      },
+      {
+        "case": "reject-operator-id",
+        "kind": "ScopeMismatch",
+        "field": "nextRosterBytes.roster.operator.id",
+        "offset": 16388
+      },
+      {
+        "case": "reject-quorum-weakening",
+        "kind": "ScopeMismatch",
+        "field": "nextRosterBytes.roster.f",
+        "offset": 577
+      },
+      {
+        "case": "reject-retired-key",
+        "kind": "InvalidValue",
+        "field": "nextRosterBytes.roster.retiredKey",
+        "offset": 16423
+      },
+      {
+        "case": "reject-duplicate-key",
+        "kind": "InvalidValue",
+        "field": "nextRosterBytes.roster",
+        "offset": 16423
+      },
+      {
+        "case": "reject-cut-regression",
+        "kind": "MonotonicityViolation",
+        "field": "lastOldSize",
+        "offset": 21652
+      },
+      {
+        "case": "reject-target-log-scope",
+        "kind": "ScopeMismatch",
+        "field": "CTX.targetLog",
+        "offset": 190
+      },
+      {
+        "case": "reject-signer-key",
+        "kind": "ScopeMismatch",
+        "field": "SH.keyIds",
+        "offset": 78
+      },
+      {
+        "case": "reject-publisher-as-operator",
+        "kind": "ScopeMismatch",
+        "field": "nextRosterBytes.roster.publisher",
+        "offset": 618
+      },
+      {
+        "case": "reject-key-reassignment",
+        "kind": "ScopeMismatch",
+        "field": "nextRosterBytes.roster.keyBinding",
+        "offset": 11162
+      },
+      {
+        "case": "reject-cut-root-mismatch",
+        "kind": "ScopeMismatch",
+        "field": "lastOldRoot",
+        "offset": 21667
+      },
+      {
+        "case": "reject-signature",
+        "kind": "NotEnabled",
+        "field": "S.signature",
+        "offset": 21784
+      },
+      {
+        "case": "reject-missing-authority",
+        "kind": "NotEnabled",
+        "field": "authorityEvidence",
+        "offset": 21803
+      },
+      {
+        "case": "reject-policy-roster-mismatch",
+        "kind": "ScopeMismatch",
+        "field": "toRoster",
+        "offset": 468
+      },
+      {
+        "case": "reject-policy-rollback",
+        "kind": "MonotonicityViolation",
+        "field": "priorPolicyDigest",
+        "offset": 296
+      },
+      {
+        "case": "reject-profile-change",
+        "kind": "ScopeMismatch",
+        "field": "profile",
+        "offset": 34
+      },
+      {
+        "case": "reject-chain-bound",
+        "kind": "Malformed",
+        "field": "chain",
+        "offset": 0
+      },
+      {
+        "case": "reject-unknown-transition-tag",
+        "kind": "UnknownRecord",
+        "field": "tag",
+        "offset": 4
+      },
+      {
+        "case": "reject-truncated-package",
+        "kind": "Malformed",
+        "field": "policyCommitEvidence",
+        "offset": 21812
+      },
+      {
+        "case": "reject-trailing-package",
+        "kind": "TrailingBytes",
+        "field": "transitionPackage",
+        "offset": 21822
+      }
+    ],
+    "rule": "preserve distinct error vocabularies exactly; do not merge codec, schema, semantic, Malformed, or path-level refusal namespaces"
+  },
+  "unresolvedFreezeDecisions": [
+    {
+      "id": "M8-Q1",
+      "question": "Should the 1.0 floor require strict-native-head evidence for every protected publication, or remain policy-derived as in the candidate corpus?"
+    },
+    {
+      "id": "M8-Q2",
+      "question": "Is 64 transitions per verification path the final compatibility bound, and what operational migration is required before a long-lived deployment approaches it?"
+    },
+    {
+      "id": "M8-Q3",
+      "question": "Are the v2 publication-digest and envelope-digest domains final, including exact self-digest exclusion rules?"
+    },
+    {
+      "id": "M8-Q4",
+      "question": "Is publication field 13 exactly one canonical witnessevidence/v1 descriptor the final shape, and is field 15 reconciliation evidence mandatory in every v2 proof or only under policy?"
+    },
+    {
+      "id": "M8-Q5",
+      "question": "Which witness-evidence kinds must be inline versus external in the frozen format, and are 1024 entries and the current object-size ceilings final?"
+    },
+    {
+      "id": "M8-Q6",
+      "question": "What minimum historical key, roster, receipt and chain-link retention floor should 1.0 require for independent recovery and replay?"
+    },
+    {
+      "id": "M8-Q7",
+      "question": "Should hosted-policy-release/v2 and rostertransition/v1 be frozen together with change-proof/v2 as one compatibility unit, or versioned independently with a negotiated capability matrix?"
+    },
+    {
+      "id": "M8-Q8",
+      "question": "How long may mixed v1/v2 readers exist during upgrade, and what exact writer cutover rule prevents accidental downgrade?"
+    },
+    {
+      "id": "M8-Q9",
+      "question": "Are strict and composite/default signature profiles both in scope for 1.0, and what is the migration rule between them?"
+    },
+    {
+      "id": "M8-Q10",
+      "question": "What evidence bar does Daniel require before labeling any of these candidate bytes 1.0, given that M7 explicitly cannot freeze them?"
+    }
+  ],
+  "verification": {
+    "PINS": "python -m unittest docs/m8/test_compatibility_manifest.py",
+    "LEGACY": [
+      "python docs/m4/gen_wire_table.py --check",
+      "python -m unittest docs/m4/test_standalone_format.py docs/m5/test_proof_fixtures.py docs/m5/test_demo_contract.py docs/m5/test_verifier_contract.py docs/m6/test_local_baseline.py"
+    ],
+    "VECTORS": [
+      "python -m unittest discover -s docs/m7 -p 'test_wire_*.py'",
+      "python -m unittest docs/m7/test_roster_transition_vectors.py"
+    ],
+    "additional": [
+      "cargo fmt --all -- --check",
+      "git diff --check"
+    ],
+    "workspaceCheckIntentionallyNotRun": "M8-0.1 tasks.md scopes wave-0 verification to the labels above; do not substitute full scripts/check.sh"
+  }
+}
