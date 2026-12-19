@@ -185,7 +185,8 @@ impl HostedScope {
         Ok(())
     }
 
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, RecordError> {
+    /// Decodes a canonical exact hosted scope.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, RecordError> {
         Ok(Self {
             team_id: reader.d()?,
             repository: HostedRepositoryIdentity::decode(reader)?,
@@ -438,7 +439,8 @@ pub enum EvidenceClass {
 }
 
 impl EvidenceClass {
-    pub(crate) const fn code(self) -> u64 {
+    /// Stable numeric encoding used by adapter records.
+    pub const fn code(self) -> u64 {
         match self {
             Self::EnrollmentMetadata => 1,
             Self::PolicyReleases => 2,
@@ -453,7 +455,8 @@ impl EvidenceClass {
         }
     }
 
-    pub(crate) fn from_code(code: u64, at: usize) -> Result<Self, RecordError> {
+    /// Decodes a stable numeric evidence-class encoding.
+    pub fn from_code(code: u64, at: usize) -> Result<Self, RecordError> {
         match code {
             1 => Ok(Self::EnrollmentMetadata),
             2 => Ok(Self::PolicyReleases),

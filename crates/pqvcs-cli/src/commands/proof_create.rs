@@ -536,9 +536,14 @@ pub fn create(args: &ProofCreateArgs) -> Result<(), CliError> {
         .cloned()
         .ok_or(KernelError::InvalidParams("proof create needs init"))?;
     let view = View::decode(&repo.store().get(&view_id)?).map_err(KernelError::from)?;
+    let attached = super::save::attached_sync_point_branch(&repo, &idx)?;
+    let branch =
+        super::save::branch_to_move(&view, scan_change.parents.first(), attached.as_deref());
     let mut branches = view.branches().to_vec();
-    branches.retain(|(name, _)| name.as_slice() != b"main");
-    branches.push((b"main".to_vec(), scan_revision.clone()));
+    if let Some(branch) = branch {
+        branches.retain(|(name, _)| name.as_slice() != branch.as_slice());
+        branches.push((branch, scan_revision.clone()));
+    }
     let next_view = View::new(next.clone(), branches)?;
     let save_op = record(
         &repo,
@@ -626,37 +631,74 @@ pub fn create(args: &ProofCreateArgs) -> Result<(), CliError> {
     let durability = change_proof::durability_record(durability_fields)
         .map_err(|error| CliError::Proof(error.to_string()))?;
 
-    let mapping_record = if snapshot.repository.git.ordinal_revision.is_empty() {
-        vec![0; 48]
+    let publication = if snapshot.repository.git.present {
+        let publication_snapshot = (|| -> Result<proof::PublicationSnapshot, CliError> {
+            let publication_snapshot = proof::capture_git_publication(
+                &repo,
+                &idx,
+                proof::GitPublicationInput {
+                    before: &snapshot.repository.git,
+                    ordinal_head: snapshot.proposal.change_id,
+                },
+            )
+            .map_err(|error| CliError::Proof(error.to_string()))?;
+            match publication_snapshot.facts.outcome {
+                change_proof::PccPublicationOutcome::Published => {}
+                change_proof::PccPublicationOutcome::Race => {
+                    return Err(CliError::Proof(
+                        PccRefusal::new(RefusalCode::PccPublicationRace, "publication.targetRef")
+                            .to_string(),
+                    ));
+                }
+                change_proof::PccPublicationOutcome::Indeterminate => {
+                    return Err(CliError::Proof(
+                        PccRefusal::new(
+                            RefusalCode::PccPublicationIndeterminate,
+                            "publication.afterGitCommit",
+                        )
+                        .to_string(),
+                    ));
+                }
+            }
+            Ok(publication_snapshot)
+        })()
+        .map_err(|source| CliError::RecordedThenFailed {
+            op: crate::commands::save::id_prefix(&save_op),
+            source: Box::new(source),
+        })?;
+        publication_snapshot
+            .record()
+            .map_err(|error| CliError::Proof(error.to_string()))?
     } else {
-        snapshot.repository.git.mapping_record.clone()
-    };
-    let publication_digest_placeholder = vec![0; 48];
-    let mut publication = ProofRecord {
-        kind: RecordKind::Publication,
-        fields: vec![
-            bytes_field(1, b"git-colocation".to_vec()),
-            bytes_field(2, snapshot.repository.git.branch.clone()),
-            bytes_field(3, snapshot.repository.git.head.clone()),
-            bytes_field(4, snapshot.repository.git.head.clone()),
-            bytes_field(5, Vec::new()),
-            bytes_field(6, snapshot.proposal.change_id.to_vec()),
-            bytes_field(7, mapping_record),
-            bytes_field(8, operation_digest.clone()),
-            bool_field(9, true),
-            bytes_field(10, b"published".to_vec()),
-            bool_field(11, false),
-            bool_field(12, false),
-            list_field(13, Vec::new()),
-            bytes_field(14, publication_digest_placeholder),
-            bytes_field(15, Vec::new()),
-        ],
+        let mut standalone = ProofRecord {
+            kind: RecordKind::Publication,
+            fields: vec![
+                bytes_field(1, b"local-ordinal-status".to_vec()),
+                bytes_field(2, Vec::new()),
+                bytes_field(3, Vec::new()),
+                bytes_field(4, Vec::new()),
+                bytes_field(5, Vec::new()),
+                bytes_field(6, snapshot.proposal.change_id.to_vec()),
+                bytes_field(7, vec![0; 48]),
+                bytes_field(8, operation_digest.clone()),
+                bool_field(9, true),
+                bytes_field(10, b"published".to_vec()),
+                bool_field(11, false),
+                bool_field(12, false),
+                list_field(13, Vec::new()),
+                bytes_field(14, vec![0; 48]),
+                bytes_field(15, Vec::new()),
+            ],
+        };
+        let standalone_digest = change_proof::publication_digest(&standalone)
+            .map_err(|error| CliError::Proof(error.to_string()))?;
+        if let Some(field) = standalone.fields.iter_mut().find(|field| field.id == 14) {
+            field.value = change_proof::PccValue::Bytes(standalone_digest.to_vec());
+        }
+        standalone
     };
     let publication_digest_value = change_proof::publication_digest(&publication)
         .map_err(|error| CliError::Proof(error.to_string()))?;
-    if let Some(field) = publication.fields.iter_mut().find(|field| field.id == 14) {
-        field.value = change_proof::PccValue::Bytes(publication_digest_value.to_vec());
-    }
 
     let (capsule, manifest, manifest_hash) = capsule_bytes(
         &snapshot.authority.authority_domain,
@@ -728,6 +770,7 @@ pub fn create(args: &ProofCreateArgs) -> Result<(), CliError> {
         ],
     };
     let envelope = ProofEnvelope {
+        version: change_proof::ProofVersion::V1,
         records: vec![
             ProofRecord {
                 kind: RecordKind::Header,

@@ -13,6 +13,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 REPO = Path(__file__).resolve().parents[2]
@@ -244,24 +245,82 @@ class ManifestTests(M7QualifyTestCase):
 
     def test_fixture_cases_are_unique_and_cover_all_frozen_references(self) -> None:
         cases = self.manifest["cases"]
-        self.assertEqual(len(cases), 8)
-        self.assertEqual([case["caseId"] for case in cases], [f"M7Q-FIX-{index:03d}" for index in range(1, 9)])
-        self.assertTrue(all(case["suite"] == "fixtures" for case in cases))
-        self.assertTrue(all(case["mode"] == "contract" for case in cases))
-        self.assertTrue(all(case["expectedOutcome"] == "oracle-passed" for case in cases))
-        self.assertGreaterEqual(sum(len(case["assertions"]) for case in cases), 32)
+        self.assertEqual(len(cases), 52)
+        fixture_cases = [case for case in cases if case["suite"] == "fixtures"]
         self.assertEqual(
-            {ref for case in cases for ref in case["revocations"]},
+            [case["caseId"] for case in fixture_cases],
+            [f"M7Q-FIX-{index:03d}" for index in range(1, 9)],
+        )
+        self.assertTrue(all(case["mode"] == "contract" for case in fixture_cases))
+        self.assertTrue(all(case["expectedOutcome"] == "oracle-passed" for case in fixture_cases))
+        self.assertGreaterEqual(sum(len(case["assertions"]) for case in fixture_cases), 32)
+        self.assertEqual(
+            {ref for case in fixture_cases for ref in case["revocations"]},
             {row["id"] for row in self.manifest["revocations"]},
         )
         self.assertEqual(
-            {ref for case in cases for ref in case["capacityEdges"]},
+            {ref for case in fixture_cases for ref in case["capacityEdges"]},
             {row["id"] for row in self.manifest["capacityEdges"]},
         )
         self.assertEqual(
-            {ref for case in cases for ref in case["faultPoints"]},
+            {ref for case in fixture_cases for ref in case["faultPoints"]},
             {row["id"] for row in self.manifest["faultPoints"]},
         )
+
+    def test_audit_m7_cases_are_registered_as_evidence_records(self) -> None:
+        audit = [case for case in self.manifest["cases"] if case["suite"] == "audit-m7"]
+        self.assertEqual(
+            [case["caseId"] for case in audit],
+            [f"M7Q-AUDIT-M7-{index:03d}" for index in range(1, 8)],
+        )
+        self.assertTrue(all(case["mode"] == "evidence" for case in audit))
+        self.assertTrue(all(case["ownerTask"] == "M7-4.2" for case in audit))
+        self.assertTrue(all(case["status"] == "frozen-evidence-record" for case in audit))
+        self.assertTrue(all(case["expectedOutcome"] == "evidence-passed" for case in audit))
+        self.assertIn("AC-14", {criterion for case in audit for criterion in case["acceptanceCriteria"]})
+        self.assertEqual(sum(len(case["assertions"]) for case in audit), 26)
+
+    def test_dossier_and_decision_cases_are_registered_as_evidence_records(self) -> None:
+        dossier = [case for case in self.manifest["cases"] if case["suite"] == "dossier"]
+        decision = [case for case in self.manifest["cases"] if case["suite"] == "decision"]
+        self.assertEqual([case["caseId"] for case in dossier], [f"M7Q-DOSSIER-{index:03d}" for index in range(1, 4)])
+        self.assertEqual([case["caseId"] for case in decision], [f"M7Q-DECISION-{index:03d}" for index in range(1, 4)])
+        self.assertTrue(all(case["mode"] == "evidence" for case in dossier + decision))
+        self.assertTrue(all(case["status"] == "frozen-evidence-record" for case in dossier + decision))
+        self.assertTrue(all(case["expectedOutcome"] == "evidence-passed" for case in dossier + decision))
+        self.assertTrue(all(case["ownerTask"] == "M7-4.3" for case in dossier))
+        self.assertTrue(all(case["ownerTask"] == "M7-4.4" for case in decision))
+        self.assertEqual(sum(len(case["assertions"]) for case in dossier), 13)
+        self.assertEqual(sum(len(case["assertions"]) for case in decision), 11)
+        dossier_ac = {criterion for case in dossier for criterion in case["acceptanceCriteria"]}
+        decision_ac = {criterion for case in decision for criterion in case["acceptanceCriteria"]}
+        self.assertGreaterEqual(dossier_ac, {"AC-02", "AC-08", "AC-14"})
+        self.assertGreaterEqual(decision_ac, {"AC-01", "AC-13", "AC-14"})
+
+    def test_rollout_cases_are_registered_under_m7_3_4(self) -> None:
+        rollout = [case for case in self.manifest["cases"] if case["suite"] == "rollout"]
+        self.assertEqual([case["caseId"] for case in rollout], [f"M7Q-ROLLOUT-{index:03d}" for index in range(1, 5)])
+        self.assertTrue(all(case["mode"] == "real" for case in rollout))
+        self.assertTrue(all(case["ownerTask"] == "M7-3.4" for case in rollout))
+        self.assertTrue(all(case["status"] == "frozen-real-case" for case in rollout))
+        self.assertEqual({tuple(case["tenants"]) for case in rollout}, {("TEAM-ALPHA", "TEAM-BETA")})
+        self.assertIn("REV-WIT-A-04-NOTE-KEY", rollout[3]["revocations"])
+        self.assertIn("FP-STALE-WRITER", rollout[3]["faultPoints"])
+        for case in rollout:
+            self.assertGreaterEqual(len(case["assertions"]), 4)
+            self.assertIn("exact operation denominator and exclusion ledger", case["evidenceRequirements"])
+
+    def test_terms_and_exit_cases_are_registered_under_their_owning_rows(self) -> None:
+        cases = self.manifest["cases"]
+        terms = [case for case in cases if case["suite"] == "terms"]
+        exit_cases = [case for case in cases if case["suite"] == "exit"]
+        self.assertEqual([case["caseId"] for case in terms], [f"M7Q-TERMS-{index:03d}" for index in range(1, 4)])
+        self.assertEqual([case["caseId"] for case in exit_cases], [f"M7Q-EXIT-{index:03d}" for index in range(1, 5)])
+        self.assertTrue(all(case["mode"] == "contract" for case in terms))
+        self.assertTrue(all(case["ownerTask"] == "M7-1.3" for case in terms))
+        self.assertTrue(all(case["mode"] == "real" for case in exit_cases))
+        self.assertTrue(all(case["ownerTask"] == "M7-3.2" for case in exit_cases))
+        self.assertTrue(all(case["status"] == "frozen-real-case" for case in exit_cases))
 
     def test_manifest_negative_validation_fails_closed(self) -> None:
         bad = copy.deepcopy(self.manifest)
@@ -281,6 +340,14 @@ class ManifestTests(M7QualifyTestCase):
         self.assert_failure(m7q.ERR_MANIFEST, m7q.validate_case_manifest, bad)
         bad = copy.deepcopy(self.manifest)
         bad["revocations"][2]["expectedEffect"] = "oracle-refused"
+        self.assert_failure(m7q.ERR_MANIFEST, m7q.validate_case_manifest, bad)
+        bad = copy.deepcopy(self.manifest)
+        rollout = [case for case in bad["cases"] if case["suite"] == "rollout"]
+        rollout[3]["assertions"] = rollout[3]["assertions"][:-1]
+        self.assert_failure(m7q.ERR_MANIFEST, m7q.validate_case_manifest, bad)
+        bad = copy.deepcopy(self.manifest)
+        rollout = [case for case in bad["cases"] if case["suite"] == "rollout"]
+        rollout[3]["revocations"] = []
         self.assert_failure(m7q.ERR_MANIFEST, m7q.validate_case_manifest, bad)
 
 
@@ -554,12 +621,48 @@ class ExecutableLaneTests(M7QualifyTestCase):
         error = json.loads(stderr)
         self.assertEqual(error["error"]["code"], m7q.ERR_MODE)
 
-    def test_unpopulated_real_and_evidence_lanes_fail_zero_cases_closed(self) -> None:
-        for suite, mode in (("store", "real"), ("audit-m6", "evidence")):
-            rc, stdout, stderr = self.run_cli(suite, "--mode", mode)
-            self.assertEqual(rc, 1)
-            self.assertEqual(stdout, "")
-            self.assertEqual(json.loads(stderr)["error"]["code"], m7q.ERR_ZERO_CASES)
+    def test_unpopulated_real_lane_fails_zero_cases_closed(self) -> None:
+        rc, stdout, stderr = self.run_cli("store", "--mode", "real")
+        self.assertEqual(rc, 1)
+        self.assertEqual(stdout, "")
+        self.assertEqual(json.loads(stderr)["error"]["code"], m7q.ERR_ZERO_CASES)
+
+    def test_registered_audit_m6_evidence_lane_uses_default_review_record(self) -> None:
+        rc, stdout, stderr = self.run_cli("audit-m6", "--mode", "evidence")
+        self.assertEqual(rc, 0, stderr)
+        self.assertEqual(stderr, "")
+        result = json.loads(stdout)
+        self.assertEqual(result["caseCount"], 11)
+        self.assertEqual(result["executedCases"], [f"M7Q-AUDIT-M6-{index:03d}" for index in range(1, 12)])
+        self.assertEqual(result["assertionCount"], 55)
+
+    def test_registered_dossier_and_decision_evidence_lanes_use_default_records(self) -> None:
+        for suite, count, assertions in (("dossier", 3, 13), ("decision", 3, 11)):
+            rc, stdout, stderr = self.run_cli(suite, "--mode", "evidence")
+            self.assertEqual(rc, 0, stderr)
+            self.assertEqual(stderr, "")
+            result = json.loads(stdout)
+            self.assertEqual(result["caseCount"], count)
+            self.assertEqual(result["assertionCount"], assertions)
+            self.assertEqual(result["executedCases"], [f"M7Q-{suite.upper()}-{index:03d}" for index in range(1, count + 1)])
+
+    def test_evidence_lane_requires_durable_artifact_refs_for_dossier(self) -> None:
+        evidence = json.loads((REPO / "docs" / "m7" / "dossier-evidence.json").read_text(encoding="utf-8"))
+        for case in evidence["cases"]:
+            case["evidenceRefs"] = [ref for ref in case["evidenceRefs"] if not ref["kind"].startswith("artifact:docs/m7/m8-wire-dossier")]
+        with tempfile.TemporaryDirectory() as temp:
+            evidence_path = Path(temp) / "evidence.json"
+            evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
+            rc, stdout, stderr = self.run_cli("dossier", "--mode", "evidence", "--evidence", str(evidence_path))
+        self.assertEqual(rc, 1)
+        self.assertEqual(stdout, "")
+        self.assertEqual(json.loads(stderr)["error"]["code"], m7q.ERR_EVIDENCE)
+
+    def test_rollout_real_lane_is_registered_and_fails_closed_without_profile(self) -> None:
+        rc, stdout, stderr = self.run_cli("rollout", "--mode", "real")
+        self.assertEqual(rc, 1)
+        self.assertEqual(stdout, "")
+        self.assertEqual(json.loads(stderr)["error"]["code"], m7q.ERR_PREREQUISITE)
 
     def test_registered_real_case_requires_profile_then_adapter_runner(self) -> None:
         manifest = copy.deepcopy(load_manifest())
@@ -605,12 +708,110 @@ class ExecutableLaneTests(M7QualifyTestCase):
             self.assertEqual(error["error"]["code"], m7q.ERR_PREREQUISITE)
             self.assertIn("no production-adapter runner", error["error"]["message"])
 
+    def test_native_cases_are_registered_for_m7_3_5_by_lane(self) -> None:
+        native = [case for case in load_manifest()["cases"] if case["suite"] == "native"]
+        linux = [case for case in native if case["caseId"].startswith("M7Q-NATIVE-LINUX-")]
+        windows = [case for case in native if case["caseId"].startswith("M7Q-NATIVE-WINDOWS-")]
+        self.assertEqual([case["caseId"] for case in linux], [f"M7Q-NATIVE-LINUX-{index:03d}" for index in range(1, 5)])
+        self.assertEqual([case["caseId"] for case in windows], [f"M7Q-NATIVE-WINDOWS-{index:03d}" for index in range(1, 6)])
+        for case in native:
+            self.assertEqual(case["mode"], "real")
+            self.assertEqual(case["ownerTask"], "M7-3.5")
+            self.assertEqual(case["status"], "frozen-real-case")
+            self.assertTrue(case["acceptanceCriteria"])
+        self.assertIn("linux-unshare-user-net backend identity", linux[0]["evidenceRequirements"])
+        self.assertIn("windows-appcontainer backend identity", windows[0]["evidenceRequirements"])
+        covered = {criterion for case in native for criterion in case["acceptanceCriteria"]}
+        self.assertGreaterEqual(covered, {"AC-02", "AC-07", "AC-10", "AC-14"})
+        self.assertIn("python scripts/m7-qualify.py native --mode real", TASKS_PATH.read_text(encoding="utf-8"))
+
+    def native_host_cases(self) -> tuple[str, str, list[dict]]:
+        lane = m7q.host_native_lane()
+        backend = "linux-unshare-user-net" if lane == "linux" else "windows-appcontainer"
+        prefix = f"M7Q-NATIVE-{lane.upper()}-"
+        validated = m7q.validate_case_manifest(copy.deepcopy(load_manifest()))
+        cases = [case for case in validated["cases"] if case["suite"] == "native" and case["caseId"].startswith(prefix)]
+        return lane, backend, cases
+
+    def test_native_real_runner_accepts_matching_passing_rehearsal(self) -> None:
+        lane, backend, cases = self.native_host_cases()
+        with tempfile.TemporaryDirectory() as temporary:
+            output_root = Path(temporary)
+            run_dir = output_root / "native-unit"
+            run_dir.mkdir()
+            payload = {
+                "schema": "pqvcs/m7-native-rehearsal/v1",
+                "ok": True,
+                "status": "passed",
+                "lane": lane,
+                "hostLane": lane,
+                "backend": backend,
+                "syntheticOnly": True,
+                "externalTenantData": False,
+                "g2ApprovalClaimed": False,
+                "runDirectory": str(run_dir),
+                "cases": [
+                    {
+                        "caseId": case["caseId"],
+                        "status": "passed",
+                        "assertions": [
+                            {"id": assertion["id"], "result": "passed", "detailDigest": "sha384:" + "a" * 96}
+                            for assertion in case["assertions"]
+                        ],
+                    }
+                    for case in cases
+                ],
+            }
+            (run_dir / "native-summary.json").write_text(json.dumps(payload), encoding="utf-8")
+            completed = SimpleNamespace(returncode=0, stdout=json.dumps(payload).encode(), stderr=b"")
+            with mock.patch.object(m7q.subprocess, "run", return_value=completed) as run:
+                profile, summary, executed, assertion_count = m7q.run_native_cases(
+                    cases,
+                    output_root=output_root,
+                    run_id="native-unit",
+                )
+        self.assertEqual(executed, [case["caseId"] for case in cases])
+        self.assertEqual(assertion_count, sum(len(case["assertions"]) for case in cases))
+        self.assertEqual(summary["caseCount"], len(cases))
+        self.assertEqual(summary["nativeLane"], lane)
+        self.assertEqual(summary["offlineBackend"], backend)
+        self.assertEqual(profile["environment"], m7q.DISPOSABLE_ENVIRONMENT)
+        command = run.call_args.args[0]
+        self.assertEqual(Path(command[1]).name, "m7-native-rehearsal.py")
+        self.assertIn("--json", command)
+        self.assertIn("--lane", command)
+        self.assertIn(lane, command)
+
+    def test_native_real_runner_fails_closed_on_harness_failure(self) -> None:
+        lane, backend, cases = self.native_host_cases()
+        payload = {
+            "schema": "pqvcs/m7-native-rehearsal/v1",
+            "ok": False,
+            "status": "failed",
+            "lane": lane,
+            "hostLane": lane,
+            "backend": backend,
+            "error": {"message": "synthetic failure"},
+            "cases": [],
+        }
+        completed = SimpleNamespace(returncode=1, stdout=json.dumps(payload).encode(), stderr=b"")
+        with tempfile.TemporaryDirectory() as temporary:
+            with mock.patch.object(m7q.subprocess, "run", return_value=completed):
+                self.assert_failure(
+                    m7q.ERR_EVIDENCE,
+                    m7q.run_native_cases,
+                    cases,
+                    output_root=Path(temporary),
+                    run_id="native-unit",
+                )
+
     def test_evidence_lane_validates_immutable_case_set_without_contract_oracle_execution(self) -> None:
         manifest = copy.deepcopy(load_manifest())
+        manifest["cases"] = [case for case in manifest["cases"] if case["suite"] != "audit-m6"]
         case = copy.deepcopy(manifest["cases"][0])
         case.update(
             {
-                "caseId": "M7Q-AUDIT-M6-001",
+                "caseId": "M7Q-AUDIT-M6-900",
                 "suite": "audit-m6",
                 "mode": "evidence",
                 "ownerTask": "M7-4.1",
@@ -622,7 +823,7 @@ class ExecutableLaneTests(M7QualifyTestCase):
         )
         manifest["cases"].append(case)
         evidence = m7q.minimal_valid_evidence("evidence")
-        evidence["cases"][0]["caseId"] = "M7Q-AUDIT-M6-001"
+        evidence["cases"][0]["caseId"] = "M7Q-AUDIT-M6-900"
         evidence["cases"][0]["expectedOutcome"] = "evidence-passed"
         evidence["cases"][0]["actualOutcome"] = "evidence-passed"
         with tempfile.TemporaryDirectory() as temp:
@@ -642,7 +843,7 @@ class ExecutableLaneTests(M7QualifyTestCase):
             )
             self.assertEqual(rc, 0, stderr)
             result = json.loads(stdout)
-            self.assertEqual(result["executedCases"], ["M7Q-AUDIT-M6-001"])
+            self.assertEqual(result["executedCases"], ["M7Q-AUDIT-M6-900"])
             self.assertEqual(result["evidence"]["caseCount"], 1)
 
             evidence["cases"][0]["caseId"] = "M7Q-AUDIT-M6-999"
