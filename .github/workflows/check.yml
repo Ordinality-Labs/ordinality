@@ -137,6 +137,9 @@ jobs:
           restore-keys: |
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Restore source mtimes from target cache
+        if: runner.environment == 'github-hosted'
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare target cache pruning
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         run: python3 scripts/prune-target-cache.py --prepare --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
@@ -250,6 +253,9 @@ jobs:
           restore-keys: |
             rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Restore source mtimes from target cache
+        if: runner.environment == 'github-hosted'
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare target cache pruning
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         run: python3 scripts/prune-target-cache.py --prepare --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
@@ -359,6 +365,9 @@ jobs:
           restore-keys: |
             rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Restore source mtimes from target cache
+        if: runner.environment == 'github-hosted'
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare target cache pruning
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         run: python3 scripts/prune-target-cache.py --prepare --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
@@ -692,6 +701,10 @@ jobs:
           restore-keys: |
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Restore source mtimes from target cache
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        run: python scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare target cache pruning
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         shell: pwsh
@@ -811,6 +824,10 @@ jobs:
           restore-keys: |
             rust-target-FaultTests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-FaultTests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Restore source mtimes from target cache
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        run: python scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare target cache pruning
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         shell: pwsh
@@ -930,6 +947,10 @@ jobs:
           restore-keys: |
             rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Restore source mtimes from target cache
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        run: python scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare target cache pruning
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         shell: pwsh
@@ -1052,6 +1073,10 @@ jobs:
           restore-keys: |
             rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Restore source mtimes from target cache
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        run: python scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare target cache pruning
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         shell: pwsh
