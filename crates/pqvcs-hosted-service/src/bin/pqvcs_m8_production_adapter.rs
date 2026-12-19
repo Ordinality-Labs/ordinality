@@ -1501,7 +1501,7 @@ fn tls_client_for_server(
         credential,
         &material,
         trust,
-        &binding.service_identity,
+        &server_binding.service_identity,
     )
     .map_err(|error| format!("ERR_M8_ADAPTER_PREREQUISITE: TLS client pin invalid: {error}"))
 }
@@ -1541,7 +1541,8 @@ fn validate_positive_endpoint_record(
         return error(
             "ERR_M8_ADAPTER_CASE",
             format!(
-                "{logical_id}: positive endpoint did not complete pinned TLS 1.3 frame exchange"
+                "{logical_id}: positive endpoint did not complete pinned TLS 1.3 frame exchange: {}",
+                endpoint_record_fact(logical_id, record)
             ),
         );
     }
@@ -1662,8 +1663,8 @@ fn perform_channel_probe(
             .exchange_operator(hosted_request, deadline, &cancel)
             .map_err(|error| {
                 format!(
-                    "ERR_M8_ADAPTER_CASE: {} positive operator channel failed before response: {error}",
-                    binding.logical_id
+                    "ERR_M8_ADAPTER_CASE: {case_id} {logical} positive operator channel failed before response: {error}",
+                    logical = binding.logical_id
                 )
             })?;
         (response, client.observations().records())
@@ -1672,8 +1673,8 @@ fn perform_channel_probe(
             .exchange(hosted_request, deadline, &cancel)
             .map_err(|error| {
                 format!(
-                    "ERR_M8_ADAPTER_CASE: {} positive client channel failed before response: {error}",
-                    binding.logical_id
+                    "ERR_M8_ADAPTER_CASE: {case_id} {logical} positive client channel failed before response: {error}",
+                    logical = binding.logical_id
                 )
             })?;
         (response, client.observations().records())
@@ -1690,8 +1691,8 @@ fn perform_channel_probe(
         return error(
             "ERR_M8_ADAPTER_CASE",
             format!(
-                "{} positive channel returned unexpected application outcome {}",
-                binding.logical_id, response.outcome
+                "{case_id} {logical} positive channel returned unexpected application outcome {outcome}",
+                logical = binding.logical_id, outcome = response.outcome
             ),
         );
     }
