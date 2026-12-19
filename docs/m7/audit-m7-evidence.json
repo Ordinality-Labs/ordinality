@@ -1,0 +1,421 @@
+{
+  "schema": "pqvcs/m7-qualification-evidence/v1",
+  "runId": "m7-4-2-independent-audit-9894f76",
+  "suite": "audit-m7",
+  "mode": "evidence",
+  "task": "M7-4.2",
+  "generatedAtMs": 1797646055281,
+  "candidate": {
+    "sourceRevision": "9894f76174b896f2dd15d4516977321c344c114c",
+    "sourceDirty": false,
+    "inputDigest": "sha384:1eb07c15e4bc6ab115ba7b88075d159e5d3eb0fe6260acb4e72578795d4a782c7db01a6c8155068976b1730caebf4713",
+    "configurationDigest": "sha384:b2ae9f7b63e014ca2168ef183d273a3b0fbcb8afb51c88d3cd5807da41a61f913940b761f11d9e8e62e4705985ed085b"
+  },
+  "profile": null,
+  "fixture": {
+    "manifestDigest": "sha384:f74aaa48c7484e084dad81d653e85f3dcd5a06c4b7a247070da02e8b4baa3a0d0ca9ce65691a8377e7b31c334e71cdac",
+    "tenants": [
+      "TEAM-ALPHA",
+      "TEAM-BETA"
+    ],
+    "clients": [
+      "CLIENT-A1",
+      "CLIENT-A2",
+      "CLIENT-B1",
+      "CLIENT-B2"
+    ],
+    "clockLanes": [
+      "MAIN-A"
+    ]
+  },
+  "execution": {
+    "adapterKind": "evidence-review",
+    "independentProcesses": false,
+    "actualNetwork": false,
+    "serviceInstances": [],
+    "networkEvents": [],
+    "authoritativeRereads": [],
+    "faultsInjected": []
+  },
+  "summary": {
+    "caseCount": 7,
+    "passed": 7,
+    "failed": 0,
+    "indeterminate": 0,
+    "incomplete": 0,
+    "refused": 0,
+    "blocked": 0,
+    "unexpectedCount": 0
+  },
+  "cases": [
+    {
+      "caseId": "M7Q-AUDIT-M7-001",
+      "expectedOutcome": "evidence-passed",
+      "actualOutcome": "evidence-passed",
+      "status": "passed",
+      "assertions": [
+        {
+          "id": "reviewer-independence-recorded",
+          "result": "passed",
+          "detailDigest": "sha384:44426f119b0c711bc06fc1c4ae71e44029280b534df629d6a3478c0bee673f681e33bf92fc818dcf33156c9e2e7e1d35"
+        },
+        {
+          "id": "exact-candidate-and-delta-scope",
+          "result": "passed",
+          "detailDigest": "sha384:ec7cd77e23909c407387caaf9952094f05d4f3f2a7a058c1654e03df9ba5ff519c95d741a5bdcd11256e7e9947ad5ed4"
+        },
+        {
+          "id": "complete-implementation-delta-inventory",
+          "result": "passed",
+          "detailDigest": "sha384:aefade02eb56af181e4736ac4fb31c96d0809688f82619c7b02bb071c388eb4d78b8ac0db6818b96d697b7613a94323f"
+        },
+        {
+          "id": "synthetic-local-boundary-preserved",
+          "result": "passed",
+          "detailDigest": "sha384:7fd8e359cc2852ef05c9871fd3677529ef3a676db97cdf6b19859471072a17bb0905daee0b65a15c161f62412077e103"
+        }
+      ],
+      "beforeStateDigest": "sha384:1eb07c15e4bc6ab115ba7b88075d159e5d3eb0fe6260acb4e72578795d4a782c7db01a6c8155068976b1730caebf4713",
+      "afterStateDigest": "sha384:1eb07c15e4bc6ab115ba7b88075d159e5d3eb0fe6260acb4e72578795d4a782c7db01a6c8155068976b1730caebf4713",
+      "durableEffectCount": 0,
+      "faults": [],
+      "evidenceRefs": [
+        {
+          "kind": "audit-input-manifest",
+          "digest": "sha384:1eb07c15e4bc6ab115ba7b88075d159e5d3eb0fe6260acb4e72578795d4a782c7db01a6c8155068976b1730caebf4713"
+        },
+        {
+          "kind": "case-manifest",
+          "digest": "sha384:f74aaa48c7484e084dad81d653e85f3dcd5a06c4b7a247070da02e8b4baa3a0d0ca9ce65691a8377e7b31c334e71cdac"
+        },
+        {
+          "kind": "audit-report-core",
+          "digest": "sha384:dcdf7a96d901599c48d3854d0ada9beea1e499bb7e0bc7200245f8c4922dafc6db9781f3b04314c73d5d606a8b49abad"
+        },
+        {
+          "kind": "prefixed-zero-cases-log",
+          "digest": "sha384:e527b66a08e8c5a0363229ecdd18950a4a4f1fdccec9d6014a208e6ab230b8bac33b0eb3caa2142c784c9ddb5ba06593"
+        }
+      ]
+    },
+    {
+      "caseId": "M7Q-AUDIT-M7-002",
+      "expectedOutcome": "evidence-passed",
+      "actualOutcome": "evidence-passed",
+      "status": "passed",
+      "assertions": [
+        {
+          "id": "every-r1-r19-mapped",
+          "result": "passed",
+          "detailDigest": "sha384:8f6b7afbd50b4789fb5961551db209c16d97b1f32b6461b8a812b7aa80f313d16e2e085c8a0c8c920b23874ad69e5ca9"
+        },
+        {
+          "id": "source-test-negative-evidence-cited",
+          "result": "passed",
+          "detailDigest": "sha384:5c2efaa04d4d931f3c89ed7eb9821fdcdd4e6cd1fcb546d2697e3494edae6af6389236c0f50fce2c50a83add2123e115"
+        },
+        {
+          "id": "blocked-not-waived",
+          "result": "passed",
+          "detailDigest": "sha384:8495fed001205d8b921d5686a462853cb94d957a29ba557cdc246d9b3764168a6b6ee4e4aa222548b1f326431259b8c9"
+        }
+      ],
+      "beforeStateDigest": "sha384:1eb07c15e4bc6ab115ba7b88075d159e5d3eb0fe6260acb4e72578795d4a782c7db01a6c8155068976b1730caebf4713",
+      "afterStateDigest": "sha384:1eb07c15e4bc6ab115ba7b88075d159e5d3eb0fe6260acb4e72578795d4a782c7db01a6c8155068976b1730caebf4713",
+      "durableEffectCount": 0,
+      "faults": [],
+      "evidenceRefs": [
+        {
+          "kind": "audit-input-manifest",
+          "digest": "sha384:1eb07c15e4bc6ab115ba7b88075d159e5d3eb0fe6260acb4e72578795d4a782c7db01a6c8155068976b1730caebf4713"
+        },
+        {
+          "kind": "case-manifest",
+          "digest": "sha384:f74aaa48c7484e084dad81d653e85f3dcd5a06c4b7a247070da02e8b4baa3a0d0ca9ce65691a8377e7b31c334e71cdac"
+        },
+        {
+          "kind": "audit-report-core",
+          "digest": "sha384:dcdf7a96d901599c48d3854d0ada9beea1e499bb7e0bc7200245f8c4922dafc6db9781f3b04314c73d5d606a8b49abad"
+        },
+        {
+          "kind": "core-focused-log",
+          "digest": "sha384:04fa9119263765036d5da262b52919f840e653d09c11c5762669b47d2a1d6551f0a239534c39322e21f095e49422488f"
+        }
+      ]
+    },
+    {
+      "caseId": "M7Q-AUDIT-M7-003",
+      "expectedOutcome": "evidence-passed",
+      "actualOutcome": "evidence-passed",
+      "status": "passed",
+      "assertions": [
+        {
+          "id": "every-ac01-ac14-mapped",
+          "result": "passed",
+          "detailDigest": "sha384:3e0c827d3f13365ffc83e3a1c2d079ae1f4112903491f316985d2cad7d481ef3782d2509d7f74b0a741ff3d4bd0198ad"
+        },
+        {
+          "id": "positive-and-negative-evidence-cited",
+          "result": "passed",
+          "detailDigest": "sha384:8979c79dbcc4d3e41a573c88fd45f91370449b2853e98d0f87ea2b763ce3b6803cd363fdd9ecc079f6674c0c480fca04"
+        },
+        {
+          "id": "engineering-gates-separated",
+          "result": "passed",
+          "detailDigest": "sha384:734e0550b6d5bfc9657cce50d55b8376abb2f589b0a8a0179282bf214b56d35c6bcc7ad18f7592a7c29d0f63df63368c"
+        }
+      ],
+      "beforeStateDigest": "sha384:1eb07c15e4bc6ab115ba7b88075d159e5d3eb0fe6260acb4e72578795d4a782c7db01a6c8155068976b1730caebf4713",
+      "afterStateDigest": "sha384:1eb07c15e4bc6ab115ba7b88075d159e5d3eb0fe6260acb4e72578795d4a782c7db01a6c8155068976b1730caebf4713",
+      "durableEffectCount": 0,
+      "faults": [],
+      "evidenceRefs": [
+        {
+          "kind": "audit-input-manifest",
+          "digest": "sha384:1eb07c15e4bc6ab115ba7b88075d159e5d3eb0fe6260acb4e72578795d4a782c7db01a6c8155068976b1730caebf4713"
+        },
+        {
+          "kind": "case-manifest",
+          "digest": "sha384:f74aaa48c7484e084dad81d653e85f3dcd5a06c4b7a247070da02e8b4baa3a0d0ca9ce65691a8377e7b31c334e71cdac"
+        },
+        {
+          "kind": "audit-report-core",
+          "digest": "sha384:dcdf7a96d901599c48d3854d0ada9beea1e499bb7e0bc7200245f8c4922dafc6db9781f3b04314c73d5d606a8b49abad"
+        },
+        {
+          "kind": "core-focused-log",
+          "digest": "sha384:04fa9119263765036d5da262b52919f840e653d09c11c5762669b47d2a1d6551f0a239534c39322e21f095e49422488f"
+        }
+      ]
+    },
+    {
+      "caseId": "M7Q-AUDIT-M7-004",
+      "expectedOutcome": "evidence-passed",
+      "actualOutcome": "evidence-passed",
+      "status": "passed",
+      "assertions": [
+        {
+          "id": "adapter-storage-transport-reviewed",
+          "result": "passed",
+          "detailDigest": "sha384:fd79c5a31086d34a6a28e79a99eefb93014e3f4da3131cf531fa89ea97e74e5b3b69669ffdcab4c87ba039c001ba2ff0"
+        },
+        {
+          "id": "policy-wire-cli-reviewed",
+          "result": "passed",
+          "detailDigest": "sha384:1d8aa77c5cee42df82bb32998c8bb9d7211030f418bbfbacce60198dad6d82383c9791efb9476840ce06be40f83e84ab"
+        },
+        {
+          "id": "negative-paths-traced",
+          "result": "passed",
+          "detailDigest": "sha384:9edc1fbcc7d6f8f611641eb762f617876aa4e1ce3dc0f01dfbec5c475c8f63a89b28ccaeacc60b8cae756b82fd8c05b6"
+        },
+        {
+          "id": "production-boundary-not-overclaimed",
+          "result": "passed",
+          "detailDigest": "sha384:2bc1e5cc712b0e6d08200f71bf61bbe77f977850b25de5ad587844fb4cb630cf1d4d39028944c9d49546fa420414b6a4"
+        }
+      ],
+      "beforeStateDigest": "sha384:1eb07c15e4bc6ab115ba7b88075d159e5d3eb0fe6260acb4e72578795d4a782c7db01a6c8155068976b1730caebf4713",
+      "afterStateDigest": "sha384:1eb07c15e4bc6ab115ba7b88075d159e5d3eb0fe6260acb4e72578795d4a782c7db01a6c8155068976b1730caebf4713",
+      "durableEffectCount": 0,
+      "faults": [],
+      "evidenceRefs": [
+        {
+          "kind": "audit-input-manifest",
+          "digest": "sha384:1eb07c15e4bc6ab115ba7b88075d159e5d3eb0fe6260acb4e72578795d4a782c7db01a6c8155068976b1730caebf4713"
+        },
+        {
+          "kind": "case-manifest",
+          "digest": "sha384:f74aaa48c7484e084dad81d653e85f3dcd5a06c4b7a247070da02e8b4baa3a0d0ca9ce65691a8377e7b31c334e71cdac"
+        },
+        {
+          "kind": "audit-report-core",
+          "digest": "sha384:dcdf7a96d901599c48d3854d0ada9beea1e499bb7e0bc7200245f8c4922dafc6db9781f3b04314c73d5d606a8b49abad"
+        },
+        {
+          "kind": "adapters-operations-focused-log",
+          "digest": "sha384:a8db8fcaf563a3b98b0afc79e6d52cc276293588b244007c8d92f17761dccfa923e81af4d1d5502accdad3e9eb6c6292"
+        },
+        {
+          "kind": "service-cli-focused-log",
+          "digest": "sha384:b2d18717cd56b336a65ae705038bb03cfef9d54617ec94f2acd4a8b3c858063a9a618b85b94ef2e9c2b6ca40ade80563"
+        },
+        {
+          "kind": "cli-focused-final-log",
+          "digest": "sha384:fac6dc7b7be4a864fdefeb4b833d6e4f872db70a456d4397f21c97d626b5262a402cf1a363e8deec228b4eab49030ed6"
+        }
+      ]
+    },
+    {
+      "caseId": "M7Q-AUDIT-M7-005",
+      "expectedOutcome": "evidence-passed",
+      "actualOutcome": "evidence-passed",
+      "status": "passed",
+      "assertions": [
+        {
+          "id": "custody-lifecycle-workers-reviewed",
+          "result": "passed",
+          "detailDigest": "sha384:cbab19192ed1266c9dfe3bb6fbfb1bf75e43c57bb63d373e7f0fec09c90d7f27a4b9eb4768989351323426fb97b7c6d0"
+        },
+        {
+          "id": "platform-runners-and-dependencies-reviewed",
+          "result": "passed",
+          "detailDigest": "sha384:632c6f5470e778c4f99a6e2005a5be3a35ff4843b4ea60b7fd542edfc70253967d094de239d447877efb910b806c7763"
+        },
+        {
+          "id": "restore-and-rollout-reviewed",
+          "result": "passed",
+          "detailDigest": "sha384:3713c9edf1a3206ad67f21ddab0da3e423d364f8225be24b62a35f64ce84db588a7308f91c102c94ae3cdaec31bd95e8"
+        },
+        {
+          "id": "no-security-gate-weakening",
+          "result": "passed",
+          "detailDigest": "sha384:f6e4d0a686d808695b9f3a999ad97dba872d2b23af86c3a95927989baa7a89c2c93b707799d581f53240497578551e3e"
+        }
+      ],
+      "beforeStateDigest": "sha384:1eb07c15e4bc6ab115ba7b88075d159e5d3eb0fe6260acb4e72578795d4a782c7db01a6c8155068976b1730caebf4713",
+      "afterStateDigest": "sha384:1eb07c15e4bc6ab115ba7b88075d159e5d3eb0fe6260acb4e72578795d4a782c7db01a6c8155068976b1730caebf4713",
+      "durableEffectCount": 0,
+      "faults": [],
+      "evidenceRefs": [
+        {
+          "kind": "audit-input-manifest",
+          "digest": "sha384:1eb07c15e4bc6ab115ba7b88075d159e5d3eb0fe6260acb4e72578795d4a782c7db01a6c8155068976b1730caebf4713"
+        },
+        {
+          "kind": "case-manifest",
+          "digest": "sha384:f74aaa48c7484e084dad81d653e85f3dcd5a06c4b7a247070da02e8b4baa3a0d0ca9ce65691a8377e7b31c334e71cdac"
+        },
+        {
+          "kind": "audit-report-core",
+          "digest": "sha384:dcdf7a96d901599c48d3854d0ada9beea1e499bb7e0bc7200245f8c4922dafc6db9781f3b04314c73d5d606a8b49abad"
+        },
+        {
+          "kind": "firewall-log",
+          "digest": "sha384:ca482f5c8f26878f3d1861619ad5a5c4e28d2ee24d4739e06bfb8acf5a377acc2cf4189478c62332b281117cadb271c2"
+        },
+        {
+          "kind": "adapters-operations-focused-log",
+          "digest": "sha384:a8db8fcaf563a3b98b0afc79e6d52cc276293588b244007c8d92f17761dccfa923e81af4d1d5502accdad3e9eb6c6292"
+        }
+      ]
+    },
+    {
+      "caseId": "M7Q-AUDIT-M7-006",
+      "expectedOutcome": "evidence-passed",
+      "actualOutcome": "evidence-passed",
+      "status": "passed",
+      "assertions": [
+        {
+          "id": "findings-have-severity-scope-disposition",
+          "result": "passed",
+          "detailDigest": "sha384:33ce820229ad908529574b32c020eebba87fa7081c29f0717e0ed4e0faea385bef6df40f3d5f5407fe57c2232a609fc7"
+        },
+        {
+          "id": "no-prefix-signoff",
+          "result": "passed",
+          "detailDigest": "sha384:d3453b78644dbbc8c0af5514749b3e25c834cba60a6f72c87a9fc024ffcf9c1a741d866d6a1d2be7a4db0aa9dc9ea3fb"
+        },
+        {
+          "id": "high-critical-defect-disposition-exact",
+          "result": "passed",
+          "detailDigest": "sha384:ac0db796cc69e62539854f0fb1d21a7709a380a0e98715c59a6171ef235a79255df75912af52fb211b3fcdd16e6e2260"
+        },
+        {
+          "id": "independent-rechecks-recorded",
+          "result": "passed",
+          "detailDigest": "sha384:4519305535534784dfa29fdbf30327b12c53b5f12845d1a3315151ba0cbb46fee4c43a37c91e20aeb2ee8e914cc11858"
+        }
+      ],
+      "beforeStateDigest": "sha384:1eb07c15e4bc6ab115ba7b88075d159e5d3eb0fe6260acb4e72578795d4a782c7db01a6c8155068976b1730caebf4713",
+      "afterStateDigest": "sha384:1eb07c15e4bc6ab115ba7b88075d159e5d3eb0fe6260acb4e72578795d4a782c7db01a6c8155068976b1730caebf4713",
+      "durableEffectCount": 0,
+      "faults": [],
+      "evidenceRefs": [
+        {
+          "kind": "audit-input-manifest",
+          "digest": "sha384:1eb07c15e4bc6ab115ba7b88075d159e5d3eb0fe6260acb4e72578795d4a782c7db01a6c8155068976b1730caebf4713"
+        },
+        {
+          "kind": "case-manifest",
+          "digest": "sha384:f74aaa48c7484e084dad81d653e85f3dcd5a06c4b7a247070da02e8b4baa3a0d0ca9ce65691a8377e7b31c334e71cdac"
+        },
+        {
+          "kind": "audit-report-core",
+          "digest": "sha384:dcdf7a96d901599c48d3854d0ada9beea1e499bb7e0bc7200245f8c4922dafc6db9781f3b04314c73d5d606a8b49abad"
+        },
+        {
+          "kind": "prefixed-zero-cases-log",
+          "digest": "sha384:e527b66a08e8c5a0363229ecdd18950a4a4f1fdccec9d6014a208e6ab230b8bac33b0eb3caa2142c784c9ddb5ba06593"
+        },
+        {
+          "kind": "core-focused-log",
+          "digest": "sha384:04fa9119263765036d5da262b52919f840e653d09c11c5762669b47d2a1d6551f0a239534c39322e21f095e49422488f"
+        },
+        {
+          "kind": "service-cli-focused-log",
+          "digest": "sha384:b2d18717cd56b336a65ae705038bb03cfef9d54617ec94f2acd4a8b3c858063a9a618b85b94ef2e9c2b6ca40ade80563"
+        }
+      ]
+    },
+    {
+      "caseId": "M7Q-AUDIT-M7-007",
+      "expectedOutcome": "evidence-passed",
+      "actualOutcome": "evidence-passed",
+      "status": "passed",
+      "assertions": [
+        {
+          "id": "audit7-vectors-firewall-executed",
+          "result": "passed",
+          "detailDigest": "sha384:cedd4d10c9d3bc5892c37827ca5fb063f1cd6a8dd3b8c80dba0f584b44f31a65d22f6efb2829a25e63ec0fcbfe24aeaf"
+        },
+        {
+          "id": "fmt-and-diff-check-executed",
+          "result": "passed",
+          "detailDigest": "sha384:80c3c998a25b2cc5f59c76d8f3f288aca94c73383e671b3ec0acf7c114d364aad504563e2cd0e5570b9778ba745d768e"
+        },
+        {
+          "id": "focused-rechecks-executed",
+          "result": "passed",
+          "detailDigest": "sha384:63a7939c782f8cdeb292a899a78b9464ad348370940dc15a74177fdc5bfdb76fae048f1dd1e82166b2924a9783ba652f"
+        },
+        {
+          "id": "open-blockers-explicit",
+          "result": "passed",
+          "detailDigest": "sha384:8c3030e38e653481702447b8047a4b631632ff95a4edf003cd7855bc6b8d9daac0b5d98d290b3356e4615392a0cfad68"
+        }
+      ],
+      "beforeStateDigest": "sha384:1eb07c15e4bc6ab115ba7b88075d159e5d3eb0fe6260acb4e72578795d4a782c7db01a6c8155068976b1730caebf4713",
+      "afterStateDigest": "sha384:1eb07c15e4bc6ab115ba7b88075d159e5d3eb0fe6260acb4e72578795d4a782c7db01a6c8155068976b1730caebf4713",
+      "durableEffectCount": 0,
+      "faults": [],
+      "evidenceRefs": [
+        {
+          "kind": "audit-input-manifest",
+          "digest": "sha384:1eb07c15e4bc6ab115ba7b88075d159e5d3eb0fe6260acb4e72578795d4a782c7db01a6c8155068976b1730caebf4713"
+        },
+        {
+          "kind": "case-manifest",
+          "digest": "sha384:f74aaa48c7484e084dad81d653e85f3dcd5a06c4b7a247070da02e8b4baa3a0d0ca9ce65691a8377e7b31c334e71cdac"
+        },
+        {
+          "kind": "audit-report-core",
+          "digest": "sha384:dcdf7a96d901599c48d3854d0ada9beea1e499bb7e0bc7200245f8c4922dafc6db9781f3b04314c73d5d606a8b49abad"
+        },
+        {
+          "kind": "vectors-log",
+          "digest": "sha384:31d6f9fdd621fe93d24808b0b0aea70ec0528c46b241a9b0ece2449c6b4e3cb325c7fcdba48b03edb01c2f4cdcf0acd7"
+        },
+        {
+          "kind": "firewall-log",
+          "digest": "sha384:ca482f5c8f26878f3d1861619ad5a5c4e28d2ee24d4739e06bfb8acf5a377acc2cf4189478c62332b281117cadb271c2"
+        }
+      ]
+    }
+  ],
+  "redaction": {
+    "scanner": "m7-qualify-secret-scan/v1",
+    "secretsFound": false,
+    "omittedFields": []
+  }
+}

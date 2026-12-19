@@ -228,6 +228,7 @@ mod tests {
 
     fn sample() -> ProofEnvelope {
         ProofEnvelope {
+            version: pqvcs_server_core::change_proof::ProofVersion::V1,
             records: vec![
                 record(
                     RecordKind::Header,

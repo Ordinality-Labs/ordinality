@@ -29,6 +29,7 @@ use crate::rec_codec::{
     check_record_size, put_b, put_id, put_n, put_u64, HashAlg, Reader, RecordError,
     RecordErrorKind, TypedId, MAX_RECORD_BYTES,
 };
+use crate::roster_transition::VerifiedRosterEpoch;
 use crate::storage::{
     read_bounded_object, BoundedReadError, BoundedReadOptions, PublishMode, PublishReceipt,
     StorageFs, StoragePath,
@@ -1550,6 +1551,57 @@ impl<S: StorageFs> WitnessIntakeReconciliation<S> {
             .values()
             .filter(|record| record.coverage.is_none())
             .count()
+    }
+
+    /// Rotates the witness roster pin to a verified successor epoch.
+    ///
+    /// Operator identities and quorum shape must be unchanged, as enforced for
+    /// the roster lineage by `VerifiedRosterEpoch`. Retained historical head
+    /// evidence, obligation records, obligation coverage and the complete-pair
+    /// clock carry forward because they are facts about exact native heads. The
+    /// live monitor-check clock does not carry forward: it names the old roster
+    /// digest and epoch, so a fresh successor-epoch check quorum is required
+    /// before any protected write can become affirmative. Repeating the same
+    /// verified rotation is inert; a gap, rollback, changed shape or changed
+    /// operator set is refused without mutation.
+    pub fn rotate_witness_roster(
+        &mut self,
+        verified: &VerifiedRosterEpoch,
+    ) -> Result<ReconciliationMutationOutcome, ReconciliationError> {
+        self.finish_pending_state()?;
+        let roster = verified.roster();
+        if self.pin.roster_epoch == roster.epoch && self.pin.roster_hash == verified.roster_digest()
+        {
+            return Ok(ReconciliationMutationOutcome::Replayed);
+        }
+        let expected_epoch = self
+            .pin
+            .roster_epoch
+            .checked_add(1)
+            .ok_or(ReconciliationError::Malformed("rosterEpochOverflow"))?;
+        let operators: Vec<[u8; 16]> = roster
+            .operators
+            .iter()
+            .map(|operator| operator.id)
+            .collect();
+        if roster.epoch != expected_epoch
+            || roster.origin != self.pin.origin
+            || roster.q != self.pin.quorum_q
+            || roster.f != self.pin.fault_f
+            || operators != self.pin.roster_operators
+        {
+            return Err(ReconciliationError::ScopeMismatch);
+        }
+        let mut next_pin = self.pin.clone();
+        next_pin.roster_hash = verified.roster_digest();
+        next_pin.roster_epoch = roster.epoch;
+        let mut candidate = self.current_state();
+        candidate.pin = next_pin.clone();
+        candidate.check_clock = None;
+        validate_persistent_relationships(&candidate)?;
+        self.publish_candidate(candidate)?;
+        self.pin = next_pin;
+        Ok(ReconciliationMutationOutcome::Recorded)
     }
 
     /// Records one independently gossiped witness evidence object.

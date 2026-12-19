@@ -296,7 +296,10 @@ fn create_agent_proof(
     Ok(repo.store().object_path(&warrant_object))
 }
 
-fn attached_sync_point_branch(repo: &Repo, idx: &OpIndex) -> Result<Option<Vec<u8>>, CliError> {
+pub(crate) fn attached_sync_point_branch(
+    repo: &Repo,
+    idx: &OpIndex,
+) -> Result<Option<Vec<u8>>, CliError> {
     if !crate::git::colocate::is_colocated(repo) {
         return Ok(None);
     }
@@ -317,7 +320,7 @@ fn attached_sync_point_branch(repo: &Repo, idx: &OpIndex) -> Result<Option<Vec<u
     }
 }
 
-fn branch_to_move(
+pub(crate) fn branch_to_move(
     view: &View,
     parent: Option<&ObjectId>,
     attached: Option<&[u8]>,
