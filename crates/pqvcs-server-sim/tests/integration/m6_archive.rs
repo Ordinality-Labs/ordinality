@@ -1239,6 +1239,21 @@ fn m6_archive_cancellation_window_denies_hosted_access_but_not_offline_verify() 
         &input,
         SVC_T6_ARCHIVE_INTAKE_MS,
     );
+    let selected = BTreeSet::from([receipt.proof_id]);
+    let created_before_cancel = archive
+        .create_export(
+            fixture.a1,
+            &request("export-cancel"),
+            &fixture.alpha,
+            &selected,
+            SVC_T7_CANCEL_MS - 1,
+            &fixture.scopes,
+        )
+        .unwrap();
+    let HostOutcome::Accepted(artifact) = created_before_cancel else {
+        panic!("expected export before cancellation, got {created_before_cancel:?}");
+    };
+
     let cancelled = archive
         .cancel_service(
             fixture.admin_a,
@@ -1265,20 +1280,20 @@ fn m6_archive_cancellation_window_denies_hosted_access_but_not_offline_verify() 
         .unwrap();
     assert!(matches!(new_paid_write, HostOutcome::DenyScope));
 
-    let selected = BTreeSet::from([receipt.proof_id]);
-    let created = archive
+    let queued_create = archive
         .create_export(
             fixture.a1,
-            &request("export-cancel"),
+            &request("export-queued-after-cancel"),
             &fixture.alpha,
             &selected,
             cutoff,
             &fixture.scopes,
         )
         .unwrap();
-    let HostOutcome::Accepted(artifact) = created else {
-        panic!("expected export at exact cutoff, got {created:?}");
-    };
+    assert!(
+        matches!(queued_create, HostOutcome::DenyScope),
+        "new export work after cancellation must be denied, got {queued_create:?}"
+    );
     assert!(matches!(
         archive.download_export(
             fixture.a1,

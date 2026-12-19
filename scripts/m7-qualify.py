@@ -12,10 +12,12 @@ from __future__ import annotations
 import argparse
 import copy
 import hashlib
+import importlib.util
 import ipaddress
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -26,6 +28,10 @@ REPO = Path(__file__).resolve().parents[1]
 MANIFEST_PATH = REPO / "docs" / "m7" / "qualification-case-manifest.json"
 EVIDENCE_SCHEMA_PATH = REPO / "docs" / "m7" / "qualification-evidence-schema.json"
 SERVICE_CONTRACT_PATH = REPO / "docs" / "m7" / "service-fixture-contract.md"
+OPERATIONS_CONTRACT_PATH = REPO / "docs" / "m7" / "operations-contract.json"
+OPERATIONS_ORACLE_PATH = REPO / "scripts" / "m7_operations_contract.py"
+INCIDENT_CONTRACT_PATH = REPO / "docs" / "m7" / "incident-contract.json"
+NATIVE_REHEARSAL_PATH = REPO / "scripts" / "m7-native-rehearsal.py"
 
 CASE_MANIFEST_SCHEMA = "pqvcs/m7-qualification-cases/v1"
 EVIDENCE_SCHEMA = "pqvcs/m7-qualification-evidence/v1"
@@ -208,6 +214,31 @@ CASE_STATUS_BY_MODE = {
     "contract": "frozen-contract-oracle",
     "real": "frozen-real-case",
     "evidence": "frozen-evidence-record",
+}
+
+# Evidence lanes are review records, but they still must point at the exact
+# durable artifacts being reviewed.  These pins make dossier/decision lanes
+# fail closed when a case envelope is well-formed yet omits the artifact it
+# claims to qualify.  Digests remain per-case because the frozen evidence
+# schema intentionally carries artifact references inside each case.
+EVIDENCE_SUITE_REQUIRED_REFS = {
+    "dossier": {
+        "artifact:docs/m7/m8-wire-dossier.md",
+        "artifact:docs/m7/m8-wire-dossier.json",
+        "artifact:docs/m7/candidate-wire-table.json",
+        "artifact:docs/m7/wire-vectors/manifest.json",
+        "artifact:docs/m7/roster-transition-vectors/manifest.json",
+        "ledger:docs/m7/m6-postfix-audit-ledger.md",
+        "audit:docs/m7/independent-audit-m7.md",
+    },
+    "decision": {
+        "artifact:docs/m7/founder-decision-record.md",
+        "artifact:docs/m7/decision-evidence-index.json",
+        "artifact:docs/m7/m8-wire-dossier.md",
+        "evidence:docs/m7/dossier-evidence.json",
+        "audit:docs/m7/m6-postfix-audit-ledger.md",
+        "audit:docs/m7/independent-audit-m7.md",
+    },
 }
 
 SERVICE_OUTCOMES = [
@@ -969,6 +1000,63 @@ def validate_case_manifest(manifest: Any, source: str = "case manifest") -> dict
             require_string(assertion_obj.get("expect"), f"$.cases.{case_id}.assertions.{assertion_id}.expect")
         require_array(case_obj.get("evidenceRequirements"), f"$.cases.{case_id}.evidenceRequirements")
         require_string(case_obj.get("mutationBudget"), f"$.cases.{case_id}.mutationBudget")
+
+    rollout_cases = [case for case in root["cases"] if case.get("suite") == "rollout"]
+    expected_rollout_ids = [f"M7Q-ROLLOUT-{index:03d}" for index in range(1, 5)]
+    if [case["caseId"] for case in rollout_cases] != expected_rollout_ids:
+        fail(ERR_MANIFEST, "rollout suite must pin exactly M7Q-ROLLOUT-001 through M7Q-ROLLOUT-004", "$.cases")
+    rollout_assertions = {
+        "M7Q-ROLLOUT-001": {
+            "readers-first-order",
+            "shadow-reads-side-effect-free",
+            "synthetic-canary-pass",
+            "manual-approval-only",
+        },
+        "M7Q-ROLLOUT-002": {
+            "operation-denominator",
+            "exclusions-separated",
+            "percentiles-and-ceilings",
+            "availability-target",
+        },
+        "M7Q-ROLLOUT-003": {
+            "canary-failure-halts",
+            "compatible-rollback-before-commit",
+            "no-history-or-data-rollback",
+            "manual-recovery-evidence",
+        },
+        "M7Q-ROLLOUT-004": {
+            "authorized-rotation",
+            "rollback-after-cutover-prohibited",
+            "legacy-writer-fenced",
+            "forward-exit-replay",
+        },
+    }
+    for case in rollout_cases:
+        case_id = case["caseId"]
+        if {assertion["id"] for assertion in case["assertions"]} != rollout_assertions[case_id]:
+            fail(ERR_MANIFEST, "rollout case assertion set drifted", f"$.cases.{case_id}.assertions")
+        if case["tenants"] != ["TEAM-ALPHA", "TEAM-BETA"]:
+            fail(ERR_MANIFEST, "rollout case must cover both synthetic tenants", f"$.cases.{case_id}.tenants")
+        if case["clients"] != ["CLIENT-A1", "CLIENT-A2", "CLIENT-B1", "CLIENT-B2"]:
+            fail(ERR_MANIFEST, "rollout case must cover both clients per tenant", f"$.cases.{case_id}.clients")
+        if "exact operation denominator and exclusion ledger" not in case["evidenceRequirements"]:
+            fail(ERR_MANIFEST, "rollout case must require exact measurement accounting", f"$.cases.{case_id}.evidenceRequirements")
+    if "REV-WIT-A-04-NOTE-KEY" not in rollout_cases[3]["revocations"] or "FP-STALE-WRITER" not in rollout_cases[3]["faultPoints"]:
+        fail(ERR_MANIFEST, "post-rotation rollout case must pin witness revocation and stale-writer faults", "$.cases.M7Q-ROLLOUT-004")
+
+    native_cases = [case for case in root["cases"] if case.get("suite") == "native"]
+    if native_cases:
+        expected_native_ids = [f"M7Q-NATIVE-LINUX-{index:03d}" for index in range(1, 5)] + [
+            f"M7Q-NATIVE-WINDOWS-{index:03d}" for index in range(1, 6)
+        ]
+        if [case["caseId"] for case in native_cases] != expected_native_ids:
+            fail(ERR_MANIFEST, "native suite must pin the Linux 001-004 and Windows 001-005 lane cases in order", "$.cases")
+        first_linux = native_cases[0]
+        first_windows = native_cases[4]
+        if "linux-unshare-user-net backend identity" not in first_linux["evidenceRequirements"]:
+            fail(ERR_MANIFEST, "native Linux probe case must pin linux-unshare-user-net evidence", "$.cases.M7Q-NATIVE-LINUX-001")
+        if "windows-appcontainer backend identity" not in first_windows["evidenceRequirements"]:
+            fail(ERR_MANIFEST, "native Windows probe case must pin windows-appcontainer evidence", "$.cases.M7Q-NATIVE-WINDOWS-001")
 
     if all_revocation_refs != revocation_ids:
         fail(ERR_MANIFEST, "not every pinned revocation is covered by a fixture case", "$.cases")
@@ -1867,6 +1955,53 @@ def oracle_artifact_coherence(manifest: dict[str, Any], case: dict[str, Any]) ->
     return _case_assertion_ids(case)
 
 
+def _load_signal_contract_validator() -> Any:
+    if not OPERATIONS_ORACLE_PATH.is_file():
+        fail(ERR_PREREQUISITE, "M7-1.6 operations contract oracle is missing", "$.harness.operationsOracle")
+    spec = importlib.util.spec_from_file_location("m7_operations_contract", OPERATIONS_ORACLE_PATH)
+    if spec is None or spec.loader is None:
+        fail(ERR_PREREQUISITE, "M7-1.6 operations contract oracle cannot be loaded", "$.harness.operationsOracle")
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+    except (OSError, ValueError, TypeError, AttributeError) as error:
+        fail(ERR_PREREQUISITE, f"M7-1.6 operations contract oracle load failed: {error.__class__.__name__}", "$.harness.operationsOracle")
+    validator = getattr(module, "validate_signal_case", None)
+    if not callable(validator):
+        fail(ERR_PREREQUISITE, "M7-1.6 operations contract validator entry point is missing", "$.harness.operationsOracle")
+    return validator
+
+
+def oracle_signals_contract(manifest: dict[str, Any], case: dict[str, Any]) -> list[str]:
+    validate_case_manifest(manifest)
+    if not OPERATIONS_CONTRACT_PATH.is_file():
+        fail(ERR_PREREQUISITE, "M7-1.6 operations contract is missing", "$.harness.operationsContract")
+    validator = _load_signal_contract_validator()
+    errors = validator(case["caseId"])
+    if errors:
+        detail = "; ".join(str(error) for error in errors[:8])
+        fail(ERR_PREREQUISITE, f"M7-1.6 operations contract oracle failed: {detail}", f"$.cases.{case['caseId']}")
+    return _case_assertion_ids(case)
+
+
+def oracle_terms_contract(manifest: dict[str, Any], case: dict[str, Any]) -> list[str]:
+    validate_case_manifest(manifest)
+    identity = manifest["fixtureIdentity"]
+    if not identity["syntheticOnly"] or identity["externalAdmission"] != "closed-pending-g1-g2-g3":
+        fail(ERR_MANIFEST, "terms oracle lost the synthetic closed-external boundary", "$.fixtureIdentity")
+    required_assertions = {
+        "M7Q-TERMS-001": {"distinct-custodians", "external-boundary-closed", "exact-scope-revision"},
+        "M7Q-TERMS-002": {"three-role-separation", "tenant-acknowledgement", "g2-and-rollout-separate"},
+        "M7Q-TERMS-003": {"whole-interval-rule", "revoked-signer-denied", "unknown-time-denied"},
+    }
+    required = required_assertions.get(case["caseId"])
+    if required is None or set(_case_assertion_ids(case)) != required:
+        fail(ERR_MANIFEST, "terms case assertions drifted from the frozen G1 boundary matrix", f"$.cases.{case['caseId']}")
+    if case["mutationBudget"] == "" or "zero" not in case["mutationBudget"]:
+        fail(ERR_MANIFEST, "terms contract case does not pin a zero-mutation boundary", f"$.cases.{case['caseId']}")
+    return _case_assertion_ids(case)
+
+
 CONTRACT_ORACLES = {
     "M7Q-FIX-001": oracle_topology,
     "M7Q-FIX-002": oracle_clocks_revocations,
@@ -1877,6 +2012,25 @@ CONTRACT_ORACLES = {
     "M7Q-FIX-007": oracle_evidence_safety,
     "M7Q-FIX-008": oracle_artifact_coherence,
 }
+for _signal_index in range(1, 9):
+    CONTRACT_ORACLES[f"M7Q-SIG-{_signal_index:03d}"] = oracle_signals_contract
+for _terms_index in range(1, 4):
+    CONTRACT_ORACLES[f"M7Q-TERMS-{_terms_index:03d}"] = oracle_terms_contract
+
+
+def validate_suite_evidence_refs(suite: str, evidence: dict[str, Any]) -> None:
+    """Require suite-specific durable artifact references in evidence mode."""
+    required = EVIDENCE_SUITE_REQUIRED_REFS.get(suite, set())
+    if not required:
+        return
+    present = {
+        ref["kind"]
+        for case in evidence["cases"]
+        for ref in case["evidenceRefs"]
+    }
+    missing = sorted(required - present)
+    if missing:
+        fail(ERR_EVIDENCE, f"evidence lane omits required durable artifact references: {', '.join(missing)}", "$.cases.evidenceRefs")
 
 
 def validate_evidence_matches_cases(evidence: dict[str, Any], cases: list[dict[str, Any]]) -> None:
@@ -1899,6 +2053,27 @@ def select_cases(manifest: dict[str, Any], suite: str, mode: str) -> list[dict[s
     return [case for case in manifest["cases"] if case["suite"] == suite and case["mode"] == mode]
 
 
+def host_native_lane() -> str:
+    if os.name == "nt":
+        return "windows"
+    if sys.platform.startswith("linux"):
+        return "linux"
+    fail(ERR_PREREQUISITE, "native qualification requires a native Linux or native Windows host", "$.harness.nativeRunner")
+
+
+def select_native_cases_for_host(cases: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
+    lane = host_native_lane()
+    prefix = f"M7Q-NATIVE-{lane.upper()}-"
+    selected = [case for case in cases if case["caseId"].startswith(prefix)]
+    if not selected:
+        fail(ERR_ZERO_CASES, f"native suite has zero registered {lane} cases", "$.cases")
+    if len(selected) != len(cases):
+        non_host = [case["caseId"] for case in cases if not case["caseId"].startswith(prefix)]
+        if any(not case_id.startswith("M7Q-NATIVE-") for case_id in non_host):
+            fail(ERR_MANIFEST, "native suite contains a case outside the lane namespace", "$.cases")
+    return lane, selected
+
+
 def run_contract_cases(manifest: dict[str, Any], cases: list[dict[str, Any]]) -> tuple[list[str], int]:
     executed: list[str] = []
     assertion_count = 0
@@ -1913,6 +2088,111 @@ def run_contract_cases(manifest: dict[str, Any], cases: list[dict[str, Any]]) ->
         assertion_count += len(assertions)
     return executed, assertion_count
 
+
+def run_native_cases(
+    cases: list[dict[str, Any]],
+    *,
+    output_root: Path | None = None,
+    run_id: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any], list[str], int]:
+    """Execute the host-lane M7-3.5 native offline rehearsal adapter."""
+    if not NATIVE_REHEARSAL_PATH.is_file():
+        fail(ERR_PREREQUISITE, "native rehearsal runner is missing", "$.harness.nativeRunner")
+    lane = host_native_lane()
+    prefix = f"M7Q-NATIVE-{lane.upper()}-"
+    if any(not case["caseId"].startswith(prefix) for case in cases):
+        fail(ERR_MANIFEST, "native runner received cases outside the host lane", "$.cases")
+    run_id = run_id or f"native-{int(time.time() * 1000)}"
+    output_root = output_root or REPO / "target" / "m7-native-rehearsal"
+    command = [
+        sys.executable,
+        str(NATIVE_REHEARSAL_PATH),
+        "--output-dir",
+        str(output_root),
+        "--run-id",
+        run_id,
+        "--lane",
+        lane,
+        "--json",
+    ]
+    try:
+        completed = subprocess.run(
+            command,
+            cwd=REPO,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+            timeout=3600,
+        )
+    except subprocess.TimeoutExpired:
+        fail(ERR_PREREQUISITE, f"native {lane} rehearsal exceeded the one-hour harness budget", "$.harness.nativeRunner")
+    output_root.mkdir(parents=True, exist_ok=True)
+    (output_root / f"{run_id}.stdout").write_bytes(completed.stdout)
+    (output_root / f"{run_id}.stderr").write_bytes(completed.stderr)
+    try:
+        summary = json.loads(completed.stdout.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        fail(ERR_EVIDENCE, f"native rehearsal summary is not JSON: {error}", "$.harness.nativeRunner")
+    if not isinstance(summary, dict) or summary.get("schema") != "pqvcs/m7-native-rehearsal/v1":
+        fail(ERR_EVIDENCE, "native rehearsal result schema mismatch", "$.harness.nativeRunner")
+    if completed.returncode != 0 or summary.get("ok") is not True or summary.get("status") != "passed":
+        detail = ""
+        if isinstance(summary.get("error"), dict):
+            detail = str(summary["error"].get("message", ""))
+        if not detail:
+            detail = completed.stderr.decode("utf-8", "replace")[-800:] or completed.stdout.decode("utf-8", "replace")[-800:]
+        fail(ERR_EVIDENCE, f"native {lane} rehearsal failed: {detail}", "$.harness.nativeRunner")
+    if summary.get("lane") != lane or summary.get("hostLane") != lane:
+        fail(ERR_EVIDENCE, "native rehearsal lane does not match the host lane", "$.harness.nativeRunner")
+    expected_backend = "linux-unshare-user-net" if lane == "linux" else "windows-appcontainer"
+    if summary.get("backend") != expected_backend:
+        fail(ERR_EVIDENCE, f"native {lane} rehearsal did not use the {expected_backend} lane", "$.harness.nativeRunner")
+    if summary.get("syntheticOnly") is not True or summary.get("externalTenantData") is not False or summary.get("g2ApprovalClaimed") is not False:
+        fail(ERR_PRODUCTION_TARGET, "native rehearsal crossed the synthetic local-only boundary", "$.harness.nativeRunner")
+
+    payload_cases = summary.get("cases")
+    if not isinstance(payload_cases, list):
+        fail(ERR_EVIDENCE, "native rehearsal result has no case array", "$.cases")
+    expected_ids = [case["caseId"] for case in cases]
+    actual_ids = [case.get("caseId") for case in payload_cases if isinstance(case, dict)]
+    if actual_ids != expected_ids:
+        fail(ERR_EVIDENCE, "native rehearsal cases do not exactly match the immutable host-lane manifest selection", "$.cases")
+    assertion_count = 0
+    for expected, actual in zip(cases, payload_cases):
+        case_id = expected["caseId"]
+        if actual.get("status") != "passed":
+            fail(ERR_EVIDENCE, "native rehearsal contains a non-passing case", f"$.cases.{case_id}")
+        actual_assertions = actual.get("assertions")
+        if not isinstance(actual_assertions, list):
+            fail(ERR_EVIDENCE, "native rehearsal case has no assertion array", f"$.cases.{case_id}")
+        expected_assertion_ids = [assertion["id"] for assertion in expected["assertions"]]
+        actual_assertion_ids = [assertion.get("id") for assertion in actual_assertions if isinstance(assertion, dict)]
+        if actual_assertion_ids != expected_assertion_ids:
+            fail(ERR_EVIDENCE, "native rehearsal assertions do not exactly match the frozen case assertions", f"$.cases.{case_id}.assertions")
+        if any(not isinstance(assertion, dict) or assertion.get("result") != "passed" for assertion in actual_assertions):
+            fail(ERR_EVIDENCE, "native rehearsal contains a non-passing assertion", f"$.cases.{case_id}.assertions")
+        assertion_count += len(actual_assertions)
+
+    run_dir = Path(summary.get("runDirectory", output_root / run_id))
+    summary_path = run_dir / "native-summary.json"
+    if not summary_path.is_file():
+        fail(ERR_EVIDENCE, "native rehearsal summary artifact is missing", "$.harness.nativeRunner")
+    scan_for_secrets(summary, "$")
+    digest = sha384_json({"kind": "native-local-offline-rehearsal", "backend": summary.get("backend"), "lane": lane, "platform": summary.get("platform")})
+    endpoint = "sha384:" + hashlib.sha384(f"native-offline-loopback-{lane}".encode("utf-8")).hexdigest()
+    profile_summary = {
+        "environment": DISPOSABLE_ENVIRONMENT,
+        "endpointPins": [{"service": "offlineRunner", "logicalId": "SVC-HOSTED-01", "identityDigest": endpoint, "hostClass": "loopback"}],
+        "profileDigest": digest,
+    }
+    evidence_summary = {
+        "caseCount": len(actual_ids),
+        "evidenceDigest": sha384_file(summary_path),
+        "nativeSummaryDigest": sha384_file(summary_path),
+        "nativeLane": lane,
+        "offlineBackend": summary.get("backend"),
+    }
+    return profile_summary, evidence_summary, actual_ids, assertion_count
 
 def _load_profile_for_real_mode(args: argparse.Namespace, manifest: dict[str, Any]) -> dict[str, Any]:
     profile_path_text = args.profile or os.environ.get("ORD_M7_TEST_PROFILE", "")
@@ -1931,11 +2211,38 @@ def execute_qualification(args: argparse.Namespace) -> dict[str, Any]:
 
     suite = args.suite
     mode = args.mode
+    manifest_digest = sha384_file(manifest_path)
+    operations_contract_digest = None
+    incident_contract_digest = None
+    if suite == "signals" and not args.case_manifest:
+        operations_contract = load_json_file(OPERATIONS_CONTRACT_PATH, ERR_MANIFEST)
+        scan_for_secrets(operations_contract, "$")
+        signal_cases = operations_contract.get("qualificationCases") if isinstance(operations_contract, dict) else None
+        if not isinstance(signal_cases, list):
+            fail(ERR_MANIFEST, "M7-1.6 operations contract has no qualification case array", "$.qualificationCases")
+        merged_manifest = copy.deepcopy(manifest)
+        merged_manifest["cases"] = copy.deepcopy(manifest["cases"]) + copy.deepcopy(signal_cases)
+        manifest = validate_case_manifest(merged_manifest, "M7-1.6 operations contract overlay")
+        manifest_digest = sha384_json(manifest)
+        operations_contract_digest = sha384_file(OPERATIONS_CONTRACT_PATH)
+    if suite == "incident" and not args.case_manifest:
+        incident_contract = load_json_file(INCIDENT_CONTRACT_PATH, ERR_MANIFEST)
+        scan_for_secrets(incident_contract, "$")
+        incident_cases = incident_contract.get("qualificationCases") if isinstance(incident_contract, dict) else None
+        if not isinstance(incident_cases, list):
+            fail(ERR_MANIFEST, "M7-2.6 incident contract has no qualification case array", "$.qualificationCases")
+        merged_manifest = copy.deepcopy(manifest)
+        merged_manifest["cases"] = copy.deepcopy(manifest["cases"]) + copy.deepcopy(incident_cases)
+        manifest = validate_case_manifest(merged_manifest, "M7-2.6 incident contract overlay")
+        manifest_digest = sha384_json(manifest)
+        incident_contract_digest = sha384_file(INCIDENT_CONTRACT_PATH)
     if SUITE_MODES[suite] != mode:
         fail(ERR_MODE, f"suite {suite} is registered for --mode {SUITE_MODES[suite]}, not {mode}", "$.mode")
     cases = select_cases(manifest, suite, mode)
     if not cases:
         fail(ERR_ZERO_CASES, f"suite {suite} has zero registered {mode} cases", "$.cases")
+    if suite == "native" and mode == "real":
+        _native_lane, cases = select_native_cases_for_host(cases)
 
     profile_summary = None
     evidence_summary = None
@@ -1944,17 +2251,23 @@ def execute_qualification(args: argparse.Namespace) -> dict[str, Any]:
     if mode == "contract":
         executed, assertion_count = run_contract_cases(manifest, cases)
     elif mode == "real":
-        profile_summary = _load_profile_for_real_mode(args, manifest)
-        fail(
-            ERR_PREREQUISITE,
-            "real qualification cases are reserved for their owning M7 rows; no production-adapter runner is registered yet",
-            "$.cases",
-        )
+        if suite == "native":
+            profile_summary, evidence_summary, executed, assertion_count = run_native_cases(cases)
+        else:
+            profile_summary = _load_profile_for_real_mode(args, manifest)
+            fail(
+                ERR_PREREQUISITE,
+                "real qualification cases are reserved for their owning M7 rows; no production-adapter runner is registered yet",
+                "$.cases",
+            )
     else:
         evidence_path_text = args.evidence or os.environ.get("ORD_M7_EVIDENCE", "")
-        if not evidence_path_text:
-            fail(ERR_PREREQUISITE, "evidence mode requires --evidence or ORD_M7_EVIDENCE", "$.evidence")
-        evidence_path = Path(evidence_path_text)
+        if evidence_path_text:
+            evidence_path = Path(evidence_path_text)
+        else:
+            evidence_path = REPO / "docs" / "m7" / f"{suite}-evidence.json"
+            if not evidence_path.is_file():
+                fail(ERR_PREREQUISITE, "evidence mode requires --evidence or ORD_M7_EVIDENCE", "$.evidence")
         evidence = load_json_file(evidence_path, ERR_EVIDENCE)
         validate_run_evidence(
             evidence,
@@ -1963,6 +2276,7 @@ def execute_qualification(args: argparse.Namespace) -> dict[str, Any]:
             expected_case_ids={case["caseId"] for case in cases},
         )
         validate_evidence_matches_cases(evidence, cases)
+        validate_suite_evidence_refs(suite, evidence)
         executed = [case["caseId"] for case in evidence["cases"]]
         assertion_count = sum(len(case["assertions"]) for case in evidence["cases"])
         evidence_summary = {"caseCount": len(evidence["cases"]), "evidenceDigest": sha384_file(evidence_path)}
@@ -1974,7 +2288,9 @@ def execute_qualification(args: argparse.Namespace) -> dict[str, Any]:
         "caseCount": len(cases),
         "executedCases": executed,
         "assertionCount": assertion_count,
-        "manifestDigest": sha384_file(manifest_path),
+        "manifestDigest": manifest_digest,
+        "operationsContractDigest": operations_contract_digest,
+        "incidentContractDigest": incident_contract_digest,
         "evidenceSchemaDigest": sha384_file(schema_path),
         "profile": profile_summary,
         "evidence": evidence_summary,
