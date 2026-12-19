@@ -974,6 +974,49 @@ def validate_case_manifest(manifest: Any, source: str = "case manifest") -> dict
         require_array(case_obj.get("evidenceRequirements"), f"$.cases.{case_id}.evidenceRequirements")
         require_string(case_obj.get("mutationBudget"), f"$.cases.{case_id}.mutationBudget")
 
+    rollout_cases = [case for case in root["cases"] if case.get("suite") == "rollout"]
+    expected_rollout_ids = [f"M7Q-ROLLOUT-{index:03d}" for index in range(1, 5)]
+    if [case["caseId"] for case in rollout_cases] != expected_rollout_ids:
+        fail(ERR_MANIFEST, "rollout suite must pin exactly M7Q-ROLLOUT-001 through M7Q-ROLLOUT-004", "$.cases")
+    rollout_assertions = {
+        "M7Q-ROLLOUT-001": {
+            "readers-first-order",
+            "shadow-reads-side-effect-free",
+            "synthetic-canary-pass",
+            "manual-approval-only",
+        },
+        "M7Q-ROLLOUT-002": {
+            "operation-denominator",
+            "exclusions-separated",
+            "percentiles-and-ceilings",
+            "availability-target",
+        },
+        "M7Q-ROLLOUT-003": {
+            "canary-failure-halts",
+            "compatible-rollback-before-commit",
+            "no-history-or-data-rollback",
+            "manual-recovery-evidence",
+        },
+        "M7Q-ROLLOUT-004": {
+            "authorized-rotation",
+            "rollback-after-cutover-prohibited",
+            "legacy-writer-fenced",
+            "forward-exit-replay",
+        },
+    }
+    for case in rollout_cases:
+        case_id = case["caseId"]
+        if {assertion["id"] for assertion in case["assertions"]} != rollout_assertions[case_id]:
+            fail(ERR_MANIFEST, "rollout case assertion set drifted", f"$.cases.{case_id}.assertions")
+        if case["tenants"] != ["TEAM-ALPHA", "TEAM-BETA"]:
+            fail(ERR_MANIFEST, "rollout case must cover both synthetic tenants", f"$.cases.{case_id}.tenants")
+        if case["clients"] != ["CLIENT-A1", "CLIENT-A2", "CLIENT-B1", "CLIENT-B2"]:
+            fail(ERR_MANIFEST, "rollout case must cover both clients per tenant", f"$.cases.{case_id}.clients")
+        if "exact operation denominator and exclusion ledger" not in case["evidenceRequirements"]:
+            fail(ERR_MANIFEST, "rollout case must require exact measurement accounting", f"$.cases.{case_id}.evidenceRequirements")
+    if "REV-WIT-A-04-NOTE-KEY" not in rollout_cases[3]["revocations"] or "FP-STALE-WRITER" not in rollout_cases[3]["faultPoints"]:
+        fail(ERR_MANIFEST, "post-rotation rollout case must pin witness revocation and stale-writer faults", "$.cases.M7Q-ROLLOUT-004")
+
     if all_revocation_refs != revocation_ids:
         fail(ERR_MANIFEST, "not every pinned revocation is covered by a fixture case", "$.cases")
     if all_capacity_refs != capacity_ids:

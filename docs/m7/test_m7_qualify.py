@@ -244,7 +244,7 @@ class ManifestTests(M7QualifyTestCase):
 
     def test_fixture_cases_are_unique_and_cover_all_frozen_references(self) -> None:
         cases = self.manifest["cases"]
-        self.assertEqual(len(cases), 15)
+        self.assertEqual(len(cases), 19)
         fixture_cases = [case for case in cases if case["suite"] == "fixtures"]
         self.assertEqual(
             [case["caseId"] for case in fixture_cases],
@@ -265,6 +265,19 @@ class ManifestTests(M7QualifyTestCase):
             {ref for case in fixture_cases for ref in case["faultPoints"]},
             {row["id"] for row in self.manifest["faultPoints"]},
         )
+
+    def test_rollout_cases_are_registered_under_m7_3_4(self) -> None:
+        rollout = [case for case in self.manifest["cases"] if case["suite"] == "rollout"]
+        self.assertEqual([case["caseId"] for case in rollout], [f"M7Q-ROLLOUT-{index:03d}" for index in range(1, 5)])
+        self.assertTrue(all(case["mode"] == "real" for case in rollout))
+        self.assertTrue(all(case["ownerTask"] == "M7-3.4" for case in rollout))
+        self.assertTrue(all(case["status"] == "frozen-real-case" for case in rollout))
+        self.assertEqual({tuple(case["tenants"]) for case in rollout}, {("TEAM-ALPHA", "TEAM-BETA")})
+        self.assertIn("REV-WIT-A-04-NOTE-KEY", rollout[3]["revocations"])
+        self.assertIn("FP-STALE-WRITER", rollout[3]["faultPoints"])
+        for case in rollout:
+            self.assertGreaterEqual(len(case["assertions"]), 4)
+            self.assertIn("exact operation denominator and exclusion ledger", case["evidenceRequirements"])
 
     def test_terms_and_exit_cases_are_registered_under_their_owning_rows(self) -> None:
         cases = self.manifest["cases"]
@@ -296,6 +309,14 @@ class ManifestTests(M7QualifyTestCase):
         self.assert_failure(m7q.ERR_MANIFEST, m7q.validate_case_manifest, bad)
         bad = copy.deepcopy(self.manifest)
         bad["revocations"][2]["expectedEffect"] = "oracle-refused"
+        self.assert_failure(m7q.ERR_MANIFEST, m7q.validate_case_manifest, bad)
+        bad = copy.deepcopy(self.manifest)
+        rollout = [case for case in bad["cases"] if case["suite"] == "rollout"]
+        rollout[3]["assertions"] = rollout[3]["assertions"][:-1]
+        self.assert_failure(m7q.ERR_MANIFEST, m7q.validate_case_manifest, bad)
+        bad = copy.deepcopy(self.manifest)
+        rollout = [case for case in bad["cases"] if case["suite"] == "rollout"]
+        rollout[3]["revocations"] = []
         self.assert_failure(m7q.ERR_MANIFEST, m7q.validate_case_manifest, bad)
 
 
@@ -575,6 +596,12 @@ class ExecutableLaneTests(M7QualifyTestCase):
             self.assertEqual(rc, 1)
             self.assertEqual(stdout, "")
             self.assertEqual(json.loads(stderr)["error"]["code"], m7q.ERR_ZERO_CASES)
+
+    def test_rollout_real_lane_is_registered_and_fails_closed_without_profile(self) -> None:
+        rc, stdout, stderr = self.run_cli("rollout", "--mode", "real")
+        self.assertEqual(rc, 1)
+        self.assertEqual(stdout, "")
+        self.assertEqual(json.loads(stderr)["error"]["code"], m7q.ERR_PREREQUISITE)
 
     def test_registered_real_case_requires_profile_then_adapter_runner(self) -> None:
         manifest = copy.deepcopy(load_manifest())
