@@ -1,0 +1,265 @@
+{
+  "candidate": {
+    "binaryDigests": {
+      "ord-full-linux": "sha384:8f96cd7e11829f81c77ffcaee373528683c040359a6d56f4b7eb1824387c122f03edc82a80d795739328c1cba5b8d3d8",
+      "ord-m8-replay": "sha384:5790948c2568472c552c7ffff804a3f294c0b048a7336b17255aa81d65b555abc8ffe7b80b4ca86c0d9c088e8586348c",
+      "pqvcs-hosted-service": "sha384:c645bb1ccd4c90510c963ee7f792f27d48ac7dddd7d6ac7c7c089b77dd76450d6e69ac8ceb8900bd199c72682e7fc7ce"
+    },
+    "caseRegistryDigest": "sha384:724f4e6990112a622959b9116a4d07911efe95b88ed950aa50a5fabcae7b3a7fb246e58163015b41de49b74e3a291f94",
+    "configurationDigest": "sha384:bc372ba3f235efee5156761190c80e1ad73bd1a0b40be3f7567692666910e51735df1f8ba52420c0797fbc52f6da2c20",
+    "inputDigest": "sha384:ab067cad8a6aa84ca0b08b3fbfc9c1ef13f3729734f679a1edd8eccfb88140b3d9299ac0a8c08a5f8294f3f01f3e51bb",
+    "lockfileDigest": "sha384:a110733abaaa8ebfd5353bd6fc712e483b0f5f7b94822ac6ed367b171c40cff2f89d5b7f5f53b73cc02a9f05bac9eb32",
+    "sourceDirty": false,
+    "sourceRevision": "8be26d21b0ca83962a74d43154b6679aebc5b6b2",
+    "toolchainDigest": "sha384:ab4c8ec76baa1e108bec3dbf47556c0ef2223e28f05f1a0afb8cce45b8d119e20293990f2f88215b23e7d1ea946dbe0f"
+  },
+  "changeControl": {
+    "acceptedChanges": [],
+    "founderOverridableProposals": [
+      {
+        "id": "M8-Q1",
+        "rationaleRef": {
+          "digest": "sha384:045939756dd531703fdfe914a4eef2d482320941ce344cf0dc2e4fb7162bd527300b16ef2fddda5fef05f5613c3a3c02",
+          "kind": "m8-q1-q10-decision-register"
+        }
+      },
+      {
+        "id": "M8-Q2",
+        "rationaleRef": {
+          "digest": "sha384:045939756dd531703fdfe914a4eef2d482320941ce344cf0dc2e4fb7162bd527300b16ef2fddda5fef05f5613c3a3c02",
+          "kind": "m8-q1-q10-decision-register"
+        }
+      },
+      {
+        "id": "M8-Q3",
+        "rationaleRef": {
+          "digest": "sha384:045939756dd531703fdfe914a4eef2d482320941ce344cf0dc2e4fb7162bd527300b16ef2fddda5fef05f5613c3a3c02",
+          "kind": "m8-q1-q10-decision-register"
+        }
+      },
+      {
+        "id": "M8-Q4",
+        "rationaleRef": {
+          "digest": "sha384:045939756dd531703fdfe914a4eef2d482320941ce344cf0dc2e4fb7162bd527300b16ef2fddda5fef05f5613c3a3c02",
+          "kind": "m8-q1-q10-decision-register"
+        }
+      },
+      {
+        "id": "M8-Q5",
+        "rationaleRef": {
+          "digest": "sha384:045939756dd531703fdfe914a4eef2d482320941ce344cf0dc2e4fb7162bd527300b16ef2fddda5fef05f5613c3a3c02",
+          "kind": "m8-q1-q10-decision-register"
+        }
+      },
+      {
+        "id": "M8-Q6",
+        "rationaleRef": {
+          "digest": "sha384:045939756dd531703fdfe914a4eef2d482320941ce344cf0dc2e4fb7162bd527300b16ef2fddda5fef05f5613c3a3c02",
+          "kind": "m8-q1-q10-decision-register"
+        }
+      },
+      {
+        "id": "M8-Q7",
+        "rationaleRef": {
+          "digest": "sha384:045939756dd531703fdfe914a4eef2d482320941ce344cf0dc2e4fb7162bd527300b16ef2fddda5fef05f5613c3a3c02",
+          "kind": "m8-q1-q10-decision-register"
+        }
+      },
+      {
+        "id": "M8-Q8",
+        "rationaleRef": {
+          "digest": "sha384:045939756dd531703fdfe914a4eef2d482320941ce344cf0dc2e4fb7162bd527300b16ef2fddda5fef05f5613c3a3c02",
+          "kind": "m8-q1-q10-decision-register"
+        }
+      },
+      {
+        "id": "M8-Q9",
+        "rationaleRef": {
+          "digest": "sha384:045939756dd531703fdfe914a4eef2d482320941ce344cf0dc2e4fb7162bd527300b16ef2fddda5fef05f5613c3a3c02",
+          "kind": "m8-q1-q10-decision-register"
+        }
+      },
+      {
+        "id": "M8-Q10",
+        "rationaleRef": {
+          "digest": "sha384:045939756dd531703fdfe914a4eef2d482320941ce344cf0dc2e4fb7162bd527300b16ef2fddda5fef05f5613c3a3c02",
+          "kind": "m8-q1-q10-decision-register"
+        }
+      }
+    ]
+  },
+  "gatePositions": {
+    "freeze": "pending",
+    "g1": "closed",
+    "g2": "continue",
+    "g3": "ineligible"
+  },
+  "generatedAtMs": 1797723295774,
+  "packetId": "m8-5.1-blocked-candidate-2026-12-19",
+  "redaction": {
+    "omittedFields": [
+      "raw credential files",
+      "private keys",
+      "operator profile secrets",
+      "environment files"
+    ],
+    "scanner": "m8-secret-scan/v1",
+    "secretsFound": false
+  },
+  "reviews": {
+    "auditService": {
+      "attestationRef": {
+        "digest": "sha384:11b7dde349b8697cd6d53f320f314da738a58d431704b1b5e9cbbfe9789cd4d864c91b40898854e6e9d7c3d788a6f642",
+        "kind": "service-reviewer-attestation"
+      },
+      "evidenceRef": {
+        "digest": "sha384:be6d8c32a4a7e1b5b1a409ea03ab4655d51ee2d4dabf5350bfebd3271ad31d2d7b29c1cd988da1e9bba75933224bab7f",
+        "kind": "audit-service-evidence-stale"
+      },
+      "reviewerIndependent": true
+    },
+    "auditWire": {
+      "attestationRef": {
+        "digest": "sha384:b8824ea33d6092a69fb7042db9ce8a94b8ef567ab0f5e063183d8ff88ced1c226a48f9848984325d24d5c608b7ee1b95",
+        "kind": "wire-audit-report-attestation"
+      },
+      "evidenceRef": {
+        "digest": "sha384:937f890c4a1806ac8ac4e887d151d93f8eee64303989d1f3fe12c32a432cc166636e59155f6f8b616c56ddc005fad263",
+        "kind": "audit-wire-evidence-stale-open"
+      },
+      "reviewerIndependent": true
+    }
+  },
+  "schema": "pqvcs/m8-freeze-packet/v1",
+  "sections": {
+    "drills": [
+      {
+        "digest": "sha384:7b95e5b2890704a77b8bbdbf6c7674829a3cdcc52b99793bd04d4c0ffdaab455b19e45f274cc5b38c4606cd6dd8fb9fb",
+        "kind": "linux-selector-reconciliation"
+      },
+      {
+        "digest": "sha384:dc2fbe7d748128824e12259787127c7edf9b1bb3cc4cc69c358e9529515a0792a78b6ae69601cff7a82e729152f52e74",
+        "kind": "replay-integration-reconciliation"
+      },
+      {
+        "digest": "sha384:cfd3f8d3fd82b1354b09a690f88ad55c721894ab43dccf906e384c6ea699902127be1d919144ea2df0d896359f6f711a",
+        "kind": "recovery-incident-drill"
+      }
+    ],
+    "findingLedger": [
+      {
+        "digest": "sha384:937f890c4a1806ac8ac4e887d151d93f8eee64303989d1f3fe12c32a432cc166636e59155f6f8b616c56ddc005fad263",
+        "kind": "audit-wire-evidence-stale-open"
+      },
+      {
+        "digest": "sha384:be6d8c32a4a7e1b5b1a409ea03ab4655d51ee2d4dabf5350bfebd3271ad31d2d7b29c1cd988da1e9bba75933224bab7f",
+        "kind": "audit-service-evidence-stale"
+      },
+      {
+        "digest": "sha384:ab071a16067f541a4bbab453e3bced9aed8e36cfce41c53067221a7bae631ee5c1690877ff738168250cfaed83e8a36e",
+        "kind": "audit-refresh-lane-report"
+      }
+    ],
+    "inventory": [
+      {
+        "digest": "sha384:ab067cad8a6aa84ca0b08b3fbfc9c1ef13f3729734f679a1edd8eccfb88140b3d9299ac0a8c08a5f8294f3f01f3e51bb",
+        "kind": "compatibility-inventory"
+      },
+      {
+        "digest": "sha384:8f5d95ad7bad655f0970d7d135386a30ce660f5a2421ec2c44210f9113bb977c2b84054eae1f9a42088337b3b5cec16e",
+        "kind": "m7-wire-dossier"
+      }
+    ],
+    "matrixResults": [
+      {
+        "digest": "sha384:c206d314334b93b51678facf502cf8d69d619c985b40ffeef8528cf5e4955864cd64543a312cdce8a8872561a68d54b6",
+        "kind": "current-matrix-command-log"
+      },
+      {
+        "digest": "sha384:c6b3a5ece9f0500a90c41e907fddb222622fe636c0b2bcb923bedd80576a5dd4f537a5abe3dc0f3405feb514a996c6a0",
+        "kind": "committed-matrix-result"
+      }
+    ],
+    "nativeEvidence": [
+      {
+        "digest": "sha384:74bd74e07d5a5799480ab7ecce9e9e460f687999029551590b54c7d7fc16a38a87a2f38ff88fdc67584743707ab7799a",
+        "kind": "linux-stepb-report"
+      },
+      {
+        "digest": "sha384:af19a962441ed355b6984e7d89acc002b86fc27d2f12fa888b1a5e02765e5b7937bf4147aeebf6de7459057b716c9c58",
+        "kind": "current-replay-command-log"
+      },
+      {
+        "digest": "sha384:0a43d39bc5e6352dd27a2525901ad48da187da25898bbb39635c939afe0bfc0dcea154b3a5b387e33ac64ca670bc6435",
+        "kind": "current-full-linux-log"
+      }
+    ],
+    "preimages": [
+      {
+        "digest": "sha384:cf5a0768348d3297faebd40ff8d70170865533a27d75507de36e1d95b53fe4b629bd2b688c723ff1396a78d2b6db129b",
+        "kind": "compatibility-vector-manifest"
+      },
+      {
+        "digest": "sha384:e9b73fc3c7fdb519cb69c411dd34e9f406c5f602fc7b8efa8de0148f52a8d0a1a9b964fe702f8b42e191821fa42a7001",
+        "kind": "m7-wire-vector-manifest"
+      },
+      {
+        "digest": "sha384:5f7236aed5ec2e41ac75877bb6f024961e625d22781e858176a62ffaae2b7e3bcace21d4e652a09874ffa8f4309cf9f9",
+        "kind": "m7-roster-transition-manifest"
+      }
+    ],
+    "questions": [
+      {
+        "digest": "sha384:045939756dd531703fdfe914a4eef2d482320941ce344cf0dc2e4fb7162bd527300b16ef2fddda5fef05f5613c3a3c02",
+        "kind": "m8-q1-q10-decision-register"
+      }
+    ],
+    "realLaneEvidence": [
+      {
+        "digest": "sha384:d08c61cb7c1f0d1752d604e874b9b7bce2c492b243195521abaf45a70de6b3a8aeb7afda8f9fe3fdbc802e7ba38897f3",
+        "kind": "real-mode-lane-report"
+      },
+      {
+        "digest": "sha384:ad9df871d28118bec21dcbbee6edf0269849e9c7c73b603fd5873921fe540146987ff55c14e17e9e0ff69a244167fcea",
+        "kind": "real-lane-manifest"
+      },
+      {
+        "digest": "sha384:8f67ec097cc4d4e2e04982bcf7880897451615ad125e996a48c317a886b6a6fe391ca2b28734b74bd3822157f5515ebc",
+        "kind": "network-fail-closed-stderr"
+      },
+      {
+        "digest": "sha384:28fe2c1b99c52396ab8fdf66b130d04a0ccf4997e90fcf847009fd79d24e098d577126bdaa12de6e8d3e17d54667975c",
+        "kind": "signals-contract-result"
+      }
+    ],
+    "reviewIndex": [
+      {
+        "digest": "sha384:b8824ea33d6092a69fb7042db9ce8a94b8ef567ab0f5e063183d8ff88ced1c226a48f9848984325d24d5c608b7ee1b95",
+        "kind": "independent-wire-audit-report"
+      },
+      {
+        "digest": "sha384:225d21b274fea878492bf6f1a2ed43fe668e684ca278c7b6a7f07e459763a812f857001d62cf29ef5350a3f7ee87c54a",
+        "kind": "independent-service-audit-report"
+      },
+      {
+        "digest": "sha384:dc2fbe7d748128824e12259787127c7edf9b1bb3cc4cc69c358e9529515a0792a78b6ae69601cff7a82e729152f52e74",
+        "kind": "replay-integration-reconciliation"
+      }
+    ],
+    "securityStatuses": [
+      {
+        "digest": "sha384:ab071a16067f541a4bbab453e3bced9aed8e36cfce41c53067221a7bae631ee5c1690877ff738168250cfaed83e8a36e",
+        "kind": "audit-refresh-lane-report"
+      },
+      {
+        "digest": "sha384:e30a06fd8b0b5b5a7f3e7ae268dbb0df945bd2e53a51aae1a15753ce9864a9e2260be769334b458df897e45f7fe52742",
+        "kind": "audit-service-verification-summary"
+      },
+      {
+        "digest": "sha384:0b7ce83540940135628f242e9031b87ea5becb9f0e39f3d44fc916d9ef614fef12db248cc1f6555cbd81f6ff8ec85403",
+        "kind": "integration-final-independent-verify"
+      }
+    ]
+  },
+  "status": "blocked-incomplete"
+}
