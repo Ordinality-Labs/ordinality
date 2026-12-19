@@ -69,6 +69,8 @@ def passing_appcontainer_payload() -> dict:
         "udp_loopback_send_completed": True,
         "input_read_only": True,
         "output_writable": True,
+        "spaced_input_path": True,
+        "spaced_job_path": True,
         "descendant_payload_present": True,
         "descendant_tcp_primary_connected": False,
         "descendant_udp_primary_send_completed": True,
@@ -251,6 +253,7 @@ class ProbeValidationTests(unittest.TestCase):
             "child_tcp_loopback_denied",
             "descendant_zero_network_inherited",
             "output_writable",
+            "spaced_paths",
         ):
             self.assertIn(required, checks)
 
@@ -259,6 +262,15 @@ class ProbeValidationTests(unittest.TestCase):
         checks = self.validate_appcontainer(endpoint=FakeAppContainerEndpoint(udp_hits={token}))
         self.assertFalse(checks["child_udp_primary_denied"])
         self.assertFalse(checks["endpoint_unreachable_inside"])
+
+    def test_appcontainer_pass_through_probe_fails(self) -> None:
+        payload = passing_appcontainer_payload()
+        payload["tcp_primary_connected"] = True
+        checks = self.validate_appcontainer(payload)
+        self.assertFalse(checks["child_tcp_primary_denied"])
+        self.assertFalse(checks["child_network_denied"])
+        self.assertFalse(checks["endpoint_unreachable_inside"])
+        self.assertFalse(all(checks.values()))
 
     def test_appcontainer_loopback_hit_fails_probe(self) -> None:
         token = m7_offline.appcontainer_probe_token(FakeAppContainerEndpoint(), "direct", "tcp-loopback")
@@ -607,6 +619,7 @@ class AppContainerLiveTests(unittest.TestCase):
             "child_udp_loopback_denied",
             "descendant_zero_network_inherited",
             "read_only_inputs",
+            "spaced_paths",
         ):
             self.assertTrue(payload["checks"][check], check)
 
