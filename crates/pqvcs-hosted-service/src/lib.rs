@@ -40,6 +40,7 @@ use pqvcs_server_core::hosted_archive::{
 use pqvcs_server_core::hosted_enrollment::{
     EnrollmentPreview, HostedGrant, HostedScope, HostedScope as CoreScope,
 };
+use pqvcs_server_core::hosted_exit::TrustedServiceTime;
 use pqvcs_server_core::hosted_review::{
     FailureProjection, IngestOutcome, ProofIngest, QueueFilter, QueueItem, QueueItemKind,
     QueueOutcome, RefusalReportSubmission, ReviewPolicyPin, ServiceProjection,
@@ -1252,6 +1253,9 @@ const RESULT_TAG: &[u8] = b"pqvcs/hosted-lifecycle-result/v1\0";
 /// State subject inside the already tenant/repository-scoped state store.
 pub const ARCHIVE_STATE_SUBJECT: &[u8] = b"archive-service";
 
+/// Durable subject storing the highest trusted service-time interval end.
+pub const ARCHIVE_TIME_SUBJECT: &[u8] = b"archive-service-time";
+
 /// Exact archive inventory supplied by the caller before acceptance.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExpectedArchiveInventory {
@@ -1271,6 +1275,10 @@ pub enum LifecycleError {
     MalformedInput(&'static str),
     /// Reducer input or persisted state was malformed.
     Archive(pqvcs_server_core::hosted_archive::HostedArchiveError),
+    /// The adapter could not supply a finite trusted service-time interval.
+    TimeUnavailable,
+    /// The supplied trusted interval ends before a previously observed interval.
+    TimeRegressed,
 }
 
 impl fmt::Display for LifecycleError {
@@ -1279,6 +1287,8 @@ impl fmt::Display for LifecycleError {
             Self::Store(error) => write!(f, "object storage failed: {error:?}"),
             Self::MalformedInput(what) => write!(f, "malformed input: {what}"),
             Self::Archive(error) => write!(f, "archive reducer failed: {error}"),
+            Self::TimeUnavailable => write!(f, "trusted service time unavailable"),
+            Self::TimeRegressed => write!(f, "trusted service time regressed"),
         }
     }
 }
@@ -1299,6 +1309,15 @@ impl From<pqvcs_server_core::hosted_archive::HostedArchiveError> for LifecycleEr
 
 fn malformed(what: &'static str) -> LifecycleError {
     LifecycleError::MalformedInput(what)
+}
+
+fn trusted_interval(
+    time: TrustedServiceTime,
+) -> Result<pqvcs_server_core::time::TimeIntervalMs, LifecycleError> {
+    match time {
+        TrustedServiceTime::Known(interval) => Ok(interval),
+        TrustedServiceTime::Unknown => Err(LifecycleError::TimeUnavailable),
+    }
 }
 
 fn logical_digest(operation: &[u8], input: &[u8]) -> [u8; 48] {
@@ -1628,6 +1647,66 @@ where
         }
     }
 
+    fn load_time_high_water(
+        &mut self,
+    ) -> Result<(u64, Option<pqvcs_hosted_store::StateSnapshot>), LifecycleError> {
+        match self.store.load(ARCHIVE_TIME_SUBJECT)? {
+            Some(snapshot) => {
+                let bytes: [u8; 8] = snapshot
+                    .bytes
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| malformed("service time high-water"))?;
+                Ok((u64::from_be_bytes(bytes), Some(snapshot)))
+            }
+            None => Ok((0, None)),
+        }
+    }
+
+    /// Persistently advances the trusted-time high-water mark before a checked
+    /// lifecycle operation. An interval ending before the durable high-water
+    /// mark is a regression and fails closed before any byte is released or
+    /// any purge reservation is created. Overlapping intervals are permitted;
+    /// only their maximum end advances the mark.
+    fn advance_trusted_time(
+        &mut self,
+        interval: pqvcs_server_core::time::TimeIntervalMs,
+    ) -> Result<(), LifecycleError> {
+        for _ in 0..MAX_COMMIT_ROUNDS {
+            let (high_water, snapshot) = self.load_time_high_water()?;
+            if interval.end_ms() < high_water {
+                return Err(LifecycleError::TimeRegressed);
+            }
+            let next_high_water = high_water.max(interval.end_ms());
+            if next_high_water == high_water && snapshot.is_some() {
+                return Ok(());
+            }
+            let (revision, fence) = snapshot.as_ref().map_or((0, FenceToken::new(0)), |state| {
+                (state.revision, state.fence)
+            });
+            let next_fence = FenceToken::new(fence.get().saturating_add(1));
+            let bytes = next_high_water.to_be_bytes();
+            let audit = logical_digest(b"lifecycle-time-audit", &bytes);
+            match self.store.commit(
+                ARCHIVE_TIME_SUBJECT,
+                revision,
+                fence,
+                next_fence,
+                &bytes,
+                &audit,
+                &[],
+            ) {
+                Ok(_) => return Ok(()),
+                Err(
+                    StorageFailure::GenerationMismatch { .. }
+                    | StorageFailure::FenceMismatch { .. },
+                ) => continue,
+                Err(error) => return Err(LifecycleError::Store(error)),
+            }
+        }
+        Err(LifecycleError::Store(StorageFailure::Busy))
+    }
+
     fn mutation<T>(
         &mut self,
         operation: &[u8],
@@ -1808,6 +1887,31 @@ where
         })
     }
 
+    /// Retains a proof set using the start of a checked trusted service-time
+    /// interval as the conservative intake time. The interval end still advances
+    /// the durable high-water mark before any reservation or object storage is
+    /// touched; unknown or regressing time fails closed.
+    pub fn retain_proof_set_checked(
+        &mut self,
+        caller: HostedCaller,
+        request_id: &HostedRequestId,
+        input: &ProofSetInput,
+        time: TrustedServiceTime,
+        scope_service: &HostedScopeService,
+        expected: &ExpectedArchiveInventory,
+    ) -> Result<HostOutcome<ArchiveReceipt>, LifecycleError> {
+        let interval = trusted_interval(time)?;
+        self.advance_trusted_time(interval)?;
+        self.retain_proof_set(
+            caller,
+            request_id,
+            input,
+            interval.start_ms(),
+            scope_service,
+            expected,
+        )
+    }
+
     /// Creates and persists a frozen export artifact.
     pub fn create_export(
         &mut self,
@@ -1844,6 +1948,31 @@ where
         )
     }
 
+    /// Creates a frozen export only when the complete trusted service-time
+    /// interval remains inside the export window. The reducer checks the
+    /// interval end, so every millisecond in the interval is authorized before
+    /// the inventory is frozen or bytes are released.
+    pub fn create_export_checked(
+        &mut self,
+        caller: HostedCaller,
+        request_id: &HostedRequestId,
+        scope: &HostedScope,
+        proof_ids: &[[u8; 48]],
+        time: TrustedServiceTime,
+        scope_service: &HostedScopeService,
+    ) -> Result<HostOutcome<ExportArtifact>, LifecycleError> {
+        let interval = trusted_interval(time)?;
+        self.advance_trusted_time(interval)?;
+        self.create_export(
+            caller,
+            request_id,
+            scope,
+            proof_ids,
+            interval.end_ms(),
+            scope_service,
+        )
+    }
+
     /// Downloads a frozen export after re-checking the current exporter grant.
     pub fn download_export(
         &mut self,
@@ -1855,6 +1984,28 @@ where
     ) -> Result<HostOutcome<ExportArtifact>, LifecycleError> {
         let (service, _) = self.load_service()?;
         Ok(service.download_export(caller, scope, export_request_id, now_ms, scope_service))
+    }
+
+    /// Downloads a frozen export only when the complete trusted service-time
+    /// interval remains inside the cancellation cutoff and retention window.
+    /// Unknown time fails closed before any artifact byte is released.
+    pub fn download_export_checked(
+        &mut self,
+        caller: HostedCaller,
+        scope: &HostedScope,
+        export_request_id: &HostedRequestId,
+        time: TrustedServiceTime,
+        scope_service: &HostedScopeService,
+    ) -> Result<HostOutcome<ExportArtifact>, LifecycleError> {
+        let interval = trusted_interval(time)?;
+        self.advance_trusted_time(interval)?;
+        self.download_export(
+            caller,
+            scope,
+            export_request_id,
+            interval.end_ms(),
+            scope_service,
+        )
     }
 
     /// Cancels future archive/export access in the exact scope.
@@ -1888,6 +2039,28 @@ where
         )
     }
 
+    /// Cancels using the start of a checked trusted service-time interval as
+    /// the conservative cancellation time. The durable interval high-water mark
+    /// is advanced before the cancellation mutation is reserved.
+    pub fn cancel_exports_checked(
+        &mut self,
+        caller: HostedCaller,
+        request_id: &HostedRequestId,
+        scope: &HostedScope,
+        time: TrustedServiceTime,
+        scope_service: &HostedScopeService,
+    ) -> Result<HostOutcome<CancellationReceipt>, LifecycleError> {
+        let interval = trusted_interval(time)?;
+        self.advance_trusted_time(interval)?;
+        self.cancel_exports(
+            caller,
+            request_id,
+            scope,
+            interval.start_ms(),
+            scope_service,
+        )
+    }
+
     /// Runs the scoped deletion job and persists only non-resurrecting markers.
     pub fn run_purge(
         &mut self,
@@ -1909,6 +2082,24 @@ where
             &encode_deletion_report,
             &decode_deletion_report,
         )
+    }
+
+    /// Runs expiry deletion with a checked trusted service-time interval.
+    ///
+    /// The interval start is the earliest time at which the deletion may have
+    /// executed. Consequently an item whose inclusive expiry is equal to or
+    /// after that start is not deleted; deletion of an item begins only when
+    /// the complete interval is after its expiry. Unknown time fails closed
+    /// before any copy is touched.
+    pub fn run_purge_checked(
+        &mut self,
+        request_id: &HostedRequestId,
+        scope: &HostedScope,
+        time: TrustedServiceTime,
+    ) -> Result<HostOutcome<DeletionReport>, LifecycleError> {
+        let interval = trusted_interval(time)?;
+        self.advance_trusted_time(interval)?;
+        self.run_purge(request_id, scope, interval.start_ms())
     }
 }
 
