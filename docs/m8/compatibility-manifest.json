@@ -66,8 +66,8 @@
       "path": "docs/m8/README.md",
       "role": "m8-contract",
       "required": true,
-      "bytes": 3282,
-      "sha384": "sha384:4243e8037df728e34f52d8572f356710caa6b03f62eefb7851a334af824351fcc68f440e5aa9076459655a1155765cd0",
+      "bytes": 3456,
+      "sha384": "sha384:6bc6b63b54cd4679c56a95017d50bdc9d6975e2c65fb4096d2a9db7315fd6be6171a4786ad99bc2ff106a5bc9f0e04c0",
       "notes": "M8 scope and gate overview"
     },
     {
@@ -1040,8 +1040,8 @@
       "path": "docs/m5/demo_contract.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 55680,
-      "sha384": "sha384:0edd80d56ccc4be03d2bae757bf93fd7742de85c8eb8dbf2b9c4bbf3b30cf39c16846b147ae2d962086f77243661b632",
+      "bytes": 55758,
+      "sha384": "sha384:16060a9e1ca5d9abb317d80107dec0426fec63ad4e84115dbd3117c6141f62507860435b224a79e828eb9c2c8a3d9b6e",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -1076,8 +1076,8 @@
       "path": "docs/m6/local_baseline.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 33877,
-      "sha384": "sha384:4365b0fe8cbf93a243e71752e5da2d9ff9c57da157a543ab3548ceac9ceaeb697e9d06c096573e1979ebb1831dcfa0f9",
+      "bytes": 33955,
+      "sha384": "sha384:be7520d8c52453d2ba78bac95afd5b5aceec0f8664f2c15887c852f649c075d058c5b9c6d0bb7842bb3e7d2f7c419694",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
