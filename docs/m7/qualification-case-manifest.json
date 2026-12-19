@@ -2077,6 +2077,350 @@
         "before-after filesystem snapshot"
       ],
       "mutationBudget": "synthetic scoped fixture mutations only; no production target"
+    },
+    {
+      "caseId": "M7Q-ROLLOUT-001",
+      "suite": "rollout",
+      "mode": "real",
+      "ownerTask": "M7-3.4",
+      "status": "frozen-real-case",
+      "title": "readers-first shadow-read and synthetic-canary gates precede the design-6 qualification workload",
+      "acceptanceCriteria": [
+        "AC-04",
+        "AC-11"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "roles": [
+        "scoped-administrator",
+        "policy-publisher",
+        "enrolled-reader",
+        "witness-submitter",
+        "evidence-writer",
+        "reviewer",
+        "exporter",
+        "auditor",
+        "restore-owner",
+        "backup-custodian",
+        "witness-operator"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0",
+        "SVC-T1",
+        "SVC-WORKLOAD-MID"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [
+        "FP-TELEMETRY-LOSS"
+      ],
+      "backendIdentity": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "WITNESS-OP-01",
+        "WITNESS-OP-02",
+        "WITNESS-OP-03",
+        "WITNESS-OP-04",
+        "TELEMETRY-01"
+      ],
+      "expectedOutcome": "host-accepted",
+      "assertions": [
+        {
+          "id": "readers-first-order",
+          "expect": "readers are upgraded before writers and negotiated capabilities and schema floors are evidenced before mutation-capable rollout"
+        },
+        {
+          "id": "shadow-reads-side-effect-free",
+          "expect": "shadow reads complete before canary activation and produce no scoped mutation"
+        },
+        {
+          "id": "synthetic-canary-pass",
+          "expect": "the synthetic canary has non-zero proof and audit digests inside its deadline before activation is considered"
+        },
+        {
+          "id": "manual-approval-only",
+          "expect": "no reducer outcome performs or permits automatic promotion"
+        }
+      ],
+      "evidenceRequirements": [
+        "exact operation denominator and exclusion ledger",
+        "p50 p95 and p99 latency measurements by phase and end to end",
+        "resource ceiling transcript",
+        "alert transition timeline",
+        "authoritative reread and digests"
+      ],
+      "mutationBudget": "synthetic scoped fixture mutations only; no production target"
+    },
+    {
+      "caseId": "M7Q-ROLLOUT-002",
+      "suite": "rollout",
+      "mode": "real",
+      "ownerTask": "M7-3.4",
+      "status": "frozen-real-case",
+      "title": "design-6 load reports exact availability latency resource and alert measurements",
+      "acceptanceCriteria": [
+        "AC-04",
+        "AC-11"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "roles": [
+        "scoped-administrator",
+        "policy-publisher",
+        "enrolled-reader",
+        "witness-submitter",
+        "evidence-writer",
+        "reviewer",
+        "exporter",
+        "auditor",
+        "restore-owner",
+        "backup-custodian",
+        "witness-operator"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0",
+        "SVC-WORKLOAD-MID",
+        "SVC-WORKLOAD-END"
+      ],
+      "revocations": [],
+      "capacityEdges": [
+        "CAP-ARCHIVE-JOBS",
+        "CAP-EXPORT-JOBS",
+        "CAP-WITNESS-REQUESTS"
+      ],
+      "faultPoints": [
+        "FP-CAPACITY-SATURATION",
+        "FP-WITNESS-LAG",
+        "FP-TELEMETRY-LOSS"
+      ],
+      "backendIdentity": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "WITNESS-OP-01",
+        "WITNESS-OP-02",
+        "WITNESS-OP-03",
+        "WITNESS-OP-04",
+        "TELEMETRY-01"
+      ],
+      "expectedOutcome": "host-accepted",
+      "assertions": [
+        {
+          "id": "operation-denominator",
+          "expect": "at least 1000 eligible operations execute across two tenants two clients and every frozen operation family"
+        },
+        {
+          "id": "exclusions-separated",
+          "expect": "deliberate fault windows and expected negatives are counted outside the availability denominator"
+        },
+        {
+          "id": "percentiles-and-ceilings",
+          "expect": "p50 p95 and p99 are reported independently by phase and end to end with saturation and alert timestamps"
+        },
+        {
+          "id": "availability-target",
+          "expect": "at least 99 percent of eligible operations complete within deadline with unexpected failures counted exactly"
+        }
+      ],
+      "evidenceRequirements": [
+        "exact operation denominator and exclusion ledger",
+        "p50 p95 and p99 latency measurements by phase and end to end",
+        "resource ceiling transcript",
+        "alert transition timeline",
+        "authoritative reread and digests"
+      ],
+      "mutationBudget": "synthetic scoped fixture mutations only; no production target"
+    },
+    {
+      "caseId": "M7Q-ROLLOUT-003",
+      "suite": "rollout",
+      "mode": "real",
+      "ownerTask": "M7-3.4",
+      "status": "frozen-real-case",
+      "title": "failed canary before witness roster rotation permits compatible rollback without data rollback",
+      "acceptanceCriteria": [
+        "AC-08",
+        "AC-13"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "roles": [
+        "scoped-administrator",
+        "policy-publisher",
+        "enrolled-reader",
+        "witness-submitter",
+        "evidence-writer",
+        "reviewer",
+        "exporter",
+        "auditor",
+        "restore-owner",
+        "backup-custodian",
+        "witness-operator"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0",
+        "SVC-T7",
+        "SVC-T8"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [
+        "FP-SERVICE-CRASH-AFTER-CAS",
+        "FP-STORE-AFTER-COMMIT-LOST-RESPONSE"
+      ],
+      "backendIdentity": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "WITNESS-OP-01",
+        "WITNESS-OP-02",
+        "WITNESS-OP-03",
+        "WITNESS-OP-04",
+        "TELEMETRY-01"
+      ],
+      "expectedOutcome": "host-accepted",
+      "assertions": [
+        {
+          "id": "canary-failure-halts",
+          "expect": "failed synthetic canary evidence halts promotion before activation"
+        },
+        {
+          "id": "compatible-rollback-before-commit",
+          "expect": "before successor commit compatible binary rollback is permitted only with data and fences retained"
+        },
+        {
+          "id": "no-history-or-data-rollback",
+          "expect": "history rollback is prohibited and retained archive state remains readable after rollback"
+        },
+        {
+          "id": "manual-recovery-evidence",
+          "expect": "recovery remains manual and evidence bound"
+        }
+      ],
+      "evidenceRequirements": [
+        "exact operation denominator and exclusion ledger",
+        "p50 p95 and p99 latency measurements by phase and end to end",
+        "resource ceiling transcript",
+        "alert transition timeline",
+        "authoritative reread and digests"
+      ],
+      "mutationBudget": "synthetic scoped fixture mutations only; no production target"
+    },
+    {
+      "caseId": "M7Q-ROLLOUT-004",
+      "suite": "rollout",
+      "mode": "real",
+      "ownerTask": "M7-3.4",
+      "status": "frozen-real-case",
+      "title": "failed canary after witness roster rotation is forward-only and recovered state exits portably",
+      "acceptanceCriteria": [
+        "AC-08",
+        "AC-13"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-A2",
+        "CLIENT-B1",
+        "CLIENT-B2"
+      ],
+      "roles": [
+        "scoped-administrator",
+        "policy-publisher",
+        "enrolled-reader",
+        "witness-submitter",
+        "evidence-writer",
+        "reviewer",
+        "exporter",
+        "auditor",
+        "restore-owner",
+        "backup-custodian",
+        "witness-operator"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T8",
+        "SVC-T11",
+        "SVC-T12",
+        "SVC-WORKLOAD-END"
+      ],
+      "revocations": [
+        "REV-WIT-A-04-NOTE-KEY"
+      ],
+      "capacityEdges": [],
+      "faultPoints": [
+        "FP-STALE-WRITER",
+        "FP-WITNESS-LAG",
+        "FP-AUDIT-DURABILITY-LOSS"
+      ],
+      "backendIdentity": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "WITNESS-OP-01",
+        "WITNESS-OP-02",
+        "WITNESS-OP-03",
+        "WITNESS-OP-04",
+        "TELEMETRY-01"
+      ],
+      "expectedOutcome": "host-accepted",
+      "assertions": [
+        {
+          "id": "authorized-rotation",
+          "expect": "the witness roster rotation is verified through authorized policy and roster continuity evidence"
+        },
+        {
+          "id": "rollback-after-cutover-prohibited",
+          "expect": "after successor commit compatible rollback and history rollback are both prohibited"
+        },
+        {
+          "id": "legacy-writer-fenced",
+          "expect": "legacy writers remain durably fenced and stale writer commits are refused"
+        },
+        {
+          "id": "forward-exit-replay",
+          "expect": "portable exit is repeated on recovered post-canary state and offline replay passes"
+        }
+      ],
+      "evidenceRequirements": [
+        "exact operation denominator and exclusion ledger",
+        "p50 p95 and p99 latency measurements by phase and end to end",
+        "resource ceiling transcript",
+        "alert transition timeline",
+        "authoritative reread and digests"
+      ],
+      "mutationBudget": "synthetic scoped fixture mutations only; no production target"
     }
   ],
   "harness": {

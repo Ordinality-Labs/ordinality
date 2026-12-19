@@ -16,3 +16,4 @@ pqvcs-server-core.workspace = true
 
 [dev-dependencies]
 pqvcs-server-sim = { path = "../pqvcs-server-sim", default-features = false }
+serde_json.workspace = true
