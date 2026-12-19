@@ -606,11 +606,18 @@ try {
     if (Test-StepEnabled "ClippyDefault") {
         Step "cargo clippy" { cargo clippy @cargoWrapperArgs --locked --workspace --all-targets @featureArgs -- -D warnings }
     }
+    # The default pass above already lints every workspace target. Secondary
+    # feature passes only lint targets affected by each feature configuration:
+    # - fault-injection: pqvcs-cli's lib hooks and fault_integration test.
+    # - --no-default-features: the four interim-backend libs, the pqvcs-sign
+    #   and ord binaries, and the integration/backend_integration tests.
+    # Extend these target lists if new fault-injection or interim-backend
+    # binaries, crates, or integration tests are added.
     if (Test-StepEnabled "ClippyFault") {
-        Step "cargo clippy (fault injection)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings }
+        Step "cargo clippy (fault injection)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-cli --lib --test fault_integration --features fault-injection -- -D warnings }
     }
     if (Test-StepEnabled "ClippyNoDefault") {
-        Step "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interim --all-targets -- -D warnings }
+        Step "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interim --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration -- -D warnings }
     }
     if (Test-StepEnabled "StandaloneFormat") {
         $pythonCommand = Resolve-PythonCommand "the standalone format publication conformance tests"
