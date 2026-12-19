@@ -1,0 +1,575 @@
+{
+  "schema": "pqvcs/m8-wire-dossier/v1",
+  "generatedAtMs": 1797647604294,
+  "status": "engineering-candidate-for-founder-and-m8-review; not a format freeze",
+  "candidate": {
+    "implementationMergeRevision": "62ab439af3f376fdf954e4cf4a105336a2997fed",
+    "auditedImplementationRevision": "9894f76174b896f2dd15d4516977321c344c114c",
+    "mergeInputs": {
+      "m7/wave4-win-native-verify": "3b58dea350e905a243ebcd1e2792227bfa9eb605",
+      "m7/scrum-282-m7-4.1": "c382c495ff36518f0cef81e83491ce81a8d321ec",
+      "m7/scrum-283-m7-4.2": "b6b02102957806112684228222f7a787ebbff719"
+    },
+    "artifactOverlayPaths": [
+      "docs/m7/m8-wire-dossier.md",
+      "docs/m7/m8-wire-dossier.json",
+      "docs/m7/dossier-evidence.json",
+      "docs/m7/founder-decision-record.md",
+      "docs/m7/decision-evidence-index.json",
+      "docs/m7/decision-evidence.json",
+      "docs/m4/standalone-format/manifest.json",
+      "docs/m7/qualification-case-manifest.json",
+      "docs/m7/test_m7_qualify.py",
+      "scripts/m7-qualify.py"
+    ],
+    "selfReferenceBoundary": "a committed artifact cannot contain the hash of its own final commit; the implementation merge revision and artifact digests are therefore pinned here, while the final HEAD and post-commit verification are recorded in the external run report"
+  },
+  "auditReconciliation": {
+    "m6Audit": {
+      "ledger": "docs/m7/m6-postfix-audit-ledger.md",
+      "evidence": "docs/m7/audit-m6-evidence.json",
+      "auditedRevision": "9894f76174b896f2dd15d4516977321c344c114c",
+      "cases": "M7Q-AUDIT-M6-001..011",
+      "disposition": "all eleven M6 rows traced; prior SCRUM-253/254 findings fixed; skipped SCRUM-255/256 reviews completed; no genuine High/Critical M6 implementation defect confirmed"
+    },
+    "m7Audit": {
+      "report": "docs/m7/independent-audit-m7.md",
+      "evidence": "docs/m7/audit-m7-evidence.json",
+      "inputManifest": "docs/m7/audit-m7-input-manifest.json",
+      "auditedRevision": "9894f76174b896f2dd15d4516977321c344c114c",
+      "cases": "M7Q-AUDIT-M7-001..007",
+      "disposition": "complete 117-file delta review; open production/platform/audit-chain findings carried forward rather than waived"
+    },
+    "deltaSinceAuditedCandidate": "the merge added audit artifacts, case registrations, tests and evidence plumbing only; no production implementation file outside the audit/qualification surface changed",
+    "wave4bReconciliationFixes": [
+      {
+        "id": "M7W4B-F-01",
+        "disposition": "fixed",
+        "summary": "LEGACY exposed a stale generated M4 standalone-format manifest after the SCRUM-274 offline_bundle.rs delta; docs/m4/standalone-format was deterministically republished with standalone_format.py --write and the 67-test legacy corpus passed"
+      }
+    ],
+    "openProductionBlockers": [
+      {
+        "id": "M7A-F-01",
+        "status": "BLOCKED-EXTERNAL",
+        "summary": "implemented hosted transport/service is not the TLS 1.3 production reference transport or production encrypted endpoint"
+      },
+      {
+        "id": "M7A-F-02",
+        "status": "BLOCKED-EXTERNAL",
+        "summary": "no production-adapter runner and no operator-supplied ORD_M7_TEST_PROFILE are available; real lanes fail closed"
+      },
+      {
+        "id": "M7A-F-03",
+        "status": "BLOCKED-EXTERNAL",
+        "summary": "external G1 admission reducer is not wired into production service intake/dispatch; external admission remains closed"
+      },
+      {
+        "id": "M7A-F-04",
+        "status": "BLOCKED-EXTERNAL",
+        "summary": "no live PostgreSQL, independent custody, two-writer/crash/capacity or timed production restore qualification"
+      },
+      {
+        "id": "M7A-F-05",
+        "status": "BLOCKED-EXTERNAL",
+        "summary": "post-merge final-commit Windows AppContainer confirmation has not executed on this Linux host"
+      },
+      {
+        "id": "FULL-LINUX-CHECK",
+        "status": "BLOCKED-EXTERNAL",
+        "summary": "prior full Linux scripts/check.sh run in the M7-4.2 audit exited 1 in existing no-default-backend exact-selector tests; final post-commit result must be recorded exactly"
+      }
+    ],
+    "nativeWindowsReference": {
+      "hostCommit": "3b58dea350e905a243ebcd1e2792227bfa9eb605",
+      "backend": "windows-appcontainer",
+      "lane": "windows",
+      "status": "passed",
+      "cases": [
+        "M7Q-NATIVE-WINDOWS-001",
+        "M7Q-NATIVE-WINDOWS-002",
+        "M7Q-NATIVE-WINDOWS-003",
+        "M7Q-NATIVE-WINDOWS-004",
+        "M7Q-NATIVE-WINDOWS-005"
+      ],
+      "summaryDigest": "sha384:8a2ad8b7fc60d8ae0cff6764768614ade52bdcf7cae0a6143d61ad09c2e2dca6362d011eb851f46b940e1d9580247abc",
+      "reportDigest": "sha384:55058904f41f55cf331a2932b4b2f265bbf3bf4dc28efa32f0be307d0832fb1d4700bbee876e4a13ed84ef290b46cd14",
+      "hostFirewallModified": false,
+      "syntheticOnly": true,
+      "externalTenantData": false,
+      "g2ApprovalClaimed": false,
+      "finalPostMergeConfirmation": "pending on Daniel\u2019s Windows host; never inferred from Linux"
+    },
+    "nativeLinuxReference": {
+      "backend": "linux-unshare-user-net",
+      "lane": "linux",
+      "status": "passed",
+      "caseCount": 4,
+      "summaryDigest": "sha384:27e71e4bbef99260be9b62feb5431e2fe48e5b65f1d424f28ad918d9b5053e66286b2d9c0feb3edd2d59946e0419c854",
+      "boundary": "reference Linux run on the pre-artifact implementation; final post-commit Linux output is external to this self-referential artifact"
+    }
+  },
+  "goldenInputs": {
+    "wireVectorManifest": {
+      "path": "docs/m7/wire-vectors/manifest.json",
+      "sha384": "sha384:e9b73fc3c7fdb519cb69c411dd34e9f406c5f602fc7b8efa8de0148f52a8d0a1a9b964fe702f8b42e191821fa42a7001",
+      "bytes": 1517092
+    },
+    "rosterTransitionVectorManifest": {
+      "path": "docs/m7/roster-transition-vectors/manifest.json",
+      "sha384": "sha384:5f7236aed5ec2e41ac75877bb6f024961e625d22781e858176a62ffaae2b7e3bcace21d4e652a09874ffa8f4309cf9f9",
+      "bytes": 118870
+    },
+    "candidateWireTableJson": {
+      "path": "docs/m7/candidate-wire-table.json",
+      "sha384": "sha384:90597cd97ae94049d01870586685dc9f113f2f00f5b49084de6469d233744615f9d1bc63ef50cac181569d3f9cbc1fbc",
+      "bytes": 16961
+    },
+    "candidateWireTableMarkdown": {
+      "path": "docs/m7/candidate-wire-table.md",
+      "sha384": "sha384:829a824dbe7de4249ca3681b597f6b838239475cd23d8e8594280c81aaa204d7acc8cae60b31a9e04f85ccd5975d5b8b",
+      "bytes": 12110
+    },
+    "rosterTransitionWireTable": {
+      "path": "docs/m7/roster-transition-wire-table.json",
+      "sha384": "sha384:34208622bbf4be81e0dcd58e57129b0e6778bfdc2502869a4d2ef47668ace4bd070317d93452b342cbb0442a1415c718",
+      "bytes": 1884
+    },
+    "objectCount": 76,
+    "caseCount": 47,
+    "positiveCases": 21,
+    "negativeCases": 26,
+    "rosterCaseCount": 28,
+    "rosterAcceptCases": 3,
+    "rosterRejectCases": 25,
+    "legacyPins": [
+      {
+        "id": "legacy/m4-approved-wire-table",
+        "path": "docs/m4/approved-wire-table.md",
+        "sha384": "sha384:c273a694daf57d6f1896915131df1130a6b0b2a7623a1962fdea20ed667c29a4e41158d52addab3e67cadef25fc5c541",
+        "outcome": "unchanged input; M7 does not mutate the approved table"
+      },
+      {
+        "id": "legacy/m5-positive-agent-change-ocp",
+        "path": "crates/pqvcs-cli/tests/fixtures/positive-agent-change.ocp",
+        "sha384": "sha384:b8de236ecd07a082f72ff07e1e39d8274a37375596b398bcf8212796cc672b9b4680f95d035904b7d1ea3c1402b3bab3",
+        "outcome": "pqvcs proof-verify exits 0 and reports accepted=true, code=OK under the unchanged v1 verifier"
+      },
+      {
+        "id": "legacy/m5-proof-fixture-manifest",
+        "path": "docs/m5/proof-fixtures/manifest.json",
+        "sha384": "sha384:1dd5851767d33ae39772af18ea731c1c7c43960ae39773574348ab209a112a1355a0f5836510251776e9a33f907e1a64",
+        "outcome": "unchanged machine-readable M5 fixture meanings"
+      },
+      {
+        "id": "legacy/m6-hosted-fixture-contract",
+        "path": "docs/m6/hosted-fixture-contract.md",
+        "sha384": "sha384:2180baa7d3a63c53828869fed0aed316f706b3d4eb8f387801fdeca15edd80c3b766a0da4a285fd3314334e3b62298f0",
+        "outcome": "unchanged M6 hosted fixture contract; HF-WIT-07 extends it"
+      }
+    ],
+    "representativeGoldenObjects": [
+      {
+        "id": "legacy/change-proof-v1",
+        "kind": "change-proof-v1",
+        "byteLength": 8825,
+        "sha384": "sha384:b8de236ecd07a082f72ff07e1e39d8274a37375596b398bcf8212796cc672b9b4680f95d035904b7d1ea3c1402b3bab3"
+      },
+      {
+        "id": "strict/transition-payload/epoch1",
+        "kind": "transition-payload",
+        "byteLength": 21849,
+        "sha384": "sha384:7b8c9e7defaca6f161a64cc2793c7a6fb5ec5ec63f2685e7b03e2d8fd71fafd40024a40ecff20b70de3d3fdaedfd12fe"
+      },
+      {
+        "id": "strict/witness-evidence/epoch2",
+        "kind": "witness-evidence-descriptor",
+        "byteLength": 1624,
+        "sha384": "sha384:528bf894c8805c771fa9cddc5a8be5efccdcc1d3d03bf846b019d1abf01815da44c0827ae9f26dad2ab8c440cbd8049f"
+      },
+      {
+        "id": "strict/change-proof-v2/epoch0",
+        "kind": "change-proof-v2",
+        "byteLength": 9833,
+        "sha384": "sha384:40895ae34d26757fd2625cdbfe0d200bd9c5a67af86844ec080262fe66839da8603c75555c6516ee508a6b95f9e5bce4"
+      },
+      {
+        "id": "composite/transition-payload/epoch1",
+        "kind": "transition-payload",
+        "byteLength": 11961,
+        "sha384": "sha384:8e7a9f73ed2eb3b62a51eedde589a7edcad91981e66b5e3a614817abc53fc4befcec96d555191e48d7b6b2105aa2ab53"
+      },
+      {
+        "id": "composite/witness-evidence/epoch2",
+        "kind": "witness-evidence-descriptor",
+        "byteLength": 1624,
+        "sha384": "sha384:9f4f0855610cac5d63eff1f1c73e56e986d17f8098e5f8ef84dde3fe15fca9c9d8f3b116fe9c83fd817b392006161a08"
+      }
+    ]
+  },
+  "preimages": {
+    "encoding": "wire-vectors/manifest.json objects[*].bytesHex",
+    "digestAlgorithms": [
+      "sha384",
+      "sha256"
+    ],
+    "byteExactness": "every object entry pins byteLength, sha384 and sha256; positive protected proofs decode and re-encode byte-exactly",
+    "genesisRoster": {
+      "file": "docs/m7/roster-transition-vectors/genesis-roster.bin",
+      "sha384": "sha384:1b9490e0490f18ec9e1bdaab9f2855cae65a2142da789e1f13d21d0ec2d829819a1c13baa421c6ef379384e6124e99df"
+    }
+  },
+  "compatibility": {
+    "rustPythonAgreement": {
+      "rustVectorTest": "crates/pqvcs-server-core/src/roster_transition/tests.rs::m7_roster_transition_frozen_vectors_agree_with_python_reader",
+      "pythonVectorTests": [
+        "docs/m7/test_wire_vectors.py",
+        "docs/m7/test_wire_independent_reader.py",
+        "docs/m7/test_roster_transition_vectors.py",
+        "docs/m7/test_wire_table.py"
+      ],
+      "resultExpected": "identical accept bytes, transition IDs, roster digests, refusal kinds/fields/offsets and decode/re-encode behavior"
+    },
+    "refusedOffsets": [
+      {
+        "case": "negative/transition/epoch-gap",
+        "code": "ERR_TRANSITION_EPOCH_GAP",
+        "offset": 468,
+        "field": null
+      },
+      {
+        "case": "negative/transition/previous-nonzero-at-genesis",
+        "code": "ERR_TRANSITION_PREVIOUS",
+        "offset": 420,
+        "field": null
+      },
+      {
+        "case": "negative/transition/successor-roster-digest",
+        "code": "ERR_TRANSITION_DIGEST",
+        "offset": 480,
+        "field": null
+      },
+      {
+        "case": "negative/transition/cut-receipt",
+        "code": "ERR_TRANSITION_CUT",
+        "offset": 21801,
+        "field": null
+      },
+      {
+        "case": "negative/transition/cut-root-target",
+        "code": "ERR_TRANSITION_CUT",
+        "offset": 21749,
+        "field": null
+      },
+      {
+        "case": "negative/transition/epoch-overflow",
+        "code": "ERR_TRANSITION_EPOCH_OVERFLOW",
+        "offset": 468,
+        "field": null
+      },
+      {
+        "case": "negative/transition/bad-signature",
+        "code": "ERR_SIGNATURE_INVALID",
+        "offset": 26496,
+        "field": null
+      },
+      {
+        "case": "negative/descriptor/duplicate-kind-index",
+        "code": "ERR_WITNESS_EVIDENCE_DUPLICATE",
+        "offset": 1336,
+        "field": null
+      },
+      {
+        "case": "negative/descriptor/unknown-kind",
+        "code": "ERR_WITNESS_EVIDENCE_KIND",
+        "offset": 297,
+        "field": null
+      },
+      {
+        "case": "negative/descriptor/inline-content-conflict",
+        "code": "ERR_WITNESS_EVIDENCE_CONTENT",
+        "offset": 999,
+        "field": null
+      },
+      {
+        "case": "negative/mixed-version/v1-read-as-v2",
+        "code": "ERR_PCC_SCHEMA_VERSION",
+        "offset": 0,
+        "field": null
+      },
+      {
+        "case": "negative/mixed-version/v2-read-as-v1",
+        "code": "ERR_PCC_SCHEMA_VERSION",
+        "offset": 0,
+        "field": null
+      },
+      {
+        "case": "negative/chain/65-transitions-over-bound",
+        "code": "ERR_TRANSITION_CHAIN_BOUND",
+        "offset": 64,
+        "field": null
+      }
+    ],
+    "rosterRefusedOffsets": [
+      {
+        "case": "reject-gap",
+        "kind": "MonotonicityViolation",
+        "field": "fromEpoch",
+        "offset": 351
+      },
+      {
+        "case": "reject-overflow",
+        "kind": "MonotonicityViolation",
+        "field": "toEpoch",
+        "offset": 463
+      },
+      {
+        "case": "reject-fork",
+        "kind": "ScopeMismatch",
+        "field": "previousTransition",
+        "offset": 408
+      },
+      {
+        "case": "reject-digest",
+        "kind": "ScopeMismatch",
+        "field": "toRoster",
+        "offset": 468
+      },
+      {
+        "case": "reject-origin-scope",
+        "kind": "ScopeMismatch",
+        "field": "origin",
+        "offset": 274
+      },
+      {
+        "case": "reject-zero-cut",
+        "kind": "InvalidValue",
+        "field": "lastOldSize",
+        "offset": 21652
+      },
+      {
+        "case": "reject-operator-id",
+        "kind": "ScopeMismatch",
+        "field": "nextRosterBytes.roster.operator.id",
+        "offset": 16388
+      },
+      {
+        "case": "reject-quorum-weakening",
+        "kind": "ScopeMismatch",
+        "field": "nextRosterBytes.roster.f",
+        "offset": 577
+      },
+      {
+        "case": "reject-retired-key",
+        "kind": "InvalidValue",
+        "field": "nextRosterBytes.roster.retiredKey",
+        "offset": 16423
+      },
+      {
+        "case": "reject-duplicate-key",
+        "kind": "InvalidValue",
+        "field": "nextRosterBytes.roster",
+        "offset": 16423
+      },
+      {
+        "case": "reject-cut-regression",
+        "kind": "MonotonicityViolation",
+        "field": "lastOldSize",
+        "offset": 21652
+      },
+      {
+        "case": "reject-target-log-scope",
+        "kind": "ScopeMismatch",
+        "field": "CTX.targetLog",
+        "offset": 190
+      },
+      {
+        "case": "reject-signer-key",
+        "kind": "ScopeMismatch",
+        "field": "SH.keyIds",
+        "offset": 78
+      },
+      {
+        "case": "reject-publisher-as-operator",
+        "kind": "ScopeMismatch",
+        "field": "nextRosterBytes.roster.publisher",
+        "offset": 618
+      },
+      {
+        "case": "reject-key-reassignment",
+        "kind": "ScopeMismatch",
+        "field": "nextRosterBytes.roster.keyBinding",
+        "offset": 11162
+      },
+      {
+        "case": "reject-cut-root-mismatch",
+        "kind": "ScopeMismatch",
+        "field": "lastOldRoot",
+        "offset": 21667
+      },
+      {
+        "case": "reject-signature",
+        "kind": "NotEnabled",
+        "field": "S.signature",
+        "offset": 21784
+      },
+      {
+        "case": "reject-missing-authority",
+        "kind": "NotEnabled",
+        "field": "authorityEvidence",
+        "offset": 21803
+      },
+      {
+        "case": "reject-policy-roster-mismatch",
+        "kind": "ScopeMismatch",
+        "field": "toRoster",
+        "offset": 468
+      },
+      {
+        "case": "reject-policy-rollback",
+        "kind": "MonotonicityViolation",
+        "field": "priorPolicyDigest",
+        "offset": 296
+      },
+      {
+        "case": "reject-profile-change",
+        "kind": "ScopeMismatch",
+        "field": "profile",
+        "offset": 34
+      },
+      {
+        "case": "reject-chain-bound",
+        "kind": "Malformed",
+        "field": "chain",
+        "offset": 0
+      },
+      {
+        "case": "reject-unknown-transition-tag",
+        "kind": "UnknownRecord",
+        "field": "tag",
+        "offset": 4
+      },
+      {
+        "case": "reject-truncated-package",
+        "kind": "Malformed",
+        "field": "policyCommitEvidence",
+        "offset": 21812
+      },
+      {
+        "case": "reject-trailing-package",
+        "kind": "TrailingBytes",
+        "field": "transitionPackage",
+        "offset": 21822
+      }
+    ],
+    "readerWriterMatrix": [
+      {
+        "writer": "M4/M5 change-proof/v1",
+        "reader": "unchanged v1 verifier",
+        "result": "accepted/replayed byte-exact when otherwise valid",
+        "evidence": "legacy/m5-positive-agent-change-ocp pin and LEGACY suites"
+      },
+      {
+        "writer": "M4/M5 change-proof/v1",
+        "reader": "M7 v2 dispatcher",
+        "result": "refused as wrong schema, ERR_PCC_SCHEMA_VERSION at offset 0; no silent upgrade",
+        "evidence": "negative/mixed-version/v1-read-as-v2"
+      },
+      {
+        "writer": "M7 change-proof/v2",
+        "reader": "unchanged v1 verifier",
+        "result": "refused as wrong schema, ERR_PCC_SCHEMA_VERSION at offset 0; no downgrade",
+        "evidence": "negative/mixed-version/v2-read-as-v1"
+      },
+      {
+        "writer": "M7 change-proof/v2 strict epochs 0/1/2",
+        "reader": "M7 v2 reader/writer",
+        "result": "decode/re-encode byte exact",
+        "evidence": "positive/strict/protected-proof-epoch0..2"
+      },
+      {
+        "writer": "M7 change-proof/v2 composite epochs 0/1/2",
+        "reader": "M7 v2 reader/writer",
+        "result": "decode/re-encode byte exact",
+        "evidence": "positive/composite/protected-proof-epoch0..2"
+      },
+      {
+        "writer": "rostertransition/v1 strict/default",
+        "reader": "Rust and independent Python readers",
+        "result": "accept exact transition IDs/roster digests for the three positive vectors",
+        "evidence": "m7_roster_transition_frozen_vectors_agree_with_python_reader plus Python vector tests"
+      },
+      {
+        "writer": "legacy writer after roster cutover",
+        "reader": "post-cutover service/witness reader",
+        "result": "prohibited/fenced; forward-only recovery with a new authorized pin",
+        "evidence": "rollout drill and recovery constraints"
+      }
+    ],
+    "upgradeFloor": {
+      "legacyVerificationFloor": "M4/M5 v1 verification and historical replay remain supported without re-signing, renumbering, replacing or reinterpreting bytes.",
+      "admissionFloor": "epoch-zero genesis remains the only legacy admission point; every successor transition is exactly one epoch forward with checked arithmetic.",
+      "wireFloor": "v2 is an M8 candidate only. New protected publication behavior is policy-derived; no v1 proof is mutated into v2.",
+      "pathBound": "at most 64 transitions per verification path; 65 refuses with ERR_TRANSITION_CHAIN_BOUND at transition index 64.",
+      "digestFloor": "SHA-384 is the corpus digest of record; typed object IDs retain their algorithm binding and mixed digest domains fail closed."
+    },
+    "recoveryConstraints": [
+      "Historical roster bytes, keys, receipts, policy releases, transitions and dependency closure objects must remain available by digest for replay.",
+      "Losing a key alone does not revoke its historical signatures; retirement requires explicit authority evidence and an authorized cut.",
+      "An exact old witness request may recover its original durable receipt but must never mint a new receipt or count a retry as another operator.",
+      "Restored service state remains quarantined until continuity, fences, grants, revocations, cancellation, tombstones and pending intents reconcile.",
+      "Rollback of acknowledged history is prohibited. After rotation or successor commit, legacy writers are fenced and recovery is forward-only.",
+      "Missing keys, sequence gaps, corrupt manifests, uncertain freshness or expired terms cannot make restored bytes live."
+    ]
+  },
+  "unresolvedFreezeDecisions": [
+    {
+      "id": "M8-Q1",
+      "question": "Should the 1.0 floor require strict-native-head evidence for every protected publication, or remain policy-derived as in the candidate corpus?"
+    },
+    {
+      "id": "M8-Q2",
+      "question": "Is 64 transitions per verification path the final compatibility bound, and what operational migration is required before a long-lived deployment approaches it?"
+    },
+    {
+      "id": "M8-Q3",
+      "question": "Are the v2 publication-digest and envelope-digest domains final, including exact self-digest exclusion rules?"
+    },
+    {
+      "id": "M8-Q4",
+      "question": "Is publication field 13 exactly one canonical witnessevidence/v1 descriptor the final shape, and is field 15 reconciliation evidence mandatory in every v2 proof or only under policy?"
+    },
+    {
+      "id": "M8-Q5",
+      "question": "Which witness-evidence kinds must be inline versus external in the frozen format, and are 1024 entries and the current object-size ceilings final?"
+    },
+    {
+      "id": "M8-Q6",
+      "question": "What minimum historical key, roster, receipt and chain-link retention floor should 1.0 require for independent recovery and replay?"
+    },
+    {
+      "id": "M8-Q7",
+      "question": "Should hosted-policy-release/v2 and rostertransition/v1 be frozen together with change-proof/v2 as one compatibility unit, or versioned independently with a negotiated capability matrix?"
+    },
+    {
+      "id": "M8-Q8",
+      "question": "How long may mixed v1/v2 readers exist during upgrade, and what exact writer cutover rule prevents accidental downgrade?"
+    },
+    {
+      "id": "M8-Q9",
+      "question": "Are strict and composite/default signature profiles both in scope for 1.0, and what is the migration rule between them?"
+    },
+    {
+      "id": "M8-Q10",
+      "question": "What evidence bar does Daniel require before labeling any of these candidate bytes 1.0, given that M7 explicitly cannot freeze them?"
+    }
+  ],
+  "boundary": {
+    "syntheticOnly": true,
+    "externalTenantData": false,
+    "g2ApprovalClaimed": false,
+    "publicRelease": false,
+    "formatFreeze": false,
+    "statement": "M7 supplies a freeze candidate and evidence only. M8 and Daniel own any freeze decision."
+  }
+}

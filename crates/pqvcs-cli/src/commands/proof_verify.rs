@@ -1,14 +1,14 @@
 //! Offline proof verification command.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
 use pqvcs_server_core::change_proof::{
-    evaluate_at, missing_dependencies, sha384, IncompleteProof, MissingDependency, ProofVerdict,
-    RefusalCode,
+    evaluate_at_with_objects, missing_dependencies, sha384, IncompleteProof, MissingDependency,
+    ProofVerdict, RefusalCode,
 };
 use pqvcs_server_core::offline_bundle::{
     read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes,
@@ -398,7 +398,7 @@ fn verify_object_candidate(
     budget: ObjectRootBudget,
     files_seen: &mut usize,
     total_bytes: &mut u64,
-) -> Result<bool, CliError> {
+) -> Result<Option<Vec<u8>>, CliError> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(source)
@@ -407,7 +407,7 @@ fn verify_object_candidate(
                 std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
             ) =>
         {
-            return Ok(false);
+            return Ok(None);
         }
         Err(source) => {
             return Err(CliError::Io {
@@ -417,7 +417,7 @@ fn verify_object_candidate(
         }
     };
     if !metadata.is_file() {
-        return Ok(false);
+        return Ok(None);
     }
     increment_files_seen(files_seen, budget.max_files, path)?;
     let object_bytes = read_object_root_file(
@@ -428,15 +428,19 @@ fn verify_object_candidate(
     )?;
     *total_bytes =
         total_bytes.saturating_add(u64::try_from(object_bytes.len()).unwrap_or(u64::MAX));
-    Ok(sha384(&object_bytes) == *expected_id)
+    if sha384(&object_bytes) == *expected_id {
+        Ok(Some(object_bytes))
+    } else {
+        Ok(None)
+    }
 }
 
-fn resolve_object_ids_from_roots_with_budget(
+fn resolve_objects_from_roots_with_budget(
     roots: &[PathBuf],
     required: &BTreeSet<[u8; 48]>,
     budget: ObjectRootBudget,
-) -> Result<BTreeSet<Vec<u8>>, CliError> {
-    let mut resolved = BTreeSet::new();
+) -> Result<BTreeMap<Vec<u8>, Vec<u8>>, CliError> {
+    let mut objects = BTreeMap::new();
     let mut remaining = required.clone();
     let mut files_seen = 0usize;
     let mut total_bytes = 0u64;
@@ -454,14 +458,14 @@ fn resolve_object_ids_from_roots_with_budget(
                 root.join(prefix_1).join(prefix_2).join(&object_hex),
             ];
             for candidate in candidates {
-                if verify_object_candidate(
+                if let Some(object_bytes) = verify_object_candidate(
                     &candidate,
                     object_id,
                     budget,
                     &mut files_seen,
                     &mut total_bytes,
                 )? {
-                    resolved.insert(object_id.to_vec());
+                    objects.insert(object_id.to_vec(), object_bytes);
                     remaining.remove(object_id);
                     found = true;
                     break;
@@ -474,7 +478,7 @@ fn resolve_object_ids_from_roots_with_budget(
     }
 
     if remaining.is_empty() {
-        return Ok(resolved);
+        return Ok(objects);
     }
 
     let mut pending = roots.to_vec();
@@ -511,10 +515,10 @@ fn resolve_object_ids_from_roots_with_budget(
                         total_bytes = total_bytes
                             .saturating_add(u64::try_from(object_bytes.len()).unwrap_or(u64::MAX));
                         if sha384(&object_bytes) == object_id {
-                            resolved.insert(object_id.to_vec());
+                            objects.insert(object_id.to_vec(), object_bytes);
                             remaining.remove(&object_id);
                             if remaining.is_empty() {
-                                return Ok(resolved);
+                                return Ok(objects);
                             }
                         }
                     }
@@ -522,14 +526,18 @@ fn resolve_object_ids_from_roots_with_budget(
             }
         }
     }
-    Ok(resolved)
+    Ok(objects)
 }
 
-fn resolve_object_ids_from_roots(
+fn resolve_objects_from_roots(
     roots: &[PathBuf],
     required: &BTreeSet<[u8; 48]>,
-) -> Result<BTreeSet<Vec<u8>>, CliError> {
-    resolve_object_ids_from_roots_with_budget(roots, required, ObjectRootBudget::default())
+) -> Result<BTreeMap<Vec<u8>, Vec<u8>>, CliError> {
+    resolve_objects_from_roots_with_budget(roots, required, ObjectRootBudget::default())
+}
+
+fn object_ids(objects: &BTreeMap<Vec<u8>, Vec<u8>>) -> BTreeSet<Vec<u8>> {
+    objects.keys().cloned().collect()
 }
 
 /// Verify a proof bundle without repository, store, network, clock, or writes.
@@ -558,7 +566,9 @@ pub fn verify(args: &ProofVerifyArgs) -> Result<(), CliError> {
                 exit_code: 1,
             }
         })?;
-    if !args.object_roots.is_empty() {
+    let objects = if args.object_roots.is_empty() {
+        BTreeMap::new()
+    } else {
         let initial_missing = missing_dependencies(&bundle.envelope, &BTreeSet::new());
         let required: BTreeSet<[u8; 48]> = initial_missing
             .iter()
@@ -567,21 +577,21 @@ pub fn verify(args: &ProofVerifyArgs) -> Result<(), CliError> {
                 _ => None,
             })
             .collect();
-        let missing = if required.is_empty() {
-            initial_missing
+        if required.is_empty() {
+            BTreeMap::new()
         } else {
-            let available = resolve_object_ids_from_roots(&args.object_roots, &required)?;
-            missing_dependencies(&bundle.envelope, &available)
-        };
+            resolve_objects_from_roots(&args.object_roots, &required)?
+        }
+    };
+    let mut verdict = evaluate_at_with_objects(&bytes, args.evaluation_time, &objects);
+    if matches!(verdict, ProofVerdict::Accepted(_)) && !args.object_roots.is_empty() {
+        let available = object_ids(&objects);
+        let missing = missing_dependencies(&bundle.envelope, &available);
         if !missing.is_empty() {
-            let output = incomplete_output(&IncompleteProof { missing }, args.evaluation_time);
-            return Err(CliError::ProofVerify {
-                output,
-                exit_code: 2,
-            });
+            verdict = ProofVerdict::Incomplete(IncompleteProof { missing });
         }
     }
-    let (output, exit_code, human) = match evaluate_at(&bytes, args.evaluation_time) {
+    let (output, exit_code, human) = match verdict {
         ProofVerdict::Accepted(proof) => (
             accepted_output(&proof.digests, args.evaluation_time),
             0,
@@ -666,7 +676,7 @@ mod tests {
         let id2 = write_object(&dir.0, b"beta");
         let id3 = write_object(&dir.0, b"gamma");
         let required = BTreeSet::from([id1, id2, id3]);
-        let err = resolve_object_ids_from_roots_with_budget(
+        let err = resolve_objects_from_roots_with_budget(
             std::slice::from_ref(&dir.0),
             &required,
             ObjectRootBudget {
@@ -688,7 +698,7 @@ mod tests {
         let id1 = write_object(&dir.0, &[1u8; 20]);
         let id2 = write_object(&dir.0, &[2u8; 20]);
         let required = BTreeSet::from([id1, id2]);
-        let err = resolve_object_ids_from_roots_with_budget(
+        let err = resolve_objects_from_roots_with_budget(
             std::slice::from_ref(&dir.0),
             &required,
             ObjectRootBudget {
@@ -710,7 +720,7 @@ mod tests {
         let id1 = write_object(&dir.0, b"one");
         let id2 = write_object(&dir.0, b"two");
         let required = BTreeSet::from([id1, id2]);
-        let found = resolve_object_ids_from_roots_with_budget(
+        let found = resolve_objects_from_roots_with_budget(
             std::slice::from_ref(&dir.0),
             &required,
             ObjectRootBudget {
@@ -720,12 +730,15 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(found, BTreeSet::from([id1.to_vec(), id2.to_vec()]));
+        assert_eq!(
+            object_ids(&found),
+            BTreeSet::from([id1.to_vec(), id2.to_vec()])
+        );
 
         // Non-hex files are counted against max_files when a fallback walk is triggered.
         fs::write(dir.0.join("notes.txt"), b"x").unwrap();
         let missing_id = sha384(b"missing");
-        let err = resolve_object_ids_from_roots_with_budget(
+        let err = resolve_objects_from_roots_with_budget(
             std::slice::from_ref(&dir.0),
             &BTreeSet::from([missing_id]),
             ObjectRootBudget {

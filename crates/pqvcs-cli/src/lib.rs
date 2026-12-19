@@ -38,6 +38,8 @@ pub mod test_env {
 
     pub use crate::env::{apply_to_command, EnvGuard};
 }
+#[cfg(feature = "hosted-client")]
+pub mod hosted_transport;
 pub mod wc;
 #[cfg(windows)]
 mod windows_owner;
