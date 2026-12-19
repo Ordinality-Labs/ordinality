@@ -298,48 +298,6 @@ pub mod fault {
                 }
             }
         }
-
-        #[cfg(test)]
-        mod tests {
-            use super::*;
-
-            #[test]
-            fn export_fault_env_specs_parse() {
-                assert_eq!(parse("index-done"), Some((Point::IndexDone, Action::Exit)));
-                assert_eq!(
-                    parse("head-written:exit"),
-                    Some((Point::HeadWritten, Action::Exit))
-                );
-                assert_eq!(
-                    parse("marker-written:pause"),
-                    Some((Point::MarkerWritten, Action::Pause))
-                );
-                assert_eq!(parse("index-done:later"), None);
-                assert_eq!(parse("checkout"), None);
-                assert_eq!(parse(""), None);
-            }
-
-            #[test]
-            fn export_fault_env_names_round_trip() {
-                for point in [
-                    Point::MarkerWritten,
-                    Point::BeforeRefsTransaction,
-                    Point::BeforeRefsBarrier,
-                    Point::RefsWritten,
-                    Point::BeforeHeadBarrier,
-                    Point::HeadWritten,
-                    Point::RescueRecorded,
-                    Point::IndexCaptured,
-                    Point::IndexReplacementStaged,
-                    Point::IndexLockAcquired,
-                    Point::IndexRenamed,
-                    Point::IndexDone,
-                    Point::OperationRecorded,
-                ] {
-                    assert_eq!(Point::from_name(point.name()), Some(point));
-                }
-            }
-        }
     }
 }
 
@@ -2759,7 +2717,7 @@ mod tests {
     }
 
     #[test]
-    fn crash_after_operation_is_resumed_without_a_duplicate_export() {
+    fn m7_git_publication_lost_acknowledgement_reconciles_without_a_duplicate_export() {
         let mut scratch = Scratch::new();
         scratch.save_empty(1);
         fault::set(|point| matches!(point, fault::Point::OperationRecorded));

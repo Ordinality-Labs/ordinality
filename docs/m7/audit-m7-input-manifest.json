@@ -1,0 +1,711 @@
+{
+  "auditedCandidate": "9894f76174b896f2dd15d4516977321c344c114c",
+  "deltaBase": "2e211afb2597bed7be01506a45f5795f6ca7d705",
+  "deltaCommand": "git diff --name-status 2e211afb2597bed7be01506a45f5795f6ca7d705..9894f76174b896f2dd15d4516977321c344c114c",
+  "fileCount": 117,
+  "files": [
+    {
+      "bytes": 42496,
+      "path": "Cargo.lock",
+      "sha384": "436f51313bc922c12225ef6ff2fa975b1d0232a9b4cb0afe2bd549f0e841e77c77c6e9eed4f15850c817f57f4832b3a4",
+      "status": "M"
+    },
+    {
+      "bytes": 4149,
+      "path": "Cargo.toml",
+      "sha384": "47f9d786d15e45e723364eef6ebc71ff16e411b605cb269e1be40a1be1c735753dbae092ea92fb2dd1b5eb47da4ad4e9",
+      "status": "M"
+    },
+    {
+      "bytes": 62451,
+      "path": "crates/pqvcs-build-firewall/src/firewall.rs",
+      "sha384": "916dc031cf4b451934cd37cf8e3bfaa86dfa65e1dd382f91f66f8d983c69e15cba38fa45891c22d2962a36dfe37b19ad",
+      "status": "M"
+    },
+    {
+      "bytes": 39860,
+      "path": "crates/pqvcs-build-firewall/src/qualification.rs",
+      "sha384": "cd434ed645bbd5f15ac45b249f8201f8b0ba2445c70fb666fca1980007682407ead1a133a6651fa87cb97c4c291bcc99",
+      "status": "M"
+    },
+    {
+      "bytes": 3044,
+      "path": "crates/pqvcs-cli/Cargo.toml",
+      "sha384": "6a9a4ce47e945495b62f96d4ea5b18aa2bfd5c346fa092e9743c5de26f447f6f643b993240fff8b34e9f0aa5507474be",
+      "status": "M"
+    },
+    {
+      "bytes": 38088,
+      "path": "crates/pqvcs-cli/src/commands/proof_create.rs",
+      "sha384": "adcf2459ea85a03a6b50d9cd38b03e115ebe88fd9dc0b9bf800244d5e6f588b1f108dc58318ef662b16ab05bea9dfbcc",
+      "status": "M"
+    },
+    {
+      "bytes": 12986,
+      "path": "crates/pqvcs-cli/src/commands/proof_show.rs",
+      "sha384": "1d6dd9ff7ef32370046dce52afed5bf111bec6ded208da8af285321094bdae7376bee455420a99a9fa8304953a51de40",
+      "status": "M"
+    },
+    {
+      "bytes": 20769,
+      "path": "crates/pqvcs-cli/src/commands/proof_verify.rs",
+      "sha384": "74f50325b1b3ee3d19e9a2aedfcf86e08c42508d0bcf302bce7ca8853dca4dc39611a1d1e0d972682c0b4959c4675d6e",
+      "status": "M"
+    },
+    {
+      "bytes": 21134,
+      "path": "crates/pqvcs-cli/src/commands/save.rs",
+      "sha384": "1a9b94b5357c1625289d899ede6149a80bb9a1be0e8bc166eff8da16766614e1db250a511cab18651324c73633955b8e",
+      "status": "M"
+    },
+    {
+      "bytes": 181087,
+      "path": "crates/pqvcs-cli/src/git/sync.rs",
+      "sha384": "63e28672dd5855c829be921cf2f5d675551962a71936f65b95c1d9f79b72c2cf516bfed5adb708ac4ac84528c27f0145",
+      "status": "M"
+    },
+    {
+      "bytes": 4141,
+      "path": "crates/pqvcs-cli/src/hosted_transport.rs",
+      "sha384": "aafbf881663c3caf3ba71744951028b8f6d318782e120b62b8afaeb0a9f586209fd90f851e411f5676ca61de083349a3",
+      "status": "A"
+    },
+    {
+      "bytes": 1225,
+      "path": "crates/pqvcs-cli/src/lib.rs",
+      "sha384": "973c0e700d218727846a9dac41b314bcf0b06ea316590ca8d6766508b9382de039cac7d45a37fab455f20a569fc96a06",
+      "status": "M"
+    },
+    {
+      "bytes": 92631,
+      "path": "crates/pqvcs-cli/src/proof.rs",
+      "sha384": "dd8be5a4401be97534f2b216cf00565bef44bc39d16d31caae19a372c1fdf3d10357222fe638734787b05af601944a8a",
+      "status": "M"
+    },
+    {
+      "bytes": 483,
+      "path": "crates/pqvcs-cli/tests/integration/backend_integration.rs",
+      "sha384": "6ef79abcaa945dc9b558a0cfa534f129fe5ce884319bf596d884230a3b884db7ca46636060aa57a9eecd216223f94536",
+      "status": "M"
+    },
+    {
+      "bytes": 56282,
+      "path": "crates/pqvcs-cli/tests/integration/m7_protected_journey.rs",
+      "sha384": "450ec043424f9cf255eeaf6efc0c751b3e79f6e171b540bedb121ac74d1e0a6560d2b70e9933f54b5680804d2c1d04e7",
+      "status": "A"
+    },
+    {
+      "bytes": 13636,
+      "path": "crates/pqvcs-cli/tests/integration/proof_verify.rs",
+      "sha384": "4d568900e7de93ef88105d4a5a0f8d0035de6b665ed1af6f46cc6061f547b2670b17ecfd1321d5d2eb2f8767de9835a4",
+      "status": "M"
+    },
+    {
+      "bytes": 303,
+      "path": "crates/pqvcs-hosted-net/Cargo.toml",
+      "sha384": "88607a4ac78fa31068705f935425825a272cb6402d0b362cd7629b6c5cfaf8ec3b248497d20a39314782306e2752b2c1",
+      "status": "A"
+    },
+    {
+      "bytes": 69762,
+      "path": "crates/pqvcs-hosted-net/src/lib.rs",
+      "sha384": "b2752fc055fba76ef744583f7224d67c837db26ee54db9190126d3bd4b50f3d66f038396336bed706329ebabd3b5b620",
+      "status": "A"
+    },
+    {
+      "bytes": 503,
+      "path": "crates/pqvcs-hosted-service/Cargo.toml",
+      "sha384": "fbf94ab34a940e5a2e5305a0352f72c19809e93e9a2a4616ed799eb9218bd909e2bc1a72d6bc14f1dd1cfd9cdcd2187e",
+      "status": "A"
+    },
+    {
+      "bytes": 84934,
+      "path": "crates/pqvcs-hosted-service/src/lib.rs",
+      "sha384": "5613ea648279537b03ce5b0bd4cab0ebbf480052252b721689c5833fc2e50c83b988dd57cc81664e6f19eddbe6d004fb",
+      "status": "A"
+    },
+    {
+      "bytes": 6546,
+      "path": "crates/pqvcs-hosted-service/src/main.rs",
+      "sha384": "7455e896d4ea488066b8193abeaadcd5dc18eafa57fef0b1584a46a5e27ddce075323b5ad7fa56dbf129f756cb954568",
+      "status": "A"
+    },
+    {
+      "bytes": 26770,
+      "path": "crates/pqvcs-hosted-service/tests/exit_drill.rs",
+      "sha384": "e24c15b6e8ef18c7bf8bff0cad3b7714739728f1c485c661459d43e3c7126c7fb3410a15a3b7baf15f7b916e5d05e352",
+      "status": "A"
+    },
+    {
+      "bytes": 56271,
+      "path": "crates/pqvcs-hosted-service/tests/lifecycle.rs",
+      "sha384": "bc71b3537950c48ad55d12281b0c0618fadf516225d979dcab330b1b8887b2dc0dd1f6f60e46417266070fc18283833a",
+      "status": "A"
+    },
+    {
+      "bytes": 26253,
+      "path": "crates/pqvcs-hosted-service/tests/m7_control_plane.rs",
+      "sha384": "d0c8b5be53e09d4c129bb0801286b1f47050945561c0e2a79ece94322839455a374e8e0e170d4df5de44cea56c9061b9",
+      "status": "A"
+    },
+    {
+      "bytes": 2987,
+      "path": "crates/pqvcs-hosted-service/tests/operator_process.rs",
+      "sha384": "40fed74328220662d879faa302b98e499b952a6bace866387979d391fb842d15b587447ba82a861e9b47381142103187",
+      "status": "A"
+    },
+    {
+      "bytes": 59077,
+      "path": "crates/pqvcs-hosted-service/tests/rollout_drill.rs",
+      "sha384": "d95c2ece25c0b788ada0b5ec1b1103228b7587b90cc50a4305e077b86a3a0b7aa4e106f3802a4fa5f3e514f634ea6f38",
+      "status": "A"
+    },
+    {
+      "bytes": 8825,
+      "path": "crates/pqvcs-hosted-service/tests/support/real_proof.rs",
+      "sha384": "5dfc0514e03356ac95f86851178962c8e66c11601339578f9b80829bc4fcbc8942ebae9d9285fbb63b155ec6c9f4cd1c",
+      "status": "A"
+    },
+    {
+      "bytes": 409,
+      "path": "crates/pqvcs-hosted-store/Cargo.toml",
+      "sha384": "fa85ceb6374b3699a7c4ff19fdeac85d8311f0ab2c9e362daf2062d2c4ec4c6f72d53cc6fa1bac505a9902fa7b8c84f9",
+      "status": "A"
+    },
+    {
+      "bytes": 39595,
+      "path": "crates/pqvcs-hosted-store/src/lib.rs",
+      "sha384": "473e0d65d9140d50e1c934aeaa3a0b835b6c8d9384246c394075726882914899639a8592d5a5b5d0232117907bc4084d",
+      "status": "A"
+    },
+    {
+      "bytes": 102408,
+      "path": "crates/pqvcs-hosted-store/src/recovery.rs",
+      "sha384": "ab28c310ad489fb864d5a3c08fb4444a0665f68dda4e464a0ab10e31ab8bda34e0a9e05ef34038b0aa3a1ce651802a14",
+      "status": "A"
+    },
+    {
+      "bytes": 503,
+      "path": "crates/pqvcs-server-core/Cargo.toml",
+      "sha384": "44ffc1522eedc274640f78b6b05dacaa65e7956c381c194ea0ea5e8f7d04d67f558ad08a382403c57fcabf26e00eb793",
+      "status": "M"
+    },
+    {
+      "bytes": 310037,
+      "path": "crates/pqvcs-server-core/src/change_proof.rs",
+      "sha384": "46ce8b6a725004d80f7924424670133fea8e1cc61e760a79c42ff0f577bcb263b5ae05619a2463910cb09070534e5d8d",
+      "status": "M"
+    },
+    {
+      "bytes": 92631,
+      "path": "crates/pqvcs-server-core/src/hosted_archive.rs",
+      "sha384": "697bea60f30b7d4f7c172a3e10fcaf5c301ed9ee6cec5caccc00b28173fd4cfeb19fca19d3a4c714bbda200aadfdd10c",
+      "status": "M"
+    },
+    {
+      "bytes": 46238,
+      "path": "crates/pqvcs-server-core/src/hosted_enrollment.rs",
+      "sha384": "5d72121bc2c5171519dc1fe3258bce71c55365cc81c51870c44e6a5366a93e40f14b21407f2a901075cea11ce0809ab6",
+      "status": "M"
+    },
+    {
+      "bytes": 21768,
+      "path": "crates/pqvcs-server-core/src/hosted_exit.rs",
+      "sha384": "25bcd511e92a646494c989460b16f731f065d721c8fff7f8ef0bd4c2392cc0a72ba4c6f8d9a432aa32060d82b499b63d",
+      "status": "A"
+    },
+    {
+      "bytes": 84104,
+      "path": "crates/pqvcs-server-core/src/hosted_incident.rs",
+      "sha384": "4d12fedb25476a15740416b9655e8f9697dbad42f2344064a77900d1825fde4c7955aeade3a6ed11d286ce90a5e78d35",
+      "status": "A"
+    },
+    {
+      "bytes": 30780,
+      "path": "crates/pqvcs-server-core/src/hosted_incident/tests.rs",
+      "sha384": "84eeb7367a9179628026ff57ff440ed65772544a49c1e8160746f4b83aebcade104c369963f0a86e3a36d2959cf40c2c",
+      "status": "A"
+    },
+    {
+      "bytes": 108664,
+      "path": "crates/pqvcs-server-core/src/hosted_operations.rs",
+      "sha384": "04baa71ccb60b5b31fe824f05445657fa612b759764b65c122530613b9550a9af03897a9ee2738660973cb3b4545c1fb",
+      "status": "A"
+    },
+    {
+      "bytes": 58396,
+      "path": "crates/pqvcs-server-core/src/hosted_scope.rs",
+      "sha384": "afae484700ee264ee9367d5aa3effc1e457dc08fe3e37aaa46e9ce5880e9946b59859873aff284377916829336e1bc93",
+      "status": "M"
+    },
+    {
+      "bytes": 56315,
+      "path": "crates/pqvcs-server-core/src/hosted_terms.rs",
+      "sha384": "4a9037a28b1a74e2f928190507074a7a18cc17e91707b41d056983b928be434f782d09793d426acc2ec9c73b36e8372d",
+      "status": "A"
+    },
+    {
+      "bytes": 76466,
+      "path": "crates/pqvcs-server-core/src/hosted_witness.rs",
+      "sha384": "fed155465b35174de91c4e849072a2a9068f246a5f696c63ee2729e9a3a69d01225f551be05687b6961558eea6507c01",
+      "status": "M"
+    },
+    {
+      "bytes": 33680,
+      "path": "crates/pqvcs-server-core/src/lib.rs",
+      "sha384": "8a4fc5a2d37084e4dbc81d728ea579e7201be5baab6786852833f63644a222fd6c70599d469903e089c66c900355e946",
+      "status": "M"
+    },
+    {
+      "bytes": 71725,
+      "path": "crates/pqvcs-server-core/src/offline_bundle.rs",
+      "sha384": "485b5046c79012d807cfce7fe6d36f15dacdf6217ca1d782d9fd51c2ba4d540553e31ba3642365814a3f192ec5193152",
+      "status": "M"
+    },
+    {
+      "bytes": 44447,
+      "path": "crates/pqvcs-server-core/src/protected_proof.rs",
+      "sha384": "914559746f5024b7b895828070a53f68ad6023197aff6046cb106fc7344d17ea988cac52716db5d0664ad92bc01f2cd8",
+      "status": "A"
+    },
+    {
+      "bytes": 52946,
+      "path": "crates/pqvcs-server-core/src/roster_transition.rs",
+      "sha384": "d7d7312c7210467f8b12dcbea2ed49d1be1b62e7792357c0341edd2bf5a75a57d841a994ab34e73c3f92b90240a5eb92",
+      "status": "A"
+    },
+    {
+      "bytes": 27606,
+      "path": "crates/pqvcs-server-core/src/roster_transition/tests.rs",
+      "sha384": "f35402e5030dec1a5e04612e573d3f32c064df009e3a6d5a8bb29c83e0566277d76650b0f96a42f846494dc56027c02b",
+      "status": "A"
+    },
+    {
+      "bytes": 99413,
+      "path": "crates/pqvcs-server-core/src/witness_intake_reconciliation.rs",
+      "sha384": "08e614ab73fa42d8c6988257c4f4e41d70f9c4cdc5d662c875afa2c4a72a3ed1313231b008f247c4a087d503b4114260",
+      "status": "M"
+    },
+    {
+      "bytes": 44461,
+      "path": "crates/pqvcs-server-core/src/witness_quorum.rs",
+      "sha384": "be8b57d244378a91023d94815d2d9eeeb218ec86ad7622bec54b145f8cc999290c17eb1cf02fe70926b2aea615405d63",
+      "status": "M"
+    },
+    {
+      "bytes": 55477,
+      "path": "crates/pqvcs-server-core/src/witness_quorum_v2.rs",
+      "sha384": "de6fbcb3de5e571f43077b409dc2a53e8528c34cfaccb27764153d8bc403b8fb566ebdc1158d0e47aad1ac43f51948f8",
+      "status": "A"
+    },
+    {
+      "bytes": 7126,
+      "path": "crates/pqvcs-server-sim/src/archive.rs",
+      "sha384": "dd39d4f4891c172102cb2029dfe5f47c47c34c1316c315478f58ef24d7999748329fba7d6dbfc52c5a63ef751628aa13",
+      "status": "M"
+    },
+    {
+      "bytes": 42525,
+      "path": "crates/pqvcs-server-sim/tests/integration/m6_archive.rs",
+      "sha384": "990f227ffc487eb1bc9a05673835a3c9517a6eeb4703b29e45e20b9ac53760da32a35c1882638231c92204d23bc10afe",
+      "status": "M"
+    },
+    {
+      "bytes": 42672,
+      "path": "crates/pqvcs-server-sim/tests/integration/m6_export.rs",
+      "sha384": "d20a5437f3e59f3a93ec748b93c4522dd50d52d8842197d20162652ac9085e121bfdd27d8b8425b1535194c30d9a709e",
+      "status": "M"
+    },
+    {
+      "bytes": 28441,
+      "path": "crates/pqvcs-server-sim/tests/integration/m6_journey.rs",
+      "sha384": "1dac68df25c93664c77614ec24db48f3ba5ae110ee65d9f772d60455719a5ab80803f055e5f4990fbf5f12dd89cac967",
+      "status": "M"
+    },
+    {
+      "bytes": 38518,
+      "path": "crates/pqvcs-server-sim/tests/integration/m6_pilot.rs",
+      "sha384": "c4637ad02ed132c0f19e4b75d8cc898a277b431520dffdc47329ff4a1c826337004032ecef9aabc26fd889294e5fd1f1",
+      "status": "M"
+    },
+    {
+      "bytes": 49675,
+      "path": "crates/pqvcs-server-sim/tests/integration/m7_witness_rotation.rs",
+      "sha384": "5b1b2a4b4821ce30864a8c4bbc8f993047a7837170b47ff8777b1b7538873aa9dc597e127658fb6fee2f0320524018b8",
+      "status": "A"
+    },
+    {
+      "bytes": 2828,
+      "path": "crates/pqvcs-server-sim/tests/integration/main.rs",
+      "sha384": "22d5503f9db2dd907e56251644617ed28643a5ea95a22db066e5beb46c383397a51d1ce4d60f72bb7b7261a1b4f27187",
+      "status": "M"
+    },
+    {
+      "bytes": 4612,
+      "path": "deny.toml",
+      "sha384": "6ee6a683575f8a2f6af8148493d31d123f54d82aa9dcc4922d0436d23fa9158fcfb88eb8e79c949154bec810472a2b23",
+      "status": "M"
+    },
+    {
+      "bytes": 10609,
+      "path": "docs/m6/g1-pilot-terms.md",
+      "sha384": "7bcb8c264d969561b4a3dff604c111dd12955dfa9539fefc55b6cd237e1656e2e3f5b91c16317039ed33368b61cdbd84",
+      "status": "M"
+    },
+    {
+      "bytes": 11506,
+      "path": "docs/m6/g2-pilot-evidence.md",
+      "sha384": "bbc2beee59640cfcd888dcdf275aec1d1ad429796490dfac057b7c18ae206603a67e4923cebb3e7d9b9333057f663bf2",
+      "status": "M"
+    },
+    {
+      "bytes": 4823,
+      "path": "docs/m7/external-admission-checklist.md",
+      "sha384": "501713b0dc8ee39edf8fd2ca5a2d48f11224d27a005b08c7c16512e648d51f762ed6cee8040723632f5ead36f6df4ef2",
+      "status": "A"
+    },
+    {
+      "bytes": 18379,
+      "path": "docs/m7/generate_roster_transition_vectors.py",
+      "sha384": "d0c2222627dd69890742b5354dc9455ba2d531d40548215d0ff776604eb9d14a1b33b0e8c80d4b76a50b9f95e9d7023c",
+      "status": "A"
+    },
+    {
+      "bytes": 25820,
+      "path": "docs/m7/incident-contract.json",
+      "sha384": "2ad42951a6156fe89878bff7c62fa4e0800f4782d316f0484314373cc25b9883a4231bed830ee492fb376f4e973abd16",
+      "status": "A"
+    },
+    {
+      "bytes": 10789,
+      "path": "docs/m7/incident-response-runbook.md",
+      "sha384": "bd5e2264b6c002b43199740b5c7ba5c282378038adf1c509aa1dc8ffa6f10aa0c79c4bd2c9ab3f8673b060a33dfffbc6",
+      "status": "A"
+    },
+    {
+      "bytes": 9363,
+      "path": "docs/m7/offline-isolation.md",
+      "sha384": "abd49b2c36cbcbdab1b4abce8caf150de664958f20a727d794c29a095c373312c86cb57f0dd291b5fb40d528931f0eee",
+      "status": "M"
+    },
+    {
+      "bytes": 26667,
+      "path": "docs/m7/operations-contract.json",
+      "sha384": "06554ace4ee5880018cb9f223bc3a31eed31e2062e7f436d9fe073e77d03feb2376489b69405ba160357c194079c907e",
+      "status": "A"
+    },
+    {
+      "bytes": 9912,
+      "path": "docs/m7/operations-telemetry.md",
+      "sha384": "061e187720212591b96ebd4f55502040034c985c35ae6a5eef40b3453c63e6dec2557bcd1c57c95d4e038a6bfdb9012e",
+      "status": "A"
+    },
+    {
+      "bytes": 14559,
+      "path": "docs/m7/protected_journey_evidence.py",
+      "sha384": "3eff3d5b6cd59e18d8c2514344a35e3683585a499c72575d3585379cc0b79c6ea8f1cfcd343571dd46b9541eb19249b1",
+      "status": "A"
+    },
+    {
+      "bytes": 90271,
+      "path": "docs/m7/qualification-case-manifest.json",
+      "sha384": "6ec1cf8e95dbf39f446ee7e1703558fd3d822315fa8918c04e3be5b3b95625ded20778f2fa3bb94865effbcdbc72c4bc",
+      "status": "M"
+    },
+    {
+      "bytes": 4291,
+      "path": "docs/m7/recovery-incident-drill.md",
+      "sha384": "cfd3f8d3fd82b1354b09a690f88ad55c721894ab43dccf906e384c6ea699902127be1d919144ea2df0d896359f6f711a",
+      "status": "A"
+    },
+    {
+      "bytes": 4769,
+      "path": "docs/m7/rollout-qualification.md",
+      "sha384": "2954e0415fa14d65c24822c68074303a5a367262b9e2a8981e1f79e422f000fd5e3e5c4382fe0bbcede87e8709402230",
+      "status": "A"
+    },
+    {
+      "bytes": 21913,
+      "path": "docs/m7/roster-transition-vectors/accept-epoch-1-default-profile.bin",
+      "sha384": "46db0e99e59663c119265c322cbda314eb37c14bd763b564812a5264353f7eacb51f85d69992e270fcf24c424561131d",
+      "status": "A"
+    },
+    {
+      "bytes": 21822,
+      "path": "docs/m7/roster-transition-vectors/accept-epoch-1.bin",
+      "sha384": "35540144be37841d23eff2dfbc994d7dc04e966fde591ba1cc53908f9849e2bcd4babbb9442834c541347ed8be7c91fe",
+      "status": "A"
+    },
+    {
+      "bytes": 21822,
+      "path": "docs/m7/roster-transition-vectors/accept-epoch-2.bin",
+      "sha384": "bc86c3bc7ab4683436102d7bcff58840170f4394ec4178b4c8d8c61f61ef372a7106aeded823756fd304aa1109f2322e",
+      "status": "A"
+    },
+    {
+      "bytes": 21125,
+      "path": "docs/m7/roster-transition-vectors/genesis-roster.bin",
+      "sha384": "1b9490e0490f18ec9e1bdaab9f2855cae65a2142da789e1f13d21d0ec2d829819a1c13baa421c6ef379384e6124e99df",
+      "status": "A"
+    },
+    {
+      "bytes": 118870,
+      "path": "docs/m7/roster-transition-vectors/manifest.json",
+      "sha384": "5f7236aed5ec2e41ac75877bb6f024961e625d22781e858176a62ffaae2b7e3bcace21d4e652a09874ffa8f4309cf9f9",
+      "status": "A"
+    },
+    {
+      "bytes": 21822,
+      "path": "docs/m7/roster-transition-vectors/reject-chain-bound.bin",
+      "sha384": "bc86c3bc7ab4683436102d7bcff58840170f4394ec4178b4c8d8c61f61ef372a7106aeded823756fd304aa1109f2322e",
+      "status": "A"
+    },
+    {
+      "bytes": 21822,
+      "path": "docs/m7/roster-transition-vectors/reject-cut-regression.bin",
+      "sha384": "91902fc1357dbe90cfd2c825a0566c69a0e38d78bc9ee3e8f69f04b640df783d439e6b4fafc5c4cfe7d2fa34d0270092",
+      "status": "A"
+    },
+    {
+      "bytes": 21822,
+      "path": "docs/m7/roster-transition-vectors/reject-cut-root-mismatch.bin",
+      "sha384": "35540144be37841d23eff2dfbc994d7dc04e966fde591ba1cc53908f9849e2bcd4babbb9442834c541347ed8be7c91fe",
+      "status": "A"
+    },
+    {
+      "bytes": 21822,
+      "path": "docs/m7/roster-transition-vectors/reject-digest.bin",
+      "sha384": "e26b5389327a240c87644747ff44aae086306b0dbfa87d9c7ae38ded1789b80eef4ad0f164ee0492d88e3fd96047acd2",
+      "status": "A"
+    },
+    {
+      "bytes": 21822,
+      "path": "docs/m7/roster-transition-vectors/reject-duplicate-key.bin",
+      "sha384": "5bb9d3154770e08bc46ab1a06491a4d10900f522f65ba6d054ccaf8047b59624aa2aa7b981d6dc5d489050ae6562d459",
+      "status": "A"
+    },
+    {
+      "bytes": 21822,
+      "path": "docs/m7/roster-transition-vectors/reject-fork.bin",
+      "sha384": "4fddc9b54495c2aef8fb5d11a3b27d8ff7e69851e9a3424766a70c75f5c794e3a8ffbd15746b812ce6a96deeb7bb3fcd",
+      "status": "A"
+    },
+    {
+      "bytes": 21822,
+      "path": "docs/m7/roster-transition-vectors/reject-gap.bin",
+      "sha384": "4985b7234deacb95553574e207ace6f00bb84455be59aa58d048466ad0819948cce67e9af6c50cfeebe9fc82c05e9ba5",
+      "status": "A"
+    },
+    {
+      "bytes": 21822,
+      "path": "docs/m7/roster-transition-vectors/reject-key-reassignment.bin",
+      "sha384": "9d41d0c4551cf1d426cadbbe035d6c36b2744189620eaa2ac7be4edd9718f284ad19d6ed3aab167b510b0dcb18d0b384",
+      "status": "A"
+    },
+    {
+      "bytes": 21822,
+      "path": "docs/m7/roster-transition-vectors/reject-missing-authority.bin",
+      "sha384": "35540144be37841d23eff2dfbc994d7dc04e966fde591ba1cc53908f9849e2bcd4babbb9442834c541347ed8be7c91fe",
+      "status": "A"
+    },
+    {
+      "bytes": 21822,
+      "path": "docs/m7/roster-transition-vectors/reject-operator-id.bin",
+      "sha384": "782efc0fe97066a13f0f77dd61c96d649d16589c6bb7a18c31983f999d3340209ae5ddd98be7fe50f35a28de8ee5fc30",
+      "status": "A"
+    },
+    {
+      "bytes": 21816,
+      "path": "docs/m7/roster-transition-vectors/reject-origin-scope.bin",
+      "sha384": "0d21216574551f1bec9998acd3fc67a68a8dcf0000f3e1d181dd86ceb94fc8fa66ac1e9357f58028c7a782a0936782f3",
+      "status": "A"
+    },
+    {
+      "bytes": 21822,
+      "path": "docs/m7/roster-transition-vectors/reject-overflow.bin",
+      "sha384": "08b65ff1dbd8d1c0606fad1b177e7f1201801b2c8ff50fd8cfeb015208cd263c938ea837a32beea79aaf6be1e260af74",
+      "status": "A"
+    },
+    {
+      "bytes": 21822,
+      "path": "docs/m7/roster-transition-vectors/reject-policy-rollback.bin",
+      "sha384": "bc86c3bc7ab4683436102d7bcff58840170f4394ec4178b4c8d8c61f61ef372a7106aeded823756fd304aa1109f2322e",
+      "status": "A"
+    },
+    {
+      "bytes": 21822,
+      "path": "docs/m7/roster-transition-vectors/reject-policy-roster-mismatch.bin",
+      "sha384": "35540144be37841d23eff2dfbc994d7dc04e966fde591ba1cc53908f9849e2bcd4babbb9442834c541347ed8be7c91fe",
+      "status": "A"
+    },
+    {
+      "bytes": 21822,
+      "path": "docs/m7/roster-transition-vectors/reject-profile-change.bin",
+      "sha384": "bc86c3bc7ab4683436102d7bcff58840170f4394ec4178b4c8d8c61f61ef372a7106aeded823756fd304aa1109f2322e",
+      "status": "A"
+    },
+    {
+      "bytes": 21823,
+      "path": "docs/m7/roster-transition-vectors/reject-publisher-as-operator.bin",
+      "sha384": "1651e45d708b0d8b614cfaf5e95fb50682a8337a160f2ea908d99ee4148e3c01a44623949b5ca84a04918453171191bc",
+      "status": "A"
+    },
+    {
+      "bytes": 21822,
+      "path": "docs/m7/roster-transition-vectors/reject-quorum-weakening.bin",
+      "sha384": "a90b513520a2b1331b4e71031a1ad1adcd6f2b2d973407389eea969c41f2b4d2578d249606c3496945443806306b3491",
+      "status": "A"
+    },
+    {
+      "bytes": 21822,
+      "path": "docs/m7/roster-transition-vectors/reject-retired-key.bin",
+      "sha384": "75ab8b11b56aacc0b1dbd6070457a8b1bbe511361a3e99e8f02b3d8fdcb80ec608a2d03deafd1e6eef0de809fc5c0766",
+      "status": "A"
+    },
+    {
+      "bytes": 21822,
+      "path": "docs/m7/roster-transition-vectors/reject-signature.bin",
+      "sha384": "35540144be37841d23eff2dfbc994d7dc04e966fde591ba1cc53908f9849e2bcd4babbb9442834c541347ed8be7c91fe",
+      "status": "A"
+    },
+    {
+      "bytes": 21822,
+      "path": "docs/m7/roster-transition-vectors/reject-signer-key.bin",
+      "sha384": "51b83311683017376c1c34b93681788785dbbf34a5869e1fbf542b5d0196279e1d095f91b89cb26ec0f5b1ed2d714a1e",
+      "status": "A"
+    },
+    {
+      "bytes": 21822,
+      "path": "docs/m7/roster-transition-vectors/reject-target-log-scope.bin",
+      "sha384": "add1bf69d0cc09846907b08dceed48d93eec13b82d76e8388016012cc52afacc67603ec4cd2c0d202609abb23989dc1e",
+      "status": "A"
+    },
+    {
+      "bytes": 21823,
+      "path": "docs/m7/roster-transition-vectors/reject-trailing-package.bin",
+      "sha384": "dac649e2ac8b845ed84a308025013b1d800e71749d7c743ae5a6b5214194962299264b945e18fb74b5c1285bd0a496df",
+      "status": "A"
+    },
+    {
+      "bytes": 21821,
+      "path": "docs/m7/roster-transition-vectors/reject-truncated-package.bin",
+      "sha384": "47d1eef9b009212dc189ce26cbb158f36891f756bf6190cb0179e587c29cc3543eef59d9364ee1744aa7952ce5e0b766",
+      "status": "A"
+    },
+    {
+      "bytes": 21822,
+      "path": "docs/m7/roster-transition-vectors/reject-unknown-transition-tag.bin",
+      "sha384": "c4e7fedffb271e1e81370895646096caf2cc392c00e4840127e63a61f6e1b14830805dca45a03398550b371fddaf66d8",
+      "status": "A"
+    },
+    {
+      "bytes": 21822,
+      "path": "docs/m7/roster-transition-vectors/reject-zero-cut.bin",
+      "sha384": "b1a89b6e3b84c8f18b43ad39ad032f068f3d29095371dcfb2eb8ee7c9174b619d0c1ba4e5ac4fb0c97a6721baf088b47",
+      "status": "A"
+    },
+    {
+      "bytes": 1884,
+      "path": "docs/m7/roster-transition-wire-table.json",
+      "sha384": "34208622bbf4be81e0dcd58e57129b0e6778bfdc2502869a4d2ef47668ace4bd070317d93452b342cbb0442a1415c718",
+      "status": "A"
+    },
+    {
+      "bytes": 30255,
+      "path": "docs/m7/roster_transition_reader.py",
+      "sha384": "3a2779a0706761f2df145d003a5ed4c8d2954e8207985e85c902743bc3452a7460af9844205e2dae168e5b9d810405ff",
+      "status": "A"
+    },
+    {
+      "bytes": 18153,
+      "path": "docs/m7/service-fixture-contract.md",
+      "sha384": "595874cd07f8cc7ad4ec6044633cb96bc503a9e83f978edcd5458a710ad758a3af01ff4816a91513cc71faf2c350e334",
+      "status": "M"
+    },
+    {
+      "bytes": 28243,
+      "path": "docs/m7/tasks.md",
+      "sha384": "938b2110200ca749ee91b0e14494b464b0355c29d9be168f299dfcbcfaacade7680077a2dcd80d25c1415e27ecf8e2e6",
+      "status": "M"
+    },
+    {
+      "bytes": 6123,
+      "path": "docs/m7/test_m7_incident_contract.py",
+      "sha384": "cdb3a118cad3846dd36fae15501a92e340628542ec9dc71f5f29d567c28e98603dd3c410e72d56e42686ea0380da3a2c",
+      "status": "A"
+    },
+    {
+      "bytes": 5198,
+      "path": "docs/m7/test_m7_native_rehearsal.py",
+      "sha384": "113b760f36fee71211efb3699f7c8f21144a292606d8ce2d70dbba2cf8d502c0f388094134696b4d24c11323b7409acd",
+      "status": "A"
+    },
+    {
+      "bytes": 27984,
+      "path": "docs/m7/test_m7_offline.py",
+      "sha384": "22d1715c508c6dd8ac5bd3bc33561ddfea7da1d4d4cbe248e1aa8847397c724b2c82bb121cba3d9512455097bd92f1b3",
+      "status": "M"
+    },
+    {
+      "bytes": 7773,
+      "path": "docs/m7/test_m7_operations_contract.py",
+      "sha384": "4a89fe6513ec589512f1abc971231c4afde5f310e709e5a5eaf0865cb7654eea29df67ecbba71ff5ecf2d5c445c3d031",
+      "status": "A"
+    },
+    {
+      "bytes": 45811,
+      "path": "docs/m7/test_m7_qualify.py",
+      "sha384": "ff28eef280ac429db2aaa864a6b0170c2077e82f4d478e563c11f297451a8b2766c0318b71f76f21b2bbe8be4201c356",
+      "status": "M"
+    },
+    {
+      "bytes": 6233,
+      "path": "docs/m7/test_protected_journey_evidence.py",
+      "sha384": "27d3ac8ccbdc8cfccb98bd5302b2007382a16a8b9095cc06b06eb4ac10ecb1c804125eb45b678c6a1044343ba5b60f34",
+      "status": "A"
+    },
+    {
+      "bytes": 5666,
+      "path": "docs/m7/test_roster_transition_vectors.py",
+      "sha384": "6346c725bbffd3a5dc15dce6a0a8618c08c2616a22c027e7800e342ca4977dcb5f0528eb43c528e75ed34b6eed9b2d3b",
+      "status": "A"
+    },
+    {
+      "bytes": 28504,
+      "path": "scripts/m7-native-rehearsal.py",
+      "sha384": "9f7d559557546ab785b170120d9f1eae72faa27449cdf8bc328fb949f0a03b6aa0d4d3beeaeed79b9518fe45e25e820d",
+      "status": "A"
+    },
+    {
+      "bytes": 97802,
+      "path": "scripts/m7-offline.py",
+      "sha384": "5ddc1abf6aae7f3bc078da211cf595d6d41780f99567bd80c9b5fda4dc096bf0c408672a6e34b2c8261bfe2eb1bf92ad",
+      "status": "M"
+    },
+    {
+      "bytes": 125954,
+      "path": "scripts/m7-qualify.py",
+      "sha384": "488359ded172f7021756c01e4030004aad001e49d64099c5d31194d97272797946ef52c748474ea01f351cce02fc0746",
+      "status": "M"
+    },
+    {
+      "bytes": 17210,
+      "path": "scripts/m7_incident_contract.py",
+      "sha384": "52148721f02eb38d96f66617a2baeb543d23664e51df20f87eb4e8e3cd86a52c295b009795bcb2131e37fbb87d48ed53",
+      "status": "A"
+    },
+    {
+      "bytes": 27267,
+      "path": "scripts/m7_operations_contract.py",
+      "sha384": "77e7e9a102e3c75cc70fcd277c089bb993411e5471458906203409b6f6cffefd2ed267b725f957c03678b5220cce4452",
+      "status": "A"
+    },
+    {
+      "bytes": 41065,
+      "path": "supply-chain/approved-graph.toml",
+      "sha384": "e10e748c014e02bd281a82528c1acb0ffc4c6cc608b5f645cb03c67653b6b4f1901dd2ea4e79f9959875e35df0dc99f5",
+      "status": "M"
+    }
+  ],
+  "schema": "pqvcs/m7-independent-audit-inputs/v1"
+}

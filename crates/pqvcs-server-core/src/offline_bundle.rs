@@ -1413,7 +1413,7 @@ fn validate_decoded_proof_bundle(
             "M5 proof bundles require the strict profile",
         ));
     }
-    let accepted = match crate::change_proof::evaluate_decoded(&envelope, None) {
+    let accepted = match crate::change_proof::evaluate_decoded(&envelope, None, None) {
         crate::change_proof::ProofVerdict::Accepted(accepted) => accepted,
         crate::change_proof::ProofVerdict::Refused(refusal) => {
             return Err(OfflineBundleError::Proof(refusal));
@@ -1713,7 +1713,11 @@ pub fn read_change_proof_bundle<R: OfflineBundleBytes + ?Sized>(
             "capsule.requestedProfile",
         ),
         (
-            result.and_then(|record| record.bytes(6)) == Some(envelope.transport_digest.as_slice()),
+            result.and_then(|record| record.bytes(6))
+                == crate::change_proof::projected_envelope_digest(&envelope)
+                    .ok()
+                    .as_ref()
+                    .map(|digest| digest.as_slice()),
             "result.digests.changeProofEnvelopeDigest",
         ),
         (

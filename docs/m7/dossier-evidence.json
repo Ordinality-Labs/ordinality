@@ -1,0 +1,252 @@
+{
+  "schema": "pqvcs/m7-qualification-evidence/v1",
+  "runId": "m7-4-3-wire-dossier-62ab439",
+  "suite": "dossier",
+  "mode": "evidence",
+  "task": "M7-4.3",
+  "generatedAtMs": 1797647604294,
+  "candidate": {
+    "sourceRevision": "62ab439af3f376fdf954e4cf4a105336a2997fed",
+    "sourceDirty": false,
+    "inputDigest": "sha384:1c34fb36b6bd7665b5e90c0048da7101b82dbec503ef17d16f24ba57425f1dd101932db19b43caf9d116f5eef6030766",
+    "configurationDigest": "sha384:9860648131021fe080cdbf6ef76ae6acfc78ed9abc8c70bbb93283fa4b68fe6f56d1b0e64aa3adae49d709aba78a1945"
+  },
+  "profile": null,
+  "fixture": {
+    "manifestDigest": "sha384:9860648131021fe080cdbf6ef76ae6acfc78ed9abc8c70bbb93283fa4b68fe6f56d1b0e64aa3adae49d709aba78a1945",
+    "tenants": [
+      "TEAM-ALPHA",
+      "TEAM-BETA"
+    ],
+    "clients": [
+      "CLIENT-A1",
+      "CLIENT-A2",
+      "CLIENT-B1",
+      "CLIENT-B2"
+    ],
+    "clockLanes": [
+      "MAIN-A"
+    ]
+  },
+  "execution": {
+    "adapterKind": "evidence-review",
+    "independentProcesses": false,
+    "actualNetwork": false,
+    "serviceInstances": [],
+    "networkEvents": [],
+    "authoritativeRereads": [],
+    "faultsInjected": []
+  },
+  "summary": {
+    "caseCount": 3,
+    "passed": 3,
+    "failed": 0,
+    "indeterminate": 0,
+    "incomplete": 0,
+    "refused": 0,
+    "blocked": 0,
+    "unexpectedCount": 0
+  },
+  "cases": [
+    {
+      "caseId": "M7Q-DOSSIER-001",
+      "expectedOutcome": "evidence-passed",
+      "actualOutcome": "evidence-passed",
+      "status": "passed",
+      "assertions": [
+        {
+          "id": "final-candidate-pinned",
+          "result": "passed",
+          "detailDigest": "sha384:2fe1eaa9020a032d46fb4586561aef22dd6dc0d977c78ccbfc7b61327ed39201e0a9f0542d19251773436c4a12af3d0f"
+        },
+        {
+          "id": "audit-deltas-reconciled",
+          "result": "passed",
+          "detailDigest": "sha384:4746be14b2fd01cfb4de09679ecad68d36c3744b6f3ad776ae2a305b8b7c7563e58267c88b618be0bd7a040234f39d13"
+        },
+        {
+          "id": "native-lanes-separated",
+          "result": "passed",
+          "detailDigest": "sha384:c1499b6fdb7b3897f52b32d261963b0df53bfbdea0cab4f6621f74b547223f6aa3c0e0bc71112ca34b1644b42ab32ba7"
+        },
+        {
+          "id": "production-blockers-honest",
+          "result": "passed",
+          "detailDigest": "sha384:671ccc4237f7e717a681e827dc0ad32ea31dab8b00c5a4b85adab7026331737f570b35abf81ed8c39da139a0c7c3d910"
+        }
+      ],
+      "beforeStateDigest": "sha384:1c34fb36b6bd7665b5e90c0048da7101b82dbec503ef17d16f24ba57425f1dd101932db19b43caf9d116f5eef6030766",
+      "afterStateDigest": "sha384:1c34fb36b6bd7665b5e90c0048da7101b82dbec503ef17d16f24ba57425f1dd101932db19b43caf9d116f5eef6030766",
+      "durableEffectCount": 0,
+      "faults": [],
+      "evidenceRefs": [
+        {
+          "kind": "artifact:docs/m7/m8-wire-dossier.md",
+          "digest": "sha384:7aedea4b244f3fa77937ffdf78cb93c2e0b4765a03d7237fed88f6ae90052bcd483778d3a7f9a932c1faac9d2d183163"
+        },
+        {
+          "kind": "artifact:docs/m7/m8-wire-dossier.json",
+          "digest": "sha384:8f5d95ad7bad655f0970d7d135386a30ce660f5a2421ec2c44210f9113bb977c2b84054eae1f9a42088337b3b5cec16e"
+        },
+        {
+          "kind": "artifact:docs/m7/candidate-wire-table.json",
+          "digest": "sha384:90597cd97ae94049d01870586685dc9f113f2f00f5b49084de6469d233744615f9d1bc63ef50cac181569d3f9cbc1fbc"
+        },
+        {
+          "kind": "artifact:docs/m7/wire-vectors/manifest.json",
+          "digest": "sha384:e9b73fc3c7fdb519cb69c411dd34e9f406c5f602fc7b8efa8de0148f52a8d0a1a9b964fe702f8b42e191821fa42a7001"
+        },
+        {
+          "kind": "artifact:docs/m7/roster-transition-vectors/manifest.json",
+          "digest": "sha384:5f7236aed5ec2e41ac75877bb6f024961e625d22781e858176a62ffaae2b7e3bcace21d4e652a09874ffa8f4309cf9f9"
+        },
+        {
+          "kind": "ledger:docs/m7/m6-postfix-audit-ledger.md",
+          "digest": "sha384:2824ace2ef341dda70018f638f0d49b72772d0afd7f4bdc1b85f9eea2716805d144609540449f53ed2459dbdb958d4b4"
+        },
+        {
+          "kind": "audit:docs/m7/independent-audit-m7.md",
+          "digest": "sha384:3940fb89a4cb3e65cd653283b1e58e60b0f335efa35f6b926c538afcc7439d626ade407f8666bf72fbd6cafdb53bda6e"
+        }
+      ]
+    },
+    {
+      "caseId": "M7Q-DOSSIER-002",
+      "expectedOutcome": "evidence-passed",
+      "actualOutcome": "evidence-passed",
+      "status": "passed",
+      "assertions": [
+        {
+          "id": "golden-input-digests",
+          "result": "passed",
+          "detailDigest": "sha384:063b9a95435f50dfdc619b4ab977ce887d55e5f53b47f3d07f3f23b586a065091c18a10c9c5c0bb17b414a2070fb4098"
+        },
+        {
+          "id": "exact-preimages-available",
+          "result": "passed",
+          "detailDigest": "sha384:c2a1aa970130e6bca3d55d540145276c6408611387546e74bb467e67885b429c8cebbbe51f7369e55b453b686db201ac"
+        },
+        {
+          "id": "legacy-inputs-unchanged",
+          "result": "passed",
+          "detailDigest": "sha384:a40265c14d9794195e57d27aabb86a36fffc0c797843c99157b34ad4060f90b5cb3fed7576a67460e973ff9baa1cebb6"
+        },
+        {
+          "id": "no-format-freeze-claimed",
+          "result": "passed",
+          "detailDigest": "sha384:850d37b1bfc45383a232ef3991964bb036c0f73c7e854ce9691f0d99bf813ad4eb3ce250450a128dc2d26768fef75c6c"
+        }
+      ],
+      "beforeStateDigest": "sha384:1c34fb36b6bd7665b5e90c0048da7101b82dbec503ef17d16f24ba57425f1dd101932db19b43caf9d116f5eef6030766",
+      "afterStateDigest": "sha384:1c34fb36b6bd7665b5e90c0048da7101b82dbec503ef17d16f24ba57425f1dd101932db19b43caf9d116f5eef6030766",
+      "durableEffectCount": 0,
+      "faults": [],
+      "evidenceRefs": [
+        {
+          "kind": "artifact:docs/m7/m8-wire-dossier.md",
+          "digest": "sha384:7aedea4b244f3fa77937ffdf78cb93c2e0b4765a03d7237fed88f6ae90052bcd483778d3a7f9a932c1faac9d2d183163"
+        },
+        {
+          "kind": "artifact:docs/m7/m8-wire-dossier.json",
+          "digest": "sha384:8f5d95ad7bad655f0970d7d135386a30ce660f5a2421ec2c44210f9113bb977c2b84054eae1f9a42088337b3b5cec16e"
+        },
+        {
+          "kind": "artifact:docs/m7/candidate-wire-table.json",
+          "digest": "sha384:90597cd97ae94049d01870586685dc9f113f2f00f5b49084de6469d233744615f9d1bc63ef50cac181569d3f9cbc1fbc"
+        },
+        {
+          "kind": "artifact:docs/m7/wire-vectors/manifest.json",
+          "digest": "sha384:e9b73fc3c7fdb519cb69c411dd34e9f406c5f602fc7b8efa8de0148f52a8d0a1a9b964fe702f8b42e191821fa42a7001"
+        },
+        {
+          "kind": "artifact:docs/m7/roster-transition-vectors/manifest.json",
+          "digest": "sha384:5f7236aed5ec2e41ac75877bb6f024961e625d22781e858176a62ffaae2b7e3bcace21d4e652a09874ffa8f4309cf9f9"
+        },
+        {
+          "kind": "ledger:docs/m7/m6-postfix-audit-ledger.md",
+          "digest": "sha384:2824ace2ef341dda70018f638f0d49b72772d0afd7f4bdc1b85f9eea2716805d144609540449f53ed2459dbdb958d4b4"
+        },
+        {
+          "kind": "audit:docs/m7/independent-audit-m7.md",
+          "digest": "sha384:3940fb89a4cb3e65cd653283b1e58e60b0f335efa35f6b926c538afcc7439d626ade407f8666bf72fbd6cafdb53bda6e"
+        }
+      ]
+    },
+    {
+      "caseId": "M7Q-DOSSIER-003",
+      "expectedOutcome": "evidence-passed",
+      "actualOutcome": "evidence-passed",
+      "status": "passed",
+      "assertions": [
+        {
+          "id": "rust-python-agreement",
+          "result": "passed",
+          "detailDigest": "sha384:a214e621812ec514b27bd7d8c55df7dbc88bdd062581874bb4f3c2a2236572d566ad56484a1b70bcb4b6d6cefa3b9a71"
+        },
+        {
+          "id": "refused-offsets-exact",
+          "result": "passed",
+          "detailDigest": "sha384:6311426e9033272309988642ba234fb324f752acb657feb5d47fb640cc716cc00b983715932551386793d06ffcbb05bc"
+        },
+        {
+          "id": "reader-writer-matrix",
+          "result": "passed",
+          "detailDigest": "sha384:fc9415363842a137594d6c3ad319c52c83c2052ca0081bdd7ce23987a256e96931543d568ab3310053796d234ea36c32"
+        },
+        {
+          "id": "upgrade-floor-and-recovery-constraints",
+          "result": "passed",
+          "detailDigest": "sha384:cfe80e2aed0692f3abdc00ffb56430553aadf7b622b36095c064662f6c2077d5641861863c7a942169d0b5dde45939cc"
+        },
+        {
+          "id": "unresolved-freeze-decisions-explicit",
+          "result": "passed",
+          "detailDigest": "sha384:60f526e1453324cbf243625fe1b02a4aacd1638dee4d924a7a66e795024cbcd15d51e7010b1339e1e4c3b7751a27fabc"
+        }
+      ],
+      "beforeStateDigest": "sha384:1c34fb36b6bd7665b5e90c0048da7101b82dbec503ef17d16f24ba57425f1dd101932db19b43caf9d116f5eef6030766",
+      "afterStateDigest": "sha384:1c34fb36b6bd7665b5e90c0048da7101b82dbec503ef17d16f24ba57425f1dd101932db19b43caf9d116f5eef6030766",
+      "durableEffectCount": 0,
+      "faults": [],
+      "evidenceRefs": [
+        {
+          "kind": "artifact:docs/m7/m8-wire-dossier.md",
+          "digest": "sha384:7aedea4b244f3fa77937ffdf78cb93c2e0b4765a03d7237fed88f6ae90052bcd483778d3a7f9a932c1faac9d2d183163"
+        },
+        {
+          "kind": "artifact:docs/m7/m8-wire-dossier.json",
+          "digest": "sha384:8f5d95ad7bad655f0970d7d135386a30ce660f5a2421ec2c44210f9113bb977c2b84054eae1f9a42088337b3b5cec16e"
+        },
+        {
+          "kind": "artifact:docs/m7/candidate-wire-table.json",
+          "digest": "sha384:90597cd97ae94049d01870586685dc9f113f2f00f5b49084de6469d233744615f9d1bc63ef50cac181569d3f9cbc1fbc"
+        },
+        {
+          "kind": "artifact:docs/m7/wire-vectors/manifest.json",
+          "digest": "sha384:e9b73fc3c7fdb519cb69c411dd34e9f406c5f602fc7b8efa8de0148f52a8d0a1a9b964fe702f8b42e191821fa42a7001"
+        },
+        {
+          "kind": "artifact:docs/m7/roster-transition-vectors/manifest.json",
+          "digest": "sha384:5f7236aed5ec2e41ac75877bb6f024961e625d22781e858176a62ffaae2b7e3bcace21d4e652a09874ffa8f4309cf9f9"
+        },
+        {
+          "kind": "ledger:docs/m7/m6-postfix-audit-ledger.md",
+          "digest": "sha384:2824ace2ef341dda70018f638f0d49b72772d0afd7f4bdc1b85f9eea2716805d144609540449f53ed2459dbdb958d4b4"
+        },
+        {
+          "kind": "audit:docs/m7/independent-audit-m7.md",
+          "digest": "sha384:3940fb89a4cb3e65cd653283b1e58e60b0f335efa35f6b926c538afcc7439d626ade407f8666bf72fbd6cafdb53bda6e"
+        }
+      ]
+    }
+  ],
+  "redaction": {
+    "scanner": "m7-qualify-secret-scan/v1",
+    "secretsFound": false,
+    "omittedFields": [
+      "host-specific absolute paths except exact externally supplied evidence locations",
+      "external agent transcript paths",
+      "private keys and credentials (none present)"
+    ]
+  }
+}
