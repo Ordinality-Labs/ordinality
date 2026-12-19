@@ -14,8 +14,9 @@ import argparse
 import hashlib
 import json
 import sys
+from collections.abc import Mapping, MutableSequence, Sequence
 from pathlib import Path
-from typing import Any, Dict, Mapping, MutableSequence, Sequence, Tuple
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -70,7 +71,7 @@ def decode_error(data: bytes) -> python_reader.DecodeError:
     raise AssertionError("generated negative unexpectedly decodes")
 
 
-def decode_positive(case_id: str, record_type: str, data: bytes) -> Dict[str, Any]:
+def decode_positive(case_id: str, record_type: str, data: bytes) -> dict[str, Any]:
     return {
         "id": case_id,
         "family": "decode-positive",
@@ -88,7 +89,7 @@ def decode_positive(case_id: str, record_type: str, data: bytes) -> Dict[str, An
     }
 
 
-def decode_negative(case_id: str, record_type: str, data: bytes, mutation: Mapping[str, Any]) -> Dict[str, Any]:
+def decode_negative(case_id: str, record_type: str, data: bytes, mutation: Mapping[str, Any]) -> dict[str, Any]:
     exc = decode_error(data)
     return {
         "id": case_id,
@@ -103,7 +104,7 @@ def decode_negative(case_id: str, record_type: str, data: bytes, mutation: Mappi
     }
 
 
-def replay_expect_error(exc: python_replay.ReplayError) -> Dict[str, Any]:
+def replay_expect_error(exc: python_replay.ReplayError) -> dict[str, Any]:
     return {
         "status": "rejected",
         "family": exc.family,
@@ -113,8 +114,8 @@ def replay_expect_error(exc: python_replay.ReplayError) -> Dict[str, Any]:
     }
 
 
-def pins_plain(obj: Any) -> Dict[str, Any]:
-    out: Dict[str, Any] = {}
+def pins_plain(obj: Any) -> dict[str, Any]:
+    out: dict[str, Any] = {}
     for key, value in obj.__dict__.items():
         if isinstance(value, bytes):
             out[key] = value.hex()
@@ -125,7 +126,7 @@ def pins_plain(obj: Any) -> Dict[str, Any]:
     return out
 
 
-def entry_plain(entry: python_replay.PrefixEntry) -> Dict[str, Any]:
+def entry_plain(entry: python_replay.PrefixEntry) -> dict[str, Any]:
     return {
         "envelopeHex": entry.envelope.hex(),
         "payloadHex": entry.payload.hex(),
@@ -134,11 +135,11 @@ def entry_plain(entry: python_replay.PrefixEntry) -> Dict[str, Any]:
     }
 
 
-def object_id_plain(item: Tuple[bytes, bytes]) -> Dict[str, str]:
+def object_id_plain(item: tuple[bytes, bytes]) -> dict[str, str]:
     return {"algorithm": item[0].decode("ascii"), "digest": item[1].hex()}
 
 
-def merge_facts_plain(facts: python_replay.MergeFacts) -> Dict[str, Any]:
+def merge_facts_plain(facts: python_replay.MergeFacts) -> dict[str, Any]:
     return {
         "repo": facts.repo.hex(),
         "actualHead": facts.actual_head.hex(),
@@ -152,7 +153,7 @@ def merge_facts_plain(facts: python_replay.MergeFacts) -> Dict[str, Any]:
     }
 
 
-def add_structural_cases(cases: MutableSequence[Dict[str, Any]]) -> None:
+def add_structural_cases(cases: MutableSequence[dict[str, Any]]) -> None:
     positives = reader_vectors.positive_vectors()
     for record_type in sorted(positives):
         data = positives[record_type]
@@ -232,7 +233,7 @@ def add_structural_cases(cases: MutableSequence[Dict[str, Any]]) -> None:
     )
 
 
-def add_refusal_cases(cases: MutableSequence[Dict[str, Any]]) -> None:
+def add_refusal_cases(cases: MutableSequence[dict[str, Any]]) -> None:
     for name in RESERVED_NAMES + UNALLOCATED_NAMES:
         data = b"pqvcs/" + name.encode("ascii") + b"\0"
         exc = decode_error(data)
@@ -270,7 +271,7 @@ def add_refusal_cases(cases: MutableSequence[Dict[str, Any]]) -> None:
             )
 
 
-def add_crypto_cases(cases: MutableSequence[Dict[str, Any]], keys: Dict[str, Dict[str, str]], boundary: python_trust.SubprocessPrimitiveBoundary) -> Dict[str, bytes]:
+def add_crypto_cases(cases: MutableSequence[dict[str, Any]], keys: dict[str, dict[str, str]], boundary: python_trust.SubprocessPrimitiveBoundary) -> dict[str, bytes]:
     root = boundary.generate_ephemeral_key("composite")
     log = boundary.generate_ephemeral_key("strict")
     enrollment_key = boundary.generate_ephemeral_key("strict")
@@ -389,7 +390,7 @@ def add_crypto_cases(cases: MutableSequence[Dict[str, Any]], keys: Dict[str, Dic
     return {"enrollment": enrollment, "enrollmentSignature": enrollment_sig["signature"], "lineage": lineage}
 
 
-def add_replay_cases(cases: MutableSequence[Dict[str, Any]], boundary: python_trust.SubprocessPrimitiveBoundary, identity_material: Mapping[str, bytes], key_rows: Sequence[Mapping[str, str]]) -> None:
+def add_replay_cases(cases: MutableSequence[dict[str, Any]], boundary: python_trust.SubprocessPrimitiveBoundary, identity_material: Mapping[str, bytes], key_rows: Sequence[Mapping[str, str]]) -> None:
     # Prefix chaining positive and a pin/prefix negative.
     payloads = [replay_vectors.rootdigest_payload(3, b"alpha"), replay_vectors.rootdigest_payload(3, b"beta")]
     entries = replay_vectors.prefix_entries(payloads)
@@ -555,7 +556,7 @@ def canonical_case_hash(case: Mapping[str, Any]) -> str:
     return hashlib.sha384(encoded).hexdigest()
 
 
-def build_conformance(cases: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+def build_conformance(cases: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     table_path = Path(__file__).with_name("approved-wire-table.json")
     table_raw = table_path.read_bytes()
     table = json.loads(table_raw.decode("utf-8"))
@@ -608,9 +609,9 @@ def build_conformance(cases: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
         "negativeMutations": negative_mutations,
     }
 
-def generate() -> Dict[str, Any]:
-    cases: MutableSequence[Dict[str, Any]] = []
-    keys: Dict[str, Dict[str, str]] = {}
+def generate() -> dict[str, Any]:
+    cases: MutableSequence[dict[str, Any]] = []
+    keys: dict[str, dict[str, str]] = {}
     with python_trust.SubprocessPrimitiveBoundary() as boundary:
         agreement = boundary.agreement()
         add_structural_cases(cases)

@@ -44,10 +44,11 @@
 
 #![warn(missing_docs)]
 
-use crate::config::{Profile, ProfileSet};
+use crate::config::ProfileSet;
 use crate::error::{DomainError, RefusalReason};
 use crate::field_wire::{
-    put_b, put_n, put_u, CoreWireLabel, ErrorLabelCode, FieldWireError, FromCoreWireLabel, Reader,
+    decode_signed_header, define_extended_error_label, encode_repo_ctx, encode_signed_header,
+    put_b, put_u, FieldWireError, Reader, SignedHeaderPolicy,
 };
 
 /// Exact record tag, including its terminal NUL (26 bytes).
@@ -65,62 +66,17 @@ pub const MAX_PATH_BYTES: usize = crate::path::MAX_PATH_BYTES;
 /// Largest single non-authority-event record payload in bytes (table bound W2).
 pub const MAX_RECORD_BYTES: usize = 262_144;
 
-const PROFILE_DEFAULT_ID: &[u8] = b"pqvcs-profile-default-v1";
-const PROFILE_STRICT_ID: &[u8] = b"pqvcs-profile-strict-v1";
 const SH_PROFILE_CONTENT_OFFSET: usize = 30;
-const MIN_KEY_ID_ITEM_LEN: usize = 52;
+const SIGNED_HEADER_POLICY: SignedHeaderPolicy = SignedHeaderPolicy {
+    bounded: false,
+    reject_adjacent_duplicate_key_ids: true,
+};
 
-/// Refusal labels used by this wire format, from table section 3.1.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum ErrorLabel {
-    /// The tag is not exactly `pqvcs/merge-resolution/v1\0`.
-    UnknownRecord,
-    /// The record's signed-header profile is not active.
-    NotEnabled,
-    /// Input ends inside a fixed-width scalar or length prefix.
-    Truncated,
-    /// Bytes remain after the final field.
-    TrailingBytes,
-    /// A length or count exceeds the remaining input or a stated bound.
-    Malformed,
-    /// A value is outside its closed set, range or canonical form.
-    InvalidValue,
-    /// A bound context, path or chosen result differs from its pin.
-    ScopeMismatch,
-    /// The conflict ID does not match the verifier's recomputed conflict.
-    StaleResolution,
-}
-
-impl ErrorLabel {
-    /// Stable machine-readable refusal code.
-    pub const fn code(self) -> &'static str {
-        match self {
-            Self::UnknownRecord => "ERR_WIRE_UNKNOWN_RECORD",
-            Self::NotEnabled => "ERR_WIRE_NOT_ENABLED",
-            Self::Truncated => "ERR_WIRE_TRUNCATED",
-            Self::TrailingBytes => "ERR_WIRE_TRAILING_BYTES",
-            Self::Malformed => "ERR_WIRE_MALFORMED",
-            Self::InvalidValue => "ERR_WIRE_INVALID_VALUE",
-            Self::ScopeMismatch => "ERR_WIRE_SCOPE_MISMATCH",
-            Self::StaleResolution => "ERR_WIRE_STALE_RESOLUTION",
-        }
-    }
-}
-
-impl ErrorLabelCode for ErrorLabel {
-    fn code(self) -> &'static str {
-        ErrorLabel::code(self)
-    }
-}
-
-impl FromCoreWireLabel for ErrorLabel {
-    fn from_core(label: CoreWireLabel) -> Self {
-        match label {
-            CoreWireLabel::UnknownRecord => Self::UnknownRecord,
-            CoreWireLabel::Truncated => Self::Truncated,
-            CoreWireLabel::TrailingBytes => Self::TrailingBytes,
-            CoreWireLabel::Malformed => Self::Malformed,
-        }
+define_extended_error_label! {
+    /// Refusal labels used by this wire format, from table section 3.1.
+    pub enum ErrorLabel {
+        /// The conflict ID does not match the verifier's recomputed conflict.
+        StaleResolution => "ERR_WIRE_STALE_RESOLUTION",
     }
 }
 
@@ -149,57 +105,8 @@ impl From<WireError> for DomainError {
     }
 }
 
-/// Signature algorithm named by a signed header.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum SignatureAlgorithm {
-    /// Pure ML-DSA-87, the strict-profile algorithm (`ML-DSA-87`).
-    MlDsa87,
-    /// RFC composite ML-DSA-87 + ECDSA P-384 algorithm.
-    CompositeMlDsa87EcdsaP384,
-    /// Interim empty-context composite ML-DSA-87 + ECDSA P-384 algorithm.
-    InterimMlDsa87EcdsaP384,
-}
-
-impl SignatureAlgorithm {
-    /// ASCII algorithm identifier on the wire.
-    pub const fn id(self) -> &'static [u8] {
-        match self {
-            Self::MlDsa87 => b"ML-DSA-87",
-            Self::CompositeMlDsa87EcdsaP384 => b"id-MLDSA87-ECDSA-P384-SHA512",
-            Self::InterimMlDsa87EcdsaP384 => b"pqvcs-interim-MLDSA87-ECDSA-P384-SHA512",
-        }
-    }
-
-    /// Profile this algorithm belongs to.
-    pub const fn profile(self) -> Profile {
-        match self {
-            Self::MlDsa87 => Profile::Strict,
-            Self::CompositeMlDsa87EcdsaP384 | Self::InterimMlDsa87EcdsaP384 => Profile::Default,
-        }
-    }
-
-    fn from_id(id: &[u8]) -> Option<Self> {
-        [
-            Self::MlDsa87,
-            Self::CompositeMlDsa87EcdsaP384,
-            Self::InterimMlDsa87EcdsaP384,
-        ]
-        .iter()
-        .copied()
-        .find(|algorithm| algorithm.id() == id)
-    }
-}
-
-/// A validated signed header (`SH`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SignedHeader {
-    /// Profile named by H2.
-    pub profile: Profile,
-    /// Signature algorithm named by H3.
-    pub algorithm: SignatureAlgorithm,
-    /// Component Key_IDs: one for strict ML-DSA-87, exactly two for composite.
-    pub key_ids: Vec<[u8; KEY_ID_LEN]>,
-}
+/// Signature algorithm and validated signed header (`SH`) shared across v2 wire formats.
+pub use crate::field_wire::{SignatureAlgorithm, SignedHeader};
 
 /// Hash algorithm named by an object `ID`.
 pub use crate::rec_codec::HashAlg as HashAlgorithm;
@@ -218,19 +125,7 @@ pub struct ObjectId {
 }
 
 /// The record context (`CTX`) pinned to the repository merge.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Ctx {
-    /// Authority domain identifier.
-    pub domain: [u8; CTX_ID_LEN],
-    /// Domain journal identifier.
-    pub journal: [u8; CTX_ID_LEN],
-    /// Raw 16-byte repository identifier.
-    pub repo: [u8; CTX_ID_LEN],
-    /// Target repository-log identifier.
-    pub target_log: [u8; CTX_ID_LEN],
-    /// Policy epoch.
-    pub policy_epoch: u64,
-}
+pub use crate::field_wire::RepoCtx as Ctx;
 
 /// Merge object mode discriminants, shared with `merge-conflict/v1`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -322,7 +217,7 @@ impl MergeResolution {
         }
         let mut reader = Reader::new(bytes);
         reader.tag(TAG)?;
-        let signed_header = decode_signed_header(&mut reader)?;
+        let signed_header = decode_signed_header(&mut reader, SIGNED_HEADER_POLICY)?;
         let ctx = decode_ctx(&mut reader, expect)?;
 
         let (conflict, conflict_at) = decode_object_id(&mut reader)?;
@@ -395,8 +290,8 @@ impl MergeResolution {
     pub fn encode(&self) -> Result<Vec<u8>, WireError> {
         let mut out = Vec::new();
         out.extend_from_slice(TAG);
-        encode_signed_header(&self.signed_header, &mut out)?;
-        encode_ctx(&self.ctx, &mut out)?;
+        encode_signed_header(&self.signed_header, &mut out, SIGNED_HEADER_POLICY)?;
+        encode_repo_ctx(&self.ctx, &mut out, false)?;
         encode_object_id(&self.conflict, &mut out)?;
 
         let path_prefix = out.len();
@@ -448,104 +343,6 @@ impl MergeResolution {
     }
 }
 
-fn decode_signed_header(reader: &mut Reader<'_>) -> Result<SignedHeader, WireError> {
-    let profile_span = reader.b("sh.profile")?;
-    let profile = profile_from_id(profile_span.bytes).ok_or_else(|| {
-        WireError::new(ErrorLabel::InvalidValue, "sh.profile", profile_span.content)
-    })?;
-
-    let algorithm_span = reader.b("sh.algorithm")?;
-    let algorithm = SignatureAlgorithm::from_id(algorithm_span.bytes).ok_or_else(|| {
-        WireError::new(
-            ErrorLabel::InvalidValue,
-            "sh.algorithm",
-            algorithm_span.content,
-        )
-    })?;
-    if algorithm.profile() != profile {
-        return Err(WireError::new(
-            ErrorLabel::InvalidValue,
-            "sh.algorithm",
-            algorithm_span.content,
-        ));
-    }
-
-    let (count, count_at) = reader.count(MIN_KEY_ID_ITEM_LEN, "sh.keyIDs")?;
-    let expected_count = match profile {
-        Profile::Strict => 1,
-        Profile::Default => 2,
-    };
-    if count != expected_count {
-        return Err(WireError::new(
-            ErrorLabel::InvalidValue,
-            "sh.keyIDs",
-            count_at,
-        ));
-    }
-    let mut key_ids = Vec::with_capacity(count);
-    let mut previous: Option<[u8; KEY_ID_LEN]> = None;
-    for _ in 0..count {
-        let key_span = reader.fixed_b(KEY_ID_LEN, "sh.keyID")?;
-        let key_id = array48(key_span.bytes);
-        if previous == Some(key_id) {
-            return Err(WireError::new(
-                ErrorLabel::InvalidValue,
-                "sh.keyID",
-                key_span.content,
-            ));
-        }
-        previous = Some(key_id);
-        key_ids.push(key_id);
-    }
-    Ok(SignedHeader {
-        profile,
-        algorithm,
-        key_ids,
-    })
-}
-
-fn encode_signed_header(header: &SignedHeader, out: &mut Vec<u8>) -> Result<(), WireError> {
-    let profile_id = match header.profile {
-        Profile::Default => PROFILE_DEFAULT_ID,
-        Profile::Strict => PROFILE_STRICT_ID,
-    };
-    put_b(out, profile_id, "sh.profile")?;
-    let algorithm_at = put_b(out, header.algorithm.id(), "sh.algorithm")?;
-    if header.algorithm.profile() != header.profile {
-        return Err(WireError::new(
-            ErrorLabel::InvalidValue,
-            "sh.algorithm",
-            algorithm_at,
-        ));
-    }
-    let count_at = out.len();
-    let expected_count = match header.profile {
-        Profile::Strict => 1,
-        Profile::Default => 2,
-    };
-    if header.key_ids.len() != expected_count {
-        return Err(WireError::new(
-            ErrorLabel::InvalidValue,
-            "sh.keyIDs",
-            count_at,
-        ));
-    }
-    put_n(out, header.key_ids.len(), "sh.keyIDs")?;
-    let mut previous: Option<[u8; KEY_ID_LEN]> = None;
-    for key_id in &header.key_ids {
-        let content_at = put_b(out, key_id, "sh.keyID")?;
-        if previous == Some(*key_id) {
-            return Err(WireError::new(
-                ErrorLabel::InvalidValue,
-                "sh.keyID",
-                content_at,
-            ));
-        }
-        previous = Some(*key_id);
-    }
-    Ok(())
-}
-
 fn decode_ctx(reader: &mut Reader<'_>, expect: &Expect) -> Result<Ctx, WireError> {
     let domain = pinned_d(reader, "ctx.domain", &expect.ctx.domain)?;
     let journal = pinned_d(reader, "ctx.journal", &expect.ctx.journal)?;
@@ -566,15 +363,6 @@ fn decode_ctx(reader: &mut Reader<'_>, expect: &Expect) -> Result<Ctx, WireError
         target_log,
         policy_epoch,
     })
-}
-
-fn encode_ctx(ctx: &Ctx, out: &mut Vec<u8>) -> Result<(), WireError> {
-    put_b(out, &ctx.domain, "ctx.domain")?;
-    put_b(out, &ctx.journal, "ctx.journal")?;
-    put_b(out, &ctx.repo, "ctx.repo")?;
-    put_b(out, &ctx.target_log, "ctx.targetLog")?;
-    put_u(out, ctx.policy_epoch);
-    Ok(())
 }
 
 fn pinned_d(
@@ -640,24 +428,8 @@ fn digest_shape_ok(mode: MergeMode, digest: &[u8]) -> bool {
     }
 }
 
-fn profile_from_id(id: &[u8]) -> Option<Profile> {
-    if id == PROFILE_DEFAULT_ID {
-        Some(Profile::Default)
-    } else if id == PROFILE_STRICT_ID {
-        Some(Profile::Strict)
-    } else {
-        None
-    }
-}
-
 fn array16(bytes: &[u8]) -> [u8; CTX_ID_LEN] {
     let mut out = [0u8; CTX_ID_LEN];
-    out.copy_from_slice(bytes);
-    out
-}
-
-fn array48(bytes: &[u8]) -> [u8; KEY_ID_LEN] {
-    let mut out = [0u8; KEY_ID_LEN];
     out.copy_from_slice(bytes);
     out
 }
@@ -667,6 +439,7 @@ mod tests {
     // Feature: m4-server-core, Property AT-13/AT-C11: merge-resolution/v1 positive and single-field negatives
     use super::*;
     use crate::config::Profile;
+    use crate::field_wire::{test_b, MIN_KEY_ID_ITEM_LEN};
     use crate::rec_codec::testenc::Parts;
 
     const TAG_LEN: usize = 26;
@@ -703,12 +476,6 @@ mod tests {
 
     fn test_u(value: u64) -> Vec<u8> {
         value.to_be_bytes().to_vec()
-    }
-
-    fn test_b(bytes: &[u8]) -> Vec<u8> {
-        let mut out = test_n(bytes.len());
-        out.extend_from_slice(bytes);
-        out
     }
 
     fn test_d(fill: u8) -> Vec<u8> {

@@ -13,8 +13,8 @@ permissions:
   security-events: write
 
 concurrency:
-  group: codeql-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: codeql-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
 jobs:
   codeql_scope:
@@ -22,6 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      actions: read
       contents: read
     outputs:
       skip: ${{ steps.gate.outputs.skip }}
@@ -56,6 +57,9 @@ jobs:
           HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           GH_REPO: ${{ github.repository }}
           GITHUB_TOKEN: ${{ github.token }}
+          WORKFLOW_FILE: codeql.yml
+          REF_NAME: ${{ github.ref_name }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
         run: scripts/ci-scope.sh --mode codeql
 
   analyze_actions:
