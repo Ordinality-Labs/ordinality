@@ -27,6 +27,8 @@ use pqvcs_server_core::{
     },
 };
 
+/// Independent custody coverage receipts and acknowledgement binding.
+pub mod custody;
 /// Sealed backup, continuous journal, scoped rotation, and quarantined restore support.
 pub mod recovery;
 /// Fenced operation transactions, atomic rereads, and acknowledgement coverage.
