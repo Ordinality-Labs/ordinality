@@ -194,6 +194,15 @@ impl fmt::Debug for TlsIdentityMaterial {
 }
 
 impl TlsIdentityMaterial {
+    /// Constructs identity material from DER certificate chain (leaf first)
+    /// and a PKCS#8 DER private key.
+    pub fn from_der(cert_chain_der: Vec<Vec<u8>>, private_key_der: Vec<u8>) -> Self {
+        Self {
+            cert_chain_der,
+            private_key_der: Zeroizing::new(private_key_der),
+        }
+    }
+
     fn certified_key(
         &self,
     ) -> Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>), TransportError> {
