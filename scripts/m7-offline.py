@@ -844,38 +844,70 @@ class HarnessEndpoint:
         }
 
 
+LINUX_READ_ONLY_BOOTSTRAP = r"""
+import os
+import subprocess
+import sys
+
+if len(sys.argv) < 6 or sys.argv[4] != "--":
+    sys.stderr.write("invalid Linux offline bootstrap arguments\n")
+    sys.exit(64)
+mount_program = sys.argv[1]
+drop_uid = int(sys.argv[2])
+drop_gid = int(sys.argv[3])
+child_command = sys.argv[5:]
+if not child_command:
+    sys.stderr.write("missing Linux offline child command\n")
+    sys.exit(64)
+root = os.getcwd()
+
+def mount(args):
+    proc = subprocess.run([mount_program, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if proc.returncode != 0:
+        sys.stderr.write(proc.stderr.decode("utf-8", "replace"))
+        sys.exit(70)
+
+mount(["--make-rprivate", "/"])
+mount(["--bind", root, root])
+mount(["-o", "remount,bind,ro", root])
+os.chdir(root)
+if drop_uid >= 0 and drop_gid >= 0:
+    os.setgroups([])
+    os.setgid(drop_gid)
+    os.setuid(drop_uid)
+os.execvp(child_command[0], child_command)
+"""
+
+
 def executable_on_path(name: str) -> str | None:
     return shutil.which(name) or shutil.which(name + ".exe")
 
 
 def linux_unshare_prefix() -> tuple[list[str], str]:
     unshare = executable_on_path("unshare")
-    if not unshare:
+    mount = executable_on_path("mount")
+    if not unshare or not mount:
         raise RunnerFailure(
             ERR_UNAVAILABLE,
             "linux.unshare",
-            "unshare is required for Linux network-namespace isolation",
+            "unshare and mount are required for Linux network-namespace and read-only-input isolation",
         )
+
+    def bootstrap(drop_ids: bool = False) -> list[str]:
+        uid = str(os.getuid()) if drop_ids and hasattr(os, "getuid") else "-1"
+        gid = str(os.getgid()) if drop_ids and hasattr(os, "getgid") else "-1"
+        return [sys.executable, "-c", LINUX_READ_ONLY_BOOTSTRAP, mount, uid, gid, "--"]
+
     candidates = [
-        ([unshare, "--user", "--map-root-user", "--net"], "linux-unshare-user-net"),
-        ([unshare, "--net"], "linux-unshare-net"),
+        ([unshare, "--user", "--map-root-user", "--net", "--mount", *bootstrap()], "linux-unshare-user-net"),
+        ([unshare, "--net", "--mount", *bootstrap()], "linux-unshare-net"),
     ]
     sudo_allowed = os.environ.get("GITHUB_ACTIONS") == "true" or os.environ.get("ORD_M7_OFFLINE_SUDO") == "1"
     sudo = executable_on_path("sudo")
-    setpriv = executable_on_path("setpriv")
-    if sudo_allowed and sudo and setpriv and hasattr(os, "getuid") and hasattr(os, "getgid"):
+    if sudo_allowed and sudo and hasattr(os, "getuid") and hasattr(os, "getgid"):
         candidates.append(
             (
-                [
-                    sudo,
-                    "-n",
-                    unshare,
-                    "--net",
-                    setpriv,
-                    f"--reuid={os.getuid()}",
-                    f"--regid={os.getgid()}",
-                    "--clear-groups",
-                ],
+                [sudo, "-n", unshare, "--net", "--mount", *bootstrap(drop_ids=True)],
                 "linux-sudo-unshare-net",
             )
         )
@@ -891,7 +923,7 @@ def linux_unshare_prefix() -> tuple[list[str], str]:
     raise RunnerFailure(
         ERR_UNAVAILABLE,
         "linux.unshare",
-        "neither user+network nor network namespace creation succeeded",
+        "neither user+network+mount nor network+mount namespace creation succeeded",
     )
 
 

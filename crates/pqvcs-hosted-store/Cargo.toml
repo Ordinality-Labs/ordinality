@@ -1,0 +1,16 @@
+[package]
+name = "pqvcs-hosted-store"
+description = "PostgreSQL transactional storage adapters for hosted proof review"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+aws-lc-rs.workspace = true
+native-tls.workspace = true
+postgres.workspace = true
+postgres-native-tls.workspace = true
+pqvcs-server-core.workspace = true
+
+[dev-dependencies]

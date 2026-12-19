@@ -773,17 +773,52 @@ fn split_offline_runner(command_line: &str) -> Vec<String> {
     }
 }
 
+const LINUX_READ_ONLY_BOOTSTRAP: &str = r#"
+import os
+import subprocess
+import sys
+
+if len(sys.argv) < 4 or sys.argv[2] != "--":
+    sys.exit(64)
+mount_program = sys.argv[1]
+child_command = sys.argv[3:]
+if not child_command:
+    sys.exit(64)
+root = os.getcwd()
+
+def mount(args):
+    proc = subprocess.run([mount_program, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if proc.returncode != 0:
+        sys.stderr.write(proc.stderr.decode("utf-8", "replace"))
+        sys.exit(70)
+
+mount(["--make-rprivate", "/"])
+mount(["--bind", root, root])
+mount(["-o", "remount,bind,ro", root])
+os.chdir(root)
+os.execvp(child_command[0], child_command)
+"#;
+
 fn linux_unshare_candidate() -> Option<(Vec<String>, &'static str)> {
     let unshare = executable_on_path("unshare")?;
+    let mount = executable_on_path("mount")?;
     for (label, namespace_args) in [
         (
             "linux-unshare-user-net",
-            vec!["--user", "--map-root-user", "--net"],
+            vec!["--user", "--map-root-user", "--net", "--mount"],
         ),
-        ("linux-unshare-net", vec!["--net"]),
+        ("linux-unshare-net", vec!["--net", "--mount"]),
     ] {
+        let bootstrap = [
+            python_executable(),
+            "-c".to_owned(),
+            LINUX_READ_ONLY_BOOTSTRAP.to_owned(),
+            mount.to_string_lossy().into_owned(),
+            "--".to_owned(),
+        ];
         let probe = Command::new(&unshare)
             .args(&namespace_args)
+            .args(&bootstrap)
             .arg(python_executable())
             .arg("-c")
             .arg("pass")
@@ -791,6 +826,7 @@ fn linux_unshare_candidate() -> Option<(Vec<String>, &'static str)> {
         if probe.is_ok_and(|output| output.status.success()) {
             let mut prefix = vec![unshare.to_string_lossy().into_owned()];
             prefix.extend(namespace_args.into_iter().map(str::to_owned));
+            prefix.extend(bootstrap);
             return Some((prefix, label));
         }
     }
@@ -1178,13 +1214,29 @@ fn m6_export_refuses_oversized_selection_before_freeze() {
 }
 
 #[test]
-fn m6_export_cancellation_cutoff_is_inclusive_then_denies_late_export() {
+fn m6_export_cancellation_preserves_frozen_export_through_inclusive_cutoff() {
     let produced = produce_real_proof();
     let fixture = archive_fixture_for_proof(&produced.proof_bytes);
     let input = proof_input(&fixture.alpha, &produced);
     let mut archive = HostedArchiveService::new();
     let mut store = SimArchiveStore::new();
     let receipt = retain_proof(&mut archive, &fixture, &mut store, &input);
+    let selected = BTreeSet::from([receipt.proof_id]);
+    let export_request = request("export-before-cancellation");
+    let before_cancel = archive
+        .create_export(
+            fixture.client,
+            &export_request,
+            &fixture.alpha,
+            &selected,
+            SVC_CANCEL_MS - 1,
+            &fixture.scopes,
+        )
+        .unwrap();
+    let HostOutcome::Accepted(frozen_artifact) = before_cancel else {
+        panic!("pre-cancellation export must be accepted: {before_cancel:?}");
+    };
+
     let cancelled = archive
         .cancel_service(
             fixture.admin,
@@ -1201,26 +1253,29 @@ fn m6_export_cancellation_cutoff_is_inclusive_then_denies_late_export() {
         SVC_CANCEL_MS + FIXTURE_CANCELLATION_EXPORT_MS
     );
 
-    let selected = BTreeSet::from([receipt.proof_id]);
-    let at_cutoff = archive
+    let new_export_at_cutoff = archive
         .create_export(
             fixture.client,
-            &request("export-at-cutoff"),
+            &request("new-export-after-cancellation"),
             &fixture.alpha,
             &selected,
             cancellation.export_cutoff_ms,
             &fixture.scopes,
         )
         .unwrap();
-    assert!(matches!(at_cutoff, HostOutcome::Accepted(_)));
+    assert!(matches!(new_export_at_cutoff, HostOutcome::DenyScope));
+
     let download_at_cutoff = archive.download_export(
         fixture.client,
         &fixture.alpha,
-        &request("export-at-cutoff"),
+        &export_request,
         cancellation.export_cutoff_ms,
         &fixture.scopes,
     );
-    assert!(matches!(download_at_cutoff, HostOutcome::InertRetry(_)));
+    let HostOutcome::InertRetry(downloaded_at_cutoff) = download_at_cutoff else {
+        panic!("frozen export at cutoff must download: {download_at_cutoff:?}");
+    };
+    assert_eq!(downloaded_at_cutoff.bytes, frozen_artifact.bytes);
 
     let late = archive
         .create_export(
@@ -1236,7 +1291,7 @@ fn m6_export_cancellation_cutoff_is_inclusive_then_denies_late_export() {
     let late_download = archive.download_export(
         fixture.client,
         &fixture.alpha,
-        &request("export-at-cutoff"),
+        &export_request,
         cancellation.export_cutoff_ms + 1,
         &fixture.scopes,
     );
