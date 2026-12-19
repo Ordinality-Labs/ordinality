@@ -24,6 +24,18 @@ pub mod operations;
 /// M8 independently operated witness rotation exchange and integration.
 pub mod operators;
 
+/// Durable backup-custody daemon.
+pub mod daemon_backup;
+
+/// Local redacted telemetry and checkpointed audit daemon.
+pub mod daemon_telemetry;
+
+/// Shared local-production daemon configuration and mTLS wiring.
+pub mod daemon_config;
+
+/// Independently configured witness-operator daemon.
+pub mod daemon_witness;
+
 /// M8 quarantined recovery coordination and canary rollout controls.
 pub mod recovery;
 

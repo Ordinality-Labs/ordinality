@@ -968,6 +968,7 @@ dependencies = [
  "pqvcs-kernel",
  "pqvcs-server-core",
  "pqvcs-server-sim",
+ "rcgen",
  "serde_json",
 ]
 

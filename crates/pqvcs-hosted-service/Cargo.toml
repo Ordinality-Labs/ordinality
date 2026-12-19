@@ -20,6 +20,7 @@ serde_json.workspace = true
 
 [dev-dependencies]
 pqvcs-server-sim = { path = "../pqvcs-server-sim", default-features = false }
+rcgen.workspace = true
 
 [[bin]]
 name = "pqvcs-m8-production-service"
@@ -28,3 +29,15 @@ path = "src/bin/pqvcs_m8_production_service.rs"
 [[bin]]
 name = "pqvcs-m8-production-adapter"
 path = "src/bin/pqvcs_m8_production_adapter.rs"
+
+[[bin]]
+name = "backup_custody"
+path = "src/bin/backup_custody.rs"
+
+[[bin]]
+name = "telemetry_server"
+path = "src/bin/telemetry_server.rs"
+
+[[bin]]
+name = "witness_operator"
+path = "src/bin/witness_operator.rs"
