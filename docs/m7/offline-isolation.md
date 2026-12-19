@@ -69,8 +69,10 @@ inherit the AppContainer token; the live probe proves this by making both the
 child and a descendant attempt the same network connections.
 
 The runner stages the verifier's fresh working directory under a disposable
-input tree. It grants the AppContainer SID read/execute access only to that
-staged input and the required staged executable, and adds a deny-write ACE for
+input tree whose temporary root deliberately contains spaces, so every live
+probe and rehearsal invocation exercises spaced executable, script, job, and
+working-directory paths. It grants the AppContainer SID read/execute access
+only to that staged input and the required staged executable, and adds a deny-write ACE for
 the same SID so the input is behaviorally read-only even though the host user
 owns the files. The separate staging output directory receives the package SID
 read/write access needed for result artifacts. Parent user ACLs remain so the
@@ -131,6 +133,7 @@ controls outside isolation. It then proves inside isolation that:
 - on Windows Sandbox, `Get-NetAdapter` reports zero adapters;
 - the staged input is read-only;
 - the AppContainer staging output is writable;
+- the AppContainer input and job paths contain spaces and are launched exactly;
 - arguments containing spaces, quotes, and trailing backslashes arrive exactly;
 - a probe child exit status of 17 is propagated exactly; and
 - probe child stdout is propagated back to the host.

@@ -350,6 +350,8 @@ $payload["tcp_loopback_connected"] = $tcpLoopback
 $payload["udp_loopback_send_completed"] = $udpLoopback
 $payload["input_read_only"] = (Test-ReadOnlyInput -Root $inputRoot)
 $payload["output_writable"] = (Test-WritableOutput -Root $outputRoot)
+$payload["spaced_input_path"] = $inputRoot.Contains(" ")
+$payload["spaced_job_path"] = $JobPath.Contains(" ")
 $payload["descendant_payload_present"] = ($null -ne $descendantPayload)
 $payload["descendant_start_error"] = $descendantStartError
 $payload["descendant_exit_code"] = $descendantExitCode
@@ -1706,7 +1708,7 @@ def prepare_appcontainer_stage(
     mode: str,
     probe_job: bool,
 ) -> tuple[tempfile.TemporaryDirectory[str], Path, Path, Path, dict[str, Any]]:
-    stage = tempfile.TemporaryDirectory(prefix="ord-m7-appcontainer-")
+    stage = tempfile.TemporaryDirectory(prefix="ord m7 appcontainer ")
     root = Path(stage.name)
     input_host = root / "input"
     output_host = root / "output"
@@ -1823,6 +1825,7 @@ def validate_appcontainer_probe(payload: dict[str, Any], stdout: bytes, endpoint
         "descendant_udp_loopback_denied": descendant_udp_loopback,
         "read_only_inputs": payload.get("input_read_only") is True,
         "output_writable": payload.get("output_writable") is True,
+        "spaced_paths": payload.get("spaced_input_path") is True and payload.get("spaced_job_path") is True,
         "argument_fidelity": payload.get("args") == PROBE_ARGS,
         "exit_propagation": exit_code == PROBE_EXIT,
         "stdout_propagation": bool(payload),

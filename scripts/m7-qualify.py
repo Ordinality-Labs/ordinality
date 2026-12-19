@@ -410,13 +410,38 @@ def load_json_file(path: Path, code: str) -> Any:
         fail(code, "invalid or unsupported JSON syntax", str(path))
 
 
+def sha384_bytes(data: bytes) -> str:
+    return "sha384:" + hashlib.sha384(data).hexdigest()
+
+
 def sha384_file(path: Path) -> str:
-    return "sha384:" + hashlib.sha384(path.read_bytes()).hexdigest()
+    return sha384_bytes(path.read_bytes())
 
 
 def sha384_json(value: Any) -> str:
     encoded = json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return "sha384:" + hashlib.sha384(encoded).hexdigest()
+    return sha384_bytes(encoded)
+
+
+def current_git_text(arguments: list[str], path: str) -> str:
+    try:
+        process = subprocess.Popen(
+            ["git", *arguments],
+            cwd=REPO,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError as error:
+        fail(ERR_EVIDENCE, f"cannot establish the checked-out git source: {error}", path)
+    try:
+        stdout, _ = process.communicate(timeout=10)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.communicate()
+        fail(ERR_EVIDENCE, "cannot establish the checked-out git source: git timed out", path)
+    if process.returncode != 0:
+        fail(ERR_EVIDENCE, "cannot establish the checked-out git source: git failed", path)
+    return stdout.decode("utf-8", "replace").strip()
 
 
 def _compact_key(key: str) -> str:
@@ -2089,6 +2114,67 @@ def run_contract_cases(manifest: dict[str, Any], cases: list[dict[str, Any]]) ->
     return executed, assertion_count
 
 
+def validate_native_source_provenance(summary: dict[str, Any]) -> dict[str, Any]:
+    """Require native evidence to be bound to the exact clean checked-out source."""
+    source_value = summary.get("source")
+    if not isinstance(source_value, dict):
+        fail(ERR_EVIDENCE, "native rehearsal result has no source provenance object", "$.source")
+    source = source_value
+    allowed = {
+        "capturedAtMs",
+        "gitRevision",
+        "gitTree",
+        "gitBranch",
+        "gitDetachedHead",
+        "gitDirty",
+        "gitStatusEntryCount",
+        "gitStatusSha384",
+        "cargoLockSha384",
+        "rustToolchainTomlSha384",
+        "nativeRehearsalSha384",
+        "offlineRunnerSha384",
+    }
+    require_exact_keys(source, allowed, "$.source", ERR_EVIDENCE)
+    require_int(source.get("capturedAtMs"), "$.source.capturedAtMs", 0, ERR_EVIDENCE)
+    revision = require_string(source.get("gitRevision"), "$.source.gitRevision", ERR_EVIDENCE)
+    tree = require_string(source.get("gitTree"), "$.source.gitTree", ERR_EVIDENCE)
+    if not GIT_REVISION_RE.fullmatch(revision):
+        fail(ERR_EVIDENCE, "native source revision must be exact lowercase git hex", "$.source.gitRevision")
+    if not GIT_REVISION_RE.fullmatch(tree):
+        fail(ERR_EVIDENCE, "native source tree must be exact lowercase git hex", "$.source.gitTree")
+    branch = source.get("gitBranch")
+    detached = require_bool(source.get("gitDetachedHead"), "$.source.gitDetachedHead", ERR_EVIDENCE)
+    if detached:
+        if branch is not None:
+            fail(ERR_EVIDENCE, "detached native source provenance must not name a branch", "$.source.gitBranch")
+    elif not isinstance(branch, str) or not branch:
+        fail(ERR_EVIDENCE, "native source provenance must name the checked-out branch", "$.source.gitBranch")
+    if require_bool(source.get("gitDirty"), "$.source.gitDirty", ERR_EVIDENCE) is not False:
+        fail(ERR_EVIDENCE, "native rehearsal source was not a clean git worktree", "$.source.gitDirty")
+    if require_int(source.get("gitStatusEntryCount"), "$.source.gitStatusEntryCount", 0, ERR_EVIDENCE) != 0:
+        fail(ERR_EVIDENCE, "native rehearsal source recorded uncommitted files", "$.source.gitStatusEntryCount")
+    status_digest = require_digest(source.get("gitStatusSha384"), "$.source.gitStatusSha384", ERR_EVIDENCE)
+    if status_digest != sha384_bytes(b""):
+        fail(ERR_EVIDENCE, "native rehearsal source status digest is not the clean-empty digest", "$.source.gitStatusSha384")
+
+    current_revision = current_git_text(["rev-parse", "HEAD"], "$.source.gitRevision")
+    current_tree = current_git_text(["rev-parse", "HEAD^{tree}"], "$.source.gitTree")
+    if revision != current_revision:
+        fail(ERR_EVIDENCE, "native rehearsal source revision does not match the checked-out HEAD", "$.source.gitRevision")
+    if tree != current_tree:
+        fail(ERR_EVIDENCE, "native rehearsal source tree does not match the checked-out HEAD tree", "$.source.gitTree")
+    for key, source_path in (
+        ("cargoLockSha384", REPO / "Cargo.lock"),
+        ("rustToolchainTomlSha384", REPO / "rust-toolchain.toml"),
+        ("nativeRehearsalSha384", REPO / "scripts" / "m7-native-rehearsal.py"),
+        ("offlineRunnerSha384", REPO / "scripts" / "m7-offline.py"),
+    ):
+        recorded = require_digest(source.get(key), f"$.source.{key}", ERR_EVIDENCE)
+        if recorded != sha384_file(source_path):
+            fail(ERR_EVIDENCE, "native rehearsal source digest does not match the checked-out input", f"$.source.{key}")
+    return source
+
+
 def run_native_cases(
     cases: list[dict[str, Any]],
     *,
@@ -2149,6 +2235,7 @@ def run_native_cases(
         fail(ERR_EVIDENCE, f"native {lane} rehearsal did not use the {expected_backend} lane", "$.harness.nativeRunner")
     if summary.get("syntheticOnly") is not True or summary.get("externalTenantData") is not False or summary.get("g2ApprovalClaimed") is not False:
         fail(ERR_PRODUCTION_TARGET, "native rehearsal crossed the synthetic local-only boundary", "$.harness.nativeRunner")
+    source = validate_native_source_provenance(summary)
 
     payload_cases = summary.get("cases")
     if not isinstance(payload_cases, list):
@@ -2191,6 +2278,8 @@ def run_native_cases(
         "nativeSummaryDigest": sha384_file(summary_path),
         "nativeLane": lane,
         "offlineBackend": summary.get("backend"),
+        "nativeSourceRevision": source["gitRevision"],
+        "nativeSourceTree": source["gitTree"],
     }
     return profile_summary, evidence_summary, actual_ids, assertion_count
 

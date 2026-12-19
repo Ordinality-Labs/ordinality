@@ -733,6 +733,23 @@ class ExecutableLaneTests(M7QualifyTestCase):
         cases = [case for case in validated["cases"] if case["suite"] == "native" and case["caseId"].startswith(prefix)]
         return lane, backend, cases
 
+    def native_source_record(self) -> dict:
+        branch = m7q.current_git_text(["rev-parse", "--abbrev-ref", "HEAD"], "$.source.gitBranch")
+        return {
+            "capturedAtMs": 0,
+            "gitRevision": m7q.current_git_text(["rev-parse", "HEAD"], "$.source.gitRevision"),
+            "gitTree": m7q.current_git_text(["rev-parse", "HEAD^{tree}"], "$.source.gitTree"),
+            "gitBranch": None if branch == "HEAD" else branch,
+            "gitDetachedHead": branch == "HEAD",
+            "gitDirty": False,
+            "gitStatusEntryCount": 0,
+            "gitStatusSha384": m7q.sha384_bytes(b""),
+            "cargoLockSha384": m7q.sha384_file(REPO / "Cargo.lock"),
+            "rustToolchainTomlSha384": m7q.sha384_file(REPO / "rust-toolchain.toml"),
+            "nativeRehearsalSha384": m7q.sha384_file(REPO / "scripts" / "m7-native-rehearsal.py"),
+            "offlineRunnerSha384": m7q.sha384_file(REPO / "scripts" / "m7-offline.py"),
+        }
+
     def test_native_real_runner_accepts_matching_passing_rehearsal(self) -> None:
         lane, backend, cases = self.native_host_cases()
         with tempfile.TemporaryDirectory() as temporary:
@@ -749,6 +766,7 @@ class ExecutableLaneTests(M7QualifyTestCase):
                 "syntheticOnly": True,
                 "externalTenantData": False,
                 "g2ApprovalClaimed": False,
+                "source": self.native_source_record(),
                 "runDirectory": str(run_dir),
                 "cases": [
                     {
@@ -775,12 +793,27 @@ class ExecutableLaneTests(M7QualifyTestCase):
         self.assertEqual(summary["caseCount"], len(cases))
         self.assertEqual(summary["nativeLane"], lane)
         self.assertEqual(summary["offlineBackend"], backend)
+        self.assertEqual(summary["nativeSourceRevision"], m7q.current_git_text(["rev-parse", "HEAD"], "$.source.gitRevision"))
+        self.assertEqual(summary["nativeSourceTree"], m7q.current_git_text(["rev-parse", "HEAD^{tree}"], "$.source.gitTree"))
         self.assertEqual(profile["environment"], m7q.DISPOSABLE_ENVIRONMENT)
         command = run.call_args.args[0]
         self.assertEqual(Path(command[1]).name, "m7-native-rehearsal.py")
         self.assertIn("--json", command)
         self.assertIn("--lane", command)
         self.assertIn(lane, command)
+
+    def test_native_source_provenance_rejects_dirty_or_inherited_source(self) -> None:
+        source = self.native_source_record()
+        source["gitDirty"] = True
+        self.assert_failure(m7q.ERR_EVIDENCE, m7q.validate_native_source_provenance, {"source": source})
+
+        source = self.native_source_record()
+        source["gitRevision"] = "0" * 40
+        self.assert_failure(m7q.ERR_EVIDENCE, m7q.validate_native_source_provenance, {"source": source})
+
+        source = self.native_source_record()
+        source["offlineRunnerSha384"] = "sha384:" + "0" * 96
+        self.assert_failure(m7q.ERR_EVIDENCE, m7q.validate_native_source_provenance, {"source": source})
 
     def test_native_real_runner_fails_closed_on_harness_failure(self) -> None:
         lane, backend, cases = self.native_host_cases()
