@@ -1,0 +1,3608 @@
+{
+  "boundary": {
+    "externalServiceDependency": false,
+    "externalTenantData": false,
+    "formatFreeze": false,
+    "g1ExternalAdmission": "closed",
+    "m7ProtectedProofs": "codec controls derived from the legacy template; empty field 15 is recorded, not claimed as a completed M8 reconciliation journey",
+    "m7Vectors": "immutable input oracle; this corpus is an overlay beside them",
+    "roundTripIsNotAuthority": true,
+    "syntheticOnly": true
+  },
+  "cases": [
+    {
+      "expect": {
+        "descriptorEntryCount": 9,
+        "descriptorEpoch": 0,
+        "descriptorOffset": 6351,
+        "envelopeDigest": "f8abb26133482477328aeb60e4922e2adf6d0bdf7d49c82a06ff85c9933fee836e1edfb9b390bef6ae03c9cde17231b9",
+        "epoch": 0,
+        "field13Type": 3,
+        "field15Bytes": 0,
+        "field15Offset": 7487,
+        "outcome": "accept",
+        "profile": "strict",
+        "publicationDigest": "31215667deee0b051fb55dffec5c1ef3cc756c326efec10b8d055955a2669b59879c90ab54c88a2c1c64c33f6c7ee521",
+        "publicationDigestOffset": 7419,
+        "reencode": "byte-exact",
+        "requiredWitness": true,
+        "semanticAuthority": "not-claimed-empty-reconciliation",
+        "strictWitness": true,
+        "transportDigest": "3188a7ee3bf7838ad2aa3f15a778c7a4df55fb2f17e3f26710718a2a1998c7da87fc2687e13cd6d6fc3712a150a2628a"
+      },
+      "id": "pcc/strict/epoch0/protected-roundtrip",
+      "object": "strict/change-proof-v2/epoch0",
+      "operation": "parse-v2-verify-bindings-codec-control",
+      "type": "pcc-v2-positive"
+    },
+    {
+      "expect": {
+        "descriptorEntryCount": 13,
+        "descriptorEpoch": 1,
+        "descriptorOffset": 6351,
+        "envelopeDigest": "0e5926ba51bb4dcf38cd6138d4281669f1b07bba0b11c7c929f1263112b4c7e6d6e9316da446cfd9764aff8073b76075",
+        "epoch": 1,
+        "field13Type": 3,
+        "field15Bytes": 0,
+        "field15Offset": 7775,
+        "outcome": "accept",
+        "profile": "strict",
+        "publicationDigest": "14387f23e04c844ab6301b0819a91ac2fc96ae1dea96a17b4ba9eae722f81db86851722f99a8226a931573cf9ee91850",
+        "publicationDigestOffset": 7707,
+        "reencode": "byte-exact",
+        "requiredWitness": true,
+        "semanticAuthority": "not-claimed-empty-reconciliation",
+        "strictWitness": true,
+        "transportDigest": "810d7e24115f0b73a03bf1fdd43f71d19bdab923c5ccf15251b205a96e19c805a76d4093a9f91e6aa25013ed4c4f0f92"
+      },
+      "id": "pcc/strict/epoch1/protected-roundtrip",
+      "object": "strict/change-proof-v2/epoch1",
+      "operation": "parse-v2-verify-bindings-codec-control",
+      "type": "pcc-v2-positive"
+    },
+    {
+      "expect": {
+        "descriptorEntryCount": 17,
+        "descriptorEpoch": 2,
+        "descriptorOffset": 6351,
+        "envelopeDigest": "0a01fb15b48fcbe208c940dccf5c5ddc83b1a1068b758913739a893401c53d99ac717d50a4af3bc3f8076c223f5781f1",
+        "epoch": 2,
+        "field13Type": 3,
+        "field15Bytes": 0,
+        "field15Offset": 8063,
+        "outcome": "accept",
+        "profile": "strict",
+        "publicationDigest": "5c92cb0f99b25e9d0e613834bcacfaeaaac16168d6e1c5cdde5be081b3ee26e808aa7044f04431660b113500a86a38fb",
+        "publicationDigestOffset": 7995,
+        "reencode": "byte-exact",
+        "requiredWitness": true,
+        "semanticAuthority": "not-claimed-empty-reconciliation",
+        "strictWitness": true,
+        "transportDigest": "823e9420c4a0449824f428cd33b79d1ded5a52fe5792ad5f2f2339b20aeac4377573d7d01511dfea093da5fd37222284"
+      },
+      "id": "pcc/strict/epoch2/protected-roundtrip",
+      "object": "strict/change-proof-v2/epoch2",
+      "operation": "parse-v2-verify-bindings-codec-control",
+      "type": "pcc-v2-positive"
+    },
+    {
+      "expect": {
+        "descriptorEntryCount": 9,
+        "descriptorEpoch": 0,
+        "descriptorOffset": 6351,
+        "envelopeDigest": "6ec0ac4f1922b6fb29b81842cce3101e21a3d7aee77a9c80a269034cd219e38044858db28a373f9b4ecedaed9dc499c0",
+        "epoch": 0,
+        "field13Type": 3,
+        "field15Bytes": 0,
+        "field15Offset": 7487,
+        "outcome": "accept",
+        "profile": "composite",
+        "publicationDigest": "58fc61a19fefbeb4446ef531c3979733cf6c941dc866ebb6b078ecf423f56ada15d625c15f415ed27843438c1a062ea0",
+        "publicationDigestOffset": 7419,
+        "reencode": "byte-exact",
+        "requiredWitness": true,
+        "semanticAuthority": "not-claimed-empty-reconciliation",
+        "strictWitness": false,
+        "transportDigest": "ca2363eeda9d66335d23d78ccea8b4c09858853e5a0cbb7605a3180691c29d7aa9628b0324a8e906b3a6dccb9c4cf40c"
+      },
+      "id": "pcc/composite/epoch0/protected-roundtrip",
+      "object": "composite/change-proof-v2/epoch0",
+      "operation": "parse-v2-verify-bindings-codec-control",
+      "type": "pcc-v2-positive"
+    },
+    {
+      "expect": {
+        "descriptorEntryCount": 13,
+        "descriptorEpoch": 1,
+        "descriptorOffset": 6351,
+        "envelopeDigest": "9032bac7ef82ff1bd11e1387aa6fc68cc535ec5ba5025b28c879177be5e909011884a9c64e16dfc0ca3fe5d51c7c9459",
+        "epoch": 1,
+        "field13Type": 3,
+        "field15Bytes": 0,
+        "field15Offset": 7775,
+        "outcome": "accept",
+        "profile": "composite",
+        "publicationDigest": "94acbb302dd6d4adebecb80c3e74adf36aa0be217d79efa166c623a9640839dd432b84bfb472d3696f632bba48c29b34",
+        "publicationDigestOffset": 7707,
+        "reencode": "byte-exact",
+        "requiredWitness": true,
+        "semanticAuthority": "not-claimed-empty-reconciliation",
+        "strictWitness": false,
+        "transportDigest": "73cf5a481a14e108927fdacb370621534fa286b017cb355fee1154425b32253c8995c21dd2e88cea776b390286435a4a"
+      },
+      "id": "pcc/composite/epoch1/protected-roundtrip",
+      "object": "composite/change-proof-v2/epoch1",
+      "operation": "parse-v2-verify-bindings-codec-control",
+      "type": "pcc-v2-positive"
+    },
+    {
+      "expect": {
+        "descriptorEntryCount": 17,
+        "descriptorEpoch": 2,
+        "descriptorOffset": 6351,
+        "envelopeDigest": "c242cc2f52b0a1730cc229cee7bd9af8581df0f60d3e2bdb47f5dd6e8d6ab282fa92a576ca88ac9d2de0c870e8474747",
+        "epoch": 2,
+        "field13Type": 3,
+        "field15Bytes": 0,
+        "field15Offset": 8063,
+        "outcome": "accept",
+        "profile": "composite",
+        "publicationDigest": "a021a869cf92c731f3b044b3c098870e8ebc1abbeb63685c5dc80c67065d70ec0ac04f9c039b0c813416b624ac196a99",
+        "publicationDigestOffset": 7995,
+        "reencode": "byte-exact",
+        "requiredWitness": true,
+        "semanticAuthority": "not-claimed-empty-reconciliation",
+        "strictWitness": false,
+        "transportDigest": "f1864c2facb4eb7405c12b78c7bfca72bfff9cc7c839fef8d4f20cec8a576c451f9f88a520362d824deb714466198f28"
+      },
+      "id": "pcc/composite/epoch2/protected-roundtrip",
+      "object": "composite/change-proof-v2/epoch2",
+      "operation": "parse-v2-verify-bindings-codec-control",
+      "type": "pcc-v2-positive"
+    },
+    {
+      "expect": {
+        "envelopeDigest": "b1c34d67d65c31e258e53d22cb7843121c854d1d2a2019e11f23aad91fc4f0ebcd681e1ab9ae94eec59ec4d33b5c5b19",
+        "envelopeDigestEqualsTransport": true,
+        "field13Type": 4,
+        "field15Bytes": 0,
+        "outcome": "accept",
+        "publicationDigest": "26f361079ffd86fe5c241062c74d6b33b59b323e484298b5f341e512151b811b0b9b59bc0cbce2a6ae2152b8bdb8ddbe",
+        "reencode": "byte-exact",
+        "resultEnvelopeDigest": "b1c34d67d65c31e258e53d22cb7843121c854d1d2a2019e11f23aad91fc4f0ebcd681e1ab9ae94eec59ec4d33b5c5b19",
+        "schema": "pqvcs/change-proof/v1",
+        "transportDigest": "b1c34d67d65c31e258e53d22cb7843121c854d1d2a2019e11f23aad91fc4f0ebcd681e1ab9ae94eec59ec4d33b5c5b19"
+      },
+      "id": "pcc/legacy-v1/historical-roundtrip",
+      "object": "legacy/change-proof-v1",
+      "operation": "parse-v1-verify-historical-bindings",
+      "type": "pcc-v1-positive"
+    },
+    {
+      "expect": {
+        "code": "ERR_PCC_SCHEMA_VERSION",
+        "offset": 0,
+        "outcome": "refusal",
+        "readerField": "tag",
+        "readerOffset": 0
+      },
+      "id": "pcc-negative/mixed-version/v1-read-as-v2",
+      "object": "legacy/change-proof-v1",
+      "operation": "pcc-v2-only",
+      "sourceCase": "negative/mixed-version/v1-read-as-v2",
+      "type": "negative"
+    },
+    {
+      "expect": {
+        "code": "ERR_PCC_SCHEMA_VERSION",
+        "offset": 0,
+        "outcome": "refusal",
+        "readerField": "tag",
+        "readerOffset": 0
+      },
+      "id": "pcc-negative/mixed-version/v2-read-as-v1",
+      "object": "strict/change-proof-v2/epoch1",
+      "operation": "pcc-v1-only",
+      "sourceCase": "negative/mixed-version/v2-read-as-v1",
+      "type": "negative"
+    },
+    {
+      "expect": {
+        "code": "ERR_PCC_PUBLICATION_SHAPE",
+        "outcome": "refusal",
+        "readerField": "publication.evidenceDescriptor",
+        "readerOffset": 6339
+      },
+      "id": "pcc-negative/pcc/publication-field13-list-shape",
+      "object": "negative-object/pcc/publication-field13-list-shape",
+      "operation": "pcc-v2-parse",
+      "sourceCase": "negative/pcc/publication-field13-list-shape",
+      "type": "negative"
+    },
+    {
+      "expect": {
+        "code": "ERR_PCC_DIGEST_MISMATCH",
+        "field": "publication.publicationDigest",
+        "outcome": "refusal",
+        "readerField": "publication.publicationDigest",
+        "readerOffset": 7707
+      },
+      "id": "pcc-negative/pcc/publication-v1-digest-domain",
+      "object": "negative-object/pcc/publication-v1-digest-domain",
+      "operation": "pcc-v2-parse",
+      "sourceCase": "negative/pcc/publication-v1-digest-domain",
+      "type": "negative"
+    },
+    {
+      "expect": {
+        "code": "ERR_WITNESS_EVIDENCE_REQUIRED",
+        "field": "publication.evidenceDescriptor",
+        "outcome": "refusal",
+        "readerField": "publication.evidenceDescriptor",
+        "readerOffset": 6351
+      },
+      "id": "pcc-negative/pcc/required-evidence-missing",
+      "object": "negative-object/pcc/required-evidence-missing",
+      "operation": "pcc-protection",
+      "sourceCase": "negative/pcc/required-evidence-missing",
+      "type": "negative"
+    },
+    {
+      "expect": {
+        "code": "ERR_WITNESS_EVIDENCE_REQUIRED",
+        "field": "publication.requiredWitnessEvidence",
+        "outcome": "refusal",
+        "readerField": "publication.requiredWitnessEvidence",
+        "readerOffset": 6295
+      },
+      "id": "pcc-negative/pcc/stripped-required-flag",
+      "object": "negative-object/pcc/stripped-required-flag",
+      "operation": "pcc-protection",
+      "sourceCase": "negative/pcc/stripped-required-flag",
+      "type": "negative"
+    },
+    {
+      "expect": {
+        "digestOffsets": {
+          "entriesCount": 293,
+          "epoch": 25,
+          "policyDigest": 141,
+          "receiptDigest": 245,
+          "requestDigest": 193,
+          "rosterDigest": 37,
+          "transitionID": 89
+        },
+        "epoch": 0,
+        "firstKindOffsets": {
+          "1": 297,
+          "10": 861,
+          "11": 955,
+          "2": 386,
+          "4": 458,
+          "5": 530,
+          "6": 602,
+          "7": 674,
+          "8": 767
+        },
+        "kindCounts": {
+          "1": 1,
+          "10": 1,
+          "11": 1,
+          "2": 1,
+          "3": 0,
+          "4": 1,
+          "5": 1,
+          "6": 1,
+          "7": 1,
+          "8": 1,
+          "9": 0
+        },
+        "outcome": "accept",
+        "profile": "strict",
+        "reencode": "byte-exact"
+      },
+      "id": "descriptor/strict/epoch0/canonical",
+      "object": "strict/witness-evidence/epoch0",
+      "operation": "descriptor-parse-requirements",
+      "type": "descriptor-positive"
+    },
+    {
+      "expect": {
+        "digestOffsets": {
+          "entriesCount": 293,
+          "epoch": 25,
+          "policyDigest": 141,
+          "receiptDigest": 245,
+          "requestDigest": 193,
+          "rosterDigest": 37,
+          "transitionID": 89
+        },
+        "epoch": 1,
+        "firstKindOffsets": {
+          "1": 297,
+          "10": 1149,
+          "11": 1243,
+          "2": 386,
+          "3": 530,
+          "4": 602,
+          "5": 746,
+          "6": 818,
+          "7": 890,
+          "8": 983,
+          "9": 1077
+        },
+        "kindCounts": {
+          "1": 1,
+          "10": 1,
+          "11": 1,
+          "2": 2,
+          "3": 1,
+          "4": 2,
+          "5": 1,
+          "6": 1,
+          "7": 1,
+          "8": 1,
+          "9": 1
+        },
+        "outcome": "accept",
+        "profile": "strict",
+        "reencode": "byte-exact"
+      },
+      "id": "descriptor/strict/epoch1/canonical",
+      "object": "strict/witness-evidence/epoch1",
+      "operation": "descriptor-parse-requirements",
+      "type": "descriptor-positive"
+    },
+    {
+      "expect": {
+        "digestOffsets": {
+          "entriesCount": 293,
+          "epoch": 25,
+          "policyDigest": 141,
+          "receiptDigest": 245,
+          "requestDigest": 193,
+          "rosterDigest": 37,
+          "transitionID": 89
+        },
+        "epoch": 2,
+        "firstKindOffsets": {
+          "1": 297,
+          "10": 1437,
+          "11": 1531,
+          "2": 386,
+          "3": 602,
+          "4": 746,
+          "5": 962,
+          "6": 1034,
+          "7": 1106,
+          "8": 1199,
+          "9": 1293
+        },
+        "kindCounts": {
+          "1": 1,
+          "10": 1,
+          "11": 1,
+          "2": 3,
+          "3": 2,
+          "4": 3,
+          "5": 1,
+          "6": 1,
+          "7": 1,
+          "8": 1,
+          "9": 2
+        },
+        "outcome": "accept",
+        "profile": "strict",
+        "reencode": "byte-exact"
+      },
+      "id": "descriptor/strict/epoch2/canonical",
+      "object": "strict/witness-evidence/epoch2",
+      "operation": "descriptor-parse-requirements",
+      "type": "descriptor-positive"
+    },
+    {
+      "expect": {
+        "digestOffsets": {
+          "entriesCount": 293,
+          "epoch": 25,
+          "policyDigest": 141,
+          "receiptDigest": 245,
+          "requestDigest": 193,
+          "rosterDigest": 37,
+          "transitionID": 89
+        },
+        "epoch": 0,
+        "firstKindOffsets": {
+          "1": 297,
+          "10": 861,
+          "11": 955,
+          "2": 386,
+          "4": 458,
+          "5": 530,
+          "6": 602,
+          "7": 674,
+          "8": 767
+        },
+        "kindCounts": {
+          "1": 1,
+          "10": 1,
+          "11": 1,
+          "2": 1,
+          "3": 0,
+          "4": 1,
+          "5": 1,
+          "6": 1,
+          "7": 1,
+          "8": 1,
+          "9": 0
+        },
+        "outcome": "accept",
+        "profile": "composite",
+        "reencode": "byte-exact"
+      },
+      "id": "descriptor/composite/epoch0/canonical",
+      "object": "composite/witness-evidence/epoch0",
+      "operation": "descriptor-parse-requirements",
+      "type": "descriptor-positive"
+    },
+    {
+      "expect": {
+        "digestOffsets": {
+          "entriesCount": 293,
+          "epoch": 25,
+          "policyDigest": 141,
+          "receiptDigest": 245,
+          "requestDigest": 193,
+          "rosterDigest": 37,
+          "transitionID": 89
+        },
+        "epoch": 1,
+        "firstKindOffsets": {
+          "1": 297,
+          "10": 1149,
+          "11": 1243,
+          "2": 386,
+          "3": 530,
+          "4": 602,
+          "5": 746,
+          "6": 818,
+          "7": 890,
+          "8": 983,
+          "9": 1077
+        },
+        "kindCounts": {
+          "1": 1,
+          "10": 1,
+          "11": 1,
+          "2": 2,
+          "3": 1,
+          "4": 2,
+          "5": 1,
+          "6": 1,
+          "7": 1,
+          "8": 1,
+          "9": 1
+        },
+        "outcome": "accept",
+        "profile": "composite",
+        "reencode": "byte-exact"
+      },
+      "id": "descriptor/composite/epoch1/canonical",
+      "object": "composite/witness-evidence/epoch1",
+      "operation": "descriptor-parse-requirements",
+      "type": "descriptor-positive"
+    },
+    {
+      "expect": {
+        "digestOffsets": {
+          "entriesCount": 293,
+          "epoch": 25,
+          "policyDigest": 141,
+          "receiptDigest": 245,
+          "requestDigest": 193,
+          "rosterDigest": 37,
+          "transitionID": 89
+        },
+        "epoch": 2,
+        "firstKindOffsets": {
+          "1": 297,
+          "10": 1437,
+          "11": 1531,
+          "2": 386,
+          "3": 602,
+          "4": 746,
+          "5": 962,
+          "6": 1034,
+          "7": 1106,
+          "8": 1199,
+          "9": 1293
+        },
+        "kindCounts": {
+          "1": 1,
+          "10": 1,
+          "11": 1,
+          "2": 3,
+          "3": 2,
+          "4": 3,
+          "5": 1,
+          "6": 1,
+          "7": 1,
+          "8": 1,
+          "9": 2
+        },
+        "outcome": "accept",
+        "profile": "composite",
+        "reencode": "byte-exact"
+      },
+      "id": "descriptor/composite/epoch2/canonical",
+      "object": "composite/witness-evidence/epoch2",
+      "operation": "descriptor-parse-requirements",
+      "type": "descriptor-positive"
+    },
+    {
+      "expect": {
+        "code": "ERR_WITNESS_REQUEST_MISSING",
+        "outcome": "refusal"
+      },
+      "id": "descriptor-negative/descriptor/missing-request",
+      "object": "negative-object/descriptor/missing-request",
+      "operation": "descriptor-requirements",
+      "sourceCase": "negative/descriptor/missing-request",
+      "type": "negative"
+    },
+    {
+      "expect": {
+        "code": "ERR_WITNESS_EVIDENCE_DUPLICATE",
+        "offset": 1336,
+        "outcome": "refusal"
+      },
+      "id": "descriptor-negative/descriptor/duplicate-kind-index",
+      "object": "negative-object/descriptor/duplicate-kind-index",
+      "operation": "descriptor-parse",
+      "sourceCase": "negative/descriptor/duplicate-kind-index",
+      "type": "negative"
+    },
+    {
+      "expect": {
+        "code": "ERR_WITNESS_EVIDENCE_KIND",
+        "offset": 297,
+        "outcome": "refusal"
+      },
+      "id": "descriptor-negative/descriptor/unknown-kind",
+      "object": "negative-object/descriptor/unknown-kind",
+      "operation": "descriptor-parse",
+      "sourceCase": "negative/descriptor/unknown-kind",
+      "type": "negative"
+    },
+    {
+      "expect": {
+        "code": "ERR_WITNESS_EVIDENCE_CONTENT",
+        "offset": 999,
+        "outcome": "refusal"
+      },
+      "id": "descriptor-negative/descriptor/inline-content-conflict",
+      "object": "negative-object/descriptor/inline-content-conflict",
+      "operation": "descriptor-parse",
+      "sourceCase": "negative/descriptor/inline-content-conflict",
+      "type": "negative"
+    },
+    {
+      "expect": {
+        "chainLinkEvidence": 0,
+        "countedOperators": 3,
+        "epoch": 0,
+        "outcome": "accept",
+        "profile": "strict",
+        "receiptDigest": "9a28090a908fab42eec5c491bb8fcd71e2a0f93f4757f939d6bcb515f29ac4a89a1e4b384ef52e592b460a1a5b42815f",
+        "receiptRequestDigest": "b7318c0fe0fcc83f04450af5bfbe005523187edd53b8f1f43312c6eddf0755449ed295403d403e5dcb5d4498f1a3bda3",
+        "reencode": "byte-exact",
+        "requestDigest": "b7318c0fe0fcc83f04450af5bfbe005523187edd53b8f1f43312c6eddf0755449ed295403d403e5dcb5d4498f1a3bda3",
+        "rosterDigest": "f915da7182bcccbd05a27d71ce93f48394352f0cd03b30f52ff8a0876fa256428c3989f54071d0c3a56e1f168d7647a3",
+        "rosterOperators": 4,
+        "stateCountedOperators": 3,
+        "stateDigest": "bef0a59767b2fe1496815a35cbb6532356018a21a3b93e45743687415c24e82a63e3fb7a44bf637570d8aa19be35d058",
+        "stateOffsets": {
+          "countedOperators": 335,
+          "epoch": 101,
+          "fence": 399,
+          "origin": 66,
+          "publicationLog": 46,
+          "receiptDigest": 287,
+          "root": 235,
+          "rosterDigest": 113,
+          "scope": 26,
+          "size": 213,
+          "transitionID": 165
+        },
+        "strictItems": 1
+      },
+      "id": "witness/strict/epoch0/canonical-closure-objects",
+      "objects": {
+        "receipt": "strict/witness-receipt/epoch0",
+        "request": "strict/witness-request/epoch0",
+        "roster": "strict/roster/epoch0",
+        "state": "strict/witness-state/epoch0"
+      },
+      "operation": "witness-request-receipt-state-roster",
+      "type": "witness-positive"
+    },
+    {
+      "expect": {
+        "chainLinkEvidence": 1,
+        "countedOperators": 3,
+        "epoch": 1,
+        "outcome": "accept",
+        "profile": "strict",
+        "receiptDigest": "2932649d0124d3e63257432cf7551d0188d8fc0dfef69a36a58330dd52fabaddc87ac08cf49c36a5aeb94a8d85630674",
+        "receiptRequestDigest": "049cfb683be6b84026f5ed5cb13d1bd7ed87bc7985f2b914c767078b9ff92690b3c8b20160d3e286aa3fbcbf6b3a6704",
+        "reencode": "byte-exact",
+        "requestDigest": "049cfb683be6b84026f5ed5cb13d1bd7ed87bc7985f2b914c767078b9ff92690b3c8b20160d3e286aa3fbcbf6b3a6704",
+        "rosterDigest": "81dea7cdac26a43e785cba13c8bdf0af45c4ca53480be7ad822ee56d4fb3c10f3c11da752204c4a1bf35c722db438b58",
+        "rosterOperators": 4,
+        "stateCountedOperators": 3,
+        "stateDigest": "ffc19fd57d75a58a32e6b399d1d5c82ef18d2759c552fbcc9996e6f940b336ed38d2cd8c3654c6b080ab2c61b17a44b3",
+        "stateOffsets": {
+          "countedOperators": 335,
+          "epoch": 101,
+          "fence": 399,
+          "origin": 66,
+          "publicationLog": 46,
+          "receiptDigest": 287,
+          "root": 235,
+          "rosterDigest": 113,
+          "scope": 26,
+          "size": 213,
+          "transitionID": 165
+        },
+        "strictItems": 1
+      },
+      "id": "witness/strict/epoch1/canonical-closure-objects",
+      "objects": {
+        "receipt": "strict/witness-receipt/epoch1",
+        "request": "strict/witness-request/epoch1",
+        "roster": "strict/roster/epoch1",
+        "state": "strict/witness-state/epoch1"
+      },
+      "operation": "witness-request-receipt-state-roster",
+      "type": "witness-positive"
+    },
+    {
+      "expect": {
+        "chainLinkEvidence": 1,
+        "countedOperators": 3,
+        "epoch": 2,
+        "outcome": "accept",
+        "profile": "strict",
+        "receiptDigest": "b2868c970cdbf5eb3e3b49be47ab1b9d328abe9e27d0d17b8b426a17f2b818a4d000aff8e2972eeea3d877be7dc32f27",
+        "receiptRequestDigest": "e26395b0719240743914204357f8900b4c17db7a325b1855935f38da04dc372da63c17864f265234e4dc7ac8ede85e60",
+        "reencode": "byte-exact",
+        "requestDigest": "e26395b0719240743914204357f8900b4c17db7a325b1855935f38da04dc372da63c17864f265234e4dc7ac8ede85e60",
+        "rosterDigest": "92340a56befcaa4cf3ef248c8d329bbdc1c29c63496d41e7fd1b491a6a43f2984695e3afe4b2b55cb26f7526bc5684c0",
+        "rosterOperators": 4,
+        "stateCountedOperators": 3,
+        "stateDigest": "5b11e763bbceafbea82bac807deb79f7079ae60f590517bb73eb6d95f59695d74852b6f62386864d7bb7540d439a3c84",
+        "stateOffsets": {
+          "countedOperators": 335,
+          "epoch": 101,
+          "fence": 399,
+          "origin": 66,
+          "publicationLog": 46,
+          "receiptDigest": 287,
+          "root": 235,
+          "rosterDigest": 113,
+          "scope": 26,
+          "size": 213,
+          "transitionID": 165
+        },
+        "strictItems": 1
+      },
+      "id": "witness/strict/epoch2/canonical-closure-objects",
+      "objects": {
+        "receipt": "strict/witness-receipt/epoch2",
+        "request": "strict/witness-request/epoch2",
+        "roster": "strict/roster/epoch2",
+        "state": "strict/witness-state/epoch2"
+      },
+      "operation": "witness-request-receipt-state-roster",
+      "type": "witness-positive"
+    },
+    {
+      "expect": {
+        "chainLinkEvidence": 0,
+        "countedOperators": 3,
+        "epoch": 0,
+        "outcome": "accept",
+        "profile": "composite",
+        "receiptDigest": "dedbf96662c9044a9afc24f427bf89d22e80c0c3ba2a066745cb272210ac4e430ca4983d9b6023256905dc94aeebd654",
+        "receiptRequestDigest": "6319dcefe2c726cf7d55eff3946040506957c667a468f658ad269841a6d614c799f7373065c45831fe95327bd61c76f0",
+        "reencode": "byte-exact",
+        "requestDigest": "6319dcefe2c726cf7d55eff3946040506957c667a468f658ad269841a6d614c799f7373065c45831fe95327bd61c76f0",
+        "rosterDigest": "31fea51e4aa8ac401796bbb7089b7fa71be5cb2ce1b3408ada849c88ef6740d7d127b334e37860b3fe28ecd973ad0b41",
+        "rosterOperators": 4,
+        "stateCountedOperators": 3,
+        "stateDigest": "4589d445e8f3d59eb174310998a7e9b44c7468a30b5cab9c3af2ed4363eaf8c5955ba95fcd899cd7acfc42b05025adbc",
+        "stateOffsets": {
+          "countedOperators": 335,
+          "epoch": 101,
+          "fence": 399,
+          "origin": 66,
+          "publicationLog": 46,
+          "receiptDigest": 287,
+          "root": 235,
+          "rosterDigest": 113,
+          "scope": 26,
+          "size": 213,
+          "transitionID": 165
+        },
+        "strictItems": 1
+      },
+      "id": "witness/composite/epoch0/canonical-closure-objects",
+      "objects": {
+        "receipt": "composite/witness-receipt/epoch0",
+        "request": "composite/witness-request/epoch0",
+        "roster": "composite/roster/epoch0",
+        "state": "composite/witness-state/epoch0"
+      },
+      "operation": "witness-request-receipt-state-roster",
+      "type": "witness-positive"
+    },
+    {
+      "expect": {
+        "chainLinkEvidence": 1,
+        "countedOperators": 3,
+        "epoch": 1,
+        "outcome": "accept",
+        "profile": "composite",
+        "receiptDigest": "7af467844364927da7091b8673527c292d463bb871cdeacbe816ca483a654c8f8feeab13172806a4c0365b8008e44c04",
+        "receiptRequestDigest": "85e7bce029a9c95a77ac2e95c01543a74b3b253071d2236fd3fdc9d256c034afcd3f128a7d6b69361a7d7bb348202462",
+        "reencode": "byte-exact",
+        "requestDigest": "85e7bce029a9c95a77ac2e95c01543a74b3b253071d2236fd3fdc9d256c034afcd3f128a7d6b69361a7d7bb348202462",
+        "rosterDigest": "0b851cceb99c2102562212fef441a045fc583e78bff54cb788e907a8618b0e2a4eaba3190c7b3809f1b7a0c6e85742da",
+        "rosterOperators": 4,
+        "stateCountedOperators": 3,
+        "stateDigest": "b2cc91c2d74f8d4fb2bf9c59dd4b4e5d5bf95f069231f79dc92dcb0ea62006ae177f32318b34220c362fceb2a1bd9ae3",
+        "stateOffsets": {
+          "countedOperators": 335,
+          "epoch": 101,
+          "fence": 399,
+          "origin": 66,
+          "publicationLog": 46,
+          "receiptDigest": 287,
+          "root": 235,
+          "rosterDigest": 113,
+          "scope": 26,
+          "size": 213,
+          "transitionID": 165
+        },
+        "strictItems": 1
+      },
+      "id": "witness/composite/epoch1/canonical-closure-objects",
+      "objects": {
+        "receipt": "composite/witness-receipt/epoch1",
+        "request": "composite/witness-request/epoch1",
+        "roster": "composite/roster/epoch1",
+        "state": "composite/witness-state/epoch1"
+      },
+      "operation": "witness-request-receipt-state-roster",
+      "type": "witness-positive"
+    },
+    {
+      "expect": {
+        "chainLinkEvidence": 1,
+        "countedOperators": 3,
+        "epoch": 2,
+        "outcome": "accept",
+        "profile": "composite",
+        "receiptDigest": "a341bc110f5e7dcfcfe08e919891dd5f4eff2724e78cd94270a977b27e54327d2e9e92382efc898966f01776dd2b6740",
+        "receiptRequestDigest": "8179f3b5d727b0c58231f9c2931cbfa25503e3b1fd6db233d9b34ba99efabdaf2d8b61edf620ec29caaa3bc2a15c4abd",
+        "reencode": "byte-exact",
+        "requestDigest": "8179f3b5d727b0c58231f9c2931cbfa25503e3b1fd6db233d9b34ba99efabdaf2d8b61edf620ec29caaa3bc2a15c4abd",
+        "rosterDigest": "1b70c07d26f2f3b77a71687dbf65d90b3be3264cecba8253468477ef1072a2e4d021bd374b18405789ec347db9c511d7",
+        "rosterOperators": 4,
+        "stateCountedOperators": 3,
+        "stateDigest": "1842c248d673cbd94b5e81186721e01850dfb9aace01e0bfd3fbefba2f19b28498829a8eec09d015c64c4bbb1b9933a2",
+        "stateOffsets": {
+          "countedOperators": 335,
+          "epoch": 101,
+          "fence": 399,
+          "origin": 66,
+          "publicationLog": 46,
+          "receiptDigest": 287,
+          "root": 235,
+          "rosterDigest": 113,
+          "scope": 26,
+          "size": 213,
+          "transitionID": 165
+        },
+        "strictItems": 1
+      },
+      "id": "witness/composite/epoch2/canonical-closure-objects",
+      "objects": {
+        "receipt": "composite/witness-receipt/epoch2",
+        "request": "composite/witness-request/epoch2",
+        "roster": "composite/roster/epoch2",
+        "state": "composite/witness-state/epoch2"
+      },
+      "operation": "witness-request-receipt-state-roster",
+      "type": "witness-positive"
+    },
+    {
+      "expect": {
+        "fromEpoch": 0,
+        "offsets": {
+          "fromEpoch": 356,
+          "fromRoster": 368,
+          "lastOldReceipt": 21801,
+          "lastOldRoot": 21749,
+          "lastOldSize": 21727,
+          "nextRosterBytes": 532,
+          "origin": 269,
+          "previousTransition": 420,
+          "priorPolicyDigest": 308,
+          "publicationLog": 249,
+          "target": 230,
+          "team": 210,
+          "toEpoch": 468,
+          "toRoster": 480
+        },
+        "outcome": "accept",
+        "profile": "strict",
+        "reencode": "byte-exact",
+        "toEpoch": 1,
+        "transitionID": "7b8c9e7defaca6f161a64cc2793c7a6fb5ec5ec63f2685e7b03e2d8fd71fafd40024a40ecff20b70de3d3fdaedfd12fe"
+      },
+      "id": "transition/strict/epoch1/canonical-payload",
+      "object": "strict/transition-payload/epoch1",
+      "operation": "transition-payload",
+      "type": "transition-positive"
+    },
+    {
+      "expect": {
+        "fromEpoch": 1,
+        "offsets": {
+          "fromEpoch": 356,
+          "fromRoster": 368,
+          "lastOldReceipt": 21801,
+          "lastOldRoot": 21749,
+          "lastOldSize": 21727,
+          "nextRosterBytes": 532,
+          "origin": 269,
+          "previousTransition": 420,
+          "priorPolicyDigest": 308,
+          "publicationLog": 249,
+          "target": 230,
+          "team": 210,
+          "toEpoch": 468,
+          "toRoster": 480
+        },
+        "outcome": "accept",
+        "profile": "strict",
+        "reencode": "byte-exact",
+        "toEpoch": 2,
+        "transitionID": "5d997c95dd35e8c912f668793aa6fb9e1d3797b45a159bb2d350f2c70fe7e26f2828fc062d846a1fc26ae0676e480de4"
+      },
+      "id": "transition/strict/epoch2/canonical-payload",
+      "object": "strict/transition-payload/epoch2",
+      "operation": "transition-payload",
+      "type": "transition-positive"
+    },
+    {
+      "expect": {
+        "fromEpoch": 0,
+        "offsets": {
+          "fromEpoch": 428,
+          "fromRoster": 440,
+          "lastOldReceipt": 11913,
+          "lastOldRoot": 11861,
+          "lastOldSize": 11839,
+          "nextRosterBytes": 604,
+          "origin": 341,
+          "previousTransition": 492,
+          "priorPolicyDigest": 380,
+          "publicationLog": 321,
+          "target": 302,
+          "team": 282,
+          "toEpoch": 540,
+          "toRoster": 552
+        },
+        "outcome": "accept",
+        "profile": "composite",
+        "reencode": "byte-exact",
+        "toEpoch": 1,
+        "transitionID": "8e7a9f73ed2eb3b62a51eedde589a7edcad91981e66b5e3a614817abc53fc4befcec96d555191e48d7b6b2105aa2ab53"
+      },
+      "id": "transition/composite/epoch1/canonical-payload",
+      "object": "composite/transition-payload/epoch1",
+      "operation": "transition-payload",
+      "type": "transition-positive"
+    },
+    {
+      "expect": {
+        "fromEpoch": 1,
+        "offsets": {
+          "fromEpoch": 428,
+          "fromRoster": 440,
+          "lastOldReceipt": 11913,
+          "lastOldRoot": 11861,
+          "lastOldSize": 11839,
+          "nextRosterBytes": 604,
+          "origin": 341,
+          "previousTransition": 492,
+          "priorPolicyDigest": 380,
+          "publicationLog": 321,
+          "target": 302,
+          "team": 282,
+          "toEpoch": 540,
+          "toRoster": 552
+        },
+        "outcome": "accept",
+        "profile": "composite",
+        "reencode": "byte-exact",
+        "toEpoch": 2,
+        "transitionID": "78e0ed5b23697e0bca16590e50578e3d245033c2ea363fe79f72d7d667550be843e2d6c304a823c4ec7ff7f97d92c7b9"
+      },
+      "id": "transition/composite/epoch2/canonical-payload",
+      "object": "composite/transition-payload/epoch2",
+      "operation": "transition-payload",
+      "type": "transition-positive"
+    },
+    {
+      "expect": {
+        "code": "ERR_TRANSITION_EPOCH_GAP",
+        "offset": 468,
+        "outcome": "refusal"
+      },
+      "id": "transition-negative/transition/epoch-gap",
+      "object": "negative-object/transition/epoch-gap",
+      "operation": "transition-payload",
+      "sourceCase": "negative/transition/epoch-gap",
+      "type": "negative"
+    },
+    {
+      "expect": {
+        "code": "ERR_TRANSITION_EPOCH_OVERFLOW",
+        "offset": 468,
+        "outcome": "refusal"
+      },
+      "id": "transition-negative/transition/epoch-overflow",
+      "object": "negative-object/transition/epoch-overflow",
+      "operation": "transition-payload",
+      "sourceCase": "negative/transition/epoch-overflow",
+      "type": "negative"
+    },
+    {
+      "expect": {
+        "code": "ERR_TRANSITION_PREVIOUS",
+        "offset": 420,
+        "outcome": "refusal"
+      },
+      "id": "transition-negative/transition/previous-nonzero-at-genesis",
+      "object": "negative-object/transition/previous-nonzero-at-genesis",
+      "operation": "transition-payload",
+      "sourceCase": "negative/transition/previous-nonzero-at-genesis",
+      "type": "negative"
+    },
+    {
+      "expect": {
+        "code": "ERR_TRANSITION_DIGEST",
+        "offset": 480,
+        "outcome": "refusal"
+      },
+      "id": "transition-negative/transition/successor-roster-digest",
+      "object": "negative-object/transition/successor-roster-digest",
+      "operation": "transition-payload",
+      "sourceCase": "negative/transition/successor-roster-digest",
+      "type": "negative"
+    },
+    {
+      "baseObject": "strict/transition-payload/epoch1",
+      "expect": {
+        "code": "ERR_TRANSITION_CUT",
+        "offset": 21801,
+        "outcome": "refusal"
+      },
+      "id": "transition-mutation/transition/cut-receipt",
+      "object": "negative-object/transition/cut-receipt",
+      "operation": "compare-mutation-offset",
+      "sourceCase": "negative/transition/cut-receipt",
+      "type": "mutation-inventory"
+    },
+    {
+      "baseObject": "strict/transition-payload/epoch1",
+      "expect": {
+        "code": "ERR_TRANSITION_CUT",
+        "offset": 21749,
+        "outcome": "refusal"
+      },
+      "id": "transition-mutation/transition/cut-root-target",
+      "object": "negative-object/transition/cut-root-target",
+      "operation": "compare-mutation-offset",
+      "sourceCase": "negative/transition/cut-root-target",
+      "type": "mutation-inventory"
+    },
+    {
+      "chain": [
+        {
+          "fromEpoch": 0,
+          "index": 0,
+          "previousTransition": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "toEpoch": 1,
+          "transitionID": "16c61daf5ef93cb0bbd4ec18c96b802dd4a07b33839494a66c8fd5fa5fc4215299595f257c47502eb59be08883ec8f72"
+        },
+        {
+          "fromEpoch": 1,
+          "index": 1,
+          "previousTransition": "16c61daf5ef93cb0bbd4ec18c96b802dd4a07b33839494a66c8fd5fa5fc4215299595f257c47502eb59be08883ec8f72",
+          "toEpoch": 2,
+          "transitionID": "b4069ee79b42b60ed1d09ba73db72ccc253f634d034f3ce88d0fed0813b5d66967d29029012ce8da7445c79c42ab759c"
+        },
+        {
+          "fromEpoch": 2,
+          "index": 2,
+          "previousTransition": "b4069ee79b42b60ed1d09ba73db72ccc253f634d034f3ce88d0fed0813b5d66967d29029012ce8da7445c79c42ab759c",
+          "toEpoch": 3,
+          "transitionID": "1c38aeda324f32f1d4efd2e0a0c667f5336dffff6819dcccc26119843c937c0dfa6392ecddc991dd3d607cc6894f2116"
+        },
+        {
+          "fromEpoch": 3,
+          "index": 3,
+          "previousTransition": "1c38aeda324f32f1d4efd2e0a0c667f5336dffff6819dcccc26119843c937c0dfa6392ecddc991dd3d607cc6894f2116",
+          "toEpoch": 4,
+          "transitionID": "dadc0df53784c3e4451d10eb560065cb5965eebf56b3e84b71566f69e88094403fac0784e83c3da76ff36cc9322637b1"
+        },
+        {
+          "fromEpoch": 4,
+          "index": 4,
+          "previousTransition": "dadc0df53784c3e4451d10eb560065cb5965eebf56b3e84b71566f69e88094403fac0784e83c3da76ff36cc9322637b1",
+          "toEpoch": 5,
+          "transitionID": "9454c3e4a5eedba1d4653549394ac2d600498f959ce8bf593d18d0d439355f6c2ab2ff55418edb9e7acbc5309305c9ee"
+        },
+        {
+          "fromEpoch": 5,
+          "index": 5,
+          "previousTransition": "9454c3e4a5eedba1d4653549394ac2d600498f959ce8bf593d18d0d439355f6c2ab2ff55418edb9e7acbc5309305c9ee",
+          "toEpoch": 6,
+          "transitionID": "0aeaf94ba79ae7e8077cc5cc73bc29c2b065a42e966829fcf5ed27a74f9e4bc1af8be6119b907efcf9554309938be674"
+        },
+        {
+          "fromEpoch": 6,
+          "index": 6,
+          "previousTransition": "0aeaf94ba79ae7e8077cc5cc73bc29c2b065a42e966829fcf5ed27a74f9e4bc1af8be6119b907efcf9554309938be674",
+          "toEpoch": 7,
+          "transitionID": "685d5b15e939098dadadc96980f517c192c3ff2fb4fce9e6d72fe07709754181a47209763f6351df17e18a52869bdf70"
+        },
+        {
+          "fromEpoch": 7,
+          "index": 7,
+          "previousTransition": "685d5b15e939098dadadc96980f517c192c3ff2fb4fce9e6d72fe07709754181a47209763f6351df17e18a52869bdf70",
+          "toEpoch": 8,
+          "transitionID": "80e7fb3101fa4a15c76e1d155c5a4f59e99fb2a4a806c61a52a3ec5f472fad9d8bab96cfc40dd600b45ee3cb4c460c51"
+        },
+        {
+          "fromEpoch": 8,
+          "index": 8,
+          "previousTransition": "80e7fb3101fa4a15c76e1d155c5a4f59e99fb2a4a806c61a52a3ec5f472fad9d8bab96cfc40dd600b45ee3cb4c460c51",
+          "toEpoch": 9,
+          "transitionID": "8c78c05c4ca15ae7c4cb38942ac5c8d4536f2aeccd40b2e0da753e9516eca08aa9c0852b8c7f78e1f5c7e7d4cf8226f8"
+        },
+        {
+          "fromEpoch": 9,
+          "index": 9,
+          "previousTransition": "8c78c05c4ca15ae7c4cb38942ac5c8d4536f2aeccd40b2e0da753e9516eca08aa9c0852b8c7f78e1f5c7e7d4cf8226f8",
+          "toEpoch": 10,
+          "transitionID": "d55e0297a3989a15884278c46038f56fb3d3e58e381a52fbd4e8b922b7f28c644fb181c7ec2b8bd179ce1fd0a0224112"
+        },
+        {
+          "fromEpoch": 10,
+          "index": 10,
+          "previousTransition": "d55e0297a3989a15884278c46038f56fb3d3e58e381a52fbd4e8b922b7f28c644fb181c7ec2b8bd179ce1fd0a0224112",
+          "toEpoch": 11,
+          "transitionID": "b06fe67631e1c059d72264656613c2daffc7422c10c90612444870e9c3985deb368c361ae18037648dc108f0e4bdfc69"
+        },
+        {
+          "fromEpoch": 11,
+          "index": 11,
+          "previousTransition": "b06fe67631e1c059d72264656613c2daffc7422c10c90612444870e9c3985deb368c361ae18037648dc108f0e4bdfc69",
+          "toEpoch": 12,
+          "transitionID": "81b5fb10d2519468166cc0e0ed57aa28d6774944c37e884e051528c96fd3a1bb343f231ac75bf29225cabad71b5e4adb"
+        },
+        {
+          "fromEpoch": 12,
+          "index": 12,
+          "previousTransition": "81b5fb10d2519468166cc0e0ed57aa28d6774944c37e884e051528c96fd3a1bb343f231ac75bf29225cabad71b5e4adb",
+          "toEpoch": 13,
+          "transitionID": "162615be4f7461d971729d60b098cd870ec36740fca1354e1a245a783b6b0bfbb8dada2a1655462d37a8e26fafa20c32"
+        },
+        {
+          "fromEpoch": 13,
+          "index": 13,
+          "previousTransition": "162615be4f7461d971729d60b098cd870ec36740fca1354e1a245a783b6b0bfbb8dada2a1655462d37a8e26fafa20c32",
+          "toEpoch": 14,
+          "transitionID": "8585e38266171f8ce8109ff2aef152c1f66cdc94c5e5fbaaba69fad07ac1b897154edec2d76f8566402b0509c711a545"
+        },
+        {
+          "fromEpoch": 14,
+          "index": 14,
+          "previousTransition": "8585e38266171f8ce8109ff2aef152c1f66cdc94c5e5fbaaba69fad07ac1b897154edec2d76f8566402b0509c711a545",
+          "toEpoch": 15,
+          "transitionID": "43a18a78fa69c351a5279e3cbd67bcd74fc3cc761af215512e0fcb76c8f75b5b986e130acf291573a398b0dcbc6161c1"
+        },
+        {
+          "fromEpoch": 15,
+          "index": 15,
+          "previousTransition": "43a18a78fa69c351a5279e3cbd67bcd74fc3cc761af215512e0fcb76c8f75b5b986e130acf291573a398b0dcbc6161c1",
+          "toEpoch": 16,
+          "transitionID": "5352ea24069b7ac4b06a88a5cb9b01716b3ba320bbe4b18d9148012cc7a6a7a181b117ef706c8489b6d92f499960a10a"
+        },
+        {
+          "fromEpoch": 16,
+          "index": 16,
+          "previousTransition": "5352ea24069b7ac4b06a88a5cb9b01716b3ba320bbe4b18d9148012cc7a6a7a181b117ef706c8489b6d92f499960a10a",
+          "toEpoch": 17,
+          "transitionID": "6cdbd3cb618b51430ba0da1e8c6612c41cdbea245c4f8e17707e77ddefc2209fc60c8dd6bdeb8b151bb8a3afc6b9b7b3"
+        },
+        {
+          "fromEpoch": 17,
+          "index": 17,
+          "previousTransition": "6cdbd3cb618b51430ba0da1e8c6612c41cdbea245c4f8e17707e77ddefc2209fc60c8dd6bdeb8b151bb8a3afc6b9b7b3",
+          "toEpoch": 18,
+          "transitionID": "9fcc125016aa198e3abc86e2d28d3739d24184c20407fcb6e9f0562e13386ebcb8f63cc5e9170caedf1bc7446c849fb2"
+        },
+        {
+          "fromEpoch": 18,
+          "index": 18,
+          "previousTransition": "9fcc125016aa198e3abc86e2d28d3739d24184c20407fcb6e9f0562e13386ebcb8f63cc5e9170caedf1bc7446c849fb2",
+          "toEpoch": 19,
+          "transitionID": "2034acf8a3c70d4227062a06e990000a9c35ec50f81cf3a9e69d02a1d026d6cec6115a0ecb35bb097d877966503f48b7"
+        },
+        {
+          "fromEpoch": 19,
+          "index": 19,
+          "previousTransition": "2034acf8a3c70d4227062a06e990000a9c35ec50f81cf3a9e69d02a1d026d6cec6115a0ecb35bb097d877966503f48b7",
+          "toEpoch": 20,
+          "transitionID": "fb855b62c6d1e23917e8973141abc32b7ed0267e5a3e9b6ad82e15725cfe01909ac245a70f8480291cef52e1552feac5"
+        },
+        {
+          "fromEpoch": 20,
+          "index": 20,
+          "previousTransition": "fb855b62c6d1e23917e8973141abc32b7ed0267e5a3e9b6ad82e15725cfe01909ac245a70f8480291cef52e1552feac5",
+          "toEpoch": 21,
+          "transitionID": "20085f95758bb751652ace0a6af1e2d945cac1175e662e100e37c770fef10f486b31dc2d22e95fb492738968c8b03d77"
+        },
+        {
+          "fromEpoch": 21,
+          "index": 21,
+          "previousTransition": "20085f95758bb751652ace0a6af1e2d945cac1175e662e100e37c770fef10f486b31dc2d22e95fb492738968c8b03d77",
+          "toEpoch": 22,
+          "transitionID": "b23f7434c3f0c756588320ee7c42d993508bfa278fe5820f93d9537c0f7c656186183c1d0357b2a4ddf7e41dc4eb0e59"
+        },
+        {
+          "fromEpoch": 22,
+          "index": 22,
+          "previousTransition": "b23f7434c3f0c756588320ee7c42d993508bfa278fe5820f93d9537c0f7c656186183c1d0357b2a4ddf7e41dc4eb0e59",
+          "toEpoch": 23,
+          "transitionID": "7b4ddc79740d7011ab383723bc97fce1b2fa51ecebebefef5846af4276335b5fb8a1d92ff0915b73fa4c3946421247b3"
+        },
+        {
+          "fromEpoch": 23,
+          "index": 23,
+          "previousTransition": "7b4ddc79740d7011ab383723bc97fce1b2fa51ecebebefef5846af4276335b5fb8a1d92ff0915b73fa4c3946421247b3",
+          "toEpoch": 24,
+          "transitionID": "a0023272ba86a8900883bcc674c751de6fad0180d835fad609fd204644726f8353e0ca3feb462ec15bcab52b1932444c"
+        },
+        {
+          "fromEpoch": 24,
+          "index": 24,
+          "previousTransition": "a0023272ba86a8900883bcc674c751de6fad0180d835fad609fd204644726f8353e0ca3feb462ec15bcab52b1932444c",
+          "toEpoch": 25,
+          "transitionID": "6b081db34cd2c48ddf92b62d0a0ff44781676aac3ac62da1ccd893de1df9b94265669d64f375c7b96787d593ae52f839"
+        },
+        {
+          "fromEpoch": 25,
+          "index": 25,
+          "previousTransition": "6b081db34cd2c48ddf92b62d0a0ff44781676aac3ac62da1ccd893de1df9b94265669d64f375c7b96787d593ae52f839",
+          "toEpoch": 26,
+          "transitionID": "7bbff76c2be92ef21633408410b630117b9e7f7e0fc2ec7f84d85f7ccc7fc74454bfc975f5eb05207db9f37d725233e2"
+        },
+        {
+          "fromEpoch": 26,
+          "index": 26,
+          "previousTransition": "7bbff76c2be92ef21633408410b630117b9e7f7e0fc2ec7f84d85f7ccc7fc74454bfc975f5eb05207db9f37d725233e2",
+          "toEpoch": 27,
+          "transitionID": "1de48871349cad4c5d3d2d40530051d2778f6957512bda353e868ca636b0f42184bbff9d9b516ccffa70b5f3e96754ed"
+        },
+        {
+          "fromEpoch": 27,
+          "index": 27,
+          "previousTransition": "1de48871349cad4c5d3d2d40530051d2778f6957512bda353e868ca636b0f42184bbff9d9b516ccffa70b5f3e96754ed",
+          "toEpoch": 28,
+          "transitionID": "c748ee04052722ec9a5cce50bbf816136fc9cd4b5d62c437ad4a5878129f2559bcd3382e8f5a0f38b678ee97a135b0d3"
+        },
+        {
+          "fromEpoch": 28,
+          "index": 28,
+          "previousTransition": "c748ee04052722ec9a5cce50bbf816136fc9cd4b5d62c437ad4a5878129f2559bcd3382e8f5a0f38b678ee97a135b0d3",
+          "toEpoch": 29,
+          "transitionID": "6cba7b91942f325e90149bb9f6ae7d6f45675b231b86f6ef9b2c8960d544378f88d608d7d45aedb4199b636f1140b517"
+        },
+        {
+          "fromEpoch": 29,
+          "index": 29,
+          "previousTransition": "6cba7b91942f325e90149bb9f6ae7d6f45675b231b86f6ef9b2c8960d544378f88d608d7d45aedb4199b636f1140b517",
+          "toEpoch": 30,
+          "transitionID": "29fc81e8d4a24904c649d7da1a5ac1c334bb8b13b4136efbd10d5d0e5f7ab3cbed7dc3cd4e4f158846f9ec9976fc1eb7"
+        },
+        {
+          "fromEpoch": 30,
+          "index": 30,
+          "previousTransition": "29fc81e8d4a24904c649d7da1a5ac1c334bb8b13b4136efbd10d5d0e5f7ab3cbed7dc3cd4e4f158846f9ec9976fc1eb7",
+          "toEpoch": 31,
+          "transitionID": "8261ead4107d2f5acfacbf4d6ee1dc36ed543e7e793557c4bb33acf21e383c2dab517987aa35197f1c4994fb31ad02ba"
+        },
+        {
+          "fromEpoch": 31,
+          "index": 31,
+          "previousTransition": "8261ead4107d2f5acfacbf4d6ee1dc36ed543e7e793557c4bb33acf21e383c2dab517987aa35197f1c4994fb31ad02ba",
+          "toEpoch": 32,
+          "transitionID": "4bd1efc545d96a24c543199d4a48ae7db8f7b086fad4a279e17b5fe4f3cca2e5ecd110d1aba0c00b4d5ae74e485a7409"
+        },
+        {
+          "fromEpoch": 32,
+          "index": 32,
+          "previousTransition": "4bd1efc545d96a24c543199d4a48ae7db8f7b086fad4a279e17b5fe4f3cca2e5ecd110d1aba0c00b4d5ae74e485a7409",
+          "toEpoch": 33,
+          "transitionID": "a4a57ffc71cf474a2527eba5bf6b98e047c000d293846bd5ba7bf6d3562342352286a82d70d9e2874d8e0cb64403cb04"
+        },
+        {
+          "fromEpoch": 33,
+          "index": 33,
+          "previousTransition": "a4a57ffc71cf474a2527eba5bf6b98e047c000d293846bd5ba7bf6d3562342352286a82d70d9e2874d8e0cb64403cb04",
+          "toEpoch": 34,
+          "transitionID": "6d512b57faa0387b72064c2a05a6757aec0ecdfd09780bfc1bcccd61e22dd336eb11503b0afea46a11f4faa0f0e6a193"
+        },
+        {
+          "fromEpoch": 34,
+          "index": 34,
+          "previousTransition": "6d512b57faa0387b72064c2a05a6757aec0ecdfd09780bfc1bcccd61e22dd336eb11503b0afea46a11f4faa0f0e6a193",
+          "toEpoch": 35,
+          "transitionID": "298f348fb2ae5e936a09e4d1c6efb76d5144ed7d35e95fd1894d84ae9fb0f52b7ac3cf9ccb7040519fb0f80af02fe191"
+        },
+        {
+          "fromEpoch": 35,
+          "index": 35,
+          "previousTransition": "298f348fb2ae5e936a09e4d1c6efb76d5144ed7d35e95fd1894d84ae9fb0f52b7ac3cf9ccb7040519fb0f80af02fe191",
+          "toEpoch": 36,
+          "transitionID": "dd1b3bd4b3e2de666ccffde27eb2ac6381ff31ec5ca552cfaa8840583299b2608de63b16aecbc0e287d104e97d347740"
+        },
+        {
+          "fromEpoch": 36,
+          "index": 36,
+          "previousTransition": "dd1b3bd4b3e2de666ccffde27eb2ac6381ff31ec5ca552cfaa8840583299b2608de63b16aecbc0e287d104e97d347740",
+          "toEpoch": 37,
+          "transitionID": "37e8b3875fb733dbee330927caf93679dfbe4063b8aeb6709e2fd7e564089d53880c684bc3b0e457d0bc25acccd25e1d"
+        },
+        {
+          "fromEpoch": 37,
+          "index": 37,
+          "previousTransition": "37e8b3875fb733dbee330927caf93679dfbe4063b8aeb6709e2fd7e564089d53880c684bc3b0e457d0bc25acccd25e1d",
+          "toEpoch": 38,
+          "transitionID": "875356812a88bb3a9a6edc737cd9ad55423a41204806224ff713d9934e2c4b33590aca004a9a70fa5202c9ea11cc3fe1"
+        },
+        {
+          "fromEpoch": 38,
+          "index": 38,
+          "previousTransition": "875356812a88bb3a9a6edc737cd9ad55423a41204806224ff713d9934e2c4b33590aca004a9a70fa5202c9ea11cc3fe1",
+          "toEpoch": 39,
+          "transitionID": "78f7ab519e980de9a6f6d8f22fb46c0cb734e62603af66dea9bf156617a0b4518ab6db7fc7a87a08643a86098eb9aff2"
+        },
+        {
+          "fromEpoch": 39,
+          "index": 39,
+          "previousTransition": "78f7ab519e980de9a6f6d8f22fb46c0cb734e62603af66dea9bf156617a0b4518ab6db7fc7a87a08643a86098eb9aff2",
+          "toEpoch": 40,
+          "transitionID": "d7e0c21810e4b08a11760163adeca8cfde2ed8cafdd78a55c1683b904043e9d1b7538a305eeaee01fc39c5e74ce73778"
+        },
+        {
+          "fromEpoch": 40,
+          "index": 40,
+          "previousTransition": "d7e0c21810e4b08a11760163adeca8cfde2ed8cafdd78a55c1683b904043e9d1b7538a305eeaee01fc39c5e74ce73778",
+          "toEpoch": 41,
+          "transitionID": "31ed67e825ce192c289410f395c2fdd7debc86f7584c2d87899fdd865bee132562b70be2d8acb6242d88c6350980843d"
+        },
+        {
+          "fromEpoch": 41,
+          "index": 41,
+          "previousTransition": "31ed67e825ce192c289410f395c2fdd7debc86f7584c2d87899fdd865bee132562b70be2d8acb6242d88c6350980843d",
+          "toEpoch": 42,
+          "transitionID": "98d528d208fe2d9b8575dc4abe9e44bb322afbddc01d70a122c1381d18ae2e3db28b51ff0550dfbd1d3791c3a66eade1"
+        },
+        {
+          "fromEpoch": 42,
+          "index": 42,
+          "previousTransition": "98d528d208fe2d9b8575dc4abe9e44bb322afbddc01d70a122c1381d18ae2e3db28b51ff0550dfbd1d3791c3a66eade1",
+          "toEpoch": 43,
+          "transitionID": "8ba013f2f4251d611487977673001cdce4ae0983ac5f617aab3422470ffa3587ab02e7299abc245bc6d682ff1aa65df0"
+        },
+        {
+          "fromEpoch": 43,
+          "index": 43,
+          "previousTransition": "8ba013f2f4251d611487977673001cdce4ae0983ac5f617aab3422470ffa3587ab02e7299abc245bc6d682ff1aa65df0",
+          "toEpoch": 44,
+          "transitionID": "843c0ae3a0aa039f6572ec0e01f72518042bd649b600ae86b7e840eefa048577589982cadc6e30bf8463a702e210667a"
+        },
+        {
+          "fromEpoch": 44,
+          "index": 44,
+          "previousTransition": "843c0ae3a0aa039f6572ec0e01f72518042bd649b600ae86b7e840eefa048577589982cadc6e30bf8463a702e210667a",
+          "toEpoch": 45,
+          "transitionID": "ced14f948f07ddc321ceb178d890fa6727d12a98870987ebe1a23333632f0543665f8117df4add2594d77278e377d9d1"
+        },
+        {
+          "fromEpoch": 45,
+          "index": 45,
+          "previousTransition": "ced14f948f07ddc321ceb178d890fa6727d12a98870987ebe1a23333632f0543665f8117df4add2594d77278e377d9d1",
+          "toEpoch": 46,
+          "transitionID": "4fb9883790d9069418f5a0175a7922348f6cda7fcd9f2f1fad58bb4b85b9d06c24f331d590c26eabd35ad6a2e4f1a2d5"
+        },
+        {
+          "fromEpoch": 46,
+          "index": 46,
+          "previousTransition": "4fb9883790d9069418f5a0175a7922348f6cda7fcd9f2f1fad58bb4b85b9d06c24f331d590c26eabd35ad6a2e4f1a2d5",
+          "toEpoch": 47,
+          "transitionID": "bb51e68854310ceee72abbfde0675f60b03f0397c1cf7595085f16c06f94d6d352f59ac172d7a1c2267230bce70fc4b5"
+        },
+        {
+          "fromEpoch": 47,
+          "index": 47,
+          "previousTransition": "bb51e68854310ceee72abbfde0675f60b03f0397c1cf7595085f16c06f94d6d352f59ac172d7a1c2267230bce70fc4b5",
+          "toEpoch": 48,
+          "transitionID": "f0ef3013db7055be55ac45b6cc33767a8bbab6e0bb16af60dde0313567a453ca888f270cb88517210ab48aa389837f9d"
+        },
+        {
+          "fromEpoch": 48,
+          "index": 48,
+          "previousTransition": "f0ef3013db7055be55ac45b6cc33767a8bbab6e0bb16af60dde0313567a453ca888f270cb88517210ab48aa389837f9d",
+          "toEpoch": 49,
+          "transitionID": "baf79b5e016288995f81dd092ccfe2e9629fc896d97bf765a75c97dbec72d9509ff66ef594bdef36728bea9268ce0a5a"
+        },
+        {
+          "fromEpoch": 49,
+          "index": 49,
+          "previousTransition": "baf79b5e016288995f81dd092ccfe2e9629fc896d97bf765a75c97dbec72d9509ff66ef594bdef36728bea9268ce0a5a",
+          "toEpoch": 50,
+          "transitionID": "6e6a2989923dad50cbedc42f14286e975e082875db778526d7dc5e3f71b448d3b84f7ff70e3c35570dd0adbec670c626"
+        },
+        {
+          "fromEpoch": 50,
+          "index": 50,
+          "previousTransition": "6e6a2989923dad50cbedc42f14286e975e082875db778526d7dc5e3f71b448d3b84f7ff70e3c35570dd0adbec670c626",
+          "toEpoch": 51,
+          "transitionID": "a85c81f608f007996e10c10ff71b814221b0d63075104058c7f748745f308b7b2c8bb3207b1c926c80f56a8046f9b6b1"
+        },
+        {
+          "fromEpoch": 51,
+          "index": 51,
+          "previousTransition": "a85c81f608f007996e10c10ff71b814221b0d63075104058c7f748745f308b7b2c8bb3207b1c926c80f56a8046f9b6b1",
+          "toEpoch": 52,
+          "transitionID": "508e5b0de9f11633322902bcdf312de6f03deec040b22531f898b5bb92879796af64166d81df50d9b4850de4b2a6c23e"
+        },
+        {
+          "fromEpoch": 52,
+          "index": 52,
+          "previousTransition": "508e5b0de9f11633322902bcdf312de6f03deec040b22531f898b5bb92879796af64166d81df50d9b4850de4b2a6c23e",
+          "toEpoch": 53,
+          "transitionID": "0d2178835013c17df09b6c33deffd2774bcecd2969d0ae438ce17de7ff5e923a73eedb12393bc4748886ef6c75db0ed9"
+        },
+        {
+          "fromEpoch": 53,
+          "index": 53,
+          "previousTransition": "0d2178835013c17df09b6c33deffd2774bcecd2969d0ae438ce17de7ff5e923a73eedb12393bc4748886ef6c75db0ed9",
+          "toEpoch": 54,
+          "transitionID": "6e79e4e3b2c5c2b7a4b37f6c5604f1b373fb5ff36559796acd76fbbc7a43449fa0d0167376509a0a5ddecc9bf11e5e87"
+        },
+        {
+          "fromEpoch": 54,
+          "index": 54,
+          "previousTransition": "6e79e4e3b2c5c2b7a4b37f6c5604f1b373fb5ff36559796acd76fbbc7a43449fa0d0167376509a0a5ddecc9bf11e5e87",
+          "toEpoch": 55,
+          "transitionID": "0692a3d092960120b0e8daa88629917b452331ae632a161a5124675c6c2b373e55aab20e7fc6abee16b5a674dc46a52f"
+        },
+        {
+          "fromEpoch": 55,
+          "index": 55,
+          "previousTransition": "0692a3d092960120b0e8daa88629917b452331ae632a161a5124675c6c2b373e55aab20e7fc6abee16b5a674dc46a52f",
+          "toEpoch": 56,
+          "transitionID": "523d6f8f1b62dbf199bf7b5ebf0611e49525980d5adddaa87bceffde470ab04217fcf1d19dc1129d98214d81be48aa85"
+        },
+        {
+          "fromEpoch": 56,
+          "index": 56,
+          "previousTransition": "523d6f8f1b62dbf199bf7b5ebf0611e49525980d5adddaa87bceffde470ab04217fcf1d19dc1129d98214d81be48aa85",
+          "toEpoch": 57,
+          "transitionID": "07288e0118a8455f02fe6b6138124d061af67cf6b174b333c93b0b04e89018342194d2b6ef5337a2945a562457b50ca6"
+        },
+        {
+          "fromEpoch": 57,
+          "index": 57,
+          "previousTransition": "07288e0118a8455f02fe6b6138124d061af67cf6b174b333c93b0b04e89018342194d2b6ef5337a2945a562457b50ca6",
+          "toEpoch": 58,
+          "transitionID": "1411c1fa3d1737c147a187c4042a41b1b7db94c1f76372b4f1550391c8d7ae75172318d2a9289cdd3224c9cd65ff722a"
+        },
+        {
+          "fromEpoch": 58,
+          "index": 58,
+          "previousTransition": "1411c1fa3d1737c147a187c4042a41b1b7db94c1f76372b4f1550391c8d7ae75172318d2a9289cdd3224c9cd65ff722a",
+          "toEpoch": 59,
+          "transitionID": "f4f3144ce721de4626e082dcf7bb6ea6a1eff2517a7a980efb8728532da0e34edd4480b2b7d15ab5d5fa3db14742989b"
+        },
+        {
+          "fromEpoch": 59,
+          "index": 59,
+          "previousTransition": "f4f3144ce721de4626e082dcf7bb6ea6a1eff2517a7a980efb8728532da0e34edd4480b2b7d15ab5d5fa3db14742989b",
+          "toEpoch": 60,
+          "transitionID": "b686e374849b5b23a26150a251d3fb455850bd51c03eecc94c1afe547ab07af40c0002c88935e42e9250d78a906005be"
+        },
+        {
+          "fromEpoch": 60,
+          "index": 60,
+          "previousTransition": "b686e374849b5b23a26150a251d3fb455850bd51c03eecc94c1afe547ab07af40c0002c88935e42e9250d78a906005be",
+          "toEpoch": 61,
+          "transitionID": "a7ac7343733d628047f92f95e278b1b90c7a0ca9a7d43c1a93fb6d21d3d09d0a16641db2176bb541218d9fe202e91bcb"
+        },
+        {
+          "fromEpoch": 61,
+          "index": 61,
+          "previousTransition": "a7ac7343733d628047f92f95e278b1b90c7a0ca9a7d43c1a93fb6d21d3d09d0a16641db2176bb541218d9fe202e91bcb",
+          "toEpoch": 62,
+          "transitionID": "ab568308220cdfe318a5b6827d90108ce5c6a372457cea8d32037955073df99f56d5cedcd035ed62fd4d78c73bbcd82c"
+        },
+        {
+          "fromEpoch": 62,
+          "index": 62,
+          "previousTransition": "ab568308220cdfe318a5b6827d90108ce5c6a372457cea8d32037955073df99f56d5cedcd035ed62fd4d78c73bbcd82c",
+          "toEpoch": 63,
+          "transitionID": "8268aac024a9363fc7457f3426fb549a54c0cc8906022b58130b4d68db58a4d460a22f28ca61fed7590dd580ea60a4f7"
+        },
+        {
+          "fromEpoch": 63,
+          "index": 63,
+          "previousTransition": "8268aac024a9363fc7457f3426fb549a54c0cc8906022b58130b4d68db58a4d460a22f28ca61fed7590dd580ea60a4f7",
+          "toEpoch": 64,
+          "transitionID": "cbc69806323e891dc029662495ed4c26dc063dd53a47a9c5f78e6db34ff10acd940cd83a8992672c7d64b43076e9cb9e"
+        }
+      ],
+      "expect": {
+        "outcome": "within-resource-bound",
+        "transitionCount": 64
+      },
+      "id": "chain/64-transitions-at-bound",
+      "operation": "chain-path-bound",
+      "sourceCase": "positive/chain/64-transitions-at-bound",
+      "type": "chain-bound"
+    },
+    {
+      "chain": [
+        {
+          "fromEpoch": 0,
+          "index": 0,
+          "previousTransition": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "toEpoch": 1,
+          "transitionID": "16c61daf5ef93cb0bbd4ec18c96b802dd4a07b33839494a66c8fd5fa5fc4215299595f257c47502eb59be08883ec8f72"
+        },
+        {
+          "fromEpoch": 1,
+          "index": 1,
+          "previousTransition": "16c61daf5ef93cb0bbd4ec18c96b802dd4a07b33839494a66c8fd5fa5fc4215299595f257c47502eb59be08883ec8f72",
+          "toEpoch": 2,
+          "transitionID": "b4069ee79b42b60ed1d09ba73db72ccc253f634d034f3ce88d0fed0813b5d66967d29029012ce8da7445c79c42ab759c"
+        },
+        {
+          "fromEpoch": 2,
+          "index": 2,
+          "previousTransition": "b4069ee79b42b60ed1d09ba73db72ccc253f634d034f3ce88d0fed0813b5d66967d29029012ce8da7445c79c42ab759c",
+          "toEpoch": 3,
+          "transitionID": "1c38aeda324f32f1d4efd2e0a0c667f5336dffff6819dcccc26119843c937c0dfa6392ecddc991dd3d607cc6894f2116"
+        },
+        {
+          "fromEpoch": 3,
+          "index": 3,
+          "previousTransition": "1c38aeda324f32f1d4efd2e0a0c667f5336dffff6819dcccc26119843c937c0dfa6392ecddc991dd3d607cc6894f2116",
+          "toEpoch": 4,
+          "transitionID": "dadc0df53784c3e4451d10eb560065cb5965eebf56b3e84b71566f69e88094403fac0784e83c3da76ff36cc9322637b1"
+        },
+        {
+          "fromEpoch": 4,
+          "index": 4,
+          "previousTransition": "dadc0df53784c3e4451d10eb560065cb5965eebf56b3e84b71566f69e88094403fac0784e83c3da76ff36cc9322637b1",
+          "toEpoch": 5,
+          "transitionID": "9454c3e4a5eedba1d4653549394ac2d600498f959ce8bf593d18d0d439355f6c2ab2ff55418edb9e7acbc5309305c9ee"
+        },
+        {
+          "fromEpoch": 5,
+          "index": 5,
+          "previousTransition": "9454c3e4a5eedba1d4653549394ac2d600498f959ce8bf593d18d0d439355f6c2ab2ff55418edb9e7acbc5309305c9ee",
+          "toEpoch": 6,
+          "transitionID": "0aeaf94ba79ae7e8077cc5cc73bc29c2b065a42e966829fcf5ed27a74f9e4bc1af8be6119b907efcf9554309938be674"
+        },
+        {
+          "fromEpoch": 6,
+          "index": 6,
+          "previousTransition": "0aeaf94ba79ae7e8077cc5cc73bc29c2b065a42e966829fcf5ed27a74f9e4bc1af8be6119b907efcf9554309938be674",
+          "toEpoch": 7,
+          "transitionID": "685d5b15e939098dadadc96980f517c192c3ff2fb4fce9e6d72fe07709754181a47209763f6351df17e18a52869bdf70"
+        },
+        {
+          "fromEpoch": 7,
+          "index": 7,
+          "previousTransition": "685d5b15e939098dadadc96980f517c192c3ff2fb4fce9e6d72fe07709754181a47209763f6351df17e18a52869bdf70",
+          "toEpoch": 8,
+          "transitionID": "80e7fb3101fa4a15c76e1d155c5a4f59e99fb2a4a806c61a52a3ec5f472fad9d8bab96cfc40dd600b45ee3cb4c460c51"
+        },
+        {
+          "fromEpoch": 8,
+          "index": 8,
+          "previousTransition": "80e7fb3101fa4a15c76e1d155c5a4f59e99fb2a4a806c61a52a3ec5f472fad9d8bab96cfc40dd600b45ee3cb4c460c51",
+          "toEpoch": 9,
+          "transitionID": "8c78c05c4ca15ae7c4cb38942ac5c8d4536f2aeccd40b2e0da753e9516eca08aa9c0852b8c7f78e1f5c7e7d4cf8226f8"
+        },
+        {
+          "fromEpoch": 9,
+          "index": 9,
+          "previousTransition": "8c78c05c4ca15ae7c4cb38942ac5c8d4536f2aeccd40b2e0da753e9516eca08aa9c0852b8c7f78e1f5c7e7d4cf8226f8",
+          "toEpoch": 10,
+          "transitionID": "d55e0297a3989a15884278c46038f56fb3d3e58e381a52fbd4e8b922b7f28c644fb181c7ec2b8bd179ce1fd0a0224112"
+        },
+        {
+          "fromEpoch": 10,
+          "index": 10,
+          "previousTransition": "d55e0297a3989a15884278c46038f56fb3d3e58e381a52fbd4e8b922b7f28c644fb181c7ec2b8bd179ce1fd0a0224112",
+          "toEpoch": 11,
+          "transitionID": "b06fe67631e1c059d72264656613c2daffc7422c10c90612444870e9c3985deb368c361ae18037648dc108f0e4bdfc69"
+        },
+        {
+          "fromEpoch": 11,
+          "index": 11,
+          "previousTransition": "b06fe67631e1c059d72264656613c2daffc7422c10c90612444870e9c3985deb368c361ae18037648dc108f0e4bdfc69",
+          "toEpoch": 12,
+          "transitionID": "81b5fb10d2519468166cc0e0ed57aa28d6774944c37e884e051528c96fd3a1bb343f231ac75bf29225cabad71b5e4adb"
+        },
+        {
+          "fromEpoch": 12,
+          "index": 12,
+          "previousTransition": "81b5fb10d2519468166cc0e0ed57aa28d6774944c37e884e051528c96fd3a1bb343f231ac75bf29225cabad71b5e4adb",
+          "toEpoch": 13,
+          "transitionID": "162615be4f7461d971729d60b098cd870ec36740fca1354e1a245a783b6b0bfbb8dada2a1655462d37a8e26fafa20c32"
+        },
+        {
+          "fromEpoch": 13,
+          "index": 13,
+          "previousTransition": "162615be4f7461d971729d60b098cd870ec36740fca1354e1a245a783b6b0bfbb8dada2a1655462d37a8e26fafa20c32",
+          "toEpoch": 14,
+          "transitionID": "8585e38266171f8ce8109ff2aef152c1f66cdc94c5e5fbaaba69fad07ac1b897154edec2d76f8566402b0509c711a545"
+        },
+        {
+          "fromEpoch": 14,
+          "index": 14,
+          "previousTransition": "8585e38266171f8ce8109ff2aef152c1f66cdc94c5e5fbaaba69fad07ac1b897154edec2d76f8566402b0509c711a545",
+          "toEpoch": 15,
+          "transitionID": "43a18a78fa69c351a5279e3cbd67bcd74fc3cc761af215512e0fcb76c8f75b5b986e130acf291573a398b0dcbc6161c1"
+        },
+        {
+          "fromEpoch": 15,
+          "index": 15,
+          "previousTransition": "43a18a78fa69c351a5279e3cbd67bcd74fc3cc761af215512e0fcb76c8f75b5b986e130acf291573a398b0dcbc6161c1",
+          "toEpoch": 16,
+          "transitionID": "5352ea24069b7ac4b06a88a5cb9b01716b3ba320bbe4b18d9148012cc7a6a7a181b117ef706c8489b6d92f499960a10a"
+        },
+        {
+          "fromEpoch": 16,
+          "index": 16,
+          "previousTransition": "5352ea24069b7ac4b06a88a5cb9b01716b3ba320bbe4b18d9148012cc7a6a7a181b117ef706c8489b6d92f499960a10a",
+          "toEpoch": 17,
+          "transitionID": "6cdbd3cb618b51430ba0da1e8c6612c41cdbea245c4f8e17707e77ddefc2209fc60c8dd6bdeb8b151bb8a3afc6b9b7b3"
+        },
+        {
+          "fromEpoch": 17,
+          "index": 17,
+          "previousTransition": "6cdbd3cb618b51430ba0da1e8c6612c41cdbea245c4f8e17707e77ddefc2209fc60c8dd6bdeb8b151bb8a3afc6b9b7b3",
+          "toEpoch": 18,
+          "transitionID": "9fcc125016aa198e3abc86e2d28d3739d24184c20407fcb6e9f0562e13386ebcb8f63cc5e9170caedf1bc7446c849fb2"
+        },
+        {
+          "fromEpoch": 18,
+          "index": 18,
+          "previousTransition": "9fcc125016aa198e3abc86e2d28d3739d24184c20407fcb6e9f0562e13386ebcb8f63cc5e9170caedf1bc7446c849fb2",
+          "toEpoch": 19,
+          "transitionID": "2034acf8a3c70d4227062a06e990000a9c35ec50f81cf3a9e69d02a1d026d6cec6115a0ecb35bb097d877966503f48b7"
+        },
+        {
+          "fromEpoch": 19,
+          "index": 19,
+          "previousTransition": "2034acf8a3c70d4227062a06e990000a9c35ec50f81cf3a9e69d02a1d026d6cec6115a0ecb35bb097d877966503f48b7",
+          "toEpoch": 20,
+          "transitionID": "fb855b62c6d1e23917e8973141abc32b7ed0267e5a3e9b6ad82e15725cfe01909ac245a70f8480291cef52e1552feac5"
+        },
+        {
+          "fromEpoch": 20,
+          "index": 20,
+          "previousTransition": "fb855b62c6d1e23917e8973141abc32b7ed0267e5a3e9b6ad82e15725cfe01909ac245a70f8480291cef52e1552feac5",
+          "toEpoch": 21,
+          "transitionID": "20085f95758bb751652ace0a6af1e2d945cac1175e662e100e37c770fef10f486b31dc2d22e95fb492738968c8b03d77"
+        },
+        {
+          "fromEpoch": 21,
+          "index": 21,
+          "previousTransition": "20085f95758bb751652ace0a6af1e2d945cac1175e662e100e37c770fef10f486b31dc2d22e95fb492738968c8b03d77",
+          "toEpoch": 22,
+          "transitionID": "b23f7434c3f0c756588320ee7c42d993508bfa278fe5820f93d9537c0f7c656186183c1d0357b2a4ddf7e41dc4eb0e59"
+        },
+        {
+          "fromEpoch": 22,
+          "index": 22,
+          "previousTransition": "b23f7434c3f0c756588320ee7c42d993508bfa278fe5820f93d9537c0f7c656186183c1d0357b2a4ddf7e41dc4eb0e59",
+          "toEpoch": 23,
+          "transitionID": "7b4ddc79740d7011ab383723bc97fce1b2fa51ecebebefef5846af4276335b5fb8a1d92ff0915b73fa4c3946421247b3"
+        },
+        {
+          "fromEpoch": 23,
+          "index": 23,
+          "previousTransition": "7b4ddc79740d7011ab383723bc97fce1b2fa51ecebebefef5846af4276335b5fb8a1d92ff0915b73fa4c3946421247b3",
+          "toEpoch": 24,
+          "transitionID": "a0023272ba86a8900883bcc674c751de6fad0180d835fad609fd204644726f8353e0ca3feb462ec15bcab52b1932444c"
+        },
+        {
+          "fromEpoch": 24,
+          "index": 24,
+          "previousTransition": "a0023272ba86a8900883bcc674c751de6fad0180d835fad609fd204644726f8353e0ca3feb462ec15bcab52b1932444c",
+          "toEpoch": 25,
+          "transitionID": "6b081db34cd2c48ddf92b62d0a0ff44781676aac3ac62da1ccd893de1df9b94265669d64f375c7b96787d593ae52f839"
+        },
+        {
+          "fromEpoch": 25,
+          "index": 25,
+          "previousTransition": "6b081db34cd2c48ddf92b62d0a0ff44781676aac3ac62da1ccd893de1df9b94265669d64f375c7b96787d593ae52f839",
+          "toEpoch": 26,
+          "transitionID": "7bbff76c2be92ef21633408410b630117b9e7f7e0fc2ec7f84d85f7ccc7fc74454bfc975f5eb05207db9f37d725233e2"
+        },
+        {
+          "fromEpoch": 26,
+          "index": 26,
+          "previousTransition": "7bbff76c2be92ef21633408410b630117b9e7f7e0fc2ec7f84d85f7ccc7fc74454bfc975f5eb05207db9f37d725233e2",
+          "toEpoch": 27,
+          "transitionID": "1de48871349cad4c5d3d2d40530051d2778f6957512bda353e868ca636b0f42184bbff9d9b516ccffa70b5f3e96754ed"
+        },
+        {
+          "fromEpoch": 27,
+          "index": 27,
+          "previousTransition": "1de48871349cad4c5d3d2d40530051d2778f6957512bda353e868ca636b0f42184bbff9d9b516ccffa70b5f3e96754ed",
+          "toEpoch": 28,
+          "transitionID": "c748ee04052722ec9a5cce50bbf816136fc9cd4b5d62c437ad4a5878129f2559bcd3382e8f5a0f38b678ee97a135b0d3"
+        },
+        {
+          "fromEpoch": 28,
+          "index": 28,
+          "previousTransition": "c748ee04052722ec9a5cce50bbf816136fc9cd4b5d62c437ad4a5878129f2559bcd3382e8f5a0f38b678ee97a135b0d3",
+          "toEpoch": 29,
+          "transitionID": "6cba7b91942f325e90149bb9f6ae7d6f45675b231b86f6ef9b2c8960d544378f88d608d7d45aedb4199b636f1140b517"
+        },
+        {
+          "fromEpoch": 29,
+          "index": 29,
+          "previousTransition": "6cba7b91942f325e90149bb9f6ae7d6f45675b231b86f6ef9b2c8960d544378f88d608d7d45aedb4199b636f1140b517",
+          "toEpoch": 30,
+          "transitionID": "29fc81e8d4a24904c649d7da1a5ac1c334bb8b13b4136efbd10d5d0e5f7ab3cbed7dc3cd4e4f158846f9ec9976fc1eb7"
+        },
+        {
+          "fromEpoch": 30,
+          "index": 30,
+          "previousTransition": "29fc81e8d4a24904c649d7da1a5ac1c334bb8b13b4136efbd10d5d0e5f7ab3cbed7dc3cd4e4f158846f9ec9976fc1eb7",
+          "toEpoch": 31,
+          "transitionID": "8261ead4107d2f5acfacbf4d6ee1dc36ed543e7e793557c4bb33acf21e383c2dab517987aa35197f1c4994fb31ad02ba"
+        },
+        {
+          "fromEpoch": 31,
+          "index": 31,
+          "previousTransition": "8261ead4107d2f5acfacbf4d6ee1dc36ed543e7e793557c4bb33acf21e383c2dab517987aa35197f1c4994fb31ad02ba",
+          "toEpoch": 32,
+          "transitionID": "4bd1efc545d96a24c543199d4a48ae7db8f7b086fad4a279e17b5fe4f3cca2e5ecd110d1aba0c00b4d5ae74e485a7409"
+        },
+        {
+          "fromEpoch": 32,
+          "index": 32,
+          "previousTransition": "4bd1efc545d96a24c543199d4a48ae7db8f7b086fad4a279e17b5fe4f3cca2e5ecd110d1aba0c00b4d5ae74e485a7409",
+          "toEpoch": 33,
+          "transitionID": "a4a57ffc71cf474a2527eba5bf6b98e047c000d293846bd5ba7bf6d3562342352286a82d70d9e2874d8e0cb64403cb04"
+        },
+        {
+          "fromEpoch": 33,
+          "index": 33,
+          "previousTransition": "a4a57ffc71cf474a2527eba5bf6b98e047c000d293846bd5ba7bf6d3562342352286a82d70d9e2874d8e0cb64403cb04",
+          "toEpoch": 34,
+          "transitionID": "6d512b57faa0387b72064c2a05a6757aec0ecdfd09780bfc1bcccd61e22dd336eb11503b0afea46a11f4faa0f0e6a193"
+        },
+        {
+          "fromEpoch": 34,
+          "index": 34,
+          "previousTransition": "6d512b57faa0387b72064c2a05a6757aec0ecdfd09780bfc1bcccd61e22dd336eb11503b0afea46a11f4faa0f0e6a193",
+          "toEpoch": 35,
+          "transitionID": "298f348fb2ae5e936a09e4d1c6efb76d5144ed7d35e95fd1894d84ae9fb0f52b7ac3cf9ccb7040519fb0f80af02fe191"
+        },
+        {
+          "fromEpoch": 35,
+          "index": 35,
+          "previousTransition": "298f348fb2ae5e936a09e4d1c6efb76d5144ed7d35e95fd1894d84ae9fb0f52b7ac3cf9ccb7040519fb0f80af02fe191",
+          "toEpoch": 36,
+          "transitionID": "dd1b3bd4b3e2de666ccffde27eb2ac6381ff31ec5ca552cfaa8840583299b2608de63b16aecbc0e287d104e97d347740"
+        },
+        {
+          "fromEpoch": 36,
+          "index": 36,
+          "previousTransition": "dd1b3bd4b3e2de666ccffde27eb2ac6381ff31ec5ca552cfaa8840583299b2608de63b16aecbc0e287d104e97d347740",
+          "toEpoch": 37,
+          "transitionID": "37e8b3875fb733dbee330927caf93679dfbe4063b8aeb6709e2fd7e564089d53880c684bc3b0e457d0bc25acccd25e1d"
+        },
+        {
+          "fromEpoch": 37,
+          "index": 37,
+          "previousTransition": "37e8b3875fb733dbee330927caf93679dfbe4063b8aeb6709e2fd7e564089d53880c684bc3b0e457d0bc25acccd25e1d",
+          "toEpoch": 38,
+          "transitionID": "875356812a88bb3a9a6edc737cd9ad55423a41204806224ff713d9934e2c4b33590aca004a9a70fa5202c9ea11cc3fe1"
+        },
+        {
+          "fromEpoch": 38,
+          "index": 38,
+          "previousTransition": "875356812a88bb3a9a6edc737cd9ad55423a41204806224ff713d9934e2c4b33590aca004a9a70fa5202c9ea11cc3fe1",
+          "toEpoch": 39,
+          "transitionID": "78f7ab519e980de9a6f6d8f22fb46c0cb734e62603af66dea9bf156617a0b4518ab6db7fc7a87a08643a86098eb9aff2"
+        },
+        {
+          "fromEpoch": 39,
+          "index": 39,
+          "previousTransition": "78f7ab519e980de9a6f6d8f22fb46c0cb734e62603af66dea9bf156617a0b4518ab6db7fc7a87a08643a86098eb9aff2",
+          "toEpoch": 40,
+          "transitionID": "d7e0c21810e4b08a11760163adeca8cfde2ed8cafdd78a55c1683b904043e9d1b7538a305eeaee01fc39c5e74ce73778"
+        },
+        {
+          "fromEpoch": 40,
+          "index": 40,
+          "previousTransition": "d7e0c21810e4b08a11760163adeca8cfde2ed8cafdd78a55c1683b904043e9d1b7538a305eeaee01fc39c5e74ce73778",
+          "toEpoch": 41,
+          "transitionID": "31ed67e825ce192c289410f395c2fdd7debc86f7584c2d87899fdd865bee132562b70be2d8acb6242d88c6350980843d"
+        },
+        {
+          "fromEpoch": 41,
+          "index": 41,
+          "previousTransition": "31ed67e825ce192c289410f395c2fdd7debc86f7584c2d87899fdd865bee132562b70be2d8acb6242d88c6350980843d",
+          "toEpoch": 42,
+          "transitionID": "98d528d208fe2d9b8575dc4abe9e44bb322afbddc01d70a122c1381d18ae2e3db28b51ff0550dfbd1d3791c3a66eade1"
+        },
+        {
+          "fromEpoch": 42,
+          "index": 42,
+          "previousTransition": "98d528d208fe2d9b8575dc4abe9e44bb322afbddc01d70a122c1381d18ae2e3db28b51ff0550dfbd1d3791c3a66eade1",
+          "toEpoch": 43,
+          "transitionID": "8ba013f2f4251d611487977673001cdce4ae0983ac5f617aab3422470ffa3587ab02e7299abc245bc6d682ff1aa65df0"
+        },
+        {
+          "fromEpoch": 43,
+          "index": 43,
+          "previousTransition": "8ba013f2f4251d611487977673001cdce4ae0983ac5f617aab3422470ffa3587ab02e7299abc245bc6d682ff1aa65df0",
+          "toEpoch": 44,
+          "transitionID": "843c0ae3a0aa039f6572ec0e01f72518042bd649b600ae86b7e840eefa048577589982cadc6e30bf8463a702e210667a"
+        },
+        {
+          "fromEpoch": 44,
+          "index": 44,
+          "previousTransition": "843c0ae3a0aa039f6572ec0e01f72518042bd649b600ae86b7e840eefa048577589982cadc6e30bf8463a702e210667a",
+          "toEpoch": 45,
+          "transitionID": "ced14f948f07ddc321ceb178d890fa6727d12a98870987ebe1a23333632f0543665f8117df4add2594d77278e377d9d1"
+        },
+        {
+          "fromEpoch": 45,
+          "index": 45,
+          "previousTransition": "ced14f948f07ddc321ceb178d890fa6727d12a98870987ebe1a23333632f0543665f8117df4add2594d77278e377d9d1",
+          "toEpoch": 46,
+          "transitionID": "4fb9883790d9069418f5a0175a7922348f6cda7fcd9f2f1fad58bb4b85b9d06c24f331d590c26eabd35ad6a2e4f1a2d5"
+        },
+        {
+          "fromEpoch": 46,
+          "index": 46,
+          "previousTransition": "4fb9883790d9069418f5a0175a7922348f6cda7fcd9f2f1fad58bb4b85b9d06c24f331d590c26eabd35ad6a2e4f1a2d5",
+          "toEpoch": 47,
+          "transitionID": "bb51e68854310ceee72abbfde0675f60b03f0397c1cf7595085f16c06f94d6d352f59ac172d7a1c2267230bce70fc4b5"
+        },
+        {
+          "fromEpoch": 47,
+          "index": 47,
+          "previousTransition": "bb51e68854310ceee72abbfde0675f60b03f0397c1cf7595085f16c06f94d6d352f59ac172d7a1c2267230bce70fc4b5",
+          "toEpoch": 48,
+          "transitionID": "f0ef3013db7055be55ac45b6cc33767a8bbab6e0bb16af60dde0313567a453ca888f270cb88517210ab48aa389837f9d"
+        },
+        {
+          "fromEpoch": 48,
+          "index": 48,
+          "previousTransition": "f0ef3013db7055be55ac45b6cc33767a8bbab6e0bb16af60dde0313567a453ca888f270cb88517210ab48aa389837f9d",
+          "toEpoch": 49,
+          "transitionID": "baf79b5e016288995f81dd092ccfe2e9629fc896d97bf765a75c97dbec72d9509ff66ef594bdef36728bea9268ce0a5a"
+        },
+        {
+          "fromEpoch": 49,
+          "index": 49,
+          "previousTransition": "baf79b5e016288995f81dd092ccfe2e9629fc896d97bf765a75c97dbec72d9509ff66ef594bdef36728bea9268ce0a5a",
+          "toEpoch": 50,
+          "transitionID": "6e6a2989923dad50cbedc42f14286e975e082875db778526d7dc5e3f71b448d3b84f7ff70e3c35570dd0adbec670c626"
+        },
+        {
+          "fromEpoch": 50,
+          "index": 50,
+          "previousTransition": "6e6a2989923dad50cbedc42f14286e975e082875db778526d7dc5e3f71b448d3b84f7ff70e3c35570dd0adbec670c626",
+          "toEpoch": 51,
+          "transitionID": "a85c81f608f007996e10c10ff71b814221b0d63075104058c7f748745f308b7b2c8bb3207b1c926c80f56a8046f9b6b1"
+        },
+        {
+          "fromEpoch": 51,
+          "index": 51,
+          "previousTransition": "a85c81f608f007996e10c10ff71b814221b0d63075104058c7f748745f308b7b2c8bb3207b1c926c80f56a8046f9b6b1",
+          "toEpoch": 52,
+          "transitionID": "508e5b0de9f11633322902bcdf312de6f03deec040b22531f898b5bb92879796af64166d81df50d9b4850de4b2a6c23e"
+        },
+        {
+          "fromEpoch": 52,
+          "index": 52,
+          "previousTransition": "508e5b0de9f11633322902bcdf312de6f03deec040b22531f898b5bb92879796af64166d81df50d9b4850de4b2a6c23e",
+          "toEpoch": 53,
+          "transitionID": "0d2178835013c17df09b6c33deffd2774bcecd2969d0ae438ce17de7ff5e923a73eedb12393bc4748886ef6c75db0ed9"
+        },
+        {
+          "fromEpoch": 53,
+          "index": 53,
+          "previousTransition": "0d2178835013c17df09b6c33deffd2774bcecd2969d0ae438ce17de7ff5e923a73eedb12393bc4748886ef6c75db0ed9",
+          "toEpoch": 54,
+          "transitionID": "6e79e4e3b2c5c2b7a4b37f6c5604f1b373fb5ff36559796acd76fbbc7a43449fa0d0167376509a0a5ddecc9bf11e5e87"
+        },
+        {
+          "fromEpoch": 54,
+          "index": 54,
+          "previousTransition": "6e79e4e3b2c5c2b7a4b37f6c5604f1b373fb5ff36559796acd76fbbc7a43449fa0d0167376509a0a5ddecc9bf11e5e87",
+          "toEpoch": 55,
+          "transitionID": "0692a3d092960120b0e8daa88629917b452331ae632a161a5124675c6c2b373e55aab20e7fc6abee16b5a674dc46a52f"
+        },
+        {
+          "fromEpoch": 55,
+          "index": 55,
+          "previousTransition": "0692a3d092960120b0e8daa88629917b452331ae632a161a5124675c6c2b373e55aab20e7fc6abee16b5a674dc46a52f",
+          "toEpoch": 56,
+          "transitionID": "523d6f8f1b62dbf199bf7b5ebf0611e49525980d5adddaa87bceffde470ab04217fcf1d19dc1129d98214d81be48aa85"
+        },
+        {
+          "fromEpoch": 56,
+          "index": 56,
+          "previousTransition": "523d6f8f1b62dbf199bf7b5ebf0611e49525980d5adddaa87bceffde470ab04217fcf1d19dc1129d98214d81be48aa85",
+          "toEpoch": 57,
+          "transitionID": "07288e0118a8455f02fe6b6138124d061af67cf6b174b333c93b0b04e89018342194d2b6ef5337a2945a562457b50ca6"
+        },
+        {
+          "fromEpoch": 57,
+          "index": 57,
+          "previousTransition": "07288e0118a8455f02fe6b6138124d061af67cf6b174b333c93b0b04e89018342194d2b6ef5337a2945a562457b50ca6",
+          "toEpoch": 58,
+          "transitionID": "1411c1fa3d1737c147a187c4042a41b1b7db94c1f76372b4f1550391c8d7ae75172318d2a9289cdd3224c9cd65ff722a"
+        },
+        {
+          "fromEpoch": 58,
+          "index": 58,
+          "previousTransition": "1411c1fa3d1737c147a187c4042a41b1b7db94c1f76372b4f1550391c8d7ae75172318d2a9289cdd3224c9cd65ff722a",
+          "toEpoch": 59,
+          "transitionID": "f4f3144ce721de4626e082dcf7bb6ea6a1eff2517a7a980efb8728532da0e34edd4480b2b7d15ab5d5fa3db14742989b"
+        },
+        {
+          "fromEpoch": 59,
+          "index": 59,
+          "previousTransition": "f4f3144ce721de4626e082dcf7bb6ea6a1eff2517a7a980efb8728532da0e34edd4480b2b7d15ab5d5fa3db14742989b",
+          "toEpoch": 60,
+          "transitionID": "b686e374849b5b23a26150a251d3fb455850bd51c03eecc94c1afe547ab07af40c0002c88935e42e9250d78a906005be"
+        },
+        {
+          "fromEpoch": 60,
+          "index": 60,
+          "previousTransition": "b686e374849b5b23a26150a251d3fb455850bd51c03eecc94c1afe547ab07af40c0002c88935e42e9250d78a906005be",
+          "toEpoch": 61,
+          "transitionID": "a7ac7343733d628047f92f95e278b1b90c7a0ca9a7d43c1a93fb6d21d3d09d0a16641db2176bb541218d9fe202e91bcb"
+        },
+        {
+          "fromEpoch": 61,
+          "index": 61,
+          "previousTransition": "a7ac7343733d628047f92f95e278b1b90c7a0ca9a7d43c1a93fb6d21d3d09d0a16641db2176bb541218d9fe202e91bcb",
+          "toEpoch": 62,
+          "transitionID": "ab568308220cdfe318a5b6827d90108ce5c6a372457cea8d32037955073df99f56d5cedcd035ed62fd4d78c73bbcd82c"
+        },
+        {
+          "fromEpoch": 62,
+          "index": 62,
+          "previousTransition": "ab568308220cdfe318a5b6827d90108ce5c6a372457cea8d32037955073df99f56d5cedcd035ed62fd4d78c73bbcd82c",
+          "toEpoch": 63,
+          "transitionID": "8268aac024a9363fc7457f3426fb549a54c0cc8906022b58130b4d68db58a4d460a22f28ca61fed7590dd580ea60a4f7"
+        },
+        {
+          "fromEpoch": 63,
+          "index": 63,
+          "previousTransition": "8268aac024a9363fc7457f3426fb549a54c0cc8906022b58130b4d68db58a4d460a22f28ca61fed7590dd580ea60a4f7",
+          "toEpoch": 64,
+          "transitionID": "cbc69806323e891dc029662495ed4c26dc063dd53a47a9c5f78e6db34ff10acd940cd83a8992672c7d64b43076e9cb9e"
+        },
+        {
+          "fromEpoch": 64,
+          "index": 64,
+          "previousTransition": "cbc69806323e891dc029662495ed4c26dc063dd53a47a9c5f78e6db34ff10acd940cd83a8992672c7d64b43076e9cb9e",
+          "toEpoch": 65,
+          "transitionID": "325c32bf62033d9470d197707f319a54bd12e1fd1301a8604ae39d8f9aace970e6574ba4efebe6b769cc5d6293e15e0f"
+        }
+      ],
+      "expect": {
+        "code": "ERR_TRANSITION_CHAIN_BOUND",
+        "offset": 64,
+        "outcome": "refusal",
+        "transitionCount": 65
+      },
+      "id": "chain/65-transitions-over-bound",
+      "operation": "chain-path-bound",
+      "sourceCase": "negative/chain/65-transitions-over-bound",
+      "type": "chain-bound"
+    },
+    {
+      "expect": {
+        "bindingOutcome": "refusal",
+        "code": "ERR_PCC_DIGEST_MISMATCH",
+        "field": "publication.publicationDigest",
+        "structuralOutcome": "accept",
+        "structuralReencode": "byte-exact"
+      },
+      "id": "authority/pcc/roundtrip-is-not-digest-authority",
+      "object": "negative-object/pcc/publication-v1-digest-domain",
+      "operation": "pcc-roundtrip-then-bindings",
+      "type": "authority-distinction"
+    },
+    {
+      "acceptFile": "accept-epoch-1.bin",
+      "authorityFile": "reject-missing-authority.bin",
+      "expect": {
+        "authorityOutcome": "reject",
+        "field": "authorityEvidence",
+        "kind": "NotEnabled",
+        "offset": 21803,
+        "structuralOutcome": "accept"
+      },
+      "id": "authority/transition/roundtrip-is-not-authority",
+      "operation": "transition-roundtrip-then-authority",
+      "sameBytes": true,
+      "type": "authority-distinction"
+    }
+  ],
+  "coverage": {
+    "chainBoundaries": [
+      64,
+      65
+    ],
+    "epochs": [
+      0,
+      1,
+      2
+    ],
+    "evidenceKinds": {
+      "1": "anchor",
+      "10": "git-mapping",
+      "11": "live-check",
+      "2": "policy-chain",
+      "3": "transition",
+      "4": "roster",
+      "5": "request",
+      "6": "receipt",
+      "7": "checkpoint",
+      "8": "strict-item",
+      "9": "chain-link"
+    },
+    "positiveDescriptorCases": 6,
+    "positiveLegacyPccCases": 1,
+    "positivePccCases": 6,
+    "positiveTransitionPayloadCases": 4,
+    "positiveWitnessObjectCases": 6,
+    "profiles": [
+      "strict",
+      "composite"
+    ],
+    "rosterAuthorityCases": 28,
+    "transitionEpochs": [
+      1,
+      2
+    ],
+    "wireObjectReferences": 76
+  },
+  "limits": {
+    "candidateTransitionPackageBytes": 262144,
+    "canonicalRosterTransitionEvidenceBytes": 262144,
+    "descriptorBytes": 1048576,
+    "descriptorEntries": 1024,
+    "evidenceObjectBytes": 1048576,
+    "historicalStandalonePackageBytes": 1048576,
+    "operatorsPerRoster": 64,
+    "transitionsPerVerificationPath": 64,
+    "v2PccBytes": 16777216
+  },
+  "objects": [
+    {
+      "byteLength": 9833,
+      "epoch": 0,
+      "id": "m7-wire/composite/change-proof-v2/epoch0",
+      "kind": "change-proof-v2",
+      "profile": "composite",
+      "sha256": "da3f02a1e536c05ad5aca48973d062cd4069efde138046a295831cd642d1ce6b",
+      "sha384": "1ac75bd68fc3fea5cd43cbea85476cc2cd809b9de588e45e346a124f153a8001e9096ac669f974772424ce1c58bfaa9e",
+      "source": "m7-wire",
+      "sourceId": "composite/change-proof-v2/epoch0"
+    },
+    {
+      "byteLength": 10121,
+      "epoch": 1,
+      "id": "m7-wire/composite/change-proof-v2/epoch1",
+      "kind": "change-proof-v2",
+      "profile": "composite",
+      "sha256": "a82ea1cb38b2072063d84bfc4f4dd5919de9d84be4550433b66a6f5fa8d1f5d8",
+      "sha384": "73f2da1146ab486e8db5b66b7ba33c2ddc710eb372bff8f6fdb2336c0e3227b0eb5b4f2aa6a1011649f098a88da7f65e",
+      "source": "m7-wire",
+      "sourceId": "composite/change-proof-v2/epoch1"
+    },
+    {
+      "byteLength": 10409,
+      "epoch": 2,
+      "id": "m7-wire/composite/change-proof-v2/epoch2",
+      "kind": "change-proof-v2",
+      "profile": "composite",
+      "sha256": "1498aefae467921b6d63e25767ddd569470dc577c6bb6f0a391d0c21789f3072",
+      "sha384": "01ad91f3e9f6cc474c48881fea909a0ff3eb927a476a4a85f608ed5bcf82983a685db361f936672e3b77afe4daa8245c",
+      "source": "m7-wire",
+      "sourceId": "composite/change-proof-v2/epoch2"
+    },
+    {
+      "byteLength": 627,
+      "epoch": 0,
+      "id": "m7-wire/composite/policy-release-payload/epoch0",
+      "kind": "policy-release-payload",
+      "profile": "composite",
+      "sha256": "31eccf7b0d86cab7fa760cf86630767191515d1a80e288dcf4f40ca0685dc7af",
+      "sha384": "e42a140dc762d1380ffe59cb7da25b92ecea8bcc68275304477ce44a42b0273b66ed4e6165bd7e8fce260299be09d624",
+      "source": "m7-wire",
+      "sourceId": "composite/policy-release-payload/epoch0"
+    },
+    {
+      "byteLength": 627,
+      "epoch": 1,
+      "id": "m7-wire/composite/policy-release-payload/epoch1",
+      "kind": "policy-release-payload",
+      "profile": "composite",
+      "sha256": "c2fc7244875dc7cd16c2c2c03ed7579bfb948cf2d607c6520bf059f811f54558",
+      "sha384": "c11d5b610c86f44f1e4deef1a5652a2d109c5f7610d0d677d03a570cd22da4c4318a51aa9dc60d70e248a3d29f3280f9",
+      "source": "m7-wire",
+      "sourceId": "composite/policy-release-payload/epoch1"
+    },
+    {
+      "byteLength": 627,
+      "epoch": 2,
+      "id": "m7-wire/composite/policy-release-payload/epoch2",
+      "kind": "policy-release-payload",
+      "profile": "composite",
+      "sha256": "643aa5bf6efa07cd4e65af62a8ad3c59336f25461cbd6e302208898d2f928c6b",
+      "sha384": "5bb193622272efcbfe2b77472ac0848aef2d4f0dc5284c2bb0e58e0b19cb5d7e59a075c43f7c23245ded861456fc1072",
+      "source": "m7-wire",
+      "sourceId": "composite/policy-release-payload/epoch2"
+    },
+    {
+      "byteLength": 5398,
+      "epoch": 0,
+      "id": "m7-wire/composite/policy-release/epoch0",
+      "kind": "policy-release",
+      "profile": "composite",
+      "sha256": "1f76ec769bab8bbf924857426de349a0f508016950a880960a92e3189ab46dc5",
+      "sha384": "697025236e16f6c023148e359b55222a0b5b7baa78319668e5bb6988017ee11202ca7b8ea3357d0b9dffd85ef4a2886c",
+      "source": "m7-wire",
+      "sourceId": "composite/policy-release/epoch0"
+    },
+    {
+      "byteLength": 5396,
+      "epoch": 1,
+      "id": "m7-wire/composite/policy-release/epoch1",
+      "kind": "policy-release",
+      "profile": "composite",
+      "sha256": "23ba420fb67840054db8cc251627199cf4e8141baa0e6886df12f0d91c5cbe31",
+      "sha384": "8a12d1b60210f42c45a270b4eaa563c9ea00867cd80cb72f7dd2e5ac9b635da1a14f1310275881074534ec5a6c0dc532",
+      "source": "m7-wire",
+      "sourceId": "composite/policy-release/epoch1"
+    },
+    {
+      "byteLength": 5398,
+      "epoch": 2,
+      "id": "m7-wire/composite/policy-release/epoch2",
+      "kind": "policy-release",
+      "profile": "composite",
+      "sha256": "45ff76c121397acb4f5447151c43fd57de5d96f198d1bcd2ab92463189b64fc5",
+      "sha384": "0818cf797a00ff1ad9b9d6a473cce7d155c9c0a0805c82287bb6eab7020b157128b29d39a3d9a78c9db18c0ad62a24d6",
+      "source": "m7-wire",
+      "sourceId": "composite/policy-release/epoch2"
+    },
+    {
+      "byteLength": 11235,
+      "epoch": 0,
+      "id": "m7-wire/composite/roster/epoch0",
+      "kind": "canonical-roster",
+      "profile": "composite",
+      "sha256": "7d3cc3ae6fdba1ee58896b187a2ae0b62c7ca4c4b3711af3758df7175987830c",
+      "sha384": "31fea51e4aa8ac401796bbb7089b7fa71be5cb2ce1b3408ada849c88ef6740d7d127b334e37860b3fe28ecd973ad0b41",
+      "source": "m7-wire",
+      "sourceId": "composite/roster/epoch0"
+    },
+    {
+      "byteLength": 11235,
+      "epoch": 1,
+      "id": "m7-wire/composite/roster/epoch1",
+      "kind": "canonical-roster",
+      "profile": "composite",
+      "sha256": "292b6a91d960c1c01b1776b6c1ebd316c437a1499046b77d74c66fd5d04029ee",
+      "sha384": "0b851cceb99c2102562212fef441a045fc583e78bff54cb788e907a8618b0e2a4eaba3190c7b3809f1b7a0c6e85742da",
+      "source": "m7-wire",
+      "sourceId": "composite/roster/epoch1"
+    },
+    {
+      "byteLength": 11235,
+      "epoch": 2,
+      "id": "m7-wire/composite/roster/epoch2",
+      "kind": "canonical-roster",
+      "profile": "composite",
+      "sha256": "4051dc81aac1e2bdc59b0d9665efd23294640138d240cd6ce3b9f14321c50979",
+      "sha384": "1b70c07d26f2f3b77a71687dbf65d90b3be3264cecba8253468477ef1072a2e4d021bd374b18405789ec347db9c511d7",
+      "source": "m7-wire",
+      "sourceId": "composite/roster/epoch2"
+    },
+    {
+      "byteLength": 16801,
+      "epoch": 1,
+      "id": "m7-wire/composite/transition-package/epoch1",
+      "kind": "transition-package",
+      "profile": "composite",
+      "sha256": "7d9d9585bc0c903e8a56f2565e04f421b1a41a80c28e81cc6892a1794dfaaf9d",
+      "sha384": "48699eac06ece8c36fd88e3ee9b4c63f89948f2ac9e50d8827f82cda224db96f50d916216f5af4f23ef3c1ccbc12bdf6",
+      "source": "m7-wire",
+      "sourceId": "composite/transition-package/epoch1"
+    },
+    {
+      "byteLength": 16806,
+      "epoch": 1,
+      "id": "m7-wire/composite/transition-package/epoch1-fork",
+      "kind": "transition-package",
+      "profile": "composite",
+      "sha256": "4a7eedc8b024eed1ebf199ad513cfe0d45e3951a6ecbb8606da3299a5a4ab745",
+      "sha384": "4fa4e9d9bdc77149f280932a15c7287e151c795b03c747604b015c16e1edef599e8b47beafb45eb387d65f5d0270f713",
+      "source": "m7-wire",
+      "sourceId": "composite/transition-package/epoch1-fork"
+    },
+    {
+      "byteLength": 16800,
+      "epoch": 2,
+      "id": "m7-wire/composite/transition-package/epoch2",
+      "kind": "transition-package",
+      "profile": "composite",
+      "sha256": "6b7aaff5ff9adebdf0d31940f5a21643d2b802c78216ab69ca19c469c6a97fc0",
+      "sha384": "8fabd93de1144ec0a52779820446ce7025ad532dad566c794b34fd5302b88a10ee0abd52aff9ee4193ce0601c171ae0f",
+      "source": "m7-wire",
+      "sourceId": "composite/transition-package/epoch2"
+    },
+    {
+      "byteLength": 11961,
+      "epoch": 1,
+      "id": "m7-wire/composite/transition-payload/epoch1",
+      "kind": "transition-payload",
+      "profile": "composite",
+      "sha256": "3cad454e8db589d288ae46f70b52ffa21c0db6c239a5ea7e1be4ad2a868c4b80",
+      "sha384": "8e7a9f73ed2eb3b62a51eedde589a7edcad91981e66b5e3a614817abc53fc4befcec96d555191e48d7b6b2105aa2ab53",
+      "source": "m7-wire",
+      "sourceId": "composite/transition-payload/epoch1"
+    },
+    {
+      "byteLength": 11961,
+      "epoch": 1,
+      "id": "m7-wire/composite/transition-payload/epoch1-fork",
+      "kind": "transition-payload",
+      "profile": "composite",
+      "sha256": "fac8ae55349049505a27631481a8c17bd969211e6a4449e37c3b843e35d27d6d",
+      "sha384": "37cab56fca66e5f2842d981bcfbffa5c98f8705d21a236c295a9efd290b688a9e54e244d085fc2105341a211d87b1102",
+      "source": "m7-wire",
+      "sourceId": "composite/transition-payload/epoch1-fork"
+    },
+    {
+      "byteLength": 11961,
+      "epoch": 2,
+      "id": "m7-wire/composite/transition-payload/epoch2",
+      "kind": "transition-payload",
+      "profile": "composite",
+      "sha256": "c52d14b381c4ef2a3ed08710c75354c7db4276b60c3f119d56ae237483ffa456",
+      "sha384": "78e0ed5b23697e0bca16590e50578e3d245033c2ea363fe79f72d7d667550be843e2d6c304a823c4ec7ff7f97d92c7b9",
+      "source": "m7-wire",
+      "sourceId": "composite/transition-payload/epoch2"
+    },
+    {
+      "byteLength": 1048,
+      "epoch": 0,
+      "id": "m7-wire/composite/witness-evidence/epoch0",
+      "kind": "witness-evidence-descriptor",
+      "profile": "composite",
+      "sha256": "f2e68349580de3fd8f96e41d585bb660d5f6d49f1efc33980c474d5ada3077c1",
+      "sha384": "bf2676bf428dff857b48325ff440d523e4f0a71a794d96996d472cfc4933da8ba2a6b38532a3a6db640d2ac3d174fcc3",
+      "source": "m7-wire",
+      "sourceId": "composite/witness-evidence/epoch0"
+    },
+    {
+      "byteLength": 1336,
+      "epoch": 1,
+      "id": "m7-wire/composite/witness-evidence/epoch1",
+      "kind": "witness-evidence-descriptor",
+      "profile": "composite",
+      "sha256": "a5db64e3539468651b8c8017f357d7b4d36d91186d3c6ea0c5f7d7dcacefb1e7",
+      "sha384": "b633ce4c8f1b1bb982e2d82f9bd42b3bcd36c0e6aa154314abdb70611b2bf6bfd6c6046fb2b811f190017295422ff4ec",
+      "source": "m7-wire",
+      "sourceId": "composite/witness-evidence/epoch1"
+    },
+    {
+      "byteLength": 1624,
+      "epoch": 2,
+      "id": "m7-wire/composite/witness-evidence/epoch2",
+      "kind": "witness-evidence-descriptor",
+      "profile": "composite",
+      "sha256": "5e9d73c3d579a684fece41753e38dac22659c1586badaaeadf060b7060efae5d",
+      "sha384": "9f4f0855610cac5d63eff1f1c73e56e986d17f8098e5f8ef84dde3fe15fca9c9d8f3b116fe9c83fd817b392006161a08",
+      "source": "m7-wire",
+      "sourceId": "composite/witness-evidence/epoch2"
+    },
+    {
+      "byteLength": 643,
+      "epoch": 0,
+      "id": "m7-wire/composite/witness-receipt/epoch0",
+      "kind": "witness-receipt",
+      "profile": "composite",
+      "sha256": "828e693ba35678f0caa46161c95735131a1c0dbfa8a1f06b9b2db7ef37e7007e",
+      "sha384": "dedbf96662c9044a9afc24f427bf89d22e80c0c3ba2a066745cb272210ac4e430ca4983d9b6023256905dc94aeebd654",
+      "source": "m7-wire",
+      "sourceId": "composite/witness-receipt/epoch0"
+    },
+    {
+      "byteLength": 1290,
+      "epoch": 1,
+      "id": "m7-wire/composite/witness-receipt/epoch1",
+      "kind": "witness-receipt",
+      "profile": "composite",
+      "sha256": "24d296d5d12ca6e7c2e942fd7793842c30476e8019b098faeb52ed68d33f0292",
+      "sha384": "7af467844364927da7091b8673527c292d463bb871cdeacbe816ca483a654c8f8feeab13172806a4c0365b8008e44c04",
+      "source": "m7-wire",
+      "sourceId": "composite/witness-receipt/epoch1"
+    },
+    {
+      "byteLength": 1937,
+      "epoch": 2,
+      "id": "m7-wire/composite/witness-receipt/epoch2",
+      "kind": "witness-receipt",
+      "profile": "composite",
+      "sha256": "52ab5d020ed58122027b82d0561e651b28829a6711b3a067114a7fc26c39f6a7",
+      "sha384": "a341bc110f5e7dcfcfe08e919891dd5f4eff2724e78cd94270a977b27e54327d2e9e92382efc898966f01776dd2b6740",
+      "source": "m7-wire",
+      "sourceId": "composite/witness-receipt/epoch2"
+    },
+    {
+      "byteLength": 493,
+      "epoch": 0,
+      "id": "m7-wire/composite/witness-request/epoch0",
+      "kind": "witness-request",
+      "profile": "composite",
+      "sha256": "df6b444c16fd290033adb303e5388d97dacf71d1f8ea8f918489e75e68a74d55",
+      "sha384": "6319dcefe2c726cf7d55eff3946040506957c667a468f658ad269841a6d614c799f7373065c45831fe95327bd61c76f0",
+      "source": "m7-wire",
+      "sourceId": "composite/witness-request/epoch0"
+    },
+    {
+      "byteLength": 493,
+      "epoch": 1,
+      "id": "m7-wire/composite/witness-request/epoch1",
+      "kind": "witness-request",
+      "profile": "composite",
+      "sha256": "ddeafd98c93a5f198529faf9ce31c296c2e50b0753aa8a4eb9bcb3f0161dff05",
+      "sha384": "85e7bce029a9c95a77ac2e95c01543a74b3b253071d2236fd3fdc9d256c034afcd3f128a7d6b69361a7d7bb348202462",
+      "source": "m7-wire",
+      "sourceId": "composite/witness-request/epoch1"
+    },
+    {
+      "byteLength": 493,
+      "epoch": 2,
+      "id": "m7-wire/composite/witness-request/epoch2",
+      "kind": "witness-request",
+      "profile": "composite",
+      "sha256": "50993db14586c9cf75d008ea29faee22c9590291a0b535dcbbaaa57ef8d0cb28",
+      "sha384": "8179f3b5d727b0c58231f9c2931cbfa25503e3b1fd6db233d9b34ba99efabdaf2d8b61edf620ec29caaa3bc2a15c4abd",
+      "source": "m7-wire",
+      "sourceId": "composite/witness-request/epoch2"
+    },
+    {
+      "byteLength": 407,
+      "epoch": 0,
+      "id": "m7-wire/composite/witness-state/epoch0",
+      "kind": "witnessstate-v2",
+      "profile": "composite",
+      "sha256": "33fc7a7e05ff3c8cd89bd5e10a2f1254904ce3207a31400b8e5e1faec6661bd8",
+      "sha384": "4589d445e8f3d59eb174310998a7e9b44c7468a30b5cab9c3af2ed4363eaf8c5955ba95fcd899cd7acfc42b05025adbc",
+      "source": "m7-wire",
+      "sourceId": "composite/witness-state/epoch0"
+    },
+    {
+      "byteLength": 407,
+      "epoch": 1,
+      "id": "m7-wire/composite/witness-state/epoch1",
+      "kind": "witnessstate-v2",
+      "profile": "composite",
+      "sha256": "a11610b7ca9b35d65ef5d2e37c5817910f658dd630e6a5c6cd85d813c4193843",
+      "sha384": "b2cc91c2d74f8d4fb2bf9c59dd4b4e5d5bf95f069231f79dc92dcb0ea62006ae177f32318b34220c362fceb2a1bd9ae3",
+      "source": "m7-wire",
+      "sourceId": "composite/witness-state/epoch1"
+    },
+    {
+      "byteLength": 407,
+      "epoch": 2,
+      "id": "m7-wire/composite/witness-state/epoch2",
+      "kind": "witnessstate-v2",
+      "profile": "composite",
+      "sha256": "4da529d3926437a9699161346e6f003af7414670c5309863175f12f176edb7dd",
+      "sha384": "1842c248d673cbd94b5e81186721e01850dfb9aace01e0bfd3fbefba2f19b28498829a8eec09d015c64c4bbb1b9933a2",
+      "source": "m7-wire",
+      "sourceId": "composite/witness-state/epoch2"
+    },
+    {
+      "byteLength": 8825,
+      "epoch": null,
+      "id": "m7-wire/legacy/change-proof-v1",
+      "kind": "change-proof-v1",
+      "profile": null,
+      "sha256": "a23c4111fc4bae23c6cbc1acc6b9b94f8d7f94588bf41e1f314e185852b8ff87",
+      "sha384": "b8de236ecd07a082f72ff07e1e39d8274a37375596b398bcf8212796cc672b9b4680f95d035904b7d1ea3c1402b3bab3",
+      "source": "m7-wire",
+      "sourceId": "legacy/change-proof-v1"
+    },
+    {
+      "byteLength": 1425,
+      "epoch": null,
+      "id": "m7-wire/negative-object/descriptor/duplicate-kind-index",
+      "kind": "negative-witness-evidence",
+      "profile": null,
+      "sha256": "c013d0fd21ebf62055ab5b296c5af658f68819aa5eadd18b0db83440262adc31",
+      "sha384": "eebd16f3f21d38180ead8de533079d7de94e14502f9bd0a3a11d1d4a8c30d7f0c1dbfa51ca7ae606b9956f0b2d0212ee",
+      "source": "m7-wire",
+      "sourceId": "negative-object/descriptor/duplicate-kind-index"
+    },
+    {
+      "byteLength": 1336,
+      "epoch": null,
+      "id": "m7-wire/negative-object/descriptor/inline-content-conflict",
+      "kind": "negative-witness-evidence",
+      "profile": null,
+      "sha256": "00835987ca2d0a326b469ace09defd5a66df4ae04f73a11d0ea8b162f6c7ce08",
+      "sha384": "ba427efeb032f68bf666226a83ddfd60d5769e731f8656749e29f35f6f3e6308e1a4370042b4a632ab817c757fe92c5d",
+      "source": "m7-wire",
+      "sourceId": "negative-object/descriptor/inline-content-conflict"
+    },
+    {
+      "byteLength": 1264,
+      "epoch": null,
+      "id": "m7-wire/negative-object/descriptor/missing-request",
+      "kind": "negative-witness-evidence",
+      "profile": null,
+      "sha256": "434c762fae3c412d3d18f24aeea251c16183e55f30b9939c328cc7ecb4ea0eb2",
+      "sha384": "aa0a16219a1b99199bcbaa90b70ee62502be1af32350629ac2469d3c9b6efc2815260293356b6102aaf042abfaf55ca6",
+      "source": "m7-wire",
+      "sourceId": "negative-object/descriptor/missing-request"
+    },
+    {
+      "byteLength": 1336,
+      "epoch": null,
+      "id": "m7-wire/negative-object/descriptor/unknown-kind",
+      "kind": "negative-witness-evidence",
+      "profile": null,
+      "sha256": "ea8c5915b1569720663272e97070f9cd061c018bc469f50d548c6d47463f5f6e",
+      "sha384": "4009257df8303a56aa0945f9ffa4742806ef704e42ddb250225a110e8f771451fb5a7ea7e0aa201e8311cfeb953aef31",
+      "source": "m7-wire",
+      "sourceId": "negative-object/descriptor/unknown-kind"
+    },
+    {
+      "byteLength": 8825,
+      "epoch": null,
+      "id": "m7-wire/negative-object/pcc/publication-field13-list-shape",
+      "kind": "negative-change-proof-v2",
+      "profile": null,
+      "sha256": "c735d1c44352aa528c1f8158635cc811242092303c10d1b3532952733c8d8a51",
+      "sha384": "3b19cc7fce5f0dca8e0e9f253c7830a421bb0145239b737f58da47f94bd06202f3f88fd792bb0048a82212e4ae8a8500",
+      "source": "m7-wire",
+      "sourceId": "negative-object/pcc/publication-field13-list-shape"
+    },
+    {
+      "byteLength": 10121,
+      "epoch": null,
+      "id": "m7-wire/negative-object/pcc/publication-v1-digest-domain",
+      "kind": "negative-change-proof-v2",
+      "profile": null,
+      "sha256": "ad9bdb36637366b2e89a376f67b4936e8c86f4a170f016cad9ca173fabdbbe37",
+      "sha384": "4ba0b5b596f1890949667d32eaf68d97cc633d492551f3edd18906327ae7affba4ef05f573ce16715d216d4b41458a7b",
+      "source": "m7-wire",
+      "sourceId": "negative-object/pcc/publication-v1-digest-domain"
+    },
+    {
+      "byteLength": 8785,
+      "epoch": null,
+      "id": "m7-wire/negative-object/pcc/required-evidence-missing",
+      "kind": "negative-change-proof-v2",
+      "profile": null,
+      "sha256": "044fd9acde9649443257a40f046aef7e139db774d0ddebb8cd9a727ed565d216",
+      "sha384": "34ce4d97a8f28cd5527fb4837061d2373baec0c5336b0b4def9860b3d15ab9df701c77a94f986599652f4b3099edb664",
+      "source": "m7-wire",
+      "sourceId": "negative-object/pcc/required-evidence-missing"
+    },
+    {
+      "byteLength": 10121,
+      "epoch": null,
+      "id": "m7-wire/negative-object/pcc/stripped-required-flag",
+      "kind": "negative-change-proof-v2",
+      "profile": null,
+      "sha256": "54df6bfdec10dacbd9086156acdedc43d84770a577e4fbd85ac8342da7c69f3c",
+      "sha384": "cf4853dd44a53c68085fdb4f65e9b8870b87919deb29f4618958bf6fb62027b6a017fabc4193f7292f8b1fadaa2543a5",
+      "source": "m7-wire",
+      "sourceId": "negative-object/pcc/stripped-required-flag"
+    },
+    {
+      "byteLength": 26560,
+      "epoch": null,
+      "id": "m7-wire/negative-object/transition/bad-signature",
+      "kind": "negative-transition-package",
+      "profile": null,
+      "sha256": "344316a622e929effc99d7033b7ae6ede46766dbfc092b0c9e16833e4ef48c8c",
+      "sha384": "8ffc5c8c290ad88eeeac547eff400d334fbe436b6ec7bb6158f4ef3bd9efb91e00df3b53d875f04c454751e46da38637",
+      "source": "m7-wire",
+      "sourceId": "negative-object/transition/bad-signature"
+    },
+    {
+      "byteLength": 21849,
+      "epoch": null,
+      "id": "m7-wire/negative-object/transition/cut-receipt",
+      "kind": "negative-transition-payload",
+      "profile": null,
+      "sha256": "99567ae9f3701968e98795991b2c12d3f9c95d91e8f7c115d349bb593d825d1b",
+      "sha384": "b1fd4ac938821aa538830de2753c61ed557ce7468e31617b875eb312706bde58ab446efe996e71f01b43d90b78943545",
+      "source": "m7-wire",
+      "sourceId": "negative-object/transition/cut-receipt"
+    },
+    {
+      "byteLength": 21849,
+      "epoch": null,
+      "id": "m7-wire/negative-object/transition/cut-root-target",
+      "kind": "negative-transition-payload",
+      "profile": null,
+      "sha256": "16a36ed6929ca42a8b7b87d85849de95f015481bf1206a300257cea8bba86a71",
+      "sha384": "78972366ba53ed4d751a2818f575c4668a82d8cefcacfa797398ccc2b1e557c0b352add7e722f3df04c1297fafb357ba",
+      "source": "m7-wire",
+      "sourceId": "negative-object/transition/cut-root-target"
+    },
+    {
+      "byteLength": 21849,
+      "epoch": null,
+      "id": "m7-wire/negative-object/transition/epoch-gap",
+      "kind": "negative-transition-payload",
+      "profile": null,
+      "sha256": "6307831e78e0f5f881fbe50e22be508f0b4707c25b3d07fad415c70b0702ee9e",
+      "sha384": "a9235c31158e2968a131df0323105500fb30f2e17a71cea6bfd8c49a0df1236bcf414996e978dbd3c4cb14f5ba2ee5f1",
+      "source": "m7-wire",
+      "sourceId": "negative-object/transition/epoch-gap"
+    },
+    {
+      "byteLength": 21849,
+      "epoch": null,
+      "id": "m7-wire/negative-object/transition/epoch-overflow",
+      "kind": "negative-transition-payload",
+      "profile": null,
+      "sha256": "521d971685cf1b965eb3d016fe2f31a6a5bd3f00798c9894b9cad6eb3f74e894",
+      "sha384": "e685cb4c85e768dc433a0d5cd303ac92d416169e528963ed6501b741dbe5f4d43fccc49b065359e186a6578cf2a0d03d",
+      "source": "m7-wire",
+      "sourceId": "negative-object/transition/epoch-overflow"
+    },
+    {
+      "byteLength": 21849,
+      "epoch": null,
+      "id": "m7-wire/negative-object/transition/previous-nonzero-at-genesis",
+      "kind": "negative-transition-payload",
+      "profile": null,
+      "sha256": "2570e55ff849a17379491ba5137e31a7f2352c0fae76dbd3f68594ad4e55214a",
+      "sha384": "b25d5e6960e64da76bb0e8c22cb3d0545b4c361d19bac8638efe53be5b82f3d8b24e459f09ba888eb4664dbea3e68d83",
+      "source": "m7-wire",
+      "sourceId": "negative-object/transition/previous-nonzero-at-genesis"
+    },
+    {
+      "byteLength": 21849,
+      "epoch": null,
+      "id": "m7-wire/negative-object/transition/successor-roster-digest",
+      "kind": "negative-transition-payload",
+      "profile": null,
+      "sha256": "29a70826c6582be59306f5e462de1b94cc71dc86098ecfb8b907cf621596ff78",
+      "sha384": "0df65a639dbeb53cd0698ab37531f53aa5553ec6f5a97ce02d771122cddc03c5ec62b04ff20522382b47f1b37bf7c36e",
+      "source": "m7-wire",
+      "sourceId": "negative-object/transition/successor-roster-digest"
+    },
+    {
+      "byteLength": 9833,
+      "epoch": 0,
+      "id": "m7-wire/strict/change-proof-v2/epoch0",
+      "kind": "change-proof-v2",
+      "profile": "strict",
+      "sha256": "20c5fbc94b0c9346a038b47c6c67470f88f47deb809869180a4cea724882812f",
+      "sha384": "40895ae34d26757fd2625cdbfe0d200bd9c5a67af86844ec080262fe66839da8603c75555c6516ee508a6b95f9e5bce4",
+      "source": "m7-wire",
+      "sourceId": "strict/change-proof-v2/epoch0"
+    },
+    {
+      "byteLength": 10121,
+      "epoch": 1,
+      "id": "m7-wire/strict/change-proof-v2/epoch1",
+      "kind": "change-proof-v2",
+      "profile": "strict",
+      "sha256": "5a3474a29a32db2881cb06ca1f17655291b74a89d1884e65a29df52d2c3bd2ba",
+      "sha384": "71eaf87c7e62b826553e8f9a4157ae134d544c0c50ded8eef50d7747b8519e4e55370f250b7df0f06d04b5dc62e648f5",
+      "source": "m7-wire",
+      "sourceId": "strict/change-proof-v2/epoch1"
+    },
+    {
+      "byteLength": 10409,
+      "epoch": 2,
+      "id": "m7-wire/strict/change-proof-v2/epoch2",
+      "kind": "change-proof-v2",
+      "profile": "strict",
+      "sha256": "b5911661bd1489f07f6a296b1b33c8d6ddaedfa4c190181239fc184d7c5ba4d6",
+      "sha384": "cf58b96d38d724cdc383339e235efc527a53e9bfdab65e2eab48a3e3e3f6cffdcc74b78b326f507a1fa424cdf366b245",
+      "source": "m7-wire",
+      "sourceId": "strict/change-proof-v2/epoch2"
+    },
+    {
+      "byteLength": 555,
+      "epoch": 0,
+      "id": "m7-wire/strict/policy-release-payload/epoch0",
+      "kind": "policy-release-payload",
+      "profile": "strict",
+      "sha256": "a3f1fa7eef28307a4f5b98c4b2a5be012be413899ce9154ec886dd28822fa0f4",
+      "sha384": "fab6038989f53f705af8e1a8c82096bfdd4b1e4adf76d742ee16435b3dfdfaf4023b8d813bc1d7321411f1cb2dc070e2",
+      "source": "m7-wire",
+      "sourceId": "strict/policy-release-payload/epoch0"
+    },
+    {
+      "byteLength": 555,
+      "epoch": 1,
+      "id": "m7-wire/strict/policy-release-payload/epoch1",
+      "kind": "policy-release-payload",
+      "profile": "strict",
+      "sha256": "76f5810b1b8a28b55c2c5d8a363e865b18940ccc4d2a9f228217e0c7cf20d9e7",
+      "sha384": "7bef42c20325e39048515fdfc5426cb8b0db758450b6eddcb9c443fe1655ba4b0b49c5eb6be00da293cb26f7df4ce17d",
+      "source": "m7-wire",
+      "sourceId": "strict/policy-release-payload/epoch1"
+    },
+    {
+      "byteLength": 555,
+      "epoch": 2,
+      "id": "m7-wire/strict/policy-release-payload/epoch2",
+      "kind": "policy-release-payload",
+      "profile": "strict",
+      "sha256": "64caa551bba4dfcf46b2c8a954335dc45b88064547fec1ec699b93ea460484fd",
+      "sha384": "13e0b76441806e1a1c6fe641effbf7ab22afe1558975eca3c5a3ad0bd788caa9378e28a8ca52a3218a6d717b6576179f",
+      "source": "m7-wire",
+      "sourceId": "strict/policy-release-payload/epoch2"
+    },
+    {
+      "byteLength": 5203,
+      "epoch": 0,
+      "id": "m7-wire/strict/policy-release/epoch0",
+      "kind": "policy-release",
+      "profile": "strict",
+      "sha256": "a1090fc8a34682e92d8e391de6ea4a157da1d9aed710bfdb5d6e57db2a3c74f2",
+      "sha384": "5ea9c241b4c1b4a6ce5ad0c407bebcacf277e3e8bb9144668fe86019b8d48bb7f1860a73ddbaf6088479530727961915",
+      "source": "m7-wire",
+      "sourceId": "strict/policy-release/epoch0"
+    },
+    {
+      "byteLength": 5203,
+      "epoch": 1,
+      "id": "m7-wire/strict/policy-release/epoch1",
+      "kind": "policy-release",
+      "profile": "strict",
+      "sha256": "2a85b95eaf04c0f07e42cfc622e0a6484a73c44809507066db0e21c434aa17e9",
+      "sha384": "0a96096796bb8a7d0aa081e3692d6cf9430a193a8d1258de2a811cab8f2aca2c8486befd3a1d8df806195c5d4090c31f",
+      "source": "m7-wire",
+      "sourceId": "strict/policy-release/epoch1"
+    },
+    {
+      "byteLength": 5203,
+      "epoch": 2,
+      "id": "m7-wire/strict/policy-release/epoch2",
+      "kind": "policy-release",
+      "profile": "strict",
+      "sha256": "d59d2b1eddd54f2124a977125c61d67e4b09daeb117e59f9cb97540ea9e45f22",
+      "sha384": "a3c07bb41b7baec87cec4434a877e2de2a25ebb85f49b5463b5ee9cf6bdc3d28b9de2577b9cef5ffff9473f398417d9c",
+      "source": "m7-wire",
+      "sourceId": "strict/policy-release/epoch2"
+    },
+    {
+      "byteLength": 21195,
+      "epoch": 0,
+      "id": "m7-wire/strict/roster/epoch0",
+      "kind": "canonical-roster",
+      "profile": "strict",
+      "sha256": "7c901f3279198e5e68053ae6a43c948828cc562a0b343b8a2e86269550de2d28",
+      "sha384": "f915da7182bcccbd05a27d71ce93f48394352f0cd03b30f52ff8a0876fa256428c3989f54071d0c3a56e1f168d7647a3",
+      "source": "m7-wire",
+      "sourceId": "strict/roster/epoch0"
+    },
+    {
+      "byteLength": 21195,
+      "epoch": 1,
+      "id": "m7-wire/strict/roster/epoch1",
+      "kind": "canonical-roster",
+      "profile": "strict",
+      "sha256": "a7999170571f228324b89e23367e2cf94a37cd3c888dd2e6ce1dabaddfc289e4",
+      "sha384": "81dea7cdac26a43e785cba13c8bdf0af45c4ca53480be7ad822ee56d4fb3c10f3c11da752204c4a1bf35c722db438b58",
+      "source": "m7-wire",
+      "sourceId": "strict/roster/epoch1"
+    },
+    {
+      "byteLength": 21195,
+      "epoch": 2,
+      "id": "m7-wire/strict/roster/epoch2",
+      "kind": "canonical-roster",
+      "profile": "strict",
+      "sha256": "613c21fc4bf384ec79569f55c8dd8794c166ba71666af0cbd864fb2b2a42dfde",
+      "sha384": "92340a56befcaa4cf3ef248c8d329bbdc1c29c63496d41e7fd1b491a6a43f2984695e3afe4b2b55cb26f7526bc5684c0",
+      "source": "m7-wire",
+      "sourceId": "strict/roster/epoch2"
+    },
+    {
+      "byteLength": 26560,
+      "epoch": 1,
+      "id": "m7-wire/strict/transition-package/epoch1",
+      "kind": "transition-package",
+      "profile": "strict",
+      "sha256": "bc24280fbf4c3887a63453ac7785c07feef93d01808cf6e8b3a45c35e614ed67",
+      "sha384": "4a6ab279f9f5c149064a901b95a3c01476a9cc876704133f21e36191550e3cf67ca6bfdc949ccf5a9c479b12bb944788",
+      "source": "m7-wire",
+      "sourceId": "strict/transition-package/epoch1"
+    },
+    {
+      "byteLength": 26566,
+      "epoch": 1,
+      "id": "m7-wire/strict/transition-package/epoch1-fork",
+      "kind": "transition-package",
+      "profile": "strict",
+      "sha256": "d979d8662584061d03c80ce3fdfb06cd73b77b1f823ea8158d3a0dfe9e52f3bd",
+      "sha384": "25c67c1ae77806991a275f07d6368a709e4754fc5285e3a39655655022a5fe03129358dcd2997a0c03431fa2f310db13",
+      "source": "m7-wire",
+      "sourceId": "strict/transition-package/epoch1-fork"
+    },
+    {
+      "byteLength": 26560,
+      "epoch": 2,
+      "id": "m7-wire/strict/transition-package/epoch2",
+      "kind": "transition-package",
+      "profile": "strict",
+      "sha256": "d4521cf8ed6ecc4e1475c398584f3e32597c69266973a0fb7035259176df2fd4",
+      "sha384": "2cda5feee9fd3baf970daa09bd7c7214f39a0355df6b985dd99cbcf905121ae14a5e5e9747461799cff483b44aac9816",
+      "source": "m7-wire",
+      "sourceId": "strict/transition-package/epoch2"
+    },
+    {
+      "byteLength": 21849,
+      "epoch": 1,
+      "id": "m7-wire/strict/transition-payload/epoch1",
+      "kind": "transition-payload",
+      "profile": "strict",
+      "sha256": "b8937a9b17d993deab7ced3bcb6fb58d16940ae11f97e7ac35f23c1bcea57404",
+      "sha384": "7b8c9e7defaca6f161a64cc2793c7a6fb5ec5ec63f2685e7b03e2d8fd71fafd40024a40ecff20b70de3d3fdaedfd12fe",
+      "source": "m7-wire",
+      "sourceId": "strict/transition-payload/epoch1"
+    },
+    {
+      "byteLength": 21849,
+      "epoch": 1,
+      "id": "m7-wire/strict/transition-payload/epoch1-fork",
+      "kind": "transition-payload",
+      "profile": "strict",
+      "sha256": "1306b0c8a5d7e241008b000c092e0f4f621f1ce0ef11c6510db7180df6dfbd7f",
+      "sha384": "fa7480995e2553c2d309d46fb2e7a9a6dd9c963a249972834419654c86e61e80d1b57ec124958f917414e1490f8094fb",
+      "source": "m7-wire",
+      "sourceId": "strict/transition-payload/epoch1-fork"
+    },
+    {
+      "byteLength": 21849,
+      "epoch": 2,
+      "id": "m7-wire/strict/transition-payload/epoch2",
+      "kind": "transition-payload",
+      "profile": "strict",
+      "sha256": "9e014d0d8b36141268067404c5e4463315a0cbafd0f52e09b544f412ca3ef091",
+      "sha384": "5d997c95dd35e8c912f668793aa6fb9e1d3797b45a159bb2d350f2c70fe7e26f2828fc062d846a1fc26ae0676e480de4",
+      "source": "m7-wire",
+      "sourceId": "strict/transition-payload/epoch2"
+    },
+    {
+      "byteLength": 1048,
+      "epoch": 0,
+      "id": "m7-wire/strict/witness-evidence/epoch0",
+      "kind": "witness-evidence-descriptor",
+      "profile": "strict",
+      "sha256": "effb40893c707288375a72f2f72bd153b0ba4f06a707a6573c9410982a974741",
+      "sha384": "2fa967bd4bd61aa380679db974d32e2719327a4873fb7767032761edd61912f092fcd39275ba3c281f398e74d9e47619",
+      "source": "m7-wire",
+      "sourceId": "strict/witness-evidence/epoch0"
+    },
+    {
+      "byteLength": 1336,
+      "epoch": 1,
+      "id": "m7-wire/strict/witness-evidence/epoch1",
+      "kind": "witness-evidence-descriptor",
+      "profile": "strict",
+      "sha256": "628762cf995be469624f0046775f80dd10c8ccc44e05ac46f8ed13e47d7c4a6f",
+      "sha384": "6c01fe321d9c575d2781c2150e7d8c999b632698fc4359a02eac0e402c91eb201a16fdb9b3f79d12c20cb582b8556710",
+      "source": "m7-wire",
+      "sourceId": "strict/witness-evidence/epoch1"
+    },
+    {
+      "byteLength": 1624,
+      "epoch": 2,
+      "id": "m7-wire/strict/witness-evidence/epoch2",
+      "kind": "witness-evidence-descriptor",
+      "profile": "strict",
+      "sha256": "5a823170d12779dbccc500877b8c3fd097901c63cfd2b46963f55bb5197b0111",
+      "sha384": "528bf894c8805c771fa9cddc5a8be5efccdcc1d3d03bf846b019d1abf01815da44c0827ae9f26dad2ab8c440cbd8049f",
+      "source": "m7-wire",
+      "sourceId": "strict/witness-evidence/epoch2"
+    },
+    {
+      "byteLength": 643,
+      "epoch": 0,
+      "id": "m7-wire/strict/witness-receipt/epoch0",
+      "kind": "witness-receipt",
+      "profile": "strict",
+      "sha256": "4b139126bb3485d077e4437dc8a1dcdf94ed84950ad6ef04a7c38755949a2f44",
+      "sha384": "9a28090a908fab42eec5c491bb8fcd71e2a0f93f4757f939d6bcb515f29ac4a89a1e4b384ef52e592b460a1a5b42815f",
+      "source": "m7-wire",
+      "sourceId": "strict/witness-receipt/epoch0"
+    },
+    {
+      "byteLength": 1290,
+      "epoch": 1,
+      "id": "m7-wire/strict/witness-receipt/epoch1",
+      "kind": "witness-receipt",
+      "profile": "strict",
+      "sha256": "53fa2266225b45305974507c5285c7371f7fa495cb48e55b548d705c603d17b3",
+      "sha384": "2932649d0124d3e63257432cf7551d0188d8fc0dfef69a36a58330dd52fabaddc87ac08cf49c36a5aeb94a8d85630674",
+      "source": "m7-wire",
+      "sourceId": "strict/witness-receipt/epoch1"
+    },
+    {
+      "byteLength": 1937,
+      "epoch": 2,
+      "id": "m7-wire/strict/witness-receipt/epoch2",
+      "kind": "witness-receipt",
+      "profile": "strict",
+      "sha256": "1f6c50e09d777218b2a740bbea2875d7383d2f6c9302a379ffc71b19f06aee84",
+      "sha384": "b2868c970cdbf5eb3e3b49be47ab1b9d328abe9e27d0d17b8b426a17f2b818a4d000aff8e2972eeea3d877be7dc32f27",
+      "source": "m7-wire",
+      "sourceId": "strict/witness-receipt/epoch2"
+    },
+    {
+      "byteLength": 493,
+      "epoch": 0,
+      "id": "m7-wire/strict/witness-request/epoch0",
+      "kind": "witness-request",
+      "profile": "strict",
+      "sha256": "2a2c9088356a05c1e52e00314f9a532b0a4f158454467f9a2395d481b35281d0",
+      "sha384": "b7318c0fe0fcc83f04450af5bfbe005523187edd53b8f1f43312c6eddf0755449ed295403d403e5dcb5d4498f1a3bda3",
+      "source": "m7-wire",
+      "sourceId": "strict/witness-request/epoch0"
+    },
+    {
+      "byteLength": 493,
+      "epoch": 1,
+      "id": "m7-wire/strict/witness-request/epoch1",
+      "kind": "witness-request",
+      "profile": "strict",
+      "sha256": "6d018017dfca61fb15c0cb96e1ebad0397fa05268fc9909c029a57c55067fea0",
+      "sha384": "049cfb683be6b84026f5ed5cb13d1bd7ed87bc7985f2b914c767078b9ff92690b3c8b20160d3e286aa3fbcbf6b3a6704",
+      "source": "m7-wire",
+      "sourceId": "strict/witness-request/epoch1"
+    },
+    {
+      "byteLength": 493,
+      "epoch": 2,
+      "id": "m7-wire/strict/witness-request/epoch2",
+      "kind": "witness-request",
+      "profile": "strict",
+      "sha256": "97ec8e4749d068b90c1db2b738dba7ac99adf468d685fcee40f8976d481e8b7a",
+      "sha384": "e26395b0719240743914204357f8900b4c17db7a325b1855935f38da04dc372da63c17864f265234e4dc7ac8ede85e60",
+      "source": "m7-wire",
+      "sourceId": "strict/witness-request/epoch2"
+    },
+    {
+      "byteLength": 407,
+      "epoch": 0,
+      "id": "m7-wire/strict/witness-state/epoch0",
+      "kind": "witnessstate-v2",
+      "profile": "strict",
+      "sha256": "dce60dd4eee4710e5c44c3f223949ab6dd4aff23e1afe991248885a04fad110f",
+      "sha384": "bef0a59767b2fe1496815a35cbb6532356018a21a3b93e45743687415c24e82a63e3fb7a44bf637570d8aa19be35d058",
+      "source": "m7-wire",
+      "sourceId": "strict/witness-state/epoch0"
+    },
+    {
+      "byteLength": 407,
+      "epoch": 1,
+      "id": "m7-wire/strict/witness-state/epoch1",
+      "kind": "witnessstate-v2",
+      "profile": "strict",
+      "sha256": "f65b21b339173c33ecc1f639042c0ff92b8e8b34de615c91f9dec23340ff3374",
+      "sha384": "ffc19fd57d75a58a32e6b399d1d5c82ef18d2759c552fbcc9996e6f940b336ed38d2cd8c3654c6b080ab2c61b17a44b3",
+      "source": "m7-wire",
+      "sourceId": "strict/witness-state/epoch1"
+    },
+    {
+      "byteLength": 407,
+      "epoch": 2,
+      "id": "m7-wire/strict/witness-state/epoch2",
+      "kind": "witnessstate-v2",
+      "profile": "strict",
+      "sha256": "0971e70b07d3f5a8e548d727c1884735ae7baa88843f0d724a3c815a8a60d3b9",
+      "sha384": "5b11e763bbceafbea82bac807deb79f7079ae60f590517bb73eb6d95f59695d74852b6f62386864d7bb7540d439a3c84",
+      "source": "m7-wire",
+      "sourceId": "strict/witness-state/epoch2"
+    },
+    {
+      "byteLength": 21913,
+      "id": "m7-roster-file/accept-epoch-1-default-profile.bin",
+      "kind": "roster-transition-package",
+      "path": "docs/m7/roster-transition-vectors/accept-epoch-1-default-profile.bin",
+      "sha256": "3a7301947db526ff879a66877170b03efe44a35564cb8e0586c3aa0ca207eb9d",
+      "sha384": "46db0e99e59663c119265c322cbda314eb37c14bd763b564812a5264353f7eacb51f85d69992e270fcf24c424561131d",
+      "source": "m7-roster-file",
+      "sourceId": "accept-epoch-1-default-profile.bin"
+    },
+    {
+      "byteLength": 21822,
+      "id": "m7-roster-file/accept-epoch-1.bin",
+      "kind": "roster-transition-package",
+      "path": "docs/m7/roster-transition-vectors/accept-epoch-1.bin",
+      "sha256": "f61febbd7d414a1ce5474b383b108e9ce5ca86407a99c90c1445c71a670e4800",
+      "sha384": "35540144be37841d23eff2dfbc994d7dc04e966fde591ba1cc53908f9849e2bcd4babbb9442834c541347ed8be7c91fe",
+      "source": "m7-roster-file",
+      "sourceId": "accept-epoch-1.bin"
+    },
+    {
+      "byteLength": 21822,
+      "id": "m7-roster-file/accept-epoch-2.bin",
+      "kind": "roster-transition-package",
+      "path": "docs/m7/roster-transition-vectors/accept-epoch-2.bin",
+      "sha256": "09118a17e275bab65c8c4bb5b80b1daab97adffa08887f2e99e551122e2f4bd1",
+      "sha384": "bc86c3bc7ab4683436102d7bcff58840170f4394ec4178b4c8d8c61f61ef372a7106aeded823756fd304aa1109f2322e",
+      "source": "m7-roster-file",
+      "sourceId": "accept-epoch-2.bin"
+    },
+    {
+      "byteLength": 21125,
+      "id": "m7-roster-file/genesis-roster.bin",
+      "kind": "witness-roster",
+      "path": "docs/m7/roster-transition-vectors/genesis-roster.bin",
+      "sha256": "827019d66559f0017e762f6010cf6bf11e246e18ff862b407cbe610740f2695d",
+      "sha384": "1b9490e0490f18ec9e1bdaab9f2855cae65a2142da789e1f13d21d0ec2d829819a1c13baa421c6ef379384e6124e99df",
+      "source": "m7-roster-file",
+      "sourceId": "genesis-roster.bin"
+    },
+    {
+      "byteLength": 21822,
+      "id": "m7-roster-file/reject-chain-bound.bin",
+      "kind": "roster-transition-package",
+      "path": "docs/m7/roster-transition-vectors/reject-chain-bound.bin",
+      "sha256": "09118a17e275bab65c8c4bb5b80b1daab97adffa08887f2e99e551122e2f4bd1",
+      "sha384": "bc86c3bc7ab4683436102d7bcff58840170f4394ec4178b4c8d8c61f61ef372a7106aeded823756fd304aa1109f2322e",
+      "source": "m7-roster-file",
+      "sourceId": "reject-chain-bound.bin"
+    },
+    {
+      "byteLength": 21822,
+      "id": "m7-roster-file/reject-cut-regression.bin",
+      "kind": "roster-transition-package",
+      "path": "docs/m7/roster-transition-vectors/reject-cut-regression.bin",
+      "sha256": "878e5d86bf3cb6fc522b6a273761efe6d01cdf225be0c296300ef83493cd5203",
+      "sha384": "91902fc1357dbe90cfd2c825a0566c69a0e38d78bc9ee3e8f69f04b640df783d439e6b4fafc5c4cfe7d2fa34d0270092",
+      "source": "m7-roster-file",
+      "sourceId": "reject-cut-regression.bin"
+    },
+    {
+      "byteLength": 21822,
+      "id": "m7-roster-file/reject-cut-root-mismatch.bin",
+      "kind": "roster-transition-package",
+      "path": "docs/m7/roster-transition-vectors/reject-cut-root-mismatch.bin",
+      "sha256": "f61febbd7d414a1ce5474b383b108e9ce5ca86407a99c90c1445c71a670e4800",
+      "sha384": "35540144be37841d23eff2dfbc994d7dc04e966fde591ba1cc53908f9849e2bcd4babbb9442834c541347ed8be7c91fe",
+      "source": "m7-roster-file",
+      "sourceId": "reject-cut-root-mismatch.bin"
+    },
+    {
+      "byteLength": 21822,
+      "id": "m7-roster-file/reject-digest.bin",
+      "kind": "roster-transition-package",
+      "path": "docs/m7/roster-transition-vectors/reject-digest.bin",
+      "sha256": "47377c6dd0919f0b2e7a6c27127dee1adaf2046cb5ef4d96cf67666ba4053a83",
+      "sha384": "e26b5389327a240c87644747ff44aae086306b0dbfa87d9c7ae38ded1789b80eef4ad0f164ee0492d88e3fd96047acd2",
+      "source": "m7-roster-file",
+      "sourceId": "reject-digest.bin"
+    },
+    {
+      "byteLength": 21822,
+      "id": "m7-roster-file/reject-duplicate-key.bin",
+      "kind": "roster-transition-package",
+      "path": "docs/m7/roster-transition-vectors/reject-duplicate-key.bin",
+      "sha256": "55ddcb8a9000b4a2beca747d322b378c2ab26427cf7ac0604b7997b46e1089a0",
+      "sha384": "5bb9d3154770e08bc46ab1a06491a4d10900f522f65ba6d054ccaf8047b59624aa2aa7b981d6dc5d489050ae6562d459",
+      "source": "m7-roster-file",
+      "sourceId": "reject-duplicate-key.bin"
+    },
+    {
+      "byteLength": 21822,
+      "id": "m7-roster-file/reject-fork.bin",
+      "kind": "roster-transition-package",
+      "path": "docs/m7/roster-transition-vectors/reject-fork.bin",
+      "sha256": "9965121325bf336a586ee1cd7e7a22d3f319b93967eaf7dd98e7ee17654ee7a6",
+      "sha384": "4fddc9b54495c2aef8fb5d11a3b27d8ff7e69851e9a3424766a70c75f5c794e3a8ffbd15746b812ce6a96deeb7bb3fcd",
+      "source": "m7-roster-file",
+      "sourceId": "reject-fork.bin"
+    },
+    {
+      "byteLength": 21822,
+      "id": "m7-roster-file/reject-gap.bin",
+      "kind": "roster-transition-package",
+      "path": "docs/m7/roster-transition-vectors/reject-gap.bin",
+      "sha256": "26da80684f9e0bc90e63f80debc5fb3e2ac221daa8d50cc689c544562a6fe484",
+      "sha384": "4985b7234deacb95553574e207ace6f00bb84455be59aa58d048466ad0819948cce67e9af6c50cfeebe9fc82c05e9ba5",
+      "source": "m7-roster-file",
+      "sourceId": "reject-gap.bin"
+    },
+    {
+      "byteLength": 21822,
+      "id": "m7-roster-file/reject-key-reassignment.bin",
+      "kind": "roster-transition-package",
+      "path": "docs/m7/roster-transition-vectors/reject-key-reassignment.bin",
+      "sha256": "189e63aebe9365b12d9920644fa32ceb9068801cca3a9d0e7e91cf9d06d9981b",
+      "sha384": "9d41d0c4551cf1d426cadbbe035d6c36b2744189620eaa2ac7be4edd9718f284ad19d6ed3aab167b510b0dcb18d0b384",
+      "source": "m7-roster-file",
+      "sourceId": "reject-key-reassignment.bin"
+    },
+    {
+      "byteLength": 21822,
+      "id": "m7-roster-file/reject-missing-authority.bin",
+      "kind": "roster-transition-package",
+      "path": "docs/m7/roster-transition-vectors/reject-missing-authority.bin",
+      "sha256": "f61febbd7d414a1ce5474b383b108e9ce5ca86407a99c90c1445c71a670e4800",
+      "sha384": "35540144be37841d23eff2dfbc994d7dc04e966fde591ba1cc53908f9849e2bcd4babbb9442834c541347ed8be7c91fe",
+      "source": "m7-roster-file",
+      "sourceId": "reject-missing-authority.bin"
+    },
+    {
+      "byteLength": 21822,
+      "id": "m7-roster-file/reject-operator-id.bin",
+      "kind": "roster-transition-package",
+      "path": "docs/m7/roster-transition-vectors/reject-operator-id.bin",
+      "sha256": "441d3d1dd22aa5e6c45f2509eae94edfae7b1acb6a1c5da36a6f44b152d63c45",
+      "sha384": "782efc0fe97066a13f0f77dd61c96d649d16589c6bb7a18c31983f999d3340209ae5ddd98be7fe50f35a28de8ee5fc30",
+      "source": "m7-roster-file",
+      "sourceId": "reject-operator-id.bin"
+    },
+    {
+      "byteLength": 21816,
+      "id": "m7-roster-file/reject-origin-scope.bin",
+      "kind": "roster-transition-package",
+      "path": "docs/m7/roster-transition-vectors/reject-origin-scope.bin",
+      "sha256": "9c2c23bebe8fa0d694801f7ab432ca88b0eb949057c5d038d61600aed4d76003",
+      "sha384": "0d21216574551f1bec9998acd3fc67a68a8dcf0000f3e1d181dd86ceb94fc8fa66ac1e9357f58028c7a782a0936782f3",
+      "source": "m7-roster-file",
+      "sourceId": "reject-origin-scope.bin"
+    },
+    {
+      "byteLength": 21822,
+      "id": "m7-roster-file/reject-overflow.bin",
+      "kind": "roster-transition-package",
+      "path": "docs/m7/roster-transition-vectors/reject-overflow.bin",
+      "sha256": "b69b3a31739a5be104af8cc874553b9747f53c2fbd3095ede69105be15579e78",
+      "sha384": "08b65ff1dbd8d1c0606fad1b177e7f1201801b2c8ff50fd8cfeb015208cd263c938ea837a32beea79aaf6be1e260af74",
+      "source": "m7-roster-file",
+      "sourceId": "reject-overflow.bin"
+    },
+    {
+      "byteLength": 21822,
+      "id": "m7-roster-file/reject-policy-rollback.bin",
+      "kind": "roster-transition-package",
+      "path": "docs/m7/roster-transition-vectors/reject-policy-rollback.bin",
+      "sha256": "09118a17e275bab65c8c4bb5b80b1daab97adffa08887f2e99e551122e2f4bd1",
+      "sha384": "bc86c3bc7ab4683436102d7bcff58840170f4394ec4178b4c8d8c61f61ef372a7106aeded823756fd304aa1109f2322e",
+      "source": "m7-roster-file",
+      "sourceId": "reject-policy-rollback.bin"
+    },
+    {
+      "byteLength": 21822,
+      "id": "m7-roster-file/reject-policy-roster-mismatch.bin",
+      "kind": "roster-transition-package",
+      "path": "docs/m7/roster-transition-vectors/reject-policy-roster-mismatch.bin",
+      "sha256": "f61febbd7d414a1ce5474b383b108e9ce5ca86407a99c90c1445c71a670e4800",
+      "sha384": "35540144be37841d23eff2dfbc994d7dc04e966fde591ba1cc53908f9849e2bcd4babbb9442834c541347ed8be7c91fe",
+      "source": "m7-roster-file",
+      "sourceId": "reject-policy-roster-mismatch.bin"
+    },
+    {
+      "byteLength": 21822,
+      "id": "m7-roster-file/reject-profile-change.bin",
+      "kind": "roster-transition-package",
+      "path": "docs/m7/roster-transition-vectors/reject-profile-change.bin",
+      "sha256": "09118a17e275bab65c8c4bb5b80b1daab97adffa08887f2e99e551122e2f4bd1",
+      "sha384": "bc86c3bc7ab4683436102d7bcff58840170f4394ec4178b4c8d8c61f61ef372a7106aeded823756fd304aa1109f2322e",
+      "source": "m7-roster-file",
+      "sourceId": "reject-profile-change.bin"
+    },
+    {
+      "byteLength": 21823,
+      "id": "m7-roster-file/reject-publisher-as-operator.bin",
+      "kind": "roster-transition-package",
+      "path": "docs/m7/roster-transition-vectors/reject-publisher-as-operator.bin",
+      "sha256": "2014f8cd7b29caeddef1779aa0513e85402c9d97496c16b2925f5afe00fe6ddc",
+      "sha384": "1651e45d708b0d8b614cfaf5e95fb50682a8337a160f2ea908d99ee4148e3c01a44623949b5ca84a04918453171191bc",
+      "source": "m7-roster-file",
+      "sourceId": "reject-publisher-as-operator.bin"
+    },
+    {
+      "byteLength": 21822,
+      "id": "m7-roster-file/reject-quorum-weakening.bin",
+      "kind": "roster-transition-package",
+      "path": "docs/m7/roster-transition-vectors/reject-quorum-weakening.bin",
+      "sha256": "b2f7994984d0f619b3534e88b8ce2cafc1a5652efdd8b961a94d11187ddde6a8",
+      "sha384": "a90b513520a2b1331b4e71031a1ad1adcd6f2b2d973407389eea969c41f2b4d2578d249606c3496945443806306b3491",
+      "source": "m7-roster-file",
+      "sourceId": "reject-quorum-weakening.bin"
+    },
+    {
+      "byteLength": 21822,
+      "id": "m7-roster-file/reject-retired-key.bin",
+      "kind": "roster-transition-package",
+      "path": "docs/m7/roster-transition-vectors/reject-retired-key.bin",
+      "sha256": "d4eee55e22227227fd7d5a6656d1192e7fd2b68f2894cec377c338b82170513c",
+      "sha384": "75ab8b11b56aacc0b1dbd6070457a8b1bbe511361a3e99e8f02b3d8fdcb80ec608a2d03deafd1e6eef0de809fc5c0766",
+      "source": "m7-roster-file",
+      "sourceId": "reject-retired-key.bin"
+    },
+    {
+      "byteLength": 21822,
+      "id": "m7-roster-file/reject-signature.bin",
+      "kind": "roster-transition-package",
+      "path": "docs/m7/roster-transition-vectors/reject-signature.bin",
+      "sha256": "f61febbd7d414a1ce5474b383b108e9ce5ca86407a99c90c1445c71a670e4800",
+      "sha384": "35540144be37841d23eff2dfbc994d7dc04e966fde591ba1cc53908f9849e2bcd4babbb9442834c541347ed8be7c91fe",
+      "source": "m7-roster-file",
+      "sourceId": "reject-signature.bin"
+    },
+    {
+      "byteLength": 21822,
+      "id": "m7-roster-file/reject-signer-key.bin",
+      "kind": "roster-transition-package",
+      "path": "docs/m7/roster-transition-vectors/reject-signer-key.bin",
+      "sha256": "3a7f9233028c30f77d054586b5ab58520be96cad2725f144d3796169befdb5c7",
+      "sha384": "51b83311683017376c1c34b93681788785dbbf34a5869e1fbf542b5d0196279e1d095f91b89cb26ec0f5b1ed2d714a1e",
+      "source": "m7-roster-file",
+      "sourceId": "reject-signer-key.bin"
+    },
+    {
+      "byteLength": 21822,
+      "id": "m7-roster-file/reject-target-log-scope.bin",
+      "kind": "roster-transition-package",
+      "path": "docs/m7/roster-transition-vectors/reject-target-log-scope.bin",
+      "sha256": "73a2731e6364b6f6b045b6c766bef7d01b2547ed76702dcafeb4828f27656c8d",
+      "sha384": "add1bf69d0cc09846907b08dceed48d93eec13b82d76e8388016012cc52afacc67603ec4cd2c0d202609abb23989dc1e",
+      "source": "m7-roster-file",
+      "sourceId": "reject-target-log-scope.bin"
+    },
+    {
+      "byteLength": 21823,
+      "id": "m7-roster-file/reject-trailing-package.bin",
+      "kind": "roster-transition-package",
+      "path": "docs/m7/roster-transition-vectors/reject-trailing-package.bin",
+      "sha256": "a7341d059c2e771c487397267170b808b64956bfad58cb1c02311400e1d5300a",
+      "sha384": "dac649e2ac8b845ed84a308025013b1d800e71749d7c743ae5a6b5214194962299264b945e18fb74b5c1285bd0a496df",
+      "source": "m7-roster-file",
+      "sourceId": "reject-trailing-package.bin"
+    },
+    {
+      "byteLength": 21821,
+      "id": "m7-roster-file/reject-truncated-package.bin",
+      "kind": "roster-transition-package",
+      "path": "docs/m7/roster-transition-vectors/reject-truncated-package.bin",
+      "sha256": "3afd8c71ad7dadaf7e241ea1f6bf940c64419e91dcd6f373de5182271a296d39",
+      "sha384": "47d1eef9b009212dc189ce26cbb158f36891f756bf6190cb0179e587c29cc3543eef59d9364ee1744aa7952ce5e0b766",
+      "source": "m7-roster-file",
+      "sourceId": "reject-truncated-package.bin"
+    },
+    {
+      "byteLength": 21822,
+      "id": "m7-roster-file/reject-unknown-transition-tag.bin",
+      "kind": "roster-transition-package",
+      "path": "docs/m7/roster-transition-vectors/reject-unknown-transition-tag.bin",
+      "sha256": "4f9862d332fc9de69694d09e6f6273cee0f832e8d28be545bf6cf469612909ea",
+      "sha384": "c4e7fedffb271e1e81370895646096caf2cc392c00e4840127e63a61f6e1b14830805dca45a03398550b371fddaf66d8",
+      "source": "m7-roster-file",
+      "sourceId": "reject-unknown-transition-tag.bin"
+    },
+    {
+      "byteLength": 21822,
+      "id": "m7-roster-file/reject-zero-cut.bin",
+      "kind": "roster-transition-package",
+      "path": "docs/m7/roster-transition-vectors/reject-zero-cut.bin",
+      "sha256": "aaeb5e1eec18570099c50090391517b07168e47d09f661258d96a7b5587e1322",
+      "sha384": "b1a89b6e3b84c8f18b43ad39ad032f068f3d29095371dcfb2eb8ee7c9174b619d0c1ba4e5ac4fb0c97a6721baf088b47",
+      "source": "m7-roster-file",
+      "sourceId": "reject-zero-cut.bin"
+    }
+  ],
+  "rosterCases": [
+    {
+      "base": "genesis",
+      "byteLength": 21822,
+      "expect": {
+        "rosterSha384": "99a4d147359c96ea540329242f5dfa4319ddf25bbb74b6385e66567e437ec260802a2ccbcb2374a27d730732a4bf0b09",
+        "status": "accept",
+        "toRoster": "99a4d147359c96ea540329242f5dfa4319ddf25bbb74b6385e66567e437ec260802a2ccbcb2374a27d730732a4bf0b09",
+        "transitionId": "bab8c094f269f59c0bf900f091e4c6d29935c14690c56e17a7fd23232c0cba29eec568aea780a79b9318996deac75151"
+      },
+      "file": "docs/m7/roster-transition-vectors/accept-epoch-1.bin",
+      "id": "roster/accept-epoch-1",
+      "sha256": "f61febbd7d414a1ce5474b383b108e9ce5ca86407a99c90c1445c71a670e4800",
+      "sha384": "35540144be37841d23eff2dfbc994d7dc04e966fde591ba1cc53908f9849e2bcd4babbb9442834c541347ed8be7c91fe",
+      "sourceCase": "accept-epoch-1"
+    },
+    {
+      "base": "accept-epoch-1",
+      "byteLength": 21822,
+      "expect": {
+        "rosterSha384": "c8e00a76a96de9e0f02c114ed16bb4ac23360bba6dffa2e888bae7be5c28e0379f78a2487423d9beca30ff3e2566bf45",
+        "status": "accept",
+        "toRoster": "c8e00a76a96de9e0f02c114ed16bb4ac23360bba6dffa2e888bae7be5c28e0379f78a2487423d9beca30ff3e2566bf45",
+        "transitionId": "c0a4e423a790667d1a85567d3b5e20e58bde55de0babf2ebf9f96c47622ec838f2ae8622c8d9c1dc9d2708ea9a80148b"
+      },
+      "file": "docs/m7/roster-transition-vectors/accept-epoch-2.bin",
+      "id": "roster/accept-epoch-2",
+      "sha256": "09118a17e275bab65c8c4bb5b80b1daab97adffa08887f2e99e551122e2f4bd1",
+      "sha384": "bc86c3bc7ab4683436102d7bcff58840170f4394ec4178b4c8d8c61f61ef372a7106aeded823756fd304aa1109f2322e",
+      "sourceCase": "accept-epoch-2"
+    },
+    {
+      "base": "genesis",
+      "byteLength": 21913,
+      "expect": {
+        "rosterSha384": "99a4d147359c96ea540329242f5dfa4319ddf25bbb74b6385e66567e437ec260802a2ccbcb2374a27d730732a4bf0b09",
+        "status": "accept",
+        "toRoster": "99a4d147359c96ea540329242f5dfa4319ddf25bbb74b6385e66567e437ec260802a2ccbcb2374a27d730732a4bf0b09",
+        "transitionId": "c5db6027c3a874511489dd417c25d5f91cd96d891ebd7c1866a4cba177a3eb10fc9e9d8d961349e6255b5e8c5425172b"
+      },
+      "file": "docs/m7/roster-transition-vectors/accept-epoch-1-default-profile.bin",
+      "id": "roster/accept-epoch-1-default-profile",
+      "sha256": "3a7301947db526ff879a66877170b03efe44a35564cb8e0586c3aa0ca207eb9d",
+      "sha384": "46db0e99e59663c119265c322cbda314eb37c14bd763b564812a5264353f7eacb51f85d69992e270fcf24c424561131d",
+      "sourceCase": "accept-epoch-1-default-profile"
+    },
+    {
+      "base": "genesis",
+      "byteLength": 21822,
+      "expect": {
+        "field": "fromEpoch",
+        "kind": "MonotonicityViolation",
+        "offset": 351,
+        "status": "reject"
+      },
+      "file": "docs/m7/roster-transition-vectors/reject-gap.bin",
+      "id": "roster/reject-gap",
+      "sha256": "26da80684f9e0bc90e63f80debc5fb3e2ac221daa8d50cc689c544562a6fe484",
+      "sha384": "4985b7234deacb95553574e207ace6f00bb84455be59aa58d048466ad0819948cce67e9af6c50cfeebe9fc82c05e9ba5",
+      "sourceCase": "reject-gap"
+    },
+    {
+      "base": "genesis",
+      "byteLength": 21822,
+      "expect": {
+        "field": "toEpoch",
+        "kind": "MonotonicityViolation",
+        "offset": 463,
+        "status": "reject"
+      },
+      "file": "docs/m7/roster-transition-vectors/reject-overflow.bin",
+      "id": "roster/reject-overflow",
+      "sha256": "b69b3a31739a5be104af8cc874553b9747f53c2fbd3095ede69105be15579e78",
+      "sha384": "08b65ff1dbd8d1c0606fad1b177e7f1201801b2c8ff50fd8cfeb015208cd263c938ea837a32beea79aaf6be1e260af74",
+      "sourceCase": "reject-overflow"
+    },
+    {
+      "base": "genesis",
+      "byteLength": 21822,
+      "expect": {
+        "field": "previousTransition",
+        "kind": "ScopeMismatch",
+        "offset": 408,
+        "status": "reject"
+      },
+      "file": "docs/m7/roster-transition-vectors/reject-fork.bin",
+      "id": "roster/reject-fork",
+      "sha256": "9965121325bf336a586ee1cd7e7a22d3f319b93967eaf7dd98e7ee17654ee7a6",
+      "sha384": "4fddc9b54495c2aef8fb5d11a3b27d8ff7e69851e9a3424766a70c75f5c794e3a8ffbd15746b812ce6a96deeb7bb3fcd",
+      "sourceCase": "reject-fork"
+    },
+    {
+      "base": "genesis",
+      "byteLength": 21822,
+      "expect": {
+        "field": "toRoster",
+        "kind": "ScopeMismatch",
+        "offset": 468,
+        "status": "reject"
+      },
+      "file": "docs/m7/roster-transition-vectors/reject-digest.bin",
+      "id": "roster/reject-digest",
+      "sha256": "47377c6dd0919f0b2e7a6c27127dee1adaf2046cb5ef4d96cf67666ba4053a83",
+      "sha384": "e26b5389327a240c87644747ff44aae086306b0dbfa87d9c7ae38ded1789b80eef4ad0f164ee0492d88e3fd96047acd2",
+      "sourceCase": "reject-digest"
+    },
+    {
+      "base": "genesis",
+      "byteLength": 21816,
+      "expect": {
+        "field": "origin",
+        "kind": "ScopeMismatch",
+        "offset": 274,
+        "status": "reject"
+      },
+      "file": "docs/m7/roster-transition-vectors/reject-origin-scope.bin",
+      "id": "roster/reject-origin-scope",
+      "sha256": "9c2c23bebe8fa0d694801f7ab432ca88b0eb949057c5d038d61600aed4d76003",
+      "sha384": "0d21216574551f1bec9998acd3fc67a68a8dcf0000f3e1d181dd86ceb94fc8fa66ac1e9357f58028c7a782a0936782f3",
+      "sourceCase": "reject-origin-scope"
+    },
+    {
+      "base": "genesis",
+      "byteLength": 21822,
+      "expect": {
+        "field": "lastOldSize",
+        "kind": "InvalidValue",
+        "offset": 21652,
+        "status": "reject"
+      },
+      "file": "docs/m7/roster-transition-vectors/reject-zero-cut.bin",
+      "id": "roster/reject-zero-cut",
+      "sha256": "aaeb5e1eec18570099c50090391517b07168e47d09f661258d96a7b5587e1322",
+      "sha384": "b1a89b6e3b84c8f18b43ad39ad032f068f3d29095371dcfb2eb8ee7c9174b619d0c1ba4e5ac4fb0c97a6721baf088b47",
+      "sourceCase": "reject-zero-cut"
+    },
+    {
+      "base": "accept-epoch-1",
+      "byteLength": 21822,
+      "expect": {
+        "field": "nextRosterBytes.roster.operator.id",
+        "kind": "ScopeMismatch",
+        "offset": 16388,
+        "status": "reject"
+      },
+      "file": "docs/m7/roster-transition-vectors/reject-operator-id.bin",
+      "id": "roster/reject-operator-id",
+      "sha256": "441d3d1dd22aa5e6c45f2509eae94edfae7b1acb6a1c5da36a6f44b152d63c45",
+      "sha384": "782efc0fe97066a13f0f77dd61c96d649d16589c6bb7a18c31983f999d3340209ae5ddd98be7fe50f35a28de8ee5fc30",
+      "sourceCase": "reject-operator-id"
+    },
+    {
+      "base": "accept-epoch-1",
+      "byteLength": 21822,
+      "expect": {
+        "field": "nextRosterBytes.roster.f",
+        "kind": "ScopeMismatch",
+        "offset": 577,
+        "status": "reject"
+      },
+      "file": "docs/m7/roster-transition-vectors/reject-quorum-weakening.bin",
+      "id": "roster/reject-quorum-weakening",
+      "sha256": "b2f7994984d0f619b3534e88b8ce2cafc1a5652efdd8b961a94d11187ddde6a8",
+      "sha384": "a90b513520a2b1331b4e71031a1ad1adcd6f2b2d973407389eea969c41f2b4d2578d249606c3496945443806306b3491",
+      "sourceCase": "reject-quorum-weakening"
+    },
+    {
+      "base": "accept-epoch-1",
+      "byteLength": 21822,
+      "expect": {
+        "field": "nextRosterBytes.roster.retiredKey",
+        "kind": "InvalidValue",
+        "offset": 16423,
+        "status": "reject"
+      },
+      "file": "docs/m7/roster-transition-vectors/reject-retired-key.bin",
+      "id": "roster/reject-retired-key",
+      "sha256": "d4eee55e22227227fd7d5a6656d1192e7fd2b68f2894cec377c338b82170513c",
+      "sha384": "75ab8b11b56aacc0b1dbd6070457a8b1bbe511361a3e99e8f02b3d8fdcb80ec608a2d03deafd1e6eef0de809fc5c0766",
+      "sourceCase": "reject-retired-key"
+    },
+    {
+      "base": "genesis",
+      "byteLength": 21822,
+      "expect": {
+        "field": "nextRosterBytes.roster",
+        "kind": "InvalidValue",
+        "offset": 16423,
+        "status": "reject"
+      },
+      "file": "docs/m7/roster-transition-vectors/reject-duplicate-key.bin",
+      "id": "roster/reject-duplicate-key",
+      "sha256": "55ddcb8a9000b4a2beca747d322b378c2ab26427cf7ac0604b7997b46e1089a0",
+      "sha384": "5bb9d3154770e08bc46ab1a06491a4d10900f522f65ba6d054ccaf8047b59624aa2aa7b981d6dc5d489050ae6562d459",
+      "sourceCase": "reject-duplicate-key"
+    },
+    {
+      "base": "accept-epoch-1",
+      "byteLength": 21822,
+      "expect": {
+        "field": "lastOldSize",
+        "kind": "MonotonicityViolation",
+        "offset": 21652,
+        "status": "reject"
+      },
+      "file": "docs/m7/roster-transition-vectors/reject-cut-regression.bin",
+      "id": "roster/reject-cut-regression",
+      "sha256": "878e5d86bf3cb6fc522b6a273761efe6d01cdf225be0c296300ef83493cd5203",
+      "sha384": "91902fc1357dbe90cfd2c825a0566c69a0e38d78bc9ee3e8f69f04b640df783d439e6b4fafc5c4cfe7d2fa34d0270092",
+      "sourceCase": "reject-cut-regression"
+    },
+    {
+      "base": "genesis",
+      "byteLength": 21822,
+      "expect": {
+        "field": "CTX.targetLog",
+        "kind": "ScopeMismatch",
+        "offset": 190,
+        "status": "reject"
+      },
+      "file": "docs/m7/roster-transition-vectors/reject-target-log-scope.bin",
+      "id": "roster/reject-target-log-scope",
+      "sha256": "73a2731e6364b6f6b045b6c766bef7d01b2547ed76702dcafeb4828f27656c8d",
+      "sha384": "add1bf69d0cc09846907b08dceed48d93eec13b82d76e8388016012cc52afacc67603ec4cd2c0d202609abb23989dc1e",
+      "sourceCase": "reject-target-log-scope"
+    },
+    {
+      "base": "genesis",
+      "byteLength": 21822,
+      "expect": {
+        "field": "SH.keyIds",
+        "kind": "ScopeMismatch",
+        "offset": 78,
+        "status": "reject"
+      },
+      "file": "docs/m7/roster-transition-vectors/reject-signer-key.bin",
+      "id": "roster/reject-signer-key",
+      "sha256": "3a7f9233028c30f77d054586b5ab58520be96cad2725f144d3796169befdb5c7",
+      "sha384": "51b83311683017376c1c34b93681788785dbbf34a5869e1fbf542b5d0196279e1d095f91b89cb26ec0f5b1ed2d714a1e",
+      "sourceCase": "reject-signer-key"
+    },
+    {
+      "base": "genesis",
+      "byteLength": 21823,
+      "expect": {
+        "field": "nextRosterBytes.roster.publisher",
+        "kind": "ScopeMismatch",
+        "offset": 618,
+        "status": "reject"
+      },
+      "file": "docs/m7/roster-transition-vectors/reject-publisher-as-operator.bin",
+      "id": "roster/reject-publisher-as-operator",
+      "sha256": "2014f8cd7b29caeddef1779aa0513e85402c9d97496c16b2925f5afe00fe6ddc",
+      "sha384": "1651e45d708b0d8b614cfaf5e95fb50682a8337a160f2ea908d99ee4148e3c01a44623949b5ca84a04918453171191bc",
+      "sourceCase": "reject-publisher-as-operator"
+    },
+    {
+      "base": "accept-epoch-1",
+      "byteLength": 21822,
+      "expect": {
+        "field": "nextRosterBytes.roster.keyBinding",
+        "kind": "ScopeMismatch",
+        "offset": 11162,
+        "status": "reject"
+      },
+      "file": "docs/m7/roster-transition-vectors/reject-key-reassignment.bin",
+      "id": "roster/reject-key-reassignment",
+      "sha256": "189e63aebe9365b12d9920644fa32ceb9068801cca3a9d0e7e91cf9d06d9981b",
+      "sha384": "9d41d0c4551cf1d426cadbbe035d6c36b2744189620eaa2ac7be4edd9718f284ad19d6ed3aab167b510b0dcb18d0b384",
+      "sourceCase": "reject-key-reassignment"
+    },
+    {
+      "base": "genesis",
+      "byteLength": 21822,
+      "expect": {
+        "field": "lastOldRoot",
+        "kind": "ScopeMismatch",
+        "offset": 21667,
+        "status": "reject"
+      },
+      "file": "docs/m7/roster-transition-vectors/reject-cut-root-mismatch.bin",
+      "id": "roster/reject-cut-root-mismatch",
+      "sha256": "f61febbd7d414a1ce5474b383b108e9ce5ca86407a99c90c1445c71a670e4800",
+      "sha384": "35540144be37841d23eff2dfbc994d7dc04e966fde591ba1cc53908f9849e2bcd4babbb9442834c541347ed8be7c91fe",
+      "sourceCase": "reject-cut-root-mismatch"
+    },
+    {
+      "base": "genesis",
+      "byteLength": 21822,
+      "expect": {
+        "field": "S.signature",
+        "kind": "NotEnabled",
+        "offset": 21784,
+        "status": "reject"
+      },
+      "file": "docs/m7/roster-transition-vectors/reject-signature.bin",
+      "id": "roster/reject-signature",
+      "sha256": "f61febbd7d414a1ce5474b383b108e9ce5ca86407a99c90c1445c71a670e4800",
+      "sha384": "35540144be37841d23eff2dfbc994d7dc04e966fde591ba1cc53908f9849e2bcd4babbb9442834c541347ed8be7c91fe",
+      "sourceCase": "reject-signature"
+    },
+    {
+      "base": "genesis",
+      "byteLength": 21822,
+      "expect": {
+        "field": "authorityEvidence",
+        "kind": "NotEnabled",
+        "offset": 21803,
+        "status": "reject"
+      },
+      "file": "docs/m7/roster-transition-vectors/reject-missing-authority.bin",
+      "id": "roster/reject-missing-authority",
+      "sha256": "f61febbd7d414a1ce5474b383b108e9ce5ca86407a99c90c1445c71a670e4800",
+      "sha384": "35540144be37841d23eff2dfbc994d7dc04e966fde591ba1cc53908f9849e2bcd4babbb9442834c541347ed8be7c91fe",
+      "sourceCase": "reject-missing-authority"
+    },
+    {
+      "base": "genesis",
+      "byteLength": 21822,
+      "expect": {
+        "field": "toRoster",
+        "kind": "ScopeMismatch",
+        "offset": 468,
+        "status": "reject"
+      },
+      "file": "docs/m7/roster-transition-vectors/reject-policy-roster-mismatch.bin",
+      "id": "roster/reject-policy-roster-mismatch",
+      "sha256": "f61febbd7d414a1ce5474b383b108e9ce5ca86407a99c90c1445c71a670e4800",
+      "sha384": "35540144be37841d23eff2dfbc994d7dc04e966fde591ba1cc53908f9849e2bcd4babbb9442834c541347ed8be7c91fe",
+      "sourceCase": "reject-policy-roster-mismatch"
+    },
+    {
+      "base": "accept-epoch-1",
+      "byteLength": 21822,
+      "expect": {
+        "field": "priorPolicyDigest",
+        "kind": "MonotonicityViolation",
+        "offset": 296,
+        "status": "reject"
+      },
+      "file": "docs/m7/roster-transition-vectors/reject-policy-rollback.bin",
+      "id": "roster/reject-policy-rollback",
+      "sha256": "09118a17e275bab65c8c4bb5b80b1daab97adffa08887f2e99e551122e2f4bd1",
+      "sha384": "bc86c3bc7ab4683436102d7bcff58840170f4394ec4178b4c8d8c61f61ef372a7106aeded823756fd304aa1109f2322e",
+      "sourceCase": "reject-policy-rollback"
+    },
+    {
+      "base": "accept-epoch-1",
+      "byteLength": 21822,
+      "expect": {
+        "field": "profile",
+        "kind": "ScopeMismatch",
+        "offset": 34,
+        "status": "reject"
+      },
+      "file": "docs/m7/roster-transition-vectors/reject-profile-change.bin",
+      "id": "roster/reject-profile-change",
+      "sha256": "09118a17e275bab65c8c4bb5b80b1daab97adffa08887f2e99e551122e2f4bd1",
+      "sha384": "bc86c3bc7ab4683436102d7bcff58840170f4394ec4178b4c8d8c61f61ef372a7106aeded823756fd304aa1109f2322e",
+      "sourceCase": "reject-profile-change"
+    },
+    {
+      "base": "accept-epoch-1",
+      "byteLength": 21822,
+      "expect": {
+        "field": "chain",
+        "kind": "Malformed",
+        "offset": 0,
+        "status": "reject"
+      },
+      "file": "docs/m7/roster-transition-vectors/reject-chain-bound.bin",
+      "id": "roster/reject-chain-bound",
+      "sha256": "09118a17e275bab65c8c4bb5b80b1daab97adffa08887f2e99e551122e2f4bd1",
+      "sha384": "bc86c3bc7ab4683436102d7bcff58840170f4394ec4178b4c8d8c61f61ef372a7106aeded823756fd304aa1109f2322e",
+      "sourceCase": "reject-chain-bound"
+    },
+    {
+      "base": "genesis",
+      "byteLength": 21822,
+      "expect": {
+        "field": "tag",
+        "kind": "UnknownRecord",
+        "offset": 4,
+        "status": "reject"
+      },
+      "file": "docs/m7/roster-transition-vectors/reject-unknown-transition-tag.bin",
+      "id": "roster/reject-unknown-transition-tag",
+      "sha256": "4f9862d332fc9de69694d09e6f6273cee0f832e8d28be545bf6cf469612909ea",
+      "sha384": "c4e7fedffb271e1e81370895646096caf2cc392c00e4840127e63a61f6e1b14830805dca45a03398550b371fddaf66d8",
+      "sourceCase": "reject-unknown-transition-tag"
+    },
+    {
+      "base": "genesis",
+      "byteLength": 21821,
+      "expect": {
+        "field": "policyCommitEvidence",
+        "kind": "Malformed",
+        "offset": 21812,
+        "status": "reject"
+      },
+      "file": "docs/m7/roster-transition-vectors/reject-truncated-package.bin",
+      "id": "roster/reject-truncated-package",
+      "sha256": "3afd8c71ad7dadaf7e241ea1f6bf940c64419e91dcd6f373de5182271a296d39",
+      "sha384": "47d1eef9b009212dc189ce26cbb158f36891f756bf6190cb0179e587c29cc3543eef59d9364ee1744aa7952ce5e0b766",
+      "sourceCase": "reject-truncated-package"
+    },
+    {
+      "base": "genesis",
+      "byteLength": 21823,
+      "expect": {
+        "field": "transitionPackage",
+        "kind": "TrailingBytes",
+        "offset": 21822,
+        "status": "reject"
+      },
+      "file": "docs/m7/roster-transition-vectors/reject-trailing-package.bin",
+      "id": "roster/reject-trailing-package",
+      "sha256": "a7341d059c2e771c487397267170b808b64956bfad58cb1c02311400e1d5300a",
+      "sha384": "dac649e2ac8b845ed84a308025013b1d800e71749d7c743ae5a6b5214194962299264b945e18fb74b5c1285bd0a496df",
+      "sourceCase": "reject-trailing-package"
+    }
+  ],
+  "schema": "pqvcs/m8-compatibility-vectors/v1",
+  "scrum": "SCRUM-293",
+  "sources": {
+    "compatibilityManifest": {
+      "bytes": 154923,
+      "path": "docs/m8/compatibility-manifest.json",
+      "role": "M8-0.1 compatibility inventory",
+      "sha256": "b1e830bd7d00f4bd129de716b5e3146ddab2011d213b97d3fe299ff68c19c165",
+      "sha384": "d4fa1201c9bc3bb6410aff913a6f65c8ce224e8f71d1245f8bc23c20ca3ae57cea70d64af89bd13ad9e8c27e25d7e01c"
+    },
+    "rosterTransitionVectors": {
+      "bytes": 118870,
+      "path": "docs/m7/roster-transition-vectors/manifest.json",
+      "role": "immutable M7 roster-transition vector manifest",
+      "sha256": "bedabb0d32f3f54667526588ef7741f57b5b84accd600cf02a73da167fdc0a6b",
+      "sha384": "5f7236aed5ec2e41ac75877bb6f024961e625d22781e858176a62ffaae2b7e3bcace21d4e652a09874ffa8f4309cf9f9"
+    },
+    "wireVectors": {
+      "bytes": 1517092,
+      "path": "docs/m7/wire-vectors/manifest.json",
+      "role": "immutable M7 wire vector manifest",
+      "sha256": "2316e0fec1f52a9d046f55365dd3d61526d16f277189cd491e6fe5a351ca452f",
+      "sha384": "e9b73fc3c7fdb519cb69c411dd34e9f406c5f602fc7b8efa8de0148f52a8d0a1a9b964fe702f8b42e191821fa42a7001"
+    }
+  },
+  "status": "synthetic local independent-reader corpus; not a wire freeze",
+  "task": "M8-1.2"
+}
