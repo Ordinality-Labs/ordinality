@@ -24,6 +24,9 @@ pub mod operations;
 /// M8 independently operated witness rotation exchange and integration.
 pub mod operators;
 
+/// M8 quarantined recovery coordination and canary rollout controls.
+pub mod recovery;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Mutex;
