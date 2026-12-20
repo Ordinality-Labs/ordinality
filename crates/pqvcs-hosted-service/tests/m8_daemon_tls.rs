@@ -329,26 +329,25 @@ fn exchange(
     )
 }
 
-fn daemon_binary(name: &str, fallback: &str) -> PathBuf {
-    std::env::var_os(format!("NEXTEST_BIN_EXE_{name}"))
-        .or_else(|| std::env::var_os(format!("CARGO_BIN_EXE_{name}")))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(fallback))
-}
-
 #[test]
 fn daemon_binaries_expose_help_without_secret_material() {
     for (binary, name) in [
         (
-            daemon_binary("backup_custody", env!("CARGO_BIN_EXE_backup_custody")),
+            std::env::var_os("NEXTEST_BIN_EXE_backup_custody")
+                .or_else(|| std::env::var_os("CARGO_BIN_EXE_backup_custody"))
+                .unwrap_or_else(|| env!("CARGO_BIN_EXE_backup_custody").into()),
             "backup_custody",
         ),
         (
-            daemon_binary("telemetry_server", env!("CARGO_BIN_EXE_telemetry_server")),
+            std::env::var_os("NEXTEST_BIN_EXE_telemetry_server")
+                .or_else(|| std::env::var_os("CARGO_BIN_EXE_telemetry_server"))
+                .unwrap_or_else(|| env!("CARGO_BIN_EXE_telemetry_server").into()),
             "telemetry_server",
         ),
         (
-            daemon_binary("witness_operator", env!("CARGO_BIN_EXE_witness_operator")),
+            std::env::var_os("NEXTEST_BIN_EXE_witness_operator")
+                .or_else(|| std::env::var_os("CARGO_BIN_EXE_witness_operator"))
+                .unwrap_or_else(|| env!("CARGO_BIN_EXE_witness_operator").into()),
             "witness_operator",
         ),
     ] {
