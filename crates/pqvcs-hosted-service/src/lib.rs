@@ -1522,7 +1522,7 @@ fn logical_digest(operation: &[u8], input: &[u8]) -> [u8; 48] {
     change_proof::sha384(&bytes)
 }
 
-fn encode_archive_receipt(receipt: &ArchiveReceipt) -> Result<Vec<u8>, LifecycleError> {
+pub fn encode_archive_receipt(receipt: &ArchiveReceipt) -> Result<Vec<u8>, LifecycleError> {
     let mut out = Vec::new();
     out.extend_from_slice(b"pqvcs/archive-receipt/v1\0");
     put_b(&mut out, &receipt.proof_id).map_err(|_| malformed("archive receipt"))?;
@@ -1559,7 +1559,7 @@ fn decode_archive_receipt(bytes: &[u8]) -> Result<ArchiveReceipt, LifecycleError
     Ok(receipt)
 }
 
-fn encode_export_artifact(artifact: &ExportArtifact) -> Result<Vec<u8>, LifecycleError> {
+pub fn encode_export_artifact(artifact: &ExportArtifact) -> Result<Vec<u8>, LifecycleError> {
     let mut out = Vec::new();
     out.extend_from_slice(b"pqvcs/export-artifact-result/v1\0");
     let receipt = &artifact.receipt;
@@ -1616,7 +1616,7 @@ fn decode_export_artifact(bytes: &[u8]) -> Result<ExportArtifact, LifecycleError
     })
 }
 
-fn encode_cancel_receipt(receipt: &CancellationReceipt) -> Result<Vec<u8>, LifecycleError> {
+pub fn encode_cancel_receipt(receipt: &CancellationReceipt) -> Result<Vec<u8>, LifecycleError> {
     let mut out = Vec::new();
     out.extend_from_slice(b"pqvcs/cancel-receipt/v1\0");
     put_u64(&mut out, receipt.cancelled_at_ms);
@@ -1639,7 +1639,7 @@ fn decode_cancel_receipt(bytes: &[u8]) -> Result<CancellationReceipt, LifecycleE
     Ok(receipt)
 }
 
-fn encode_deletion_report(report: &DeletionReport) -> Result<Vec<u8>, LifecycleError> {
+pub fn encode_deletion_report(report: &DeletionReport) -> Result<Vec<u8>, LifecycleError> {
     let mut out = Vec::new();
     out.extend_from_slice(b"pqvcs/deletion-report/v1\0");
     put_u64(

@@ -10,6 +10,8 @@
 
 #![forbid(unsafe_code)]
 
+mod m8_service_ext;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
@@ -267,6 +269,11 @@ impl PayloadScopeExtractor for ControlPlaneScopeExtractor {
 /// service implementation; the `Arc` only shares ownership inside this process.
 struct SharedControlPlane {
     service: Arc<ControlPlaneService<PgHostedStore>>,
+    lifecycle_exit: Arc<m8_service_ext::w3_life_exit::LifecycleExitHandler>,
+    ops_dr_recovery: Arc<Mutex<RecoveryCoordinator>>,
+    ops_dr_rollout: Arc<Mutex<pqvcs_hosted_service::recovery::CanaryRolloutController>>,
+    reread_store: Arc<Mutex<PgHostedStore>>,
+    reread_scope: WireScope,
 }
 
 impl ServiceHandler for SharedControlPlane {
@@ -275,7 +282,7 @@ impl ServiceHandler for SharedControlPlane {
         role: PeerRole,
         request: HostedRequest,
     ) -> Result<HostedResponse, TransportError> {
-        self.service.handle(role, request)
+        self.handle_authenticated(role, "", request)
     }
 
     fn handle_authenticated(
@@ -284,6 +291,32 @@ impl ServiceHandler for SharedControlPlane {
         identity: &str,
         request: HostedRequest,
     ) -> Result<HostedResponse, TransportError> {
+        if m8_service_ext::w3_life_exit::handles_operation(&request.operation) {
+            return self
+                .lifecycle_exit
+                .handle_authenticated(role, identity, request);
+        }
+        if m8_service_ext::w3_ops_dr::is_w3_ops_dr_operation(&request.operation) {
+            return m8_service_ext::w3_ops_dr::handle_w3_ops_dr_request(
+                role,
+                &request,
+                &self.ops_dr_recovery,
+                &self.ops_dr_rollout,
+            );
+        }
+        if m8_service_ext::w3_witness_prot::WITNESS_PROTECTED_OPERATIONS
+            .contains(&request.operation.as_str())
+        {
+            let mut guard = self.reread_store.lock().map_err(|_| {
+                TransportError::Rejected("ERR_M8_SERVICE_INTERNAL: reread store lock".to_owned())
+            })?;
+            return m8_service_ext::w3_witness_prot::handle_witness_protected_request(
+                &mut guard,
+                &self.reread_scope,
+                identity,
+                &request,
+            );
+        }
         self.service.handle_authenticated(role, identity, request)
     }
 }
@@ -293,6 +326,9 @@ const R_GET: u64 = 20;
 const R_LIST: u64 = 21;
 
 fn is_mutating_request(request: &HostedRequest) -> bool {
+    if m8_service_ext::w3_life_exit::handles_operation(&request.operation) {
+        return m8_service_ext::w3_life_exit::is_mutating_operation(&request.operation);
+    }
     match request.operation.as_str() {
         "enroll" | "policy-publish" => true,
         "review" => {
@@ -936,7 +972,7 @@ fn run(config_path: &Path) -> Result<(), String> {
         build_digest,
         trusted_time,
         revoked_signer_keys,
-        configured_scopes,
+        configured_scopes: configured_scopes.clone(),
     };
 
     let tls = object(&config, "tls")?;
@@ -1051,8 +1087,24 @@ fn run(config_path: &Path) -> Result<(), String> {
     };
 
     let operations_config = object(&config, "operations")?;
-    let audit_store = PgHostedStore::new(store_config, primary_scope)
+    let audit_store = PgHostedStore::new(store_config.clone(), primary_scope.clone())
         .map_err(|_| "ERR_M8_SERVICE_CONFIG: invalid operations audit scope".to_owned())?;
+    let reread_store = PgHostedStore::new(store_config.clone(), primary_scope)
+        .map_err(|_| "ERR_M8_SERVICE_CONFIG: invalid reread store scope".to_owned())?;
+    let reread_scope = configured_scopes
+        .keys()
+        .next()
+        .cloned()
+        .ok_or_else(|| "ERR_M8_SERVICE_CONFIG: at least one scope is required".to_owned())?;
+    let lifecycle_exit = Arc::new(
+        m8_service_ext::w3_life_exit::LifecycleExitHandler::new(
+            Arc::clone(&control_plane),
+            store_config,
+            configured_scopes,
+            trusted_time,
+        )
+        .map_err(|_| "ERR_M8_SERVICE_CONFIG: lifecycle/exit handler init".to_owned())?,
+    );
     let audit_committer = DurableAuditCommitter::open(audit_store)?;
     let spool_path = resolve_path(&base, &string(operations_config, "telemetrySpoolFile")?)?;
     let telemetry_sink = FileOperationsSink::open(
@@ -1115,6 +1167,10 @@ fn run(config_path: &Path) -> Result<(), String> {
     // commit and recovery boundaries onto the production mutation path.
     // Mutations fail closed unless a verified custody-before-ack pipeline
     // attests the committed journal entry.
+    let ops_dr_recovery = Arc::new(Mutex::new(recovery.clone()));
+    let ops_dr_rollout = Arc::new(Mutex::new(
+        pqvcs_hosted_service::recovery::CanaryRolloutController::new(),
+    ));
     let mutation_gate = ProductionMutationGate::<
         SharedControlPlane,
         DurableAuditCommitter,
@@ -1130,6 +1186,11 @@ fn run(config_path: &Path) -> Result<(), String> {
     >::new(
         SharedControlPlane {
             service: Arc::clone(&control_plane),
+            lifecycle_exit,
+            ops_dr_recovery,
+            ops_dr_rollout,
+            reread_store: Arc::new(Mutex::new(reread_store)),
+            reread_scope,
         },
         recovery_scope_digest,
         trusted_time_hi_ms,
