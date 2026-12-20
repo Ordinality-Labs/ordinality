@@ -30,7 +30,9 @@ if (Test-Path $Work) { throw "work directory $Work already exists" }
 function Write-PeSummary {
   param(
     [Parameter(Mandatory)][string]$BinaryPath,
-    [Parameter(Mandatory)][string]$SummaryPath
+    [Parameter(Mandatory)][string]$SummaryPath,
+    [string]$WorkRoot = $Work,
+    [string]$CargoHome = $cargoHome
   )
   $bytes = [System.IO.File]::ReadAllBytes($BinaryPath)
   $fileLen = [int64]$bytes.Length
@@ -200,6 +202,24 @@ function Write-PeSummary {
               $pdbRaw = [System.Text.Encoding]::UTF8.GetString($bytes, [int]($dPtr + 24), $pdbMaxLen)
               $nulIdx = $pdbRaw.IndexOf([char]0)
               $pdbPath = if ($nulIdx -ge 0) { $pdbRaw.Substring(0, $nulIdx) } else { $pdbRaw }
+              $pdbNorm = $pdbPath.Replace('\', '/')
+              $workNorm = if ($WorkRoot) { $WorkRoot.Replace('\', '/').TrimEnd('/') } else { '' }
+              $cargoNorm = if ($CargoHome) { $CargoHome.Replace('\', '/').TrimEnd('/') } else { '' }
+              $isWorkMatch = $workNorm -and $pdbNorm.Equals($workNorm, [StringComparison]::OrdinalIgnoreCase)
+              $isCargoMatch = $cargoNorm -and $pdbNorm.Equals($cargoNorm, [StringComparison]::OrdinalIgnoreCase)
+              $hasWorkPrefix = $workNorm -and ($isWorkMatch -or $pdbNorm.StartsWith("$workNorm/", [StringComparison]::OrdinalIgnoreCase))
+              $hasCargoPrefix = $cargoNorm -and ($isCargoMatch -or $pdbNorm.StartsWith("$cargoNorm/", [StringComparison]::OrdinalIgnoreCase))
+              $isAbsolute = $pdbPath -match '^(?:[A-Za-z]:[\\/]|\\\\|/)'
+              if ($isWorkMatch -or $isCargoMatch) {
+                $pdbPath = '<redacted>'
+              } elseif ($hasWorkPrefix -or $hasCargoPrefix -or $isAbsolute) {
+                $sepIdx = $pdbNorm.LastIndexOf('/')
+                $pdbPath = if ($sepIdx -ge 0 -and ($sepIdx + 1) -lt $pdbNorm.Length) {
+                  $pdbNorm.Substring($sepIdx + 1)
+                } else {
+                  '<redacted>'
+                }
+              }
               $lines.Add("debug[$d].codeview_guid=$guidHex")
               $lines.Add("debug[$d].codeview_age=$age")
               $lines.Add("debug[$d].codeview_pdb=$pdbPath")
@@ -272,7 +292,7 @@ try {
   $outDir = Split-Path -Parent $Out
   if ($outDir) { New-Item -ItemType Directory -Force -Path $outDir | Out-Null }
   Set-Content -LiteralPath $Out -Value $lines -Encoding utf8
-  Write-PeSummary -BinaryPath $ordExe -SummaryPath $PeSummaryOut
+  Write-PeSummary -BinaryPath $ordExe -SummaryPath $PeSummaryOut -WorkRoot $Work -CargoHome $cargoHome
 } finally {
   Pop-Location
   git -C $repo worktree remove --force $Work

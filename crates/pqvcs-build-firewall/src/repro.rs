@@ -29,6 +29,9 @@ pub const REQUIRED_INPUT_KEYS: [&str; 9] = [
     "rustflags",
 ];
 
+/// Optional input keys that must match when present in either record.
+const OPTIONAL_INPUT_KEYS: [&str; 1] = ["cflags"];
+
 /// One environment's recorded build inputs and artifact digests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildRecord {
@@ -243,6 +246,15 @@ pub fn compare_builds(
             });
         }
     }
+    for key in OPTIONAL_INPUT_KEYS {
+        if left.inputs.get(key) != right.inputs.get(key) {
+            return Err(ReproRefusal::InputMismatch {
+                key: key.to_owned(),
+                left: left.input(key).to_owned(),
+                right: right.input(key).to_owned(),
+            });
+        }
+    }
     let flags = left.input("rustflags");
     if !flags.contains("/Brepro") {
         return Err(ReproRefusal::MissingBrepro);
@@ -390,6 +402,50 @@ mod tests {
         assert_eq!(
             release.artifacts,
             vec![("ord.exe".to_owned(), DIGEST.to_owned())]
+        );
+    }
+
+    #[test]
+    fn optional_cflags_mismatch_or_one_sided_refuses() {
+        let without = |env: &str| record(env, DIGEST);
+        let with = |env: &str, cflags: &str| format!("{}cflags={cflags}\n", record(env, DIGEST));
+        let cflags_a = "/experimental:deterministic /pathmap:<work>=/src";
+        let cflags_b = "/experimental:deterministic /pathmap:<work>=/other";
+
+        assert!(compare_builds(&parse(&without("a")), &parse(&without("b"))).is_ok());
+        assert!(compare_builds(&parse(&with("a", cflags_a)), &parse(&with("b", cflags_a))).is_ok());
+
+        let diff =
+            compare_builds(&parse(&with("a", cflags_a)), &parse(&with("b", cflags_b))).unwrap_err();
+        assert_eq!(
+            diff,
+            ReproRefusal::InputMismatch {
+                key: "cflags".to_owned(),
+                left: cflags_a.to_owned(),
+                right: cflags_b.to_owned(),
+            }
+        );
+
+        let left_only =
+            compare_builds(&parse(&with("a", cflags_a)), &parse(&without("b"))).unwrap_err();
+        assert_eq!(
+            left_only,
+            ReproRefusal::InputMismatch {
+                key: "cflags".to_owned(),
+                left: cflags_a.to_owned(),
+                right: String::new(),
+            }
+        );
+
+        let right_only =
+            compare_builds(&parse(&without("a")), &parse(&with("b", cflags_b))).unwrap_err();
+        assert_eq!(
+            right_only,
+            ReproRefusal::InputMismatch {
+                key: "cflags".to_owned(),
+                left: String::new(),
+                right: cflags_b.to_owned(),
+            }
         );
     }
 }
