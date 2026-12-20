@@ -30,6 +30,7 @@ pub mod json;
 pub mod keys;
 pub mod ops;
 pub mod proof;
+pub mod protected_compose;
 pub mod repo;
 pub mod revset;
 #[cfg(any(test, feature = "test-utils"))]
@@ -38,6 +39,8 @@ pub mod test_env {
 
     pub use crate::env::{apply_to_command, EnvGuard};
 }
+#[cfg(feature = "hosted-client")]
+pub mod hosted_transport;
 pub mod wc;
 #[cfg(windows)]
 mod windows_owner;

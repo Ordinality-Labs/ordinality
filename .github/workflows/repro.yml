@@ -18,6 +18,7 @@ on:
       - 'crates/pqvcs-server-error/**'
       - 'crates/pqvcs-server-qualification/**'
       - 'scripts/repro-record.ps1'
+      - 'actions/setup-rust-toolchain/**'
       - '.github/workflows/repro.yml'
       - 'crates/pqvcs-build-firewall/src/repro.rs'
   pull_request:
@@ -34,6 +35,7 @@ on:
       - 'crates/pqvcs-server-error/**'
       - 'crates/pqvcs-server-qualification/**'
       - 'scripts/repro-record.ps1'
+      - 'actions/setup-rust-toolchain/**'
       - '.github/workflows/repro.yml'
       - 'crates/pqvcs-build-firewall/src/repro.rs'
   schedule:
@@ -44,8 +46,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: repro-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: repro-${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 jobs:
   build:
@@ -56,6 +58,8 @@ jobs:
       fail-fast: false
       matrix:
         env: [a, b]
+    env:
+      CARGO_INCREMENTAL: 0
     steps:
       - name: Disable Defender real-time scanning
         shell: pwsh
@@ -89,9 +93,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Install pinned Rust toolchain
-        shell: pwsh
-        run: rustup toolchain install
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
+      - name: Restore Cargo registry cache
+        if: runner.environment == 'github-hosted'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Restore the Cargo registry/tools cache populated by windows_build on main.
+          cache-targets: false
+          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          save-if: false
       - name: Record build
         shell: pwsh
         run: |
@@ -108,12 +119,22 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Install pinned Rust toolchain
-        run: rustup toolchain install
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
+      - name: Restore Cargo registry cache
+        if: runner.environment == 'github-hosted'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Restore the Cargo registry/tools cache populated by linux_build on main.
+          cache-targets: false
+          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          save-if: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: records

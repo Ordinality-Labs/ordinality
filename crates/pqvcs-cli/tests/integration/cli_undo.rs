@@ -555,3 +555,71 @@ fn undo_run_unknown_prefix_is_refused() {
         "stderr: {stderr}"
     );
 }
+
+#[test]
+fn undo_dry_run_previews_latest_and_op_without_mutating_oplog_or_working_copy() {
+    let sor = Sor::new("undo-dry-run");
+    init_repo(&sor);
+
+    // Fresh repo: dry-run reports nothing to undo without touching oplog.
+    let oplog_path = sor.work().join(".sor/oplog");
+    let fresh_oplog = fs::read(&oplog_path).unwrap();
+    let empty = sor.run(["undo", "--dry-run"]);
+    assert_eq!(empty.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&empty.stderr).contains("nothing to undo"));
+    assert_eq!(fs::read(&oplog_path).unwrap(), fresh_oplog);
+
+    write_work(&sor, "keep.txt", b"v1\n");
+    write_work(&sor, "modify.txt", b"v1\n");
+    write_work(&sor, "remove_me.txt", b"gone\n");
+    snapshot(&sor);
+
+    write_work(&sor, "modify.txt", b"v2\n");
+    write_work(&sor, "added.txt", b"new\n");
+    fs::remove_file(sor.work().join("remove_me.txt")).unwrap();
+    let op1 = snapshot(&sor);
+
+    write_work(&sor, "keep.txt", b"v2\n");
+    let op2 = snapshot(&sor);
+
+    let oplog_before = fs::read(&oplog_path).unwrap();
+
+    // Plain `ord undo --dry-run` previews undoing op2.
+    let dry = sor.run(["undo", "--dry-run"]);
+    assert_eq!(
+        dry.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&dry.stderr)
+    );
+    let dry_text = String::from_utf8(dry.stdout).unwrap();
+    let op2_prefix = &hex::encode(op2.op.digest())[..12];
+    assert!(dry_text.contains(op2_prefix), "{dry_text}");
+    assert!(dry_text.contains("revert keep.txt\n"), "{dry_text}");
+    assert_eq!(fs::read(&oplog_path).unwrap(), oplog_before);
+    assert_eq!(read_work(&sor, "keep.txt"), b"v2\n");
+
+    // Short flag `-n` with `--op <prefix>` previews undoing op1.
+    let op1_prefix = &hex::encode(op1.op.digest())[..12];
+    let dry_op = sor.run(["undo", "--op", op1_prefix, "-n"]);
+    assert_eq!(
+        dry_op.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&dry_op.stderr)
+    );
+    let dry_op_text = String::from_utf8(dry_op.stdout).unwrap();
+    assert!(dry_op_text.contains(op1_prefix), "{dry_op_text}");
+    assert!(dry_op_text.contains("remove added.txt\n"), "{dry_op_text}");
+    assert!(dry_op_text.contains("revert keep.txt\n"), "{dry_op_text}");
+    assert!(dry_op_text.contains("revert modify.txt\n"), "{dry_op_text}");
+    assert!(
+        dry_op_text.contains("restore remove_me.txt\n"),
+        "{dry_op_text}"
+    );
+    assert_eq!(fs::read(&oplog_path).unwrap(), oplog_before);
+    assert_eq!(read_work(&sor, "keep.txt"), b"v2\n");
+    assert_eq!(read_work(&sor, "modify.txt"), b"v2\n");
+    assert!(sor.work().join("added.txt").exists());
+    assert!(!sor.work().join("remove_me.txt").exists());
+}
