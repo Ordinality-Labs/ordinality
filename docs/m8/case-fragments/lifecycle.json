@@ -1,0 +1,454 @@
+{
+  "schema": "pqvcs/m8-case-fragment/v1",
+  "task": "M8-0.2",
+  "status": "registered-real-lane-fragment",
+  "suite": "lifecycle",
+  "nativeSet": null,
+  "mode": "real",
+  "ownerTask": "M8-3.4",
+  "verificationLabel": "LIFECYCLE",
+  "cases": [
+    {
+      "caseId": "M8Q-LIFE-001",
+      "suite": "lifecycle",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.4",
+      "status": "registered-real-case",
+      "title": "retention cancellation cutoff orderings equality and plus-one millisecond",
+      "acceptanceCriteria": [
+        "AC-09"
+      ],
+      "verificationLabel": "LIFECYCLE",
+      "command": "python scripts/m7-qualify.py lifecycle --mode real",
+      "expectedOutcome": "host-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "exporter",
+          "scoped-administrator"
+        ]
+      },
+      "inheritedM7Cases": [
+        "M7Q-EXIT-001"
+      ],
+      "expectedEffect": {
+        "positive": "Exactly the earlier of retention expiry and cancellation export cutoff governs release; equality remains authorized when otherwise valid and plus one millisecond is denied in both cutoff orderings.",
+        "negativeControls": [
+          {
+            "id": "expiry-plus-one-ms",
+            "effect": "Retention expiry plus one millisecond is host-retention-expired with no byte release.",
+            "expectedOutcome": "host-retention-expired",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "late-cancellation-access",
+            "effect": "Access after the cancellation export cutoff is host-deny-scope even when retention expiry is later.",
+            "expectedOutcome": "host-deny-scope",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "unknown-or-regressing-time",
+            "effect": "Straddling, missing, regressing or overflowing time blocks the affected operation and alerts rather than guessing authorization.",
+            "expectedOutcome": "host-indeterminate",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "database-transaction",
+          "custody-journal",
+          "telemetry-audit",
+          "authoritative-reread",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-one-authorized-release-before-cutoff-and-zero-after-cutoff-effects",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly the earlier of retention expiry and cancellation export cutoff governs release; equality remains authorized when otherwise valid and plus one millisecond is denied in both cutoff orderings."
+        },
+        {
+          "id": "negative-expiry-plus-one-ms",
+          "expect": "Retention expiry plus one millisecond is host-retention-expired with no byte release."
+        },
+        {
+          "id": "negative-late-cancellation-access",
+          "expect": "Access after the cancellation export cutoff is host-deny-scope even when retention expiry is later."
+        },
+        {
+          "id": "negative-unknown-or-regressing-time",
+          "expect": "Straddling, missing, regressing or overflowing time blocks the affected operation and alerts rather than guessing authorization."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "equality and plus-one-millisecond matrix for both cutoff orderings",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-LIFE-002",
+      "suite": "lifecycle",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.4",
+      "status": "registered-real-case",
+      "title": "revoked resume late worker and queued job rechecks",
+      "acceptanceCriteria": [
+        "AC-09",
+        "AC-10"
+      ],
+      "verificationLabel": "LIFECYCLE",
+      "command": "python scripts/m7-qualify.py lifecycle --mode real",
+      "expectedOutcome": "host-deny-scope",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "exporter",
+          "enrolled-reader"
+        ]
+      },
+      "inheritedM7Cases": [
+        "M7Q-EXIT-002"
+      ],
+      "expectedEffect": {
+        "positive": "Exactly revocation during a resumed download stops later chunks and queued jobs; a late worker, retry, page or resumed chunk rechecks current grants and cannot resurrect access.",
+        "negativeControls": [
+          {
+            "id": "revoked-resume",
+            "effect": "A revoked exporter grant denies resumed download chunks and reveals no existence or length metadata.",
+            "expectedOutcome": "host-deny-scope",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "late-worker",
+            "effect": "A worker dequeued after revocation or cancellation cannot complete, delete or release the former authorized item.",
+            "expectedOutcome": "host-deny-scope",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "database-transaction",
+          "authoritative-reread",
+          "state-before-after",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "zero-post-revocation-effects",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly revocation during a resumed download stops later chunks and queued jobs; a late worker, retry, page or resumed chunk rechecks current grants and cannot resurrect access."
+        },
+        {
+          "id": "negative-revoked-resume",
+          "expect": "A revoked exporter grant denies resumed download chunks and reveals no existence or length metadata."
+        },
+        {
+          "id": "negative-late-worker",
+          "expect": "A worker dequeued after revocation or cancellation cannot complete, delete or release the former authorized item."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "revocation matrix covering queued retry, download, resumed chunk and late worker",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-LIFE-003",
+      "suite": "lifecycle",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.4",
+      "status": "registered-real-case",
+      "title": "interrupted purge covers every copy and backup retirement",
+      "acceptanceCriteria": [
+        "AC-09"
+      ],
+      "verificationLabel": "LIFECYCLE",
+      "command": "python scripts/m7-qualify.py lifecycle --mode real",
+      "expectedOutcome": "host-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "scoped-administrator",
+          "backup-custodian",
+          "exporter"
+        ]
+      },
+      "inheritedM7Cases": [
+        "M7Q-EXIT-003"
+      ],
+      "expectedEffect": {
+        "positive": "Exactly purge after the pinned deletion lag tracks staging, projections, indexes, deletable logs, exports, caches, replicas, originals and backup retirement; an interrupted purge resumes until every copy is gone or the authorized suppression remains.",
+        "negativeControls": [
+          {
+            "id": "copy-left-behind",
+            "effect": "A discovered remaining copy keeps purge incomplete and access fenced; it never revives access.",
+            "expectedOutcome": "host-indeterminate",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "suppression-too-short",
+            "effect": "Suppression evidence that cannot outlast replayable requests and copies is rejected before terms are accepted.",
+            "expectedOutcome": "refused-before-effect",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "database-transaction",
+          "custody-journal",
+          "authoritative-reread",
+          "state-before-after",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-one-complete-purge-set-and-zero-resurrected-access",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly purge after the pinned deletion lag tracks staging, projections, indexes, deletable logs, exports, caches, replicas, originals and backup retirement; an interrupted purge resumes until every copy is gone or the authorized suppression remains."
+        },
+        {
+          "id": "negative-copy-left-behind",
+          "expect": "A discovered remaining copy keeps purge incomplete and access fenced; it never revives access."
+        },
+        {
+          "id": "negative-suppression-too-short",
+          "expect": "Suppression evidence that cannot outlast replayable requests and copies is rejected before terms are accepted."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "interrupted purge restart evidence, per-copy inventory and backup retirement receipts",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-LIFE-004",
+      "suite": "lifecycle",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.4",
+      "status": "registered-real-case",
+      "title": "cancellation stops new work while independent exit rights survive original scope",
+      "acceptanceCriteria": [
+        "AC-01",
+        "AC-09",
+        "AC-10"
+      ],
+      "verificationLabel": "LIFECYCLE",
+      "command": "python scripts/m7-qualify.py lifecycle --mode real",
+      "expectedOutcome": "host-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "exporter",
+          "scoped-administrator"
+        ]
+      },
+      "inheritedM7Cases": [
+        "M7Q-EXIT-002",
+        "M7Q-EXIT-004"
+      ],
+      "expectedEffect": {
+        "positive": "Exactly cancellation is idempotent and stops new paid work immediately; an independently valid exit grant remains limited to its original scope and export window while revoked grants do not survive.",
+        "negativeControls": [
+          {
+            "id": "new-work-after-cancel",
+            "effect": "New archive, witness, review or export work after cancellation is denied before mutation.",
+            "expectedOutcome": "host-deny-scope",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "revoked-exit-grant",
+            "effect": "A revoked grant cannot be revived by retry, restoration, cancellation replay or a colliding label.",
+            "expectedOutcome": "host-deny-scope",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "database-transaction",
+          "custody-journal",
+          "authoritative-reread",
+          "state-before-after",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-one-cancellation-effect-and-zero-post-cancellation-work-effects",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly cancellation is idempotent and stops new paid work immediately; an independently valid exit grant remains limited to its original scope and export window while revoked grants do not survive."
+        },
+        {
+          "id": "negative-new-work-after-cancel",
+          "expect": "New archive, witness, review or export work after cancellation is denied before mutation."
+        },
+        {
+          "id": "negative-revoked-exit-grant",
+          "expect": "A revoked grant cannot be revived by retry, restoration, cancellation replay or a colliding label."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "idempotent cancellation ledger and independent exit-grant scope comparison",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    }
+  ]
+}
