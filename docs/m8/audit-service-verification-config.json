@@ -1,0 +1,20 @@
+{
+  "boundary": {
+    "externalTenantData": false,
+    "freezeApproval": "not-claimed",
+    "g1": "closed",
+    "g3": "ineligible",
+    "parallelRealMode": "M8-3.2..M8-3.6 --mode real running externally as PID 3015246 on 3872576c; no unlanded evidence claimed",
+    "syntheticOnly": true
+  },
+  "candidate": "3872576c7e3d987f222432bfdd20c5d5cb5ebd5e",
+  "commands": {
+    "AUDIT-SERVICE": "ORD_M8_AUDIT_SERVICE=docs/m8/audit-service.json python3 scripts/m8-check.py audit-service",
+    "DIFF": "git diff --check",
+    "FIREWALL": "cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- . && cargo deny --locked --all-features check && cargo build --locked -p pqvcs-cli --no-default-features --target-dir target/m8-interim",
+    "FORMAT": "cargo fmt --all -- --check",
+    "GUARDS": "python3 scripts/check-action-pins.py && python3 -m unittest discover -s scripts/automation && git log -1 --format=\"%H %ae\""
+  },
+  "generatedAtMs": 1797698297662,
+  "schema": "pqvcs/m8-4.2-verification-config/v1"
+}

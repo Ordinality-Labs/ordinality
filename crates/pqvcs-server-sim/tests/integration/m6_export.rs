@@ -171,6 +171,22 @@ fn ord_in(work: &Path, keys: &Path, sign_keys: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
+fn run_git(work: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(work)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git {:?} failed: {}{}",
+        args,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 fn proof_path(output: &[u8]) -> String {
     serde_json::from_slice::<serde_json::Value>(output)
         .unwrap()
@@ -276,10 +292,13 @@ pub(crate) fn produce_real_proof() -> ProducedProof {
             fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
         }
     }
-    let init = ord_in(&work, &keys, &sign_keys, &["init", "--no-git"]);
+    run_git(&work, &["init", "--quiet", "--template=", "-b", "main"]);
+    run_git(&work, &["config", "user.name", "Ordinality M6 Export"]);
+    run_git(&work, &["config", "user.email", "m6-export@ord.invalid"]);
+    let init = ord_in(&work, &keys, &sign_keys, &["init", "--git"]);
     assert!(
         init.status.success(),
-        "ord init failed: {}",
+        "ord init --git failed: {}",
         String::from_utf8_lossy(&init.stderr)
     );
     fs::write(work.join("change.txt"), b"retained replay object\n").unwrap();
@@ -322,6 +341,10 @@ fn digest(fill: u8) -> [u8; 48] {
     [fill; 48]
 }
 
+fn arr16(bytes: &[u8]) -> [u8; 16] {
+    bytes.try_into().expect("16-byte proof field")
+}
+
 fn repository(repo: u8) -> HostedRepositoryIdentity {
     HostedRepositoryIdentity::new(
         [repo; 16],
@@ -357,8 +380,38 @@ struct ArchiveFixture {
     client: HostedCaller,
 }
 
+fn proof_scope(proof_bytes: &[u8]) -> HostedScope {
+    let envelope = decode_change_proof(proof_bytes).expect("produced proof decodes");
+    let header = envelope.record(RecordKind::Header).expect("header");
+    let repository = envelope.record(RecordKind::Repository).expect("repository");
+    let publication = envelope
+        .record(RecordKind::Publication)
+        .expect("publication");
+    HostedScope::new(
+        [1; 16],
+        HostedRepositoryIdentity::new(
+            arr16(repository.bytes(2).expect("repository id")),
+            header.uint(4).expect("format"),
+            header.bytes(5).expect("hash algorithm").to_vec(),
+            header.bytes(6).expect("signature profile").to_vec(),
+        )
+        .expect("repository identity"),
+        arr16(repository.bytes(3).expect("authority journal")),
+        arr16(repository.bytes(4).expect("target log")),
+        publication.bytes(2).expect("publication target").to_vec(),
+    )
+    .expect("hosted scope")
+}
+
+fn archive_fixture_for_proof(proof_bytes: &[u8]) -> ArchiveFixture {
+    archive_fixture_with_scope(proof_scope(proof_bytes))
+}
+
 fn archive_fixture() -> ArchiveFixture {
-    let alpha = scope(1, 2);
+    archive_fixture_with_scope(scope(1, 2))
+}
+
+fn archive_fixture_with_scope(alpha: HostedScope) -> ArchiveFixture {
     let preview = EnrollmentPreview::new(
         alpha.clone(),
         digest(41),
@@ -443,7 +496,7 @@ fn request(text: &str) -> HostedRequestId {
 fn proof_input(scope: &HostedScope, produced: &ProducedProof) -> ProofSetInput {
     ProofSetInput {
         scope: scope.clone(),
-        target: b"refs/strict/main".to_vec(),
+        target: scope.target.clone(),
         proof_name: "change.ocp".to_owned(),
         proof_bytes: produced.proof_bytes.clone(),
         objects: produced.objects.clone(),
@@ -482,8 +535,8 @@ struct RetainedExport {
 }
 
 fn retain_and_export() -> RetainedExport {
-    let fixture = archive_fixture();
     let produced = produce_real_proof();
+    let fixture = archive_fixture_for_proof(&produced.proof_bytes);
     let input = proof_input(&fixture.alpha, &produced);
     let mut archive = HostedArchiveService::new();
     let mut store = SimArchiveStore::new();
@@ -556,19 +609,316 @@ pub(crate) fn snapshot(directory: &Path) -> BTreeMap<String, Option<(u64, [u8; 4
     out
 }
 
-pub(crate) fn verify_in(directory: &Path, object_root: bool) -> Output {
-    let mut command = Command::new(ord_binary());
+pub(crate) fn executable_on_path(name: &str) -> Option<PathBuf> {
+    let paths = std::env::var_os("PATH")?;
+    std::env::split_paths(&paths)
+        .map(|directory| directory.join(name))
+        .find(|candidate| candidate.is_file())
+}
+
+fn python_executable() -> String {
+    std::env::var("PYTHON").unwrap_or_else(|_| {
+        if cfg!(windows) {
+            "python".to_owned()
+        } else {
+            "python3".to_owned()
+        }
+    })
+}
+
+pub(crate) fn offline_runner_setting() -> Option<String> {
+    std::env::var("ORD_M6_OFFLINE_RUNNER")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            std::env::var("ORD_M5_OFFLINE_RUNNER")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+        })
+}
+
+fn split_windows_command_line(command_line: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut started = false;
+    let mut in_quotes = false;
+    let mut pending_backslashes = 0usize;
+    for char in command_line.chars() {
+        if char == '\\' {
+            pending_backslashes += 1;
+            continue;
+        }
+        if char == '"' {
+            for _ in 0..pending_backslashes / 2 {
+                current.push('\\');
+            }
+            if pending_backslashes % 2 == 1 {
+                current.push('"');
+            } else {
+                in_quotes = !in_quotes;
+            }
+            started = true;
+            pending_backslashes = 0;
+            continue;
+        }
+        if pending_backslashes != 0 {
+            for _ in 0..pending_backslashes {
+                current.push('\\');
+            }
+            pending_backslashes = 0;
+        }
+        if matches!(char, ' ' | '\t') && !in_quotes {
+            if started || !current.is_empty() {
+                args.push(std::mem::take(&mut current));
+                started = false;
+            }
+            continue;
+        }
+        current.push(char);
+        started = true;
+    }
+    if pending_backslashes != 0 {
+        for _ in 0..pending_backslashes {
+            current.push('\\');
+        }
+    }
+    if started || !current.is_empty() {
+        args.push(current);
+    }
+    args
+}
+
+fn split_posix_command_line(command_line: &str) -> Vec<String> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Quote {
+        None,
+        Single,
+        Double,
+    }
+
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut started = false;
+    let mut quote = Quote::None;
+    let mut chars = command_line.chars();
+    while let Some(char) = chars.next() {
+        match quote {
+            Quote::Single => {
+                if char == '\'' {
+                    quote = Quote::None;
+                } else {
+                    current.push(char);
+                }
+                started = true;
+            }
+            Quote::Double => {
+                if char == '"' {
+                    quote = Quote::None;
+                } else if char == '\\' {
+                    match chars.next() {
+                        Some(next @ ('"' | '\\' | '$' | '`')) => current.push(next),
+                        Some(next) => {
+                            current.push('\\');
+                            current.push(next);
+                        }
+                        None => {
+                            panic!("ERR_M6_OFFLINE_RUNNER: unterminated escape in offline runner")
+                        }
+                    }
+                } else {
+                    current.push(char);
+                }
+                started = true;
+            }
+            Quote::None => {
+                if char.is_whitespace() {
+                    if started {
+                        args.push(std::mem::take(&mut current));
+                        started = false;
+                    }
+                } else if char == '\'' {
+                    quote = Quote::Single;
+                    started = true;
+                } else if char == '"' {
+                    quote = Quote::Double;
+                    started = true;
+                } else if char == '\\' {
+                    if let Some(next) = chars.next() {
+                        current.push(next);
+                        started = true;
+                    } else {
+                        panic!("ERR_M6_OFFLINE_RUNNER: unterminated escape in offline runner");
+                    }
+                } else {
+                    current.push(char);
+                    started = true;
+                }
+            }
+        }
+    }
+    if quote != Quote::None {
+        panic!("ERR_M6_OFFLINE_RUNNER: unterminated quote in offline runner");
+    }
+    if started {
+        args.push(current);
+    }
+    args
+}
+
+fn split_offline_runner(command_line: &str) -> Vec<String> {
+    if cfg!(windows) {
+        split_windows_command_line(command_line)
+    } else {
+        split_posix_command_line(command_line)
+    }
+}
+
+const LINUX_READ_ONLY_BOOTSTRAP: &str = r#"
+import os
+import subprocess
+import sys
+
+if len(sys.argv) < 4 or sys.argv[2] != "--":
+    sys.exit(64)
+mount_program = sys.argv[1]
+child_command = sys.argv[3:]
+if not child_command:
+    sys.exit(64)
+root = os.getcwd()
+
+def mount(args):
+    proc = subprocess.run([mount_program, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if proc.returncode != 0:
+        sys.stderr.write(proc.stderr.decode("utf-8", "replace"))
+        sys.exit(70)
+
+mount(["--make-rprivate", "/"])
+mount(["--bind", root, root])
+mount(["-o", "remount,bind,ro", root])
+os.chdir(root)
+os.execvp(child_command[0], child_command)
+"#;
+
+fn linux_unshare_candidate() -> Option<(Vec<String>, &'static str)> {
+    let unshare = executable_on_path("unshare")?;
+    let mount = executable_on_path("mount")?;
+    for (label, namespace_args) in [
+        (
+            "linux-unshare-user-net",
+            vec!["--user", "--map-root-user", "--net", "--mount"],
+        ),
+        ("linux-unshare-net", vec!["--net", "--mount"]),
+    ] {
+        let bootstrap = [
+            python_executable(),
+            "-c".to_owned(),
+            LINUX_READ_ONLY_BOOTSTRAP.to_owned(),
+            mount.to_string_lossy().into_owned(),
+            "--".to_owned(),
+        ];
+        let probe = Command::new(&unshare)
+            .args(&namespace_args)
+            .args(&bootstrap)
+            .arg(python_executable())
+            .arg("-c")
+            .arg("pass")
+            .output();
+        if probe.is_ok_and(|output| output.status.success()) {
+            let mut prefix = vec![unshare.to_string_lossy().into_owned()];
+            prefix.extend(namespace_args.into_iter().map(str::to_owned));
+            prefix.extend(bootstrap);
+            return Some((prefix, label));
+        }
+    }
+    None
+}
+
+pub(crate) fn verify_in_isolated(directory: &Path, object_root: bool) -> (Output, String, String) {
+    let mut verifier_command = vec![ord_binary().to_string_lossy().into_owned()];
+    verifier_command.extend(
+        ["proof", "verify", "change.ocp"]
+            .into_iter()
+            .map(str::to_owned),
+    );
+    if object_root {
+        verifier_command.extend(["--object-root", "objects"].into_iter().map(str::to_owned));
+    }
+    verifier_command.push("--json".to_owned());
+
+    let (prefix, label) = if let Some(runner) = offline_runner_setting() {
+        let prefix = split_offline_runner(&runner);
+        if prefix.is_empty() {
+            panic!(
+                "ERR_M6_OFFLINE_RUNNER_EMPTY: offline runner did not contain an executable command"
+            );
+        }
+        let label = if runner.to_ascii_lowercase().contains("m7-offline.py") {
+            "m7-offline-runner"
+        } else {
+            "caller-supplied"
+        };
+        (prefix, label)
+    } else if cfg!(target_os = "linux") {
+        linux_unshare_candidate().unwrap_or_else(|| {
+            panic!(
+                "ERR_M6_OFFLINE_ISOLATION_UNAVAILABLE: Linux network isolation with unshare is required"
+            )
+        })
+    } else {
+        panic!(
+            "ERR_M6_OFFLINE_ISOLATION_UNAVAILABLE: no strong network-isolation runner is available; set ORD_M6_OFFLINE_RUNNER"
+        )
+    };
+
+    let command_display = prefix
+        .iter()
+        .chain(verifier_command.iter())
+        .map(|part| {
+            if part.chars().any(char::is_whitespace) {
+                format!("\"{}\"", part.replace('"', "\\\""))
+            } else {
+                part.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    let mut command = Command::new(&prefix[0]);
     command
-        .args(["proof", "verify", "change.ocp"])
+        .args(prefix.iter().skip(1))
+        .args(&verifier_command)
         .current_dir(directory)
         .env_remove("PQVCS_KEY_DIR")
         .env_remove("PQVCS_SIGN_KEY_DIR")
         .env_remove("ORD_AGENT_RUN")
         .env_remove("ORD_AGENT_KEY");
-    if object_root {
-        command.args(["--object-root", "objects"]);
-    }
-    command.arg("--json").output().unwrap()
+    let output = command.output().unwrap_or_else(|error| {
+        panic!(
+            "ERR_M6_OFFLINE_ISOLATION_UNAVAILABLE: offline runner {} could not start: {error}",
+            prefix[0]
+        )
+    });
+    (output, label.to_owned(), command_display)
+}
+
+pub(crate) fn verify_in(directory: &Path, object_root: bool) -> Output {
+    verify_in_isolated(directory, object_root).0
+}
+
+#[test]
+fn m7_offline_runner_command_line_parsing() {
+    assert_eq!(
+        split_windows_command_line(r#"python "C:\tools\m7-offline.py" run"#),
+        ["python", r"C:\tools\m7-offline.py", "run"]
+    );
+    assert_eq!(
+        split_windows_command_line(r#""C:\Program Files\isolate.exe" --net"#),
+        [r"C:\Program Files\isolate.exe", "--net"]
+    );
+    assert_eq!(
+        split_posix_command_line("python3 '/opt/m7 offline.py' run"),
+        ["python3", "/opt/m7 offline.py", "run"]
+    );
 }
 
 fn set_proof_bytes(
@@ -745,8 +1095,8 @@ fn m6_export_mutated_embedded_policy_or_witness_evidence_is_refused() {
 
 #[test]
 fn m6_export_refuses_incomplete_inventory_and_unsafe_portable_names_before_storage() {
-    let fixture = archive_fixture();
     let produced = produce_real_proof();
+    let fixture = archive_fixture_for_proof(&produced.proof_bytes);
 
     let mut missing = proof_input(&fixture.alpha, &produced);
     let index = missing
@@ -864,13 +1214,29 @@ fn m6_export_refuses_oversized_selection_before_freeze() {
 }
 
 #[test]
-fn m6_export_cancellation_cutoff_is_inclusive_then_denies_late_export() {
-    let fixture = archive_fixture();
+fn m6_export_cancellation_preserves_frozen_export_through_inclusive_cutoff() {
     let produced = produce_real_proof();
+    let fixture = archive_fixture_for_proof(&produced.proof_bytes);
     let input = proof_input(&fixture.alpha, &produced);
     let mut archive = HostedArchiveService::new();
     let mut store = SimArchiveStore::new();
     let receipt = retain_proof(&mut archive, &fixture, &mut store, &input);
+    let selected = BTreeSet::from([receipt.proof_id]);
+    let export_request = request("export-before-cancellation");
+    let before_cancel = archive
+        .create_export(
+            fixture.client,
+            &export_request,
+            &fixture.alpha,
+            &selected,
+            SVC_CANCEL_MS - 1,
+            &fixture.scopes,
+        )
+        .unwrap();
+    let HostOutcome::Accepted(frozen_artifact) = before_cancel else {
+        panic!("pre-cancellation export must be accepted: {before_cancel:?}");
+    };
+
     let cancelled = archive
         .cancel_service(
             fixture.admin,
@@ -887,26 +1253,29 @@ fn m6_export_cancellation_cutoff_is_inclusive_then_denies_late_export() {
         SVC_CANCEL_MS + FIXTURE_CANCELLATION_EXPORT_MS
     );
 
-    let selected = BTreeSet::from([receipt.proof_id]);
-    let at_cutoff = archive
+    let new_export_at_cutoff = archive
         .create_export(
             fixture.client,
-            &request("export-at-cutoff"),
+            &request("new-export-after-cancellation"),
             &fixture.alpha,
             &selected,
             cancellation.export_cutoff_ms,
             &fixture.scopes,
         )
         .unwrap();
-    assert!(matches!(at_cutoff, HostOutcome::Accepted(_)));
+    assert!(matches!(new_export_at_cutoff, HostOutcome::DenyScope));
+
     let download_at_cutoff = archive.download_export(
         fixture.client,
         &fixture.alpha,
-        &request("export-at-cutoff"),
+        &export_request,
         cancellation.export_cutoff_ms,
         &fixture.scopes,
     );
-    assert!(matches!(download_at_cutoff, HostOutcome::InertRetry(_)));
+    let HostOutcome::InertRetry(downloaded_at_cutoff) = download_at_cutoff else {
+        panic!("frozen export at cutoff must download: {download_at_cutoff:?}");
+    };
+    assert_eq!(downloaded_at_cutoff.bytes, frozen_artifact.bytes);
 
     let late = archive
         .create_export(
@@ -922,7 +1291,7 @@ fn m6_export_cancellation_cutoff_is_inclusive_then_denies_late_export() {
     let late_download = archive.download_export(
         fixture.client,
         &fixture.alpha,
-        &request("export-at-cutoff"),
+        &export_request,
         cancellation.export_cutoff_ms + 1,
         &fixture.scopes,
     );

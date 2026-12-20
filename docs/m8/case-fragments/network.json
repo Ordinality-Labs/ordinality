@@ -1,0 +1,659 @@
+{
+  "schema": "pqvcs/m8-case-fragment/v1",
+  "task": "M8-0.2",
+  "status": "registered-real-lane-fragment",
+  "suite": "network",
+  "nativeSet": null,
+  "mode": "real",
+  "ownerTask": "M8-3.2",
+  "verificationLabel": "NETWORK",
+  "cases": [
+    {
+      "caseId": "M8Q-NET-001",
+      "suite": "network",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.2",
+      "status": "registered-real-case",
+      "title": "mutually authenticated TLS 1.3 service and operator sessions",
+      "acceptanceCriteria": [
+        "AC-03",
+        "AC-14"
+      ],
+      "verificationLabel": "NETWORK",
+      "command": "python scripts/m7-qualify.py network --mode real",
+      "expectedOutcome": "host-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01",
+        "WITNESS-OP-01",
+        "WITNESS-OP-02",
+        "WITNESS-OP-03",
+        "WITNESS-OP-04"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "policy-publisher",
+          "enrolled-reader",
+          "witness-operator",
+          "auditor"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly the pinned service, client and operator identities negotiate TLS 1.3 with verified names, validity and pin matches on every required connection, and the endpoint records show the exact protocol, role, pin and no fallback.",
+        "negativeControls": [
+          {
+            "id": "wrong-peer-pin",
+            "effect": "A wrong peer pin, expired identity, revoked identity or unexpected name is refused before application bytes with an exact endpoint failure phase record.",
+            "expectedOutcome": "refused-before-effect",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "revoked-worker",
+            "effect": "A revoked worker or operator credential is denied before dispatch or delayed work even when the transport pin otherwise matches, with zero payload access or job effect.",
+            "expectedOutcome": "host-deny-scope",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "downgrade-or-cleartext",
+            "effect": "TLS 1.2, early data, compression, redirect or cleartext is refused before application bytes and produces zero state allocation.",
+            "expectedOutcome": "refused-before-effect",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "network-event",
+          "authoritative-reread",
+          "state-before-after",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-one-authenticated-session-set-with-zero-cleartext-effects",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly the pinned service, client and operator identities negotiate TLS 1.3 with verified names, validity and pin matches on every required connection, and the endpoint records show the exact protocol, role, pin and no fallback."
+        },
+        {
+          "id": "negative-wrong-peer-pin",
+          "expect": "A wrong peer pin, expired identity, revoked identity or unexpected name is refused before application bytes with an exact endpoint failure phase record."
+        },
+        {
+          "id": "negative-downgrade-or-cleartext",
+          "expect": "TLS 1.2, early data, compression, redirect or cleartext is refused before application bytes and produces zero state allocation."
+        },
+        {
+          "id": "negative-revoked-worker",
+          "expect": "A revoked worker or operator credential is denied before dispatch or delayed work even when the transport pin otherwise matches, with zero payload access or job effect."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "negotiated protocol and endpoint pin evidence for service, client and operator roles",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-NET-002",
+      "suite": "network",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.2",
+      "status": "registered-real-case",
+      "title": "signed challenge nonce and canonical frame acceptance",
+      "acceptanceCriteria": [
+        "AC-03"
+      ],
+      "verificationLabel": "NETWORK",
+      "command": "python scripts/m7-qualify.py network --mode real",
+      "expectedOutcome": "host-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "policy-publisher",
+          "evidence-writer"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly one session-bound challenge is issued and redeemed for the canonical signed method, route, body ID, context, nonce and expiry; each authorized retry signs a fresh challenge over the same logical request.",
+        "negativeControls": [
+          {
+            "id": "nonce-reuse",
+            "effect": "Reuse of a redeemed or expired nonce is refused atomically across replicas with zero payload access and zero duplicate effects.",
+            "expectedOutcome": "refused-before-effect",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "changed-body",
+            "effect": "A changed body, trailing byte, duplicate frame or ambiguous digest is refused before dispatch because the signed body ID no longer matches exactly.",
+            "expectedOutcome": "refused-before-effect",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "stale-challenge",
+            "effect": "An expired, cross-session or cross-scope challenge is refused before payload access with uniform scope denial metadata.",
+            "expectedOutcome": "refused-before-effect",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "network-event",
+          "database-transaction",
+          "authoritative-reread",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-one-nonce-redemption-per-logical-request",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly one session-bound challenge is issued and redeemed for the canonical signed method, route, body ID, context, nonce and expiry; each authorized retry signs a fresh challenge over the same logical request."
+        },
+        {
+          "id": "negative-nonce-reuse",
+          "expect": "Reuse of a redeemed or expired nonce is refused atomically across replicas with zero payload access and zero duplicate effects."
+        },
+        {
+          "id": "negative-changed-body",
+          "expect": "A changed body, trailing byte, duplicate frame or ambiguous digest is refused before dispatch because the signed body ID no longer matches exactly."
+        },
+        {
+          "id": "negative-stale-challenge",
+          "expect": "An expired, cross-session or cross-scope challenge is refused before payload access with uniform scope denial metadata."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "signed request, redemption and frame-order observations for the exact logical request",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-NET-003",
+      "suite": "network",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.2",
+      "status": "registered-real-case",
+      "title": "admission before payload access and HF-ACC-02 zero disclosure",
+      "acceptanceCriteria": [
+        "AC-01",
+        "AC-03"
+      ],
+      "verificationLabel": "NETWORK",
+      "command": "python scripts/m7-qualify.py network --mode real",
+      "expectedOutcome": "host-deny-scope",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "enrolled-reader",
+          "evidence-writer"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly the synthetic authorized control reaches payload validation, while CLIENT-B1 presenting PROOF-A-1-COPY to beta and every absent, stale, wrong-scope, placeholder, expired, revoked, missing-signer, non-Continue or missing-G3 admission variant receives the exact uniform host-deny-scope result before lookup, staging, quota or audit payload disclosure.",
+        "negativeControls": [
+          {
+            "id": "absent-admission",
+            "effect": "Absent admission evidence is denied before payload access with no existence, length, digest, cursor, quota or inventory delta.",
+            "expectedOutcome": "host-deny-scope",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "wrong-scope-copy",
+            "effect": "A foreign copy or colliding human label is denied uniformly and leaves zero searchable or billable state delta.",
+            "expectedOutcome": "host-deny-scope",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "stale-admission",
+            "effect": "Stale admission evidence is denied before payload access with the same uniform metadata and zero existence, length, digest, cursor, quota or inventory delta.",
+            "expectedOutcome": "host-deny-scope",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "placeholder-admission",
+            "effect": "A placeholder or empty admission artifact is denied before payload access and never counts as approval.",
+            "expectedOutcome": "host-deny-scope",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "expired-admission",
+            "effect": "Expired admission evidence is denied before payload access with zero external payload read or release.",
+            "expectedOutcome": "host-deny-scope",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "revoked-admission",
+            "effect": "Revoked admission evidence is denied before payload access and cannot be revived by retry or restoration.",
+            "expectedOutcome": "host-deny-scope",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "missing-signer",
+            "effect": "Admission evidence with a missing required signer is denied before payload access and cannot be treated as founder, operations, legal or tenant approval.",
+            "expectedOutcome": "host-deny-scope",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "non-continue-g2",
+            "effect": "A non-Continue G2 disposition is denied before payload access and never becomes local engineering or external authority.",
+            "expectedOutcome": "host-deny-scope",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "missing-g3",
+            "effect": "Missing named-rollout G3 authority is denied before payload access because G3 remains ineligible.",
+            "expectedOutcome": "host-deny-scope",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "synthetic-credential-on-external-path",
+            "effect": "A synthetic fixture credential presented as external admission is blocked before connection and never becomes approval.",
+            "expectedOutcome": "blocked-external",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "network-event",
+          "database-transaction",
+          "authoritative-reread",
+          "state-before-after",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "zero-mutations-for-all-denials-and-exactly-one-authorized-control-observation",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly the synthetic authorized control reaches payload validation, while CLIENT-B1 presenting PROOF-A-1-COPY to beta and every absent, stale, wrong-scope, placeholder, expired, revoked, missing-signer, non-Continue or missing-G3 admission variant receives the exact uniform host-deny-scope result before lookup, staging, quota or audit payload disclosure."
+        },
+        {
+          "id": "negative-absent-admission",
+          "expect": "Absent admission evidence is denied before payload access with no existence, length, digest, cursor, quota or inventory delta."
+        },
+        {
+          "id": "negative-wrong-scope-copy",
+          "expect": "A foreign copy or colliding human label is denied uniformly and leaves zero searchable or billable state delta."
+        },
+        {
+          "id": "negative-synthetic-credential-on-external-path",
+          "expect": "A synthetic fixture credential presented as external admission is blocked before connection and never becomes approval."
+        },
+        {
+          "id": "negative-stale-admission",
+          "expect": "Stale admission evidence is denied before payload access with the same uniform metadata and zero existence, length, digest, cursor, quota or inventory delta."
+        },
+        {
+          "id": "negative-placeholder-admission",
+          "expect": "A placeholder or empty admission artifact is denied before payload access and never counts as approval."
+        },
+        {
+          "id": "negative-expired-admission",
+          "expect": "Expired admission evidence is denied before payload access with zero external payload read or release."
+        },
+        {
+          "id": "negative-revoked-admission",
+          "expect": "Revoked admission evidence is denied before payload access and cannot be revived by retry or restoration."
+        },
+        {
+          "id": "negative-missing-signer",
+          "expect": "Admission evidence with a missing required signer is denied before payload access and cannot be treated as founder, operations, legal or tenant approval."
+        },
+        {
+          "id": "negative-non-continue-g2",
+          "expect": "A non-Continue G2 disposition is denied before payload access and never becomes local engineering or external authority."
+        },
+        {
+          "id": "negative-missing-g3",
+          "expect": "Missing named-rollout G3 authority is denied before payload access because G3 remains ineligible."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "HF-ACC-02 uniform denial evidence and zero-disclosure comparisons across both teams",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-NET-004",
+      "suite": "network",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.2",
+      "status": "registered-real-case",
+      "title": "bounded frames deadlines retries and per-team capacity isolation",
+      "acceptanceCriteria": [
+        "AC-03",
+        "AC-04"
+      ],
+      "verificationLabel": "NETWORK",
+      "command": "python scripts/m7-qualify.py network --mode real",
+      "expectedOutcome": "host-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "evidence-writer"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly a 1 MiB authenticated indexed frame at the pinned limit is accepted when otherwise valid, while one byte over is rejected before allocation; connection, idle, operation and retry budgets expire at the exact pinned deadlines.",
+        "negativeControls": [
+          {
+            "id": "frame-one-over",
+            "effect": "A 1,048,577 byte frame is rejected before length-guided allocation, partial mutation or partial success.",
+            "expectedOutcome": "refused-before-effect",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "retry-budget-exceeded",
+            "effect": "A third retry or retry outside the 100/200 ms budget stops as host-unavailable without another dispatch.",
+            "expectedOutcome": "host-unavailable",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "tenant-queue-saturation",
+            "effect": "Saturating one tenant queue returns the bounded capacity outcome for that tenant and does not block or disclose the other tenant queue.",
+            "expectedOutcome": "host-unavailable",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "network-event",
+          "database-transaction",
+          "authoritative-reread",
+          "state-before-after",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-one-in-budget-effect-and-zero-over-budget-effects",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly a 1 MiB authenticated indexed frame at the pinned limit is accepted when otherwise valid, while one byte over is rejected before allocation; connection, idle, operation and retry budgets expire at the exact pinned deadlines."
+        },
+        {
+          "id": "negative-frame-one-over",
+          "expect": "A 1,048,577 byte frame is rejected before length-guided allocation, partial mutation or partial success."
+        },
+        {
+          "id": "negative-retry-budget-exceeded",
+          "expect": "A third retry or retry outside the 100/200 ms budget stops as host-unavailable without another dispatch."
+        },
+        {
+          "id": "negative-tenant-queue-saturation",
+          "expect": "Saturating one tenant queue returns the bounded capacity outcome for that tenant and does not block or disclose the other tenant queue."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "exact limit and limit-plus-one frame observations plus per-team queue counters",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-NET-005",
+      "suite": "network",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.2",
+      "status": "registered-real-case",
+      "title": "operator database telemetry and custody channels use pinned encryption",
+      "acceptanceCriteria": [
+        "AC-03",
+        "AC-11"
+      ],
+      "verificationLabel": "NETWORK",
+      "command": "python scripts/m7-qualify.py network --mode real",
+      "expectedOutcome": "host-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01",
+        "WITNESS-OP-01",
+        "WITNESS-OP-02",
+        "WITNESS-OP-03",
+        "WITNESS-OP-04"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "auditor",
+          "backup-custodian",
+          "witness-operator"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly the pinned operator, PostgreSQL, telemetry and custody channels negotiate authenticated encryption with distinct endpoint identities and record role, protocol, pin match and failure phase without payload or secret capture.",
+        "negativeControls": [
+          {
+            "id": "plaintext-alternate-path",
+            "effect": "A plaintext or unauthenticated alternate channel is absent or refused before use and cannot carry application bytes.",
+            "expectedOutcome": "refused-before-effect",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "cross-service-credential-reference",
+            "effect": "A credential reference scoped to another service or role is refused before connection use with zero cross-scope access.",
+            "expectedOutcome": "refused-before-effect",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "network-event",
+          "custody-journal",
+          "telemetry-audit",
+          "authoritative-reread",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-one-authenticated-channel-set-and-zero-plaintext-effects",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly the pinned operator, PostgreSQL, telemetry and custody channels negotiate authenticated encryption with distinct endpoint identities and record role, protocol, pin match and failure phase without payload or secret capture."
+        },
+        {
+          "id": "negative-plaintext-alternate-path",
+          "expect": "A plaintext or unauthenticated alternate channel is absent or refused before use and cannot carry application bytes."
+        },
+        {
+          "id": "negative-cross-service-credential-reference",
+          "expect": "A credential reference scoped to another service or role is refused before connection use with zero cross-scope access."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "redacted channel metadata and independent endpoint observations for every service identity",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    }
+  ]
+}

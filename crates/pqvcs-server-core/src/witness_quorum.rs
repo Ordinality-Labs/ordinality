@@ -1062,7 +1062,7 @@ pub(crate) fn verify_report_evidence(
     Ok(())
 }
 
-fn verify_note_signers(
+pub(crate) fn verify_note_signers(
     pins: &WitnessQuorumPins,
     note: &ParsedPublicationNote,
     signed_note: &[u8],
@@ -1158,7 +1158,7 @@ fn check_statement(
     }
 }
 
-fn strict_bundle(items: &[&[u8]]) -> Result<Vec<u8>, WitnessQuorumError> {
+pub(crate) fn strict_bundle(items: &[&[u8]]) -> Result<Vec<u8>, WitnessQuorumError> {
     let mut out = Vec::new();
     out.extend_from_slice(b"pqvcs/witness-quorum/strict/v1\0");
     put_u64(&mut out, 1);

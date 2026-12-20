@@ -2,9 +2,18 @@
 """Trim non-reusable and stale artifacts from a Cargo `target/` directory
 before saving it to GitHub Actions cache.
 
-Supports two phases:
+Supports three phases:
 
-1. Optional `--prepare` phase (run right after `actions/cache/restore` and
+1. Optional `--restore-mtimes` phase (run right after `actions/cache/restore`
+   and before the Cargo build):
+   - Reads `target/.ci-source-mtimes.json` (saved with the target cache).
+   - Hashes each clean tracked file from `git ls-files -z` and restores its
+     exact `st_mtime_ns` via `os.utime(path, ns=(mtime_ns, mtime_ns))` only
+     when its SHA-256 digest matches the manifest entry.
+   - Fails open with exit code `0` and a warning if `git` is unavailable or
+     the manifest is missing, unreadable, or has an unrecognized version.
+
+2. Optional `--prepare` phase (run right after `actions/cache/restore` and
    before the Cargo build):
    - Rewinds `atime` of restored files in `target/` without modifying `mtime`
      so `relatime` filesystems record reads on reused fingerprints.
@@ -12,7 +21,7 @@ Supports two phases:
    - Writes a JSON marker file (`--marker`) containing `build_start` and
      `atime_supported`.
 
-2. Default prune phase (run after the Cargo build and before
+3. Default prune phase (run after the Cargo build and before
    `actions/cache/save`):
    - Always removes non-reusable directories (`target/doc`, `target/tmp`,
      `target/nextest`, `target/package`, `target/criterion`,
@@ -26,24 +35,33 @@ Supports two phases:
    - Otherwise, safely falls back to pruning build units and stale files whose
      newest `mtime` is older than `--max-age-days` (default: 7).
    - Removes empty subdirectories bottom-up.
+   - Writes/preserves `target/.ci-source-mtimes.json` mapping each clean
+     tracked POSIX relative path to its SHA-256 hex digest and `st_mtime_ns`.
 
 Usage:
+    python3 scripts/prune-target-cache.py --restore-mtimes [--target PATH] [--repo PATH]
     python3 scripts/prune-target-cache.py --prepare [--target PATH] --marker PATH
-    python3 scripts/prune-target-cache.py [--target PATH] [--marker PATH] [--max-age-days N]
+    python3 scripts/prune-target-cache.py [--target PATH] [--marker PATH] [--max-age-days N] [--repo PATH]
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
 import shutil
+import stat
+import subprocess
 import sys
 import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
+
+SOURCE_MTIMES_MANIFEST = ".ci-source-mtimes.json"
+SOURCE_MTIMES_VERSION = 1
 
 NON_REUSABLE_TOP_DIRS = (
     "doc",
@@ -372,7 +390,273 @@ def load_marker(marker_path: Path | None) -> tuple[float | None, bool]:
         return None, False
 
 
-def prune(target_dir: Path, marker_path: Path | None, max_age_days: float) -> int:
+def run_git(repo: Path, *args: str) -> subprocess.CompletedProcess[bytes] | None:
+    try:
+        return subprocess.run(
+            ["git", "-C", str(repo), *args],
+            capture_output=True,
+            check=False,
+        )
+    except OSError as exc:
+        print(
+            f"prune-target-cache: warning: git unavailable ({exc}); skipping source mtime manifest.",
+            file=sys.stderr,
+        )
+        return None
+
+
+def discover_clean_tracked_files(repo: Path) -> tuple[Path, list[str], int, int] | None:
+    """Return (repo_root, sorted_clean_posix_paths, total_tracked, dirty_count) or None."""
+    top_proc = run_git(repo, "rev-parse", "--show-toplevel")
+    if top_proc is None:
+        return None
+    if top_proc.returncode != 0:
+        err = top_proc.stderr.decode("utf-8", errors="replace").strip()
+        print(
+            f"prune-target-cache: warning: not a git repository ({err}); skipping source mtime manifest.",
+            file=sys.stderr,
+        )
+        return None
+
+    repo_root = Path(os.fsdecode(top_proc.stdout.rstrip(b"\r\n")))
+
+    ls_proc = run_git(repo_root, "ls-files", "-z")
+    if ls_proc is None:
+        return None
+    if ls_proc.returncode != 0:
+        err = ls_proc.stderr.decode("utf-8", errors="replace").strip()
+        print(
+            f"prune-target-cache: warning: git ls-files failed ({err}); skipping source mtime manifest.",
+            file=sys.stderr,
+        )
+        return None
+
+    tracked_raw = [entry for entry in ls_proc.stdout.split(b"\x00") if entry]
+    total_tracked = len(tracked_raw)
+
+    dirty: set[bytes] = set()
+    head_proc = run_git(repo_root, "rev-parse", "--verify", "HEAD")
+    if head_proc is not None and head_proc.returncode == 0:
+        diff_proc = run_git(repo_root, "diff", "--name-only", "--no-renames", "-z", "HEAD")
+        if diff_proc is not None and diff_proc.returncode == 0:
+            dirty = {entry for entry in diff_proc.stdout.split(b"\x00") if entry}
+
+    clean_paths: list[str] = []
+    dirty_count = 0
+    for raw in tracked_raw:
+        if raw in dirty:
+            dirty_count += 1
+            continue
+        try:
+            rel_str = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        clean_paths.append(rel_str)
+
+    clean_paths.sort()
+    return repo_root, clean_paths, total_tracked, dirty_count
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while True:
+            chunk = handle.read(65536)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def write_source_mtimes_manifest(target_dir: Path, repo: Path) -> int:
+    """Write `target/.ci-source-mtimes.json` for all clean tracked regular files."""
+    start = time.monotonic()
+    discovered = discover_clean_tracked_files(repo)
+    if discovered is None:
+        return 0
+
+    repo_root, clean_paths, total_tracked, dirty_count = discovered
+    entries: dict[str, dict[str, object]] = {}
+    skipped = dirty_count
+
+    for rel_str in clean_paths:
+        path = repo_root.joinpath(*rel_str.split("/"))
+        try:
+            st = os.lstat(path)
+            if not stat.S_ISREG(st.st_mode):
+                skipped += 1
+                continue
+            digest = sha256_file(path)
+        except OSError:
+            skipped += 1
+            continue
+        entries[rel_str] = {
+            "sha256": digest,
+            "mtime_ns": int(st.st_mtime_ns),
+        }
+
+    manifest_path = target_dir / SOURCE_MTIMES_MANIFEST
+    payload = {
+        "version": SOURCE_MTIMES_VERSION,
+        "files": entries,
+    }
+
+    tmp_path: Path | None = None
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            prefix=".ci-source-mtimes-",
+            suffix=".tmp",
+            dir=str(target_dir),
+            delete=False,
+        ) as tmp_file:
+            tmp_path = Path(tmp_file.name)
+            json.dump(payload, tmp_file, sort_keys=True, separators=(",", ":"))
+            tmp_file.write("\n")
+        os.replace(tmp_path, manifest_path)
+        tmp_path = None
+    except OSError as exc:
+        print(
+            f"prune-target-cache: warning: failed to write {manifest_path} ({exc}); continuing.",
+            file=sys.stderr,
+        )
+        return 0
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    elapsed = time.monotonic() - start
+    extra = f" ({skipped} skipped)" if skipped else ""
+    print(
+        f"prune-target-cache: wrote source mtimes manifest at {manifest_path} "
+        f"({len(entries)}/{total_tracked} tracked files in {elapsed:.2f}s{extra})"
+    )
+    return 0
+
+
+def restore_source_mtimes(target_dir: Path, repo: Path) -> int:
+    """Restore `st_mtime_ns` for clean tracked files matching `target/.ci-source-mtimes.json`."""
+    start = time.monotonic()
+    manifest_path = target_dir / SOURCE_MTIMES_MANIFEST
+
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        print(
+            f"prune-target-cache: warning: source mtimes manifest not found at {manifest_path}; skipping.",
+            file=sys.stderr,
+        )
+        return 0
+
+    try:
+        raw_text = manifest_path.read_text(encoding="utf-8")
+        data = json.loads(raw_text)
+    except (OSError, ValueError) as exc:
+        print(
+            f"prune-target-cache: warning: failed to read {manifest_path} ({exc}); skipping.",
+            file=sys.stderr,
+        )
+        return 0
+
+    if not isinstance(data, dict):
+        print(
+            f"prune-target-cache: warning: malformed source mtimes manifest at {manifest_path}; skipping.",
+            file=sys.stderr,
+        )
+        return 0
+
+    version = data.get("version")
+    if type(version) is not int or version != SOURCE_MTIMES_VERSION:
+        print(
+            f"prune-target-cache: warning: unrecognized source mtimes manifest version {version!r} "
+            f"at {manifest_path}; skipping.",
+            file=sys.stderr,
+        )
+        return 0
+
+    manifest_files = data.get("files")
+    if not isinstance(manifest_files, dict):
+        print(
+            f"prune-target-cache: warning: malformed files map in {manifest_path}; skipping.",
+            file=sys.stderr,
+        )
+        return 0
+
+    discovered = discover_clean_tracked_files(repo)
+    if discovered is None:
+        return 0
+
+    repo_root, clean_paths, total_tracked, dirty_count = discovered
+    restored = 0
+    mismatched = 0
+    uncached = 0
+    skipped = dirty_count
+    errors = 0
+
+    for rel_str in clean_paths:
+        entry = manifest_files.get(rel_str)
+        if entry is None:
+            uncached += 1
+            continue
+        if not isinstance(entry, dict):
+            skipped += 1
+            continue
+        expected_sha256 = entry.get("sha256")
+        mtime_ns = entry.get("mtime_ns")
+        if (
+            not isinstance(expected_sha256, str)
+            or type(mtime_ns) is not int
+            or mtime_ns < 0
+        ):
+            skipped += 1
+            continue
+
+        path = repo_root.joinpath(*rel_str.split("/"))
+        try:
+            st = os.lstat(path)
+            if not stat.S_ISREG(st.st_mode):
+                skipped += 1
+                continue
+            actual_sha256 = sha256_file(path)
+            if actual_sha256 != expected_sha256:
+                mismatched += 1
+                continue
+            os.utime(path, ns=(mtime_ns, mtime_ns))
+            restored += 1
+        except OSError as exc:
+            errors += 1
+            print(
+                f"prune-target-cache: warning: failed to restore mtime for {rel_str}: {exc}",
+                file=sys.stderr,
+            )
+
+    elapsed = time.monotonic() - start
+    details: list[str] = []
+    if mismatched:
+        details.append(f"{mismatched} hash-mismatch")
+    if uncached:
+        details.append(f"{uncached} uncached")
+    if skipped:
+        details.append(f"{skipped} skipped")
+    if errors:
+        details.append(f"{errors} errors")
+    suffix = f" ({', '.join(details)})" if details else ""
+    print(
+        f"prune-target-cache: restored mtimes for {restored}/{total_tracked} tracked files "
+        f"in {elapsed:.2f}s{suffix}"
+    )
+    return 0
+
+
+def prune(
+    target_dir: Path,
+    marker_path: Path | None,
+    max_age_days: float,
+    repo: Path | None = None,
+) -> int:
     start = time.monotonic()
     if not target_dir.is_dir():
         print(f"prune-target-cache: {target_dir} does not exist; nothing to prune.")
@@ -421,6 +705,10 @@ def prune(target_dir: Path, marker_path: Path | None, max_age_days: float) -> in
         f"{stats.dirs_removed} dirs ({freed_mib:.2f} MiB freed, mode={mode}) "
         f"in {elapsed:.2f}s"
     )
+
+    # 4. Write/preserve the content-hash source mtimes manifest inside target/.
+    repo_dir = repo if repo is not None else target_dir.resolve().parent
+    write_source_mtimes_manifest(target_dir, repo_dir)
     return 0
 
 
@@ -433,6 +721,17 @@ def main(argv: list[str]) -> int:
         type=Path,
         default=Path("target"),
         help="Path to the Cargo target directory (default: target).",
+    )
+    parser.add_argument(
+        "--repo",
+        type=Path,
+        default=None,
+        help="Path inside the git repository (defaults to parent of --target).",
+    )
+    parser.add_argument(
+        "--restore-mtimes",
+        action="store_true",
+        help="Restore tracked source file mtimes from target/.ci-source-mtimes.json.",
     )
     parser.add_argument(
         "--prepare",
@@ -453,12 +752,19 @@ def main(argv: list[str]) -> int:
     )
     args = parser.parse_args(argv)
 
+    if args.prepare and args.restore_mtimes:
+        parser.error("--prepare and --restore-mtimes cannot be combined")
+
+    if args.restore_mtimes:
+        repo_dir = args.repo if args.repo is not None else args.target.resolve().parent
+        return restore_source_mtimes(args.target, repo_dir)
+
     if args.prepare:
         if args.marker is None:
             parser.error("--prepare requires --marker PATH")
         return prepare(args.target, args.marker)
 
-    return prune(args.target, args.marker, args.max_age_days)
+    return prune(args.target, args.marker, args.max_age_days, repo=args.repo)
 
 
 if __name__ == "__main__":

@@ -83,7 +83,7 @@ wait for wall-clock days. The pilot terms are:
 | Term | Internal/synthetic pilot value | Boundary rule |
 | --- | --- | --- |
 | Evidence retention term | Fourteen logical days from proof acceptance/intake, matching the fixture term. | Reads are allowed through the inclusive expiry instant and denied as expired at the next logical millisecond. |
-| Post-cancellation export window | Seven logical days from cancellation, matching the fixture term. | Export at exactly the cutoff is the last allowed export; export or download at cutoff + 1 ms is denied. |
+| Post-cancellation export window | Seven logical days from cancellation, matching the fixture term. | Cancellation stops new export creation immediately; a frozen export may be downloaded through the inclusive cutoff, and export creation or download at cutoff + 1 ms is denied. |
 | Deletion lag | One logical hour after retention expiry. | Expired blobs, projections, and queued copies are purged; only permitted deletion records and retry markers remain. |
 | Local copies | No expiry imposed by the host. | Downloaded or locally produced proof/export copies must remain verifiable indefinitely without service access. |
 

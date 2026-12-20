@@ -191,6 +191,8 @@ def base_env(root: Path) -> dict[str, str]:
         "PATH",
         "PATHEXT",
         "COMSPEC",
+        "SystemDrive",
+        "SYSTEMDRIVE",
         "SystemRoot",
         "SYSTEMROOT",
         "WINDIR",
@@ -203,6 +205,11 @@ def base_env(root: Path) -> dict[str, str]:
         "TMPDIR",
         "LANG",
         "LC_ALL",
+        "ORD_M7_OFFLINE_BACKEND",
+        "ORD_M7_OFFLINE_SUDO",
+        "ORD_M7_OFFLINE_PROBE_RECEIPT",
+        "ORD_M7_OFFLINE_PROBE_NONCE",
+        "GITHUB_ACTIONS",
     ):
         value = os.environ.get(key)
         if value is not None:
@@ -466,7 +473,11 @@ class BaselineDriver:
             prefix = split_command_prefix(self.offline_runner)
             if not prefix:
                 fail("ERR_M6_OFFLINE_RUNNER_EMPTY", "offline.runner", "offline runner did not contain an executable command")
-            self.offline_isolation = "caller-supplied"
+            is_m7_runner = any(
+                part.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].lower() == "m7-offline.py"
+                for part in prefix
+            )
+            self.offline_isolation = "m7-offline-runner" if is_m7_runner else "caller-supplied"
             return [*prefix, *command]
         if sys.platform.startswith("linux"):
             unshare = shutil.which("unshare", path=self.env.get("PATH"))

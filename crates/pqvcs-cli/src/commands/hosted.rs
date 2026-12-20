@@ -23,7 +23,7 @@ use pqvcs_server_core::hosted_enrollment::{
     LocalEnrollmentPin, RetentionTerms, TransferChoices, TransferKind,
 };
 use pqvcs_server_core::hosted_policy::{
-    evaluate_policy_activation, policy_rule_delta_preview, AuthenticatedPolicyRelease,
+    evaluate_canonical_policy_activation, policy_rule_delta_preview, AuthenticatedPolicyRelease,
     HostedPolicyReleaseFacts, PolicyActivationDecision, PolicyActivationPins,
 };
 use pqvcs_server_core::wire::{PROFILE_DEFAULT_ID, PROFILE_STRICT_ID};
@@ -579,7 +579,7 @@ fn policy_import(repo: &Repo, args: &PolicyImportArgs) -> Result<(), CliError> {
         trusted_policy_publisher: pin.preview.trusted_policy_publisher,
         active_policy: pin.active_policy,
     };
-    let decision = evaluate_policy_activation(
+    let decision = evaluate_canonical_policy_activation(
         &pins,
         AuthenticatedPolicyRelease {
             signer_key_id: key_id.as_bytes().to_owned(),
@@ -599,17 +599,13 @@ fn policy_import(repo: &Repo, args: &PolicyImportArgs) -> Result<(), CliError> {
             )
         })?),
     };
-    let rule_delta = policy_rule_delta_preview(previous_policy_bytes.as_deref(), &facts.policy_bytes)
-        .unwrap_or_else(|| {
-            let candidate_rules = policy_rules_preview(&facts.policy_bytes);
-            match &previous_policy_bytes {
-                None => format!("canonical rule preview unavailable; candidate_rules = {candidate_rules}"),
-                Some(previous) => format!(
-                    "canonical rule preview unavailable; previous_rules = {}; candidate_rules = {candidate_rules}",
-                    policy_rules_preview(previous)
-                ),
-            }
-        });
+    let rule_delta =
+        policy_rule_delta_preview(previous_policy_bytes.as_deref(), &facts.policy_bytes)
+            .ok_or_else(|| {
+                hosted_error(
+                    "policy release refused: ERR_HOSTED_POLICY_MALFORMED at canonical policy bytes",
+                )
+            })?;
     let preview_line = format!(
         "hosted policy preview: epoch {} -> {}; digest {} -> {}; rule_delta = {}",
         pin.active_policy
@@ -725,15 +721,6 @@ fn staged_policy_bytes(repo: &Repo, digest: [u8; 48]) -> Result<Option<Vec<u8>>,
         ));
     }
     Ok(Some(record.policy_bytes))
-}
-
-fn policy_rules_preview(bytes: &[u8]) -> String {
-    if bytes.len() <= 512 {
-        if let Ok(text) = std::str::from_utf8(bytes) {
-            return format!("\"{}\"", text.escape_default());
-        }
-    }
-    format!("<{} canonical policy bytes>", bytes.len())
 }
 
 fn stage_policy_release(repo: &Repo, digest: [u8; 48], bytes: &[u8]) -> Result<PathBuf, CliError> {
@@ -1134,5 +1121,138 @@ fn io_error(path: &Path, source: std::io::Error) -> CliError {
     CliError::Io {
         path: path.to_path_buf(),
         source,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pqvcs_kernel::crypto::keys::KeyPair;
+    use pqvcs_kernel::hash::HashAlgorithm;
+    use pqvcs_kernel::record::SignedRecord;
+    use pqvcs_server_core::change_proof::canonical_policy_digest;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "pqvcs-cli-hosted-test-{name}-{}-{}",
+                std::process::id(),
+                hex::encode(ChangeId::random().unwrap().0)
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn policy_import_refuses_undecodable_policy_bytes_before_staging_or_activation() {
+        let dir = TempDir::new("undecodable-policy");
+        let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+        let key = KeyPair::generate(Profile::Default).unwrap();
+        let signer_dir = repo.dir().join("signers");
+        fs::create_dir_all(&signer_dir).unwrap();
+        fs::write(
+            signer_dir.join(hex::encode(key.key_id().as_bytes())),
+            PublicKeyFile {
+                key: key.public().clone(),
+            }
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+
+        let identity = HostedRepositoryIdentity::new(
+            repo.config().repository,
+            repo.config().format,
+            repo.config().hash.name().as_bytes().to_vec(),
+            PROFILE_DEFAULT_ID.to_vec(),
+        )
+        .unwrap();
+        let scope = HostedScope::new(
+            [1; 16],
+            identity,
+            [2; 16],
+            [3; 16],
+            b"refs/heads/main".to_vec(),
+        )
+        .unwrap();
+        let preview = EnrollmentPreview::new(
+            scope,
+            *key.key_id().as_bytes(),
+            BTreeSet::from([HostedGrant::EnrolledReader]),
+            TransferChoices::none().with(TransferKind::PolicyDistribution),
+            BTreeSet::from([EvidenceClass::PolicyReleases]),
+            RetentionTerms {
+                retention_ms: 100_000,
+                cancellation_export_ms: 10_000,
+            },
+            [4; 48],
+        )
+        .unwrap();
+        let digest = preview.digest().unwrap();
+        let pin = LocalEnrollmentPin::approve(preview, digest).unwrap();
+        let pin_bytes = pin.encode_vec().unwrap();
+        write_atomic(&pin_path(&repo), &pin_bytes).unwrap();
+
+        let invalid_policy_bytes = b"not-a-canonical-policy".to_vec();
+        let policy_digest = canonical_policy_digest(&invalid_policy_bytes);
+        let record = HostedPolicyRelease {
+            team_id: vec![1; 16],
+            repository: repo.config().repository.to_vec(),
+            branch_or_target: b"refs/heads/main".to_vec(),
+            policy_id: vec![8; 48],
+            epoch: 0,
+            version: 0,
+            policy_digest: policy_digest.to_vec(),
+            predecessor_policy_digest: Vec::new(),
+            policy_bytes: invalid_policy_bytes,
+        };
+        let signed = SignedRecord::sign(&record, &key, Profile::Default).unwrap();
+        let release_path = dir.0.join("bad-policy.bin");
+        fs::write(
+            &release_path,
+            StoredRecord::from_signed(&signed).encode().unwrap(),
+        )
+        .unwrap();
+
+        let result = policy_import(
+            &repo,
+            &PolicyImportArgs {
+                release: release_path,
+                dry_run: false,
+                json: false,
+            },
+        );
+        assert!(
+            result.is_err(),
+            "undecodable policy_bytes must fail closed before activation"
+        );
+        let err = result.unwrap_err().to_string();
+        assert!(
+            err.contains("ERR_HOSTED_POLICY_MALFORMED"),
+            "expected ERR_HOSTED_POLICY_MALFORMED, got: {err}"
+        );
+        assert!(
+            !repo
+                .dir()
+                .join(POLICY_DIR)
+                .join(hex::encode(policy_digest))
+                .exists(),
+            "invalid policy release must not be staged"
+        );
+        assert_eq!(
+            fs::read(pin_path(&repo)).unwrap(),
+            pin_bytes,
+            "enrollment pin must remain unchanged on refusal"
+        );
     }
 }
