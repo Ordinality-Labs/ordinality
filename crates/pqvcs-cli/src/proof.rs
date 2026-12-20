@@ -1701,6 +1701,7 @@ pub fn capture_working_copy_ephemeral<'a>(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::fs;
 
     use pqvcs_kernel::crypto::{KeyPair, Profile};
