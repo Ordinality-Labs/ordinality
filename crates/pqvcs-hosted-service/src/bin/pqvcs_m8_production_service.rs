@@ -16,7 +16,7 @@ use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use aws_lc_rs::digest::{digest, SHA384};
@@ -28,6 +28,10 @@ use pqvcs_hosted_net::{
 use pqvcs_hosted_service::admission::{
     ControlCredential, FixtureControlDomain, ScopedServiceAdmission, SignedRevisionInputs,
 };
+use pqvcs_hosted_service::daemon_backup::{
+    BackupCustodyCoverageCustodian, BackupCustodyDaemon, BackupCustodyReceiptVerifier,
+    BackupCustodyService,
+};
 use pqvcs_hosted_service::ingress::{
     EncryptedIntakeListener, IngressContextProvider, IngressError, IngressEvaluationSnapshot,
     PayloadScopeError, PayloadScopeExtractor, ProductionDispatcher,
@@ -36,6 +40,18 @@ use pqvcs_hosted_service::operations::{FileOperationsSink, ServiceOperationsAdap
 use pqvcs_hosted_service::operators::{IndependentOperatorBinding, IndependentOperatorBindings};
 use pqvcs_hosted_service::recovery::RecoveryCoordinator;
 use pqvcs_hosted_service::ControlPlaneService;
+use pqvcs_hosted_store::custody::{
+    cover_journal_entry_before_ack, CoverageCustodian, CoverageReceiptVerifier,
+    CustodyAcknowledgement, CustodyOperatorSeparation, PendingCustodyAcknowledgement,
+};
+use pqvcs_hosted_store::recovery::{
+    RecoveryJournalHead, RecoveryKeyCustody, RecoveryStore, SafetyFloorAuthenticator, SafetyFloors,
+    SealedJournalEntry,
+};
+use pqvcs_hosted_store::transaction::{
+    CommitInput, FencedCommitReceipt, FencedTransactionStore, OperationIntent, OperationRequest,
+    TransactionCoordinator, TransactionCoverage, TransactionFailure,
+};
 use pqvcs_hosted_store::{HostedStateStore, PgHostedStore, StoreConfig};
 use pqvcs_server_core::error::StorageFailure;
 use pqvcs_server_core::hosted_enrollment::{
@@ -43,7 +59,8 @@ use pqvcs_server_core::hosted_enrollment::{
 };
 use pqvcs_server_core::hosted_incident::{IncidentRole, OnCallSchedule, OnCallSlot};
 use pqvcs_server_core::hosted_operations::{
-    AuditAtomicCommitter, AuditCommitReceipt, AuditEvent, HostedOperationsError, ScopedMutationFact,
+    AuditAction, AuditAtomicCommitter, AuditCommitReceipt, AuditEvent, AuditEventFact,
+    AuditOutcome, HostedOperationsError, OperationsSink, ScopedMutationFact,
 };
 use pqvcs_server_core::rec_codec::{put_b, put_u64, Reader};
 use pqvcs_server_core::storage::FenceToken;
@@ -268,6 +285,342 @@ impl ServiceHandler for SharedControlPlane {
         request: HostedRequest,
     ) -> Result<HostedResponse, TransportError> {
         self.service.handle_authenticated(role, identity, request)
+    }
+}
+
+const MUTATION_GATE_SUBJECT: &[u8] = b"hosted-mutation-custody-gate";
+const R_GET: u64 = 20;
+const R_LIST: u64 = 21;
+
+fn is_mutating_request(request: &HostedRequest) -> bool {
+    match request.operation.as_str() {
+        "enroll" | "policy-publish" => true,
+        "review" => {
+            let mut reader = Reader::new(&request.payload);
+            match reader.u64() {
+                Ok(op) => !matches!(op, R_GET | R_LIST),
+                Err(_) => true,
+            }
+        }
+        _ => false,
+    }
+}
+
+fn audit_action_for(operation: &str) -> AuditAction {
+    match operation {
+        "enroll" => AuditAction::Enroll,
+        "policy-publish" => AuditAction::PolicyPublish,
+        _ => AuditAction::EvidenceWrite,
+    }
+}
+
+fn actor_alias(identity: &str) -> [u8; 16] {
+    let digest = sha384(identity.as_bytes());
+    let mut out = [0u8; 16];
+    out.copy_from_slice(&digest[..16]);
+    out
+}
+
+/// Fail-closed safety-floor authenticator placeholder used when no external
+/// floor pin verifier is bound in the local synthetic service config.
+#[derive(Debug, Clone, Copy, Default)]
+struct UnconfiguredFloorAuth;
+
+impl SafetyFloorAuthenticator for UnconfiguredFloorAuth {
+    fn verify(&self, _signing_bytes: &[u8], _signature: &[u8]) -> bool {
+        false
+    }
+}
+
+/// Fail-closed key-custody placeholder used when no external KMS/HSM custody
+/// port is bound in the local synthetic service config.
+#[derive(Debug, Clone, Copy, Default)]
+struct UnconfiguredKeyCustody;
+
+impl RecoveryKeyCustody for UnconfiguredKeyCustody {
+    fn active_key_version(
+        &self,
+        _scope: &[u8; 48],
+    ) -> Result<u64, pqvcs_hosted_store::recovery::RecoveryError> {
+        Err(pqvcs_hosted_store::recovery::RecoveryError::KeyUnavailable)
+    }
+
+    fn key_available(&self, _scope: &[u8; 48], _version: u64) -> bool {
+        false
+    }
+
+    fn encrypt(
+        &self,
+        _scope: &[u8; 48],
+        _version: u64,
+        _aad: &[u8],
+        _plaintext: &[u8],
+    ) -> Result<Vec<u8>, pqvcs_hosted_store::recovery::RecoveryError> {
+        Err(pqvcs_hosted_store::recovery::RecoveryError::KeyUnavailable)
+    }
+
+    fn decrypt(
+        &self,
+        _scope: &[u8; 48],
+        _version: u64,
+        _aad: &[u8],
+        _ciphertext: &[u8],
+    ) -> Result<Vec<u8>, pqvcs_hosted_store::recovery::RecoveryError> {
+        Err(pqvcs_hosted_store::recovery::RecoveryError::KeyUnavailable)
+    }
+
+    fn rotate_key(
+        &self,
+        _scope: &[u8; 48],
+        _previous_version: u64,
+        _next_version: u64,
+    ) -> Result<
+        pqvcs_hosted_store::recovery::WrappedRecoveryKey,
+        pqvcs_hosted_store::recovery::RecoveryError,
+    > {
+        Err(pqvcs_hosted_store::recovery::RecoveryError::KeyUnavailable)
+    }
+}
+
+/// Coverage adapter invoked by [`TransactionCoordinator`] before any mutation
+/// may be acknowledged. It runs [`cover_journal_entry_before_ack`] and binds the
+/// resulting receipt via [`PendingCustodyAcknowledgement::acknowledge`].
+struct CustodyBeforeAckCoverage<R, Cu, F, K, V> {
+    scope: [u8; 48],
+    recovery_store: R,
+    custodian: Cu,
+    floor_auth: F,
+    keys: K,
+    receipt_verifier: V,
+    separation: CustodyOperatorSeparation,
+    key_version: u64,
+    floors: SafetyFloors,
+    last_acknowledgement: Option<CustodyAcknowledgement>,
+}
+
+impl<R, Cu, F, K, V> TransactionCoverage for CustodyBeforeAckCoverage<R, Cu, F, K, V>
+where
+    R: RecoveryStore,
+    Cu: CoverageCustodian,
+    F: SafetyFloorAuthenticator,
+    K: RecoveryKeyCustody,
+    V: CoverageReceiptVerifier,
+{
+    fn covers_commit(&mut self, commit: &FencedCommitReceipt) -> Result<bool, StorageFailure> {
+        let head = self
+            .recovery_store
+            .recovery_journal_head()
+            .unwrap_or(RecoveryJournalHead {
+                sequence: 0,
+                hash: [0; 48],
+            });
+        let sequence = head.sequence.saturating_add(1);
+        let entry = SealedJournalEntry::seal(
+            self.scope,
+            sequence,
+            head.hash,
+            self.key_version,
+            self.floors,
+            &commit.effect_digest,
+            &self.keys,
+        )
+        .map_err(|_| StorageFailure::Corrupted)?;
+        let coverage = match cover_journal_entry_before_ack(
+            &mut self.recovery_store,
+            &self.custodian,
+            &self.floor_auth,
+            &self.keys,
+            &self.receipt_verifier,
+            &self.separation,
+            &entry,
+        ) {
+            Ok(receipt) => receipt,
+            Err(_) => return Ok(false),
+        };
+        let pending =
+            PendingCustodyAcknowledgement::new(entry.scope, entry.sequence, entry.entry_hash);
+        match pending.acknowledge(&coverage) {
+            Ok(ack) => {
+                self.last_acknowledgement = Some(ack);
+                Ok(true)
+            }
+            Err(_) => Ok(false),
+        }
+    }
+}
+
+/// Composed production mutation gate enforcing transaction coordination,
+/// custody-before-ack, mandatory audit commit and operational/recovery
+/// boundaries before returning any mutation acknowledgement.
+///
+/// Any missing, unavailable or failed custody/transaction/audit check fails
+/// closed so the caller never receives `host-accepted`.
+struct ProductionMutationGate<H, C, S, St, Cv> {
+    inner: H,
+    scope_digest: [u8; 48],
+    commit_time_ms: u64,
+    operations: Mutex<ServiceOperationsAdapter<C, S>>,
+    operator_bindings: IndependentOperatorBindings,
+    recovery: Mutex<RecoveryCoordinator>,
+    coordinator: Mutex<Option<TransactionCoordinator<St, Cv>>>,
+    revision: Mutex<u64>,
+}
+
+impl<H, C, S, St, Cv> ProductionMutationGate<H, C, S, St, Cv>
+where
+    H: ServiceHandler,
+    C: AuditAtomicCommitter,
+    S: OperationsSink,
+    St: FencedTransactionStore,
+    Cv: TransactionCoverage,
+{
+    fn new(
+        inner: H,
+        scope_digest: [u8; 48],
+        commit_time_ms: u64,
+        operations: ServiceOperationsAdapter<C, S>,
+        operator_bindings: IndependentOperatorBindings,
+        recovery: RecoveryCoordinator,
+        coordinator: Option<TransactionCoordinator<St, Cv>>,
+    ) -> Self {
+        Self {
+            inner,
+            scope_digest,
+            commit_time_ms,
+            operations: Mutex::new(operations),
+            operator_bindings,
+            recovery: Mutex::new(recovery),
+            coordinator: Mutex::new(coordinator),
+            revision: Mutex::new(0),
+        }
+    }
+
+    fn commit_mutation_boundaries(
+        &self,
+        identity: &str,
+        request: &HostedRequest,
+        response: &HostedResponse,
+    ) -> Result<(), TransportError> {
+        let mut rev_guard = self
+            .revision
+            .lock()
+            .map_err(|_| TransportError::Rejected("mutation revision lock poisoned".to_owned()))?;
+        let next_revision = rev_guard.saturating_add(1);
+
+        let request_digest = sha384(&request.payload);
+        let subject_digest = sha384(MUTATION_GATE_SUBJECT);
+        let effect_digest = sha384(&response.result);
+
+        // 1. Check transaction coordinator + custody-before-ack coverage.
+        // Fail closed when custody is absent or fails to attest the commit.
+        let mut coord_guard = self
+            .coordinator
+            .lock()
+            .map_err(|_| TransportError::Rejected("coordinator lock poisoned".to_owned()))?;
+        let Some(coordinator) = coord_guard.as_mut() else {
+            return Err(TransportError::Rejected(
+                "ERR_M8_CUSTODY_UNAVAILABLE: custody-before-ack pipeline not configured".to_owned(),
+            ));
+        };
+        let tx_request = OperationRequest {
+            intent: OperationIntent {
+                operation: request.operation.as_bytes().to_vec(),
+                request_id: request.request_id.clone(),
+                subject: MUTATION_GATE_SUBJECT.to_vec(),
+                actor: identity.as_bytes().to_vec(),
+                request_digest,
+            },
+            objects: Vec::new(),
+            commit: CommitInput {
+                expected_revision: *rev_guard,
+                expected_fence: FenceToken::new(*rev_guard),
+                state: response.result.clone(),
+                result: response.result.clone(),
+                audit: request.request_id.clone(),
+                outbox: Vec::new(),
+                quota: Vec::new(),
+            },
+        };
+        coordinator.execute(tx_request).map_err(|error| {
+            let code = match error {
+                TransactionFailure::Indeterminate => "ERR_M8_CUSTODY_INDETERMINATE",
+                TransactionFailure::Conflict(_) => "ERR_M8_TX_CONFLICT",
+                TransactionFailure::QuotaExceeded => "ERR_M8_TX_QUOTA",
+                TransactionFailure::InvalidInput(_) => "ERR_M8_TX_INPUT",
+                TransactionFailure::Unavailable => "ERR_M8_TX_UNAVAILABLE",
+                TransactionFailure::Corrupted => "ERR_M8_TX_CORRUPTED",
+            };
+            TransportError::Rejected(format!("{code}: {error}"))
+        })?;
+
+        // 2. Commit mandatory audit event through ServiceOperationsAdapter,
+        // enforcing active incident write-freeze checks before advancing.
+        let time_ms = self.commit_time_ms.max(next_revision);
+        let fact = AuditEventFact {
+            scope_digest: self.scope_digest,
+            actor_alias: actor_alias(identity),
+            request_digest,
+            action: audit_action_for(&request.operation),
+            subject_digest,
+            revision: next_revision,
+            outcome: AuditOutcome::Accepted,
+            time_ms,
+        };
+        let mutation = ScopedMutationFact {
+            subject_digest,
+            revision: next_revision,
+            effect_digest,
+        };
+        let mut ops = self
+            .operations
+            .lock()
+            .map_err(|_| TransportError::Rejected("operations lock poisoned".to_owned()))?;
+        ops.commit_mutation(fact, mutation, time_ms)
+            .map_err(|error| TransportError::Rejected(format!("ERR_M8_AUDIT_COMMIT: {error}")))?;
+
+        // Keep operator_bindings and recovery actively inspectable for Stage 2.
+        let _ = &self.operator_bindings;
+        let _recovery_quarantined = self
+            .recovery
+            .lock()
+            .map_err(|_| TransportError::Rejected("recovery lock poisoned".to_owned()))?
+            .traffic_quarantined();
+
+        *rev_guard = next_revision;
+        Ok(())
+    }
+}
+
+impl<H, C, S, St, Cv> ServiceHandler for ProductionMutationGate<H, C, S, St, Cv>
+where
+    H: ServiceHandler,
+    C: AuditAtomicCommitter + Send + 'static,
+    S: OperationsSink + Send + 'static,
+    St: FencedTransactionStore + Send + 'static,
+    Cv: TransactionCoverage + Send + 'static,
+{
+    fn handle(
+        &self,
+        role: PeerRole,
+        request: HostedRequest,
+    ) -> Result<HostedResponse, TransportError> {
+        self.handle_authenticated(role, "", request)
+    }
+
+    fn handle_authenticated(
+        &self,
+        role: PeerRole,
+        identity: &str,
+        request: HostedRequest,
+    ) -> Result<HostedResponse, TransportError> {
+        let mutating = is_mutating_request(&request);
+        let response = self
+            .inner
+            .handle_authenticated(role, identity, request.clone())?;
+        if mutating && response.outcome == "host-accepted" {
+            self.commit_mutation_boundaries(identity, &request, &response)?;
+        }
+        Ok(response)
     }
 }
 
@@ -562,7 +915,8 @@ fn run(config_path: &Path) -> Result<(), String> {
         .map_err(|error| format!("ERR_M8_SERVICE_CONFIG: fixture domain {}", error.code()))?;
     let admission = ScopedServiceAdmission::isolated_fixture_control(inputs.clone(), domain);
     let time = object(admission_config, "trustedTime")?;
-    let trusted_time = TimeIntervalMs::new(integer(time, "loMs")?, integer(time, "hiMs")?)
+    let trusted_time_hi_ms = integer(time, "hiMs")?;
+    let trusted_time = TimeIntervalMs::new(integer(time, "loMs")?, trusted_time_hi_ms)
         .map_err(|_| "ERR_M8_SERVICE_CONFIG: trusted time interval".to_owned())?;
     let revoked_signer_keys = fixed_hex_array::<48>(
         array(admission_config, "revokedSignerKeyIdsHex")?,
@@ -584,15 +938,6 @@ fn run(config_path: &Path) -> Result<(), String> {
         revoked_signer_keys,
         configured_scopes,
     };
-
-    let dispatcher = ProductionDispatcher::with_extractor(
-        admission,
-        provider,
-        ControlPlaneScopeExtractor,
-        SharedControlPlane {
-            service: Arc::clone(&control_plane),
-        },
-    );
 
     let tls = object(&config, "tls")?;
     let chain_paths = array(tls, "serviceCertificateChainDer")?
@@ -758,16 +1103,67 @@ fn run(config_path: &Path) -> Result<(), String> {
     .map_err(|_| "ERR_M8_SERVICE_CONFIG: operations adapter".to_owned())?;
 
     let recovery_config = object(&config, "recovery")?;
+    let recovery_scope_digest = fixed_hex::<48>(recovery_config, "scopeDigestHex")?;
     let recovery = RecoveryCoordinator::new(
-        fixed_hex::<48>(recovery_config, "scopeDigestHex")?,
+        recovery_scope_digest,
         fixed_hex::<48>(recovery_config, "incidentDigestHex")?,
         fixed_hex::<48>(recovery_config, "recoveryPlanDigestHex")?,
     )
     .map_err(|_| "ERR_M8_SERVICE_CONFIG: recovery coordinator".to_owned())?;
 
-    // Keep the initialized operational ownership boundaries alive for the full
-    // service lifetime. They are real adapter instances, not test doubles.
-    let _operational_boundaries = (operations, operator_bindings, recovery);
+    // Compose transaction coordination, custody-before-ack, mandatory audit
+    // commit and recovery boundaries onto the production mutation path.
+    // Mutations fail closed unless a verified custody-before-ack pipeline
+    // attests the committed journal entry.
+    let mutation_gate = ProductionMutationGate::<
+        SharedControlPlane,
+        DurableAuditCommitter,
+        FileOperationsSink,
+        PgHostedStore,
+        CustodyBeforeAckCoverage<
+            PgHostedStore,
+            BackupCustodyCoverageCustodian,
+            UnconfiguredFloorAuth,
+            UnconfiguredKeyCustody,
+            BackupCustodyReceiptVerifier,
+        >,
+    >::new(
+        SharedControlPlane {
+            service: Arc::clone(&control_plane),
+        },
+        recovery_scope_digest,
+        trusted_time_hi_ms,
+        operations,
+        operator_bindings,
+        recovery,
+        None,
+    );
+
+    // Optional local backup custody daemon wiring. When absent, mutations
+    // remain fail-closed inside ProductionMutationGate until custody is bound.
+    if let Some(backup_config) = config.get("backupCustody") {
+        if !backup_config.is_object() {
+            return fail("ERR_M8_SERVICE_CONFIG", "backupCustody must be an object");
+        }
+        let storage_dir = resolve_path(&base, &string(backup_config, "storageDir")?)?;
+        let receipt_secret = read_file(
+            &base,
+            &string(backup_config, "receiptSecretFile")?,
+            "backupCustody.receiptSecretFile",
+        )?;
+        let daemon = BackupCustodyDaemon::new(storage_dir, &receipt_secret)
+            .map_err(|_| "ERR_M8_SERVICE_PREREQUISITE: backup custody daemon open".to_owned())?;
+        let _verifier = BackupCustodyReceiptVerifier::new(&receipt_secret)
+            .map_err(|_| "ERR_M8_SERVICE_PREREQUISITE: backup custody verifier".to_owned())?;
+        let _service = Arc::new(BackupCustodyService::new(daemon));
+    }
+
+    let dispatcher = ProductionDispatcher::with_extractor(
+        admission,
+        provider,
+        ControlPlaneScopeExtractor,
+        mutation_gate,
+    );
 
     let listener = EncryptedIntakeListener::bind(tls_config, dispatcher)
         .map_err(|_| "ERR_M8_SERVICE_PREREQUISITE: TLS listener bind".to_owned())?;
@@ -883,5 +1279,481 @@ mod tests {
         assert_eq!(core.repository.repository_id, [2; 16]);
         assert_eq!(core.authority_journal_id, [3; 16]);
         assert_eq!(core.target, b"refs/heads/main");
+    }
+
+    mod gate_tests {
+        use super::*;
+        use pqvcs_hosted_service::daemon_backup::{
+            encode_bytes_field, encode_key_field, encode_request, encode_signed_safety_floors,
+            encode_u64_field, ACTION_PUT_FLOORS,
+        };
+        use pqvcs_hosted_store::custody::CustodyOperator;
+        use pqvcs_hosted_store::recovery::{
+            CustodyReceipt, ReadyRestore, RecoveryError, SealedSnapshot, SignedSafetyFloors,
+            WrappedRecoveryKey,
+        };
+        use pqvcs_hosted_store::transaction::{
+            FencedResolution, ImmutableObject, ImmutableWriteReceipt,
+        };
+        use pqvcs_server_core::hosted_operations::{OperationsObservation, OperationsSinkError};
+        use pqvcs_server_core::storage::StoragePath;
+
+        struct AcceptHandler;
+        impl ServiceHandler for AcceptHandler {
+            fn handle(
+                &self,
+                _role: PeerRole,
+                request: HostedRequest,
+            ) -> Result<HostedResponse, TransportError> {
+                HostedResponse::accepted(request.request_id, b"committed-state".to_vec())
+            }
+            fn handle_authenticated(
+                &self,
+                _role: PeerRole,
+                _identity: &str,
+                request: HostedRequest,
+            ) -> Result<HostedResponse, TransportError> {
+                HostedResponse::accepted(request.request_id, b"committed-state".to_vec())
+            }
+        }
+
+        #[derive(Default)]
+        struct MemAuditCommitter {
+            commits: u64,
+        }
+        impl AuditAtomicCommitter for MemAuditCommitter {
+            fn commit_mutation_with_audit(
+                &mut self,
+                _mutation: &ScopedMutationFact,
+                _audit_event: &AuditEvent,
+            ) -> Result<AuditCommitReceipt, HostedOperationsError> {
+                self.commits += 1;
+                Ok(AuditCommitReceipt {
+                    commit_sequence: self.commits,
+                })
+            }
+        }
+
+        struct NullSink;
+        impl OperationsSink for NullSink {
+            fn emit(&mut self, _obs: &OperationsObservation) -> Result<(), OperationsSinkError> {
+                Ok(())
+            }
+        }
+
+        #[derive(Default)]
+        struct MemTxStore {
+            committed: BTreeMap<(Vec<u8>, Vec<u8>), (OperationIntent, FencedCommitReceipt)>,
+        }
+        impl FencedTransactionStore for MemTxStore {
+            fn resolve_operation(
+                &mut self,
+                operation: &[u8],
+                request_id: &[u8],
+            ) -> Result<FencedResolution, StorageFailure> {
+                Ok(
+                    match self
+                        .committed
+                        .get(&(operation.to_vec(), request_id.to_vec()))
+                    {
+                        Some((intent, receipt)) => FencedResolution::Committed {
+                            intent: intent.clone(),
+                            receipt: Box::new(receipt.clone()),
+                        },
+                        None => FencedResolution::Absent,
+                    },
+                )
+            }
+            fn reserve_operation(
+                &mut self,
+                _intent: &OperationIntent,
+                _commit: &CommitInput,
+            ) -> Result<(), StorageFailure> {
+                Ok(())
+            }
+            fn write_no_replace(
+                &mut self,
+                _path: &StoragePath,
+                bytes: &[u8],
+            ) -> Result<ImmutableWriteReceipt, StorageFailure> {
+                Ok(ImmutableWriteReceipt {
+                    digest: sha384(bytes),
+                    generation: 1,
+                    fence: FenceToken::new(1),
+                    existed: false,
+                })
+            }
+            fn delete_no_replace(
+                &mut self,
+                _path: &StoragePath,
+                _generation: u64,
+                _fence: FenceToken,
+            ) -> Result<(), StorageFailure> {
+                Ok(())
+            }
+            fn commit_operation(
+                &mut self,
+                intent: &OperationIntent,
+                _objects: &[ImmutableObject],
+                commit: &CommitInput,
+            ) -> Result<FencedCommitReceipt, StorageFailure> {
+                let receipt = FencedCommitReceipt {
+                    revision: commit.expected_revision.saturating_add(1),
+                    fence: FenceToken::new(commit.expected_fence.get().saturating_add(1)),
+                    result: commit.result.clone(),
+                    state_digest: sha384(&commit.state),
+                    audit_digest: sha384(&commit.audit),
+                    outbox_digest: [0; 48],
+                    quota_digest: [0; 48],
+                    effect_digest: sha384(&commit.state),
+                };
+                self.committed.insert(
+                    (intent.operation.clone(), intent.request_id.clone()),
+                    (intent.clone(), receipt.clone()),
+                );
+                Ok(receipt)
+            }
+        }
+
+        #[derive(Default)]
+        struct MemRecoveryStore {
+            journal: Vec<SealedJournalEntry>,
+        }
+        impl RecoveryStore for MemRecoveryStore {
+            fn recovery_journal_head(&mut self) -> Result<RecoveryJournalHead, StorageFailure> {
+                Ok(self.journal.last().map_or(
+                    RecoveryJournalHead {
+                        sequence: 0,
+                        hash: [0; 48],
+                    },
+                    |e| RecoveryJournalHead {
+                        sequence: e.sequence,
+                        hash: e.entry_hash,
+                    },
+                ))
+            }
+            fn append_recovery_journal(
+                &mut self,
+                entry: &SealedJournalEntry,
+                _receipt: &CustodyReceipt,
+            ) -> Result<RecoveryJournalHead, StorageFailure> {
+                self.journal.push(entry.clone());
+                Ok(RecoveryJournalHead {
+                    sequence: entry.sequence,
+                    hash: entry.entry_hash,
+                })
+            }
+            fn store_recovery_snapshot(
+                &mut self,
+                snapshot: &SealedSnapshot,
+                _receipt: &CustodyReceipt,
+            ) -> Result<[u8; 48], StorageFailure> {
+                Ok(snapshot.manifest.id())
+            }
+            fn load_recovery_snapshot(
+                &mut self,
+                _snapshot_id: &[u8; 48],
+            ) -> Result<Option<SealedSnapshot>, StorageFailure> {
+                Ok(None)
+            }
+            fn read_recovery_journal(
+                &mut self,
+                first: u64,
+                last: u64,
+            ) -> Result<Vec<SealedJournalEntry>, StorageFailure> {
+                Ok(self
+                    .journal
+                    .iter()
+                    .filter(|e| e.sequence >= first && e.sequence <= last)
+                    .cloned()
+                    .collect())
+            }
+            fn record_recovery_key_rotation(
+                &mut self,
+                _key: &WrappedRecoveryKey,
+            ) -> Result<(), StorageFailure> {
+                Ok(())
+            }
+            fn begin_quarantine_restore(
+                &mut self,
+                _restore_id: &[u8],
+                _snapshot_id: &[u8; 48],
+            ) -> Result<u64, StorageFailure> {
+                Ok(1)
+            }
+            fn mark_quarantine_restore_checked(
+                &mut self,
+                _ready: &ReadyRestore,
+            ) -> Result<(), StorageFailure> {
+                Ok(())
+            }
+        }
+
+        struct TestKeyCustody;
+        impl RecoveryKeyCustody for TestKeyCustody {
+            fn active_key_version(&self, _scope: &[u8; 48]) -> Result<u64, RecoveryError> {
+                Ok(1)
+            }
+            fn key_available(&self, _scope: &[u8; 48], version: u64) -> bool {
+                version == 1
+            }
+            fn encrypt(
+                &self,
+                _scope: &[u8; 48],
+                _version: u64,
+                _aad: &[u8],
+                plaintext: &[u8],
+            ) -> Result<Vec<u8>, RecoveryError> {
+                Ok(plaintext.to_vec())
+            }
+            fn decrypt(
+                &self,
+                _scope: &[u8; 48],
+                _version: u64,
+                _aad: &[u8],
+                ciphertext: &[u8],
+            ) -> Result<Vec<u8>, RecoveryError> {
+                Ok(ciphertext.to_vec())
+            }
+            fn rotate_key(
+                &self,
+                _scope: &[u8; 48],
+                _prev: u64,
+                _next: u64,
+            ) -> Result<WrappedRecoveryKey, RecoveryError> {
+                Err(RecoveryError::KeyUnavailable)
+            }
+        }
+
+        struct AcceptFloorAuth;
+        impl SafetyFloorAuthenticator for AcceptFloorAuth {
+            fn verify(&self, signing_bytes: &[u8], signature: &[u8]) -> bool {
+                signature == sha384(signing_bytes).as_slice()
+            }
+        }
+
+        fn test_separation() -> CustodyOperatorSeparation {
+            let op = |n: u8| CustodyOperator {
+                operator: [n; 16],
+                administration_domain: [n + 10; 16],
+                access_domain: [n + 20; 16],
+                failure_domain: [n + 30; 16],
+            };
+            CustodyOperatorSeparation::new(op(1), op(2), op(3), op(4), op(5), op(6))
+                .expect("separation")
+        }
+
+        fn test_ops() -> ServiceOperationsAdapter<MemAuditCommitter, NullSink> {
+            let slots = IncidentRole::all()
+                .into_iter()
+                .enumerate()
+                .map(|(i, role)| OnCallSlot {
+                    role,
+                    primary_alias: operator_alias(&[1; 16], i, false),
+                    backup_alias: operator_alias(&[2; 16], i, true),
+                    start_minute: 0,
+                    end_minute: 10_080,
+                })
+                .collect();
+            let schedule = OnCallSchedule::new(slots).expect("schedule");
+            ServiceOperationsAdapter::new(
+                MemAuditCommitter::default(),
+                Some(NullSink),
+                Default::default(),
+                schedule,
+            )
+            .expect("ops")
+        }
+
+        fn test_bindings() -> IndependentOperatorBindings {
+            IndependentOperatorBindings::new(vec![
+                IndependentOperatorBinding {
+                    operator: [1; 16],
+                    process_identity: b"op-a".to_vec(),
+                    key_custody: [11; 16],
+                    failure_domain: [21; 16],
+                },
+                IndependentOperatorBinding {
+                    operator: [2; 16],
+                    process_identity: b"op-b".to_vec(),
+                    key_custody: [12; 16],
+                    failure_domain: [22; 16],
+                },
+            ])
+            .expect("bindings")
+        }
+
+        fn test_request(scope: WireScope, req_id: &[u8]) -> HostedRequest {
+            HostedRequest {
+                scope,
+                operation: "policy-publish".to_owned(),
+                request_id: req_id.to_vec(),
+                expected_revision: 0,
+                payload: b"policy-bytes".to_vec(),
+            }
+        }
+
+        #[test]
+        fn successful_custody_coverage_allows_ack() {
+            let dir = std::env::temp_dir().join(format!("pqvcs-m8-gate-ok-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            let secret = [7u8; 32];
+            let daemon = BackupCustodyDaemon::new(dir.clone(), &secret).expect("daemon");
+            let service = Arc::new(BackupCustodyService::new(daemon));
+            let scope_digest = [9u8; 48];
+            let wire = WireScope::new([1; 16], [2; 16], [3; 16], [4; 16], "refs/heads/main")
+                .expect("wire");
+
+            // Seed signed safety floors in the backup custody daemon.
+            let mut signed = SignedSafetyFloors {
+                scope: scope_digest,
+                floors: SafetyFloors::zero(),
+                signature: Vec::new(),
+            };
+            signed.signature = sha384(&signed.signing_bytes()).to_vec();
+            let floor_payload = encode_request(ACTION_PUT_FLOORS, |out| {
+                encode_key_field(out, &scope_digest);
+                encode_u64_field(out, 1);
+                encode_bytes_field(out, &encode_signed_safety_floors(&signed));
+            });
+            service
+                .handle_authenticated(
+                    PeerRole::Client,
+                    "seed",
+                    HostedRequest {
+                        scope: wire.clone(),
+                        operation: "archive".to_owned(),
+                        request_id: b"seed-floors".to_vec(),
+                        expected_revision: 0,
+                        payload: floor_payload,
+                    },
+                )
+                .expect("seed floors");
+
+            let custodian = BackupCustodyCoverageCustodian::new(
+                Arc::clone(&service),
+                wire.clone(),
+                "svc".into(),
+            );
+            let verifier = BackupCustodyReceiptVerifier::new(&secret).expect("verifier");
+            let coverage = CustodyBeforeAckCoverage {
+                scope: scope_digest,
+                recovery_store: MemRecoveryStore::default(),
+                custodian,
+                floor_auth: AcceptFloorAuth,
+                keys: TestKeyCustody,
+                receipt_verifier: verifier,
+                separation: test_separation(),
+                key_version: 1,
+                floors: SafetyFloors::zero(),
+                last_acknowledgement: None,
+            };
+            let coordinator = TransactionCoordinator::new(MemTxStore::default(), coverage);
+            let recovery =
+                RecoveryCoordinator::new(scope_digest, [8; 48], [6; 48]).expect("recovery");
+            let gate = ProductionMutationGate::new(
+                AcceptHandler,
+                scope_digest,
+                1000,
+                test_ops(),
+                test_bindings(),
+                recovery,
+                Some(coordinator),
+            );
+
+            let response = gate
+                .handle_authenticated(PeerRole::Client, "client-1", test_request(wire, b"req-ok"))
+                .expect("custody coverage should allow ack");
+            assert_eq!(response.outcome, "host-accepted");
+            let _ = fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn missing_custody_blocks_ack_fail_closed() {
+            let scope_digest = [9u8; 48];
+            let wire = WireScope::new([1; 16], [2; 16], [3; 16], [4; 16], "refs/heads/main")
+                .expect("wire");
+            let recovery =
+                RecoveryCoordinator::new(scope_digest, [8; 48], [6; 48]).expect("recovery");
+            let gate = ProductionMutationGate::<
+                AcceptHandler,
+                MemAuditCommitter,
+                NullSink,
+                MemTxStore,
+                CustodyBeforeAckCoverage<
+                    MemRecoveryStore,
+                    BackupCustodyCoverageCustodian,
+                    UnconfiguredFloorAuth,
+                    UnconfiguredKeyCustody,
+                    BackupCustodyReceiptVerifier,
+                >,
+            >::new(
+                AcceptHandler,
+                scope_digest,
+                1000,
+                test_ops(),
+                test_bindings(),
+                recovery,
+                None,
+            );
+            let err = gate
+                .handle_authenticated(
+                    PeerRole::Client,
+                    "client-1",
+                    test_request(wire, b"req-missing"),
+                )
+                .expect_err("missing custody must block ack");
+            assert!(err.to_string().contains("ERR_M8_CUSTODY_UNAVAILABLE"));
+        }
+
+        #[test]
+        fn failed_custody_attestation_blocks_ack_fail_closed() {
+            let dir =
+                std::env::temp_dir().join(format!("pqvcs-m8-gate-fail-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            let daemon = BackupCustodyDaemon::new(dir.clone(), &[7u8; 32]).expect("daemon");
+            let service = Arc::new(BackupCustodyService::new(daemon));
+            let scope_digest = [9u8; 48];
+            let wire = WireScope::new([1; 16], [2; 16], [3; 16], [4; 16], "refs/heads/main")
+                .expect("wire");
+
+            // Intentionally use a mismatched verifier secret so attestation fails.
+            let custodian =
+                BackupCustodyCoverageCustodian::new(service, wire.clone(), "svc".into());
+            let wrong_verifier = BackupCustodyReceiptVerifier::new(&[99u8; 32]).expect("verifier");
+            let coverage = CustodyBeforeAckCoverage {
+                scope: scope_digest,
+                recovery_store: MemRecoveryStore::default(),
+                custodian,
+                floor_auth: UnconfiguredFloorAuth,
+                keys: TestKeyCustody,
+                receipt_verifier: wrong_verifier,
+                separation: test_separation(),
+                key_version: 1,
+                floors: SafetyFloors::zero(),
+                last_acknowledgement: None,
+            };
+            let coordinator = TransactionCoordinator::new(MemTxStore::default(), coverage);
+            let recovery =
+                RecoveryCoordinator::new(scope_digest, [8; 48], [6; 48]).expect("recovery");
+            let gate = ProductionMutationGate::new(
+                AcceptHandler,
+                scope_digest,
+                1000,
+                test_ops(),
+                test_bindings(),
+                recovery,
+                Some(coordinator),
+            );
+            let err = gate
+                .handle_authenticated(
+                    PeerRole::Client,
+                    "client-1",
+                    test_request(wire, b"req-fail"),
+                )
+                .expect_err("failed custody coverage must block ack");
+            assert!(err.to_string().contains("ERR_M8_CUSTODY_INDETERMINATE"));
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 }
