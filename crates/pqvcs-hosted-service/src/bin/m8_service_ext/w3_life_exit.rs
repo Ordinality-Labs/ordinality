@@ -97,7 +97,8 @@ impl LifecycleExitHandler {
             .ok_or_else(|| "ERR_M8_SERVICE_CONFIG: missing primary scope".to_owned())?;
         let store = PgHostedStore::new(store_config, primary_scope.clone())
             .map_err(|_| "ERR_M8_SERVICE_CONFIG: invalid lifecycle store scope".to_owned())?;
-        let worker = LifecycleWorker::new(store, primary_scope);
+        let _ = primary_scope;
+        let worker = LifecycleWorker::new(store);
         Ok(Self {
             control_plane,
             worker: Mutex::new(worker),
@@ -171,7 +172,7 @@ impl LifecycleExitHandler {
                         &expected,
                     )
                     .map_err(|error| TransportError::Rejected(error.to_string()))?;
-                encode_outcome(request.request_id, outcome, &encode_archive_receipt)
+                encode_outcome(request.request_id, outcome, encode_archive_receipt)
             }
             "export" => {
                 let ids = decode_export_payload(&request.payload)
@@ -186,7 +187,7 @@ impl LifecycleExitHandler {
                         &scope_service,
                     )
                     .map_err(|error| TransportError::Rejected(error.to_string()))?;
-                encode_outcome(request.request_id, outcome, &encode_export_artifact)
+                encode_outcome(request.request_id, outcome, encode_export_artifact)
             }
             "download" => {
                 let export_id = HostedRequestId::new(request.payload.clone())
@@ -200,7 +201,7 @@ impl LifecycleExitHandler {
                         &scope_service,
                     )
                     .map_err(|error| TransportError::Rejected(error.to_string()))?;
-                encode_outcome(request.request_id, outcome, &encode_export_artifact)
+                encode_outcome(request.request_id, outcome, encode_export_artifact)
             }
             "cancel" => {
                 let outcome = worker
@@ -212,7 +213,7 @@ impl LifecycleExitHandler {
                         &scope_service,
                     )
                     .map_err(|error| TransportError::Rejected(error.to_string()))?;
-                encode_outcome(request.request_id, outcome, &encode_cancel_receipt)
+                encode_outcome(request.request_id, outcome, encode_cancel_receipt)
             }
             "purge" => {
                 if role != PeerRole::Operator {
@@ -221,7 +222,7 @@ impl LifecycleExitHandler {
                 let outcome = worker
                     .run_purge_checked(&request_id, &core_scope, logical_time)
                     .map_err(|error| TransportError::Rejected(error.to_string()))?;
-                encode_outcome(request.request_id, outcome, &encode_deletion_report)
+                encode_outcome(request.request_id, outcome, encode_deletion_report)
             }
             _ => Err(TransportError::UnknownFrame),
         }

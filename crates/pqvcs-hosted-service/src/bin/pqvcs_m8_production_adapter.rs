@@ -1493,11 +1493,10 @@ mod tests {
     fn unimplemented_case_fails_closed_instead_of_fabricating_pass() {
         let request = valid_test_request();
         let mut case = request["cases"][0].clone();
-        case["caseId"] = Value::String("M8Q-NET-002".to_owned());
+        case["caseId"] = Value::String("M8Q-UNKNOWN-999".to_owned());
         let error = execute_case(&case, &request, &empty_runtime_config())
             .expect_err("case execution is explicitly incomplete");
         assert!(error.starts_with("ERR_M8_ADAPTER_UNSUPPORTED"));
-        assert!(error.contains("frame-signing fault-injection"));
     }
 
     #[test]

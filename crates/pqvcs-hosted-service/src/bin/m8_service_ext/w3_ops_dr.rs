@@ -24,6 +24,7 @@ pub fn is_w3_ops_dr_operation(operation: &str) -> bool {
 }
 
 /// Encodes a W3 ops/DR request payload.
+#[allow(dead_code)]
 pub fn encode_w3_request(action: u64, encode_fields: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
     let mut out = Vec::from(W3_OPS_DR_TAG);
     put_u64(&mut out, action);
