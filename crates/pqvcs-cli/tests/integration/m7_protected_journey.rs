@@ -16,6 +16,7 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::digest;
+use pqvcs_cli::keys::{AGENT_KEY_VAR, AGENT_RUN_VAR};
 use pqvcs_hosted_net::{
     AuthenticatedClient, CancellationToken, Deadline, HostedRequest, HostedResponse,
     HostedScope as WireScope, HostedTransport, PeerCredential, PeerRole, ServiceConfig,
@@ -618,8 +619,28 @@ fn run_ord(work: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
-fn create_proof(work: &Path) -> (String, String) {
-    let out = run_ord(work, &["proof", "create", "--json"]);
+fn create_proof(work: &Path, artifacts: &Path, label: &str) -> (String, String) {
+    let run_hex = std::env::var(AGENT_RUN_VAR).unwrap();
+    let issued_warrant = artifacts.join(format!("{label}.acw"));
+    let issue = Command::new(binary())
+        .args(["proof", "warrant", "--run", &run_hex, "--output"])
+        .arg(&issued_warrant)
+        .current_dir(work)
+        .env_remove(AGENT_RUN_VAR)
+        .env_remove(AGENT_KEY_VAR)
+        .output()
+        .unwrap();
+    assert!(
+        issue.status.success(),
+        "human warrant issuance stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&issue.stdout),
+        String::from_utf8_lossy(&issue.stderr)
+    );
+    let warrant_arg = issued_warrant.to_string_lossy().into_owned();
+    let out = run_ord(
+        work,
+        &["proof", "create", "--json", "--warrant", &warrant_arg],
+    );
     assert!(
         out.status.success(),
         "proof create stdout: {}\nstderr: {}",
@@ -698,7 +719,7 @@ fn child_helper() {
     match phase.as_str() {
         "epoch0" => {
             fs::write(work.join("demo/allowed.txt"), b"epoch zero first\n").unwrap();
-            let (first, first_warrant) = create_proof(&work);
+            let (first, first_warrant) = create_proof(&work, &artifacts, "epoch0-first");
             proofs.push(first);
             proof_scope_negative(&work, &first_warrant, &artifacts);
             fs::write(
@@ -706,7 +727,7 @@ fn child_helper() {
                 b"epoch zero first\nepoch zero subsequent\n",
             )
             .unwrap();
-            let (second, _) = create_proof(&work);
+            let (second, _) = create_proof(&work, &artifacts, "epoch0-second");
             proofs.push(second);
         }
         "epoch1" => {
@@ -715,7 +736,7 @@ fn child_helper() {
                 b"epoch zero first\nepoch zero subsequent\nepoch one\n",
             )
             .unwrap();
-            let (proof, _) = create_proof(&work);
+            let (proof, _) = create_proof(&work, &artifacts, "epoch1");
             proofs.push(proof);
         }
         "epoch2" => {
@@ -724,7 +745,7 @@ fn child_helper() {
                 b"epoch zero first\nepoch zero subsequent\nepoch one\nepoch two\n",
             )
             .unwrap();
-            let (proof, _) = create_proof(&work);
+            let (proof, _) = create_proof(&work, &artifacts, "epoch2");
             proofs.push(proof);
         }
         other => panic!("unknown M7 phase {other}"),
