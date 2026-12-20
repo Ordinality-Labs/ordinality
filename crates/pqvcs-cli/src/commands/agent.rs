@@ -9,7 +9,7 @@
 //! substitute device identity or attributing the dead run's files to the wrong
 //! run inside a scoped environment.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -20,7 +20,7 @@ use std::rc::Rc;
 
 use clap::{Args, Subcommand, ValueEnum};
 use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::crypto::SecretKey;
+use pqvcs_kernel::crypto::{KeyId, SecretKey};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
@@ -565,6 +565,7 @@ pub fn close_dead_runs(
 type FlatTree = BTreeMap<Vec<u8>, Entry>;
 
 /// Metadata summary for one recorded agent run.
+#[derive(Debug, PartialEq, Eq)]
 struct RunSummary {
     run_id: String,
     workload: Option<Vec<u8>>,
@@ -576,37 +577,177 @@ struct RunSummary {
     operations: u64,
 }
 
+/// First `RUN_START` and first closing marker after start for one `run` ID.
+struct RunListEntry<'a> {
+    start: &'a IndexedOp,
+    closing_end: Option<&'a IndexedOp>,
+}
+
+/// Single-pass index over `OpIndex::ops()` for `agent_list`.
+struct RunListIndex<'a> {
+    /// First `RUN_START` per `run` ID in log order (ascending `position`).
+    entries: Vec<RunListEntry<'a>>,
+    /// Last operation in the log for each `run` ID.
+    last_op_by_run: HashMap<&'a [u8], &'a IndexedOp>,
+    /// All `run` IDs that have a `RUN_END` operation anywhere in the log.
+    ended_runs: HashSet<&'a [u8]>,
+    /// All `start.op_id` targets named by a `RUN_CLOSED` operation anywhere in the log.
+    closed_starts: HashSet<&'a ObjectId>,
+    /// Ascending operation positions for each signer.
+    ops_by_signer: HashMap<&'a KeyId, Vec<usize>>,
+    /// Ascending positions of `RUN_CLOSED` operations after their target `RUN_START`
+    /// whose signer differs from `start.signer` (to avoid double-counting).
+    extra_closed_ops_by_start: HashMap<&'a ObjectId, Vec<usize>>,
+}
+
+impl<'a> RunListIndex<'a> {
+    fn build(idx: &'a OpIndex) -> Self {
+        let mut entries: Vec<RunListEntry<'a>> = Vec::new();
+        let mut run_index_by_run: HashMap<&'a [u8], usize> = HashMap::new();
+        let mut run_index_by_start_op: HashMap<&'a ObjectId, usize> = HashMap::new();
+        let mut last_op_by_run: HashMap<&'a [u8], &'a IndexedOp> = HashMap::new();
+        let mut ended_runs: HashSet<&'a [u8]> = HashSet::new();
+        let mut closed_starts: HashSet<&'a ObjectId> = HashSet::new();
+        let mut ops_by_signer: HashMap<&'a KeyId, Vec<usize>> = HashMap::new();
+        let mut extra_closed_ops_by_start: HashMap<&'a ObjectId, Vec<usize>> = HashMap::new();
+
+        for op in idx.ops() {
+            ops_by_signer
+                .entry(&op.signer)
+                .or_default()
+                .push(op.position);
+
+            if let Some(run) = op.run.as_deref() {
+                last_op_by_run.insert(run, op);
+            }
+
+            match op.op_type {
+                op_type::RUN_START => {
+                    let Some(run) = op.run.as_deref() else {
+                        continue;
+                    };
+                    if !run_index_by_run.contains_key(run) {
+                        let entry_idx = entries.len();
+                        entries.push(RunListEntry {
+                            start: op,
+                            closing_end: None,
+                        });
+                        run_index_by_run.insert(run, entry_idx);
+                        run_index_by_start_op.insert(&op.op_id, entry_idx);
+                    }
+                }
+                op_type::RUN_END => {
+                    if let Some(run) = op.run.as_deref() {
+                        ended_runs.insert(run);
+                        if let Some(entry) = run_index_by_run
+                            .get(run)
+                            .and_then(|&entry_idx| entries.get_mut(entry_idx))
+                        {
+                            if entry.closing_end.is_none() {
+                                entry.closing_end = Some(op);
+                            }
+                        }
+                    }
+                }
+                op_type::RUN_CLOSED => {
+                    if let Some(target) = op.second_input.as_ref() {
+                        closed_starts.insert(target);
+                        if let Some(entry) = run_index_by_start_op
+                            .get(target)
+                            .and_then(|&entry_idx| entries.get_mut(entry_idx))
+                        {
+                            if entry.closing_end.is_none() {
+                                entry.closing_end = Some(op);
+                            }
+                            if op.signer != entry.start.signer {
+                                extra_closed_ops_by_start
+                                    .entry(target)
+                                    .or_default()
+                                    .push(op.position);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        Self {
+            entries,
+            last_op_by_run,
+            ended_runs,
+            closed_starts,
+            ops_by_signer,
+            extra_closed_ops_by_start,
+        }
+    }
+
+    fn iter_newest_first(&self) -> impl Iterator<Item = &RunListEntry<'a>> {
+        self.entries.iter().rev()
+    }
+
+    fn end_of(&self, entry: &RunListEntry<'a>) -> &'a IndexedOp {
+        entry.closing_end.unwrap_or_else(|| {
+            entry
+                .start
+                .run
+                .as_deref()
+                .and_then(|run| self.last_op_by_run.get(run).copied())
+                .unwrap_or(entry.start)
+        })
+    }
+
+    fn is_open(&self, start: &IndexedOp) -> bool {
+        let Some(run) = start.run.as_deref() else {
+            return false;
+        };
+        !self.ended_runs.contains(run) && !self.closed_starts.contains(&start.op_id)
+    }
+
+    fn operation_count(&self, start: &IndexedOp, end: &IndexedOp) -> u64 {
+        let by_signer = self
+            .ops_by_signer
+            .get(&start.signer)
+            .map_or(0, |positions| {
+                count_in_range(positions, start.position, end.position)
+            });
+        let extra_closed = self
+            .extra_closed_ops_by_start
+            .get(&start.op_id)
+            .map_or(0, |positions| {
+                count_in_range(positions, start.position, end.position)
+            });
+        u64::try_from(by_signer.saturating_add(extra_closed)).unwrap_or(u64::MAX)
+    }
+}
+
+fn count_in_range(positions: &[usize], start: usize, end: usize) -> usize {
+    let lo = positions.partition_point(|&pos| pos < start);
+    positions
+        .get(lo..)
+        .map_or(0, |tail| tail.partition_point(|&pos| pos <= end))
+}
+
 /// Lists recorded agent runs under a shared read lock without mutating state.
 fn agent_list(args: &AgentListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let idx = super::log::open_index(&repo)?;
 
-    let mut seen = BTreeSet::new();
-    let mut starts = Vec::new();
-    for op in idx
-        .ops()
-        .iter()
-        .filter(|op| op.op_type == op_type::RUN_START)
-    {
-        let Some(run) = op.run.as_deref() else {
-            continue;
-        };
-        if seen.insert(run.to_vec()) {
-            starts.push(op);
-        }
-    }
-    starts.reverse();
+    let run_index = RunListIndex::build(&idx);
 
     let limit = args
         .count
         .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
     let mut runs = Vec::new();
-    for start in starts {
+    for entry in run_index.iter_newest_first() {
         if runs.len() >= limit {
             break;
         }
-        let end = run_end(&idx, start);
-        let summary = summarize_run(&repo, &idx, start, end)?;
+        let end = run_index.end_of(entry);
+        let is_open = run_index.is_open(entry.start);
+        let operations = run_index.operation_count(entry.start, end);
+        let summary =
+            summarize_run_with_precomputed(&repo, &idx, entry.start, end, is_open, operations)?;
         if args.status.is_some_and(|want| summary.status != want) {
             continue;
         }
@@ -739,23 +880,7 @@ fn summarize_run(
     start: &IndexedOp,
     end: &IndexedOp,
 ) -> Result<RunSummary, CliError> {
-    let run = start
-        .run
-        .as_deref()
-        .ok_or_else(|| corrupt(start.position))?;
-    let status = classify_run_status(repo, idx, start, end)?;
-    let start_record = decode_record(idx, start.position)?;
-    let workload = start_record
-        .delegation
-        .as_deref()
-        .and_then(|named| super::log::read_workload(repo, run, named));
-    let closed = matches!(status, RunStatus::Ended | RunStatus::Closed);
-    let ended_at = if closed {
-        Some(decode_record(idx, end.position)?.client_time)
-    } else {
-        None
-    };
-    let end_op = closed.then(|| end.op_id.clone());
+    let is_open = idx.run_is_open(&start.op_id);
     let operations = u64::try_from(
         idx.ops()
             .iter()
@@ -769,6 +894,34 @@ fn summarize_run(
             .count(),
     )
     .unwrap_or(u64::MAX);
+    summarize_run_with_precomputed(repo, idx, start, end, is_open, operations)
+}
+
+fn summarize_run_with_precomputed(
+    repo: &Repo,
+    idx: &OpIndex,
+    start: &IndexedOp,
+    end: &IndexedOp,
+    is_open: bool,
+    operations: u64,
+) -> Result<RunSummary, CliError> {
+    let run = start
+        .run
+        .as_deref()
+        .ok_or_else(|| corrupt(start.position))?;
+    let status = classify_run_status_with_open(repo, start, end, is_open)?;
+    let start_record = decode_record(idx, start.position)?;
+    let workload = start_record
+        .delegation
+        .as_deref()
+        .and_then(|named| super::log::read_workload(repo, run, named));
+    let closed = matches!(status, RunStatus::Ended | RunStatus::Closed);
+    let ended_at = if closed {
+        Some(decode_record(idx, end.position)?.client_time)
+    } else {
+        None
+    };
+    let end_op = closed.then(|| end.op_id.clone());
     Ok(RunSummary {
         run_id: hex::encode(run),
         workload,
@@ -783,13 +936,23 @@ fn summarize_run(
 
 /// Classifies an agent run using [`OpIndex::run_is_open`] and a non-mutating
 /// shared lock probe on `.sor/runs/<run>/active`.
+#[cfg_attr(not(test), allow(dead_code))]
 fn classify_run_status(
     repo: &Repo,
     idx: &OpIndex,
     start: &IndexedOp,
     end: &IndexedOp,
 ) -> Result<RunStatus, CliError> {
-    if !idx.run_is_open(&start.op_id) {
+    classify_run_status_with_open(repo, start, end, idx.run_is_open(&start.op_id))
+}
+
+fn classify_run_status_with_open(
+    repo: &Repo,
+    start: &IndexedOp,
+    end: &IndexedOp,
+    is_open: bool,
+) -> Result<RunStatus, CliError> {
+    if !is_open {
         return Ok(if end.op_type == op_type::RUN_END {
             RunStatus::Ended
         } else {
@@ -1161,5 +1324,382 @@ mod backend_tests {
         end_run(&f.repo, &mut f.idx, &agent).unwrap();
         assert_eq!(f.idx.ops().len(), before, "nothing was recorded");
         assert_eq!(WcState::load(&f.repo).unwrap(), state, "WC_State unsaved");
+    }
+
+    fn assert_run_index_parity(repo: &Repo, idx: &OpIndex) {
+        let run_index = RunListIndex::build(idx);
+
+        let mut seen = BTreeSet::new();
+        let mut legacy_starts = Vec::new();
+        for op in idx
+            .ops()
+            .iter()
+            .filter(|op| op.op_type == op_type::RUN_START)
+        {
+            let Some(run) = op.run.as_deref() else {
+                continue;
+            };
+            if seen.insert(run.to_vec()) {
+                legacy_starts.push(op);
+            }
+        }
+        legacy_starts.reverse();
+
+        let indexed_entries: Vec<&RunListEntry<'_>> = run_index.iter_newest_first().collect();
+        assert_eq!(indexed_entries.len(), legacy_starts.len());
+
+        for (entry, legacy_start) in indexed_entries.into_iter().zip(legacy_starts) {
+            assert_eq!(entry.start, legacy_start);
+            let indexed_end = run_index.end_of(entry);
+            let legacy_end = run_end(idx, legacy_start);
+            assert_eq!(indexed_end, legacy_end);
+
+            let indexed_open = run_index.is_open(entry.start);
+            let legacy_open = idx.run_is_open(&legacy_start.op_id);
+            assert_eq!(indexed_open, legacy_open);
+
+            let indexed_status =
+                classify_run_status_with_open(repo, entry.start, indexed_end, indexed_open)
+                    .unwrap();
+            let legacy_status = classify_run_status(repo, idx, legacy_start, legacy_end).unwrap();
+            assert_eq!(indexed_status, legacy_status);
+
+            let indexed_ops = run_index.operation_count(entry.start, indexed_end);
+            let indexed_summary = summarize_run_with_precomputed(
+                repo,
+                idx,
+                entry.start,
+                indexed_end,
+                indexed_open,
+                indexed_ops,
+            )
+            .unwrap();
+            let legacy_summary = summarize_run(repo, idx, legacy_start, legacy_end).unwrap();
+            assert_eq!(indexed_summary, legacy_summary);
+        }
+    }
+
+    fn append_raw_op(
+        repo: &Repo,
+        signer: &Signer,
+        operation_type: u64,
+        agent_run: Option<[u8; 16]>,
+        inputs: Vec<ObjectId>,
+        outputs: Vec<ObjectId>,
+    ) -> ObjectId {
+        use pqvcs_kernel::log::OpLogFile;
+        use pqvcs_kernel::record::{op_id, StoredRecord};
+
+        let config = repo.config();
+        let key = signer.key();
+        let delegation = match signer {
+            Signer::Device(_) => None,
+            Signer::Agent { delegation_id, .. } => Some(delegation_id.clone()),
+        };
+        let op = LocalOperationRecord {
+            operation_type,
+            repository: config.repository.to_vec(),
+            signer: key.key_id(),
+            delegation,
+            agent_run: agent_run.map(|r| r.to_vec()),
+            previous: config.hash.zero(),
+            inputs,
+            outputs,
+            client_time: SystemClock.now(),
+        };
+        let signed = SignedRecord::sign(&op, key, config.profile).unwrap();
+        let id = op_id(&signed, config.hash);
+        let (mut log, _) = OpLogFile::open(repo.dir().join("oplog")).unwrap();
+        log.append(&StoredRecord::from_signed(&signed)).unwrap();
+        id
+    }
+
+    #[test]
+    fn run_list_index_matches_legacy_helpers_across_statuses_and_interleaved_ops() {
+        let mut f = fixture();
+        let wc = init(&mut f);
+        let v0 = current_view(&f.repo, &f.idx).unwrap();
+
+        let ended_run = [0x01; 16];
+        let closed_run = [0x02; 16];
+        let dead_run = [0x03; 16];
+        let active_run = [0x04; 16];
+
+        let a_ended = agent_within(&f, ended_run, 0, u64::MAX);
+        let a_closed = agent_within(&f, closed_run, 0, u64::MAX);
+        let a_dead = agent_within(&f, dead_run, 0, u64::MAX);
+        let a_active = agent_within(&f, active_run, 0, u64::MAX);
+
+        // Start ended_run and interleaved closed_run.
+        record(
+            &f.repo,
+            &mut f.idx,
+            &a_ended,
+            op_type::RUN_START,
+            &v0,
+            &[],
+            None,
+        )
+        .unwrap();
+        let closed_start = record(
+            &f.repo,
+            &mut f.idx,
+            &a_closed,
+            op_type::RUN_START,
+            &v0,
+            &[],
+            None,
+        )
+        .unwrap();
+
+        // Interleaved snapshots from a_ended, device, and a_closed.
+        let r1 = revision(&f.repo, ChangeId([1; 16]), Some(&wc), b"ended edit");
+        let v1 = view(&r1, None);
+        record(
+            &f.repo,
+            &mut f.idx,
+            &a_ended,
+            op_type::SNAPSHOT,
+            &v1,
+            std::slice::from_ref(&r1),
+            None,
+        )
+        .unwrap();
+
+        let r2 = revision(&f.repo, ChangeId([2; 16]), Some(&r1), b"device edit");
+        let v2 = view(&r2, None);
+        record(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            op_type::SNAPSHOT,
+            &v2,
+            std::slice::from_ref(&r2),
+            None,
+        )
+        .unwrap();
+
+        let r3 = revision(&f.repo, ChangeId([3; 16]), Some(&r2), b"closed edit");
+        let v3 = view(&r3, None);
+        record(
+            &f.repo,
+            &mut f.idx,
+            &a_closed,
+            op_type::SNAPSHOT,
+            &v3,
+            std::slice::from_ref(&r3),
+            None,
+        )
+        .unwrap();
+
+        // End ended_run normally and close closed_run via device RUN_CLOSED.
+        record(
+            &f.repo,
+            &mut f.idx,
+            &a_ended,
+            op_type::RUN_END,
+            &v3,
+            &[],
+            None,
+        )
+        .unwrap();
+        record(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            op_type::RUN_CLOSED,
+            &v3,
+            &[],
+            Some(&closed_start),
+        )
+        .unwrap();
+
+        // Dead run: open with a post-start snapshot (tests fallback to last op for run)
+        // and an unlocked active file.
+        record_dead_run(&mut f, &a_dead, dead_run);
+        let r4 = revision(&f.repo, ChangeId([4; 16]), Some(&r3), b"dead edit");
+        let v4 = view(&r4, None);
+        record(
+            &f.repo,
+            &mut f.idx,
+            &a_dead,
+            op_type::SNAPSHOT,
+            &v4,
+            std::slice::from_ref(&r4),
+            None,
+        )
+        .unwrap();
+
+        // Active run: open with a held exclusive lock on active file.
+        record(
+            &f.repo,
+            &mut f.idx,
+            &a_active,
+            op_type::RUN_START,
+            &v4,
+            &[],
+            None,
+        )
+        .unwrap();
+        let active_dir = f.repo.dir().join("runs").join(hex::encode(active_run));
+        fs::create_dir_all(&active_dir).unwrap();
+        let active_file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(active_dir.join("active"))
+            .unwrap();
+        active_file.try_lock().unwrap();
+
+        assert_run_index_parity(&f.repo, &f.idx);
+        let run_index = RunListIndex::build(&f.idx);
+        let entries: Vec<&RunListEntry<'_>> = run_index.iter_newest_first().collect();
+        let statuses: Vec<RunStatus> = entries
+            .iter()
+            .map(|entry| {
+                let end = run_index.end_of(entry);
+                classify_run_status_with_open(
+                    &f.repo,
+                    entry.start,
+                    end,
+                    run_index.is_open(entry.start),
+                )
+                .unwrap()
+            })
+            .collect();
+        assert_eq!(
+            statuses,
+            vec![
+                RunStatus::Active,
+                RunStatus::Dead,
+                RunStatus::Closed,
+                RunStatus::Ended,
+            ]
+        );
+        // Verify operation counts: active=1, dead=2, closed=3 (start + snapshot + RUN_CLOSED), ended=3.
+        let counts: Vec<u64> = entries
+            .iter()
+            .map(|entry| run_index.operation_count(entry.start, run_index.end_of(entry)))
+            .collect();
+        assert_eq!(counts, vec![1, 2, 3, 3]);
+    }
+
+    #[test]
+    fn run_list_index_matches_legacy_helpers_on_malformed_logs() {
+        let mut f = fixture();
+        init(&mut f);
+        let view_id = f.idx.current_view().unwrap().clone();
+
+        let dup_run = [0x11; 16];
+        let ooo_end_run = [0x12; 16];
+        let same_signer_closed_run = [0x13; 16];
+        let double_close_run = [0x14; 16];
+
+        let a_dup = agent_within(&f, dup_run, 0, u64::MAX);
+        let a_ooo = agent_within(&f, ooo_end_run, 0, u64::MAX);
+        let a_same = agent_within(&f, same_signer_closed_run, 0, u64::MAX);
+        let a_double = agent_within(&f, double_close_run, 0, u64::MAX);
+
+        // 1. Out-of-order RUN_END before RUN_START for ooo_end_run.
+        append_raw_op(
+            &f.repo,
+            &a_ooo,
+            op_type::RUN_END,
+            Some(ooo_end_run),
+            vec![view_id.clone()],
+            vec![view_id.clone()],
+        );
+        append_raw_op(
+            &f.repo,
+            &a_ooo,
+            op_type::RUN_START,
+            Some(ooo_end_run),
+            vec![view_id.clone()],
+            vec![view_id.clone()],
+        );
+
+        // 2. Duplicate RUN_START records for dup_run, then RUN_END.
+        append_raw_op(
+            &f.repo,
+            &a_dup,
+            op_type::RUN_START,
+            Some(dup_run),
+            vec![view_id.clone()],
+            vec![view_id.clone()],
+        );
+        append_raw_op(
+            &f.repo,
+            &a_dup,
+            op_type::RUN_START,
+            Some(dup_run),
+            vec![view_id.clone()],
+            vec![view_id.clone()],
+        );
+        append_raw_op(
+            &f.repo,
+            &a_dup,
+            op_type::RUN_END,
+            Some(dup_run),
+            vec![view_id.clone()],
+            vec![view_id.clone()],
+        );
+
+        // 3. Malformed RUN_CLOSED signed by start.signer (must not double-count).
+        let same_start = append_raw_op(
+            &f.repo,
+            &a_same,
+            op_type::RUN_START,
+            Some(same_signer_closed_run),
+            vec![view_id.clone()],
+            vec![view_id.clone()],
+        );
+        append_raw_op(
+            &f.repo,
+            &a_same,
+            op_type::RUN_CLOSED,
+            Some(same_signer_closed_run),
+            vec![view_id.clone(), same_start],
+            vec![view_id.clone()],
+        );
+
+        // 4. Both RUN_END and a later RUN_CLOSED targeting the same start.
+        let double_start = append_raw_op(
+            &f.repo,
+            &a_double,
+            op_type::RUN_START,
+            Some(double_close_run),
+            vec![view_id.clone()],
+            vec![view_id.clone()],
+        );
+        append_raw_op(
+            &f.repo,
+            &a_double,
+            op_type::RUN_END,
+            Some(double_close_run),
+            vec![view_id.clone()],
+            vec![view_id.clone()],
+        );
+        append_raw_op(
+            &f.repo,
+            &f.device,
+            op_type::RUN_CLOSED,
+            None,
+            vec![view_id.clone(), double_start],
+            vec![view_id],
+        );
+
+        let (replayed, _) = OpIndex::open_read_only(&f.repo).unwrap();
+        assert_run_index_parity(&f.repo, &replayed);
+
+        // Specifically verify same_signer_closed_run has count 2 (not 3 from double-counting).
+        let run_index = RunListIndex::build(&replayed);
+        let same_entry = run_index
+            .entries
+            .iter()
+            .find(|e| e.start.run.as_deref() == Some(&same_signer_closed_run[..]))
+            .unwrap();
+        let same_end = run_index.end_of(same_entry);
+        assert_eq!(run_index.operation_count(same_entry.start, same_end), 2);
     }
 }
