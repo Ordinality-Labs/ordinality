@@ -16,14 +16,418 @@ import shutil
 import sys
 from pathlib import Path
 
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA87PrivateKey
-
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import m7_wire as wire  # noqa: E402
+
+# ---------------------------------------------------------------------------
+# Minimal stdlib-only RFC 8032 Ed25519 and FIPS 204 ML-DSA-87 test signers.
+# Test fixture tooling only: avoids third-party Python dependencies on CI
+# runners while producing real signatures verified by aws-lc-rs in Rust.
+# ---------------------------------------------------------------------------
+
+_ED_P = (1 << 255) - 19
+_ED_L = (1 << 252) + 27742317777372353535851937790883648493
+_ED_D = (-121665 * pow(121666, -1, _ED_P)) % _ED_P
+_ED_BY = (4 * pow(5, -1, _ED_P)) % _ED_P
+_ED_BX = 15112221349535400772501151409588531511454012693041857206046113283949847762202
+_ED_B = (_ED_BX, _ED_BY, 1, (_ED_BX * _ED_BY) % _ED_P)
+
+
+def _ed_add(p1: tuple[int, int, int, int], p2: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+    x1, y1, z1, t1 = p1
+    x2, y2, z2, t2 = p2
+    a = ((y1 - x1) * (y2 - x2)) % _ED_P
+    b = ((y1 + x1) * (y2 + x2)) % _ED_P
+    c = (2 * t1 * t2 * _ED_D) % _ED_P
+    d = (2 * z1 * z2) % _ED_P
+    e = (b - a) % _ED_P
+    f = (d - c) % _ED_P
+    g = (d + c) % _ED_P
+    h = (b + a) % _ED_P
+    return ((e * f) % _ED_P, (g * h) % _ED_P, (f * g) % _ED_P, (e * h) % _ED_P)
+
+
+def _ed_scalarmult(point: tuple[int, int, int, int], scalar: int) -> tuple[int, int, int, int]:
+    acc = (0, 1, 1, 0)
+    cur = point
+    while scalar > 0:
+        if scalar & 1:
+            acc = _ed_add(acc, cur)
+        cur = _ed_add(cur, cur)
+        scalar >>= 1
+    return acc
+
+
+def _ed_encode_point(point: tuple[int, int, int, int]) -> bytes:
+    x, y, z, _ = point
+    zi = pow(z, -1, _ED_P)
+    x = (x * zi) % _ED_P
+    y = (y * zi) % _ED_P
+    bits = y | ((x & 1) << 255)
+    return bits.to_bytes(32, "little")
+
+
+class Ed25519PrivateKey:
+    """Minimal deterministic RFC 8032 Ed25519 signer using Python stdlib."""
+
+    def __init__(self, seed: bytes) -> None:
+        if len(seed) != 32:
+            raise ValueError("Ed25519 seed must be 32 bytes")
+        digest = hashlib.sha512(seed).digest()
+        scalar_bytes = bytearray(digest[:32])
+        scalar_bytes[0] &= 248
+        scalar_bytes[31] &= 127
+        scalar_bytes[31] |= 64
+        self._scalar = int.from_bytes(scalar_bytes, "little")
+        self._prefix = digest[32:]
+        self._public = _ed_encode_point(_ed_scalarmult(_ED_B, self._scalar))
+
+    @classmethod
+    def from_private_bytes(cls, seed: bytes) -> Ed25519PrivateKey:
+        return cls(seed)
+
+    def public_bytes_raw(self) -> bytes:
+        return self._public
+
+    def sign(self, message: bytes) -> bytes:
+        r = int.from_bytes(hashlib.sha512(self._prefix + message).digest(), "little") % _ED_L
+        r_enc = _ed_encode_point(_ed_scalarmult(_ED_B, r))
+        k = int.from_bytes(hashlib.sha512(r_enc + self._public + message).digest(), "little") % _ED_L
+        s = (r + k * self._scalar) % _ED_L
+        return r_enc + s.to_bytes(32, "little")
+
+
+# FIPS 204 ML-DSA-87 parameters.
+_ML_Q = 8380417
+_ML_N = 256
+_ML_D = 13
+_ML_TAU = 60
+_ML_GAMMA1 = 1 << 19
+_ML_GAMMA2 = (_ML_Q - 1) // 32  # 261888
+_ML_K = 8
+_ML_L = 7
+_ML_ETA = 2
+_ML_BETA = _ML_TAU * _ML_ETA  # 120
+_ML_OMEGA = 75
+_ML_F_INV_N = 8347681  # 256^-1 mod q
+_ML_HALF_Q = (_ML_Q - 1) // 2
+
+
+def _bitrev8(x: int) -> int:
+    return int(f"{x:08b}"[::-1], 2)
+
+
+_ML_ZETAS = [pow(1753, _bitrev8(i), _ML_Q) for i in range(_ML_N)]
+
+
+def _ml_ntt(poly: list[int]) -> list[int]:
+    w = list(poly)
+    q = _ML_Q
+    zetas = _ML_ZETAS
+    m = 0
+    length = 128
+    while length >= 1:
+        for start in range(0, 256, 2 * length):
+            m += 1
+            z = zetas[m]
+            for j in range(start, start + length):
+                t = (z * w[j + length]) % q
+                wj = w[j]
+                w[j + length] = (wj - t) % q
+                w[j] = (wj + t) % q
+        length >>= 1
+    return w
+
+
+def _ml_inv_ntt(poly: list[int]) -> list[int]:
+    w = list(poly)
+    q = _ML_Q
+    zetas = _ML_ZETAS
+    m = 256
+    length = 1
+    while length < 256:
+        for start in range(0, 256, 2 * length):
+            m -= 1
+            z = q - zetas[m]
+            for j in range(start, start + length):
+                t = w[j]
+                wjl = w[j + length]
+                w[j] = (t + wjl) % q
+                w[j + length] = (z * (t - wjl)) % q
+        length <<= 1
+    f = _ML_F_INV_N
+    return [(c * f) % q for c in w]
+
+
+def _ml_poly_mul_ntt(a: list[int], b: list[int]) -> list[int]:
+    q = _ML_Q
+    return [(x * y) % q for x, y in zip(a, b)]
+
+
+def _ml_poly_add(a: list[int], b: list[int]) -> list[int]:
+    q = _ML_Q
+    return [(x + y) % q for x, y in zip(a, b)]
+
+
+def _ml_poly_sub(a: list[int], b: list[int]) -> list[int]:
+    q = _ML_Q
+    return [(x - y) % q for x, y in zip(a, b)]
+
+
+def _ml_mat_vec_mul_ntt(mat: list[list[list[int]]], vec: list[list[int]]) -> list[list[int]]:
+    q = _ML_Q
+    out: list[list[int]] = []
+    for row in mat:
+        acc = [0] * _ML_N
+        for a_ij, v_j in zip(row, vec):
+            for idx in range(_ML_N):
+                acc[idx] = (acc[idx] + a_ij[idx] * v_j[idx]) % q
+        out.append(acc)
+    return out
+
+
+def _ml_rej_ntt_poly(rho: bytes, s: int, r: int) -> list[int]:
+    # Sample 256 uniform coefficients in [0, q-1] via SHAKE128.
+    # 256 * 3 * (2^23 / q) ~= 769 bytes on average; 1024 bytes is almost always enough.
+    xof = hashlib.shake_128(rho + bytes([s, r]))
+    size = 1024
+    while True:
+        buf = xof.digest(size)
+        coeffs: list[int] = []
+        for off in range(0, len(buf) - 2, 3):
+            val = buf[off] | (buf[off + 1] << 8) | ((buf[off + 2] & 0x7F) << 16)
+            if val < _ML_Q:
+                coeffs.append(val)
+                if len(coeffs) == _ML_N:
+                    return coeffs
+        size *= 2
+
+
+def _ml_rej_bounded_poly(rho_prime: bytes, nonce: int) -> list[int]:
+    # eta = 2: accept nibbles < 15, map to 2 - (z mod 5) mod q.
+    xof = hashlib.shake_256(rho_prime + nonce.to_bytes(2, "little"))
+    size = 256
+    while True:
+        buf = xof.digest(size)
+        coeffs: list[int] = []
+        for byte in buf:
+            z0 = byte & 0x0F
+            if z0 < 15:
+                coeffs.append((2 - (z0 % 5)) % _ML_Q)
+                if len(coeffs) == _ML_N:
+                    return coeffs
+            z1 = byte >> 4
+            if z1 < 15:
+                coeffs.append((2 - (z1 % 5)) % _ML_Q)
+                if len(coeffs) == _ML_N:
+                    return coeffs
+        size *= 2
+
+
+def _ml_power2round(poly: list[int]) -> tuple[list[int], list[int]]:
+    t1: list[int] = []
+    t0: list[int] = []
+    mask = (1 << _ML_D) - 1
+    half = 1 << (_ML_D - 1)
+    for r in poly:
+        r0 = r & mask
+        if r0 > half:
+            r0 -= 1 << _ML_D
+        t1.append((r - r0) >> _ML_D)
+        t0.append(r0 % _ML_Q)
+    return t1, t0
+
+
+def _ml_pack_t1(t1: list[list[int]]) -> bytes:
+    # 10 bits per coefficient -> 4 coefficients into 5 bytes.
+    out = bytearray()
+    for poly in t1:
+        for i in range(0, _ML_N, 4):
+            a, b, c, d = poly[i], poly[i + 1], poly[i + 2], poly[i + 3]
+            out.append(a & 0xFF)
+            out.append(((a >> 8) | (b << 2)) & 0xFF)
+            out.append(((b >> 6) | (c << 4)) & 0xFF)
+            out.append(((c >> 4) | (d << 6)) & 0xFF)
+            out.append((d >> 2) & 0xFF)
+    return bytes(out)
+
+
+def _ml_expand_mask(rho_pp: bytes, kappa: int) -> list[list[int]]:
+    # gamma1 = 2^19 -> 20 bits per coefficient -> 2 coefficients per 5 bytes (640 bytes/poly).
+    vec: list[list[int]] = []
+    for r in range(_ML_L):
+        buf = hashlib.shake_256(rho_pp + (kappa + r).to_bytes(2, "little")).digest(640)
+        poly: list[int] = []
+        for off in range(0, 640, 5):
+            b0, b1, b2, b3, b4 = buf[off : off + 5]
+            v0 = b0 | (b1 << 8) | ((b2 & 0x0F) << 16)
+            v1 = (b2 >> 4) | (b3 << 4) | (b4 << 12)
+            poly.append((_ML_GAMMA1 - v0) % _ML_Q)
+            poly.append((_ML_GAMMA1 - v1) % _ML_Q)
+        vec.append(poly)
+    return vec
+
+
+def _ml_decompose(r: int) -> tuple[int, int]:
+    r_plus = r % _ML_Q
+    two_g2 = 2 * _ML_GAMMA2
+    r0 = r_plus % two_g2
+    if r0 > _ML_GAMMA2:
+        r0 -= two_g2
+    if r_plus - r0 == _ML_Q - 1:
+        return 0, r0 - 1
+    return (r_plus - r0) // two_g2, r0
+
+
+def _ml_w1_encode(w1: list[list[int]]) -> bytes:
+    # gamma2 = (q-1)/32 -> r1 in [0, 15] -> 4 bits per coefficient (128 bytes/poly).
+    out = bytearray()
+    for poly in w1:
+        for i in range(0, _ML_N, 2):
+            out.append((poly[i] & 0x0F) | ((poly[i + 1] & 0x0F) << 4))
+    return bytes(out)
+
+
+def _ml_sample_in_ball(c_tilde: bytes) -> list[int]:
+    xof = hashlib.shake_256(c_tilde)
+    size = 256
+    while True:
+        buf = xof.digest(size)
+        signs = int.from_bytes(buf[:8], "little")
+        c = [0] * _ML_N
+        pos = 8
+        ok = True
+        for i in range(_ML_N - _ML_TAU, _ML_N):
+            while pos < len(buf) and buf[pos] > i:
+                pos += 1
+            if pos >= len(buf):
+                ok = False
+                break
+            j = buf[pos]
+            pos += 1
+            c[i] = c[j]
+            c[j] = (_ML_Q - 1) if (signs & 1) else 1
+            signs >>= 1
+        if ok:
+            return c
+        size *= 2
+
+
+def _ml_center(val: int) -> int:
+    v = val % _ML_Q
+    return v - _ML_Q if v > _ML_HALF_Q else v
+
+
+def _ml_max_inf(vec: list[list[int]]) -> int:
+    return max(abs(_ml_center(c)) for poly in vec for c in poly)
+
+
+def _ml_pack_z(z_vec: list[list[int]]) -> bytes:
+    out = bytearray()
+    for poly in z_vec:
+        for i in range(0, _ML_N, 2):
+            v0 = _ML_GAMMA1 - _ml_center(poly[i])
+            v1 = _ML_GAMMA1 - _ml_center(poly[i + 1])
+            out.append(v0 & 0xFF)
+            out.append((v0 >> 8) & 0xFF)
+            out.append(((v0 >> 16) & 0x0F) | ((v1 & 0x0F) << 4))
+            out.append((v1 >> 4) & 0xFF)
+            out.append((v1 >> 12) & 0xFF)
+    return bytes(out)
+
+
+def _ml_pack_hint(h_vec: list[list[int]]) -> bytes:
+    out = bytearray(_ML_OMEGA + _ML_K)
+    idx = 0
+    for i, poly in enumerate(h_vec):
+        for j, bit in enumerate(poly):
+            if bit:
+                out[idx] = j
+                idx += 1
+        out[_ML_OMEGA + i] = idx
+    return bytes(out)
+
+
+class MLDSA87PrivateKey:
+    """Minimal deterministic FIPS 204 ML-DSA-87 signer using Python stdlib."""
+
+    def __init__(self, seed: bytes) -> None:
+        if len(seed) != 32:
+            raise ValueError("ML-DSA-87 seed must be 32 bytes")
+        expanded = hashlib.shake_256(seed + bytes([_ML_K, _ML_L])).digest(128)
+        rho = expanded[:32]
+        rho_prime = expanded[32:96]
+        self._k_seed = expanded[96:128]
+        self._a_hat = [
+            [_ml_rej_ntt_poly(rho, s, r) for s in range(_ML_L)]
+            for r in range(_ML_K)
+        ]
+        s1 = [_ml_rej_bounded_poly(rho_prime, r) for r in range(_ML_L)]
+        s2 = [_ml_rej_bounded_poly(rho_prime, _ML_L + r) for r in range(_ML_K)]
+        self._s1_hat = [_ml_ntt(p) for p in s1]
+        self._s2_hat = [_ml_ntt(p) for p in s2]
+        as1_hat = _ml_mat_vec_mul_ntt(self._a_hat, self._s1_hat)
+        t = [_ml_poly_add(_ml_inv_ntt(p), s2_i) for p, s2_i in zip(as1_hat, s2)]
+        t1_vec: list[list[int]] = []
+        t0_vec: list[list[int]] = []
+        for poly in t:
+            p1, p0 = _ml_power2round(poly)
+            t1_vec.append(p1)
+            t0_vec.append(p0)
+        self._t0_hat = [_ml_ntt(p) for p in t0_vec]
+        self._public = rho + _ml_pack_t1(t1_vec)
+        self._tr = hashlib.shake_256(self._public).digest(64)
+
+    @classmethod
+    def from_seed_bytes(cls, seed: bytes) -> MLDSA87PrivateKey:
+        return cls(seed)
+
+    def public_bytes_raw(self) -> bytes:
+        return self._public
+
+    def sign(self, message: bytes) -> bytes:
+        # Pure ML-DSA-87 (FIPS 204 Algorithm 2 with empty context string).
+        m_prime = b"\x00\x00" + message
+        mu = hashlib.shake_256(self._tr + m_prime).digest(64)
+        rho_pp = hashlib.shake_256(self._k_seed + bytes(32) + mu).digest(64)
+        kappa = 0
+        while True:
+            y = _ml_expand_mask(rho_pp, kappa)
+            kappa += _ML_L
+            y_hat = [_ml_ntt(p) for p in y]
+            w = [_ml_inv_ntt(p) for p in _ml_mat_vec_mul_ntt(self._a_hat, y_hat)]
+            w1 = [[_ml_decompose(c)[0] for c in poly] for poly in w]
+            c_tilde = hashlib.shake_256(mu + _ml_w1_encode(w1)).digest(64)
+            c_hat = _ml_ntt(_ml_sample_in_ball(c_tilde))
+            cs1 = [_ml_inv_ntt(_ml_poly_mul_ntt(c_hat, p)) for p in self._s1_hat]
+            z = [_ml_poly_add(y_i, cs1_i) for y_i, cs1_i in zip(y, cs1)]
+            if _ml_max_inf(z) >= _ML_GAMMA1 - _ML_BETA:
+                continue
+            cs2 = [_ml_inv_ntt(_ml_poly_mul_ntt(c_hat, p)) for p in self._s2_hat]
+            w_minus_cs2 = [_ml_poly_sub(w_i, cs2_i) for w_i, cs2_i in zip(w, cs2)]
+            r0_max = max(abs(_ml_decompose(c)[1]) for poly in w_minus_cs2 for c in poly)
+            if r0_max >= _ML_GAMMA2 - _ML_BETA:
+                continue
+            ct0 = [_ml_inv_ntt(_ml_poly_mul_ntt(c_hat, p)) for p in self._t0_hat]
+            if _ml_max_inf(ct0) >= _ML_GAMMA2:
+                continue
+            h_vec: list[list[int]] = []
+            hint_weight = 0
+            for wm_i, ct0_i in zip(w_minus_cs2, ct0):
+                h_poly: list[int] = []
+                for r_val, ct0_val in zip(wm_i, ct0_i):
+                    r1, _ = _ml_decompose((r_val + ct0_val) % _ML_Q)
+                    v1, _ = _ml_decompose(r_val)
+                    bit = 1 if r1 != v1 else 0
+                    h_poly.append(bit)
+                    hint_weight += bit
+                h_vec.append(h_poly)
+            if hint_weight > _ML_OMEGA:
+                continue
+            return c_tilde + _ml_pack_z(z) + _ml_pack_hint(h_vec)
+
 
 ZERO = bytes(48)
 PROFILE = wire.PROFILE_STRICT
@@ -49,21 +453,27 @@ def seed32(label: str) -> bytes:
     return hashlib.sha256(b"pqvcs/m7-journey-key-seed/v1\x00" + label.encode("ascii")).digest()
 
 
+_MLDSA_KEY_CACHE: dict[str, tuple[MLDSA87PrivateKey, bytes]] = {}
+_ED25519_KEY_CACHE: dict[str, tuple[Ed25519PrivateKey, bytes]] = {}
+
+
 def mldsa_keypair(label: str) -> tuple[MLDSA87PrivateKey, bytes]:
+    cached = _MLDSA_KEY_CACHE.get(label)
+    if cached is not None:
+        return cached
     sk = MLDSA87PrivateKey.from_seed_bytes(seed32(label))
-    pk = sk.public_key().public_bytes(
-        serialization.Encoding.Raw,
-        serialization.PublicFormat.Raw,
-    )
+    pk = sk.public_bytes_raw()
+    _MLDSA_KEY_CACHE[label] = (sk, pk)
     return sk, pk
 
 
 def ed25519_keypair(label: str) -> tuple[Ed25519PrivateKey, bytes]:
+    cached = _ED25519_KEY_CACHE.get(label)
+    if cached is not None:
+        return cached
     sk = Ed25519PrivateKey.from_private_bytes(seed32(label))
-    pk = sk.public_key().public_bytes(
-        serialization.Encoding.Raw,
-        serialization.PublicFormat.Raw,
-    )
+    pk = sk.public_bytes_raw()
+    _ED25519_KEY_CACHE[label] = (sk, pk)
     return sk, pk
 
 
