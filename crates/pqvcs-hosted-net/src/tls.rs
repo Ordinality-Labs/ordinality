@@ -26,9 +26,10 @@ use rustls::{
 use zeroize::Zeroizing;
 
 use crate::{
-    client_framed_exchange, serve_framed_session, CancellationToken, ChallengeState, Deadline,
-    HostedRequest, HostedResponse, HostedTransport, OperatorTransport, PeerCredential, PeerRole,
-    RedeemedNonceKey, ServiceConfig, ServiceHandler, TransportError, IO_POLL_INTERVAL,
+    client_framed_exchange, default_queue_capacity, default_worker_count, serve_accept_loop,
+    serve_framed_session, CancellationToken, ChallengeTable, Deadline, HostedRequest,
+    HostedResponse, HostedTransport, NonceTable, OperatorTransport, PeerCredential, PeerRole,
+    ServiceConfig, ServiceHandler, TransportError, IO_POLL_INTERVAL,
 };
 
 /// Exact ALPN token required on every hosted TLS session.
@@ -224,6 +225,7 @@ fn provider() -> Arc<rustls::crypto::CryptoProvider> {
 }
 
 fn configure_socket(stream: &TcpStream) -> Result<(), TransportError> {
+    stream.set_nonblocking(false).map_err(io_err)?;
     stream
         .set_read_timeout(Some(IO_POLL_INTERVAL))
         .map_err(io_err)?;
@@ -453,10 +455,18 @@ fn client_config(
 /// teardown cannot RST-discard a fatal alert already in flight. Closing a
 /// socket with unread peer data discards the alert and the peer observes an
 /// undifferentiated reset instead of the certificate verdict.
-fn graceful_reject_server(conn: &mut ServerConnection, stream: &mut TcpStream) {
+fn graceful_reject_server(
+    conn: &mut ServerConnection,
+    stream: &mut TcpStream,
+    cancel: &CancellationToken,
+) {
+    if cancel.is_cancelled() {
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+        return;
+    }
     conn.send_close_notify();
     for _ in 0..8 {
-        if !conn.wants_write() {
+        if cancel.is_cancelled() || !conn.wants_write() {
             break;
         }
         if conn.complete_io(stream).is_err() {
@@ -467,7 +477,7 @@ fn graceful_reject_server(conn: &mut ServerConnection, stream: &mut TcpStream) {
     let _ = stream.set_read_timeout(Some(Duration::from_millis(80)));
     let mut sink = [0u8; 512];
     let deadline = std::time::Instant::now() + Duration::from_millis(200);
-    while std::time::Instant::now() < deadline {
+    while !cancel.is_cancelled() && std::time::Instant::now() < deadline {
         match stream.read(&mut sink) {
             Ok(0) => break,
             Ok(_) => continue,
@@ -536,11 +546,11 @@ impl fmt::Debug for TlsServiceConfig {
 pub struct TlsServiceListener<H> {
     listener: TcpListener,
     server_config: Arc<ServerConfig>,
-    trust: TlsTrust,
-    framed_config: ServiceConfig,
+    trust: Arc<TlsTrust>,
+    framed_config: Arc<ServiceConfig>,
     handler: Arc<H>,
-    challenges: Arc<Mutex<BTreeMap<[u8; 16], ChallengeState>>>,
-    redeemed_nonces: Arc<Mutex<BTreeMap<RedeemedNonceKey, u64>>>,
+    challenges: Arc<Mutex<ChallengeTable>>,
+    redeemed_nonces: Arc<Mutex<NonceTable>>,
     observations: EndpointLog,
 }
 
@@ -558,16 +568,16 @@ impl<H: ServiceHandler> TlsServiceListener<H> {
         Ok(Self {
             listener,
             server_config: Arc::new(server),
-            trust: config.trust,
-            framed_config: ServiceConfig {
+            trust: Arc::new(config.trust),
+            framed_config: Arc::new(ServiceConfig {
                 bind: config.framed.bind,
                 challenge_lifetime: config.framed.challenge_lifetime,
                 service_identity: config.framed.service_identity,
                 peers: config.framed.peers,
-            },
+            }),
             handler: Arc::new(handler),
-            challenges: Arc::new(Mutex::new(BTreeMap::new())),
-            redeemed_nonces: Arc::new(Mutex::new(BTreeMap::new())),
+            challenges: Arc::new(Mutex::new(ChallengeTable::new())),
+            redeemed_nonces: Arc::new(Mutex::new(NonceTable::new())),
             observations: EndpointLog::new(),
         })
     }
@@ -582,27 +592,102 @@ impl<H: ServiceHandler> TlsServiceListener<H> {
     /// Accepts and serves one connection.
     pub fn serve_once(&self) -> Result<(), TransportError> {
         let (stream, _) = self.listener.accept().map_err(io_err)?;
-        self.serve_stream(stream)
+        Self::serve_stream_with_cancel(
+            stream,
+            &self.server_config,
+            &self.trust,
+            &self.framed_config,
+            self.handler.as_ref(),
+            &self.challenges,
+            &self.redeemed_nonces,
+            &self.observations,
+            &CancellationToken::new(),
+        )
     }
     /// Runs until the supplied cancellation token is set.
     pub fn serve_until(&self, cancel: &CancellationToken) -> Result<(), TransportError> {
-        self.listener.set_nonblocking(true).map_err(io_err)?;
-        while !cancel.is_cancelled() {
-            match self.listener.accept() {
-                Ok((stream, _)) => {
-                    let _ = self.serve_stream(stream);
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(2))
-                }
-                Err(error) => return Err(io_err(error)),
-            }
-        }
-        Ok(())
+        let workers = default_worker_count();
+        self.serve_until_with_pool(cancel, workers, default_queue_capacity(workers))
     }
-    fn serve_stream(&self, mut stream: TcpStream) -> Result<(), TransportError> {
+
+    #[cfg(test)]
+    pub(crate) fn serve_until_with_pool(
+        &self,
+        cancel: &CancellationToken,
+        worker_count: usize,
+        queue_capacity: usize,
+    ) -> Result<(), TransportError> {
+        self.serve_until_with_pool_impl(cancel, worker_count, queue_capacity)
+    }
+
+    #[cfg(not(test))]
+    fn serve_until_with_pool(
+        &self,
+        cancel: &CancellationToken,
+        worker_count: usize,
+        queue_capacity: usize,
+    ) -> Result<(), TransportError> {
+        self.serve_until_with_pool_impl(cancel, worker_count, queue_capacity)
+    }
+
+    fn serve_until_with_pool_impl(
+        &self,
+        cancel: &CancellationToken,
+        worker_count: usize,
+        queue_capacity: usize,
+    ) -> Result<(), TransportError> {
+        let server_config = Arc::clone(&self.server_config);
+        let trust = Arc::clone(&self.trust);
+        let framed_config = Arc::clone(&self.framed_config);
+        let handler = Arc::clone(&self.handler);
+        let challenges = Arc::clone(&self.challenges);
+        let redeemed_nonces = Arc::clone(&self.redeemed_nonces);
+        let observations = self.observations.clone();
+        serve_accept_loop(
+            &self.listener,
+            cancel,
+            worker_count,
+            queue_capacity,
+            move |stream, worker_cancel| {
+                let _ = Self::serve_stream_with_cancel(
+                    stream,
+                    &server_config,
+                    &trust,
+                    &framed_config,
+                    handler.as_ref(),
+                    &challenges,
+                    &redeemed_nonces,
+                    &observations,
+                    worker_cancel,
+                );
+            },
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn serve_stream_with_cancel(
+        mut stream: TcpStream,
+        server_config: &Arc<ServerConfig>,
+        trust: &TlsTrust,
+        framed_config: &ServiceConfig,
+        handler: &H,
+        challenges: &Mutex<ChallengeTable>,
+        redeemed_nonces: &Mutex<NonceTable>,
+        observations: &EndpointLog,
+        cancel: &CancellationToken,
+    ) -> Result<(), TransportError> {
         let mut record = EndpointRecord::new(TransportEnd::Server);
-        let result = self.serve_stream_inner(&mut stream, &mut record);
+        let result = Self::serve_stream_inner(
+            &mut stream,
+            server_config,
+            trust,
+            framed_config,
+            handler,
+            challenges,
+            redeemed_nonces,
+            cancel,
+            &mut record,
+        );
         if let Err(error) = &result {
             if record.failure_phase.is_none() {
                 let phase = if record.reached == TlsPhase::PeerVerification {
@@ -623,45 +708,50 @@ impl<H: ServiceHandler> TlsServiceListener<H> {
                 record = record.fail(phase, detail);
             }
         }
-        self.observations.push(record);
+        observations.push(record);
         result
     }
+
+    #[allow(clippy::too_many_arguments)]
     fn serve_stream_inner(
-        &self,
         stream: &mut TcpStream,
+        server_config: &Arc<ServerConfig>,
+        trust: &TlsTrust,
+        framed_config: &ServiceConfig,
+        handler: &H,
+        challenges: &Mutex<ChallengeTable>,
+        redeemed_nonces: &Mutex<NonceTable>,
+        cancel: &CancellationToken,
         record: &mut EndpointRecord,
     ) -> Result<(), TransportError> {
         configure_socket(stream)?;
-        let mut conn = ServerConnection::new(self.server_config.clone())
+        let mut conn = ServerConnection::new(Arc::clone(server_config))
             .map_err(|_| TransportError::AuthenticationFailed)?;
         let verified = (|| {
-            conn.complete_io_bounded(
-                stream,
-                Deadline::after(Duration::from_secs(15)),
-                &CancellationToken::new(),
-            )
-            .inspect_err(|_| {
-                record.failure_phase = Some(TlsPhase::Handshake);
-            })?;
+            conn.complete_io_bounded(stream, Deadline::after(Duration::from_secs(15)), cancel)
+                .inspect_err(|_| {
+                    record.failure_phase = Some(TlsPhase::Handshake);
+                })?;
             verify_negotiated(&conn, record).inspect_err(|_| {
                 record.failure_phase = Some(TlsPhase::Handshake);
             })?;
-            verify_leaf(&conn, &self.trust, None, record).inspect_err(|_| {
+            verify_leaf(&conn, trust, None, record).inspect_err(|_| {
                 record.failure_phase = Some(TlsPhase::PeerVerification);
             })?;
             Ok::<(), TransportError>(())
         })();
         if let Err(error) = verified {
-            graceful_reject_server(&mut conn, stream);
+            graceful_reject_server(&mut conn, stream, cancel);
             return Err(error);
         }
         let mut framed = StreamOwned::new(conn, stream.try_clone().map_err(io_err)?);
         map_alert_unit(serve_framed_session(
             &mut framed,
-            &self.framed_config,
-            self.handler.as_ref(),
-            &self.challenges,
-            &self.redeemed_nonces,
+            framed_config,
+            handler,
+            challenges,
+            redeemed_nonces,
+            cancel,
         ))
     }
 }
@@ -1677,5 +1767,64 @@ mod tests {
             .iter()
             .any(|record| record.role == Some(PeerRole::Operator)
                 && record.peer_identity.as_deref() == Some(OPERATOR)));
+    }
+
+    #[test]
+    fn m8_tls_stalled_handshake_peer_does_not_block_concurrent_clients() {
+        let world = world();
+        let trust = world.trust();
+        let rig = Arc::new(start_service(&world, trust.clone()));
+        let addr = rig.addr;
+        let cancel = CancellationToken::new();
+        let server_cancel = cancel.clone();
+        let server_rig = Arc::clone(&rig);
+        let server = std::thread::spawn(move || server_rig.listener.serve_until(&server_cancel));
+
+        // Open a stalled TCP peer that never sends a TLS ClientHello.
+        let stalled = TcpStream::connect(addr).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+
+        let started = std::time::Instant::now();
+        let mut handles = Vec::new();
+        for idx in 0..4 {
+            let client = client_for(&world, trust.clone(), addr);
+            handles.push(std::thread::spawn(move || {
+                let mut req = request();
+                req.request_id = format!("tls-concurrent-{idx}").into_bytes();
+                let resp = client
+                    .exchange(
+                        req,
+                        Deadline::after(Duration::from_secs(5)),
+                        &CancellationToken::new(),
+                    )
+                    .unwrap();
+                assert_eq!(resp.outcome, "host-accepted");
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "concurrent TLS clients must complete well under the 15s TLS handshake deadline"
+        );
+        assert_eq!(rig.dispatch_count.load(Ordering::SeqCst), 4);
+
+        // Cancel while the stalled peer is still connected; serve_until must exit promptly.
+        let shutdown_start = std::time::Instant::now();
+        cancel.cancel();
+        assert!(server.join().unwrap().is_ok());
+        assert!(
+            shutdown_start.elapsed() < Duration::from_secs(1),
+            "TlsServiceListener::serve_until must cancel stalled handshakes and join workers promptly"
+        );
+        drop(stalled);
+
+        let records = rig.listener.observations().records();
+        let accepted = records
+            .iter()
+            .filter(|r| r.failure_phase.is_none() && r.pin_match)
+            .count();
+        assert_eq!(accepted, 4);
     }
 }
