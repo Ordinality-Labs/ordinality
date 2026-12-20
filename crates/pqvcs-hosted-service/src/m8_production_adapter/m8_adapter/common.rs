@@ -5,6 +5,11 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::daemon_backup::{
+    encode_key_field as backup_encode_key_field, encode_request as backup_encode_request,
+    ACTION_JOURNAL_HEAD,
+};
+use crate::daemon_telemetry::{encode_request as telemetry_encode_request, ACTION_READ_STATUS};
 use aws_lc_rs::digest::{digest, SHA384};
 use pqvcs_hosted_net::tls::{
     cert_digest, EndpointRecord, PeerPin, TlsClient, TlsIdentityMaterial, TlsOperatorClient,
@@ -13,13 +18,6 @@ use pqvcs_hosted_net::tls::{
 use pqvcs_hosted_net::{
     CancellationToken, Deadline, HostedRequest, HostedScope as WireScope, HostedTransport,
     OperatorTransport, PeerCredential, PeerRole,
-};
-use pqvcs_hosted_service::daemon_backup::{
-    encode_key_field as backup_encode_key_field, encode_request as backup_encode_request,
-    ACTION_JOURNAL_HEAD,
-};
-use pqvcs_hosted_service::daemon_telemetry::{
-    encode_request as telemetry_encode_request, ACTION_READ_STATUS,
 };
 use pqvcs_hosted_store::transaction::FencedTransactionStore;
 use pqvcs_hosted_store::{PgHostedStore, StoreConfig};

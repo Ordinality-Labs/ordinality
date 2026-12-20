@@ -2,12 +2,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::time::Duration;
 
+use crate::operations::ServiceOperationsAdapter;
+use crate::recovery::RecoveryCoordinator;
 use pqvcs_hosted_net::{
     CancellationToken, Deadline, HostedRequest, HostedScope, HostedTransport, TransportError,
     MAX_FRAME_BYTES, MAX_PAYLOAD_BYTES,
 };
-use pqvcs_hosted_service::operations::ServiceOperationsAdapter;
-use pqvcs_hosted_service::recovery::RecoveryCoordinator;
 use pqvcs_hosted_store::recovery::{
     compare_safety_floors, RecoveryError, SafetyFloor, SafetyFloorAuthenticator, SafetyFloors,
     SignedSafetyFloors,

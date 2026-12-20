@@ -1,19 +1,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use pqvcs_hosted_net::{
-    CancellationToken, Deadline, HostedRequest, HostedResponse, HostedTransport, TransportError,
-};
-use pqvcs_hosted_service::daemon_backup::{
+use crate::daemon_backup::{
     encode_bytes_field, encode_key_field, encode_request as backup_encode_request,
     encode_u64_field, ACTION_APPEND_JOURNAL, ACTION_JOURNAL_HEAD, ACTION_PUT_FLOORS,
     ACTION_PUT_KEY, ACTION_PUT_SNAPSHOT, ACTION_READ_FLOORS, ACTION_READ_JOURNAL,
     ACTION_RESTORE_VERIFY, BACKUP_RESPONSE_TAG,
 };
-use pqvcs_hosted_service::daemon_telemetry::{
+use crate::daemon_telemetry::{
     encode_key_field as telemetry_encode_key_field, encode_request as telemetry_encode_request,
     encode_u64_field as telemetry_encode_u64_field, ACTION_APPEND_AUDIT, ACTION_CHECKPOINT_AUDIT,
     TELEMETRY_RESPONSE_TAG,
+};
+use pqvcs_hosted_net::{
+    CancellationToken, Deadline, HostedRequest, HostedResponse, HostedTransport, TransportError,
 };
 use pqvcs_hosted_store::custody::{
     CoverageArtifact, CoverageStatement, CustodyOperator, CustodyOperatorSeparation,

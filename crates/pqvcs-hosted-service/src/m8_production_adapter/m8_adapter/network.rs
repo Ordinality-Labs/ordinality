@@ -3,16 +3,16 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
+use crate::admission::{
+    ControlCredential, FixtureControlDomain, ScopedAdmissionRequest, ScopedServiceAdmission,
+    ServiceAdmissionError, SignedRevisionInputs,
+};
+use crate::ingress::{IdentityBoundNonceGuard, IngressError};
 use pqvcs_hosted_net::tls::TlsPhase;
 use pqvcs_hosted_net::{
     CancellationToken, Deadline, HostedRequest, HostedScope, HostedTransport, TransportError,
     MAX_FRAME_BYTES, MAX_PAYLOAD_BYTES,
 };
-use pqvcs_hosted_service::admission::{
-    ControlCredential, FixtureControlDomain, ScopedAdmissionRequest, ScopedServiceAdmission,
-    ServiceAdmissionError, SignedRevisionInputs,
-};
-use pqvcs_hosted_service::ingress::{IdentityBoundNonceGuard, IngressError};
 use pqvcs_server_core::hosted_enrollment::{
     EvidenceClass, HostedRepositoryIdentity, HostedScope as CoreScope,
 };

@@ -1,16 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use pqvcs_hosted_net::{
-    CancellationToken, Deadline, HostedRequest, HostedResponse, HostedTransport,
-};
-use pqvcs_hosted_service::daemon_telemetry::{
+use crate::daemon_telemetry::{
     encode_key_field as telemetry_encode_key_field, encode_observation,
     encode_request as telemetry_encode_request, encode_u64_field as telemetry_encode_u64_field,
     ACTION_APPEND_AUDIT, ACTION_CHECKPOINT_AUDIT, ACTION_EMIT_OBSERVATION, ACTION_READ_STATUS,
     TELEMETRY_RESPONSE_TAG,
 };
-use pqvcs_hosted_service::recovery::{RecoveryCoordinator, RoutingPin};
+use crate::recovery::{RecoveryCoordinator, RoutingPin};
+use pqvcs_hosted_net::{
+    CancellationToken, Deadline, HostedRequest, HostedResponse, HostedTransport,
+};
 use pqvcs_server_core::hosted_incident::{
     evaluate_acknowledgement, evaluate_incident_closure, evaluate_promotion_control,
     evaluate_scoped_write, prepare_notification, route_incident, AcknowledgementOutcome,

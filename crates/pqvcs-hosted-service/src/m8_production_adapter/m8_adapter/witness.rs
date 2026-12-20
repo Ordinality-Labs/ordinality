@@ -2,18 +2,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::daemon_witness::{encode_strict_request, WitnessOperatorDaemon, WITNESS_STATUS_TAG};
+use crate::operators::{
+    IndependentOperatorBinding, IndependentOperatorBindings, OperatorExchangeBatch,
+    OperatorNoteComponent, OperatorNoteSignature, WitnessOperatorComponentPaths,
+    WitnessPublicationArtifacts, WitnessRotationService,
+};
 use aws_lc_rs::digest::{digest, SHA384, SHA512};
 use pqvcs_hosted_net::tls::TlsOperatorClient;
 use pqvcs_hosted_net::{
     CancellationToken, Deadline, HostedRequest, OperatorTransport, TransportError,
-};
-use pqvcs_hosted_service::daemon_witness::{
-    encode_strict_request, WitnessOperatorDaemon, WITNESS_STATUS_TAG,
-};
-use pqvcs_hosted_service::operators::{
-    IndependentOperatorBinding, IndependentOperatorBindings, OperatorExchangeBatch,
-    OperatorNoteComponent, OperatorNoteSignature, WitnessOperatorComponentPaths,
-    WitnessPublicationArtifacts, WitnessRotationService,
 };
 use pqvcs_hosted_store::{PgHostedStore, StoreConfig};
 use pqvcs_kernel::crypto::{
@@ -1128,7 +1126,7 @@ fn execute_wit_001(
     let (statuses, _) = verify_four_live_witness_operators(runtime, request, &case_id)?;
 
     // Live negative control over mTLS against WITNESS-OP-01: mismatched strict count.
-    let bad_challenge = pqvcs_hosted_service::operators::OperatorWitnessChallenge {
+    let bad_challenge = crate::operators::OperatorWitnessChallenge {
         request_digest: [8; 48],
         roster_epoch: statuses[0].active_epoch,
         roster_digest: [9; 48],

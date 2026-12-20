@@ -24,21 +24,31 @@ pqvcs-server-sim = { path = "../pqvcs-server-sim", default-features = false }
 rcgen.workspace = true
 
 [[bin]]
+name = "pqvcs-hosted-service"
+path = "src/main.rs"
+test = false
+
+[[bin]]
 name = "pqvcs-m8-production-service"
 path = "src/bin/pqvcs_m8_production_service.rs"
+test = false
 
 [[bin]]
 name = "pqvcs-m8-production-adapter"
 path = "src/bin/pqvcs_m8_production_adapter.rs"
+test = false
 
 [[bin]]
 name = "backup_custody"
 path = "src/bin/backup_custody.rs"
+test = false
 
 [[bin]]
 name = "telemetry_server"
 path = "src/bin/telemetry_server.rs"
+test = false
 
 [[bin]]
 name = "witness_operator"
 path = "src/bin/witness_operator.rs"
+test = false

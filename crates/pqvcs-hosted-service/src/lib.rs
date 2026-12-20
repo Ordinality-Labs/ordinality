@@ -39,6 +39,12 @@ pub mod daemon_witness;
 /// M8 quarantined recovery coordination and canary rollout controls.
 pub mod recovery;
 
+/// M8 production TLS hosted-service implementation.
+pub mod m8_production_service;
+
+/// M8 production qualification adapter implementation.
+pub mod m8_production_adapter;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;

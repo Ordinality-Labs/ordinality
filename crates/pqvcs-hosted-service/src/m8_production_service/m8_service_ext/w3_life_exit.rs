@@ -8,13 +8,13 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use crate::{
+    decode_archive_payload, decode_export_payload, encode_archive_receipt, encode_cancel_receipt,
+    encode_deletion_report, encode_export_artifact, ControlPlaneService, LifecycleWorker,
+};
 use aws_lc_rs::digest::{digest, SHA384};
 use pqvcs_hosted_net::{
     HostedRequest, HostedResponse, HostedScope as WireScope, PeerRole, TransportError,
-};
-use pqvcs_hosted_service::{
-    decode_archive_payload, decode_export_payload, encode_archive_receipt, encode_cancel_receipt,
-    encode_deletion_report, encode_export_artifact, ControlPlaneService, LifecycleWorker,
 };
 use pqvcs_hosted_store::{PgHostedStore, StoreConfig};
 use pqvcs_server_core::hosted_enrollment::HostedScope as CoreScope;
@@ -47,7 +47,7 @@ fn outcome_label<T>(value: &HostOutcome<T>) -> &'static str {
 fn encode_outcome<T>(
     request_id: Vec<u8>,
     outcome: HostOutcome<T>,
-    encode: impl FnOnce(&T) -> Result<Vec<u8>, pqvcs_hosted_service::LifecycleError>,
+    encode: impl FnOnce(&T) -> Result<Vec<u8>, crate::LifecycleError>,
 ) -> Result<HostedResponse, TransportError> {
     let label = outcome_label(&outcome);
     let payload = match outcome {
