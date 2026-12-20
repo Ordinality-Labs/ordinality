@@ -40,3 +40,5 @@ gitleaks detect --redact --verbose
 ```
 
 Doctests: pass doctest-enabled packages explicitly (`cargo test --locked --doc -p <pkg>...`); avoid bare `--workspace` (runs rustdoc on `doctest = false` crates). Full suites: `scripts/check.sh` / `pwsh scripts/check.ps1`. Worker loop: `bash scripts/check.sh --worker -p <pkg> -E '<nextest filter>'`.
+
+Reproducible build check (Windows, PowerShell 7): run `pwsh scripts/repro-record.ps1 -EnvId local-a -Work C:\repro-a\tree -Out record-a.txt` and `pwsh scripts/repro-record.ps1 -EnvId local-b -Work D:\repro-b\src -Out record-b.txt` (two separate worktree paths), then verify bit-identity with `cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- compare-builds record-a.txt record-b.txt` (on mismatch, inspect PE summaries with `python3 scripts/diff-pe-summary.py record-a.pe.txt record-b.pe.txt`).
