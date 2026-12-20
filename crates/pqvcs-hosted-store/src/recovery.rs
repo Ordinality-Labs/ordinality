@@ -8,6 +8,7 @@ use std::{error::Error, fmt};
 
 use pqvcs_server_core::error::StorageFailure;
 
+use crate::pool::{DurableTx, PooledClient};
 use crate::{sha384, PgHostedStore, CORRUPT, MAX_ID_BYTES, MAX_RECORD_BYTES};
 
 /// Maximum encrypted snapshot, journal entry payload, or wrapped-key size.
@@ -1357,36 +1358,29 @@ fn array48(bytes: &[u8]) -> Result<[u8; 48], StorageFailure> {
     bytes.try_into().map_err(|_| CORRUPT)
 }
 
-fn lock_scope(tx: &mut postgres::Transaction<'_>, scope: &[u8; 48]) -> Result<(), StorageFailure> {
+fn lock_scope(tx: &mut DurableTx<'_>, scope: &[u8; 48]) -> Result<(), StorageFailure> {
     let lock = i64::from_be_bytes(scope[..8].try_into().map_err(|_| CORRUPT)?);
-    tx.execute("SELECT pg_advisory_xact_lock($1)", &[&lock])
-        .map_err(crate::map_pg_error)?;
+    tx.execute("SELECT pg_advisory_xact_lock($1)", &[&lock])?;
     Ok(())
 }
 
-fn insert_genesis_head(
-    tx: &mut postgres::Transaction<'_>,
-    scope: &[u8; 48],
-) -> Result<(), StorageFailure> {
+fn insert_genesis_head(tx: &mut DurableTx<'_>, scope: &[u8; 48]) -> Result<(), StorageFailure> {
     let hash = recovery_genesis(scope).to_vec();
     tx.execute(
         "INSERT INTO pqvcs_hosted_store.recovery_heads(scope_key,sequence,hash,writer_fence) VALUES($1,0,$2,0) ON CONFLICT(scope_key) DO NOTHING",
         &[&&scope[..], &hash],
-    )
-    .map_err(crate::map_pg_error)?;
+    )?;
     Ok(())
 }
 
 fn read_head_tx(
-    tx: &mut postgres::Transaction<'_>,
+    tx: &mut DurableTx<'_>,
     scope: &[u8; 48],
 ) -> Result<(RecoveryJournalHead, u64), StorageFailure> {
-    let row = tx
-        .query_opt(
-            "SELECT sequence,hash,writer_fence FROM pqvcs_hosted_store.recovery_heads WHERE scope_key=$1 FOR UPDATE",
-            &[&&scope[..]],
-        )
-        .map_err(crate::map_pg_error)?;
+    let row = tx.query_opt(
+        "SELECT sequence,hash,writer_fence FROM pqvcs_hosted_store.recovery_heads WHERE scope_key=$1 FOR UPDATE",
+        &[&&scope[..]],
+    )?;
     let Some(row) = row else {
         return Ok((
             RecoveryJournalHead {
@@ -1403,7 +1397,7 @@ fn read_head_tx(
 }
 
 fn ensure_head_tx(
-    tx: &mut postgres::Transaction<'_>,
+    tx: &mut DurableTx<'_>,
     scope: &[u8; 48],
 ) -> Result<(RecoveryJournalHead, u64), StorageFailure> {
     insert_genesis_head(tx, scope)?;
@@ -1449,25 +1443,68 @@ fn key_matches(
         && receipt == key.custody_receipt)
 }
 
+fn read_recovery_head_on(
+    client: &mut PooledClient,
+    scope: &[u8; 48],
+) -> Result<RecoveryJournalHead, StorageFailure> {
+    let row = client.query_opt(
+        "SELECT sequence,hash FROM pqvcs_hosted_store.recovery_heads WHERE scope_key=$1",
+        &[&&scope[..]],
+    )?;
+    let Some(row) = row else {
+        return Ok(RecoveryJournalHead {
+            sequence: 0,
+            hash: recovery_genesis(scope),
+        });
+    };
+    Ok(RecoveryJournalHead {
+        sequence: u64_exact(row.get::<_, i64>(0))?,
+        hash: array48(&row.get::<_, Vec<u8>>(1))?,
+    })
+}
+
+fn read_recovery_journal_on(
+    client: &mut PooledClient,
+    scope: &[u8; 48],
+    first: u64,
+    last: u64,
+) -> Result<Vec<SealedJournalEntry>, StorageFailure> {
+    if first == 0 || last < first {
+        return Err(StorageFailure::BoundsExceeded);
+    }
+    let count = last - first + 1;
+    if count > MAX_RECOVERY_JOURNAL_ENTRIES as u64 {
+        return Err(StorageFailure::BoundsExceeded);
+    }
+    let first_i64 = i64_exact(first)?;
+    let last_i64 = i64_exact(last)?;
+    let rows = client.query(
+        "SELECT sequence,entry FROM pqvcs_hosted_store.recovery_journal WHERE scope_key=$1 AND sequence>=$2 AND sequence<=$3 ORDER BY sequence",
+        &[&&scope[..], &first_i64, &last_i64],
+    )?;
+    if rows.len() != usize::try_from(count).map_err(|_| StorageFailure::BoundsExceeded)? {
+        return Err(CORRUPT);
+    }
+    let mut entries = Vec::with_capacity(rows.len());
+    for (index, row) in rows.into_iter().enumerate() {
+        let expected = first + index as u64;
+        if u64_exact(row.get::<_, i64>(0))? != expected {
+            return Err(CORRUPT);
+        }
+        let entry = entry_from_bytes(&row.get::<_, Vec<u8>>(1))?;
+        validate_entry(scope, &entry)?;
+        if entry.sequence != expected {
+            return Err(CORRUPT);
+        }
+        entries.push(entry);
+    }
+    Ok(entries)
+}
+
 impl RecoveryStore for PgHostedStore {
     fn recovery_journal_head(&mut self) -> Result<RecoveryJournalHead, StorageFailure> {
-        let mut fresh = self.connect()?;
-        let row = fresh
-            .query_opt(
-                "SELECT sequence,hash FROM pqvcs_hosted_store.recovery_heads WHERE scope_key=$1",
-                &[&&self.scope_key[..]],
-            )
-            .map_err(crate::map_pg_error)?;
-        let Some(row) = row else {
-            return Ok(RecoveryJournalHead {
-                sequence: 0,
-                hash: recovery_genesis(&self.scope_key),
-            });
-        };
-        Ok(RecoveryJournalHead {
-            sequence: u64_exact(row.get::<_, i64>(0))?,
-            hash: array48(&row.get::<_, Vec<u8>>(1))?,
-        })
+        let mut fresh = self.checkout()?;
+        read_recovery_head_on(&mut fresh, &self.scope_key)
     }
 
     fn append_recovery_journal(
@@ -1480,25 +1517,22 @@ impl RecoveryStore for PgHostedStore {
         let entry_bytes = entry.canonical_bytes();
         let receipt_bytes = receipt.as_bytes().to_vec();
         let sequence_i64 = i64_exact(entry.sequence)?;
-        let mut client = self.connect()?;
-        let mut tx = client.transaction().map_err(crate::map_pg_error)?;
-        PgHostedStore::durable(&mut tx, self.config.statement_timeout)?;
+        let mut client = self.checkout()?;
+        let mut tx = client.begin_durable(self.config.statement_timeout)?;
         lock_scope(&mut tx, &self.scope_key)?;
         let (head, _) = ensure_head_tx(&mut tx, &self.scope_key)?;
         if entry.sequence <= head.sequence {
-            let row = tx
-                .query_opt(
-                    "SELECT entry FROM pqvcs_hosted_store.recovery_journal WHERE scope_key=$1 AND sequence=$2",
-                    &[&&self.scope_key[..], &sequence_i64],
-                )
-                .map_err(crate::map_pg_error)?;
+            let row = tx.query_opt(
+                "SELECT entry FROM pqvcs_hosted_store.recovery_journal WHERE scope_key=$1 AND sequence=$2",
+                &[&&self.scope_key[..], &sequence_i64],
+            )?;
             let exact = row
                 .map(|row| entry_from_bytes(&row.get::<_, Vec<u8>>(0)))
                 .transpose()?
                 .as_ref()
                 == Some(entry);
             if entry.sequence == head.sequence && exact {
-                tx.commit().map_err(crate::map_pg_error)?;
+                tx.commit()?;
                 return Ok(head);
             }
             return Err(StorageFailure::AlreadyExists);
@@ -1515,20 +1549,19 @@ impl RecoveryStore for PgHostedStore {
         tx.execute(
             "INSERT INTO pqvcs_hosted_store.recovery_journal(scope_key,sequence,entry_hash,entry,custody_receipt) VALUES($1,$2,$3,$4,$5)",
             &[&&self.scope_key[..], &sequence_i64, &&entry.entry_hash[..], &entry_bytes, &receipt_bytes],
-        )
-        .map_err(crate::map_pg_error)?;
-        let changed = tx
-            .execute(
-                "UPDATE pqvcs_hosted_store.recovery_heads SET sequence=$2,hash=$3 WHERE scope_key=$1",
-                &[&&self.scope_key[..], &sequence_i64, &&entry.entry_hash[..]],
-            )
-            .map_err(crate::map_pg_error)?;
+        )?;
+        let changed = tx.execute(
+            "UPDATE pqvcs_hosted_store.recovery_heads SET sequence=$2,hash=$3 WHERE scope_key=$1",
+            &[&&self.scope_key[..], &sequence_i64, &&entry.entry_hash[..]],
+        )?;
         if changed != 1 {
             return Err(CORRUPT);
         }
-        tx.commit().map_err(crate::map_pg_error)?;
-        let stored = self.read_recovery_journal(entry.sequence, entry.sequence)?;
-        let new_head = self.recovery_journal_head()?;
+        tx.commit()?;
+        let (_held, mut fresh) = self.checkout_verification(client)?;
+        let stored =
+            read_recovery_journal_on(&mut fresh, &self.scope_key, entry.sequence, entry.sequence)?;
+        let new_head = read_recovery_head_on(&mut fresh, &self.scope_key)?;
         if stored.as_slice() != std::slice::from_ref(entry)
             || new_head.sequence != entry.sequence
             || new_head.hash != entry.entry_hash
@@ -1550,21 +1583,18 @@ impl RecoveryStore for PgHostedStore {
         let receipt_bytes = receipt.as_bytes().to_vec();
         let sequence_i64 = i64_exact(snapshot.manifest.sequence)?;
         let key_version_i64 = i64_exact(snapshot.manifest.key_version)?;
-        let mut client = self.connect()?;
-        let mut tx = client.transaction().map_err(crate::map_pg_error)?;
-        PgHostedStore::durable(&mut tx, self.config.statement_timeout)?;
+        let mut client = self.checkout()?;
+        let mut tx = client.begin_durable(self.config.statement_timeout)?;
         lock_scope(&mut tx, &self.scope_key)?;
-        let existing = tx
-            .query_opt(
-                "SELECT manifest,signature,ciphertext FROM pqvcs_hosted_store.recovery_snapshots WHERE scope_key=$1 AND snapshot_id=$2",
-                &[&&self.scope_key[..], &&id[..]],
-            )
-            .map_err(crate::map_pg_error)?;
+        let existing = tx.query_opt(
+            "SELECT manifest,signature,ciphertext FROM pqvcs_hosted_store.recovery_snapshots WHERE scope_key=$1 AND snapshot_id=$2",
+            &[&&self.scope_key[..], &&id[..]],
+        )?;
         if let Some(row) = existing {
             let stored =
                 snapshot_from_row(&self.scope_key, &id, row.get(0), row.get(1), row.get(2))?;
             if stored == *snapshot {
-                tx.commit().map_err(crate::map_pg_error)?;
+                tx.commit()?;
                 return Ok(id);
             }
             return Err(StorageFailure::AlreadyExists);
@@ -1582,9 +1612,9 @@ impl RecoveryStore for PgHostedStore {
         tx.execute(
             "INSERT INTO pqvcs_hosted_store.recovery_snapshots(scope_key,snapshot_id,sequence,key_version,manifest,signature,ciphertext,custody_receipt) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
             &[&&self.scope_key[..], &&id[..], &sequence_i64, &key_version_i64, &manifest_bytes, &snapshot.signature, &snapshot.ciphertext, &receipt_bytes],
-        )
-        .map_err(crate::map_pg_error)?;
-        tx.commit().map_err(crate::map_pg_error)?;
+        )?;
+        tx.commit()?;
+        let _hold = self.hold_for_independent_verification(client);
         match self.load_recovery_snapshot(&id)? {
             Some(stored) if stored == *snapshot => Ok(id),
             _ => Err(CORRUPT),
@@ -1595,13 +1625,11 @@ impl RecoveryStore for PgHostedStore {
         &mut self,
         snapshot_id: &[u8; 48],
     ) -> Result<Option<SealedSnapshot>, StorageFailure> {
-        let mut fresh = self.connect()?;
-        let row = fresh
-            .query_opt(
-                "SELECT manifest,signature,ciphertext FROM pqvcs_hosted_store.recovery_snapshots WHERE scope_key=$1 AND snapshot_id=$2",
-                &[&&self.scope_key[..], &&snapshot_id[..]],
-            )
-            .map_err(crate::map_pg_error)?;
+        let mut fresh = self.checkout()?;
+        let row = fresh.query_opt(
+            "SELECT manifest,signature,ciphertext FROM pqvcs_hosted_store.recovery_snapshots WHERE scope_key=$1 AND snapshot_id=$2",
+            &[&&self.scope_key[..], &&snapshot_id[..]],
+        )?;
         row.map(|row| {
             snapshot_from_row(
                 &self.scope_key,
@@ -1619,39 +1647,8 @@ impl RecoveryStore for PgHostedStore {
         first: u64,
         last: u64,
     ) -> Result<Vec<SealedJournalEntry>, StorageFailure> {
-        if first == 0 || last < first {
-            return Err(StorageFailure::BoundsExceeded);
-        }
-        let count = last - first + 1;
-        if count > MAX_RECOVERY_JOURNAL_ENTRIES as u64 {
-            return Err(StorageFailure::BoundsExceeded);
-        }
-        let first_i64 = i64_exact(first)?;
-        let last_i64 = i64_exact(last)?;
-        let mut fresh = self.connect()?;
-        let rows = fresh
-            .query(
-                "SELECT sequence,entry FROM pqvcs_hosted_store.recovery_journal WHERE scope_key=$1 AND sequence>=$2 AND sequence<=$3 ORDER BY sequence",
-                &[&&self.scope_key[..], &first_i64, &last_i64],
-            )
-            .map_err(crate::map_pg_error)?;
-        if rows.len() != usize::try_from(count).map_err(|_| StorageFailure::BoundsExceeded)? {
-            return Err(CORRUPT);
-        }
-        let mut entries = Vec::with_capacity(rows.len());
-        for (index, row) in rows.into_iter().enumerate() {
-            let expected = first + index as u64;
-            if u64_exact(row.get::<_, i64>(0))? != expected {
-                return Err(CORRUPT);
-            }
-            let entry = entry_from_bytes(&row.get::<_, Vec<u8>>(1))?;
-            validate_entry(&self.scope_key, &entry)?;
-            if entry.sequence != expected {
-                return Err(CORRUPT);
-            }
-            entries.push(entry);
-        }
-        Ok(entries)
+        let mut fresh = self.checkout()?;
+        read_recovery_journal_on(&mut fresh, &self.scope_key, first, last)
     }
 
     fn record_recovery_key_rotation(
@@ -1663,16 +1660,13 @@ impl RecoveryStore for PgHostedStore {
         }
         let version_i64 = i64_exact(key.version)?;
         let previous_i64 = i64_exact(key.previous_version)?;
-        let mut client = self.connect()?;
-        let mut tx = client.transaction().map_err(crate::map_pg_error)?;
-        PgHostedStore::durable(&mut tx, self.config.statement_timeout)?;
+        let mut client = self.checkout()?;
+        let mut tx = client.begin_durable(self.config.statement_timeout)?;
         lock_scope(&mut tx, &self.scope_key)?;
-        let existing = tx
-            .query_opt(
-                "SELECT previous_version,wrapped_key,custody_receipt FROM pqvcs_hosted_store.recovery_keys WHERE scope_key=$1 AND version=$2",
-                &[&&self.scope_key[..], &version_i64],
-            )
-            .map_err(crate::map_pg_error)?;
+        let existing = tx.query_opt(
+            "SELECT previous_version,wrapped_key,custody_receipt FROM pqvcs_hosted_store.recovery_keys WHERE scope_key=$1 AND version=$2",
+            &[&&self.scope_key[..], &version_i64],
+        )?;
         if let Some(row) = existing {
             if key_matches(
                 key,
@@ -1680,7 +1674,7 @@ impl RecoveryStore for PgHostedStore {
                 &row.get::<_, Vec<u8>>(1),
                 &row.get::<_, Vec<u8>>(2),
             )? {
-                tx.commit().map_err(crate::map_pg_error)?;
+                tx.commit()?;
                 return Ok(());
             }
             return Err(StorageFailure::AlreadyExists);
@@ -1689,8 +1683,7 @@ impl RecoveryStore for PgHostedStore {
             .query_one(
                 "SELECT max(version) FROM pqvcs_hosted_store.recovery_keys WHERE scope_key=$1",
                 &[&&self.scope_key[..]],
-            )
-            .map_err(crate::map_pg_error)?
+            )?
             .get::<_, Option<i64>>(0);
         if let Some(latest) = latest {
             if key.previous_version != u64_exact(latest)? {
@@ -1703,16 +1696,14 @@ impl RecoveryStore for PgHostedStore {
         tx.execute(
             "INSERT INTO pqvcs_hosted_store.recovery_keys(scope_key,version,previous_version,wrapped_key,custody_receipt) VALUES($1,$2,$3,$4,$5)",
             &[&&self.scope_key[..], &version_i64, &previous_i64, &key.wrapped_key, &key.custody_receipt],
-        )
-        .map_err(crate::map_pg_error)?;
-        tx.commit().map_err(crate::map_pg_error)?;
-        let mut fresh = self.connect()?;
+        )?;
+        tx.commit()?;
+        let (_held, mut fresh) = self.checkout_verification(client)?;
         let row = fresh
             .query_opt(
                 "SELECT previous_version,wrapped_key,custody_receipt FROM pqvcs_hosted_store.recovery_keys WHERE scope_key=$1 AND version=$2",
                 &[&&self.scope_key[..], &version_i64],
-            )
-            .map_err(crate::map_pg_error)?
+            )?
             .ok_or(CORRUPT)?;
         if key_matches(
             key,
@@ -1735,51 +1726,43 @@ impl RecoveryStore for PgHostedStore {
             return Err(StorageFailure::BoundsExceeded);
         }
         let restore = restore_id.to_vec();
-        let mut client = self.connect()?;
-        let mut tx = client.transaction().map_err(crate::map_pg_error)?;
-        PgHostedStore::durable(&mut tx, self.config.statement_timeout)?;
+        let mut client = self.checkout()?;
+        let mut tx = client.begin_durable(self.config.statement_timeout)?;
         lock_scope(&mut tx, &self.scope_key)?;
         let _ = ensure_head_tx(&mut tx, &self.scope_key)?;
-        let existing = tx
-            .query_opt(
-                "SELECT snapshot_id,fence,status FROM pqvcs_hosted_store.recovery_restores WHERE scope_key=$1 AND restore_id=$2 FOR UPDATE",
-                &[&&self.scope_key[..], &restore],
-            )
-            .map_err(crate::map_pg_error)?;
+        let existing = tx.query_opt(
+            "SELECT snapshot_id,fence,status FROM pqvcs_hosted_store.recovery_restores WHERE scope_key=$1 AND restore_id=$2 FOR UPDATE",
+            &[&&self.scope_key[..], &restore],
+        )?;
         if let Some(row) = existing {
             let stored_id = array48(&row.get::<_, Vec<u8>>(0))?;
             let fence = u64_exact(row.get::<_, i64>(1))?;
             let status = row.get::<_, i16>(2);
             if stored_id == *snapshot_id && (status == 0 || status == 1) {
-                tx.commit().map_err(crate::map_pg_error)?;
+                tx.commit()?;
                 return Ok(fence);
             }
             return Err(StorageFailure::AlreadyExists);
         }
         let fence = crate::fresh_fence(&mut tx)?;
         let fence_i64 = i64_exact(fence)?;
-        let changed = tx
-            .execute(
-                "UPDATE pqvcs_hosted_store.recovery_heads SET writer_fence=$2 WHERE scope_key=$1",
-                &[&&self.scope_key[..], &fence_i64],
-            )
-            .map_err(crate::map_pg_error)?;
+        let changed = tx.execute(
+            "UPDATE pqvcs_hosted_store.recovery_heads SET writer_fence=$2 WHERE scope_key=$1",
+            &[&&self.scope_key[..], &fence_i64],
+        )?;
         if changed != 1 {
             return Err(CORRUPT);
         }
         tx.execute(
             "INSERT INTO pqvcs_hosted_store.recovery_restores(scope_key,restore_id,snapshot_id,fence,status) VALUES($1,$2,$3,$4,0)",
             &[&&self.scope_key[..], &restore, &&snapshot_id[..], &fence_i64],
-        )
-        .map_err(crate::map_pg_error)?;
-        tx.commit().map_err(crate::map_pg_error)?;
-        let mut fresh = self.connect()?;
-        let row = fresh
-            .query_one(
-                "SELECT fence FROM pqvcs_hosted_store.recovery_restores WHERE scope_key=$1 AND restore_id=$2 AND snapshot_id=$3 AND status=0",
-                &[&&self.scope_key[..], &restore, &&snapshot_id[..]],
-            )
-            .map_err(crate::map_pg_error)?;
+        )?;
+        tx.commit()?;
+        let (_held, mut fresh) = self.checkout_verification(client)?;
+        let row = fresh.query_one(
+            "SELECT fence FROM pqvcs_hosted_store.recovery_restores WHERE scope_key=$1 AND restore_id=$2 AND snapshot_id=$3 AND status=0",
+            &[&&self.scope_key[..], &restore, &&snapshot_id[..]],
+        )?;
         if u64_exact(row.get::<_, i64>(0))? == fence {
             Ok(fence)
         } else {
@@ -1803,17 +1786,15 @@ impl RecoveryStore for PgHostedStore {
         let sequence_i64 = i64_exact(ready.sequence)?;
         let key_version_i64 = i64_exact(ready.key_version)?;
         let restore = ready.restore_id.clone();
-        let mut client = self.connect()?;
-        let mut tx = client.transaction().map_err(crate::map_pg_error)?;
-        PgHostedStore::durable(&mut tx, self.config.statement_timeout)?;
+        let mut client = self.checkout()?;
+        let mut tx = client.begin_durable(self.config.statement_timeout)?;
         lock_scope(&mut tx, &self.scope_key)?;
         let (_, writer_fence) = read_head_tx(&mut tx, &self.scope_key)?;
         let row = tx
             .query_opt(
                 "SELECT snapshot_id,fence,status,sequence,key_version,evidence_digest FROM pqvcs_hosted_store.recovery_restores WHERE scope_key=$1 AND restore_id=$2 FOR UPDATE",
                 &[&&self.scope_key[..], &restore],
-            )
-            .map_err(crate::map_pg_error)?
+            )?
             .ok_or(StorageFailure::NotFound)?;
         if array48(&row.get::<_, Vec<u8>>(0))? != ready.snapshot_id {
             return Err(StorageFailure::AlreadyExists);
@@ -1833,7 +1814,7 @@ impl RecoveryStore for PgHostedStore {
             let evidence_matches =
                 row.get::<_, Option<Vec<u8>>>(5).as_deref() == Some(&ready.evidence_digest[..]);
             if sequence_matches && key_matches && evidence_matches {
-                tx.commit().map_err(crate::map_pg_error)?;
+                tx.commit()?;
                 return Ok(());
             }
             return Err(StorageFailure::AlreadyExists);
@@ -1850,9 +1831,8 @@ impl RecoveryStore for PgHostedStore {
         tx.execute(
             "UPDATE pqvcs_hosted_store.recovery_restores SET status=1,sequence=$3,key_version=$4,evidence_digest=$5 WHERE scope_key=$1 AND restore_id=$2 AND status=0",
             &[&&self.scope_key[..], &restore, &sequence_i64, &key_version_i64, &&ready.evidence_digest[..]],
-        )
-        .map_err(crate::map_pg_error)?;
-        tx.commit().map_err(crate::map_pg_error)?;
+        )?;
+        tx.commit()?;
         Ok(())
     }
 }
