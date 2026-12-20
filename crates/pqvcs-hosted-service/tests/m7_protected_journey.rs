@@ -16,7 +16,6 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::digest;
-use pqvcs_cli::keys::{AGENT_KEY_VAR, AGENT_RUN_VAR};
 use pqvcs_hosted_net::{
     AuthenticatedClient, CancellationToken, Deadline, HostedRequest, HostedResponse,
     HostedScope as WireScope, HostedTransport, PeerCredential, PeerRole, ServiceConfig,
@@ -621,6 +620,9 @@ fn run_ord(work: &Path, args: &[&str]) -> Output {
         .output()
         .unwrap()
 }
+
+const AGENT_RUN_VAR: &str = "ORD_AGENT_RUN";
+const AGENT_KEY_VAR: &str = "ORD_AGENT_KEY";
 
 fn create_proof(work: &Path, artifacts: &Path, label: &str) -> (String, String) {
     let run_hex = std::env::var(AGENT_RUN_VAR).unwrap();
