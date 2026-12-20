@@ -947,11 +947,27 @@ mod tests {
                 assert_eq!(env.version, ProofVersion::V2);
                 assert_eq!(encode_pcc(&env).expect("reencode v2"), *bytes);
 
+                let publication = env
+                    .record(crate::change_proof::RecordKind::Publication)
+                    .expect("publication record");
+                let strict_required = publication.bool(12).expect("strict-required field 12");
+                let descriptor = descriptor_from_pcc(bytes);
+                replay_witness_evidence(&descriptor, &by_id, strict_required)
+                    .expect("external witness replay");
+
                 let verdict = evaluate_at_with_objects(bytes, None, &by_id);
-                assert!(
-                    matches!(verdict, ProofVerdict::Accepted(_)),
-                    "{name} expected Accepted, got {verdict:?}"
-                );
+                match verdict {
+                    ProofVerdict::Refused(error) => {
+                        assert_eq!(error.code, RefusalCode::PccWitnessRequired, "{name}");
+                        assert_eq!(
+                            error.field, "publication.witnessIntakeReconciliation",
+                            "{name}"
+                        );
+                    }
+                    other => panic!(
+                        "{name} expected field-15 reconciliation refusal after replay, got {other:?}"
+                    ),
+                }
             }
         }
     }

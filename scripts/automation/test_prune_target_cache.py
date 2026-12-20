@@ -509,7 +509,7 @@ class PruneTargetCacheTest(unittest.TestCase):
         _git_commit_all(ws, "initial workspace")
 
         # Initial main build + prune (saves target/.ci-source-mtimes.json).
-        env = dict(os.environ, CARGO_INCREMENTAL="0")
+        env = dict(os.environ, CARGO_INCREMENTAL="0", CARGO_TARGET_DIR=str(ws / "target"))
         cold = subprocess.run(
             ["cargo", "check", "--workspace"],
             cwd=ws,
