@@ -4,9 +4,11 @@
 use std::collections::BTreeSet;
 
 use pqvcs_hosted_service::admission::{
-    ControlCredential, FixtureControlDomain, ScopedAdmissionRequest, ScopedServiceAdmission,
-    ServiceAdmissionError, SignedRevisionInputs,
+    g1_signature_message, tenant_consent_message, ControlCredential, FixtureControlDomain,
+    PinnedApprovalKeys, ScopedAdmissionRequest, ScopedServiceAdmission, ServiceAdmissionError,
+    SignedRevisionInputs,
 };
+use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_server_core::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
     RetentionTerms, TransferChoices, TransferKind,
@@ -559,4 +561,190 @@ fn m8_admission_revoked_grant_is_rechecked_at_each_boundary() {
     let error = deny(&admission, &service, request);
     assert_eq!(error, ServiceAdmissionError::ScopedGrantDenied);
     assert_eq!(error.public_outcome(), "host-deny-scope");
+}
+
+fn signed_g1(terms_digest: [u8; 48], role: &str, identity: &[u8], key: &KeyPair) -> G1Signature {
+    let signer_key_id = *key.key_id().as_bytes();
+    let msg = g1_signature_message(role, &signer_key_id, &terms_digest);
+    let sig = key.sign(&msg).unwrap();
+    G1Signature {
+        signer_identity: identity.to_vec(),
+        signer_key_id,
+        signed_terms_digest: terms_digest,
+        signature: sig.bytes().to_vec(),
+        signature_valid: true,
+        human_verified: true,
+        independent: true,
+        exact_scope: true,
+    }
+}
+
+fn signed_approval_and_keys(terms: &ExternalTermsV1) -> (ExternalApprovalV1, PinnedApprovalKeys) {
+    let digest = terms.digest().unwrap();
+    let founder = KeyPair::generate(Profile::Strict).unwrap();
+    let operations = KeyPair::generate(Profile::Strict).unwrap();
+    let legal = KeyPair::generate(Profile::Strict).unwrap();
+    let consent_key = KeyPair::generate(Profile::Strict).unwrap();
+
+    let mut tenant_consent = TenantConsent {
+        tenant_id: terms.tenant_id,
+        revision: terms.revision,
+        accepted_at_ms: 11,
+        accepted_terms_digest: digest,
+        accepted: true,
+        signature_valid: true,
+        exact_scope: true,
+        signature: Vec::new(),
+    };
+    let consent_msg = tenant_consent_message(&tenant_consent, &digest);
+    tenant_consent.signature = consent_key.sign(&consent_msg).unwrap().bytes().to_vec();
+
+    let approval = ExternalApprovalV1 {
+        tenant_id: terms.tenant_id,
+        revision: terms.revision,
+        terms_digest: digest,
+        founder: signed_g1(digest, "founder", b"founder-a", &founder),
+        operations: signed_g1(digest, "operations", b"ops-b", &operations),
+        legal: signed_g1(digest, "legal", b"legal-c", &legal),
+        tenant_consent,
+        g2: G2Disposition::Continue,
+        rollout: RolloutAuthority {
+            cohort: terms.cohort.clone(),
+            terms_digest: digest,
+            build_digest: BUILD,
+            authorized: true,
+            exact_scope: true,
+        },
+        issued_at_ms: 10,
+        expires_at_ms: 100,
+        revoked_at_ms: None,
+    };
+    let pinned = PinnedApprovalKeys::new(
+        [
+            founder.public().clone(),
+            operations.public().clone(),
+            legal.public().clone(),
+        ],
+        consent_key.public().clone(),
+    );
+    (approval, pinned)
+}
+
+#[test]
+fn m8_admission_decode_and_verify_accepts_valid_pinned_signatures_and_keeps_g1_closed() {
+    let terms = terms();
+    let (mut approval, pinned) = signed_approval_and_keys(&terms);
+    // Even if the wire boolean claims false, cryptographic verification succeeds
+    // and preserves the original canonical wire bytes byte-for-byte.
+    approval.founder.signature_valid = false;
+    approval.tenant_consent.signature_valid = false;
+
+    let terms_bytes = terms.encode_vec().unwrap();
+    let approval_bytes = approval.encode_vec().unwrap();
+
+    let inputs =
+        SignedRevisionInputs::decode_and_verify(&terms_bytes, &approval_bytes, &pinned).unwrap();
+    assert!(inputs.approval().founder.signature_valid);
+    assert!(inputs.approval().operations.signature_valid);
+    assert!(inputs.approval().legal.signature_valid);
+    assert!(inputs.approval().tenant_consent.signature_valid);
+    assert_eq!(inputs.terms_bytes(), terms_bytes.as_slice());
+    assert_eq!(inputs.approval_bytes(), approval_bytes.as_slice());
+
+    // Isolated fixture control admits after pinned verification.
+    let admission = control(&inputs);
+    let service = service_for(&terms.scope);
+    let revoked = BTreeSet::new();
+    let admitted = admission
+        .admit_scoped_operation(
+            &service,
+            request(
+                &inputs,
+                &terms.scope,
+                &revoked,
+                ControlCredential::IsolatedFixture(domain()),
+            ),
+            || b"verified-fixture".to_vec(),
+        )
+        .unwrap();
+    assert_eq!(admitted.payload().as_slice(), b"verified-fixture");
+
+    // External G1 admission remains strictly closed even with valid signatures.
+    let external = ScopedServiceAdmission::external_closed(inputs.clone());
+    let err = deny(
+        &external,
+        &service,
+        request(
+            &inputs,
+            &terms.scope,
+            &revoked,
+            ControlCredential::IsolatedFixture(domain()),
+        ),
+    );
+    assert_eq!(err, ServiceAdmissionError::ExternalAdmissionClosed);
+    assert_eq!(err.public_outcome(), "host-deny-scope");
+}
+
+#[test]
+fn m8_admission_rejects_forged_signature_even_when_signature_valid_is_true() {
+    let terms = terms();
+    let terms_bytes = terms.encode_vec().unwrap();
+    let (base_approval, pinned) = signed_approval_and_keys(&terms);
+
+    for role in ["founder", "operations", "legal", "tenant_consent"] {
+        let mut forged = base_approval.clone();
+        match role {
+            "founder" => {
+                forged.founder.signature_valid = true;
+                forged.founder.signature[0] ^= 0xFF;
+            }
+            "operations" => {
+                forged.operations.signature_valid = true;
+                forged.operations.signature[0] ^= 0xFF;
+            }
+            "legal" => {
+                forged.legal.signature_valid = true;
+                forged.legal.signature[0] ^= 0xFF;
+            }
+            "tenant_consent" => {
+                forged.tenant_consent.signature_valid = true;
+                forged.tenant_consent.signature[0] ^= 0xFF;
+            }
+            _ => unreachable!(),
+        }
+        let approval_bytes = forged.encode_vec().unwrap();
+        let err = SignedRevisionInputs::decode_and_verify(&terms_bytes, &approval_bytes, &pinned)
+            .unwrap_err();
+        assert_eq!(err, ServiceAdmissionError::InvalidSignature(role));
+    }
+
+    // Calling verify_signatures directly clears stale true booleans on failure.
+    let mut forged = base_approval;
+    forged.legal.signature_valid = true;
+    forged.legal.signature[0] ^= 0xFF;
+    let approval_bytes = forged.encode_vec().unwrap();
+    let mut decoded = SignedRevisionInputs::decode(&terms_bytes, &approval_bytes).unwrap();
+    assert!(decoded.approval().founder.signature_valid);
+    assert_eq!(
+        decoded.verify_signatures(&pinned).unwrap_err(),
+        ServiceAdmissionError::InvalidSignature("legal")
+    );
+    assert!(!decoded.approval().founder.signature_valid);
+    assert!(!decoded.approval().operations.signature_valid);
+    assert!(!decoded.approval().legal.signature_valid);
+    assert!(!decoded.approval().tenant_consent.signature_valid);
+}
+
+#[test]
+fn m8_admission_rejects_unknown_signer_key_id() {
+    let terms = terms();
+    let terms_bytes = terms.encode_vec().unwrap();
+    let (mut approval, pinned) = signed_approval_and_keys(&terms);
+    let rogue = KeyPair::generate(Profile::Strict).unwrap();
+    approval.operations = signed_g1(terms.digest().unwrap(), "operations", b"rogue-ops", &rogue);
+    let approval_bytes = approval.encode_vec().unwrap();
+
+    let err = SignedRevisionInputs::decode_and_verify(&terms_bytes, &approval_bytes, &pinned)
+        .unwrap_err();
+    assert_eq!(err, ServiceAdmissionError::UnknownSignerKey("operations"));
 }
