@@ -14,7 +14,7 @@ Read .entire/agent-guide.md for this repository's workflow, source inspection, a
 ## Validation and hooks
 
 - **Full CI-parity suites:** `scripts/check.sh` (POSIX; `--compile-only` skips tests) or `pwsh scripts/check.ps1` (Windows; `-Quick` short loop). Shard/lane flags live in `.github/workflows/check.yml`.
-- **Targeted worker loop:** `bash scripts/check.sh --worker -p <pkg> -E '<nextest filter>'` (fmt, firewall, all three Clippy configs, selected tests, conditional M4 regressions). Does not replace `pre-push`.
+- **Targeted worker loop:** `bash scripts/check.sh --worker -p <pkg> -E '<nextest filter>'` (fmt, firewall, all four Clippy configs, selected tests, conditional M4 regressions). Does not replace `pre-push`.
 - **Core guardrails** (full command list & prereqs in [conventions.md](docs/agent-context/conventions.md)): `cargo fmt --all -- --check`, `cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .`, `cargo deny --locked --all-features check`, `git diff --check`.
 - **Install tracked hooks once per clone (`core.hooksPath=.githooks`):** `scripts/install-hooks.sh` or `pwsh scripts/install-hooks.ps1`.
   - `pre-commit`: runs scoped `check-action-pins.py`, `scripts/automation` unit tests, `fmt` + workspace `clippy -D warnings` for Rust, and `pqvcs-build-firewall` + `cargo deny` for manifest/lockfile/policy changes.
