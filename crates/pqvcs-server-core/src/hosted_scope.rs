@@ -306,11 +306,6 @@ impl<T> HostOutcome<T> {
             Self::RetentionExpired => "host-retention-expired",
         }
     }
-
-    /// Whether this is the uniform scope denial.
-    pub const fn is_deny_scope(&self) -> bool {
-        matches!(self, Self::DenyScope)
-    }
 }
 
 /// Receipt for one accepted mutation. It carries digests and revisions, not raw payload bytes.

@@ -8,13 +8,14 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 use pqvcs_wire::change_proof::{
     evaluate_at_with_objects, missing_dependencies, sha384, IncompleteProof, MissingDependency,
-    ProofVerdict, ProofVersion, RefusalCode,
+    PccRefusal, ProofVerdict, ProofVersion, RecordKind, RefusalCode,
 };
 use pqvcs_wire::offline_bundle::{read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes};
 
+use super::proof_output;
 use super::RunContext;
 use crate::error::CliError;
-use crate::json::Json;
+use crate::repo::Config;
 
 /// Arguments for the proof verifier.
 #[derive(Debug, Args)]
@@ -35,218 +36,10 @@ pub struct ProofVerifyArgs {
     pub json: bool,
 }
 
-const CONTRACT: &str = "pqvcs/read-only-verifier-contract/v1";
-const RESULT_SCHEMA: &str = "pqvcs/proof-verify-result/v1";
-const REFUSAL_SCHEMA: &str = "pqvcs/proof-refusal/v1";
-const INCOMPLETE_SCHEMA: &str = "pqvcs/proof-incomplete/v1";
-
-fn budget_json() -> Json {
-    Json::Object(vec![
-        ("max_bytes", Json::Number(268_435_456)),
-        ("max_framed_items", Json::Number(65_536)),
-        ("max_paths", Json::Number(4_096)),
-        ("max_objects", Json::Number(4_096)),
-        ("max_path_bytes", Json::Number(4_096)),
-        ("max_path_segment_bytes", Json::Number(255)),
-        ("max_nesting", Json::Number(32)),
-        ("max_proof_path_nodes", Json::Number(64)),
-        ("max_proof_work", Json::Number(65_536)),
-    ])
-}
-
-fn input_json(version: ProofVersion) -> Json {
-    let (format, digest_basis) = match version {
-        ProofVersion::V1 => (
-            "pqvcs/change-proof/v1",
-            "pqvcs/change-proof/envelope-transport-digest/v1",
-        ),
-        ProofVersion::V2 => (
-            "pqvcs/change-proof/v2",
-            "pqvcs/change-proof/envelope-digest/v2",
-        ),
-    };
-    Json::Object(vec![
-        ("format", Json::text(format)),
-        ("canonical", Json::Bool(true)),
-        ("digest_basis", Json::text(digest_basis)),
-    ])
-}
-
-fn evidence(status: &str) -> Json {
-    Json::Object(vec![("status", Json::text(status))])
-}
-
-fn evidence_map(statuses: [&str; 8]) -> Json {
-    Json::Object(vec![
-        ("repository", evidence(statuses[0])),
-        ("proposal", evidence(statuses[1])),
-        ("policy", evidence(statuses[2])),
-        ("warrant", evidence(statuses[3])),
-        ("authorization", evidence(statuses[4])),
-        ("integration", evidence(statuses[5])),
-        ("durability", evidence(statuses[6])),
-        ("publication", evidence(statuses[7])),
-    ])
-}
-
-fn hex(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
-    for byte in bytes {
-        out.push_str(&format!("{byte:02x}"));
-    }
-    out
-}
-
-fn digest(bytes: &[u8; 48]) -> Json {
-    Json::text(format!("sha384:{}", hex(bytes)))
-}
-
-fn missing_json(missing: &BTreeSet<MissingDependency>) -> Json {
-    Json::Array(
-        missing
-            .iter()
-            .map(|item| match item {
-                MissingDependency::Object { field, object_id } => Json::Object(vec![
-                    ("category", Json::text("object")),
-                    ("field", Json::text(*field)),
-                    ("object_id", Json::text(hex(object_id))),
-                ]),
-                MissingDependency::CapsuleSection(section) => Json::Object(vec![
-                    ("category", Json::text("capsule-section")),
-                    ("section", Json::Number(*section)),
-                ]),
-                other => Json::Object(vec![("category", Json::text(other.category()))]),
-            })
-            .collect(),
-    )
-}
-
-fn incomplete_output(
-    incomplete: &IncompleteProof,
-    evaluation_time: Option<u64>,
-    version: ProofVersion,
-) -> String {
-    Json::Object(vec![
-        ("schema", Json::text(INCOMPLETE_SCHEMA)),
-        ("contract", Json::text(CONTRACT)),
-        ("accepted", Json::Bool(false)),
-        ("status", Json::text("incomplete")),
-        ("code", Json::text("ERR_PCC_MISSING_OBJECT")),
-        ("field", Json::text("proof.evidence")),
-        ("path", Json::Null),
-        ("next_action", Json::text("supply-evidence-object")),
-        ("evidence", evidence_map(["not_checked"; 8])),
-        ("missing_dependencies", missing_json(&incomplete.missing)),
-        ("resource_budget", budget_json()),
-        (
-            "evaluation_time",
-            evaluation_time.map_or(Json::Null, Json::Number),
-        ),
-        ("input", input_json(version)),
-        ("offset", Json::Null),
-    ])
-    .render()
-        + "\n"
-}
-
-fn refusal_output(
-    refusal: &pqvcs_wire::change_proof::PccRefusal,
-    evaluation_time: Option<u64>,
-    version: ProofVersion,
-) -> String {
-    let mut statuses = ["not_checked"; 8];
-    let category = if refusal.field.starts_with("repository.") {
-        0
-    } else if refusal.field.starts_with("proposal.") {
-        1
-    } else if refusal.field.starts_with("policy.") {
-        2
-    } else if refusal.field.starts_with("warrant.") {
-        3
-    } else if refusal.field.starts_with("authorization.") {
-        4
-    } else if refusal.field.starts_with("integration.") {
-        5
-    } else if refusal.field.starts_with("durability.") {
-        6
-    } else if refusal.field.starts_with("publication.") {
-        7
-    } else {
-        0
-    };
-    for status in statuses.iter_mut().take(category) {
-        *status = "verified";
-    }
-    if let Some(status) = statuses.get_mut(category) {
-        *status = "refused";
-    }
-    Json::Object(vec![
-        ("schema", Json::text(REFUSAL_SCHEMA)),
-        ("contract", Json::text(CONTRACT)),
-        ("accepted", Json::Bool(false)),
-        ("status", Json::text("refused")),
-        ("code", Json::text(refusal.code_str())),
-        ("field", Json::text(refusal.field)),
-        (
-            "path",
-            refusal
-                .path
-                .as_ref()
-                .map_or(Json::Null, |path| Json::text(String::from_utf8_lossy(path))),
-        ),
-        ("next_action", Json::text(refusal.next_action())),
-        ("evidence", evidence_map(statuses)),
-        ("missing_dependencies", Json::Array(Vec::new())),
-        ("resource_budget", budget_json()),
-        (
-            "evaluation_time",
-            evaluation_time.map_or(Json::Null, Json::Number),
-        ),
-        ("input", input_json(version)),
-        (
-            "offset",
-            refusal
-                .offset
-                .map_or(Json::Null, |offset| Json::Number(offset as u64)),
-        ),
-    ])
-    .render()
-        + "\n"
-}
-
-fn accepted_output(
-    digests: &pqvcs_wire::change_proof::ProofDigests,
-    evaluation_time: Option<u64>,
-    version: ProofVersion,
-) -> String {
-    Json::Object(vec![
-        ("schema", Json::text(RESULT_SCHEMA)),
-        ("contract", Json::text(CONTRACT)),
-        ("accepted", Json::Bool(true)),
-        ("status", Json::text("accepted")),
-        ("code", Json::text("OK")),
-        ("proof_digest", digest(&digests.change_proof_envelope)),
-        ("capsule_digest", digest(&digests.capsule)),
-        ("evidence", evidence_map(["verified"; 8])),
-        (
-            "verifier_status",
-            Json::Object(vec![
-                ("integrity", Json::text("verified")),
-                ("authorization", Json::text("verified")),
-                ("witness_quorum", Json::text("not_required")),
-            ]),
-        ),
-        ("missing_dependencies", Json::Array(Vec::new())),
-        ("resource_budget", budget_json()),
-        (
-            "evaluation_time",
-            evaluation_time.map_or(Json::Null, Json::Number),
-        ),
-        ("input", input_json(version)),
-    ])
-    .render()
-        + "\n"
-}
+const MAX_OBJECT_ROOT_FILE_BYTES: u64 = 256 << 20;
+const MAX_OBJECT_ROOT_FILES: usize = 4_096;
+const MAX_OBJECT_ROOT_TOTAL_BYTES: u64 = 256 << 20;
+const MAX_REPO_CONFIG_BYTES: u64 = 4096;
 
 fn validate_read_only(path: &Path) -> Result<(), CliError> {
     let metadata = fs::metadata(path).map_err(|source| CliError::Io {
@@ -266,9 +59,33 @@ fn validate_read_only(path: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
-const MAX_OBJECT_ROOT_FILE_BYTES: u64 = 256 << 20;
-const MAX_OBJECT_ROOT_FILES: usize = 4_096;
-const MAX_OBJECT_ROOT_TOTAL_BYTES: u64 = 256 << 20;
+fn read_repo_config(repo: &Path) -> Result<Option<Config>, CliError> {
+    let config_path = repo.join(".sor").join("config");
+    let file = match fs::File::open(&config_path) {
+        Ok(file) => file,
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => {
+            return Err(CliError::Io {
+                path: config_path,
+                source,
+            });
+        }
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_REPO_CONFIG_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|source| CliError::Io {
+            path: config_path,
+            source,
+        })?;
+    if u64::try_from(bytes.len()).map_or(true, |len| len > MAX_REPO_CONFIG_BYTES) {
+        return Err(CliError::Config {
+            key: "config".to_owned(),
+            value: "too large".to_owned(),
+        });
+    }
+    Config::parse(&bytes).map(Some)
+}
 
 #[derive(Debug, Clone, Copy)]
 struct ObjectRootBudget {
@@ -404,6 +221,23 @@ fn parse_object_id_hex(name: &str) -> Option<[u8; 48]> {
     Some(object_id)
 }
 
+fn candidate_object_id(path: &Path) -> Option<[u8; 48]> {
+    let name = path.file_name()?.to_str()?;
+    if name.len() == 96 {
+        return parse_object_id_hex(name);
+    }
+    if name.len() == 94 {
+        let shard = path.parent()?.file_name()?.to_str()?;
+        if shard.len() == 2 {
+            let mut full = String::with_capacity(96);
+            full.push_str(shard);
+            full.push_str(name);
+            return parse_object_id_hex(&full);
+        }
+    }
+    None
+}
+
 fn verify_object_candidate(
     path: &Path,
     expected_id: &[u8; 48],
@@ -458,8 +292,12 @@ fn resolve_objects_from_roots_with_budget(
     let mut total_bytes = 0u64;
 
     for object_id in required {
-        let object_hex = hex(object_id);
-        let (Some(prefix_1), Some(prefix_2)) = (object_hex.get(..2), object_hex.get(2..4)) else {
+        let object_hex = hex::encode(object_id);
+        let (Some(prefix_1), Some(prefix_2), Some(rest_94)) = (
+            object_hex.get(..2),
+            object_hex.get(2..4),
+            object_hex.get(2..),
+        ) else {
             continue;
         };
         let mut found = false;
@@ -468,6 +306,8 @@ fn resolve_objects_from_roots_with_budget(
                 root.join(&object_hex),
                 root.join(prefix_1).join(&object_hex),
                 root.join(prefix_1).join(prefix_2).join(&object_hex),
+                root.join("sha384").join(prefix_1).join(rest_94),
+                root.join(prefix_1).join(rest_94),
             ];
             for candidate in candidates {
                 if let Some(object_bytes) = verify_object_candidate(
@@ -507,7 +347,7 @@ fn resolve_objects_from_roots_with_budget(
                 source,
             })?;
             let child = entry.path();
-            let metadata = entry.metadata().map_err(|source| CliError::Io {
+            let metadata = fs::symlink_metadata(&child).map_err(|source| CliError::Io {
                 path: child.clone(),
                 source,
             })?;
@@ -515,8 +355,7 @@ fn resolve_objects_from_roots_with_budget(
                 pending.push(child);
             } else if metadata.is_file() {
                 increment_files_seen(&mut files_seen, budget.max_files, &child)?;
-                let name = entry.file_name();
-                if let Some(object_id) = name.to_str().and_then(parse_object_id_hex) {
+                if let Some(object_id) = candidate_object_id(&child) {
                     if remaining.contains(&object_id) {
                         let object_bytes = read_object_root_file(
                             &child,
@@ -567,8 +406,7 @@ fn objects_from_roots_with_budget(
                 pending.push(child);
             } else if metadata.is_file() {
                 increment_files_seen(&mut files_seen, budget.max_files, &child)?;
-                let name = entry.file_name();
-                if let Some(object_id) = name.to_str().and_then(parse_object_id_hex) {
+                if let Some(object_id) = candidate_object_id(&child) {
                     let object_bytes = read_object_root_file(
                         &child,
                         budget.max_file_bytes,
@@ -604,11 +442,11 @@ fn object_ids(objects: &BTreeMap<Vec<u8>, Vec<u8>>) -> BTreeSet<Vec<u8>> {
     objects.keys().cloned().collect()
 }
 
-/// Verify a proof bundle without repository, store, network, clock, or writes.
+/// Verify a proof bundle without repository writes, locks, network, or clock access.
 pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
-    if let Some(repo) = &args.repo {
-        let resolved = ctx.resolve_external(repo);
-        validate_read_only(&resolved)?;
+    let resolved_repo = args.repo.as_deref().map(|repo| ctx.resolve_external(repo));
+    if let Some(repo) = &resolved_repo {
+        validate_read_only(repo)?;
     }
     let object_roots: Vec<PathBuf> = args
         .object_roots
@@ -626,20 +464,60 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
     let mut source = SliceBundleBytes::new(&bytes);
     let bundle =
         read_change_proof_bundle(&mut source, &OfflineBundleBudget::default()).map_err(|_| {
-            CliError::ProofVerify {
-                output: refusal_output(
-                    &pqvcs_wire::change_proof::PccRefusal::new(
-                        RefusalCode::PccCapsuleMismatch,
-                        "envelope.bytes",
-                    ),
+            let refusal = PccRefusal::new(RefusalCode::PccCapsuleMismatch, "envelope.bytes");
+            proof_output::verify_error(
+                proof_output::format_verify_refusal(
+                    &refusal,
                     args.evaluation_time,
                     ProofVersion::V1,
+                    args.json,
                 ),
-                exit_code: 1,
-            }
+                1,
+            )
         })?;
     let version = bundle.envelope.version;
-    let objects = if args.object_roots.is_empty() {
+    let mut effective_roots = object_roots;
+    if let Some(repo) = &resolved_repo {
+        if let Some(config) = read_repo_config(repo)? {
+            if let Some(bundle_repo_id) = bundle
+                .envelope
+                .record(RecordKind::Repository)
+                .and_then(|record| record.bytes(2))
+            {
+                if bundle_repo_id != config.repository.as_slice() {
+                    let refusal = PccRefusal::new(
+                        RefusalCode::PccRepositoryMismatch,
+                        "repository.repositoryId",
+                    );
+                    return Err(proof_output::verify_error(
+                        proof_output::format_verify_refusal(
+                            &refusal,
+                            args.evaluation_time,
+                            version,
+                            args.json,
+                        ),
+                        1,
+                    ));
+                }
+            }
+        }
+        let objects_dir = repo.join(".sor").join("objects");
+        match fs::metadata(&objects_dir) {
+            Ok(_) => {
+                validate_read_only(&objects_dir)?;
+                effective_roots.push(objects_dir);
+            }
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(CliError::Io {
+                    path: objects_dir,
+                    source,
+                });
+            }
+        }
+    }
+
+    let objects = if effective_roots.is_empty() {
         BTreeMap::new()
     } else {
         let initial_missing = missing_dependencies(&bundle.envelope, &BTreeSet::new());
@@ -653,56 +531,43 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
         if required.is_empty() {
             BTreeMap::new()
         } else {
-            resolve_objects_from_roots(&args.object_roots, &required)?
+            resolve_objects_from_roots(&effective_roots, &required)?
         }
     };
     let mut verdict = evaluate_at_with_objects(&bytes, args.evaluation_time, &objects);
-    if matches!(verdict, ProofVerdict::Accepted(_)) && !object_roots.is_empty() {
+    if matches!(verdict, ProofVerdict::Accepted(_))
+        && (resolved_repo.is_some() || !effective_roots.is_empty())
+    {
         let available = object_ids(&objects);
         let missing = missing_dependencies(&bundle.envelope, &available);
         if !missing.is_empty() {
             verdict = ProofVerdict::Incomplete(IncompleteProof { missing });
         }
     }
-    let (output, exit_code, human) = match verdict {
-        ProofVerdict::Accepted(proof) => (
-            accepted_output(&proof.digests, args.evaluation_time, version),
-            0,
-            "proof accepted\n".to_owned(),
-        ),
-        ProofVerdict::Refused(refusal) => {
-            let human = format!(
-                "proof refused: {} at {}\n",
-                refusal.code_str(),
-                refusal.field
+    match verdict {
+        ProofVerdict::Accepted(proof) => {
+            let output = proof_output::format_verify_accepted(
+                &proof.digests,
+                args.evaluation_time,
+                version,
+                args.json,
             );
-            (
-                refusal_output(&refusal, args.evaluation_time, version),
-                1,
-                human,
-            )
-        }
-        ProofVerdict::Incomplete(incomplete) => (
-            incomplete_output(&incomplete, args.evaluation_time, version),
-            2,
-            "proof incomplete: supply the missing evidence\n".to_owned(),
-        ),
-    };
-    if args.json {
-        if exit_code == 0 {
             print!("{output}");
             Ok(())
-        } else {
-            Err(CliError::ProofVerify { output, exit_code })
         }
-    } else if exit_code == 0 {
-        print!("{human}");
-        Ok(())
-    } else {
-        Err(CliError::ProofVerify {
-            output: human,
-            exit_code,
-        })
+        ProofVerdict::Refused(refusal) => Err(proof_output::verify_error(
+            proof_output::format_verify_refusal(&refusal, args.evaluation_time, version, args.json),
+            1,
+        )),
+        ProofVerdict::Incomplete(incomplete) => Err(proof_output::verify_error(
+            proof_output::format_verify_incomplete(
+                &incomplete,
+                args.evaluation_time,
+                version,
+                args.json,
+            ),
+            2,
+        )),
     }
 }
 
@@ -730,20 +595,31 @@ mod tests {
 
     fn write_object(dir: &Path, body: &[u8]) -> [u8; 48] {
         let id = sha384(body);
-        fs::write(dir.join(hex(&id)), body).unwrap();
+        fs::write(dir.join(hex::encode(id)), body).unwrap();
         id
     }
 
     #[test]
     fn proof_verify_output_shape_is_stable() {
-        let refusal = pqvcs_wire::change_proof::PccRefusal::new(
-            RefusalCode::PccSchemaUnsupported,
-            "header.schema",
-        );
-        let output = refusal_output(&refusal, None, ProofVersion::V1);
+        let refusal = PccRefusal::new(RefusalCode::PccSchemaUnsupported, "header.schema");
+        let output = proof_output::format_verify_refusal(&refusal, None, ProofVersion::V1, true);
         assert!(output.contains("pqvcs/proof-refusal/v1"));
         assert!(output.contains("ERR_PCC_SCHEMA_UNSUPPORTED"));
         assert!(output.ends_with('\n'));
+    }
+
+    #[test]
+    fn candidate_object_id_accepts_flat_and_sharded_layouts() {
+        let digest = sha384(b"hello");
+        let hex_digest = hex::encode(digest);
+        let flat = PathBuf::from("/tmp/root").join(&hex_digest);
+        assert_eq!(candidate_object_id(&flat), Some(digest));
+
+        let (shard, rest) = hex_digest.split_at(2);
+        let sharded = PathBuf::from("/tmp/repo/.sor/objects/sha384")
+            .join(shard)
+            .join(rest);
+        assert_eq!(candidate_object_id(&sharded), Some(digest));
     }
 
     #[test]

@@ -10,6 +10,7 @@ pub mod log;
 pub(crate) mod log_graph;
 pub(crate) mod mergetool;
 pub mod proof_create;
+pub(crate) mod proof_output;
 pub mod proof_protect;
 pub mod proof_show;
 pub mod proof_verify;
