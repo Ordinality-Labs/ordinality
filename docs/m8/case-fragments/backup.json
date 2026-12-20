@@ -1,0 +1,444 @@
+{
+  "schema": "pqvcs/m8-case-fragment/v1",
+  "task": "M8-0.2",
+  "status": "registered-real-lane-fragment",
+  "suite": "backup",
+  "nativeSet": null,
+  "mode": "real",
+  "ownerTask": "M8-3.5",
+  "verificationLabel": "BACKUP",
+  "cases": [
+    {
+      "caseId": "M8Q-BACK-001",
+      "suite": "backup",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.5",
+      "status": "registered-real-case",
+      "title": "sealed snapshots bind schema scope keys counts digests and sequence",
+      "acceptanceCriteria": [
+        "AC-04",
+        "AC-12"
+      ],
+      "verificationLabel": "BACKUP",
+      "command": "python scripts/m7-qualify.py backup --mode real",
+      "expectedOutcome": "host-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "backup-custodian",
+          "auditor"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly each daily sealed snapshot binds schema, scope, key versions, counts, digests, journal head and sequence for encrypted content, state, policy, transitions, grants, intents, outcomes, jobs, inventories and audit.",
+        "negativeControls": [
+          {
+            "id": "snapshot-field-missing",
+            "effect": "A snapshot missing a required binding, count, digest or sequence field is incomplete and cannot support readiness.",
+            "expectedOutcome": "host-indeterminate",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "wrong-key-version",
+            "effect": "A wrong-scope or wrong-version key cannot decrypt or validate the snapshot contents.",
+            "expectedOutcome": "host-deny-scope",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "database-transaction",
+          "custody-journal",
+          "authoritative-reread",
+          "state-before-after",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-one-sealed-snapshot-per-declared-sequence",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly each daily sealed snapshot binds schema, scope, key versions, counts, digests, journal head and sequence for encrypted content, state, policy, transitions, grants, intents, outcomes, jobs, inventories and audit."
+        },
+        {
+          "id": "negative-snapshot-field-missing",
+          "expect": "A snapshot missing a required binding, count, digest or sequence field is incomplete and cannot support readiness."
+        },
+        {
+          "id": "negative-wrong-key-version",
+          "expect": "A wrong-scope or wrong-version key cannot decrypt or validate the snapshot contents."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "snapshot manifest comparison and independent custody verification evidence",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-BACK-002",
+      "suite": "backup",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.5",
+      "status": "registered-real-case",
+      "title": "continuous ordered journal coverage has zero acknowledged loss",
+      "acceptanceCriteria": [
+        "AC-04",
+        "AC-12"
+      ],
+      "verificationLabel": "BACKUP",
+      "command": "python scripts/m7-qualify.py backup --mode real",
+      "expectedOutcome": "host-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "backup-custodian",
+          "auditor"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly every committed journal entry and required byte range is covered continuously in independent custody before acknowledgement, and the acknowledged set comparison shows zero missing effects.",
+        "negativeControls": [
+          {
+            "id": "journal-gap",
+            "effect": "A gap, reorder or missing byte range withholds acknowledgement and blocks readiness until reconciled.",
+            "expectedOutcome": "host-indeterminate",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "coverage-after-the-fact",
+            "effect": "Coverage created after acknowledgement cannot retroactively validate an earlier acknowledgement.",
+            "expectedOutcome": "host-indeterminate",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "database-transaction",
+          "custody-journal",
+          "authoritative-reread",
+          "state-before-after",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-one-covered-journal-prefix-and-zero-acknowledged-loss",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly every committed journal entry and required byte range is covered continuously in independent custody before acknowledgement, and the acknowledged set comparison shows zero missing effects."
+        },
+        {
+          "id": "negative-journal-gap",
+          "expect": "A gap, reorder or missing byte range withholds acknowledgement and blocks readiness until reconciled."
+        },
+        {
+          "id": "negative-coverage-after-the-fact",
+          "expect": "Coverage created after acknowledgement cannot retroactively validate an earlier acknowledgement."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "ordered journal coverage proof and acknowledged-set reconciliation",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-BACK-003",
+      "suite": "backup",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.5",
+      "status": "registered-real-case",
+      "title": "key separation and wrong-scope recovery denial",
+      "acceptanceCriteria": [
+        "AC-09",
+        "AC-12"
+      ],
+      "verificationLabel": "BACKUP",
+      "command": "python scripts/m7-qualify.py backup --mode real",
+      "expectedOutcome": "host-deny-scope",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "backup-custodian",
+          "restore-owner",
+          "scoped-administrator"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly signer, operator, backup custodian, database administrator, exporter and restore approver capabilities remain separate, and wrong-scope key recovery or cross-team backup access is denied even inside the disposable lab.",
+        "negativeControls": [
+          {
+            "id": "cross-scope-key-use",
+            "effect": "A key or wrapped key from another scope, tenant or role is denied for recovery and decryption.",
+            "expectedOutcome": "host-deny-scope",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "shared-administration-proof-absent",
+            "effect": "If distinct administration, access or failure domains cannot be established, qualification is blocked rather than inferred from process IDs.",
+            "expectedOutcome": "blocked-external",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "custody-journal",
+          "authoritative-reread",
+          "state-before-after",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "zero-cross-scope-key-effects",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly signer, operator, backup custodian, database administrator, exporter and restore approver capabilities remain separate, and wrong-scope key recovery or cross-team backup access is denied even inside the disposable lab."
+        },
+        {
+          "id": "negative-cross-scope-key-use",
+          "expect": "A key or wrapped key from another scope, tenant or role is denied for recovery and decryption."
+        },
+        {
+          "id": "negative-shared-administration-proof-absent",
+          "expect": "If distinct administration, access or failure domains cannot be established, qualification is blocked rather than inferred from process IDs."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "role separation matrix and wrong-scope recovery negative evidence",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-BACK-004",
+      "suite": "backup",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.5",
+      "status": "registered-real-case",
+      "title": "corrupt gapped stale or inaccessible backup remains quarantined",
+      "acceptanceCriteria": [
+        "AC-12"
+      ],
+      "verificationLabel": "BACKUP",
+      "command": "python scripts/m7-qualify.py backup --mode real",
+      "expectedOutcome": "host-indeterminate",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "backup-custodian",
+          "restore-owner"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly corrupt, gapped, stale, wrong-scope or inaccessible backup input remains quarantined with traffic disabled, and no acknowledgement or readiness is produced until independent floors verify.",
+        "negativeControls": [
+          {
+            "id": "corrupt-backup",
+            "effect": "Corrupt backup bytes or manifests fail verification and remain quarantined.",
+            "expectedOutcome": "host-indeterminate",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "stale-floor",
+            "effect": "A stale safety floor or earlier write floor cannot be restored as current authority.",
+            "expectedOutcome": "no-activation",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "missing-key",
+            "effect": "Missing keys or inaccessible custody keep traffic disabled without guessing plaintext or authorization.",
+            "expectedOutcome": "host-indeterminate",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "custody-journal",
+          "authoritative-reread",
+          "state-before-after",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "zero-readiness-effects-for-unqualified-backups",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly corrupt, gapped, stale, wrong-scope or inaccessible backup input remains quarantined with traffic disabled, and no acknowledgement or readiness is produced until independent floors verify."
+        },
+        {
+          "id": "negative-corrupt-backup",
+          "expect": "Corrupt backup bytes or manifests fail verification and remain quarantined."
+        },
+        {
+          "id": "negative-stale-floor",
+          "expect": "A stale safety floor or earlier write floor cannot be restored as current authority."
+        },
+        {
+          "id": "negative-missing-key",
+          "expect": "Missing keys or inaccessible custody keep traffic disabled without guessing plaintext or authorization."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "corruption, gap, stale-floor and missing-key negative matrix",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    }
+  ]
+}

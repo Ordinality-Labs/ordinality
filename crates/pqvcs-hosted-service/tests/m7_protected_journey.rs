@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::digest;
 use pqvcs_hosted_net::{
@@ -846,6 +846,11 @@ fn run_evidence_helper(
     cut_sizes: &[u64],
     prior_receipts: &[PathBuf],
 ) {
+    let evaluation_time = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+        + 1_000;
     let mut command = Command::new("python3");
     command
         .arg(root.join("docs/m7/protected_journey_evidence.py"))
@@ -860,7 +865,9 @@ fn run_evidence_helper(
         .arg("--epoch")
         .arg(epoch.to_string())
         .arg("--tree-size")
-        .arg(tree_size.to_string());
+        .arg(tree_size.to_string())
+        .arg("--evaluation-time")
+        .arg(evaluation_time.to_string());
     for cut in cut_sizes {
         command.arg("--cut-size").arg(cut.to_string());
     }
@@ -874,6 +881,17 @@ fn run_evidence_helper(
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+fn evaluation_time(artifact: &Path) -> String {
+    let metadata = fs::read_to_string(artifact.join("metadata.json")).unwrap();
+    let key = "\"evaluationTimeMs\": ";
+    let start = metadata.find(key).unwrap() + key.len();
+    let end = metadata[start..]
+        .find(|c: char| !c.is_ascii_digit())
+        .map(|offset| start + offset)
+        .unwrap();
+    metadata[start..end].to_owned()
 }
 
 static VERIFY_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -897,6 +915,8 @@ fn verify_protected(artifact: &Path) -> Vec<u8> {
             .arg(&copied_proof)
             .arg("--object-root")
             .arg(&copied_objects)
+            .arg("--evaluation-time")
+            .arg(evaluation_time(artifact))
             .arg("--json")
             .current_dir(&verifier)
             .output()
@@ -937,6 +957,8 @@ fn assert_missing_receipt_incomplete(artifact: &Path) {
         .arg(incomplete_dir.join("proof.ocp"))
         .arg("--object-root")
         .arg(incomplete_dir.join("objects"))
+        .arg("--evaluation-time")
+        .arg(evaluation_time(artifact))
         .arg("--json")
         .current_dir(&incomplete_dir)
         .output()
@@ -1018,21 +1040,38 @@ fn control_enroll(addr: SocketAddr, scope: &HostedScope, key: &KeyPair) {
     assert_eq!(response.outcome, "host-accepted");
 }
 
+fn proof_policy_material(proof_bytes: &[u8]) -> ([u8; 48], u64, Vec<u8>, [u8; 48]) {
+    let envelope = change_proof::decode(proof_bytes).unwrap();
+    let policy = envelope.record(RecordKind::Policy).unwrap();
+    let bytes = policy.bytes(4).unwrap().to_vec();
+    let digest: [u8; 48] = policy.bytes(7).unwrap().try_into().unwrap();
+    assert_eq!(digest, canonical_policy_digest(&bytes));
+    assert_eq!(policy.uint(2), Some(0));
+    (
+        policy.bytes(1).unwrap().try_into().unwrap(),
+        policy.uint(3).unwrap(),
+        bytes,
+        digest,
+    )
+}
+
 fn policy_release(
     key: &KeyPair,
     scope: &HostedScope,
+    policy_id: [u8; 48],
     epoch: u64,
+    version: u64,
+    policy_bytes: Vec<u8>,
     predecessor: Option<[u8; 48]>,
 ) -> (Vec<u8>, Vec<u8>, [u8; 48]) {
-    let policy_bytes = format!("m7-journey-policy-{epoch}").into_bytes();
     let digest = canonical_policy_digest(&policy_bytes);
     let record = HostedPolicyRelease {
         team_id: scope.team_id.to_vec(),
         repository: scope.repository.repository_id.to_vec(),
         branch_or_target: scope.target.clone(),
-        policy_id: vec![8; 48],
+        policy_id: policy_id.to_vec(),
         epoch,
-        version: epoch,
+        version,
         policy_digest: digest.to_vec(),
         predecessor_policy_digest: predecessor.map_or_else(Vec::new, |x| x.to_vec()),
         policy_bytes,
@@ -1362,7 +1401,7 @@ impl ArchiveJourney {
             proof_name: format!("objects/protected-proof-{index}.ocp"),
             proof_bytes: protected_bytes,
             objects,
-            evaluation_time_ms: None,
+            evaluation_time_ms: Some(evaluation_time(artifact).parse().unwrap()),
             object_roots: vec!["objects".to_owned()],
         };
         let preview = preview_proof_set(&input).unwrap();
@@ -1504,6 +1543,8 @@ fn build_substituted(
         .arg(base_v1_proof)
         .arg("--base-descriptor")
         .arg(base.artifact.join("descriptor.bin"))
+        .arg("--base-reconciliation")
+        .arg(base.artifact.join("reconciliation.bin"))
         .arg("--donor-request")
         .arg(donor.artifact.join("request.bin"))
         .arg("--donor-receipt")
@@ -1518,7 +1559,9 @@ fn build_substituted(
         .arg("--epoch")
         .arg("0")
         .arg("--tree-size")
-        .arg("1");
+        .arg("1")
+        .arg("--evaluation-time")
+        .arg(evaluation_time(&base.artifact));
     let out = command.output().unwrap();
     assert!(
         out.status.success(),
@@ -1531,6 +1574,8 @@ fn build_substituted(
         .arg(output.join("proof.ocp"))
         .arg("--object-root")
         .arg(output.join("objects"))
+        .arg("--evaluation-time")
+        .arg(evaluation_time(output))
         .arg("--json")
         .current_dir(output)
         .output()
@@ -1581,10 +1626,37 @@ fn protected_agent_journey_across_two_roster_rotation_cuts() {
     let hosted_scope = hosted_scope_from_proof(&first_v1);
     let policy_key = KeyPair::generate(Profile::Strict).unwrap();
     control_enroll(control.addr, &hosted_scope, &policy_key);
-    let (key_file, policy0, digest0) = policy_release(&policy_key, &hosted_scope, 0, None);
+    let (policy_id, policy_version, initial_policy_bytes, initial_policy_digest) =
+        proof_policy_material(&first_v1);
+    let (key_file, policy0, digest0) = policy_release(
+        &policy_key,
+        &hosted_scope,
+        policy_id,
+        0,
+        policy_version,
+        initial_policy_bytes,
+        None,
+    );
+    assert_eq!(digest0, initial_policy_digest);
     publish_policy(control.addr, &hosted_scope, &key_file, &policy0, 0);
-    let (_, policy1, digest1) = policy_release(&policy_key, &hosted_scope, 1, Some(digest0));
-    let (_, policy2, _) = policy_release(&policy_key, &hosted_scope, 2, Some(digest1));
+    let (_, policy1, digest1) = policy_release(
+        &policy_key,
+        &hosted_scope,
+        policy_id,
+        1,
+        1,
+        b"m7-journey-policy-1".to_vec(),
+        Some(digest0),
+    );
+    let (_, policy2, _) = policy_release(
+        &policy_key,
+        &hosted_scope,
+        policy_id,
+        2,
+        2,
+        b"m7-journey-policy-2".to_vec(),
+        Some(digest1),
+    );
     let (review_subject, review_revision) = ingest_review(control.addr, &hosted_scope, &first_v1);
     let refusal_report = fs::read(artifacts.join("epoch0-acw-refusal.json")).unwrap();
     ingest_acw_refusal_report(control.addr, &hosted_scope, &refusal_report);
