@@ -199,6 +199,18 @@ fn wire_scope(scope: &CoreScope) -> Result<WireScope, TransportError> {
         String::from_utf8(scope.target.clone()).map_err(|_| bad())?,
     )
 }
+/// Server wall-clock source returning milliseconds since `UNIX_EPOCH`, or an
+/// error when the system clock is unavailable or before `UNIX_EPOCH`.
+pub type ServerClock = Arc<dyn Fn() -> Result<u64, TransportError> + Send + Sync>;
+
+fn system_now_ms() -> Result<u64, TransportError> {
+    let duration = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| TransportError::Rejected("system clock before epoch".into()))?;
+    u64::try_from(duration.as_millis())
+        .map_err(|_| TransportError::Rejected("system clock overflow".into()))
+}
+
 fn event(
     kind: u64,
     actor: &str,
@@ -206,6 +218,7 @@ fn event(
     payload: &[u8],
     outcome: &str,
     result: &[u8],
+    evaluation_time_ms: Option<u64>,
 ) -> Vec<u8> {
     let mut out = Vec::new();
     put_u64(&mut out, kind);
@@ -214,9 +227,12 @@ fn event(
     let _ = put_b(&mut out, payload);
     let _ = put_b(&mut out, outcome.as_bytes());
     let _ = put_b(&mut out, result);
+    if let Some(time_ms) = evaluation_time_ms {
+        put_u64(&mut out, time_ms);
+    }
     out
 }
-type EventFields = (u64, String, Vec<u8>, Vec<u8>, String, Vec<u8>);
+type EventFields = (u64, String, Vec<u8>, Vec<u8>, String, Vec<u8>, Option<u64>);
 
 fn parse_event(bytes: &[u8]) -> Result<EventFields, TransportError> {
     let mut r = Reader::new(bytes);
@@ -226,8 +242,21 @@ fn parse_event(bytes: &[u8]) -> Result<EventFields, TransportError> {
     let payload = rb(&mut r)?;
     let outcome = String::from_utf8(rb(&mut r)?).map_err(|_| bad())?;
     let result = rb(&mut r)?;
+    let evaluation_time_ms = if r.pos() < bytes.len() {
+        Some(ru(&mut r)?)
+    } else {
+        None
+    };
     done(&r, bytes.len())?;
-    Ok((kind, actor, request, payload, outcome, result))
+    Ok((
+        kind,
+        actor,
+        request,
+        payload,
+        outcome,
+        result,
+        evaluation_time_ms,
+    ))
 }
 fn snap(events: &[Vec<u8>]) -> Vec<u8> {
     let mut out = TAG.to_vec();
@@ -290,6 +319,7 @@ impl Applied {
 }
 struct Plane<S> {
     store: S,
+    clock: ServerClock,
     scopes: HostedScopeService,
     queue: SharedExceptionQueue,
     core_scopes: BTreeMap<Vec<u8>, CoreScope>,
@@ -299,7 +329,10 @@ struct Plane<S> {
     durable_failure: bool,
 }
 impl<S: HostedStateStore> Plane<S> {
-    fn open(mut store: S) -> Result<Self, TransportError> {
+    fn open(store: S) -> Result<Self, TransportError> {
+        Self::open_with_clock(store, Arc::new(system_now_ms))
+    }
+    fn open_with_clock(mut store: S, clock: ServerClock) -> Result<Self, TransportError> {
         let loaded = store.load(SUBJECT).map_err(store_err)?;
         let (events, revision, fence) = match loaded {
             None => (Vec::new(), 0, 0),
@@ -307,6 +340,7 @@ impl<S: HostedStateStore> Plane<S> {
         };
         let mut plane = Self {
             store,
+            clock,
             scopes: HostedScopeService::new(),
             queue: SharedExceptionQueue::new(),
             core_scopes: BTreeMap::new(),
@@ -316,10 +350,13 @@ impl<S: HostedStateStore> Plane<S> {
             durable_failure: false,
         };
         for event in plane.events.clone() {
-            let (kind, actor, request, payload, _, _) = parse_event(&event)?;
-            plane.apply(kind, &actor, &request, &payload)?;
+            let (kind, actor, request, payload, _, _, evaluation_time_ms) = parse_event(&event)?;
+            plane.apply(kind, &actor, &request, &payload, evaluation_time_ms)?;
         }
         Ok(plane)
+    }
+    fn now_ms(&self) -> Result<u64, TransportError> {
+        (self.clock)()
     }
     fn scope(&self, wire: &WireScope) -> Option<CoreScope> {
         self.core_scopes.get(&key(wire)).cloned()
@@ -333,11 +370,12 @@ impl<S: HostedStateStore> Plane<S> {
         actor: &str,
         request_id: &[u8],
         payload: &[u8],
+        evaluation_time_ms: Option<u64>,
     ) -> Result<Applied, TransportError> {
         match kind {
             EV_ENROLL => self.apply_enroll(actor, request_id, payload),
             EV_POLICY => self.apply_policy(actor, request_id, payload),
-            EV_REVIEW => self.apply_review(actor, payload),
+            EV_REVIEW => self.apply_review(actor, payload, evaluation_time_ms),
             _ => Err(bad()),
         }
     }
@@ -418,7 +456,12 @@ impl<S: HostedStateStore> Plane<S> {
         ))
     }
 
-    fn apply_review(&mut self, actor: &str, payload: &[u8]) -> Result<Applied, TransportError> {
+    fn apply_review(
+        &mut self,
+        actor: &str,
+        payload: &[u8],
+        evaluation_time_ms: Option<u64>,
+    ) -> Result<Applied, TransportError> {
         let mut head = Reader::new(payload);
         let op = ru(&mut head)?;
         let wire = decode_wire_key(&rb(&mut head)?)?;
@@ -469,14 +512,14 @@ impl<S: HostedStateStore> Plane<S> {
                 Ok(Applied::new("host-accepted", Vec::new(), true))
             }
             R_PROOF => {
-                let input = ProofIngest::new(
-                    rb(&mut r)?,
-                    rb(&mut r)?,
-                    service_projection(&mut r)?,
-                    ru(&mut r)?,
-                )
-                .map_err(|_| bad())?;
+                let attempt_id = rb(&mut r)?;
+                let proof_bytes = rb(&mut r)?;
+                let service = service_projection(&mut r)?;
+                let _client_time = ru(&mut r)?;
                 done(&r, body.len())?;
+                let eval_time = evaluation_time_ms.ok_or_else(bad)?;
+                let input = ProofIngest::new(attempt_id, proof_bytes, service, eval_time)
+                    .map_err(|_| bad())?;
                 if let Some(active) = self.scopes.active_policy_release(&scope) {
                     if !proof_matches_active_release(&input.proof_bytes, active) {
                         return Ok(Applied::new("host-conflict", Vec::new(), false));
@@ -496,7 +539,8 @@ impl<S: HostedStateStore> Plane<S> {
                 ))
             }
             R_REPORT => {
-                let input = report_input(&mut r)?;
+                let eval_time = evaluation_time_ms.ok_or_else(bad)?;
+                let input = report_input(&mut r, eval_time)?;
                 done(&r, body.len())?;
                 let ingested = self
                     .queue
@@ -511,7 +555,8 @@ impl<S: HostedStateStore> Plane<S> {
             R_CLAIM | R_HANDOFF | R_REVIEWED => {
                 let subject = fixed::<16>(&rb(&mut r)?)?;
                 let expected = ru(&mut r)?;
-                let time = ru(&mut r)?;
+                let _client_time = ru(&mut r)?;
+                let time = evaluation_time_ms.ok_or_else(bad)?;
                 let result = match op {
                     R_CLAIM => {
                         done(&r, body.len())?;
@@ -631,7 +676,7 @@ impl<S: HostedStateStore> Plane<S> {
         request: &HostedRequest,
     ) -> Result<Option<(String, Vec<u8>)>, TransportError> {
         for event in &self.events {
-            let (event_kind, _, request_id, payload, outcome, result) = parse_event(event)?;
+            let (event_kind, _, request_id, payload, outcome, result, _) = parse_event(event)?;
             if event_kind == kind && request_id == request.request_id {
                 if payload == request.payload {
                     return Ok(Some((retry_outcome(outcome), result)));
@@ -648,6 +693,7 @@ impl<S: HostedStateStore> Plane<S> {
         actor: &str,
         request: &HostedRequest,
         applied: Applied,
+        evaluation_time_ms: Option<u64>,
     ) -> Result<(String, Vec<u8>), TransportError> {
         if applied.journal {
             if self.events.len() >= MAX_EVENTS {
@@ -660,6 +706,7 @@ impl<S: HostedStateStore> Plane<S> {
                 &request.payload,
                 applied.outcome,
                 &applied.result,
+                evaluation_time_ms,
             ));
             let bytes = snap(&self.events);
             let next_fence = self
@@ -698,7 +745,7 @@ impl<S: HostedStateStore> Plane<S> {
         actor: &str,
         request: HostedRequest,
     ) -> Result<HostedResponse, TransportError> {
-        let (kind, applied) = match request.operation.as_str() {
+        let (kind, applied, evaluation_time_ms) = match request.operation.as_str() {
             "enroll" => {
                 let mut r = Reader::new(&request.payload);
                 let preview_bytes = rb(&mut r)?;
@@ -710,7 +757,7 @@ impl<S: HostedStateStore> Plane<S> {
                     return HostedResponse::new(request.request_id, outcome, result);
                 }
                 let applied = self.apply_enroll(actor, &request.request_id, &request.payload)?;
-                (EV_ENROLL, applied)
+                (EV_ENROLL, applied, None)
             }
             "policy-publish" => {
                 let mut r = Reader::new(&request.payload);
@@ -722,7 +769,7 @@ impl<S: HostedStateStore> Plane<S> {
                     return HostedResponse::new(request.request_id, outcome, result);
                 }
                 let applied = self.apply_policy(actor, &request.request_id, &request.payload)?;
-                (EV_POLICY, applied)
+                (EV_POLICY, applied, None)
             }
             "policy-fetch" | "policy-sync" => {
                 let Some(scope) = self.scope(&request.scope) else {
@@ -749,7 +796,13 @@ impl<S: HostedStateStore> Plane<S> {
                         return HostedResponse::new(request.request_id, outcome, result);
                     }
                 }
-                let applied = self.apply_review(actor, &request.payload)?;
+                let evaluation_time_ms =
+                    if matches!(op, R_PROOF | R_REPORT | R_CLAIM | R_HANDOFF | R_REVIEWED) {
+                        Some(self.now_ms()?)
+                    } else {
+                        None
+                    };
+                let applied = self.apply_review(actor, &request.payload, evaluation_time_ms)?;
                 if matches!(op, R_GET | R_LIST) {
                     return HostedResponse::new(
                         request.request_id,
@@ -757,11 +810,11 @@ impl<S: HostedStateStore> Plane<S> {
                         applied.result,
                     );
                 }
-                (EV_REVIEW, applied)
+                (EV_REVIEW, applied, evaluation_time_ms)
             }
             _ => return Err(TransportError::UnknownFrame),
         };
-        let (outcome, result) = self.persist(kind, actor, &request, applied)?;
+        let (outcome, result) = self.persist(kind, actor, &request, applied, evaluation_time_ms)?;
         HostedResponse::new(request.request_id, outcome, result)
     }
 
@@ -784,7 +837,7 @@ impl<S: HostedStateStore> Plane<S> {
         request: &HostedRequest,
     ) -> Result<Option<(String, Vec<u8>)>, TransportError> {
         for event in &self.events {
-            let (event_kind, _, request_id, payload, outcome, result) = parse_event(event)?;
+            let (event_kind, _, request_id, payload, outcome, result, _) = parse_event(event)?;
             if event_kind == kind && request_id == request.request_id {
                 return (payload == request.payload)
                     .then_some((outcome, result))
@@ -897,6 +950,17 @@ impl<S: HostedStateStore + Send + 'static> ControlPlaneService<S> {
     pub fn open(store: S) -> Result<Self, TransportError> {
         Ok(Self {
             inner: Mutex::new(Plane::open(store)?),
+        })
+    }
+
+    /// Opens and replays the durable control-plane journal with an explicit
+    /// server clock source for deterministic testing.
+    pub fn open_with_clock(
+        store: S,
+        clock: impl Fn() -> Result<u64, TransportError> + Send + Sync + 'static,
+    ) -> Result<Self, TransportError> {
+        Ok(Self {
+            inner: Mutex::new(Plane::open_with_clock(store, Arc::new(clock))?),
         })
     }
 
@@ -1074,7 +1138,10 @@ fn service_projection(r: &mut Reader<'_>) -> Result<ServiceProjection, Transport
     ServiceProjection::new(rb(r)?, rb(r)?, rb(r)?).map_err(|_| bad())
 }
 
-fn report_input(r: &mut Reader<'_>) -> Result<RefusalReportSubmission, TransportError> {
+fn report_input(
+    r: &mut Reader<'_>,
+    evaluation_time_ms: u64,
+) -> Result<RefusalReportSubmission, TransportError> {
     let attempt = rb(r)?;
     let report = rb(r)?;
     let run = rb(r)?;
@@ -1095,14 +1162,23 @@ fn report_input(r: &mut Reader<'_>) -> Result<RefusalReportSubmission, Transport
     )
     .map_err(|_| bad())?;
     let service = service_projection(r)?;
-    let time = ru(r)?;
+    let _client_time = ru(r)?;
     let paths = if field.is_empty() {
         Vec::new()
     } else {
         vec![field]
     };
     RefusalReportSubmission::new(
-        attempt, report, run, delegation, target, policy, failure, paths, service, time,
+        attempt,
+        report,
+        run,
+        delegation,
+        target,
+        policy,
+        failure,
+        paths,
+        service,
+        evaluation_time_ms,
     )
     .map_err(|_| bad())
 }
