@@ -30,9 +30,6 @@ use pqvcs_server_core::hosted_operations::{
     OperationsSinkError, ReadinessProbe, SampleWindow, ScopedMutationFact, ServiceReadiness,
 };
 
-/// Version identifier for this service-side operations adapter contract.
-pub const SERVICE_OPERATIONS_SCHEMA_VERSION: &str = "pqvcs-hosted-service-operations/v1";
-
 /// Errors produced by the hosted-service operations adapter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServiceOperationsError {

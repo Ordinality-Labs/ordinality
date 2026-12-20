@@ -1430,15 +1430,6 @@ pub mod payload {
             Ok((false, subject, ru(&mut r)?, Vec::new()))
         }
     }
-
-    /// Reads one bounded field from an item projection.
-    pub fn item_field(bytes: &[u8], index: usize) -> Result<Vec<u8>, TransportError> {
-        let mut r = Reader::new(bytes);
-        for _ in 0..index {
-            let _ = rb(&mut r)?;
-        }
-        rb(&mut r)
-    }
 }
 
 const MAX_COMMIT_ROUNDS: usize = 8;
@@ -2518,20 +2509,6 @@ pub fn decode_archive_payload(
             aggregate_bytes,
         },
     ))
-}
-
-fn encode_id_list(ids: &[[u8; 48]]) -> Result<Vec<u8>, LifecycleError> {
-    let mut out = Vec::new();
-    put_n(&mut out, ids.len()).map_err(|_| malformed("proof id count"))?;
-    for id in ids {
-        put_b(&mut out, id).map_err(|_| malformed("proof id"))?;
-    }
-    Ok(out)
-}
-
-/// Encodes an export transport payload.
-pub fn encode_export_payload(proof_ids: &[[u8; 48]]) -> Result<Vec<u8>, LifecycleError> {
-    encode_id_list(proof_ids)
 }
 
 /// Decodes an export transport payload.
