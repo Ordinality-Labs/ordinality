@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use pqvcs_server_core::change_proof::{
+use pqvcs_wire::change_proof::{
     self, canonical_digest_preimage, domain_digest, evaluate_at_with_objects, DigestDomain,
     PccValue, ProofEnvelope, ProofVerdict, ProofVersion, RecordKind,
 };

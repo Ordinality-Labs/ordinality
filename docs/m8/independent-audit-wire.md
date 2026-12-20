@@ -71,7 +71,7 @@ No implementation repair was made in this audit: the repair belongs to the repla
 
 | Command/check | Exit/result |
 | --- | --- |
-| `python3 scripts/m8-check.py matrix` | **exit 0**; status `passed`; 15/15 rows passed. Historical binary SHA-384 `sha384:ffe444e0bda8acfa2637f2f708ff0393d2b8ac56aa48d1e49893aa83a6c0c0a729fbf1c48849454d3d8428226fe6e033`; candidate binary SHA-384 `sha384:89b572634a4e6a75da90d42114e4c73d91be0cacefe6e8ee30de71db23eb05bc109d51e6085ea386b3d8b87acd69d587`. Output digest `sha384:39c7effb88c4e4a0d2d74c237f233802280b69a7df9aa6af70ee22f5ba08c351c67509da81bf050542ca9bb08795b12a`. |
+| `python3 scripts/m8-check.py matrix` | **exit 0**; status `passed`; 15/15 rows passed. Historical binary SHA-384 `sha384:ffe444e0bda8acfa2637f2f708ff0393d2b8ac56aa48d1e49893aa83a6c0c0a729fbf1c48849454d3d8428226fe6e033`; candidate binary SHA-384 `sha384:89b572634a4e6a75da90d42114e4c73d91be0cacefe6e8ee30de71db23eb05bc109d51e6085ea386b3d8b87acd69d587`. Output digest `sha384:ca2f0e0b2b15d0b7620c01c11baf8e0991e04d1684c0d3de9734a8a7a184605fc22ea0c4bff5b277c23cd6648a8a0556`. |
 | `python3 -m unittest discover -s docs/m7 -p 'test_wire_*.py'` | **exit 0**; 22/22 passed. |
 | `python3 -m unittest docs/m7/test_roster_transition_vectors.py` | **exit 0**; 4/4 passed; frozen vectors. |
 | `python3 -m unittest docs/m8/test_independent_reader.py docs/m8/test_compatibility_manifest.py` | **exit 0**; 31/31 passed; corpus frozen. Independent post-fix/diagnostic/pins recheck. |
