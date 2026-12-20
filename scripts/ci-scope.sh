@@ -96,7 +96,7 @@ classify_paths() {
                 ;;
         esac
         case "$path" in
-            scripts/automation/*|.githooks/*|scripts/ci-scope.sh|scripts/prune-gha-target-caches.py|scripts/prune-target-cache.py|scripts/restore-git-mtime.py)
+            scripts/automation/*|.githooks/*|scripts/ci-scope.sh|scripts/prune-gha-target-caches.py|scripts/prune-target-cache.py|scripts/restore-git-mtime.py|scripts/diff-pe-summary.py|scripts/cargo-env.sh|scripts/check-action-pins.py|.mergify.yml|.github/workflows/check.yml|.github/workflows/gitleaks.yml|.github/workflows/privacy-guard.yml|.github/workflows/codeql.yml)
                 automation=true
                 ;;
         esac
