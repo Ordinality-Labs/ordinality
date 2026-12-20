@@ -186,6 +186,135 @@ else:
         self.assertIn("already deleted (404)", live.stdout)
         self.assertEqual(deleted_log.read_text(encoding="utf-8").strip(), "10")
 
+    def test_keep_two_retains_two_newest_content_hashed_entries_per_lane(self) -> None:
+        caches = [
+            {
+                "id": 501,
+                "ref": "refs/heads/main",
+                "key": "rust-target-build-Linux-X64-tc1-lock1-srchash1",
+                "created_at": "2026-12-18T01:00:00Z",
+                "last_accessed_at": "2026-12-18T01:00:00Z",
+                "size_in_bytes": 140_000_000,
+            },
+            {
+                "id": 502,
+                "ref": "refs/heads/main",
+                "key": "rust-target-build-Linux-X64-tc1-lock1-srchash2",
+                "created_at": "2026-12-18T02:00:00Z",
+                "last_accessed_at": "2026-12-18T02:00:00Z",
+                "size_in_bytes": 140_000_000,
+            },
+            {
+                "id": 503,
+                "ref": "refs/heads/main",
+                "key": "rust-target-build-Linux-X64-tc1-lock1-srchash3",
+                "created_at": "2026-12-18T03:00:00Z",
+                "last_accessed_at": "2026-12-18T03:00:00Z",
+                "size_in_bytes": 140_000_000,
+            },
+            {
+                "id": 601,
+                "ref": "refs/heads/main",
+                "key": "rust-target-NoDefaultTests-Windows-X64-tc1-lock1-srchash1",
+                "created_at": "2026-12-18T01:00:00Z",
+                "last_accessed_at": "2026-12-18T01:00:00Z",
+                "size_in_bytes": 120_000_000,
+            },
+            {
+                "id": 602,
+                "ref": "refs/heads/main",
+                "key": "rust-target-NoDefaultTests-Windows-X64-tc1-lock1-srchash2",
+                "created_at": "2026-12-18T02:00:00Z",
+                "last_accessed_at": "2026-12-18T02:00:00Z",
+                "size_in_bytes": 120_000_000,
+            },
+        ]
+
+        env, deleted_log = self.make_gh_stub(caches)
+        proc = self.run_script(env, "--ref", "refs/heads/main", "--keep", "2")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+        deleted_ids = [line.strip() for line in deleted_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual(deleted_ids, ["501"])
+
+    def test_groups_legacy_three_hash_and_script_versioned_four_hash_keys_in_same_lane(self) -> None:
+        tc_hash = "a" * 64
+        lock_hash = "b" * 64
+        script_hash_v1 = "c" * 64
+        script_hash_v2 = "d" * 64
+        src_hash_1 = "1" * 64
+        src_hash_2 = "2" * 64
+        src_hash_3 = "3" * 64
+
+        caches = [
+            # Legacy 3-hash entries on Linux build (pre-migration)
+            {
+                "id": 701,
+                "ref": "refs/heads/main",
+                "key": f"rust-target-build-Linux-X64-{tc_hash}-{lock_hash}-{src_hash_1}",
+                "created_at": "2026-12-19T04:16:00Z",
+                "last_accessed_at": "2026-12-19T04:16:00Z",
+                "size_in_bytes": 150_000_000,
+            },
+            {
+                "id": 702,
+                "ref": "refs/heads/main",
+                "key": f"rust-target-build-Linux-X64-{tc_hash}-{lock_hash}-{src_hash_2}",
+                "created_at": "2026-12-19T05:16:00Z",
+                "last_accessed_at": "2026-12-19T05:16:00Z",
+                "size_in_bytes": 150_000_000,
+            },
+            # New 4-hash script-versioned entries on the same Linux build lane
+            {
+                "id": 703,
+                "ref": "refs/heads/main",
+                "key": f"rust-target-build-Linux-X64-{tc_hash}-{lock_hash}-{script_hash_v1}-{src_hash_2}",
+                "created_at": "2026-12-19T06:16:00Z",
+                "last_accessed_at": "2026-12-19T06:16:00Z",
+                "size_in_bytes": 150_000_000,
+            },
+            {
+                "id": 704,
+                "ref": "refs/heads/main",
+                "key": f"rust-target-build-Linux-X64-{tc_hash}-{lock_hash}-{script_hash_v2}-{src_hash_3}",
+                "created_at": "2026-12-19T07:16:00Z",
+                "last_accessed_at": "2026-12-19T07:16:00Z",
+                "size_in_bytes": 150_000_000,
+            },
+            # Windows NoDefaultTests: 2 legacy + 1 script-versioned -> keep newest 2 (802, 803), delete 801
+            {
+                "id": 801,
+                "ref": "refs/heads/main",
+                "key": f"rust-target-NoDefaultTests-Windows-X64-{tc_hash}-{lock_hash}-{src_hash_1}",
+                "created_at": "2026-12-19T04:16:00Z",
+                "last_accessed_at": "2026-12-19T04:16:00Z",
+                "size_in_bytes": 120_000_000,
+            },
+            {
+                "id": 802,
+                "ref": "refs/heads/main",
+                "key": f"rust-target-NoDefaultTests-Windows-X64-{tc_hash}-{lock_hash}-{src_hash_2}",
+                "created_at": "2026-12-19T05:16:00Z",
+                "last_accessed_at": "2026-12-19T05:16:00Z",
+                "size_in_bytes": 120_000_000,
+            },
+            {
+                "id": 803,
+                "ref": "refs/heads/main",
+                "key": f"rust-target-NoDefaultTests-Windows-X64-{tc_hash}-{lock_hash}-{script_hash_v1}-{src_hash_2}",
+                "created_at": "2026-12-19T06:16:00Z",
+                "last_accessed_at": "2026-12-19T06:16:00Z",
+                "size_in_bytes": 120_000_000,
+            },
+        ]
+
+        env, deleted_log = self.make_gh_stub(caches)
+        proc = self.run_script(env, "--ref", "refs/heads/main", "--keep", "2")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+        deleted_ids = [line.strip() for line in deleted_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual(set(deleted_ids), {"701", "702", "801"})
+
 
 if __name__ == "__main__":
     unittest.main()

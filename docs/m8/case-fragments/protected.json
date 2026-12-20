@@ -1,0 +1,558 @@
+{
+  "schema": "pqvcs/m8-case-fragment/v1",
+  "task": "M8-0.2",
+  "status": "registered-real-lane-fragment",
+  "suite": "protected",
+  "nativeSet": null,
+  "mode": "real",
+  "ownerTask": "M8-3.3",
+  "verificationLabel": "PROTECTED",
+  "cases": [
+    {
+      "caseId": "M8Q-PROT-001",
+      "suite": "protected",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.3",
+      "status": "registered-real-case",
+      "title": "first protected v2 publication rereads exact Git and receipt facts",
+      "acceptanceCriteria": [
+        "AC-07",
+        "AC-08"
+      ],
+      "verificationLabel": "PROTECTED",
+      "command": "python scripts/m7-qualify.py protected --mode real",
+      "expectedOutcome": "host-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01",
+        "WITNESS-OP-01",
+        "WITNESS-OP-02",
+        "WITNESS-OP-03",
+        "WITNESS-OP-04"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2"
+        ],
+        "roles": [
+          "policy-publisher",
+          "witness-submitter",
+          "evidence-writer"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly the first authorized protected v2 publication binds actor, proposal, paths, action, policy and operation ID, then rereads the actual Git ref, tree, mapping, ordinal head and receipt before composing the PCC.",
+        "negativeControls": [
+          {
+            "id": "adjacent-receipt",
+            "effect": "A receipt for an adjacent change or empty placeholder cannot manufacture publication success.",
+            "expectedOutcome": "refused-before-effect",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "race-before-reread",
+            "effect": "A Git or mapping race discovered on reread refuses the publication claim rather than composes authority.",
+            "expectedOutcome": "host-conflict",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "network-event",
+          "database-transaction",
+          "custody-journal",
+          "authoritative-reread",
+          "state-before-after",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-one-first-protected-publication",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly the first authorized protected v2 publication binds actor, proposal, paths, action, policy and operation ID, then rereads the actual Git ref, tree, mapping, ordinal head and receipt before composing the PCC."
+        },
+        {
+          "id": "negative-adjacent-receipt",
+          "expect": "A receipt for an adjacent change or empty placeholder cannot manufacture publication success."
+        },
+        {
+          "id": "negative-race-before-reread",
+          "expect": "A Git or mapping race discovered on reread refuses the publication claim rather than composes authority."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "first/next Git reread evidence, exact receipt and PCC composition transcript",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-PROT-002",
+      "suite": "protected",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.3",
+      "status": "registered-real-case",
+      "title": "subsequent publication and both closure encodings replay independently",
+      "acceptanceCriteria": [
+        "AC-07",
+        "AC-08"
+      ],
+      "verificationLabel": "PROTECTED",
+      "command": "python scripts/m7-qualify.py protected --mode real",
+      "expectedOutcome": "host-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01",
+        "WITNESS-OP-01",
+        "WITNESS-OP-02",
+        "WITNESS-OP-03",
+        "WITNESS-OP-04"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2"
+        ],
+        "roles": [
+          "policy-publisher",
+          "witness-submitter",
+          "evidence-writer"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly the subsequent protected publication replays descriptor dependencies through the historical cut and both mixed and self-contained closure encodings reproduce their own original digest, verdict, JSON and exit.",
+        "negativeControls": [
+          {
+            "id": "conflicting-closure-copy",
+            "effect": "Missing, conflicting, unused, duplicate, oversized, cyclic or unknown closure entries are refused rather than resolved from a cache, URL or service.",
+            "expectedOutcome": "exit-1",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "cross-encoding-digest-swap",
+            "effect": "One closure encoding cannot borrow the envelope digest or verdict of the other encoding.",
+            "expectedOutcome": "exit-1",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "network-event",
+          "custody-journal",
+          "authoritative-reread",
+          "offline-replay",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-one-subsequent-publication-plus-two-replayable-closure-forms",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly the subsequent protected publication replays descriptor dependencies through the historical cut and both mixed and self-contained closure encodings reproduce their own original digest, verdict, JSON and exit."
+        },
+        {
+          "id": "negative-conflicting-closure-copy",
+          "expect": "Missing, conflicting, unused, duplicate, oversized, cyclic or unknown closure entries are refused rather than resolved from a cache, URL or service."
+        },
+        {
+          "id": "negative-cross-encoding-digest-swap",
+          "expect": "One closure encoding cannot borrow the envelope digest or verdict of the other encoding."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "mixed and self-contained closure replay outputs and independent dependency evidence",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-PROT-003",
+      "suite": "protected",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.3",
+      "status": "registered-real-case",
+      "title": "witness mismatch missing dependency and malformed-first exits stay ordered",
+      "acceptanceCriteria": [
+        "AC-07"
+      ],
+      "verificationLabel": "PROTECTED",
+      "command": "python scripts/m7-qualify.py protected --mode real",
+      "expectedOutcome": "local-refused",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01",
+        "WITNESS-OP-01",
+        "WITNESS-OP-02",
+        "WITNESS-OP-03",
+        "WITNESS-OP-04"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2"
+        ],
+        "roles": [
+          "evidence-writer",
+          "auditor"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly a well-framed substituted witness publication reaches exit 1 with ERR_PCC_WITNESS_MISMATCH, a missing referenced object exits 2 with its exact ID, and malformed bytes fail structurally before binding errors.",
+        "negativeControls": [
+          {
+            "id": "substituted-witness",
+            "effect": "Another valid publication witness byte set with consistent outer framing fails as ERR_PCC_WITNESS_MISMATCH.",
+            "expectedOutcome": "exit-1",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "missing-dependency",
+            "effect": "A missing referenced object is incomplete with exit 2 and the exact identifier, not malformed or accepted.",
+            "expectedOutcome": "exit-2",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "malformed-first-order",
+            "effect": "Malformed or contradictory supplied bytes fail before binding errors in the preserved first-failure order.",
+            "expectedOutcome": "exit-1",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "custody-journal",
+          "offline-replay",
+          "state-before-after",
+          "durable-effect-count",
+          "authoritative-reread"
+        ],
+        "effectAccounting": {
+          "positive": "zero-publication-effects-for-negative-verifier-cases",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly a well-framed substituted witness publication reaches exit 1 with ERR_PCC_WITNESS_MISMATCH, a missing referenced object exits 2 with its exact ID, and malformed bytes fail structurally before binding errors."
+        },
+        {
+          "id": "negative-substituted-witness",
+          "expect": "Another valid publication witness byte set with consistent outer framing fails as ERR_PCC_WITNESS_MISMATCH."
+        },
+        {
+          "id": "negative-missing-dependency",
+          "expect": "A missing referenced object is incomplete with exit 2 and the exact identifier, not malformed or accepted."
+        },
+        {
+          "id": "negative-malformed-first-order",
+          "expect": "Malformed or contradictory supplied bytes fail before binding errors in the preserved first-failure order."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "exit-code matrix, diagnostic order and exact error identifiers",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-PROT-004",
+      "suite": "protected",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.3",
+      "status": "registered-real-case",
+      "title": "stale previous and same-run ACW scope refusal causes no mutation",
+      "acceptanceCriteria": [
+        "AC-02",
+        "AC-07"
+      ],
+      "verificationLabel": "PROTECTED",
+      "command": "python scripts/m7-qualify.py protected --mode real",
+      "expectedOutcome": "local-refused",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01",
+        "WITNESS-OP-01",
+        "WITNESS-OP-02",
+        "WITNESS-OP-03",
+        "WITNESS-OP-04"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2"
+        ],
+        "roles": [
+          "policy-publisher",
+          "evidence-writer"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly a stale previous Git state or same-run out-of-scope Agent Change Warrant is refused before mutation with ERR_ACW_SCOPE where applicable, zero working-tree or Git change and zero outbound connection.",
+        "negativeControls": [
+          {
+            "id": "stale-previous",
+            "effect": "A stale previous ref, tree, mapping or ordinal head refuses composition before publication.",
+            "expectedOutcome": "refused-before-effect",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "same-run-acw-scope",
+            "effect": "The same-run ACW scope violation produces no mutation, no network repair and no outbound connection.",
+            "expectedOutcome": "refused-before-effect",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "network-event",
+          "authoritative-reread",
+          "state-before-after",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "zero-mutations-for-acw-and-stale-previous-refusals",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly a stale previous Git state or same-run out-of-scope Agent Change Warrant is refused before mutation with ERR_ACW_SCOPE where applicable, zero working-tree or Git change and zero outbound connection."
+        },
+        {
+          "id": "negative-stale-previous",
+          "expect": "A stale previous ref, tree, mapping or ordinal head refuses composition before publication."
+        },
+        {
+          "id": "negative-same-run-acw-scope",
+          "expect": "The same-run ACW scope violation produces no mutation, no network repair and no outbound connection."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "same-run ERR_ACW_SCOPE evidence and zero-delta filesystem/Git snapshots",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-PROT-005",
+      "suite": "protected",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.3",
+      "status": "registered-real-case",
+      "title": "signed Git publications and portable verdicts reject missing or contradictory evidence",
+      "acceptanceCriteria": [
+        "AC-07",
+        "AC-08"
+      ],
+      "verificationLabel": "PROTECTED",
+      "command": "python scripts/m7-qualify.py protected --mode real",
+      "expectedOutcome": "local-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01",
+        "WITNESS-OP-01",
+        "WITNESS-OP-02",
+        "WITNESS-OP-03",
+        "WITNESS-OP-04"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2"
+        ],
+        "roles": [
+          "evidence-writer",
+          "auditor"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly signed Git publications and portable verifier verdicts agree on first and subsequent reads, while missing or contradictory evidence produces the registered negative exit without network repair or rewrite.",
+        "negativeControls": [
+          {
+            "id": "missing-evidence",
+            "effect": "Missing canonical reconciliation, descriptor or dependency evidence is incomplete and cannot be treated as authority.",
+            "expectedOutcome": "exit-2",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "contradictory-evidence",
+            "effect": "Contradictory or producer-verdict evidence cannot replace independent replay and is refused.",
+            "expectedOutcome": "exit-1",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "custody-journal",
+          "authoritative-reread",
+          "offline-replay",
+          "state-before-after",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-one-portable-verdict-per-original-publication",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly signed Git publications and portable verifier verdicts agree on first and subsequent reads, while missing or contradictory evidence produces the registered negative exit without network repair or rewrite."
+        },
+        {
+          "id": "negative-missing-evidence",
+          "expect": "Missing canonical reconciliation, descriptor or dependency evidence is incomplete and cannot be treated as authority."
+        },
+        {
+          "id": "negative-contradictory-evidence",
+          "expect": "Contradictory or producer-verdict evidence cannot replace independent replay and is refused."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "portable verdict comparison and missing/contradictory evidence controls",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    }
+  ]
+}

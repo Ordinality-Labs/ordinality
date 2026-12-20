@@ -26,7 +26,7 @@ use std::fmt;
 
 use crate::change_proof::{
     self, Digest384, IncompleteProof, MissingDependency, PccRefusal, ProofEnvelope, ProofRecord,
-    ProofVerdict, RecordKind,
+    ProofTrustAnchors, ProofVerdict, RecordKind, RefusalCode,
 };
 use crate::hosted_enrollment::HostedScope;
 use crate::rec_codec::{put_b, RecordError};
@@ -52,15 +52,6 @@ fn malformed(what: &'static str) -> HostedReviewError {
 fn copy_digest48(bytes: &[u8], what: &'static str) -> Result<[u8; 48], HostedReviewError> {
     let mut out = [0u8; 48];
     if bytes.len() != 48 {
-        return Err(malformed(what));
-    }
-    out.copy_from_slice(bytes);
-    Ok(out)
-}
-
-fn copy_id16(bytes: &[u8], what: &'static str) -> Result<[u8; 16], HostedReviewError> {
-    let mut out = [0u8; 16];
-    if bytes.len() != 16 {
         return Err(malformed(what));
     }
     out.copy_from_slice(bytes);
@@ -752,20 +743,14 @@ fn validate_proof_scope(
     envelope: &ProofEnvelope,
     scope: &HostedScope,
 ) -> Result<(), HostedReviewError> {
-    let header = record(envelope, RecordKind::Header)?;
-    let repository = record(envelope, RecordKind::Repository)?;
-    if copy_id16(&req_bytes(repository, 2)?, "proof repository id")?
-        != scope.repository.repository_id
-        || req_uint(header, 4)? != scope.repository.format
-        || req_bytes(header, 5)? != scope.repository.hash_algorithm
-        || req_bytes(header, 6)? != scope.repository.signature_profile
-        || copy_id16(&req_bytes(repository, 3)?, "proof authority journal id")?
-            != scope.authority_journal_id
-        || copy_id16(&req_bytes(repository, 4)?, "proof target log id")? != scope.target_log_id
-    {
-        return Err(HostedReviewError::ScopeMismatch);
-    }
-    Ok(())
+    crate::hosted_scope::validate_proof_scope(envelope, scope).map_err(|error| match error {
+        crate::hosted_scope::ProofScopeValidationError::Mismatch => {
+            HostedReviewError::ScopeMismatch
+        }
+        crate::hosted_scope::ProofScopeValidationError::MalformedInput(what) => {
+            HostedReviewError::MalformedInput(what)
+        }
+    })
 }
 
 fn proof_trace(
@@ -1105,12 +1090,34 @@ pub struct SharedExceptionQueue {
     subjects: BTreeMap<[u8; 16], Subject>,
     proof_groups: BTreeMap<ProofGroupKey, [u8; 16]>,
     report_groups: BTreeMap<ReportGroupKey, [u8; 16]>,
+    trust_anchors: BTreeMap<HostedScope, ProofTrustAnchors>,
 }
 
 impl SharedExceptionQueue {
     /// Creates an empty queue.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Registers cryptographic proof trust anchors for `scope`.
+    ///
+    /// Proof ingestion fails closed unless trust anchors are registered for the
+    /// target scope.
+    pub fn set_trust_anchors(
+        &mut self,
+        scope: HostedScope,
+        anchors: ProofTrustAnchors,
+    ) -> Result<(), HostedReviewError> {
+        if anchors.is_empty() {
+            return Err(malformed("trust anchors"));
+        }
+        self.trust_anchors.insert(scope, anchors);
+        Ok(())
+    }
+
+    /// Returns the registered proof trust anchors for `scope`, if any.
+    pub fn trust_anchors(&self, scope: &HostedScope) -> Option<&ProofTrustAnchors> {
+        self.trust_anchors.get(scope)
     }
 
     /// Returns the number of distinct grouped subjects.
@@ -1133,7 +1140,17 @@ impl SharedExceptionQueue {
         let envelope =
             change_proof::decode(&input.proof_bytes).map_err(HostedReviewError::ProofEvidence)?;
         validate_proof_scope(&envelope, scope)?;
-        let (kind, outcome, basis, missing) = match change_proof::evaluate(&input.proof_bytes) {
+        let Some(trust_anchors) = self.trust_anchors.get(scope) else {
+            return Err(HostedReviewError::ProofRefused(PccRefusal::new(
+                RefusalCode::AcwSignatureInvalid,
+                "trustAnchors",
+            )));
+        };
+        let (kind, outcome, basis, missing) = match change_proof::evaluate_verified(
+            &input.proof_bytes,
+            input.logical_time_ms,
+            trust_anchors,
+        ) {
             ProofVerdict::Accepted(_) => (
                 QueueItemKind::AcceptedProof,
                 QueueOutcome::Accepted,

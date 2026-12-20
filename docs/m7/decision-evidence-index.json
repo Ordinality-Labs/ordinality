@@ -1,0 +1,384 @@
+{
+  "schema": "pqvcs/m7-founder-evidence-index/v1",
+  "generatedAtMs": 1797647604294,
+  "status": "internal-redacted-index; no approval or enablement",
+  "candidate": {
+    "implementationMergeRevision": "62ab439af3f376fdf954e4cf4a105336a2997fed",
+    "auditedImplementationRevision": "9894f76174b896f2dd15d4516977321c344c114c",
+    "mergeInputs": {
+      "m7/wave4-win-native-verify": "3b58dea350e905a243ebcd1e2792227bfa9eb605",
+      "m7/scrum-282-m7-4.1": "c382c495ff36518f0cef81e83491ce81a8d321ec",
+      "m7/scrum-283-m7-4.2": "b6b02102957806112684228222f7a787ebbff719"
+    },
+    "artifactOverlayPaths": [
+      "docs/m7/m8-wire-dossier.md",
+      "docs/m7/m8-wire-dossier.json",
+      "docs/m7/dossier-evidence.json",
+      "docs/m7/founder-decision-record.md",
+      "docs/m7/decision-evidence-index.json",
+      "docs/m7/decision-evidence.json",
+      "docs/m4/standalone-format/manifest.json",
+      "docs/m7/qualification-case-manifest.json",
+      "docs/m7/test_m7_qualify.py",
+      "scripts/m7-qualify.py"
+    ],
+    "selfReferenceBoundary": "a committed artifact cannot contain the hash of its own final commit; the implementation merge revision and artifact digests are therefore pinned here, while the final HEAD and post-commit verification are recorded in the external run report"
+  },
+  "acceptanceCriteria": [
+    {
+      "id": "AC-01",
+      "status": "PASS",
+      "scope": "synthetic/internal engineering boundary",
+      "evidence": "external admission decision matrix, pending-G2 denial, signer/scope/expiry/revocation negatives, incident release gate",
+      "note": "PASS means default-deny boundary evidence only; it is not external approval."
+    },
+    {
+      "id": "AC-02",
+      "status": "BLOCKED-EXTERNAL",
+      "scope": "native platform",
+      "evidence": "native Linux lane passed on Linux; native Windows host lane passed at 3b58dea but final post-merge Windows confirmation is pending",
+      "note": "Linux evidence never substitutes for Windows."
+    },
+    {
+      "id": "AC-03",
+      "status": "BLOCKED-EXTERNAL",
+      "scope": "production service",
+      "evidence": "wrong identity/replay/scope negatives exist, but no TLS 1.3 production encrypted endpoint/real two-team service qualification exists",
+      "note": "M7A-F-01/F-02 remain open."
+    },
+    {
+      "id": "AC-04",
+      "status": "BLOCKED-EXTERNAL",
+      "scope": "production durability",
+      "evidence": "local CAS/fence/retry tests exist, but no live PostgreSQL two-writer/crash/capacity qualification exists",
+      "note": "M7A-F-04 remains open."
+    },
+    {
+      "id": "AC-05",
+      "status": "PASS",
+      "scope": "synthetic/local control-plane",
+      "evidence": "policy convergence, stale ACW, review restart, handoff, revision conflict and replacement-head tests pass",
+      "note": "not production distribution evidence."
+    },
+    {
+      "id": "AC-06",
+      "status": "PASS",
+      "scope": "synthetic/local roster-witness",
+      "evidence": "epoch 0\u21921\u21922 transition, strict/intersection/stale/mixed/crash negatives and vector agreement pass",
+      "note": "real independent operator network evidence remains absent."
+    },
+    {
+      "id": "AC-07",
+      "status": "PASS",
+      "scope": "synthetic/local protected CLI",
+      "evidence": "first/subsequent Git rereads, protected journey, missing evidence exit 2, ERR_PCC_WITNESS_MISMATCH exit 1 and stale previous refusal",
+      "note": "strong local protected proof evidence."
+    },
+    {
+      "id": "AC-08",
+      "status": "PASS",
+      "scope": "M8 compatibility evidence",
+      "evidence": "independent reader agreement, golden replay, exact refused offsets, legacy unchanged bytes, bounded chain/downgrade tests and this dossier",
+      "note": "candidate only; no freeze."
+    },
+    {
+      "id": "AC-09",
+      "status": "BLOCKED-EXTERNAL",
+      "scope": "production custody/terms enforcement",
+      "evidence": "terms/custody/exit reducer boundaries pass synthetically, but production service intake enforcement and real custody separation are absent",
+      "note": "external admission remains closed."
+    },
+    {
+      "id": "AC-10",
+      "status": "BLOCKED-EXTERNAL",
+      "scope": "both-platform exit",
+      "evidence": "Linux offline replay passes; Windows final clean isolated post-merge evidence is pending",
+      "note": "no cross-platform substitution."
+    },
+    {
+      "id": "AC-11",
+      "status": "PASS",
+      "scope": "synthetic/contract observability",
+      "evidence": "operations reducer, denominators, alerts, telemetry-loss behavior and secret-redaction contract tests pass",
+      "note": "not deployed production observability evidence."
+    },
+    {
+      "id": "AC-12",
+      "status": "BLOCKED-EXTERNAL",
+      "scope": "production recovery",
+      "evidence": "sealed backup/recovery unit evidence exists, but no timed real independent-custody restore qualification exists",
+      "note": "M7A-F-04 remains open."
+    },
+    {
+      "id": "AC-13",
+      "status": "PASS",
+      "scope": "synthetic incident/rollout drill",
+      "evidence": "severity routing, halt, write freeze, dual approval, canary abort, forward-only recovery and exit drill evidence passes",
+      "note": "no real notification or external rollout."
+    },
+    {
+      "id": "AC-14",
+      "status": "PENDING-FOUNDER",
+      "scope": "final review and platform completion",
+      "evidence": "audit ledgers, final evidence index and dossier are assembled; Daniel\u2019s human founder review and final Windows confirmation remain pending",
+      "note": "not an engineering pass or launch approval."
+    }
+  ],
+  "gates": {
+    "g2": {
+      "status": "PENDING-FOUNDER",
+      "owner": "Daniel Whitaker",
+      "disposition": "no continue/revise/stop decision recorded"
+    },
+    "externalG1": {
+      "status": "CLOSED-PROHIBITED",
+      "disposition": "external tenant data prohibited; checklist incomplete/unsigned",
+      "checklist": [
+        "tenant data classes and exclusions",
+        "production custody and backup responsibilities",
+        "operator independence and failure-domain evidence",
+        "key lifecycle and backup custody",
+        "retention/deletion/purge/cancellation/export windows",
+        "service limits and abuse handling",
+        "accountable incident owner/contact/escalation",
+        "permitted product/marketing claims",
+        "legal/compliance review",
+        "continue/revise/stop criteria",
+        "tenant acknowledgement exact revision",
+        "independent founder/operations/legal signatures"
+      ]
+    },
+    "g3": {
+      "status": "NOT-ELIGIBLE",
+      "reason": "missing G1, G2 continue, production evidence, exact cohort/build authority and monitoring/exit approval"
+    },
+    "abortOwner": {
+      "status": "UNRESOLVED-BLOCKS-G3",
+      "currentAuthorizedHuman": null,
+      "syntheticRole": "release-owner",
+      "requiredDecision": "Daniel must name the accountable abort owner in any future exact G3 packet"
+    },
+    "m8Wire": {
+      "status": "CANDIDATE-ASSEMBLED-NOT-FROZEN",
+      "questions": [
+        "M8-Q1",
+        "M8-Q2",
+        "M8-Q3",
+        "M8-Q4",
+        "M8-Q5",
+        "M8-Q6",
+        "M8-Q7",
+        "M8-Q8",
+        "M8-Q9",
+        "M8-Q10"
+      ]
+    }
+  },
+  "proofOfNoExternalEnablement": {
+    "noExternalTenantData": true,
+    "noInventedApproval": true,
+    "noTenantAction": true,
+    "noPublicRelease": true,
+    "noUnauthorizedFormatFreeze": true,
+    "externalAdmission": "closed-pending-g1-g2-g3",
+    "productionQualificationClaimed": false
+  },
+  "artifacts": [
+    {
+      "kind": "m8-wire-dossier-md",
+      "path": "docs/m7/m8-wire-dossier.md",
+      "sha384": "sha384:7aedea4b244f3fa77937ffdf78cb93c2e0b4765a03d7237fed88f6ae90052bcd483778d3a7f9a932c1faac9d2d183163",
+      "bytes": 14545
+    },
+    {
+      "kind": "m8-wire-dossier-json",
+      "path": "docs/m7/m8-wire-dossier.json",
+      "sha384": "sha384:8f5d95ad7bad655f0970d7d135386a30ce660f5a2421ec2c44210f9113bb977c2b84054eae1f9a42088337b3b5cec16e",
+      "bytes": 22725
+    },
+    {
+      "kind": "dossier-evidence",
+      "path": "docs/m7/dossier-evidence.json",
+      "sha384": "sha384:132d945aa98f7981d0bbe26cea2c28a1cf2328e9f1c9465ae83ba2978bf67c493c3d8a2c50710fe54f7f8637f4f5c635",
+      "bytes": 10670
+    },
+    {
+      "kind": "founder-decision-record",
+      "path": "docs/m7/founder-decision-record.md",
+      "sha384": "sha384:c3fac519ede4061e635f819e8f87a95944004688f2052a13835114dc5198ba286752c6f6c5896eadf76a4e8c920643d3",
+      "bytes": 10412
+    },
+    {
+      "kind": "m6-audit-ledger",
+      "path": "docs/m7/m6-postfix-audit-ledger.md",
+      "sha384": "sha384:2824ace2ef341dda70018f638f0d49b72772d0afd7f4bdc1b85f9eea2716805d144609540449f53ed2459dbdb958d4b4",
+      "bytes": 17945
+    },
+    {
+      "kind": "m6-audit-evidence",
+      "path": "docs/m7/audit-m6-evidence.json",
+      "sha384": "sha384:8766702d7ded2b3519ea6bf975a824050811003553fbc70be5a6942d7ed36a85782f3f102f78ead5d6b9d61ec5e9965a",
+      "bytes": 31399
+    },
+    {
+      "kind": "m7-independent-audit",
+      "path": "docs/m7/independent-audit-m7.md",
+      "sha384": "sha384:3940fb89a4cb3e65cd653283b1e58e60b0f335efa35f6b926c538afcc7439d626ade407f8666bf72fbd6cafdb53bda6e",
+      "bytes": 23982
+    },
+    {
+      "kind": "m7-audit-evidence",
+      "path": "docs/m7/audit-m7-evidence.json",
+      "sha384": "sha384:8e85e23f1373cd99f04a6d8acd00ad41407140a3f467aa8fbb88aadd62f9391c66d7c116c29336e1ad8745d0f3b69cea",
+      "bytes": 17666
+    },
+    {
+      "kind": "m7-audit-input-manifest",
+      "path": "docs/m7/audit-m7-input-manifest.json",
+      "sha384": "sha384:1eb07c15e4bc6ab115ba7b88075d159e5d3eb0fe6260acb4e72578795d4a782c7db01a6c8155068976b1730caebf4713",
+      "bytes": 27599
+    },
+    {
+      "kind": "candidate-wire-table-json",
+      "path": "docs/m7/candidate-wire-table.json",
+      "sha384": "sha384:90597cd97ae94049d01870586685dc9f113f2f00f5b49084de6469d233744615f9d1bc63ef50cac181569d3f9cbc1fbc",
+      "bytes": 16961
+    },
+    {
+      "kind": "wire-vector-manifest",
+      "path": "docs/m7/wire-vectors/manifest.json",
+      "sha384": "sha384:e9b73fc3c7fdb519cb69c411dd34e9f406c5f602fc7b8efa8de0148f52a8d0a1a9b964fe702f8b42e191821fa42a7001",
+      "bytes": 1517092
+    },
+    {
+      "kind": "roster-vector-manifest",
+      "path": "docs/m7/roster-transition-vectors/manifest.json",
+      "sha384": "sha384:5f7236aed5ec2e41ac75877bb6f024961e625d22781e858176a62ffaae2b7e3bcace21d4e652a09874ffa8f4309cf9f9",
+      "bytes": 118870
+    }
+  ],
+  "externalReferenceEvidence": {
+    "windowsNativeReport": {
+      "path": "/tmp/m7w4-win-native-verify-report.md",
+      "sha384": "sha384:55058904f41f55cf331a2932b4b2f265bbf3bf4dc28efa32f0be307d0832fb1d4700bbee876e4a13ed84ef290b46cd14",
+      "hostCommit": "3b58dea350e905a243ebcd1e2792227bfa9eb605",
+      "note": "read-only reference supplied outside repository; distilled facts are committed in m8-wire-dossier.json"
+    },
+    "windowsNativeSummary": {
+      "path": "/tmp/win-native-summary.json",
+      "sha384": "sha384:8a2ad8b7fc60d8ae0cff6764768614ade52bdcf7cae0a6143d61ad09c2e2dca6362d011eb851f46b940e1d9580247abc",
+      "backend": "windows-appcontainer",
+      "cases": [
+        "M7Q-NATIVE-WINDOWS-001",
+        "M7Q-NATIVE-WINDOWS-002",
+        "M7Q-NATIVE-WINDOWS-003",
+        "M7Q-NATIVE-WINDOWS-004",
+        "M7Q-NATIVE-WINDOWS-005"
+      ]
+    }
+  },
+  "openProductionBlockers": [
+    {
+      "id": "M7A-F-01",
+      "status": "BLOCKED-EXTERNAL",
+      "summary": "implemented hosted transport/service is not the TLS 1.3 production reference transport or production encrypted endpoint"
+    },
+    {
+      "id": "M7A-F-02",
+      "status": "BLOCKED-EXTERNAL",
+      "summary": "no production-adapter runner and no operator-supplied ORD_M7_TEST_PROFILE are available; real lanes fail closed"
+    },
+    {
+      "id": "M7A-F-03",
+      "status": "BLOCKED-EXTERNAL",
+      "summary": "external G1 admission reducer is not wired into production service intake/dispatch; external admission remains closed"
+    },
+    {
+      "id": "M7A-F-04",
+      "status": "BLOCKED-EXTERNAL",
+      "summary": "no live PostgreSQL, independent custody, two-writer/crash/capacity or timed production restore qualification"
+    },
+    {
+      "id": "M7A-F-05",
+      "status": "BLOCKED-EXTERNAL",
+      "summary": "post-merge final-commit Windows AppContainer confirmation has not executed on this Linux host"
+    },
+    {
+      "id": "FULL-LINUX-CHECK",
+      "status": "BLOCKED-EXTERNAL",
+      "summary": "prior full Linux scripts/check.sh run in the M7-4.2 audit exited 1 in existing no-default-backend exact-selector tests; final post-commit result must be recorded exactly"
+    }
+  ],
+  "founderQuestions": [
+    {
+      "id": "F-Q1",
+      "question": "G2: does Daniel record Continue, Revise or Stop for the M6/M7 synthetic pilot evidence? Until answered, G2 is pending."
+    },
+    {
+      "id": "F-Q2",
+      "question": "External G1: should any external tenant ever be admitted, and if so who signs founder/operations/legal terms covering every checklist item for the exact tenant/revision?"
+    },
+    {
+      "id": "F-Q3",
+      "question": "G3: is any named cohort eligible after G1/G2 and production evidence, what exact cohort/build digest is authorized, and who is the accountable abort owner?"
+    },
+    {
+      "id": "F-Q4",
+      "question": "M8: which of M8-Q1 through M8-Q10 in the wire dossier should be answered before any 1.0 freeze candidate is promoted?"
+    },
+    {
+      "id": "F-Q5",
+      "question": "Does Daniel accept the current engineering outcome as synthetic/internal-only evidence while production TLS/PostgreSQL/custody/profile blockers remain open?"
+    },
+    {
+      "id": "M8-Q1",
+      "question": "Should the 1.0 floor require strict-native-head evidence for every protected publication, or remain policy-derived as in the candidate corpus?"
+    },
+    {
+      "id": "M8-Q2",
+      "question": "Is 64 transitions per verification path the final compatibility bound, and what operational migration is required before a long-lived deployment approaches it?"
+    },
+    {
+      "id": "M8-Q3",
+      "question": "Are the v2 publication-digest and envelope-digest domains final, including exact self-digest exclusion rules?"
+    },
+    {
+      "id": "M8-Q4",
+      "question": "Is publication field 13 exactly one canonical witnessevidence/v1 descriptor the final shape, and is field 15 reconciliation evidence mandatory in every v2 proof or only under policy?"
+    },
+    {
+      "id": "M8-Q5",
+      "question": "Which witness-evidence kinds must be inline versus external in the frozen format, and are 1024 entries and the current object-size ceilings final?"
+    },
+    {
+      "id": "M8-Q6",
+      "question": "What minimum historical key, roster, receipt and chain-link retention floor should 1.0 require for independent recovery and replay?"
+    },
+    {
+      "id": "M8-Q7",
+      "question": "Should hosted-policy-release/v2 and rostertransition/v1 be frozen together with change-proof/v2 as one compatibility unit, or versioned independently with a negotiated capability matrix?"
+    },
+    {
+      "id": "M8-Q8",
+      "question": "How long may mixed v1/v2 readers exist during upgrade, and what exact writer cutover rule prevents accidental downgrade?"
+    },
+    {
+      "id": "M8-Q9",
+      "question": "Are strict and composite/default signature profiles both in scope for 1.0, and what is the migration rule between them?"
+    },
+    {
+      "id": "M8-Q10",
+      "question": "What evidence bar does Daniel require before labeling any of these candidate bytes 1.0, given that M7 explicitly cannot freeze them?"
+    }
+  ],
+  "redaction": {
+    "scanner": "m7-qualify-secret-scan/v1",
+    "secretsFound": false,
+    "omittedFields": [
+      "private keys/credentials (none present)",
+      "unselected source content",
+      "agent transcripts",
+      "host-specific local paths not needed for verification"
+    ]
+  }
+}

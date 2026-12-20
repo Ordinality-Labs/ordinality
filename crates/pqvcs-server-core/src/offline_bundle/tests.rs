@@ -82,6 +82,8 @@ struct MemorySpool {
     fail_write_call: Option<usize>,
     write_calls: usize,
     corrupt_after_sync: bool,
+    corrupt_published: bool,
+    trailing_published_byte: Option<u8>,
     discarded: bool,
     max_read_chunk: Option<usize>,
     target_path: Option<crate::storage::StoragePath>,
@@ -155,7 +157,16 @@ impl OfflineBundleExportSpool for MemorySpool {
             return Err(StorageFailure::AlreadyExists);
         }
         self.events.push("publish");
-        self.published = Some(self.staged.clone());
+        let mut published = self.staged.clone();
+        if self.corrupt_published {
+            if let Some(byte) = published.last_mut() {
+                *byte = byte.wrapping_add(1);
+            }
+        }
+        if let Some(trailing) = self.trailing_published_byte {
+            published.push(trailing);
+        }
+        self.published = Some(published);
         Ok(PublishReceipt {
             generation: 7,
             fence: FenceToken::new(19),
@@ -372,6 +383,123 @@ fn change_proof_wrapper_refuses_bad_inputs_before_writing() {
         .expect_err("receipt facts from another operation cannot be paired");
     assert!(matches!(error, OfflineBundleError::InvalidInput(_)));
     assert!(spool.events.is_empty());
+}
+
+#[test]
+fn change_proof_export_rejects_corrupted_staged_reread_and_discards() {
+    let envelope = crate::change_proof::tests::positive_bytes();
+    let durable = crate::change_proof::tests::positive_durable_acceptance();
+    let mut corrupted = envelope.clone();
+    if let Some(byte) = corrupted.last_mut() {
+        *byte = byte.wrapping_add(1);
+    }
+    let mut spool = MemorySpool {
+        corrupt_after_sync: true,
+        ..MemorySpool::default()
+    };
+    let error = export_change_proof_bundle(&mut spool, &envelope, Profile::Strict, &durable)
+        .expect_err("corrupted staged reread must refuse");
+    assert_eq!(
+        error,
+        OfflineBundleError::SpoolDigestMismatch {
+            expected: sha384(&envelope),
+            actual: sha384(&corrupted),
+        }
+    );
+    assert!(spool.discarded);
+    assert!(spool.staged.is_empty());
+    assert!(spool.published.is_none());
+    assert!(!spool.events.contains(&"publish"));
+}
+
+#[test]
+fn change_proof_export_rejects_corrupted_and_trailing_published_rereads() {
+    let envelope = crate::change_proof::tests::positive_bytes();
+    let durable = crate::change_proof::tests::positive_durable_acceptance();
+
+    let mut corrupted_spool = MemorySpool {
+        corrupt_published: true,
+        ..MemorySpool::default()
+    };
+    let error =
+        export_change_proof_bundle(&mut corrupted_spool, &envelope, Profile::Strict, &durable)
+            .expect_err("corrupted published reread must report indeterminate publication");
+    assert_eq!(
+        error,
+        OfflineBundleError::PublicationIndeterminate {
+            stage: "published reread",
+            failure: StorageFailure::Corrupted,
+        }
+    );
+
+    let mut trailing_spool = MemorySpool {
+        trailing_published_byte: Some(0),
+        ..MemorySpool::default()
+    };
+    let error =
+        export_change_proof_bundle(&mut trailing_spool, &envelope, Profile::Strict, &durable)
+            .expect_err("trailing published byte must report indeterminate publication");
+    assert_eq!(
+        error,
+        OfflineBundleError::PublicationIndeterminate {
+            stage: "published reread",
+            failure: StorageFailure::Corrupted,
+        }
+    );
+}
+
+#[test]
+fn change_proof_export_and_emit_preserve_durable_acceptance_error_ordering() {
+    let envelope = crate::change_proof::tests::positive_bytes();
+    let durable = crate::change_proof::tests::positive_durable_acceptance();
+    let mut wrong_durable = durable.clone();
+    wrong_durable.facts.operation_position += 1;
+
+    // In export_change_proof_bundle, durable_acceptance is checked before Profile::Strict.
+    let mut spool = MemorySpool::default();
+    let error = export_change_proof_bundle(&mut spool, &envelope, Profile::Default, &wrong_durable)
+        .expect_err("durable mismatch must surface before strict profile check");
+    assert_eq!(
+        error,
+        OfflineBundleError::InvalidInput("durable receipt facts mismatch")
+    );
+    assert!(spool.events.is_empty());
+
+    // In emit_local_proof_artifact, spool path mismatch surfaces before durable_acceptance.
+    let wrong_target =
+        crate::storage::StoragePath::parse(b".sor/proofs/wrong.ocp").expect("valid wrong target");
+    let wrong_temporary = crate::storage::StoragePath::parse(b".sor/proofs/.wrong.tmp")
+        .expect("valid wrong temporary");
+    let mut wrong_path_spool = MemorySpool {
+        target_path: Some(wrong_target),
+        temporary_path: Some(wrong_temporary),
+        ..MemorySpool::default()
+    };
+    let error = emit_local_proof_artifact(&mut wrong_path_spool, &envelope, 5, &wrong_durable)
+        .expect_err("spool path mismatch must surface before durable acceptance check");
+    assert_eq!(
+        error,
+        OfflineBundleError::InvalidInput("proof artifact spool path mismatch")
+    );
+    assert!(wrong_path_spool.discarded);
+    assert!(wrong_path_spool.events.is_empty());
+
+    // Once prepare validation and spool paths pass, durable_acceptance is checked and discards.
+    let expected = prepare_local_proof_artifact(&envelope, 5).expect("artifact paths");
+    let mut matched_path_spool = MemorySpool {
+        target_path: Some(expected.target_path().clone()),
+        temporary_path: Some(expected.temporary_path().clone()),
+        ..MemorySpool::default()
+    };
+    let error = emit_local_proof_artifact(&mut matched_path_spool, &envelope, 5, &wrong_durable)
+        .expect_err("durable mismatch must refuse before staging writes");
+    assert_eq!(
+        error,
+        OfflineBundleError::InvalidInput("durable receipt facts mismatch")
+    );
+    assert!(matched_path_spool.discarded);
+    assert!(matched_path_spool.events.is_empty());
+    assert!(matched_path_spool.published.is_none());
 }
 
 #[test]
@@ -1040,4 +1168,196 @@ fn export_write_is_chunked_and_item_payload_is_not_concatenated_by_encoder() {
     stream_encode_capsule(&mut sink, &input, &budget).expect("encode");
     assert!(sink.chunks.contains(&DEFAULT_OFFLINE_BUNDLE_CHUNK_BYTES));
     assert!(sink.chunks.contains(&17));
+}
+
+#[test]
+fn skip_exact_reuses_bounded_scratch_for_empty_small_large_and_mixed_items() {
+    let payload: Vec<u8> = (0..256u32)
+        .map(|i| u8::try_from(i % 251).expect("byte"))
+        .collect();
+    let mut readable = SliceBundleBytes::new(&payload);
+    let mut reader = SequentialReader::new(
+        &mut readable,
+        u64::try_from(payload.len()).expect("len"),
+        32,
+    );
+
+    // Empty skips must not allocate scratch memory.
+    reader.skip_exact(0, "item").expect("empty skip");
+    assert!(reader.skip_scratch.is_empty());
+    assert_eq!(reader.skip_scratch.capacity(), 0);
+    assert_eq!(reader.position(), 0);
+
+    // Small skips grow scratch to the largest item seen so far and reuse it.
+    reader.skip_exact(8, "item").expect("8-byte skip");
+    assert_eq!(reader.skip_scratch.len(), 8);
+    reader.skip_exact(16, "item").expect("16-byte skip");
+    assert_eq!(reader.skip_scratch.len(), 16);
+    let ptr_at_16 = reader.skip_scratch.as_ptr();
+    let cap_at_16 = reader.skip_scratch.capacity();
+    reader.skip_exact(4, "item").expect("4-byte skip");
+    reader.skip_exact(16, "item").expect("second 16-byte skip");
+    assert_eq!(reader.skip_scratch.as_ptr(), ptr_at_16);
+    assert_eq!(reader.skip_scratch.capacity(), cap_at_16);
+
+    // Skipping an item larger than chunk_bytes caps scratch at chunk_bytes.
+    reader.skip_exact(100, "item").expect("100-byte skip");
+    assert_eq!(reader.skip_scratch.len(), 32);
+    let ptr_at_max = reader.skip_scratch.as_ptr();
+    let cap_at_max = reader.skip_scratch.capacity();
+    reader.skip_exact(0, "item").expect("mid-stream empty skip");
+    reader.skip_exact(112, "item").expect("112-byte skip");
+    assert_eq!(reader.skip_scratch.as_ptr(), ptr_at_max);
+    assert_eq!(reader.skip_scratch.capacity(), cap_at_max);
+    assert_eq!(reader.position(), 256);
+    assert_eq!(reader.finish().expect("digest"), sha384(&payload));
+
+    // When chunk_bytes exceeds 65_536, scratch is still bounded to 64 KiB.
+    let large_payload = vec![0x3cu8; 70_000];
+    let mut large_readable = SliceBundleBytes::new(&large_payload);
+    let mut large_reader = SequentialReader::new(
+        &mut large_readable,
+        u64::try_from(large_payload.len()).expect("len"),
+        131_072,
+    );
+    large_reader
+        .skip_exact(70_000, "item")
+        .expect("large skip with >64KiB chunk_bytes");
+    assert_eq!(large_reader.skip_scratch.len(), 65_536);
+    assert_eq!(
+        large_reader.finish().expect("digest"),
+        sha384(&large_payload)
+    );
+}
+
+#[test]
+fn skip_exact_handles_short_reads_and_mid_item_truncation() {
+    #[derive(Debug)]
+    struct ChunkedShortBytes<'a> {
+        bytes: &'a [u8],
+        declared_len: u64,
+        max_step: usize,
+    }
+    impl OfflineBundleBytes for ChunkedShortBytes<'_> {
+        fn byte_len(&mut self) -> Result<u64, StorageFailure> {
+            Ok(self.declared_len)
+        }
+        fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<usize, StorageFailure> {
+            let offset = usize::try_from(offset).map_err(|_| StorageFailure::OutOfRange)?;
+            if offset >= self.bytes.len() {
+                return Ok(0);
+            }
+            let count = self
+                .bytes
+                .len()
+                .saturating_sub(offset)
+                .min(buf.len())
+                .min(self.max_step);
+            let end = offset
+                .checked_add(count)
+                .ok_or(StorageFailure::BoundsExceeded)?;
+            buf[..count].copy_from_slice(&self.bytes[offset..end]);
+            Ok(count)
+        }
+    }
+
+    let payload: Vec<u8> = (0..137u8).collect();
+    let mut short = ChunkedShortBytes {
+        bytes: &payload,
+        declared_len: 137,
+        max_step: 3,
+    };
+    let mut reader = SequentialReader::new(&mut short, 137, 16);
+    reader.skip_exact(50, "item").expect("first short skip");
+    reader.skip_exact(87, "item").expect("second short skip");
+    assert_eq!(reader.position(), 137);
+    assert_eq!(reader.finish().expect("digest"), sha384(&payload));
+
+    // Mid-item truncation must report the exact EOF offset and restore skip_scratch.
+    let mut truncated = ChunkedShortBytes {
+        bytes: &payload[..47],
+        declared_len: 137,
+        max_step: 5,
+    };
+    let mut reader = SequentialReader::new(&mut truncated, 137, 16);
+    reader.skip_exact(10, "item").expect("prefix skip");
+    let err = reader
+        .skip_exact(60, "item")
+        .expect_err("mid-item EOF must fail");
+    assert_eq!(err, OfflineBundleError::truncated("item", 47));
+    assert_eq!(reader.skip_scratch.len(), 16);
+}
+
+#[test]
+fn multi_thousand_item_capsule_reuses_skip_scratch_and_preserves_index_and_digest() {
+    let manifest = manifest(2);
+    let item_count = 4_096usize;
+    let empty_item: &[u8] = &[];
+    let item_16 = [0x42u8; 16];
+    let item_64 = [0x99u8; 64];
+    let mut section_items: Vec<&[u8]> = Vec::with_capacity(item_count);
+    for i in 0..item_count {
+        match i % 3 {
+            0 => section_items.push(&item_16),
+            1 => section_items.push(&item_64),
+            _ => section_items.push(empty_item),
+        }
+    }
+
+    let mut sections = Vec::with_capacity(12);
+    for kind in 1..=12u64 {
+        let items = if kind == 6 {
+            section_items.clone()
+        } else {
+            Vec::new()
+        };
+        sections.push(section_input(kind, items));
+    }
+    let input = OfflineBundleInput {
+        manifest_bytes: &manifest,
+        sections,
+        profile: Profile::Default,
+    };
+    let bytes = encoded(&input);
+    let mut readable = SliceBundleBytes::new(&bytes);
+    let index = read_offline_capsule(
+        &mut readable,
+        Profile::Default,
+        &OfflineBundleBudget::default(),
+    )
+    .expect("scan 4096-item capsule");
+
+    assert_eq!(index.bundle_digest, sha384(&bytes));
+    assert_eq!(
+        index.byte_len,
+        u64::try_from(bytes.len()).expect("byte_len")
+    );
+    let sec6 = index.section(6).expect("section 6");
+    assert_eq!(sec6.items.len(), item_count);
+    for (idx, loc) in sec6.items.iter().enumerate() {
+        let expected = section_items[idx];
+        let start = usize::try_from(loc.offset).expect("offset");
+        let len = usize::try_from(loc.len).expect("len");
+        assert_eq!(len, expected.len());
+        assert_eq!(&bytes[start..start + len], expected);
+    }
+
+    // Verify SequentialReader never reallocates skip_scratch across 4,096 skips.
+    let raw = vec![0xabu8; item_count * 16];
+    let mut raw_readable = SliceBundleBytes::new(&raw);
+    let mut reader = SequentialReader::new(
+        &mut raw_readable,
+        u64::try_from(raw.len()).expect("len"),
+        DEFAULT_OFFLINE_BUNDLE_CHUNK_BYTES,
+    );
+    reader.skip_exact(16, "item").expect("first skip");
+    let ptr = reader.skip_scratch.as_ptr();
+    let cap = reader.skip_scratch.capacity();
+    assert_eq!(reader.skip_scratch.len(), 16);
+    for _ in 1..item_count {
+        reader.skip_exact(16, "item").expect("subsequent skip");
+        assert_eq!(reader.skip_scratch.as_ptr(), ptr);
+        assert_eq!(reader.skip_scratch.capacity(), cap);
+    }
+    assert_eq!(reader.finish().expect("digest"), sha384(&raw));
 }

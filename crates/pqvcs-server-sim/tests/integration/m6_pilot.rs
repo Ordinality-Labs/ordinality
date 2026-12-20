@@ -33,7 +33,7 @@ use serde_json::{json, Value};
 
 use super::m6_export::{
     archive_objects_for_proof, inventory_mismatches, make_read_only, materialize_export,
-    ord_binary, snapshot, ProducedProof, TestDir,
+    ord_binary, snapshot, verify_in_isolated, ProducedProof, TestDir,
 };
 use super::m6_journey::{
     activate, enroll_alpha_beta, preview, prompt_count, proof_bytes_field, request, review_policy,
@@ -41,11 +41,13 @@ use super::m6_journey::{
     CLIENT_B1, SVC_ARCHIVE_INTAKE_MS, SVC_CANCEL_MS, SVC_REVIEW_MS,
 };
 use super::m6_witness::positive_receipt_for_journey;
+use crate::common::m6_signed_proof::load_repo_trust_anchors;
 
 const ALLOWED_PATH: &str = "demo/allowed.txt";
 const OUT_OF_SCOPE_PATH: &str = "demo/out-of-scope.txt";
 
 const AGENT_HELPER: &str = r#"import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -69,8 +71,24 @@ def main():
     root = Path.cwd()
 
     write_change(root, "demo/allowed.txt", "accepted Ordinality M6 pilot change\n")
+    issued_warrant = Path(positive_capture).parent / "issued-positive.acw"
+    human_env = dict(os.environ)
+    run_id = human_env.pop("ORD_AGENT_RUN")
+    human_env.pop("ORD_AGENT_KEY", None)
+    issue = subprocess.run(
+        [ord_bin, "proof", "warrant", "--run", run_id, "--output", str(issued_warrant)],
+        cwd=root,
+        env=human_env,
+        capture_output=True,
+    )
+    if issue.returncode != 0:
+        write_capture(positive_capture, issue)
+        sys.stdout.buffer.write(issue.stdout)
+        sys.stderr.buffer.write(issue.stderr)
+        return issue.returncode
+
     positive = subprocess.run(
-        [ord_bin, "proof", "create", "--json"],
+        [ord_bin, "proof", "create", "--json", "--warrant", str(issued_warrant)],
         cwd=root,
         capture_output=True,
     )
@@ -169,6 +187,85 @@ fn json_field<'a>(value: &'a Value, field: &str) -> &'a Value {
     value
         .get(field)
         .unwrap_or_else(|| panic!("missing JSON field {field}"))
+}
+
+fn copy_tree(source: &Path, target: &Path) {
+    fs::create_dir_all(target).unwrap();
+    for entry in fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        let destination = target.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &destination);
+        } else {
+            fs::copy(entry.path(), &destination).unwrap();
+            let mut permissions = fs::metadata(&destination).unwrap().permissions();
+            #[cfg(not(unix))]
+            #[allow(clippy::permissions_set_readonly_false)]
+            permissions.set_readonly(false);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                permissions.set_mode(0o644);
+            }
+            fs::set_permissions(destination, permissions).unwrap();
+        }
+    }
+}
+
+fn negative_replay_variant(
+    source: &Path,
+    name: &str,
+    mutate: fn(&Path),
+    object_root: bool,
+) -> Value {
+    let variant = TestDir::new(name);
+    copy_tree(source, variant.path());
+    mutate(variant.path());
+    make_read_only(variant.path());
+    let before = snapshot(variant.path());
+    let (output, isolation, command) = verify_in_isolated(variant.path(), object_root);
+    assert_ne!(
+        output.status.code(),
+        Some(0),
+        "{name} unexpectedly verified: {}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        snapshot(variant.path()),
+        before,
+        "{name} negative verification wrote bytes"
+    );
+    json!({
+        "exit_code": output.status.code(),
+        "stdout_sha384": hex(&sha384(&output.stdout)),
+        "stderr_sha384": hex(&sha384(&output.stderr)),
+        "network_isolation": isolation,
+        "zero_writes": true,
+        "command": command,
+    })
+}
+
+fn remove_first_object_root_file(directory: &Path) {
+    let object = fs::read_dir(directory.join("objects"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::remove_file(object).unwrap();
+}
+
+fn alter_first_object_root_file(directory: &Path) {
+    let object = fs::read_dir(directory.join("objects"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let mut bytes = fs::read(&object).unwrap();
+    bytes[0] ^= 1;
+    fs::write(object, bytes).unwrap();
 }
 
 fn json_string(value: &Value, field: &str) -> String {
@@ -317,6 +414,7 @@ fn produce_agent_pilot_proof() -> PilotProduction {
     );
     let verify_exit_code = original_verify.status.code().unwrap_or(1);
     let objects = archive_objects_for_proof(&repo, &proof_bytes);
+    let trust_anchors = load_repo_trust_anchors(&repo, true);
 
     let mut stderr_bytes = init.stderr;
     stderr_bytes.extend_from_slice(&agent.stderr);
@@ -325,6 +423,7 @@ fn produce_agent_pilot_proof() -> PilotProduction {
         produced: ProducedProof {
             proof_bytes,
             objects,
+            trust_anchors,
             original_verify_stdout: original_verify.stdout,
             create_stdout,
             stderr_bytes,
@@ -339,88 +438,18 @@ fn produce_agent_pilot_proof() -> PilotProduction {
     }
 }
 
-fn executable_on_path(name: &str) -> Option<PathBuf> {
-    let paths = std::env::var_os("PATH")?;
-    std::env::split_paths(&paths)
-        .map(|directory| directory.join(name))
-        .find(|candidate| candidate.is_file())
-}
-
-struct NetworkIsolationRunner {
-    program: PathBuf,
-    args: Vec<&'static str>,
-    label: &'static str,
-    command_prefix: &'static str,
-}
-
 struct IsolatedVerification {
     output: Output,
     isolation: String,
     command: String,
 }
 
-fn network_isolation_runner() -> Option<NetworkIsolationRunner> {
-    if !cfg!(target_os = "linux") {
-        return None;
-    }
-    let unshare = executable_on_path("unshare")?;
-    for (label, namespace_args, command_prefix) in [
-        (
-            "linux-unshare-user-net",
-            vec!["--user", "--map-root-user", "--net"],
-            "unshare --user --map-root-user --net",
-        ),
-        ("linux-unshare-net", vec!["--net"], "unshare --net"),
-    ] {
-        let probe = Command::new(&unshare)
-            .args(&namespace_args)
-            .arg(python_executable())
-            .arg("-c")
-            .arg("pass")
-            .current_dir(workspace_root())
-            .output();
-        if probe.is_ok_and(|output| output.status.success()) {
-            return Some(NetworkIsolationRunner {
-                program: unshare,
-                args: namespace_args,
-                label,
-                command_prefix,
-            });
-        }
-    }
-    None
-}
-
-fn disconnected_verify_in(
-    directory: &Path,
-    object_root: bool,
-    isolation: &NetworkIsolationRunner,
-) -> IsolatedVerification {
-    let mut verifier_args = vec!["proof", "verify", "change.ocp"];
-    if object_root {
-        verifier_args.extend(["--object-root", "objects"]);
-    }
-    verifier_args.push("--json");
-    let verifier_command = if object_root {
-        "ord proof verify change.ocp --object-root objects --json"
-    } else {
-        "ord proof verify change.ocp --json"
-    };
-
-    let mut command = Command::new(&isolation.program);
-    command
-        .args(&isolation.args)
-        .arg(ord_binary())
-        .args(&verifier_args)
-        .current_dir(directory)
-        .env_remove("PQVCS_KEY_DIR")
-        .env_remove("PQVCS_SIGN_KEY_DIR")
-        .env_remove("ORD_AGENT_RUN")
-        .env_remove("ORD_AGENT_KEY");
+fn disconnected_verify_in(directory: &Path, object_root: bool) -> IsolatedVerification {
+    let (output, isolation, command) = verify_in_isolated(directory, object_root);
     IsolatedVerification {
-        output: command.output().unwrap(),
-        isolation: isolation.label.to_owned(),
-        command: format!("{} {}", isolation.command_prefix, verifier_command),
+        output,
+        isolation,
+        command,
     }
 }
 
@@ -530,12 +559,23 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
 
     let mut archive = HostedArchiveService::new();
     let mut archive_store = SimArchiveStore::new();
+    scopes
+        .set_proof_trust_anchors(&alpha, pilot.produced.trust_anchors.clone())
+        .expect("register pilot proof trust anchors");
+    let warrant_not_before = pqvcs_server_core::change_proof::decode(&pilot.produced.proof_bytes)
+        .expect("pilot proof decodes")
+        .record(RecordKind::Warrant)
+        .and_then(|record| record.uint(19))
+        .expect("pilot warrant notBefore");
+    let pilot_intake_ms = warrant_not_before.max(SVC_ARCHIVE_INTAKE_MS);
+    let pilot_review_ms = pilot_intake_ms.max(SVC_REVIEW_MS);
+    let pilot_cancel_ms = pilot_intake_ms + (SVC_CANCEL_MS - SVC_ARCHIVE_INTAKE_MS);
     let retained = archive
         .retain_proof_set(
             alpha_a1,
             &request("pilot-retain-proof"),
             &proof_input,
-            SVC_ARCHIVE_INTAKE_MS,
+            pilot_intake_ms,
             &scopes,
             &mut archive_store,
         )
@@ -545,11 +585,14 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
     };
 
     let mut queue = SharedExceptionQueue::new();
+    queue
+        .set_trust_anchors(alpha.clone(), pilot.produced.trust_anchors.clone())
+        .expect("register pilot queue trust anchors");
     let proof_ingest = ProofIngest::new(
         b"pilot-proof-delivery".to_vec(),
         pilot.produced.proof_bytes.clone(),
         service_projection(),
-        SVC_REVIEW_MS,
+        pilot_review_ms,
     )
     .expect("proof ingest input");
     let accepted_subject = match queue
@@ -573,16 +616,16 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
         .any(|path| path == ALLOWED_PATH.as_bytes()));
     assert_eq!(trace.git.reference, b"refs/heads/main".to_vec());
     assert!(
-        trace.git.after_git_commit.is_empty(),
-        "the first colocated proof currently carries no post-export commit binding"
+        !trace.git.after_git_commit.is_empty(),
+        "the colocated proof must carry a post-export commit binding"
     );
     assert!(
-        trace.git.git_tree.is_empty(),
-        "the first colocated proof currently carries no exported tree binding"
+        !trace.git.git_tree.is_empty(),
+        "the colocated proof must carry an exported tree binding"
     );
-    assert_eq!(
+    assert_ne!(
         trace.git.mapping_record, [0; 48],
-        "the first colocated proof currently carries no mapping-record binding"
+        "the colocated proof must carry a mapping-record binding"
     );
     let proof_digest_text = format!("sha384:{}", hex(&trace.proof_digest));
     assert_eq!(
@@ -611,7 +654,7 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
         .expect("failure projection"),
         vec![OUT_OF_SCOPE_PATH.as_bytes().to_vec()],
         service_projection(),
-        SVC_REVIEW_MS + 10,
+        pilot_review_ms + 10,
     )
     .expect("report input");
     let report_subject = match queue
@@ -658,7 +701,7 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
             report_subject,
             b"reviewer-a1",
             0,
-            SVC_REVIEW_MS + 20
+            pilot_review_ms + 20
         ),
         Ok(1)
     );
@@ -668,7 +711,7 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
             report_subject,
             b"reviewer-a1",
             1,
-            SVC_REVIEW_MS + 30,
+            pilot_review_ms + 30,
             b"reviewer-a2",
             b"pilot exception handoff",
         ),
@@ -680,7 +723,7 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
             report_subject,
             b"reviewer-a1",
             1,
-            SVC_REVIEW_MS + 40,
+            pilot_review_ms + 40,
             b"stale pilot update",
         )
         .expect_err("stale reviewer update must fail closed");
@@ -697,7 +740,7 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
             report_subject,
             b"reviewer-a2",
             2,
-            SVC_REVIEW_MS + 50,
+            pilot_review_ms + 50,
             b"pilot exception understood",
         ),
         Ok(3)
@@ -712,31 +755,55 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
         &request("pilot-beta-export-denied"),
         &alpha,
         &BTreeSet::from([archive_receipt.proof_id]),
-        SVC_ARCHIVE_INTAKE_MS,
+        pilot_intake_ms,
         &scopes,
     );
     assert!(matches!(beta_export, Ok(HostOutcome::DenyScope)));
 
+    let selected = BTreeSet::from([archive_receipt.proof_id]);
+    let export_request = request("pilot-export-before-cancellation");
+    let exported = archive
+        .create_export(
+            alpha_a2,
+            &export_request,
+            &alpha,
+            &selected,
+            SVC_CANCEL_MS - 1,
+            &scopes,
+        )
+        .expect("pre-cancellation export evaluates");
+    let HostOutcome::Accepted(export_artifact) = exported else {
+        panic!("pre-cancellation export must be accepted: {exported:?}");
+    };
+
     let cancelled = archive
-        .cancel_service(alpha_admin, &alpha, SVC_CANCEL_MS, &scopes)
+        .cancel_service(alpha_admin, &alpha, pilot_cancel_ms, &scopes)
         .expect("cancellation evaluates");
     let HostOutcome::Accepted(cancellation) = cancelled else {
         panic!("cancellation must be accepted: {cancelled:?}");
     };
-    let selected = BTreeSet::from([archive_receipt.proof_id]);
-    let exported = archive
+    let post_cancel_create = archive
         .create_export(
             alpha_a2,
-            &request("pilot-export-at-cutoff"),
+            &request("pilot-new-export-after-cancellation"),
             &alpha,
             &selected,
             cancellation.export_cutoff_ms,
             &scopes,
         )
-        .expect("cutoff export evaluates");
-    let HostOutcome::Accepted(export_artifact) = exported else {
-        panic!("export at cutoff must be accepted: {exported:?}");
+        .expect("post-cancellation export evaluates");
+    assert!(matches!(post_cancel_create, HostOutcome::DenyScope));
+    let cutoff_download = archive.download_export(
+        alpha_a2,
+        &alpha,
+        &export_request,
+        cancellation.export_cutoff_ms,
+        &scopes,
+    );
+    let HostOutcome::InertRetry(downloaded_at_cutoff) = cutoff_download else {
+        panic!("frozen export at cutoff must download: {cutoff_download:?}");
     };
+    assert_eq!(downloaded_at_cutoff.bytes, export_artifact.bytes);
     let late_export = archive
         .create_export(
             alpha_a2,
@@ -751,7 +818,7 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
     let late_download = archive.download_export(
         alpha_a2,
         &alpha,
-        &request("pilot-export-at-cutoff"),
+        &export_request,
         cancellation.export_cutoff_ms + 1,
         &scopes,
     );
@@ -771,13 +838,6 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
             && object.bytes == witness_receipt_bytes
     }));
 
-    let Some(isolation_runner) = network_isolation_runner() else {
-        eprintln!(
-            "strong network isolation is unavailable; skipping the M6 pilot offline replay and G2 evidence recording"
-        );
-        return;
-    };
-
     let replay = TestDir::new("pilot-disconnected-replay");
     materialize_export(&export_artifact, replay.path());
     let mismatches = inventory_mismatches(&export_artifact, replay.path());
@@ -787,8 +847,12 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
     );
     make_read_only(replay.path());
     let before = snapshot(replay.path());
-    let self_contained = disconnected_verify_in(replay.path(), false, &isolation_runner);
-    let with_objects = disconnected_verify_in(replay.path(), true, &isolation_runner);
+    let self_contained = disconnected_verify_in(replay.path(), false);
+    let with_objects = disconnected_verify_in(replay.path(), true);
+    for label in [&self_contained.isolation, &with_objects.isolation] {
+        assert!(!label.is_empty());
+        assert_ne!(label, "process-environment-only-no-network-namespace");
+    }
     for output in [&self_contained.output, &with_objects.output] {
         assert_eq!(
             output.status.code(),
@@ -805,6 +869,25 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
     );
     let after = snapshot(replay.path());
     assert_eq!(after, before, "offline verification wrote bytes");
+
+    let missing_proof = negative_replay_variant(
+        replay.path(),
+        "pilot-replay-missing-proof",
+        |directory| fs::remove_file(directory.join("change.ocp")).unwrap(),
+        false,
+    );
+    let missing_object = negative_replay_variant(
+        replay.path(),
+        "pilot-replay-missing-object",
+        remove_first_object_root_file,
+        true,
+    );
+    let altered_object = negative_replay_variant(
+        replay.path(),
+        "pilot-replay-altered-object",
+        alter_first_object_root_file,
+        true,
+    );
 
     let audit_events = reviewed_report
         .audit
@@ -867,7 +950,7 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
                 "ordinal_head": hex(&trace.git.ordinal_head),
                 "post_export_commit_binding_present": !trace.git.after_git_commit.is_empty(),
                 "mapping_record_binding_present": trace.git.mapping_record != [0; 48],
-                "binding_note": "the first colocated proof is verifiable, but its publication record currently lacks a post-export commit/tree/mapping-record binding; this pilot treats end-to-end Git publication binding as unresolved friction",
+                "binding_note": "the colocated proof carries post-export commit/tree/mapping-record bindings verified from the local Git bridge; the remaining binding limit is that the durable hosted witness receipt is adjacent export evidence rather than embedded in the ord-generated proof",
             },
         },
         "refused_path": {
@@ -895,8 +978,8 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
         "cancellation_export_offline_replay": {
             "cancelled_at_ms": cancellation.cancelled_at_ms,
             "export_cutoff_ms": cancellation.export_cutoff_ms,
-            "cutoff_export": "host-accepted",
-            "after_cutoff_create": "host-deny-scope",
+            "cutoff_download": "host-inert-retry",
+            "after_cancel_create": "host-deny-scope",
             "after_cutoff_download": "host-deny-scope",
             "export_revision": export_artifact.receipt.export_revision,
             "export_digest": hex(&export_artifact.receipt.export_digest),
@@ -912,6 +995,11 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
                 "exit_code": with_objects.output.status.code(),
                 "stdout_sha384": hex(&sha384(&with_objects.output.stdout)),
                 "network_isolation": with_objects.isolation,
+            },
+            "tamper_rejection": {
+                "missing_proof": missing_proof,
+                "missing_object": missing_object,
+                "altered_object": altered_object,
             },
         },
         "metrics": {
