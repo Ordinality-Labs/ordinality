@@ -15,6 +15,7 @@ use pqvcs_server_core::offline_bundle::{
 };
 
 use super::proof_output;
+use super::RunContext;
 use crate::error::CliError;
 use crate::repo::Config;
 
@@ -444,15 +445,22 @@ fn object_ids(objects: &BTreeMap<Vec<u8>, Vec<u8>>) -> BTreeSet<Vec<u8>> {
 }
 
 /// Verify a proof bundle without repository writes, locks, network, or clock access.
-pub fn verify(args: &ProofVerifyArgs) -> Result<(), CliError> {
-    if let Some(repo) = &args.repo {
+pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let resolved_repo = args.repo.as_deref().map(|repo| ctx.resolve_external(repo));
+    if let Some(repo) = &resolved_repo {
         validate_read_only(repo)?;
     }
-    for root in &args.object_roots {
+    let object_roots: Vec<PathBuf> = args
+        .object_roots
+        .iter()
+        .map(|root| ctx.resolve_external(root))
+        .collect();
+    for root in &object_roots {
         validate_read_only(root)?;
     }
-    let bytes = fs::read(&args.path).map_err(|source| CliError::Io {
-        path: args.path.clone(),
+    let bundle_path = ctx.resolve_external(&args.path);
+    let bytes = fs::read(&bundle_path).map_err(|source| CliError::Io {
+        path: bundle_path,
         source,
     })?;
     let mut source = SliceBundleBytes::new(&bytes);
@@ -470,8 +478,8 @@ pub fn verify(args: &ProofVerifyArgs) -> Result<(), CliError> {
             )
         })?;
     let version = bundle.envelope.version;
-    let mut effective_roots = args.object_roots.clone();
-    if let Some(repo) = &args.repo {
+    let mut effective_roots = object_roots;
+    if let Some(repo) = &resolved_repo {
         if let Some(config) = read_repo_config(repo)? {
             if let Some(bundle_repo_id) = bundle
                 .envelope
@@ -530,7 +538,7 @@ pub fn verify(args: &ProofVerifyArgs) -> Result<(), CliError> {
     };
     let mut verdict = evaluate_at_with_objects(&bytes, args.evaluation_time, &objects);
     if matches!(verdict, ProofVerdict::Accepted(_))
-        && (args.repo.is_some() || !effective_roots.is_empty())
+        && (resolved_repo.is_some() || !effective_roots.is_empty())
     {
         let available = object_ids(&objects);
         let missing = missing_dependencies(&bundle.envelope, &available);

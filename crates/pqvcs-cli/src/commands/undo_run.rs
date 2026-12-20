@@ -7,10 +7,10 @@
 //! which the requirement counts as part of the run.
 
 use std::collections::BTreeMap;
-use std::env;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 
+use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -25,12 +25,16 @@ use pqvcs_keystore::KeyStore;
 use crate::commands::agent::{changed_by_run, resolve_run, run_end};
 use crate::commands::save::print_snapshot_warnings;
 use crate::commands::undo::UndoArgs;
+use crate::commands::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::keys::current_signer;
 use crate::ops::{record, IndexedOp, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::wc::checkout;
+use crate::wc::merge::{self, MergeOutcome};
+use crate::wc::overlay::ScanOverlayStore;
+use crate::wc::scan::scan_revision_with_store;
 use crate::wc::state::Entry;
 use crate::wc::tree::{build_tree, flatten, EmptyDirs};
 
@@ -46,6 +50,8 @@ enum Action {
     Remove,
     /// Restore a path the run removed.
     Restore,
+    /// Cleanly 3-way merge non-overlapping text edits from before and current.
+    Merge,
     /// Keep both sides in a Conflict object because later work touched the path.
     Conflict,
     /// Refuse the undo because the current entry is already a Conflict.
@@ -58,6 +64,7 @@ impl Action {
             Self::Revert => "revert",
             Self::Remove => "remove",
             Self::Restore => "restore",
+            Self::Merge => "merge",
             Self::Conflict => "conflict",
             Self::Refuse => "refusing",
         }
@@ -72,6 +79,9 @@ struct Plan {
     before: Option<Entry>,
     after: Option<Entry>,
     current: Option<Entry>,
+    /// Merged file bytes computed during `prepare` for `Action::Merge`.
+    /// Stored in the object store only in `build_target` after confirmation.
+    merged: Option<Vec<u8>>,
 }
 
 /// Everything computed before confirmation. Nothing in it owns a repository
@@ -96,15 +106,11 @@ struct Target {
 }
 
 /// Reverts one agent run's file changes, keeping later work.
-pub fn undo_run(args: &UndoArgs) -> Result<(), CliError> {
+pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.dry_run {
-        return undo_run_dry_run(args);
+        return undo_run_dry_run(args, ctx);
     }
-    let cwd = env::current_dir().map_err(|source| CliError::Io {
-        path: PathBuf::from("<current directory>"),
-        source,
-    })?;
-    let repo = Repo::open(&cwd, LockMode::Write)?;
+    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     crate::commands::undo::refuse_git_in_progress(&repo, args.force)?;
     let (mut idx, _) = OpIndex::open(&repo)?;
     let key_store = KeyStore::device_default()?;
@@ -117,8 +123,8 @@ pub fn undo_run(args: &UndoArgs) -> Result<(), CliError> {
     print_snapshot_warnings(&report);
     let snapshot_op = report.op.clone();
 
-    let prepared =
-        prepare(&repo, &idx, args).map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    let prepared = prepare(&repo, repo.store(), &idx, args, None)
+        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     if prepared.plans.is_empty() {
         let text = format!("nothing to undo for run {}\n", prepared.run_hex);
         return write_stdout(&text).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
@@ -181,15 +187,23 @@ pub fn undo_run(args: &UndoArgs) -> Result<(), CliError> {
 
 /// Read-only preview of `ord undo --run <prefix> --dry-run`. Opens under the
 /// shared lock and never calls `commands::prepare`, `confirm`, or mutates
-/// `.sor/oplog` or the working copy.
-fn undo_run_dry_run(args: &UndoArgs) -> Result<(), CliError> {
-    let cwd = env::current_dir().map_err(|source| CliError::Io {
-        path: PathBuf::from("<current directory>"),
-        source,
-    })?;
-    let repo = Repo::open(&cwd, LockMode::Read)?;
+/// `.sor/oplog`, `.sor/objects`, `.sor/wc-state`, or the working copy.
+fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    crate::commands::undo::refuse_git_in_progress(&repo, args.force)?;
     let idx = super::log::open_index(&repo)?;
-    let prepared = prepare(&repo, &idx, args)?;
+    crate::commands::undo::warn_dry_run_preflight(&repo, &idx)?;
+
+    let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
+    let simulated_view = if idx.current_view().is_some() {
+        let scan = scan_revision_with_store(&repo, &idx, &[], &overlay)?;
+        print_snapshot_warnings(&scan.report);
+        scan.changed.map(|(view, _)| view)
+    } else {
+        None
+    };
+
+    let prepared = prepare(&repo, &overlay, &idx, args, simulated_view)?;
     if prepared.plans.is_empty() {
         let text = format!("nothing to undo for run {}\n", prepared.run_hex);
         return write_stdout(&text);
@@ -210,7 +224,13 @@ fn undo_run_dry_run(args: &UndoArgs) -> Result<(), CliError> {
 
 /// Resolves the run, computes its before and after Trees, and plans every
 /// path change. This function reads objects only; nothing is written.
-fn prepare(repo: &Repo, idx: &OpIndex, args: &UndoArgs) -> Result<Prepared, CliError> {
+fn prepare(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    idx: &OpIndex,
+    args: &UndoArgs,
+    simulated_view: Option<View>,
+) -> Result<Prepared, CliError> {
     let prefix = args
         .run
         .as_deref()
@@ -225,16 +245,21 @@ fn prepare(repo: &Repo, idx: &OpIndex, args: &UndoArgs) -> Result<Prepared, CliE
         .input_view
         .as_ref()
         .ok_or_else(|| corrupt(start.position))?;
-    let (before_tree, before) = flat_view_and_tree(repo, before_view)?;
-    let (after_tree, after) = flat_view_and_tree(repo, &end.output_view)?;
-    let current_view_id =
-        idx.current_view()
-            .ok_or(CliError::Kernel(KernelError::InvalidParams(
-                "undo --run needs the init operation first",
-            )))?;
-    let current_view = load_view(repo, current_view_id)?;
-    let current_change = load_change(repo, &current_view.working_copy)?;
-    let current_flat = load_flat(repo, &current_change.tree)?;
+    let (before_tree, before) = flat_view_and_tree(store, before_view)?;
+    let (after_tree, after) = flat_view_and_tree(store, &end.output_view)?;
+    let current_view = match simulated_view {
+        Some(view) => view,
+        None => {
+            let current_view_id =
+                idx.current_view()
+                    .ok_or(CliError::Kernel(KernelError::InvalidParams(
+                        "undo --run needs the init operation first",
+                    )))?;
+            load_view(store, current_view_id)?
+        }
+    };
+    let current_change = load_change(store, &current_view.working_copy)?;
+    let current_flat = load_flat(store, &current_change.tree)?;
 
     let mut plans = Vec::new();
     for path in &changed {
@@ -253,24 +278,32 @@ fn prepare(repo: &Repo, idx: &OpIndex, args: &UndoArgs) -> Result<Prepared, CliE
             && has_descendant(&current_flat, path)
             && !has_descendant(&before, path)
         {
-            current_entry = entry_at(repo.store(), &current_change.tree, path)?;
+            current_entry = entry_at(store, &current_change.tree, path)?;
         }
         if current_entry == before_entry {
             continue;
         }
-        let action = if current_entry
+        let (action, merged) = if current_entry
             .as_ref()
             .is_some_and(|entry| entry.kind == EntryKind::Conflict)
         {
-            Action::Refuse
+            (Action::Refuse, None)
         } else if current_entry == after_entry {
-            match (&before_entry, &after_entry) {
+            let act = match (&before_entry, &after_entry) {
                 (None, Some(_)) => Action::Remove,
                 (Some(_), None) => Action::Restore,
                 _ => Action::Revert,
-            }
+            };
+            (act, None)
+        } else if let Some(merged_bytes) = try_merge_text_entries(
+            store,
+            current_entry.as_ref(),
+            after_entry.as_ref(),
+            before_entry.as_ref(),
+        )? {
+            (Action::Merge, Some(merged_bytes))
         } else {
-            Action::Conflict
+            (Action::Conflict, None)
         };
         plans.push(Plan {
             path: path.clone(),
@@ -278,6 +311,7 @@ fn prepare(repo: &Repo, idx: &OpIndex, args: &UndoArgs) -> Result<Prepared, CliE
             before: before_entry,
             after: after_entry,
             current: current_entry,
+            merged,
         });
     }
 
@@ -289,7 +323,7 @@ fn prepare(repo: &Repo, idx: &OpIndex, args: &UndoArgs) -> Result<Prepared, CliE
         .cloned()
         .collect();
     let mut plans = collapse_collisions(
-        repo,
+        store,
         plans,
         &before_tree,
         &after_tree,
@@ -327,10 +361,13 @@ fn prepare(repo: &Repo, idx: &OpIndex, args: &UndoArgs) -> Result<Prepared, CliE
 }
 
 /// The root Tree Object_ID and flattened entries of a View.
-fn flat_view_and_tree(repo: &Repo, view_id: &ObjectId) -> Result<(ObjectId, FlatTree), CliError> {
-    let view = load_view(repo, view_id)?;
-    let change = load_change(repo, &view.working_copy)?;
-    let flat = load_flat(repo, &change.tree)?;
+fn flat_view_and_tree(
+    store: &dyn ObjectStore,
+    view_id: &ObjectId,
+) -> Result<(ObjectId, FlatTree), CliError> {
+    let view = load_view(store, view_id)?;
+    let change = load_change(store, &view.working_copy)?;
+    let flat = load_flat(store, &change.tree)?;
     Ok((change.tree, flat))
 }
 
@@ -416,6 +453,7 @@ fn apply_shape(flat: &mut FlatTree, path: &[u8], entry: Option<Entry>) {
 fn shape_entry(plan: &Plan) -> Option<Entry> {
     match plan.action {
         Action::Revert | Action::Remove | Action::Restore => plan.before.clone(),
+        Action::Merge => plan.current.clone(),
         Action::Conflict => plan
             .after
             .as_ref()
@@ -429,12 +467,45 @@ fn shape_entry(plan: &Plan) -> Option<Entry> {
     }
 }
 
+/// Attempts a pure-Rust line-level 3-way merge when `current`, `after` (base),
+/// and `before` (other) are all present text files (`File` or `Executable`)
+/// with identical `EntryKind`. Reads from `store` only; writes nothing.
+fn try_merge_text_entries(
+    store: &dyn ObjectStore,
+    current: Option<&Entry>,
+    after: Option<&Entry>,
+    before: Option<&Entry>,
+) -> Result<Option<Vec<u8>>, CliError> {
+    let (Some(cur), Some(aft), Some(bef)) = (current, after, before) else {
+        return Ok(None);
+    };
+    if cur.kind != aft.kind
+        || cur.kind != bef.kind
+        || !matches!(cur.kind, EntryKind::File | EntryKind::Executable)
+    {
+        return Ok(None);
+    }
+    let cur_bytes = read_file(store, &cur.target)?;
+    let aft_bytes = read_file(store, &aft.target)?;
+    let bef_bytes = read_file(store, &bef.target)?;
+    if !(merge::is_utf8_text(&cur_bytes)
+        && merge::is_utf8_text(&aft_bytes)
+        && merge::is_utf8_text(&bef_bytes))
+    {
+        return Ok(None);
+    }
+    match merge::merge_text(&cur_bytes, &aft_bytes, &bef_bytes) {
+        MergeOutcome::Clean(merged) => Ok(Some(merged)),
+        MergeOutcome::Conflict(_) => Ok(None),
+    }
+}
+
 /// Replaces colliding file/directory shapes by one conflict at their shallowest
 /// common path. Without this, a planned entry at `x` and the current entries
 /// below `x` (or the reverse) cannot coexist in one canonical Tree, and the
 /// whole undo would fail after confirmation.
 fn collapse_collisions(
-    repo: &Repo,
+    store: &dyn ObjectStore,
     mut plans: Vec<Plan>,
     before_tree: &ObjectId,
     after_tree: &ObjectId,
@@ -476,28 +547,29 @@ fn collapse_collisions(
         };
         plans.retain(|plan| plan.path != path && !is_descendant(&plan.path, &path));
         plans.push(Plan {
-            before: entry_at(repo.store(), before_tree, &path)?,
-            after: entry_at(repo.store(), after_tree, &path)?,
-            current: entry_at(repo.store(), current_tree, &path)?,
+            before: entry_at(store, before_tree, &path)?,
+            after: entry_at(store, after_tree, &path)?,
+            current: entry_at(store, current_tree, &path)?,
             path,
             action: Action::Conflict,
+            merged: None,
         });
         plans.sort_by(|left, right| left.path.cmp(&right.path));
     }
 }
 
-fn load_view(repo: &Repo, id: &ObjectId) -> Result<View, CliError> {
-    Ok(View::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
+fn load_view(store: &dyn ObjectStore, id: &ObjectId) -> Result<View, CliError> {
+    Ok(View::decode(&store.get(id)?).map_err(KernelError::from)?)
 }
 
-fn load_change(repo: &Repo, id: &ObjectId) -> Result<Change, CliError> {
-    Ok(Change::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
+fn load_change(store: &dyn ObjectStore, id: &ObjectId) -> Result<Change, CliError> {
+    Ok(Change::decode(&store.get(id)?).map_err(KernelError::from)?)
 }
 
-fn load_flat(repo: &Repo, tree: &ObjectId) -> Result<FlatTree, CliError> {
-    let root = Tree::decode(&repo.store().get(tree)?).map_err(KernelError::from)?;
+fn load_flat(store: &dyn ObjectStore, tree: &ObjectId) -> Result<FlatTree, CliError> {
+    let root = Tree::decode(&store.get(tree)?).map_err(KernelError::from)?;
     let mut flat = BTreeMap::new();
-    flatten(repo.store(), &root, &mut flat, None, EmptyDirs::Keep)?;
+    flatten(store, &root, &mut flat, None, EmptyDirs::Keep)?;
     Ok(flat)
 }
 
@@ -525,14 +597,25 @@ fn render_preview(plans: &[Plan]) -> String {
     }
     let count = |action| plans.iter().filter(|plan| plan.action == action).count();
     let total = plans.len();
-    out.push_str(&format!(
-        "{total} {} to undo: {} revert, {} remove, {} restore, {} conflict\n",
-        if total == 1 { "path" } else { "paths" },
-        count(Action::Revert),
-        count(Action::Remove),
-        count(Action::Restore),
-        count(Action::Conflict),
-    ));
+    let merge_count = count(Action::Merge);
+    let path_word = if total == 1 { "path" } else { "paths" };
+    if merge_count == 0 {
+        out.push_str(&format!(
+            "{total} {path_word} to undo: {} revert, {} remove, {} restore, {} conflict\n",
+            count(Action::Revert),
+            count(Action::Remove),
+            count(Action::Restore),
+            count(Action::Conflict),
+        ));
+    } else {
+        out.push_str(&format!(
+            "{total} {path_word} to undo: {} revert, {} remove, {} restore, {merge_count} merge, {} conflict\n",
+            count(Action::Revert),
+            count(Action::Remove),
+            count(Action::Restore),
+            count(Action::Conflict),
+        ));
+    }
     out
 }
 
@@ -612,6 +695,30 @@ fn build_target(repo: &Repo, prepared: &Prepared) -> Result<Target, CliError> {
                         kind: EntryKind::Conflict,
                         target: id,
                     }),
+                );
+            }
+            Action::Merge => {
+                let bytes =
+                    plan.merged
+                        .as_deref()
+                        .ok_or(CliError::Kernel(KernelError::InvalidParams(
+                            "merge plan is missing merged content",
+                        )))?;
+                let kind = plan
+                    .current
+                    .as_ref()
+                    .map(|entry| entry.kind)
+                    .unwrap_or(EntryKind::File);
+                let id = store_file(
+                    repo.store(),
+                    repo.config().hash,
+                    bytes,
+                    &ChunkerParams::default(),
+                )?;
+                apply_shape(
+                    &mut target_flat,
+                    &plan.path,
+                    Some(Entry { kind, target: id }),
                 );
             }
             Action::Revert | Action::Remove | Action::Restore => {
@@ -777,6 +884,7 @@ mod tests {
                 before: None,
                 after: Some(entry.clone()),
                 current: Some(entry.clone()),
+                merged: None,
             },
             Plan {
                 path: b"bad\nname".to_vec(),
@@ -784,11 +892,34 @@ mod tests {
                 before: Some(entry.clone()),
                 after: Some(entry.clone()),
                 current: Some(entry),
+                merged: None,
             },
         ];
         let text = render_preview(&plans);
         assert!(text.contains("remove add\n"));
         assert!(text.contains("conflict bad\\x0aname\n"));
         assert!(text.contains("2 paths to undo: 0 revert, 1 remove, 0 restore, 1 conflict\n"));
+    }
+
+    #[test]
+    fn preview_includes_merge_action_and_count() {
+        let id = ObjectId::of_encoded(pqvcs_kernel::hash::HashAlgorithm::Sha384, b"x");
+        let entry = Entry {
+            kind: EntryKind::File,
+            target: id,
+        };
+        let plans = vec![Plan {
+            path: b"auto.txt".to_vec(),
+            action: Action::Merge,
+            before: Some(entry.clone()),
+            after: Some(entry.clone()),
+            current: Some(entry),
+            merged: Some(b"merged\n".to_vec()),
+        }];
+        let text = render_preview(&plans);
+        assert!(text.contains("merge auto.txt\n"));
+        assert!(
+            text.contains("1 path to undo: 0 revert, 0 remove, 0 restore, 1 merge, 0 conflict\n")
+        );
     }
 }

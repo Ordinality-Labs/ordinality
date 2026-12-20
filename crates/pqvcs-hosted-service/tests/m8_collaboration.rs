@@ -30,7 +30,8 @@ use pqvcs_server_core::hosted_policy::{
 use pqvcs_server_core::rec_codec::Reader;
 use pqvcs_server_core::storage::FenceToken;
 
-const PROOF: &[u8] = include_bytes!("../../pqvcs-cli/tests/fixtures/positive-agent-change.ocp");
+#[path = "support/real_proof.rs"]
+mod real_proof;
 
 fn unavailable() -> StorageFailure {
     StorageFailure::Backend(BackendError::new(BackendErrorKind::Unavailable))
@@ -212,8 +213,8 @@ impl HostedStateStore for FileStore {
     }
 }
 
-fn scope() -> HostedScope {
-    let envelope = proof_decode(PROOF).unwrap();
+fn scope_for_proof(proof_bytes: &[u8]) -> HostedScope {
+    let envelope = proof_decode(proof_bytes).unwrap();
     let header = envelope.record(RecordKind::Header).unwrap();
     let repository = envelope.record(RecordKind::Repository).unwrap();
     HostedScope::new(
@@ -382,8 +383,8 @@ fn release(
     .unwrap();
     (key_file, bytes, digest)
 }
-fn replacement_proof_with_fill(fill: u8) -> Vec<u8> {
-    let mut envelope = proof_decode(PROOF).unwrap();
+fn replacement_proof_with_fill(proof_bytes: &[u8], fill: u8) -> Vec<u8> {
+    let mut envelope = proof_decode(proof_bytes).unwrap();
     let publication = envelope
         .records
         .iter_mut()
@@ -403,10 +404,6 @@ fn replacement_proof_with_fill(fill: u8) -> Vec<u8> {
     let bytes = proof_encode(&envelope).unwrap();
     assert!(matches!(evaluate(&bytes), ProofVerdict::Accepted(_)));
     bytes
-}
-
-fn replacement_proof() -> Vec<u8> {
-    replacement_proof_with_fill(0x99)
 }
 fn ingest_subject(bytes: &[u8]) -> ([u8; 16], u64, Vec<[u8; 16]>) {
     let (_, subject, duplicates, superseded) = payload::ingest_result(bytes).unwrap();
@@ -510,22 +507,26 @@ fn parse_item(bytes: &[u8]) -> Item {
     }
 }
 
-fn stale_acw_proof() -> Vec<u8> {
-    let mut envelope = proof_decode(PROOF).unwrap();
+fn stale_acw_proof(proof_bytes: &[u8]) -> Vec<u8> {
+    let mut envelope = proof_decode(proof_bytes).unwrap();
     let policy = envelope
         .records
         .iter_mut()
         .find(|record| record.kind == RecordKind::Policy)
         .unwrap();
-    let epoch = policy
-        .fields
-        .iter_mut()
-        .find(|field| field.id == 2)
-        .unwrap();
-    let PccValue::Uint(original) = epoch.value else {
-        panic!("policy epoch must be an integer");
-    };
-    epoch.value = PccValue::Uint(original + 1);
+    for field in &mut policy.fields {
+        if field.id == 2 {
+            let PccValue::Uint(original) = field.value else {
+                panic!("policy epoch must be an integer");
+            };
+            field.value = PccValue::Uint(original + 1);
+        } else if field.id == 7 {
+            let PccValue::Bytes(digest) = &mut field.value else {
+                panic!("policy digest must be bytes");
+            };
+            digest[0] ^= 0xff;
+        }
+    }
     let bytes = proof_encode(&envelope).unwrap();
     assert!(matches!(evaluate(&bytes), ProofVerdict::Refused(_)));
     bytes
@@ -539,8 +540,8 @@ struct Pin {
     digest: [u8; 48],
 }
 
-fn fixture_policy() -> (Pin, Vec<u8>) {
-    let envelope = proof_decode(PROOF).unwrap();
+fn fixture_policy(proof_bytes: &[u8]) -> (Pin, Vec<u8>) {
+    let envelope = proof_decode(proof_bytes).unwrap();
     let policy = envelope.record(RecordKind::Policy).unwrap();
     let bytes = policy.bytes(4).unwrap().to_vec();
     let digest: [u8; 48] = policy.bytes(7).unwrap().try_into().unwrap();
@@ -777,13 +778,27 @@ fn audit_projection(item: &Item) -> Vec<(String, Option<String>, String, String)
 fn m8_collaboration_restart_matching_pins_refusals_and_review_history() {
     let dir = tempdir("m8-collab");
     let server = start(&dir);
-    let scope = scope();
+    let produced = real_proof::produce_real_proof();
+    let scope = scope_for_proof(&produced.proof_bytes);
     let wire = wire(&scope);
     let key = KeyPair::generate(Profile::Strict).unwrap();
     enroll(&server, &scope, &key);
     let alice = client(&server, "alice");
     let bob = client(&server, "bob");
-    let (pin, policy_bytes) = fixture_policy();
+    let trust_refs: Vec<(&[u8], &[u8])> = produced
+        .trust_keys
+        .iter()
+        .map(|(alg, pk)| (alg.as_slice(), pk.as_slice()))
+        .collect();
+    let anchors = exchange(
+        &alice,
+        wire.clone(),
+        "review",
+        "m8-trust-anchors",
+        payload::trust_anchors(&wire, &trust_refs),
+    );
+    assert_eq!(anchors.outcome, "host-accepted");
+    let (pin, policy_bytes) = fixture_policy(&produced.proof_bytes);
     let mut alice_active = None;
     let mut bob_active = None;
     let (key_file, final_release, epoch6_digest) = publish_fixture_chain(
@@ -817,7 +832,7 @@ fn m8_collaboration_restart_matching_pins_refusals_and_review_history() {
         wire.clone(),
         "review",
         "m8-proof-alice",
-        payload::proof(&wire, b"m8-proof-attempt-a", PROOF, 100),
+        payload::proof(&wire, b"m8-proof-attempt-a", &produced.proof_bytes, 100),
     );
     assert_eq!(ingested.outcome, "host-accepted");
     let (subject, _, _) = ingest_subject(&ingested.result);
@@ -826,7 +841,7 @@ fn m8_collaboration_restart_matching_pins_refusals_and_review_history() {
         wire.clone(),
         "review",
         "m8-proof-bob",
-        payload::proof(&wire, b"m8-proof-attempt-b", PROOF, 101),
+        payload::proof(&wire, b"m8-proof-attempt-b", &produced.proof_bytes, 101),
     );
     assert_eq!(grouped.outcome, "host-accepted");
     assert_eq!(ingest_subject(&grouped.result).0, subject);
@@ -933,7 +948,7 @@ fn m8_collaboration_restart_matching_pins_refusals_and_review_history() {
         wire.clone(),
         "review",
         "m8-proof-bob",
-        payload::proof(&wire, b"m8-proof-attempt-b", PROOF, 101),
+        payload::proof(&wire, b"m8-proof-attempt-b", &produced.proof_bytes, 101),
     );
     assert_eq!(retry.outcome, "host-inert-retry");
     assert_eq!(ingest_subject(&retry.result).1, 1);
@@ -942,7 +957,7 @@ fn m8_collaboration_restart_matching_pins_refusals_and_review_history() {
         wire.clone(),
         "review",
         "m8-proof-third-copy",
-        payload::proof(&wire, b"m8-proof-attempt-c", PROOF, 120),
+        payload::proof(&wire, b"m8-proof-attempt-c", &produced.proof_bytes, 120),
     );
     assert_eq!(ingest_subject(&third_copy.result).1, 2);
 
@@ -968,7 +983,12 @@ fn m8_collaboration_restart_matching_pins_refusals_and_review_history() {
         wire.clone(),
         "review",
         "m8-proof-replacement",
-        payload::proof(&wire, b"m8-replacement-attempt", &replacement_proof(), 170),
+        payload::proof(
+            &wire,
+            b"m8-replacement-attempt",
+            &produced.replacement_proof_bytes,
+            170,
+        ),
     );
     assert_eq!(replacement.outcome, "host-accepted");
     let (new_subject, _, superseded) = ingest_subject(&replacement.result);
@@ -1035,7 +1055,7 @@ fn m8_collaboration_restart_matching_pins_refusals_and_review_history() {
     assert_eq!(
         new.proof_digest,
         Some(
-            proof_decode(&replacement_proof())
+            proof_decode(&produced.replacement_proof_bytes)
                 .unwrap()
                 .transport_digest
                 .to_vec()
@@ -1158,7 +1178,7 @@ fn m8_collaboration_restart_matching_pins_refusals_and_review_history() {
         payload::proof(
             &wire,
             b"m8-stale-warrant-attempt",
-            &replacement_proof_with_fill(0x98),
+            &replacement_proof_with_fill(&produced.proof_bytes, 0x98),
             180,
         ),
     );
@@ -1171,7 +1191,7 @@ fn m8_collaboration_restart_matching_pins_refusals_and_review_history() {
         payload::proof(
             &wire,
             b"m8-malformed-stale-acw-attempt",
-            &stale_acw_proof(),
+            &stale_acw_proof(&produced.proof_bytes),
             181,
         ),
     );

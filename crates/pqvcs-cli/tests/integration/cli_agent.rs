@@ -15,16 +15,18 @@ use std::time::{Duration, Instant};
 use pqvcs_cli::keys::{current_signer, Signer, AGENT_KEY_VAR, AGENT_RUN_VAR};
 use pqvcs_cli::ops::{record, IndexedOp, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli::wc::state::WcState;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{
-    default_composite_algorithm, Profile, SecretKey, SECRET_KEY_TEXT_PREFIX,
+    default_composite_algorithm, KeyPair, Profile, SecretKey, Signature, SECRET_KEY_TEXT_PREFIX,
 };
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::hash::HashAlgorithm;
+use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
 use pqvcs_kernel::log::OpLogFile;
 use pqvcs_kernel::record::{
-    op_type, ActionType, DelegationRecord, LocalOperationRecord, StoredRecord,
+    compute_use_key, op_type, sign_warrant, ActionType, AgentChangeWarrant, DelegationRecord,
+    LocalOperationRecord, StoredRecord,
 };
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::{device_entry_name, KeyStore};
@@ -355,14 +357,34 @@ fn json_string_field<'a>(json: &'a str, key: &str) -> Option<&'a str> {
 }
 
 /// Positive then negative proof creation inside one live agent run. The
-/// negative attempt reuses the positive warrant as the demo contract's scope
-/// oracle and must leave every durable and Git publication byte untouched.
+/// human delegator explicitly issues a warrant for the allowed path before the
+/// positive attempt; the negative attempt reuses that warrant as the demo
+/// contract's scope oracle and must leave every durable and Git publication
+/// byte untouched.
 fn proof_scope_child(work: &Path) {
     let demo = work.join("demo");
     fs::create_dir_all(&demo).unwrap();
     fs::write(demo.join("allowed.txt"), b"accepted proof scope change\n").unwrap();
+    let fault_dir = PathBuf::from(std::env::var("ORD_AGENT_CHILD_SCAN").unwrap());
+    let run_hex = std::env::var(AGENT_RUN_VAR).unwrap();
+    let issued_warrant = fault_dir.join("issued-positive.acw");
+    let issue = Command::new(binary())
+        .args(["proof", "warrant", "--run", &run_hex, "--output"])
+        .arg(&issued_warrant)
+        .current_dir(work)
+        .env_remove(AGENT_RUN_VAR)
+        .env_remove(AGENT_KEY_VAR)
+        .output()
+        .unwrap();
+    assert!(
+        issue.status.success(),
+        "human warrant issuance failed: {}{}",
+        String::from_utf8_lossy(&issue.stdout),
+        String::from_utf8_lossy(&issue.stderr)
+    );
     let positive = Command::new(binary())
-        .args(["proof", "create", "--json"])
+        .args(["proof", "create", "--json", "--warrant"])
+        .arg(&issued_warrant)
         .current_dir(work)
         .output()
         .unwrap();
@@ -395,7 +417,6 @@ fn proof_scope_child(work: &Path) {
     let before = mutation_oracle(work);
     fs::write(demo.join("out-of-scope.txt"), b"first refused path\n").unwrap();
     fs::write(demo.join("zz-scope.txt"), b"second refused path\n").unwrap();
-    let fault_dir = PathBuf::from(std::env::var("ORD_AGENT_CHILD_SCAN").unwrap());
     let negative = Command::new(binary())
         .args(["proof", "create", "--json", "--warrant", &warrant])
         .current_dir(work)
@@ -468,6 +489,174 @@ fn proof_scope_child(work: &Path) {
     assert!(!fault_dir.join("index-done.reached").exists());
 }
 
+fn proof_missing_warrant_child(work: &Path) {
+    let scan_dir = PathBuf::from(std::env::var("ORD_AGENT_CHILD_SCAN").unwrap());
+    let empty_key_dir = scan_dir.join("empty-key-dir");
+    fs::create_dir_all(&empty_key_dir).unwrap();
+    set_mode(&empty_key_dir, 0o700);
+    let proof_out = scan_dir.join("should-not-exist.ocp");
+    let before = mutation_oracle(work);
+
+    fs::write(work.join("marker.txt"), b"agent-change\n").unwrap();
+    let out = Command::new(binary())
+        .args(["proof", "create", "--json", "--output"])
+        .arg(&proof_out)
+        .current_dir(work)
+        .env("PQVCS_KEY_DIR", &empty_key_dir)
+        .output()
+        .unwrap();
+    let _ = fs::remove_file(work.join("marker.txt"));
+
+    assert!(
+        !out.status.success(),
+        "agent proof create without --warrant unexpectedly succeeded: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !combined.contains("Created device key"),
+        "must not mint a substitute device key: {combined}"
+    );
+    assert!(
+        combined.contains("--warrant"),
+        "error should direct caller to supply --warrant: {combined}"
+    );
+    assert_eq!(fs::read_dir(&empty_key_dir).unwrap().count(), 0);
+    assert!(!proof_out.exists());
+    assert!(!work.join(".sor/proofs").exists());
+    assert_eq!(mutation_oracle(work), before);
+}
+
+fn proof_wrong_delegator_child(work: &Path) {
+    let scan_dir = PathBuf::from(std::env::var("ORD_AGENT_CHILD_SCAN").unwrap());
+    let run_hex = std::env::var(AGENT_RUN_VAR).unwrap();
+    let run = hex::decode(&run_hex).unwrap();
+    let (delegation, delegation_id) = read_delegation(work, &run_hex);
+    let before = mutation_oracle(work);
+
+    fs::write(work.join("forged.txt"), b"forged delegator change\n").unwrap();
+    let substitute = KeyPair::generate(Profile::Default).unwrap();
+    let nonce = ChangeId::random().unwrap().0.to_vec();
+    let warrant_id = HashAlgorithm::Sha384.digest(&nonce);
+    let now = SystemClock.now();
+    let repo_id = {
+        let repo = Repo::open(work, LockMode::Read).unwrap();
+        repo.config().repository.to_vec()
+    };
+    let dummy_id = ObjectId::from_digest(HashAlgorithm::Sha384, &[1u8; 48]).unwrap();
+    let record = AgentChangeWarrant {
+        warrant_id: warrant_id.clone(),
+        nonce,
+        repository: repo_id.clone(),
+        branch_or_target: b"local".to_vec(),
+        run,
+        delegation: delegation_id,
+        agent_key: delegation.agent_public_key.key_id(),
+        delegator_key: substitute.key_id(),
+        action: ActionType::Land,
+        paths: vec![b"forged.txt".to_vec()],
+        previous_revision: dummy_id.clone(),
+        previous_tree: dummy_id.clone(),
+        proposal: dummy_id.clone(),
+        policy_digest: dummy_id.clone(),
+        policy_epoch: 0,
+        not_before: now,
+        expiry: delegation.expiry.min(now.saturating_add(300_000)),
+        maximum_one_use_window: 300_000,
+        use_key: compute_use_key(HashAlgorithm::Sha384, &repo_id, &warrant_id, &dummy_id).unwrap(),
+    };
+    let signed = sign_warrant(&record, &substitute, Profile::Default).unwrap();
+    let forged_path = scan_dir.join("forged-delegator.acw");
+    fs::write(
+        &forged_path,
+        StoredRecord::from_signed(&signed).encode().unwrap(),
+    )
+    .unwrap();
+
+    let out = Command::new(binary())
+        .args(["proof", "create", "--json", "--warrant"])
+        .arg(&forged_path)
+        .current_dir(work)
+        .output()
+        .unwrap();
+    let _ = fs::remove_file(work.join("forged.txt"));
+
+    assert!(
+        !out.status.success(),
+        "warrant signed by substitute delegator unexpectedly succeeded"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("ERR_ACW_KEY_MISMATCH") || stderr.contains("delegatorKeyId"),
+        "expected key mismatch error, got: {stderr}"
+    );
+    assert!(!work.join(".sor/proofs").exists());
+    assert_eq!(mutation_oracle(work), before);
+}
+
+fn proof_tampered_signature_child(work: &Path) {
+    let scan_dir = PathBuf::from(std::env::var("ORD_AGENT_CHILD_SCAN").unwrap());
+    let run_hex = std::env::var(AGENT_RUN_VAR).unwrap();
+    let before = mutation_oracle(work);
+
+    fs::write(work.join("tampered.txt"), b"tampered signature change\n").unwrap();
+    let valid_path = scan_dir.join("valid-before-tamper.acw");
+    let issue = Command::new(binary())
+        .args(["proof", "warrant", "--run", &run_hex, "--output"])
+        .arg(&valid_path)
+        .current_dir(work)
+        .env_remove(AGENT_RUN_VAR)
+        .env_remove(AGENT_KEY_VAR)
+        .output()
+        .unwrap();
+    assert!(
+        issue.status.success(),
+        "human warrant issuance failed: {}{}",
+        String::from_utf8_lossy(&issue.stdout),
+        String::from_utf8_lossy(&issue.stderr)
+    );
+
+    let bytes = fs::read(&valid_path).unwrap();
+    let mut signed = StoredRecord::decode(&bytes)
+        .unwrap()
+        .to_signed::<AgentChangeWarrant>()
+        .unwrap();
+    let mut sig_bytes = signed.signature.bytes().to_vec();
+    sig_bytes[0] ^= 0xff;
+    signed.signature = Signature::new(signed.signature.alg(), sig_bytes);
+    let tampered_path = scan_dir.join("tampered.acw");
+    fs::write(
+        &tampered_path,
+        StoredRecord::from_signed(&signed).encode().unwrap(),
+    )
+    .unwrap();
+
+    let out = Command::new(binary())
+        .args(["proof", "create", "--json", "--warrant"])
+        .arg(&tampered_path)
+        .current_dir(work)
+        .output()
+        .unwrap();
+    let _ = fs::remove_file(work.join("tampered.txt"));
+
+    assert!(
+        !out.status.success(),
+        "warrant with tampered signature unexpectedly succeeded"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("ERR_ACW_SIGNATURE_INVALID") || stderr.contains("warrant.signature"),
+        "expected signature invalid error, got: {stderr}"
+    );
+    assert!(!work.join(".sor/proofs").exists());
+    assert_eq!(mutation_oracle(work), before);
+}
+
 /// The agent command's child. It is ignored in the outer run; `ord agent`
 /// invokes it through this test binary with `--ignored`.
 #[test]
@@ -486,6 +675,22 @@ fn child_helper() {
         "proof-scope" => {
             let work = PathBuf::from(std::env::var("ORD_AGENT_CHILD_WORK").unwrap());
             proof_scope_child(&work);
+        }
+        "save-reuse" => {
+            let work = PathBuf::from(std::env::var("ORD_AGENT_CHILD_WORK").unwrap());
+            save_reuse_child(&work);
+        }
+        "proof-missing-warrant" => {
+            let work = PathBuf::from(std::env::var("ORD_AGENT_CHILD_WORK").unwrap());
+            proof_missing_warrant_child(&work);
+        }
+        "proof-wrong-delegator" => {
+            let work = PathBuf::from(std::env::var("ORD_AGENT_CHILD_WORK").unwrap());
+            proof_wrong_delegator_child(&work);
+        }
+        "proof-tampered-signature" => {
+            let work = PathBuf::from(std::env::var("ORD_AGENT_CHILD_WORK").unwrap());
+            proof_tampered_signature_child(&work);
         }
         other => panic!("unknown child mode {other}"),
     }
@@ -684,6 +889,90 @@ stderr: {}",
 }
 
 #[test]
+fn agent_proof_create_without_warrant_refuses_before_mutation_and_creates_no_device_key() {
+    let sor = sor_with_private_key_dir("agent-proof-missing-warrant");
+    git_test::init_git(&sor, "false");
+    let init = git_test::sor_command(&sor, &["init"]).output().unwrap();
+    assert!(
+        init.status.success(),
+        "ord init failed: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let mut command = agent_command(&sor, "proof-missing-warrant");
+    git_test::isolate_git(&mut command, &sor);
+    let out = command.output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let types: Vec<u64> = indexed_ops(&sor.work())
+        .iter()
+        .map(|op| op.op_type)
+        .collect();
+    assert_eq!(types.last(), Some(&op_type::RUN_END));
+    assert!(!types.contains(&op_type::SAVE));
+}
+
+#[test]
+fn agent_proof_create_rejects_mismatched_delegator_warrant_before_mutation() {
+    let sor = sor_with_private_key_dir("agent-proof-wrong-delegator");
+    git_test::init_git(&sor, "false");
+    let init = git_test::sor_command(&sor, &["init"]).output().unwrap();
+    assert!(
+        init.status.success(),
+        "ord init failed: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let mut command = agent_command(&sor, "proof-wrong-delegator");
+    git_test::isolate_git(&mut command, &sor);
+    let out = command.output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let types: Vec<u64> = indexed_ops(&sor.work())
+        .iter()
+        .map(|op| op.op_type)
+        .collect();
+    assert_eq!(types.last(), Some(&op_type::RUN_END));
+    assert!(!types.contains(&op_type::SAVE));
+}
+
+#[test]
+fn agent_proof_create_rejects_tampered_warrant_signature_before_mutation() {
+    let sor = sor_with_private_key_dir("agent-proof-tampered-sig");
+    git_test::init_git(&sor, "false");
+    let init = git_test::sor_command(&sor, &["init"]).output().unwrap();
+    assert!(
+        init.status.success(),
+        "ord init failed: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let mut command = agent_command(&sor, "proof-tampered-signature");
+    git_test::isolate_git(&mut command, &sor);
+    let out = command.output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let types: Vec<u64> = indexed_ops(&sor.work())
+        .iter()
+        .map(|op| op.op_type)
+        .collect();
+    assert_eq!(types.last(), Some(&op_type::RUN_END));
+    assert!(!types.contains(&op_type::SAVE));
+}
+
+#[test]
 fn nested_agent_is_refused_before_touching_the_repository() {
     let sor = sor_with_private_key_dir("agent-nested");
     let mut command = sor.command(vec![
@@ -736,4 +1025,193 @@ fn hours_zero_and_over_one_week_are_refused_before_anything_is_written() {
         );
     }
     assert_eq!(fs::read_dir(sor.key_dir()).unwrap().count(), 0);
+}
+
+fn save_reuse_child(work: &Path) {
+    // 1. Make a colocated Git commit before running `ord save`, without any
+    //    intervening `ord` command. `prepare_before_snapshot` must import it
+    //    before `capture_working_copy` runs.
+    fs::write(work.join("git-before-agent.txt"), b"from git\n").unwrap();
+    let add = Command::new("git")
+        .args(["add", "git-before-agent.txt"])
+        .current_dir(work)
+        .output()
+        .unwrap();
+    assert!(
+        add.status.success(),
+        "git add failed: {}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+    let commit = Command::new("git")
+        .args(["commit", "-m", "commit before agent save"])
+        .current_dir(work)
+        .output()
+        .unwrap();
+    assert!(
+        commit.status.success(),
+        "git commit failed: {}",
+        String::from_utf8_lossy(&commit.stderr)
+    );
+
+    fs::create_dir_all(work.join("nested")).unwrap();
+    fs::write(work.join("nested/tracked.txt"), b"tracked in nested\n").unwrap();
+    fs::write(work.join("agent-imported.txt"), b"agent after git\n").unwrap();
+    let save1 = Command::new(binary())
+        .args(["save", "-m", "after git import"])
+        .current_dir(work)
+        .output()
+        .unwrap();
+    assert!(
+        save1.status.success(),
+        "first agent save failed: {}",
+        String::from_utf8_lossy(&save1.stderr)
+    );
+    let save1_stdout = String::from_utf8_lossy(&save1.stdout);
+    assert!(save1_stdout.contains("saved "), "stdout: {save1_stdout}");
+    assert!(save1_stdout.contains("\nproof "), "stdout: {save1_stdout}");
+
+    // Verify WcState was persisted by record_scan with both the imported Git
+    // file and the agent's new file.
+    {
+        let repo = Repo::open(work, LockMode::Read).unwrap();
+        let wc_state = WcState::load(&repo).unwrap();
+        assert!(
+            wc_state
+                .records
+                .contains_key(b"git-before-agent.txt".as_slice()),
+            "WcState missing imported git file"
+        );
+        assert!(
+            wc_state
+                .records
+                .contains_key(b"agent-imported.txt".as_slice()),
+            "WcState missing agent saved file"
+        );
+    }
+
+    // Verify GIT_IMPORT precedes SNAPSHOT and SAVE in the operation log.
+    let ops_after_save1 = operation_records(work);
+    let import_pos = ops_after_save1
+        .iter()
+        .rposition(|r| r.operation_type == op_type::GIT_IMPORT)
+        .expect("expected GIT_IMPORT before agent save");
+    let snap_pos = ops_after_save1
+        .iter()
+        .rposition(|r| r.operation_type == op_type::SNAPSHOT)
+        .expect("expected SNAPSHOT for agent save");
+    let save_pos = ops_after_save1
+        .iter()
+        .rposition(|r| r.operation_type == op_type::SAVE)
+        .expect("expected SAVE for agent save");
+    assert!(
+        import_pos < snap_pos && snap_pos < save_pos,
+        "expected GIT_IMPORT ({import_pos}) < SNAPSHOT ({snap_pos}) < SAVE ({save_pos})"
+    );
+
+    // 2. Test `--include` and snapshot warning reporting through the reused scan.
+    let big = vec![b'x'; 2 * 1024 * 1024];
+    fs::write(work.join("big.bin"), &big).unwrap();
+    fs::create_dir_all(work.join("nested/.git")).unwrap();
+    let save2 = Command::new(binary())
+        .args(["save", "--include", "big.bin", "-m", "include big"])
+        .current_dir(work)
+        .output()
+        .unwrap();
+    assert!(
+        save2.status.success(),
+        "agent save --include failed: {}",
+        String::from_utf8_lossy(&save2.stderr)
+    );
+    let save2_stderr = String::from_utf8_lossy(&save2.stderr);
+    assert!(
+        save2_stderr.contains("ord: warning:") && save2_stderr.contains("nested"),
+        "expected snapshot warning on stderr, got: {save2_stderr}"
+    );
+    {
+        let repo = Repo::open(work, LockMode::Read).unwrap();
+        let wc_state = WcState::load(&repo).unwrap();
+        assert!(
+            wc_state.records.contains_key(b"big.bin".as_slice()),
+            "WcState missing --include file"
+        );
+    }
+    fs::remove_dir_all(work.join("nested/.git")).unwrap();
+
+    // 3. Proof failure (UnchangedScan) must leave WcState and oplog untouched.
+    let wc_state_path = work.join(".sor/wc-state");
+    let wc_before_unchanged = fs::read(&wc_state_path).unwrap();
+    let ops_before_unchanged = operation_records(work).len();
+    let save_unchanged = Command::new(binary())
+        .args(["save", "-m", "unchanged"])
+        .current_dir(work)
+        .output()
+        .unwrap();
+    assert!(
+        !save_unchanged.status.success(),
+        "unchanged agent save unexpectedly succeeded"
+    );
+    assert_eq!(fs::read(&wc_state_path).unwrap(), wc_before_unchanged);
+    assert_eq!(operation_records(work).len(), ops_before_unchanged);
+
+    // 4. Proof creation failure after a changed scan must also leave WcState
+    //    and oplog untouched (preserving the RevisionScan safety contract).
+    let scan_dir = PathBuf::from(std::env::var("ORD_AGENT_CHILD_SCAN").unwrap());
+    let bad_key_dir = scan_dir.join("not-a-key-dir");
+    fs::write(&bad_key_dir, b"file-not-dir").unwrap();
+    fs::write(work.join("uncommitted-fail.txt"), b"should not persist\n").unwrap();
+    let wc_before_fail = fs::read(&wc_state_path).unwrap();
+    let ops_before_fail = operation_records(work).len();
+    let save_proof_fail = Command::new(binary())
+        .args(["save", "-m", "proof failure"])
+        .current_dir(work)
+        .env("PQVCS_KEY_DIR", &bad_key_dir)
+        .output()
+        .unwrap();
+    assert!(
+        !save_proof_fail.status.success(),
+        "agent save with invalid PQVCS_KEY_DIR unexpectedly succeeded"
+    );
+    assert_eq!(fs::read(&wc_state_path).unwrap(), wc_before_fail);
+    assert_eq!(operation_records(work).len(), ops_before_fail);
+    {
+        let repo = Repo::open(work, LockMode::Read).unwrap();
+        let wc_state = WcState::load(&repo).unwrap();
+        assert!(
+            !wc_state
+                .records
+                .contains_key(b"uncommitted-fail.txt".as_slice()),
+            "WcState must not record a file from a failed proof save"
+        );
+    }
+    fs::remove_file(work.join("uncommitted-fail.txt")).unwrap();
+}
+
+#[test]
+fn agent_save_reuses_proof_scan_and_preserves_invariants() {
+    let sor = sor_with_private_key_dir("agent-save-reuse");
+    git_test::init_git(&sor, "false");
+    let init = git_test::sor_command(&sor, &["init"]).output().unwrap();
+    assert!(
+        init.status.success(),
+        "ord init failed: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let mut command = agent_command(&sor, "save-reuse");
+    git_test::isolate_git(&mut command, &sor);
+    let out = command.output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let types: Vec<u64> = indexed_ops(&sor.work())
+        .iter()
+        .map(|op| op.op_type)
+        .collect();
+    assert_eq!(types.last(), Some(&op_type::RUN_END));
+    assert!(types.contains(&op_type::GIT_IMPORT));
+    assert!(types.contains(&op_type::SNAPSHOT));
+    assert!(types.contains(&op_type::SAVE));
 }

@@ -10,6 +10,7 @@ use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ChangeId, View};
+use pqvcs_kernel::identity::verify_delegation;
 use pqvcs_kernel::record::{
     sign_warrant, warrant_object_id, ActionRecord, ActionScope, ActionType, AgentChangeWarrant,
     SignedRecord, StoredRecord,
@@ -26,6 +27,7 @@ use pqvcs_server_core::merge::{MERGE_ENGINE_ID, MERGE_ENGINE_VERSION};
 use pqvcs_server_core::rec_codec::{put_b, put_id, put_id_list, put_n, put_u64, HashAlg, TypedId};
 
 use super::proof_output;
+use super::RunContext;
 use crate::error::CliError;
 use crate::json::Json;
 use crate::keys::Signer;
@@ -50,6 +52,19 @@ pub struct ProofCreateArgs {
     pub output: Option<PathBuf>,
 }
 
+/// Arguments of `ord proof warrant`.
+#[derive(Debug, Args)]
+pub struct ProofWarrantArgs {
+    /// Active agent run ID (32-digit hex) to authorize.
+    #[arg(long, value_name = "RUN_ID")]
+    pub run: String,
+    /// Write the signed `.acw` warrant to this path.
+    #[arg(long, value_name = "PATH")]
+    pub output: PathBuf,
+    /// Emit JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
 const POLICY_BYTES: &[u8] = b"pqvcs/local-agent-policy/v1\nallow=Land\n";
 
 fn digest_text(bytes: &[u8]) -> String {
@@ -95,27 +110,80 @@ fn policy_snapshot(repo: &Repo) -> Result<proof::PolicySnapshot, CliError> {
     .map_err(|error| CliError::Proof(error.to_string()))
 }
 
-fn new_warrant(
-    repo: &Repo,
-    signer: &Signer,
-    device_key: &pqvcs_kernel::crypto::KeyPair,
-    snapshot: &proof::ProofSnapshot,
-    policy_digest: &[u8],
-) -> Result<SignedRecord<AgentChangeWarrant>, CliError> {
-    let Signer::Agent {
-        key: agent_key,
-        delegation,
-        delegation_id,
-        run,
-    } = signer
-    else {
-        return Err(KernelError::InvalidParams("proof create requires an agent signer").into());
-    };
+fn parse_run_hex(text: &str) -> Result<[u8; 16], CliError> {
+    if text.len() != 32 {
+        return Err(CliError::Proof(
+            "proof warrant --run must be a 32-digit hex Run_ID".to_owned(),
+        ));
+    }
+    let mut run = [0u8; 16];
+    hex::decode_to_slice(text, &mut run)
+        .map_err(|_| CliError::Proof("proof warrant --run must be valid hex".to_owned()))?;
+    Ok(run)
+}
+
+/// Issues a device-signed `AgentChangeWarrant` for an active agent run from
+/// outside the agent environment using the existing delegating device key.
+pub fn warrant(args: &ProofWarrantArgs) -> Result<(), CliError> {
+    let in_agent = env::var_os(crate::keys::AGENT_RUN_VAR)
+        .filter(|v| !v.is_empty())
+        .is_some()
+        || env::var_os(crate::keys::AGENT_KEY_VAR)
+            .filter(|v| !v.is_empty())
+            .is_some();
+    if in_agent {
+        return Err(CliError::Proof(
+            "proof warrant must be run outside an active agent run".to_owned(),
+        ));
+    }
+    let cwd = env::current_dir().map_err(|source| CliError::Io {
+        path: PathBuf::from("<current directory>"),
+        source,
+    })?;
+    let repo = Repo::open(&cwd, LockMode::Read)?;
+    let (idx, _) = OpIndex::open(&repo)?;
+    let run = parse_run_hex(&args.run)?;
+    let delegation = crate::keys::read_delegation(&repo, &run)?;
+    let delegation_id = delegation.entry_id(repo.config().hash);
     let delegation_record = delegation.decode_record().map_err(KernelError::from)?;
+    let key_store = KeyStore::device_default()?;
+    let Some(Signer::Device(device_key)) = crate::keys::existing_device_signer(&repo, &key_store)?
+    else {
+        return Err(CliError::Proof(
+            "proof warrant requires the existing delegating device key".to_owned(),
+        ));
+    };
+    if device_key.key_id() != delegation_record.delegator {
+        return Err(CliError::Proof(
+            "device key does not match the run delegation delegator".to_owned(),
+        ));
+    }
+    verify_delegation(&delegation, repo.config().profile, device_key.public())?;
     let now = SystemClock.now();
-    if now >= delegation_record.expiry {
+    if now < delegation_record.not_before || now >= delegation_record.expiry {
         return Err(CliError::AgentWindow);
     }
+    let authority = AuthorityScope {
+        authority_domain: repo.config().repository,
+        authority_journal_id: repo.config().repository,
+        target_log_id: repo.config().repository,
+    };
+    let snapshot = proof::capture_working_copy_ephemeral_for_run(
+        &repo,
+        &idx,
+        &[],
+        authority,
+        b"ord proof create",
+        run,
+        &delegation_id,
+        repo.store(),
+        Some(now),
+    )
+    .map_err(|error| match error {
+        proof::ProofSnapshotError::Cli(error) => error,
+        error => CliError::Proof(error.to_string()),
+    })?;
+    let policy = policy_snapshot(&repo)?;
     let nonce = ChangeId::random()?.0.to_vec();
     let warrant_id = HashAlgorithm::Sha384.digest(&nonce);
     let target = if snapshot.repository.git.branch.is_empty() {
@@ -130,15 +198,15 @@ fn new_warrant(
         repository: repo.config().repository.to_vec(),
         branch_or_target: target,
         run: run.to_vec(),
-        delegation: delegation_id.clone(),
-        agent_key: agent_key.key_id(),
+        delegation: delegation_id,
+        agent_key: delegation_record.agent_public_key.key_id(),
         delegator_key: device_key.key_id(),
         action: ActionType::Land,
         paths: snapshot.proposal.paths.clone(),
         previous_revision: id48(&snapshot.repository.previous_revision)?,
         previous_tree: id48(&snapshot.repository.previous_tree)?,
         proposal: proposal_id.clone(),
-        policy_digest: id48(policy_digest)?,
+        policy_digest: id48(&policy.fields.policy_digest)?,
         policy_epoch: 0,
         not_before: now,
         expiry: delegation_record.expiry.min(now.saturating_add(300_000)),
@@ -150,7 +218,24 @@ fn new_warrant(
             &proposal_id,
         )?,
     };
-    Ok(sign_warrant(&record, device_key, repo.config().profile)?)
+    let signed_warrant = sign_warrant(&record, &device_key, repo.config().profile)?;
+    let stored_warrant = StoredRecord::from_signed(&signed_warrant).encode()?;
+    write_atomic(&args.output, &stored_warrant, false)?;
+    if args.json {
+        let output = Json::Object(vec![
+            ("warrant_id", Json::text(hex::encode(&warrant_id))),
+            (
+                "warrant_path",
+                Json::text(args.output.to_string_lossy().into_owned()),
+            ),
+        ])
+        .render()
+            + "\n";
+        print!("{output}");
+    } else {
+        println!("warrant {}", args.output.display());
+    }
+    Ok(())
 }
 
 fn bytes_field(id: u64, bytes: Vec<u8>) -> change_proof::PccField {
@@ -329,9 +414,11 @@ fn capture_working_copy_for_proof<'a>(
     message: Option<&str>,
     input: CaptureInput<'_>,
     backing: &'a dyn ObjectStore,
+    change_time: Option<u64>,
 ) -> Result<(proof::CapturedSnapshot, proof::ScanOverlayStore<'a>), proof::ProofSnapshotError> {
     let overlay = proof::ScanOverlayStore::new(backing, repo.config().hash);
-    let mut scan = crate::wc::scan::scan_revision_with_store(repo, idx, &[], &overlay)?;
+    let mut scan =
+        crate::wc::scan::scan_revision_with_store_at(repo, idx, &[], &overlay, change_time)?;
     if let Some(message) = message.filter(|message| !message.is_empty()) {
         if let Some((scan_view, scan_revision)) = scan.changed.take() {
             let mut change =
@@ -351,15 +438,51 @@ fn capture_working_copy_for_proof<'a>(
 /// Runs proof creation. The warrant scope predicate is evaluated while every
 /// newly scanned object is still memory-only, so a refusal cannot mutate the log,
 /// object store or Git publication state.
-pub fn create(args: &ProofCreateArgs) -> Result<(), CliError> {
-    let cwd = env::current_dir().map_err(|source| CliError::Io {
-        path: PathBuf::from("<current directory>"),
-        source,
-    })?;
-    let repo = Repo::open(&cwd, LockMode::Write)?;
+pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let (mut idx, _) = OpIndex::open(&repo)?;
     let key_store = KeyStore::device_default()?;
     let signer = crate::keys::current_signer(&repo, &key_store, SystemClock.now())?;
+    let human = matches!(signer, Signer::Device(_));
+    if human && args.warrant.is_some() {
+        return Err(CliError::Proof(
+            "proof create --warrant applies only inside an active agent run".to_owned(),
+        ));
+    }
+    let preloaded_agent_warrant = match &signer {
+        Signer::Device(_) => None,
+        Signer::Agent {
+            key: agent_key,
+            delegation,
+            ..
+        } => {
+            let path = args.warrant.as_ref().ok_or_else(|| {
+                CliError::Proof(
+                    "proof create in an active agent run requires --warrant <PATH> signed by the delegation delegator"
+                        .to_owned(),
+                )
+            })?;
+            let signed_warrant = load_warrant(path)?;
+            let warrant = proof::capture_warrant(&signed_warrant)
+                .map_err(|error| CliError::Proof(error.to_string()))?;
+            let delegation_record = delegation.decode_record().map_err(KernelError::from)?;
+            let delegator_key = crate::keys::read_signer(&repo, &delegation_record.delegator)?
+                .ok_or_else(|| {
+                    CliError::Proof(
+                        "the run's delegation names a delegator key with no signer file".to_owned(),
+                    )
+                })?;
+            proof::verify_warrant_authority(
+                &signed_warrant,
+                &warrant,
+                &delegator_key,
+                &agent_key.key_id(),
+                repo.config().profile,
+            )
+            .map_err(|error| CliError::Proof(error.to_string()))?;
+            Some((signed_warrant, warrant, delegation_record))
+        }
+    };
     let authority = AuthorityScope {
         authority_domain: repo.config().repository,
         authority_journal_id: repo.config().repository,
@@ -374,57 +497,69 @@ pub fn create(args: &ProofCreateArgs) -> Result<(), CliError> {
         signer: &signer,
         intent,
     };
-    let (captured, overlay) =
-        capture_working_copy_for_proof(&repo, &idx, args.message.as_deref(), input, repo.store())
-            .map_err(|error| match error {
-            proof::ProofSnapshotError::Cli(error) => error,
-            proof::ProofSnapshotError::UnchangedScan => CliError::NothingToSave,
-            error => CliError::Proof(error.to_string()),
-        })?;
+    let change_time = preloaded_agent_warrant
+        .as_ref()
+        .map(|(_, warrant, _)| warrant.fields.not_before);
+    let (captured, overlay) = capture_working_copy_for_proof(
+        &repo,
+        &idx,
+        args.message.as_deref(),
+        input,
+        repo.store(),
+        change_time,
+    )
+    .map_err(|error| match error {
+        proof::ProofSnapshotError::Cli(error) => error,
+        proof::ProofSnapshotError::UnchangedScan => CliError::NothingToSave,
+        error => CliError::Proof(error.to_string()),
+    })?;
     let snapshot = &captured.snapshot;
     let policy = policy_snapshot(&repo)?;
-    let mut notice = std::io::stderr();
-    let device = crate::keys::device_signer(&repo, &key_store, &mut notice)?;
-    let Signer::Device(device_key) = device else {
-        return Err(KernelError::InvalidParams("device_signer returned an agent").into());
-    };
-    let human = matches!(signer, Signer::Device(_));
-    if human && args.warrant.is_some() {
-        return Err(CliError::Proof(
-            "proof create --warrant applies only inside an active agent run".to_owned(),
-        ));
-    }
-    let (signed_warrant, warrant) = if human {
-        let warrant =
-            proof::capture_human_warrant().map_err(|error| CliError::Proof(error.to_string()))?;
-        (None, warrant)
-    } else {
-        let signed_warrant = match &args.warrant {
-            Some(path) => load_warrant(path)?,
-            None => new_warrant(
-                &repo,
-                &signer,
-                &device_key,
-                snapshot,
-                &policy.fields.policy_digest,
-            )?,
-        };
-        let warrant = proof::capture_warrant(&signed_warrant)
-            .map_err(|error| CliError::Proof(error.to_string()))?;
-        if let Err(error) = proof::validate_warrant_binding(
-            &warrant,
-            &snapshot.repository,
-            &snapshot.proposal,
-            &policy,
-        ) {
-            if error.code == RefusalCode::AcwScope {
-                return Err(proof_output::create_refused(
-                    proof_output::format_create_refusal(&error, &warrant.fields.paths, args.json),
+    let (signed_warrant, warrant) = match preloaded_agent_warrant {
+        None => {
+            let warrant = proof::capture_human_warrant()
+                .map_err(|error| CliError::Proof(error.to_string()))?;
+            (None, warrant)
+        }
+        Some((signed_warrant, warrant, delegation_record)) => {
+            if let Err(error) = proof::validate_warrant_binding(
+                &warrant,
+                &snapshot.repository,
+                &snapshot.proposal,
+                &policy,
+            ) {
+                if error.code == RefusalCode::AcwScope {
+                    return Err(proof_output::create_refused(
+                        proof_output::format_create_refusal(
+                            &error,
+                            &warrant.fields.paths,
+                            args.json,
+                        ),
+                    ));
+                }
+                return Err(CliError::Proof(error.to_string()));
+            }
+            let now = SystemClock.now();
+            if now < warrant.fields.not_before {
+                return Err(CliError::Proof(
+                    PccRefusal::new(RefusalCode::AcwNotYetValid, "warrant.notBefore").to_string(),
                 ));
             }
-            return Err(CliError::Proof(error.to_string()));
+            if now > warrant.fields.expiry {
+                return Err(CliError::Proof(
+                    PccRefusal::new(RefusalCode::AcwExpired, "warrant.expiry").to_string(),
+                ));
+            }
+            if warrant.fields.not_before < delegation_record.not_before
+                || warrant.fields.expiry > delegation_record.expiry
+            {
+                return Err(CliError::Proof(
+                    PccRefusal::new(RefusalCode::AcwDelegationRejected, "warrant.expiry")
+                        .to_string(),
+                ));
+            }
+            (Some(signed_warrant), warrant)
         }
-        (Some(signed_warrant), warrant)
     };
 
     let object_ids = |digests: &[[u8; 48]]| -> Result<Vec<ObjectId>, CliError> {
@@ -515,7 +650,11 @@ pub fn create(args: &ProofCreateArgs) -> Result<(), CliError> {
     let Some((_scan_view, scan_revision)) = captured.scan.changed.clone() else {
         return Err(CliError::NothingToSave);
     };
-    if let Some(output_path) = &args.output {
+    let resolved_output = args
+        .output
+        .as_deref()
+        .map(|path| ctx.resolve_external(path));
+    if let Some(output_path) = &resolved_output {
         validate_output_target(output_path)?;
     }
     overlay.persist()?;
@@ -842,8 +981,7 @@ pub fn create(args: &ProofCreateArgs) -> Result<(), CliError> {
         let envelope_bytes =
             change_proof::encode(&envelope).map_err(|error| CliError::Proof(error.to_string()))?;
         let default_relative_proof_path = format!(".sor/proofs/{}.ocp", hex::encode(proof_digest));
-        let proof_path = args
-            .output
+        let proof_path = resolved_output
             .clone()
             .unwrap_or_else(|| repo.root().join(&default_relative_proof_path));
         write_atomic(&proof_path, &envelope_bytes, false)?;
