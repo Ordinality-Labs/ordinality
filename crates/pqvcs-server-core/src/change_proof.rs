@@ -30,7 +30,7 @@
 //! evidence fields and stable refusal codes, but are not implemented by this
 //! module.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 
 use aws_lc_rs::digest;
@@ -100,6 +100,12 @@ pub const AGENT_CHANGE_WARRANT_SCHEMA: &[u8] = b"pqvcs/agent-change-warrant/v1";
 pub const STRICT_PROFILE: &[u8] = b"pqvcs-profile-strict-v1";
 /// Largest canonical envelope accepted before parsing.
 pub const PCC_MAX_BYTES: usize = 268_435_456;
+/// Maximum serialized bytes in one protected `change-proof/v2` envelope.
+///
+/// v1 retains the historical outer allocation ceiling unchanged.  The v2
+/// ceiling is the inclusive compatibility-unit bound and is enforced for both
+/// readers and writers.
+pub const PCC_V2_MAX_BYTES: usize = 16_777_216;
 /// Largest number of framed items in one count.
 pub const PCC_MAX_FRAMED_ITEMS: usize = 65_536;
 /// Largest number of proposal or warrant paths.
@@ -2893,7 +2899,11 @@ pub fn encode(envelope: &ProofEnvelope) -> Result<Vec<u8>, PccRefusal> {
     }
     put_b(&mut out, &digest)
         .map_err(|_| refusal(RefusalCode::PccResourceLimit, "envelope.transportDigest"))?;
-    if out.len() > PCC_MAX_BYTES {
+    let max_bytes = match envelope.version {
+        ProofVersion::V1 => PCC_MAX_BYTES,
+        ProofVersion::V2 => PCC_V2_MAX_BYTES,
+    };
+    if out.len() > max_bytes {
         return Err(refusal(RefusalCode::PccResourceLimit, "envelope.bytes"));
     }
     Ok(out)
@@ -3060,6 +3070,9 @@ pub fn decode_with_work_limit(
     } else {
         return Err(refusal(RefusalCode::PccSchemaUnsupported, "header.schema"));
     };
+    if version == ProofVersion::V2 && bytes.len() > PCC_V2_MAX_BYTES {
+        return Err(refusal(RefusalCode::PccResourceLimit, "envelope.bytes"));
+    }
     let mut reader = Reader::new(bytes);
     reader
         .tag(version.tag())
@@ -3662,6 +3675,7 @@ pub fn missing_dependencies(
 
 fn check_protected_v2_evidence(
     envelope: &ProofEnvelope,
+    evaluation_time: Option<u64>,
     objects: Option<&BTreeMap<Vec<u8>, Vec<u8>>>,
 ) -> Result<(), EvalFailure> {
     if envelope.version != ProofVersion::V2 {
@@ -3723,10 +3737,48 @@ fn check_protected_v2_evidence(
             }
             _ => EvalFailure::Refusal(refusal(RefusalCode::PccWitnessMismatch, error.field())),
         })?;
+
+    let reconciliation = bytes_field(
+        envelope,
+        RecordKind::Publication,
+        15,
+        "publication.witnessIntakeReconciliation",
+    )?;
+    if reconciliation.is_empty() {
+        return Err(refusal(
+            RefusalCode::PccWitnessRequired,
+            "publication.witnessIntakeReconciliation",
+        )
+        .into());
+    }
+    let Some(evaluation_time) = evaluation_time else {
+        return Err(EvalFailure::Incomplete(BTreeSet::from([
+            MissingDependency::WitnessEvidence,
+        ])));
+    };
+    let now = crate::time::TimeIntervalMs::new(evaluation_time, evaluation_time).map_err(|_| {
+        refusal(
+            RefusalCode::PccWitnessMismatch,
+            "publication.witnessIntakeReconciliation",
+        )
+    })?;
+    let evaluation = crate::witness_intake_reconciliation::evaluate_canonical_state_bytes(
+        reconciliation,
+        now,
+        descriptor.roster_digest,
+        descriptor.epoch,
+    )
+    .map_err(|_| {
+        refusal(
+            RefusalCode::PccNoncanonical,
+            "publication.witnessIntakeReconciliation",
+        )
+    })?;
+    check_witness_intake_reconciliation(reconciliation, Some(&evaluation))?;
     Ok(())
 }
 
-fn evaluate_decoded(
+pub(crate) fn evaluate_decoded(
     envelope: &ProofEnvelope,
     evaluation_time: Option<u64>,
     objects: Option<&BTreeMap<Vec<u8>, Vec<u8>>>,
@@ -3803,6 +3855,54 @@ fn explicit_human_warrant_absence(envelope: &ProofEnvelope) -> bool {
         return false;
     };
     run.is_empty() && delegation == [0; 48] && delegation_bytes.is_empty()
+}
+
+fn is_strictly_ascending(items: &[Vec<u8>]) -> bool {
+    items
+        .iter()
+        .zip(items.iter().skip(1))
+        .all(|(left, right)| left < right)
+}
+
+fn first_uncovered_sorted<'a>(required: &'a [Vec<u8>], allowed: &[Vec<u8>]) -> Option<&'a [u8]> {
+    let mut allowed_iter = allowed.iter().peekable();
+    for item in required {
+        while allowed_iter
+            .next_if(|candidate| *candidate < item)
+            .is_some()
+        {}
+        if allowed_iter
+            .next_if(|candidate| *candidate == item)
+            .is_none()
+        {
+            return Some(item.as_slice());
+        }
+    }
+    None
+}
+
+fn first_uncovered_item<'a>(required: &'a [Vec<u8>], allowed: &[Vec<u8>]) -> Option<&'a [u8]> {
+    if is_strictly_ascending(required) && is_strictly_ascending(allowed) {
+        first_uncovered_sorted(required, allowed)
+    } else {
+        let allowed_set: HashSet<&[u8]> = allowed.iter().map(Vec::as_slice).collect();
+        required
+            .iter()
+            .map(Vec::as_slice)
+            .filter(|item| !allowed_set.contains(item))
+            .min()
+    }
+}
+
+fn all_items_covered(required: &[Vec<u8>], allowed: &[Vec<u8>]) -> bool {
+    if is_strictly_ascending(required) && is_strictly_ascending(allowed) {
+        first_uncovered_sorted(required, allowed).is_none()
+    } else {
+        let allowed_set: HashSet<&[u8]> = allowed.iter().map(Vec::as_slice).collect();
+        required
+            .iter()
+            .all(|item| allowed_set.contains(item.as_slice()))
+    }
 }
 
 fn evaluate_inner_impl(
@@ -3968,12 +4068,7 @@ fn evaluate_inner_impl(
             .into());
         }
         let warrant_paths = list_field(envelope, RecordKind::Warrant, W_PATHS, "warrant.paths")?;
-        let mut uncovered = proposal_paths
-            .iter()
-            .filter(|path| !warrant_paths.iter().any(|covered| covered == *path))
-            .collect::<Vec<_>>();
-        uncovered.sort();
-        if let Some(path) = uncovered.first() {
+        if let Some(path) = first_uncovered_item(proposal_paths, warrant_paths) {
             return Err(PccRefusal::at_path(RefusalCode::AcwScope, "warrant.paths", path).into());
         }
         if warrant_paths.len() != proposal_paths.len() {
@@ -4331,15 +4426,13 @@ fn evaluate_inner_impl(
     )?;
 
     let durable_objects = list_field(envelope, RecordKind::Durability, 3, "durability.objectIds")?;
-    if list_field(
+    let output_objects = list_field(
         envelope,
         RecordKind::Proposal,
         P_OUTPUT_OBJECTS,
         "proposal.outputObjectIds",
-    )?
-    .iter()
-    .any(|object| !durable_objects.iter().any(|durable| durable == object))
-    {
+    )?;
+    if !all_items_covered(output_objects, durable_objects) {
         return Err(refusal(RefusalCode::PccDurabilityMismatch, "durability.objectIds").into());
     }
     if bytes_field(
@@ -4459,7 +4552,36 @@ fn evaluate_inner_impl(
         "publication.publicationDigest",
         RefusalCode::PccPublicationMismatch,
     )?;
-    check_protected_v2_evidence(envelope, evidence_objects)?;
+    if envelope.version == ProofVersion::V2 {
+        let envelope_digest = projected_envelope_digest(envelope)?;
+        if bytes_field(
+            envelope,
+            RecordKind::Result,
+            6,
+            "result.digests.changeProofEnvelopeDigest",
+        )? != envelope_digest.as_slice()
+        {
+            return Err(refusal(
+                RefusalCode::PccDigestMismatch,
+                "result.digests.changeProofEnvelopeDigest",
+            )
+            .into());
+        }
+        if bytes_field(
+            envelope,
+            RecordKind::Result,
+            13,
+            "result.digests.publicationDigest",
+        )? != publication_digest.as_slice()
+        {
+            return Err(refusal(
+                RefusalCode::PccDigestMismatch,
+                "result.digests.publicationDigest",
+            )
+            .into());
+        }
+    }
+    check_protected_v2_evidence(envelope, evaluation_time, evidence_objects)?;
 
     if uint_field(envelope, RecordKind::Capsule, C_KIND, "capsule.kind")?
         != crate::capsule::KIND_PROVENANCE_RECEIPT
@@ -4503,7 +4625,8 @@ fn evaluate_inner_impl(
     {
         return Err(refusal(RefusalCode::PccCapsuleMismatch, "capsule.manifest.subject").into());
     }
-    if sha384(capsule_bytes)
+    let capsule_digest = sha384(capsule_bytes);
+    if capsule_digest
         != stored_digest(
             envelope,
             RecordKind::Capsule,
@@ -4520,11 +4643,11 @@ fn evaluate_inner_impl(
     if !missing.is_empty() {
         return Err(EvalFailure::Incomplete(missing));
     }
-    let capsule_digest = sha384(capsule_bytes);
+    let envelope_digest = projected_envelope_digest(envelope)?;
 
     Ok(AcceptedProof {
         digests: ProofDigests {
-            change_proof_envelope: envelope.transport_digest,
+            change_proof_envelope: envelope_digest,
             proposal: proposal_digest,
             policy: policy_digest,
             warrant: warrant_digest,
@@ -4725,15 +4848,22 @@ fn compose_m4_sections(envelope: &ProofEnvelope, input: &PccEvaluationInput<'_>)
     }
 }
 
-/// Computes the versioned envelope digest projected by the result record.
+/// Returns the exact canonical record body used as a digest preimage after
+/// removing the digest field itself.  This exposes the wire preimage for
+/// compatibility validation; it is not a hash and carries no outer `B` frame.
+pub fn canonical_digest_preimage(
+    record: &ProofRecord,
+    digest_field: u64,
+) -> Result<Vec<u8>, PccRefusal> {
+    digest_preimage(record, digest_field)
+}
+
+/// Returns the exact framed wire prefix covered by the envelope digest.
 ///
-/// v1 preserves its original transport-digest bytes exactly. v2 uses the
-/// protected envelope-digest domain over the framed prefix through Capsule;
-/// the trailing transport checksum remains plain SHA-384 in both versions.
-pub fn projected_envelope_digest(envelope: &ProofEnvelope) -> Result<Digest384, PccRefusal> {
-    if envelope.version == ProofVersion::V1 {
-        return Ok(envelope.transport_digest);
-    }
+/// For both versions the prefix is the tag, record count, and framed records
+/// in canonical order through Capsule.  Result and the trailing transport
+/// checksum are deliberately outside the prefix.
+pub fn canonical_envelope_prefix(envelope: &ProofEnvelope) -> Result<Vec<u8>, PccRefusal> {
     let mut prefix = Vec::new();
     prefix.extend_from_slice(envelope.version.tag());
     put_n(&mut prefix, PCC_RECORD_COUNT)
@@ -4746,6 +4876,19 @@ pub fn projected_envelope_digest(envelope: &ProofEnvelope) -> Result<Digest384, 
             break;
         }
     }
+    Ok(prefix)
+}
+
+/// Computes the versioned envelope digest projected by the result record.
+///
+/// v1 preserves its original transport-digest bytes exactly. v2 uses the
+/// protected envelope-digest domain over the framed prefix through Capsule;
+/// the trailing transport checksum remains plain SHA-384 in both versions.
+pub fn projected_envelope_digest(envelope: &ProofEnvelope) -> Result<Digest384, PccRefusal> {
+    if envelope.version == ProofVersion::V1 {
+        return Ok(envelope.transport_digest);
+    }
+    let prefix = canonical_envelope_prefix(envelope)?;
     Ok(domain_digest(DigestDomain::ChangeProofEnvelopeV2, &prefix))
 }
 
@@ -5424,19 +5567,26 @@ fn check_publication_facts(
                 12,
                 "publication.witnessRequirement.strictRequired",
             )?
-        || facts.witness_results.as_slice()
-            != list_field(
-                envelope,
-                RecordKind::Publication,
-                13,
-                "publication.witnessResults",
-            )?
         || facts.witness_intake_reconciliation_evidence.as_slice()
             != bytes_field(
                 envelope,
                 RecordKind::Publication,
                 15,
                 "publication.witnessIntakeReconciliation",
+            )?
+    {
+        return Err(refusal(
+            RefusalCode::PccWitnessMismatch,
+            "publication.witnessResults",
+        ));
+    }
+    if envelope.version == ProofVersion::V1
+        && facts.witness_results.as_slice()
+            != list_field(
+                envelope,
+                RecordKind::Publication,
+                13,
+                "publication.witnessResults",
             )?
     {
         return Err(refusal(
@@ -6717,8 +6867,12 @@ pub(crate) mod tests {
             capsule_digest.to_vec(),
         );
 
-        let provisional = encode(envelope).unwrap();
-        let envelope_digest = decode(&provisional).unwrap().transport_digest;
+        let envelope_digest = if envelope.version == ProofVersion::V1 {
+            let provisional = encode(envelope).unwrap();
+            decode(&provisional).unwrap().transport_digest
+        } else {
+            projected_envelope_digest(envelope).unwrap()
+        };
         let digests = [
             (6, envelope_digest.to_vec()),
             (7, record_bytes(envelope, RecordKind::Proposal, P_DIGEST)),
@@ -8315,5 +8469,268 @@ pub(crate) mod tests {
             .map(|domain| domain_digest(domain, preimage))
             .collect::<BTreeSet<_>>();
         assert_eq!(digests.len(), DigestDomain::EVIDENCE.len() - 1);
+    }
+
+    #[test]
+    fn warrant_path_coverage_refusal_precedence_and_unsorted_fallback() {
+        // Extra warrant path when all proposal paths are covered -> AcwPathSetMismatch.
+        let mut extra_warrant = positive_envelope();
+        replace_list(
+            &mut extra_warrant,
+            RecordKind::Warrant,
+            W_PATHS,
+            vec![
+                b"docs/agent-note.md".to_vec(),
+                b"src/extra.rs".to_vec(),
+                b"src/main.rs".to_vec(),
+            ],
+        );
+        let ProofVerdict::Refused(err) = evaluate_decoded(&extra_warrant, None, None) else {
+            panic!("expected refusal for extra warrant path");
+        };
+        assert_eq!(err.code, RefusalCode::AcwPathSetMismatch);
+        assert_eq!(err.field, "warrant.paths");
+        assert_eq!(err.path, None);
+
+        // Missing path + extra warrant path -> AcwScope takes precedence over AcwPathSetMismatch.
+        let mut missing_and_extra = positive_envelope();
+        replace_list(
+            &mut missing_and_extra,
+            RecordKind::Warrant,
+            W_PATHS,
+            vec![
+                b"docs/agent-note.md".to_vec(),
+                b"src/extra.rs".to_vec(),
+                b"src/zeta.rs".to_vec(),
+            ],
+        );
+        let ProofVerdict::Refused(err) = evaluate_decoded(&missing_and_extra, None, None) else {
+            panic!("expected refusal for missing path with extra warrant paths");
+        };
+        assert_eq!(err.code, RefusalCode::AcwScope);
+        assert_eq!(err.field, "warrant.paths");
+        assert_eq!(err.path, Some(b"src/main.rs".to_vec()));
+
+        // Unsorted in-memory envelope via evaluate_pcc falls back to HashSet and returns
+        // the lexicographically smallest uncovered path.
+        let (mut unsorted, policy) = positive_typed_envelope();
+        replace_list(
+            &mut unsorted,
+            RecordKind::Proposal,
+            P_PATHS,
+            vec![
+                b"src/z.rs".to_vec(),
+                b"docs/agent-note.md".to_vec(),
+                b"src/a.rs".to_vec(),
+            ],
+        );
+        replace_list(
+            &mut unsorted,
+            RecordKind::Warrant,
+            W_PATHS,
+            vec![b"src/extra.rs".to_vec(), b"docs/agent-note.md".to_vec()],
+        );
+        refresh_record_digest(
+            &mut unsorted,
+            RecordKind::Proposal,
+            P_DIGEST,
+            DigestDomain::Proposal,
+        );
+        let owned_sections = positive_m4_sections();
+        let section_refs = owned_sections
+            .iter()
+            .map(|section| section as &dyn ValidatedProofSection)
+            .collect::<Vec<_>>();
+        let available = available_fixture_objects(&unsorted);
+        let policy_decision = PolicyDecision::Allowed {
+            merge_modes: Vec::new(),
+        };
+        let warrant = PccWarrantDecision::Admitted;
+        let outcome =
+            MergeOutcome::Merged(crate::merge::MergedTree::new(Default::default()).unwrap());
+        let input = positive_evaluation(
+            &unsorted,
+            &policy,
+            &policy_decision,
+            &section_refs,
+            &available,
+            &warrant,
+            &outcome,
+        );
+        let evaluation = evaluate_pcc(&input);
+        let ProofVerdict::Refused(err) = evaluation.verdict else {
+            panic!("expected refusal for unsorted uncovered paths");
+        };
+        assert_eq!(err.code, RefusalCode::AcwScope);
+        assert_eq!(err.field, "warrant.paths");
+        assert_eq!(err.path, Some(b"src/a.rs".to_vec()));
+    }
+
+    #[test]
+    fn durability_closure_missing_object_and_unsorted_fallback() {
+        // Missing output object in sorted durable_objects -> PccDurabilityMismatch.
+        let mut missing = positive_envelope();
+        replace_list(&mut missing, RecordKind::Durability, 3, vec![id48(0x99)]);
+        let ProofVerdict::Refused(err) = evaluate_decoded(&missing, None, None) else {
+            panic!("expected durability mismatch refusal");
+        };
+        assert_eq!(err.code, RefusalCode::PccDurabilityMismatch);
+        assert_eq!(err.field, "durability.objectIds");
+
+        // Unsorted in-memory envelope via evaluate_pcc: dropping one output object ->
+        // PccDurabilityMismatch on durability.objectIds.
+        let (mut unsorted, policy) = positive_typed_envelope();
+        let mut output_ids = list_field(
+            &unsorted,
+            RecordKind::Proposal,
+            P_OUTPUT_OBJECTS,
+            "proposal.outputObjectIds",
+        )
+        .unwrap()
+        .to_vec();
+        output_ids.push(id48(0x01));
+        output_ids.reverse();
+        replace_list(
+            &mut unsorted,
+            RecordKind::Proposal,
+            P_OUTPUT_OBJECTS,
+            output_ids.clone(),
+        );
+        replace_list(
+            &mut unsorted,
+            RecordKind::Authorization,
+            9,
+            output_ids.clone(),
+        );
+        let mut durable_missing = output_ids;
+        durable_missing.pop();
+        durable_missing.reverse();
+        replace_list(&mut unsorted, RecordKind::Durability, 3, durable_missing);
+        refresh_record_digest(
+            &mut unsorted,
+            RecordKind::Proposal,
+            P_DIGEST,
+            DigestDomain::Proposal,
+        );
+        let repository = record_bytes(&unsorted, RecordKind::Header, H_REPOSITORY_ID);
+        let warrant_id = record_bytes(&unsorted, RecordKind::Warrant, W_ID);
+        let proposal_digest = record_bytes(&unsorted, RecordKind::Proposal, P_DIGEST);
+        let refreshed_use_key = use_key(&repository, &warrant_id, &proposal_digest);
+        replace_bytes(
+            &mut unsorted,
+            RecordKind::Warrant,
+            W_USE_KEY,
+            refreshed_use_key.to_vec(),
+        );
+        replace_bytes(
+            &mut unsorted,
+            RecordKind::Warrant,
+            W_PROPOSAL_DIGEST,
+            proposal_digest,
+        );
+        refresh_record_digest(
+            &mut unsorted,
+            RecordKind::Warrant,
+            W_DIGEST,
+            DigestDomain::Warrant,
+        );
+        refresh_record_digest(
+            &mut unsorted,
+            RecordKind::Authorization,
+            A_DIGEST,
+            DigestDomain::Authorization,
+        );
+        let owned_sections = positive_m4_sections();
+        let section_refs = owned_sections
+            .iter()
+            .map(|section| section as &dyn ValidatedProofSection)
+            .collect::<Vec<_>>();
+        let available = available_fixture_objects(&unsorted);
+        let policy_decision = PolicyDecision::Allowed {
+            merge_modes: Vec::new(),
+        };
+        let warrant = PccWarrantDecision::Admitted;
+        let outcome =
+            MergeOutcome::Merged(crate::merge::MergedTree::new(Default::default()).unwrap());
+        let input = positive_evaluation(
+            &unsorted,
+            &policy,
+            &policy_decision,
+            &section_refs,
+            &available,
+            &warrant,
+            &outcome,
+        );
+        let evaluation = evaluate_pcc(&input);
+        let ProofVerdict::Refused(err) = evaluation.verdict else {
+            panic!("expected durability mismatch refusal on unsorted envelope");
+        };
+        assert_eq!(err.code, RefusalCode::PccDurabilityMismatch);
+        assert_eq!(err.field, "durability.objectIds");
+    }
+
+    #[test]
+    fn warrant_coverage_and_durability_closure_linear_scaling_regression() {
+        fn make_envelope(n: usize) -> ProofEnvelope {
+            let mut envelope = positive_envelope();
+            let paths: Vec<Vec<u8>> = (0..n)
+                .map(|i| format!("src/mod_{:04}/file_{:06}.rs", i / 64, i).into_bytes())
+                .collect();
+            let integrated_tree =
+                record_bytes(&envelope, RecordKind::Integration, I_INTEGRATED_TREE);
+            let mut objects: Vec<Vec<u8>> = (0..n.saturating_sub(1))
+                .map(|i| {
+                    let mut id = [0u8; 48];
+                    id[..8].copy_from_slice(&(i as u64).to_be_bytes());
+                    id.to_vec()
+                })
+                .collect();
+            objects.push(integrated_tree);
+            objects.sort();
+            objects.dedup();
+
+            replace_list(&mut envelope, RecordKind::Proposal, P_PATHS, paths.clone());
+            replace_list(&mut envelope, RecordKind::Warrant, W_PATHS, paths.clone());
+            replace_list(&mut envelope, RecordKind::Authorization, 7, paths);
+            replace_list(
+                &mut envelope,
+                RecordKind::Proposal,
+                P_OUTPUT_OBJECTS,
+                objects.clone(),
+            );
+            replace_list(&mut envelope, RecordKind::Authorization, 9, objects.clone());
+            replace_list(&mut envelope, RecordKind::Durability, 3, objects);
+            refresh_fixture_digests(&mut envelope);
+            envelope
+        }
+
+        fn min_eval_ns(envelope: &ProofEnvelope, runs: usize) -> u128 {
+            assert!(matches!(
+                evaluate_decoded(envelope, None, None),
+                ProofVerdict::Accepted(_)
+            ));
+            (0..runs)
+                .map(|_| {
+                    let start = std::time::Instant::now();
+                    assert!(matches!(
+                        evaluate_decoded(envelope, None, None),
+                        ProofVerdict::Accepted(_)
+                    ));
+                    start.elapsed().as_nanos()
+                })
+                .min()
+                .unwrap()
+        }
+
+        let small = make_envelope(256);
+        let large = make_envelope(PCC_MAX_PATHS);
+        let small_ns = min_eval_ns(&small, 3).max(100_000);
+        let large_ns = min_eval_ns(&large, 3);
+        // 16x input growth (256 -> 4096): linear scales <= ~16x; quadratic scales ~256x.
+        assert!(
+            large_ns < small_ns.saturating_mul(64),
+            "evaluate_decoded scaling regression: 256 items={small_ns}ns, {PCC_MAX_PATHS} items={large_ns}ns (ratio={:.2}x)",
+            large_ns as f64 / small_ns as f64
+        );
     }
 }

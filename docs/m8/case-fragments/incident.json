@@ -1,0 +1,544 @@
+{
+  "schema": "pqvcs/m8-case-fragment/v1",
+  "task": "M8-0.2",
+  "status": "registered-real-lane-fragment",
+  "suite": "incident",
+  "nativeSet": null,
+  "mode": "real",
+  "ownerTask": "M8-3.5",
+  "verificationLabel": "INCIDENT",
+  "cases": [
+    {
+      "caseId": "M8Q-INC-001",
+      "suite": "incident",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.5",
+      "status": "registered-real-case",
+      "title": "SEV1 containment fences unsafe reads and writes within five minutes",
+      "acceptanceCriteria": [
+        "AC-11",
+        "AC-13"
+      ],
+      "verificationLabel": "INCIDENT",
+      "command": "python scripts/m7-qualify.py incident --mode real",
+      "expectedOutcome": "host-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "scoped-administrator",
+          "auditor"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly a declared SEV1 integrity, disclosure or fork condition halts promotion, fences unsafe reads and writes, records owner and deadline and drills acknowledgement within five minutes using simulated recipients only.",
+        "negativeControls": [
+          {
+            "id": "sev1-late-acknowledgement",
+            "effect": "Acknowledgement after five minutes is a failed containment measurement, not an exclusion.",
+            "expectedOutcome": "FAIL",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "unsafe-write-during-sev1",
+            "effect": "Unsafe mutation during SEV1 containment is refused regardless of caller or retry.",
+            "expectedOutcome": "refused-before-effect",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "network-event",
+          "telemetry-audit",
+          "authoritative-reread",
+          "state-before-after",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-one-sev1-containment-and-zero-unsafe-effects",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly a declared SEV1 integrity, disclosure or fork condition halts promotion, fences unsafe reads and writes, records owner and deadline and drills acknowledgement within five minutes using simulated recipients only."
+        },
+        {
+          "id": "negative-sev1-late-acknowledgement",
+          "expect": "Acknowledgement after five minutes is a failed containment measurement, not an exclusion."
+        },
+        {
+          "id": "negative-unsafe-write-during-sev1",
+          "expect": "Unsafe mutation during SEV1 containment is refused regardless of caller or retry."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "SEV1 timeline, fencing evidence and simulated-recipient acknowledgement",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-INC-002",
+      "suite": "incident",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.5",
+      "status": "registered-real-case",
+      "title": "SEV2 preserves safe exit within fifteen minutes",
+      "acceptanceCriteria": [
+        "AC-10",
+        "AC-11",
+        "AC-13"
+      ],
+      "verificationLabel": "INCIDENT",
+      "command": "python scripts/m7-qualify.py incident --mode real",
+      "expectedOutcome": "host-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "scoped-administrator",
+          "exporter",
+          "auditor"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly a declared SEV2 condition preserves safe exit and drills acknowledgement within fifteen minutes while unsafe mutation remains halted and portable evidence stays available.",
+        "negativeControls": [
+          {
+            "id": "sev2-exit-blocked",
+            "effect": "If safe exit is blocked without a recorded SEV1 boundary, the containment case fails.",
+            "expectedOutcome": "FAIL",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "sev2-real-recipient",
+            "effect": "The drill uses simulated recipients only; real notification or external contact blocks qualification.",
+            "expectedOutcome": "blocked-external",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "telemetry-audit",
+          "offline-replay",
+          "authoritative-reread",
+          "state-before-after",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-one-sev2-containment-and-one-safe-exit-control",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly a declared SEV2 condition preserves safe exit and drills acknowledgement within fifteen minutes while unsafe mutation remains halted and portable evidence stays available."
+        },
+        {
+          "id": "negative-sev2-exit-blocked",
+          "expect": "If safe exit is blocked without a recorded SEV1 boundary, the containment case fails."
+        },
+        {
+          "id": "negative-sev2-real-recipient",
+          "expect": "The drill uses simulated recipients only; real notification or external contact blocks qualification."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "SEV2 timeline and safe-exit replay evidence with simulated recipients",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-INC-003",
+      "suite": "incident",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.5",
+      "status": "registered-real-case",
+      "title": "mandatory audit loss blocks mutation while telemetry loss is unknown",
+      "acceptanceCriteria": [
+        "AC-11"
+      ],
+      "verificationLabel": "INCIDENT",
+      "command": "python scripts/m7-qualify.py incident --mode real",
+      "expectedOutcome": "host-indeterminate",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "evidence-writer",
+          "auditor"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly mandatory audit durability loss blocks mutation immediately, while optional telemetry loss marks health unknown and alerts without changing proof validity or authorization verdicts.",
+        "negativeControls": [
+          {
+            "id": "audit-loss-write",
+            "effect": "A write attempted during mandatory audit loss is not acknowledged and cannot be treated as durable success.",
+            "expectedOutcome": "host-indeterminate",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "empty-telemetry-healthy",
+            "effect": "Empty or missing telemetry windows are unknown and cannot be reported as healthy.",
+            "expectedOutcome": "FAIL",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "database-transaction",
+          "telemetry-audit",
+          "authoritative-reread",
+          "state-before-after",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "zero-acknowledged-mutations-during-audit-loss",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly mandatory audit durability loss blocks mutation immediately, while optional telemetry loss marks health unknown and alerts without changing proof validity or authorization verdicts."
+        },
+        {
+          "id": "negative-audit-loss-write",
+          "expect": "A write attempted during mandatory audit loss is not acknowledged and cannot be treated as durable success."
+        },
+        {
+          "id": "negative-empty-telemetry-healthy",
+          "expect": "Empty or missing telemetry windows are unknown and cannot be reported as healthy."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "audit-loss and telemetry-loss comparison evidence",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-INC-004",
+      "suite": "incident",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.5",
+      "status": "registered-real-case",
+      "title": "disclosure and fork containment uses bounded labels and owner review",
+      "acceptanceCriteria": [
+        "AC-11",
+        "AC-13"
+      ],
+      "verificationLabel": "INCIDENT",
+      "command": "python scripts/m7-qualify.py incident --mode real",
+      "expectedOutcome": "host-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "scoped-administrator",
+          "auditor"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly disclosure and fork containment uses fixed bounded labels, opaque correlation and independent audit checkpoints, alerts immediately, and clears only after two healthy windows plus owner review for integrity events.",
+        "negativeControls": [
+          {
+            "id": "secret-canary-in-sink",
+            "effect": "A synthetic canary match in output, logs, crash reports, traces, alerts, backup metadata or review packets fails the privacy control.",
+            "expectedOutcome": "FAIL",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "clear-without-owner-review",
+            "effect": "An integrity incident cannot clear without the recorded owner review even after two healthy windows.",
+            "expectedOutcome": "FAIL",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "telemetry-audit",
+          "custody-journal",
+          "authoritative-reread",
+          "state-before-after",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-one-contained-incident-and-zero-secret-canary-matches",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly disclosure and fork containment uses fixed bounded labels, opaque correlation and independent audit checkpoints, alerts immediately, and clears only after two healthy windows plus owner review for integrity events."
+        },
+        {
+          "id": "negative-secret-canary-in-sink",
+          "expect": "A synthetic canary match in output, logs, crash reports, traces, alerts, backup metadata or review packets fails the privacy control."
+        },
+        {
+          "id": "negative-clear-without-owner-review",
+          "expect": "An integrity incident cannot clear without the recorded owner review even after two healthy windows."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "canary scan, alert timeline, audit checkpoint and clear-control evidence",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-INC-005",
+      "suite": "incident",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.5",
+      "status": "registered-real-case",
+      "title": "missing evidence alert or missed target halts promotion pending dual approval",
+      "acceptanceCriteria": [
+        "AC-11",
+        "AC-13"
+      ],
+      "verificationLabel": "INCIDENT",
+      "command": "python scripts/m7-qualify.py incident --mode real",
+      "expectedOutcome": "host-indeterminate",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "scoped-administrator",
+          "restore-owner",
+          "auditor"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly missing evidence, an active alert or a missed qualification target halts promotion before cut and requires the recorded dual approval path before any recovered continuation.",
+        "negativeControls": [
+          {
+            "id": "single-approval-promotion",
+            "effect": "A single approval or automatic timer cannot resume or promote after containment.",
+            "expectedOutcome": "no-activation",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "stale-routing-after-incident",
+            "effect": "Stale routing, worker or generation state after incident recovery is refused before effect.",
+            "expectedOutcome": "refused-before-effect",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "network-event",
+          "telemetry-audit",
+          "authoritative-reread",
+          "state-before-after",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "zero-promotion-effects-until-dual-approval",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly missing evidence, an active alert or a missed qualification target halts promotion before cut and requires the recorded dual approval path before any recovered continuation."
+        },
+        {
+          "id": "negative-single-approval-promotion",
+          "expect": "A single approval or automatic timer cannot resume or promote after containment."
+        },
+        {
+          "id": "negative-stale-routing-after-incident",
+          "expect": "Stale routing, worker or generation state after incident recovery is refused before effect."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "halt evidence, dual-approval control and stale-routing negative observations",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    }
+  ]
+}

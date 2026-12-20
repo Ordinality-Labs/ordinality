@@ -1,0 +1,450 @@
+{
+  "schema": "pqvcs/m8-case-fragment/v1",
+  "task": "M8-0.2",
+  "status": "registered-real-lane-fragment",
+  "suite": "exit",
+  "nativeSet": null,
+  "mode": "real",
+  "ownerTask": "M8-3.4",
+  "verificationLabel": "EXIT",
+  "cases": [
+    {
+      "caseId": "M8Q-EXIT-001",
+      "suite": "exit",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.4",
+      "status": "registered-real-case",
+      "title": "self-contained export disconnected replay is exact and write-free",
+      "acceptanceCriteria": [
+        "AC-10"
+      ],
+      "verificationLabel": "EXIT",
+      "command": "python scripts/m7-qualify.py exit --mode real",
+      "expectedOutcome": "local-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "exporter",
+          "auditor"
+        ]
+      },
+      "inheritedM7Cases": [
+        "M7Q-EXIT-004"
+      ],
+      "expectedEffect": {
+        "positive": "Exactly the self-contained export replays on a clean disconnected machine with independent pins, reproducing original JSON, exit code, evaluation time and byte content with zero writes, checkout, host access or network repair.",
+        "negativeControls": [
+          {
+            "id": "host-online-dependency",
+            "effect": "A replay that requires the host, a network lookup, a checkout or write permission is not valid portable exit evidence.",
+            "expectedOutcome": "refused-before-effect",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "changed-eval-time",
+            "effect": "A replay that cannot reproduce the explicit original evaluation time where supplied is not identical evidence.",
+            "expectedOutcome": "exit-1",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "native-isolation-probe",
+          "offline-replay",
+          "state-before-after",
+          "durable-effect-count",
+          "authoritative-reread"
+        ],
+        "effectAccounting": {
+          "positive": "zero-service-mutations-and-exactly-one-write-free-replay-verdict",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly the self-contained export replays on a clean disconnected machine with independent pins, reproducing original JSON, exit code, evaluation time and byte content with zero writes, checkout, host access or network repair."
+        },
+        {
+          "id": "negative-host-online-dependency",
+          "expect": "A replay that requires the host, a network lookup, a checkout or write permission is not valid portable exit evidence."
+        },
+        {
+          "id": "negative-changed-eval-time",
+          "expect": "A replay that cannot reproduce the explicit original evaluation time where supplied is not identical evidence."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "disconnected self-contained replay stdout, exits and before/after file snapshots",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-EXIT-002",
+      "suite": "exit",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.4",
+      "status": "registered-real-case",
+      "title": "object-root export disconnected replay is exact and write-free",
+      "acceptanceCriteria": [
+        "AC-10"
+      ],
+      "verificationLabel": "EXIT",
+      "command": "python scripts/m7-qualify.py exit --mode real",
+      "expectedOutcome": "local-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "exporter",
+          "auditor"
+        ]
+      },
+      "inheritedM7Cases": [
+        "M7Q-EXIT-004"
+      ],
+      "expectedEffect": {
+        "positive": "Exactly the object-root export replays every selected proof with sorted relative object names, lengths, typed IDs, SHA-384 digests and exact dependencies, producing the same per-proof JSON and exit as the self-contained form.",
+        "negativeControls": [
+          {
+            "id": "object-root-digest-mismatch",
+            "effect": "A missing, altered or additional object-root entry fails exact digest comparison instead of being ignored.",
+            "expectedOutcome": "exit-1",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "self-contained-cross-comparison",
+            "effect": "The two export forms cannot borrow each other digest or verdict when their byte layouts legitimately differ.",
+            "expectedOutcome": "exit-1",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "native-isolation-probe",
+          "offline-replay",
+          "state-before-after",
+          "durable-effect-count",
+          "authoritative-reread"
+        ],
+        "effectAccounting": {
+          "positive": "zero-service-mutations-and-exactly-one-write-free-object-root-verdict",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly the object-root export replays every selected proof with sorted relative object names, lengths, typed IDs, SHA-384 digests and exact dependencies, producing the same per-proof JSON and exit as the self-contained form."
+        },
+        {
+          "id": "negative-object-root-digest-mismatch",
+          "expect": "A missing, altered or additional object-root entry fails exact digest comparison instead of being ignored."
+        },
+        {
+          "id": "negative-self-contained-cross-comparison",
+          "expect": "The two export forms cannot borrow each other digest or verdict when their byte layouts legitimately differ."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "disconnected object-root replay stdout, exits, inventory and object digest comparisons",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-EXIT-003",
+      "suite": "exit",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.4",
+      "status": "registered-real-case",
+      "title": "tampered missing extra unsafe and colliding inventory entries rejected",
+      "acceptanceCriteria": [
+        "AC-10"
+      ],
+      "verificationLabel": "EXIT",
+      "command": "python scripts/m7-qualify.py exit --mode real",
+      "expectedOutcome": "local-refused",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "exporter",
+          "auditor"
+        ]
+      },
+      "inheritedM7Cases": [
+        "M7Q-EXIT-004"
+      ],
+      "expectedEffect": {
+        "positive": "Exactly omitted, additional, tampered, absolute, traversing, link-following, duplicate or case-colliding inventory names are rejected before extraction or verification, and a rebuilt false inventory is detected.",
+        "negativeControls": [
+          {
+            "id": "tampered-object",
+            "effect": "Tampered object bytes fail digest verification and cannot be substituted silently.",
+            "expectedOutcome": "exit-1",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "unsafe-path",
+            "effect": "Absolute, traversing, link-following, duplicate or case-colliding paths are rejected before filesystem writes.",
+            "expectedOutcome": "exit-1",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "rebuilt-false-inventory",
+            "effect": "A rebuilt inventory that omits or adds selected bytes is detected by whole-set comparison.",
+            "expectedOutcome": "exit-1",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "offline-replay",
+          "state-before-after",
+          "durable-effect-count",
+          "authoritative-reread"
+        ],
+        "effectAccounting": {
+          "positive": "zero-writes-for-all-unsafe-inventory-negative-cases",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly omitted, additional, tampered, absolute, traversing, link-following, duplicate or case-colliding inventory names are rejected before extraction or verification, and a rebuilt false inventory is detected."
+        },
+        {
+          "id": "negative-tampered-object",
+          "expect": "Tampered object bytes fail digest verification and cannot be substituted silently."
+        },
+        {
+          "id": "negative-unsafe-path",
+          "expect": "Absolute, traversing, link-following, duplicate or case-colliding paths are rejected before filesystem writes."
+        },
+        {
+          "id": "negative-rebuilt-false-inventory",
+          "expect": "A rebuilt inventory that omits or adds selected bytes is detected by whole-set comparison."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "negative inventory matrix and zero-write filesystem snapshots",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-EXIT-004",
+      "suite": "exit",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.4",
+      "status": "registered-real-case",
+      "title": "earlier permissible downloads survive purge as independent evidence",
+      "acceptanceCriteria": [
+        "AC-09",
+        "AC-10"
+      ],
+      "verificationLabel": "EXIT",
+      "command": "python scripts/m7-qualify.py exit --mode real",
+      "expectedOutcome": "local-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "exporter",
+          "auditor"
+        ]
+      },
+      "inheritedM7Cases": [
+        "M7Q-EXIT-004"
+      ],
+      "expectedEffect": {
+        "positive": "Exactly an earlier permissible download remains independently replayable after host shutdown and service purge, while service deletion never rewrites downloaded evidence and no retry resurrects service access.",
+        "negativeControls": [
+          {
+            "id": "service-access-after-purge",
+            "effect": "Service access after purge remains denied even though the downloaded evidence verifies offline.",
+            "expectedOutcome": "host-retention-expired",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "download-rewritten",
+            "effect": "Any altered byte, inventory entry or evaluation input in the downloaded copy fails exact comparison.",
+            "expectedOutcome": "exit-1",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "custody-journal",
+          "offline-replay",
+          "state-before-after",
+          "durable-effect-count",
+          "authoritative-reread"
+        ],
+        "effectAccounting": {
+          "positive": "zero-service-access-effects-after-purge-and-exactly-one-independent-replay",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly an earlier permissible download remains independently replayable after host shutdown and service purge, while service deletion never rewrites downloaded evidence and no retry resurrects service access."
+        },
+        {
+          "id": "negative-service-access-after-purge",
+          "expect": "Service access after purge remains denied even though the downloaded evidence verifies offline."
+        },
+        {
+          "id": "negative-download-rewritten",
+          "expect": "Any altered byte, inventory entry or evaluation input in the downloaded copy fails exact comparison."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "post-purge disconnected replay and service denial comparison",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    }
+  ]
+}
