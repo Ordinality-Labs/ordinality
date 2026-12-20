@@ -537,6 +537,7 @@ struct QuorumFixture {
     policy_signer_id: [u8; 48],
     op_ids: [[u8; 16]; 4],
     strict_keys: [KeyPair; 4],
+    monitor_keys: [KeyPair; 4],
     note_keys_e0: [KeyPair; 4],
     note_key_e1_op4: KeyPair,
     note_key_e2_op2: KeyPair,
@@ -548,11 +549,17 @@ impl QuorumFixture {
         let (publisher_key, _) = KeyPair::generate_exportable(Profile::Strict)
             .map_err(|_| "ERR_M8_ADAPTER_CASE: keygen failed".to_owned())?;
         let mut strict_keys = Vec::with_capacity(4);
+        let mut monitor_keys = Vec::with_capacity(4);
         let mut note_keys_e0 = Vec::with_capacity(4);
         for _ in 0..4 {
             strict_keys.push(
                 KeyPair::generate_exportable(Profile::Strict)
                     .map_err(|_| "ERR_M8_ADAPTER_CASE: strict keygen failed".to_owned())?
+                    .0,
+            );
+            monitor_keys.push(
+                KeyPair::generate_exportable(Profile::Strict)
+                    .map_err(|_| "ERR_M8_ADAPTER_CASE: monitor keygen failed".to_owned())?
                     .0,
             );
             note_keys_e0.push(
@@ -600,6 +607,7 @@ impl QuorumFixture {
             policy_signer_id,
             op_ids,
             strict_keys: strict_keys.try_into().map_err(|_| "len")?,
+            monitor_keys: monitor_keys.try_into().map_err(|_| "len")?,
             note_keys_e0: note_keys_e0.try_into().map_err(|_| "len")?,
             note_key_e1_op4,
             note_key_e2_op2,
@@ -632,14 +640,15 @@ impl QuorumFixture {
     }
 
     fn roster(&self, epoch: u64) -> Roster {
-        let operators = (0..4)
+        let mut operators: Vec<Operator> = (0..4)
             .map(|idx| Operator {
                 id: self.op_ids[idx],
                 note_keys: vec![Self::note_label(idx, epoch)],
                 strict_pk: Some(Self::typed_pk(&self.strict_keys[idx])),
-                monitor_pk: Self::typed_pk(&self.strict_keys[idx]),
+                monitor_pk: Self::typed_pk(&self.monitor_keys[idx]),
             })
             .collect();
+        operators.sort_by_key(|op| op.id);
         Roster {
             log: WIT_PUBLICATION_LOG,
             origin: WIT_ORIGIN.to_vec(),

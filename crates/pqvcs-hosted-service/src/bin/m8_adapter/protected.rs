@@ -264,8 +264,9 @@ impl ProtectedWorkspace {
         also_test_acw_scope: bool,
     ) -> Result<(String, Option<String>), String> {
         let target_file = self.work.join("demo/allowed.txt");
-        fs::write(&target_file, file_content)
-            .map_err(|err| format!("ERR_M8_ADAPTER_CASE: write allowed.txt: {err}"))?;
+        let payload_path = self.artifacts.join(format!("{label}-payload.bin"));
+        fs::write(&payload_path, file_content)
+            .map_err(|err| format!("ERR_M8_ADAPTER_CASE: write payload.bin: {err}"))?;
 
         let script_path = self.artifacts.join(format!("{label}-agent.py"));
         let warrant_path = self.artifacts.join(format!("{label}.acw"));
@@ -276,10 +277,13 @@ impl ProtectedWorkspace {
             r#"import os, subprocess, sys
 ord_bin = {ord_bin:?}
 work = {work:?}
+target_file = {target_file:?}
+payload_path = {payload_path:?}
 warrant = {warrant:?}
 proof_out = {proof_out:?}
 acw_out = {acw_out:?}
 test_acw = {test_acw}
+open(target_file, "wb").write(open(payload_path, "rb").read())
 run_hex = os.environ["ORD_AGENT_RUN"]
 env_human = dict(os.environ)
 env_human.pop("ORD_AGENT_RUN", None)
@@ -306,6 +310,8 @@ if test_acw:
 "#,
             ord_bin = self.ord_bin.to_string_lossy().into_owned(),
             work = self.work.to_string_lossy().into_owned(),
+            target_file = target_file.to_string_lossy().into_owned(),
+            payload_path = payload_path.to_string_lossy().into_owned(),
             warrant = warrant_path.to_string_lossy().into_owned(),
             proof_out = proof_out_path.to_string_lossy().into_owned(),
             acw_out = acw_out_path.to_string_lossy().into_owned(),
