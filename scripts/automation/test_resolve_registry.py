@@ -23,6 +23,7 @@ class RegistryTest(unittest.TestCase):
             modules["e5_test_inventory"],
             "pub use pqvcs_server_qualification::e5_test_inventory;\n",
         )
+        self.assertEqual(modules["m8_wire"], "#[cfg(test)]\nmod m8_wire;\n")
 
     def test_declines_non_additive_or_ambiguous_changes(self):
         for side in [

@@ -12,7 +12,7 @@
 #   features        extra Cargo features for pqvcs-kernel (for example "mldsa-context")
 #   --worker        local static checks plus targeted tests, not full CI
 #   --ci-build      build the full workspace nextest archive at --archive-file and the qualification adapter
-#   --ci-static     run Linux CI static checks, doctests, experiment-2 selftest, signing action tests, and cargo-deny
+#   --ci-static     run Linux CI static checks, doctests, hosted-client unit tests, experiment-2 selftest, signing action tests, and cargo-deny
 #   --ci-lane       run a single Linux CI secondary lane (NoDefaultBackend, FaultInjection, or E5)
 #   --ci-shard      run a Linux CI shard (1-4) of DefaultWorkspace (plus ProductionRefusals and optional EvidenceGate on shard 1)
 #   --archive-file  path to the nextest .tar.zst archive for --ci-build or --ci-shard
@@ -315,6 +315,16 @@ step_tests() {
 python=python3
 if ! command -v python3 >/dev/null 2>&1; then python=python; fi
 
+if [[ -n "${CI:-}" ]]; then
+    printf -v m7_offline_runner '%q %q run' "$python" "$PWD/scripts/m7-offline.py"
+    if [[ -z "${ORD_M6_OFFLINE_RUNNER:-}" ]]; then
+        export ORD_M6_OFFLINE_RUNNER="$m7_offline_runner"
+    fi
+    if [[ -z "${ORD_M5_OFFLINE_RUNNER:-}" ]]; then
+        export ORD_M5_OFFLINE_RUNNER="$m7_offline_runner"
+    fi
+fi
+
 if [[ -n "$ci_build" ]]; then
     if ! command -v cargo-nextest >/dev/null 2>&1; then
         echo "cargo-nextest is required for --ci-build." >&2
@@ -331,11 +341,22 @@ if [[ -n "$ci_static" ]]; then
     step "cargo fmt --check" cargo fmt --all -- --check
     step "locked dependency qualification and build firewall" cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .
     step "cargo clippy" cargo clippy --locked --workspace --all-targets ${feature_args[@]+"${feature_args[@]}"} -- -D warnings
-    step "cargo clippy (fault injection)" cargo clippy --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings
-    step "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --all-targets --no-default-features -- -D warnings
+    # The default pass above already lints every workspace target. Secondary
+    # feature passes only lint targets affected by each feature configuration:
+    # - fault-injection: pqvcs-cli's lib hooks and fault_integration test.
+    # - --no-default-features: the four interim-backend libs, the pqvcs-sign
+    #   and ord binaries, and the integration/backend_integration tests (kept
+    #   in one Cargo invocation so dependency features remain unified).
+    # - hosted-client: pqvcs-cli's opt-in hosted_transport lib module.
+    # Extend these target lists if new fault-injection, interim-backend, or
+    # hosted-client binaries, crates, or integration tests are added.
+    step "cargo clippy (fault injection)" cargo clippy --locked -p pqvcs-cli --lib --test fault_integration --features fault-injection -- -D warnings
+    step "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration -- -D warnings
+    step "cargo clippy (hosted-client)" cargo clippy --locked -p pqvcs-cli --lib --features hosted-client -- -D warnings
     step "standalone format publication conformance" "$python" -m unittest discover -s docs/m4 -p 'test_standalone_format.py'
-    step "M5/M6 mutation, refusal, demo, and baseline corpus" "$python" -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py
+    step "M5/M6 mutation, refusal, demo, and baseline corpus" "$python" -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py docs/m7/test_m7_offline.py
     step "cargo test --doc" run_doctests
+    step_tests "cargo test (hosted-client)" cargo test --locked -p pqvcs-cli --lib --features hosted-client hosted_transport
     step "experiment-2 harness self-test" bash scripts/experiment-2/selftest.sh
     run_onramp_action_tests
     step "cargo deny check" run_cargo_deny
@@ -427,13 +448,21 @@ if [[ -z "$compile_only" ]]; then
 fi
 step "locked dependency qualification and build firewall" cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .
 step "cargo clippy" cargo clippy --locked --workspace --all-targets ${feature_args[@]+"${feature_args[@]}"} -- -D warnings
-step "cargo clippy (fault injection)" cargo clippy --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings
+# The default pass above already lints every workspace target. Scope secondary
+# feature passes to feature-affected targets: pqvcs-cli's lib hooks and
+# fault_integration for fault-injection, the four interim-backend libs,
+# binaries (pqvcs-sign, ord), and backend/integration tests below, and
+# pqvcs-cli's opt-in hosted_transport lib module for hosted-client. Extend
+# these target lists if new fault-injection, interim-backend, or hosted-client
+# targets are added.
+step "cargo clippy (fault injection)" cargo clippy --locked -p pqvcs-cli --lib --test fault_integration --features fault-injection -- -D warnings
 # The interim (no context-string) backend must keep building and linting
 # in the kernel, the signing tool (on-ramp Requirement 1.7), the ord CLI
 # (M2 Requirement 1.6) and the key-file crate (M2 task 4.1).
 # Run all four packages in one Cargo invocation so dependency features unify
 # instead of rebuilding aws-lc-sys and syn per crate.
-step "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --all-targets --no-default-features -- -D warnings
+step "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration -- -D warnings
+step "cargo clippy (hosted-client)" cargo clippy --locked -p pqvcs-cli --lib --features hosted-client -- -D warnings
 if (( ${#worker_tests[@]} )); then
     step_tests "worker: targeted nextest" "${nextest[@]}" "${worker_tests[@]}"
     # Separate selection so a misspelled worker filter still fails on its own.
@@ -458,6 +487,7 @@ if command -v cargo-nextest >/dev/null 2>&1; then
         step "cargo nextest run (compile only)" "${nextest[@]}" --workspace ${feature_args[@]+"${feature_args[@]}"}
         step "cargo nextest run (compile only, no default features)" "${nextest[@]}" "${interim[@]}" --lib --test integration --test backend_integration -E 'test(backend_)'
         step "cargo nextest run (compile only, fault injection)" "${nextest[@]}" -p pqvcs-cli --features fault-injection --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)'
+        step "cargo test --no-run (hosted-client)" cargo test --locked --no-run -p pqvcs-cli --lib --features hosted-client
     else
         e5_adapter_args=(--workspace-build)
         if [[ -n "${CI:-}" ]]; then
@@ -471,6 +501,7 @@ if command -v cargo-nextest >/dev/null 2>&1; then
         fi
         step "E5 qualified-test execution comparison" cargo run -q --locked -p pqvcs-e5-test-adapter -- "${e5_adapter_args[@]}" ${feature_args[@]+"${feature_args[@]}"}
         step "cargo test --doc" run_doctests
+        step_tests "cargo test (hosted-client)" cargo test --locked -p pqvcs-cli --lib --features hosted-client hosted_transport
         # The adapter is the execution lane for the canonical default, backend,
         # fault-injection and production-refusal selectors; running those lanes
         # separately would duplicate the full test matrix.
@@ -483,6 +514,7 @@ elif [[ -n "$compile_only" ]]; then
     step "cargo test --no-run" cargo test --locked --no-run --workspace ${feature_args[@]+"${feature_args[@]}"}
     step "cargo test --no-run (no default features)" cargo test --locked --no-run "${interim[@]}" --lib --test integration --test backend_integration
     step "cargo test --no-run (fault injection)" cargo test --locked --no-run -p pqvcs-cli --features fault-injection --test fault_integration
+    step "cargo test --no-run (hosted-client)" cargo test --locked --no-run -p pqvcs-cli --lib --features hosted-client
 else
     printf '\033[33m==> cargo-nextest not found; falling back to cargo test\033[0m\n'
     step_tests "cargo test" cargo test --locked --workspace ${feature_args[@]+"${feature_args[@]}"}
@@ -490,13 +522,14 @@ else
     step_tests "cargo test (checkout crash safety)" cargo test --locked -p pqvcs-cli --features fault-injection --test fault_integration prop_checkout_safety
     step_tests "cargo test (bridge crash safety)" cargo test --locked -p pqvcs-cli --features fault-injection --test fault_integration backend_prop_git_crash
     step_tests "cargo test (export fault injection)" cargo test --locked -p pqvcs-cli --features fault-injection --test fault_integration export_fault_env
+    step_tests "cargo test (hosted-client)" cargo test --locked -p pqvcs-cli --lib --features hosted-client hosted_transport
 fi
 if [[ -n "$compile_only" ]]; then
     step "cargo test --doc (compile only)" run_doctests -- --list
     exit 0
 fi
 step "standalone format publication conformance" "$python" -m unittest discover -s docs/m4 -p 'test_standalone_format.py'
-step "M5/M6 mutation, refusal, demo, and baseline corpus" "$python" -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py
+step "M5/M6 mutation, refusal, demo, and baseline corpus" "$python" -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py docs/m7/test_m7_offline.py
 step "experiment-2 harness self-test" bash scripts/experiment-2/selftest.sh
 run_onramp_action_tests
 step "cargo deny check" run_cargo_deny
