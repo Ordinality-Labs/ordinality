@@ -12,7 +12,6 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use aws_lc_rs::digest::{digest, SHA384};
 use aws_lc_rs::hmac;
 use pqvcs_hosted_net::{
     HostedRequest, HostedResponse, HostedScope as WireScope, PeerRole, ServiceHandler,
@@ -28,6 +27,12 @@ use pqvcs_hosted_store::recovery::{
 use pqvcs_server_core::rec_codec::{put_b, put_u64, Reader};
 use std::sync::Arc;
 
+use crate::daemon_common::{
+    dispatch_mutex_service, encode_action_header, encode_bytes_field as common_encode_bytes_field,
+    encode_key_field as common_encode_key_field, encode_tagged_request,
+    encode_u64_field as common_encode_u64_field, finish, malformed, pb, rb, rd48, rejected, ru,
+    sha384, RetryCache, RETRY_MAX_READ_BYTES,
+};
 use crate::daemon_config::{hex_encode, read_bounded, write_immutable, write_private_atomic};
 
 /// Daemon discriminator accepted in `daemon`.
@@ -57,64 +62,37 @@ pub const ACTION_PUT_FLOORS: u64 = 6;
 pub const ACTION_READ_FLOORS: u64 = 7;
 pub const ACTION_RESTORE_VERIFY: u64 = 8;
 
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let value = digest(&SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(value.as_ref());
-    out
-}
-fn malformed(field: &'static str) -> TransportError {
-    TransportError::MalformedFrame(field)
-}
-fn rejected(code: &'static str) -> TransportError {
-    TransportError::Rejected(code.to_owned())
-}
-fn pb(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), TransportError> {
-    put_b(out, bytes).map_err(|_| malformed("bytes"))
-}
-fn rb(reader: &mut Reader<'_>, field: &'static str) -> Result<Vec<u8>, TransportError> {
-    Ok(reader.b().map_err(|_| malformed(field))?.bytes.to_vec())
-}
-fn ru(reader: &mut Reader<'_>, field: &'static str) -> Result<u64, TransportError> {
-    reader.u64().map_err(|_| malformed(field))
-}
-fn rk(reader: &mut Reader<'_>, field: &'static str) -> Result<[u8; 48], TransportError> {
-    reader.k().map_err(|_| malformed(field))
-}
-fn finish(reader: &Reader<'_>, len: usize) -> Result<(), TransportError> {
-    if reader.pos() == len {
-        Ok(())
-    } else {
-        Err(malformed("trailing"))
-    }
-}
+const BACKUP_RETRY_CACHE: RetryCache = RetryCache {
+    subdir: "retries",
+    record_tag: RETRY_TAG,
+    max_read_bytes: RETRY_MAX_READ_BYTES,
+    corrupt_code: "ERR_M8_BACKUP_RETRY_CORRUPT",
+    conflict_code: "ERR_M8_BACKUP_REQUEST_CONFLICT",
+    store_unavailable_code: "ERR_M8_BACKUP_RETRY_STORE_UNAVAILABLE",
+    verify_post_write_conflict: false,
+};
 
 fn response_start(action: u64) -> Vec<u8> {
-    let mut out = Vec::from(BACKUP_RESPONSE_TAG);
-    put_u64(&mut out, action);
-    out
+    encode_action_header(BACKUP_RESPONSE_TAG, action)
 }
 
 /// Encodes a backup-custody request for use by the hosted-service adapter or
 /// focused integration tests.
 pub fn encode_request(action: u64, encode_fields: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
-    let mut out = Vec::from(BACKUP_REQUEST_TAG);
-    put_u64(&mut out, action);
-    encode_fields(&mut out);
-    out
+    encode_tagged_request(BACKUP_REQUEST_TAG, action, encode_fields)
 }
 
 /// Encodes one fixed 48-byte digest field into a request.
 pub fn encode_key_field(out: &mut Vec<u8>, digest: &[u8; 48]) {
-    let _ = put_b(out, digest);
+    common_encode_key_field(out, digest);
 }
 /// Encodes one bounded byte field into a request.
 pub fn encode_bytes_field(out: &mut Vec<u8>, bytes: &[u8]) {
-    let _ = put_b(out, bytes);
+    common_encode_bytes_field(out, bytes);
 }
 /// Encodes one integer field into a request.
 pub fn encode_u64_field(out: &mut Vec<u8>, value: u64) {
-    put_u64(out, value);
+    common_encode_u64_field(out, value);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,7 +113,7 @@ impl JournalHead {
         let mut reader = Reader::new(bytes);
         reader.tag(HEAD_TAG).map_err(|_| malformed("head"))?;
         let sequence = ru(&mut reader, "sequence")?;
-        let digest = rk(&mut reader, "digest")?;
+        let digest = rd48(&mut reader, "digest")?;
         let count = ru(&mut reader, "count")?;
         finish(&reader, bytes.len())?;
         Ok(Self {
@@ -205,11 +183,6 @@ impl BackupCustodyDaemon {
     fn floors_path(&self, scope: &[u8; 48]) -> PathBuf {
         self.storage_dir.join("floors").join(Self::scope_hex(scope))
     }
-    fn retry_path(&self, request_id: &[u8]) -> PathBuf {
-        self.storage_dir
-            .join("retries")
-            .join(hex_encode(&sha384(request_id)))
-    }
 
     fn receipt_preimage(action: u64, fields: &[u8]) -> Vec<u8> {
         let mut statement = Vec::from(b"pqvcs/m8/backup-coverage-receipt/v1\0".as_slice());
@@ -229,42 +202,6 @@ impl BackupCustodyDaemon {
     /// Computes an HMAC-SHA384 coverage attestation over a canonical statement.
     pub fn attest_coverage_statement(&self, statement: &[u8]) -> [u8; 48] {
         self.receipt(ACTION_APPEND_JOURNAL, statement)
-    }
-
-    fn read_retry(
-        &self,
-        request_id: &[u8],
-        payload: &[u8],
-    ) -> Result<Option<Vec<u8>>, TransportError> {
-        let path = self.retry_path(request_id);
-        let bytes = match read_bounded(&path, MAX_READ_BYTES) {
-            Ok(bytes) => bytes,
-            Err(_) => return Ok(None),
-        };
-        let mut reader = Reader::new(&bytes);
-        reader
-            .tag(RETRY_TAG)
-            .map_err(|_| rejected("ERR_M8_BACKUP_RETRY_CORRUPT"))?;
-        let payload_hash = rk(&mut reader, "payloadHash")?;
-        let response = rb(&mut reader, "response")?;
-        finish(&reader, bytes.len())?;
-        if payload_hash != sha384(payload) {
-            return Err(rejected("ERR_M8_BACKUP_REQUEST_CONFLICT"));
-        }
-        Ok(Some(response))
-    }
-    fn write_retry(
-        &self,
-        request_id: &[u8],
-        payload: &[u8],
-        response: &[u8],
-    ) -> Result<(), TransportError> {
-        let mut record = Vec::from(RETRY_TAG);
-        pb(&mut record, &sha384(payload))?;
-        pb(&mut record, response)?;
-        write_immutable(&self.retry_path(request_id), &record, true)
-            .map_err(|_| rejected("ERR_M8_BACKUP_RETRY_STORE_UNAVAILABLE"))?;
-        Ok(())
     }
 
     fn write_object(
@@ -309,7 +246,7 @@ impl BackupCustodyDaemon {
     }
 
     fn put_key(&self, reader: &mut Reader<'_>) -> Result<Vec<u8>, TransportError> {
-        let scope = rk(reader, "scope")?;
+        let scope = rd48(reader, "scope")?;
         let version = ru(reader, "version")?;
         let key = rb(reader, "key")?;
         if scope == [0; 48] || version == 0 || key.is_empty() || key.len() > MAX_KEY_BYTES {
@@ -328,8 +265,8 @@ impl BackupCustodyDaemon {
     }
 
     fn put_snapshot(&self, reader: &mut Reader<'_>) -> Result<Vec<u8>, TransportError> {
-        let scope = rk(reader, "scope")?;
-        let id = rk(reader, "snapshot")?;
+        let scope = rd48(reader, "scope")?;
+        let id = rd48(reader, "snapshot")?;
         let key_version = ru(reader, "keyVersion")?;
         let sequence = ru(reader, "sequence")?;
         let bytes = rb(reader, "snapshotBytes")?;
@@ -358,9 +295,9 @@ impl BackupCustodyDaemon {
     }
 
     fn append_journal(&self, reader: &mut Reader<'_>) -> Result<Vec<u8>, TransportError> {
-        let scope = rk(reader, "scope")?;
+        let scope = rd48(reader, "scope")?;
         let sequence = ru(reader, "sequence")?;
-        let prior = rk(reader, "priorDigest")?;
+        let prior = rd48(reader, "priorDigest")?;
         let bytes = rb(reader, "entry")?;
         if scope == [0; 48] || sequence == 0 || bytes.is_empty() || bytes.len() > MAX_JOURNAL_BYTES
         {
@@ -407,7 +344,7 @@ impl BackupCustodyDaemon {
     }
 
     fn journal_head_response(&self, reader: &mut Reader<'_>) -> Result<Vec<u8>, TransportError> {
-        let scope = rk(reader, "scope")?;
+        let scope = rd48(reader, "scope")?;
         let head = self.read_head(&scope)?.unwrap_or(JournalHead {
             sequence: 0,
             digest: [0; 48],
@@ -421,7 +358,7 @@ impl BackupCustodyDaemon {
     }
 
     fn read_journal_response(&self, reader: &mut Reader<'_>) -> Result<Vec<u8>, TransportError> {
-        let scope = rk(reader, "scope")?;
+        let scope = rd48(reader, "scope")?;
         let sequence = ru(reader, "sequence")?;
         let bytes = self.read_object(&self.journal_path(&scope, sequence))?;
         let mut out = response_start(ACTION_READ_JOURNAL);
@@ -431,7 +368,7 @@ impl BackupCustodyDaemon {
     }
 
     fn put_floors(&self, reader: &mut Reader<'_>) -> Result<Vec<u8>, TransportError> {
-        let scope = rk(reader, "scope")?;
+        let scope = rd48(reader, "scope")?;
         let revision = ru(reader, "revision")?;
         let bytes = rb(reader, "floors")?;
         if scope == [0; 48] || revision == 0 || bytes.is_empty() || bytes.len() > MAX_FLOOR_BYTES {
@@ -464,7 +401,7 @@ impl BackupCustodyDaemon {
     }
 
     fn read_floors(&self, reader: &mut Reader<'_>) -> Result<Vec<u8>, TransportError> {
-        let scope = rk(reader, "scope")?;
+        let scope = rd48(reader, "scope")?;
         let record = read_bounded(&self.floors_path(&scope), MAX_READ_BYTES)
             .map_err(|_| rejected("ERR_M8_BACKUP_FLOORS_ABSENT"))?;
         let mut out = response_start(ACTION_READ_FLOORS);
@@ -473,8 +410,8 @@ impl BackupCustodyDaemon {
     }
 
     fn restore_verify(&self, reader: &mut Reader<'_>) -> Result<Vec<u8>, TransportError> {
-        let scope = rk(reader, "scope")?;
-        let snapshot = rk(reader, "snapshot")?;
+        let scope = rd48(reader, "scope")?;
+        let snapshot = rd48(reader, "snapshot")?;
         let through_sequence = ru(reader, "throughSequence")?;
         if scope == [0; 48] || snapshot == [0; 48] || through_sequence == 0 {
             return Err(malformed("restoreVerify"));
@@ -528,12 +465,9 @@ impl BackupCustodyDaemon {
     }
 
     fn handle_request(&self, request: &HostedRequest) -> Result<HostedResponse, TransportError> {
-        if let Some(response) = self.read_retry(&request.request_id, &request.payload)? {
-            return HostedResponse::new(request.request_id.clone(), "host-inert-retry", response);
-        }
-        let response = self.dispatch(&request.payload)?;
-        self.write_retry(&request.request_id, &request.payload, &response)?;
-        HostedResponse::accepted(request.request_id.clone(), response)
+        BACKUP_RETRY_CACHE.handle_cached(&self.storage_dir, request, || {
+            self.dispatch(&request.payload)
+        })
     }
 }
 
@@ -904,17 +838,15 @@ impl ServiceHandler for BackupCustodyService {
         _identity: &str,
         request: HostedRequest,
     ) -> Result<HostedResponse, TransportError> {
-        if role != PeerRole::Client {
-            return Err(TransportError::ScopeDenied);
-        }
-        match request.operation.as_str() {
-            "archive" | "restore" | "status" => self
-                .0
-                .lock()
-                .map_err(|_| rejected("ERR_M8_BACKUP_STORE_UNAVAILABLE"))?
-                .handle_request(&request),
-            _ => Err(TransportError::UnknownFrame),
-        }
+        dispatch_mutex_service(
+            &self.0,
+            role,
+            PeerRole::Client,
+            "ERR_M8_BACKUP_STORE_UNAVAILABLE",
+            Some(&["archive", "restore", "status"]),
+            request,
+            |daemon, req| daemon.handle_request(req),
+        )
     }
 }
 

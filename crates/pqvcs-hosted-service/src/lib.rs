@@ -27,6 +27,11 @@ pub mod operators;
 /// Durable backup-custody daemon.
 pub mod daemon_backup;
 
+#[doc(hidden)]
+pub mod daemon_cli;
+
+mod daemon_common;
+
 /// Local redacted telemetry and checkpointed audit daemon.
 pub mod daemon_telemetry;
 

@@ -9,7 +9,6 @@
 use std::fs;
 use std::path::PathBuf;
 
-use aws_lc_rs::digest::{digest, SHA384};
 use pqvcs_hosted_net::{HostedRequest, HostedResponse, PeerRole, ServiceHandler, TransportError};
 use pqvcs_server_core::hosted_operations::{
     verify_audit_checkpoint, AlertSeverity, AuditAction, AuditChain, AuditEvent, AuditEventFact,
@@ -19,6 +18,12 @@ use pqvcs_server_core::hosted_operations::{
 };
 use pqvcs_server_core::rec_codec::{put_b, put_u64, Reader};
 
+use crate::daemon_common::{
+    dispatch_mutex_service, encode_action_header, encode_bytes_field as common_encode_bytes_field,
+    encode_key_field as common_encode_key_field, encode_tagged_request,
+    encode_u64_field as common_encode_u64_field, finish, malformed, pb, rb, rd16, rd48, rejected,
+    ru, sha384, RetryCache, RETRY_MAX_READ_BYTES,
+};
 use crate::daemon_config::{hex_encode, read_bounded, write_immutable, write_private_atomic};
 use crate::operations::FileOperationsSink;
 
@@ -38,40 +43,16 @@ pub const ACTION_APPEND_AUDIT: u64 = 2;
 pub const ACTION_CHECKPOINT_AUDIT: u64 = 3;
 pub const ACTION_READ_STATUS: u64 = 4;
 
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let value = digest(&SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(value.as_ref());
-    out
-}
-fn malformed(field: &'static str) -> TransportError {
-    TransportError::MalformedFrame(field)
-}
-fn rejected(code: &'static str) -> TransportError {
-    TransportError::Rejected(code.to_owned())
-}
-fn pb(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), TransportError> {
-    put_b(out, bytes).map_err(|_| malformed("bytes"))
-}
-fn rb(reader: &mut Reader<'_>, field: &'static str) -> Result<Vec<u8>, TransportError> {
-    Ok(reader.b().map_err(|_| malformed(field))?.bytes.to_vec())
-}
-fn ru(reader: &mut Reader<'_>, field: &'static str) -> Result<u64, TransportError> {
-    reader.u64().map_err(|_| malformed(field))
-}
-fn rk(reader: &mut Reader<'_>, field: &'static str) -> Result<[u8; 48], TransportError> {
-    reader.k().map_err(|_| malformed(field))
-}
-fn rd(reader: &mut Reader<'_>, field: &'static str) -> Result<[u8; 16], TransportError> {
-    reader.d().map_err(|_| malformed(field))
-}
-fn finish(reader: &Reader<'_>, len: usize) -> Result<(), TransportError> {
-    if reader.pos() == len {
-        Ok(())
-    } else {
-        Err(malformed("trailing"))
-    }
-}
+const TELEMETRY_RETRY_CACHE: RetryCache = RetryCache {
+    subdir: "retries",
+    record_tag: RETRY_TAG,
+    max_read_bytes: RETRY_MAX_READ_BYTES,
+    corrupt_code: "ERR_M8_TELEMETRY_RETRY_CORRUPT",
+    conflict_code: "ERR_M8_TELEMETRY_REQUEST_CONFLICT",
+    store_unavailable_code: "ERR_M8_TELEMETRY_RETRY_STORE_UNAVAILABLE",
+    verify_post_write_conflict: false,
+};
+
 fn op_error(error: HostedOperationsError) -> TransportError {
     TransportError::Rejected(error.code().to_owned())
 }
@@ -258,22 +239,19 @@ pub fn decode_observation(bytes: &[u8]) -> Result<OperationsObservation, Transpo
 
 /// Encodes a telemetry daemon request.
 pub fn encode_request(action: u64, encode_fields: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
-    let mut out = Vec::from(TELEMETRY_REQUEST_TAG);
-    put_u64(&mut out, action);
-    encode_fields(&mut out);
-    out
+    encode_tagged_request(TELEMETRY_REQUEST_TAG, action, encode_fields)
 }
 /// Encodes a fixed digest field.
 pub fn encode_key_field(out: &mut Vec<u8>, digest: &[u8; 48]) {
-    let _ = put_b(out, digest);
+    common_encode_key_field(out, digest);
 }
 /// Encodes a bounded byte field.
 pub fn encode_bytes_field(out: &mut Vec<u8>, bytes: &[u8]) {
-    let _ = put_b(out, bytes);
+    common_encode_bytes_field(out, bytes);
 }
 /// Encodes an integer field.
 pub fn encode_u64_field(out: &mut Vec<u8>, value: u64) {
-    put_u64(out, value);
+    common_encode_u64_field(out, value);
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -295,7 +273,7 @@ impl AuditHead {
         reader
             .tag(AUDIT_HEAD_TAG)
             .map_err(|_| malformed("auditHead"))?;
-        let head = rk(&mut reader, "head")?;
+        let head = rd48(&mut reader, "head")?;
         let count = ru(&mut reader, "count")?;
         let last_time = ru(&mut reader, "lastTime")?;
         finish(&reader, bytes.len())?;
@@ -324,53 +302,12 @@ impl TelemetryDaemon {
             telemetry_capacity: 16 * 1024 * 1024,
         })
     }
-    fn retry_path(&self, request_id: &[u8]) -> PathBuf {
-        self.storage_dir
-            .join("retries")
-            .join(hex_encode(&sha384(request_id)))
-    }
     fn audit_dir(&self, scope: &[u8; 48]) -> PathBuf {
         self.storage_dir.join("audit").join(hex_encode(scope))
     }
-    fn read_retry(
-        &self,
-        request_id: &[u8],
-        payload: &[u8],
-    ) -> Result<Option<Vec<u8>>, TransportError> {
-        let bytes = match read_bounded(&self.retry_path(request_id), 1_048_576) {
-            Ok(bytes) => bytes,
-            Err(_) => return Ok(None),
-        };
-        let mut reader = Reader::new(&bytes);
-        reader
-            .tag(RETRY_TAG)
-            .map_err(|_| rejected("ERR_M8_TELEMETRY_RETRY_CORRUPT"))?;
-        let payload_hash = rk(&mut reader, "payloadHash")?;
-        let response = rb(&mut reader, "response")?;
-        finish(&reader, bytes.len())?;
-        if payload_hash != sha384(payload) {
-            return Err(rejected("ERR_M8_TELEMETRY_REQUEST_CONFLICT"));
-        }
-        Ok(Some(response))
-    }
-    fn write_retry(
-        &self,
-        request_id: &[u8],
-        payload: &[u8],
-        response: &[u8],
-    ) -> Result<(), TransportError> {
-        let mut record = Vec::from(RETRY_TAG);
-        pb(&mut record, &sha384(payload))?;
-        pb(&mut record, response)?;
-        write_immutable(&self.retry_path(request_id), &record, true)
-            .map_err(|_| rejected("ERR_M8_TELEMETRY_RETRY_STORE_UNAVAILABLE"))?;
-        Ok(())
-    }
 
     fn response(action: u64) -> Vec<u8> {
-        let mut out = Vec::from(TELEMETRY_RESPONSE_TAG);
-        put_u64(&mut out, action);
-        out
+        encode_action_header(TELEMETRY_RESPONSE_TAG, action)
     }
 
     fn emit_observation(&self, reader: &mut Reader<'_>) -> Result<Vec<u8>, TransportError> {
@@ -412,9 +349,9 @@ impl TelemetryDaemon {
 
     fn append_audit(&self, reader: &mut Reader<'_>) -> Result<Vec<u8>, TransportError> {
         let fact = AuditEventFact {
-            scope_digest: rk(reader, "scopeDigest")?,
-            actor_alias: rd(reader, "actorAlias")?,
-            request_digest: rk(reader, "requestDigest")?,
+            scope_digest: rd48(reader, "scopeDigest")?,
+            actor_alias: rd16(reader, "actorAlias")?,
+            request_digest: rd48(reader, "requestDigest")?,
             action: match ru(reader, "action")? {
                 1 => AuditAction::Enroll,
                 2 => AuditAction::Amend,
@@ -433,7 +370,7 @@ impl TelemetryDaemon {
                 15 => AuditAction::Lifecycle,
                 _ => return Err(malformed("audit action")),
             },
-            subject_digest: rk(reader, "subjectDigest")?,
+            subject_digest: rd48(reader, "subjectDigest")?,
             revision: ru(reader, "revision")?,
             outcome: match ru(reader, "outcome")? {
                 1 => AuditOutcome::Accepted,
@@ -475,7 +412,7 @@ impl TelemetryDaemon {
     }
 
     fn checkpoint_audit(&self, reader: &mut Reader<'_>) -> Result<Vec<u8>, TransportError> {
-        let scope = rk(reader, "scopeDigest")?;
+        let scope = rd48(reader, "scopeDigest")?;
         let checkpoint_time = ru(reader, "checkpointTime")?;
         let chain = self.read_audit_chain(&scope)?;
         let checkpoint = chain.checkpoint(checkpoint_time).map_err(op_error)?;
@@ -535,12 +472,9 @@ impl TelemetryDaemon {
     }
 
     fn handle_request(&self, request: &HostedRequest) -> Result<HostedResponse, TransportError> {
-        if let Some(response) = self.read_retry(&request.request_id, &request.payload)? {
-            return HostedResponse::new(request.request_id.clone(), "host-inert-retry", response);
-        }
-        let response = self.dispatch(&request.payload)?;
-        self.write_retry(&request.request_id, &request.payload, &response)?;
-        HostedResponse::accepted(request.request_id.clone(), response)
+        TELEMETRY_RETRY_CACHE.handle_cached(&self.storage_dir, request, || {
+            self.dispatch(&request.payload)
+        })
     }
 }
 
@@ -566,17 +500,15 @@ impl ServiceHandler for TelemetryService {
         _identity: &str,
         request: HostedRequest,
     ) -> Result<HostedResponse, TransportError> {
-        if role != PeerRole::Client {
-            return Err(TransportError::ScopeDenied);
-        }
-        match request.operation.as_str() {
-            "archive" | "review" | "status" | "audit-read" => self
-                .0
-                .lock()
-                .map_err(|_| rejected("ERR_M8_TELEMETRY_STORE_UNAVAILABLE"))?
-                .handle_request(&request),
-            _ => Err(TransportError::UnknownFrame),
-        }
+        dispatch_mutex_service(
+            &self.0,
+            role,
+            PeerRole::Client,
+            "ERR_M8_TELEMETRY_STORE_UNAVAILABLE",
+            Some(&["archive", "review", "status", "audit-read"]),
+            request,
+            |daemon, req| daemon.handle_request(req),
+        )
     }
 }
 

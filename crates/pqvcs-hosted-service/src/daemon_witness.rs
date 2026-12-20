@@ -12,14 +12,17 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use aws_lc_rs::digest::{digest, SHA384};
 use pqvcs_hosted_net::{HostedRequest, HostedResponse, PeerRole, ServiceHandler, TransportError};
 use pqvcs_kernel::crypto::{KeyPair, SecretKey, SigAlgorithm};
-use pqvcs_server_core::rec_codec::{put_b, put_n, put_u64, Reader};
+use pqvcs_server_core::rec_codec::{put_b, put_u64, Reader};
 
+use crate::daemon_common::{
+    dispatch_mutex_service, finish, malformed, pb, pn, rb, rd16, rd48, rejected, ru, sha384,
+    RetryCache, RETRY_MAX_READ_BYTES,
+};
 use crate::daemon_config::{
-    hex_array, hex_encode, load_text_config, read_bounded, write_immutable, write_private_atomic,
-    DaemonError, TextConfig,
+    hex_array, hex_encode, load_text_config, read_bounded, resolve_config_path,
+    write_private_atomic, DaemonError, TextConfig,
 };
 use crate::operators::{
     OperatorNoteComponent, OperatorNoteSignature, OperatorWitnessChallenge,
@@ -37,47 +40,15 @@ pub const WITNESS_ROTATION_TAG: &[u8] = b"pqvcs/m8/witness-operator-rotation/v1\
 pub const WITNESS_STATUS_TAG: &[u8] = b"pqvcs/m8/witness-operator-status/v1\0";
 const STATE_FILE: &str = "operator-state.bin";
 const MAX_STATE_BYTES: u64 = 16 * 1024;
-
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let value = digest(&SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(value.as_ref());
-    out
-}
-
-fn malformed(field: &'static str) -> TransportError {
-    TransportError::MalformedFrame(field)
-}
-
-fn rejected(code: &'static str) -> TransportError {
-    TransportError::Rejected(code.to_owned())
-}
-
-fn pb(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), TransportError> {
-    put_b(out, bytes).map_err(|_| malformed("bytes"))
-}
-fn pn(out: &mut Vec<u8>, count: usize) -> Result<(), TransportError> {
-    put_n(out, count).map_err(|_| malformed("count"))
-}
-fn rb(reader: &mut Reader<'_>, field: &'static str) -> Result<Vec<u8>, TransportError> {
-    Ok(reader.b().map_err(|_| malformed(field))?.bytes.to_vec())
-}
-fn ru(reader: &mut Reader<'_>, field: &'static str) -> Result<u64, TransportError> {
-    reader.u64().map_err(|_| malformed(field))
-}
-fn rd16(reader: &mut Reader<'_>, field: &'static str) -> Result<[u8; 16], TransportError> {
-    reader.d().map_err(|_| malformed(field))
-}
-fn rd48(reader: &mut Reader<'_>, field: &'static str) -> Result<[u8; 48], TransportError> {
-    reader.k().map_err(|_| malformed(field))
-}
-fn finish(reader: &Reader<'_>, len: usize) -> Result<(), TransportError> {
-    if reader.pos() == len {
-        Ok(())
-    } else {
-        Err(malformed("trailing"))
-    }
-}
+const WITNESS_RETRY_CACHE: RetryCache = RetryCache {
+    subdir: "responses",
+    record_tag: b"pqvcs/m8/witness-response/v1\0",
+    max_read_bytes: RETRY_MAX_READ_BYTES,
+    corrupt_code: "ERR_M8_WITNESS_RESPONSE_STORE_CORRUPT",
+    conflict_code: "ERR_M8_WITNESS_REQUEST_CONFLICT",
+    store_unavailable_code: "ERR_M8_WITNESS_RESPONSE_STORE_UNAVAILABLE",
+    verify_post_write_conflict: true,
+};
 
 /// One strict native-head statement input supplied by the hosted publisher.
 /// The daemon signs the exact redacted statement fields; it does not invent a
@@ -218,7 +189,7 @@ fn decode_request_payload(
 }
 
 fn native_note_digest(algorithm: &[u8], note: &[u8]) -> Result<Vec<u8>, TransportError> {
-    use aws_lc_rs::digest::{SHA384, SHA512};
+    use aws_lc_rs::digest::{digest, SHA384, SHA512};
     if algorithm == b"sha384" {
         Ok(digest(&SHA384, note).as_ref().to_vec())
     } else if algorithm == b"sha512" {
@@ -353,15 +324,6 @@ impl fmt::Debug for WitnessOperatorDaemon {
     }
 }
 
-fn resolve(root: &Path, text: &str) -> PathBuf {
-    let path = Path::new(text);
-    if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        root.join(path)
-    }
-}
-
 fn load_keypair(path: &Path) -> Result<KeyPair, DaemonError> {
     let bytes = read_bounded(path, 32 * 1024).map_err(|error| {
         DaemonError::new(
@@ -425,12 +387,12 @@ fn parse_epoch_keys(
                 "note key label shape",
             ));
         }
-        let key_path = resolve(
+        let key_path = resolve_config_path(
             root,
             config
                 .one(&format!("{prefix}key.{index}.secret_file"))
                 .map_err(|_| DaemonError::new("ERR_M8_WITNESS_CONFIG", "note key path"))?,
-        );
+        )?;
         note_signers.push((label.as_bytes().to_vec(), load_keypair(&key_path)?));
     }
     if note_signers.is_empty() {
@@ -443,7 +405,7 @@ fn parse_epoch_keys(
         .optional_one(&format!("{prefix}strict_secret_file"))
         .map_err(|_| DaemonError::new("ERR_M8_WITNESS_CONFIG", "strict key path"))?
     {
-        let key = load_keypair(&resolve(root, path_text))?;
+        let key = load_keypair(&resolve_config_path(root, path_text)?)?;
         if key.alg() != SigAlgorithm::MlDsa87 {
             return Err(DaemonError::new(
                 "ERR_M8_WITNESS_CONFIG",
@@ -540,56 +502,9 @@ impl WitnessOperatorDaemon {
         self.storage_dir.join(STATE_FILE)
     }
 
-    fn response_path(&self, request_id: &[u8]) -> PathBuf {
-        self.storage_dir
-            .join("responses")
-            .join(hex_encode(&sha384(request_id)))
-    }
-
     fn persist_state(&self) -> Result<(), TransportError> {
         write_private_atomic(&self.state_path(), &self.state.encode())
             .map_err(|_| rejected("ERR_M8_WITNESS_STATE_UNAVAILABLE"))
-    }
-
-    fn lookup_exact_response(
-        &self,
-        request_id: &[u8],
-        payload: &[u8],
-    ) -> Result<Option<Vec<u8>>, TransportError> {
-        let path = self.response_path(request_id);
-        let bytes = match read_bounded(&path, 1_048_576) {
-            Ok(bytes) => bytes,
-            Err(_) => return Ok(None),
-        };
-        let mut reader = Reader::new(&bytes);
-        reader
-            .tag(b"pqvcs/m8/witness-response/v1\0")
-            .map_err(|_| rejected("ERR_M8_WITNESS_RESPONSE_STORE_CORRUPT"))?;
-        let stored_payload_hash = rd48(&mut reader, "payloadHash")?;
-        let response = rb(&mut reader, "response")?;
-        finish(&reader, bytes.len())?;
-        if stored_payload_hash != sha384(payload) {
-            return Err(rejected("ERR_M8_WITNESS_REQUEST_CONFLICT"));
-        }
-        Ok(Some(response))
-    }
-
-    fn store_response(
-        &self,
-        request_id: &[u8],
-        payload: &[u8],
-        response: &[u8],
-    ) -> Result<(), TransportError> {
-        let mut record = Vec::from(b"pqvcs/m8/witness-response/v1\0".as_slice());
-        pb(&mut record, &sha384(payload))?;
-        pb(&mut record, response)?;
-        let created = write_immutable(&self.response_path(request_id), &record, true)
-            .map_err(|_| rejected("ERR_M8_WITNESS_RESPONSE_STORE_UNAVAILABLE"))?;
-        if !created && self.lookup_exact_response(request_id, payload)?.as_deref() != Some(response)
-        {
-            return Err(rejected("ERR_M8_WITNESS_REQUEST_CONFLICT"));
-        }
-        Ok(())
     }
 
     fn sign_challenge(
@@ -663,13 +578,10 @@ impl WitnessOperatorDaemon {
     }
 
     fn handle_submit(&self, request: &HostedRequest) -> Result<HostedResponse, TransportError> {
-        if let Some(response) = self.lookup_exact_response(&request.request_id, &request.payload)? {
-            return HostedResponse::new(request.request_id.clone(), "host-inert-retry", response);
-        }
-        let (challenge, strict_inputs) = decode_request_payload(&request.payload)?;
-        let response = self.sign_challenge(&challenge, &strict_inputs)?;
-        self.store_response(&request.request_id, &request.payload, &response)?;
-        HostedResponse::accepted(request.request_id.clone(), response)
+        WITNESS_RETRY_CACHE.handle_cached(&self.storage_dir, request, || {
+            let (challenge, strict_inputs) = decode_request_payload(&request.payload)?;
+            self.sign_challenge(&challenge, &strict_inputs)
+        })
     }
 
     fn decode_rotation(payload: &[u8]) -> Result<(u64, u64, [u8; 48], [u8; 48]), TransportError> {
@@ -714,7 +626,9 @@ impl WitnessOperatorDaemon {
             pb(&mut out, &self.state.rotation_floor_digest)?;
             return HostedResponse::accepted(request.request_id.clone(), out);
         }
-        if let Some(response) = self.lookup_exact_response(&request.request_id, &request.payload)? {
+        if let Some(response) =
+            WITNESS_RETRY_CACHE.read(&self.storage_dir, &request.request_id, &request.payload)?
+        {
             return HostedResponse::new(request.request_id.clone(), "host-inert-retry", response);
         }
         let (target_epoch, cut_size, cut_root, predecessor_floor) =
@@ -745,7 +659,12 @@ impl WitnessOperatorDaemon {
         let mut response = Vec::from(WITNESS_ROTATION_TAG);
         put_u64(&mut response, target_epoch);
         pb(&mut response, &self.state.rotation_floor_digest)?;
-        self.store_response(&request.request_id, &request.payload, &response)?;
+        WITNESS_RETRY_CACHE.write(
+            &self.storage_dir,
+            &request.request_id,
+            &request.payload,
+            &response,
+        )?;
         HostedResponse::accepted(request.request_id.clone(), response)
     }
 }
@@ -779,22 +698,23 @@ impl ServiceHandler for WitnessOperatorService {
 
     fn handle_authenticated(
         &self,
-        _role: PeerRole,
+        role: PeerRole,
         _identity: &str,
         request: HostedRequest,
     ) -> Result<HostedResponse, TransportError> {
-        if _role != PeerRole::Operator {
-            return Err(TransportError::ScopeDenied);
-        }
-        let mut daemon = self
-            .0
-            .lock()
-            .map_err(|_| rejected("ERR_M8_WITNESS_STATE_UNAVAILABLE"))?;
-        match request.operation.as_str() {
-            "witness-submit" => daemon.handle_submit(&request),
-            "witness-status" => daemon.handle_status_or_rotation(&request),
-            _ => Err(TransportError::UnknownFrame),
-        }
+        dispatch_mutex_service(
+            &self.0,
+            role,
+            PeerRole::Operator,
+            "ERR_M8_WITNESS_STATE_UNAVAILABLE",
+            None,
+            request,
+            |daemon, req| match req.operation.as_str() {
+                "witness-submit" => daemon.handle_submit(req),
+                "witness-status" => daemon.handle_status_or_rotation(req),
+                _ => Err(TransportError::UnknownFrame),
+            },
+        )
     }
 }
 
