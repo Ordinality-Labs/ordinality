@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 use std::time::Instant;
 
 use aws_lc_rs::aead::{Aad, Nonce, RandomizedNonceKey, AES_256_GCM};
@@ -39,8 +39,9 @@ use pqvcs_server_sim::{SimArchiveOperation, SimArchiveStore};
 mod real_proof;
 
 fn produced() -> &'static real_proof::ProducedProof {
-    static PROOF: OnceLock<real_proof::ProducedProof> = OnceLock::new();
-    PROOF.get_or_init(real_proof::produce_real_proof)
+    static PROOF: LazyLock<real_proof::ProducedProof> =
+        LazyLock::new(real_proof::produce_real_proof);
+    &PROOF
 }
 
 const NOW: u64 = 10_000;

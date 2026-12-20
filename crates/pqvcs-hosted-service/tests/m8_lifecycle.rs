@@ -2,7 +2,7 @@
 //! All timestamps are logical fixture time; no test sleeps or reads a wall clock.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 use pqvcs_hosted_service::{ExpectedArchiveInventory, LifecycleWorker};
 use pqvcs_hosted_store::{HostedStateStore, PendingResolution, StateCommit, StateSnapshot};
@@ -25,8 +25,9 @@ use pqvcs_server_sim::SimArchiveStore;
 mod real_proof;
 
 fn produced() -> &'static real_proof::ProducedProof {
-    static PROOF: OnceLock<real_proof::ProducedProof> = OnceLock::new();
-    PROOF.get_or_init(real_proof::produce_real_proof)
+    static PROOF: LazyLock<real_proof::ProducedProof> =
+        LazyLock::new(real_proof::produce_real_proof);
+    &PROOF
 }
 
 const ADMIN: [u8; 16] = [10; 16];
