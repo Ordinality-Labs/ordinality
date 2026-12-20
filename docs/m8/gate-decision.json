@@ -3,7 +3,7 @@
   "decisionId": "M8-5.2-gate-decision-1f07c101",
   "decisionDate": "2026-12-20",
   "decisionMaker": "Daniel Whitaker",
-  "packetDigest": "sha384:d6413db0ca965a8e2050e2164c3029cf8e863b6a9f0cf737f566eb0447222cfe13374b0c1bba04a2ab1f1a990a9e5f7f",
+  "packetDigest": "sha384:d06ef3376e9d395c4d2fb13cb5aea1575d518135de5da8db4bbe7713cc8b03d39f761e3c29a49410442846fd45435f16",
   "status": "pending",
   "dispositions": {
     "engineering": "pass",
@@ -17,11 +17,11 @@
   "evidenceRefs": [
     {
       "kind": "freeze-packet",
-      "digest": "sha384:d6413db0ca965a8e2050e2164c3029cf8e863b6a9f0cf737f566eb0447222cfe13374b0c1bba04a2ab1f1a990a9e5f7f"
+      "digest": "sha384:d06ef3376e9d395c4d2fb13cb5aea1575d518135de5da8db4bbe7713cc8b03d39f761e3c29a49410442846fd45435f16"
     },
     {
       "kind": "m8-matrix-result-1f07c101",
-      "digest": "sha384:8239e601a8eb753e91fec35a40d171c2cc469f039831e216c739bfbf5fc178be5956a32a907eb4dd2fc8a22bd248e5db"
+      "digest": "sha384:257e8924087b41ca4411d095d87e098daefe39913970e7d5ed7b558d37e2c956f63ec840692791320329eb08bd30a3d3"
     },
     {
       "kind": "m8-4.3-native-linux-real-1f07c101",
