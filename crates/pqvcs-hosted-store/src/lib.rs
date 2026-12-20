@@ -9,6 +9,8 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+use std::io::{Read as _, Write as _};
+use std::net::{TcpStream, ToSocketAddrs};
 use std::{fmt, str::FromStr, time::Duration};
 
 use aws_lc_rs::digest;
@@ -27,8 +29,12 @@ use pqvcs_server_core::{
     },
 };
 
+/// Independent custody coverage receipts and acknowledgement binding.
+pub mod custody;
 /// Sealed backup, continuous journal, scoped rotation, and quarantined restore support.
 pub mod recovery;
+/// Fenced operation transactions, atomic rereads, and acknowledgement coverage.
+pub mod transaction;
 
 /// Maximum canonical scope encoding accepted by the adapter.
 pub const MAX_SCOPE_BYTES: usize = 16_384;
@@ -158,6 +164,28 @@ impl fmt::Display for StoreConfigError {
 }
 impl std::error::Error for StoreConfigError {}
 
+/// Redacted PostgreSQL TLS endpoint facts observed before authentication.
+///
+/// The digest is SHA-384 of the exact leaf certificate presented after the
+/// PostgreSQL SSLRequest upgrade. No credential, query or payload bytes are
+/// carried in this observation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PgTlsEndpointObservation {
+    /// SHA-384 of the authenticated leaf certificate.
+    pub leaf_digest: [u8; 48],
+}
+
+/// Redacted PostgreSQL TLS session facts reread from the live backend.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PgTlsSessionObservation {
+    /// Whether PostgreSQL reports SSL/TLS active for the backend.
+    pub ssl: bool,
+    /// PostgreSQL-reported TLS protocol version label.
+    pub protocol_version: String,
+    /// PostgreSQL-reported cipher name, without key material or payload data.
+    pub cipher: String,
+}
+
 /// PostgreSQL adapter pinned to one validated hosted scope.
 pub struct PgHostedStore {
     config: StoreConfig,
@@ -193,6 +221,91 @@ impl PgHostedStore {
         })
     }
 
+    /// Performs the real PostgreSQL SSLRequest upgrade on a fresh TCP
+    /// connection and returns the authenticated leaf-certificate digest.
+    ///
+    /// This probe sends only the protocol's fixed eight-byte SSL negotiation
+    /// request. It sends no startup packet, credential, query or application
+    /// payload, then closes the upgraded connection after certificate capture.
+    pub fn probe_tls_endpoint(&self) -> Result<PgTlsEndpointObservation, StorageFailure> {
+        let parsed = PgConfig::from_str(&self.config.connection).map_err(|_| UNAVAILABLE)?;
+        let hosts = parsed.get_hosts();
+        let ports = parsed.get_ports();
+        if hosts.len() != 1 || ports.len() > 1 {
+            return Err(UNAVAILABLE);
+        }
+        let postgres::config::Host::Tcp(host) = &hosts[0] else {
+            return Err(UNAVAILABLE);
+        };
+        let port = ports.first().copied().unwrap_or(5432);
+        let mut addresses = (host.as_str(), port)
+            .to_socket_addrs()
+            .map_err(|_| UNAVAILABLE)?;
+        let Some(address) = addresses.next() else {
+            return Err(UNAVAILABLE);
+        };
+        if addresses.next().is_some() || !address.ip().is_loopback() {
+            return Err(UNAVAILABLE);
+        }
+        let mut stream = TcpStream::connect_timeout(&address, self.config.connect_timeout)
+            .map_err(|_| UNAVAILABLE)?;
+        stream
+            .set_read_timeout(Some(self.config.statement_timeout))
+            .and_then(|()| stream.set_write_timeout(Some(self.config.statement_timeout)))
+            .map_err(|_| UNAVAILABLE)?;
+        stream
+            .write_all(&8u32.to_be_bytes())
+            .and_then(|()| stream.write_all(&80877103u32.to_be_bytes()))
+            .and_then(|()| stream.flush())
+            .map_err(|_| UNAVAILABLE)?;
+        let mut response = [0u8; 1];
+        stream.read_exact(&mut response).map_err(|_| UNAVAILABLE)?;
+        if response != *b"S" {
+            return Err(UNAVAILABLE);
+        }
+        let tls = self
+            .tls_connector()?
+            .connect(host, stream)
+            .map_err(|_| UNAVAILABLE)?;
+        let certificate = tls
+            .peer_certificate()
+            .map_err(|_| UNAVAILABLE)?
+            .ok_or(UNAVAILABLE)?;
+        let der = certificate.to_der().map_err(|_| UNAVAILABLE)?;
+        Ok(PgTlsEndpointObservation {
+            leaf_digest: sha384(&der),
+        })
+    }
+
+    /// Rereads PostgreSQL's own TLS protocol and cipher facts through a fresh
+    /// authenticated connection. The result is redacted and contains no
+    /// credential, query payload or tenant data.
+    pub fn reread_tls_session(&self) -> Result<PgTlsSessionObservation, StorageFailure> {
+        let mut client = self.connect()?;
+        let row = client
+            .query_one(
+                "SELECT ssl,version,cipher FROM pg_stat_ssl WHERE pid=pg_backend_pid()",
+                &[],
+            )
+            .map_err(map_pg_error)?;
+        let ssl: bool = row.get(0);
+        let protocol_version: Option<String> = row.get(1);
+        let cipher: Option<String> = row.get(2);
+        if !ssl {
+            return Err(UNAVAILABLE);
+        }
+        let protocol_version = protocol_version.ok_or(CORRUPT)?;
+        let cipher = cipher.ok_or(CORRUPT)?;
+        if protocol_version.is_empty() || cipher.is_empty() {
+            return Err(CORRUPT);
+        }
+        Ok(PgTlsSessionObservation {
+            ssl,
+            protocol_version,
+            cipher,
+        })
+    }
+
     /// Installs the version-one database schema. Normal construction never
     /// mutates the database or runs migrations.
     pub fn install_schema(&self) -> Result<(), StorageFailure> {
@@ -200,6 +313,8 @@ impl PgHostedStore {
         let mut tx = client.transaction().map_err(map_pg_error)?;
         tx.batch_execute(SCHEMA_SQL).map_err(map_pg_error)?;
         tx.batch_execute(recovery::RECOVERY_SCHEMA_SQL)
+            .map_err(map_pg_error)?;
+        tx.batch_execute(transaction::TRANSACTION_SCHEMA_SQL)
             .map_err(map_pg_error)?;
         tx.commit().map_err(map_pg_error)
     }
@@ -209,20 +324,22 @@ impl PgHostedStore {
         &self.scope
     }
 
+    fn tls_connector(&self) -> Result<TlsConnector, StorageFailure> {
+        let mut tls_builder = TlsConnector::builder();
+        if let Some(pem) = &self.config.root_certificate_pem {
+            tls_builder.add_root_certificate(Certificate::from_pem(pem).map_err(|_| UNAVAILABLE)?);
+        }
+        tls_builder.build().map_err(|_| UNAVAILABLE)
+    }
+
     fn connect(&self) -> Result<Client, StorageFailure> {
         let mut config = PgConfig::from_str(&self.config.connection).map_err(|_| UNAVAILABLE)?;
         config
             .ssl_mode(SslMode::Require)
             .connect_timeout(self.config.connect_timeout)
             .application_name("pqvcs-hosted-store");
-        let mut tls_builder = TlsConnector::builder();
-        if let Some(pem) = &self.config.root_certificate_pem {
-            tls_builder.add_root_certificate(Certificate::from_pem(pem).map_err(|_| UNAVAILABLE)?);
-        }
         let mut client = config
-            .connect(MakeTlsConnector::new(
-                tls_builder.build().map_err(|_| UNAVAILABLE)?,
-            ))
+            .connect(MakeTlsConnector::new(self.tls_connector()?))
             .map_err(map_pg_error)?;
         let names: String = client
             .query_one("SHOW synchronous_standby_names", &[])
