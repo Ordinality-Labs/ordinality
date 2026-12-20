@@ -193,3 +193,23 @@ jobs:
             failed=1
           fi
           exit "$failed"
+
+  prune_caches:
+    name: prune caches
+    needs: [analyze_rust]
+    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.analyze_rust.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Prune superseded caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1
