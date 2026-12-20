@@ -3450,7 +3450,8 @@ fn evaluate_inner(
 /// ACW, no agent run or delegation, and no delegation payload. This marker is
 /// structural evidence only; typed PCC evaluation still requires the explicit
 /// HumanWithoutWarrant decision.
-fn explicit_human_warrant_absence(envelope: &ProofEnvelope) -> bool {
+#[doc(hidden)]
+pub fn explicit_human_warrant_absence(envelope: &ProofEnvelope) -> bool {
     let Ok(present) = bool_field(envelope, RecordKind::Warrant, W_PRESENT, "warrant.present")
     else {
         return false;
