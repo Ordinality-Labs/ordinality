@@ -1661,9 +1661,9 @@ mod tests {
             let secret = [7u8; 32];
             let daemon = BackupCustodyDaemon::new(dir.clone(), &secret).expect("daemon");
             let service = Arc::new(BackupCustodyService::new(daemon));
-            let scope_digest = [9u8; 48];
             let wire = WireScope::new([1; 16], [2; 16], [3; 16], [4; 16], "refs/heads/main")
                 .expect("wire");
+            let scope_digest = pqvcs_hosted_service::ingress::canonical_scope_digest(&wire);
 
             // Seed signed safety floors in the backup custody daemon.
             let mut signed = SignedSafetyFloors {
@@ -1774,9 +1774,9 @@ mod tests {
             let _ = fs::remove_dir_all(&dir);
             let daemon = BackupCustodyDaemon::new(dir.clone(), &[7u8; 32]).expect("daemon");
             let service = Arc::new(BackupCustodyService::new(daemon));
-            let scope_digest = [9u8; 48];
             let wire = WireScope::new([1; 16], [2; 16], [3; 16], [4; 16], "refs/heads/main")
                 .expect("wire");
+            let scope_digest = pqvcs_hosted_service::ingress::canonical_scope_digest(&wire);
 
             // Intentionally use a mismatched verifier secret so attestation fails.
             let custodian =

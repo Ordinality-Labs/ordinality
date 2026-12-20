@@ -55,7 +55,8 @@ fn principal_id(identity: &str) -> [u8; 16] {
     out
 }
 
-fn scope_digest(scope: &WireScope) -> [u8; 48] {
+/// Computes the canonical 48-byte SHA-384 digest bound to a transport [`WireScope`].
+pub fn canonical_scope_digest(scope: &WireScope) -> [u8; 48] {
     let mut preimage = b"pqvcs/hosted-ingress-scope/v1\0".to_vec();
     preimage.extend_from_slice(&scope.team);
     preimage.extend_from_slice(&scope.repository);
@@ -64,6 +65,10 @@ fn scope_digest(scope: &WireScope) -> [u8; 48] {
     preimage.extend_from_slice(&(scope.target.len() as u64).to_be_bytes());
     preimage.extend_from_slice(scope.target.as_bytes());
     sha384(&preimage)
+}
+
+fn scope_digest(scope: &WireScope) -> [u8; 48] {
+    canonical_scope_digest(scope)
 }
 
 /// Maps a canonical hosted route name to its scoped `HostedOperation`.
