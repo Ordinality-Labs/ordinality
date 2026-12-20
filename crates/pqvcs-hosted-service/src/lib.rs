@@ -917,6 +917,22 @@ impl<S: HostedStateStore + Send + 'static> ControlPlaneService<S> {
         Ok((plane.scopes.clone(), enrolled))
     }
 
+    /// Borrows the replayed hosted-scope service and the single requested core
+    /// scope (if replayed) while holding the control-plane lock, without
+    /// cloning `HostedScopeService` or the full scope map.
+    pub fn with_admission_scope<R>(
+        &self,
+        wire_scope: &WireScope,
+        f: impl FnOnce(&HostedScopeService, Option<&CoreScope>) -> R,
+    ) -> Result<R, TransportError> {
+        let plane = self
+            .inner
+            .lock()
+            .map_err(|_| rej("control-plane lock poisoned"))?;
+        let core_scope = plane.core_scopes.get(&key(wire_scope));
+        Ok(f(&plane.scopes, core_scope))
+    }
+
     /// Applies one explicitly configured local bootstrap enrollment through
     /// the normal durable control-plane journal and pending-intent pipeline.
     ///
