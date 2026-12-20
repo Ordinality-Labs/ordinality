@@ -1587,7 +1587,7 @@ fn m7rollout_design6_load_abort_rotation_forward_recovery_and_exit() {
     };
     assert_eq!(portable.bytes, recovered_export.bytes);
     assert_ne!(portable.bytes, alpha_export.bytes);
-    let replay = verify_export_portable(&portable.bytes).unwrap();
+    let replay = verify_export_portable(&portable.bytes, &produced().trust_anchors).unwrap();
     assert_eq!(replay.proof_count, 1);
     assert_eq!(replay.proof_ids, vec![alpha_receipt.proof_id]);
     assert_eq!(

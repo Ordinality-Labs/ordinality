@@ -6,7 +6,7 @@ use std::process::{Command, Output};
 
 use crate::common::{binary, Sor, TestDir};
 use aws_lc_rs::digest;
-use pqvcs_wire::change_proof::{self, RecordKind};
+use pqvcs_wire::change_proof::{self, PccValue, RecordKind};
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -52,7 +52,13 @@ fn run_evidence_helper(
     );
 }
 
-fn compose_with_ord(v1_proof: &Path, artifact: &Path, output: &Path, external: bool) -> Output {
+fn compose_with_ord(
+    v1_proof: &Path,
+    artifact: &Path,
+    trust_anchors: &Path,
+    output: &Path,
+    external: bool,
+) -> Output {
     let mut command = Command::new(binary());
     command
         .args(["proof", "protect"])
@@ -63,6 +69,8 @@ fn compose_with_ord(v1_proof: &Path, artifact: &Path, output: &Path, external: b
         .arg(artifact.join("reconciliation.bin"))
         .arg("--evaluation-time")
         .arg("150")
+        .arg("--trust-anchors")
+        .arg(trust_anchors)
         .arg("--output")
         .arg(output);
     if external {
@@ -145,7 +153,7 @@ fn prepare_case(
     name: &str,
     self_contained: bool,
     evidence: &[u8],
-) -> (PathBuf, PathBuf) {
+) -> (PathBuf, PathBuf, PathBuf) {
     let root = workspace_root();
     let case = dir.path().join(name);
     fs::create_dir_all(&case).unwrap();
@@ -180,9 +188,11 @@ fn prepare_case(
     fs::write(&git_evidence, receipt).unwrap();
     let store_objects = case.join("store-objects");
     copy_dir(&sor.work().join(".sor/objects/sha384"), &store_objects);
+    let trust_anchors = case.join("trust-anchors");
+    copy_dir(&sor.work().join(".sor/signers"), &trust_anchors);
     let artifact = case.join("artifact");
     run_evidence_helper(&root, &v1, &git_evidence, &artifact, self_contained);
-    (v1, artifact)
+    (v1, artifact, trust_anchors)
 }
 
 fn copy_dir(source: &Path, target: &Path) {
@@ -202,10 +212,16 @@ fn copy_dir(source: &Path, target: &Path) {
 fn m8_protected_compose_and_replay_both_closure_encodings() {
     let dir = TestDir::new("m8-protected-closures");
 
-    let (v1, external_artifact) =
+    let (v1, external_artifact, external_anchors) =
         prepare_case(&dir, "external", false, b"m8 external git evidence");
     let external_proof = dir.path().join("protected-external.ocp");
-    let compose = compose_with_ord(&v1, &external_artifact, &external_proof, true);
+    let compose = compose_with_ord(
+        &v1,
+        &external_artifact,
+        &external_anchors,
+        &external_proof,
+        true,
+    );
     assert!(
         compose.status.success(),
         "compose external stdout: {}\nstderr: {}",
@@ -236,10 +252,16 @@ fn m8_protected_compose_and_replay_both_closure_encodings() {
     assert!(String::from_utf8_lossy(&first.stdout).contains("\"accepted\":true"));
     assert_eq!(tree_snapshot(&replay_dir), before);
 
-    let (inline_v1, inline_artifact) =
+    let (inline_v1, inline_artifact, inline_anchors) =
         prepare_case(&dir, "inline", true, b"m8 inline git evidence");
     let inline_proof = dir.path().join("protected-inline.ocp");
-    let compose = compose_with_ord(&inline_v1, &inline_artifact, &inline_proof, false);
+    let compose = compose_with_ord(
+        &inline_v1,
+        &inline_artifact,
+        &inline_anchors,
+        &inline_proof,
+        false,
+    );
     assert!(
         compose.status.success(),
         "compose inline stdout: {}\nstderr: {}",
@@ -292,9 +314,9 @@ fn m8_protected_compose_and_replay_both_closure_encodings() {
 #[test]
 fn m8_protected_missing_dependency_and_exact_witness_mismatch() {
     let dir = TestDir::new("m8-protected-negatives");
-    let (v1, base) = prepare_case(&dir, "base", false, b"base witness evidence");
+    let (v1, base, base_anchors) = prepare_case(&dir, "base", false, b"base witness evidence");
     let protected = dir.path().join("protected.ocp");
-    let compose = compose_with_ord(&v1, &base, &protected, true);
+    let compose = compose_with_ord(&v1, &base, &base_anchors, &protected, true);
     assert!(compose.status.success(), "{compose:?}");
 
     let missing_dir = dir.path().join("missing-objects");
@@ -312,7 +334,7 @@ fn m8_protected_missing_dependency_and_exact_witness_mismatch() {
     assert_eq!(missing.status.code(), Some(2), "{missing:?}");
     assert!(String::from_utf8_lossy(&missing.stdout).contains("\"status\":\"incomplete\""));
 
-    let (_, donor) = prepare_case(&dir, "donor", false, b"donor witness evidence");
+    let (_, donor, _) = prepare_case(&dir, "donor", false, b"donor witness evidence");
     let donor1 = dir.path().join("donor1");
     let cut = Command::new("python3")
         .arg(workspace_root().join("docs/m7/protected_journey_evidence.py"))
@@ -381,5 +403,125 @@ fn m8_protected_missing_dependency_and_exact_witness_mismatch() {
     assert!(
         text.contains("\"code\":\"ERR_PCC_WITNESS_MISMATCH\""),
         "{text}"
+    );
+}
+
+#[test]
+fn m8_protected_refuses_forged_signatures_and_missing_trust_anchors() {
+    let dir = TestDir::new("m8-protected-crypto-refusals");
+    let (v1, artifact, trust_anchors) =
+        prepare_case(&dir, "forged", true, b"m8 forged signature test");
+    let (_, _, unrelated_anchors) = prepare_case(&dir, "other", true, b"m8 unrelated signer");
+
+    // 1. Missing --trust-anchors / --repo must fail closed and not create output.
+    let no_anchors_out = dir.path().join("no-anchors.ocp");
+    let missing_anchors = Command::new(binary())
+        .args(["proof", "protect"])
+        .arg(&v1)
+        .arg("--descriptor")
+        .arg(artifact.join("descriptor.bin"))
+        .arg("--reconciliation")
+        .arg(artifact.join("reconciliation.bin"))
+        .arg("--evaluation-time")
+        .arg("150")
+        .arg("--output")
+        .arg(&no_anchors_out)
+        .output()
+        .unwrap();
+    assert!(!missing_anchors.status.success());
+    assert!(!no_anchors_out.exists());
+
+    // 2. Empty trust-anchors directory must fail closed and not create output.
+    let empty_anchors = dir.path().join("empty-anchors");
+    fs::create_dir(&empty_anchors).unwrap();
+    let empty_out = dir.path().join("empty-anchors.ocp");
+    let empty_res = compose_with_ord(&v1, &artifact, &empty_anchors, &empty_out, false);
+    assert!(!empty_res.status.success());
+    assert!(!empty_out.exists());
+
+    // 3. Unrelated trust anchors must refuse the signature and not create output.
+    let wrong_out = dir.path().join("wrong-anchors.ocp");
+    let wrong_res = compose_with_ord(&v1, &artifact, &unrelated_anchors, &wrong_out, false);
+    assert!(!wrong_res.status.success());
+    assert!(
+        String::from_utf8_lossy(&wrong_res.stderr).contains("ERR_PCC_ACTION_SIGNATURE_INVALID"),
+        "stderr: {}",
+        String::from_utf8_lossy(&wrong_res.stderr)
+    );
+    assert!(!wrong_out.exists());
+
+    // 4. Forged v1 proof with zeroed Authorization.signature.bytes (record kind 6, field 12)
+    //    and recomputed structural digests must be refused and write no output file.
+    let mut envelope = change_proof::decode(&fs::read(&v1).unwrap()).unwrap();
+    {
+        let auth = envelope
+            .records
+            .iter_mut()
+            .find(|record| record.kind == RecordKind::Authorization)
+            .unwrap();
+        let sig = auth.fields.iter_mut().find(|field| field.id == 12).unwrap();
+        let len = match &sig.value {
+            PccValue::Bytes(bytes) => bytes.len(),
+            other => panic!("expected bytes signature, got {other:?}"),
+        };
+        assert!(len > 0);
+        sig.value = PccValue::Bytes(vec![0u8; len]);
+    }
+    let digests = change_proof::recompute_proof_digests(&envelope, None).unwrap();
+    {
+        let auth = envelope
+            .records
+            .iter_mut()
+            .find(|record| record.kind == RecordKind::Authorization)
+            .unwrap();
+        auth.fields
+            .iter_mut()
+            .find(|field| field.id == 16)
+            .unwrap()
+            .value = PccValue::Bytes(digests.authorization.to_vec());
+    }
+    {
+        let result = envelope
+            .records
+            .iter_mut()
+            .find(|record| record.kind == RecordKind::Result)
+            .unwrap();
+        result
+            .fields
+            .iter_mut()
+            .find(|field| field.id == 10)
+            .unwrap()
+            .value = PccValue::Bytes(digests.authorization.to_vec());
+    }
+    let forged_bytes = change_proof::encode(&envelope).unwrap();
+    let mut envelope = change_proof::decode(&forged_bytes).unwrap();
+    let env_digest = change_proof::projected_envelope_digest(&envelope).unwrap();
+    {
+        let result = envelope
+            .records
+            .iter_mut()
+            .find(|record| record.kind == RecordKind::Result)
+            .unwrap();
+        result
+            .fields
+            .iter_mut()
+            .find(|field| field.id == 6)
+            .unwrap()
+            .value = PccValue::Bytes(env_digest.to_vec());
+    }
+    let forged_v1 = dir.path().join("forged-v1.ocp");
+    fs::write(&forged_v1, change_proof::encode(&envelope).unwrap()).unwrap();
+
+    let forged_out = dir.path().join("forged-protected-v2.ocp");
+    let forged_res = compose_with_ord(&forged_v1, &artifact, &trust_anchors, &forged_out, false);
+    assert!(!forged_res.status.success());
+    let stderr = String::from_utf8_lossy(&forged_res.stderr);
+    assert!(
+        stderr.contains("ERR_PCC_ACTION_SIGNATURE_INVALID"),
+        "expected signature refusal in stderr, got: {stderr}"
+    );
+    assert!(
+        !forged_out.exists(),
+        "forged proof must not create output file"
     );
 }

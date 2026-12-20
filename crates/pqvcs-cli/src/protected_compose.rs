@@ -10,8 +10,8 @@
 use std::collections::BTreeMap;
 
 use pqvcs_wire::change_proof::{
-    self, canonical_digest_preimage, domain_digest, evaluate_at_with_objects, DigestDomain,
-    PccValue, ProofEnvelope, ProofVerdict, ProofVersion, RecordKind,
+    self, canonical_digest_preimage, domain_digest, evaluate_verified_with_objects, DigestDomain,
+    PccValue, ProofEnvelope, ProofTrustAnchors, ProofVerdict, ProofVersion, RecordKind,
 };
 
 /// Inputs needed to protect one already verified v1 proof.
@@ -69,23 +69,34 @@ fn verdict_error(prefix: &str, verdict: ProofVerdict) -> String {
 
 /// Composes and locally validates one canonical protected v2 proof.
 ///
-/// The v1 input must already verify with the supplied object closure.  Git
+/// The v1 input must already cryptographically verify against `trust_anchors`
+/// with the supplied object closure at `input.evaluation_time`.  Git
 /// publication facts are therefore carried only from a proof whose complete
-/// evidence chain verified, including the first and subsequent post-export
-/// Git rereads represented by the publication record.  The function then
-/// performs the exact M8 v2 projection updates and rejects the result unless
-/// the protected verifier accepts it at the explicit evaluation time.
+/// evidence chain and signatures verified, including the first and subsequent
+/// post-export Git rereads represented by the publication record.  The function
+/// then performs the exact M8 v2 projection updates and rejects the result
+/// unless the trust-anchored protected verifier accepts it at the explicit
+/// evaluation time.
 pub fn compose_protected_v2(
     input: ProtectedComposeInput<'_>,
     objects: &BTreeMap<Vec<u8>, Vec<u8>>,
+    trust_anchors: &ProofTrustAnchors,
 ) -> Result<Vec<u8>, String> {
+    if trust_anchors.is_empty() {
+        return Err("missing or empty trust anchors".to_owned());
+    }
     if input.witness_descriptor.is_empty() {
         return Err("empty witness evidence descriptor".to_owned());
     }
     if input.reconciliation.is_empty() {
         return Err("empty witness/intake reconciliation state".to_owned());
     }
-    let source_verdict = evaluate_at_with_objects(input.v1_proof, None, objects);
+    let source_verdict = evaluate_verified_with_objects(
+        input.v1_proof,
+        input.evaluation_time,
+        objects,
+        trust_anchors,
+    );
     if !matches!(source_verdict, ProofVerdict::Accepted(_)) {
         return Err(verdict_error(
             "source proof is not verified",
@@ -169,7 +180,7 @@ pub fn compose_protected_v2(
     let encoded = change_proof::encode(&envelope)
         .map_err(|error| format!("protected encode: {} at {}", error.code_str(), error.field))?;
     let protected_verdict =
-        evaluate_at_with_objects(&encoded, Some(input.evaluation_time), objects);
+        evaluate_verified_with_objects(&encoded, input.evaluation_time, objects, trust_anchors);
     if !matches!(protected_verdict, ProofVerdict::Accepted(_)) {
         return Err(verdict_error(
             "protected proof did not verify",

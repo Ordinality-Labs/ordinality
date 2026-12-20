@@ -42,7 +42,7 @@ pub fn proof(command: &ProofCommand, ctx: &RunContext) -> Result<(), CliError> {
         ProofCommand::Create(args) => super::proof_create::create(args, ctx),
         ProofCommand::Warrant(args) => super::proof_create::warrant(args),
         ProofCommand::Verify(args) => super::proof_verify::verify(args, ctx),
-        ProofCommand::Protect(args) => super::proof_protect::protect(args),
+        ProofCommand::Protect(args) => super::proof_protect::protect(args, ctx),
         ProofCommand::Show(args) => show(args, ctx),
     }
 }

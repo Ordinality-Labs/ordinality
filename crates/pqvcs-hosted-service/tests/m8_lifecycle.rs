@@ -937,8 +937,15 @@ fn m8_lifecycle_rebuilt_false_inventory_is_detected_before_portable_release() {
 
     let decoded = pqvcs_server_core::hosted_archive::verify_export_inventory(&artifact).unwrap();
     assert_eq!(decoded.proof_ids, vec![receipt.proof_id]);
-    let replay = verify_export_portable(&artifact.bytes).unwrap();
+    let replay = verify_export_portable(&artifact.bytes, &produced().trust_anchors).unwrap();
     assert_eq!(replay.proof_ids, vec![receipt.proof_id]);
+    assert!(matches!(
+        verify_export_portable(
+            &artifact.bytes,
+            &pqvcs_server_core::change_proof::ProofTrustAnchors::empty(),
+        ),
+        Err(pqvcs_server_core::hosted_exit::HostedExitError::PortableReplayRefused(_))
+    ));
 
     let mut altered_package = artifact.bytes.clone();
     let last = altered_package.len() - 1;
