@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use pqvcs_server_core::change_proof::{
-    IncompleteProof, MissingDependency, PccRefusal, ProofDigests,
+    IncompleteProof, MissingDependency, PccRefusal, ProofDigests, ProofVersion,
 };
 
 use crate::display::escape;
@@ -35,14 +35,21 @@ fn budget_json() -> Json {
     ])
 }
 
-fn input_json() -> Json {
-    Json::Object(vec![
-        ("format", Json::text("pqvcs/change-proof/v1")),
-        ("canonical", Json::Bool(true)),
-        (
-            "digest_basis",
-            Json::text("pqvcs/change-proof/envelope-transport-digest/v1"),
+fn input_json(version: ProofVersion) -> Json {
+    let (format, digest_basis) = match version {
+        ProofVersion::V1 => (
+            "pqvcs/change-proof/v1",
+            "pqvcs/change-proof/envelope-transport-digest/v1",
         ),
+        ProofVersion::V2 => (
+            "pqvcs/change-proof/v2",
+            "pqvcs/change-proof/envelope-digest/v2",
+        ),
+    };
+    Json::Object(vec![
+        ("format", Json::text(format)),
+        ("canonical", Json::Bool(true)),
+        ("digest_basis", Json::text(digest_basis)),
     ])
 }
 
@@ -178,6 +185,7 @@ pub(crate) fn create_refused(output: String) -> CliError {
 pub(crate) fn format_verify_accepted(
     digests: &ProofDigests,
     evaluation_time: Option<u64>,
+    version: ProofVersion,
     json: bool,
 ) -> String {
     if !json {
@@ -206,7 +214,7 @@ pub(crate) fn format_verify_accepted(
             "evaluation_time",
             evaluation_time.map_or(Json::Null, Json::Number),
         ),
-        ("input", input_json()),
+        ("input", input_json(version)),
     ])
     .render()
         + "\n"
@@ -216,6 +224,7 @@ pub(crate) fn format_verify_accepted(
 pub(crate) fn format_verify_refusal(
     refusal: &PccRefusal,
     evaluation_time: Option<u64>,
+    version: ProofVersion,
     json: bool,
 ) -> String {
     if json {
@@ -267,7 +276,7 @@ pub(crate) fn format_verify_refusal(
                 "evaluation_time",
                 evaluation_time.map_or(Json::Null, Json::Number),
             ),
-            ("input", input_json()),
+            ("input", input_json(version)),
             (
                 "offset",
                 refusal
@@ -298,6 +307,7 @@ pub(crate) fn format_verify_refusal(
 pub(crate) fn format_verify_incomplete(
     incomplete: &IncompleteProof,
     evaluation_time: Option<u64>,
+    version: ProofVersion,
     json: bool,
 ) -> String {
     if json {
@@ -317,7 +327,7 @@ pub(crate) fn format_verify_incomplete(
                 "evaluation_time",
                 evaluation_time.map_or(Json::Null, Json::Number),
             ),
-            ("input", input_json()),
+            ("input", input_json(version)),
             ("offset", Json::Null),
         ])
         .render()
@@ -375,9 +385,13 @@ mod tests {
     #[test]
     fn verify_refusal_and_incomplete_format_human_and_json_modes() {
         let refusal = PccRefusal::new(RefusalCode::PccCapsuleMismatch, "envelope.bytes");
-        let json = format_verify_refusal(&refusal, None, true);
+        let json = format_verify_refusal(&refusal, None, ProofVersion::V1, true);
         assert!(json.contains("pqvcs/proof-refusal/v1"));
-        let human = format_verify_refusal(&refusal, None, false);
+        assert!(json.contains("pqvcs/change-proof/v1"));
+        let json_v2 = format_verify_refusal(&refusal, None, ProofVersion::V2, true);
+        assert!(json_v2.contains("pqvcs/change-proof/v2"));
+        assert!(json_v2.contains("pqvcs/change-proof/envelope-digest/v2"));
+        let human = format_verify_refusal(&refusal, None, ProofVersion::V1, false);
         assert!(!human.trim_start().starts_with('{'), "{human}");
         assert!(human.contains("ERR_PCC_CAPSULE_MISMATCH"), "{human}");
         assert!(human.contains("envelope.bytes"), "{human}");
@@ -389,9 +403,9 @@ mod tests {
             object_id: vec![0xab; 48],
         });
         let incomplete = IncompleteProof { missing };
-        let inc_json = format_verify_incomplete(&incomplete, None, true);
+        let inc_json = format_verify_incomplete(&incomplete, None, ProofVersion::V1, true);
         assert!(inc_json.contains("pqvcs/proof-incomplete/v1"));
-        let inc_human = format_verify_incomplete(&incomplete, None, false);
+        let inc_human = format_verify_incomplete(&incomplete, None, ProofVersion::V1, false);
         assert!(!inc_human.trim_start().starts_with('{'), "{inc_human}");
         assert!(inc_human.contains("proof incomplete"), "{inc_human}");
         assert!(

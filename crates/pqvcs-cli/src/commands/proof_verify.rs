@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 use pqvcs_server_core::change_proof::{
     evaluate_at_with_objects, missing_dependencies, sha384, IncompleteProof, PccRefusal,
-    ProofVerdict, RecordKind, RefusalCode,
+    ProofVerdict, ProofVersion, RecordKind, RefusalCode,
 };
 use pqvcs_server_core::offline_bundle::{
     read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes,
@@ -280,7 +280,9 @@ fn objects_from_roots_with_budget(
     Ok(objects)
 }
 
-fn objects_from_roots(roots: &[PathBuf]) -> Result<BTreeMap<Vec<u8>, Vec<u8>>, CliError> {
+pub(crate) fn objects_from_roots(
+    roots: &[PathBuf],
+) -> Result<BTreeMap<Vec<u8>, Vec<u8>>, CliError> {
     objects_from_roots_with_budget(roots, ObjectRootBudget::default())
 }
 
@@ -305,10 +307,16 @@ pub fn verify(args: &ProofVerifyArgs) -> Result<(), CliError> {
         read_change_proof_bundle(&mut source, &OfflineBundleBudget::default()).map_err(|_| {
             let refusal = PccRefusal::new(RefusalCode::PccCapsuleMismatch, "envelope.bytes");
             proof_output::verify_error(
-                proof_output::format_verify_refusal(&refusal, args.evaluation_time, args.json),
+                proof_output::format_verify_refusal(
+                    &refusal,
+                    args.evaluation_time,
+                    ProofVersion::V1,
+                    args.json,
+                ),
                 1,
             )
         })?;
+    let version = bundle.envelope.version;
     let mut effective_roots = args.object_roots.clone();
     if let Some(repo) = &args.repo {
         if let Some(config) = read_repo_config(repo)? {
@@ -326,6 +334,7 @@ pub fn verify(args: &ProofVerifyArgs) -> Result<(), CliError> {
                         proof_output::format_verify_refusal(
                             &refusal,
                             args.evaluation_time,
+                            version,
                             args.json,
                         ),
                         1,
@@ -360,23 +369,28 @@ pub fn verify(args: &ProofVerifyArgs) -> Result<(), CliError> {
             verdict = ProofVerdict::Incomplete(IncompleteProof { missing });
         }
     }
-
     match verdict {
         ProofVerdict::Accepted(proof) => {
             let output = proof_output::format_verify_accepted(
                 &proof.digests,
                 args.evaluation_time,
+                version,
                 args.json,
             );
             print!("{output}");
             Ok(())
         }
         ProofVerdict::Refused(refusal) => Err(proof_output::verify_error(
-            proof_output::format_verify_refusal(&refusal, args.evaluation_time, args.json),
+            proof_output::format_verify_refusal(&refusal, args.evaluation_time, version, args.json),
             1,
         )),
         ProofVerdict::Incomplete(incomplete) => Err(proof_output::verify_error(
-            proof_output::format_verify_incomplete(&incomplete, args.evaluation_time, args.json),
+            proof_output::format_verify_incomplete(
+                &incomplete,
+                args.evaluation_time,
+                version,
+                args.json,
+            ),
             2,
         )),
     }
@@ -413,7 +427,7 @@ mod tests {
     #[test]
     fn proof_verify_output_shape_is_stable() {
         let refusal = PccRefusal::new(RefusalCode::PccSchemaUnsupported, "header.schema");
-        let output = proof_output::format_verify_refusal(&refusal, None, true);
+        let output = proof_output::format_verify_refusal(&refusal, None, ProofVersion::V1, true);
         assert!(output.contains("pqvcs/proof-refusal/v1"));
         assert!(output.contains("ERR_PCC_SCHEMA_UNSUPPORTED"));
         assert!(output.ends_with('\n'));

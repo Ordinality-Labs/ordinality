@@ -1074,7 +1074,137 @@ def bytes_payload(value: bytes) -> bytes:
     return value
 
 
-def make_protected_v2(v1_bytes: bytes, descriptor: bytes, required: bool, strict: bool) -> Tuple[bytes, Mapping[str, bytes]]:
+
+def typed_id384(digest: bytes) -> bytes:
+    if len(digest) != 48:
+        raise ValueError("sha384 typed IDs require 48 digest bytes")
+    return b_bytes(b"sha384") + b_bytes(digest)
+
+
+def encode_reconciliation_state(
+    *,
+    roster_digest: bytes,
+    roster_epoch: int,
+    operators: List[bytes],
+    origin: bytes,
+    git_evidence: bytes,
+    tree_size: int,
+    evaluation_time: int = 150,
+) -> bytes:
+    """Encode a deterministic synthetic affirmative reconciliation state.
+
+    This is test/fixture tooling.  The state is canonical and internally
+    consistent, but its embedded evidence IDs are synthetic local evidence,
+    not external tenant data.
+    """
+    if len(roster_digest) != 48:
+        raise ValueError("roster digest must be SHA-384")
+    operators = sorted(operators)
+    if len(operators) != 4 or any(len(x) != 16 for x in operators):
+        raise ValueError("the synthetic reconciliation state expects four 16-byte operators")
+    domain = bytes([0xD0]) * 16
+    account = bytes([0xA0]) * 16
+    quorum_operators = operators[:3]
+    publication_root = sha256(git_evidence)
+    note_digest32 = sha256(b"journey note " + git_evidence)
+    native_root = sha384(b"journey native root " + git_evidence)
+    head_id = sha384(b"journey reconciliation head " + git_evidence + roster_digest)
+    anchor_payload = sha384(b"journey anchor payload " + git_evidence)
+    dependent_payload = sha384(b"journey dependent payload " + git_evidence)
+    checkpoint_ms = evaluation_time
+    covered_through_ms = evaluation_time - 10
+    native_size = max(3, tree_size)
+
+    out = bytearray(b"pqvcs/witness-intake-reconciliation/v1\0")
+    out += d16(domain)
+    out += d16(account)
+    out += b_bytes(origin)
+    out += k48(roster_digest)
+    out += u64(roster_epoch)
+    out += n32(len(operators))
+    for operator in operators:
+        out += d16(operator)
+    out += u64(3)  # quorum_q
+    out += u64(1)  # fault_f
+    out += b_bytes(b"sha384")
+    out += u64(1_000)  # pair max age
+    out += u64(1_000)  # check max age
+
+    # One witnessed complete adjacent pair head with a three-operator quorum.
+    out += n32(1)
+    out += typed_id384(head_id)
+    out += u64(1)  # heartbeat serial
+    out += u64(3)  # publication size after positions 1 and 2
+    out += b_bytes(publication_root)
+    out += b_bytes(note_digest32)
+    out += u64(native_size)
+    out += typed_id384(native_root)
+    out += u64(1)  # anchor position
+    out += typed_id384(anchor_payload)
+    out += u64(2)  # dependent position
+    out += typed_id384(dependent_payload)
+    out += u64(checkpoint_ms)
+    out += u64(covered_through_ms)
+    out += n32(len(quorum_operators))
+    for operator in quorum_operators:
+        out += d16(operator)
+    evidence_entries = []
+    for index, operator in enumerate(quorum_operators):
+        evidence_id = sha384(b"journey gossip " + bytes([index]) + head_id)
+        evidence_entries.append((evidence_id, operator))
+    evidence_entries.sort(key=lambda item: item[0])
+    out += n32(len(evidence_entries))
+    for evidence_id, operator in evidence_entries:
+        out += typed_id384(evidence_id)
+        out += d16(operator)
+
+    # The complete-pair clock exactly matches the retained head.
+    out += u64(1)
+    out += typed_id384(head_id)
+    out += u64(3)
+    out += b_bytes(publication_root)
+    out += u64(covered_through_ms)
+    out += u64(checkpoint_ms)
+    out += u64(1)
+    out += u64(evaluation_time + 59_000)
+
+    # One ticketed obligation is already covered by the same witnessed head.
+    out += n32(1)
+    out += d16(account)
+    out += d16(bytes([0xBB]) * 16)
+    out += u64(3)
+    out += typed_id384(sha384(b"journey stop payload"))
+    out += typed_id384(sha384(b"journey issue head"))
+    out += typed_id384(sha384(b"journey policy"))
+    out += u64(evaluation_time - 50)
+    out += u64(evaluation_time - 40)
+    out += u64(evaluation_time + 1_000)
+    out += u64(1)
+    out += d16(account)
+    out += u64(3)
+    out += typed_id384(head_id)
+    out += u64(covered_through_ms)
+
+    # Obligation clock watermark and covering head.
+    out += u64(1)
+    out += u64(covered_through_ms)
+    out += typed_id384(head_id)
+
+    # Fresh monitor-check quorum intersecting the witness quorum in f+1 operators.
+    out += u64(1)
+    out += b_bytes(note_digest32)
+    out += typed_id384(sha384(b"journey journal head"))
+    out += u64(native_size)
+    out += typed_id384(native_root)
+    out += typed_id384(sha384(b"journey policy"))
+    out += u64(evaluation_time - 20)
+    out += u64(evaluation_time - 10)
+    out += n32(len(quorum_operators))
+    for operator in quorum_operators:
+        out += d16(operator)
+    return bytes(out)
+
+def make_protected_v2(v1_bytes: bytes, descriptor: bytes, required: bool, strict: bool, reconciliation: bytes = b"") -> Tuple[bytes, Mapping[str, bytes]]:
     parsed = split_pcc(v1_bytes)
     if parsed["tag"] != CHANGE_PROOF_V1:
         raise ValueError("source is not change-proof/v1")
@@ -1085,6 +1215,8 @@ def make_protected_v2(v1_bytes: bytes, descriptor: bytes, required: bool, strict
     replace_field(publication, 11, TYPE_BOOL, bool_payload(required))
     replace_field(publication, 12, TYPE_BOOL, bool_payload(strict))
     replace_field(publication, 13, TYPE_BYTES, bytes_payload(descriptor))
+    if reconciliation:
+        replace_field(publication, 15, TYPE_BYTES, bytes_payload(reconciliation))
     publication_preimage = pcc_record_body_without(publication, [14])
     publication_digest = digest_domain(PUBLICATION_DIGEST_V2, publication_preimage)
     replace_field(publication, 14, TYPE_BYTES, bytes_payload(publication_digest))
