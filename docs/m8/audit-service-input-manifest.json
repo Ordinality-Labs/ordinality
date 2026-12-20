@@ -1,0 +1,752 @@
+{
+  "boundary": {
+    "externalTenantData": false,
+    "freezeApproval": "not-claimed",
+    "g1": "closed",
+    "g3": "ineligible",
+    "parallelRealMode": "M8-3.2..M8-3.6 --mode real running externally as PID 3015246 on 3872576c; no unlanded evidence claimed",
+    "syntheticOnly": true
+  },
+  "candidate": {
+    "base": "78722bb",
+    "delta": "78722bb..3872576c7e3d987f222432bfdd20c5d5cb5ebd5e service/custody scope",
+    "sourceDirty": false,
+    "sourceRevision": "3872576c7e3d987f222432bfdd20c5d5cb5ebd5e"
+  },
+  "entries": [
+    {
+      "bytes": 370,
+      "lines": 20,
+      "path": "crates/pqvcs-hosted-net/Cargo.toml",
+      "scanMarkers": {},
+      "sha384": "sha384:f91bb896a03b5cc585c2a1ab1b1a1e88903d5992391f7b2b8a7c01abf9df08fb92cf7b3e883e3b898d573bdee52cf7b3",
+      "status": "M"
+    },
+    {
+      "bytes": 71542,
+      "lines": 2051,
+      "path": "crates/pqvcs-hosted-net/src/lib.rs",
+      "scanMarkers": {
+        "not the TLS 1.3": 1,
+        "plaintext": 1
+      },
+      "sha384": "sha384:b4755ba166023e3da65616f1b86ad7f41732ceb3f1d879e6c4f4a6c952efb80affc196bc250cad53050b30266a7c47ba",
+      "status": "M"
+    },
+    {
+      "bytes": 62167,
+      "lines": 1681,
+      "path": "crates/pqvcs-hosted-net/src/tls.rs",
+      "scanMarkers": {
+        "private key": 3
+      },
+      "sha384": "sha384:3e856f02d2616ce5f277b1d29c6b3d8f7ed01eec4e4fdd31ac41f50e2a49e85a98134fdf52a0d9b3e88082ace1037441",
+      "status": "A"
+    },
+    {
+      "bytes": 1052,
+      "lines": 43,
+      "path": "crates/pqvcs-hosted-service/Cargo.toml",
+      "scanMarkers": {
+        "production-adapter": 1
+      },
+      "sha384": "sha384:f2c8456dc657c0707a498d62a7b3f0981f626927f562efb47d3796aa449187569d1a1c12291742be8b67b0ba65067e37",
+      "status": "M"
+    },
+    {
+      "bytes": 15274,
+      "lines": 407,
+      "path": "crates/pqvcs-hosted-service/src/admission.rs",
+      "scanMarkers": {
+        "G1": 1
+      },
+      "sha384": "sha384:c279f206497b4e42814ef3c919ed63eea60b6b4d53b11c174dd8a46c79f9fd65f039a73353c4534f5420f77e51ba633d",
+      "status": "A"
+    },
+    {
+      "bytes": 2111,
+      "lines": 60,
+      "path": "crates/pqvcs-hosted-service/src/bin/backup_custody.rs",
+      "scanMarkers": {},
+      "sha384": "sha384:ce89f042f12532cbcb6b2a59abfdde5ce23f89b05de97395e6ece75314a46e77ea08e96b15beef9060416f4135beb29c",
+      "status": "A"
+    },
+    {
+      "bytes": 52291,
+      "lines": 1421,
+      "path": "crates/pqvcs-hosted-service/src/bin/pqvcs_m8_production_adapter.rs",
+      "scanMarkers": {
+        "ERR_M8_ADAPTER_UNSUPPORTED": 2,
+        "G1": 4,
+        "G3": 4,
+        "execute_case": 3,
+        "externalRoute": 3,
+        "in-process": 2,
+        "mock": 3,
+        "private key": 1,
+        "production-adapter": 10,
+        "simulator": 1,
+        "syntheticOnly": 4
+      },
+      "sha384": "sha384:92c48e716e78a5f1371135e8068ce52edd4b4482908fd76f8c7050f20c28ca709e262115ff4ef531d22e32fc0af162f6",
+      "status": "A"
+    },
+    {
+      "bytes": 34322,
+      "lines": 882,
+      "path": "crates/pqvcs-hosted-service/src/bin/pqvcs_m8_production_service.rs",
+      "scanMarkers": {
+        "externalRoute": 2,
+        "in-process": 1,
+        "mock": 1,
+        "simulator": 1,
+        "syntheticOnly": 3
+      },
+      "sha384": "sha384:8adf68c74d2798e5a49b23969ca47aa5b5acc6769428b604234d68cfc12cd57f764db869fc6a5f55a2bd6effb0530e64",
+      "status": "A"
+    },
+    {
+      "bytes": 1692,
+      "lines": 49,
+      "path": "crates/pqvcs-hosted-service/src/bin/telemetry_server.rs",
+      "scanMarkers": {},
+      "sha384": "sha384:8c740098682a6b80e336536f205e057a4792922c773a82f0b69a71d2f945412ec2f51cd793246194c93015d0aa932c14",
+      "status": "A"
+    },
+    {
+      "bytes": 1880,
+      "lines": 55,
+      "path": "crates/pqvcs-hosted-service/src/bin/witness_operator.rs",
+      "scanMarkers": {},
+      "sha384": "sha384:74c4e574b120b924ab0e8b60f16b311788280d05bba94ceab21d587e7197afaf157f439b9022f3da3a2653a9c156980d",
+      "status": "A"
+    },
+    {
+      "bytes": 24513,
+      "lines": 624,
+      "path": "crates/pqvcs-hosted-service/src/daemon_backup.rs",
+      "scanMarkers": {},
+      "sha384": "sha384:94a42c2060510a8ceec16e171f86bff5e2c917f14560b76921ba5bd7930a7ba24f23557fed0a31176b408a1d975b01cd",
+      "status": "A"
+    },
+    {
+      "bytes": 24061,
+      "lines": 697,
+      "path": "crates/pqvcs-hosted-service/src/daemon_config.rs",
+      "scanMarkers": {
+        "private key": 2
+      },
+      "sha384": "sha384:c555dda27b939e89e34b91eee987a53729f633517673f6cb2fbfa64f5d8a3fcd53c8508b26332aa4c32112cfa155e34f",
+      "status": "A"
+    },
+    {
+      "bytes": 25356,
+      "lines": 628,
+      "path": "crates/pqvcs-hosted-service/src/daemon_telemetry.rs",
+      "scanMarkers": {},
+      "sha384": "sha384:efd73b5035dfd92f405434df3d2d2de8b2b8a0c3f381cca66f5948572f11d3713ea5fb931aecc3953a15654f29293937",
+      "status": "A"
+    },
+    {
+      "bytes": 32356,
+      "lines": 876,
+      "path": "crates/pqvcs-hosted-service/src/daemon_witness.rs",
+      "scanMarkers": {
+        "mock": 1
+      },
+      "sha384": "sha384:a76bf371a86cb0e9203f9eb8a92506bc617d1698590cb76716205306a729d5af9f5a6e11ab3d005f1eeeeeae229c9a3f",
+      "status": "A"
+    },
+    {
+      "bytes": 26026,
+      "lines": 695,
+      "path": "crates/pqvcs-hosted-service/src/ingress.rs",
+      "scanMarkers": {
+        "G1": 1
+      },
+      "sha384": "sha384:985efefce22da6f4ceed8814a3b7a91841d1112d5466cb3d9e35e4816fd151ee75c5fc53b77b411fdeb15a1f7691fd08",
+      "status": "A"
+    },
+    {
+      "bytes": 96906,
+      "lines": 2640,
+      "path": "crates/pqvcs-hosted-service/src/lib.rs",
+      "scanMarkers": {},
+      "sha384": "sha384:05ffc0f65e90f205fb89032a9fdcbd705dc402380f256533b24b7880cadd7da5e2a8fc5b378f2fa258a7ca9920757027",
+      "status": "M"
+    },
+    {
+      "bytes": 27424,
+      "lines": 719,
+      "path": "crates/pqvcs-hosted-service/src/operations.rs",
+      "scanMarkers": {},
+      "sha384": "sha384:073210e05275b1640564fb23c23eb27dec22fe9d9075aff72d82b611bebb3dff82b2a8f5404494fbaf9172cce66e776f",
+      "status": "A"
+    },
+    {
+      "bytes": 38516,
+      "lines": 990,
+      "path": "crates/pqvcs-hosted-service/src/operators.rs",
+      "scanMarkers": {
+        "private key": 1
+      },
+      "sha384": "sha384:6e358a7004f579674ad1dda1441c94047db2d462e7c788fce6090382925fb942e20a45b20b370fa7651338141ee14dcb",
+      "status": "A"
+    },
+    {
+      "bytes": 25318,
+      "lines": 642,
+      "path": "crates/pqvcs-hosted-service/src/recovery.rs",
+      "scanMarkers": {},
+      "sha384": "sha384:a50b8e271a49a87264af9788f7b9ad1e4852e2e3b545d3735d83cb78a6aacca3daf0193793519d3d3c7526f082817a2c",
+      "status": "A"
+    },
+    {
+      "bytes": 28456,
+      "lines": 909,
+      "path": "crates/pqvcs-hosted-service/tests/m7_control_plane.rs",
+      "scanMarkers": {},
+      "sha384": "sha384:4c000b1a6a0e219f4f025e2d1645d78a77a4a290b034c3451d2383fd9b5800a33116342c6371e2887fa9f20d9b5562b0",
+      "status": "M"
+    },
+    {
+      "bytes": 19948,
+      "lines": 562,
+      "path": "crates/pqvcs-hosted-service/tests/m8_admission.rs",
+      "scanMarkers": {
+        "G1": 3,
+        "G3": 3
+      },
+      "sha384": "sha384:57df32e7fb5a63ae58eea3d19bc6fa5e41a8d049747808f3edc195135acee84a178b9a5223ac860c2c5f58d748aae865",
+      "status": "A"
+    },
+    {
+      "bytes": 37606,
+      "lines": 1194,
+      "path": "crates/pqvcs-hosted-service/tests/m8_collaboration.rs",
+      "scanMarkers": {},
+      "sha384": "sha384:cc51b27776f647c756ba27538addb34793427c5fc9d0efe285e081aa7d4d8e1cf898a9627c26e8d7ea0c25c99df5760a",
+      "status": "A"
+    },
+    {
+      "bytes": 20951,
+      "lines": 557,
+      "path": "crates/pqvcs-hosted-service/tests/m8_daemon_tls.rs",
+      "scanMarkers": {},
+      "sha384": "sha384:e841efdf81b4af70121ab831e0a705e3888e7451db8362f39886846a70abf78c4417b7ecbef54331874dd6bf6ebbfa5c",
+      "status": "A"
+    },
+    {
+      "bytes": 27874,
+      "lines": 864,
+      "path": "crates/pqvcs-hosted-service/tests/m8_ingress.rs",
+      "scanMarkers": {
+        "G1": 4
+      },
+      "sha384": "sha384:d3c9390b76dfa9dcf2574b00a62f28f34af1f7fa69e0ecee7201786101c18ed63e050e2a81a47813f173a3d24f001ebe",
+      "status": "A"
+    },
+    {
+      "bytes": 33658,
+      "lines": 1036,
+      "path": "crates/pqvcs-hosted-service/tests/m8_lifecycle.rs",
+      "scanMarkers": {
+        "G1": 3
+      },
+      "sha384": "sha384:5e4598eee9a1b1f98c808eef80c44854bed0c577febb20ae9981d59b3afecf4a0efc29687d252c20d19c643e68b9f77b",
+      "status": "A"
+    },
+    {
+      "bytes": 20625,
+      "lines": 614,
+      "path": "crates/pqvcs-hosted-service/tests/m8_operations.rs",
+      "scanMarkers": {
+        "plaintext": 2
+      },
+      "sha384": "sha384:b93d71a7c1087ae8ba57639ba9b4d77a026ff76cd30e8ab4ddb5f3535d27627aee60e3d9620306884683ad2b7c129c56",
+      "status": "A"
+    },
+    {
+      "bytes": 51942,
+      "lines": 1595,
+      "path": "crates/pqvcs-hosted-service/tests/m8_operators.rs",
+      "scanMarkers": {},
+      "sha384": "sha384:c9def250aecad5e2e88d1bfe6522985308c7c01903c7466a5e9c1004a0960b0d6ea9d008c93f30281b386ee3bccd4fd3",
+      "status": "A"
+    },
+    {
+      "bytes": 31020,
+      "lines": 926,
+      "path": "crates/pqvcs-hosted-service/tests/m8_recovery.rs",
+      "scanMarkers": {
+        "plaintext": 2
+      },
+      "sha384": "sha384:27467f55374304729bdb62137dc175971eaf9f898187633d6aadfcee692f6b461a4b717f7cf543f90c340aa4c8bab5e4",
+      "status": "A"
+    },
+    {
+      "bytes": 68853,
+      "lines": 1907,
+      "path": "crates/pqvcs-hosted-store/src/custody.rs",
+      "scanMarkers": {
+        "plaintext": 5
+      },
+      "sha384": "sha384:a0bb02add898ba3e53e6c02ca5e70d18ca837ffdc27425345e44280ab791197423c232a02ab67265fd3a2155e349e77c",
+      "status": "A"
+    },
+    {
+      "bytes": 39884,
+      "lines": 995,
+      "path": "crates/pqvcs-hosted-store/src/lib.rs",
+      "scanMarkers": {},
+      "sha384": "sha384:45e79ea9230cd49aa1db465a1d6e75ffc052001f02216cdb4b719d91aa3fa812cb2aca55baf65a084fec78852af1765f",
+      "status": "M"
+    },
+    {
+      "bytes": 71683,
+      "lines": 1891,
+      "path": "crates/pqvcs-hosted-store/src/transaction.rs",
+      "scanMarkers": {},
+      "sha384": "sha384:95e1a21db0520375a357d1abd2d2ffe3150dfc7e30312cc53048e985a0b5982ac6c124c3442d79e1f84c37ddf2a4af88",
+      "status": "A"
+    },
+    {
+      "bytes": 2614,
+      "lines": 43,
+      "path": "docs/m8/README.md",
+      "scanMarkers": {
+        "G1": 1,
+        "G3": 1
+      },
+      "sha384": "sha384:55a3d25844bd1b16e60244a8395b5e64cc8496528b8d1c03e3b2294c4b54efd6105516168368fbe79df0e8cf06c8e7b7",
+      "status": "A"
+    },
+    {
+      "bytes": 17251,
+      "lines": 444,
+      "path": "docs/m8/case-fragments/backup.json",
+      "scanMarkers": {
+        "plaintext": 2
+      },
+      "sha384": "sha384:07ac9cba10b8bb6e2621aeda4e65d046dd0446a4c0fca6284541fbffcf2db1b3791eaf3a3a8634f63cf3ebb5ac28eec6",
+      "status": "A"
+    },
+    {
+      "bytes": 17494,
+      "lines": 450,
+      "path": "docs/m8/case-fragments/exit.json",
+      "scanMarkers": {},
+      "sha384": "sha384:2cc2207db9bbc02254b11492215c3b092c369d799b21e45fce77f0bff37400f8cae0180339625d15ca4ea74afc7cda2e",
+      "status": "A"
+    },
+    {
+      "bytes": 20928,
+      "lines": 544,
+      "path": "docs/m8/case-fragments/incident.json",
+      "scanMarkers": {},
+      "sha384": "sha384:2efbd9db8221beff5179e6a0194d4f82a15f7e18679cebb6752a89b7d99d1e401e388d099eeef45912959a10f66d7378",
+      "status": "A"
+    },
+    {
+      "bytes": 17615,
+      "lines": 454,
+      "path": "docs/m8/case-fragments/lifecycle.json",
+      "scanMarkers": {},
+      "sha384": "sha384:8aebdcae1168616647e56b63da6b4d85a536e55755577a6fb9e24f5bb3f6816bc30ecb03e560e897ee871a7d85924686",
+      "status": "A"
+    },
+    {
+      "bytes": 14712,
+      "lines": 357,
+      "path": "docs/m8/case-fragments/native-linux.json",
+      "scanMarkers": {},
+      "sha384": "sha384:f1f2dc7a98531c7d11ee86a961c90db61cad93fbb6e6412831b38a51740094030154ea7a06beaaf2b7a1672659baae93",
+      "status": "A"
+    },
+    {
+      "bytes": 17767,
+      "lines": 443,
+      "path": "docs/m8/case-fragments/native-windows.json",
+      "scanMarkers": {},
+      "sha384": "sha384:4086ff4d3a0a1343202c13b1a57ef5e07c5f07e9729be4fcf50be05baede962b09c49db984993e4d39db1ac0cc36fab0",
+      "status": "A"
+    },
+    {
+      "bytes": 28012,
+      "lines": 659,
+      "path": "docs/m8/case-fragments/network.json",
+      "scanMarkers": {
+        "G3": 8,
+        "plaintext": 5
+      },
+      "sha384": "sha384:a8417be2c082773c35df39362d7bb280efbb056b50495f2be051e4b5a79bad6f0e18d7842972b6b708e956d42c258567",
+      "status": "A"
+    },
+    {
+      "bytes": 16481,
+      "lines": 427,
+      "path": "docs/m8/case-fragments/policy.json",
+      "scanMarkers": {},
+      "sha384": "sha384:0f1ce3cd5c884ca2a47d6ac17d9aea20e5bab1ca170a9630fc884c8088c214cebdb934533ec168a90b5d57826de1e300",
+      "status": "A"
+    },
+    {
+      "bytes": 21919,
+      "lines": 558,
+      "path": "docs/m8/case-fragments/protected.json",
+      "scanMarkers": {},
+      "sha384": "sha384:582555837ef9f5e722f6d1a06ab80dbcf6c8447e1850e454ae4493d1ad5cd53b3fff8c8db91fe6ebb6242a62b056b5c0",
+      "status": "A"
+    },
+    {
+      "bytes": 21048,
+      "lines": 546,
+      "path": "docs/m8/case-fragments/restore.json",
+      "scanMarkers": {},
+      "sha384": "sha384:012911a848f6587ed2d3d7146c52360895684d74be2052c4f290e9f8b8b9b0be07d8c1aa551588eca12e5310a3d84718",
+      "status": "A"
+    },
+    {
+      "bytes": 16344,
+      "lines": 426,
+      "path": "docs/m8/case-fragments/review.json",
+      "scanMarkers": {},
+      "sha384": "sha384:afa87c38841e8d0969893146945b76e87d80cc54bfc40f5889b67b4d2ed13c786970ce3749e067f353a3b331cc8b6f9f",
+      "status": "A"
+    },
+    {
+      "bytes": 22295,
+      "lines": 584,
+      "path": "docs/m8/case-fragments/rollout.json",
+      "scanMarkers": {},
+      "sha384": "sha384:74ca1518d628d55a05d8a98d47ba34ea194f5e306abfdc0fc9bb0a7f03036eccd20db3de264b36c765efe99b1ea70fb6",
+      "status": "A"
+    },
+    {
+      "bytes": 25564,
+      "lines": 638,
+      "path": "docs/m8/case-fragments/store.json",
+      "scanMarkers": {},
+      "sha384": "sha384:0fd27a4f51b375c3f5c9c71e34b367ae83e24868e09e77e4a4061d1dc31985cdfb2733adbda33beb2c66cc6778d0a479",
+      "status": "A"
+    },
+    {
+      "bytes": 21601,
+      "lines": 552,
+      "path": "docs/m8/case-fragments/witness.json",
+      "scanMarkers": {},
+      "sha384": "sha384:cdfe9c830de0554547e001590a01e7254a393c93dfb04a68b2d24f1d8702d2e073f233e05c51641604469ab854d3d650",
+      "status": "A"
+    },
+    {
+      "bytes": 154923,
+      "lines": 3869,
+      "path": "docs/m8/compatibility-manifest.json",
+      "scanMarkers": {
+        "G1": 1,
+        "syntheticOnly": 1
+      },
+      "sha384": "sha384:35927559c7f0817787d3d1ef45b3878dacce40c8888bf99e09c962d2034591e63194f89721fc5107aecccb6aeffcc86f",
+      "status": "A"
+    },
+    {
+      "bytes": 954,
+      "lines": 15,
+      "path": "docs/m8/compatibility-matrix-pins.json",
+      "scanMarkers": {
+        "G1": 1
+      },
+      "sha384": "sha384:b742ce3d8daeaf4442725c189d8618c8f51777125f6c2c41c6d7c2e3744b259d44df54c30cbcc56745e2ed24409a7935",
+      "status": "A"
+    },
+    {
+      "bytes": 22627,
+      "lines": 1,
+      "path": "docs/m8/compatibility-matrix-result.json",
+      "scanMarkers": {
+        "G1": 1
+      },
+      "sha384": "sha384:0fb904e60c7e01e83abbe361b80cd999d87f9ceade5ce9e62e6c2063a92d1eaecb7c23550018e0e633532f68e40dc20a",
+      "status": "A"
+    },
+    {
+      "bytes": 6575,
+      "lines": 35,
+      "path": "docs/m8/compatibility-matrix.md",
+      "scanMarkers": {
+        "G1": 1
+      },
+      "sha384": "sha384:560140ae9ed47c0361d0b9c2e2d5b2d8dcd80846e72c4e46350e5ebf5a7d5d8555187ec109d51b7e8062a48e1a0c46b9",
+      "status": "A"
+    },
+    {
+      "bytes": 150845,
+      "lines": 3608,
+      "path": "docs/m8/compatibility-vectors/manifest.json",
+      "scanMarkers": {
+        "G1": 1,
+        "syntheticOnly": 1
+      },
+      "sha384": "sha384:350b2dfe36c710d411e6fb9651c399a31ecfde8b2911e0f1ffac4b132e5102fdcc046981f7b5a670aa566301ef4dd636",
+      "status": "A"
+    },
+    {
+      "bytes": 29206,
+      "lines": 491,
+      "path": "docs/m8/compatibility_manifest.py",
+      "scanMarkers": {
+        "syntheticOnly": 2
+      },
+      "sha384": "sha384:27064081d67673dc3674279fdbd9485f48540bc24e0be609b450c87d1c4613c0c1394801126af6982f95440c6722678a",
+      "status": "A"
+    },
+    {
+      "bytes": 19966,
+      "lines": 286,
+      "path": "docs/m8/design.md",
+      "scanMarkers": {
+        "G3": 1,
+        "mock": 1,
+        "simulator": 1
+      },
+      "sha384": "sha384:3ec2c60a4407bedbd8e50232d9e96354aef928cd71a26d43d073abe79ff9c2a4f2efcbad707afcf89cd0ce0414b81417",
+      "status": "A"
+    },
+    {
+      "bytes": 14395,
+      "lines": 231,
+      "path": "docs/m8/disposable-topology-contract.md",
+      "scanMarkers": {
+        "G1": 4,
+        "G3": 4,
+        "in-process": 2,
+        "mock": 4,
+        "private key": 1,
+        "production-adapter": 1,
+        "simulator": 2
+      },
+      "sha384": "sha384:c193ab0264fc5b2d8319d6d459de34bdbc2ccf638f78985b4cfb4a85077e5744cd217d194645ede6c92cae7d4ae792c9",
+      "status": "A"
+    },
+    {
+      "bytes": 21862,
+      "lines": 501,
+      "path": "docs/m8/generate_compatibility_vectors.py",
+      "scanMarkers": {
+        "G1": 1,
+        "syntheticOnly": 1
+      },
+      "sha384": "sha384:7db61c2a259880a367f058803dc9b5477d2e21aef9c69ecfe8db9e87a98802a9bd1b53f0a966f4becd894fc31ec879d7",
+      "status": "A"
+    },
+    {
+      "bytes": 89229,
+      "lines": 1968,
+      "path": "docs/m8/independent_reader.py",
+      "scanMarkers": {},
+      "sha384": "sha384:b033d9d8c05e29b2b429786373d704ee996e64a65fa09a9455ba61b7b29389de5207868435edf036a9aa4d9ab9d89c25",
+      "status": "A"
+    },
+    {
+      "bytes": 36693,
+      "lines": 1053,
+      "path": "docs/m8/integration-port-registration-map.json",
+      "scanMarkers": {
+        "G1": 2,
+        "simulator": 4,
+        "syntheticOnly": 1
+      },
+      "sha384": "sha384:bc372ba3f235efee5156761190c80e1ad73bd1a0b40be3f7567692666910e51735df1f8ba52420c0797fbc52f6da2c20",
+      "status": "A"
+    },
+    {
+      "bytes": 38092,
+      "lines": 785,
+      "path": "docs/m8/integration_port_registration.py",
+      "scanMarkers": {
+        "G1": 2,
+        "simulator": 19,
+        "syntheticOnly": 2
+      },
+      "sha384": "sha384:cf76ed29e261dc41b0b917fc33408af6eb6af0433ac257028d03b7b59047fc82d626fc9132d9054c1b26348e0b72cda7",
+      "status": "A"
+    },
+    {
+      "bytes": 9585,
+      "lines": 161,
+      "path": "docs/m8/linux-no-default-selector-reconciliation.md",
+      "scanMarkers": {
+        "G1": 1
+      },
+      "sha384": "sha384:7b95e5b2890704a77b8bbdbf6c7674829a3cdcc52b99793bd04d4c0ffdaab455b19e45f274cc5b38c4606cd6dd8fb9fb",
+      "status": "A"
+    },
+    {
+      "bytes": 27614,
+      "lines": 782,
+      "path": "docs/m8/qualification-case-registry.json",
+      "scanMarkers": {
+        "G1": 2,
+        "G3": 2,
+        "in-process": 1,
+        "mock": 3,
+        "private key": 1,
+        "production-adapter": 2,
+        "simulator": 1,
+        "syntheticOnly": 1
+      },
+      "sha384": "sha384:bdb06fcfa10bab5435765417fe63427fe8cd194181c305de8f40ff77c93205cdf98e01156f6e9717c8af5a6b7d24926c",
+      "status": "A"
+    },
+    {
+      "bytes": 15404,
+      "lines": 640,
+      "path": "docs/m8/qualification-evidence-schema.json",
+      "scanMarkers": {
+        "G1": 2,
+        "G3": 2,
+        "in-process": 1,
+        "mock": 1,
+        "production-adapter": 1,
+        "simulator": 1
+      },
+      "sha384": "sha384:6ce7172708fc341d851c2269a8713aae5a2dbc6e882f9df37bff92cb08d9e9dc299c5bd9bc38612708e5e769e4a50267",
+      "status": "A"
+    },
+    {
+      "bytes": 11926,
+      "lines": 170,
+      "path": "docs/m8/requirements.md",
+      "scanMarkers": {
+        "G1": 2,
+        "G3": 3,
+        "plaintext": 1
+      },
+      "sha384": "sha384:68636be0910f1c37eb0349a36a5f237466c79029a08708920d03653272796a45b944538bb68f374593dcb52ee71e952d",
+      "status": "A"
+    },
+    {
+      "bytes": 28825,
+      "lines": 305,
+      "path": "docs/m8/tasks.md",
+      "scanMarkers": {
+        "G1": 5,
+        "G3": 3,
+        "mock": 1,
+        "simulator": 1
+      },
+      "sha384": "sha384:7055640d83289b213b1f38ad8488b8c727749f0f422bfb1c1916b7c1d1f151d52fbb613bf86b2b89475ac5fe78a4d455",
+      "status": "A"
+    },
+    {
+      "bytes": 23665,
+      "lines": 516,
+      "path": "docs/m8/test_adapter_runner.py",
+      "scanMarkers": {
+        "G1": 1,
+        "G3": 1,
+        "mock": 9,
+        "production-adapter": 7
+      },
+      "sha384": "sha384:e280cf2688ee1b163fb53246395f672c1c5b17560d1679ef467adda7e7c510151860a12f1608018d70c164fa3495ddf8",
+      "status": "A"
+    },
+    {
+      "bytes": 6550,
+      "lines": 152,
+      "path": "docs/m8/test_compatibility_manifest.py",
+      "scanMarkers": {
+        "syntheticOnly": 1
+      },
+      "sha384": "sha384:48f6319903812d2f42078a3210d41ebdd9ea4a3e96235e66a8684b2692df0bb0d7b54ea6b04ae226aebddc68b4272671",
+      "status": "A"
+    },
+    {
+      "bytes": 26872,
+      "lines": 486,
+      "path": "docs/m8/test_independent_reader.py",
+      "scanMarkers": {
+        "G1": 1,
+        "syntheticOnly": 1
+      },
+      "sha384": "sha384:c63c5abccc8eed0c4644111dd62c3f03ff89063c832141aee75ec3a99134e7d63d0d886100f17483c07afa4fb8c2b7c1",
+      "status": "A"
+    },
+    {
+      "bytes": 15308,
+      "lines": 291,
+      "path": "docs/m8/test_integration_port_registration.py",
+      "scanMarkers": {
+        "simulator": 13,
+        "syntheticOnly": 1
+      },
+      "sha384": "sha384:ae5a0e1246c8417cf7a888af9e64b7efb0da697f102a411345d15a649acbb9b883f4425ed6330b3ca77caa83ee2872de",
+      "status": "A"
+    },
+    {
+      "bytes": 28094,
+      "lines": 541,
+      "path": "docs/m8/test_qualification_cases.py",
+      "scanMarkers": {
+        "G1": 5,
+        "G3": 7,
+        "private key": 1,
+        "production-adapter": 1,
+        "simulator": 1,
+        "syntheticOnly": 1
+      },
+      "sha384": "sha384:ff512c72969508808ded51bbb1a8cc4652259215c52088a52d214270443cd62a52129ce66a43bd1c202320c810eec9f8",
+      "status": "A"
+    },
+    {
+      "bytes": 18677,
+      "lines": 272,
+      "path": "docs/m8/wire-compatibility.md",
+      "scanMarkers": {
+        "private key": 1
+      },
+      "sha384": "sha384:045939756dd531703fdfe914a4eef2d482320941ce344cf0dc2e4fb7162bd527300b16ef2fddda5fef05f5613c3a3c02",
+      "status": "A"
+    },
+    {
+      "bytes": 162859,
+      "lines": 2954,
+      "path": "scripts/m7-qualify.py",
+      "scanMarkers": {
+        "G1": 4,
+        "G3": 3,
+        "externalRoute": 4,
+        "in-process": 4,
+        "mock": 7,
+        "private key": 1,
+        "production-adapter": 9,
+        "simulator": 6,
+        "syntheticOnly": 6
+      },
+      "sha384": "sha384:a60e58d9d4076fc008c0501c89910028d6a6f8728071433c545e95ccc2ec65ea3090accb5d1876738bc17435464c0820",
+      "status": "M"
+    },
+    {
+      "bytes": 107692,
+      "lines": 1743,
+      "path": "scripts/m8-check.py",
+      "scanMarkers": {
+        "G1": 11,
+        "G3": 13,
+        "in-process": 3,
+        "mock": 4,
+        "private key": 2,
+        "production-adapter": 4,
+        "simulator": 3,
+        "syntheticOnly": 2
+      },
+      "sha384": "sha384:a9ef6b14977d23cee00445faf4403a1a5b764c804648991a24787795dbdeb38368468c4923dc23baa3e64dc5c3f6699c",
+      "status": "A"
+    }
+  ],
+  "entryCount": 71,
+  "generatedAtMs": 1797698297688,
+  "inventoryRule": "Complete service/custody-facing delta selected by git diff --name-status 78722bb..HEAD over hosted crates, hosted CLI transport/command files, M8 docs/harness files and scripts/m7-qualify.py/scripts/m8-check.py; every row is included, not sampled.",
+  "schema": "pqvcs/m8-4.2-service-audit-input-manifest/v1",
+  "verificationConfigDigest": "sha384:c14d9800a58a09b8cf9b125144dc68fea05e4e3bc078a4675108db740c72723b0b3f7e66fe4407a24a19f56146a34abd"
+}

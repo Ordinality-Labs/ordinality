@@ -544,7 +544,7 @@ pub struct PolicyPublishReport {
 }
 
 /// Deterministic sans-I/O hosted control-plane state.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct HostedScopeService {
     enrollments: BTreeMap<HostedScope, EnrollmentPreview>,
     grants: BTreeMap<(HostedScope, [u8; 16]), BTreeSet<HostedGrant>>,
@@ -1055,6 +1055,16 @@ impl HostedScopeService {
     /// Active policy pin in an exact scope. Adapter-internal inspection only.
     pub fn active_policy_pin(&self, scope: &HostedScope) -> Option<HostedPolicyPin> {
         self.policies.get(scope).and_then(|state| state.active)
+    }
+
+    /// Active policy release in an exact scope. Adapter-internal inspection only;
+    /// distribution of this release remains subject to the normal read path.
+    pub fn active_policy_release(&self, scope: &HostedScope) -> Option<&ScopedPolicyRelease> {
+        self.policies.get(scope).and_then(|state| {
+            state
+                .active
+                .and_then(|active| state.releases.get(&(active.epoch, active.digest)))
+        })
     }
 
     /// Number of immutable policy releases stored in an exact scope. Adapter-internal inspection only.

@@ -100,6 +100,12 @@ pub const AGENT_CHANGE_WARRANT_SCHEMA: &[u8] = b"pqvcs/agent-change-warrant/v1";
 pub const STRICT_PROFILE: &[u8] = b"pqvcs-profile-strict-v1";
 /// Largest canonical envelope accepted before parsing.
 pub const PCC_MAX_BYTES: usize = 268_435_456;
+/// Maximum serialized bytes in one protected `change-proof/v2` envelope.
+///
+/// v1 retains the historical outer allocation ceiling unchanged.  The v2
+/// ceiling is the inclusive compatibility-unit bound and is enforced for both
+/// readers and writers.
+pub const PCC_V2_MAX_BYTES: usize = 16_777_216;
 /// Largest number of framed items in one count.
 pub const PCC_MAX_FRAMED_ITEMS: usize = 65_536;
 /// Largest number of proposal or warrant paths.
@@ -2893,7 +2899,11 @@ pub fn encode(envelope: &ProofEnvelope) -> Result<Vec<u8>, PccRefusal> {
     }
     put_b(&mut out, &digest)
         .map_err(|_| refusal(RefusalCode::PccResourceLimit, "envelope.transportDigest"))?;
-    if out.len() > PCC_MAX_BYTES {
+    let max_bytes = match envelope.version {
+        ProofVersion::V1 => PCC_MAX_BYTES,
+        ProofVersion::V2 => PCC_V2_MAX_BYTES,
+    };
+    if out.len() > max_bytes {
         return Err(refusal(RefusalCode::PccResourceLimit, "envelope.bytes"));
     }
     Ok(out)
@@ -3060,6 +3070,9 @@ pub fn decode_with_work_limit(
     } else {
         return Err(refusal(RefusalCode::PccSchemaUnsupported, "header.schema"));
     };
+    if version == ProofVersion::V2 && bytes.len() > PCC_V2_MAX_BYTES {
+        return Err(refusal(RefusalCode::PccResourceLimit, "envelope.bytes"));
+    }
     let mut reader = Reader::new(bytes);
     reader
         .tag(version.tag())
@@ -3662,6 +3675,7 @@ pub fn missing_dependencies(
 
 fn check_protected_v2_evidence(
     envelope: &ProofEnvelope,
+    evaluation_time: Option<u64>,
     objects: Option<&BTreeMap<Vec<u8>, Vec<u8>>>,
 ) -> Result<(), EvalFailure> {
     if envelope.version != ProofVersion::V2 {
@@ -3723,6 +3737,44 @@ fn check_protected_v2_evidence(
             }
             _ => EvalFailure::Refusal(refusal(RefusalCode::PccWitnessMismatch, error.field())),
         })?;
+
+    let reconciliation = bytes_field(
+        envelope,
+        RecordKind::Publication,
+        15,
+        "publication.witnessIntakeReconciliation",
+    )?;
+    if reconciliation.is_empty() {
+        return Err(refusal(
+            RefusalCode::PccWitnessRequired,
+            "publication.witnessIntakeReconciliation",
+        )
+        .into());
+    }
+    let Some(evaluation_time) = evaluation_time else {
+        return Err(EvalFailure::Incomplete(BTreeSet::from([
+            MissingDependency::WitnessEvidence,
+        ])));
+    };
+    let now = crate::time::TimeIntervalMs::new(evaluation_time, evaluation_time).map_err(|_| {
+        refusal(
+            RefusalCode::PccWitnessMismatch,
+            "publication.witnessIntakeReconciliation",
+        )
+    })?;
+    let evaluation = crate::witness_intake_reconciliation::evaluate_canonical_state_bytes(
+        reconciliation,
+        now,
+        descriptor.roster_digest,
+        descriptor.epoch,
+    )
+    .map_err(|_| {
+        refusal(
+            RefusalCode::PccNoncanonical,
+            "publication.witnessIntakeReconciliation",
+        )
+    })?;
+    check_witness_intake_reconciliation(reconciliation, Some(&evaluation))?;
     Ok(())
 }
 
@@ -4459,7 +4511,36 @@ fn evaluate_inner_impl(
         "publication.publicationDigest",
         RefusalCode::PccPublicationMismatch,
     )?;
-    check_protected_v2_evidence(envelope, evidence_objects)?;
+    if envelope.version == ProofVersion::V2 {
+        let envelope_digest = projected_envelope_digest(envelope)?;
+        if bytes_field(
+            envelope,
+            RecordKind::Result,
+            6,
+            "result.digests.changeProofEnvelopeDigest",
+        )? != envelope_digest.as_slice()
+        {
+            return Err(refusal(
+                RefusalCode::PccDigestMismatch,
+                "result.digests.changeProofEnvelopeDigest",
+            )
+            .into());
+        }
+        if bytes_field(
+            envelope,
+            RecordKind::Result,
+            13,
+            "result.digests.publicationDigest",
+        )? != publication_digest.as_slice()
+        {
+            return Err(refusal(
+                RefusalCode::PccDigestMismatch,
+                "result.digests.publicationDigest",
+            )
+            .into());
+        }
+    }
+    check_protected_v2_evidence(envelope, evaluation_time, evidence_objects)?;
 
     if uint_field(envelope, RecordKind::Capsule, C_KIND, "capsule.kind")?
         != crate::capsule::KIND_PROVENANCE_RECEIPT
@@ -4521,10 +4602,11 @@ fn evaluate_inner_impl(
     if !missing.is_empty() {
         return Err(EvalFailure::Incomplete(missing));
     }
+    let envelope_digest = projected_envelope_digest(envelope)?;
 
     Ok(AcceptedProof {
         digests: ProofDigests {
-            change_proof_envelope: envelope.transport_digest,
+            change_proof_envelope: envelope_digest,
             proposal: proposal_digest,
             policy: policy_digest,
             warrant: warrant_digest,
@@ -4725,15 +4807,22 @@ fn compose_m4_sections(envelope: &ProofEnvelope, input: &PccEvaluationInput<'_>)
     }
 }
 
-/// Computes the versioned envelope digest projected by the result record.
+/// Returns the exact canonical record body used as a digest preimage after
+/// removing the digest field itself.  This exposes the wire preimage for
+/// compatibility validation; it is not a hash and carries no outer `B` frame.
+pub fn canonical_digest_preimage(
+    record: &ProofRecord,
+    digest_field: u64,
+) -> Result<Vec<u8>, PccRefusal> {
+    digest_preimage(record, digest_field)
+}
+
+/// Returns the exact framed wire prefix covered by the envelope digest.
 ///
-/// v1 preserves its original transport-digest bytes exactly. v2 uses the
-/// protected envelope-digest domain over the framed prefix through Capsule;
-/// the trailing transport checksum remains plain SHA-384 in both versions.
-pub fn projected_envelope_digest(envelope: &ProofEnvelope) -> Result<Digest384, PccRefusal> {
-    if envelope.version == ProofVersion::V1 {
-        return Ok(envelope.transport_digest);
-    }
+/// For both versions the prefix is the tag, record count, and framed records
+/// in canonical order through Capsule.  Result and the trailing transport
+/// checksum are deliberately outside the prefix.
+pub fn canonical_envelope_prefix(envelope: &ProofEnvelope) -> Result<Vec<u8>, PccRefusal> {
     let mut prefix = Vec::new();
     prefix.extend_from_slice(envelope.version.tag());
     put_n(&mut prefix, PCC_RECORD_COUNT)
@@ -4746,6 +4835,19 @@ pub fn projected_envelope_digest(envelope: &ProofEnvelope) -> Result<Digest384, 
             break;
         }
     }
+    Ok(prefix)
+}
+
+/// Computes the versioned envelope digest projected by the result record.
+///
+/// v1 preserves its original transport-digest bytes exactly. v2 uses the
+/// protected envelope-digest domain over the framed prefix through Capsule;
+/// the trailing transport checksum remains plain SHA-384 in both versions.
+pub fn projected_envelope_digest(envelope: &ProofEnvelope) -> Result<Digest384, PccRefusal> {
+    if envelope.version == ProofVersion::V1 {
+        return Ok(envelope.transport_digest);
+    }
+    let prefix = canonical_envelope_prefix(envelope)?;
     Ok(domain_digest(DigestDomain::ChangeProofEnvelopeV2, &prefix))
 }
 
@@ -5424,19 +5526,26 @@ fn check_publication_facts(
                 12,
                 "publication.witnessRequirement.strictRequired",
             )?
-        || facts.witness_results.as_slice()
-            != list_field(
-                envelope,
-                RecordKind::Publication,
-                13,
-                "publication.witnessResults",
-            )?
         || facts.witness_intake_reconciliation_evidence.as_slice()
             != bytes_field(
                 envelope,
                 RecordKind::Publication,
                 15,
                 "publication.witnessIntakeReconciliation",
+            )?
+    {
+        return Err(refusal(
+            RefusalCode::PccWitnessMismatch,
+            "publication.witnessResults",
+        ));
+    }
+    if envelope.version == ProofVersion::V1
+        && facts.witness_results.as_slice()
+            != list_field(
+                envelope,
+                RecordKind::Publication,
+                13,
+                "publication.witnessResults",
             )?
     {
         return Err(refusal(
@@ -6717,8 +6826,12 @@ pub(crate) mod tests {
             capsule_digest.to_vec(),
         );
 
-        let provisional = encode(envelope).unwrap();
-        let envelope_digest = decode(&provisional).unwrap().transport_digest;
+        let envelope_digest = if envelope.version == ProofVersion::V1 {
+            let provisional = encode(envelope).unwrap();
+            decode(&provisional).unwrap().transport_digest
+        } else {
+            projected_envelope_digest(envelope).unwrap()
+        };
         let digests = [
             (6, envelope_digest.to_vec()),
             (7, record_bytes(envelope, RecordKind::Proposal, P_DIGEST)),
