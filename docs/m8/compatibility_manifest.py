@@ -411,7 +411,7 @@ def _validate_limits_profiles_and_open_points(root: Path, manifest: dict) -> Non
     _expect_equal(discrepancy.get("boundaryProbeValues"), [262144, 262145, 1048576, 1048577], "package boundary probes")
     fragment = load_json(root / "docs/m7/roster-transition-wire-table.json")
     _expect_equal(fragment["records"]["rostertransition/v1"]["limits"]["packageBytes"], 1048576, "fragment package ceiling")
-    rust = (root / "crates/pqvcs-server-core/src/roster_transition.rs").read_text(encoding="utf-8")
+    rust = (root / "crates/pqvcs-wire/src/roster_transition.rs").read_text(encoding="utf-8")
     require("pub const MAX_TRANSITION_PACKAGE_BYTES: usize = 1_048_576;" in rust, "Rust standalone package ceiling changed or missing")
 
     defaults = manifest["limits"].get("mixedWriterDefaults", [])
@@ -429,7 +429,7 @@ def _validate_limits_profiles_and_open_points(root: Path, manifest: dict) -> Non
     digest = manifest.get("digestDomains", {})
     _expect_equal(len(digest.get("pccV1", [])), 9, "v1 digest-domain count")
     _expect_equal(len(digest.get("pccV2", [])), 2, "v2 digest-domain count")
-    change_proof = (root / "crates/pqvcs-server-core/src/change_proof.rs").read_text(encoding="utf-8")
+    change_proof = (root / "crates/pqvcs-wire/src/change_proof.rs").read_text(encoding="utf-8")
     for domain in digest.get("pccV1", []) + digest.get("pccV2", []):
         require(domain in change_proof, f"digest domain absent from pinned Rust implementation: {domain}")
 

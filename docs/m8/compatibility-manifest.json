@@ -66,8 +66,8 @@
       "path": "docs/m8/README.md",
       "role": "m8-contract",
       "required": true,
-      "bytes": 3282,
-      "sha384": "sha384:4243e8037df728e34f52d8572f356710caa6b03f62eefb7851a334af824351fcc68f440e5aa9076459655a1155765cd0",
+      "bytes": 3456,
+      "sha384": "sha384:6bc6b63b54cd4679c56a95017d50bdc9d6975e2c65fb4096d2a9db7315fd6be6171a4786ad99bc2ff106a5bc9f0e04c0",
       "notes": "M8 scope and gate overview"
     },
     {
@@ -273,17 +273,17 @@
       "path": "crates/pqvcs-server-core/src/change_proof.rs",
       "role": "implementation-reference",
       "required": true,
-      "bytes": 313976,
-      "sha384": "sha384:0ac0c3fed0b384705ed060ffaa542bbdabecae5eb6934d32f2e4e5642d9b1e7bf0b80b81deaf9fd24d2ed02451880334",
+      "bytes": 214819,
+      "sha384": "sha384:05877fc33be18dc9cd352e193af70cffa8bfd31957ca2d03342743656fcfeddbfdf67bc56c7585e8a4656267a9c7cb86",
       "notes": "Rust PCC implementation containing digest-domain vocabulary"
     },
     {
       "id": "implementation/roster-transition-rust",
-      "path": "crates/pqvcs-server-core/src/roster_transition.rs",
+      "path": "crates/pqvcs-wire/src/roster_transition.rs",
       "role": "implementation-reference",
       "required": true,
       "bytes": 52946,
-      "sha384": "sha384:d7d7312c7210467f8b12dcbea2ed49d1be1b62e7792357c0341edd2bf5a75a57d841a994ab34e73c3f92b90240a5eb92",
+      "sha384": "sha384:95400adb1422becd111365c8cb18e88043c6edd9c21b3d44b495714d545a7829864b6eb5f71b0d930648bb3e68c980ec",
       "notes": "Rust standalone roster-transition decoder containing the historical package ceiling"
     },
     {
@@ -508,7 +508,7 @@
       "role": "legacy-fixture",
       "required": true,
       "bytes": 4512,
-      "sha384": "sha384:4b1ac3a1a86403545d195f619b0eb1b999fcc1efc0694c7a54c1f8e69c938087b82a187a78386ac28d0e7df8524fc434",
+      "sha384": "sha384:bf6b8cfb7d9e837ebeb71d1cfa2a8e6a85724164ede05c6fd2d1634b12c70891073b25605f00b1b0a2d2cb26a1542820",
       "notes": "M4 standalone-format replay input"
     },
     {
@@ -1040,8 +1040,8 @@
       "path": "docs/m5/demo_contract.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 55680,
-      "sha384": "sha384:0edd80d56ccc4be03d2bae757bf93fd7742de85c8eb8dbf2b9c4bbf3b30cf39c16846b147ae2d962086f77243661b632",
+      "bytes": 51637,
+      "sha384": "sha384:65a5d02e120c616f5702873f2a6b6159b6a36ea6334fbbae01f77b144486238b8359a6696e7e1ad8dc56fc799a3e85d6",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -1049,8 +1049,8 @@
       "path": "docs/m5/test_demo_contract.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 19397,
-      "sha384": "sha384:bad10b9ab68c55adca87e06eba926d59749f40ebef8ec801cff491ebed551032f56e7711793f9e6bb53286c01b099b8f",
+      "bytes": 20701,
+      "sha384": "sha384:f4f9dfb338696f1184768a32482bf143206c7601dfb33ede2c29ba9d964226734f354745f5bd1a14725678b18ceef594",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -1076,8 +1076,8 @@
       "path": "docs/m6/local_baseline.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 33877,
-      "sha384": "sha384:4365b0fe8cbf93a243e71752e5da2d9ff9c57da157a543ab3548ceac9ceaeb697e9d06c096573e1979ebb1831dcfa0f9",
+      "bytes": 29614,
+      "sha384": "sha384:7a151f3a0db29678dc7a69d91aa1ebfd791f74b7d52e3bdfe7e8c761a93b4e45dc818e0bde20e3a56f58bd7c5681c918",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -1085,8 +1085,8 @@
       "path": "docs/m6/test_local_baseline.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 9508,
-      "sha384": "sha384:3097f3bac3b0f665597fb9f16deb00a4739f7f7211ce75aacca6a01e0d5f5a47e009993db05975ecf7e978086f702149",
+      "bytes": 11490,
+      "sha384": "sha384:6a4eeb74ec52687eb045a216fadc15f9eaf9c45ef1502d218e4dde73d1931c288c7de49238a984a69c9962d0915b49e3",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -1212,12 +1212,12 @@
       "role": "replay-oracle",
       "required": true,
       "bytes": 162859,
-      "sha384": "sha384:a60e58d9d4076fc008c0501c89910028d6a6f8728071433c545e95ccc2ec65ea3090accb5d1876738bc17435464c0820",
+      "sha384": "sha384:45159e1c855b5e90343049855e8dec96fdc5c4f7bf150932301af78289e768f8c97ca0d6b00f3cd50de45ed7a2d16c26",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
       "id": "oracle/roster-transition-rust-tests",
-      "path": "crates/pqvcs-server-core/src/roster_transition/tests.rs",
+      "path": "crates/pqvcs-wire/src/roster_transition/tests.rs",
       "role": "replay-oracle",
       "required": true,
       "bytes": 27606,
@@ -3413,7 +3413,7 @@
       "candidateSource": "docs/m7/candidate-wire-table.json signedTransitionPackageBytes",
       "standaloneSources": [
         "docs/m7/roster-transition-wire-table.json packageBytes",
-        "crates/pqvcs-server-core/src/roster_transition.rs MAX_TRANSITION_PACKAGE_BYTES"
+        "crates/pqvcs-wire/src/roster_transition.rs MAX_TRANSITION_PACKAGE_BYTES"
       ],
       "boundaryProbeValues": [
         262144,
