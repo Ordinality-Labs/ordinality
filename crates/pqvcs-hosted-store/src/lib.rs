@@ -234,6 +234,7 @@ impl PgHostedStore {
         if hosts.len() != 1 || ports.len() > 1 {
             return Err(UNAVAILABLE);
         }
+        #[cfg_attr(not(unix), allow(irrefutable_let_patterns))]
         let postgres::config::Host::Tcp(host) = &hosts[0] else {
             return Err(UNAVAILABLE);
         };
