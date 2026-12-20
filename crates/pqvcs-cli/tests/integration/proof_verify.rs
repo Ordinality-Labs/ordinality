@@ -4,12 +4,8 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use pqvcs_server_core::change_proof::{
-    self, missing_dependencies, sha384, MissingDependency, RecordKind,
-};
-use pqvcs_server_core::offline_bundle::{
-    read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes,
-};
+use pqvcs_wire::change_proof::{self, missing_dependencies, sha384, MissingDependency, RecordKind};
+use pqvcs_wire::offline_bundle::{read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes};
 
 use crate::common::{binary, TestDir};
 

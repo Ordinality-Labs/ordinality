@@ -29,7 +29,7 @@ use pqvcs_kernel::record::{
 };
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
-use pqvcs_server_core::change_proof::{
+use pqvcs_wire::change_proof::{
     authorization_digest as canonical_authorization_digest,
     authorization_record as build_authorization_record, canonical_policy_digest,
     policy_record as build_policy_record, proposal_digest as canonical_proposal_digest,
@@ -417,7 +417,7 @@ pub fn capture_warrant(
     })?;
     let mut fields = WarrantRecordFields {
         present: true,
-        schema: pqvcs_server_core::change_proof::AGENT_CHANGE_WARRANT_SCHEMA.to_vec(),
+        schema: pqvcs_wire::change_proof::AGENT_CHANGE_WARRANT_SCHEMA.to_vec(),
         warrant_id: decoded.warrant_id.clone(),
         nonce: decoded.nonce.clone(),
         repository_id: decoded.repository.clone(),

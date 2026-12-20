@@ -6,13 +6,11 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
-use pqvcs_server_core::change_proof::{
+use pqvcs_wire::change_proof::{
     evaluate_at_with_objects, missing_dependencies, sha384, IncompleteProof, MissingDependency,
     ProofVerdict, ProofVersion, RefusalCode,
 };
-use pqvcs_server_core::offline_bundle::{
-    read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes,
-};
+use pqvcs_wire::offline_bundle::{read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes};
 
 use super::RunContext;
 use crate::error::CliError;
@@ -152,7 +150,7 @@ fn incomplete_output(
 }
 
 fn refusal_output(
-    refusal: &pqvcs_server_core::change_proof::PccRefusal,
+    refusal: &pqvcs_wire::change_proof::PccRefusal,
     evaluation_time: Option<u64>,
     version: ProofVersion,
 ) -> String {
@@ -217,7 +215,7 @@ fn refusal_output(
 }
 
 fn accepted_output(
-    digests: &pqvcs_server_core::change_proof::ProofDigests,
+    digests: &pqvcs_wire::change_proof::ProofDigests,
     evaluation_time: Option<u64>,
     version: ProofVersion,
 ) -> String {
@@ -630,7 +628,7 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
         read_change_proof_bundle(&mut source, &OfflineBundleBudget::default()).map_err(|_| {
             CliError::ProofVerify {
                 output: refusal_output(
-                    &pqvcs_server_core::change_proof::PccRefusal::new(
+                    &pqvcs_wire::change_proof::PccRefusal::new(
                         RefusalCode::PccCapsuleMismatch,
                         "envelope.bytes",
                     ),
@@ -738,7 +736,7 @@ mod tests {
 
     #[test]
     fn proof_verify_output_shape_is_stable() {
-        let refusal = pqvcs_server_core::change_proof::PccRefusal::new(
+        let refusal = pqvcs_wire::change_proof::PccRefusal::new(
             RefusalCode::PccSchemaUnsupported,
             "header.schema",
         );

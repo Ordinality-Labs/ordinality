@@ -6,7 +6,7 @@ use std::process::{Command, Output};
 
 use crate::common::{binary, Sor, TestDir};
 use aws_lc_rs::digest;
-use pqvcs_server_core::change_proof::{self, RecordKind};
+use pqvcs_wire::change_proof::{self, RecordKind};
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
