@@ -86,6 +86,18 @@ class NativeRehearsalContractTests(unittest.TestCase):
         self.assertIn("hosted-lifecycle", [step.step_id for step in cases["M7Q-NATIVE-WINDOWS-004"].steps])
         self.assertIn("m6-export-replay-matrix", [step.step_id for step in cases["M7Q-NATIVE-WINDOWS-005"].steps])
 
+    def test_source_provenance_records_exact_git_and_harness_inputs(self) -> None:
+        source = harness.source_provenance()
+        self.assertRegex(source["gitRevision"], r"^[0-9a-f]{40}$")
+        self.assertRegex(source["gitTree"], r"^[0-9a-f]{40}$")
+        self.assertIsInstance(source["gitDirty"], bool)
+        self.assertIsInstance(source["gitStatusEntryCount"], int)
+        self.assertRegex(source["gitStatusSha384"], r"^sha384:[0-9a-f]{96}$")
+        self.assertEqual(source["cargoLockSha384"], harness.sha384_file(harness.ROOT / "Cargo.lock"))
+        self.assertEqual(source["rustToolchainTomlSha384"], harness.sha384_file(harness.ROOT / "rust-toolchain.toml"))
+        self.assertEqual(source["nativeRehearsalSha384"], harness.sha384_file(harness.ROOT / "scripts" / "m7-native-rehearsal.py"))
+        self.assertEqual(source["offlineRunnerSha384"], harness.sha384_file(harness.ROOT / "scripts" / "m7-offline.py"))
+
     def test_host_lane_rejects_unknown_platforms_and_cross_lane_relabeling(self) -> None:
         self.assertEqual(harness.host_lane(), "linux" if sys.platform.startswith("linux") else harness.host_lane())
         with self.assertRaises(ValueError):

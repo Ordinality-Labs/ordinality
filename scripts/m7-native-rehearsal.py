@@ -70,6 +70,49 @@ def sha384_json(value: Any) -> str:
     return sha384_bytes(json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8"))
 
 
+def git_bytes(arguments: list[str]) -> bytes:
+    try:
+        completed = subprocess.run(
+            ["git", *arguments],
+            cwd=ROOT,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise RehearsalFailure("source-provenance", f"cannot execute git {' '.join(arguments)}: {error}") from error
+    if completed.returncode != 0:
+        detail = completed.stderr.decode("utf-8", "replace").strip()[-400:]
+        raise RehearsalFailure("source-provenance", f"git {' '.join(arguments)} failed: {detail}")
+    return completed.stdout
+
+
+def git_text(arguments: list[str]) -> str:
+    return git_bytes(arguments).decode("utf-8", "replace").strip()
+
+
+def source_provenance() -> dict[str, Any]:
+    """Record the exact git source and harness inputs for this rehearsal run."""
+    branch = git_text(["rev-parse", "--abbrev-ref", "HEAD"])
+    status = git_bytes(["status", "--porcelain=v1", "--untracked-files=all"])
+    status_entries = [line for line in status.splitlines() if line.strip()]
+    return {
+        "capturedAtMs": int(time.time() * 1000),
+        "gitRevision": git_text(["rev-parse", "HEAD"]),
+        "gitTree": git_text(["rev-parse", "HEAD^{tree}"]),
+        "gitBranch": None if branch == "HEAD" else branch,
+        "gitDetachedHead": branch == "HEAD",
+        "gitDirty": bool(status_entries),
+        "gitStatusEntryCount": len(status_entries),
+        "gitStatusSha384": sha384_bytes(status),
+        "cargoLockSha384": sha384_file(ROOT / "Cargo.lock"),
+        "rustToolchainTomlSha384": sha384_file(ROOT / "rust-toolchain.toml"),
+        "nativeRehearsalSha384": sha384_file(ROOT / "scripts" / "m7-native-rehearsal.py"),
+        "offlineRunnerSha384": sha384_file(ROOT / "scripts" / "m7-offline.py"),
+    }
+
+
 def command_prefix(parts: list[str]) -> str:
     if os.name == "nt":
         return subprocess.list2cmdline(parts)
@@ -512,6 +555,16 @@ def execute(
             hostLane=actual_lane,
         )
 
+    try:
+        source = source_provenance()
+    except RehearsalFailure as error:
+        return failure_payload(
+            ERR_PREREQUISITE,
+            f"cannot establish exact source provenance: {error.detail}",
+            lane=lane,
+            hostLane=actual_lane,
+        )
+
     runner = command_prefix([sys.executable, str(ROOT / "scripts" / "m7-offline.py"), "run"])
     env = dict(os.environ)
     env["ORD_M6_OFFLINE_RUNNER"] = runner
@@ -597,6 +650,7 @@ def execute(
         "hostFirewallModified": False,
         "boundary": "synthetic local fixtures only; no G1 external tenant data and no G2 approval claim",
         "generatedAtMs": run_started,
+        "source": source,
         "offlineRunner": runner,
         "runner": runner,
         "ordSha384": sha384_file(ord_binary) if ord_binary.is_file() else None,

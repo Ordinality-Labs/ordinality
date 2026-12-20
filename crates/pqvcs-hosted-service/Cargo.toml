@@ -1,6 +1,6 @@
 [package]
 name = "pqvcs-hosted-service"
-description = "M7 authenticated hosted transport service"
+description = "M7/M8 authenticated hosted transport service with production adapter, TLS service, and daemon binaries"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -16,8 +16,28 @@ pqvcs-hosted-net.workspace = true
 pqvcs-hosted-store.workspace = true
 pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
 pqvcs-server-core.workspace = true
-
+serde_json.workspace = true
 
 [dev-dependencies]
 pqvcs-server-sim = { path = "../pqvcs-server-sim", default-features = false }
-serde_json.workspace = true
+rcgen.workspace = true
+
+[[bin]]
+name = "pqvcs-m8-production-service"
+path = "src/bin/pqvcs_m8_production_service.rs"
+
+[[bin]]
+name = "pqvcs-m8-production-adapter"
+path = "src/bin/pqvcs_m8_production_adapter.rs"
+
+[[bin]]
+name = "backup_custody"
+path = "src/bin/backup_custody.rs"
+
+[[bin]]
+name = "telemetry_server"
+path = "src/bin/telemetry_server.rs"
+
+[[bin]]
+name = "witness_operator"
+path = "src/bin/witness_operator.rs"
