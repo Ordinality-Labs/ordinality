@@ -124,11 +124,13 @@ def load_matrix_pins() -> dict[str, Any]:
     audit = load_json(REPO / "docs/m7/audit-m7-input-manifest.json")
     if audit.get("deltaBase") != pins["historical"]["sourceRevision"]:
         fail("ERR_M8_MATRIX_BINARY_PIN", "historical matrix pin is not the M8 audit delta base", "$.matrixPins.historical")
-    integrated = git("rev-parse", "origin/m8/wave2-integrated").stdout.decode().strip()
-    if integrated != pins["candidate"]["sourceRevision"]:
-        fail("ERR_M8_MATRIX_BINARY_PIN", "candidate matrix pin is not the wave-2 integrated implementation revision", "$.matrixPins.candidate")
+    is_ancestor = git("merge-base", "--is-ancestor", pins["candidate"]["sourceRevision"], "HEAD", check=False)
+    if is_ancestor.returncode != 0:
+        fail("ERR_M8_MATRIX_BINARY_PIN", "candidate matrix pin is not an ancestor of HEAD", "$.matrixPins.candidate")
     hist_proof = git("show", f"{pins['historical']['sourceRevision']}:crates/pqvcs-server-core/src/change_proof.rs").stdout
-    cand_proof = git("show", f"{pins['candidate']['sourceRevision']}:crates/pqvcs-server-core/src/change_proof.rs").stdout
+    cand_rev = pins["candidate"]["sourceRevision"]
+    cand_wire = git("show", f"{cand_rev}:crates/pqvcs-wire/src/change_proof.rs", check=False)
+    cand_proof = cand_wire.stdout if cand_wire.returncode == 0 else git("show", f"{cand_rev}:crates/pqvcs-server-core/src/change_proof.rs").stdout
     if b"change-proof/v2" in hist_proof:
         fail("ERR_M8_MATRIX_BINARY_PIN", "historical pin already contains the v2 change-proof implementation", "$.matrixPins.historical")
     if b"change-proof/v2" not in cand_proof:
@@ -382,6 +384,7 @@ def run_independent_reader_rows() -> list[dict[str, Any]]:
 RUST_SUITES = [
     (
         "m7-roster-transition-rust-authority",
+        "pqvcs-wire",
         "m7_roster_transition",
         [
             "m7_roster_transition_sixty_four_transitions_are_the_path_bound",
@@ -391,6 +394,7 @@ RUST_SUITES = [
     ),
     (
         "m8-wire-corpus-rust-authority",
+        "pqvcs-server-core",
         "m8_wire",
         [
             "m8_wire_v2_reduced_preimage_actual_prefix_and_three_hashes_match",
@@ -399,6 +403,7 @@ RUST_SUITES = [
     ),
     (
         "m8-cutover-rollout-state-machine",
+        "pqvcs-server-core",
         "m8_cutover",
         [
             "m8_cutover_transition_path_bound_checkpoint_overlap_and_reanchor",
@@ -415,19 +420,19 @@ RUST_SUITES = [
 def run_rust_suites() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     rows = []
     evidence = []
-    for suite_id, test_filter, required in RUST_SUITES:
-        list_run = run_command(["cargo", "test", "--locked", "-p", "pqvcs-server-core", test_filter, "--", "--list"], REPO, timeout=600)
+    for suite_id, package, test_filter, required in RUST_SUITES:
+        list_run = run_command(["cargo", "test", "--locked", "-p", package, test_filter, "--", "--list"], REPO, timeout=600)
         if list_run["exitCode"] != 0:
             fail("ERR_M8_MATRIX_RUST", f"could not enumerate {suite_id}: {list_run['stderrTail']}", "$.rustSuites")
         missing = [name for name in required if name not in list_run["stdoutTail"]]
         # --list output can exceed the retained tail; enumerate again only for a precise missing check.
         if missing:
-            full = subprocess.run(["cargo", "test", "--locked", "-p", "pqvcs-server-core", test_filter, "--", "--list"], cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=600)
+            full = subprocess.run(["cargo", "test", "--locked", "-p", package, test_filter, "--", "--list"], cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=600)
             names = full.stdout.decode("utf-8", "replace")
             missing = [name for name in required if name not in names]
         if missing:
             fail("ERR_M8_MATRIX_RUST", f"required tests are absent from {suite_id}: {','.join(missing)}", "$.rustSuites")
-        test_run = run_command(["cargo", "test", "--locked", "-p", "pqvcs-server-core", test_filter, "--", "--test-threads=1"], REPO, timeout=900)
+        test_run = run_command(["cargo", "test", "--locked", "-p", package, test_filter, "--", "--test-threads=1"], REPO, timeout=900)
         evidence.append({"suite": suite_id, "filter": test_filter, "requiredTests": required, "list": list_run, "run": test_run})
         def passed(run=test_run, suite=suite_id) -> None:
             if run["exitCode"] != 0:

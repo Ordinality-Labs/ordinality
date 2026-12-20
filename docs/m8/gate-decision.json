@@ -1,0 +1,44 @@
+{
+  "schema": "pqvcs/m8-gate-decision/v1",
+  "decisionId": "M8-5.2-gate-decision-9f0886ce",
+  "decisionDate": "2026-12-20",
+  "decisionMaker": "Daniel Whitaker",
+  "packetDigest": "sha384:2340f63cc6d7d56369a05d38b01c02a0e9a7a005f8fda9501a6fdc0db2d039a918507c6592f0b0ed9576f2fdc72e5ac8",
+  "status": "pending",
+  "dispositions": {
+    "engineering": "blocked",
+    "format": "pass",
+    "g1": "closed",
+    "g2": "continue",
+    "g3": "ineligible",
+    "freeze": "pending"
+  },
+  "approval": null,
+  "evidenceRefs": [
+    {
+      "kind": "freeze-packet",
+      "digest": "sha384:2340f63cc6d7d56369a05d38b01c02a0e9a7a005f8fda9501a6fdc0db2d039a918507c6592f0b0ed9576f2fdc72e5ac8"
+    },
+    {
+      "kind": "m8-matrix-result-9f0886ce",
+      "digest": "sha384:0904d8e3a1a455bab409d006885e844569bc8c8892a2fee44e2f744f415ab32c52c5431abaee985841eb3b35013f5513"
+    },
+    {
+      "kind": "m8-4.3-native-linux-real",
+      "digest": "sha384:29e518b6dd127f14dcb88e42d8be667e0ff6a0472f11a14d447b16b671cdb7562d0b22fabd40c909d54af51ac375780a"
+    },
+    {
+      "kind": "m8-4.4-native-windows-real",
+      "digest": "sha384:288c5cf7feddc5c64abd04821db2c2c556ee783b3dc80c209eed35744b6e77afcd38de2d2e91b4478df7c901c18b490a"
+    }
+  ],
+  "redaction": {
+    "scanner": "m8-secret-scan/v1",
+    "secretsFound": false,
+    "omittedFields": [
+      "credential values",
+      "private keys",
+      "operator profile contents"
+    ]
+  }
+}
