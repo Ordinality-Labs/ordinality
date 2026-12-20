@@ -925,8 +925,8 @@ dependencies = [
 name = "pqvcs-e5-test-adapter"
 version = "0.1.0"
 dependencies = [
+ "pqvcs-nextest-adapter-common",
  "pqvcs-server-qualification",
- "serde_json",
 ]
 
 [[package]]
@@ -944,6 +944,7 @@ dependencies = [
 name = "pqvcs-feature-qualification-adapter"
 version = "0.1.0"
 dependencies = [
+ "pqvcs-nextest-adapter-common",
  "pqvcs-server-qualification",
  "serde_json",
 ]
@@ -1009,6 +1010,13 @@ dependencies = [
  "rustix",
  "thiserror",
  "zeroize",
+]
+
+[[package]]
+name = "pqvcs-nextest-adapter-common"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
