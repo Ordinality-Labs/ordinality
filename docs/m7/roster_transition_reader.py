@@ -10,9 +10,16 @@ injected evidence verifier accepts the exact canonical evidence.
 
 from __future__ import annotations
 
-import hashlib
+import sys
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Optional
+
+_DOCS_DIR = str(Path(__file__).resolve().parents[1])
+if _DOCS_DIR not in sys.path:
+    sys.path.insert(0, _DOCS_DIR)
+
+from wire_cursor_common import ByteCursor, OffsetError, sha384_digest as sha384  # noqa: E402
 
 TAG = b"pqvcs/rostertransition/v1\0"
 MAX_RECORD_BYTES = 262_144
@@ -33,14 +40,8 @@ ALG_COMPOSITES = {
 }
 
 
-class VectorError(Exception):
+class VectorError(OffsetError):
     """A refusal with the same kind, field and decisive offset as Rust."""
-
-    def __init__(self, kind: str, field: str, offset: int):
-        super().__init__(f"{kind} at {field} byte {offset}")
-        self.kind = kind
-        self.field = field
-        self.offset = offset
 
 
 def err(kind: str, field: str, offset: int) -> VectorError:
@@ -77,12 +78,7 @@ class Span:
         return max(0, self.start - 4)
 
 
-class Reader:
-    def __init__(self, data: bytes, base: int = 0):
-        self.data = data
-        self.pos = 0
-        self.base = base
-
+class Reader(ByteCursor):
     def at(self) -> int:
         return self.base + self.pos
 
@@ -137,10 +133,6 @@ class Reader:
     def finish(self, field: str) -> None:
         if self.pos != len(self.data):
             raise err("TrailingBytes", field, self.at())
-
-
-def sha384(data: bytes) -> bytes:
-    return hashlib.sha384(data).digest()
 
 
 def enc_b(data: bytes) -> bytes:

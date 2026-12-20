@@ -26,6 +26,26 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+from qualify_common import (  # noqa: E402
+    SECRET_VALUE_PATTERNS,
+    SENSITIVE_KEY_NAMES,
+    SENSITIVE_KEY_SUFFIXES,
+    HarnessFailure,
+    _compact_key,
+    _json_object_no_duplicates,
+    _key_is_sensitive,
+    bind_validators,
+    fail,
+    load_json_file,
+    sha384_bytes,
+    sha384_file,
+    sha384_json,
+)
+
 REPO = Path(__file__).resolve().parents[1]
 MANIFEST_PATH = REPO / "docs" / "m7" / "qualification-case-manifest.json"
 EVIDENCE_SCHEMA_PATH = REPO / "docs" / "m7" / "qualification-evidence-schema.json"
@@ -263,65 +283,23 @@ SERVICE_OUTCOMES = [
 LOCAL_OUTCOMES = ["local-accepted", "local-refused", "local-incomplete"]
 ORACLE_OUTCOMES = ["oracle-passed", "oracle-refused", "evidence-passed", "evidence-refused"]
 
-SENSITIVE_KEY_NAMES = {
-    "password",
-    "passwd",
-    "secret",
-    "token",
-    "apikey",
-    "privatekey",
-    "accesskey",
-    "accesstoken",
-    "sessionkey",
-    "cookie",
-    "authorization",
-    "bearer",
-}
-SENSITIVE_KEY_SUFFIXES = (
-    "password",
-    "passwd",
-    "secret",
-    "token",
-    "apikey",
-    "privatekey",
-    "accesskey",
-    "accesstoken",
-    "sessionkey",
-    "cookie",
-    "authorization",
-    "bearer",
+_VALIDATORS = bind_validators(
+    default_code=ERR_MANIFEST,
+    error_schema=ERROR_SCHEMA,
+    secret_error_code=ERR_SECRET_IN_OUTPUT,
+    m8_error_schema="pqvcs/m8-check-error/v1",
 )
-SECRET_VALUE_PATTERNS = (
-    re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"),
-    re.compile(r"\b(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|session[_-]?key)\s*[:=]\s*[^\s,;]+", re.IGNORECASE),
-    re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{16,}\b", re.IGNORECASE),
-    re.compile(r"\b(?:xox[baprs]-[A-Za-z0-9-]{10,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{15,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16})\b"),
-    re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
-)
-
-
-class HarnessFailure(Exception):
-    """A deterministic, redacted harness validation failure."""
-
-    def __init__(self, code: str, message: str, path: str = "$"):
-        super().__init__(message)
-        self.code = code
-        self.message = message
-        self.path = path
-
-    def as_json(self) -> dict[str, Any]:
-        return {
-            "schema": ERROR_SCHEMA,
-            "error": {
-                "code": self.code,
-                "message": self.message,
-                "path": self.path,
-            },
-        }
-
-
-def fail(code: str, message: str, path: str = "$") -> None:
-    raise HarnessFailure(code, message, path)
+require_object = _VALIDATORS["require_object"]
+require_array = _VALIDATORS["require_array"]
+require_string = _VALIDATORS["require_string"]
+require_bool = _VALIDATORS["require_bool"]
+require_int = _VALIDATORS["require_int"]
+require_keys = _VALIDATORS["require_keys"]
+reject_unknown_keys = _VALIDATORS["reject_unknown_keys"]
+require_exact_keys = _VALIDATORS["require_exact_keys"]
+require_digest = _VALIDATORS["require_digest"]
+scan_for_secrets = _VALIDATORS["scan_for_secrets"]
+safe_error_json = _VALIDATORS["safe_error_json"]
 
 
 def _type_name(value: Any) -> str:
@@ -340,103 +318,11 @@ def _type_name(value: Any) -> str:
     return type(value).__name__
 
 
-def require_object(value: Any, path: str, code: str = ERR_MANIFEST) -> dict[str, Any]:
-    if not isinstance(value, dict):
-        fail(code, "expected an object", path)
-    return value
-
-
-def require_array(value: Any, path: str, code: str = ERR_MANIFEST) -> list[Any]:
-    if not isinstance(value, list):
-        fail(code, "expected an array", path)
-    return value
-
-
-def require_string(value: Any, path: str, code: str = ERR_MANIFEST) -> str:
-    if not isinstance(value, str) or not value:
-        fail(code, "expected a non-empty string", path)
-    return value
-
-
-def require_bool(value: Any, path: str, code: str = ERR_MANIFEST) -> bool:
-    if not isinstance(value, bool):
-        fail(code, "expected a boolean", path)
-    return value
-
-
-def require_int(value: Any, path: str, minimum: int = 0, code: str = ERR_MANIFEST) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
-        fail(code, f"expected an integer >= {minimum}", path)
-    return value
-
-
-def require_keys(obj: dict[str, Any], required: set[str], path: str, code: str = ERR_MANIFEST) -> None:
-    for key in sorted(required - set(obj)):
-        fail(code, "required field is missing", f"{path}.{key}")
-
-
-def reject_unknown_keys(obj: dict[str, Any], allowed: set[str], path: str, code: str = ERR_MANIFEST) -> None:
-    unknown = sorted(set(obj) - allowed)
-    if unknown:
-        fail(code, "unknown field in versioned object", f"{path}.{unknown[0]}")
-
-
-def require_exact_keys(obj: dict[str, Any], keys: set[str], path: str, code: str = ERR_MANIFEST) -> None:
-    require_keys(obj, keys, path, code)
-    reject_unknown_keys(obj, keys, path, code)
-
-
-def require_digest(value: Any, path: str, code: str = ERR_MANIFEST) -> str:
-    text = require_string(value, path, code)
-    if not SHA384_RE.fullmatch(text):
-        fail(code, "expected sha384:<96 lowercase hex digits>", path)
-    return text
-
-
-def _json_object_no_duplicates(pairs: list[tuple[str, Any]], path: str, code: str) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in result:
-            fail(code, "duplicate JSON object key", f"{path}.{key}")
-        result[key] = value
-    return result
-
-
-def load_json_file(path: Path, code: str) -> Any:
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
-        fail(code, "required JSON file is missing or unreadable", str(path))
-    try:
-        return json.loads(
-            text,
-            object_pairs_hook=lambda pairs: _json_object_no_duplicates(pairs, str(path), code),
-            parse_constant=lambda constant: fail(code, "non-standard JSON numeric constant", f"{str(path)}:{constant}"),
-        )
-    except HarnessFailure:
-        raise
-    except (json.JSONDecodeError, RecursionError, ValueError):
-        fail(code, "invalid or unsupported JSON syntax", str(path))
-
-
-def sha384_bytes(data: bytes) -> str:
-    return "sha384:" + hashlib.sha384(data).hexdigest()
-
-
-def sha384_file(path: Path) -> str:
-    return sha384_bytes(path.read_bytes())
-
-
 def sha384_file_or_fail(path: Path, code: str, message: str, json_path: str) -> str:
     try:
         return sha384_file(path)
     except OSError:
         fail(code, message, json_path)
-
-
-def sha384_json(value: Any) -> str:
-    encoded = json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return sha384_bytes(encoded)
 
 
 def current_git_text(arguments: list[str], path: str) -> str:
@@ -462,56 +348,6 @@ def current_git_text(arguments: list[str], path: str) -> str:
 
 def current_git_worktree_is_clean() -> bool:
     return current_git_text(["status", "--porcelain", "--untracked-files=all"], "$.candidate.sourceDirty") == ""
-
-
-def _compact_key(key: str) -> str:
-    return re.sub(r"[^a-z0-9]", "", key.lower())
-
-
-def _key_is_sensitive(key: str) -> bool:
-    compact = _compact_key(key)
-    if compact.endswith(("ref", "refs", "reference", "references", "digest", "digests", "hash", "id", "ids")):
-        return False
-    if compact in SENSITIVE_KEY_NAMES:
-        return True
-    return any(compact.endswith(suffix) for suffix in SENSITIVE_KEY_SUFFIXES)
-
-
-def scan_for_secrets(value: Any, path: str = "$") -> None:
-    """Fail closed on raw secret-shaped keys or values in harness output."""
-    pending = [(value, path)]
-    while pending:
-        current, current_path = pending.pop()
-        if isinstance(current, dict):
-            for key, child in current.items():
-                key_text = str(key)
-                child_path = f"{current_path}.{key_text}"
-                if _key_is_sensitive(key_text) and child not in (None, "", [], {}):
-                    fail(ERR_SECRET_IN_OUTPUT, "secret-shaped field must not appear in output", child_path)
-                pending.append((child, child_path))
-            continue
-        if isinstance(current, list):
-            for index, child in enumerate(current):
-                pending.append((child, f"{current_path}[{index}]"))
-            continue
-        if isinstance(current, str):
-            for pattern in SECRET_VALUE_PATTERNS:
-                if pattern.search(current):
-                    fail(ERR_SECRET_IN_OUTPUT, "secret-shaped literal must not appear in output", current_path)
-
-
-def safe_error_json(error: HarnessFailure) -> dict[str, Any]:
-    """Return a deterministic error object without echoing secret-shaped path text."""
-    result = error.as_json()
-    if error.code.startswith("ERR_M8_"):
-        result["schema"] = "pqvcs/m8-check-error/v1"
-    try:
-        scan_for_secrets(result, "$")
-    except HarnessFailure:
-        result["error"]["message"] = "validation failure detail redacted"
-        result["error"]["path"] = "$"
-        scan_for_secrets(result, "$")
-    return result
 
 
 def validate_outcome_token(value: Any, path: str) -> str:
