@@ -39,7 +39,9 @@ use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
 use crate::error::CliError;
+use crate::git::import::ImportSummary;
 use crate::git::mapping::{self, Mapping};
+use crate::git::sync::ExportSummary;
 use crate::keys::Signer;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
@@ -204,6 +206,15 @@ pub fn prepare_before_snapshot(
     signer: &Signer,
     key_store: &KeyStore,
 ) -> Result<(), CliError> {
+    prepare_before_snapshot_with_summary(repo, idx, signer, key_store).map(|_| ())
+}
+
+fn prepare_before_snapshot_with_summary(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+    key_store: &KeyStore,
+) -> Result<ImportSummary, CliError> {
     crate::keys::ensure_key_store_outside_repo(repo.root(), key_store)?;
     wc::checkout::retry_pending(repo, idx, signer)?;
     wc::checkout::resume(repo, idx, signer)?;
@@ -213,9 +224,10 @@ pub fn prepare_before_snapshot(
     }
     agent::close_dead_runs(repo, idx, key_store, signer)?;
     if colocated {
-        crate::git::sync::import_before_snapshot(repo, idx, signer)?;
+        crate::git::sync::import_before_snapshot_with_summary(repo, idx, signer)
+    } else {
+        Ok(ImportSummary::default())
     }
-    Ok(())
 }
 
 /// What every writing command does before its own work, in this order
@@ -233,6 +245,19 @@ pub fn prepare(
 ) -> Result<SnapshotReport, CliError> {
     prepare_before_snapshot(repo, idx, signer, key_store)?;
     wc::scan::snapshot_with(repo, idx, signer, include)
+}
+
+/// Same pre-command preparation as [`prepare`], returning the Git import
+/// summary for `ord git sync`.
+pub(crate) fn prepare_sync(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+    key_store: &KeyStore,
+) -> Result<(SnapshotReport, ImportSummary), CliError> {
+    let import_summary = prepare_before_snapshot_with_summary(repo, idx, signer, key_store)?;
+    let snapshot = wc::scan::snapshot_with(repo, idx, signer, &[])?;
+    Ok((snapshot, import_summary))
 }
 
 /// Whether the Bridge runs for this Repository (Requirement 4.8).
@@ -318,9 +343,13 @@ pub fn finish(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<(), Cli
 /// Runs an explicit Git export for `ord git sync`, bypassing the fast-path
 /// View/mapping gate so deferred ref updates retry once a blocking Git
 /// operation finishes.
-pub fn finish_sync(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<(), CliError> {
+pub fn finish_sync(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+) -> Result<ExportSummary, CliError> {
     if !has_colocated_git(repo) {
-        return Ok(());
+        return Err(CliError::NotColocated);
     }
     let mapping = mapping::load(repo, idx)?;
     crate::git::sync::export(repo, idx, signer, &mapping)
