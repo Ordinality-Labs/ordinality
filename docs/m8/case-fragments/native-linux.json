@@ -1,0 +1,357 @@
+{
+  "schema": "pqvcs/m8-case-fragment/v1",
+  "task": "M8-0.2",
+  "status": "registered-real-lane-fragment",
+  "suite": "native",
+  "nativeSet": "linux",
+  "mode": "real",
+  "ownerTask": "M8-4.3",
+  "verificationLabel": "NATIVE",
+  "cases": [
+    {
+      "caseId": "M8Q-NATIVE-LINUX-001",
+      "suite": "native",
+      "mode": "real",
+      "nativeSet": "linux",
+      "ownerTask": "M8-4.3",
+      "status": "registered-real-case",
+      "title": "native Linux isolation probe, M5 implementation demo and M6 local baseline",
+      "acceptanceCriteria": [
+        "AC-02",
+        "AC-10",
+        "AC-14"
+      ],
+      "verificationLabel": "NATIVE",
+      "command": "python scripts/m7-qualify.py native --mode real",
+      "expectedOutcome": "local-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-SECRET-REDACTION",
+        "PREREQ-NATIVE-ISOLATION"
+      ],
+      "topologyRefs": [],
+      "scope": {
+        "tenants": [],
+        "clients": [],
+        "roles": []
+      },
+      "inheritedM7Cases": [
+        "M7Q-NATIVE-LINUX-001"
+      ],
+      "expectedEffect": {
+        "positive": "Exactly the native linux-unshare-user-net probe, M5 implementation demo and M6 local baseline pass on the current Linux host with backend identity, archive digests and zero external network evidence.",
+        "negativeControls": [
+          {
+            "id": "proxy-only-isolation",
+            "effect": "A proxy-only, emulated or inherited isolation result is blocked and cannot substitute for the actual Linux namespace probe.",
+            "expectedOutcome": "blocked-external",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "backend-mismatch",
+            "effect": "A result not using linux-unshare-user-net fails the native lane even if the demo otherwise passes.",
+            "expectedOutcome": "FAIL",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "native-isolation-probe",
+          "state-before-after",
+          "durable-effect-count",
+          "offline-replay"
+        ],
+        "effectAccounting": {
+          "positive": "zero-service-mutations-and-exactly-one-native-control-result",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly the native linux-unshare-user-net probe, M5 implementation demo and M6 local baseline pass on the current Linux host with backend identity, archive digests and zero external network evidence."
+        },
+        {
+          "id": "negative-proxy-only-isolation",
+          "expect": "A proxy-only, emulated or inherited isolation result is blocked and cannot substitute for the actual Linux namespace probe."
+        },
+        {
+          "id": "negative-backend-mismatch",
+          "expect": "A result not using linux-unshare-user-net fails the native lane even if the demo otherwise passes."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "probe JSON, demo archive digests, baseline archive digests and exact linux-unshare-user-net backend identity",
+        "actual host-lane isolation probe evidence using the registered backend and exact source/binary/case digests",
+        "unchanged before/after filesystem snapshots, exact stdout and exit records, and redacted immutable run evidence"
+      ]
+    },
+    {
+      "caseId": "M8Q-NATIVE-LINUX-002",
+      "suite": "native",
+      "mode": "real",
+      "nativeSet": "linux",
+      "ownerTask": "M8-4.3",
+      "status": "registered-real-case",
+      "title": "unenrolled disabled outage cancellation M6 journey and pilot comparison",
+      "acceptanceCriteria": [
+        "AC-02",
+        "AC-10",
+        "AC-14"
+      ],
+      "verificationLabel": "NATIVE",
+      "command": "python scripts/m7-qualify.py native --mode real",
+      "expectedOutcome": "host-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-SECRET-REDACTION",
+        "PREREQ-NATIVE-ISOLATION"
+      ],
+      "topologyRefs": [],
+      "scope": {
+        "tenants": [],
+        "clients": [],
+        "roles": []
+      },
+      "inheritedM7Cases": [
+        "M7Q-NATIVE-LINUX-002"
+      ],
+      "expectedEffect": {
+        "positive": "Exactly the Linux unenrolled, disabled, outage, cancellation and M6 journey comparisons preserve local authority, identical offline traces and unchanged prompts with zero outbound connection.",
+        "negativeControls": [
+          {
+            "id": "prompt-change",
+            "effect": "Any new prompt, host dependency, account requirement or outbound connection fails the free-local-use control.",
+            "expectedOutcome": "FAIL",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "comparison-drift",
+            "effect": "A differing offline trace or pilot comparison cannot be hidden as a pass.",
+            "expectedOutcome": "FAIL",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "native-isolation-probe",
+          "state-before-after",
+          "durable-effect-count",
+          "offline-replay"
+        ],
+        "effectAccounting": {
+          "positive": "zero-service-mutations-and-exactly-one-native-control-result",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly the Linux unenrolled, disabled, outage, cancellation and M6 journey comparisons preserve local authority, identical offline traces and unchanged prompts with zero outbound connection."
+        },
+        {
+          "id": "negative-prompt-change",
+          "expect": "Any new prompt, host dependency, account requirement or outbound connection fails the free-local-use control."
+        },
+        {
+          "id": "negative-comparison-drift",
+          "expect": "A differing offline trace or pilot comparison cannot be hidden as a pass."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "targeted transcripts, comparison outcomes, offline replay stdout and before/after snapshots",
+        "actual host-lane isolation probe evidence using the registered backend and exact source/binary/case digests",
+        "unchanged before/after filesystem snapshots, exact stdout and exit records, and redacted immutable run evidence"
+      ]
+    },
+    {
+      "caseId": "M8Q-NATIVE-LINUX-003",
+      "suite": "native",
+      "mode": "real",
+      "nativeSet": "linux",
+      "ownerTask": "M8-4.3",
+      "status": "registered-real-case",
+      "title": "Linux protected service journey rotations stale witness denial restart and portable exit drill",
+      "acceptanceCriteria": [
+        "AC-02",
+        "AC-07",
+        "AC-10",
+        "AC-14"
+      ],
+      "verificationLabel": "NATIVE",
+      "command": "python scripts/m7-qualify.py native --mode real",
+      "expectedOutcome": "host-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-SECRET-REDACTION",
+        "PREREQ-NATIVE-ISOLATION"
+      ],
+      "topologyRefs": [],
+      "scope": {
+        "tenants": [],
+        "clients": [],
+        "roles": []
+      },
+      "inheritedM7Cases": [
+        "M7Q-NATIVE-LINUX-003"
+      ],
+      "expectedEffect": {
+        "positive": "Exactly the Linux protected service journey, roster rotations, stale witness denial, network service restart and portable exit drill pass on the current source with exact transcripts and denial evidence.",
+        "negativeControls": [
+          {
+            "id": "stale-witness-accepted",
+            "effect": "Accepting a stale witness or retired key is failure evidence and cannot be filtered out.",
+            "expectedOutcome": "FAIL",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "restart-state-drift",
+            "effect": "State drift across service restart invalidates the native journey result.",
+            "expectedOutcome": "FAIL",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "native-isolation-probe",
+          "state-before-after",
+          "durable-effect-count",
+          "offline-replay"
+        ],
+        "effectAccounting": {
+          "positive": "zero-service-mutations-and-exactly-one-native-control-result",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly the Linux protected service journey, roster rotations, stale witness denial, network service restart and portable exit drill pass on the current source with exact transcripts and denial evidence."
+        },
+        {
+          "id": "negative-stale-witness-accepted",
+          "expect": "Accepting a stale witness or retired key is failure evidence and cannot be filtered out."
+        },
+        {
+          "id": "negative-restart-state-drift",
+          "expect": "State drift across service restart invalidates the native journey result."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "service journey transcript, restart evidence, stale denial transcript and portable exit replay evidence",
+        "actual host-lane isolation probe evidence using the registered backend and exact source/binary/case digests",
+        "unchanged before/after filesystem snapshots, exact stdout and exit records, and redacted immutable run evidence"
+      ]
+    },
+    {
+      "caseId": "M8Q-NATIVE-LINUX-004",
+      "suite": "native",
+      "mode": "real",
+      "nativeSet": "linux",
+      "ownerTask": "M8-4.3",
+      "status": "registered-real-case",
+      "title": "Linux self-contained and object-root frozen export replay write-free identical and tamper-refusing",
+      "acceptanceCriteria": [
+        "AC-02",
+        "AC-10",
+        "AC-14"
+      ],
+      "verificationLabel": "NATIVE",
+      "command": "python scripts/m7-qualify.py native --mode real",
+      "expectedOutcome": "local-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-SECRET-REDACTION",
+        "PREREQ-NATIVE-ISOLATION"
+      ],
+      "topologyRefs": [],
+      "scope": {
+        "tenants": [],
+        "clients": [],
+        "roles": []
+      },
+      "inheritedM7Cases": [
+        "M7Q-NATIVE-LINUX-004"
+      ],
+      "expectedEffect": {
+        "positive": "Exactly Linux self-contained and object-root export replay is write-free, byte-identical per proof and refuses tampered, missing, extra and unsafe inventory cases in isolation.",
+        "negativeControls": [
+          {
+            "id": "write-during-replay",
+            "effect": "Any write, checkout or host dependency during replay fails the portable exit control.",
+            "expectedOutcome": "FAIL",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "tampered-object-accepted",
+            "effect": "Tampered, missing or unsafe object input is rejected with the recorded negative exit.",
+            "expectedOutcome": "exit-1",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "native-isolation-probe",
+          "state-before-after",
+          "durable-effect-count",
+          "offline-replay"
+        ],
+        "effectAccounting": {
+          "positive": "zero-service-mutations-and-exactly-one-native-control-result",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly Linux self-contained and object-root export replay is write-free, byte-identical per proof and refuses tampered, missing, extra and unsafe inventory cases in isolation."
+        },
+        {
+          "id": "negative-write-during-replay",
+          "expect": "Any write, checkout or host dependency during replay fails the portable exit control."
+        },
+        {
+          "id": "negative-tampered-object-accepted",
+          "expect": "Tampered, missing or unsafe object input is rejected with the recorded negative exit."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "isolated replay stdout and exits, filesystem snapshots, tamper transcript and object inventory comparison",
+        "actual host-lane isolation probe evidence using the registered backend and exact source/binary/case digests",
+        "unchanged before/after filesystem snapshots, exact stdout and exit records, and redacted immutable run evidence"
+      ]
+    }
+  ]
+}
