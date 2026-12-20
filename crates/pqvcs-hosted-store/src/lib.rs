@@ -14,7 +14,7 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::{fmt, str::FromStr, time::Duration};
 
 use aws_lc_rs::digest;
-use native_tls::{Certificate, TlsConnector};
+use native_tls::{Certificate, Protocol, TlsConnector};
 use postgres::{config::SslMode, Client, Config as PgConfig};
 use postgres_native_tls::MakeTlsConnector;
 use pqvcs_server_core::{
@@ -75,6 +75,7 @@ const UNAVAILABLE: StorageFailure =
     StorageFailure::Backend(BackendError::new(BackendErrorKind::Unavailable));
 const CORRUPT: StorageFailure =
     StorageFailure::Backend(BackendError::new(BackendErrorKind::CorruptedState));
+const REQUIRED_TLS_VERSION: &str = "TLSv1.3";
 
 /// PostgreSQL connection and resource limits. The connection field is redacted
 /// from Debug output because it may contain credentials.
@@ -82,6 +83,7 @@ const CORRUPT: StorageFailure =
 pub struct StoreConfig {
     connection: String,
     root_certificate_pem: Option<Vec<u8>>,
+    leaf_certificate_pin: Option<[u8; 48]>,
     connect_timeout: Duration,
     statement_timeout: Duration,
     max_object_bytes: usize,
@@ -95,6 +97,10 @@ impl fmt::Debug for StoreConfig {
             .field(
                 "root_certificate_pem",
                 &self.root_certificate_pem.as_ref().map(|_| "<configured>"),
+            )
+            .field(
+                "leaf_certificate_pin",
+                &self.leaf_certificate_pin.as_ref().map(|_| "<configured>"),
             )
             .field("connect_timeout", &self.connect_timeout)
             .field("statement_timeout", &self.statement_timeout)
@@ -136,6 +142,7 @@ impl StoreConfig {
         Ok(Self {
             connection,
             root_certificate_pem: None,
+            leaf_certificate_pin: None,
             connect_timeout,
             statement_timeout,
             max_object_bytes,
@@ -146,6 +153,12 @@ impl StoreConfig {
     /// Adds a PEM root certificate while retaining platform trust roots.
     pub fn with_root_certificate_pem(mut self, pem: Vec<u8>) -> Self {
         self.root_certificate_pem = Some(pem);
+        self
+    }
+
+    /// Pins the expected SHA-384 digest of the server's leaf certificate.
+    pub fn with_leaf_certificate_pin(mut self, sha384_digest: [u8; 48]) -> Self {
+        self.leaf_certificate_pin = Some(sha384_digest);
         self
     }
 }
@@ -228,6 +241,12 @@ impl PgHostedStore {
     /// request. It sends no startup packet, credential, query or application
     /// payload, then closes the upgraded connection after certificate capture.
     pub fn probe_tls_endpoint(&self) -> Result<PgTlsEndpointObservation, StorageFailure> {
+        let leaf_digest = self.probe_leaf_digest(true)?;
+        verify_leaf_pin(self.config.leaf_certificate_pin, &leaf_digest)?;
+        Ok(PgTlsEndpointObservation { leaf_digest })
+    }
+
+    fn probe_leaf_digest(&self, require_loopback: bool) -> Result<[u8; 48], StorageFailure> {
         let parsed = PgConfig::from_str(&self.config.connection).map_err(|_| UNAVAILABLE)?;
         let hosts = parsed.get_hosts();
         let ports = parsed.get_ports();
@@ -245,7 +264,7 @@ impl PgHostedStore {
         let Some(address) = addresses.next() else {
             return Err(UNAVAILABLE);
         };
-        if addresses.next().is_some() || !address.ip().is_loopback() {
+        if addresses.next().is_some() || (require_loopback && !address.ip().is_loopback()) {
             return Err(UNAVAILABLE);
         }
         let mut stream = TcpStream::connect_timeout(&address, self.config.connect_timeout)
@@ -273,9 +292,7 @@ impl PgHostedStore {
             .map_err(|_| UNAVAILABLE)?
             .ok_or(UNAVAILABLE)?;
         let der = certificate.to_der().map_err(|_| UNAVAILABLE)?;
-        Ok(PgTlsEndpointObservation {
-            leaf_digest: sha384(&der),
-        })
+        Ok(sha384(&der))
     }
 
     /// Rereads PostgreSQL's own TLS protocol and cipher facts through a fresh
@@ -292,19 +309,7 @@ impl PgHostedStore {
         let ssl: bool = row.get(0);
         let protocol_version: Option<String> = row.get(1);
         let cipher: Option<String> = row.get(2);
-        if !ssl {
-            return Err(UNAVAILABLE);
-        }
-        let protocol_version = protocol_version.ok_or(CORRUPT)?;
-        let cipher = cipher.ok_or(CORRUPT)?;
-        if protocol_version.is_empty() || cipher.is_empty() {
-            return Err(CORRUPT);
-        }
-        Ok(PgTlsSessionObservation {
-            ssl,
-            protocol_version,
-            cipher,
-        })
+        validate_tls_session(ssl, protocol_version, cipher)
     }
 
     /// Installs the version-one database schema. Normal construction never
@@ -327,6 +332,9 @@ impl PgHostedStore {
 
     fn tls_connector(&self) -> Result<TlsConnector, StorageFailure> {
         let mut tls_builder = TlsConnector::builder();
+        // native-tls 0.2 does not expose a Tlsv13 enum variant; enforce TLS 1.2
+        // as the handshake floor and require TLSv1.3 via pg_stat_ssl reread.
+        tls_builder.min_protocol_version(Some(Protocol::Tlsv12));
         if let Some(pem) = &self.config.root_certificate_pem {
             tls_builder.add_root_certificate(Certificate::from_pem(pem).map_err(|_| UNAVAILABLE)?);
         }
@@ -334,6 +342,10 @@ impl PgHostedStore {
     }
 
     fn connect(&self) -> Result<Client, StorageFailure> {
+        if self.config.leaf_certificate_pin.is_some() {
+            let leaf_digest = self.probe_leaf_digest(false)?;
+            verify_leaf_pin(self.config.leaf_certificate_pin, &leaf_digest)?;
+        }
         let mut config = PgConfig::from_str(&self.config.connection).map_err(|_| UNAVAILABLE)?;
         config
             .ssl_mode(SslMode::Require)
@@ -1042,6 +1054,38 @@ fn sha384(bytes: &[u8]) -> [u8; 48] {
     out.copy_from_slice(hash.as_ref());
     out
 }
+fn verify_leaf_pin(expected: Option<[u8; 48]>, actual: &[u8; 48]) -> Result<(), StorageFailure> {
+    if let Some(pin) = expected {
+        if actual != &pin {
+            return Err(UNAVAILABLE);
+        }
+    }
+    Ok(())
+}
+
+fn validate_tls_session(
+    ssl: bool,
+    protocol_version: Option<String>,
+    cipher: Option<String>,
+) -> Result<PgTlsSessionObservation, StorageFailure> {
+    if !ssl {
+        return Err(UNAVAILABLE);
+    }
+    let protocol_version = protocol_version.ok_or(CORRUPT)?;
+    let cipher = cipher.ok_or(CORRUPT)?;
+    if protocol_version.is_empty() || cipher.is_empty() {
+        return Err(CORRUPT);
+    }
+    if protocol_version != REQUIRED_TLS_VERSION {
+        return Err(UNAVAILABLE);
+    }
+    Ok(PgTlsSessionObservation {
+        ssl,
+        protocol_version,
+        cipher,
+    })
+}
+
 fn map_pg_error(error: postgres::Error) -> StorageFailure {
     if error.is_closed() {
         return UNAVAILABLE;
@@ -1103,5 +1147,73 @@ mod tests {
             vec![0; MAX_RECORD_BYTES / 2 + 1],
         ];
         assert_eq!(check_outbox(&outbox), Err(StorageFailure::BoundsExceeded));
+    }
+
+    #[test]
+    fn tls_session_accepts_tls13() {
+        let obs = validate_tls_session(
+            true,
+            Some("TLSv1.3".to_owned()),
+            Some("TLS_AES_256_GCM_SHA384".to_owned()),
+        )
+        .expect("TLSv1.3 session should be accepted");
+        assert!(obs.ssl);
+        assert_eq!(obs.protocol_version, "TLSv1.3");
+        assert_eq!(obs.cipher, "TLS_AES_256_GCM_SHA384");
+    }
+
+    #[test]
+    fn tls_session_rejects_tls12_plaintext_and_missing_version() {
+        assert_eq!(
+            validate_tls_session(
+                true,
+                Some("TLSv1.2".to_owned()),
+                Some("ECDHE-RSA-AES256-GCM-SHA384".to_owned()),
+            ),
+            Err(UNAVAILABLE)
+        );
+        assert_eq!(
+            validate_tls_session(
+                false,
+                Some("TLSv1.3".to_owned()),
+                Some("TLS_AES_256_GCM_SHA384".to_owned()),
+            ),
+            Err(UNAVAILABLE)
+        );
+        assert_eq!(
+            validate_tls_session(true, None, Some("TLS_AES_256_GCM_SHA384".to_owned())),
+            Err(CORRUPT)
+        );
+        assert_eq!(
+            validate_tls_session(
+                true,
+                Some(String::new()),
+                Some("TLS_AES_256_GCM_SHA384".to_owned()),
+            ),
+            Err(CORRUPT)
+        );
+        assert_eq!(
+            validate_tls_session(true, Some("TLSv1.3".to_owned()), None),
+            Err(CORRUPT)
+        );
+    }
+
+    #[test]
+    fn leaf_pin_verification_fails_closed_on_mismatch() {
+        let expected = [0x11; 48];
+        let actual = [0x22; 48];
+        assert_eq!(verify_leaf_pin(None, &actual), Ok(()));
+        assert_eq!(verify_leaf_pin(Some(expected), &expected), Ok(()));
+        assert_eq!(verify_leaf_pin(Some(expected), &actual), Err(UNAVAILABLE));
+    }
+
+    #[test]
+    fn store_config_redacts_leaf_pin_in_debug() {
+        let config = StoreConfig::new("host=127.0.0.1 dbname=test")
+            .expect("valid config")
+            .with_leaf_certificate_pin([0xAA; 48]);
+        let rendered = format!("{config:?}");
+        assert!(rendered.contains("<configured>"));
+        assert!(!rendered.contains("aa"));
     }
 }
