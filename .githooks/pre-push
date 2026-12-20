@@ -34,13 +34,13 @@ resolve_python() {
 }
 
 without_hook_git_environment() {
-    "$1" -c 'import os,sys; [os.environ.pop(key, None) for key in list(os.environ) if key.startswith("GIT_")]; os.execvp(sys.argv[1], sys.argv[1:])' "$@"
+    "$1" -c 'import os,subprocess,sys; [os.environ.pop(key, None) for key in list(os.environ) if key.startswith("GIT_")]; cmd=sys.argv[1:]; sys.exit(subprocess.run(cmd).returncode) if os.name == "nt" else os.execvp(cmd[0], cmd)' "$@"
 }
 
 without_hook_git_environment_command() {
     python_bin="$1"
     shift
-    "$python_bin" -c 'import os,sys; [os.environ.pop(key, None) for key in list(os.environ) if key.startswith("GIT_")]; os.execvp(sys.argv[2], sys.argv[2:])' hook-environment-launcher "$@"
+    "$python_bin" -c 'import os,subprocess,sys; [os.environ.pop(key, None) for key in list(os.environ) if key.startswith("GIT_")]; cmd=sys.argv[2:]; sys.exit(subprocess.run(cmd).returncode) if os.name == "nt" else os.execvp(cmd[0], cmd)' hook-environment-launcher "$@"
 }
 
 is_zero_oid() {

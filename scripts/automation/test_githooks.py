@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -563,4 +564,56 @@ class GitHooksTest(unittest.TestCase):
         self.assertIn("GitHub Actions SHA pinning", res.stdout)
         self.assertIn("automation unit tests", res.stdout)
         self.assertEqual(check_log.read_text(encoding="utf-8").strip(), "ran")
+
+
+class PrePushLauncherTest(unittest.TestCase):
+    def extract_python_snippet(self, function_name):
+        hook_text = (ROOT / ".githooks" / "pre-push").read_text(encoding="utf-8")
+        pattern = rf"{function_name}\(\) \{{.*?-c '([^']+)'"
+        match = re.search(pattern, hook_text, re.DOTALL)
+        self.assertIsNotNone(match, f"missing python snippet for {function_name}")
+        return match.group(1)
+
+    def test_pre_push_launchers_block_strip_git_env_and_propagate_exit_code(self):
+        with tempfile.TemporaryDirectory() as temp:
+            marker = Path(temp) / "finished.txt"
+            child_script = Path(temp) / "child.py"
+            child_script.write_text(
+                "import os, sys, time\n"
+                "from pathlib import Path\n"
+                "time.sleep(0.2)\n"
+                "leaked = sorted(k for k in os.environ if k.startswith('GIT_'))\n"
+                "Path(sys.argv[1]).write_text(','.join(leaked), encoding='utf-8')\n"
+                "sys.exit(42)\n",
+                encoding="utf-8",
+            )
+            env = os.environ.copy()
+            env["GIT_DIR"] = str(Path(temp) / "fake.git")
+            env["GIT_WORK_TREE"] = str(temp)
+
+            for func_name, extra_args in (
+                ("without_hook_git_environment", []),
+                ("without_hook_git_environment_command", ["hook-environment-launcher"]),
+            ):
+                with self.subTest(function=func_name):
+                    if marker.exists():
+                        marker.unlink()
+                    snippet = self.extract_python_snippet(func_name)
+                    result = subprocess.run(
+                        [
+                            sys.executable,
+                            "-c",
+                            snippet,
+                            *extra_args,
+                            sys.executable,
+                            str(child_script),
+                            str(marker),
+                        ],
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertTrue(marker.exists(), "launcher returned before child finished")
+                    self.assertEqual(marker.read_text(encoding="utf-8"), "")
+                    self.assertEqual(result.returncode, 42, result.stdout + result.stderr)
 
