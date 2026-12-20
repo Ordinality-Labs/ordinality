@@ -3778,7 +3778,7 @@ fn check_protected_v2_evidence(
     Ok(())
 }
 
-fn evaluate_decoded(
+pub(crate) fn evaluate_decoded(
     envelope: &ProofEnvelope,
     evaluation_time: Option<u64>,
     objects: Option<&BTreeMap<Vec<u8>, Vec<u8>>>,
@@ -4625,7 +4625,8 @@ fn evaluate_inner_impl(
     {
         return Err(refusal(RefusalCode::PccCapsuleMismatch, "capsule.manifest.subject").into());
     }
-    if sha384(capsule_bytes)
+    let capsule_digest = sha384(capsule_bytes);
+    if capsule_digest
         != stored_digest(
             envelope,
             RecordKind::Capsule,
@@ -4642,7 +4643,6 @@ fn evaluate_inner_impl(
     if !missing.is_empty() {
         return Err(EvalFailure::Incomplete(missing));
     }
-    let capsule_digest = sha384(capsule_bytes);
     let envelope_digest = projected_envelope_digest(envelope)?;
 
     Ok(AcceptedProof {
