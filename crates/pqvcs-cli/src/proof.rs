@@ -12,10 +12,8 @@
 //! proposed view, revision and tree. They are exact affected-object sets, not
 //! full object closures.
 
-use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::fmt;
 use std::rc::Rc;
 
 use pqvcs_kernel::crypto::Profile;
