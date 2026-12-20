@@ -132,11 +132,24 @@ fn parse_key_file_bytes(path: &Path, bytes: &[u8]) -> Result<Vec<KeyId>, ToolErr
 
 /// Loads pinned Key_IDs from a regular `--key-file`, capped at 64 KiB.
 fn load_key_file(path: &Path) -> Result<Vec<KeyId>, ToolError> {
-    let mut file = open_regular_file(path)?;
+    let mut file = open_regular_file(path).map_err(|err| match err {
+        ToolError::NotRegularFile(p) => ToolError::KeyFile {
+            path: p,
+            reason: "not a regular file".to_owned(),
+        },
+        ToolError::Io { path, source } => ToolError::KeyFile {
+            path,
+            reason: source.to_string(),
+        },
+        other => other,
+    })?;
     let mut bytes = Vec::new();
     Read::take(&mut file, KEY_FILE_READ_CAP)
         .read_to_end(&mut bytes)
-        .map_err(|source| io_error(path, source))?;
+        .map_err(|source| ToolError::KeyFile {
+            path: path.to_path_buf(),
+            reason: source.to_string(),
+        })?;
     if bytes.len() > MAX_KEY_FILE_LEN {
         return Err(ToolError::KeyFile {
             path: path.to_path_buf(),
@@ -144,6 +157,26 @@ fn load_key_file(path: &Path) -> Result<Vec<KeyId>, ToolError> {
         });
     }
     parse_key_file_bytes(path, &bytes)
+}
+
+/// Validates that `--sig-dir` exists, is a directory, and is readable before
+/// any artifact is opened.
+fn validate_sig_dir(dir: &Path) -> Result<(), ToolError> {
+    let meta = std::fs::metadata(dir).map_err(|source| ToolError::SigDir {
+        path: dir.to_path_buf(),
+        reason: source.to_string(),
+    })?;
+    if !meta.is_dir() {
+        return Err(ToolError::SigDir {
+            path: dir.to_path_buf(),
+            reason: "not a directory".to_owned(),
+        });
+    }
+    std::fs::read_dir(dir).map_err(|source| ToolError::SigDir {
+        path: dir.to_path_buf(),
+        reason: source.to_string(),
+    })?;
+    Ok(())
 }
 
 /// Merges inline `--key` pins and `--key-file` pins, validating all key files
@@ -248,8 +281,9 @@ fn verified_json(input: &Path, sig_path: &Path, v: &VerifiedArtifact) -> Json {
     ])
 }
 
-/// Writes the human-readable verification block for one file into `out`.
-fn write_verified_human(out: &mut BatchOut, input: &Path, v: &VerifiedArtifact) {
+/// Writes the human-readable verification block for one file into `out`,
+/// separating claims checked by `verify` from unchecked signer claims.
+fn write_verified_human(out: &mut BatchOut, input: &Path, v: &VerifiedArtifact, args: &VerifyArgs) {
     out.line(format_args!("verified {}", input.display()));
     out.line(format_args!("  digest     {}", v.digest));
     out.line(format_args!(
@@ -262,14 +296,14 @@ fn write_verified_human(out: &mut BatchOut, input: &Path, v: &VerifiedArtifact) 
         escape(v.alg.id())
     ));
     out.line(format_args!("  statement  {}", v.statement_id));
-    out.line(format_args!(
-        "claims made by the signer (not checked by anyone):"
-    ));
-    write_claims_batch(out, &v.claims);
+    write_verified_claims_batch(out, &v.claims, args);
 }
 
 /// `pqvcs-sign verify`: verifies one or more files (Requirement 9). `main`
-/// prints a failure as `NOT VERIFIED: <reason>`.
+/// prints a single-file verification failure as `NOT VERIFIED: <reason>`,
+/// pre-verification setup failures as `pqvcs-sign: <reason>`, and batch
+/// failures as per-file `NOT VERIFIED <file>: <reason>` lines followed by a
+/// summary line.
 pub fn verify(args: &VerifyArgs) -> Result<(), ToolError> {
     verify_with_mode(args, OutputMode::Human)
 }
@@ -301,13 +335,16 @@ pub fn verify_with_mode(args: &VerifyArgs, mode: OutputMode) -> Result<(), ToolE
     }
 
     let pins = load_pins(args)?;
+    if let Some(dir) = &args.sig_dir {
+        validate_sig_dir(dir)?;
+    }
 
     if let [single] = args.files.as_slice() {
         let (sig_path, v) = verify_one(single, &pins, args)?;
         return match mode {
             OutputMode::Human => {
                 let mut out = BatchOut::default();
-                write_verified_human(&mut out, single, &v);
+                write_verified_human(&mut out, single, &v, args);
                 out.line(format_args!(
                     "Pin the digest and the key, not the .pqsig file."
                 ));
@@ -331,7 +368,7 @@ pub fn verify_with_mode(args: &VerifyArgs, mode: OutputMode) -> Result<(), ToolE
             Ok((sig_path, v)) => {
                 verified_paths.push(input.clone());
                 match mode {
-                    OutputMode::Human => write_verified_human(&mut out, input, &v),
+                    OutputMode::Human => write_verified_human(&mut out, input, &v, args),
                     OutputMode::Json => json_files.push(verified_json(input, &sig_path, &v)),
                     OutputMode::Quiet => {}
                 }
@@ -461,17 +498,39 @@ fn print_claims(c: &Claims) -> Result<(), ToolError> {
     Ok(())
 }
 
-/// Writes the Claims into `BatchOut`, escaped; an absent claim shows as `(none)`.
-fn write_claims_batch(out: &mut BatchOut, c: &Claims) {
+/// Writes the Claims into `BatchOut`, separating claims checked against the
+/// caller's inputs/flags from unchecked signer claims. All claim values are
+/// escaped; an absent claim shows as `(none)`.
+fn write_verified_claims_batch(out: &mut BatchOut, c: &Claims, args: &VerifyArgs) {
     let show = |v: &Option<Vec<u8>>| match v {
         Some(b) => format!("\"{}\"", escape(b)),
         None => "(none)".to_owned(),
     };
+    let optional = [
+        ("repository", &c.source_repository, args.repo.is_some()),
+        ("revision  ", &c.source_revision, args.revision.is_some()),
+        ("tag       ", &c.release_tag, args.tag.is_some()),
+        ("run       ", &c.ci_run, args.run.is_some()),
+    ];
+
+    out.line(format_args!(
+        "claims checked (matched against your inputs; not attested by a third-party log):"
+    ));
     out.line(format_args!("  name       {}", show(&c.name)));
-    out.line(format_args!("  repository {}", show(&c.source_repository)));
-    out.line(format_args!("  revision   {}", show(&c.source_revision)));
-    out.line(format_args!("  tag        {}", show(&c.release_tag)));
-    out.line(format_args!("  run        {}", show(&c.ci_run)));
+    for (label, value, checked) in &optional {
+        if *checked {
+            out.line(format_args!("  {label} {}", show(value)));
+        }
+    }
+
+    out.line(format_args!(
+        "unchecked signer claims (not checked by anyone):"
+    ));
+    for (label, value, checked) in &optional {
+        if !*checked {
+            out.line(format_args!("  {label} {}", show(value)));
+        }
+    }
     out.line(format_args!(
         "  signed at  {} (UTC)",
         utc_time(c.signing_time)
@@ -533,6 +592,28 @@ mod tests {
         let err = load_key_file(&path).unwrap_err();
         assert_eq!(err.stable_kind(), "key_file_error");
         assert!(err.to_string().contains("64 KiB"), "{err}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn validate_sig_dir_accepts_directory_and_rejects_missing_or_file() {
+        let dir = std::env::temp_dir().join(format!("pqvcs-sign-sig-dir-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert!(validate_sig_dir(&dir).is_ok());
+
+        let missing = dir.join("missing");
+        let err = validate_sig_dir(&missing).unwrap_err();
+        assert_eq!(err.stable_kind(), "sig_dir_error");
+        assert!(err.is_verify_setup_error());
+
+        let file = dir.join("regular.txt");
+        fs::write(&file, b"hello").unwrap();
+        let err = validate_sig_dir(&file).unwrap_err();
+        assert_eq!(err.stable_kind(), "sig_dir_error");
+        assert!(err.is_verify_setup_error());
+        assert!(err.to_string().contains("not a directory"), "{err}");
+
         fs::remove_dir_all(&dir).unwrap();
     }
 }

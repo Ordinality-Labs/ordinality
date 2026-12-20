@@ -109,6 +109,14 @@ pub enum ToolError {
         /// What is wrong with the key file.
         reason: String,
     },
+    /// A `--sig-dir` for verification is missing, unreadable, or not a directory.
+    #[error("{}: {reason}", path.display())]
+    SigDir {
+        /// The signature directory path concerned.
+        path: PathBuf,
+        /// What is wrong with the signature directory.
+        reason: String,
+    },
     /// Batch signing failed after planning succeeded, carrying partial progress
     /// for structured JSON error reporting.
     #[error("{source}")]
@@ -150,6 +158,7 @@ impl ToolError {
             Self::Verify(e) => artifact_error_kind(e),
             Self::KeyStore { .. } => "key_store_error",
             Self::KeyFile { .. } => "key_file_error",
+            Self::SigDir { .. } => "sig_dir_error",
             Self::CiNeedsKey => "ci_needs_key",
             Self::ProfileFixed { .. } => "profile_fixed",
             Self::SecretExists { .. } => "secret_exists",
@@ -165,6 +174,13 @@ impl ToolError {
                 .first()
                 .map_or("batch_verify_failed", |(_, e)| e.stable_kind()),
         }
+    }
+
+    /// Returns `true` when this error is a pre-verification setup failure
+    /// (such as a bad `--key-file` or `--sig-dir`) rather than a failed
+    /// artifact verification.
+    pub fn is_verify_setup_error(&self) -> bool {
+        matches!(self, Self::KeyFile { .. } | Self::SigDir { .. })
     }
 }
 
