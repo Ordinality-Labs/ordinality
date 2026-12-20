@@ -514,6 +514,8 @@ pub fn verify_warrant_authority(
     verify_warrant_device_signature(signed_warrant, profile, delegator_key)
         .map_err(|_| PccRefusal::new(RefusalCode::AcwSignatureInvalid, "warrant.signature"))?;
     Ok(())
+}
+
 fn is_strictly_ascending(items: &[Vec<u8>]) -> bool {
     items
         .iter()
@@ -2704,6 +2706,9 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.code, RefusalCode::AcwSignatureInvalid);
         assert_eq!(err.field, "warrant.signature");
+    }
+
+    #[test]
     fn validate_warrant_binding_refusal_precedence_and_unsorted_public_structs() {
         let mut f = fixture();
         let agent = agent(&f, [9; 16]);

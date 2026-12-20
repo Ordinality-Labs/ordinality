@@ -9802,6 +9802,8 @@ pub(crate) mod tests {
                 "invalid signature must never downgrade to Incomplete"
             );
         }
+    }
+
     #[test]
     fn warrant_path_coverage_refusal_precedence_and_unsorted_fallback() {
         // Extra warrant path when all proposal paths are covered -> AcwPathSetMismatch.
