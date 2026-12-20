@@ -5,8 +5,8 @@ use crate::capsule;
 use crate::config::Profile;
 use crate::rec_codec::{SignedHeader, TypedId};
 use crate::signer_roster::Operator;
+use crate::test_helpers::{sha384, sha384_array, typed_id_sha384 as typed_id};
 use crate::wire::{testenc as e, PROFILE_DEFAULT_ID};
-use aws_lc_rs::digest;
 
 const ORIGIN: &[u8] = b"log.example/publication";
 const PUBLISHER: &[u8] = b"pub+zzzz";
@@ -17,24 +17,6 @@ const OP3_KEY: &[u8] = b"n3+dddd";
 const OP4_KEY: &[u8] = b"n4+eeee";
 const ZERO_ROOT_B64: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 const SIG_B64: &str = "MTIzNA==";
-
-fn sha384(bytes: &[u8]) -> Vec<u8> {
-    digest::digest(&digest::SHA384, bytes).as_ref().to_vec()
-}
-
-fn sha384_array(bytes: &[u8]) -> [u8; 48] {
-    let digest = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    out
-}
-
-fn typed_id(fill: u8) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest: vec![fill; 48],
-    }
-}
 
 fn typed_id_digest(digest: Vec<u8>) -> TypedId {
     TypedId {

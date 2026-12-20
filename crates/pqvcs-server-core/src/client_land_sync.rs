@@ -1289,13 +1289,7 @@ pub fn classify_land_outcome(
 mod tests {
     use super::*;
     use crate::config::Profile;
-
-    fn id(fill: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![fill; 48],
-        }
-    }
+    use crate::test_helpers::typed_id_sha384 as id;
 
     fn cursor(fill: u8) -> RemoteCursor {
         RemoteCursor {

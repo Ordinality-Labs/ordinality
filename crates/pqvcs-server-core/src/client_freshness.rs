@@ -1340,6 +1340,7 @@ impl<S: StorageFs> ClientFreshnessClock<S> {
 mod tests {
     use super::*;
     use crate::storage::{PublishMode, PublishReceipt, StorageObjectMetadata};
+    use crate::test_helpers::typed_id_sha384 as id;
 
     impl StorageFs for () {
         fn read_at(
@@ -1379,13 +1380,6 @@ mod tests {
 
     fn interval(lo: u64, hi: u64) -> TimeIntervalMs {
         TimeIntervalMs::new(lo, hi).expect("test interval")
-    }
-
-    fn id(fill: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![fill; 48],
-        }
     }
 
     fn pin() -> ClientFreshnessPin {

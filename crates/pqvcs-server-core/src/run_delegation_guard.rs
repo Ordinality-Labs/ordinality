@@ -1354,6 +1354,7 @@ mod tests {
         SignedHeader as DelegationHeader,
     };
     use crate::rec_codec::{Ctx, HashAlg, SignedHeader};
+    use crate::test_helpers::typed_id_sha384 as typed;
 
     // Feature: m4-server-core, Property AT-16/AT-17/AT-C19: closed-run agent land guard
 
@@ -1365,13 +1366,6 @@ mod tests {
     const DEVICE: [u8; 48] = [7; 48];
     const AGENT: [u8; 48] = [8; 48];
     const RUN: [u8; 16] = [9; 16];
-
-    fn typed(byte: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![byte; 48],
-        }
-    }
 
     fn bytes(byte: u8) -> Vec<u8> {
         vec![byte; 48]

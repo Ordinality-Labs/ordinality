@@ -1,12 +1,5 @@
 use super::*;
-
-fn tuple(count: u64, end: u64, fill: u8) -> Tuple {
-    Tuple {
-        count,
-        end,
-        root: vec![fill; 48],
-    }
-}
+use crate::test_helpers::tuple;
 
 fn pin() -> CommittedPin {
     CommittedPin {

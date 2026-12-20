@@ -598,14 +598,7 @@ fn evaluate_approval_basis_impl(
 mod tests {
     // Feature: m4-server-core, Property AT-A-HUM: evidence-bound approval basis
     use super::*;
-    use crate::rec_codec::HashAlg;
-
-    fn id(seed: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![seed; 48],
-        }
-    }
+    use crate::test_helpers::typed_id_sha384 as id;
 
     fn account(seed: u8) -> [u8; 16] {
         [seed; 16]

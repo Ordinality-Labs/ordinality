@@ -16,6 +16,7 @@ use crate::rec_codec::TypedId;
 use crate::repo_binding::{HashAlgorithm, PayloadId, RepoBinding};
 use crate::signer_roster::{Operator, Roster};
 use crate::suffix_preimages::PolicySnapshot;
+use crate::test_helpers::typed_id_sha384 as id;
 use crate::verify::{
     AuthorizationStatus, FreshnessStatus, IntegrityStatus, LegacyUnbound, OrderStatus,
     RedactionStatus, StrictWitnessStatus, TimeTier, VerifierStatus, WitnessQuorumStatus,
@@ -32,13 +33,6 @@ const ARTIFACT: [u8; 16] = [12; 16];
 const ORIGIN: &[u8] = b"test-origin";
 const COVER_SIZE: u64 = 8;
 const PRIOR_SIZE: u64 = 4;
-
-fn id(fill: u8) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest: vec![fill; 48],
-    }
-}
 
 fn locator() -> Locator {
     let text = format!(

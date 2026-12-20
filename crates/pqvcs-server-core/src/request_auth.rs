@@ -850,6 +850,7 @@ mod tests {
     use crate::config::Profile;
     use crate::http_request::{HashAlgorithm, SignatureAlgorithm};
     use crate::seams::{AdapterKind, SeamAdapter};
+    use crate::test_helpers::http_request_ctx as ctx;
 
     struct TestEntropy(u64);
 
@@ -876,16 +877,6 @@ mod tests {
             profile: Profile::Strict,
             algorithm: crate::http_request::SignatureAlgorithm::MlDsa87,
             key_ids: vec![[fill; 48]],
-        }
-    }
-
-    fn ctx() -> Ctx {
-        Ctx {
-            domain: [1; 16],
-            journal: [2; 16],
-            repo: Some([3; 16]),
-            target_log: [4; 16],
-            policy_epoch: 7,
         }
     }
 

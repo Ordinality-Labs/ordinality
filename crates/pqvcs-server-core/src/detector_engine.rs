@@ -1368,13 +1368,11 @@ fn scan_compiled_window(
 mod tests {
     // Feature: m4-server-core, Property 11/AT-C07/AT-C09: detector engine
     use super::*;
-    use crate::hard_authorization::PolicyScope;
     use crate::policy::{Policy, Rule, Voter};
-    use crate::rec_codec::put_b;
     use crate::rule_manifest::{RuleEntry, RuleManifest};
     use crate::scan_input::logical_input;
     use crate::signed_rule_loader::{RuleBytes, RuleResolution, SignedRuleLoader};
-    use aws_lc_rs::digest;
+    use crate::test_helpers::{policy_scope as scope, sha384_array as sha384, strict_pk};
 
     const ENGINE: [u8; 48] = [0x51; 48];
     const AWS_RULE: &[u8] =
@@ -1395,28 +1393,6 @@ mod tests {
 
     fn private_key_marker() -> Vec<u8> {
         [b"-----BEGIN EC ".as_slice(), b"PRIVATE KEY-----".as_slice()].concat()
-    }
-
-    fn sha384(bytes: &[u8]) -> [u8; 48] {
-        let digest = digest::digest(&digest::SHA384, bytes);
-        let mut out = [0u8; 48];
-        out.copy_from_slice(digest.as_ref());
-        out
-    }
-
-    fn strict_pk(fill: u8) -> Vec<u8> {
-        let mut out = Vec::new();
-        put_b(&mut out, b"ML-DSA-87").unwrap();
-        put_b(&mut out, &vec![fill; 2_592]).unwrap();
-        out
-    }
-
-    fn scope() -> PolicyScope {
-        PolicyScope {
-            domain: [1; 16],
-            repo: Some([2; 16]),
-            epoch: 7,
-        }
     }
 
     fn policy(manifest_digest: [u8; 48]) -> Policy {

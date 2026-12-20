@@ -2540,8 +2540,8 @@ mod tests {
     // Feature: m4-server-core, Property 11/AT-C07/AT-C09: detector promotion
     use super::*;
     use crate::detector_provider_adapter::{
-        AdapterFileInput, AdapterScanInput, DetectorAdapterLimits, DetectorProviderAdapter,
-        EmbeddedDetectorProvider, ProviderSelection,
+        AdapterFileInput, DetectorAdapterLimits, DetectorProviderAdapter, EmbeddedDetectorProvider,
+        ProviderSelection,
     };
     use crate::differential_harness::{
         canonical_case_inventory_digest, BlindCaseInput, BlindCaseInventoryEntry,
@@ -2550,30 +2550,15 @@ mod tests {
         DifferentialHarness, DifferentialLimits, PairedCaseReport, SelectedEngineBars,
     };
     use crate::policy::{Policy, Rule, Voter};
-    use crate::rec_codec::{put_b, Ctx, HashAlg, TypedId};
     use crate::rule_manifest::{RuleEntry, RuleManifest};
     use crate::seams::{AdapterKind, SeamAdapter};
     use crate::signed_rule_loader::{
         AuthorizedRuleSet, RuleBytes, RuleResolution, SignedRuleLoader,
     };
+    use crate::test_helpers::{leaked_file, policy_scope as scope, scan_input, strict_pk};
 
     const ENGINE: [u8; 48] = [0x51; 48];
     const TOKEN_RULE: &[u8] = br"\btok_[A-Z0-9]{8}\b";
-
-    fn strict_pk(fill: u8) -> Vec<u8> {
-        let mut out = Vec::new();
-        put_b(&mut out, b"ML-DSA-87").unwrap();
-        put_b(&mut out, &vec![fill; 2_592]).unwrap();
-        out
-    }
-
-    fn scope() -> PolicyScope {
-        PolicyScope {
-            domain: [1; 16],
-            repo: Some([2; 16]),
-            epoch: 7,
-        }
-    }
 
     fn policy_for_scope(manifest_digest: [u8; 48], policy_scope: PolicyScope) -> Policy {
         Policy {
@@ -2647,30 +2632,6 @@ mod tests {
             token.push(b'A'.saturating_add(index));
         }
         token
-    }
-
-    fn leaked_file(path: &'static [u8], bytes: &[u8]) -> AdapterFileInput<'static> {
-        let bytes: &'static [u8] = Box::leak(bytes.to_vec().into_boxed_slice());
-        let chunks: &'static [&[u8]] = Box::leak(vec![bytes].into_boxed_slice());
-        AdapterFileInput { path, chunks }
-    }
-
-    fn scan_input(files: Vec<AdapterFileInput<'static>>) -> AdapterScanInput<'static> {
-        AdapterScanInput {
-            scan_context: Ctx {
-                domain: scope().domain,
-                journal: [9; 16],
-                repo: scope().repo,
-                target_log: [10; 16],
-                policy_epoch: scope().epoch,
-            },
-            candidate: TypedId {
-                alg: HashAlg::Sha384,
-                digest: vec![8; 48],
-            },
-            policy_scope: scope(),
-            files,
-        }
     }
 
     fn blind_case(files: Vec<AdapterFileInput<'static>>) -> BlindCaseInput<'static> {

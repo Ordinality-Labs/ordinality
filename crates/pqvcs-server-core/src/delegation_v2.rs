@@ -635,6 +635,9 @@ mod tests {
     use crate::field_wire::test_b;
     use crate::rec_codec::testenc::Parts;
     use crate::rec_codec::MAX_LIST_ITEMS;
+    use crate::test_helpers::{
+        d as test_d, k as test_k, test_n, u as test_u, wire_error as error, write_u32, write_u64,
+    };
 
     const TAG_LEN: usize = 20;
     const TOTAL_LEN: usize = 474;
@@ -669,22 +672,6 @@ mod tests {
     const ACTION9_AT: usize = 421;
     const NOT_BEFORE_AT: usize = 429;
     const DENY_COUNT: usize = 470;
-
-    fn test_n(value: usize) -> Vec<u8> {
-        u32::try_from(value).unwrap().to_be_bytes().to_vec()
-    }
-
-    fn test_u(value: u64) -> Vec<u8> {
-        value.to_be_bytes().to_vec()
-    }
-
-    fn test_d(fill: u8) -> Vec<u8> {
-        test_b(&[fill; 16])
-    }
-
-    fn test_k(fill: u8) -> Vec<u8> {
-        test_b(&[fill; 48])
-    }
 
     fn good_parts() -> Parts {
         Parts(vec![
@@ -788,20 +775,8 @@ mod tests {
         DelegationV2::decode(bytes, &expect())
     }
 
-    fn error(label: ErrorLabel, field: &'static str, offset: usize) -> WireError {
-        WireError::new(label, field, offset)
-    }
-
     fn assert_decode_error(bytes: &[u8], label: ErrorLabel, field: &'static str, offset: usize) {
         assert_eq!(decode(bytes), Err(error(label, field, offset)));
-    }
-
-    fn write_u32(bytes: &mut [u8], at: usize, value: u32) {
-        bytes[at..at + 4].copy_from_slice(&value.to_be_bytes());
-    }
-
-    fn write_u64(bytes: &mut [u8], at: usize, value: u64) {
-        bytes[at..at + 8].copy_from_slice(&value.to_be_bytes());
     }
 
     #[test]

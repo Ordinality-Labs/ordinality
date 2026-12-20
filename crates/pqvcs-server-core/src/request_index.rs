@@ -742,14 +742,7 @@ fn record_nonce(record_digest: Digest48) -> CasNonce {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn scope(fill: u8) -> RequestScope {
-        RequestScope::new(
-            [fill; 16],
-            [fill.wrapping_add(1); 16],
-            [fill.wrapping_add(2); 16],
-        )
-    }
+    use crate::test_helpers::request_scope as scope;
 
     // Feature: m4-server-core, Property AT-08/AT-C08: immutable request index codecs are exact
     #[test]

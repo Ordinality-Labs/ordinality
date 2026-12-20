@@ -591,11 +591,12 @@ mod tests {
         RealProcessRecorderPaths, RealProcessRequestId, RealProcessRole, ResponseCapture,
         ResponseObservation, RestartCapture, RestartCause,
     };
-    use crate::rec_codec::{HashAlg, TypedId};
+    use crate::rec_codec::HashAlg;
     use crate::request_index::RequestToken;
     use crate::storage::{
         FenceToken, PublishMode, PublishReceipt, StorageFs, StorageObjectMetadata, StoragePath,
     };
+    use crate::test_helpers::typed_id_sha384 as typed_id;
     use std::collections::BTreeMap;
 
     #[derive(Debug, Default)]
@@ -701,13 +702,6 @@ mod tests {
 
         fn sync_dir(&mut self, _path: &StoragePath) -> Result<(), StorageFailure> {
             Ok(())
-        }
-    }
-
-    fn typed_id(fill: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![fill; HashAlg::Sha384.width()],
         }
     }
 

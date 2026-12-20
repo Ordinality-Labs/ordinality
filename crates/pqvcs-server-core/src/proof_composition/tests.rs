@@ -2,19 +2,13 @@
 
 use super::*;
 use crate::rec_codec::HashAlg;
+use crate::test_helpers::typed_id_sha384 as typed;
 
 const DOMAIN: [u8; 16] = [0x11; 16];
 const REPO: [u8; 16] = [0x22; 16];
 const JOURNAL: [u8; 16] = [0x33; 16];
 const TARGET: [u8; 16] = [0x44; 16];
 const NOTE: [u8; 32] = [0x77; 32];
-
-fn typed(fill: u8) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest: vec![fill; 48],
-    }
-}
 
 fn pin() -> ProofSubjectPin {
     ProofSubjectPin {

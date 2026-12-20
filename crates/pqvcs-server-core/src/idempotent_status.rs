@@ -873,22 +873,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn scope(fill: u8) -> RequestScope {
-        RequestScope::new(
-            [fill; 16],
-            [fill.wrapping_add(1); 16],
-            [fill.wrapping_add(2); 16],
-        )
-    }
-
-    fn tuple(count: u64, end: u64, fill: u8) -> Tuple {
-        Tuple {
-            count,
-            end,
-            root: vec![fill; 48],
-        }
-    }
+    use crate::test_helpers::{request_scope as scope, tuple};
 
     fn pin() -> InstalledGroupPin {
         InstalledGroupPin {

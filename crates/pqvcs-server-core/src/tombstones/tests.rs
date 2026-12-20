@@ -1,6 +1,7 @@
 use super::*;
 use crate::proof_preimage::NativeHasher;
 use crate::rec_codec::testenc as e;
+use crate::test_helpers::typed_id_sha384 as object;
 
 // Feature: m4-server-core, Property AT-C03/V-RED-01-07: tombstone replay and access fencing
 
@@ -29,13 +30,6 @@ impl NativeHasher for TestHasher {
 }
 
 static HASHER: TestHasher = TestHasher;
-
-fn object(fill: u8) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest: vec![fill; 48],
-    }
-}
 
 fn row(copy: u8, outcome: u64, ack: &[u8]) -> Vec<u8> {
     [e::d(copy), e::k(copy), e::u(outcome), e::b(ack)].concat()

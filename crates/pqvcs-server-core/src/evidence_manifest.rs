@@ -161,6 +161,7 @@ mod tests {
     use crate::config::Profile;
     use crate::rec_codec::testenc::{self as e, Parts};
     use crate::rec_codec::{HashAlg, MAX_RECORD_BYTES};
+    use crate::test_helpers::{list_count, typed_id_sha384 as typed384};
 
     // Feature: m4-server-core, Property AT-13/AT-C11: evidencemanifest/v1 positive and single-field negatives
 
@@ -168,22 +169,11 @@ mod tests {
         [e::b(b"sha512"), e::b(&[fill; 64])].concat()
     }
 
-    fn typed384(fill: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![fill; 48],
-        }
-    }
-
     fn typed512(fill: u8) -> TypedId {
         TypedId {
             alg: HashAlg::Sha512,
             digest: vec![fill; 64],
         }
-    }
-
-    fn list_count(count: u32, items: &[Vec<u8>]) -> Vec<u8> {
-        [count.to_be_bytes().to_vec(), items.concat()].concat()
     }
 
     fn parts() -> Parts {

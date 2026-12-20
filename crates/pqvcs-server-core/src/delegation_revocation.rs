@@ -263,6 +263,9 @@ mod tests {
     use crate::error::{DomainError, RefusalReason};
     use crate::field_wire::test_b;
     use crate::rec_codec::testenc::Parts;
+    use crate::test_helpers::{
+        d as test_d, repo_ctx as ctx_value, u as test_u, wire_error as error, write_u32, write_u64,
+    };
 
     const TAG_LEN: usize = 31;
     const TOTAL_LEN: usize = 189;
@@ -284,14 +287,6 @@ mod tests {
     const REASON_START: usize = 181;
     const REASON_AT: usize = 188;
 
-    fn test_u(value: u64) -> Vec<u8> {
-        value.to_be_bytes().to_vec()
-    }
-
-    fn test_d(fill: u8) -> Vec<u8> {
-        test_b(&[fill; CTX_ID_LEN])
-    }
-
     fn good_parts() -> Parts {
         Parts(vec![
             ("tag", b"pqvcs/delegation-revocation/v1\0".to_vec()),
@@ -312,16 +307,6 @@ mod tests {
 
     fn with_part(name: &str, replacement: Vec<u8>) -> Vec<u8> {
         good_parts().with(name, replacement).bytes()
-    }
-
-    fn ctx_value() -> Ctx {
-        Ctx {
-            domain: [1; CTX_ID_LEN],
-            journal: [2; CTX_ID_LEN],
-            repo: [3; CTX_ID_LEN],
-            target_log: [4; CTX_ID_LEN],
-            policy_epoch: 7,
-        }
     }
 
     fn grant_id() -> PayloadId {
@@ -350,20 +335,8 @@ mod tests {
         DelegationRevocation::decode(bytes, &expect())
     }
 
-    fn error(label: ErrorLabel, field: &'static str, offset: usize) -> WireError {
-        WireError::new(label, field, offset)
-    }
-
     fn assert_decode_error(bytes: &[u8], label: ErrorLabel, field: &'static str, offset: usize) {
         assert_eq!(decode(bytes), Err(error(label, field, offset)));
-    }
-
-    fn write_u32(bytes: &mut [u8], at: usize, value: u32) {
-        bytes[at..at + 4].copy_from_slice(&value.to_be_bytes());
-    }
-
-    fn write_u64(bytes: &mut [u8], at: usize, value: u64) {
-        bytes[at..at + 8].copy_from_slice(&value.to_be_bytes());
     }
 
     #[test]

@@ -1323,16 +1323,10 @@ mod tests {
     use crate::prepare::IfMatch;
     use crate::real_process_recorder::{RealProcessIdentity, RealProcessRole, ResponseObservation};
     use crate::rec_codec::HashAlg;
+    use crate::test_helpers::typed_id_sha384 as digest;
 
     fn token(value: u64) -> RequestToken {
         RequestToken::from_u64(value)
-    }
-
-    fn digest(fill: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![fill; HashAlg::Sha384.width()],
-        }
     }
 
     fn head(index: u64, fill: u8) -> HeadPosition {

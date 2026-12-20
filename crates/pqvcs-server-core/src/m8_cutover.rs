@@ -2334,9 +2334,10 @@ pub fn evaluate_restore(
 mod tests {
     use super::*;
     use crate::config::Profile;
-    use crate::rec_codec::{put_b, testenc as e, Ctx, SignedHeader, TypedId};
+    use crate::rec_codec::{put_b, testenc as e, Ctx, SignedHeader};
     use crate::roster_transition::RosterTransition;
     use crate::signer_roster::Operator;
+    use crate::test_helpers::typed_id_sha384 as root;
 
     const DOMAIN: [u8; 16] = [1; 16];
     const JOURNAL: [u8; 16] = [2; 16];
@@ -2434,13 +2435,6 @@ mod tests {
             algorithm: ALG_STRICT.to_vec(),
             key_ids: vec![SIGNER],
             profile_offset: 0,
-        }
-    }
-
-    fn root(fill: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![fill; 48],
         }
     }
 

@@ -416,6 +416,7 @@ mod tests {
         RevocationEvidence, RunOpEvidence, TerminalEvidence, GRANT_ALLOW, OP_RUN_START,
         PURPOSE_LAND_BIT,
     };
+    use crate::test_helpers::typed_id_sha384 as typed;
     use crate::time::TimeIntervalMs;
 
     // Feature: m4-server-core, Property AT-16/AT-17/AT-20: intent bindings
@@ -430,12 +431,6 @@ mod tests {
     const RUN: [u8; 16] = [9; 16];
     const RUN_END: u64 = 7;
 
-    fn typed(byte: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![byte; 48],
-        }
-    }
     fn bytes48(byte: u8) -> Vec<u8> {
         vec![byte; 48]
     }

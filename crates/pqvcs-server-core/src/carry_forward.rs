@@ -271,19 +271,12 @@ mod tests {
     use crate::approval_basis::AssuranceLevel;
     use crate::merge::TreeObjectMode;
     use crate::policy::Voter;
-    use crate::rec_codec::HashAlg;
+    use crate::test_helpers::typed_id_sha384 as id;
 
     // Feature: m4-server-core, Property AT-14/AT-15/AT-A-HUM: carry-forward replay
 
     const DOMAIN: [u8; 16] = [0xd0; 16];
     const REPO: [u8; 16] = [0x20; 16];
-
-    fn id(seed: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![seed; 48],
-        }
-    }
 
     fn object(seed: u8, bytes: &[u8]) -> TreeEntry {
         TreeEntry::new(TreeObjectMode::Blob, vec![seed; 48], bytes.to_vec()).unwrap()

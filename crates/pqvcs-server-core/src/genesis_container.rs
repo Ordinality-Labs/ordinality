@@ -497,6 +497,7 @@ pub(crate) mod tests {
     use crate::id::Digest48;
     use crate::logkeycert_v2::{TAG as CERT_TAG, USAGE_CHECKPOINT};
     use crate::policy::{Policy, Rule, Voter};
+    pub(crate) use crate::test_helpers::Rec;
     use crate::wire::testenc as e;
 
     // Feature: m4-server-core, Property AT-A-GEN: genesis container positive and single-field negatives
@@ -522,19 +523,6 @@ pub(crate) mod tests {
     }
     pub(crate) fn strict(fill: u8) -> Vec<u8> {
         [e::b(ALG_STRICT), e::b(&vec![fill; 2592])].concat()
-    }
-
-    #[derive(Clone)]
-    pub(crate) struct Rec(pub(crate) Vec<(&'static str, Vec<u8>)>);
-    impl Rec {
-        fn bytes(&self) -> Vec<u8> {
-            self.0.iter().flat_map(|(_, v)| v.clone()).collect()
-        }
-        fn with(&self, name: &str, value: Vec<u8>) -> Rec {
-            let mut out = self.clone();
-            out.0.iter_mut().find(|(n, _)| *n == name).unwrap().1 = value;
-            out
-        }
     }
 
     fn cert(kind_mask: u64, domain: u8, key: u8) -> Vec<u8> {

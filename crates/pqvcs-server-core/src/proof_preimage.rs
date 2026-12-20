@@ -1046,6 +1046,7 @@ mod tests {
     use super::*;
     use crate::capsule::{Manifest, Section, SubjectKind};
     use crate::rec_codec::testenc as e;
+    use crate::test_helpers::typed_id_sha384 as fill_id;
 
     fn fake_hash(alg: HashAlg, bytes: &[u8]) -> Option<Vec<u8>> {
         let width = alg.width();
@@ -1068,13 +1069,6 @@ mod tests {
         TypedId {
             alg: HashAlg::Sha384,
             digest: fake_hash(HashAlg::Sha384, payload).unwrap(),
-        }
-    }
-
-    fn fill_id(fill: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![fill; 48],
         }
     }
 

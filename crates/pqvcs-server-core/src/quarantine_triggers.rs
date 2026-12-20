@@ -737,19 +737,13 @@ mod tests {
     use crate::rec_codec::HashAlg;
     use crate::rule_manifest::RuleEntry;
     use crate::scan_evidence::Finding;
+    use crate::test_helpers::typed_id_sha384 as typed;
 
     // Feature: m4-server-core, Property AT-C03/AT-C09: quarantine triggers and no bypass
 
     const PROPOSER: u8 = 0xac;
     const ENGINE: [u8; 48] = [0x41; 48];
     const MANIFEST_DIGEST: [u8; 48] = [0x52; 48];
-
-    fn typed(fill: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![fill; 48],
-        }
-    }
 
     fn scan_ctx() -> Ctx {
         Ctx {

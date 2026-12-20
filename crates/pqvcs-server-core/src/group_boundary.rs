@@ -362,6 +362,7 @@ pub fn accept_boundary<'a>(
 mod tests {
     // Feature: m4-server-core, Property AT-C01/AT-09: group descriptor and HWM codec
     use super::*;
+    use crate::test_helpers::tuple;
     use crate::wire::testenc as e;
 
     const SHA384: NativeHash = NativeHash::Sha384;
@@ -375,14 +376,6 @@ mod tests {
                 end: role.header_len(),
                 root: vec![0; hash.width()],
             },
-        }
-    }
-
-    fn tuple(count: u64, end: u64, fill: u8) -> Tuple {
-        Tuple {
-            count,
-            end,
-            root: vec![fill; 48],
         }
     }
 

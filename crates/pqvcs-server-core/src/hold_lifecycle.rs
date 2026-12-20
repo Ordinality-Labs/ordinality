@@ -735,7 +735,8 @@ mod tests {
     use crate::identity_replay::PURPOSE_LAND;
     use crate::policy::Rule;
     use crate::policy_receipt::Provenance;
-    use crate::rec_codec::{Ctx, HashAlg, SignedHeader};
+    use crate::rec_codec::{Ctx, SignedHeader};
+    use crate::test_helpers::typed_id_sha384 as id;
 
     fn grant(seed: u8, pattern: &[u8], effect: u64) -> Rule {
         Rule::Grant {
@@ -797,13 +798,6 @@ mod tests {
         AcceptanceWindow {
             lower_ms: 10,
             upper_ms: 20,
-        }
-    }
-
-    fn id(seed: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![seed; 48],
         }
     }
 

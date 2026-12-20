@@ -316,6 +316,10 @@ mod tests {
     use crate::error::{DomainError, RefusalReason};
     use crate::field_wire::test_b;
     use crate::rec_codec::testenc::Parts;
+    use crate::test_helpers::{
+        d as test_d, k as test_k, repo_ctx as ctx_value, u as test_u, wire_error as error,
+        write_u32,
+    };
 
     const TAG_LEN: usize = 22;
     const TOTAL_LEN: usize = 279;
@@ -341,18 +345,6 @@ mod tests {
     const REGION_CONTENT: usize = 216;
     const CERT_PREFIX: usize = 227;
 
-    fn test_u(value: u64) -> Vec<u8> {
-        value.to_be_bytes().to_vec()
-    }
-
-    fn test_d(fill: u8) -> Vec<u8> {
-        test_b(&[fill; CTX_ID_LEN])
-    }
-
-    fn test_k(fill: u8) -> Vec<u8> {
-        test_b(&[fill; K_LEN])
-    }
-
     fn good_parts() -> Parts {
         Parts(vec![
             ("tag", b"pqvcs/repo-binding/v1\0".to_vec()),
@@ -376,16 +368,6 @@ mod tests {
 
     fn with_part(name: &str, replacement: Vec<u8>) -> Vec<u8> {
         good_parts().with(name, replacement).bytes()
-    }
-
-    fn ctx_value() -> Ctx {
-        Ctx {
-            domain: [1; CTX_ID_LEN],
-            journal: [2; CTX_ID_LEN],
-            repo: [3; CTX_ID_LEN],
-            target_log: [4; CTX_ID_LEN],
-            policy_epoch: 7,
-        }
     }
 
     fn template_id() -> PayloadId {
@@ -420,16 +402,8 @@ mod tests {
         RepoBinding::decode(bytes, &expect())
     }
 
-    fn error(label: ErrorLabel, field: &'static str, offset: usize) -> WireError {
-        WireError::new(label, field, offset)
-    }
-
     fn assert_decode_error(bytes: &[u8], label: ErrorLabel, field: &'static str, offset: usize) {
         assert_eq!(decode(bytes), Err(error(label, field, offset)));
-    }
-
-    fn write_u32(bytes: &mut [u8], at: usize, value: u32) {
-        bytes[at..at + 4].copy_from_slice(&value.to_be_bytes());
     }
 
     fn expected_truncation_error(parts: &Parts, cut: usize) -> WireError {

@@ -465,14 +465,7 @@ pub fn project_delivery(
 mod tests {
     use super::*;
     use crate::rec_codec::HashAlg;
-
-    fn scope(fill: u8) -> RequestScope {
-        RequestScope::new(
-            [fill; 16],
-            [fill.wrapping_add(1); 16],
-            [fill.wrapping_add(2); 16],
-        )
-    }
+    use crate::test_helpers::request_scope as scope;
 
     fn key(fill: u8) -> DeliveryAttemptKey {
         DeliveryAttemptKey::new(

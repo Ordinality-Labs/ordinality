@@ -551,22 +551,10 @@ mod tests {
     use crate::config::Profile;
     use crate::field_wire::{test_b, MIN_KEY_ID_ITEM_LEN};
     use crate::rec_codec::testenc::Parts;
-
-    fn test_n(value: usize) -> Vec<u8> {
-        u32::try_from(value).unwrap().to_be_bytes().to_vec()
-    }
-
-    fn test_u(value: u64) -> Vec<u8> {
-        value.to_be_bytes().to_vec()
-    }
-
-    fn test_d(fill: u8) -> Vec<u8> {
-        test_b(&[fill; 16])
-    }
-
-    fn test_k(fill: u8) -> Vec<u8> {
-        test_b(&[fill; 48])
-    }
+    use crate::test_helpers::{
+        d as test_d, http_request_ctx as ctx, k as test_k, test_n, u as test_u,
+        wire_error as error, write_u32,
+    };
 
     fn parts() -> Parts {
         Parts(vec![
@@ -606,16 +594,6 @@ mod tests {
         let p = composite_parts().with("sh.keyID", key_ids);
         let second_content = p.at("sh.keyID") + 52 + 4;
         (p, second_content)
-    }
-
-    fn ctx() -> Ctx {
-        Ctx {
-            domain: [1; 16],
-            journal: [2; 16],
-            repo: Some([3; 16]),
-            target_log: [4; 16],
-            policy_epoch: 7,
-        }
     }
 
     fn body() -> BodyId {
@@ -660,16 +638,8 @@ mod tests {
         HttpRequest::decode(&parts.bytes(), &pins())
     }
 
-    fn error(label: ErrorLabel, field: &'static str, offset: usize) -> WireError {
-        WireError::new(label, field, offset)
-    }
-
     fn assert_error(parts: &Parts, label: ErrorLabel, field: &'static str, offset: usize) {
         assert_eq!(decode_parts(parts), Err(error(label, field, offset)));
-    }
-
-    fn write_u32(bytes: &mut [u8], at: usize, value: u32) {
-        bytes[at..at + 4].copy_from_slice(&value.to_be_bytes());
     }
 
     fn expected_truncation_error(parts: &Parts, cut: usize) -> WireError {

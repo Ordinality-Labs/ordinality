@@ -106,16 +106,10 @@ impl RetryTracker {
 mod tests {
     use super::*;
     use crate::ci_coordinator::ProviderFailure;
-    use crate::rec_codec::HashAlg;
+    use crate::test_helpers::typed_id_sha384 as id;
 
     // Feature: m4-server-core, Property AT-C03/AT-08: bounded retries on one request digest
 
-    fn id(fill: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![fill; 48],
-        }
-    }
     fn tracker(max_retries: u32) -> RetryTracker {
         RetryTracker::new(
             id(1),

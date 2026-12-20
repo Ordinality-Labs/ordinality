@@ -237,6 +237,7 @@ mod tests {
     use crate::config::Profile;
     use crate::rec_codec::testenc::{self as e, Parts};
     use crate::rec_codec::MAX_RECORD_BYTES;
+    use crate::test_helpers::{b_len, id512, op};
 
     // Feature: m4-server-core, Property AT-13/AT-C11: agentrun/v1 positive and single-field negatives
 
@@ -255,16 +256,8 @@ mod tests {
         }
     }
 
-    fn op(fill: u8) -> Vec<u8> {
-        vec![fill; 48]
-    }
-
     fn op64(fill: u8) -> Vec<u8> {
         vec![fill; 64]
-    }
-
-    fn id512(fill: u8) -> Vec<u8> {
-        [e::b(b"sha512"), e::b(&[fill; 64])].concat()
     }
 
     fn parts() -> Parts {
@@ -313,10 +306,6 @@ mod tests {
 
     fn fail<T>(kind: RecordErrorKind, offset: usize) -> Result<T, RecordError> {
         Err(RecordError::new(kind, offset))
-    }
-
-    fn b_len(len: u32, bytes: &[u8]) -> Vec<u8> {
-        [len.to_be_bytes().to_vec(), bytes.to_vec()].concat()
     }
 
     #[test]

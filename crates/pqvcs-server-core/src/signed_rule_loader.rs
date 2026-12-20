@@ -484,7 +484,7 @@ mod tests {
     // Feature: m4-server-core, Property 11/AT-C07/AT-C09: signed rule loader
     use super::*;
     use crate::policy::Voter;
-    use crate::rec_codec::put_b;
+    use crate::test_helpers::{policy_scope as scope, strict_pk};
 
     const ENGINE: [u8; 48] = [0x51; 48];
     const RULE_A: &[u8] = b"tier1-rule-bytes-v1";
@@ -512,21 +512,6 @@ mod tests {
 
     fn manifest_bytes() -> Vec<u8> {
         manifest().encode().unwrap()
-    }
-
-    fn strict_pk(fill: u8) -> Vec<u8> {
-        let mut out = Vec::new();
-        put_b(&mut out, b"ML-DSA-87").unwrap();
-        put_b(&mut out, &vec![fill; 2_592]).unwrap();
-        out
-    }
-
-    fn scope() -> PolicyScope {
-        PolicyScope {
-            domain: [1; 16],
-            repo: Some([2; 16]),
-            epoch: 7,
-        }
     }
 
     fn policy_with_rules(rules: Vec<Rule>) -> Policy {

@@ -408,6 +408,7 @@ mod tests {
     use super::*;
     use crate::config::Profile;
     use crate::rec_codec::testenc::Parts;
+    use crate::test_helpers::{test_n, wire_error as error, write_u32};
 
     const TAG_LEN: usize = 22;
     const TOTAL_LEN: usize = 470;
@@ -441,10 +442,6 @@ mod tests {
     const RESULT_TREE_DIGEST_PREFIX: usize = 418;
 
     use crate::field_wire::test_b;
-
-    fn test_n(value: usize) -> Vec<u8> {
-        u32::try_from(value).unwrap().to_be_bytes().to_vec()
-    }
 
     fn test_id(algorithm: &[u8], digest: &[u8]) -> Vec<u8> {
         let mut out = test_b(algorithm);
@@ -516,16 +513,8 @@ mod tests {
         MergeRecord::decode(bytes, &expect())
     }
 
-    fn error(label: ErrorLabel, field: &'static str, offset: usize) -> WireError {
-        WireError::new(label, field, offset)
-    }
-
     fn assert_decode_error(bytes: &[u8], label: ErrorLabel, field: &'static str, offset: usize) {
         assert_eq!(decode(bytes), Err(error(label, field, offset)));
-    }
-
-    fn write_u32(bytes: &mut [u8], at: usize, value: u32) {
-        bytes[at..at + 4].copy_from_slice(&value.to_be_bytes());
     }
 
     fn truncated(field: &'static str, cut: usize) -> WireError {

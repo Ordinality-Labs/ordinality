@@ -6,41 +6,8 @@
 // kind and byte offset.
 
 use super::*;
+use crate::test_helpers::Rec;
 use crate::wire::testenc as e;
-
-/// An ordered list of named encoded fields.
-#[derive(Clone)]
-struct Rec(Vec<(&'static str, Vec<u8>)>);
-
-impl Rec {
-    fn bytes(&self) -> Vec<u8> {
-        self.0.iter().flat_map(|(_, v)| v.clone()).collect()
-    }
-    fn off(&self, name: &str) -> usize {
-        let mut at = 0;
-        for (n, v) in &self.0 {
-            if *n == name {
-                return at;
-            }
-            at += v.len();
-        }
-        panic!("no field {name}");
-    }
-    fn with(&self, name: &str, value: Vec<u8>) -> Rec {
-        let mut out = self.clone();
-        let slot = out.0.iter_mut().find(|(n, _)| *n == name).expect("field");
-        slot.1 = value;
-        out
-    }
-    /// Offset of the last byte of a U field.
-    fn u_at(&self, name: &str) -> usize {
-        self.off(name) + 7
-    }
-    /// Offset of the first content byte of a B/D/K field.
-    fn b_at(&self, name: &str) -> usize {
-        self.off(name) + 4
-    }
-}
 
 fn all() -> ProfileSet {
     ProfileSet::all()

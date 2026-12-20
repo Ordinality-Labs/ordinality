@@ -5,6 +5,7 @@ use crate::config::Profile;
 use crate::native_role_paths::HistoricalInclusionNeed;
 use crate::rec_codec::testenc as e;
 use crate::redacted::{CapsuleItem, CapsuleVariant};
+use crate::test_helpers::typed_id_sha384 as fill_id;
 
 const DOMAIN: [u8; 16] = [1; 16];
 const JOURNAL_LOG: [u8; 16] = [2; 16];
@@ -109,13 +110,6 @@ fn typed_id(bytes: &[u8]) -> TypedId {
     TypedId {
         alg: HashAlg::Sha384,
         digest: fake_hash(HashAlg::Sha384, bytes),
-    }
-}
-
-fn fill_id(fill: u8) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest: vec![fill; 48],
     }
 }
 

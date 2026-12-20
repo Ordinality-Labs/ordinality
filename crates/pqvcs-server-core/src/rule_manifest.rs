@@ -184,6 +184,7 @@ impl RuleManifest {
 mod tests {
     use super::*;
     use crate::rec_codec::testenc::{self as e, Parts};
+    use crate::test_helpers::list_count;
 
     // Feature: m4-server-core, Property AT-13/AT-C11: rulemanifest/v1 positive and single-field negatives
 
@@ -194,10 +195,6 @@ mod tests {
     fn rule_with_digest_width(id: &[u8], tier: u64, width: usize) -> Vec<u8> {
         let digest = vec![0x52; width];
         [e::b(id), e::u(tier), e::b(&digest)].concat()
-    }
-
-    fn list_count(count: u32, items: &[Vec<u8>]) -> Vec<u8> {
-        [count.to_be_bytes().to_vec(), items.concat()].concat()
     }
 
     fn parts() -> Parts {

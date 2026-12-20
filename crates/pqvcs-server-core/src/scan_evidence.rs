@@ -272,6 +272,7 @@ mod tests {
     use super::*;
     use crate::rec_codec::testenc::{self as e, Parts};
     use crate::rec_codec::MAX_RECORD_BYTES;
+    use crate::test_helpers::list_count;
 
     // Feature: m4-server-core, Property AT-13/AT-C11: scanevidence/v1 positive and single-field negatives
 
@@ -296,10 +297,6 @@ mod tests {
 
     fn tier2_item() -> Vec<u8> {
         finding(b"rule-a", 2, b"src/a.txt", 10, 20)
-    }
-
-    fn list_count(count: u32, items: &[Vec<u8>]) -> Vec<u8> {
-        [count.to_be_bytes().to_vec(), items.concat()].concat()
     }
 
     fn parts() -> Parts {

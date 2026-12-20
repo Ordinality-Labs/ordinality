@@ -1451,39 +1451,19 @@ mod tests {
     // Feature: m4-server-core, Property 11/AT-C07/AT-C09: detector provider adapter
     use super::*;
     use crate::policy::{Policy, Rule, Voter};
-    use crate::rec_codec::{put_b, HashAlg};
+    use crate::rec_codec::HashAlg;
     use crate::rule_manifest::{RuleEntry, RuleManifest};
     use crate::scan_input::logical_input;
     use crate::seams::AdapterKind;
     use crate::signed_rule_loader::{RuleBytes, RuleResolution, SignedRuleLoader};
-    use aws_lc_rs::digest;
+    use crate::test_helpers::{
+        leaked_file, policy_scope as scope, scan_input, sha384_array as sha384, strict_pk,
+    };
     use std::collections::VecDeque;
 
     const ENGINE: [u8; 48] = [0x51; 48];
     const TOKEN_RULE: &[u8] = br"\btok_[A-Z0-9]{8}\b";
     const UNSUPPORTED_RULE: &[u8] = br"abc*";
-
-    fn sha384(bytes: &[u8]) -> [u8; 48] {
-        let digest = digest::digest(&digest::SHA384, bytes);
-        let mut out = [0u8; 48];
-        out.copy_from_slice(digest.as_ref());
-        out
-    }
-
-    fn strict_pk(fill: u8) -> Vec<u8> {
-        let mut out = Vec::new();
-        put_b(&mut out, b"ML-DSA-87").unwrap();
-        put_b(&mut out, &vec![fill; 2_592]).unwrap();
-        out
-    }
-
-    fn scope() -> PolicyScope {
-        PolicyScope {
-            domain: [1; 16],
-            repo: Some([2; 16]),
-            epoch: 7,
-        }
-    }
 
     fn policy(manifest_digest: [u8; 48]) -> Policy {
         Policy {
@@ -1564,30 +1544,6 @@ mod tests {
             token.push(b'A'.saturating_add(index));
         }
         token
-    }
-
-    fn leaked_file(path: &'static [u8], bytes: &[u8]) -> AdapterFileInput<'static> {
-        let bytes: &'static [u8] = Box::leak(bytes.to_vec().into_boxed_slice());
-        let chunks: &'static [&[u8]] = Box::leak(vec![bytes].into_boxed_slice());
-        AdapterFileInput { path, chunks }
-    }
-
-    fn scan_input(files: Vec<AdapterFileInput<'static>>) -> AdapterScanInput<'static> {
-        AdapterScanInput {
-            scan_context: Ctx {
-                domain: scope().domain,
-                journal: [9; 16],
-                repo: scope().repo,
-                target_log: [10; 16],
-                policy_epoch: scope().epoch,
-            },
-            candidate: TypedId {
-                alg: HashAlg::Sha384,
-                digest: vec![8; 48],
-            },
-            policy_scope: scope(),
-            files,
-        }
     }
 
     fn selection() -> ProviderSelection {

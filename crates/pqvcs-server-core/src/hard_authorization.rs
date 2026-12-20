@@ -1419,6 +1419,7 @@ pub(crate) mod tests {
     use crate::governance_test_fixtures::{
         key_id, typed_inner, DOMAIN, PROPOSER, REPO, SERVICE, VOTER1, VOTER2,
     };
+    use crate::test_helpers::typed_id_sha384 as typed_id;
 
     pub(crate) fn grant(seed: u8, pattern: &[u8], effect: u64) -> Rule {
         Rule::Grant {
@@ -1525,13 +1526,6 @@ pub(crate) mod tests {
             actor_key: key(PROPOSER),
             window: window(),
             delta,
-        }
-    }
-
-    fn typed_id(seed: u8) -> TypedId {
-        TypedId {
-            alg: crate::rec_codec::HashAlg::Sha384,
-            digest: vec![seed; 48],
         }
     }
 

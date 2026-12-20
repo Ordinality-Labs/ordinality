@@ -6,6 +6,7 @@ use crate::intake_fence::IntakeLeaf;
 use crate::rec_codec::testenc as e;
 use crate::rec_codec::SignedHeader;
 use crate::signer_roster::{Operator, Roster};
+use crate::test_helpers::typed_id_sha384 as typed;
 use crate::witness_intake_reconciliation::ReconciliationClockStatus;
 use aws_lc_rs::digest;
 use std::collections::BTreeSet;
@@ -15,13 +16,6 @@ const DOMAIN: [u8; 16] = [1; 16];
 const ACCOUNT: [u8; 16] = [2; 16];
 const LINEAGE: [u8; 16] = [6; 16];
 const OPERATOR: [u8; 16] = [7; 16];
-
-fn typed(fill: u8) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest: vec![fill; 48],
-    }
-}
 
 fn native_sha384(_algorithm: &[u8], bytes: &[u8]) -> Option<Vec<u8>> {
     Some(digest::digest(&digest::SHA384, bytes).as_ref().to_vec())

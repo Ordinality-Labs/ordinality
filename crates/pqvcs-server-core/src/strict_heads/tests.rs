@@ -6,25 +6,14 @@ use crate::checkpoint_v2::CheckpointKind;
 use crate::config::Profile;
 use crate::note_time::{ParsedPublicationNote, PublicationNoteRole, VerifiedPublicationNote};
 use crate::signer_roster::{Operator, Roster};
+use crate::test_helpers::{sha384, sha384_array};
 use crate::verify::{FreshnessStatus, TimeTier, WitnessQuorumStatus};
 use crate::wire::{testenc as e, SignedHeader, ALG_STRICT, PROFILE_STRICT_ID};
-use aws_lc_rs::digest;
 
 const DOMAIN: [u8; 16] = [9; 16];
 const ORIGIN: &[u8] = b"log.example/publication";
 const NOTE_TEXT: &[u8] =
     b"log.example/publication\n999\nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n";
-
-fn sha384(bytes: &[u8]) -> Vec<u8> {
-    digest::digest(&digest::SHA384, bytes).as_ref().to_vec()
-}
-
-fn sha384_array(bytes: &[u8]) -> [u8; 48] {
-    let digest = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    out
-}
 
 fn strict_public(fill: u8) -> Vec<u8> {
     vec![fill; 2_592]

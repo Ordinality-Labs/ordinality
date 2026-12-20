@@ -821,6 +821,7 @@ mod tests {
     use crate::merge_conflict::{ConflictMode, ConflictSide, ConflictTerm};
     use crate::merge_resolution::{MergeMode, SignatureAlgorithm, SignedHeader};
     use crate::policy::Voter;
+    use crate::test_helpers::typed_id_sha384 as id;
     use aws_lc_rs::digest::{digest, SHA384, SHA512};
 
     const DOMAIN: [u8; 16] = [0xd0; 16];
@@ -846,13 +847,6 @@ mod tests {
             let mut out = [0; 64];
             out.copy_from_slice(digest.as_ref());
             out
-        }
-    }
-
-    fn id(fill: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![fill; 48],
         }
     }
 

@@ -2367,16 +2367,10 @@ impl RealProcessRecorder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_helpers::typed_id_sha384 as fixture_id;
 
     fn native() -> NativeHash {
         NativeHash::Sha384
-    }
-
-    fn fixture_id(fill: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![fill; HashAlg::Sha384.width()],
-        }
     }
 
     fn metadata() -> RealProcessRunMetadata {

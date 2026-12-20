@@ -396,6 +396,7 @@ fn compare(
 mod tests {
     use super::*;
     use crate::rec_codec::testenc as e;
+    use crate::test_helpers::{op, typed_id_sha384 as id};
 
     // Feature: m4-server-core, Property AT-C19: E5 ordered attachment refuses dropped tails and swaps
 
@@ -407,17 +408,6 @@ mod tests {
             repo: [2; 16],
             native: HashAlg::Sha384,
         }
-    }
-
-    fn id(fill: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![fill; 48],
-        }
-    }
-
-    fn op(fill: u8) -> Vec<u8> {
-        vec![fill; 48]
     }
 
     fn presented(fills: &[u8]) -> Vec<PresentedOp> {

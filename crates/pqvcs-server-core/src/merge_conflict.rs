@@ -338,6 +338,7 @@ mod tests {
     use crate::config::Profile;
     use crate::rec_codec::testenc::{self as e, Parts};
     use crate::rec_codec::MAX_RECORD_BYTES;
+    use crate::test_helpers::{id512, typed_id_sha384 as object_id};
 
     // Feature: m4-server-core, Property AT-13/AT-C11: merge-conflict/v1 positive and single-field negatives
 
@@ -371,10 +372,6 @@ mod tests {
 
     fn terms() -> Vec<Vec<u8>> {
         vec![base1_term(), base2_term(), main_term(), source_term()]
-    }
-
-    fn id512(fill: u8) -> Vec<u8> {
-        [e::b(b"sha512"), e::b(&[fill; 64])].concat()
     }
 
     fn parts() -> Parts {
@@ -413,13 +410,6 @@ mod tests {
         }
         assert_eq!(path.len(), MAX_PATH_BYTES);
         path
-    }
-
-    fn object_id(fill: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![fill; 48],
-        }
     }
 
     fn expected_record() -> MergeConflict {

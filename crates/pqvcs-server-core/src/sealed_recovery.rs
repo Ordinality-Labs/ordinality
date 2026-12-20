@@ -436,14 +436,7 @@ fn receipt_protection(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn tuple(count: u64, end: u64, fill: u8) -> Tuple {
-        Tuple {
-            count,
-            end,
-            root: vec![fill; 48],
-        }
-    }
+    use crate::test_helpers::tuple;
 
     #[test]
     fn deny_fact_constructors_pin_generation_shape() {

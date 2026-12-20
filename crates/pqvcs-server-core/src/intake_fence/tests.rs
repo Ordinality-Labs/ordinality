@@ -1,13 +1,7 @@
 use super::*;
 use crate::config::Profile;
 use crate::signer_roster::Operator;
-
-fn id(fill: u8) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest: vec![fill; 48],
-    }
-}
+use crate::test_helpers::typed_id_sha384 as id;
 
 fn id_tuple(fill: u8) -> (Vec<u8>, Vec<u8>) {
     (b"sha384".to_vec(), vec![fill; 48])

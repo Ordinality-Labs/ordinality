@@ -2106,27 +2106,20 @@ mod tests {
     // Feature: m4-server-core, Property 11/AT-C07/AT-C09: differential harness
     use super::*;
     use crate::detector_provider_adapter::{
-        AdapterFileInput, AdapterScanInput, DetectorAdapterLimits, EmbeddedDetectorProvider,
+        AdapterFileInput, DetectorAdapterLimits, EmbeddedDetectorProvider,
     };
     use crate::hard_authorization::PolicyScope;
     use crate::policy::{Policy, Rule, Voter};
-    use crate::rec_codec::{put_b, Ctx, HashAlg, TypedId};
     use crate::rule_manifest::{RuleEntry, RuleManifest};
     use crate::scan_input::Coverage;
     use crate::seams::AdapterKind;
     use crate::signed_rule_loader::{RuleBytes, RuleResolution, SignedRuleLoader};
+    use crate::test_helpers::{leaked_file, scan_input, strict_pk};
     use std::collections::VecDeque;
 
     const ENGINE: [u8; 48] = [0x51; 48];
     const TOKEN_RULE: &[u8] = br"\btok_[A-Z0-9]{8}\b";
     const ADVISORY_RULE: &[u8] = br"\badv_[A-Z0-9]{8}\b";
-
-    fn strict_pk(fill: u8) -> Vec<u8> {
-        let mut out = Vec::new();
-        put_b(&mut out, b"ML-DSA-87").unwrap();
-        put_b(&mut out, &vec![fill; 2_592]).unwrap();
-        out
-    }
 
     fn scope_with_epoch(epoch: u64) -> PolicyScope {
         PolicyScope {
@@ -2226,30 +2219,6 @@ mod tests {
             token.push(first.saturating_add(index));
         }
         token
-    }
-
-    fn leaked_file(path: &'static [u8], bytes: &[u8]) -> AdapterFileInput<'static> {
-        let bytes: &'static [u8] = Box::leak(bytes.to_vec().into_boxed_slice());
-        let chunks: &'static [&[u8]] = Box::leak(vec![bytes].into_boxed_slice());
-        AdapterFileInput { path, chunks }
-    }
-
-    fn scan_input(files: Vec<AdapterFileInput<'static>>) -> AdapterScanInput<'static> {
-        AdapterScanInput {
-            scan_context: Ctx {
-                domain: scope().domain,
-                journal: [9; 16],
-                repo: scope().repo,
-                target_log: [10; 16],
-                policy_epoch: scope().epoch,
-            },
-            candidate: TypedId {
-                alg: HashAlg::Sha384,
-                digest: vec![8; 48],
-            },
-            policy_scope: scope(),
-            files,
-        }
     }
 
     fn blind_case(

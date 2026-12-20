@@ -1609,6 +1609,7 @@ mod tests {
     use super::*;
     use crate::config::Profile;
     use crate::rec_codec::testenc as e;
+    use crate::test_helpers::typed_id_sha384 as id;
 
     fn header(fill: u8) -> SignedHeader {
         SignedHeader {
@@ -1616,13 +1617,6 @@ mod tests {
             algorithm: b"ML-DSA-87".to_vec(),
             key_ids: vec![[fill; 48]],
             profile_offset: F3_ACK_CONTEXT.len() + 4,
-        }
-    }
-
-    fn id(fill: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![fill; 48],
         }
     }
 

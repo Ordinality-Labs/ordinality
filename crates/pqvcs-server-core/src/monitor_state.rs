@@ -437,16 +437,13 @@ mod tests {
     use crate::config::Profile;
     use crate::rec_codec::testenc::{self as e, Parts};
     use crate::rec_codec::HashAlg;
+    use crate::test_helpers::{b_len, id512, list_count, typed_id_sha384 as typed384};
 
     // Feature: m4-server-core, Property AT-13/AT-C11: monitor-state/v1 positive and single-field negatives
 
     const OP1: u8 = 0x0a;
     const OP2: u8 = 0x0b;
     const ROSTER: [[u8; 16]; 2] = [[OP1; 16], [OP2; 16]];
-
-    fn id512(fill: u8) -> Vec<u8> {
-        [e::b(b"sha512"), e::b(&[fill; 64])].concat()
-    }
 
     fn cursor(operator: u8, size: u64, root: Vec<u8>) -> Vec<u8> {
         [e::d(operator), e::u(size), root].concat()
@@ -458,14 +455,6 @@ mod tests {
 
     fn cursor1() -> Vec<u8> {
         cursor(OP2, 200, e::id384(0x22))
-    }
-
-    fn list_count(count: u32, items: &[Vec<u8>]) -> Vec<u8> {
-        [count.to_be_bytes().to_vec(), items.concat()].concat()
-    }
-
-    fn b_len(len: u32, bytes: &[u8]) -> Vec<u8> {
-        [len.to_be_bytes().to_vec(), bytes.to_vec()].concat()
     }
 
     fn parts() -> Parts {
@@ -498,13 +487,6 @@ mod tests {
 
     fn good_state() -> MonitorState {
         dec(&parts()).unwrap()
-    }
-
-    fn typed384(fill: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![fill; 48],
-        }
     }
 
     fn cursor_obj(operator: u8, size: u64, root: u8) -> Cursor {

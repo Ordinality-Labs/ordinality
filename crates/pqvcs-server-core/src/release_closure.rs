@@ -655,23 +655,7 @@ mod tests {
     use crate::artifact_ingest::EvidenceOnlyReason;
     use crate::rec_codec::SignedHeader;
     use crate::release_manifest::Artifact;
-
-    fn id(fill: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![fill; 48],
-        }
-    }
-
-    fn ctx() -> Ctx {
-        Ctx {
-            domain: [1; 16],
-            journal: [2; 16],
-            repo: Some([3; 16]),
-            target_log: [4; 16],
-            policy_epoch: 7,
-        }
-    }
+    use crate::test_helpers::{rec_ctx as ctx, typed_id_sha384 as id};
 
     fn prestate() -> ReleasePrestate {
         ReleasePrestate {

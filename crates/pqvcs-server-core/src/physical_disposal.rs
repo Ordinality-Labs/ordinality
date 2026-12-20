@@ -1399,14 +1399,7 @@ impl<S: PhysicalDisposalFs> PhysicalDisposalStore<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rec_codec::HashAlg;
-
-    fn typed(fill: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![fill; 48],
-        }
-    }
+    use crate::test_helpers::typed_id_sha384 as typed;
 
     fn intent(payload_fill: u8, witness_entry_index: u64, attempt: u64) -> DisposalRecord {
         DisposalRecord {

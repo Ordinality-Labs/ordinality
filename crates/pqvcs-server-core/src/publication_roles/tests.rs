@@ -4,6 +4,7 @@ use crate::capsule;
 use crate::certificate_lifecycle::LifecycleError;
 use crate::config::Profile;
 use crate::native_role_paths::NativeHeadRole;
+use crate::test_helpers::sha384;
 use crate::wire::{ALG_STRICT, PROFILE_STRICT_ID};
 
 fn sha256(bytes: &[u8]) -> [u8; 32] {
@@ -11,10 +12,6 @@ fn sha256(bytes: &[u8]) -> [u8; 32] {
     let mut out = [0u8; 32];
     out.copy_from_slice(digest.as_ref());
     out
-}
-
-fn sha384(bytes: &[u8]) -> Vec<u8> {
-    digest::digest(&digest::SHA384, bytes).as_ref().to_vec()
 }
 
 fn unbound_capsule_binding() -> TypedId {

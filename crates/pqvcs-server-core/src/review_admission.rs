@@ -817,8 +817,9 @@ mod tests {
     use crate::hard_authorization::{AssuranceLevel, DecisionAttribution};
     use crate::identity_v2;
     use crate::policy::Rule;
-    use crate::rec_codec::{HashAlg, RecordErrorKind, SignedHeader};
+    use crate::rec_codec::{RecordErrorKind, SignedHeader};
     use crate::review_verdict::{Carry, Relation};
+    use crate::test_helpers::typed_id_sha384 as id;
     use crate::wire::testenc as e;
 
     fn revocation_prestate() -> Prestate {
@@ -928,13 +929,6 @@ mod tests {
             proposer_account: account(PROPOSER),
             author_account: account(PROPOSER),
             delegator_account: None,
-        }
-    }
-
-    fn id(seed: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![seed; 48],
         }
     }
 

@@ -324,7 +324,7 @@ mod tests {
     use super::*;
     use crate::config::Profile;
     use crate::rec_codec::testenc::{self as e, Parts};
-    use crate::rec_codec::HashAlg;
+    use crate::test_helpers::{list_count, typed_id_sha384 as typed_id};
 
     // Feature: m4-server-core, Property AT-13/AT-C11: legalhold/v1 positive and single-field negatives
 
@@ -350,17 +350,6 @@ mod tests {
         parts()
             .with("op", e::u(2))
             .with("acquireDigest", e::b(digest))
-    }
-
-    fn list_count(count: u32, items: &[Vec<u8>]) -> Vec<u8> {
-        [count.to_be_bytes().to_vec(), items.concat()].concat()
-    }
-
-    fn typed_id(fill: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![fill; 48],
-        }
     }
 
     fn fail(kind: RecordErrorKind, offset: usize) -> Result<LegalHold, RecordError> {

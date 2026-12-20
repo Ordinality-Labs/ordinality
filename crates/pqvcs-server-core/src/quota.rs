@@ -2352,14 +2352,7 @@ fn read_required_object<S: StorageFs>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rec_codec::HashAlg;
-
-    fn id(byte: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![byte; 48],
-        }
-    }
+    use crate::test_helpers::typed_id_sha384 as id;
 
     #[test]
     fn closure_derivation_is_exact_and_conservative() {

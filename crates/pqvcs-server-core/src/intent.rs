@@ -117,6 +117,7 @@ mod tests {
     use super::*;
     use crate::rec_codec::testenc::{self as e, Parts};
     use crate::rec_codec::MAX_RECORD_BYTES;
+    use crate::test_helpers::b_len;
 
     // Feature: m4-server-core, Property AT-13/AT-C11: intent/v1 positive and single-field negatives
 
@@ -133,10 +134,6 @@ mod tests {
 
     fn dec(p: &Parts) -> Result<Intent, RecordError> {
         Intent::decode(&p.bytes())
-    }
-
-    fn b_len(len: u32, bytes: &[u8]) -> Vec<u8> {
-        [len.to_be_bytes().to_vec(), bytes.to_vec()].concat()
     }
 
     fn object_id(alg: &[u8], digest: &[u8]) -> Vec<u8> {

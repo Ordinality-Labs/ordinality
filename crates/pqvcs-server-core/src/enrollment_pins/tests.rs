@@ -6,15 +6,9 @@ use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use super::*;
 use crate::external_pin::PinFile;
 use crate::rec_codec::testenc as e;
-use crate::rec_codec::{HashAlg, RecordErrorKind};
+use crate::rec_codec::RecordErrorKind;
+use crate::test_helpers::typed_id_sha384 as id;
 use crate::wire::ALG_STRICT;
-
-fn id(fill: u8) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest: vec![fill; 48],
-    }
-}
 
 fn pin(seed: u8) -> PinFile {
     PinFile {

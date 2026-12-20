@@ -230,6 +230,8 @@ pub mod strict_hss_l1;
 pub mod strict_readiness;
 pub mod strict_witness;
 pub mod suffix_preimages;
+#[cfg(test)]
+mod test_helpers;
 pub mod tier2_replay;
 pub mod time;
 pub mod tombstones;

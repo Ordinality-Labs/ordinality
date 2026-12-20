@@ -125,6 +125,7 @@ mod tests {
     use crate::config::{Profile, ProfileSet};
     use crate::rec_codec::testenc::{self as e, Parts};
     use crate::rec_codec::{HashAlg, RecordError, RecordErrorKind};
+    use crate::test_helpers::op;
 
     // Feature: m4-server-core, Property AT-17/AT-C19: device boundary kind 3 refuses wrong run, order and terminal
 
@@ -134,10 +135,6 @@ mod tests {
             repo: [3; 16],
             native: HashAlg::Sha384,
         }
-    }
-
-    fn op(fill: u8) -> Vec<u8> {
-        vec![fill; 48]
     }
 
     /// A stand-in order-sensitive hash (64-bit FNV-1a, repeated to 48 bytes).

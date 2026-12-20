@@ -441,6 +441,10 @@ mod tests {
     use crate::config::Profile;
     use crate::field_wire::{test_b, MIN_KEY_ID_ITEM_LEN};
     use crate::rec_codec::testenc::Parts;
+    use crate::test_helpers::{
+        d as test_d, k as test_k, repo_ctx as ctx_value, test_n, u as test_u, wire_error as error,
+        write_u32,
+    };
 
     const TAG_LEN: usize = 26;
     const SH_PROFILE_PREFIX: usize = 26;
@@ -470,22 +474,6 @@ mod tests {
     const OBJECT_DIGEST_CONTENT: usize = 297;
     const TOTAL_LEN: usize = 345;
 
-    fn test_n(value: usize) -> Vec<u8> {
-        u32::try_from(value).unwrap().to_be_bytes().to_vec()
-    }
-
-    fn test_u(value: u64) -> Vec<u8> {
-        value.to_be_bytes().to_vec()
-    }
-
-    fn test_d(fill: u8) -> Vec<u8> {
-        test_b(&[fill; CTX_ID_LEN])
-    }
-
-    fn test_k(fill: u8) -> Vec<u8> {
-        test_b(&[fill; KEY_ID_LEN])
-    }
-
     fn parts() -> Parts {
         Parts(vec![
             ("tag", b"pqvcs/merge-resolution/v1\0".to_vec()),
@@ -514,16 +502,6 @@ mod tests {
             .with("sh.algorithm", test_b(b"id-MLDSA87-ECDSA-P384-SHA512"))
             .with("sh.keyIDs", test_n(2))
             .with("sh.keyID", key_ids)
-    }
-
-    fn ctx_value() -> Ctx {
-        Ctx {
-            domain: [1; CTX_ID_LEN],
-            journal: [2; CTX_ID_LEN],
-            repo: [3; CTX_ID_LEN],
-            target_log: [4; CTX_ID_LEN],
-            policy_epoch: 7,
-        }
     }
 
     fn conflict_id() -> ObjectId {
@@ -566,16 +544,8 @@ mod tests {
         MergeResolution::decode(bytes, pins)
     }
 
-    fn error(label: ErrorLabel, field: &'static str, offset: usize) -> WireError {
-        WireError::new(label, field, offset)
-    }
-
     fn assert_error(parts: &Parts, label: ErrorLabel, field: &'static str, offset: usize) {
         assert_eq!(decode_parts(parts), Err(error(label, field, offset)));
-    }
-
-    fn write_u32(bytes: &mut [u8], at: usize, value: u32) {
-        bytes[at..at + 4].copy_from_slice(&value.to_be_bytes());
     }
 
     fn max_w3_path() -> Vec<u8> {
