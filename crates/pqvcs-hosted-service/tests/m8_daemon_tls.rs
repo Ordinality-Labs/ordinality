@@ -329,12 +329,40 @@ fn exchange(
     )
 }
 
+fn bin_path(nextest_var: &str, cargo_var: &str, fallback: &str) -> std::path::PathBuf {
+    std::env::var_os(nextest_var)
+        .or_else(|| std::env::var_os(cargo_var))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(fallback))
+}
+
 #[test]
 fn daemon_binaries_expose_help_without_secret_material() {
     for (binary, name) in [
-        (env!("CARGO_BIN_EXE_backup_custody"), "backup_custody"),
-        (env!("CARGO_BIN_EXE_telemetry_server"), "telemetry_server"),
-        (env!("CARGO_BIN_EXE_witness_operator"), "witness_operator"),
+        (
+            bin_path(
+                "NEXTEST_BIN_EXE_backup_custody",
+                "CARGO_BIN_EXE_backup_custody",
+                env!("CARGO_BIN_EXE_backup_custody"),
+            ),
+            "backup_custody",
+        ),
+        (
+            bin_path(
+                "NEXTEST_BIN_EXE_telemetry_server",
+                "CARGO_BIN_EXE_telemetry_server",
+                env!("CARGO_BIN_EXE_telemetry_server"),
+            ),
+            "telemetry_server",
+        ),
+        (
+            bin_path(
+                "NEXTEST_BIN_EXE_witness_operator",
+                "CARGO_BIN_EXE_witness_operator",
+                env!("CARGO_BIN_EXE_witness_operator"),
+            ),
+            "witness_operator",
+        ),
     ] {
         let output = std::process::Command::new(binary)
             .arg("--help")
