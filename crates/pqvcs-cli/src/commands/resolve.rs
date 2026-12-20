@@ -36,11 +36,14 @@ use super::RunContext;
 /// Which side of a conflict to inspect or apply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum ConflictSideArg {
-    /// The working-copy side before the conflicting undo.
+    /// The working-copy / ours side of the conflict.
+    #[value(alias = "ours")]
     Current,
-    /// The side after the agent run (base).
+    /// The base / after-agent-run side of the conflict.
+    #[value(alias = "base")]
     After,
-    /// The side before the agent run (other).
+    /// The other / theirs / before-agent-run side of the conflict.
+    #[value(alias = "theirs")]
     Before,
 }
 
@@ -189,10 +192,17 @@ fn list_conflicts(ctx: &RunContext) -> Result<(), CliError> {
         let summary = conflict::summarize(repo.store(), &conflict)?;
         let modified = is_conflict_modified_on_disk(&repo, &wc_state, &path, &conflict)?;
         let status = if modified { " (modified on disk)" } else { "" };
+        let (cur_label, base_label, oth_label) = conflict::side_labels(summary.origin);
+        let cur_prefix = format!("{cur_label}:");
+        let base_prefix = format!("{base_label}:");
+        let oth_prefix = format!("{oth_label}:");
+        let kind_desc = match conflict::origin_label(summary.origin) {
+            Some(origin) => format!("{}, {origin}", summary.kind.as_str()),
+            None => summary.kind.as_str().to_owned(),
+        };
         out.push_str(&format!(
-            "{} [{}]{status}\n  current: {}\n  after:   {}\n  before:  {}\n",
+            "{} [{kind_desc}]{status}\n  {cur_prefix:<8} {}\n  {base_prefix:<8} {}\n  {oth_prefix:<8} {}\n",
             escape(&path),
-            summary.kind.as_str(),
             summary.current.render_detailed(),
             summary.after.render_detailed(),
             summary.before.render_detailed(),

@@ -23,11 +23,14 @@ use std::process::ExitCode;
 use clap::{ArgAction, Parser, Subcommand};
 use pqvcs_cli::commands::agent::{self, AgentArgs, AgentCommand};
 use pqvcs_cli::commands::config::{self, ConfigCommand};
+use pqvcs_cli::commands::duplicate::{self, DuplicateArgs};
 use pqvcs_cli::commands::git::{self, GitCommand};
 use pqvcs_cli::commands::hosted::{self, HostedCommand};
 use pqvcs_cli::commands::init::{self, InitArgs};
 use pqvcs_cli::commands::log::{self, LogArgs};
+use pqvcs_cli::commands::merge::{self, MergeArgs};
 use pqvcs_cli::commands::proof_show::{self, ProofCommand};
+use pqvcs_cli::commands::rebase::{self, RebaseArgs};
 use pqvcs_cli::commands::resolve::{self, ResolveArgs};
 use pqvcs_cli::commands::restore::{self, RestoreArgs};
 use pqvcs_cli::commands::save::{self, SaveArgs};
@@ -74,6 +77,12 @@ enum Command {
     Status,
     /// Describe the current change and start a new one.
     Save(SaveArgs),
+    /// Rebase revisions onto a new destination, preserving conflicts.
+    Rebase(RebaseArgs),
+    /// Merge two or more revisions into a multi-parent change.
+    Merge(MergeArgs),
+    /// Copy revisions with new Change_IDs, optionally onto a new destination.
+    Duplicate(DuplicateArgs),
     /// Inspect and resolve working-copy conflicts.
     Resolve(ResolveArgs),
     /// Take files back from another revision.
@@ -110,6 +119,9 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Init(a) => init::init(a, &ctx),
         Command::Status => status::status(&ctx),
         Command::Save(a) => save::save(a, &ctx),
+        Command::Rebase(a) => rebase::rebase(a, &ctx),
+        Command::Merge(a) => merge::merge(a, &ctx),
+        Command::Duplicate(a) => duplicate::duplicate(a, &ctx),
         Command::Resolve(a) => resolve::resolve(a, &ctx),
         Command::Restore(a) => restore::restore(a, &ctx),
         Command::Undo(a) if a.run.is_some() => undo_run::undo_run(a, &ctx),

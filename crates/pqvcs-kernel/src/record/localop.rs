@@ -116,6 +116,12 @@ pub mod op_type {
     pub const GIT_IMPORT: u64 = 11;
     /// 12: a Git export.
     pub const GIT_EXPORT: u64 = 12;
+    /// 13: `ord rebase`.
+    pub const REBASE: u64 = 13;
+    /// 14: `ord merge`.
+    pub const MERGE: u64 = 14;
+    /// 15: `ord duplicate`.
+    pub const DUPLICATE: u64 = 15;
 }
 
 /// The Op_ID of `op`: `alg` applied to its signed payload only, written as an

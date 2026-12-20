@@ -3,17 +3,21 @@
 
 pub mod agent;
 pub mod config;
+pub mod duplicate;
 pub mod git;
 pub mod hosted;
 pub mod init;
+pub(crate) mod integrate;
 pub mod log;
 pub(crate) mod log_graph;
+pub mod merge;
 pub(crate) mod mergetool;
 pub mod proof_create;
 pub(crate) mod proof_output;
 pub mod proof_protect;
 pub mod proof_show;
 pub mod proof_verify;
+pub mod rebase;
 pub mod resolve;
 pub mod restore;
 pub mod save;

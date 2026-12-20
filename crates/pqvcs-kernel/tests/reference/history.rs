@@ -62,6 +62,10 @@ pub const KIND_ABSENT: u64 = 0;
 
 /// Conflict origin: undo by agent run.
 pub const ORIGIN_UNDO_RUN: u64 = 1;
+/// Conflict origin: merge.
+pub const ORIGIN_MERGE: u64 = 2;
+/// Conflict origin: rebase or duplicate.
+pub const ORIGIN_REBASE: u64 = 3;
 
 /// Operation type codes (M2 Requirement 5.2), in order: init, snapshot,
 /// save, undo, restore, agent run start, agent run end, undo by agent run,
