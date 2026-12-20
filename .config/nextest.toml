@@ -70,6 +70,16 @@ priority = 95
 filter = 'package(=pqvcs-cli) & test(/^(backend_)?prop_.*::/)'
 priority = 90
 
+# Schedule M6 offline integration tests and slow kernel durability/recovery
+# property tests early so they never clump at the tail of a shard.
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-server-sim) & test(/^(m6_journey|m6_export|m6_pilot)::m6_(journey|export|pilot)_/)'
+priority = 95
+
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-kernel) & test(/^(backend_prop_oplog|backend_prop_log|backend_prop_verify|backend_prop_identity)::/)'
+priority = 85
+
 [[profile.ci.overrides]]
 filter = 'package(pqvcs-cli) & test(/prop_/)'
 slow-timeout = { period = "60s", terminate-after = 20, grace-period = "10s" }
@@ -108,6 +118,17 @@ windows-subprocess-heavy = { max-threads = 2 }
 # non-property tests backfill the remaining two CPU slots.
 [profile.ci-windows-shard]
 inherits = "ci"
+
+# Start M6 offline integration tests and slow kernel durability/recovery
+# property tests at the beginning of each Windows shard so they backfill
+# non-property slots instead of landing in the shard tail.
+[[profile.ci-windows-shard.overrides]]
+filter = 'package(=pqvcs-server-sim) & test(/^(m6_journey|m6_export|m6_pilot)::m6_(journey|export|pilot)_/)'
+priority = 95
+
+[[profile.ci-windows-shard.overrides]]
+filter = 'package(=pqvcs-kernel) & test(/^(backend_prop_oplog|backend_prop_log|backend_prop_verify|backend_prop_identity)::/)'
+priority = 85
 
 # Start heavy non-sharded Git import tests early in their assigned shard so
 # they backfill the non-property slots instead of landing in the shard tail.

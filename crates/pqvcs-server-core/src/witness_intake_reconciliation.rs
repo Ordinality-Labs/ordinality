@@ -32,7 +32,7 @@ use crate::rec_codec::{
 use crate::roster_transition::VerifiedRosterEpoch;
 use crate::storage::{
     read_bounded_object, BoundedReadError, BoundedReadOptions, PublishMode, PublishReceipt,
-    StorageFs, StoragePath,
+    StorageFs, StorageObjectMetadata, StoragePath,
 };
 use crate::time::TimeIntervalMs;
 
@@ -562,6 +562,83 @@ pub enum ProtectedWriteRefusal {
     CheckClockUnknown,
     /// The live monitor-check clock is definitely stale.
     CheckClockStale,
+}
+
+/// Decodes exact canonical reconciliation state bytes and replays the
+/// protected-write decision at a caller-supplied logical time.
+///
+/// This is the sans-I/O wire semantic for publication field 15: the bytes must
+/// be the canonical durable-state preimage themselves, not a producer verdict
+/// or diagnostic projection.  The returned evaluation is recomputed solely
+/// from those bytes.
+#[derive(Debug)]
+struct StateReplayStorage;
+
+impl StorageFs for StateReplayStorage {
+    fn read_at(
+        &mut self,
+        _path: &StoragePath,
+        _offset: u64,
+        _buf: &mut [u8],
+    ) -> Result<usize, StorageFailure> {
+        Err(StorageFailure::NotFound)
+    }
+
+    fn stat(&mut self, _path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
+        Err(StorageFailure::NotFound)
+    }
+
+    fn create_exclusive(
+        &mut self,
+        _path: &StoragePath,
+        _bytes: &[u8],
+    ) -> Result<(), StorageFailure> {
+        Err(StorageFailure::AlreadyExists)
+    }
+
+    fn publish(
+        &mut self,
+        _path: &StoragePath,
+        _bytes: &[u8],
+        _mode: PublishMode,
+    ) -> Result<PublishReceipt, StorageFailure> {
+        Err(StorageFailure::Corrupted)
+    }
+
+    fn sync_dir(&mut self, _path: &StoragePath) -> Result<(), StorageFailure> {
+        Ok(())
+    }
+}
+
+pub(crate) fn evaluate_canonical_state_bytes(
+    bytes: &[u8],
+    now: TimeIntervalMs,
+    expected_roster_digest: [u8; 48],
+    expected_roster_epoch: u64,
+) -> Result<ProtectedWriteEvaluation, ReconciliationError> {
+    let state = DurableState::decode(bytes)?;
+    if state.pin.roster_hash != expected_roster_digest
+        || state.pin.roster_epoch != expected_roster_epoch
+    {
+        return Err(ReconciliationError::ScopeMismatch);
+    }
+    let paths = ReconciliationPaths::new(
+        StoragePath::parse(b"witness-intake-reconciliation/state")
+            .map_err(|_| ReconciliationError::InvalidConfig("paths"))?,
+    )?;
+    let client = WitnessIntakeReconciliation {
+        storage: StateReplayStorage,
+        paths,
+        pin: state.pin,
+        state_head: None,
+        pending_state: None,
+        heads: state.heads,
+        pair_clock: state.pair_clock,
+        obligations: state.obligations,
+        obligation_clock: state.obligation_clock,
+        check_clock: state.check_clock,
+    };
+    Ok(client.evaluate_protected_write(now))
 }
 
 /// Complete protected-write evaluation.
@@ -2312,7 +2389,7 @@ fn validate_head_sequence(heads: &[HeadEvidence]) -> Result<(), ReconciliationEr
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::storage::{PublishMode, PublishReceipt, StorageObjectMetadata};
 
@@ -2510,6 +2587,10 @@ mod tests {
                 quorum: check_for(&head),
             }),
         }
+    }
+
+    pub(crate) fn affirmative_state_bytes() -> Vec<u8> {
+        populated_state().encode().expect("encode populated")
     }
 
     #[test]
