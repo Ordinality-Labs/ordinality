@@ -247,7 +247,7 @@ impl PayloadScopeExtractor for ControlPlaneScopeExtractor {
         payload: &[u8],
     ) -> Result<Option<WireScope>, PayloadScopeError> {
         match operation {
-            "enroll" | "policy-fetch" | "policy-sync" => Ok(None),
+            "policy-fetch" | "policy-sync" => Ok(None),
             "policy-publish" => {
                 let mut reader = Reader::new(payload);
                 let key = reader.b().map_err(|_| PayloadScopeError::Malformed)?.bytes;
@@ -330,7 +330,7 @@ fn is_mutating_request(request: &HostedRequest) -> bool {
         return m8_service_ext::w3_life_exit::is_mutating_operation(&request.operation);
     }
     match request.operation.as_str() {
-        "enroll" | "policy-publish" => true,
+        "policy-publish" => true,
         "review" => {
             let mut reader = Reader::new(&request.payload);
             match reader.u64() {
@@ -681,15 +681,14 @@ impl IngressContextProvider for ControlPlaneAdmissionProvider {
             .service
             .admission_state()
             .map_err(|_| IngressError::InternalError)?;
-        let mut enrolled_scopes = self.configured_scopes.clone();
+        let mut enrolled_scopes = BTreeMap::new();
         for (wire, core) in replayed_scopes {
-            if let Some(configured) = enrolled_scopes.get(&wire) {
+            if let Some(configured) = self.configured_scopes.get(&wire) {
                 if configured != &core {
                     return Err(IngressError::InternalError);
                 }
-            } else {
-                enrolled_scopes.insert(wire, core);
             }
+            enrolled_scopes.insert(wire, core);
         }
         let snapshot = IngressEvaluationSnapshot {
             scope_service,
@@ -878,14 +877,27 @@ fn run(config_path: &Path) -> Result<(), String> {
             "ERR_M8_SERVICE_PREREQUISITE: PostgreSQL control-plane open".to_owned()
         })?);
 
-    if let Some(bootstrap_value) = config.get("bootstrapEnrollment") {
-        if !bootstrap_value.is_object() {
+    let bootstrap_entries: Vec<&Value> = match config.get("bootstrapEnrollment") {
+        None => Vec::new(),
+        Some(value) if value.is_object() => vec![value],
+        Some(value) if value.is_array() => {
+            let items = value.as_array().expect("checked array");
+            if items.iter().any(|item| !item.is_object()) {
+                return fail(
+                    "ERR_M8_SERVICE_CONFIG",
+                    "bootstrapEnrollment entries must be objects",
+                );
+            }
+            items.iter().collect()
+        }
+        Some(_) => {
             return fail(
                 "ERR_M8_SERVICE_CONFIG",
-                "bootstrapEnrollment must be an object",
+                "bootstrapEnrollment must be an object or array of objects",
             );
         }
-        let bootstrap = bootstrap_value;
+    };
+    for bootstrap in bootstrap_entries {
         let preview_file = string(bootstrap, "previewFile")?;
         let preview = read_file(&base, &preview_file, "bootstrapEnrollment.previewFile")?;
         let actor = string(bootstrap, "actor")?;
@@ -929,6 +941,10 @@ fn run(config_path: &Path) -> Result<(), String> {
             );
         }
     }
+    let (_, enrolled_scopes) = control_plane
+        .admission_state()
+        .map_err(|_| "ERR_M8_SERVICE_PREREQUISITE: control-plane admission state".to_owned())?;
+    ensure_configured_scopes_enrolled(&configured_scopes, &enrolled_scopes)?;
 
     let admission_config = object(&config, "admission")?;
     let terms = read_file(
@@ -1250,6 +1266,21 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn ensure_configured_scopes_enrolled(
+    configured_scopes: &BTreeMap<WireScope, CoreScope>,
+    enrolled_scopes: &BTreeMap<WireScope, CoreScope>,
+) -> Result<(), String> {
+    for (wire, core) in configured_scopes {
+        if enrolled_scopes.get(wire) != Some(core) {
+            return fail(
+                "ERR_M8_SERVICE_CONFIG",
+                "every configured scope must be pre-enrolled or enrolled via bootstrapEnrollment",
+            );
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1815,6 +1846,67 @@ mod tests {
                 .expect_err("failed custody coverage must block ack");
             assert!(err.to_string().contains("ERR_M8_CUSTODY_INDETERMINATE"));
             let _ = fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn configured_scopes_require_bootstrap_or_pre_enrolled_state() {
+            let repo =
+                HostedRepositoryIdentity::new([2u8; 16], 1, b"strict".to_vec(), b"sha384".to_vec())
+                    .expect("repo");
+            let core_a = CoreScope::new(
+                [1u8; 16],
+                repo.clone(),
+                [3u8; 16],
+                [4u8; 16],
+                b"refs/heads/main".to_vec(),
+            )
+            .expect("core_a");
+            let wire_a = WireScope::new(
+                [1u8; 16],
+                [2u8; 16],
+                [3u8; 16],
+                [4u8; 16],
+                "refs/heads/main",
+            )
+            .expect("wire_a");
+            let core_b = CoreScope::new(
+                [1u8; 16],
+                repo,
+                [3u8; 16],
+                [5u8; 16],
+                b"refs/heads/release".to_vec(),
+            )
+            .expect("core_b");
+            let wire_b = WireScope::new(
+                [1u8; 16],
+                [2u8; 16],
+                [3u8; 16],
+                [5u8; 16],
+                "refs/heads/release",
+            )
+            .expect("wire_b");
+
+            let configured = BTreeMap::from([
+                (wire_a.clone(), core_a.clone()),
+                (wire_b.clone(), core_b.clone()),
+            ]);
+
+            // Empty enrolled state must be rejected.
+            let empty = BTreeMap::new();
+            let err = ensure_configured_scopes_enrolled(&configured, &empty)
+                .expect_err("unenrolled configured scopes must fail startup");
+            assert!(err.contains("ERR_M8_SERVICE_CONFIG"));
+
+            // Partial enrollment (missing wire_b) must be rejected.
+            let partial = BTreeMap::from([(wire_a.clone(), core_a.clone())]);
+            let err = ensure_configured_scopes_enrolled(&configured, &partial)
+                .expect_err("partially enrolled configured scopes must fail startup");
+            assert!(err.contains("ERR_M8_SERVICE_CONFIG"));
+
+            // All configured scopes enrolled must succeed.
+            let full = BTreeMap::from([(wire_a, core_a), (wire_b, core_b)]);
+            ensure_configured_scopes_enrolled(&configured, &full)
+                .expect("fully enrolled configured scopes must pass");
         }
     }
 }

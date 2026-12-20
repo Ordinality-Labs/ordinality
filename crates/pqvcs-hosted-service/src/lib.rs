@@ -697,8 +697,12 @@ impl<S: HostedStateStore> Plane<S> {
         &mut self,
         actor: &str,
         request: HostedRequest,
+        allow_bootstrap_enroll: bool,
     ) -> Result<HostedResponse, TransportError> {
         let (kind, applied) = match request.operation.as_str() {
+            "enroll" if !allow_bootstrap_enroll => {
+                return HostedResponse::new(request.request_id, "host-deny-scope", Vec::new());
+            }
             "enroll" => {
                 let mut r = Reader::new(&request.payload);
                 let preview_bytes = rb(&mut r)?;
@@ -765,9 +769,14 @@ impl<S: HostedStateStore> Plane<S> {
         HostedResponse::new(request.request_id, outcome, result)
     }
 
-    fn durable_kind(&self, request: &HostedRequest) -> Result<Option<u64>, TransportError> {
+    fn durable_kind(
+        &self,
+        request: &HostedRequest,
+        allow_bootstrap_enroll: bool,
+    ) -> Result<Option<u64>, TransportError> {
         match request.operation.as_str() {
-            "enroll" => Ok(Some(EV_ENROLL)),
+            "enroll" if allow_bootstrap_enroll => Ok(Some(EV_ENROLL)),
+            "enroll" => Ok(None),
             "policy-publish" => Ok(Some(EV_POLICY)),
             "review" => {
                 let mut r = Reader::new(&request.payload);
@@ -815,11 +824,28 @@ impl<S: HostedStateStore> Plane<S> {
         actor: &str,
         request: HostedRequest,
     ) -> Result<HostedResponse, TransportError> {
+        self.handle_with_mode(actor, request, false)
+    }
+
+    fn enroll_bootstrap(
+        &mut self,
+        actor: &str,
+        request: HostedRequest,
+    ) -> Result<HostedResponse, TransportError> {
+        self.handle_with_mode(actor, request, true)
+    }
+
+    fn handle_with_mode(
+        &mut self,
+        actor: &str,
+        request: HostedRequest,
+        allow_bootstrap_enroll: bool,
+    ) -> Result<HostedResponse, TransportError> {
         if self.durable_failure {
             return HostedResponse::new(request.request_id, "host-unavailable", Vec::new());
         }
-        let Some(kind) = self.durable_kind(&request)? else {
-            return self.handle_inner(actor, request);
+        let Some(kind) = self.durable_kind(&request, allow_bootstrap_enroll)? else {
+            return self.handle_inner(actor, request, allow_bootstrap_enroll);
         };
         let digest = Self::request_digest(&request);
         match self
@@ -875,7 +901,7 @@ impl<S: HostedStateStore> Plane<S> {
             .map_err(store_err)?;
         let operation = request.operation.clone().into_bytes();
         let request_id = request.request_id.clone();
-        let response = self.handle_inner(actor, request)?;
+        let response = self.handle_inner(actor, request, allow_bootstrap_enroll)?;
         let stored = encode_stored_result(&response.outcome, &response.result);
         let mut audit = Vec::new();
         let _ = put_b(&mut audit, &operation);
@@ -943,16 +969,19 @@ impl<S: HostedStateStore + Send + 'static> ControlPlaneService<S> {
         self.inner
             .lock()
             .map_err(|_| rej("control-plane lock poisoned"))?
-            .handle(actor, request)
+            .enroll_bootstrap(actor, request)
     }
 }
 
 impl<S: HostedStateStore + Send + 'static> ServiceHandler for ControlPlaneService<S> {
     fn handle(
         &self,
-        _role: PeerRole,
+        role: PeerRole,
         request: HostedRequest,
     ) -> Result<HostedResponse, TransportError> {
+        if role != PeerRole::Client {
+            return Err(TransportError::ScopeDenied);
+        }
         let identity =
             current_peer_identity().ok_or_else(|| rej("missing authenticated peer identity"))?;
         self.inner
@@ -963,10 +992,13 @@ impl<S: HostedStateStore + Send + 'static> ServiceHandler for ControlPlaneServic
 
     fn handle_authenticated(
         &self,
-        _role: PeerRole,
+        role: PeerRole,
         identity: &str,
         request: HostedRequest,
     ) -> Result<HostedResponse, TransportError> {
+        if role != PeerRole::Client {
+            return Err(TransportError::ScopeDenied);
+        }
         self.inner
             .lock()
             .map_err(|_| rej("control-plane lock poisoned"))?

@@ -70,7 +70,6 @@ fn scope_digest(scope: &WireScope) -> [u8; 48] {
 /// Returns `None` for any route outside the canonical allowlist.
 pub fn route_operation(operation: &str) -> Option<HostedOperation> {
     match operation {
-        "enroll" => Some(HostedOperation::Enroll),
         "policy-fetch" | "policy-sync" => Some(HostedOperation::ReadPolicy),
         "policy-publish" => Some(HostedOperation::PublishPolicy),
         "witness-submit" | "witness-status" => Some(HostedOperation::SubmitWitness),

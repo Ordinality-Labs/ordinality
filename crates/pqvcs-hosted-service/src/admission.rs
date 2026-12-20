@@ -420,8 +420,8 @@ impl ScopedServiceAdmission {
     /// The payload closure is invoked only after the fixture trust domain,
     /// scoped grant, exact pins, trusted time, revocation facts, independent
     /// approvals, tenant consent, G2 Continue and exact rollout authority pass.
-    /// `Enroll` is bootstrap input because the downstream reducer owns trusted
-    /// initial grants; every other operation must be currently authorized.
+    /// Every operation admitted at this boundary must be currently authorized
+    /// by an active scoped grant.
     pub fn admit_scoped_operation<T>(
         &self,
         service: &HostedScopeService,
@@ -446,9 +446,7 @@ impl ScopedServiceAdmission {
         if request.credential != ControlCredential::IsolatedFixture(expected_domain) {
             return Err(ServiceAdmissionError::WrongTrustDomain);
         }
-        if !matches!(request.operation, HostedOperation::Enroll)
-            && !service.authorized(request.caller, request.scope, request.operation)
-        {
+        if !service.authorized(request.caller, request.scope, request.operation) {
             return Err(ServiceAdmissionError::ScopedGrantDenied);
         }
         let trusted_time = request
