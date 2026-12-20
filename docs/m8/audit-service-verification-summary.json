@@ -1,0 +1,46 @@
+{
+  "auditService": {
+    "note": "The audit JSON validator is run after this immutable pre-validation summary; its exact output is reported in the human audit and final session report.",
+    "status": "not-run-at-summary-write"
+  },
+  "candidate": "3872576c7e3d987f222432bfdd20c5d5cb5ebd5e",
+  "generatedAtMs": 1797698487041,
+  "results": [
+    {
+      "command": "cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- . && cargo deny --locked --all-features check && cargo build --locked -p pqvcs-cli --no-default-features --target-dir target/m8-interim",
+      "exit": 0,
+      "label": "FIREWALL",
+      "logDigest": "sha384:79608832c432b6500b91cee032b3ece367425a00ec8886ecfdcee31a182660777ac03c872e97523535a3b860f45df0e6",
+      "notes": "build firewall PASS; cargo deny advisories/bans/licenses/sources ok with duplicate-version warnings only; pqvcs-cli no-default-features build finished"
+    },
+    {
+      "command": "python3 scripts/check-action-pins.py && python3 -m unittest discover -s scripts/automation && git log -1 --format=\"%H %ae\"",
+      "exit": 1,
+      "label": "GUARDS",
+      "logDigest": "sha384:281648fc3cf1361c5c0a39fef6fa7482b281e8802debba0d20555cd9ba48b60ca4aab50475987c9c422c951959397136",
+      "notes": "action pins passed; unittest discovery ran 51 tests in 20.902s and failed with one error in test_real_server_core_registry_parses: not a disjoint module addition; final git log step did not execute because of &&"
+    },
+    {
+      "command": "cargo fmt --all -- --check",
+      "exit": 0,
+      "label": "FORMAT",
+      "logDigest": "sha384:698b586187b5f689ff2c74ea3beb5d4ab52c4a2af694dc953ccaaed1f0ea9801a15f2cf9d7fee055c6cd8786429a5249",
+      "notes": "passed"
+    },
+    {
+      "command": "git diff --check",
+      "exit": 0,
+      "label": "DIFF",
+      "logDigest": "sha384:698b586187b5f689ff2c74ea3beb5d4ab52c4a2af694dc953ccaaed1f0ea9801a15f2cf9d7fee055c6cd8786429a5249",
+      "notes": "passed before commit with only audit artifacts untracked/modified; rerun before commit"
+    },
+    {
+      "command": "ps -p 3015246 ...; ps -eo pid,cmd filtered for ord-m8-w3-pg-/m7-qualify",
+      "exit": 0,
+      "label": "PROCESS-OBSERVATION",
+      "logDigest": "sha384:8a811ba5133e840599c90d9e60addcd92b5c8ae358ba9f2b99fbabb0650c159e499dcd1305bd03cc9e3334800ce23971",
+      "notes": "read-only observation confirmed PID 3015246 is a parallel Devin real-mode M8 W3 process; no evidence outcome inferred"
+    }
+  ],
+  "schema": "pqvcs/m8-4.2-verification-summary/v1"
+}

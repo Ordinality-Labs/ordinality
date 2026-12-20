@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import shutil
@@ -12,15 +13,33 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "prune-target-cache.py"
 
 
+def _init_git_repo(repo: Path) -> None:
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "Test User"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
+
+
+def _git_commit_all(repo: Path, message: str) -> None:
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", message], cwd=repo, check=True)
+
+
 class PruneTargetCacheTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.tmp_root = Path(self.tmp.name)
 
-    def run_script(self, *args: str) -> subprocess.CompletedProcess[str]:
+    def run_script(
+        self,
+        *args: str,
+        cwd: Path | None = None,
+        env: dict[str, str] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [sys.executable, str(SCRIPT), *args],
+            cwd=cwd,
+            env=env,
             capture_output=True,
             text=True,
         )
@@ -228,6 +247,343 @@ class PruneTargetCacheTest(unittest.TestCase):
             text=True,
         )
         self.assertNotIn("Checking sample", warm2.stderr)
+
+    @unittest.skipUnless(shutil.which("git"), "manifest tests require git")
+    def test_prune_writes_and_preserves_source_mtimes_manifest(self) -> None:
+        repo = self.tmp_root / "repo"
+        (repo / "crates" / "alpha" / "src").mkdir(parents=True)
+        (repo / ".gitignore").write_text("/target/\n", encoding="utf-8")
+        tracked = repo / "crates" / "alpha" / "src" / "lib.rs"
+        tracked.write_text("pub fn a() -> u32 { 1 }\n", encoding="utf-8")
+        dirty_file = repo / "dirty.txt"
+        dirty_file.write_text("clean\n", encoding="utf-8")
+
+        _init_git_repo(repo)
+        _git_commit_all(repo, "initial")
+
+        # Make dirty_file dirty and add an untracked file; neither should be recorded.
+        dirty_file.write_text("modified\n", encoding="utf-8")
+        untracked = repo / "untracked.txt"
+        untracked.write_text("untracked\n", encoding="utf-8")
+
+        # Set a deterministic sub-second mtime on the clean tracked file.
+        expected_mtime_ns = 1_700_000_000_123_456_700
+        os.utime(tracked, ns=(expected_mtime_ns, expected_mtime_ns))
+        actual_recorded_ns = tracked.stat().st_mtime_ns
+
+        target = repo / "target"
+        (target / "doc").mkdir(parents=True)
+        (target / "doc" / "index.html").write_text("<html/>", encoding="utf-8")
+
+        proc = self.run_script("--target", str(target), cwd=repo)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertFalse((target / "doc").exists())
+
+        manifest_path = target / ".ci-source-mtimes.json"
+        self.assertTrue(manifest_path.is_file(), "manifest should be created in target/")
+
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(manifest["version"], 1)
+        files = manifest["files"]
+        self.assertIn("crates/alpha/src/lib.rs", files)
+        self.assertNotIn("dirty.txt", files)
+        self.assertNotIn("untracked.txt", files)
+
+        entry = files["crates/alpha/src/lib.rs"]
+        expected_sha = hashlib.sha256(tracked.read_bytes()).hexdigest()
+        self.assertEqual(entry["sha256"], expected_sha)
+        self.assertEqual(entry["mtime_ns"], actual_recorded_ns)
+
+        # Running prune again must preserve the manifest file.
+        proc2 = self.run_script("--target", str(target), cwd=repo)
+        self.assertEqual(proc2.returncode, 0, proc2.stdout + proc2.stderr)
+        self.assertTrue(manifest_path.is_file())
+
+    def test_prune_preserves_existing_manifest_in_non_git_directory(self) -> None:
+        target = self.tmp_root / "target"
+        (target / "doc").mkdir(parents=True)
+        (target / "doc" / "index.html").write_text("<html/>", encoding="utf-8")
+        manifest_path = target / ".ci-source-mtimes.json"
+        original_content = json.dumps({"version": 1, "files": {}}) + "\n"
+        manifest_path.write_text(original_content, encoding="utf-8")
+
+        proc = self.run_script("--target", str(target))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertFalse((target / "doc").exists())
+        self.assertTrue(manifest_path.is_file())
+        self.assertEqual(manifest_path.read_text(encoding="utf-8"), original_content)
+
+    @unittest.skipUnless(shutil.which("git"), "manifest tests require git")
+    def test_restore_mtimes_exact_match_and_skips_modified_dirty_untracked(self) -> None:
+        repo = self.tmp_root / "repo"
+        (repo / "src").mkdir(parents=True)
+        (repo / ".gitignore").write_text("/target/\n", encoding="utf-8")
+        unchanged = repo / "src" / "unchanged.rs"
+        changed = repo / "src" / "changed.rs"
+        dirty = repo / "src" / "dirty.rs"
+        unchanged.write_text("pub const A: u32 = 1;\n", encoding="utf-8")
+        changed.write_text("pub const B: u32 = 1;\n", encoding="utf-8")
+        dirty.write_text("pub const C: u32 = 1;\n", encoding="utf-8")
+
+        _init_git_repo(repo)
+        _git_commit_all(repo, "base")
+
+        old_ns = 1_700_000_000_234_567_800
+        for f in (unchanged, changed, dirty):
+            os.utime(f, ns=(old_ns, old_ns))
+        recorded_unchanged_ns = unchanged.stat().st_mtime_ns
+
+        target = repo / "target"
+        target.mkdir(parents=True)
+        prune_proc = self.run_script("--target", str(target), cwd=repo)
+        self.assertEqual(prune_proc.returncode, 0, prune_proc.stdout + prune_proc.stderr)
+
+        # Simulate a PR modifying `changed.rs` (committed), local edit to `dirty.rs`,
+        # an untracked file, and fresh checkout timestamps on everything.
+        changed.write_text("pub const B: u32 = 2;\n", encoding="utf-8")
+        _git_commit_all(repo, "pr change")
+
+        dirty.write_text("pub const C: u32 = 99;\n", encoding="utf-8")
+        untracked = repo / "src" / "untracked.rs"
+        untracked.write_text("pub const U: u32 = 0;\n", encoding="utf-8")
+
+        fresh_ns = int(time.time() * 1_000_000_000)
+        for f in (unchanged, changed, dirty, untracked):
+            os.utime(f, ns=(fresh_ns, fresh_ns))
+        changed_fresh_ns = changed.stat().st_mtime_ns
+        dirty_fresh_ns = dirty.stat().st_mtime_ns
+        untracked_fresh_ns = untracked.stat().st_mtime_ns
+
+        restore_proc = self.run_script("--restore-mtimes", "--target", str(target), cwd=repo)
+        self.assertEqual(restore_proc.returncode, 0, restore_proc.stdout + restore_proc.stderr)
+        self.assertIn("restored mtimes for", restore_proc.stdout)
+        self.assertIn("hash-mismatch", restore_proc.stdout)
+
+        # Exact mtime_ns restored for matching digest.
+        self.assertEqual(unchanged.stat().st_mtime_ns, recorded_unchanged_ns)
+        # Modified, dirty, and untracked files retain fresh timestamps.
+        self.assertEqual(changed.stat().st_mtime_ns, changed_fresh_ns)
+        self.assertEqual(dirty.stat().st_mtime_ns, dirty_fresh_ns)
+        self.assertEqual(untracked.stat().st_mtime_ns, untracked_fresh_ns)
+
+    @unittest.skipUnless(shutil.which("git"), "manifest tests require git")
+    def test_manifest_and_restore_skip_symlinks(self) -> None:
+        repo = self.tmp_root / "repo"
+        repo.mkdir(parents=True)
+        (repo / ".gitignore").write_text("/target/\n", encoding="utf-8")
+        real_file = repo / "real.txt"
+        real_file.write_text("hello\n", encoding="utf-8")
+        link_file = repo / "link.txt"
+        try:
+            os.symlink("real.txt", link_file)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks unavailable on this platform")
+
+        _init_git_repo(repo)
+        _git_commit_all(repo, "with symlink")
+
+        target = repo / "target"
+        target.mkdir(parents=True)
+        prune_proc = self.run_script("--target", str(target), cwd=repo)
+        self.assertEqual(prune_proc.returncode, 0, prune_proc.stdout + prune_proc.stderr)
+
+        manifest_path = target / ".ci-source-mtimes.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertIn("real.txt", manifest["files"])
+        self.assertNotIn("link.txt", manifest["files"])
+
+        # Even if a manifest is manually crafted with an entry for the symlink,
+        # --restore-mtimes must skip the symlink and leave the target untouched.
+        fresh_ns = int(time.time() * 1_000_000_000)
+        os.utime(real_file, ns=(fresh_ns, fresh_ns))
+        real_fresh_ns = real_file.stat().st_mtime_ns
+
+        crafted = {
+            "version": 1,
+            "files": {
+                "link.txt": {
+                    "sha256": hashlib.sha256(real_file.read_bytes()).hexdigest(),
+                    "mtime_ns": 1_700_000_000_000_000_000,
+                }
+            },
+        }
+        manifest_path.write_text(json.dumps(crafted) + "\n", encoding="utf-8")
+
+        restore_proc = self.run_script("--restore-mtimes", "--target", str(target), cwd=repo)
+        self.assertEqual(restore_proc.returncode, 0, restore_proc.stdout + restore_proc.stderr)
+        self.assertEqual(real_file.stat().st_mtime_ns, real_fresh_ns)
+
+    def test_restore_mtimes_fails_open_on_missing_malformed_or_unknown_version(self) -> None:
+        target = self.tmp_root / "target"
+
+        # 1. Missing target / missing manifest.
+        proc = self.run_script("--restore-mtimes", "--target", str(target))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("warning", proc.stderr.lower())
+
+        target.mkdir(parents=True)
+        manifest_path = target / ".ci-source-mtimes.json"
+
+        # 2. Malformed JSON.
+        manifest_path.write_text("{not valid json", encoding="utf-8")
+        proc = self.run_script("--restore-mtimes", "--target", str(target))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("warning", proc.stderr.lower())
+
+        # 3. Unrecognized version (future version, string version, boolean True).
+        for bad_version in (2, "1", True):
+            manifest_path.write_text(
+                json.dumps({"version": bad_version, "files": {}}),
+                encoding="utf-8",
+            )
+            proc = self.run_script("--restore-mtimes", "--target", str(target))
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn("unrecognized", proc.stderr.lower())
+
+        # 4. Malformed files map.
+        manifest_path.write_text(json.dumps({"version": 1, "files": []}), encoding="utf-8")
+        proc = self.run_script("--restore-mtimes", "--target", str(target))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("malformed", proc.stderr.lower())
+
+    def test_fail_open_when_git_is_unavailable(self) -> None:
+        target = self.tmp_root / "target"
+        target.mkdir(parents=True)
+        manifest_path = target / ".ci-source-mtimes.json"
+        manifest_path.write_text(json.dumps({"version": 1, "files": {}}), encoding="utf-8")
+
+        no_git_env = dict(os.environ)
+        no_git_env["PATH"] = ""
+
+        restore_proc = self.run_script("--restore-mtimes", "--target", str(target), env=no_git_env)
+        self.assertEqual(restore_proc.returncode, 0, restore_proc.stdout + restore_proc.stderr)
+        self.assertIn("git unavailable", restore_proc.stderr.lower())
+
+        prune_proc = self.run_script("--target", str(target), env=no_git_env)
+        self.assertEqual(prune_proc.returncode, 0, prune_proc.stdout + prune_proc.stderr)
+        self.assertIn("git unavailable", prune_proc.stderr.lower())
+        self.assertTrue(manifest_path.is_file())
+
+    @unittest.skipUnless(
+        shutil.which("cargo") and shutil.which("git"),
+        "cargo workspace mtime simulation requires cargo and git",
+    )
+    def test_cargo_workspace_reuses_cache_after_checkout_touch_and_selective_pr_edit(self) -> None:
+        ws = self.tmp_root / "cargo-ws"
+        (ws / "crates" / "crate_a" / "src").mkdir(parents=True)
+        (ws / "crates" / "crate_b" / "src").mkdir(parents=True)
+        (ws / "crates" / "crate_c" / "src").mkdir(parents=True)
+
+        (ws / ".gitignore").write_text("/target/\n", encoding="utf-8")
+        (ws / "Cargo.toml").write_text(
+            '[workspace]\nresolver = "2"\nmembers = ["crates/crate_a", "crates/crate_b", "crates/crate_c"]\n',
+            encoding="utf-8",
+        )
+        (ws / "crates" / "crate_a" / "Cargo.toml").write_text(
+            '[package]\nname = "crate_a"\nversion = "0.1.0"\nedition = "2021"\n',
+            encoding="utf-8",
+        )
+        (ws / "crates" / "crate_a" / "src" / "lib.rs").write_text(
+            "pub fn a() -> u32 { 1 }\n",
+            encoding="utf-8",
+        )
+        (ws / "crates" / "crate_b" / "Cargo.toml").write_text(
+            '[package]\nname = "crate_b"\nversion = "0.1.0"\nedition = "2021"\n\n'
+            '[dependencies]\ncrate_a = { path = "../crate_a" }\n',
+            encoding="utf-8",
+        )
+        (ws / "crates" / "crate_b" / "src" / "lib.rs").write_text(
+            "pub fn b() -> u32 { crate_a::a() + 1 }\n",
+            encoding="utf-8",
+        )
+        (ws / "crates" / "crate_c" / "Cargo.toml").write_text(
+            '[package]\nname = "crate_c"\nversion = "0.1.0"\nedition = "2021"\n',
+            encoding="utf-8",
+        )
+        (ws / "crates" / "crate_c" / "src" / "lib.rs").write_text(
+            "pub fn c() -> u32 { 42 }\n",
+            encoding="utf-8",
+        )
+
+        _init_git_repo(ws)
+        _git_commit_all(ws, "initial workspace")
+
+        # Initial main build + prune (saves target/.ci-source-mtimes.json).
+        env = dict(os.environ, CARGO_INCREMENTAL="0", CARGO_TARGET_DIR=str(ws / "target"))
+        cold = subprocess.run(
+            ["cargo", "check", "--workspace"],
+            cwd=ws,
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        self.assertIn("Checking crate_a", cold.stderr)
+        self.assertIn("Checking crate_b", cold.stderr)
+        self.assertIn("Checking crate_c", cold.stderr)
+
+        target = ws / "target"
+        prune_proc = self.run_script("--target", str(target), cwd=ws)
+        self.assertEqual(prune_proc.returncode, 0, prune_proc.stdout + prune_proc.stderr)
+        self.assertTrue((target / ".ci-source-mtimes.json").is_file())
+
+        def touch_all_tracked(ts_ns: int) -> None:
+            ls = subprocess.run(
+                ["git", "ls-files", "-z"],
+                cwd=ws,
+                check=True,
+                capture_output=True,
+            )
+            for raw in ls.stdout.split(b"\x00"):
+                if not raw:
+                    continue
+                p = ws.joinpath(*raw.decode("utf-8").split("/"))
+                if p.is_file() and not p.is_symlink():
+                    os.utime(p, ns=(ts_ns, ts_ns))
+
+        # Scenario 1: Zero-Rust-change run after fresh shallow checkout (newer mtimes).
+        future_ns = int((time.time() + 10.0) * 1_000_000_000)
+        touch_all_tracked(future_ns)
+
+        restore1 = self.run_script("--restore-mtimes", "--target", str(target), cwd=ws)
+        self.assertEqual(restore1.returncode, 0, restore1.stdout + restore1.stderr)
+
+        warm = subprocess.run(
+            ["cargo", "check", "--workspace"],
+            cwd=ws,
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotIn("Checking crate_a", warm.stderr)
+        self.assertNotIn("Checking crate_b", warm.stderr)
+        self.assertNotIn("Checking crate_c", warm.stderr)
+
+        # Scenario 2: PR modifies only crate_a; crate_b depends on crate_a, crate_c is untouched.
+        (ws / "crates" / "crate_a" / "src" / "lib.rs").write_text(
+            "pub fn a() -> u32 { 2 }\n",
+            encoding="utf-8",
+        )
+        _git_commit_all(ws, "modify crate_a")
+
+        future_ns_2 = int((time.time() + 20.0) * 1_000_000_000)
+        touch_all_tracked(future_ns_2)
+
+        restore2 = self.run_script("--restore-mtimes", "--target", str(target), cwd=ws)
+        self.assertEqual(restore2.returncode, 0, restore2.stdout + restore2.stderr)
+
+        pr_build = subprocess.run(
+            ["cargo", "check", "--workspace"],
+            cwd=ws,
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        self.assertIn("Checking crate_a", pr_build.stderr)
+        self.assertIn("Checking crate_b", pr_build.stderr)
+        self.assertNotIn("Checking crate_c", pr_build.stderr)
 
 
 if __name__ == "__main__":

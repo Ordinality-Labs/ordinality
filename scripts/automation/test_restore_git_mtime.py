@@ -204,9 +204,11 @@ class RestoreGitMtimeTest(unittest.TestCase):
         self.assertEqual(self.run_script(repo).returncode, 0)
 
         # Initial build populates target/ (simulating main CI saving cache).
+        cargo_env = dict(os.environ, CARGO_TARGET_DIR=str(repo / "target"))
         build1 = subprocess.run(
             ["cargo", "check", "--workspace"],
             cwd=repo,
+            env=cargo_env,
             capture_output=True,
             text=True,
             check=True,
@@ -242,6 +244,7 @@ class RestoreGitMtimeTest(unittest.TestCase):
         build2 = subprocess.run(
             ["cargo", "check", "--workspace"],
             cwd=repo,
+            env=cargo_env,
             capture_output=True,
             text=True,
             check=True,

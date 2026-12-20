@@ -14,9 +14,10 @@ import hashlib
 import json
 import re
 import sys
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any
 
 MAX_LIST_ITEMS = 65_536
 MAX_SINGLE_RECORD = 262_144
@@ -97,25 +98,25 @@ class BytesValue(Value):
 
 @dataclass(frozen=True)
 class SequenceValue(Value):
-    items: Tuple[Value, ...]
+    items: tuple[Value, ...]
 
     def encode(self) -> bytes:
         return b"".join(item.encode() for item in self.items)
 
-    def plain(self) -> List[Any]:
+    def plain(self) -> list[Any]:
         return [item.plain() for item in self.items]
 
 
 @dataclass(frozen=True)
 class ListValue(Value):
-    items: Tuple[Value, ...]
+    items: tuple[Value, ...]
 
     def encode(self) -> bytes:
         return len(self.items).to_bytes(4, "big") + b"".join(
             item.encode() for item in self.items
         )
 
-    def plain(self) -> List[Any]:
+    def plain(self) -> list[Any]:
         return [item.plain() for item in self.items]
 
 
@@ -146,10 +147,10 @@ class NestedRecordBytesValue(Value):
 @dataclass
 class DecodedRecord:
     record_type: str
-    fields: Dict[str, Value]
+    fields: dict[str, Value]
     length: int
 
-    def plain(self) -> Dict[str, Any]:
+    def plain(self) -> dict[str, Any]:
         return {
             "type": self.record_type,
             "length": self.length,
@@ -287,7 +288,7 @@ class Reader:
             raise self.error("TrailingBytes", "trailing", self.base + self.pos)
 
 
-def _load_spec() -> Dict[str, Any]:
+def _load_spec() -> dict[str, Any]:
     path = Path(__file__).with_name("approved-wire-table.json")
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -296,7 +297,7 @@ def _load_spec() -> Dict[str, Any]:
 
 
 _SPEC = _load_spec()
-FORMATS: Dict[str, Dict[str, Any]] = {}
+FORMATS: dict[str, dict[str, Any]] = {}
 for fmt in list(_SPEC.get("formats", [])) + list(_SPEC.get("supporting", [])):
     ident = str(fmt.get("id", "")).split(" (", 1)[0]
     if ident:
@@ -310,7 +311,7 @@ def spec_for(record_type: str) -> Mapping[str, Any]:
         raise SpecError(f"unsupported standalone-spec record type {record_type!r}") from exc
 
 
-def known_record_types() -> Tuple[str, ...]:
+def known_record_types() -> tuple[str, ...]:
     return tuple(sorted(FORMATS))
 
 
@@ -321,8 +322,8 @@ def tag_bytes(spec: Mapping[str, Any]) -> bytes:
     return tag[:-2].encode("ascii") + b"\0"
 
 
-def split_concat(expr: str) -> List[str]:
-    parts: List[str] = []
+def split_concat(expr: str) -> list[str]:
+    parts: list[str] = []
     depth = 0
     start = 0
     i = 0
@@ -345,7 +346,7 @@ def split_concat(expr: str) -> List[str]:
     return [part for part in parts if part]
 
 
-def _arg(expr: str, name: str) -> Optional[str]:
+def _arg(expr: str, name: str) -> str | None:
     if expr.startswith(name + "(") and expr.endswith(")"):
         return expr[len(name) + 1 : -1].strip()
     return None
@@ -395,7 +396,7 @@ def _minimum_item_size(expr: str) -> int:
     }.get(expr, 1)
 
 
-def _numeric_constraint(text: str) -> Optional[Tuple[Any, ...]]:
+def _numeric_constraint(text: str) -> tuple[Any, ...] | None:
     if re.fullmatch(r"\d+", text):
         return ("exact", int(text))
     match = re.search(r"(?:^|\s)(\d+)\.\.(\d+)(?:\s|$)", text)
@@ -446,7 +447,7 @@ def decode_expr(
     field: str,
     profile: str,
     rule: str = "",
-    ctx: Optional[Dict[str, Any]] = None,
+    ctx: dict[str, Any] | None = None,
 ) -> Value:
     expr = " ".join(expr.strip().split())
     parts = split_concat(expr)
@@ -524,7 +525,7 @@ def _order_key(item: Value, field: str, rule: str) -> Any:
         if "sorted by ruleid" in lowered and isinstance(first, BytesValue):
             return first.data
         if "sorted by account" in lowered and field == "voters" and len(item.items) >= 2:
-            parts: List[bytes] = []
+            parts: list[bytes] = []
             for part in item.items[:2]:
                 parts.append(part.data if isinstance(part, BytesValue) else part.encode())
             return tuple(parts)
@@ -540,7 +541,7 @@ def _validate_list_order(items: Sequence[Value], field: str, rule: str, reader: 
         raise DecodeError("InvalidValue", field, reader.base + reader.pos)
 
 
-def decode_symbol(name: str, reader: Reader, field: str, profile: str, ctx: Dict[str, Any]) -> Value:
+def decode_symbol(name: str, reader: Reader, field: str, profile: str, ctx: dict[str, Any]) -> Value:
     if name == "cut":
         return decode_expr("U || D || U || ID || K || K || K", reader, field, profile, ctx=ctx)
     if name == "scope":
@@ -615,7 +616,7 @@ def decode_symbol(name: str, reader: Reader, field: str, profile: str, ctx: Dict
     raise SpecError(f"unknown symbolic wire item {name!r}")
 
 
-def _decode_owning_org(reader: Reader, fields: Dict[str, Value]) -> None:
+def _decode_owning_org(reader: Reader, fields: dict[str, Value]) -> None:
     marker = reader.fixed_raw(1, "owningOrgID")
     if marker == b"\x00":
         fields["owningOrgID"] = BytesValue(marker, prefixed=False)
@@ -628,7 +629,7 @@ def _decode_owning_org(reader: Reader, fields: Dict[str, Value]) -> None:
         raise reader.bad("InvalidValue", "owningOrgID")
 
 
-def _decode_identity_suffix(reader: Reader, profile: str, kind: int, fields: Dict[str, Value]) -> None:
+def _decode_identity_suffix(reader: Reader, profile: str, kind: int, fields: dict[str, Value]) -> None:
     if kind != 8:
         count = reader.n("suffix")
         if count != 0:
@@ -652,7 +653,7 @@ def _decode_identity_suffix(reader: Reader, profile: str, kind: int, fields: Dic
     fields["suffix.nextNoticePK"] = decode_expr("B", reader, "suffix", profile)
 
 
-def _decode_action_v1_body(reader: Reader, fields: Dict[str, Value]) -> None:
+def _decode_action_v1_body(reader: Reader, fields: dict[str, Value]) -> None:
     action_type = reader.u("actionType")
     if not 1 <= action_type <= 10:
         raise reader.bad("InvalidValue", "actionType")
@@ -689,9 +690,9 @@ def _decode_action_v1_body(reader: Reader, fields: Dict[str, Value]) -> None:
     fields["clientTime"] = UIntValue(reader.u("clientTime"), 8, reader.content)
 
 
-def _authority_body_rows(event_type: int) -> Tuple[List[Mapping[str, Any]], bool]:
+def _authority_body_rows(event_type: int) -> tuple[list[Mapping[str, Any]], bool]:
     spec = spec_for("authority-event/v1")
-    sublayouts: Dict[str, Mapping[str, Any]] = {}
+    sublayouts: dict[str, Mapping[str, Any]] = {}
     for sub in spec.get("sublayouts", []):
         name = str(sub.get("name", ""))
         if "projection body PB" in name:
@@ -709,7 +710,7 @@ def _authority_body_rows(event_type: int) -> Tuple[List[Mapping[str, Any]], bool
     return list(sublayouts[str(event_type)]["fields"]), False
 
 
-def _authority_named_rows(name_part: str) -> List[Mapping[str, Any]]:
+def _authority_named_rows(name_part: str) -> list[Mapping[str, Any]]:
     spec = spec_for("authority-event/v1")
     for sub in spec.get("sublayouts", []):
         if name_part in str(sub.get("name", "")):
@@ -743,7 +744,7 @@ def _decode_nested_expression(reader: Reader, field: str, expression: str, profi
     return NestedBytesValue(value)
 
 
-def _decode_authority_body(reader: Reader, event_type: int, profile: str, fields: Dict[str, Value]) -> None:
+def _decode_authority_body(reader: Reader, event_type: int, profile: str, fields: dict[str, Value]) -> None:
     if event_type == 4:
         scope = reader.u("scope")
         if scope not in (0, 1):
@@ -798,13 +799,13 @@ def _bytes(fields: Mapping[str, Value], name: str) -> bytes:
     return value.data
 
 
-def _require_uint(fields: Mapping[str, Value], name: str, allowed: Tuple[int, ...]) -> None:
+def _require_uint(fields: Mapping[str, Value], name: str, allowed: tuple[int, ...]) -> None:
     value = _uint(fields, name)
     if value.value not in allowed:
         raise DecodeError("InvalidValue", name, value.offset)
 
 
-def _sequence_items(value: Value) -> Tuple[Value, ...]:
+def _sequence_items(value: Value) -> tuple[Value, ...]:
     if isinstance(value, NestedBytesValue) and isinstance(value.inner, SequenceValue):
         return value.inner.items
     if isinstance(value, SequenceValue):
@@ -858,8 +859,8 @@ def _validate_recovery(value: Value) -> None:
         raise DecodeError("InvalidValue", "recovery.adminRequiredAtEnroll", _uint_item(items, 2).offset)
     if not isinstance(admins, ListValue):
         raise SpecError("malformed recovery admins")
-    accounts: List[bytes] = []
-    keys: List[bytes] = []
+    accounts: list[bytes] = []
+    keys: list[bytes] = []
     for row in admins.items:
         parts = _sequence_items(row)
         if len(parts) != 2:
@@ -890,13 +891,13 @@ def _validate_roster(value: Value) -> None:
     if len(items) != 6 or not isinstance(items[5], ListValue):
         raise SpecError("malformed roster")
     operators = items[5]
-    ids: List[bytes] = []
+    ids: list[bytes] = []
     for operator in operators.items:
         parts = _sequence_items(operator)
         if len(parts) != 4 or not isinstance(parts[1], ListValue):
             raise SpecError("malformed roster operator")
         ids.append(_bytes_item(parts, 0))
-        keys: List[bytes] = []
+        keys: list[bytes] = []
         for key_value in parts[1].items:
             if not isinstance(key_value, BytesValue) or not key_value.data:
                 raise DecodeError("InvalidValue", "roster.operator.noteVerifierKey", 0)
@@ -940,7 +941,7 @@ def _validate_authority_body(fields: Mapping[str, Value], event_type: int, seq: 
             raise DecodeError("InvalidValue", "minAuthWriteVersion", _uint(fields, "minAuthWriteVersion").offset)
         cuts = fields.get("legacyCuts")
         if isinstance(cuts, ListValue):
-            ordering: List[Tuple[int, bytes]] = []
+            ordering: list[tuple[int, bytes]] = []
             for cut in cuts.items:
                 parts = _sequence_items(cut)
                 kind = _uint_item(parts, 0)
@@ -1209,7 +1210,7 @@ def _validate_record(record_type: str, fields: Mapping[str, Value], profile: str
             raise DecodeError("InvalidValue", "sh.profile", 0)
 
 
-def _max_input(record_type: str) -> Optional[int]:
+def _max_input(record_type: str) -> int | None:
     if record_type == "rootdigest/v2":
         return None
     if record_type == "authority-event/v1":
@@ -1233,7 +1234,7 @@ def decode_record_value(
     spec = spec_for(record_type)
     reader = Reader(data, base)
     reader.tag(tag_bytes(spec))
-    fields: Dict[str, Value] = {}
+    fields: dict[str, Value] = {}
     for row in list(spec.get("layout", []))[1:]:
         field = str(row.get("field", "field"))
         encoding = str(row.get("encoding", ""))
@@ -1300,7 +1301,7 @@ def _legacy_module():
     return python_legacy_v1
 
 def detect_record_type(data: bytes | memoryview) -> str:
-    matches: List[Tuple[str, bytes]] = []
+    matches: list[tuple[str, bytes]] = []
     prefix_len = 0
     for name, tag in _legacy_module().LEGACY_TAGS.items():
         if bytes(data[: len(tag)]) == tag:
@@ -1339,7 +1340,7 @@ def describe(data: bytes | memoryview, profile: str = "either") -> Mapping[str, 
     }
 
 
-def _cli(argv: Optional[Sequence[str]] = None) -> int:
+def _cli(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path, help="complete tagged record bytes")
     parser.add_argument("--profile", choices=("default", "strict", "either"), default="either")

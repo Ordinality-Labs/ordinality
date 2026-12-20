@@ -1,0 +1,15 @@
+{
+  "schema": "pqvcs/m8-compatibility-matrix-pins/v1",
+  "purpose": "M8-3.1 exact source pins for the unchanged historical v1-only verifier and the wave-2 candidate verifier. The runner materializes each revision with git archive, builds it locally, records the resulting binary SHA-384 in run evidence, and never downloads or infers a binary.",
+  "historical": {
+    "label": "unchanged-v1-only-pre-m7",
+    "sourceRevision": "2e211afb2597bed7be01506a45f5795f6ca7d705",
+    "basis": "docs/m7/audit-m7-input-manifest.json deltaBase; change_proof.rs at this revision has no change-proof/v2 implementation"
+  },
+  "candidate": {
+    "label": "wave2-integrated-candidate",
+    "sourceRevision": "22d4a6ab68b7bb0af17c7397348b936cfb358847",
+    "basis": "origin/m8/wave2-integrated implementation revision used as the M8-3.1 baseline"
+  },
+  "boundary": "synthetic local compatibility evidence only; G1 closed; no external tenant data; no 1.0 freeze claim"
+}

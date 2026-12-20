@@ -451,6 +451,20 @@ fn prepare_acceptance<'a, S: StorageFs + ?Sized>(
     })
 }
 
+struct ReadBuffers {
+    scratch: Vec<u8>,
+    out: Vec<u8>,
+}
+
+impl ReadBuffers {
+    fn new() -> Self {
+        Self {
+            scratch: Vec::new(),
+            out: Vec::new(),
+        }
+    }
+}
+
 fn read_width<S: StorageFs + ?Sized>(storage: &S) -> usize {
     storage.max_read_bytes().min(MAX_READ_CHUNK_BYTES)
 }
@@ -459,29 +473,37 @@ fn read_exact_object<S: StorageFs + ?Sized>(
     storage: &mut S,
     path: &StoragePath,
     len: usize,
-) -> Result<Vec<u8>, StorageFailure> {
+    buffers: &mut ReadBuffers,
+) -> Result<(), StorageFailure> {
     let width = read_width(storage);
     if width == 0 {
         return Err(StorageFailure::Corrupted);
     }
-    let mut out = Vec::with_capacity(len);
+    if buffers.scratch.len() < width {
+        buffers.scratch.resize(width, 0);
+    }
+    buffers.out.clear();
+    buffers.out.reserve(len);
     let mut offset = 0u64;
-    while out.len() < len {
+    while buffers.out.len() < len {
         let remaining = len
-            .checked_sub(out.len())
+            .checked_sub(buffers.out.len())
             .ok_or(StorageFailure::Corrupted)?;
-        let width = remaining.min(width);
-        let mut buf = vec![0u8; width];
-        let count = match storage.read_at(path, offset, &mut buf) {
+        let chunk_len = remaining.min(width);
+        let buf = buffers
+            .scratch
+            .get_mut(..chunk_len)
+            .ok_or(StorageFailure::Corrupted)?;
+        let count = match storage.read_at(path, offset, buf) {
             Ok(count) => count,
             Err(StorageFailure::OutOfRange) => return Err(StorageFailure::Corrupted),
             Err(failure) => return Err(failure),
         };
-        if count == 0 || count > width {
+        if count == 0 || count > chunk_len {
             return Err(StorageFailure::Corrupted);
         }
         let slice = buf.get(..count).ok_or(StorageFailure::Corrupted)?;
-        out.extend_from_slice(slice);
+        buffers.out.extend_from_slice(slice);
         let advance = u64::try_from(count).map_err(|_| StorageFailure::BoundsExceeded)?;
         offset = offset
             .checked_add(advance)
@@ -489,7 +511,7 @@ fn read_exact_object<S: StorageFs + ?Sized>(
     }
     let mut probe = [0u8; 1];
     match storage.read_at(path, offset, &mut probe) {
-        Ok(0) | Err(StorageFailure::OutOfRange) => Ok(out),
+        Ok(0) | Err(StorageFailure::OutOfRange) => Ok(()),
         Ok(_) => Err(StorageFailure::Corrupted),
         Err(failure) => Err(failure),
     }
@@ -499,7 +521,9 @@ fn read_bounded_object<S: StorageFs + ?Sized>(
     storage: &mut S,
     path: &StoragePath,
     max_bytes: usize,
-) -> Result<Vec<u8>, StorageFailure> {
+    expected_len: Option<usize>,
+    buffers: &mut ReadBuffers,
+) -> Result<(), StorageFailure> {
     let width = read_width(storage);
     if width == 0 {
         return Err(StorageFailure::Corrupted);
@@ -507,34 +531,48 @@ fn read_bounded_object<S: StorageFs + ?Sized>(
     let hard_limit = max_bytes
         .checked_add(1)
         .ok_or(StorageFailure::BoundsExceeded)?;
-    let mut out = Vec::new();
+    if buffers.scratch.len() < width {
+        buffers.scratch.resize(width, 0);
+    }
+    buffers.out.clear();
+    if let Some(expected) = expected_len {
+        buffers.out.reserve(expected.min(max_bytes));
+    }
     let mut offset = 0u64;
     loop {
-        if out.len() > max_bytes {
+        if buffers.out.len() > max_bytes {
             return Err(StorageFailure::BoundsExceeded);
         }
         let remaining = hard_limit
-            .checked_sub(out.len())
+            .checked_sub(buffers.out.len())
             .ok_or(StorageFailure::BoundsExceeded)?;
         if remaining == 0 {
             return Err(StorageFailure::BoundsExceeded);
         }
-        let width = remaining.min(width);
-        let mut buf = vec![0u8; width];
-        let count = match storage.read_at(path, offset, &mut buf) {
-            Ok(0) => return Ok(out),
+        let chunk_len = remaining.min(width);
+        let buf = buffers
+            .scratch
+            .get_mut(..chunk_len)
+            .ok_or(StorageFailure::Corrupted)?;
+        let count = match storage.read_at(path, offset, buf) {
+            Ok(0) => return Ok(()),
             Ok(count) => count,
-            Err(StorageFailure::OutOfRange) => return Ok(out),
+            Err(StorageFailure::OutOfRange) => return Ok(()),
             Err(failure) => return Err(failure),
         };
-        if count > width {
+        if count > chunk_len {
             return Err(StorageFailure::Corrupted);
         }
-        let slice = buf.get(..count).ok_or(StorageFailure::Corrupted)?;
-        out.extend_from_slice(slice);
-        if out.len() > max_bytes {
+        let next_len = buffers
+            .out
+            .len()
+            .checked_add(count)
+            .ok_or(StorageFailure::BoundsExceeded)?;
+        if next_len > max_bytes {
             return Err(StorageFailure::BoundsExceeded);
         }
+        let slice = buf.get(..count).ok_or(StorageFailure::Corrupted)?;
+        buffers.out.extend_from_slice(slice);
         let advance = u64::try_from(count).map_err(|_| StorageFailure::BoundsExceeded)?;
         offset = offset
             .checked_add(advance)
@@ -549,9 +587,11 @@ fn ensure_immutable_bytes<S: StorageFs + ?Sized>(
     error_stage: &'static str,
     conflict_field: &'static str,
     indeterminate_evidence: bool,
+    buffers: &mut ReadBuffers,
 ) -> Result<(), DurableAcceptanceError> {
     match storage.create_exclusive(path, bytes) {
-        Ok(()) | Err(StorageFailure::AlreadyExists) => {}
+        Ok(()) => return Ok(()),
+        Err(StorageFailure::AlreadyExists) => {}
         Err(failure) => {
             return Err(if indeterminate_evidence {
                 indeterminate(error_stage, failure)
@@ -560,23 +600,15 @@ fn ensure_immutable_bytes<S: StorageFs + ?Sized>(
             });
         }
     }
-    let reread = match read_bounded_object(storage, path, bytes.len()) {
-        Ok(reread) => reread,
-        Err(StorageFailure::BoundsExceeded) => {
-            return Err(DurableAcceptanceError::ConflictingBytes(conflict_field));
-        }
-        Err(failure) => {
-            return Err(if indeterminate_evidence {
-                indeterminate(error_stage, failure)
-            } else {
-                storage_error(error_stage, failure)
-            });
-        }
-    };
-    if reread != bytes {
-        return Err(DurableAcceptanceError::ConflictingBytes(conflict_field));
-    }
-    Ok(())
+    verify_immutable_bytes(
+        storage,
+        path,
+        bytes,
+        error_stage,
+        conflict_field,
+        indeterminate_evidence,
+        buffers,
+    )
 }
 
 fn sync_directory<S: StorageFs + ?Sized>(
@@ -601,9 +633,10 @@ fn verify_immutable_bytes<S: StorageFs + ?Sized>(
     stage: &'static str,
     conflict_field: &'static str,
     indeterminate_evidence: bool,
+    buffers: &mut ReadBuffers,
 ) -> Result<(), DurableAcceptanceError> {
-    let reread = match read_bounded_object(storage, path, bytes.len()) {
-        Ok(reread) => reread,
+    match read_bounded_object(storage, path, bytes.len(), Some(bytes.len()), buffers) {
+        Ok(()) => {}
         Err(StorageFailure::BoundsExceeded) => {
             return Err(DurableAcceptanceError::ConflictingBytes(conflict_field));
         }
@@ -614,8 +647,8 @@ fn verify_immutable_bytes<S: StorageFs + ?Sized>(
                 storage_error(stage, failure)
             });
         }
-    };
-    if reread == bytes {
+    }
+    if buffers.out.as_slice() == bytes {
         Ok(())
     } else {
         Err(DurableAcceptanceError::ConflictingBytes(conflict_field))
@@ -627,6 +660,7 @@ fn write_and_sync_pre_publication<S: StorageFs + ?Sized>(
     paths: &DurableAcceptancePaths,
     prepared: &PreparedAcceptance<'_>,
     indeterminate_evidence: bool,
+    buffers: &mut ReadBuffers,
 ) -> Result<(), DurableAcceptanceError> {
     for object in &prepared.objects {
         ensure_immutable_bytes(
@@ -636,6 +670,7 @@ fn write_and_sync_pre_publication<S: StorageFs + ?Sized>(
             "object write",
             "payload object",
             indeterminate_evidence,
+            buffers,
         )?;
     }
     if !prepared.objects.is_empty() {
@@ -653,6 +688,7 @@ fn write_and_sync_pre_publication<S: StorageFs + ?Sized>(
                 "object data reread",
                 "payload object",
                 indeterminate_evidence,
+                buffers,
             )?;
         }
     }
@@ -664,6 +700,7 @@ fn write_and_sync_pre_publication<S: StorageFs + ?Sized>(
         "staged acceptance write",
         "staged acceptance",
         indeterminate_evidence,
+        buffers,
     )?;
     sync_directory(
         storage,
@@ -678,6 +715,7 @@ fn write_and_sync_pre_publication<S: StorageFs + ?Sized>(
         "staged acceptance reread",
         "staged acceptance",
         indeterminate_evidence,
+        buffers,
     )
 }
 
@@ -743,8 +781,9 @@ fn complete_exact_retry<S: StorageFs + ?Sized>(
     storage: &mut S,
     paths: &DurableAcceptancePaths,
     prepared: &PreparedAcceptance<'_>,
+    buffers: &mut ReadBuffers,
 ) -> Result<CapturedDurableAcceptance, DurableAcceptanceError> {
-    write_and_sync_pre_publication(storage, paths, prepared, true)?;
+    write_and_sync_pre_publication(storage, paths, prepared, true, buffers)?;
     sync_directory(
         storage,
         &paths.acceptance_head.parent(),
@@ -754,9 +793,14 @@ fn complete_exact_retry<S: StorageFs + ?Sized>(
     let metadata = storage
         .stat(&paths.acceptance_head)
         .map_err(|failure| indeterminate("acceptance stat", failure))?;
-    let published = read_exact_object(storage, &paths.acceptance_head, prepared.record_bytes.len())
-        .map_err(|failure| indeterminate("published acceptance reread", failure))?;
-    if published != prepared.record_bytes {
+    read_exact_object(
+        storage,
+        &paths.acceptance_head,
+        prepared.record_bytes.len(),
+        buffers,
+    )
+    .map_err(|failure| indeterminate("published acceptance reread", failure))?;
+    if buffers.out.as_slice() != prepared.record_bytes.as_slice() {
         return Err(indeterminate(
             "published acceptance reread",
             StorageFailure::Corrupted,
@@ -799,36 +843,39 @@ pub fn capture_durable_acceptance<S: StorageFs + ?Sized>(
     budget: &DurableAcceptanceBudget,
 ) -> Result<CapturedDurableAcceptance, DurableAcceptanceError> {
     let prepared = prepare_acceptance(storage, paths, input, budget)?;
+    let mut buffers = ReadBuffers::new();
 
     let initial_metadata = match storage.stat(&paths.acceptance_head) {
         Ok(metadata) => Some(metadata),
         Err(StorageFailure::NotFound) => None,
         Err(failure) => return Err(storage_error("acceptance stat", failure)),
     };
-    let current = if let Some(metadata) = initial_metadata {
-        let bytes = read_bounded_object(
+    let current = if initial_metadata.is_some() {
+        read_bounded_object(
             storage,
             &paths.acceptance_head,
             MAX_DURABLE_ACCEPTANCE_BYTES,
+            None,
+            &mut buffers,
         )
         .map_err(|failure| storage_error("acceptance head reread", failure))?;
-        let decoded = decode_acceptance_record(&bytes)
+        let decoded = decode_acceptance_record(&buffers.out)
             .map_err(|_| DurableAcceptanceError::Corrupt("acceptance head"))?;
-        Some((metadata, bytes, decoded))
+        Some(decoded)
     } else {
         None
     };
 
-    if let Some((_, head_bytes, decoded)) = &current {
+    if let Some(decoded) = &current {
         let exact = decoded.writer == input.writer
             && decoded.operation_position == input.operation_position
             && decoded.operation_bytes == input.operation_bytes
             && decoded.object_ids == prepared.object_ids;
         if exact {
-            if *head_bytes != prepared.record_bytes {
+            if buffers.out.as_slice() != prepared.record_bytes.as_slice() {
                 return Err(DurableAcceptanceError::Corrupt("acceptance head"));
             }
-            return complete_exact_retry(storage, paths, &prepared);
+            return complete_exact_retry(storage, paths, &prepared, &mut buffers);
         }
         if decoded.operation_position >= input.operation_position {
             return Err(DurableAcceptanceError::OperationPositionRegression {
@@ -838,7 +885,7 @@ pub fn capture_durable_acceptance<S: StorageFs + ?Sized>(
         }
     }
 
-    write_and_sync_pre_publication(storage, paths, &prepared, false)?;
+    write_and_sync_pre_publication(storage, paths, &prepared, false, &mut buffers)?;
     let staged_reread = sha384(&prepared.record_bytes);
     let mode = publish_mode(initial_metadata);
     let publish_receipt =
@@ -875,15 +922,20 @@ pub fn capture_durable_acceptance<S: StorageFs + ?Sized>(
             },
         ));
     }
-    let published = read_exact_object(storage, &paths.acceptance_head, prepared.record_bytes.len())
-        .map_err(|failure| indeterminate("published acceptance reread", failure))?;
-    if published != prepared.record_bytes {
+    read_exact_object(
+        storage,
+        &paths.acceptance_head,
+        prepared.record_bytes.len(),
+        &mut buffers,
+    )
+    .map_err(|failure| indeterminate("published acceptance reread", failure))?;
+    if buffers.out.as_slice() != prepared.record_bytes.as_slice() {
         return Err(indeterminate(
             "published acceptance reread",
             StorageFailure::Corrupted,
         ));
     }
-    let published_reread = sha384(&published);
+    let published_reread = sha384(&buffers.out);
     captured_durable_acceptance(acceptance_facts(
         PccDurabilityOutcome::Durable,
         &prepared,

@@ -20,7 +20,7 @@
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use pqvcs_cli::commands::agent::{self, AgentArgs};
+use pqvcs_cli::commands::agent::{self, AgentArgs, AgentCommand};
 use pqvcs_cli::commands::git::{self, GitCommand};
 use pqvcs_cli::commands::hosted::{self, HostedCommand};
 use pqvcs_cli::commands::init::{self, InitArgs};
@@ -105,6 +105,7 @@ fn json_command(command: &Command) -> Option<&'static str> {
         Command::Version(args) if args.json => Some("version"),
         Command::Verify(args) if args.json => Some("verify"),
         Command::Proof(ProofCommand::Create(args)) if args.json => Some("proof create"),
+        Command::Proof(ProofCommand::Warrant(args)) if args.json => Some("proof warrant"),
         Command::Proof(ProofCommand::Verify(args)) if args.json => Some("proof verify"),
         Command::Proof(ProofCommand::Show(args)) if args.json => Some("proof show"),
         Command::Hosted(command) => match &**command {
@@ -114,6 +115,11 @@ fn json_command(command: &Command) -> Option<&'static str> {
             _ => None,
         },
         Command::Git(GitCommand::Mapping(args)) if args.json => Some("git mapping"),
+        Command::Agent(args) => match &args.subcommand {
+            Some(AgentCommand::List(list_args)) if list_args.json => Some("agent list"),
+            Some(AgentCommand::Show(show_args)) if show_args.json => Some("agent show"),
+            _ => None,
+        },
         _ => None,
     }
 }
