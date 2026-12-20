@@ -1,0 +1,906 @@
+{
+  "schema": "pqvcs/m7-incident-contract/v1",
+  "task": "M7-2.6",
+  "status": "frozen-contract-oracle",
+  "revision": 1,
+  "acceptanceCriteria": [
+    "AC-01",
+    "AC-11",
+    "AC-13"
+  ],
+  "verificationLabels": [
+    "INCIDENT",
+    "SIGNALS",
+    "FIREWALL"
+  ],
+  "implementation": {
+    "rustModule": "crates/pqvcs-server-core/src/hosted_incident.rs",
+    "rustTests": "crates/pqvcs-server-core/src/hosted_incident/tests.rs",
+    "rustPackage": "pqvcs-server-core",
+    "testPrefix": "m7inc",
+    "workerFilter": "test(m7inc)",
+    "sansIo": true,
+    "realEvidenceBoundary": "contract simulation is not production-adapter evidence and never satisfies real incident mode by itself"
+  },
+  "contractFiles": {
+    "incidentContract": "docs/m7/incident-contract.json",
+    "incidentOracle": "scripts/m7_incident_contract.py",
+    "incidentTests": "docs/m7/test_m7_incident_contract.py",
+    "runbook": "docs/m7/incident-response-runbook.md",
+    "operationsContract": "docs/m7/operations-contract.json"
+  },
+  "severityMatrix": {
+    "sev1": {
+      "triggers": [
+        "possible-disclosure",
+        "compromised-signing-identity",
+        "conflicting-witnesses",
+        "rollback-evidence",
+        "missing-acknowledged-state",
+        "suspected-misdelivery"
+      ],
+      "containment": "stop-scoped-mutation-freeze-unsafe-reads-and-preserve-evidence",
+      "initialPageRoles": [
+        "incident-commander",
+        "security-custody-owner"
+      ],
+      "escalationRoles": [
+        "operations-responder",
+        "recovery-owner"
+      ],
+      "acknowledgementDrillMs": 300000,
+      "notificationDecisionDrillMs": 900000,
+      "writeFreezeRequired": true,
+      "unsafeReadFreezeRequired": true,
+      "promotionHaltRequired": true
+    },
+    "sev2": {
+      "triggers": [
+        "service-outage",
+        "sustained-errors",
+        "witness-backlog",
+        "backup-deadline-risk",
+        "export-deadline-risk",
+        "failed-restore"
+      ],
+      "containment": "degrade-or-stop-affected-workload-without-changing-proof-outcomes",
+      "initialPageRoles": [
+        "operations-responder"
+      ],
+      "escalationRoles": [
+        "incident-commander",
+        "recovery-owner"
+      ],
+      "acknowledgementDrillMs": 900000,
+      "notificationDecisionDrillMs": 3600000,
+      "writeFreezeRequired": false,
+      "unsafeReadFreezeRequired": false,
+      "promotionHaltRequired": true
+    },
+    "sev3": {
+      "triggers": [
+        "capacity-degradation",
+        "lost-telemetry",
+        "isolated-degradation"
+      ],
+      "containment": "shed-or-queue-nonessential-work-inside-approved-capacity",
+      "initialPageRoles": [
+        "operations-responder"
+      ],
+      "escalationRoles": [
+        "incident-commander"
+      ],
+      "acknowledgementDrillMs": 3600000,
+      "notificationDecisionDrillMs": 14400000,
+      "writeFreezeRequired": false,
+      "unsafeReadFreezeRequired": false,
+      "promotionHaltRequired": false
+    }
+  },
+  "onCall": {
+    "roles": [
+      "incident-commander",
+      "operations-responder",
+      "security-custody-owner",
+      "recovery-owner",
+      "communications-owner",
+      "post-incident-reviewer"
+    ],
+    "weeklyMinutes": 10080,
+    "coverage": "every-role-contiguous-zero-to-10080-with-no-gap-or-overlap",
+    "aliasShape": "scoped-pseudonymous-16-byte-primary-and-backup",
+    "primaryBackupMustDiffer": true,
+    "maxSlots": 256,
+    "missingOwnerBlocksRoutingAndRelease": true
+  },
+  "notificationTemplates": {
+    "templates": [
+      "initial-page",
+      "escalation-page",
+      "containment-notice",
+      "notification-decision",
+      "recovery-approval-request",
+      "closure-review"
+    ],
+    "recipients": [
+      "incident-command-bridge",
+      "operations-bridge",
+      "security-custody-bridge",
+      "recovery-approval-bridge",
+      "tenant-contact-simulation",
+      "post-incident-review-desk"
+    ],
+    "fixedFields": [
+      "template",
+      "severity",
+      "incident_digest",
+      "scope_digest",
+      "recipient",
+      "created_ms",
+      "delivery"
+    ],
+    "delivery": "simulated-only",
+    "realNotifications": "prohibited",
+    "freeText": "prohibited"
+  },
+  "evidenceAccess": {
+    "permitShape": "scoped-pseudonymous-expiring-fixed-capability",
+    "capabilities": [
+      "read-metadata",
+      "read-audit-checkpoint",
+      "export-redacted-evidence",
+      "open-preserved-evidence"
+    ],
+    "roleCapabilities": {
+      "incident-commander": [
+        "read-metadata",
+        "read-audit-checkpoint",
+        "export-redacted-evidence"
+      ],
+      "operations-responder": [
+        "read-metadata",
+        "read-audit-checkpoint"
+      ],
+      "security-custody-owner": [
+        "read-metadata",
+        "read-audit-checkpoint",
+        "export-redacted-evidence",
+        "open-preserved-evidence"
+      ],
+      "recovery-owner": [
+        "read-metadata",
+        "read-audit-checkpoint"
+      ],
+      "communications-owner": [
+        "read-metadata"
+      ],
+      "post-incident-reviewer": [
+        "read-metadata",
+        "export-redacted-evidence"
+      ]
+    },
+    "maxItemsPerAccess": 64,
+    "auditRequired": true,
+    "rawContent": "prohibited",
+    "unscopedAccess": "prohibited"
+  },
+  "healthAuditGates": {
+    "operationsContract": "docs/m7/operations-contract.json",
+    "activeAlertBlocksPromotionAndRelease": true,
+    "mandatoryAuditDurabilityLossBlocksMutation": true,
+    "evidenceAccessAuditRequired": true,
+    "telemetryLossSeverity": "sev3",
+    "telemetryLossVerdictEffect": "none-proof-authorization-and-mutation-verdicts-are-unchanged",
+    "integrityClearance": "two-healthy-windows-plus-owner-review",
+    "missingSamplesAreUnknownNeverHealthy": true
+  },
+  "containmentControls": {
+    "scopedWriteFreeze": "exact-scope-digest-and-incident-digest-only",
+    "freezeReasons": [
+      "severity-integrity",
+      "operator-halt",
+      "recovery-quarantine"
+    ],
+    "unrelatedScopeMayContinue": true,
+    "unsafeReadFreezeSeparatelyEvaluated": true,
+    "liftRequiresDualRecoveryApproval": true,
+    "freezeMayBeLiftedOnce": true
+  },
+  "promotionControls": {
+    "stages": [
+      "readers",
+      "shadow-reads",
+      "canary",
+      "activation"
+    ],
+    "requiredOrder": "readers-first-capabilities-schema-backup-shadow-canary-hold-compare-exit",
+    "haltOn": [
+      "integrity-failure",
+      "active-alert",
+      "missing-evidence",
+      "failed-evidence",
+      "missed-target"
+    ],
+    "automaticPromotion": "prohibited",
+    "successDecision": "manual-approval-required",
+    "beforeSuccessorCommit": "compatible-binary-rollback-may-retain-data-and-fences",
+    "afterSuccessorCommit": "legacy-writers-fenced-and-forward-only-recovery",
+    "historyRollback": "prohibited"
+  },
+  "recovery": {
+    "checklistSteps": [
+      "quarantine-no-traffic",
+      "verify-manifest",
+      "verify-keys",
+      "verify-continuity-coverage",
+      "replay-journal",
+      "reapply-terms-grants-tombstones",
+      "rebuild-derived-indexes",
+      "reconcile-pending-intents",
+      "compare-acknowledged-subjects",
+      "verify-sample-exports-offline",
+      "fresh-witness-check",
+      "independent-safety-floors"
+    ],
+    "stepEvidenceDigestRequired": true,
+    "timestampsMonotonic": true,
+    "clientTrafficDisabledUntilApproved": true,
+    "oldWritersFenced": true,
+    "dualApprovalRoles": [
+      "recovery-owner",
+      "security-custody-owner"
+    ],
+    "approversMustBeDistinct": true,
+    "approvalBinding": [
+      "incident_digest",
+      "scope_digest",
+      "recovery_plan_digest",
+      "validity-interval",
+      "not-revoked"
+    ],
+    "automaticRoutingSwitch": "prohibited"
+  },
+  "releaseGate": {
+    "environment": "synthetic-only-external-named-cohort-blocked-by-this-engineering-contract",
+    "requiredDispositions": {
+      "terms": "continue",
+      "pilot": "continue",
+      "cohort": "continue"
+    },
+    "termsApprovalRoles": [
+      "founder-terms",
+      "operations-terms",
+      "legal-terms",
+      "tenant-acknowledgement"
+    ],
+    "rolloutApprovalRoles": [
+      "release-owner",
+      "operations-rollout",
+      "security-rollout"
+    ],
+    "approvalShape": "exact-subject-digest-pseudonymous-signer-continue-unexpired-unrevoked",
+    "requiredDrills": [
+      "service-outage",
+      "suspected-misdelivery",
+      "key-compromise",
+      "conflicting-witnesses",
+      "failed-restore",
+      "canary-abort",
+      "compatible-rollback",
+      "forward-recovery-after-rotation",
+      "tenant-cancellation-exit",
+      "lost-telemetry",
+      "halt-control",
+      "scoped-write-freeze",
+      "dual-recovery-approval"
+    ],
+    "requiredArtifacts": [
+      "terms_digest",
+      "rollout_digest",
+      "cohort_digest",
+      "build_digest",
+      "operator_evidence_digest",
+      "monitoring_window_digest",
+      "exit_plan_digest",
+      "incident_roster_digest"
+    ],
+    "abortOwnerRequired": true,
+    "dualRecoveryApprovalRequired": true,
+    "activeAlertBlocksRelease": true,
+    "promotionHaltBlocksRelease": true,
+    "activeWriteFreezeBlocksRelease": true,
+    "externalPayloadAdmission": "prohibited-even-for-a-passing-synthetic-control",
+    "permitEffect": "manual-decision-input-only-no-automatic-promotion-no-external-enablement"
+  },
+  "drillTaxonomy": {
+    "sev1": [
+      "possible-disclosure",
+      "compromised-signing-identity",
+      "conflicting-witnesses",
+      "rollback-evidence",
+      "missing-acknowledged-state",
+      "suspected-misdelivery"
+    ],
+    "sev2": [
+      "service-outage",
+      "sustained-errors",
+      "witness-backlog",
+      "backup-deadline-risk",
+      "export-deadline-risk",
+      "failed-restore"
+    ],
+    "sev3": [
+      "capacity-degradation",
+      "lost-telemetry",
+      "isolated-degradation"
+    ]
+  },
+  "postIncidentClosure": {
+    "requiredTimestamps": [
+      "detected",
+      "acknowledged",
+      "contained",
+      "evidence-access",
+      "notification-decision",
+      "recovery-started",
+      "recovery-completed",
+      "owner-review",
+      "closed"
+    ],
+    "lateAcknowledgementRequiresEscalationEvidence": true,
+    "requiredReviewEvidence": [
+      "root-cause-digest",
+      "corrective-owner-alias",
+      "corrective-action-digest",
+      "retest-digest",
+      "independent-reviewer-alias"
+    ],
+    "correctiveOwnerAndReviewerMustDiffer": true
+  },
+  "qualificationCases": [
+    {
+      "caseId": "M7Q-INC-001",
+      "suite": "incident",
+      "mode": "real",
+      "ownerTask": "M7-2.6",
+      "status": "frozen-real-case",
+      "title": "severity matrix routes SEV1 SEV2 and SEV3 to distinct on-call paths",
+      "acceptanceCriteria": [
+        "AC-01",
+        "AC-11",
+        "AC-13"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-B1"
+      ],
+      "roles": [
+        "scoped-administrator",
+        "auditor",
+        "restore-owner",
+        "backup-custodian",
+        "reviewer"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0",
+        "SVC-T1",
+        "SVC-T2",
+        "SVC-T3"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "TELEMETRY-01",
+        "BACKUP-CUSTODY-01"
+      ],
+      "expectedOutcome": "host-accepted",
+      "assertions": [
+        {
+          "id": "sev1-routing",
+          "expect": "integrity-class triggers page incident commander and security/custody immediately with five minute drill acknowledgement"
+        },
+        {
+          "id": "sev2-routing",
+          "expect": "service correctness triggers page operations with fifteen minute drill acknowledgement and halt promotion"
+        },
+        {
+          "id": "sev3-routing",
+          "expect": "capacity or telemetry warnings route to operations without write freeze or promotion halt"
+        },
+        {
+          "id": "continuous-on-call",
+          "expect": "every accountable role has continuous weekly primary and backup coverage"
+        }
+      ],
+      "evidenceRequirements": [
+        "timestamped drill timeline",
+        "redacted audit and telemetry references",
+        "control-plane reducer output",
+        "production-adapter execution evidence"
+      ],
+      "mutationBudget": "synthetic disposable scopes only; zero external notification or payload admission"
+    },
+    {
+      "caseId": "M7Q-INC-002",
+      "suite": "incident",
+      "mode": "real",
+      "ownerTask": "M7-2.6",
+      "status": "frozen-real-case",
+      "title": "lost telemetry degrades observability without changing verdicts",
+      "acceptanceCriteria": [
+        "AC-01",
+        "AC-11",
+        "AC-13"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-B1"
+      ],
+      "roles": [
+        "scoped-administrator",
+        "auditor",
+        "restore-owner",
+        "backup-custodian",
+        "reviewer"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0",
+        "SVC-T1",
+        "SVC-T2",
+        "SVC-T3"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [
+        "FP-TELEMETRY-LOSS"
+      ],
+      "backendIdentity": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "TELEMETRY-01",
+        "BACKUP-CUSTODY-01"
+      ],
+      "expectedOutcome": "host-accepted",
+      "assertions": [
+        {
+          "id": "telemetry-sev3",
+          "expect": "lost telemetry is a separate SEV3 operator warning"
+        },
+        {
+          "id": "verdicts-unchanged",
+          "expect": "proof authorization mutation and readiness verdict inputs are never manufactured or rewritten"
+        },
+        {
+          "id": "audit-separation",
+          "expect": "mandatory audit durability remains independent of optional telemetry loss"
+        }
+      ],
+      "evidenceRequirements": [
+        "timestamped drill timeline",
+        "redacted audit and telemetry references",
+        "control-plane reducer output",
+        "production-adapter execution evidence"
+      ],
+      "mutationBudget": "synthetic disposable scopes only; zero external notification or payload admission"
+    },
+    {
+      "caseId": "M7Q-INC-003",
+      "suite": "incident",
+      "mode": "real",
+      "ownerTask": "M7-2.6",
+      "status": "frozen-real-case",
+      "title": "incident closure requires timestamped escalation evidence access recovery and owner review",
+      "acceptanceCriteria": [
+        "AC-01",
+        "AC-11",
+        "AC-13"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-B1"
+      ],
+      "roles": [
+        "scoped-administrator",
+        "auditor",
+        "restore-owner",
+        "backup-custodian",
+        "reviewer"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0",
+        "SVC-T1",
+        "SVC-T2",
+        "SVC-T3"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "TELEMETRY-01",
+        "BACKUP-CUSTODY-01"
+      ],
+      "expectedOutcome": "host-accepted",
+      "assertions": [
+        {
+          "id": "timestamped-lifecycle",
+          "expect": "detection acknowledgement containment evidence access notification recovery owner review and closure timestamps are present and ordered"
+        },
+        {
+          "id": "late-ack-escalates",
+          "expect": "a late acknowledgement cannot close without escalation evidence"
+        },
+        {
+          "id": "post-incident-review",
+          "expect": "root cause corrective owner corrective action retest and independent reviewer are non-zero"
+        }
+      ],
+      "evidenceRequirements": [
+        "timestamped drill timeline",
+        "redacted audit and telemetry references",
+        "control-plane reducer output",
+        "production-adapter execution evidence"
+      ],
+      "mutationBudget": "synthetic disposable scopes only; zero external notification or payload admission"
+    },
+    {
+      "caseId": "M7Q-INC-004",
+      "suite": "incident",
+      "mode": "real",
+      "ownerTask": "M7-2.6",
+      "status": "frozen-real-case",
+      "title": "scoped write freeze isolates impact and dual approval controls resume",
+      "acceptanceCriteria": [
+        "AC-01",
+        "AC-11",
+        "AC-13"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-B1"
+      ],
+      "roles": [
+        "scoped-administrator",
+        "auditor",
+        "restore-owner",
+        "backup-custodian",
+        "reviewer"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0",
+        "SVC-T1",
+        "SVC-T2",
+        "SVC-T3"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "TELEMETRY-01",
+        "BACKUP-CUSTODY-01"
+      ],
+      "expectedOutcome": "host-accepted",
+      "assertions": [
+        {
+          "id": "exact-scope-freeze",
+          "expect": "the matching scope is frozen while an unrelated scope is not blocked by the freeze"
+        },
+        {
+          "id": "unsafe-read-freeze",
+          "expect": "SEV1 unsafe reads are denied separately from ordinary authorization"
+        },
+        {
+          "id": "dual-approval",
+          "expect": "recovery owner and security custody owner approvals are distinct unexpired and bound to the exact plan"
+        },
+        {
+          "id": "single-lift",
+          "expect": "a freeze can be lifted once only after dual approval"
+        }
+      ],
+      "evidenceRequirements": [
+        "timestamped drill timeline",
+        "redacted audit and telemetry references",
+        "control-plane reducer output",
+        "production-adapter execution evidence"
+      ],
+      "mutationBudget": "synthetic disposable scopes only; zero external notification or payload admission"
+    },
+    {
+      "caseId": "M7Q-INC-005",
+      "suite": "incident",
+      "mode": "real",
+      "ownerTask": "M7-2.6",
+      "status": "frozen-real-case",
+      "title": "promotion controls halt and never automatically promote",
+      "acceptanceCriteria": [
+        "AC-01",
+        "AC-11",
+        "AC-13"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-B1"
+      ],
+      "roles": [
+        "scoped-administrator",
+        "auditor",
+        "restore-owner",
+        "backup-custodian",
+        "reviewer"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0",
+        "SVC-T1",
+        "SVC-T2",
+        "SVC-T3"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "TELEMETRY-01",
+        "BACKUP-CUSTODY-01"
+      ],
+      "expectedOutcome": "host-accepted",
+      "assertions": [
+        {
+          "id": "halt-integrity",
+          "expect": "integrity failure or active alert halts promotion"
+        },
+        {
+          "id": "halt-missing-target",
+          "expect": "missing evidence failed evidence and missed targets halt promotion"
+        },
+        {
+          "id": "manual-approval",
+          "expect": "complete evidence still yields manual-approval-required rather than promotion"
+        }
+      ],
+      "evidenceRequirements": [
+        "timestamped drill timeline",
+        "redacted audit and telemetry references",
+        "control-plane reducer output",
+        "production-adapter execution evidence"
+      ],
+      "mutationBudget": "synthetic disposable scopes only; zero external notification or payload admission"
+    },
+    {
+      "caseId": "M7Q-INC-006",
+      "suite": "incident",
+      "mode": "real",
+      "ownerTask": "M7-2.6",
+      "status": "frozen-real-case",
+      "title": "rollback is compatible only before successor commit and recovery is forward-only afterward",
+      "acceptanceCriteria": [
+        "AC-01",
+        "AC-11",
+        "AC-13"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-B1"
+      ],
+      "roles": [
+        "scoped-administrator",
+        "auditor",
+        "restore-owner",
+        "backup-custodian",
+        "reviewer"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0",
+        "SVC-T1",
+        "SVC-T2",
+        "SVC-T3"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "TELEMETRY-01",
+        "BACKUP-CUSTODY-01"
+      ],
+      "expectedOutcome": "host-accepted",
+      "assertions": [
+        {
+          "id": "compatible-rollback",
+          "expect": "before successor commit compatible binaries may roll back while retaining data and fences"
+        },
+        {
+          "id": "forward-only",
+          "expect": "after successor commit legacy writers stay fenced and only compatible forward recovery is permitted"
+        },
+        {
+          "id": "no-history-rollback",
+          "expect": "destructive history rollback is always refused"
+        }
+      ],
+      "evidenceRequirements": [
+        "timestamped drill timeline",
+        "redacted audit and telemetry references",
+        "control-plane reducer output",
+        "production-adapter execution evidence"
+      ],
+      "mutationBudget": "synthetic disposable scopes only; zero external notification or payload admission"
+    },
+    {
+      "caseId": "M7Q-INC-007",
+      "suite": "incident",
+      "mode": "real",
+      "ownerTask": "M7-2.6",
+      "status": "frozen-real-case",
+      "title": "recovery checklist requires ordered evidence quarantine and independent approval",
+      "acceptanceCriteria": [
+        "AC-01",
+        "AC-11",
+        "AC-13"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-B1"
+      ],
+      "roles": [
+        "scoped-administrator",
+        "auditor",
+        "restore-owner",
+        "backup-custodian",
+        "reviewer"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0",
+        "SVC-T1",
+        "SVC-T2",
+        "SVC-T3"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [
+        "FP-BACKUP-JOURNAL-GAP"
+      ],
+      "backendIdentity": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "TELEMETRY-01",
+        "BACKUP-CUSTODY-01"
+      ],
+      "expectedOutcome": "host-accepted",
+      "assertions": [
+        {
+          "id": "ordered-checklist",
+          "expect": "all twelve recovery steps complete in pinned order with non-zero evidence and monotonic timestamps"
+        },
+        {
+          "id": "negative-restore-inputs",
+          "expect": "missing keys sequence gaps corrupt manifests and unfenced old writers block routing"
+        },
+        {
+          "id": "quarantine",
+          "expect": "client traffic remains disabled until dual approval authorizes a manual routing switch"
+        }
+      ],
+      "evidenceRequirements": [
+        "timestamped drill timeline",
+        "redacted audit and telemetry references",
+        "control-plane reducer output",
+        "production-adapter execution evidence"
+      ],
+      "mutationBudget": "synthetic disposable scopes only; zero external notification or payload admission"
+    },
+    {
+      "caseId": "M7Q-INC-008",
+      "suite": "incident",
+      "mode": "real",
+      "ownerTask": "M7-2.6",
+      "status": "frozen-real-case",
+      "title": "release gate blocks missing owner approval external payload or incomplete drill evidence",
+      "acceptanceCriteria": [
+        "AC-01",
+        "AC-11",
+        "AC-13"
+      ],
+      "tenants": [
+        "TEAM-ALPHA",
+        "TEAM-BETA"
+      ],
+      "clients": [
+        "CLIENT-A1",
+        "CLIENT-B1"
+      ],
+      "roles": [
+        "scoped-administrator",
+        "auditor",
+        "restore-owner",
+        "backup-custodian",
+        "reviewer"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0",
+        "SVC-T1",
+        "SVC-T2",
+        "SVC-T3"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "TELEMETRY-01",
+        "BACKUP-CUSTODY-01"
+      ],
+      "expectedOutcome": "host-accepted",
+      "assertions": [
+        {
+          "id": "decision-matrix",
+          "expect": "missing pending revise stop absent signer wrong tenant expired and revoked approvals all block"
+        },
+        {
+          "id": "synthetic-control",
+          "expect": "a fully authorized synthetic control is only a manual decision input"
+        },
+        {
+          "id": "no-external-payload",
+          "expect": "even a passing synthetic gate never admits external payload or enables automatic promotion"
+        },
+        {
+          "id": "complete-drills",
+          "expect": "all thirteen required drill families and dual recovery approval are present"
+        }
+      ],
+      "evidenceRequirements": [
+        "timestamped drill timeline",
+        "redacted audit and telemetry references",
+        "control-plane reducer output",
+        "production-adapter execution evidence"
+      ],
+      "mutationBudget": "synthetic disposable scopes only; zero external notification or payload admission"
+    }
+  ]
+}

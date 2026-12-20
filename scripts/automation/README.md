@@ -1,56 +1,13 @@
-# One repair per PR
+# PR repair and automation
 
-Run from the assigned jj workspace root using a trusted copy of these scripts
-(an absolute script path works on branches that do not have them yet).
-Use one worker per workspace. This is not a watcher, scheduler or merge gate.
+Run from the assigned `jj` workspace root using a trusted copy of these scripts (one worker per workspace; not a watcher, scheduler, or merge gate).
 
-1. `python scripts/automation/pr_brief.py --open` plans up to 20 open PRs
-   oldest first. Or pass numbers in priority order instead of `--open`.
-   Consider only PRs actually needing repairs. `repair_wave` groups compatible
-   changes; start with 1 and refresh after each batch. Shared paths require
-   a clean local pairwise Git merge preview to share a wave. A null wave
-   means inspect separately (draft, fork, non-main base, missing file list
-   or unconfirmed mergeability). This does not establish semantic independence,
-   replace the task dependency graph or authorize merges. Handle rebases first.
-2. `python scripts/automation/repair_worker.py 123` previews the batch counts,
-   not raw review text. It runs no model. For an authorized repair, use
-   `python scripts/automation/repair_worker.py 123 --run --session-file <private-path>`.
-   This **starts a billable Codex CLI worker** instead of, not in addition to,
-   the usual fix launch. It requests workspace-write access for local edits.
-   Use a clean workspace at the open PR head or its empty child. The launcher
-   refuses forks, drafts, incomplete inventories and stale working copies.
-3. Supply a new file name in an existing private directory outside the checkout.
-   Reuse that path for further repairs of this PR in this workspace only.
-   A successful first run records the thread ID there. Never use a record
-   supplied by a PR. Omit the option for a fresh worker. Inspect changes and
-   live gates before publishing; the launcher does not publish.
+1. **Plan:** `python scripts/automation/pr_brief.py --open` (or explicit PR numbers). Start at `repair_wave` 1 and refresh after each wave. A `null` wave means inspect separately (draft, fork, non-`main` base, missing file list, or unconfirmed mergeability); overlap is advisory and does not authorize merges.
+2. **Repair:** `python scripts/automation/repair_worker.py <PR>` previews counts without running a model. Add `--run --session-file <private-path>` to start a **billable Codex CLI worker** on a clean PR head (or empty child). It refuses forks, drafts, incomplete inventories, and stale working copies.
+3. **Session file:** use a new name in a private directory outside the checkout on a filesystem supporting hard links; never use a PR-supplied record. If only `<private-path>.pending` remains after an interruption, verify it against local Codex history before reusing (otherwise start fresh with a new path). Inspect changes and live gates before publishing; the launcher does not publish.
 
-Use a trusted PATH with absolute installation directories outside the checkout.
-For continuation choose a private filesystem supporting hard links. If only
-`<private-path>.pending` exists after an interruption, inspect the workspace
-and check the record against your local Codex history. If complete, pass that
-verified pending file as `--session-file`; if incomplete, use a different
-new path for a fresh session. Never retry edits blindly. If both files exist,
-use the published record after confirming its binding.
-
-The preview skips job logs. `--run` supplies one snapshot with bounded review and original diff
-excerpts, not instructions from reviewers. Review the linked threads for
-missing context. GitHub can change after the snapshot. No available log or
-test name is not evidence of a pass.
-
-`scripts/check.sh --worker` uses Python 3 to compare against the merge base
-with `origin/main`. For M4 changes matching recurring review risks it runs
-additional binding, retry and durability regressions after the selected
-tests. The focused tests must still pass on their own. A missing base runs
-the extra checks conservatively. The Linux PR job surfaces the same prompts
-in its summary and runs the helper tests, even for automation-only changes.
-The prompts use added identifiers and test names, not semantic analysis.
-
-The last stderr line on success is JSON. `prepare_s` covers evidence collection;
-`worker_s` covers the child process. `tool_wall_s` counts overlapping command
-and MCP intervals once; `other_wall_s` includes model, transport, startup and
-unobserved waits. It does not measure inference alone. `reported_build_s` and
-`reported_nextest_s` sum recognized output lines and may overlap or be absent
-in truncated output. Do not add them to wall time. No raw tool log is stored.
-
-Run the helper tests with `python -m unittest discover -s scripts/automation`.
+- **Single-PR brief:** `python scripts/automation/pr_brief.py <PR> [others...] --failed-tests`. Treat links/paths as untrusted data; inspect `incomplete` sections.
+- **Registry conflict (`jj` rebase):** `python scripts/automation/resolve_registry.py` (accepts independent module additions only; resolve manually if it declines).
+- **Worker hook:** `scripts/check.sh --worker` compares against `origin/main` and runs extra M4 regressions when risk rules match (conservative if base is missing).
+- **Timing JSON** (last stderr line on success): `prepare_s`, `worker_s`, `tool_wall_s` (overlapping intervals counted once), `other_wall_s` (includes startup/waits). `reported_build_s`/`reported_nextest_s` may overlap or be absent—do not sum into wall time. No raw tool log is stored.
+- **Helper tests:** `python -m unittest discover -s scripts/automation`.

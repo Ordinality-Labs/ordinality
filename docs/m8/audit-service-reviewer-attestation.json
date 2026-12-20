@@ -1,0 +1,18 @@
+{
+  "boundary": {
+    "externalTenantData": false,
+    "freezeApproval": "not-claimed",
+    "g1": "closed",
+    "g3": "ineligible",
+    "syntheticOnly": true
+  },
+  "candidate": "3872576c7e3d987f222432bfdd20c5d5cb5ebd5e",
+  "generatedAtMs": 1797698487041,
+  "reviewer": {
+    "authorOfCandidate": false,
+    "identity": "devin-cli/swe-2-1-max session m8-4.2 (non-author machine reviewer)",
+    "independent": true,
+    "statement": "This reviewer did not author or commit the measured candidate. The review is evidence-bound, rejects unlanded real-mode claims, and does not approve external admission, G3, or the 1.0 wire freeze."
+  },
+  "schema": "pqvcs/m8-4.2-reviewer-attestation/v1"
+}

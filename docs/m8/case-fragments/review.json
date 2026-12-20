@@ -1,0 +1,426 @@
+{
+  "schema": "pqvcs/m8-case-fragment/v1",
+  "task": "M8-0.2",
+  "status": "registered-real-lane-fragment",
+  "suite": "review",
+  "nativeSet": null,
+  "mode": "real",
+  "ownerTask": "M8-3.2",
+  "verificationLabel": "REVIEW",
+  "cases": [
+    {
+      "caseId": "M8Q-REV-001",
+      "suite": "review",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.2",
+      "status": "registered-real-case",
+      "title": "claim handoff and review revisions survive restart",
+      "acceptanceCriteria": [
+        "AC-05"
+      ],
+      "verificationLabel": "REVIEW",
+      "command": "python scripts/m7-qualify.py review --mode real",
+      "expectedOutcome": "host-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "reviewer",
+          "evidence-writer"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly claim revision zero to one, handoff one to two and review two to three persist actor, first failure, remedy, grouping and handoff history in order after restart.",
+        "negativeControls": [
+          {
+            "id": "revision-skip",
+            "effect": "A skipped, wrapped or non-monotonic review revision is refused and cannot overwrite the preserved history.",
+            "expectedOutcome": "host-conflict",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "restart-loss",
+            "effect": "A restart cannot drop the actor, first failure, remedy or handoff fields needed for exact reconstruction.",
+            "expectedOutcome": "host-conflict",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "database-transaction",
+          "authoritative-reread",
+          "state-before-after",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-three-ordered-review-transitions",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly claim revision zero to one, handoff one to two and review two to three persist actor, first failure, remedy, grouping and handoff history in order after restart."
+        },
+        {
+          "id": "negative-revision-skip",
+          "expect": "A skipped, wrapped or non-monotonic review revision is refused and cannot overwrite the preserved history."
+        },
+        {
+          "id": "negative-restart-loss",
+          "expect": "A restart cannot drop the actor, first failure, remedy or handoff fields needed for exact reconstruction."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "revision reread before and after restart with exact actor and grouping fields",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-REV-002",
+      "suite": "review",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.2",
+      "status": "registered-real-case",
+      "title": "report-only refusal creates no accepted artifact",
+      "acceptanceCriteria": [
+        "AC-05"
+      ],
+      "verificationLabel": "REVIEW",
+      "command": "python scripts/m7-qualify.py review --mode real",
+      "expectedOutcome": "host-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "reviewer"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly a report-only refusal is persisted as a refusal with its proof identity and revision while creating zero accepted artifact, zero approval inheritance and zero Git mutation.",
+        "negativeControls": [
+          {
+            "id": "refusal-becomes-acceptance",
+            "effect": "A reported refusal cannot be transformed into an accepted artifact by redelivery, grouping or reviewer statement.",
+            "expectedOutcome": "refused-before-effect",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "review-git-mutation",
+            "effect": "Review operations cannot move a Git ref or manufacture publication authority.",
+            "expectedOutcome": "refused-before-effect",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "database-transaction",
+          "authoritative-reread",
+          "state-before-after",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-one-refusal-record-and-zero-accepted-artifacts",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly a report-only refusal is persisted as a refusal with its proof identity and revision while creating zero accepted artifact, zero approval inheritance and zero Git mutation."
+        },
+        {
+          "id": "negative-refusal-becomes-acceptance",
+          "expect": "A reported refusal cannot be transformed into an accepted artifact by redelivery, grouping or reviewer statement."
+        },
+        {
+          "id": "negative-review-git-mutation",
+          "expect": "Review operations cannot move a Git ref or manufacture publication authority."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "refusal artifact inventory and zero-Git-delta evidence",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-REV-003",
+      "suite": "review",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.2",
+      "status": "registered-real-case",
+      "title": "stale claim conflict and replacement starts fresh",
+      "acceptanceCriteria": [
+        "AC-05"
+      ],
+      "verificationLabel": "REVIEW",
+      "command": "python scripts/m7-qualify.py review --mode real",
+      "expectedOutcome": "host-conflict",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "reviewer"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly a stale revision-one claim conflicts with the preserved winner; a replacement starts at a fresh revision with no inherited approval and preserves the losing revision for audit.",
+        "negativeControls": [
+          {
+            "id": "stale-one-claim",
+            "effect": "A stale revision-one claim after handoff is host-conflict and cannot overwrite the current revision.",
+            "expectedOutcome": "host-conflict",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "replacement-inherits-approval",
+            "effect": "A replacement receives no prior approval, remedy acceptance or reviewer bypass from the superseded artifact.",
+            "expectedOutcome": "refused-before-effect",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "database-transaction",
+          "authoritative-reread",
+          "state-before-after",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-one-current-review-lineage-and-zero-inherited-approvals",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly a stale revision-one claim conflicts with the preserved winner; a replacement starts at a fresh revision with no inherited approval and preserves the losing revision for audit."
+        },
+        {
+          "id": "negative-stale-one-claim",
+          "expect": "A stale revision-one claim after handoff is host-conflict and cannot overwrite the current revision."
+        },
+        {
+          "id": "negative-replacement-inherits-approval",
+          "expect": "A replacement receives no prior approval, remedy acceptance or reviewer bypass from the superseded artifact."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "stale conflict and replacement lineage comparison",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-REV-004",
+      "suite": "review",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.2",
+      "status": "registered-real-case",
+      "title": "grouped refusal preserves first failure and handoff",
+      "acceptanceCriteria": [
+        "AC-05"
+      ],
+      "verificationLabel": "REVIEW",
+      "command": "python scripts/m7-qualify.py review --mode real",
+      "expectedOutcome": "host-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "reviewer",
+          "auditor"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly grouped refusals preserve their first failure order, actor, remedy and handoff boundaries, and later grouping cannot reorder or erase the original diagnostic location.",
+        "negativeControls": [
+          {
+            "id": "grouped-reorder",
+            "effect": "Reordering, coalescing or omitting first-failure evidence is a conflict rather than a valid grouped review transition.",
+            "expectedOutcome": "host-conflict",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "losing-revision-erased",
+            "effect": "The losing revision remains available as history and cannot be erased by the winning handoff.",
+            "expectedOutcome": "host-conflict",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "database-transaction",
+          "authoritative-reread",
+          "state-before-after",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-one-grouped-review-history-with-preserved-first-failure",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly grouped refusals preserve their first failure order, actor, remedy and handoff boundaries, and later grouping cannot reorder or erase the original diagnostic location."
+        },
+        {
+          "id": "negative-grouped-reorder",
+          "expect": "Reordering, coalescing or omitting first-failure evidence is a conflict rather than a valid grouped review transition."
+        },
+        {
+          "id": "negative-losing-revision-erased",
+          "expect": "The losing revision remains available as history and cannot be erased by the winning handoff."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "grouped refusal ordering and losing-revision preservation evidence",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    }
+  ]
+}
