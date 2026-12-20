@@ -96,7 +96,7 @@ fn read_bounded_inner(
     let file = match opened {
         Ok(file) => file,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(BoundedFile::NotFound),
-        Err(err) if is_not_regular_error(&err, follow_symlinks) => {
+        Err(err) if is_not_regular_error(path, &err, follow_symlinks) => {
             return Ok(BoundedFile::NotRegular);
         }
         Err(err) => return Err(err),
@@ -118,12 +118,13 @@ fn read_bounded_inner(
     }
 }
 
-fn is_not_regular_error(err: &io::Error, follow_symlinks: bool) -> bool {
+fn is_not_regular_error(path: &Path, err: &io::Error, follow_symlinks: bool) -> bool {
     if err.kind() == io::ErrorKind::InvalidData {
         return true;
     }
     #[cfg(unix)]
     {
+        let _ = path;
         if !follow_symlinks && err.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error()) {
             return true;
         }
@@ -131,8 +132,17 @@ fn is_not_regular_error(err: &io::Error, follow_symlinks: bool) -> bool {
             return true;
         }
     }
-    #[cfg(not(unix))]
-    let _ = follow_symlinks;
+    #[cfg(windows)]
+    {
+        let _ = follow_symlinks;
+        if err.kind() == io::ErrorKind::PermissionDenied
+            && std::fs::symlink_metadata(path).is_ok_and(|meta| !meta.is_file())
+        {
+            return true;
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    let _ = (path, follow_symlinks);
     false
 }
 
