@@ -663,6 +663,22 @@ fn m6_journey_complete_exit_path_rehearsal() {
     );
     assert!(matches!(beta_export, Ok(HostOutcome::DenyScope)));
 
+    let selected = BTreeSet::from([archive_receipt.proof_id]);
+    let export_request = request("journey-export-before-cancellation");
+    let exported = archive
+        .create_export(
+            alpha_a2,
+            &export_request,
+            &alpha,
+            &selected,
+            SVC_CANCEL_MS - 1,
+            &scopes,
+        )
+        .expect("pre-cancellation export evaluates");
+    let HostOutcome::Accepted(export_artifact) = exported else {
+        panic!("pre-cancellation export must be accepted: {exported:?}");
+    };
+
     let cancelled = archive
         .cancel_service(alpha_admin, &alpha, SVC_CANCEL_MS, &scopes)
         .expect("cancellation evaluates");
@@ -673,20 +689,28 @@ fn m6_journey_complete_exit_path_rehearsal() {
         cancellation.export_cutoff_ms,
         SVC_CANCEL_MS + CANCELLATION_EXPORT_MS
     );
-    let selected = BTreeSet::from([archive_receipt.proof_id]);
-    let exported = archive
+    let post_cancel_create = archive
         .create_export(
             alpha_a2,
-            &request("journey-export-at-cutoff"),
+            &request("journey-new-export-after-cancellation"),
             &alpha,
             &selected,
             cancellation.export_cutoff_ms,
             &scopes,
         )
-        .expect("cutoff export evaluates");
-    let HostOutcome::Accepted(export_artifact) = exported else {
-        panic!("export at cutoff must be accepted: {exported:?}");
+        .expect("post-cancellation export evaluates");
+    assert!(matches!(post_cancel_create, HostOutcome::DenyScope));
+    let cutoff_download = archive.download_export(
+        alpha_a2,
+        &alpha,
+        &export_request,
+        cancellation.export_cutoff_ms,
+        &scopes,
+    );
+    let HostOutcome::InertRetry(downloaded_at_cutoff) = cutoff_download else {
+        panic!("frozen export at cutoff must download: {cutoff_download:?}");
     };
+    assert_eq!(downloaded_at_cutoff.bytes, export_artifact.bytes);
     let late_export = archive
         .create_export(
             alpha_a2,
@@ -701,7 +725,7 @@ fn m6_journey_complete_exit_path_rehearsal() {
     let late_download = archive.download_export(
         alpha_a2,
         &alpha,
-        &request("journey-export-at-cutoff"),
+        &export_request,
         cancellation.export_cutoff_ms + 1,
         &scopes,
     );

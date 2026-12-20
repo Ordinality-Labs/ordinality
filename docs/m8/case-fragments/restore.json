@@ -1,0 +1,546 @@
+{
+  "schema": "pqvcs/m8-case-fragment/v1",
+  "task": "M8-0.2",
+  "status": "registered-real-lane-fragment",
+  "suite": "restore",
+  "nativeSet": null,
+  "mode": "real",
+  "ownerTask": "M8-3.5",
+  "verificationLabel": "RESTORE",
+  "cases": [
+    {
+      "caseId": "M8Q-REST-001",
+      "suite": "restore",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.5",
+      "status": "registered-real-case",
+      "title": "timed fresh restore meets zero RPO and sixty-minute RTO",
+      "acceptanceCriteria": [
+        "AC-04",
+        "AC-12"
+      ],
+      "verificationLabel": "RESTORE",
+      "command": "python scripts/m7-qualify.py restore --mode real",
+      "expectedOutcome": "host-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "restore-owner",
+          "backup-custodian",
+          "auditor"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly a fresh isolated generation recovers at the pinned workload with zero missing acknowledged effects and independently verified readiness in at most 60 minutes from declared loss, recording elapsed time and sequence gap.",
+        "negativeControls": [
+          {
+            "id": "acknowledged-effect-missing",
+            "effect": "Any missing acknowledged effect keeps readiness blocked and invalidates the zero-RPO result.",
+            "expectedOutcome": "host-indeterminate",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "rto-overrun",
+            "effect": "A readiness time over 60 minutes is a failed recovery measurement rather than an exclusion or estimate.",
+            "expectedOutcome": "FAIL",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "database-transaction",
+          "custody-journal",
+          "telemetry-audit",
+          "authoritative-reread",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-one-forward-restored-generation-and-zero-missing-acknowledged-effects",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly a fresh isolated generation recovers at the pinned workload with zero missing acknowledged effects and independently verified readiness in at most 60 minutes from declared loss, recording elapsed time and sequence gap."
+        },
+        {
+          "id": "negative-acknowledged-effect-missing",
+          "expect": "Any missing acknowledged effect keeps readiness blocked and invalidates the zero-RPO result."
+        },
+        {
+          "id": "negative-rto-overrun",
+          "expect": "A readiness time over 60 minutes is a failed recovery measurement rather than an exclusion or estimate."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "timed fresh-restore transcript, sequence gaps and independent readiness evidence",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-REST-002",
+      "suite": "restore",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.5",
+      "status": "registered-real-case",
+      "title": "one pending intent reconciled without repeated authority",
+      "acceptanceCriteria": [
+        "AC-04",
+        "AC-12"
+      ],
+      "verificationLabel": "RESTORE",
+      "command": "python scripts/m7-qualify.py restore --mode real",
+      "expectedOutcome": "host-inert-retry",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "restore-owner",
+          "evidence-writer"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly one pending intent is reconciled to its committed outcome or safe refusal without repeating a publication, signature, warrant use, review or cancellation.",
+        "negativeControls": [
+          {
+            "id": "duplicate-reconciliation",
+            "effect": "A repeated reconciliation returns the original outcome and adds zero durable effects.",
+            "expectedOutcome": "host-inert-retry",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "pending-intent-dropped",
+            "effect": "Dropping or inventing a pending intent keeps the generation quarantined rather than reporting success.",
+            "expectedOutcome": "host-indeterminate",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "database-transaction",
+          "custody-journal",
+          "authoritative-reread",
+          "state-before-after",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-one-reconciled-pending-result-and-zero-repeated-authority-effects",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly one pending intent is reconciled to its committed outcome or safe refusal without repeating a publication, signature, warrant use, review or cancellation."
+        },
+        {
+          "id": "negative-duplicate-reconciliation",
+          "expect": "A repeated reconciliation returns the original outcome and adds zero durable effects."
+        },
+        {
+          "id": "negative-pending-intent-dropped",
+          "expect": "Dropping or inventing a pending intent keeps the generation quarantined rather than reporting success."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "pending-intent recovery ledger and exact retry comparison",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-REST-003",
+      "suite": "restore",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.5",
+      "status": "registered-real-case",
+      "title": "stale writer remains fenced after recovery",
+      "acceptanceCriteria": [
+        "AC-04",
+        "AC-13"
+      ],
+      "verificationLabel": "RESTORE",
+      "command": "python scripts/m7-qualify.py restore --mode real",
+      "expectedOutcome": "host-conflict",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "restore-owner",
+          "evidence-writer"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly the recovered current writer floor accepts only current-generation writes; a stale writer or older restored binary remains fenced across crash, retry and restore.",
+        "negativeControls": [
+          {
+            "id": "stale-writer-write",
+            "effect": "A stale writer write is refused at storage and cannot complete or delete current generation state.",
+            "expectedOutcome": "host-conflict",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "write-floor-rollback",
+            "effect": "Recovery never rolls back the writer floor even if the older snapshot otherwise verifies.",
+            "expectedOutcome": "no-activation",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "database-transaction",
+          "custody-journal",
+          "authoritative-reread",
+          "state-before-after",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-one-current-writer-generation-and-zero-stale-writer-effects",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly the recovered current writer floor accepts only current-generation writes; a stale writer or older restored binary remains fenced across crash, retry and restore."
+        },
+        {
+          "id": "negative-stale-writer-write",
+          "expect": "A stale writer write is refused at storage and cannot complete or delete current generation state."
+        },
+        {
+          "id": "negative-write-floor-rollback",
+          "expect": "Recovery never rolls back the writer floor even if the older snapshot otherwise verifies."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "stale-writer fault after restore and durable fence comparison",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-REST-004",
+      "suite": "restore",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.5",
+      "status": "registered-real-case",
+      "title": "revocations terms tombstones exports and witness floor reapply before lookup",
+      "acceptanceCriteria": [
+        "AC-09",
+        "AC-12"
+      ],
+      "verificationLabel": "RESTORE",
+      "command": "python scripts/m7-qualify.py restore --mode real",
+      "expectedOutcome": "host-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "restore-owner",
+          "exporter",
+          "witness-operator"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly revocations, terms, cancellation, expiry and tombstones are reapplied before lookup; exports reverify offline and a fresh live witness check is required before protected writes resume.",
+        "negativeControls": [
+          {
+            "id": "tombstone-skipped",
+            "effect": "A skipped tombstone or revocation cannot make deleted or expired state visible after restore.",
+            "expectedOutcome": "host-deny-scope",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "write-before-live-witness",
+            "effect": "Protected writes cannot resume before a fresh live witness check under current authority.",
+            "expectedOutcome": "refused-before-effect",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "database-transaction",
+          "custody-journal",
+          "offline-replay",
+          "authoritative-reread",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-one-forward-restored-policy-state-and-zero-resurrected-access-effects",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly revocations, terms, cancellation, expiry and tombstones are reapplied before lookup; exports reverify offline and a fresh live witness check is required before protected writes resume."
+        },
+        {
+          "id": "negative-tombstone-skipped",
+          "expect": "A skipped tombstone or revocation cannot make deleted or expired state visible after restore."
+        },
+        {
+          "id": "negative-write-before-live-witness",
+          "expect": "Protected writes cannot resume before a fresh live witness check under current authority."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "tombstone/term replay order, export verification and fresh witness evidence",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-REST-005",
+      "suite": "restore",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.5",
+      "status": "registered-real-case",
+      "title": "missing keys gaps stale floors or corruption keep traffic disabled pending approvals",
+      "acceptanceCriteria": [
+        "AC-11",
+        "AC-12",
+        "AC-13"
+      ],
+      "verificationLabel": "RESTORE",
+      "command": "python scripts/m7-qualify.py restore --mode real",
+      "expectedOutcome": "host-indeterminate",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "restore-owner",
+          "backup-custodian",
+          "scoped-administrator"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly missing keys, coverage gaps, stale floors, wrong scope or corruption keep traffic disabled in quarantine until independent security and recovery approvals authorize a manual switch in the disposable drill.",
+        "negativeControls": [
+          {
+            "id": "single-approval-switch",
+            "effect": "One approval alone cannot enable traffic; independent security and recovery approvals are both required.",
+            "expectedOutcome": "no-activation",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "missing-coverage-traffic",
+            "effect": "Missing coverage, keys, freshness or floor evidence keeps reads and writes disabled rather than degrading silently.",
+            "expectedOutcome": "no-activation",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "custody-journal",
+          "telemetry-audit",
+          "authoritative-reread",
+          "state-before-after",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "zero-traffic-effects-until-dual-independent-approval",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly missing keys, coverage gaps, stale floors, wrong scope or corruption keep traffic disabled in quarantine until independent security and recovery approvals authorize a manual switch in the disposable drill."
+        },
+        {
+          "id": "negative-single-approval-switch",
+          "expect": "One approval alone cannot enable traffic; independent security and recovery approvals are both required."
+        },
+        {
+          "id": "negative-missing-coverage-traffic",
+          "expect": "Missing coverage, keys, freshness or floor evidence keeps reads and writes disabled rather than degrading silently."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "quarantine matrix and dual-approval control evidence",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    }
+  ]
+}

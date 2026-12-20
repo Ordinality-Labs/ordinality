@@ -1,34 +1,42 @@
-# Conventions and local checks
+# Conventions, prerequisites, and local checks
 
 ## Source boundaries
 
-- New domain and authorization types belong in `crates/pqvcs-kernel/`.
-- Signing and key storage belong in `crates/pqvcs-sign/` and `crates/pqvcs-keystore/`.
-- CLI orchestration belongs in `crates/pqvcs-cli/`; keep filesystem and process work out of `pqvcs-server-core`.
-- Server-core evaluation stays sans-I/O; put hosted/test JSON parsing in an adapter crate.
-- Preserve module ownership and neighboring exports in `lib.rs`; use module-qualified imports for new APIs unless a root re-export is needed.
+- Domain/authorization types: `crates/pqvcs-kernel/`. Signing/keys: `pqvcs-sign/`, `pqvcs-keystore/`.
+- CLI orchestration: `crates/pqvcs-cli/`. Keep filesystem/process work out of `pqvcs-server-core` (sans-I/O); put hosted/test JSON parsing in adapter crates.
+- Preserve neighboring exports in `lib.rs` and prefer module-qualified imports for new APIs. Insert declarations near neighbors, never drop existing exports.
 - `Cargo.toml` pins workspace dependencies exactly; update `Cargo.lock` and firewall qualification deliberately.
 
 ## Change rules
 
-- Read the owning module and its adjacent tests before editing.
-- Keep refusals fail-closed; do not turn missing evidence or estimates into affirmative results.
-- Keep canonical ordering, bounds, and stable error codes covered by focused tests.
-- For storage or publication changes, inspect retry, stale-writer, and no-replace behavior.
-- For M4/M5 docs and fixture changes, preserve the published wire contracts and fixture meanings.
-- Leave local scratch files (including `.agent-context-task*` and `.m5*`) out of commits.
+- Read the owning module and adjacent tests before editing; keep refusals fail-closed and preserve stable error codes, bounds, and canonical ordering.
+- For server/storage/publication changes, test mismatched bindings, retry, stale-writer, capacity, and no-replace behavior.
+- Preserve published M4/M5 wire contracts and fixture meanings; keep local scratch files (`.agent-context-task*`, `.m5*`) out of commits.
 
-## Commands
+## Prerequisites
+
+- Pinned Rust toolchain from `rust-toolchain.toml` (`rustup toolchain install`)
+- `cargo-deny` (required): `cargo install --locked cargo-deny --version 0.22.3`
+- `cargo-nextest` (optional; scripts fall back to `cargo test`): `cargo install --locked cargo-nextest --version 0.9.152`
+
+## Individual check commands
 
 ```sh
 cargo fmt --all -- --check
-cargo run -q --locked -p pqvcs-build-firewall -- .
-python -m unittest docs/m4/test_standalone_format.py
-python -m unittest docs/m5/test_demo_contract.py
-python -m unittest docs/m5/test_verifier_contract.py
-scripts/check.sh
+cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo clippy --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings
+cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --all-targets --no-default-features -- -D warnings
+cargo clippy --locked -p pqvcs-cli --lib --features hosted-client -- -D warnings
+cargo test --locked -p pqvcs-cli --lib --features hosted-client hosted_transport
+cargo deny --locked --all-features check
+python3 scripts/check-action-pins.py
+python3 -m unittest discover -s scripts/automation
+python3 -m unittest discover -s docs/m4 -p 'test_standalone_format.py'
+python3 -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py docs/m7/test_m7_offline.py
+bash scripts/onramp-action-test.sh [default|strict]   # Linux, offline
+bash scripts/experiment-2/selftest.sh
+gitleaks detect --redact --verbose
 ```
 
-Windows full check: `pwsh scripts/check.ps1`.
-
-Focused Rust loop: `bash scripts/check.sh --worker -p <package> -E '<nextest filter>'`.
+Doctests: pass doctest-enabled packages explicitly (`cargo test --locked --doc -p <pkg>...`); avoid bare `--workspace` (runs rustdoc on `doctest = false` crates). Full suites: `scripts/check.sh` / `pwsh scripts/check.ps1`. Worker loop: `bash scripts/check.sh --worker -p <pkg> -E '<nextest filter>'`.

@@ -30,6 +30,13 @@ from xml.sax.saxutils import escape as xml_escape
 
 SCHEMA = "pqvcs/m7-offline-runner/v1"
 GUEST_SCHEMA = "pqvcs/m7-offline-guest-result/v1"
+RECEIPT_SCHEMA = "pqvcs/m7-offline-probe-receipt/v1"
+RECEIPT_ENV = "ORD_M7_OFFLINE_PROBE_RECEIPT"
+RECEIPT_NONCE_ENV = "ORD_M7_OFFLINE_PROBE_NONCE"
+DEFAULT_RECEIPT_TTL_SECONDS = 3600
+MAX_RECEIPT_TTL_SECONDS = 3600
+MAX_RECEIPT_BYTES = 64 * 1024
+MAX_RECEIPT_FUTURE_SKEW_SECONDS = 60
 INPUT_ROOT = r"C:\m7-offline-input"
 OUTPUT_ROOT = r"C:\m7-offline-output"
 MAX_COPY_BYTES = 256 * 1024 * 1024
@@ -350,6 +357,8 @@ $payload["tcp_loopback_connected"] = $tcpLoopback
 $payload["udp_loopback_send_completed"] = $udpLoopback
 $payload["input_read_only"] = (Test-ReadOnlyInput -Root $inputRoot)
 $payload["output_writable"] = (Test-WritableOutput -Root $outputRoot)
+$payload["spaced_input_path"] = $inputRoot.Contains(" ")
+$payload["spaced_job_path"] = $JobPath.Contains(" ")
 $payload["descendant_payload_present"] = ($null -ne $descendantPayload)
 $payload["descendant_start_error"] = $descendantStartError
 $payload["descendant_exit_code"] = $descendantExitCode
@@ -844,38 +853,70 @@ class HarnessEndpoint:
         }
 
 
+LINUX_READ_ONLY_BOOTSTRAP = r"""
+import os
+import subprocess
+import sys
+
+if len(sys.argv) < 6 or sys.argv[4] != "--":
+    sys.stderr.write("invalid Linux offline bootstrap arguments\n")
+    sys.exit(64)
+mount_program = sys.argv[1]
+drop_uid = int(sys.argv[2])
+drop_gid = int(sys.argv[3])
+child_command = sys.argv[5:]
+if not child_command:
+    sys.stderr.write("missing Linux offline child command\n")
+    sys.exit(64)
+root = os.getcwd()
+
+def mount(args):
+    proc = subprocess.run([mount_program, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if proc.returncode != 0:
+        sys.stderr.write(proc.stderr.decode("utf-8", "replace"))
+        sys.exit(70)
+
+mount(["--make-rprivate", "/"])
+mount(["--bind", root, root])
+mount(["-o", "remount,bind,ro", root])
+os.chdir(root)
+if drop_uid >= 0 and drop_gid >= 0:
+    os.setgroups([])
+    os.setgid(drop_gid)
+    os.setuid(drop_uid)
+os.execvp(child_command[0], child_command)
+"""
+
+
 def executable_on_path(name: str) -> str | None:
     return shutil.which(name) or shutil.which(name + ".exe")
 
 
 def linux_unshare_prefix() -> tuple[list[str], str]:
     unshare = executable_on_path("unshare")
-    if not unshare:
+    mount = executable_on_path("mount")
+    if not unshare or not mount:
         raise RunnerFailure(
             ERR_UNAVAILABLE,
             "linux.unshare",
-            "unshare is required for Linux network-namespace isolation",
+            "unshare and mount are required for Linux network-namespace and read-only-input isolation",
         )
+
+    def bootstrap(drop_ids: bool = False) -> list[str]:
+        uid = str(os.getuid()) if drop_ids and hasattr(os, "getuid") else "-1"
+        gid = str(os.getgid()) if drop_ids and hasattr(os, "getgid") else "-1"
+        return [sys.executable, "-c", LINUX_READ_ONLY_BOOTSTRAP, mount, uid, gid, "--"]
+
     candidates = [
-        ([unshare, "--user", "--map-root-user", "--net"], "linux-unshare-user-net"),
-        ([unshare, "--net"], "linux-unshare-net"),
+        ([unshare, "--user", "--map-root-user", "--net", "--mount", *bootstrap()], "linux-unshare-user-net"),
+        ([unshare, "--net", "--mount", *bootstrap()], "linux-unshare-net"),
     ]
     sudo_allowed = os.environ.get("GITHUB_ACTIONS") == "true" or os.environ.get("ORD_M7_OFFLINE_SUDO") == "1"
     sudo = executable_on_path("sudo")
-    setpriv = executable_on_path("setpriv")
-    if sudo_allowed and sudo and setpriv and hasattr(os, "getuid") and hasattr(os, "getgid"):
+    if sudo_allowed and sudo and hasattr(os, "getuid") and hasattr(os, "getgid"):
         candidates.append(
             (
-                [
-                    sudo,
-                    "-n",
-                    unshare,
-                    "--net",
-                    setpriv,
-                    f"--reuid={os.getuid()}",
-                    f"--regid={os.getgid()}",
-                    "--clear-groups",
-                ],
+                [sudo, "-n", unshare, "--net", "--mount", *bootstrap(drop_ids=True)],
                 "linux-sudo-unshare-net",
             )
         )
@@ -891,7 +932,7 @@ def linux_unshare_prefix() -> tuple[list[str], str]:
     raise RunnerFailure(
         ERR_UNAVAILABLE,
         "linux.unshare",
-        "neither user+network nor network namespace creation succeeded",
+        "neither user+network+mount nor network+mount namespace creation succeeded",
     )
 
 
@@ -1670,11 +1711,12 @@ def launch_appcontainer_process(
 
 def prepare_appcontainer_stage(
     command: list[str] | None,
-    endpoint: HarnessEndpoint,
+    endpoint: HarnessEndpoint | None,
     mode: str,
     probe_job: bool,
+    skip_preflight: bool = False,
 ) -> tuple[tempfile.TemporaryDirectory[str], Path, Path, Path, dict[str, Any]]:
-    stage = tempfile.TemporaryDirectory(prefix="ord-m7-appcontainer-")
+    stage = tempfile.TemporaryDirectory(prefix="ord m7 appcontainer ")
     root = Path(stage.name)
     input_host = root / "input"
     output_host = root / "output"
@@ -1711,16 +1753,17 @@ def prepare_appcontainer_stage(
         "executable": executable,
         "arguments": arguments,
         "cwd": str(work_host.resolve()),
-        "endpoint": endpoint.job_payload(),
+        "endpoint": endpoint.job_payload() if endpoint is not None else None,
         "copied_input": copied,
     }
-    for name, text in (
-        ("appcontainer-probe.ps1", APPCONTAINER_PROBE_PS1),
-        ("appcontainer-network-probe.ps1", APPCONTAINER_NETWORK_PROBE_PS1),
-    ):
-        (runner_host / name).write_text(text, encoding="utf-8", newline="\n")
     job_path = runner_host / "job.json"
-    job_path.write_text(json.dumps(job, separators=(",", ":")), encoding="utf-8", newline="\n")
+    if probe_job or not skip_preflight:
+        for name, text in (
+            ("appcontainer-probe.ps1", APPCONTAINER_PROBE_PS1),
+            ("appcontainer-network-probe.ps1", APPCONTAINER_NETWORK_PROBE_PS1),
+        ):
+            (runner_host / name).write_text(text, encoding="utf-8", newline="\n")
+        job_path.write_text(json.dumps(job, separators=(",", ":")), encoding="utf-8", newline="\n")
 
     for path in input_host.rglob("*"):
         if path.is_dir():
@@ -1791,6 +1834,7 @@ def validate_appcontainer_probe(payload: dict[str, Any], stdout: bytes, endpoint
         "descendant_udp_loopback_denied": descendant_udp_loopback,
         "read_only_inputs": payload.get("input_read_only") is True,
         "output_writable": payload.get("output_writable") is True,
+        "spaced_paths": payload.get("spaced_input_path") is True and payload.get("spaced_job_path") is True,
         "argument_fidelity": payload.get("args") == PROBE_ARGS,
         "exit_propagation": exit_code == PROBE_EXIT,
         "stdout_propagation": bool(payload),
@@ -1805,58 +1849,199 @@ def windows_powershell_path() -> str:
     return str(path.resolve())
 
 
-def run_appcontainer_job(command: list[str] | None, endpoint: HarnessEndpoint, timeout: int, probe_job: bool) -> tuple[dict[str, Any], bytes, bytes, str]:
+def current_host_identity() -> str:
+    hostname = socket.gethostname().strip().lower()
+    return f"{sys.platform}|{hostname}"
+
+
+def write_probe_receipt(
+    receipt_path: Path,
+    payload: dict[str, Any],
+    nonce: str | None = None,
+    ttl_seconds: int = DEFAULT_RECEIPT_TTL_SECONDS,
+) -> dict[str, Any]:
+    if payload.get("ok") is not True:
+        raise RunnerFailure(ERR_PROBE, "probe.receipt_out", "cannot write a probe receipt for a failed probe")
+    checks = payload.get("checks")
+    if not isinstance(checks, dict) or not checks or not all(value is True for value in checks.values()):
+        raise RunnerFailure(ERR_PROBE, "probe.receipt_out", "cannot write a probe receipt without passing checks")
+    if ttl_seconds <= 0 or ttl_seconds > MAX_RECEIPT_TTL_SECONDS:
+        raise RunnerFailure(ERR_USAGE, "probe.receipt_out", f"receipt TTL must be between 1 and {MAX_RECEIPT_TTL_SECONDS}s")
+    if receipt_path.exists() and is_junction_or_symlink(receipt_path):
+        raise RunnerFailure(ERR_INPUT, "probe.receipt_out", f"receipt path must not be a link: {receipt_path}")
+    resolved_nonce = (nonce or os.environ.get(RECEIPT_NONCE_ENV) or "").strip() or uuid.uuid4().hex
+    now = time.time()
+    receipt = {
+        "schema": RECEIPT_SCHEMA,
+        "ok": True,
+        "platform": str(payload.get("platform") or sys.platform),
+        "backend": str(payload.get("backend") or ""),
+        "host_identity": current_host_identity(),
+        "nonce": resolved_nonce,
+        "created_at": now,
+        "created_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
+        "ttl_seconds": int(ttl_seconds),
+        "checks": dict(checks),
+    }
+    try:
+        receipt_path.parent.mkdir(parents=True, exist_ok=True)
+        temp_path = receipt_path.parent / f".{receipt_path.name}.{uuid.uuid4().hex}.tmp"
+        temp_path.write_text(json.dumps(receipt, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+        os.replace(temp_path, receipt_path)
+    except OSError as error:
+        raise RunnerFailure(ERR_INPUT, "probe.receipt_out", f"could not write probe receipt: {error}") from error
+    return receipt
+
+
+def validate_probe_receipt(
+    receipt_path: Path,
+    expected_backend: str,
+    expected_nonce: str | None = None,
+    now: float | None = None,
+) -> dict[str, Any]:
+    if is_junction_or_symlink(receipt_path) or not receipt_path.is_file():
+        raise RunnerFailure(ERR_PROBE, "run.probe_receipt", f"probe receipt is missing or not a regular file: {receipt_path}")
+    try:
+        size = receipt_path.stat().st_size
+        if size <= 0 or size > MAX_RECEIPT_BYTES:
+            raise RunnerFailure(ERR_PROBE, "run.probe_receipt", f"probe receipt has invalid size: {size}")
+        raw = receipt_path.read_text(encoding="utf-8")
+    except OSError as error:
+        raise RunnerFailure(ERR_PROBE, "run.probe_receipt", f"probe receipt could not be read: {error}") from error
+    try:
+        receipt = json.loads(raw)
+    except json.JSONDecodeError as error:
+        raise RunnerFailure(ERR_PROBE, "run.probe_receipt", f"probe receipt is not valid JSON: {error}") from error
+    if not isinstance(receipt, dict):
+        raise RunnerFailure(ERR_PROBE, "run.probe_receipt", "probe receipt must be a JSON object")
+    if receipt.get("schema") != RECEIPT_SCHEMA:
+        raise RunnerFailure(ERR_PROBE, "run.probe_receipt", f"unexpected probe receipt schema: {receipt.get('schema')}")
+    if receipt.get("ok") is not True:
+        raise RunnerFailure(ERR_PROBE, "run.probe_receipt", "probe receipt does not record a passing probe")
+    if receipt.get("platform") != sys.platform:
+        raise RunnerFailure(ERR_PROBE, "run.probe_receipt", f"probe receipt platform mismatch: {receipt.get('platform')}")
+    if receipt.get("backend") != expected_backend:
+        raise RunnerFailure(ERR_PROBE, "run.probe_receipt", f"probe receipt backend mismatch: {receipt.get('backend')}")
+    if receipt.get("host_identity") != current_host_identity():
+        raise RunnerFailure(ERR_PROBE, "run.probe_receipt", "probe receipt host identity does not match this host")
+    receipt_nonce = receipt.get("nonce")
+    if not isinstance(receipt_nonce, str) or not receipt_nonce.strip():
+        raise RunnerFailure(ERR_PROBE, "run.probe_receipt", "probe receipt is missing a valid process-tree nonce")
+    required_nonce = (expected_nonce if expected_nonce is not None else os.environ.get(RECEIPT_NONCE_ENV, "")).strip()
+    if not required_nonce or receipt_nonce != required_nonce:
+        raise RunnerFailure(ERR_PROBE, "run.probe_receipt", "probe receipt nonce does not match the active process tree")
+    checks = receipt.get("checks")
+    if not isinstance(checks, dict) or not checks or not all(value is True for value in checks.values()):
+        raise RunnerFailure(ERR_PROBE, "run.probe_receipt", "probe receipt checks are incomplete or failed")
+    created_at = receipt.get("created_at")
+    ttl_seconds = receipt.get("ttl_seconds")
+    if isinstance(created_at, bool) or not isinstance(created_at, (int, float)):
+        raise RunnerFailure(ERR_PROBE, "run.probe_receipt", "probe receipt created_at timestamp is invalid")
+    if isinstance(ttl_seconds, bool) or not isinstance(ttl_seconds, (int, float)):
+        raise RunnerFailure(ERR_PROBE, "run.probe_receipt", "probe receipt ttl_seconds is invalid")
+    if ttl_seconds <= 0 or ttl_seconds > MAX_RECEIPT_TTL_SECONDS:
+        raise RunnerFailure(ERR_PROBE, "run.probe_receipt", f"probe receipt ttl_seconds is out of bounds: {ttl_seconds}")
+    current_time = time.time() if now is None else now
+    if created_at > current_time + MAX_RECEIPT_FUTURE_SKEW_SECONDS:
+        raise RunnerFailure(ERR_PROBE, "run.probe_receipt", "probe receipt timestamp is in the future")
+    if current_time - created_at > ttl_seconds:
+        raise RunnerFailure(ERR_PROBE, "run.probe_receipt", "probe receipt has expired")
+    return receipt
+
+
+def resolve_appcontainer_probe_receipt() -> dict[str, Any] | None:
+    raw_path = os.environ.get(RECEIPT_ENV, "").strip()
+    if not raw_path:
+        return None
+    return validate_probe_receipt(Path(raw_path), expected_backend="windows-appcontainer")
+
+
+def run_appcontainer_job(
+    command: list[str] | None,
+    endpoint: HarnessEndpoint | None,
+    timeout: int,
+    probe_job: bool,
+    probe_receipt: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], bytes, bytes, str]:
     mode = "probe" if probe_job else "run"
-    stage, input_host, output_host, job_path, job = prepare_appcontainer_stage(command, endpoint, mode, probe_job)
+    validated_receipt = None
+    if not probe_job:
+        validated_receipt = probe_receipt if probe_receipt is not None else resolve_appcontainer_probe_receipt()
+    skip_preflight = (not probe_job) and (validated_receipt is not None)
+    if not skip_preflight and endpoint is None:
+        raise RunnerFailure(ERR_PROBE, "windows.appcontainer.endpoint", "preflight probe requires a harness endpoint")
+    stage, input_host, output_host, job_path, job = prepare_appcontainer_stage(
+        command,
+        endpoint,
+        mode,
+        probe_job,
+        skip_preflight=skip_preflight,
+    )
     with stage:
         deadline = time.monotonic() + timeout
         with AppContainerIsolation(input_host, output_host) as isolation:
             assert isolation.profile is not None
-            powershell = windows_powershell_path()
-            probe_stdout_path = output_host / "preflight.stdout"
-            probe_stderr_path = output_host / "preflight.stderr"
-            probe_arguments = [
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                str((input_host / "runner" / "appcontainer-probe.ps1").resolve()),
-                "-JobPath",
-                str(job_path.resolve()),
-                *PROBE_ARGS,
-            ]
-            probe_timeout = max(1, min(timeout, 30))
-            probe_exit = launch_appcontainer_process(
-                isolation.profile,
-                powershell,
-                probe_arguments,
-                job["cwd"],
-                probe_stdout_path,
-                probe_stderr_path,
-                probe_timeout,
-            )
-            probe_stdout = probe_stdout_path.read_bytes() if probe_stdout_path.is_file() else b""
-            probe_stderr = probe_stderr_path.read_bytes() if probe_stderr_path.is_file() else b""
-            payload = extract_probe_payload(probe_stdout)
-            checks = validate_appcontainer_probe(payload, probe_stdout, endpoint, probe_exit)
-            isolation_payload: dict[str, Any] = dict(payload)
-            isolation_payload["checks"] = checks
-            result: dict[str, Any] = {
-                "schema": GUEST_SCHEMA,
-                "ok": all(checks.values()),
-                "mode": mode,
-                "isolation": isolation_payload,
-                "child": {},
-                "error": None if all(checks.values()) else "ERR_M7_OFFLINE_PROBE",
-            }
-            if probe_job:
-                result["child"] = {"exit_code": probe_exit, "executable": powershell}
-                return result, probe_stdout, probe_stderr, "windows-appcontainer"
-            if not result["ok"]:
-                isolation_payload["probe_exit_code"] = probe_exit
-                result["child"] = {"exit_code": 2, "executable": job["executable"]}
-                return result, b"", probe_stderr, "windows-appcontainer"
+            if skip_preflight:
+                assert validated_receipt is not None
+                result: dict[str, Any] = {
+                    "schema": GUEST_SCHEMA,
+                    "ok": True,
+                    "mode": mode,
+                    "isolation": {
+                        "probe_receipt_verified": True,
+                        "receipt_nonce": validated_receipt["nonce"],
+                        "checks": dict(validated_receipt["checks"]),
+                    },
+                    "child": {},
+                    "error": None,
+                }
+            else:
+                assert endpoint is not None
+                powershell = windows_powershell_path()
+                probe_stdout_path = output_host / "preflight.stdout"
+                probe_stderr_path = output_host / "preflight.stderr"
+                probe_arguments = [
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    str((input_host / "runner" / "appcontainer-probe.ps1").resolve()),
+                    "-JobPath",
+                    str(job_path.resolve()),
+                    *PROBE_ARGS,
+                ]
+                probe_timeout = max(1, min(timeout, 30))
+                probe_exit = launch_appcontainer_process(
+                    isolation.profile,
+                    powershell,
+                    probe_arguments,
+                    job["cwd"],
+                    probe_stdout_path,
+                    probe_stderr_path,
+                    probe_timeout,
+                )
+                probe_stdout = probe_stdout_path.read_bytes() if probe_stdout_path.is_file() else b""
+                probe_stderr = probe_stderr_path.read_bytes() if probe_stderr_path.is_file() else b""
+                payload = extract_probe_payload(probe_stdout)
+                checks = validate_appcontainer_probe(payload, probe_stdout, endpoint, probe_exit)
+                isolation_payload: dict[str, Any] = dict(payload)
+                isolation_payload["checks"] = checks
+                result = {
+                    "schema": GUEST_SCHEMA,
+                    "ok": all(checks.values()),
+                    "mode": mode,
+                    "isolation": isolation_payload,
+                    "child": {},
+                    "error": None if all(checks.values()) else "ERR_M7_OFFLINE_PROBE",
+                }
+                if probe_job:
+                    result["child"] = {"exit_code": probe_exit, "executable": powershell}
+                    return result, probe_stdout, probe_stderr, "windows-appcontainer"
+                if not result["ok"]:
+                    isolation_payload["probe_exit_code"] = probe_exit
+                    result["child"] = {"exit_code": 2, "executable": job["executable"]}
+                    return result, b"", probe_stderr, "windows-appcontainer"
 
             remaining = int(deadline - time.monotonic())
             if remaining <= 0:
@@ -2283,14 +2468,16 @@ def run_windows_job(command: list[str] | None, endpoint: HarnessEndpoint, timeou
 def run_windows_backend_job(
     backend: str,
     command: list[str] | None,
-    endpoint: HarnessEndpoint,
+    endpoint: HarnessEndpoint | None,
     timeout: int,
     probe_job: bool,
+    probe_receipt: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], bytes, bytes, str]:
     if backend == "sandbox":
+        assert endpoint is not None
         return run_windows_job(command, endpoint, timeout, probe_job)
     if backend == "appcontainer":
-        return run_appcontainer_job(command, endpoint, timeout, probe_job)
+        return run_appcontainer_job(command, endpoint, timeout, probe_job, probe_receipt=probe_receipt)
     raise RunnerFailure(ERR_USAGE, "windows.backend", f"unsupported Windows backend: {backend}")
 
 
@@ -2361,10 +2548,21 @@ def windows_run(command: list[str], timeout: int) -> int:
     for index, backend in enumerate(backends):
         more_backends = index + 1 < len(backends)
         try:
-            with HarnessEndpoint() as endpoint:
-                if not endpoint_ready_for_backend(endpoint, backend):
-                    raise RunnerFailure(ERR_UNAVAILABLE, "run.endpoint", f"the harness-owned endpoints were not reachable outside isolation for {backend}")
-                result, stdout, stderr, _ = run_windows_backend_job(backend, command, endpoint, timeout, probe_job=False)
+            probe_receipt = resolve_appcontainer_probe_receipt() if backend == "appcontainer" else None
+            if probe_receipt is not None:
+                result, stdout, stderr, _ = run_windows_backend_job(
+                    backend,
+                    command,
+                    None,
+                    timeout,
+                    probe_job=False,
+                    probe_receipt=probe_receipt,
+                )
+            else:
+                with HarnessEndpoint() as endpoint:
+                    if not endpoint_ready_for_backend(endpoint, backend):
+                        raise RunnerFailure(ERR_UNAVAILABLE, "run.endpoint", f"the harness-owned endpoints were not reachable outside isolation for {backend}")
+                    result, stdout, stderr, _ = run_windows_backend_job(backend, command, endpoint, timeout, probe_job=False)
         except RunnerFailure as error:
             startup_only = error.code == ERR_UNAVAILABLE or error.field == "windows.sandbox.start"
             if more_backends and startup_only:
@@ -2415,7 +2613,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="probe or run a command with network access removed")
     parser.add_argument("--timeout", type=positive_timeout, default=int(os.environ.get("ORD_M7_OFFLINE_TIMEOUT", str(DEFAULT_TIMEOUT))))
     subparsers = parser.add_subparsers(dest="mode", required=True)
-    subparsers.add_parser("probe", help="prove endpoint, descendant, input, argument, exit and stdout behavior")
+    probe = subparsers.add_parser("probe", help="prove endpoint, descendant, input, argument, exit and stdout behavior")
+    probe.add_argument("--receipt-out", type=Path, default=None, help="write a shard-scoped JSON probe receipt after all probe checks pass")
+    probe.add_argument("--nonce", type=str, default=None, help="process-tree nonce to record in the probe receipt")
     run = subparsers.add_parser("run", help="run one command in the isolated environment")
     run.add_argument("command", nargs=argparse.REMAINDER)
     return parser
@@ -2441,6 +2641,8 @@ def main(argv: list[str] | None = None) -> int:
                 payload = windows_probe(args.timeout)
             else:
                 raise RunnerFailure(ERR_UNAVAILABLE, "platform", f"unsupported platform: {sys.platform}")
+            if args.receipt_out is not None:
+                write_probe_receipt(args.receipt_out, payload, nonce=args.nonce)
             write_json_stdout(payload)
             return 0
         command = normalize_command(args.command)
