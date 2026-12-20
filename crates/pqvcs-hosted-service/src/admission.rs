@@ -13,20 +13,25 @@
 //! [`ScopedServiceAdmission::admit_scoped_operation`] again rather than carry
 //! a capability across a later revocation or clock change.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use aws_lc_rs::digest::{digest, SHA384};
+use pqvcs_kernel::crypto::{verify_signature, PublicKey, Signature};
 use pqvcs_server_core::hosted_enrollment::HostedScope;
 use pqvcs_server_core::hosted_scope::{HostedCaller, HostedOperation, HostedScopeService};
 use pqvcs_server_core::hosted_terms::{
     evaluate_external_admission, ExternalAdmission, ExternalAdmissionContext,
-    ExternalAdmissionError, ExternalApprovalV1, ExternalTermsV1,
+    ExternalAdmissionError, ExternalApprovalV1, ExternalTermsV1, TenantConsent,
 };
 use pqvcs_server_core::time::TimeIntervalMs;
 
 /// Version identifier for this service admission contract.
 pub const SERVICE_ADMISSION_SCHEMA_VERSION: &str = "pqvcs-hosted-service-admission/v1";
+/// Domain separation tag for G1 approver signatures (`founder`, `operations`, `legal`).
+pub const G1_SIGNATURE_DOMAIN_TAG: &[u8] = b"pqvcs/hosted-terms/g1-signature/v1\0";
+/// Domain separation tag for tenant consent signatures.
+pub const TENANT_CONSENT_SIGNATURE_DOMAIN_TAG: &[u8] = b"pqvcs/hosted-terms/tenant-consent/v1\0";
 const SCOPE_RECEIPT_TAG: &[u8] = b"pqvcs/hosted-service-admission/scope/v1\0";
 
 fn sha384(bytes: &[u8]) -> [u8; 48] {
@@ -49,6 +54,12 @@ pub enum ServiceAdmissionError {
     /// Terms and approval bytes do not bind the same tenant, revision and
     /// terms digest.
     RevisionInputMismatch,
+    /// A signer key ID in the approval is not present in the pinned key
+    /// registry.
+    UnknownSignerKey(&'static str),
+    /// Cryptographic signature verification failed for a signer or tenant
+    /// consent, even if the decoded `signature_valid` boolean was `true`.
+    InvalidSignature(&'static str),
     /// The operation is on the external production path, which remains closed.
     ExternalAdmissionClosed,
     /// A credential belongs to another trust domain. In particular, a fixture
@@ -72,6 +83,8 @@ impl ServiceAdmissionError {
             Self::MalformedTermsInput => "ERR_EXTERNAL_TERMS_INPUT",
             Self::MalformedApprovalInput => "ERR_EXTERNAL_APPROVAL_INPUT",
             Self::RevisionInputMismatch => "ERR_EXTERNAL_REVISION_INPUT",
+            Self::UnknownSignerKey(_) => "ERR_EXTERNAL_SIGNER_UNKNOWN",
+            Self::InvalidSignature(_) => "ERR_EXTERNAL_SIGNATURE_INVALID",
             Self::ExternalAdmissionClosed => "ERR_EXTERNAL_ADMISSION_CLOSED",
             Self::WrongTrustDomain => "ERR_EXTERNAL_TRUST_DOMAIN",
             Self::UnknownTime => "ERR_EXTERNAL_TIME_UNKNOWN",
@@ -97,12 +110,82 @@ impl ServiceAdmissionError {
 impl fmt::Display for ServiceAdmissionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::UnknownSignerKey(role) | Self::InvalidSignature(role) => {
+                write!(f, "{}: {role}", self.code())
+            }
             Self::External(error) => write!(f, "{}: {error}", self.code()),
             _ => f.write_str(self.code()),
         }
     }
 }
 impl std::error::Error for ServiceAdmissionError {}
+
+/// Canonical domain-separated message signed by a G1 approver (`founder`,
+/// `operations`, or `legal`) for a given terms digest.
+pub fn g1_signature_message(
+    role: &str,
+    signer_key_id: &[u8; 48],
+    terms_digest: &[u8; 48],
+) -> Vec<u8> {
+    let mut msg = Vec::with_capacity(G1_SIGNATURE_DOMAIN_TAG.len() + role.len() + 1 + 48 + 48);
+    msg.extend_from_slice(G1_SIGNATURE_DOMAIN_TAG);
+    msg.extend_from_slice(role.as_bytes());
+    msg.push(0);
+    msg.extend_from_slice(signer_key_id);
+    msg.extend_from_slice(terms_digest);
+    msg
+}
+
+/// Canonical domain-separated message signed for tenant consent.
+pub fn tenant_consent_message(consent: &TenantConsent, terms_digest: &[u8; 48]) -> Vec<u8> {
+    let mut msg = Vec::with_capacity(TENANT_CONSENT_SIGNATURE_DOMAIN_TAG.len() + 16 + 8 + 8 + 48);
+    msg.extend_from_slice(TENANT_CONSENT_SIGNATURE_DOMAIN_TAG);
+    msg.extend_from_slice(&consent.tenant_id);
+    msg.extend_from_slice(&consent.revision.to_be_bytes());
+    msg.extend_from_slice(&consent.accepted_at_ms.to_be_bytes());
+    msg.extend_from_slice(terms_digest);
+    msg
+}
+
+/// Trusted, out-of-band pinned public keys for verifying signed revision
+/// approvals and tenant consent.
+///
+/// Keys must come from trusted service configuration, never from the
+/// approval payload being verified.
+#[derive(Debug, Clone)]
+pub struct PinnedApprovalKeys {
+    signer_keys: BTreeMap<[u8; 48], PublicKey>,
+    tenant_consent_key: PublicKey,
+}
+
+impl PinnedApprovalKeys {
+    /// Creates a pinned key registry from trusted approver public keys
+    /// (indexed by each key's own `KeyId`) and the pinned tenant consent
+    /// public key.
+    pub fn new(
+        signer_keys: impl IntoIterator<Item = PublicKey>,
+        tenant_consent_key: PublicKey,
+    ) -> Self {
+        let signer_keys = signer_keys
+            .into_iter()
+            .map(|pk| (*pk.key_id().as_bytes(), pk))
+            .collect();
+        Self {
+            signer_keys,
+            tenant_consent_key,
+        }
+    }
+
+    /// Looks up a pinned approver public key by its 48-byte `KeyId`.
+    pub fn signer_key(&self, key_id: &[u8; 48]) -> Option<&PublicKey> {
+        self.signer_keys.get(key_id)
+    }
+
+    /// Pinned tenant consent public key.
+    pub const fn tenant_consent_key(&self) -> &PublicKey {
+        &self.tenant_consent_key
+    }
+}
 
 /// Canonical signed terms and approval inputs for one exact terms revision.
 /// The byte strings are retained so adapters can prove precisely which inputs
@@ -155,6 +238,80 @@ impl SignedRevisionInputs {
             approval_bytes: approval_bytes.to_vec(),
             terms_digest,
         })
+    }
+
+    /// Strictly decodes canonical signed revision inputs and cryptographically
+    /// verifies the founder, operations, legal, and tenant-consent signatures
+    /// against `pinned_keys`.
+    ///
+    /// Decoded `signature_valid` booleans are ignored: every signature is
+    /// verified from its raw bytes using `pqvcs_kernel::crypto::verify_signature`
+    /// and the pinned public key's bound algorithm.
+    pub fn decode_and_verify(
+        terms_bytes: &[u8],
+        approval_bytes: &[u8],
+        pinned_keys: &PinnedApprovalKeys,
+    ) -> Result<Self, ServiceAdmissionError> {
+        let mut inputs = Self::decode(terms_bytes, approval_bytes)?;
+        inputs.verify_signatures(pinned_keys)?;
+        Ok(inputs)
+    }
+
+    /// Cryptographically verifies founder, operations, legal, and
+    /// tenant-consent signatures against `pinned_keys`, ignoring and
+    /// overwriting decoded `signature_valid` booleans.
+    ///
+    /// On failure, all in-memory `signature_valid` flags are cleared to
+    /// `false` before returning an error.
+    pub fn verify_signatures(
+        &mut self,
+        pinned_keys: &PinnedApprovalKeys,
+    ) -> Result<(), ServiceAdmissionError> {
+        // Never trust decoded booleans from the wire payload.
+        self.approval.founder.signature_valid = false;
+        self.approval.operations.signature_valid = false;
+        self.approval.legal.signature_valid = false;
+        self.approval.tenant_consent.signature_valid = false;
+
+        let terms_digest = self.terms_digest;
+
+        for (role, sig) in [
+            ("founder", &self.approval.founder),
+            ("operations", &self.approval.operations),
+            ("legal", &self.approval.legal),
+        ] {
+            if sig.signed_terms_digest != terms_digest {
+                return Err(ServiceAdmissionError::RevisionInputMismatch);
+            }
+            let pk = pinned_keys
+                .signer_key(&sig.signer_key_id)
+                .ok_or(ServiceAdmissionError::UnknownSignerKey(role))?;
+            let message = g1_signature_message(role, &sig.signer_key_id, &terms_digest);
+            let signature = Signature::new(pk.alg(), sig.signature.clone());
+            verify_signature(pk, &message, &signature)
+                .map_err(|_| ServiceAdmissionError::InvalidSignature(role))?;
+        }
+
+        let consent = &self.approval.tenant_consent;
+        if consent.tenant_id != self.terms.tenant_id
+            || consent.revision != self.terms.revision
+            || consent.accepted_terms_digest != terms_digest
+        {
+            return Err(ServiceAdmissionError::RevisionInputMismatch);
+        }
+        let consent_pk = pinned_keys.tenant_consent_key();
+        let consent_message = tenant_consent_message(consent, &terms_digest);
+        let consent_sig = Signature::new(consent_pk.alg(), consent.signature.clone());
+        verify_signature(consent_pk, &consent_message, &consent_sig)
+            .map_err(|_| ServiceAdmissionError::InvalidSignature("tenant_consent"))?;
+
+        // Mark all flags true only after every signature verifies.
+        self.approval.founder.signature_valid = true;
+        self.approval.operations.signature_valid = true;
+        self.approval.legal.signature_valid = true;
+        self.approval.tenant_consent.signature_valid = true;
+
+        Ok(())
     }
 
     /// Decoded terms facts.

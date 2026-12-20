@@ -410,6 +410,9 @@ pub struct G1Signature {
     pub signer_key_id: [u8; DIGEST_LEN],
     pub signed_terms_digest: [u8; DIGEST_LEN],
     pub signature: Vec<u8>,
+    /// Untrusted wire-decoded claim; callers at the service boundary must
+    /// cryptographically verify `signature` against a pinned public key and
+    /// overwrite this flag before admitting an operation.
     pub signature_valid: bool,
     pub human_verified: bool,
     pub independent: bool,
@@ -481,6 +484,9 @@ pub struct TenantConsent {
     pub accepted_at_ms: u64,
     pub accepted_terms_digest: [u8; DIGEST_LEN],
     pub accepted: bool,
+    /// Untrusted wire-decoded claim; callers at the service boundary must
+    /// cryptographically verify `signature` against a pinned public key and
+    /// overwrite this flag before admitting an operation.
     pub signature_valid: bool,
     pub exact_scope: bool,
     pub signature: Vec<u8>,
