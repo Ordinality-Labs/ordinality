@@ -1339,8 +1339,8 @@ fn m6_archive_cancellation_window_denies_hosted_access_but_not_offline_verify() 
     ));
 }
 
-fn distinct_proof_bytes(seed: u32) -> Vec<u8> {
-    let mut envelope = decode(POSITIVE_PROOF).expect("positive fixture decodes");
+fn distinct_proof_bytes(base: &[u8], seed: u32) -> Vec<u8> {
+    let mut envelope = decode(base).expect("signed fixture decodes");
     let publication = envelope
         .records
         .iter_mut()
@@ -1378,9 +1378,8 @@ fn distinct_proof_bytes(seed: u32) -> Vec<u8> {
     bytes
 }
 
-fn distinct_proof_input(scope: &HostedScope, seed: u32) -> ProofSetInput {
-    let mut objects = signed_agent_proof_for_scope(scope, 1_000, FIXTURE_RETENTION_MS + 10_000_000)
-        .closure_objects;
+fn distinct_proof_input(base: &SignedM6Proof, scope: &HostedScope, seed: u32) -> ProofSetInput {
+    let mut objects = base.closure_objects.clone();
     for object in &mut objects {
         let suffix = object.name.strip_prefix("objects/").unwrap_or(&object.name);
         object.name = format!("objects/seed-{seed}/{suffix}");
@@ -1390,10 +1389,10 @@ fn distinct_proof_input(scope: &HostedScope, seed: u32) -> ProofSetInput {
         scope: scope.clone(),
         target: scope.target.clone(),
         proof_name: format!("objects/seed-{seed}/proof.ocp"),
-        proof_bytes: distinct_proof_bytes(seed),
+        proof_bytes: distinct_proof_bytes(&base.proof_bytes, seed),
         objects,
         evaluation_time_ms: None,
-        object_roots: vec!["objects".to_owned()],
+        object_roots: Vec::new(),
     }
 }
 
@@ -1403,6 +1402,7 @@ fn enroll_peer_proof_scope(
     request_id: &str,
     admin_id: [u8; 16],
     client_id: [u8; 16],
+    trust_anchors: pqvcs_server_core::change_proof::ProofTrustAnchors,
 ) -> (HostedScope, HostedCaller) {
     let scope = proof_scope(team_id);
     let initial = vec![(admin_id, admin_grants()), (client_id, client_grants())];
@@ -1412,6 +1412,9 @@ fn enroll_peer_proof_scope(
             .unwrap(),
         HostOutcome::Accepted(_)
     ));
+    scopes
+        .set_proof_trust_anchors(&scope, trust_anchors)
+        .unwrap();
     let caller = HostedCaller::enrolled(scope.team_id, client_id);
     (scope, caller)
 }
@@ -1425,6 +1428,7 @@ fn m6_archive_pending_quota_enforced_per_scope_and_released_after_reconcile() {
         "peer-enroll",
         [40; 16],
         [41; 16],
+        fixture.signed.trust_anchors.clone(),
     );
     let mut archive = HostedArchiveService::new();
     let mut store = SimArchiveStore::new();
@@ -1432,7 +1436,7 @@ fn m6_archive_pending_quota_enforced_per_scope_and_released_after_reconcile() {
 
     let mut inputs = Vec::new();
     for i in 0..MAX_OUTSTANDING_ARCHIVE_JOBS {
-        let input = distinct_proof_input(&fixture.alpha, i as u32 + 1);
+        let input = distinct_proof_input(&fixture.signed, &fixture.alpha, i as u32 + 1);
         let outcome = archive
             .retain_proof_set(
                 fixture.a1,
@@ -1447,7 +1451,7 @@ fn m6_archive_pending_quota_enforced_per_scope_and_released_after_reconcile() {
         inputs.push(input);
     }
 
-    let overflow_input = distinct_proof_input(&fixture.alpha, 100);
+    let overflow_input = distinct_proof_input(&fixture.signed, &fixture.alpha, 100);
     let overflow = archive
         .retain_proof_set(
             fixture.a1,
@@ -1464,7 +1468,7 @@ fn m6_archive_pending_quota_enforced_per_scope_and_released_after_reconcile() {
     );
 
     // Pending quota is scoped: a peer scope is unaffected by alpha reaching the limit.
-    let peer_input = distinct_proof_input(&peer_scope, 200);
+    let peer_input = distinct_proof_input(&fixture.signed, &peer_scope, 200);
     let peer_outcome = archive
         .retain_proof_set(
             peer_caller,
@@ -1524,7 +1528,7 @@ fn m6_archive_pending_quota_enforced_per_scope_and_released_after_reconcile() {
         .retain_proof_set(
             fixture.a1,
             &request("alpha-pending-overflow-2"),
-            &distinct_proof_input(&fixture.alpha, 101),
+            &distinct_proof_input(&fixture.signed, &fixture.alpha, 101),
             SVC_T6_ARCHIVE_INTAKE_MS,
             &fixture.scopes,
             &mut store,
@@ -1546,7 +1550,7 @@ fn m6_archive_expiry_deletion_of_pending_entries_releases_quota_and_leaves_tombs
     let mut pending_inputs = Vec::new();
     let mut expected_ids = Vec::new();
     for i in 0..MAX_OUTSTANDING_ARCHIVE_JOBS {
-        let input = distinct_proof_input(&fixture.alpha, i as u32 + 10);
+        let input = distinct_proof_input(&fixture.signed, &fixture.alpha, i as u32 + 10);
         expected_ids.push(sha384(&input.proof_bytes));
         let outcome = archive
             .retain_proof_set(
@@ -1567,7 +1571,7 @@ fn m6_archive_expiry_deletion_of_pending_entries_releases_quota_and_leaves_tombs
         .retain_proof_set(
             fixture.a1,
             &request("pending-expiry-blocked"),
-            &distinct_proof_input(&fixture.alpha, 99),
+            &distinct_proof_input(&fixture.signed, &fixture.alpha, 99),
             SVC_T6_ARCHIVE_INTAKE_MS,
             &fixture.scopes,
             &mut store,
@@ -1605,7 +1609,7 @@ fn m6_archive_expiry_deletion_of_pending_entries_releases_quota_and_leaves_tombs
 
     // Pending quota was released when expired pending entries were deleted.
     store.clear_failure(SimArchiveOperation::SyncParent);
-    let fresh_input = distinct_proof_input(&fixture.alpha, 100);
+    let fresh_input = distinct_proof_input(&fixture.signed, &fixture.alpha, 100);
     let fresh_outcome = archive
         .retain_proof_set(
             fixture.a1,
@@ -1628,11 +1632,12 @@ fn m6_archive_multi_scope_deletion_isolation_preserves_other_scopes() {
         "peer-enroll",
         [40; 16],
         [41; 16],
+        fixture.signed.trust_anchors.clone(),
     );
     let mut archive = HostedArchiveService::new();
     let mut store = SimArchiveStore::new();
 
-    let alpha_input = distinct_proof_input(&fixture.alpha, 1);
+    let alpha_input = distinct_proof_input(&fixture.signed, &fixture.alpha, 1);
     let alpha_receipt = archive_receipt(
         &mut archive,
         &fixture,
@@ -1655,7 +1660,7 @@ fn m6_archive_multi_scope_deletion_isolation_preserves_other_scopes() {
         HostOutcome::Accepted(_)
     ));
 
-    let peer_input = distinct_proof_input(&peer_scope, 2);
+    let peer_input = distinct_proof_input(&fixture.signed, &peer_scope, 2);
     let peer_receipt = match archive
         .retain_proof_set(
             peer_caller,
@@ -1685,7 +1690,7 @@ fn m6_archive_multi_scope_deletion_isolation_preserves_other_scopes() {
     ));
 
     store.inject_failure(SimArchiveOperation::SyncParent, StorageFailure::Corrupted);
-    let peer_pending = distinct_proof_input(&peer_scope, 3);
+    let peer_pending = distinct_proof_input(&fixture.signed, &peer_scope, 3);
     let peer_pending_id = sha384(&peer_pending.proof_bytes);
     assert!(matches!(
         archive
@@ -1764,7 +1769,7 @@ fn m6_archive_deletion_report_ordering_is_deterministic_and_purges_only_affected
 
     let mut expiring_ids = Vec::new();
     for seed in [50_u32, 12, 99, 3, 77] {
-        let input = distinct_proof_input(&fixture.alpha, seed);
+        let input = distinct_proof_input(&fixture.signed, &fixture.alpha, seed);
         let receipt = archive_receipt(
             &mut archive,
             &fixture,
@@ -1776,7 +1781,7 @@ fn m6_archive_deletion_report_ordering_is_deterministic_and_purges_only_affected
         expiring_ids.push(receipt.proof_id);
     }
     let fresh_intake_ms = SVC_T6_ARCHIVE_INTAKE_MS + 10_000;
-    let fresh_input = distinct_proof_input(&fixture.alpha, 500);
+    let fresh_input = distinct_proof_input(&fixture.signed, &fixture.alpha, 500);
     let fresh_receipt = archive_receipt(
         &mut archive,
         &fixture,
