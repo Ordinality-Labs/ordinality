@@ -1,0 +1,552 @@
+{
+  "schema": "pqvcs/m8-case-fragment/v1",
+  "task": "M8-0.2",
+  "status": "registered-real-lane-fragment",
+  "suite": "witness",
+  "nativeSet": null,
+  "mode": "real",
+  "ownerTask": "M8-3.3",
+  "verificationLabel": "WITNESS",
+  "cases": [
+    {
+      "caseId": "M8Q-WIT-001",
+      "suite": "witness",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.3",
+      "status": "registered-real-case",
+      "title": "epoch-zero independent strict quorum baseline",
+      "acceptanceCriteria": [
+        "AC-06"
+      ],
+      "verificationLabel": "WITNESS",
+      "command": "python scripts/m7-qualify.py witness --mode real",
+      "expectedOutcome": "host-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01",
+        "WITNESS-OP-01",
+        "WITNESS-OP-02",
+        "WITNESS-OP-03",
+        "WITNESS-OP-04"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2"
+        ],
+        "roles": [
+          "witness-submitter",
+          "witness-operator",
+          "auditor"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly four independent epoch-zero operators produce complete components for one exact note per counted operator, strict quorum checks pass per required native head and the baseline intersection contains at least f plus one distinct operators.",
+        "negativeControls": [
+          {
+            "id": "replica-counted-as-operator",
+            "effect": "Retries, replicas or replacement keys never count as additional distinct operators in the quorum.",
+            "expectedOutcome": "refused-before-effect",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "missing-native-head",
+            "effect": "A missing required strict native head or incomplete component cannot authorize the protected claim.",
+            "expectedOutcome": "refused-before-effect",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "network-event",
+          "custody-journal",
+          "authoritative-reread",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-one-epoch-zero-quorum-result",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly four independent epoch-zero operators produce complete components for one exact note per counted operator, strict quorum checks pass per required native head and the baseline intersection contains at least f plus one distinct operators."
+        },
+        {
+          "id": "negative-replica-counted-as-operator",
+          "expect": "Retries, replicas or replacement keys never count as additional distinct operators in the quorum."
+        },
+        {
+          "id": "negative-missing-native-head",
+          "expect": "A missing required strict native head or incomplete component cannot authorize the protected claim."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "independent operator process, key custody and strict per-head evidence for epoch zero",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-WIT-002",
+      "suite": "witness",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.3",
+      "status": "registered-real-case",
+      "title": "HF-WIT-07 epoch-one note-key rotation",
+      "acceptanceCriteria": [
+        "AC-06"
+      ],
+      "verificationLabel": "WITNESS",
+      "command": "python scripts/m7-qualify.py witness --mode real",
+      "expectedOutcome": "host-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01",
+        "WITNESS-OP-01",
+        "WITNESS-OP-02",
+        "WITNESS-OP-03",
+        "WITNESS-OP-04"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2"
+        ],
+        "roles": [
+          "witness-submitter",
+          "witness-operator",
+          "auditor"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly POL-A-002 activates epoch-one ROSTER-A-001 after HF-WIT-07 replaces one WIT-A-04 note key, while epoch-zero receipts remain replayable and retired key material is never counted again.",
+        "negativeControls": [
+          {
+            "id": "retired-key-reuse",
+            "effect": "A retired WIT-A-04 note key is refused for epoch-one counting and cannot be restored by rollback.",
+            "expectedOutcome": "refused-before-effect",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "naked-successor",
+            "effect": "A successor without complete predecessor, cut, policy, roster and authority evidence is refused.",
+            "expectedOutcome": "refused-before-effect",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "network-event",
+          "custody-journal",
+          "authoritative-reread",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-one-authorized-epoch-one-cut",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly POL-A-002 activates epoch-one ROSTER-A-001 after HF-WIT-07 replaces one WIT-A-04 note key, while epoch-zero receipts remain replayable and retired key material is never counted again."
+        },
+        {
+          "id": "negative-retired-key-reuse",
+          "expect": "A retired WIT-A-04 note key is refused for epoch-one counting and cannot be restored by rollback."
+        },
+        {
+          "id": "negative-naked-successor",
+          "expect": "A successor without complete predecessor, cut, policy, roster and authority evidence is refused."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "HF-WIT-07 exact vector bytes, operator separation and retired-key negative evidence",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-WIT-003",
+      "suite": "witness",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.3",
+      "status": "registered-real-case",
+      "title": "epoch-two second authorized replacement and intersections",
+      "acceptanceCriteria": [
+        "AC-06"
+      ],
+      "verificationLabel": "WITNESS",
+      "command": "python scripts/m7-qualify.py witness --mode real",
+      "expectedOutcome": "host-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01",
+        "WITNESS-OP-01",
+        "WITNESS-OP-02",
+        "WITNESS-OP-03",
+        "WITNESS-OP-04"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2"
+        ],
+        "roles": [
+          "witness-submitter",
+          "witness-operator",
+          "auditor"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly POL-A-003 activates epoch two through a second authorized replacement, strict successive quorums and newest-versus-live sets each intersect in at least two distinct operators across the cut.",
+        "negativeControls": [
+          {
+            "id": "mixed-epoch-pooling",
+            "effect": "Heads, epochs, keys, retries or replicas are never pooled to manufacture an intersection or quorum.",
+            "expectedOutcome": "refused-before-effect",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "rollback-to-epoch-zero",
+            "effect": "POL-A-003 is a new epoch and cannot reactivate an epoch-zero pointer, retired key or old roster pin.",
+            "expectedOutcome": "no-activation",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "network-event",
+          "custody-journal",
+          "authoritative-reread",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-one-authorized-epoch-two-cut",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly POL-A-003 activates epoch two through a second authorized replacement, strict successive quorums and newest-versus-live sets each intersect in at least two distinct operators across the cut."
+        },
+        {
+          "id": "negative-mixed-epoch-pooling",
+          "expect": "Heads, epochs, keys, retries or replicas are never pooled to manufacture an intersection or quorum."
+        },
+        {
+          "id": "negative-rollback-to-epoch-zero",
+          "expect": "POL-A-003 is a new epoch and cannot reactivate an epoch-zero pointer, retired key or old roster pin."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "epoch-two transition package, strict intersection matrix and newest/live quorum comparison",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-WIT-004",
+      "suite": "witness",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.3",
+      "status": "registered-real-case",
+      "title": "lost response restart and exact old receipt at each cut",
+      "acceptanceCriteria": [
+        "AC-06"
+      ],
+      "verificationLabel": "WITNESS",
+      "command": "python scripts/m7-qualify.py witness --mode real",
+      "expectedOutcome": "host-inert-retry",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01",
+        "WITNESS-OP-01",
+        "WITNESS-OP-02",
+        "WITNESS-OP-03",
+        "WITNESS-OP-04"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2"
+        ],
+        "roles": [
+          "witness-submitter",
+          "witness-operator"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly an uncertain cut is resolved by authoritative reread, restart does not duplicate the transition, and an exact old retry retrieves only its original durable receipt read-only under its own pins.",
+        "negativeControls": [
+          {
+            "id": "duplicate-cut-after-restart",
+            "effect": "A restarted exact retry returns the original cut receipt and adds zero transition, roster or writer-floor effects.",
+            "expectedOutcome": "host-inert-retry",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "untrusted-suffix",
+            "effect": "A supplied suffix without a verified checkpoint or complete predecessor path cannot advance verification.",
+            "expectedOutcome": "refused-before-effect",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "network-event",
+          "database-transaction",
+          "custody-journal",
+          "authoritative-reread",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-one-cut-per-epoch-and-zero-retry-delta",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly an uncertain cut is resolved by authoritative reread, restart does not duplicate the transition, and an exact old retry retrieves only its original durable receipt read-only under its own pins."
+        },
+        {
+          "id": "negative-duplicate-cut-after-restart",
+          "expect": "A restarted exact retry returns the original cut receipt and adds zero transition, roster or writer-floor effects."
+        },
+        {
+          "id": "negative-untrusted-suffix",
+          "expect": "A supplied suffix without a verified checkpoint or complete predecessor path cannot advance verification."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "lost-response and restart drills at epoch one and epoch two with old receipt comparison",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-WIT-005",
+      "suite": "witness",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.3",
+      "status": "registered-real-case",
+      "title": "mixed epoch fork stale time and ambiguous cut refusal",
+      "acceptanceCriteria": [
+        "AC-06"
+      ],
+      "verificationLabel": "WITNESS",
+      "command": "python scripts/m7-qualify.py witness --mode real",
+      "expectedOutcome": "host-conflict",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01",
+        "WITNESS-OP-01",
+        "WITNESS-OP-02",
+        "WITNESS-OP-03",
+        "WITNESS-OP-04"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2"
+        ],
+        "roles": [
+          "witness-operator",
+          "auditor"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly valid mixed histories remain separate by epoch and head; mixed epoch evidence, forks, stale or unknown time, same-size divergent roots, gaps and ambiguous cuts stop advancement with zero new authority.",
+        "negativeControls": [
+          {
+            "id": "forked-history",
+            "effect": "A fork, skipped epoch, wrapped epoch or mixed history is refused and never authorizes a write.",
+            "expectedOutcome": "host-conflict",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "stale-clock",
+            "effect": "Unknown, regressing or stale service time blocks advancement rather than substituting wall time for proof decisions.",
+            "expectedOutcome": "refused-before-effect",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "ambiguous-cut",
+            "effect": "An ambiguous or incomplete cut remains indeterminate until authoritative evidence resolves exactly one successor.",
+            "expectedOutcome": "host-indeterminate",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "network-event",
+          "custody-journal",
+          "telemetry-audit",
+          "authoritative-reread",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "zero-advancement-effects-for-invalid-histories",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly valid mixed histories remain separate by epoch and head; mixed epoch evidence, forks, stale or unknown time, same-size divergent roots, gaps and ambiguous cuts stop advancement with zero new authority."
+        },
+        {
+          "id": "negative-forked-history",
+          "expect": "A fork, skipped epoch, wrapped epoch or mixed history is refused and never authorizes a write."
+        },
+        {
+          "id": "negative-stale-clock",
+          "expect": "Unknown, regressing or stale service time blocks advancement rather than substituting wall time for proof decisions."
+        },
+        {
+          "id": "negative-ambiguous-cut",
+          "expect": "An ambiguous or incomplete cut remains indeterminate until authoritative evidence resolves exactly one successor."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "negative epoch matrix including fork, stale time, divergent root and ambiguous cut",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    }
+  ]
+}

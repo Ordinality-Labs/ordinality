@@ -69,8 +69,10 @@ inherit the AppContainer token; the live probe proves this by making both the
 child and a descendant attempt the same network connections.
 
 The runner stages the verifier's fresh working directory under a disposable
-input tree. It grants the AppContainer SID read/execute access only to that
-staged input and the required staged executable, and adds a deny-write ACE for
+input tree whose temporary root deliberately contains spaces, so every live
+probe and rehearsal invocation exercises spaced executable, script, job, and
+working-directory paths. It grants the AppContainer SID read/execute access
+only to that staged input and the required staged executable, and adds a deny-write ACE for
 the same SID so the input is behaviorally read-only even though the host user
 owns the files. The separate staging output directory receives the package SID
 read/write access needed for result artifacts. Parent user ACLs remain so the
@@ -131,6 +133,7 @@ controls outside isolation. It then proves inside isolation that:
 - on Windows Sandbox, `Get-NetAdapter` reports zero adapters;
 - the staged input is read-only;
 - the AppContainer staging output is writable;
+- the AppContainer input and job paths contain spaces and are launched exactly;
 - arguments containing spaces, quotes, and trailing backslashes arrive exactly;
 - a probe child exit status of 17 is propagated exactly; and
 - probe child stdout is propagated back to the host.
@@ -144,6 +147,39 @@ Probe output is one JSON object. A passing probe has `"ok": true`; failures are
 nonzero and include a stable `ERR_M7_OFFLINE_*` code. If any check is false, the
 probe fails. In particular, a pass-through implementation that merely executes
 the child on the host connects to the endpoint and fails.
+
+### Shard-scoped probe receipts
+
+In CI shards that execute multiple offline verifications under Windows
+AppContainer, repeating the PowerShell preflight probe on every `run` invocation
+adds unnecessary PowerShell startup overhead. `scripts/m7-offline.py probe`
+accepts `--receipt-out <path>` (and optional `--nonce <nonce>`, defaulting to
+`ORD_M7_OFFLINE_PROBE_NONCE`) to write a JSON receipt (`pqvcs/m7-offline-probe-receipt/v1`)
+only after all probe checks pass. The receipt records the verified backend,
+platform, host identity, process-tree nonce, UTC/epoch timestamp, bounded TTL
+(at most 3600 seconds), and passing check map.
+
+When `scripts/m7-offline.py run` runs on Windows AppContainer:
+
+- If `ORD_M7_OFFLINE_PROBE_RECEIPT` is unset (the default for standalone runs),
+  the runner executes the full PowerShell preflight probe before starting the
+  child command and fails closed on any probe error.
+- If `ORD_M7_OFFLINE_PROBE_RECEIPT` is set, the runner validates the receipt
+  file against the current host identity, platform, `windows-appcontainer`
+  backend, active `ORD_M7_OFFLINE_PROBE_NONCE`, passing checks, and non-expired
+  timestamp. When valid, it skips launching `appcontainer-probe.ps1` and
+  `appcontainer-network-probe.ps1`, while still creating a fresh zero-network
+  AppContainer profile, copying the read-only worktree, applying NTFS
+  deny-write ACLs, and running the child inside a kill-on-close job object.
+- If `ORD_M7_OFFLINE_PROBE_RECEIPT` is unreadable, malformed, tampered,
+  expired, a symlink/junction, or mismatched against the host, backend, or
+  process-tree nonce, `run` fails closed with `ERR_M7_OFFLINE_PROBE` without
+  launching the child process.
+
+`scripts/check.ps1` runs `scripts/m7-offline.py probe --receipt-out <path>` once
+per Windows CI shard before `cargo nextest run`, aborts the shard if the probe
+fails, exports `ORD_M7_OFFLINE_PROBE_RECEIPT` and `ORD_M7_OFFLINE_PROBE_NONCE`
+to child test processes, and deletes the receipt file in its `finally` block.
 
 ## Use with the baselines and journey
 

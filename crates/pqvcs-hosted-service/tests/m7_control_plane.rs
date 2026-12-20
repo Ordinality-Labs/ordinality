@@ -23,6 +23,7 @@ use pqvcs_server_core::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
     RetentionTerms, TransferChoices, TransferKind,
 };
+use pqvcs_server_core::hosted_scope::{HostedCaller, HostedOperation};
 use pqvcs_server_core::rec_codec::Reader;
 use pqvcs_server_core::storage::FenceToken;
 
@@ -842,4 +843,67 @@ fn m7_review_restart_preserves_dedup_report_filter_actor_history_and_lifecycle()
     let report_detail = parse_item(&report_detail_response.result);
     assert_eq!(report_detail.basis, "reported-failure");
     server.stop();
+}
+
+fn principal_for_test(identity: &str) -> [u8; 16] {
+    let mut preimage = b"pqvcs/hosted-principal/v1\0".to_vec();
+    preimage.extend_from_slice(identity.as_bytes());
+    let digest = sha384(&preimage);
+    let mut out = [0u8; 16];
+    out.copy_from_slice(&digest[..16]);
+    out
+}
+
+#[test]
+fn bootstrap_enrollment_is_durable_inert_and_visible_to_admission_state() {
+    let dir = tempdir("bootstrap");
+    let scope = scope();
+    let wire = wire(&scope);
+    let key = KeyPair::generate(Profile::Strict).unwrap();
+    let preview = preview(&key, &scope).encode_vec().unwrap();
+    let service = ControlPlaneService::open(FileStore::new(dir.clone())).unwrap();
+    let first = service
+        .enroll_bootstrap(
+            "local-operator",
+            b"bootstrap-enroll-1".to_vec(),
+            &preview,
+            &["alice"],
+        )
+        .unwrap();
+    assert_eq!(first.outcome, "host-accepted");
+    let retry = service
+        .enroll_bootstrap(
+            "local-operator",
+            b"bootstrap-enroll-1".to_vec(),
+            &preview,
+            &["alice"],
+        )
+        .unwrap();
+    assert_eq!(retry.outcome, "host-inert-retry");
+    let (scope_service, enrolled) = service.admission_state().unwrap();
+    assert!(enrolled.contains_key(&wire));
+    assert!(scope_service.authorized(
+        HostedCaller::enrolled(scope.team_id, principal_for_test("alice")),
+        &scope,
+        HostedOperation::ReadPolicy,
+    ));
+    drop(service);
+
+    let reopened = ControlPlaneService::open(FileStore::new(dir)).unwrap();
+    let (replayed_service, replayed_scopes) = reopened.admission_state().unwrap();
+    assert!(replayed_scopes.contains_key(&wire));
+    assert!(replayed_service.authorized(
+        HostedCaller::enrolled(scope.team_id, principal_for_test("alice")),
+        &scope,
+        HostedOperation::ReadPolicy,
+    ));
+    let replayed_retry = reopened
+        .enroll_bootstrap(
+            "local-operator",
+            b"bootstrap-enroll-1".to_vec(),
+            &preview,
+            &["alice"],
+        )
+        .unwrap();
+    assert_eq!(replayed_retry.outcome, "host-inert-retry");
 }

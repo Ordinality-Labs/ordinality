@@ -20,6 +20,8 @@ pub enum ProofCommand {
     Create(super::proof_create::ProofCreateArgs),
     /// Verify one portable proof bundle without repository or network access.
     Verify(super::proof_verify::ProofVerifyArgs),
+    /// Compose a protected proof from explicit local evidence.
+    Protect(super::proof_protect::ProofProtectArgs),
     /// Show IDs and producer-reported evidence without verifying acceptance.
     Show(ShowArgs),
 }
@@ -39,6 +41,7 @@ pub fn proof(command: &ProofCommand, ctx: &RunContext) -> Result<(), CliError> {
     match command {
         ProofCommand::Create(args) => super::proof_create::create(args, ctx),
         ProofCommand::Verify(args) => super::proof_verify::verify(args, ctx),
+        ProofCommand::Protect(args) => super::proof_protect::protect(args, ctx),
         ProofCommand::Show(args) => show(args, ctx),
     }
 }

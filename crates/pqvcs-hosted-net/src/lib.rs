@@ -21,6 +21,8 @@ use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+pub mod tls;
+
 use aws_lc_rs::digest::{digest, SHA384};
 use aws_lc_rs::hmac::{sign, Key, HMAC_SHA384};
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
@@ -47,7 +49,7 @@ const DEFAULT_CHALLENGE_MS: u64 = 30_000;
 const MAX_CHALLENGE_LIFETIME_MS: u64 = 60_000;
 const MAX_ACTIVE_CHALLENGES: usize = 4_096;
 const MAX_REDEEMED_NONCES: usize = 65_536;
-const IO_POLL_INTERVAL: Duration = Duration::from_millis(50);
+pub(crate) const IO_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const OPERATIONS: &[&str] = &[
     "amend",
     "archive",
@@ -585,6 +587,25 @@ where
     }
 }
 
+impl ServiceHandler for Box<dyn ServiceHandler> {
+    fn handle(
+        &self,
+        role: PeerRole,
+        request: HostedRequest,
+    ) -> Result<HostedResponse, TransportError> {
+        (**self).handle(role, request)
+    }
+
+    fn handle_authenticated(
+        &self,
+        role: PeerRole,
+        identity: &str,
+        request: HostedRequest,
+    ) -> Result<HostedResponse, TransportError> {
+        (**self).handle_authenticated(role, identity, request)
+    }
+}
+
 /// A service listener configuration.
 #[derive(Clone, Debug)]
 pub struct ServiceConfig {
@@ -610,15 +631,15 @@ impl ServiceConfig {
     }
 }
 
-struct ChallengeState {
-    expires_ms: u64,
-    identity: String,
-    descriptor: [u8; 48],
-    session: [u8; 16],
-    used: bool,
+pub(crate) struct ChallengeState {
+    pub(crate) expires_ms: u64,
+    pub(crate) identity: String,
+    pub(crate) descriptor: [u8; 48],
+    pub(crate) session: [u8; 16],
+    pub(crate) used: bool,
 }
 
-type RedeemedNonceKey = (String, [u8; 16]);
+pub(crate) type RedeemedNonceKey = (String, [u8; 16]);
 type AuthFrame = (HostedRequest, [u8; 16], [u8; 16], Vec<u8>);
 
 /// A real TCP service listener.
@@ -694,14 +715,37 @@ impl<H: ServiceHandler> ServiceListener<H> {
         Ok(())
     }
     fn serve_stream(&self, stream: &mut TcpStream) -> Result<(), TransportError> {
+        stream
+            .set_read_timeout(Some(IO_POLL_INTERVAL))
+            .map_err(io_error)?;
+        stream
+            .set_write_timeout(Some(IO_POLL_INTERVAL))
+            .map_err(io_error)?;
+        serve_framed_session(
+            stream,
+            &self.config,
+            self.handler.as_ref(),
+            &self.challenges,
+            &self.redeemed_nonces,
+        )
+    }
+}
+
+pub(crate) fn serve_framed_session<S: Read + Write, H: ServiceHandler>(
+    stream: &mut S,
+    config: &ServiceConfig,
+    handler: &H,
+    challenge_table: &Mutex<BTreeMap<[u8; 16], ChallengeState>>,
+    nonce_table: &Mutex<BTreeMap<RedeemedNonceKey, u64>>,
+) -> Result<(), TransportError> {
+    {
         let hello = read_frame(
             stream,
             Deadline::after(Duration::from_secs(5)),
             &CancellationToken::new(),
         )?;
         let (identity, request, request_descriptor) = decode_hello(&hello)?;
-        let peer = self
-            .config
+        let peer = config
             .peers
             .iter()
             .find(|p| p.identity == identity)
@@ -726,7 +770,7 @@ impl<H: ServiceHandler> ServiceListener<H> {
         let session = random_id()?;
         let token = random_id()?;
         let now = now_ms();
-        let lifetime_ms = u64::try_from(self.config.challenge_lifetime.as_millis())
+        let lifetime_ms = u64::try_from(config.challenge_lifetime.as_millis())
             .map_err(|_| TransportError::MalformedFrame("challengeLifetime"))?;
         let expires_ms = now
             .checked_add(lifetime_ms)
@@ -738,8 +782,7 @@ impl<H: ServiceHandler> ServiceListener<H> {
             session,
             used: false,
         };
-        let mut challenges = self
-            .challenges
+        let mut challenges = challenge_table
             .lock()
             .map_err(|_| TransportError::Rejected("challenge lock poisoned".into()))?;
         challenges.retain(|_, value| value.expires_ms > now && !value.used);
@@ -750,7 +793,7 @@ impl<H: ServiceHandler> ServiceListener<H> {
         drop(challenges);
         write_frame(
             stream,
-            &encode_challenge(&self.config.service_identity, token, session, expires_ms)?,
+            &encode_challenge(&config.service_identity, token, session, expires_ms)?,
             Deadline::after(Duration::from_secs(5)),
             &CancellationToken::new(),
         )?;
@@ -760,8 +803,7 @@ impl<H: ServiceHandler> ServiceListener<H> {
             &CancellationToken::new(),
         )?;
         let (request, token, nonce, signature) = decode_auth_frame(&frame)?;
-        let mut state = self
-            .challenges
+        let mut state = challenge_table
             .lock()
             .map_err(|_| TransportError::Rejected("challenge lock poisoned".into()))?;
         let Some(challenge) = state.get_mut(&token) else {
@@ -817,8 +859,7 @@ impl<H: ServiceHandler> ServiceListener<H> {
             );
             return Err(TransportError::ScopeDenied);
         }
-        let mut nonces = self
-            .redeemed_nonces
+        let mut nonces = nonce_table
             .lock()
             .map_err(|_| TransportError::Rejected("nonce lock poisoned".into()))?;
         let now = now_ms();
@@ -850,9 +891,7 @@ impl<H: ServiceHandler> ServiceListener<H> {
         CURRENT_PEER_IDENTITY.with(|slot| {
             *slot.borrow_mut() = Some(identity.clone());
         });
-        let handled = self
-            .handler
-            .handle_authenticated(peer.role, &identity, request);
+        let handled = handler.handle_authenticated(peer.role, &identity, request);
         CURRENT_PEER_IDENTITY.with(|slot| {
             *slot.borrow_mut() = None;
         });
@@ -952,24 +991,47 @@ impl HostedTransport for AuthenticatedClient {
             return Err(TransportError::Cancelled);
         }
         request.encode()?;
-        let descriptor = descriptor(&request)?;
         let mut stream =
             TcpStream::connect_timeout(&self.endpoint, deadline.remaining()?).map_err(io_error)?;
         stream
-            .set_read_timeout(Some(deadline.remaining()?))
+            .set_read_timeout(Some(IO_POLL_INTERVAL))
             .map_err(io_error)?;
         stream
-            .set_write_timeout(Some(deadline.remaining()?))
+            .set_write_timeout(Some(IO_POLL_INTERVAL))
             .map_err(io_error)?;
-        write_frame(
+        client_framed_exchange(
             &mut stream,
-            &encode_hello(&self.credential.identity, &request, descriptor)?,
+            &self.credential,
+            &self.service_identity,
+            request,
+            deadline,
+            cancel,
+        )
+    }
+}
+
+/// Performs the canonical hello/challenge/authenticated-frame exchange over any
+/// established readable and writable stream. Callers are responsible for
+/// authenticating the channel itself before invoking this exchange.
+pub(crate) fn client_framed_exchange<S: Read + Write>(
+    stream: &mut S,
+    credential: &PeerCredential,
+    expected_service_identity: &str,
+    request: HostedRequest,
+    deadline: Deadline,
+    cancel: &CancellationToken,
+) -> Result<HostedResponse, TransportError> {
+    {
+        let descriptor = descriptor(&request)?;
+        write_frame(
+            stream,
+            &encode_hello(&credential.identity, &request, descriptor)?,
             deadline,
             cancel,
         )?;
-        let challenge = read_frame(&mut stream, deadline, cancel)?;
+        let challenge = read_frame(stream, deadline, cancel)?;
         let (service_identity, token, session, expires_ms) = decode_challenge_or_error(&challenge)?;
-        if service_identity != self.service_identity {
+        if service_identity != expected_service_identity {
             return Err(TransportError::AuthenticationFailed);
         }
         if expires_ms <= now_ms() {
@@ -977,15 +1039,15 @@ impl HostedTransport for AuthenticatedClient {
         }
         let nonce = random_id()?;
         let signature = sign_bytes(
-            &self.credential.secret,
+            &credential.secret,
             &auth_material(&request, token, nonce, session)?,
         );
         let frame = encode_auth_frame(&request, token, nonce, &signature)?;
-        write_frame(&mut stream, &frame, deadline, cancel)?;
-        let response = read_frame(&mut stream, deadline, cancel)?;
+        write_frame(stream, &frame, deadline, cancel)?;
+        let response = read_frame(stream, deadline, cancel)?;
         let response = decode_auth_response_or_error(
             &response,
-            &self.credential.secret,
+            &credential.secret,
             token,
             session,
             descriptor,
@@ -1088,20 +1150,20 @@ fn random_id() -> Result<[u8; 16], TransportError> {
         .map_err(|_| TransportError::Io("secure randomness unavailable".into()))?;
     Ok(id)
 }
-fn sign_bytes(secret: &[u8], bytes: &[u8]) -> Vec<u8> {
+pub(crate) fn sign_bytes(secret: &[u8], bytes: &[u8]) -> Vec<u8> {
     let key = Key::new(HMAC_SHA384, secret);
     sign(&key, &[SIGNATURE_TAG, bytes].concat())
         .as_ref()
         .to_vec()
 }
-fn descriptor(request: &HostedRequest) -> Result<[u8; 48], TransportError> {
+pub(crate) fn descriptor(request: &HostedRequest) -> Result<[u8; 48], TransportError> {
     let bytes = request.encode()?;
     let d = digest(&SHA384, &bytes);
     let mut out = [0u8; 48];
     out.copy_from_slice(d.as_ref());
     Ok(out)
 }
-fn auth_material(
+pub(crate) fn auth_material(
     request: &HostedRequest,
     token: [u8; 16],
     nonce: [u8; 16],
@@ -1129,7 +1191,7 @@ fn response_material(
     out.extend_from_slice(&request_descriptor);
     Ok(out)
 }
-fn encode_hello(
+pub(crate) fn encode_hello(
     identity: &str,
     request: &HostedRequest,
     descriptor: [u8; 48],
@@ -1149,7 +1211,7 @@ fn decode_hello(bytes: &[u8]) -> Result<(String, HostedRequest, [u8; 48]), Trans
     let request = HostedRequest::decode(r.rest())?;
     Ok((identity, request, descriptor))
 }
-fn encode_challenge(
+pub(crate) fn encode_challenge(
     service_identity: &str,
     token: [u8; 16],
     session: [u8; 16],
@@ -1163,13 +1225,15 @@ fn encode_challenge(
     out.extend_from_slice(&expires_ms.to_be_bytes());
     bounded(out)
 }
-fn encode_error(error: TransportError) -> Vec<u8> {
+pub(crate) fn encode_error(error: TransportError) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(ERROR_TAG);
     let _ = put_bytes(&mut out, error.code().as_bytes(), "error");
     out
 }
-fn decode_challenge(bytes: &[u8]) -> Result<(String, [u8; 16], [u8; 16], u64), TransportError> {
+pub(crate) fn decode_challenge(
+    bytes: &[u8],
+) -> Result<(String, [u8; 16], [u8; 16], u64), TransportError> {
     let mut r = Reader::new(bytes);
     r.tag(CHALLENGE_TAG)?;
     let service_identity = read_ascii(&mut r, "serviceIdentity", 128)?;
@@ -1179,7 +1243,7 @@ fn decode_challenge(bytes: &[u8]) -> Result<(String, [u8; 16], [u8; 16], u64), T
     r.finish()?;
     Ok((service_identity, token, session, exp))
 }
-fn decode_challenge_or_error(
+pub(crate) fn decode_challenge_or_error(
     bytes: &[u8],
 ) -> Result<(String, [u8; 16], [u8; 16], u64), TransportError> {
     if bytes.starts_with(ERROR_TAG) {
@@ -1191,7 +1255,7 @@ fn decode_challenge_or_error(
     }
     decode_challenge(bytes)
 }
-fn decode_error_code(code: &[u8]) -> TransportError {
+pub(crate) fn decode_error_code(code: &[u8]) -> TransportError {
     match code {
         b"ERR_NET_AUTH" => TransportError::AuthenticationFailed,
         b"ERR_NET_SCOPE" => TransportError::ScopeDenied,
@@ -1201,7 +1265,7 @@ fn decode_error_code(code: &[u8]) -> TransportError {
         _ => TransportError::Rejected(String::from_utf8_lossy(code).into_owned()),
     }
 }
-fn encode_auth_frame(
+pub(crate) fn encode_auth_frame(
     request: &HostedRequest,
     token: [u8; 16],
     nonce: [u8; 16],
@@ -1272,8 +1336,8 @@ fn decode_auth_response_or_error(
     }
     HostedResponse::decode(&response_bytes)
 }
-fn write_frame(
-    stream: &mut TcpStream,
+pub(crate) fn write_frame<S: Write>(
+    stream: &mut S,
     body: &[u8],
     deadline: Deadline,
     cancel: &CancellationToken,
@@ -1290,8 +1354,8 @@ fn write_frame(
     write_all_until(stream, &len, deadline, cancel)?;
     write_all_until(stream, body, deadline, cancel)
 }
-fn read_frame(
-    stream: &mut TcpStream,
+pub(crate) fn read_frame<S: Read>(
+    stream: &mut S,
     deadline: Deadline,
     cancel: &CancellationToken,
 ) -> Result<Vec<u8>, TransportError> {
@@ -1309,8 +1373,8 @@ fn read_frame(
     read_exact_until(stream, &mut body, deadline, cancel)?;
     Ok(body)
 }
-fn read_exact_until(
-    stream: &mut TcpStream,
+fn read_exact_until<S: Read>(
+    stream: &mut S,
     buffer: &mut [u8],
     deadline: Deadline,
     cancel: &CancellationToken,
@@ -1320,8 +1384,7 @@ fn read_exact_until(
         if cancel.is_cancelled() {
             return Err(TransportError::Cancelled);
         }
-        let timeout = deadline.remaining()?.min(IO_POLL_INTERVAL);
-        stream.set_read_timeout(Some(timeout)).map_err(io_error)?;
+        deadline.remaining()?;
         match stream.read(&mut buffer[offset..]) {
             Ok(0) => {
                 return Err(TransportError::Io(
@@ -1340,8 +1403,8 @@ fn read_exact_until(
     Ok(())
 }
 
-fn write_all_until(
-    stream: &mut TcpStream,
+fn write_all_until<S: Write>(
+    stream: &mut S,
     buffer: &[u8],
     deadline: Deadline,
     cancel: &CancellationToken,
@@ -1351,8 +1414,7 @@ fn write_all_until(
         if cancel.is_cancelled() {
             return Err(TransportError::Cancelled);
         }
-        let timeout = deadline.remaining()?.min(IO_POLL_INTERVAL);
-        stream.set_write_timeout(Some(timeout)).map_err(io_error)?;
+        deadline.remaining()?;
         match stream.write(&buffer[offset..]) {
             Ok(0) => return Err(TransportError::Io("socket write returned zero".into())),
             Ok(written) => offset += written,

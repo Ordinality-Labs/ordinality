@@ -805,6 +805,34 @@ fn scoped_postgres_crypto_parents(name: &str) -> Option<&'static [&'static str]>
 /// the protocol implementation inside the deliberately qualified PostgreSQL
 /// client stack while preserving refusal for direct or transitive use anywhere
 /// outside that stack.
+/// Mirrors the firewall reachability exception: cargo metadata cannot prune
+/// the feature-disabled optional ring edge of rustls-webpki from the resolve
+/// graph. ring is admissible only when every inbound parent in the resolved
+/// graph is rustls-webpki; `cargo tree -e normal` confirms it never compiles.
+fn is_inert_webpki_ring(candidate: &Candidate<'_>, metadata: &Metadata) -> bool {
+    if candidate.package.name != "ring" {
+        return false;
+    }
+    let mut inbound = 0_usize;
+    for (parent_id, parent_node) in &metadata.nodes {
+        let has_edge = parent_node
+            .deps
+            .iter()
+            .any(|edge| edge.pkg == candidate.package.id);
+        if !has_edge {
+            continue;
+        }
+        inbound = inbound.saturating_add(1);
+        let Some(parent) = metadata.packages.get(parent_id) else {
+            return false;
+        };
+        if parent.name != "rustls-webpki" {
+            return false;
+        }
+    }
+    inbound != 0
+}
+
 fn is_scoped_postgres_crypto(candidate: &Candidate<'_>, metadata: &Metadata) -> bool {
     let Some(allowed_parents) = scoped_postgres_crypto_parents(&candidate.package.name) else {
         return false;
@@ -880,6 +908,7 @@ fn validate_crypto_exclusivity(
     for candidate in candidates {
         if policy.secondary_crypto.contains(&candidate.package.name)
             && !is_scoped_postgres_crypto(candidate, metadata)
+            && !is_inert_webpki_ring(candidate, metadata)
         {
             return Err(QualificationRefusal::SecondaryCrypto {
                 package: candidate.package.name.clone(),
