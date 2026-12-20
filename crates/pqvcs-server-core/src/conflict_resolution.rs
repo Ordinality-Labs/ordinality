@@ -690,17 +690,6 @@ fn check_human_key(
     Ok(())
 }
 
-fn delegation_ctx_matches(
-    ctx: &crate::delegation_v2::Ctx,
-    expected: &crate::merge_resolution::Ctx,
-) -> bool {
-    ctx.domain == expected.domain
-        && ctx.journal == expected.journal
-        && ctx.repo == expected.repo
-        && ctx.target_log == expected.target_log
-        && ctx.policy_epoch == expected.policy_epoch
-}
-
 fn check_delegation(
     delegation: &DelegationScopeFacts,
     expected_ctx: &crate::merge_resolution::Ctx,
@@ -713,7 +702,7 @@ fn check_delegation(
         .is_some_and(|width| width > 0 && width <= MAX_WINDOW_MS);
     if !delegation.active_at_prestate
         || !valid_window
-        || !delegation_ctx_matches(&delegation.ctx, expected_ctx)
+        || delegation.ctx != *expected_ctx
         || delegation.not_before_ms > window.lower_ms
         || window.upper_ms >= delegation.expiry_ms
         || !delegation

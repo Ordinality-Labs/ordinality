@@ -37,6 +37,9 @@ fn hosted_scope() -> HostedScope {
     let envelope = decode(POSITIVE_PROOF).expect("positive fixture decodes");
     let header = envelope.record(RecordKind::Header).expect("header");
     let repository = envelope.record(RecordKind::Repository).expect("repository");
+    let publication = envelope
+        .record(RecordKind::Publication)
+        .expect("publication");
     HostedScope::new(
         [0x01; 16],
         HostedRepositoryIdentity::new(
@@ -60,7 +63,7 @@ fn hosted_scope() -> HostedScope {
             .expect("target")
             .try_into()
             .expect("target width"),
-        b"refs/heads/main".to_vec(),
+        publication.bytes(2).expect("publication target").to_vec(),
     )
     .expect("hosted scope")
 }

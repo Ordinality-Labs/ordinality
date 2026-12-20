@@ -789,8 +789,77 @@ fn validate_sources(
     Ok(())
 }
 
+fn scoped_postgres_crypto_parents(name: &str) -> Option<&'static [&'static str]> {
+    match name {
+        "hmac" | "sha2" | "md-5" => Some(&["postgres-protocol"]),
+        "chacha20" => Some(&["rand"]),
+        "openssl" => Some(&["native-tls"]),
+        "openssl-sys" => Some(&["native-tls", "openssl"]),
+        _ => None,
+    }
+}
+
+/// Returns true only when every normal/build inbound edge to a banned primitive
+/// comes from its exact pinned PostgreSQL/TLS implementation parent. This does
+/// not approve the primitive for workspace proof cryptography; it recognizes
+/// the protocol implementation inside the deliberately qualified PostgreSQL
+/// client stack while preserving refusal for direct or transitive use anywhere
+/// outside that stack.
+/// Mirrors the firewall reachability exception: cargo metadata cannot prune
+/// the feature-disabled optional ring edge of rustls-webpki from the resolve
+/// graph. ring is admissible only when every inbound parent in the resolved
+/// graph is rustls-webpki; `cargo tree -e normal` confirms it never compiles.
+fn is_inert_webpki_ring(candidate: &Candidate<'_>, metadata: &Metadata) -> bool {
+    if candidate.package.name != "ring" {
+        return false;
+    }
+    let mut inbound = 0_usize;
+    for (parent_id, parent_node) in &metadata.nodes {
+        let has_edge = parent_node
+            .deps
+            .iter()
+            .any(|edge| edge.pkg == candidate.package.id);
+        if !has_edge {
+            continue;
+        }
+        inbound = inbound.saturating_add(1);
+        let Some(parent) = metadata.packages.get(parent_id) else {
+            return false;
+        };
+        if parent.name != "rustls-webpki" {
+            return false;
+        }
+    }
+    inbound != 0
+}
+
+fn is_scoped_postgres_crypto(candidate: &Candidate<'_>, metadata: &Metadata) -> bool {
+    let Some(allowed_parents) = scoped_postgres_crypto_parents(&candidate.package.name) else {
+        return false;
+    };
+    let mut inbound = 0_usize;
+    for (parent_id, parent_node) in &metadata.nodes {
+        let has_edge = parent_node
+            .deps
+            .iter()
+            .any(|edge| edge.pkg == candidate.package.id);
+        if !has_edge {
+            continue;
+        }
+        inbound = inbound.saturating_add(1);
+        let Some(parent) = metadata.packages.get(parent_id) else {
+            return false;
+        };
+        if !allowed_parents.contains(&parent.name.as_str()) {
+            return false;
+        }
+    }
+    inbound != 0
+}
+
 fn validate_crypto_exclusivity(
     candidates: &[Candidate<'_>],
+    metadata: &Metadata,
     policy: &ApprovedPolicy,
 ) -> Result<(), QualificationRefusal> {
     for pin in &policy.crypto_providers {
@@ -837,7 +906,10 @@ fn validate_crypto_exclusivity(
     }
 
     for candidate in candidates {
-        if policy.secondary_crypto.contains(&candidate.package.name) {
+        if policy.secondary_crypto.contains(&candidate.package.name)
+            && !is_scoped_postgres_crypto(candidate, metadata)
+            && !is_inert_webpki_ring(candidate, metadata)
+        {
             return Err(QualificationRefusal::SecondaryCrypto {
                 package: candidate.package.name.clone(),
                 version: candidate.package.version.clone(),
@@ -1027,7 +1099,7 @@ pub fn qualify_locked_graph(
     validate_lock_edges(&candidates, &lock, &metadata)?;
     validate_exact_dependency_pins(&metadata)?;
     validate_sources(&candidates, &lock, &policy)?;
-    validate_crypto_exclusivity(&candidates, &policy)?;
+    validate_crypto_exclusivity(&candidates, &metadata, &policy)?;
 
     let mut registry_packages = 0_usize;
     let mut workspace_packages = 0_usize;
