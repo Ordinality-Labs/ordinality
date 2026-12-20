@@ -6,7 +6,7 @@
 //! in the run stay untouched, except the Device-signed run closed Operation,
 //! which the requirement counts as part of the run.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 
@@ -22,7 +22,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
-use crate::commands::agent::{changed_by_run, resolve_run, run_end};
+use crate::commands::agent::{changed_by_run_with_cache, resolve_run, run_end};
 use crate::commands::save::print_snapshot_warnings;
 use crate::commands::undo::UndoArgs;
 use crate::commands::RunContext;
@@ -36,7 +36,7 @@ use crate::wc::merge::{self, MergeOutcome};
 use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::scan::scan_revision_with_store;
 use crate::wc::state::Entry;
-use crate::wc::tree::{build_tree, flatten, EmptyDirs};
+use crate::wc::tree::{build_tree, flatten, EmptyDirs, TreeCache};
 
 /// A Tree's entries by `/`-separated path, with ordinary directories expanded.
 type FlatTree = BTreeMap<Vec<u8>, Entry>;
@@ -93,7 +93,6 @@ struct Prepared {
     plans: Vec<Plan>,
     current_view: View,
     current_change: Change,
-    current_flat: FlatTree,
 }
 
 /// The stored target Revision, ready for the checkout marker and Operation.
@@ -123,7 +122,7 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     print_snapshot_warnings(&report);
     let snapshot_op = report.op.clone();
 
-    let prepared = prepare(&repo, repo.store(), &idx, args, None)
+    let prepared = prepare(repo.store(), &idx, args, None)
         .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     if prepared.plans.is_empty() {
         let text = format!("nothing to undo for run {}\n", prepared.run_hex);
@@ -203,7 +202,7 @@ fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
         None
     };
 
-    let prepared = prepare(&repo, &overlay, &idx, args, simulated_view)?;
+    let prepared = prepare(&overlay, &idx, args, simulated_view)?;
     if prepared.plans.is_empty() {
         let text = format!("nothing to undo for run {}\n", prepared.run_hex);
         return write_stdout(&text);
@@ -225,7 +224,6 @@ fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
 /// Resolves the run, computes its before and after Trees, and plans every
 /// path change. This function reads objects only; nothing is written.
 fn prepare(
-    repo: &Repo,
     store: &dyn ObjectStore,
     idx: &OpIndex,
     args: &UndoArgs,
@@ -239,14 +237,15 @@ fn prepare(
         )))?;
     let start = resolve_run(idx, prefix)?.clone();
     let end = run_end(idx, &start).clone();
-    let changed = changed_by_run(repo, idx, &start, &end)?;
+    let mut tree_cache = TreeCache::new(store);
+    let changed = changed_by_run_with_cache(store, idx, &start, &end, &mut tree_cache)?;
 
     let before_view = start
         .input_view
         .as_ref()
         .ok_or_else(|| corrupt(start.position))?;
-    let (before_tree, before) = flat_view_and_tree(store, before_view)?;
-    let (after_tree, after) = flat_view_and_tree(store, &end.output_view)?;
+    let before_tree = view_root_tree(store, before_view)?;
+    let after_tree = view_root_tree(store, &end.output_view)?;
     let current_view = match simulated_view {
         Some(view) => view,
         None => {
@@ -259,26 +258,25 @@ fn prepare(
         }
     };
     let current_change = load_change(store, &current_view.working_copy)?;
-    let current_flat = load_flat(store, &current_change.tree)?;
 
     let mut plans = Vec::new();
     for path in &changed {
-        let before_entry = before.get(path).cloned();
-        let after_entry = after.get(path).cloned();
+        let before_entry = tree_cache.flat_entry_at(&before_tree, path)?;
+        let after_entry = tree_cache.flat_entry_at(&after_tree, path)?;
         if before_entry == after_entry {
             continue;
         }
-        let mut current_entry = current_flat.get(path).cloned();
+        let mut current_entry = tree_cache.flat_entry_at(&current_change.tree, path)?;
         // Flattening omits a non-empty directory, so a path absent before the
         // run and a directory there now both read as no entry. Only a genuine
         // match is already reverted; a later directory is a shape change that
         // the collision planner must see.
         if current_entry.is_none()
             && before_entry.is_none()
-            && has_descendant(&current_flat, path)
-            && !has_descendant(&before, path)
+            && tree_cache.has_descendant(&current_change.tree, path)?
+            && !tree_cache.has_descendant(&before_tree, path)?
         {
-            current_entry = entry_at(store, &current_change.tree, path)?;
+            current_entry = tree_cache.entry_at(&current_change.tree, path)?;
         }
         if current_entry == before_entry {
             continue;
@@ -323,12 +321,11 @@ fn prepare(
         .cloned()
         .collect();
     let mut plans = collapse_collisions(
-        store,
+        &mut tree_cache,
         plans,
         &before_tree,
         &after_tree,
         &current_change.tree,
-        &current_flat,
     )?;
     for plan in &mut plans {
         if plan
@@ -356,19 +353,14 @@ fn prepare(
         plans,
         current_view,
         current_change,
-        current_flat,
     })
 }
 
-/// The root Tree Object_ID and flattened entries of a View.
-fn flat_view_and_tree(
-    store: &dyn ObjectStore,
-    view_id: &ObjectId,
-) -> Result<(ObjectId, FlatTree), CliError> {
+/// The root Tree Object_ID of a View.
+fn view_root_tree(store: &dyn ObjectStore, view_id: &ObjectId) -> Result<ObjectId, CliError> {
     let view = load_view(store, view_id)?;
     let change = load_change(store, &view.working_copy)?;
-    let flat = load_flat(store, &change.tree)?;
-    Ok((change.tree, flat))
+    Ok(change.tree)
 }
 
 /// True when `path` is strictly below `ancestor` in a `/`-separated Tree.
@@ -397,49 +389,6 @@ fn remove_at_and_below(flat: &mut FlatTree, path: &[u8]) {
         .collect();
     for other in below {
         flat.remove(&other);
-    }
-}
-
-fn has_descendant(flat: &FlatTree, path: &[u8]) -> bool {
-    let prefix = descendant_prefix(path);
-    flat.range((
-        std::ops::Bound::Included(prefix.clone()),
-        std::ops::Bound::Unbounded,
-    ))
-    .next()
-    .is_some_and(|(other, _)| other.starts_with(&prefix))
-}
-
-/// The exact entry at a path in a hierarchical Tree, including a non-empty
-/// Directory entry. Flattening omits those directories, while collision
-/// reporting needs their already-stored subtree Object_IDs.
-fn entry_at(
-    store: &dyn ObjectStore,
-    root: &ObjectId,
-    path: &[u8],
-) -> Result<Option<Entry>, CliError> {
-    let mut tree = Tree::decode(&store.get(root)?).map_err(KernelError::from)?;
-    let mut rest = path;
-    loop {
-        let cut = rest.iter().position(|&b| b == b'/');
-        let name = match cut {
-            Some(cut) => rest.get(..cut).unwrap_or_default(),
-            None => rest,
-        };
-        let Some(entry) = tree.get(name) else {
-            return Ok(None);
-        };
-        let Some(cut) = cut else {
-            return Ok(Some(Entry {
-                kind: entry.kind,
-                target: entry.target.clone(),
-            }));
-        };
-        if entry.kind != EntryKind::Directory {
-            return Ok(None);
-        }
-        tree = Tree::decode(&store.get(&entry.target)?).map_err(KernelError::from)?;
-        rest = rest.get(cut.saturating_add(1)..).unwrap_or_default();
     }
 }
 
@@ -505,57 +454,122 @@ fn try_merge_text_entries(
 /// below `x` (or the reverse) cannot coexist in one canonical Tree, and the
 /// whole undo would fail after confirmation.
 fn collapse_collisions(
-    store: &dyn ObjectStore,
+    tree_cache: &mut TreeCache<'_>,
     mut plans: Vec<Plan>,
     before_tree: &ObjectId,
     after_tree: &ObjectId,
     current_tree: &ObjectId,
-    current_flat: &FlatTree,
 ) -> Result<Vec<Plan>, CliError> {
     loop {
-        let mut tentative = current_flat.clone();
-        for plan in &plans {
-            // Detection must see the collision a plain restore or a per-path
-            // conflict would cause. A conflict whose current side is already
-            // the directory replaces that whole subtree in the final Tree, so
-            // applying one removes everything below it here.
-            let owns_subtree = plan.action == Action::Conflict
-                && plan
-                    .current
-                    .as_ref()
-                    .is_some_and(|entry| entry.kind == EntryKind::Directory);
-            if owns_subtree {
-                apply_shape(&mut tentative, &plan.path, shape_entry(plan));
-            } else {
-                match shape_entry(plan) {
-                    Some(entry) => {
-                        tentative.insert(plan.path.clone(), entry);
-                    }
-                    None => {
-                        tentative.remove(&plan.path);
-                    }
-                }
-            }
-        }
-        let collision = tentative
-            .keys()
-            .filter(|path| has_descendant(&tentative, path))
-            .min()
-            .cloned();
-        let Some(path) = collision else {
+        let Some(path) = next_collision(tree_cache, &plans, current_tree)? else {
             return Ok(plans);
         };
         plans.retain(|plan| plan.path != path && !is_descendant(&plan.path, &path));
         plans.push(Plan {
-            before: entry_at(store, before_tree, &path)?,
-            after: entry_at(store, after_tree, &path)?,
-            current: entry_at(store, current_tree, &path)?,
+            before: tree_cache.entry_at(before_tree, &path)?,
+            after: tree_cache.entry_at(after_tree, &path)?,
+            current: tree_cache.entry_at(current_tree, &path)?,
             path,
             action: Action::Conflict,
             merged: None,
         });
         plans.sort_by(|left, right| left.path.cmp(&right.path));
     }
+}
+
+/// Finds the lexicographically smallest path that would have both an entry and
+/// a descendant after applying `plans` onto `current_tree`, without flattening
+/// `current_tree`.
+fn next_collision(
+    tree_cache: &mut TreeCache<'_>,
+    plans: &[Plan],
+    current_tree: &ObjectId,
+) -> Result<Option<Vec<u8>>, CliError> {
+    let mut present_plans: Vec<&[u8]> = Vec::new();
+    let mut removed_plans: BTreeSet<Vec<u8>> = BTreeSet::new();
+    let mut owns_subtree_paths: Vec<&[u8]> = Vec::new();
+
+    for plan in plans {
+        // Detection must see the collision a plain restore or a per-path
+        // conflict would cause. A conflict whose current side is already
+        // the directory replaces that whole subtree in the final Tree, so
+        // applying one removes everything below it here.
+        let owns_subtree = plan.action == Action::Conflict
+            && plan
+                .current
+                .as_ref()
+                .is_some_and(|entry| entry.kind == EntryKind::Directory);
+        if owns_subtree {
+            owns_subtree_paths.push(&plan.path);
+        }
+        if shape_entry(plan).is_some() {
+            present_plans.push(&plan.path);
+        } else {
+            removed_plans.insert(plan.path.clone());
+        }
+    }
+
+    let covered_by_owns_subtree = |path: &[u8]| {
+        owns_subtree_paths
+            .iter()
+            .any(|&owner| path == owner || is_descendant(path, owner))
+    };
+
+    let mut best: Option<Vec<u8>> = None;
+    let consider = |best: &mut Option<Vec<u8>>, candidate: &[u8]| {
+        if best.as_deref().is_none_or(|cur| candidate < cur) {
+            *best = Some(candidate.to_vec());
+        }
+    };
+
+    // Case 1(a): a planned entry is an ancestor of another planned entry.
+    for (i, &anc) in present_plans.iter().enumerate() {
+        if present_plans
+            .get(i.saturating_add(1)..)
+            .unwrap_or_default()
+            .iter()
+            .any(|&desc| is_descendant(desc, anc))
+        {
+            consider(&mut best, anc);
+        }
+    }
+
+    // Case 1(b): a planned entry (not covered by an owns_subtree conflict) has
+    // an unremoved descendant in current_tree.
+    for &plan_path in &present_plans {
+        if best.as_deref().is_some_and(|cur| cur <= plan_path) {
+            continue;
+        }
+        if covered_by_owns_subtree(plan_path) {
+            continue;
+        }
+        if tree_cache.has_descendant_not_in(current_tree, plan_path, &removed_plans)? {
+            consider(&mut best, plan_path);
+        }
+    }
+
+    // Case 2: a strict ancestor of a planned entry exists as a leaf in
+    // current_tree and was not removed by any plan or owns_subtree conflict.
+    for &plan_path in &present_plans {
+        for (idx, &byte) in plan_path.iter().enumerate() {
+            if byte != b'/' {
+                continue;
+            }
+            let ancestor = plan_path.get(..idx).unwrap_or_default();
+            if best.as_deref().is_some_and(|cur| cur <= ancestor) {
+                break;
+            }
+            if removed_plans.contains(ancestor) || covered_by_owns_subtree(ancestor) {
+                continue;
+            }
+            if tree_cache.flat_entry_at(current_tree, ancestor)?.is_some() {
+                consider(&mut best, ancestor);
+                break;
+            }
+        }
+    }
+
+    Ok(best)
 }
 
 fn load_view(store: &dyn ObjectStore, id: &ObjectId) -> Result<View, CliError> {
@@ -671,9 +685,10 @@ fn confirm_in(
 }
 
 /// Builds the result Tree and the new Working_Copy Revision. This runs only
-/// after confirmation; before that the preview writes no objects.
+/// after confirmation; before that the preview writes no objects and never
+/// flattens `current_change.tree`.
 fn build_target(repo: &Repo, prepared: &Prepared) -> Result<Target, CliError> {
-    let mut target_flat = prepared.current_flat.clone();
+    let mut target_flat = load_flat(repo.store(), &prepared.current_change.tree)?;
     let mut has_non_text_conflict = false;
     for plan in &prepared.plans {
         match plan.action {
@@ -923,5 +938,303 @@ mod tests {
         assert!(
             text.contains("1 path to undo: 0 revert, 0 remove, 0 restore, 1 merge, 0 conflict\n")
         );
+    }
+
+    #[test]
+    fn prepare_skips_untouched_sibling_directories() {
+        use pqvcs_kernel::crypto::{KeyPair, Profile};
+        use pqvcs_kernel::record::{ActionType, DelegationRecord, DelegationScope, SignedRecord};
+
+        use crate::keys::Signer;
+        use crate::ops::test_support::{fixture, init};
+
+        struct CountingStore<'a> {
+            inner: &'a dyn ObjectStore,
+            gets: std::cell::RefCell<Vec<ObjectId>>,
+        }
+
+        impl ObjectStore for CountingStore<'_> {
+            fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+                self.inner.put(encoded)
+            }
+
+            fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+                self.gets.borrow_mut().push(id.clone());
+                self.inner.get(id)
+            }
+
+            fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+                self.inner.contains(id)
+            }
+        }
+
+        let mut f = fixture();
+        std::fs::create_dir_all(f.repo.root().join("touched")).unwrap();
+        std::fs::create_dir_all(f.repo.root().join("untouched_a")).unwrap();
+        std::fs::create_dir_all(f.repo.root().join("untouched_b/sub")).unwrap();
+        std::fs::write(f.repo.root().join("touched/item.txt"), b"before\n").unwrap();
+        std::fs::write(f.repo.root().join("untouched_a/a.txt"), b"a\n").unwrap();
+        std::fs::write(f.repo.root().join("untouched_b/sub/b.txt"), b"b\n").unwrap();
+        init(&mut f);
+        crate::wc::scan::snapshot(&f.repo, &mut f.idx, &f.device).unwrap();
+
+        let root_view = load_view(f.repo.store(), f.idx.current_view().unwrap()).unwrap();
+        let root_change = load_change(f.repo.store(), &root_view.working_copy).unwrap();
+        let root_tree = Tree::decode(&f.repo.store().get(&root_change.tree).unwrap()).unwrap();
+        let untouched_a_id = root_tree.get(b"untouched_a").unwrap().target.clone();
+        let untouched_b_id = root_tree.get(b"untouched_b").unwrap().target.clone();
+
+        let run_id = [99u8; 16];
+        let key = KeyPair::generate(Profile::Default).unwrap();
+        let del_rec = DelegationRecord {
+            delegator: f.device.key().key_id(),
+            agent_public_key: key.public().clone(),
+            workload: b"local:agent".to_vec(),
+            agent_run: run_id.to_vec(),
+            scopes: vec![DelegationScope {
+                repository: f.repo.config().repository.to_vec(),
+                patterns: vec![b"**".to_vec()],
+                actions: vec![ActionType::Land],
+            }],
+            not_before: 0,
+            expiry: u64::MAX,
+        };
+        let delegation = SignedRecord::sign(&del_rec, f.device.key(), Profile::Default).unwrap();
+        let delegation_id = delegation.entry_id(f.repo.config().hash);
+        let agent = Signer::Agent {
+            key,
+            delegation,
+            delegation_id,
+            run: run_id,
+        };
+
+        record(
+            &f.repo,
+            &mut f.idx,
+            &agent,
+            op_type::RUN_START,
+            &root_view,
+            &[],
+            None,
+        )
+        .unwrap();
+        std::fs::write(f.repo.root().join("touched/item.txt"), b"after\n").unwrap();
+        crate::wc::scan::snapshot(&f.repo, &mut f.idx, &agent).unwrap();
+        let end_view = load_view(f.repo.store(), f.idx.current_view().unwrap()).unwrap();
+        record(
+            &f.repo,
+            &mut f.idx,
+            &agent,
+            op_type::RUN_END,
+            &end_view,
+            &[],
+            None,
+        )
+        .unwrap();
+
+        let args = UndoArgs {
+            op: None,
+            run: Some(hex::encode(run_id)),
+            yes: false,
+            force: false,
+            dry_run: true,
+        };
+        let counting = CountingStore {
+            inner: f.repo.store(),
+            gets: std::cell::RefCell::new(Vec::new()),
+        };
+        let prepared = prepare(&counting, &f.idx, &args, None).unwrap();
+        assert_eq!(prepared.plans.len(), 1);
+        assert_eq!(prepared.plans[0].path, b"touched/item.txt");
+        assert_eq!(prepared.plans[0].action, Action::Revert);
+
+        let reads = counting.gets.borrow();
+        assert!(
+            !reads.contains(&untouched_a_id),
+            "untouched_a directory tree must not be decoded during undo_run::prepare"
+        );
+        assert!(
+            !reads.contains(&untouched_b_id),
+            "untouched_b directory tree must not be decoded during undo_run::prepare"
+        );
+    }
+
+    #[test]
+    fn collapse_collisions_matches_flat_oracle() {
+        use pqvcs_kernel::hash::HashAlgorithm;
+        use pqvcs_kernel::store::MemoryStore;
+
+        fn flat_next_collision(current_flat: &FlatTree, plans: &[Plan]) -> Option<Vec<u8>> {
+            let mut tentative = current_flat.clone();
+            for plan in plans {
+                let owns_subtree = plan.action == Action::Conflict
+                    && plan
+                        .current
+                        .as_ref()
+                        .is_some_and(|entry| entry.kind == EntryKind::Directory);
+                if owns_subtree {
+                    apply_shape(&mut tentative, &plan.path, shape_entry(plan));
+                } else {
+                    match shape_entry(plan) {
+                        Some(entry) => {
+                            tentative.insert(plan.path.clone(), entry);
+                        }
+                        None => {
+                            tentative.remove(&plan.path);
+                        }
+                    }
+                }
+            }
+            tentative
+                .keys()
+                .filter(|path| {
+                    let prefix = descendant_prefix(path);
+                    tentative
+                        .range((
+                            std::ops::Bound::Included(prefix.clone()),
+                            std::ops::Bound::Unbounded,
+                        ))
+                        .next()
+                        .is_some_and(|(other, _)| other.starts_with(&prefix))
+                })
+                .min()
+                .cloned()
+        }
+
+        let store = MemoryStore::new(HashAlgorithm::Sha384);
+        let file = |tag: &[u8]| {
+            let obj = pqvcs_kernel::object::Blob {
+                content: tag.to_vec(),
+            };
+            Entry {
+                kind: EntryKind::File,
+                target: store.put(&obj.encode().unwrap()).unwrap(),
+            }
+        };
+
+        let mut current_flat = BTreeMap::new();
+        current_flat.insert(b"dir_a/x.txt".to_vec(), file(b"x"));
+        current_flat.insert(b"dir_a/y.txt".to_vec(), file(b"y"));
+        current_flat.insert(b"file_b".to_vec(), file(b"fb"));
+        current_flat.insert(b"untouched/u.txt".to_vec(), file(b"u"));
+        let current_tree = build_tree(&store, &current_flat).unwrap();
+
+        let cases: Vec<Vec<Plan>> = vec![
+            // Case 1(b): restore file over non-empty directory with partial removal
+            vec![
+                Plan {
+                    path: b"dir_a".to_vec(),
+                    action: Action::Restore,
+                    before: Some(file(b"before-a")),
+                    after: None,
+                    current: None,
+                    merged: None,
+                },
+                Plan {
+                    path: b"dir_a/x.txt".to_vec(),
+                    action: Action::Remove,
+                    before: None,
+                    after: Some(file(b"x")),
+                    current: Some(file(b"x")),
+                    merged: None,
+                },
+            ],
+            // Case 1(b) no collision: all descendants removed
+            vec![
+                Plan {
+                    path: b"dir_a".to_vec(),
+                    action: Action::Restore,
+                    before: Some(file(b"before-a")),
+                    after: None,
+                    current: None,
+                    merged: None,
+                },
+                Plan {
+                    path: b"dir_a/x.txt".to_vec(),
+                    action: Action::Remove,
+                    before: None,
+                    after: Some(file(b"x")),
+                    current: Some(file(b"x")),
+                    merged: None,
+                },
+                Plan {
+                    path: b"dir_a/y.txt".to_vec(),
+                    action: Action::Remove,
+                    before: None,
+                    after: Some(file(b"y")),
+                    current: Some(file(b"y")),
+                    merged: None,
+                },
+            ],
+            // Case 2: restore child under existing file
+            vec![Plan {
+                path: b"file_b/child.txt".to_vec(),
+                action: Action::Restore,
+                before: Some(file(b"child")),
+                after: None,
+                current: None,
+                merged: None,
+            }],
+            // Case 2 no collision: existing file removed
+            vec![
+                Plan {
+                    path: b"file_b".to_vec(),
+                    action: Action::Remove,
+                    before: None,
+                    after: Some(file(b"fb")),
+                    current: Some(file(b"fb")),
+                    merged: None,
+                },
+                Plan {
+                    path: b"file_b/child.txt".to_vec(),
+                    action: Action::Restore,
+                    before: Some(file(b"child")),
+                    after: None,
+                    current: None,
+                    merged: None,
+                },
+            ],
+            // owns_subtree conflict covers current descendants without colliding
+            vec![Plan {
+                path: b"dir_a".to_vec(),
+                action: Action::Conflict,
+                before: Some(file(b"before-a")),
+                after: None,
+                current: Some(Entry {
+                    kind: EntryKind::Directory,
+                    target: current_tree.clone(),
+                }),
+                merged: None,
+            }],
+            // Case 1(a): owns_subtree conflict plus planned descendant still collides at dir_a
+            vec![
+                Plan {
+                    path: b"dir_a".to_vec(),
+                    action: Action::Conflict,
+                    before: Some(file(b"before-a")),
+                    after: None,
+                    current: Some(Entry {
+                        kind: EntryKind::Directory,
+                        target: current_tree.clone(),
+                    }),
+                    merged: None,
+                },
+                Plan {
+                    path: b"dir_a/z.txt".to_vec(),
+                    action: Action::Restore,
+                    before: Some(file(b"z")),
+                    after: None,
+                    current: None,
+                    merged: None,
+                },
+            ],
+        ];
+
+        let mut cache = TreeCache::new(&store);
+        for (i, plans) in cases.iter().enumerate() {
+            let expected = flat_next_collision(&current_flat, plans);
+            let actual = next_collision(&mut cache, plans, &current_tree).unwrap();
+            assert_eq!(actual, expected, "mismatch on collision case {i}");
+        }
     }
 }
