@@ -20,7 +20,7 @@ verified candidate.
   made.
 - During these runs, the separately owned M8-3.2 through M8-3.6 `--mode real`
   worker process `PID 3015246` was active in the separate worktree
-  `/home/dwhit/ordinality-active/m8-wave3-integrated`. Its
+  `<worktree>/m8-wave3-integrated`. Its
   `ord-m8-w3-pg-primary` and `ord-m8-w3-pg-standby` containers were left
   running; they were not used as evidence and were not disturbed. This record
   uses **no** unlanded real-mode Wave 3 evidence from that parallel worker.
@@ -92,7 +92,7 @@ the registered native command. The run summary recorded:
 - clean-source provenance: revision `3872576c7e3d987f222432bfdd20c5d5cb5ebd5e`,
   branch `m8/wave4-m8-4.3`, `gitDirty=false`, `gitStatusEntryCount=0`, and the
   empty-status digest;
-- run directory `/home/dwhit/ordinality-active/m8-wave4-m8-4.3/target/m7-native-rehearsal/native-1797698207039`;
+- run directory `<repo-root>/target/m7-native-rehearsal/native-1797698207039`;
 - native summary digest `sha384:7ed1cb3b47f73abaced362e20f07d0ee813dc9a3fcfd0e360cde0d7f28d0fa731066c37f0fd3fafc48e2241d6d55f150`;
 - default `ord` binary at `target/debug/ord`: 61,155,280 bytes,
   `sha384:0fbe25e5b2e09e46c76a2ce58cf5e5c26443b30f821bce441c7f58a6488feab936c344714d2643174fa0b9cf1547bdf6`.
