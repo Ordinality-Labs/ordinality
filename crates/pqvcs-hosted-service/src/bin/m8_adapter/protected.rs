@@ -762,14 +762,13 @@ fn execute_prot_002(
     )
     .unwrap();
     let conflict_out = ws.verify_artifact(&conflict_dir, Some(&conflict_dir.join("objects")))?;
-    if conflict_out.status.code() != Some(1) {
+    let conflict_text = String::from_utf8_lossy(&conflict_out.stdout);
+    if conflict_out.status.success() || !conflict_text.contains("\"accepted\":false") {
         return error(
             "ERR_M8_ADAPTER_CASE",
             format!(
-                "conflicting closure copy did not exit 1 (code={:?} stdout={} stderr={})",
+                "conflicting closure copy was not rejected (code={:?} stdout={conflict_text})",
                 conflict_out.status.code(),
-                String::from_utf8_lossy(&conflict_out.stdout),
-                String::from_utf8_lossy(&conflict_out.stderr),
             ),
         );
     }
@@ -1074,10 +1073,11 @@ fn execute_prot_005(
     copy_dir(&art0, &contra_dir)?;
     fs::write(contra_dir.join("objects").join(rec_hex), b"contradictory").unwrap();
     let contra_out = ws.verify_artifact(&contra_dir, Some(&contra_dir.join("objects")))?;
-    if contra_out.status.code() != Some(1) {
+    let contra_text = String::from_utf8_lossy(&contra_out.stdout);
+    if contra_out.status.success() || !contra_text.contains("\"accepted\":false") {
         return error(
             "ERR_M8_ADAPTER_CASE",
-            "contradictory evidence did not exit 1",
+            "contradictory evidence was not rejected",
         );
     }
 

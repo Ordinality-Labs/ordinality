@@ -724,6 +724,7 @@ impl QuorumFixture {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn make_checkpoint_payload(
         log: [u8; 16],
         kind: CheckpointKind,
@@ -731,6 +732,11 @@ impl QuorumFixture {
         root_fill: u8,
         cut_size: u64,
         cut_fill: u8,
+        serial: u64,
+        position: u64,
+        anchor_index: u64,
+        anchor_hash: &[u8],
+        time_ms: u64,
     ) -> Vec<u8> {
         let mut out = Vec::from(b"pqvcs/checkpoint/v2\0".as_slice());
         let _ = put_b(&mut out, b"pqvcs-profile-strict-v1");
@@ -742,9 +748,9 @@ impl QuorumFixture {
         put_u64(
             &mut out,
             match kind {
-                CheckpointKind::Identity => 1,
-                CheckpointKind::AuthorityJournal => 2,
-                _ => 3,
+                CheckpointKind::Identity => 2,
+                CheckpointKind::AuthorityJournal => 3,
+                _ => 1,
             },
         );
         let _ = put_b(&mut out, b"pqvcs-profile-strict-v1");
@@ -757,16 +763,16 @@ impl QuorumFixture {
         put_u64(&mut out, cut_size.max(1));
         let _ = put_b(&mut out, b"sha384");
         let _ = put_b(&mut out, &[cut_fill; 48]);
-        put_u64(&mut out, 1);
+        put_u64(&mut out, 2);
         let _ = put_b(&mut out, b"sha384");
         let _ = put_b(&mut out, &[0x32; 48]);
-        put_u64(&mut out, tree_size);
-        put_u64(&mut out, tree_size);
+        put_u64(&mut out, serial);
+        put_u64(&mut out, position);
         let _ = put_b(&mut out, WIT_ORIGIN);
-        put_u64(&mut out, tree_size);
-        let _ = put_b(&mut out, &[root_fill.wrapping_add(1); 48]);
-        put_u64(&mut out, 1_000);
-        put_u64(&mut out, 990);
+        put_u64(&mut out, anchor_index);
+        let _ = put_b(&mut out, anchor_hash);
+        put_u64(&mut out, time_ms);
+        put_u64(&mut out, time_ms.saturating_sub(10));
         out
     }
 
@@ -782,21 +788,34 @@ impl QuorumFixture {
         service_time: TimeIntervalMs,
         include_strict: bool,
     ) -> Result<WitnessPublicationArtifacts, String> {
+        let eff_cut_size = cut_size.max(1);
+        let time_ms = tree_size.saturating_mul(1_000);
         let anchor_payload = Self::make_checkpoint_payload(
             WIT_IDENTITY_LOG,
             CheckpointKind::Identity,
-            tree_size,
-            root_fill,
-            cut_size,
+            2,
+            0x32,
+            eff_cut_size,
             cut_fill,
+            tree_size,
+            0,
+            0,
+            b"",
+            time_ms,
         );
+        let anchor_hash = sha384(&anchor_payload);
         let dependent_payload = Self::make_checkpoint_payload(
             WIT_JOURNAL_LOG,
             CheckpointKind::AuthorityJournal,
-            tree_size,
-            root_fill,
-            cut_size,
+            eff_cut_size,
             cut_fill,
+            eff_cut_size,
+            cut_fill,
+            tree_size,
+            1,
+            0,
+            &anchor_hash,
+            time_ms,
         );
         let anchor_id = TypedId {
             alg: HashAlg::Sha384,
@@ -856,9 +875,16 @@ impl QuorumFixture {
             }];
             let strict_items = if include_strict {
                 let mut items = Vec::new();
-                for (kind, log_id, payload_id) in [
-                    (1u64, WIT_IDENTITY_LOG, &anchor_id),
-                    (2u64, WIT_JOURNAL_LOG, &dep_id),
+                for (kind, log_id, payload_id, cp_size, cp_root, pub_pos) in [
+                    (2u64, WIT_IDENTITY_LOG, &anchor_id, 2u64, [0x32; 48], 0u64),
+                    (
+                        3u64,
+                        WIT_JOURNAL_LOG,
+                        &dep_id,
+                        eff_cut_size,
+                        [cut_fill; 48],
+                        1u64,
+                    ),
                 ] {
                     let s_key = &self.strict_keys[idx];
                     let mut stmt = Vec::from(b"pqvcs/strict-witness/v1\0".as_slice());
@@ -871,16 +897,16 @@ impl QuorumFixture {
                     let _ = put_b(&mut stmt, &WIT_DOMAIN);
                     let _ = put_b(&mut stmt, &log_id);
                     pqvcs_server_core::rec_codec::put_u64(&mut stmt, kind);
-                    pqvcs_server_core::rec_codec::put_u64(&mut stmt, tree_size);
+                    pqvcs_server_core::rec_codec::put_u64(&mut stmt, cp_size);
                     let _ = put_b(&mut stmt, b"sha384");
-                    let _ = put_b(&mut stmt, &head.tree_root);
-                    pqvcs_server_core::rec_codec::put_u64(&mut stmt, cut_size.max(1));
+                    let _ = put_b(&mut stmt, &cp_root);
+                    pqvcs_server_core::rec_codec::put_u64(&mut stmt, eff_cut_size);
                     let _ = put_b(&mut stmt, b"sha384");
                     let _ = put_b(&mut stmt, &[cut_fill; 48]);
                     let _ = put_b(&mut stmt, b"sha384");
                     let _ = put_b(&mut stmt, &payload_id.digest);
                     let _ = put_b(&mut stmt, WIT_ORIGIN);
-                    pqvcs_server_core::rec_codec::put_u64(&mut stmt, tree_size);
+                    pqvcs_server_core::rec_codec::put_u64(&mut stmt, pub_pos);
                     let _ = put_b(&mut stmt, &sha384(&note_text));
 
                     let s_sig = s_key
