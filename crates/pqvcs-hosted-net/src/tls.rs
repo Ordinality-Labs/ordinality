@@ -13,7 +13,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::Read;
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use aws_lc_rs::digest::{digest, SHA384};
@@ -26,15 +28,17 @@ use rustls::{
 use zeroize::Zeroizing;
 
 use crate::{
-    client_framed_exchange, serve_framed_session, CancellationToken, ChallengeState, Deadline,
-    HostedRequest, HostedResponse, HostedTransport, OperatorTransport, PeerCredential, PeerRole,
-    RedeemedNonceKey, ServiceConfig, ServiceHandler, TransportError, IO_POLL_INTERVAL,
+    client_framed_exchange, serve_framed_session, CancellationToken, ChallengeState,
+    ConnectionPermit, Deadline, HostedRequest, HostedResponse, HostedTransport, OperatorTransport,
+    PeerCredential, PeerRole, RedeemedNonceKey, ServiceConfig, ServiceHandler, TransportError,
+    IO_POLL_INTERVAL, MAX_CONCURRENT_CONNECTIONS,
 };
 
 /// Exact ALPN token required on every hosted TLS session.
 pub const TLS_TRANSPORT_ALPN: &[u8] = b"pqvcs-hosted/1";
 /// Exact TLS 1.3 marker used in endpoint records.
 pub const TLS13_PROTOCOL: &str = "TLS1.3";
+const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// SHA-384 digest of one DER certificate.
 pub fn cert_digest(der: &[u8]) -> [u8; 48] {
@@ -224,6 +228,7 @@ fn provider() -> Arc<rustls::crypto::CryptoProvider> {
 }
 
 fn configure_socket(stream: &TcpStream) -> Result<(), TransportError> {
+    stream.set_nonblocking(false).map_err(io_err)?;
     stream
         .set_read_timeout(Some(IO_POLL_INTERVAL))
         .map_err(io_err)?;
@@ -536,12 +541,14 @@ impl fmt::Debug for TlsServiceConfig {
 pub struct TlsServiceListener<H> {
     listener: TcpListener,
     server_config: Arc<ServerConfig>,
-    trust: TlsTrust,
-    framed_config: ServiceConfig,
+    trust: Arc<TlsTrust>,
+    framed_config: Arc<ServiceConfig>,
     handler: Arc<H>,
     challenges: Arc<Mutex<BTreeMap<[u8; 16], ChallengeState>>>,
     redeemed_nonces: Arc<Mutex<BTreeMap<RedeemedNonceKey, u64>>>,
     observations: EndpointLog,
+    active_connections: Arc<AtomicUsize>,
+    max_concurrent_connections: usize,
 }
 
 impl<H: ServiceHandler> TlsServiceListener<H> {
@@ -558,18 +565,30 @@ impl<H: ServiceHandler> TlsServiceListener<H> {
         Ok(Self {
             listener,
             server_config: Arc::new(server),
-            trust: config.trust,
-            framed_config: ServiceConfig {
+            trust: Arc::new(config.trust),
+            framed_config: Arc::new(ServiceConfig {
                 bind: config.framed.bind,
                 challenge_lifetime: config.framed.challenge_lifetime,
                 service_identity: config.framed.service_identity,
                 peers: config.framed.peers,
-            },
+            }),
             handler: Arc::new(handler),
             challenges: Arc::new(Mutex::new(BTreeMap::new())),
             redeemed_nonces: Arc::new(Mutex::new(BTreeMap::new())),
             observations: EndpointLog::new(),
+            active_connections: Arc::new(AtomicUsize::new(0)),
+            max_concurrent_connections: MAX_CONCURRENT_CONNECTIONS,
         })
+    }
+    #[cfg(test)]
+    fn with_max_concurrent_connections(mut self, limit: usize) -> Self {
+        self.max_concurrent_connections = limit;
+        self
+    }
+    #[cfg(test)]
+    fn active_connections(&self) -> usize {
+        self.active_connections
+            .load(std::sync::atomic::Ordering::Acquire)
     }
     /// Actual bound address.
     pub fn local_addr(&self) -> Result<SocketAddr, TransportError> {
@@ -582,15 +601,47 @@ impl<H: ServiceHandler> TlsServiceListener<H> {
     /// Accepts and serves one connection.
     pub fn serve_once(&self) -> Result<(), TransportError> {
         let (stream, _) = self.listener.accept().map_err(io_err)?;
-        self.serve_stream(stream)
+        self.serve_stream(stream, &CancellationToken::new())
     }
     /// Runs until the supplied cancellation token is set.
     pub fn serve_until(&self, cancel: &CancellationToken) -> Result<(), TransportError> {
         self.listener.set_nonblocking(true).map_err(io_err)?;
+        let mut workers: Vec<JoinHandle<()>> = Vec::new();
         while !cancel.is_cancelled() {
+            workers.retain(|handle| !handle.is_finished());
             match self.listener.accept() {
                 Ok((stream, _)) => {
-                    let _ = self.serve_stream(stream);
+                    let Some(permit) = ConnectionPermit::try_acquire(
+                        &self.active_connections,
+                        self.max_concurrent_connections,
+                    ) else {
+                        drop(stream);
+                        continue;
+                    };
+                    let server_config = Arc::clone(&self.server_config);
+                    let trust = Arc::clone(&self.trust);
+                    let framed_config = Arc::clone(&self.framed_config);
+                    let handler = Arc::clone(&self.handler);
+                    let challenges = Arc::clone(&self.challenges);
+                    let redeemed_nonces = Arc::clone(&self.redeemed_nonces);
+                    let observations = self.observations.clone();
+                    let worker_cancel = cancel.clone();
+                    if let Ok(handle) = std::thread::Builder::new().spawn(move || {
+                        let _permit = permit;
+                        let _ = serve_tls_stream(
+                            stream,
+                            &server_config,
+                            &trust,
+                            &framed_config,
+                            handler.as_ref(),
+                            &challenges,
+                            &redeemed_nonces,
+                            &observations,
+                            &worker_cancel,
+                        );
+                    }) {
+                        workers.push(handle);
+                    }
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                     std::thread::sleep(Duration::from_millis(2))
@@ -598,72 +649,122 @@ impl<H: ServiceHandler> TlsServiceListener<H> {
                 Err(error) => return Err(io_err(error)),
             }
         }
+        for handle in workers {
+            let _ = handle.join();
+        }
         Ok(())
     }
-    fn serve_stream(&self, mut stream: TcpStream) -> Result<(), TransportError> {
-        let mut record = EndpointRecord::new(TransportEnd::Server);
-        let result = self.serve_stream_inner(&mut stream, &mut record);
-        if let Err(error) = &result {
-            if record.failure_phase.is_none() {
-                let phase = if record.reached == TlsPhase::PeerVerification {
-                    TlsPhase::FrameExchange
-                } else {
-                    record.reached
-                };
-                let detail: &'static str = match error {
-                    TransportError::DeadlineExceeded => "deadline",
-                    TransportError::AuthenticationFailed => "authentication",
-                    TransportError::StaleChallenge => "stale-challenge",
-                    TransportError::ScopeDenied => "scope-denied",
-                    TransportError::FrameTooLarge => "frame-too-large",
-                    TransportError::MalformedFrame(_) => "malformed-frame",
-                    TransportError::UnknownFrame => "unknown-frame",
-                    _ => "io-or-rejected",
-                };
-                record = record.fail(phase, detail);
-            }
-        }
-        self.observations.push(record);
-        result
-    }
-    fn serve_stream_inner(
+    fn serve_stream(
         &self,
-        stream: &mut TcpStream,
-        record: &mut EndpointRecord,
+        stream: TcpStream,
+        cancel: &CancellationToken,
     ) -> Result<(), TransportError> {
-        configure_socket(stream)?;
-        let mut conn = ServerConnection::new(self.server_config.clone())
-            .map_err(|_| TransportError::AuthenticationFailed)?;
-        let verified = (|| {
-            conn.complete_io_bounded(
-                stream,
-                Deadline::after(Duration::from_secs(15)),
-                &CancellationToken::new(),
-            )
-            .inspect_err(|_| {
-                record.failure_phase = Some(TlsPhase::Handshake);
-            })?;
-            verify_negotiated(&conn, record).inspect_err(|_| {
-                record.failure_phase = Some(TlsPhase::Handshake);
-            })?;
-            verify_leaf(&conn, &self.trust, None, record).inspect_err(|_| {
-                record.failure_phase = Some(TlsPhase::PeerVerification);
-            })?;
-            Ok::<(), TransportError>(())
-        })();
-        if let Err(error) = verified {
-            graceful_reject_server(&mut conn, stream);
-            return Err(error);
-        }
-        let mut framed = StreamOwned::new(conn, stream.try_clone().map_err(io_err)?);
-        map_alert_unit(serve_framed_session(
-            &mut framed,
+        serve_tls_stream(
+            stream,
+            &self.server_config,
+            &self.trust,
             &self.framed_config,
             self.handler.as_ref(),
             &self.challenges,
             &self.redeemed_nonces,
-        ))
+            &self.observations,
+            cancel,
+        )
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn serve_tls_stream<H: ServiceHandler>(
+    mut stream: TcpStream,
+    server_config: &Arc<ServerConfig>,
+    trust: &TlsTrust,
+    framed_config: &ServiceConfig,
+    handler: &H,
+    challenges: &Mutex<BTreeMap<[u8; 16], ChallengeState>>,
+    redeemed_nonces: &Mutex<BTreeMap<RedeemedNonceKey, u64>>,
+    observations: &EndpointLog,
+    cancel: &CancellationToken,
+) -> Result<(), TransportError> {
+    let mut record = EndpointRecord::new(TransportEnd::Server);
+    let result = serve_tls_stream_inner(
+        &mut stream,
+        server_config,
+        trust,
+        framed_config,
+        handler,
+        challenges,
+        redeemed_nonces,
+        cancel,
+        &mut record,
+    );
+    if let Err(error) = &result {
+        if record.failure_phase.is_none() {
+            let phase = if record.reached == TlsPhase::PeerVerification {
+                TlsPhase::FrameExchange
+            } else {
+                record.reached
+            };
+            let detail: &'static str = match error {
+                TransportError::Cancelled => "cancelled",
+                TransportError::DeadlineExceeded => "deadline",
+                TransportError::AuthenticationFailed => "authentication",
+                TransportError::StaleChallenge => "stale-challenge",
+                TransportError::ScopeDenied => "scope-denied",
+                TransportError::FrameTooLarge => "frame-too-large",
+                TransportError::MalformedFrame(_) => "malformed-frame",
+                TransportError::UnknownFrame => "unknown-frame",
+                _ => "io-or-rejected",
+            };
+            record = record.fail(phase, detail);
+        }
+    }
+    observations.push(record);
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn serve_tls_stream_inner<H: ServiceHandler>(
+    stream: &mut TcpStream,
+    server_config: &Arc<ServerConfig>,
+    trust: &TlsTrust,
+    framed_config: &ServiceConfig,
+    handler: &H,
+    challenges: &Mutex<BTreeMap<[u8; 16], ChallengeState>>,
+    redeemed_nonces: &Mutex<BTreeMap<RedeemedNonceKey, u64>>,
+    cancel: &CancellationToken,
+    record: &mut EndpointRecord,
+) -> Result<(), TransportError> {
+    configure_socket(stream)?;
+    let mut conn = ServerConnection::new(Arc::clone(server_config))
+        .map_err(|_| TransportError::AuthenticationFailed)?;
+    let verified = (|| {
+        conn.complete_io_bounded(stream, Deadline::after(TLS_HANDSHAKE_TIMEOUT), cancel)
+            .inspect_err(|_| {
+                record.failure_phase = Some(TlsPhase::Handshake);
+            })?;
+        verify_negotiated(&conn, record).inspect_err(|_| {
+            record.failure_phase = Some(TlsPhase::Handshake);
+        })?;
+        verify_leaf(&conn, trust, None, record).inspect_err(|_| {
+            record.failure_phase = Some(TlsPhase::PeerVerification);
+        })?;
+        Ok::<(), TransportError>(())
+    })();
+    if let Err(error) = verified {
+        if !matches!(error, TransportError::Cancelled) {
+            graceful_reject_server(&mut conn, stream);
+        }
+        return Err(error);
+    }
+    let mut framed = StreamOwned::new(conn, stream.try_clone().map_err(io_err)?);
+    map_alert_unit(serve_framed_session(
+        &mut framed,
+        framed_config,
+        handler,
+        challenges,
+        redeemed_nonces,
+        cancel,
+    ))
 }
 
 /// A mutually authenticated TLS 1.3 client transport.
@@ -1677,5 +1778,123 @@ mod tests {
             .iter()
             .any(|record| record.role == Some(PeerRole::Operator)
                 && record.peer_identity.as_deref() == Some(OPERATOR)));
+    }
+
+    fn wait_for_tls_active_connections<H: ServiceHandler>(
+        listener: &TlsServiceListener<H>,
+        expected: usize,
+    ) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            if listener.active_connections() == expected {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!(
+            "timed out waiting for active_connections == {expected}, observed {}",
+            listener.active_connections()
+        );
+    }
+
+    #[test]
+    fn m8_tls_serve_until_does_not_block_on_idle_unauthenticated_peer() {
+        let world = world();
+        let trust = world.trust();
+        let rig = start_service(&world, trust.clone());
+        let listener = Arc::new(rig.listener);
+        let cancel = CancellationToken::new();
+        let server_listener = Arc::clone(&listener);
+        let server_cancel = cancel.clone();
+        let server = std::thread::spawn(move || server_listener.serve_until(&server_cancel));
+
+        let idle_peer = TcpStream::connect(rig.addr).unwrap();
+        wait_for_tls_active_connections(&listener, 1);
+
+        let started = std::time::Instant::now();
+        let client = client_for(&world, trust, rig.addr);
+        let response = exchange_once(&client).unwrap();
+        assert_eq!(response.outcome, "host-accepted");
+        assert!(
+            started.elapsed() < Duration::from_millis(1_500),
+            "legitimate TLS client was stalled by idle peer: {:?}",
+            started.elapsed()
+        );
+
+        cancel.cancel();
+        server.join().unwrap().unwrap();
+        assert_eq!(listener.active_connections(), 0);
+        assert_eq!(rig.dispatch_count.load(Ordering::SeqCst), 1);
+        drop(idle_peer);
+    }
+
+    #[test]
+    fn m8_tls_serve_until_enforces_bounded_concurrency_limit() {
+        let world = world();
+        let trust = world.trust();
+        let rig = start_service(&world, trust.clone());
+        let listener = Arc::new(rig.listener.with_max_concurrent_connections(2));
+        let cancel = CancellationToken::new();
+        let server_listener = Arc::clone(&listener);
+        let server_cancel = cancel.clone();
+        let server = std::thread::spawn(move || server_listener.serve_until(&server_cancel));
+
+        let idle_one = TcpStream::connect(rig.addr).unwrap();
+        let idle_two = TcpStream::connect(rig.addr).unwrap();
+        wait_for_tls_active_connections(&listener, 2);
+
+        let started = std::time::Instant::now();
+        let client = client_for(&world, trust, rig.addr);
+        let rejected = exchange_once(&client).unwrap_err();
+        assert!(
+            matches!(
+                rejected,
+                TransportError::AuthenticationFailed | TransportError::Io(_)
+            ),
+            "expected immediate rejection when at capacity, got {rejected:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "excess TLS connection was not rejected promptly: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(listener.active_connections(), 2);
+
+        drop(idle_one);
+        wait_for_tls_active_connections(&listener, 1);
+        let response = exchange_once(&client).unwrap();
+        assert_eq!(response.outcome, "host-accepted");
+
+        cancel.cancel();
+        server.join().unwrap().unwrap();
+        assert_eq!(listener.active_connections(), 0);
+        assert_eq!(rig.dispatch_count.load(Ordering::SeqCst), 1);
+        drop(idle_two);
+    }
+
+    #[test]
+    fn m8_tls_serve_until_cancellation_interrupts_stalled_handshake() {
+        let world = world();
+        let trust = world.trust();
+        let rig = start_service(&world, trust);
+        let listener = Arc::new(rig.listener);
+        let cancel = CancellationToken::new();
+        let server_listener = Arc::clone(&listener);
+        let server_cancel = cancel.clone();
+        let server = std::thread::spawn(move || server_listener.serve_until(&server_cancel));
+
+        let idle_peer = TcpStream::connect(rig.addr).unwrap();
+        wait_for_tls_active_connections(&listener, 1);
+
+        let started = std::time::Instant::now();
+        cancel.cancel();
+        server.join().unwrap().unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "cancellation took too long to interrupt stalled TLS handshake: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(listener.active_connections(), 0);
+        drop(idle_peer);
     }
 }

@@ -18,7 +18,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub mod tls;
@@ -35,6 +37,8 @@ pub const MAX_FRAME_BYTES: usize = 1_048_576;
 pub const MAX_PAYLOAD_BYTES: usize = MAX_FRAME_BYTES - 256;
 /// Maximum chunk bytes.
 pub const MAX_CHUNK_BYTES: usize = 64 * 1024;
+/// Maximum number of concurrent accepted connections handled per listener.
+pub const MAX_CONCURRENT_CONNECTIONS: usize = 64;
 /// Exact request tag.
 pub const REQUEST_TAG: &[u8] = b"pqvcs/hostedrequest/v1\0";
 /// Exact response tag.
@@ -642,13 +646,49 @@ pub(crate) struct ChallengeState {
 pub(crate) type RedeemedNonceKey = (String, [u8; 16]);
 type AuthFrame = (HostedRequest, [u8; 16], [u8; 16], Vec<u8>);
 
+pub(crate) struct ConnectionPermit {
+    active: Arc<AtomicUsize>,
+}
+
+impl ConnectionPermit {
+    pub(crate) fn try_acquire(active: &Arc<AtomicUsize>, limit: usize) -> Option<Self> {
+        let mut current = active.load(Ordering::Acquire);
+        loop {
+            if current >= limit {
+                return None;
+            }
+            match active.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => {
+                    return Some(Self {
+                        active: Arc::clone(active),
+                    });
+                }
+                Err(observed) => current = observed,
+            }
+        }
+    }
+}
+
+impl Drop for ConnectionPermit {
+    fn drop(&mut self) {
+        self.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// A real TCP service listener.
 pub struct ServiceListener<H> {
     listener: TcpListener,
-    config: ServiceConfig,
+    config: Arc<ServiceConfig>,
     handler: Arc<H>,
     challenges: Arc<Mutex<BTreeMap<[u8; 16], ChallengeState>>>,
     redeemed_nonces: Arc<Mutex<BTreeMap<RedeemedNonceKey, u64>>>,
+    active_connections: Arc<AtomicUsize>,
+    max_concurrent_connections: usize,
 }
 
 impl<H: ServiceHandler> ServiceListener<H> {
@@ -683,11 +723,22 @@ impl<H: ServiceHandler> ServiceListener<H> {
         let listener = TcpListener::bind(config.bind).map_err(io_error)?;
         Ok(Self {
             listener,
-            config,
+            config: Arc::new(config),
             handler: Arc::new(handler),
             challenges: Arc::new(Mutex::new(BTreeMap::new())),
             redeemed_nonces: Arc::new(Mutex::new(BTreeMap::new())),
+            active_connections: Arc::new(AtomicUsize::new(0)),
+            max_concurrent_connections: MAX_CONCURRENT_CONNECTIONS,
         })
+    }
+    #[cfg(test)]
+    fn with_max_concurrent_connections(mut self, limit: usize) -> Self {
+        self.max_concurrent_connections = limit;
+        self
+    }
+    #[cfg(test)]
+    fn active_connections(&self) -> usize {
+        self.active_connections.load(Ordering::Acquire)
     }
     /// Actual bound address.
     pub fn local_addr(&self) -> Result<SocketAddr, TransportError> {
@@ -696,15 +747,41 @@ impl<H: ServiceHandler> ServiceListener<H> {
     /// Accepts and serves one connection.
     pub fn serve_once(&self) -> Result<(), TransportError> {
         let (mut stream, _) = self.listener.accept().map_err(io_error)?;
-        self.serve_stream(&mut stream)
+        self.serve_stream(&mut stream, &CancellationToken::new())
     }
     /// Runs until the supplied cancellation token is set.
     pub fn serve_until(&self, cancel: &CancellationToken) -> Result<(), TransportError> {
         self.listener.set_nonblocking(true).map_err(io_error)?;
+        let mut workers: Vec<JoinHandle<()>> = Vec::new();
         while !cancel.is_cancelled() {
+            workers.retain(|handle| !handle.is_finished());
             match self.listener.accept() {
                 Ok((mut stream, _)) => {
-                    let _ = self.serve_stream(&mut stream);
+                    let Some(permit) = ConnectionPermit::try_acquire(
+                        &self.active_connections,
+                        self.max_concurrent_connections,
+                    ) else {
+                        drop(stream);
+                        continue;
+                    };
+                    let config = Arc::clone(&self.config);
+                    let handler = Arc::clone(&self.handler);
+                    let challenges = Arc::clone(&self.challenges);
+                    let redeemed_nonces = Arc::clone(&self.redeemed_nonces);
+                    let worker_cancel = cancel.clone();
+                    if let Ok(handle) = std::thread::Builder::new().spawn(move || {
+                        let _permit = permit;
+                        let _ = serve_tcp_stream(
+                            &mut stream,
+                            &config,
+                            handler.as_ref(),
+                            &challenges,
+                            &redeemed_nonces,
+                            &worker_cancel,
+                        );
+                    }) {
+                        workers.push(handle);
+                    }
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                     std::thread::sleep(Duration::from_millis(2))
@@ -712,23 +789,43 @@ impl<H: ServiceHandler> ServiceListener<H> {
                 Err(error) => return Err(io_error(error)),
             }
         }
+        for handle in workers {
+            let _ = handle.join();
+        }
         Ok(())
     }
-    fn serve_stream(&self, stream: &mut TcpStream) -> Result<(), TransportError> {
-        stream
-            .set_read_timeout(Some(IO_POLL_INTERVAL))
-            .map_err(io_error)?;
-        stream
-            .set_write_timeout(Some(IO_POLL_INTERVAL))
-            .map_err(io_error)?;
-        serve_framed_session(
+    fn serve_stream(
+        &self,
+        stream: &mut TcpStream,
+        cancel: &CancellationToken,
+    ) -> Result<(), TransportError> {
+        serve_tcp_stream(
             stream,
             &self.config,
             self.handler.as_ref(),
             &self.challenges,
             &self.redeemed_nonces,
+            cancel,
         )
     }
+}
+
+fn serve_tcp_stream<H: ServiceHandler>(
+    stream: &mut TcpStream,
+    config: &ServiceConfig,
+    handler: &H,
+    challenges: &Mutex<BTreeMap<[u8; 16], ChallengeState>>,
+    redeemed_nonces: &Mutex<BTreeMap<RedeemedNonceKey, u64>>,
+    cancel: &CancellationToken,
+) -> Result<(), TransportError> {
+    stream.set_nonblocking(false).map_err(io_error)?;
+    stream
+        .set_read_timeout(Some(IO_POLL_INTERVAL))
+        .map_err(io_error)?;
+    stream
+        .set_write_timeout(Some(IO_POLL_INTERVAL))
+        .map_err(io_error)?;
+    serve_framed_session(stream, config, handler, challenges, redeemed_nonces, cancel)
 }
 
 pub(crate) fn serve_framed_session<S: Read + Write, H: ServiceHandler>(
@@ -737,13 +834,10 @@ pub(crate) fn serve_framed_session<S: Read + Write, H: ServiceHandler>(
     handler: &H,
     challenge_table: &Mutex<BTreeMap<[u8; 16], ChallengeState>>,
     nonce_table: &Mutex<BTreeMap<RedeemedNonceKey, u64>>,
+    cancel: &CancellationToken,
 ) -> Result<(), TransportError> {
     {
-        let hello = read_frame(
-            stream,
-            Deadline::after(Duration::from_secs(5)),
-            &CancellationToken::new(),
-        )?;
+        let hello = read_frame(stream, Deadline::after(Duration::from_secs(5)), cancel)?;
         let (identity, request, request_descriptor) = decode_hello(&hello)?;
         let peer = config
             .peers
@@ -754,7 +848,7 @@ pub(crate) fn serve_framed_session<S: Read + Write, H: ServiceHandler>(
                     stream,
                     &encode_error(TransportError::AuthenticationFailed),
                     Deadline::after(Duration::from_secs(5)),
-                    &CancellationToken::new(),
+                    cancel,
                 );
                 TransportError::AuthenticationFailed
             })?;
@@ -763,7 +857,7 @@ pub(crate) fn serve_framed_session<S: Read + Write, H: ServiceHandler>(
                 stream,
                 &encode_error(TransportError::ScopeDenied),
                 Deadline::after(Duration::from_secs(5)),
-                &CancellationToken::new(),
+                cancel,
             );
             return Err(TransportError::ScopeDenied);
         }
@@ -795,13 +889,9 @@ pub(crate) fn serve_framed_session<S: Read + Write, H: ServiceHandler>(
             stream,
             &encode_challenge(&config.service_identity, token, session, expires_ms)?,
             Deadline::after(Duration::from_secs(5)),
-            &CancellationToken::new(),
+            cancel,
         )?;
-        let frame = read_frame(
-            stream,
-            Deadline::after(Duration::from_secs(30)),
-            &CancellationToken::new(),
-        )?;
+        let frame = read_frame(stream, Deadline::after(Duration::from_secs(30)), cancel)?;
         let (request, token, nonce, signature) = decode_auth_frame(&frame)?;
         let mut state = challenge_table
             .lock()
@@ -811,7 +901,7 @@ pub(crate) fn serve_framed_session<S: Read + Write, H: ServiceHandler>(
                 stream,
                 &encode_error(TransportError::StaleChallenge),
                 Deadline::after(Duration::from_secs(5)),
-                &CancellationToken::new(),
+                cancel,
             );
             return Err(TransportError::StaleChallenge);
         };
@@ -824,7 +914,7 @@ pub(crate) fn serve_framed_session<S: Read + Write, H: ServiceHandler>(
                 stream,
                 &encode_error(TransportError::StaleChallenge),
                 Deadline::after(Duration::from_secs(5)),
-                &CancellationToken::new(),
+                cancel,
             );
             return Err(TransportError::StaleChallenge);
         }
@@ -833,7 +923,7 @@ pub(crate) fn serve_framed_session<S: Read + Write, H: ServiceHandler>(
                 stream,
                 &encode_error(TransportError::AuthenticationFailed),
                 Deadline::after(Duration::from_secs(5)),
-                &CancellationToken::new(),
+                cancel,
             );
             return Err(TransportError::AuthenticationFailed);
         }
@@ -846,7 +936,7 @@ pub(crate) fn serve_framed_session<S: Read + Write, H: ServiceHandler>(
                 stream,
                 &encode_error(TransportError::AuthenticationFailed),
                 Deadline::after(Duration::from_secs(5)),
-                &CancellationToken::new(),
+                cancel,
             );
             return Err(TransportError::AuthenticationFailed);
         }
@@ -855,7 +945,7 @@ pub(crate) fn serve_framed_session<S: Read + Write, H: ServiceHandler>(
                 stream,
                 &encode_error(TransportError::ScopeDenied),
                 Deadline::after(Duration::from_secs(5)),
-                &CancellationToken::new(),
+                cancel,
             );
             return Err(TransportError::ScopeDenied);
         }
@@ -870,7 +960,7 @@ pub(crate) fn serve_framed_session<S: Read + Write, H: ServiceHandler>(
                 stream,
                 &encode_error(TransportError::StaleChallenge),
                 Deadline::after(Duration::from_secs(5)),
-                &CancellationToken::new(),
+                cancel,
             );
             return Err(TransportError::StaleChallenge);
         }
@@ -879,7 +969,7 @@ pub(crate) fn serve_framed_session<S: Read + Write, H: ServiceHandler>(
                 stream,
                 &encode_error(TransportError::CapacityExceeded),
                 Deadline::after(Duration::from_secs(5)),
-                &CancellationToken::new(),
+                cancel,
             );
             return Err(TransportError::CapacityExceeded);
         }
@@ -902,7 +992,7 @@ pub(crate) fn serve_framed_session<S: Read + Write, H: ServiceHandler>(
                     stream,
                     &encode_error(error.clone()),
                     Deadline::after(Duration::from_secs(5)),
-                    &CancellationToken::new(),
+                    cancel,
                 );
                 return Err(error);
             }
@@ -916,7 +1006,7 @@ pub(crate) fn serve_framed_session<S: Read + Write, H: ServiceHandler>(
             stream,
             &encode_auth_response(&response_bytes, token, session, &signature)?,
             Deadline::after(Duration::from_secs(30)),
-            &CancellationToken::new(),
+            cancel,
         )
     }
 }
@@ -2047,5 +2137,157 @@ mod tests {
             TransportError::Cancelled
         );
         server.join().unwrap();
+    }
+
+    fn wait_for_active_connections<H: ServiceHandler>(
+        service: &ServiceListener<H>,
+        expected: usize,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if service.active_connections() == expected {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!(
+            "timed out waiting for active_connections == {expected}, observed {}",
+            service.active_connections()
+        );
+    }
+
+    #[test]
+    fn serve_until_does_not_block_on_idle_unauthenticated_peer() {
+        let peer = credential();
+        let service = Arc::new(
+            ServiceListener::bind(
+                ServiceConfig::loopback(peer.clone()),
+                |_, r: HostedRequest| HostedResponse::accepted(r.request_id, r.payload),
+            )
+            .unwrap(),
+        );
+        let addr = service.local_addr().unwrap();
+        let cancel = CancellationToken::new();
+        let server_service = Arc::clone(&service);
+        let server_cancel = cancel.clone();
+        let server = std::thread::spawn(move || server_service.serve_until(&server_cancel));
+
+        let idle_peer = TcpStream::connect(addr).unwrap();
+        wait_for_active_connections(&service, 1);
+
+        let started = Instant::now();
+        let client = AuthenticatedClient::new(addr, peer);
+        let response = client
+            .exchange(
+                request(),
+                Deadline::after(Duration::from_secs(2)),
+                &CancellationToken::new(),
+            )
+            .unwrap();
+        assert_eq!(response.outcome, "host-accepted");
+        assert!(
+            started.elapsed() < Duration::from_millis(1_500),
+            "legitimate client was stalled by idle peer: {:?}",
+            started.elapsed()
+        );
+
+        cancel.cancel();
+        server.join().unwrap().unwrap();
+        assert_eq!(service.active_connections(), 0);
+        drop(idle_peer);
+    }
+
+    #[test]
+    fn serve_until_enforces_bounded_concurrency_limit() {
+        let peer = credential();
+        let service = Arc::new(
+            ServiceListener::bind(
+                ServiceConfig::loopback(peer.clone()),
+                |_, r: HostedRequest| HostedResponse::accepted(r.request_id, r.payload),
+            )
+            .unwrap()
+            .with_max_concurrent_connections(2),
+        );
+        let addr = service.local_addr().unwrap();
+        let cancel = CancellationToken::new();
+        let server_service = Arc::clone(&service);
+        let server_cancel = cancel.clone();
+        let server = std::thread::spawn(move || server_service.serve_until(&server_cancel));
+
+        let idle_one = TcpStream::connect(addr).unwrap();
+        let idle_two = TcpStream::connect(addr).unwrap();
+        wait_for_active_connections(&service, 2);
+
+        // A third connection exceeds the cap and is rejected promptly without spawning a worker.
+        let started = Instant::now();
+        let client = AuthenticatedClient::new(addr, peer.clone());
+        let rejected = client
+            .exchange(
+                request(),
+                Deadline::after(Duration::from_secs(2)),
+                &CancellationToken::new(),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(rejected, TransportError::Io(_)),
+            "expected immediate socket rejection when at capacity, got {rejected:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "excess connection was not rejected promptly: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(service.active_connections(), 2);
+
+        // Closing one idle peer frees a permit so a legitimate client succeeds.
+        drop(idle_one);
+        wait_for_active_connections(&service, 1);
+        let response = client
+            .exchange(
+                request(),
+                Deadline::after(Duration::from_secs(2)),
+                &CancellationToken::new(),
+            )
+            .unwrap();
+        assert_eq!(response.outcome, "host-accepted");
+
+        cancel.cancel();
+        server.join().unwrap().unwrap();
+        assert_eq!(service.active_connections(), 0);
+        drop(idle_two);
+    }
+
+    #[test]
+    fn serve_until_cancellation_interrupts_stalled_connections() {
+        let peer = credential();
+        let service = Arc::new(
+            ServiceListener::bind(ServiceConfig::loopback(peer), |_, r: HostedRequest| {
+                HostedResponse::accepted(r.request_id, r.payload)
+            })
+            .unwrap(),
+        );
+        let addr = service.local_addr().unwrap();
+        let cancel = CancellationToken::new();
+        let server_service = Arc::clone(&service);
+        let server_cancel = cancel.clone();
+        let server = std::thread::spawn(move || server_service.serve_until(&server_cancel));
+
+        // Hold an idle connection (stalled in hello read_frame) and a post-hello connection
+        // (stalled in auth read_frame).
+        let idle_peer = TcpStream::connect(addr).unwrap();
+        let (stalled_auth, _, _) = raw_start(addr, &request());
+        wait_for_active_connections(&service, 2);
+
+        let started = Instant::now();
+        cancel.cancel();
+        server.join().unwrap().unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "cancellation took too long to interrupt stalled sessions: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(service.active_connections(), 0);
+        drop(idle_peer);
+        drop(stalled_auth);
     }
 }
