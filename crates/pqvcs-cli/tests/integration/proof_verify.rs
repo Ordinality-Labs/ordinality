@@ -3,6 +3,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use pqvcs_server_core::change_proof::{self, RecordKind};
+
 use crate::common::{binary, TestDir};
 
 const POSITIVE_BUNDLE: &[u8] = include_bytes!("../fixtures/positive-agent-change.ocp");
@@ -84,6 +86,60 @@ fn proof_path(output: &[u8]) -> String {
     text[start..end].to_owned()
 }
 
+struct DecodedPublication {
+    kind: Vec<u8>,
+    target_ref: Vec<u8>,
+    before_git_head: Vec<u8>,
+    after_git_commit: Vec<u8>,
+    git_tree: Vec<u8>,
+    ordinal_head: Vec<u8>,
+    mapping_record: Vec<u8>,
+    receipt: Vec<u8>,
+    reread: bool,
+    status: Vec<u8>,
+}
+
+fn decode_publication(path: &Path) -> DecodedPublication {
+    let bytes = fs::read(path).unwrap();
+    let envelope = change_proof::decode(&bytes).unwrap();
+    let publication = envelope.record(RecordKind::Publication).unwrap();
+    let bytes = |id: u64| publication.bytes(id).unwrap().to_vec();
+    DecodedPublication {
+        kind: bytes(1),
+        target_ref: bytes(2),
+        before_git_head: bytes(3),
+        after_git_commit: bytes(4),
+        git_tree: bytes(5),
+        ordinal_head: bytes(6),
+        mapping_record: bytes(7),
+        receipt: bytes(8),
+        reread: publication.bool(9).unwrap(),
+        status: bytes(10),
+    }
+}
+
+fn create_colocated_proof(sor: &crate::common::Sor) -> String {
+    let mut command = sor.command(["proof", "create", "--json"]);
+    crate::git_common::isolate_git(&mut command, sor);
+    let create = command.output().unwrap();
+    assert!(
+        create.status.success(),
+        "proof create: {}",
+        String::from_utf8_lossy(&create.stderr)
+    );
+    proof_path(&create.stdout)
+}
+
+fn verify_proof_output(sor: &crate::common::Sor, proof: &str) {
+    let verified = sor.run(["proof", "verify", proof, "--json"]);
+    assert!(
+        verified.status.success(),
+        "proof verify: {}",
+        String::from_utf8_lossy(&verified.stderr)
+    );
+    assert!(String::from_utf8_lossy(&verified.stdout).contains("\"accepted\":true"));
+}
+
 fn assert_human_create_json(output: &[u8], git_present: bool) {
     let text = String::from_utf8(output.to_vec()).unwrap();
     for required in [
@@ -149,6 +205,12 @@ fn human_proof_create_and_verify_work_in_a_standalone_repository() {
     assert_human_create_json(&create.stdout, false);
     let proof = proof_path(&create.stdout);
     assert!(!sor.work().join(".sor/proofs/warrants").exists());
+    let publication = decode_publication(&sor.work().join(&proof));
+    assert_eq!(publication.kind, b"local-ordinal-status");
+    assert!(publication.after_git_commit.is_empty());
+    assert!(publication.git_tree.is_empty());
+    assert!(!publication.receipt.is_empty());
+    assert!(publication.reread);
     let (original, copied) = copied_verify_matches(&sor, &proof, "standalone");
     assert!(original.windows(15).any(|w| w == b"\"accepted\":true"));
     assert_eq!(original, copied);
@@ -178,6 +240,100 @@ fn human_proof_create_and_verify_work_in_a_colocated_repository() {
     assert_human_create_json(&create.stdout, true);
     let proof = proof_path(&create.stdout);
     copied_verify_matches(&sor, &proof, "colocated");
+}
+
+#[test]
+fn m7_git_publication_first_and_next_proofs_bind_actual_git_rereads() {
+    let sor = crate::common::Sor::new("m7-git-publication-rereads");
+    crate::git_common::init_git(&sor, "true");
+    let mut init_command = sor.command(["init", "--git"]);
+    crate::git_common::isolate_git(&mut init_command, &sor);
+    let init = init_command.output().unwrap();
+    assert!(
+        init.status.success(),
+        "ord init --git: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+
+    fs::write(sor.work().join("human.txt"), b"first proof\n").unwrap();
+    let first_proof = create_colocated_proof(&sor);
+    verify_proof_output(&sor, &first_proof);
+    let first = decode_publication(&sor.work().join(&first_proof));
+    assert_eq!(first.kind, b"git-colocation");
+    assert_eq!(first.target_ref, b"refs/heads/main");
+    assert!(first.before_git_head.is_empty());
+    assert_eq!(first.after_git_commit.len(), 20);
+    assert_eq!(first.git_tree.len(), 20);
+    assert_eq!(first.ordinal_head.len(), 48);
+    assert_ne!(first.mapping_record, vec![0; 48]);
+    assert_eq!(
+        change_proof::sha384(&first.receipt).as_slice(),
+        first.mapping_record.as_slice()
+    );
+    assert!(first.reread);
+    assert_eq!(first.status, b"published");
+
+    let first_head = crate::git_common::git(&sor, ["rev-parse", "--verify", "refs/heads/main"]);
+    assert!(first_head.status.success(), "{first_head:?}");
+    assert_eq!(
+        String::from_utf8(first_head.stdout).unwrap().trim(),
+        hex::encode(&first.after_git_commit)
+    );
+    let first_tree = crate::git_common::git(&sor, ["rev-parse", "refs/heads/main^{tree}"]);
+    assert!(first_tree.status.success(), "{first_tree:?}");
+    assert_eq!(
+        String::from_utf8(first_tree.stdout).unwrap().trim(),
+        hex::encode(&first.git_tree)
+    );
+    let first_mapping = sor.run(["git", "mapping"]);
+    assert!(first_mapping.status.success(), "{first_mapping:?}");
+    assert!(
+        String::from_utf8_lossy(&first_mapping.stdout).contains(&format!(
+            "{} sha384:{}\n",
+            hex::encode(&first.after_git_commit),
+            hex::encode(&first.ordinal_head)
+        ))
+    );
+
+    fs::write(sor.work().join("human.txt"), b"first proof\nsecond proof\n").unwrap();
+    let second_proof = create_colocated_proof(&sor);
+    verify_proof_output(&sor, &second_proof);
+    let second = decode_publication(&sor.work().join(&second_proof));
+    assert_eq!(second.kind, b"git-colocation");
+    assert_eq!(second.target_ref, b"refs/heads/main");
+    assert_eq!(second.before_git_head, first.after_git_commit);
+    assert_eq!(second.after_git_commit.len(), 20);
+    assert_ne!(second.after_git_commit, first.after_git_commit);
+    assert_eq!(second.git_tree.len(), 20);
+    assert_ne!(second.ordinal_head, first.ordinal_head);
+    assert_eq!(
+        change_proof::sha384(&second.receipt).as_slice(),
+        second.mapping_record.as_slice()
+    );
+    assert!(second.reread);
+    assert_eq!(second.status, b"published");
+
+    let second_head = crate::git_common::git(&sor, ["rev-parse", "--verify", "refs/heads/main"]);
+    assert!(second_head.status.success(), "{second_head:?}");
+    assert_eq!(
+        String::from_utf8(second_head.stdout).unwrap().trim(),
+        hex::encode(&second.after_git_commit)
+    );
+    let second_tree = crate::git_common::git(&sor, ["rev-parse", "refs/heads/main^{tree}"]);
+    assert!(second_tree.status.success(), "{second_tree:?}");
+    assert_eq!(
+        String::from_utf8(second_tree.stdout).unwrap().trim(),
+        hex::encode(&second.git_tree)
+    );
+    let second_mapping = sor.run(["git", "mapping"]);
+    assert!(second_mapping.status.success(), "{second_mapping:?}");
+    assert!(
+        String::from_utf8_lossy(&second_mapping.stdout).contains(&format!(
+            "{} sha384:{}\n",
+            hex::encode(&second.after_git_commit),
+            hex::encode(&second.ordinal_head)
+        ))
+    );
 }
 
 #[test]

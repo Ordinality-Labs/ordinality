@@ -20,7 +20,7 @@ use std::fmt;
 
 use aws_lc_rs::digest;
 
-use crate::change_proof::{evaluate_at, ProofEnvelope, ProofVerdict};
+use crate::change_proof::{evaluate_at_with_objects, ProofEnvelope, ProofVerdict};
 use crate::error::StorageFailure;
 use crate::hosted_enrollment::{EvidenceClass, HostedScope};
 use crate::hosted_scope::{
@@ -40,6 +40,8 @@ pub const EXPORT_PACKAGE_TAG: &[u8] = b"pqvcs/hosted-archive-export/v1\0";
 const INTAKE_INPUT_TAG: &[u8] = b"pqvcs/hosted-archive/input/v1\0";
 /// Input digest domain for export idempotency.
 const EXPORT_INPUT_TAG: &[u8] = b"pqvcs/hosted-export/input/v1\0";
+/// Canonical persisted archive reducer snapshot tag.
+const STATE_SNAPSHOT_TAG: &[u8] = b"pqvcs/hosted-archive-state/v1\0";
 
 /// Maximum aggregate object bytes in one archive request.
 pub const MAX_ARCHIVE_REQUEST_BYTES: u64 = 16_777_216;
@@ -171,7 +173,8 @@ pub enum ArchiveObjectKind {
 }
 
 impl ArchiveObjectKind {
-    const fn code(self) -> u64 {
+    /// Stable numeric encoding used by adapter records.
+    pub const fn code(self) -> u64 {
         match self {
             Self::Proof => 1,
             Self::Policy => 2,
@@ -183,7 +186,8 @@ impl ArchiveObjectKind {
         }
     }
 
-    fn from_code(code: u64) -> Option<Self> {
+    /// Decodes a stable numeric object-kind encoding.
+    pub fn from_code(code: u64) -> Option<Self> {
         Some(match code {
             1 => Self::Proof,
             2 => Self::Policy,
@@ -262,7 +266,7 @@ pub struct ArchivePreview {
 /// Builds the deterministic pre-upload disclosure without mutating state.
 pub fn preview_proof_set(input: &ProofSetInput) -> Result<ArchivePreview, HostedArchiveError> {
     validate_target(&input.target)?;
-    validate_name(&input.proof_name)?;
+    validate_names_sorted(input)?;
     let mut source = SliceBundleBytes::new(&input.proof_bytes);
     let bundle = read_change_proof_bundle(&mut source, &OfflineBundleBudget::default())
         .map_err(|error| HostedArchiveError::ProofRefused(error.code()))?;
@@ -932,6 +936,9 @@ impl HostedArchiveService {
         if entry.state == EntryState::Pending {
             return HostOutcome::Indeterminate;
         }
+        if verify_archive_inventory(&entry.proof) != Ok(entry.package_digest) {
+            return HostOutcome::Incomplete;
+        }
         HostOutcome::Accepted(entry.proof.clone())
     }
 
@@ -946,7 +953,7 @@ impl HostedArchiveService {
         scope_service: &HostedScopeService,
     ) -> Result<HostOutcome<ExportArtifact>, HostedArchiveError> {
         if !scope_service.authorized(caller, scope, HostedOperation::ExportEvidence)
-            || self.cancellation_cutoff(scope, now_ms).is_some()
+            || self.cancelled(scope, now_ms)
         {
             return Ok(HostOutcome::DenyScope);
         }
@@ -974,7 +981,7 @@ impl HostedArchiveService {
             if entry.state == EntryState::Pending {
                 return Ok(HostOutcome::Indeterminate);
             }
-            if object_closure_incomplete(&entry.proof.objects)? {
+            if verify_archive_inventory(&entry.proof) != Ok(entry.package_digest) {
                 return Ok(HostOutcome::Incomplete);
             }
             object_count = object_count
@@ -998,7 +1005,11 @@ impl HostedArchiveService {
             .and_then(|exports| exports.get(request_id.as_bytes()))
         {
             return if record.input_digest == input_digest {
-                Ok(HostOutcome::InertRetry(record.artifact.clone()))
+                if verify_export_inventory(&record.artifact).is_err() {
+                    Ok(HostOutcome::Incomplete)
+                } else {
+                    Ok(HostOutcome::InertRetry(record.artifact.clone()))
+                }
             } else {
                 Ok(HostOutcome::Conflict)
             };
@@ -1019,6 +1030,7 @@ impl HostedArchiveService {
             export_digest: sha384(&bytes),
         };
         let artifact = ExportArtifact { receipt, bytes };
+        verify_export_inventory(&artifact)?;
         self.exports.entry(scope.clone()).or_default().insert(
             request_id.as_bytes().to_vec(),
             ExportRecord {
@@ -1062,6 +1074,9 @@ impl HostedArchiveService {
                     return HostOutcome::RetentionExpired;
                 }
             }
+        }
+        if verify_export_inventory(&record.artifact).is_err() {
+            return HostOutcome::Incomplete;
         }
         HostOutcome::InertRetry(record.artifact.clone())
     }
@@ -1217,6 +1232,20 @@ impl HostedArchiveService {
             deletion_markers_preserved,
         })
     }
+
+    /// Encodes the complete reducer state in a deterministic bounded record.
+    /// The byte format is authoritative adapter state; it is not proof evidence
+    /// and is never accepted as a substitute for verification of archived PCCs.
+    pub fn encode_state_snapshot(&self) -> Result<Vec<u8>, HostedArchiveError> {
+        encode_state_snapshot(self)
+    }
+
+    /// Decodes a complete reducer snapshot. Every map key is unique, package
+    /// digests and inventory facts are recomputed, and export inventory is
+    /// strictly decoded before the state can be used.
+    pub fn decode_state_snapshot(bytes: &[u8]) -> Result<Self, HostedArchiveError> {
+        decode_state_snapshot(bytes)
+    }
 }
 
 impl ArchivedProofSet {
@@ -1325,7 +1354,9 @@ fn prepare_proof_set(
     }
     let closure_roots = crate::change_proof::object_closure_roots(&bundle.envelope);
     let mut supplied_closure = BTreeSet::new();
+    let mut evaluation_objects = BTreeMap::new();
     for object in &input.objects {
+        evaluation_objects.insert(object.object_id.to_vec(), object.bytes.clone());
         if object.in_declared_closure {
             if !closure_roots.contains(&object.object_id) {
                 return Err(HostedArchiveError::MalformedInput(
@@ -1350,7 +1381,11 @@ fn prepare_proof_set(
             return Err(HostedArchiveError::MalformedInput("object content id"));
         }
     }
-    let proof_digest = match evaluate_at(&input.proof_bytes, input.evaluation_time_ms) {
+    let proof_digest = match evaluate_at_with_objects(
+        &input.proof_bytes,
+        input.evaluation_time_ms,
+        &evaluation_objects,
+    ) {
         ProofVerdict::Accepted(accepted) => accepted.digests.change_proof_envelope,
         ProofVerdict::Refused(refusal) => {
             return Err(HostedArchiveError::ProofRefused(refusal.code_str()))
@@ -1622,6 +1657,640 @@ fn decode_proof_set(
     })
 }
 
+fn decode_archived_proof_set(
+    reader: &mut Reader<'_>,
+) -> Result<ArchivedProofSet, HostedArchiveError> {
+    let scope = HostedScope::decode(reader)?;
+    let target = reader.b_max(MAX_ARCHIVE_NAME_BYTES)?.bytes.to_vec();
+    validate_target(&target)?;
+    let proof_id = reader.k()?;
+    let proof_digest = reader.k()?;
+    let inventory_revision = reader.u64()?;
+    let has_evaluation_time = reader.u64_range(0, 1)? == 1;
+    let evaluation_time_raw = reader.u64()?;
+    let evaluation_time_ms = has_evaluation_time.then_some(evaluation_time_raw);
+    let roots_len = usize::try_from(reader.n()?)
+        .map_err(|_| HostedArchiveError::ResourceLimit("object roots"))?;
+    if roots_len > 512 {
+        return Err(HostedArchiveError::ResourceLimit("object roots"));
+    }
+    let mut object_roots = Vec::new();
+    for _ in 0..roots_len {
+        let bytes = reader.b_max(MAX_ARCHIVE_NAME_BYTES)?.bytes;
+        let root = std::str::from_utf8(bytes)
+            .map_err(|_| HostedArchiveError::MalformedInput("object root"))?
+            .to_owned();
+        validate_name(&root)?;
+        object_roots.push(root);
+    }
+    let intake_time_ms = reader.u64()?;
+    let expires_at_ms = reader.u64()?;
+    let object_len = usize::try_from(reader.n()?)
+        .map_err(|_| HostedArchiveError::ResourceLimit("archive object count"))?;
+    if object_len == 0 || object_len > MAX_ARCHIVE_OBJECTS_PER_PROOF {
+        return Err(HostedArchiveError::ResourceLimit("archive object count"));
+    }
+    let mut objects = Vec::new();
+    let mut portable_names = BTreeSet::new();
+    for _ in 0..object_len {
+        let object = decode_object(reader)?;
+        if !portable_names.insert(object.name.to_ascii_lowercase()) {
+            return Err(HostedArchiveError::MalformedInput("duplicate object name"));
+        }
+        objects.push(object);
+    }
+    let proof_count = objects
+        .iter()
+        .filter(|object| object.kind == ArchiveObjectKind::Proof && object.object_id == proof_id)
+        .count();
+    if proof_count != 1 {
+        return Err(HostedArchiveError::MalformedInput("proof object ordering"));
+    }
+    let mut previous: Option<&str> = None;
+    for object in &objects {
+        if let Some(before) = previous {
+            if object.name.as_str() <= before {
+                return Err(HostedArchiveError::MalformedInput("object name ordering"));
+            }
+        }
+        previous = Some(&object.name);
+    }
+    if object_closure_incomplete(&objects)? {
+        return Err(HostedArchiveError::ProofIncomplete);
+    }
+    Ok(ArchivedProofSet {
+        scope,
+        target,
+        proof_id,
+        proof_digest,
+        inventory_revision,
+        intake_time_ms,
+        expires_at_ms,
+        evaluation_time_ms,
+        object_roots,
+        objects,
+    })
+}
+
+/// Strictly decodes an immutable archive package. This validates inventory,
+/// names and content identifiers; it does not re-evaluate the embedded proof.
+pub fn decode_archive_package(bytes: &[u8]) -> Result<ArchivedProofSet, HostedArchiveError> {
+    let mut reader = Reader::new(bytes);
+    reader.tag(ARCHIVE_PACKAGE_TAG)?;
+    let proof = decode_archived_proof_set(&mut reader)?;
+    reader.finish()?;
+    Ok(proof)
+}
+
+/// Re-encodes, strictly decodes and compares one retained proof-set inventory.
+///
+/// The round trip recomputes every object content identifier, portable-name
+/// rule, ordering rule and dependency-closure rule before archived bytes are
+/// read or copied into an export. The returned digest is the canonical archive
+/// package digest bound to the validated inventory.
+pub fn verify_archive_inventory(proof: &ArchivedProofSet) -> Result<[u8; 48], HostedArchiveError> {
+    let package = encode_archive_package(proof)?;
+    let decoded = decode_archive_package(&package)?;
+    if decoded != *proof {
+        return Err(HostedArchiveError::MalformedInput(
+            "archive package canonical form",
+        ));
+    }
+    Ok(sha384(&package))
+}
+
+fn snapshot_count(
+    reader: &mut Reader<'_>,
+    maximum: usize,
+    resource: &'static str,
+) -> Result<usize, HostedArchiveError> {
+    let count =
+        usize::try_from(reader.n()?).map_err(|_| HostedArchiveError::ResourceLimit(resource))?;
+    if count > maximum {
+        return Err(HostedArchiveError::ResourceLimit(resource));
+    }
+    Ok(count)
+}
+
+fn snapshot_request_id(reader: &mut Reader<'_>) -> Result<Vec<u8>, HostedArchiveError> {
+    let bytes = reader
+        .b_max(crate::hosted_scope::MAX_HOSTED_REQUEST_ID_BYTES)?
+        .bytes;
+    if bytes.is_empty() {
+        return Err(HostedArchiveError::MalformedInput("request identifier"));
+    }
+    Ok(bytes.to_vec())
+}
+
+fn snapshot_encode_receipt(out: &mut Vec<u8>, receipt: &ArchiveReceipt) -> Result<(), RecordError> {
+    put_b(out, &receipt.proof_id)?;
+    put_b(out, &receipt.proof_digest)?;
+    put_u64(out, receipt.inventory_revision);
+    put_b(out, &receipt.package_digest)?;
+    put_u64(out, receipt.expires_at_ms);
+    Ok(())
+}
+
+fn snapshot_decode_receipt(reader: &mut Reader<'_>) -> Result<ArchiveReceipt, HostedArchiveError> {
+    Ok(ArchiveReceipt {
+        proof_id: reader.k()?,
+        proof_digest: reader.k()?,
+        inventory_revision: reader.u64()?,
+        package_digest: reader.k()?,
+        expires_at_ms: reader.u64()?,
+    })
+}
+
+fn encode_state_snapshot(service: &HostedArchiveService) -> Result<Vec<u8>, HostedArchiveError> {
+    let mut out = Vec::new();
+    out.extend_from_slice(STATE_SNAPSHOT_TAG);
+
+    let entry_count: usize = service.entries.values().map(BTreeMap::len).sum();
+    put_n(&mut out, entry_count)?;
+    for (scope, scope_entries) in &service.entries {
+        for (proof_id, entry) in scope_entries {
+            scope.encode(&mut out)?;
+            put_b(&mut out, proof_id)?;
+            put_u64(
+                &mut out,
+                match entry.state {
+                    EntryState::Pending => 1,
+                    EntryState::Stored => 2,
+                },
+            );
+            put_b(&mut out, &entry.input_digest)?;
+            let package = encode_archive_package(&entry.proof)?;
+            if sha384(&package) != entry.package_digest {
+                return Err(HostedArchiveError::Restore("package digest mismatch"));
+            }
+            put_b(&mut out, &package)?;
+            snapshot_encode_receipt(&mut out, &entry.receipt)?;
+        }
+    }
+
+    let export_count: usize = service.exports.values().map(BTreeMap::len).sum();
+    put_n(&mut out, export_count)?;
+    for (scope, scope_exports) in &service.exports {
+        for (request_id, record) in scope_exports {
+            scope.encode(&mut out)?;
+            put_b(&mut out, request_id)?;
+            put_b(&mut out, &record.input_digest)?;
+            let receipt = &record.artifact.receipt;
+            put_u64(&mut out, receipt.export_revision);
+            put_n(&mut out, receipt.proof_ids.len())?;
+            for proof_id in &receipt.proof_ids {
+                put_b(&mut out, proof_id)?;
+            }
+            put_u64(&mut out, receipt.aggregate_bytes);
+            put_u64(
+                &mut out,
+                u64::try_from(receipt.object_count)
+                    .map_err(|_| HostedArchiveError::ResourceLimit("export object count"))?,
+            );
+            put_b(&mut out, &receipt.export_digest)?;
+            put_b(&mut out, &record.artifact.bytes)?;
+        }
+    }
+
+    let intake_count: usize = service.intakes.values().map(BTreeMap::len).sum();
+    put_n(&mut out, intake_count)?;
+    for (scope, scope_intakes) in &service.intakes {
+        for (request_id, record) in scope_intakes {
+            scope.encode(&mut out)?;
+            put_b(&mut out, request_id)?;
+            match record {
+                IntakeRecord::Pending {
+                    input_digest,
+                    proof_id,
+                } => {
+                    put_u64(&mut out, 1);
+                    put_b(&mut out, input_digest)?;
+                    put_b(&mut out, proof_id)?;
+                }
+                IntakeRecord::Completed {
+                    input_digest,
+                    receipt,
+                } => {
+                    put_u64(&mut out, 2);
+                    put_b(&mut out, input_digest)?;
+                    snapshot_encode_receipt(&mut out, receipt)?;
+                }
+            }
+        }
+    }
+
+    put_n(&mut out, service.cancellations.len())?;
+    for (scope, cancellation) in &service.cancellations {
+        scope.encode(&mut out)?;
+        put_u64(&mut out, cancellation.cancelled_at_ms);
+        put_u64(&mut out, cancellation.export_cutoff_ms);
+    }
+
+    put_n(&mut out, service.deletion_markers.len())?;
+    for ((scope, proof_id), marker) in &service.deletion_markers {
+        scope.encode(&mut out)?;
+        put_b(&mut out, proof_id)?;
+        put_u64(&mut out, marker.expires_at_ms);
+        put_u64(&mut out, marker.deleted_at_ms);
+    }
+
+    put_n(&mut out, service.inventory_revisions.len())?;
+    for (scope, revision) in &service.inventory_revisions {
+        scope.encode(&mut out)?;
+        put_u64(&mut out, *revision);
+    }
+
+    put_n(&mut out, service.mutation_counts.len())?;
+    for (scope, count) in &service.mutation_counts {
+        scope.encode(&mut out)?;
+        put_u64(&mut out, *count);
+    }
+
+    put_n(&mut out, service.audit.len())?;
+    for operation in &service.audit {
+        if operation.is_empty() || operation.len() > 64 || !operation.is_ascii() {
+            return Err(HostedArchiveError::MalformedInput("audit operation"));
+        }
+        put_b(&mut out, operation.as_bytes())?;
+    }
+    Ok(out)
+}
+
+fn decode_state_snapshot(bytes: &[u8]) -> Result<HostedArchiveService, HostedArchiveError> {
+    let mut reader = Reader::new(bytes);
+    reader.tag(STATE_SNAPSHOT_TAG)?;
+    let mut service = HostedArchiveService::new();
+
+    let entry_count = snapshot_count(&mut reader, 65_536, "archive entries")?;
+    for _ in 0..entry_count {
+        let scope = HostedScope::decode(&mut reader)?;
+        let proof_id = reader.k()?;
+        let state = match reader.u64()? {
+            1 => EntryState::Pending,
+            2 => EntryState::Stored,
+            _ => return Err(HostedArchiveError::MalformedInput("archive entry state")),
+        };
+        let input_digest = reader.k()?;
+        let package = reader.b()?.bytes.to_vec();
+        let proof = decode_archive_package(&package)?;
+        if proof.scope != scope || proof.proof_id != proof_id {
+            return Err(HostedArchiveError::MalformedInput("archive entry binding"));
+        }
+        let package_digest = sha384(&package);
+        let receipt = ArchiveReceipt {
+            proof_id,
+            proof_digest: proof.proof_digest,
+            inventory_revision: proof.inventory_revision,
+            package_digest,
+            expires_at_ms: proof.expires_at_ms,
+        };
+        if encode_archive_package(&proof)? != package {
+            return Err(HostedArchiveError::MalformedInput(
+                "archive package canonical form",
+            ));
+        }
+        let encoded_receipt = snapshot_decode_receipt(&mut reader)?;
+        if encoded_receipt != receipt {
+            return Err(HostedArchiveError::MalformedInput(
+                "archive receipt binding",
+            ));
+        }
+        let is_pending = state == EntryState::Pending;
+        if service
+            .entries
+            .entry(scope.clone())
+            .or_default()
+            .insert(
+                proof_id,
+                ArchiveEntry {
+                    proof,
+                    input_digest,
+                    package_digest,
+                    package_len: u64_len(package.len())?,
+                    receipt,
+                    state,
+                },
+            )
+            .is_some()
+        {
+            return Err(HostedArchiveError::MalformedInput(
+                "duplicate archive entry",
+            ));
+        }
+        if is_pending {
+            service
+                .pending_entries
+                .entry(scope)
+                .or_default()
+                .insert(proof_id);
+        }
+    }
+
+    let export_count = snapshot_count(&mut reader, 65_536, "archive exports")?;
+    for _ in 0..export_count {
+        let scope = HostedScope::decode(&mut reader)?;
+        let request_id = snapshot_request_id(&mut reader)?;
+        let input_digest = reader.k()?;
+        let export_revision = reader.u64()?;
+        let proof_count = snapshot_count(
+            &mut reader,
+            MAX_SELECTED_PROOFS_PER_EXPORT,
+            "selected proofs per export",
+        )?;
+        if proof_count == 0 {
+            return Err(HostedArchiveError::ResourceLimit(
+                "selected proofs per export",
+            ));
+        }
+        let mut proof_ids = Vec::new();
+        for _ in 0..proof_count {
+            proof_ids.push(reader.k()?);
+        }
+        let aggregate_bytes = reader.u64()?;
+        let object_count = usize::try_from(reader.u64()?)
+            .map_err(|_| HostedArchiveError::ResourceLimit("export object count"))?;
+        let export_digest = reader.k()?;
+        let package = reader.b()?.bytes.to_vec();
+        let decoded = decode_export_package(&package)?;
+        if decoded.export_revision != export_revision
+            || decoded.proof_ids != proof_ids
+            || sha384(&package) != export_digest
+        {
+            return Err(HostedArchiveError::MalformedInput("export package binding"));
+        }
+        let mut computed_aggregate = 0_u64;
+        let mut computed_objects = 0_usize;
+        for proof in &decoded.proof_sets {
+            if proof.scope != scope {
+                return Err(HostedArchiveError::MalformedInput("export scope binding"));
+            }
+            computed_objects = computed_objects
+                .checked_add(proof.objects.len())
+                .ok_or(HostedArchiveError::ResourceLimit("export object count"))?;
+            for object in &proof.objects {
+                computed_aggregate = checked_u64_add(
+                    computed_aggregate,
+                    u64_len(object.bytes.len())?,
+                    "export aggregate bytes",
+                )?;
+            }
+        }
+        if computed_aggregate != aggregate_bytes || computed_objects != object_count {
+            return Err(HostedArchiveError::MalformedInput("export inventory"));
+        }
+        let artifact = ExportArtifact {
+            receipt: ExportReceipt {
+                export_revision,
+                proof_ids,
+                aggregate_bytes,
+                object_count,
+                export_digest,
+            },
+            bytes: package,
+        };
+        if service
+            .exports
+            .entry(scope)
+            .or_default()
+            .insert(
+                request_id,
+                ExportRecord {
+                    input_digest,
+                    artifact,
+                },
+            )
+            .is_some()
+        {
+            return Err(HostedArchiveError::MalformedInput(
+                "duplicate export record",
+            ));
+        }
+    }
+
+    let intake_count = snapshot_count(&mut reader, 65_536, "archive intake records")?;
+    for _ in 0..intake_count {
+        let scope = HostedScope::decode(&mut reader)?;
+        let request_id = snapshot_request_id(&mut reader)?;
+        let status = reader.u64()?;
+        let input_digest = reader.k()?;
+        let record = match status {
+            1 => {
+                let proof_id = reader.k()?;
+                let Some(entry) = service
+                    .entries
+                    .get(&scope)
+                    .and_then(|entries| entries.get(&proof_id))
+                else {
+                    return Err(HostedArchiveError::MalformedInput("pending intake subject"));
+                };
+                if entry.input_digest != input_digest || entry.state != EntryState::Pending {
+                    return Err(HostedArchiveError::MalformedInput("pending intake binding"));
+                }
+                IntakeRecord::Pending {
+                    input_digest,
+                    proof_id,
+                }
+            }
+            2 => {
+                let receipt = snapshot_decode_receipt(&mut reader)?;
+                let proof_id = receipt.proof_id;
+                if let Some(entry) = service
+                    .entries
+                    .get(&scope)
+                    .and_then(|entries| entries.get(&proof_id))
+                {
+                    if entry.input_digest != input_digest
+                        || entry.state != EntryState::Stored
+                        || entry.receipt != receipt
+                    {
+                        return Err(HostedArchiveError::MalformedInput(
+                            "completed intake binding",
+                        ));
+                    }
+                }
+                IntakeRecord::Completed {
+                    input_digest,
+                    receipt,
+                }
+            }
+            _ => return Err(HostedArchiveError::MalformedInput("intake record state")),
+        };
+        let pending_proof_id = match &record {
+            IntakeRecord::Pending { proof_id, .. } => Some(*proof_id),
+            IntakeRecord::Completed { .. } => None,
+        };
+        if let Some(proof_id) = pending_proof_id {
+            service
+                .pending_intakes
+                .entry((scope.clone(), proof_id))
+                .or_default()
+                .insert(request_id.clone());
+        }
+        if service
+            .intakes
+            .entry(scope)
+            .or_default()
+            .insert(request_id, record)
+            .is_some()
+        {
+            return Err(HostedArchiveError::MalformedInput(
+                "duplicate intake record",
+            ));
+        }
+    }
+
+    let cancellation_count = snapshot_count(&mut reader, 65_536, "cancellation records")?;
+    for _ in 0..cancellation_count {
+        let scope = HostedScope::decode(&mut reader)?;
+        let cancelled_at_ms = reader.u64()?;
+        let export_cutoff_ms = reader.u64()?;
+        if export_cutoff_ms < cancelled_at_ms {
+            return Err(HostedArchiveError::MalformedInput("cancellation ordering"));
+        }
+        if service
+            .cancellations
+            .insert(
+                scope,
+                CancellationState {
+                    cancelled_at_ms,
+                    export_cutoff_ms,
+                },
+            )
+            .is_some()
+        {
+            return Err(HostedArchiveError::MalformedInput("duplicate cancellation"));
+        }
+    }
+
+    let marker_count = snapshot_count(&mut reader, 65_536, "deletion markers")?;
+    for _ in 0..marker_count {
+        let scope = HostedScope::decode(&mut reader)?;
+        let proof_id = reader.k()?;
+        let expires_at_ms = reader.u64()?;
+        let deleted_at_ms = reader.u64()?;
+        if deleted_at_ms <= expires_at_ms {
+            return Err(HostedArchiveError::MalformedInput(
+                "deletion marker ordering",
+            ));
+        }
+        if service
+            .entries
+            .get(&scope)
+            .is_some_and(|entries| entries.contains_key(&proof_id))
+        {
+            return Err(HostedArchiveError::MalformedInput(
+                "deletion marker resurrection",
+            ));
+        }
+        if service
+            .deletion_markers
+            .insert(
+                (scope, proof_id),
+                DeletionMarker {
+                    expires_at_ms,
+                    deleted_at_ms,
+                },
+            )
+            .is_some()
+        {
+            return Err(HostedArchiveError::MalformedInput(
+                "duplicate deletion marker",
+            ));
+        }
+    }
+
+    let revision_count = snapshot_count(&mut reader, 65_536, "inventory revisions")?;
+    for _ in 0..revision_count {
+        let scope = HostedScope::decode(&mut reader)?;
+        let revision = reader.u64()?;
+        if revision == 0
+            || service
+                .inventory_revisions
+                .insert(scope, revision)
+                .is_some()
+        {
+            return Err(HostedArchiveError::MalformedInput("inventory revision"));
+        }
+    }
+
+    let mutation_count = snapshot_count(&mut reader, 65_536, "mutation counts")?;
+    for _ in 0..mutation_count {
+        let scope = HostedScope::decode(&mut reader)?;
+        let count = reader.u64()?;
+        if service.mutation_counts.insert(scope, count).is_some() {
+            return Err(HostedArchiveError::MalformedInput(
+                "duplicate mutation count",
+            ));
+        }
+    }
+
+    let audit_count = snapshot_count(&mut reader, 65_536, "audit operations")?;
+    for _ in 0..audit_count {
+        let operation_bytes = reader.b_max(64)?.bytes;
+        if operation_bytes.is_empty() || !operation_bytes.is_ascii() {
+            return Err(HostedArchiveError::MalformedInput("audit operation"));
+        }
+        let operation = std::str::from_utf8(operation_bytes)
+            .map_err(|_| HostedArchiveError::MalformedInput("audit operation"))?
+            .to_owned();
+        service.audit.push(operation);
+    }
+
+    for (scope, scope_entries) in &service.entries {
+        let Some(revision) = service.inventory_revisions.get(scope) else {
+            return Err(HostedArchiveError::MalformedInput(
+                "entry inventory revision",
+            ));
+        };
+        for (proof_id, entry) in scope_entries {
+            if entry.proof.inventory_revision == 0 || entry.proof.inventory_revision > *revision {
+                return Err(HostedArchiveError::MalformedInput(
+                    "entry inventory revision",
+                ));
+            }
+            if *proof_id != entry.proof.proof_id {
+                return Err(HostedArchiveError::MalformedInput("entry proof binding"));
+            }
+        }
+    }
+    for (scope, scope_exports) in &service.exports {
+        let Some(revision) = service.inventory_revisions.get(scope) else {
+            return Err(HostedArchiveError::MalformedInput(
+                "export inventory revision",
+            ));
+        };
+        for record in scope_exports.values() {
+            if record.artifact.receipt.export_revision == 0
+                || record.artifact.receipt.export_revision > *revision
+            {
+                return Err(HostedArchiveError::MalformedInput(
+                    "export inventory revision",
+                ));
+            }
+        }
+    }
+
+    for (scope, scope_intakes) in &service.intakes {
+        let scope_entries = service.entries.get(scope);
+        for record in scope_intakes.values() {
+            if let IntakeRecord::Completed { receipt, .. } = record {
+                let has_entry =
+                    scope_entries.is_some_and(|entries| entries.contains_key(&receipt.proof_id));
+                let has_marker = service
+                    .deletion_markers
+                    .contains_key(&(scope.clone(), receipt.proof_id));
+                if !has_entry && !has_marker {
+                    return Err(HostedArchiveError::MalformedInput(
+                        "completed intake subject",
+                    ));
+                }
+            }
+        }
+    }
+    reader.finish()?;
+    Ok(service)
+}
+
 /// Strictly decodes an immutable export package for local export handling.
 /// This is transport decoding only; proof acceptance still belongs to the M5
 /// verifier consuming the extracted `.ocp` bytes and explicit object roots.
@@ -1655,6 +2324,48 @@ pub fn decode_export_package(bytes: &[u8]) -> Result<DecodedExport, HostedArchiv
         proof_ids,
         proof_sets,
     })
+}
+
+/// Recomputes and verifies every inventory fact pinned by an export receipt.
+///
+/// The strict package decoder checks object names, content identifiers and the
+/// proof dependency closure. This helper additionally binds the decoded package
+/// to the receipt revision, selected proof closure, aggregate byte count,
+/// object count and exact SHA-384 package digest. Delivery paths use it on
+/// every release so a rebuilt or otherwise false inventory fails closed instead
+/// of being mistaken for the frozen portable exit artifact.
+pub fn verify_export_inventory(
+    artifact: &ExportArtifact,
+) -> Result<DecodedExport, HostedArchiveError> {
+    if sha384(&artifact.bytes) != artifact.receipt.export_digest {
+        return Err(HostedArchiveError::MalformedInput("export package digest"));
+    }
+    let decoded = decode_export_package(&artifact.bytes)?;
+    if decoded.export_revision != artifact.receipt.export_revision
+        || decoded.proof_ids != artifact.receipt.proof_ids
+    {
+        return Err(HostedArchiveError::MalformedInput("export package binding"));
+    }
+    let mut aggregate_bytes = 0_u64;
+    let mut object_count = 0_usize;
+    for proof in &decoded.proof_sets {
+        object_count = object_count
+            .checked_add(proof.objects.len())
+            .ok_or(HostedArchiveError::ResourceLimit("export object count"))?;
+        for object in &proof.objects {
+            aggregate_bytes = checked_u64_add(
+                aggregate_bytes,
+                u64_len(object.bytes.len())?,
+                "export aggregate bytes",
+            )?;
+        }
+    }
+    if aggregate_bytes != artifact.receipt.aggregate_bytes
+        || object_count != artifact.receipt.object_count
+    {
+        return Err(HostedArchiveError::MalformedInput("export inventory"));
+    }
+    Ok(decoded)
 }
 
 #[cfg(test)]

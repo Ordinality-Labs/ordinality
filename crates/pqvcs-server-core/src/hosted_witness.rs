@@ -21,9 +21,11 @@
 //! Each pending request stores its complete canonical input, including policy
 //! and roster epochs, in the durable state record; receipts repeat those pins.
 //! This permits exact historical recovery after coordinator rotation. The M4
-//! `WitnessQuorumPins` publisher currently accepts only roster epoch zero, so
-//! producing new quorum evidence at a rotated epoch requires a separately
-//! versioned M4 publisher; M6 can still recover receipts issued at older epochs.
+//! `WitnessQuorumPins` publisher remains epoch-zero only. New non-zero-epoch
+//! evidence is admitted through `new_verified_v2`, which requires the exact
+//! `VerifiedRosterEpoch` capability produced by signed roster-transition
+//! verification; unverified recovery constructors remain available only for
+//! byte-recovery of receipts already issued under older pins.
 
 use std::collections::BTreeSet;
 use std::error::Error;
@@ -36,11 +38,13 @@ use crate::hosted_enrollment::HostedScope;
 use crate::rec_codec::{
     put_b, put_n, put_u64, HashAlg, Reader, RecordError, RecordErrorKind, TypedId,
 };
+use crate::roster_transition::{verify_witness_roster_pin, VerifiedRosterEpoch};
 use crate::storage::{PublishMode, PublishReceipt, StorageFs, StoragePath};
 use crate::witness_quorum::{
     verify_report_evidence, WitnessQuorumError, WitnessQuorumPins, WitnessQuorumReport,
     WitnessQuorumVerifiers,
 };
+use crate::witness_quorum_v2::WitnessQuorumV2Pins;
 
 /// Maximum client-selected witness request ID bytes.
 pub const MAX_WITNESS_REQUEST_ID_BYTES: usize = 128;
@@ -342,6 +346,31 @@ impl HostedWitnessRequest {
                 .map_err(HostedWitnessError::RequestCodec)?,
         ))
     }
+
+    /// Decodes exact canonical immutable request bytes.
+    pub fn decode_vec(bytes: &[u8]) -> Result<Self, RecordError> {
+        let mut reader = Reader::new(bytes);
+        reader.tag(REQUEST_TAG)?;
+        if reader.u64()? != 1 {
+            return Err(invalid(0));
+        }
+        let request_id = reader.b()?.bytes.to_vec();
+        let policy = WitnessPolicyPin::decode(&mut reader)?;
+        let roster = WitnessRosterPin::decode(&mut reader)?;
+        let publication = WitnessPublicationPin::decode(&mut reader)?;
+        reader.finish()?;
+        let request = Self {
+            request_id,
+            policy,
+            roster,
+            publication,
+        };
+        if request.validate().is_ok() {
+            Ok(request)
+        } else {
+            Err(invalid(0))
+        }
+    }
 }
 
 /// Typed evidence that the current quorum links to one prior quorum.
@@ -510,7 +539,8 @@ impl HostedWitnessReceipt {
         Ok(self)
     }
 
-    fn decode(bytes: &[u8]) -> Result<Self, RecordError> {
+    /// Decodes exact canonical immutable receipt bytes.
+    pub fn decode_vec(bytes: &[u8]) -> Result<Self, RecordError> {
         let mut reader = Reader::new(bytes);
         reader.tag(RECEIPT_TAG)?;
         if reader.u64()? != 1 {
@@ -977,6 +1007,44 @@ impl<'a, S: StorageFs> HostedWitnessCoordinator<'a, S> {
         Ok(coordinator)
     }
 
+    /// Creates a verified receipt coordinator for a roster epoch authorized by
+    /// signed transition verification.
+    ///
+    /// This constructor is deliberately narrower than the byte-recovery
+    /// constructor: the hosted roster pin must be byte-for-byte the roster in
+    /// `verified`, the static publication pins must match that lineage, and
+    /// the coordinator policy must be the policy carried by the capability.
+    /// Epoch zero remains valid here because genesis is a verified capability;
+    /// a bare non-zero integer is never sufficient.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_verified_v2(
+        storage: S,
+        paths: HostedWitnessPaths,
+        scope: HostedScope,
+        policy: WitnessPolicyPin,
+        roster: WitnessRosterPin,
+        verified: &VerifiedRosterEpoch,
+        v2_pins: &WitnessQuorumV2Pins,
+        verifiers: WitnessQuorumVerifiers<'a>,
+    ) -> Result<Self, HostedWitnessError> {
+        if verify_witness_roster_pin(&roster, verified).is_err() {
+            return Err(HostedWitnessError::MalformedInput("verificationRoster"));
+        }
+        let verified_policy = verified.policy();
+        if policy.policy_id != verified_policy.policy_id
+            || policy.digest != verified_policy.digest
+            || policy.epoch != verified_policy.epoch
+        {
+            return Err(HostedWitnessError::MalformedInput("verificationPolicy"));
+        }
+        let pins = v2_pins
+            .pins_for_epoch(verified)
+            .map_err(|_| HostedWitnessError::MalformedInput("verificationPins"))?;
+        let mut coordinator = Self::new(storage, paths, scope, policy, roster)?;
+        coordinator.verification = Some(HostedWitnessVerification { pins, verifiers });
+        Ok(coordinator)
+    }
+
     /// Opens a bounded pending request. No receipt is implied by acceptance.
     pub fn open_request(
         &mut self,
@@ -1183,7 +1251,7 @@ impl<'a, S: StorageFs> HostedWitnessCoordinator<'a, S> {
             .map_err(HostedWitnessError::Storage)?
         {
             Some(bytes) => {
-                let receipt = HostedWitnessReceipt::decode(&bytes)
+                let receipt = HostedWitnessReceipt::decode_vec(&bytes)
                     .map_err(HostedWitnessError::ReceiptCodec)?;
                 if receipt.request_digest != record.input_digest
                     || receipt.receipt_digest != sha384(&bytes)
@@ -1452,7 +1520,7 @@ impl<'a, S: StorageFs> HostedWitnessCoordinator<'a, S> {
             return Err(HostedWitnessError::ForkHaltEvidence);
         }
         let receipt =
-            HostedWitnessReceipt::decode(&bytes).map_err(HostedWitnessError::ReceiptCodec)?;
+            HostedWitnessReceipt::decode_vec(&bytes).map_err(HostedWitnessError::ReceiptCodec)?;
         if receipt.receipt_digest != expected_receipt_digest {
             return Err(HostedWitnessError::ForkHaltEvidence);
         }

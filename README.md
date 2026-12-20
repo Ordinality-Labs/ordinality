@@ -17,8 +17,8 @@ Ordinality is also a Git-compatible working environment. A repository can keep
 Ordinality's signed history in `.sor` next to an ordinary Git repository in
 `.git`. The bridge imports Git-side commits and exports saved Ordinality
 revisions as ordinary Git commits, so existing Git tools, IDEs, hooks, and
-local workflows can inspect the same working copy. There is no daemon and no
-server component in this preview.
+local workflows can inspect the same working copy. The default `ord` preview
+has no daemon and no server component.
 
 > The names `.sor`, `refs/sor/`, `sor-change`, and `pqvcs-*` are intentionally
 > preserved format and compatibility identifiers from before the Ordinality
@@ -41,10 +41,19 @@ server component in this preview.
   vectors.
 - `pqvcs-bench`: a benchmark harness used during kernel development.
 
+The source tree also contains optional M7/M8 `pqvcs-hosted-service` service,
+adapter, and daemon binaries (`pqvcs-m8-production-service`,
+`pqvcs-m8-production-adapter`, `backup_custody`, `telemetry_server`, and
+`witness_operator`) for synthetic, local-only hosted-transport qualification.
+They are not part of the default `ord` preview or a production service;
+G1 remains closed and no external tenant data is in scope.
+
 ## Important limitations
 
-- There is no server, network sync, multi-user landing service, or numbered
-  release in this preview.
+- The default `ord` preview has no server, network sync, multi-user landing
+  service, or numbered release. The optional M7/M8 hosted-service binaries
+  remain synthetic/local-only qualification artifacts, not a production
+  service or release.
 - The file formats are drafts and are not frozen; do not rely on forward or
   backward compatibility yet.
 - Git author and committer identities are unverified claims inside Git commit

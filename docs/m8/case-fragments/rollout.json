@@ -1,0 +1,584 @@
+{
+  "schema": "pqvcs/m8-case-fragment/v1",
+  "task": "M8-0.2",
+  "status": "registered-real-lane-fragment",
+  "suite": "rollout",
+  "nativeSet": null,
+  "mode": "real",
+  "ownerTask": "M8-3.6",
+  "verificationLabel": "ROLLOUT",
+  "cases": [
+    {
+      "caseId": "M8Q-ROLL-001",
+      "suite": "rollout",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.6",
+      "status": "registered-real-case",
+      "title": "readers-first bounded shadow window and laggard halt",
+      "acceptanceCriteria": [
+        "AC-06",
+        "AC-08",
+        "AC-13"
+      ],
+      "verificationLabel": "ROLLOUT",
+      "command": "python scripts/m7-qualify.py rollout --mode real",
+      "expectedOutcome": "host-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01",
+        "WITNESS-OP-01",
+        "WITNESS-OP-02",
+        "WITNESS-OP-03",
+        "WITNESS-OP-04"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "policy-publisher",
+          "enrolled-reader",
+          "evidence-writer"
+        ]
+      },
+      "inheritedM7Cases": [
+        "M7Q-ROLLOUT-001"
+      ],
+      "expectedEffect": {
+        "positive": "Exactly all active readers, writers, workers, recovery images and operators are inventoried, readers upgrade first, shadow reads remain side-effect free for one pinned 30-minute window and any laggard stops activation at the deadline.",
+        "negativeControls": [
+          {
+            "id": "laggard-at-deadline",
+            "effect": "A laggard or incomplete readiness at the deadline aborts activation; retries cannot extend the window.",
+            "expectedOutcome": "no-activation",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "shadow-write",
+            "effect": "A protected write during the pre-activation shadow window is refused and invalidates that attempt.",
+            "expectedOutcome": "refused-before-effect",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "network-event",
+          "database-transaction",
+          "telemetry-audit",
+          "authoritative-reread",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-one-shadow-window-and-zero-shadow-write-effects",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly all active readers, writers, workers, recovery images and operators are inventoried, readers upgrade first, shadow reads remain side-effect free for one pinned 30-minute window and any laggard stops activation at the deadline."
+        },
+        {
+          "id": "negative-laggard-at-deadline",
+          "expect": "A laggard or incomplete readiness at the deadline aborts activation; retries cannot extend the window."
+        },
+        {
+          "id": "negative-shadow-write",
+          "expect": "A protected write during the pre-activation shadow window is refused and invalidates that attempt."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "inventory, reader-first ordering, shadow/control comparison and deadline evidence",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-ROLL-002",
+      "suite": "rollout",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.6",
+      "status": "registered-real-case",
+      "title": "thirty-minute workload denominator and latency measurement",
+      "acceptanceCriteria": [
+        "AC-11",
+        "AC-13"
+      ],
+      "verificationLabel": "ROLLOUT",
+      "command": "python scripts/m7-qualify.py rollout --mode real",
+      "expectedOutcome": "host-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01",
+        "WITNESS-OP-01",
+        "WITNESS-OP-02",
+        "WITNESS-OP-03",
+        "WITNESS-OP-04"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "policy-publisher",
+          "enrolled-reader",
+          "witness-submitter",
+          "reviewer",
+          "exporter"
+        ]
+      },
+      "inheritedM7Cases": [
+        "M7Q-ROLLOUT-002"
+      ],
+      "expectedEffect": {
+        "positive": "Exactly the real 30-minute workload records at least 1,000 eligible operations across all nine families, separates 36 planned negatives and fault windows, and reports exact p50, p95 and p99 phase and total timings.",
+        "negativeControls": [
+          {
+            "id": "denominator-shortfall",
+            "effect": "Fewer than 1,000 eligible operations or a shortened window is a failed measurement, not a filtered pass.",
+            "expectedOutcome": "FAIL",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "planned-negative-in-denominator",
+            "effect": "Planned negatives and fault windows cannot be hidden inside or silently excluded from the availability denominator.",
+            "expectedOutcome": "FAIL",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "network-event",
+          "database-transaction",
+          "telemetry-audit",
+          "authoritative-reread",
+          "state-before-after",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-one-complete-workload-measurement-set",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly the real 30-minute workload records at least 1,000 eligible operations across all nine families, separates 36 planned negatives and fault windows, and reports exact p50, p95 and p99 phase and total timings."
+        },
+        {
+          "id": "negative-denominator-shortfall",
+          "expect": "Fewer than 1,000 eligible operations or a shortened window is a failed measurement, not a filtered pass."
+        },
+        {
+          "id": "negative-planned-negative-in-denominator",
+          "expect": "Planned negatives and fault windows cannot be hidden inside or silently excluded from the availability denominator."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "operation denominator, exclusions ledger, percentiles, saturation and missing-sample accounting",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-ROLL-003",
+      "suite": "rollout",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.6",
+      "status": "registered-real-case",
+      "title": "abort before activation permits compatible rollback without history rollback",
+      "acceptanceCriteria": [
+        "AC-13"
+      ],
+      "verificationLabel": "ROLLOUT",
+      "command": "python scripts/m7-qualify.py rollout --mode real",
+      "expectedOutcome": "host-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01",
+        "WITNESS-OP-01",
+        "WITNESS-OP-02",
+        "WITNESS-OP-03",
+        "WITNESS-OP-04"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "scoped-administrator",
+          "restore-owner",
+          "evidence-writer"
+        ]
+      },
+      "inheritedM7Cases": [
+        "M7Q-ROLLOUT-003"
+      ],
+      "expectedEffect": {
+        "positive": "Exactly abort before the activation compare-and-swap halts promotion, retains data and fences, permits compatible binary rollback without history or data rollback and requires manual recovery evidence.",
+        "negativeControls": [
+          {
+            "id": "automatic-promotion-after-abort",
+            "effect": "An abort never automatically promotes because a peer times out or a retry arrives.",
+            "expectedOutcome": "no-activation",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "precommit-history-rollback",
+            "effect": "Even before commit, history or data rollback is prohibited; only compatible binary rollback with retained floors is allowed.",
+            "expectedOutcome": "refused-before-effect",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "database-transaction",
+          "telemetry-audit",
+          "authoritative-reread",
+          "state-before-after",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-one-pre-cut-abort-and-zero-activation-effects",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly abort before the activation compare-and-swap halts promotion, retains data and fences, permits compatible binary rollback without history or data rollback and requires manual recovery evidence."
+        },
+        {
+          "id": "negative-automatic-promotion-after-abort",
+          "expect": "An abort never automatically promotes because a peer times out or a retry arrives."
+        },
+        {
+          "id": "negative-precommit-history-rollback",
+          "expect": "Even before commit, history or data rollback is prohibited; only compatible binary rollback with retained floors is allowed."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "pre-cut halt timeline, control comparison and manual approval evidence",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-ROLL-004",
+      "suite": "rollout",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.6",
+      "status": "registered-real-case",
+      "title": "abort after activation is forward-only and fences stale writers",
+      "acceptanceCriteria": [
+        "AC-06",
+        "AC-08",
+        "AC-13"
+      ],
+      "verificationLabel": "ROLLOUT",
+      "command": "python scripts/m7-qualify.py rollout --mode real",
+      "expectedOutcome": "host-conflict",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01",
+        "WITNESS-OP-01",
+        "WITNESS-OP-02",
+        "WITNESS-OP-03",
+        "WITNESS-OP-04"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "scoped-administrator",
+          "restore-owner",
+          "evidence-writer"
+        ]
+      },
+      "inheritedM7Cases": [
+        "M7Q-ROLLOUT-004"
+      ],
+      "expectedEffect": {
+        "positive": "Exactly at or after the activation commit, even with a lost reply or no new proof, recovery is forward-only; the legacy writer is fenced in the same commit and cannot write across crash, retry or restore.",
+        "negativeControls": [
+          {
+            "id": "post-cut-downgrade",
+            "effect": "Downgrade after the commit is prohibited and cannot be inferred from timeout, absent proof or operator preference.",
+            "expectedOutcome": "no-activation",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "legacy-writer-after-cut",
+            "effect": "A v1 writer or queued stale generation is refused by the durable storage fence after activation.",
+            "expectedOutcome": "host-conflict",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "database-transaction",
+          "custody-journal",
+          "telemetry-audit",
+          "authoritative-reread",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-one-forward-generation-and-zero-stale-writer-effects",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly at or after the activation commit, even with a lost reply or no new proof, recovery is forward-only; the legacy writer is fenced in the same commit and cannot write across crash, retry or restore."
+        },
+        {
+          "id": "negative-post-cut-downgrade",
+          "expect": "Downgrade after the commit is prohibited and cannot be inferred from timeout, absent proof or operator preference."
+        },
+        {
+          "id": "negative-legacy-writer-after-cut",
+          "expect": "A v1 writer or queued stale generation is refused by the durable storage fence after activation."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "post-cut abort, lost-reply reconciliation and stale-writer fence evidence",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-ROLL-005",
+      "suite": "rollout",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.6",
+      "status": "registered-real-case",
+      "title": "forward recovery repeats exit and compares canary control alerts",
+      "acceptanceCriteria": [
+        "AC-10",
+        "AC-11",
+        "AC-13"
+      ],
+      "verificationLabel": "ROLLOUT",
+      "command": "python scripts/m7-qualify.py rollout --mode real",
+      "expectedOutcome": "host-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01",
+        "WITNESS-OP-01",
+        "WITNESS-OP-02",
+        "WITNESS-OP-03",
+        "WITNESS-OP-04"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "scoped-administrator",
+          "restore-owner",
+          "exporter",
+          "auditor"
+        ]
+      },
+      "inheritedM7Cases": [
+        "M7Q-ROLLOUT-004"
+      ],
+      "expectedEffect": {
+        "positive": "Exactly after forward recovery the rollout repeats disconnected exit on recovered state, compares canary and control through a full workload window and records alert transitions with no automatic promotion.",
+        "negativeControls": [
+          {
+            "id": "canary-alert-promotion",
+            "effect": "An active canary alert, missing sample or missed comparison target halts promotion regardless of control health.",
+            "expectedOutcome": "no-activation",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "exit-diff-after-recovery",
+            "effect": "A changed post-recovery exit JSON, exit code or file snapshot is failure evidence rather than a successful repeat.",
+            "expectedOutcome": "FAIL",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "network-event",
+          "custody-journal",
+          "telemetry-audit",
+          "offline-replay",
+          "authoritative-reread",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-one-forward-recovery-and-one-repeated-exit-control",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly after forward recovery the rollout repeats disconnected exit on recovered state, compares canary and control through a full workload window and records alert transitions with no automatic promotion."
+        },
+        {
+          "id": "negative-canary-alert-promotion",
+          "expect": "An active canary alert, missing sample or missed comparison target halts promotion regardless of control health."
+        },
+        {
+          "id": "negative-exit-diff-after-recovery",
+          "expect": "A changed post-recovery exit JSON, exit code or file snapshot is failure evidence rather than a successful repeat."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "canary/control comparison, alert timelines and repeated exit replay evidence",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    }
+  ]
+}
