@@ -1,5 +1,6 @@
 //! Default-only CLI integration tests for `pqvcs-cli`.
 
+mod cli_agent_inspect;
 mod cli_git_colocate;
 mod cli_git_export;
 mod cli_git_import;
@@ -23,6 +24,7 @@ mod git_commands;
 mod git_common;
 #[cfg(windows)]
 mod git_windows;
+mod m8_protected;
 mod proof_verify;
 mod prop_display;
 mod prop_git_agent;

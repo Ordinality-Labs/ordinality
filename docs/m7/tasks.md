@@ -148,6 +148,7 @@ specified negative exits inside the suite. Use fresh synthetic test scopes.
 | `M6` | `cargo test --locked -p pqvcs-server-sim --test integration m6_ -- --test-threads=1` |
 | `ROTATION` | `cargo test --locked -p pqvcs-server-core m7_roster_transition` |
 | `PROOFS` | `cargo test --locked -p pqvcs-server-core m7_protected_proof` then `cargo test --locked -p pqvcs-cli m7_protected_proof` |
+| `PROTECTED-JOURNEY` | `cargo test --locked -p pqvcs-cli --test backend_integration m7_protected_journey -- --test-threads=1` |
 | `VECTORS` | `python -m unittest discover -s docs/m7 -p 'test_wire_*.py'` |
 
 For each changed Rust package also run `bash scripts/check.sh --worker -p PACKAGE -E 'test(m7_CASE)'`

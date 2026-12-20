@@ -6,6 +6,9 @@ use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use pqvcs_cli::git::sync::fault::process::{parse, Action};
+use pqvcs_cli::git::sync::fault::Point;
+
 use crate::common::git::{git, git_ok, init_git, ok, sor_command};
 use crate::common::Sor;
 
@@ -223,4 +226,41 @@ fn an_unknown_point_fails_instead_of_running_unfaulted() {
     assert_ne!(out.status.code(), Some(FAULT_EXIT));
     assert!(String::from_utf8_lossy(&out.stderr).contains("ORD_TEST_FAULT"));
     recover(&sor);
+}
+
+#[test]
+fn export_fault_env_specs_parse() {
+    assert_eq!(parse("index-done"), Some((Point::IndexDone, Action::Exit)));
+    assert_eq!(
+        parse("head-written:exit"),
+        Some((Point::HeadWritten, Action::Exit))
+    );
+    assert_eq!(
+        parse("marker-written:pause"),
+        Some((Point::MarkerWritten, Action::Pause))
+    );
+    assert_eq!(parse("index-done:later"), None);
+    assert_eq!(parse("checkout"), None);
+    assert_eq!(parse(""), None);
+}
+
+#[test]
+fn export_fault_env_names_round_trip() {
+    for point in [
+        Point::MarkerWritten,
+        Point::BeforeRefsTransaction,
+        Point::BeforeRefsBarrier,
+        Point::RefsWritten,
+        Point::BeforeHeadBarrier,
+        Point::HeadWritten,
+        Point::RescueRecorded,
+        Point::IndexCaptured,
+        Point::IndexReplacementStaged,
+        Point::IndexLockAcquired,
+        Point::IndexRenamed,
+        Point::IndexDone,
+        Point::OperationRecorded,
+    ] {
+        assert_eq!(Point::from_name(point.name()), Some(point));
+    }
 }

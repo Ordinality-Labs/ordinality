@@ -10,6 +10,9 @@
 - `crates/pqvcs-server-error/` - shared server error types.
 - `crates/pqvcs-server-qualification/` - server qualification contracts.
 - `crates/pqvcs-server-sim/` - integration simulation and scenarios.
+- `crates/pqvcs-hosted-net/` - mTLS 1.3 hosted transport layer.
+- `crates/pqvcs-hosted-store/` - fenced PostgreSQL hosted store and custody adapters.
+- `crates/pqvcs-hosted-service/` - hosted service dispatch, admission, and standalone daemon binaries.
 - `crates/pqvcs-evidence-gate-adapter/` - strict JSON evidence and handoff adapters.
 - `crates/pqvcs-feature-qualification-adapter/` - feature qualification executable adapter.
 - `crates/pqvcs-e5-test-adapter/` - E5 test lane adapter.
@@ -18,11 +21,7 @@
 
 ## Entry points
 
-- Workspace membership, pinned dependencies, and profiles: `Cargo.toml`.
-- CLI binary and dispatch: `crates/pqvcs-cli/src/main.rs`, `crates/pqvcs-cli/src/lib.rs`.
-- CLI repository state: `crates/pqvcs-cli/src/repo.rs`, `crates/pqvcs-cli/src/ops.rs`.
-- Working-copy scan and checkout: `crates/pqvcs-cli/src/wc/`.
-- Git import/export and colocation: `crates/pqvcs-cli/src/git/`.
-- Kernel public API: `crates/pqvcs-kernel/src/lib.rs`.
-- Server-core modules: `crates/pqvcs-server-core/src/lib.rs`.
-- Local verification: `scripts/check.sh`, `scripts/check.ps1`, `.github/workflows/check.yml`.
+- Workspace dependencies and profiles: `Cargo.toml`.
+- CLI: `crates/pqvcs-cli/src/{main,lib,repo,ops}.rs`, `wc/`, `git/`.
+- Kernel / server-core APIs: `crates/pqvcs-kernel/src/lib.rs`, `crates/pqvcs-server-core/src/lib.rs`.
+- Verification: `scripts/check.sh`, `scripts/check.ps1`, `.github/workflows/check.yml`.

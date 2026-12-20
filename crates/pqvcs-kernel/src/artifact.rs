@@ -380,8 +380,14 @@ pub struct VerifyOptions<'a> {
     /// The name the statement must carry: the artifact's file name without
     /// directories, or the name the user gave (Requirement 9.11).
     pub expected_name: &'a [u8],
+    /// The source repository the statement must carry, if given.
+    pub expected_repo: Option<&'a [u8]>,
+    /// The source revision the statement must carry, if given.
+    pub expected_revision: Option<&'a [u8]>,
     /// The release tag the statement must carry, if given (Requirement 9.12).
     pub expected_tag: Option<&'a [u8]>,
+    /// The CI run the statement must carry, if given.
+    pub expected_run: Option<&'a [u8]>,
 }
 
 /// A verified artifact: what the pinned key signed.
@@ -399,7 +405,7 @@ pub struct VerifiedArtifact {
     pub length: u64,
     /// The Statement_ID.
     pub statement_id: ObjectId,
-    /// The signer's claims, checked by no one but the name and tag checks.
+    /// The signer's claims, checked against any expected values in [`VerifyOptions`].
     pub claims: Claims,
 }
 
@@ -436,8 +442,11 @@ pub fn read_signature_file(r: &mut dyn Read) -> Result<Vec<u8>, ArtifactError> {
 ///    ([`ArtifactError::LengthMismatch`]) and digest
 ///    ([`ArtifactError::DigestMismatch`]);
 /// 8. the statement names `expected_name` ([`ArtifactError::NameMismatch`]; an
-///    absent name never matches) and, if given, `expected_tag`
-///    ([`ArtifactError::TagMismatch`]);
+///    absent name never matches) and, when given, `expected_repo`
+///    ([`ArtifactError::RepoMismatch`]), `expected_revision`
+///    ([`ArtifactError::RevisionMismatch`]), `expected_tag`
+///    ([`ArtifactError::TagMismatch`]), and `expected_run`
+///    ([`ArtifactError::RunMismatch`]) (an absent claim never matches);
 /// 9. the digest pin, if any, equals the artifact's digest under the pin's own
 ///    algorithm, computed in the same read ([`ArtifactError::DigestNotPinned`]).
 ///
@@ -509,9 +518,24 @@ pub fn verify_artifact(
     if record.claims.name.as_deref() != Some(opts.expected_name) {
         return Err(ArtifactError::NameMismatch);
     }
+    if let Some(repo) = opts.expected_repo {
+        if record.claims.source_repository.as_deref() != Some(repo) {
+            return Err(ArtifactError::RepoMismatch);
+        }
+    }
+    if let Some(revision) = opts.expected_revision {
+        if record.claims.source_revision.as_deref() != Some(revision) {
+            return Err(ArtifactError::RevisionMismatch);
+        }
+    }
     if let Some(tag) = opts.expected_tag {
         if record.claims.release_tag.as_deref() != Some(tag) {
             return Err(ArtifactError::TagMismatch);
+        }
+    }
+    if let Some(run) = opts.expected_run {
+        if record.claims.ci_run.as_deref() != Some(run) {
+            return Err(ArtifactError::RunMismatch);
         }
     }
     // 9.
@@ -719,5 +743,121 @@ mod backend_tests {
                 field: "signature algorithm id"
             })
         );
+    }
+
+    #[test]
+    fn verify_artifact_enforces_repo_revision_and_run_claims() {
+        let key = KeyPair::generate(Profile::Strict).unwrap();
+        let data = b"release payload";
+        let (digest, length) =
+            ArtifactDigest::of_reader(HashAlgorithm::Sha384, &mut &data[..]).unwrap();
+        let claims = Claims::new(1_700_000_000_000)
+            .with_name("app.tar.gz")
+            .with_source_repository("https://github.com/org/repo")
+            .with_source_revision("0123456789abcdef0123456789abcdef01234567")
+            .with_release_tag("v1.0.0")
+            .with_ci_run("https://github.com/org/repo/actions/runs/42/attempts/1");
+        let sig = SignatureFile::sign(&key, digest.clone(), length, claims)
+            .unwrap()
+            .encode()
+            .unwrap();
+        let pins = [key.key_id()];
+        let base_opts = VerifyOptions {
+            pins: &pins,
+            profile: None,
+            digest_pin: None,
+            expected_name: b"app.tar.gz",
+            expected_repo: Some(b"https://github.com/org/repo"),
+            expected_revision: Some(b"0123456789abcdef0123456789abcdef01234567"),
+            expected_tag: Some(b"v1.0.0"),
+            expected_run: Some(b"https://github.com/org/repo/actions/runs/42/attempts/1"),
+        };
+        assert!(verify_artifact(&sig, &mut &data[..], &base_opts).is_ok());
+
+        // Differing values return typed mismatch errors.
+        assert!(matches!(
+            verify_artifact(
+                &sig,
+                &mut &data[..],
+                &VerifyOptions {
+                    expected_repo: Some(b"https://github.com/other/repo"),
+                    ..base_opts
+                }
+            ),
+            Err(ArtifactError::RepoMismatch)
+        ));
+        assert!(matches!(
+            verify_artifact(
+                &sig,
+                &mut &data[..],
+                &VerifyOptions {
+                    expected_revision: Some(b"deadbeef"),
+                    ..base_opts
+                }
+            ),
+            Err(ArtifactError::RevisionMismatch)
+        ));
+        assert!(matches!(
+            verify_artifact(
+                &sig,
+                &mut &data[..],
+                &VerifyOptions {
+                    expected_run: Some(b"https://github.com/org/repo/actions/runs/99"),
+                    ..base_opts
+                }
+            ),
+            Err(ArtifactError::RunMismatch)
+        ));
+
+        // Absent claims are treated as mismatches when expected.
+        let minimal_claims = Claims::new(1_700_000_000_000).with_name("app.tar.gz");
+        let minimal_sig = SignatureFile::sign(&key, digest, length, minimal_claims)
+            .unwrap()
+            .encode()
+            .unwrap();
+        let no_optional = VerifyOptions {
+            pins: &pins,
+            profile: None,
+            digest_pin: None,
+            expected_name: b"app.tar.gz",
+            expected_repo: None,
+            expected_revision: None,
+            expected_tag: None,
+            expected_run: None,
+        };
+        assert!(verify_artifact(&minimal_sig, &mut &data[..], &no_optional).is_ok());
+        assert!(matches!(
+            verify_artifact(
+                &minimal_sig,
+                &mut &data[..],
+                &VerifyOptions {
+                    expected_repo: Some(b"https://github.com/org/repo"),
+                    ..no_optional
+                }
+            ),
+            Err(ArtifactError::RepoMismatch)
+        ));
+        assert!(matches!(
+            verify_artifact(
+                &minimal_sig,
+                &mut &data[..],
+                &VerifyOptions {
+                    expected_revision: Some(b"0123456789abcdef0123456789abcdef01234567"),
+                    ..no_optional
+                }
+            ),
+            Err(ArtifactError::RevisionMismatch)
+        ));
+        assert!(matches!(
+            verify_artifact(
+                &minimal_sig,
+                &mut &data[..],
+                &VerifyOptions {
+                    expected_run: Some(b"https://github.com/org/repo/actions/runs/42/attempts/1"),
+                    ..no_optional
+                }
+            ),
+            Err(ArtifactError::RunMismatch)
+        ));
     }
 }

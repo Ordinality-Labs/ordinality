@@ -25,7 +25,7 @@ use std::fmt;
 
 use aws_lc_rs::digest;
 
-use crate::change_proof::canonical_policy_digest;
+use crate::change_proof::{canonical_policy_digest, ProofEnvelope, ProofRecord, RecordKind};
 use crate::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedPolicyPin, HostedScope, RetentionTerms,
     TransferKind,
@@ -61,6 +61,79 @@ fn sha384_parts(parts: &[&[u8]]) -> [u8; 48] {
         bytes.extend_from_slice(part);
     }
     sha384(&bytes)
+}
+
+/// Exact failure while binding a decoded proof envelope to one hosted scope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProofScopeValidationError {
+    /// A decoded proof field required for scope binding is absent or malformed.
+    MalformedInput(&'static str),
+    /// The proof is structurally readable but names another repository pin.
+    Mismatch,
+}
+
+fn proof_record(
+    envelope: &ProofEnvelope,
+    kind: RecordKind,
+) -> Result<&ProofRecord, ProofScopeValidationError> {
+    envelope
+        .record(kind)
+        .ok_or(ProofScopeValidationError::MalformedInput(
+            "canonical proof record",
+        ))
+}
+
+fn proof_bytes(record: &ProofRecord, field: u64) -> Result<&[u8], ProofScopeValidationError> {
+    record
+        .bytes(field)
+        .ok_or(ProofScopeValidationError::MalformedInput(
+            "canonical proof byte field",
+        ))
+}
+
+fn proof_uint(record: &ProofRecord, field: u64) -> Result<u64, ProofScopeValidationError> {
+    record
+        .uint(field)
+        .ok_or(ProofScopeValidationError::MalformedInput(
+            "canonical proof integer field",
+        ))
+}
+
+fn proof_id16(
+    record: &ProofRecord,
+    field: u64,
+    what: &'static str,
+) -> Result<[u8; 16], ProofScopeValidationError> {
+    let bytes = proof_bytes(record, field)?;
+    let mut out = [0u8; 16];
+    if bytes.len() != out.len() {
+        return Err(ProofScopeValidationError::MalformedInput(what));
+    }
+    out.copy_from_slice(bytes);
+    Ok(out)
+}
+
+/// Validates every repository identity pin that a proof is allowed to retain
+/// or review under `scope`. This includes the publication target, because a
+/// proof minted for another target is foreign even when its repository IDs match.
+pub(crate) fn validate_proof_scope(
+    envelope: &ProofEnvelope,
+    scope: &HostedScope,
+) -> Result<(), ProofScopeValidationError> {
+    let header = proof_record(envelope, RecordKind::Header)?;
+    let repository = proof_record(envelope, RecordKind::Repository)?;
+    let publication = proof_record(envelope, RecordKind::Publication)?;
+    if proof_id16(repository, 2, "proof repository id")? != scope.repository.repository_id
+        || proof_uint(header, 4)? != scope.repository.format
+        || proof_bytes(header, 5)? != scope.repository.hash_algorithm
+        || proof_bytes(header, 6)? != scope.repository.signature_profile
+        || proof_id16(repository, 3, "proof authority journal id")? != scope.authority_journal_id
+        || proof_id16(repository, 4, "proof target log id")? != scope.target_log_id
+        || proof_bytes(publication, 2)? != scope.target
+    {
+        return Err(ProofScopeValidationError::Mismatch);
+    }
+    Ok(())
 }
 
 /// A bounded client-selected mutation request identifier.
@@ -466,7 +539,7 @@ pub struct PolicyPublishReport {
 }
 
 /// Deterministic sans-I/O hosted control-plane state.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct HostedScopeService {
     enrollments: BTreeMap<HostedScope, EnrollmentPreview>,
     grants: BTreeMap<(HostedScope, [u8; 16]), BTreeSet<HostedGrant>>,
@@ -634,7 +707,7 @@ impl HostedScopeService {
                     None => release.epoch == 0 && release.predecessor_policy_digest.is_none(),
                     Some(active) => {
                         release.policy_id == active.policy_id
-                            && release.epoch == active.epoch.saturating_add(1)
+                            && active.epoch.checked_add(1) == Some(release.epoch)
                             && release.predecessor_policy_digest == Some(active.digest)
                     }
                 };
@@ -939,6 +1012,16 @@ impl HostedScopeService {
         self.policies.get(scope).and_then(|state| state.active)
     }
 
+    /// Active policy release in an exact scope. Adapter-internal inspection only;
+    /// distribution of this release remains subject to the normal read path.
+    pub fn active_policy_release(&self, scope: &HostedScope) -> Option<&ScopedPolicyRelease> {
+        self.policies.get(scope).and_then(|state| {
+            state
+                .active
+                .and_then(|active| state.releases.get(&(active.epoch, active.digest)))
+        })
+    }
+
     /// Number of immutable policy releases stored in an exact scope. Adapter-internal inspection only.
     pub fn policy_release_count(&self, scope: &HostedScope) -> usize {
         self.policies
@@ -988,7 +1071,8 @@ impl HostedScopeService {
             .is_some_and(|grants| grants.contains(&grant))
     }
 
-    pub(crate) fn authorized(
+    /// Whether the authenticated caller currently holds the scoped operation grant.
+    pub fn authorized(
         &self,
         caller: HostedCaller,
         scope: &HostedScope,
@@ -1442,5 +1526,45 @@ mod tests {
             HostOutcome::DenyScope
         );
         assert_eq!(receipt.operation, HostedOperation::ExportEvidence);
+    }
+
+    #[test]
+    fn publish_policy_refuses_different_release_at_u64_max_epoch() {
+        let (mut service, alpha, _admin, client) = enroll_alpha();
+        let active_bytes = b"policy-max-a".to_vec();
+        let active_digest = crate::change_proof::canonical_policy_digest(&active_bytes);
+        let active_pin = HostedPolicyPin {
+            policy_id: [40; 48],
+            epoch: u64::MAX,
+            digest: active_digest,
+        };
+        service.policies.entry(alpha.clone()).or_default().active = Some(active_pin);
+
+        let next_bytes = b"policy-max-b".to_vec();
+        let next = ScopedPolicyRelease {
+            scope: alpha.clone(),
+            team_id: alpha.team_id,
+            repository: alpha.repository.repository_id,
+            branch_or_target: alpha.target.clone(),
+            policy_id: [40; 48],
+            epoch: u64::MAX,
+            version: u64::MAX,
+            digest: crate::change_proof::canonical_policy_digest(&next_bytes),
+            predecessor_policy_digest: Some(active_digest),
+            policy_bytes: next_bytes,
+            signer_key_id: [7; 48],
+            bytes: b"signed-max-b".to_vec(),
+        };
+        let outcome = service
+            .publish_policy(
+                client,
+                &alpha,
+                &HostedRequestId::new(b"publish-max-b".to_vec()).unwrap(),
+                next,
+            )
+            .unwrap();
+        assert_eq!(outcome, HostOutcome::Conflict);
+        assert_eq!(service.active_policy_pin(&alpha), Some(active_pin));
+        assert_eq!(service.policy_activation_count(&alpha), 0);
     }
 }

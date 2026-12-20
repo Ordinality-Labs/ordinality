@@ -332,6 +332,7 @@ fn analyze_metadata(
     violations.extend(check_workspace_pins(workspace_toml));
     violations.extend(check_dependency_pins(metadata));
     violations.extend(check_crypto_provider(metadata));
+    violations.extend(check_hosted_database_boundary(metadata));
     violations.extend(check_trust_boundaries(metadata));
     violations.extend(check_server_core(metadata, sources));
     violations.extend(check_server_sim(metadata, sources));
@@ -564,6 +565,117 @@ fn check_trust_boundaries(metadata: &Metadata) -> Vec<Violation> {
     out
 }
 
+fn scoped_postgres_crypto_parents(name: &str) -> Option<&'static [&'static str]> {
+    match name {
+        "hmac" | "sha2" | "md-5" => Some(&["postgres-protocol"]),
+        "chacha20" => Some(&["rand"]),
+        "openssl" => Some(&["native-tls"]),
+        "openssl-sys" => Some(&["native-tls", "openssl"]),
+        _ => None,
+    }
+}
+
+/// ring is admitted only as the inert, feature-disabled optional edge of
+/// rustls-webpki: cargo metadata's resolve graph cannot prune disabled
+/// optional dependency edges, while `cargo tree -e normal` confirms ring is
+/// never compiled because neither the `ring` feature of rustls-webpki nor any
+/// rustls ring provider is enabled anywhere in the workspace. Any additional
+/// production inbound parent, or ring appearing for any other dependent,
+/// remains a secondary-cryptography violation.
+fn is_inert_webpki_ring(
+    metadata: &Metadata,
+    production_reachable: &BTreeSet<String>,
+    package_id: &str,
+    name: &str,
+) -> bool {
+    if name != "ring" {
+        return false;
+    }
+    let mut inbound = 0_usize;
+    for (parent_id, node) in &metadata.nodes {
+        if !production_reachable.contains(parent_id)
+            || !node.deps.iter().any(|edge| edge.pkg == package_id)
+        {
+            continue;
+        }
+        inbound = inbound.saturating_add(1);
+        let Some(parent) = metadata.packages.get(parent_id) else {
+            return false;
+        };
+        if parent.name != "rustls-webpki" {
+            return false;
+        }
+    }
+    inbound != 0
+}
+
+fn is_scoped_postgres_crypto(
+    metadata: &Metadata,
+    production_reachable: &BTreeSet<String>,
+    package_id: &str,
+    name: &str,
+) -> bool {
+    let Some(allowed_parents) = scoped_postgres_crypto_parents(name) else {
+        return false;
+    };
+    let mut inbound = 0_usize;
+    for (parent_id, node) in &metadata.nodes {
+        if !production_reachable.contains(parent_id)
+            || !node.deps.iter().any(|edge| edge.pkg == package_id)
+        {
+            continue;
+        }
+        inbound = inbound.saturating_add(1);
+        let Some(parent) = metadata.packages.get(parent_id) else {
+            return false;
+        };
+        if !allowed_parents.contains(&parent.name.as_str()) {
+            return false;
+        }
+    }
+    inbound != 0
+}
+
+fn check_hosted_database_boundary(metadata: &Metadata) -> Vec<Violation> {
+    const POSTGRES_IMPLEMENTATION: [&str; 7] = [
+        "postgres",
+        "postgres-native-tls",
+        "native-tls",
+        "tokio-native-tls",
+        "tokio-postgres",
+        "postgres-protocol",
+        "postgres-types",
+    ];
+    const HOSTED_STORE_DIRECT: [&str; 3] = ["postgres", "postgres-native-tls", "native-tls"];
+
+    let mut out = Vec::new();
+    for package in workspace_packages(metadata) {
+        for dep in package
+            .dependencies
+            .iter()
+            .filter(|dep| dep.kind & (KIND_NORMAL | KIND_BUILD) != 0)
+        {
+            let Some(resolved) = resolved_dependency_package(metadata, package, dep) else {
+                continue;
+            };
+            if !POSTGRES_IMPLEMENTATION.contains(&resolved.name.as_str()) {
+                continue;
+            }
+            let allowed = package.name == "pqvcs-hosted-store"
+                && HOSTED_STORE_DIRECT.contains(&resolved.name.as_str());
+            if !allowed {
+                out.push(Violation::ForbiddenDependency {
+                    rule: BoundaryRule::AuthoritativePath,
+                    dependent: package.name.clone(),
+                    dependency: resolved.name.clone(),
+                    category: "hosted PostgreSQL implementation",
+                });
+            }
+        }
+    }
+    out
+}
+
 fn check_crypto_provider(metadata: &Metadata) -> Vec<Violation> {
     let mut out = Vec::new();
     for (package, expected) in [("aws-lc-rs", "1.19.0"), ("aws-lc-sys", "0.47.0")] {
@@ -596,9 +708,14 @@ fn check_crypto_provider(metadata: &Metadata) -> Vec<Violation> {
         if root.name == "pqvcs-server-sim" {
             continue;
         }
-        for (name, _) in reachable_names(metadata, root) {
-            let bench_only_chacha_rng = name == "chacha20" && root.name != "pqvcs-bench";
-            if is_secondary_crypto(&name) || bench_only_chacha_rng {
+        let production_reachable = reachable_normal_build(metadata, &root.id);
+        for (name, id) in reachable_names(metadata, root) {
+            let controlled_crypto = is_secondary_crypto(&name) || name == "chacha20";
+            let allowed_crypto =
+                is_scoped_postgres_crypto(metadata, &production_reachable, &id, &name)
+                    || is_inert_webpki_ring(metadata, &production_reachable, &id, &name)
+                    || (name == "chacha20" && root.name == "pqvcs-bench");
+            if controlled_crypto && !allowed_crypto {
                 out.push(Violation::SecondaryCrypto {
                     dependent: root.name.clone(),
                     dependency: name,

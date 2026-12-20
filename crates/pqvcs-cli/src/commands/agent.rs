@@ -9,35 +9,106 @@
 //! substitute device identity or attributing the dead run's files to the wrong
 //! run inside a scoped environment.
 
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::path::Path;
 use std::process::{Child, Command};
+use std::rc::Rc;
 
-use clap::Args;
+use clap::{Args, Subcommand, ValueEnum};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::SecretKey;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{ChangeId, View};
-use pqvcs_kernel::record::{op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord};
+use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
+use pqvcs_kernel::record::{
+    op_type, ActionType, DelegationRecord, DelegationScope, LocalOperationRecord, SignedRecord,
+};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
+use crate::display::escape;
 use crate::error::CliError;
+use crate::json::{self, Json};
 use crate::keys::{
     device_signer, existing_device_signer, publish_delegation, Signer, AGENT_KEY_VAR, AGENT_RUN_VAR,
 };
-use crate::ops::{record, OpIndex};
+use crate::ops::{record, IndexedOp, OpIndex};
 use crate::repo::{flush_dir, LockMode, Repo};
 use crate::wc;
-use crate::wc::state::{PathState, WcState};
+use crate::wc::state::{Entry, PathState, WcState};
+use crate::wc::tree::{flatten, EmptyDirs};
+
+/// Lifecycle status of an agent run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum RunStatus {
+    /// The run is open in the log and its active lock is currently held.
+    Active,
+    /// The run ended normally with a `run end` operation.
+    Ended,
+    /// The run was closed as dead by a later writing command.
+    Closed,
+    /// The run is open in the log, but its active lock is not held.
+    Dead,
+}
+
+impl RunStatus {
+    /// The stable lowercase status name used in text and JSON output.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Ended => "ended",
+            Self::Closed => "closed",
+            Self::Dead => "dead",
+        }
+    }
+}
+
+/// Inspection subcommands of `ord agent`.
+#[derive(Debug, Subcommand)]
+pub enum AgentCommand {
+    /// List recorded agent runs.
+    List(AgentListArgs),
+    /// Show metadata and changed files for one agent run.
+    Show(AgentShowArgs),
+}
+
+/// Arguments of `ord agent list`.
+#[derive(Debug, Args)]
+pub struct AgentListArgs {
+    /// Show at most this many agent runs.
+    #[arg(short = 'n', value_name = "N")]
+    pub count: Option<u64>,
+    /// Filter by run status.
+    #[arg(long, value_enum)]
+    pub status: Option<RunStatus>,
+    /// Write the stable JSON envelope instead of human-readable text.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Arguments of `ord agent show`.
+#[derive(Debug, Args)]
+pub struct AgentShowArgs {
+    /// The agent run to inspect (a Run_ID hex prefix).
+    #[arg(value_name = "PREFIX")]
+    pub run: String,
+    /// Write the stable JSON envelope instead of human-readable text.
+    #[arg(long)]
+    pub json: bool,
+}
 
 /// Arguments of `ord agent`.
 #[derive(Debug, Args)]
+#[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
 pub struct AgentArgs {
+    /// Optional inspection subcommand (`list` or `show`).
+    #[command(subcommand)]
+    pub subcommand: Option<AgentCommand>,
     /// The agent's name, recorded as the workload ID `local:<name>`.
     #[arg(long, default_value = "agent")]
     pub name: String,
@@ -49,10 +120,17 @@ pub struct AgentArgs {
     pub command: Vec<OsString>,
 }
 
-/// Runs a command under its own key (Requirement 13.1). The child's exit
+/// Runs a command under its own key (Requirement 13.1), or dispatches to
+/// read-only agent run inspection (`list` / `show`). The child's exit
 /// status becomes this process's exit status; a signal is status 1
 /// (Requirement 13.8).
 pub fn agent(args: &AgentArgs) -> Result<(), CliError> {
+    if let Some(subcommand) = &args.subcommand {
+        return match subcommand {
+            AgentCommand::List(list_args) => agent_list(list_args),
+            AgentCommand::Show(show_args) => agent_show(show_args),
+        };
+    }
     let status = run_agent(args)?;
     if status == 0 {
         Ok(())
@@ -477,6 +555,396 @@ pub fn close_dead_runs(
         scan.state.save(repo)?;
     }
     Ok(())
+}
+
+/// A Tree's entries by `/`-separated path, with ordinary directories expanded.
+type FlatTree = BTreeMap<Vec<u8>, Entry>;
+
+/// Metadata summary for one recorded agent run.
+struct RunSummary {
+    run_id: String,
+    workload: Option<Vec<u8>>,
+    status: RunStatus,
+    started_at: u64,
+    ended_at: Option<u64>,
+    start_op: ObjectId,
+    end_op: Option<ObjectId>,
+    operations: u64,
+}
+
+/// Lists recorded agent runs under a shared read lock without mutating state.
+fn agent_list(args: &AgentListArgs) -> Result<(), CliError> {
+    let cwd = std::env::current_dir().map_err(|e| io_err(Path::new("."), e))?;
+    let repo = Repo::open(&cwd, LockMode::Read)?;
+    let idx = super::log::open_index(&repo)?;
+
+    let mut seen = BTreeSet::new();
+    let mut starts = Vec::new();
+    for op in idx
+        .ops()
+        .iter()
+        .filter(|op| op.op_type == op_type::RUN_START)
+    {
+        let Some(run) = op.run.as_deref() else {
+            continue;
+        };
+        if seen.insert(run.to_vec()) {
+            starts.push(op);
+        }
+    }
+    starts.reverse();
+
+    let limit = args
+        .count
+        .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
+    let mut runs = Vec::new();
+    for start in starts {
+        if runs.len() >= limit {
+            break;
+        }
+        let end = run_end(&idx, start);
+        let summary = summarize_run(&repo, &idx, start, end)?;
+        if args.status.is_some_and(|want| summary.status != want) {
+            continue;
+        }
+        runs.push(summary);
+    }
+
+    if args.json {
+        let items = runs
+            .iter()
+            .map(|summary| Json::Object(run_summary_fields(summary)))
+            .collect();
+        return super::log::print(&json::success(
+            "agent list",
+            Json::Object(vec![("runs", Json::Array(items))]),
+        ));
+    }
+
+    let mut out = String::new();
+    for run in &runs {
+        let prefix = super::log::prefix(&run.run_id, super::log::RUN_PREFIX);
+        let workload = run
+            .workload
+            .as_deref()
+            .map_or_else(|| "(workload unknown)".to_owned(), escape);
+        let started = super::log::format_time(run.started_at);
+        let ended = run
+            .ended_at
+            .map_or_else(|| "-".to_owned(), super::log::format_time);
+        let ops_word = if run.operations == 1 { "op" } else { "ops" };
+        let _ = writeln!(
+            out,
+            "{prefix}  {:<6}  {started}  {ended:<20}  {} {ops_word}  {workload}",
+            run.status.as_str(),
+            run.operations,
+        );
+    }
+    super::log::print(&out)
+}
+
+/// Shows metadata and changed files for one agent run under a shared read lock.
+fn agent_show(args: &AgentShowArgs) -> Result<(), CliError> {
+    let cwd = std::env::current_dir().map_err(|e| io_err(Path::new("."), e))?;
+    let repo = Repo::open(&cwd, LockMode::Read)?;
+    let idx = super::log::open_index(&repo)?;
+
+    let start = resolve_run(&idx, &args.run)?;
+    let end = run_end(&idx, start);
+    let summary = summarize_run(&repo, &idx, start, end)?;
+    let changed = changed_by_run(&repo, &idx, start, end)?;
+
+    if args.json {
+        let mut members = run_summary_fields(&summary);
+        let paths = changed
+            .iter()
+            .map(|path| Json::text(escape(path)))
+            .collect();
+        members.push(("changed_paths", Json::Array(paths)));
+        return super::log::print(&json::success("agent show", Json::Object(members)));
+    }
+
+    let mut out = String::new();
+    let workload = summary
+        .workload
+        .as_deref()
+        .map_or_else(|| "(workload unknown)".to_owned(), escape);
+    let _ = writeln!(out, "run:        {}", summary.run_id);
+    let _ = writeln!(out, "workload:   {workload}");
+    let _ = writeln!(out, "status:     {}", summary.status.as_str());
+    let _ = writeln!(
+        out,
+        "started:    {}  {}",
+        super::log::format_time(summary.started_at),
+        super::log::hex_prefix(summary.start_op.digest(), super::log::HEX_PREFIX),
+    );
+    if let (Some(ended_at), Some(end_op)) = (summary.ended_at, summary.end_op.as_ref()) {
+        let _ = writeln!(
+            out,
+            "ended:      {}  {}",
+            super::log::format_time(ended_at),
+            super::log::hex_prefix(end_op.digest(), super::log::HEX_PREFIX),
+        );
+    }
+    let _ = writeln!(out, "operations: {}", summary.operations);
+    if changed.is_empty() {
+        let _ = writeln!(out, "changed:    (none)");
+    } else {
+        let _ = writeln!(out, "changed ({}):", changed.len());
+        for path in &changed {
+            let _ = writeln!(out, "  {}", escape(path));
+        }
+    }
+    super::log::print(&out)
+}
+
+fn run_summary_fields(summary: &RunSummary) -> Vec<(&'static str, Json)> {
+    vec![
+        ("run_id", Json::text(summary.run_id.clone())),
+        (
+            "workload",
+            summary
+                .workload
+                .as_deref()
+                .map_or(Json::Null, |w| Json::text(escape(w))),
+        ),
+        ("status", Json::text(summary.status.as_str())),
+        (
+            "started_at",
+            Json::text(super::log::format_time(summary.started_at)),
+        ),
+        (
+            "ended_at",
+            summary
+                .ended_at
+                .map_or(Json::Null, |t| Json::text(super::log::format_time(t))),
+        ),
+        ("start_op", Json::text(summary.start_op.render())),
+        (
+            "end_op",
+            summary
+                .end_op
+                .as_ref()
+                .map_or(Json::Null, |id| Json::text(id.render())),
+        ),
+        ("operations", Json::Number(summary.operations)),
+    ]
+}
+
+fn summarize_run(
+    repo: &Repo,
+    idx: &OpIndex,
+    start: &IndexedOp,
+    end: &IndexedOp,
+) -> Result<RunSummary, CliError> {
+    let run = start
+        .run
+        .as_deref()
+        .ok_or_else(|| corrupt(start.position))?;
+    let status = classify_run_status(repo, idx, start, end)?;
+    let start_record = decode_record(idx, start.position)?;
+    let workload = start_record
+        .delegation
+        .as_deref()
+        .and_then(|named| super::log::read_workload(repo, run, named));
+    let closed = matches!(status, RunStatus::Ended | RunStatus::Closed);
+    let ended_at = if closed {
+        Some(decode_record(idx, end.position)?.client_time)
+    } else {
+        None
+    };
+    let end_op = closed.then(|| end.op_id.clone());
+    let operations = u64::try_from(
+        idx.ops()
+            .iter()
+            .filter(|op| {
+                op.position >= start.position
+                    && op.position <= end.position
+                    && (op.signer == start.signer
+                        || (op.op_type == op_type::RUN_CLOSED
+                            && op.second_input.as_ref() == Some(&start.op_id)))
+            })
+            .count(),
+    )
+    .unwrap_or(u64::MAX);
+    Ok(RunSummary {
+        run_id: hex::encode(run),
+        workload,
+        status,
+        started_at: start_record.client_time,
+        ended_at,
+        start_op: start.op_id.clone(),
+        end_op,
+        operations,
+    })
+}
+
+/// Classifies an agent run using [`OpIndex::run_is_open`] and a non-mutating
+/// shared lock probe on `.sor/runs/<run>/active`.
+fn classify_run_status(
+    repo: &Repo,
+    idx: &OpIndex,
+    start: &IndexedOp,
+    end: &IndexedOp,
+) -> Result<RunStatus, CliError> {
+    if !idx.run_is_open(&start.op_id) {
+        return Ok(if end.op_type == op_type::RUN_END {
+            RunStatus::Ended
+        } else {
+            RunStatus::Closed
+        });
+    }
+    let Some(run) = start
+        .run
+        .as_deref()
+        .and_then(|r| <[u8; 16]>::try_from(r).ok())
+    else {
+        return Ok(RunStatus::Dead);
+    };
+    let path = repo
+        .dir()
+        .join("runs")
+        .join(hex::encode(run))
+        .join("active");
+    let file = match File::open(&path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(RunStatus::Dead),
+        Err(source) => return Err(io_err(&path, source)),
+    };
+    match file.try_lock_shared() {
+        Ok(()) => {
+            drop(file);
+            Ok(RunStatus::Dead)
+        }
+        Err(TryLockError::WouldBlock) => Ok(RunStatus::Active),
+        Err(TryLockError::Error(source)) => Err(io_err(&path, source)),
+    }
+}
+
+fn decode_record(idx: &OpIndex, position: usize) -> Result<LocalOperationRecord, CliError> {
+    let stored = idx
+        .records()
+        .get(position)
+        .ok_or_else(|| corrupt(position))?;
+    let signed = stored
+        .to_signed::<LocalOperationRecord>()
+        .map_err(|_| corrupt(position))?;
+    signed.decode_record().map_err(|_| corrupt(position))
+}
+
+/// Finds the run start Operation whose 16-byte Run_ID matches a hex prefix.
+/// Repeating a start for the same Run_ID is the malformed-log case, not an
+/// ambiguity; different matching Run_IDs are.
+pub(crate) fn resolve_run<'a>(idx: &'a OpIndex, prefix: &str) -> Result<&'a IndexedOp, CliError> {
+    let valid =
+        !prefix.is_empty() && prefix.len() <= 32 && prefix.bytes().all(|b| b.is_ascii_hexdigit());
+    if !valid {
+        return Err(CliError::UnknownRun(prefix.to_owned()));
+    }
+    let needle = prefix.to_ascii_lowercase();
+    let mut first = None;
+    let mut runs = BTreeSet::new();
+    for op in idx
+        .ops()
+        .iter()
+        .filter(|op| op.op_type == op_type::RUN_START)
+    {
+        let Some(run) = op.run.as_deref() else {
+            continue;
+        };
+        if !hex::encode(run).starts_with(&needle) {
+            continue;
+        }
+        if first.is_none() {
+            first = Some(op);
+        }
+        runs.insert(run.to_vec());
+    }
+    match runs.len() {
+        0 => Err(CliError::UnknownRun(prefix.to_owned())),
+        1 => first.ok_or_else(|| CliError::UnknownRun(prefix.to_owned())),
+        _ => Err(CliError::Kernel(KernelError::InvalidParams(
+            "ambiguous agent run prefix; use more Run_ID digits",
+        ))),
+    }
+}
+
+/// The Operation whose output View is the run's after-Tree: its end or run
+/// closed Operation, or the run's last Operation when it has neither
+/// (Requirement 14.3).
+pub(crate) fn run_end<'a>(idx: &'a OpIndex, start: &'a IndexedOp) -> &'a IndexedOp {
+    if let Some(end) = idx.ops().iter().find(|op| {
+        op.position > start.position
+            && ((op.op_type == op_type::RUN_END && op.run == start.run)
+                || (op.op_type == op_type::RUN_CLOSED
+                    && op.second_input.as_ref() == Some(&start.op_id)))
+    }) {
+        return end;
+    }
+    idx.ops()
+        .iter()
+        .rev()
+        .find(|op| op.run == start.run)
+        .unwrap_or(start)
+}
+
+/// Every path changed by an Operation signed with the run's Agent_Key, or by
+/// the run closed Operation, between the start and end inclusive.
+pub(crate) fn changed_by_run(
+    repo: &Repo,
+    idx: &OpIndex,
+    start: &IndexedOp,
+    end: &IndexedOp,
+) -> Result<BTreeSet<Vec<u8>>, CliError> {
+    let mut cache: HashMap<ObjectId, Rc<FlatTree>> = HashMap::new();
+    let mut paths = BTreeSet::new();
+    for op in idx
+        .ops()
+        .iter()
+        .filter(|op| op.position >= start.position && op.position <= end.position)
+    {
+        let counts = op.signer == start.signer
+            || (op.op_type == op_type::RUN_CLOSED
+                && op.second_input.as_ref() == Some(&start.op_id));
+        if !counts {
+            continue;
+        }
+        let input = op.input_view.as_ref().ok_or_else(|| corrupt(op.position))?;
+        let before = flat_view_cached(repo, input, &mut cache)?;
+        let after = flat_view_cached(repo, &op.output_view, &mut cache)?;
+        for path in before.keys().chain(after.keys()) {
+            if before.get(path) != after.get(path) {
+                paths.insert(path.clone());
+            }
+        }
+    }
+    Ok(paths)
+}
+
+fn flat_view_cached(
+    repo: &Repo,
+    view_id: &ObjectId,
+    cache: &mut HashMap<ObjectId, Rc<FlatTree>>,
+) -> Result<Rc<FlatTree>, CliError> {
+    if let Some(flat) = cache.get(view_id) {
+        return Ok(Rc::clone(flat));
+    }
+    let view = View::decode(&repo.store().get(view_id)?).map_err(KernelError::from)?;
+    let change =
+        Change::decode(&repo.store().get(&view.working_copy)?).map_err(KernelError::from)?;
+    let root = Tree::decode(&repo.store().get(&change.tree)?).map_err(KernelError::from)?;
+    let mut flat = BTreeMap::new();
+    flatten(repo.store(), &root, &mut flat, None, EmptyDirs::Keep)?;
+    let flat = Rc::new(flat);
+    cache.insert(view_id.clone(), Rc::clone(&flat));
+    Ok(flat)
+}
+
+fn corrupt(position: usize) -> CliError {
+    KernelError::Corrupt {
+        index: u64::try_from(position).unwrap_or(u64::MAX),
+    }
+    .into()
 }
 
 fn io_err(path: &Path, source: io::Error) -> CliError {

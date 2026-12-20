@@ -166,7 +166,9 @@ The synthetic service cancelled at logical time `20000` ms. Under the G1
 internal/synthetic terms, the seven-day post-cancellation export cutoff was
 `604820000` ms.
 
-- export exactly at cutoff: `host-accepted`
+- frozen export creation before cancellation: `host-accepted`
+- new export creation after cancellation, including at the cutoff: `host-deny-scope`
+- frozen export download exactly at cutoff: `host-inert-retry` with byte-identical export bytes
 - export creation at cutoff + 1 ms: `host-deny-scope`
 - export download at cutoff + 1 ms: `host-deny-scope`
 - decoded export contained `change.ocp` and

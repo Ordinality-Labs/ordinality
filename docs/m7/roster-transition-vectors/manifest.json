@@ -1,0 +1,2476 @@
+{
+  "cases": [
+    {
+      "base": "genesis",
+      "expect": {
+        "rosterSha384": "99a4d147359c96ea540329242f5dfa4319ddf25bbb74b6385e66567e437ec260802a2ccbcb2374a27d730732a4bf0b09",
+        "status": "accept",
+        "toRoster": "99a4d147359c96ea540329242f5dfa4319ddf25bbb74b6385e66567e437ec260802a2ccbcb2374a27d730732a4bf0b09",
+        "transitionId": "bab8c094f269f59c0bf900f091e4c6d29935c14690c56e17a7fd23232c0cba29eec568aea780a79b9318996deac75151"
+      },
+      "facts": {
+        "authority": {
+          "cut": {
+            "lastOldReceipt": "505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "lastOldSize": 11
+          },
+          "fromEpoch": 0,
+          "fromRoster": "1b9490e0490f18ec9e1bdaab9f2855cae65a2142da789e1f13d21d0ec2d829819a1c13baa421c6ef379384e6124e99df",
+          "policy": {
+            "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+            "epoch": 7,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "previousTransition": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "signerKeyIds": [
+            "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+          ]
+        },
+        "policyCommit": {
+          "cut": {
+            "lastOldReceipt": "505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "lastOldSize": 11
+          },
+          "priorPolicy": {
+            "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+            "epoch": 7,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "successorPolicy": {
+            "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+            "epoch": 8,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "toRoster": "99a4d147359c96ea540329242f5dfa4319ddf25bbb74b6385e66567e437ec260802a2ccbcb2374a27d730732a4bf0b09",
+          "transitionId": "bab8c094f269f59c0bf900f091e4c6d29935c14690c56e17a7fd23232c0cba29eec568aea780a79b9318996deac75151"
+        },
+        "signatureValid": true
+      },
+      "file": "accept-epoch-1.bin",
+      "id": "accept-epoch-1",
+      "policy": {
+        "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+        "epoch": 7,
+        "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+      },
+      "policySignerKeyIds": [
+        "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+      ],
+      "profiles": [
+        "strict",
+        "default"
+      ],
+      "stateOverride": {}
+    },
+    {
+      "base": "accept-epoch-1",
+      "expect": {
+        "rosterSha384": "c8e00a76a96de9e0f02c114ed16bb4ac23360bba6dffa2e888bae7be5c28e0379f78a2487423d9beca30ff3e2566bf45",
+        "status": "accept",
+        "toRoster": "c8e00a76a96de9e0f02c114ed16bb4ac23360bba6dffa2e888bae7be5c28e0379f78a2487423d9beca30ff3e2566bf45",
+        "transitionId": "c0a4e423a790667d1a85567d3b5e20e58bde55de0babf2ebf9f96c47622ec838f2ae8622c8d9c1dc9d2708ea9a80148b"
+      },
+      "facts": {
+        "authority": {
+          "cut": {
+            "lastOldReceipt": "515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b"
+            },
+            "lastOldSize": 12
+          },
+          "fromEpoch": 1,
+          "fromRoster": "99a4d147359c96ea540329242f5dfa4319ddf25bbb74b6385e66567e437ec260802a2ccbcb2374a27d730732a4bf0b09",
+          "policy": {
+            "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+            "epoch": 8,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "previousTransition": "bab8c094f269f59c0bf900f091e4c6d29935c14690c56e17a7fd23232c0cba29eec568aea780a79b9318996deac75151",
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "signerKeyIds": [
+            "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+          ]
+        },
+        "policyCommit": {
+          "cut": {
+            "lastOldReceipt": "515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b"
+            },
+            "lastOldSize": 12
+          },
+          "priorPolicy": {
+            "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+            "epoch": 8,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "successorPolicy": {
+            "digest": "2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a",
+            "epoch": 9,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "toRoster": "c8e00a76a96de9e0f02c114ed16bb4ac23360bba6dffa2e888bae7be5c28e0379f78a2487423d9beca30ff3e2566bf45",
+          "transitionId": "c0a4e423a790667d1a85567d3b5e20e58bde55de0babf2ebf9f96c47622ec838f2ae8622c8d9c1dc9d2708ea9a80148b"
+        },
+        "signatureValid": true
+      },
+      "file": "accept-epoch-2.bin",
+      "id": "accept-epoch-2",
+      "policy": {
+        "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+        "epoch": 8,
+        "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+      },
+      "policySignerKeyIds": [
+        "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+      ],
+      "profiles": [
+        "strict",
+        "default"
+      ],
+      "stateOverride": {}
+    },
+    {
+      "base": "genesis",
+      "expect": {
+        "rosterSha384": "99a4d147359c96ea540329242f5dfa4319ddf25bbb74b6385e66567e437ec260802a2ccbcb2374a27d730732a4bf0b09",
+        "status": "accept",
+        "toRoster": "99a4d147359c96ea540329242f5dfa4319ddf25bbb74b6385e66567e437ec260802a2ccbcb2374a27d730732a4bf0b09",
+        "transitionId": "c5db6027c3a874511489dd417c25d5f91cd96d891ebd7c1866a4cba177a3eb10fc9e9d8d961349e6255b5e8c5425172b"
+      },
+      "facts": {
+        "authority": {
+          "cut": {
+            "lastOldReceipt": "505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "lastOldSize": 11
+          },
+          "fromEpoch": 0,
+          "fromRoster": "1b9490e0490f18ec9e1bdaab9f2855cae65a2142da789e1f13d21d0ec2d829819a1c13baa421c6ef379384e6124e99df",
+          "policy": {
+            "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+            "epoch": 7,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "previousTransition": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "signerKeyIds": [
+            "4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e",
+            "4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f"
+          ]
+        },
+        "policyCommit": {
+          "cut": {
+            "lastOldReceipt": "505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "lastOldSize": 11
+          },
+          "priorPolicy": {
+            "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+            "epoch": 7,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "successorPolicy": {
+            "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+            "epoch": 8,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "toRoster": "99a4d147359c96ea540329242f5dfa4319ddf25bbb74b6385e66567e437ec260802a2ccbcb2374a27d730732a4bf0b09",
+          "transitionId": "c5db6027c3a874511489dd417c25d5f91cd96d891ebd7c1866a4cba177a3eb10fc9e9d8d961349e6255b5e8c5425172b"
+        },
+        "signatureValid": true
+      },
+      "file": "accept-epoch-1-default-profile.bin",
+      "id": "accept-epoch-1-default-profile",
+      "policy": {
+        "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+        "epoch": 7,
+        "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+      },
+      "policySignerKeyIds": [
+        "4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e",
+        "4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f"
+      ],
+      "profiles": [
+        "strict",
+        "default"
+      ],
+      "stateOverride": {}
+    },
+    {
+      "base": "genesis",
+      "expect": {
+        "field": "fromEpoch",
+        "kind": "MonotonicityViolation",
+        "offset": 351,
+        "status": "reject"
+      },
+      "facts": {
+        "authority": {
+          "cut": {
+            "lastOldReceipt": "505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "lastOldSize": 11
+          },
+          "fromEpoch": 0,
+          "fromRoster": "1b9490e0490f18ec9e1bdaab9f2855cae65a2142da789e1f13d21d0ec2d829819a1c13baa421c6ef379384e6124e99df",
+          "policy": {
+            "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+            "epoch": 7,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "previousTransition": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "signerKeyIds": [
+            "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+          ]
+        },
+        "policyCommit": {
+          "cut": {
+            "lastOldReceipt": "505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "lastOldSize": 11
+          },
+          "priorPolicy": {
+            "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+            "epoch": 7,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "successorPolicy": {
+            "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+            "epoch": 8,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "toRoster": "99a4d147359c96ea540329242f5dfa4319ddf25bbb74b6385e66567e437ec260802a2ccbcb2374a27d730732a4bf0b09",
+          "transitionId": "bab8c094f269f59c0bf900f091e4c6d29935c14690c56e17a7fd23232c0cba29eec568aea780a79b9318996deac75151"
+        },
+        "signatureValid": true
+      },
+      "file": "reject-gap.bin",
+      "id": "reject-gap",
+      "policy": {
+        "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+        "epoch": 7,
+        "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+      },
+      "policySignerKeyIds": [
+        "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+      ],
+      "profiles": [
+        "strict",
+        "default"
+      ],
+      "stateOverride": {}
+    },
+    {
+      "base": "genesis",
+      "expect": {
+        "field": "toEpoch",
+        "kind": "MonotonicityViolation",
+        "offset": 463,
+        "status": "reject"
+      },
+      "facts": {
+        "authority": {
+          "cut": {
+            "lastOldReceipt": "505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "lastOldSize": 11
+          },
+          "fromEpoch": 0,
+          "fromRoster": "1b9490e0490f18ec9e1bdaab9f2855cae65a2142da789e1f13d21d0ec2d829819a1c13baa421c6ef379384e6124e99df",
+          "policy": {
+            "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+            "epoch": 7,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "previousTransition": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "signerKeyIds": [
+            "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+          ]
+        },
+        "policyCommit": {
+          "cut": {
+            "lastOldReceipt": "505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "lastOldSize": 11
+          },
+          "priorPolicy": {
+            "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+            "epoch": 7,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "successorPolicy": {
+            "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+            "epoch": 8,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "toRoster": "99a4d147359c96ea540329242f5dfa4319ddf25bbb74b6385e66567e437ec260802a2ccbcb2374a27d730732a4bf0b09",
+          "transitionId": "bab8c094f269f59c0bf900f091e4c6d29935c14690c56e17a7fd23232c0cba29eec568aea780a79b9318996deac75151"
+        },
+        "signatureValid": true
+      },
+      "file": "reject-overflow.bin",
+      "id": "reject-overflow",
+      "policy": {
+        "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+        "epoch": 7,
+        "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+      },
+      "policySignerKeyIds": [
+        "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+      ],
+      "profiles": [
+        "strict",
+        "default"
+      ],
+      "stateOverride": {}
+    },
+    {
+      "base": "genesis",
+      "expect": {
+        "field": "previousTransition",
+        "kind": "ScopeMismatch",
+        "offset": 408,
+        "status": "reject"
+      },
+      "facts": {
+        "authority": {
+          "cut": {
+            "lastOldReceipt": "505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "lastOldSize": 11
+          },
+          "fromEpoch": 0,
+          "fromRoster": "1b9490e0490f18ec9e1bdaab9f2855cae65a2142da789e1f13d21d0ec2d829819a1c13baa421c6ef379384e6124e99df",
+          "policy": {
+            "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+            "epoch": 7,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "previousTransition": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "signerKeyIds": [
+            "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+          ]
+        },
+        "policyCommit": {
+          "cut": {
+            "lastOldReceipt": "505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "lastOldSize": 11
+          },
+          "priorPolicy": {
+            "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+            "epoch": 7,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "successorPolicy": {
+            "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+            "epoch": 8,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "toRoster": "99a4d147359c96ea540329242f5dfa4319ddf25bbb74b6385e66567e437ec260802a2ccbcb2374a27d730732a4bf0b09",
+          "transitionId": "bab8c094f269f59c0bf900f091e4c6d29935c14690c56e17a7fd23232c0cba29eec568aea780a79b9318996deac75151"
+        },
+        "signatureValid": true
+      },
+      "file": "reject-fork.bin",
+      "id": "reject-fork",
+      "policy": {
+        "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+        "epoch": 7,
+        "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+      },
+      "policySignerKeyIds": [
+        "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+      ],
+      "profiles": [
+        "strict",
+        "default"
+      ],
+      "stateOverride": {}
+    },
+    {
+      "base": "genesis",
+      "expect": {
+        "field": "toRoster",
+        "kind": "ScopeMismatch",
+        "offset": 468,
+        "status": "reject"
+      },
+      "facts": {
+        "authority": {
+          "cut": {
+            "lastOldReceipt": "505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "lastOldSize": 11
+          },
+          "fromEpoch": 0,
+          "fromRoster": "1b9490e0490f18ec9e1bdaab9f2855cae65a2142da789e1f13d21d0ec2d829819a1c13baa421c6ef379384e6124e99df",
+          "policy": {
+            "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+            "epoch": 7,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "previousTransition": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "signerKeyIds": [
+            "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+          ]
+        },
+        "policyCommit": {
+          "cut": {
+            "lastOldReceipt": "505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "lastOldSize": 11
+          },
+          "priorPolicy": {
+            "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+            "epoch": 7,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "successorPolicy": {
+            "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+            "epoch": 8,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "toRoster": "99a4d147359c96ea540329242f5dfa4319ddf25bbb74b6385e66567e437ec260802a2ccbcb2374a27d730732a4bf0b09",
+          "transitionId": "bab8c094f269f59c0bf900f091e4c6d29935c14690c56e17a7fd23232c0cba29eec568aea780a79b9318996deac75151"
+        },
+        "signatureValid": true
+      },
+      "file": "reject-digest.bin",
+      "id": "reject-digest",
+      "policy": {
+        "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+        "epoch": 7,
+        "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+      },
+      "policySignerKeyIds": [
+        "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+      ],
+      "profiles": [
+        "strict",
+        "default"
+      ],
+      "stateOverride": {}
+    },
+    {
+      "base": "genesis",
+      "expect": {
+        "field": "origin",
+        "kind": "ScopeMismatch",
+        "offset": 274,
+        "status": "reject"
+      },
+      "facts": {
+        "authority": {
+          "cut": {
+            "lastOldReceipt": "505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "lastOldSize": 11
+          },
+          "fromEpoch": 0,
+          "fromRoster": "1b9490e0490f18ec9e1bdaab9f2855cae65a2142da789e1f13d21d0ec2d829819a1c13baa421c6ef379384e6124e99df",
+          "policy": {
+            "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+            "epoch": 7,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "previousTransition": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "signerKeyIds": [
+            "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+          ]
+        },
+        "policyCommit": {
+          "cut": {
+            "lastOldReceipt": "505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "lastOldSize": 11
+          },
+          "priorPolicy": {
+            "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+            "epoch": 7,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "successorPolicy": {
+            "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+            "epoch": 8,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "toRoster": "99a4d147359c96ea540329242f5dfa4319ddf25bbb74b6385e66567e437ec260802a2ccbcb2374a27d730732a4bf0b09",
+          "transitionId": "bab8c094f269f59c0bf900f091e4c6d29935c14690c56e17a7fd23232c0cba29eec568aea780a79b9318996deac75151"
+        },
+        "signatureValid": true
+      },
+      "file": "reject-origin-scope.bin",
+      "id": "reject-origin-scope",
+      "policy": {
+        "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+        "epoch": 7,
+        "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+      },
+      "policySignerKeyIds": [
+        "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+      ],
+      "profiles": [
+        "strict",
+        "default"
+      ],
+      "stateOverride": {}
+    },
+    {
+      "base": "genesis",
+      "expect": {
+        "field": "lastOldSize",
+        "kind": "InvalidValue",
+        "offset": 21652,
+        "status": "reject"
+      },
+      "facts": {
+        "authority": {
+          "cut": {
+            "lastOldReceipt": "505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "lastOldSize": 11
+          },
+          "fromEpoch": 0,
+          "fromRoster": "1b9490e0490f18ec9e1bdaab9f2855cae65a2142da789e1f13d21d0ec2d829819a1c13baa421c6ef379384e6124e99df",
+          "policy": {
+            "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+            "epoch": 7,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "previousTransition": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "signerKeyIds": [
+            "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+          ]
+        },
+        "policyCommit": {
+          "cut": {
+            "lastOldReceipt": "505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "lastOldSize": 11
+          },
+          "priorPolicy": {
+            "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+            "epoch": 7,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "successorPolicy": {
+            "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+            "epoch": 8,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "toRoster": "99a4d147359c96ea540329242f5dfa4319ddf25bbb74b6385e66567e437ec260802a2ccbcb2374a27d730732a4bf0b09",
+          "transitionId": "bab8c094f269f59c0bf900f091e4c6d29935c14690c56e17a7fd23232c0cba29eec568aea780a79b9318996deac75151"
+        },
+        "signatureValid": true
+      },
+      "file": "reject-zero-cut.bin",
+      "id": "reject-zero-cut",
+      "policy": {
+        "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+        "epoch": 7,
+        "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+      },
+      "policySignerKeyIds": [
+        "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+      ],
+      "profiles": [
+        "strict",
+        "default"
+      ],
+      "stateOverride": {}
+    },
+    {
+      "base": "accept-epoch-1",
+      "expect": {
+        "field": "nextRosterBytes.roster.operator.id",
+        "kind": "ScopeMismatch",
+        "offset": 16388,
+        "status": "reject"
+      },
+      "facts": {
+        "authority": {
+          "cut": {
+            "lastOldReceipt": "515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b"
+            },
+            "lastOldSize": 12
+          },
+          "fromEpoch": 1,
+          "fromRoster": "99a4d147359c96ea540329242f5dfa4319ddf25bbb74b6385e66567e437ec260802a2ccbcb2374a27d730732a4bf0b09",
+          "policy": {
+            "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+            "epoch": 8,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "previousTransition": "bab8c094f269f59c0bf900f091e4c6d29935c14690c56e17a7fd23232c0cba29eec568aea780a79b9318996deac75151",
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "signerKeyIds": [
+            "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+          ]
+        },
+        "policyCommit": {
+          "cut": {
+            "lastOldReceipt": "515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b"
+            },
+            "lastOldSize": 12
+          },
+          "priorPolicy": {
+            "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+            "epoch": 8,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "successorPolicy": {
+            "digest": "2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a",
+            "epoch": 9,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "toRoster": "c8e00a76a96de9e0f02c114ed16bb4ac23360bba6dffa2e888bae7be5c28e0379f78a2487423d9beca30ff3e2566bf45",
+          "transitionId": "c0a4e423a790667d1a85567d3b5e20e58bde55de0babf2ebf9f96c47622ec838f2ae8622c8d9c1dc9d2708ea9a80148b"
+        },
+        "signatureValid": true
+      },
+      "file": "reject-operator-id.bin",
+      "id": "reject-operator-id",
+      "policy": {
+        "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+        "epoch": 8,
+        "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+      },
+      "policySignerKeyIds": [
+        "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+      ],
+      "profiles": [
+        "strict",
+        "default"
+      ],
+      "stateOverride": {}
+    },
+    {
+      "base": "accept-epoch-1",
+      "expect": {
+        "field": "nextRosterBytes.roster.f",
+        "kind": "ScopeMismatch",
+        "offset": 577,
+        "status": "reject"
+      },
+      "facts": {
+        "authority": {
+          "cut": {
+            "lastOldReceipt": "515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b"
+            },
+            "lastOldSize": 12
+          },
+          "fromEpoch": 1,
+          "fromRoster": "99a4d147359c96ea540329242f5dfa4319ddf25bbb74b6385e66567e437ec260802a2ccbcb2374a27d730732a4bf0b09",
+          "policy": {
+            "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+            "epoch": 8,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "previousTransition": "bab8c094f269f59c0bf900f091e4c6d29935c14690c56e17a7fd23232c0cba29eec568aea780a79b9318996deac75151",
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "signerKeyIds": [
+            "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+          ]
+        },
+        "policyCommit": {
+          "cut": {
+            "lastOldReceipt": "515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b"
+            },
+            "lastOldSize": 12
+          },
+          "priorPolicy": {
+            "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+            "epoch": 8,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "successorPolicy": {
+            "digest": "2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a",
+            "epoch": 9,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "toRoster": "c8e00a76a96de9e0f02c114ed16bb4ac23360bba6dffa2e888bae7be5c28e0379f78a2487423d9beca30ff3e2566bf45",
+          "transitionId": "c0a4e423a790667d1a85567d3b5e20e58bde55de0babf2ebf9f96c47622ec838f2ae8622c8d9c1dc9d2708ea9a80148b"
+        },
+        "signatureValid": true
+      },
+      "file": "reject-quorum-weakening.bin",
+      "id": "reject-quorum-weakening",
+      "policy": {
+        "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+        "epoch": 8,
+        "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+      },
+      "policySignerKeyIds": [
+        "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+      ],
+      "profiles": [
+        "strict",
+        "default"
+      ],
+      "stateOverride": {}
+    },
+    {
+      "base": "accept-epoch-1",
+      "expect": {
+        "field": "nextRosterBytes.roster.retiredKey",
+        "kind": "InvalidValue",
+        "offset": 16423,
+        "status": "reject"
+      },
+      "facts": {
+        "authority": {
+          "cut": {
+            "lastOldReceipt": "515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b"
+            },
+            "lastOldSize": 12
+          },
+          "fromEpoch": 1,
+          "fromRoster": "99a4d147359c96ea540329242f5dfa4319ddf25bbb74b6385e66567e437ec260802a2ccbcb2374a27d730732a4bf0b09",
+          "policy": {
+            "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+            "epoch": 8,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "previousTransition": "bab8c094f269f59c0bf900f091e4c6d29935c14690c56e17a7fd23232c0cba29eec568aea780a79b9318996deac75151",
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "signerKeyIds": [
+            "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+          ]
+        },
+        "policyCommit": {
+          "cut": {
+            "lastOldReceipt": "515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b"
+            },
+            "lastOldSize": 12
+          },
+          "priorPolicy": {
+            "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+            "epoch": 8,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "successorPolicy": {
+            "digest": "2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a",
+            "epoch": 9,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "toRoster": "c8e00a76a96de9e0f02c114ed16bb4ac23360bba6dffa2e888bae7be5c28e0379f78a2487423d9beca30ff3e2566bf45",
+          "transitionId": "c0a4e423a790667d1a85567d3b5e20e58bde55de0babf2ebf9f96c47622ec838f2ae8622c8d9c1dc9d2708ea9a80148b"
+        },
+        "signatureValid": true
+      },
+      "file": "reject-retired-key.bin",
+      "id": "reject-retired-key",
+      "policy": {
+        "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+        "epoch": 8,
+        "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+      },
+      "policySignerKeyIds": [
+        "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+      ],
+      "profiles": [
+        "strict",
+        "default"
+      ],
+      "stateOverride": {}
+    },
+    {
+      "base": "genesis",
+      "expect": {
+        "field": "nextRosterBytes.roster",
+        "kind": "InvalidValue",
+        "offset": 16423,
+        "status": "reject"
+      },
+      "facts": {
+        "authority": {
+          "cut": {
+            "lastOldReceipt": "505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "lastOldSize": 11
+          },
+          "fromEpoch": 0,
+          "fromRoster": "1b9490e0490f18ec9e1bdaab9f2855cae65a2142da789e1f13d21d0ec2d829819a1c13baa421c6ef379384e6124e99df",
+          "policy": {
+            "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+            "epoch": 7,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "previousTransition": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "signerKeyIds": [
+            "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+          ]
+        },
+        "policyCommit": {
+          "cut": {
+            "lastOldReceipt": "505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "lastOldSize": 11
+          },
+          "priorPolicy": {
+            "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+            "epoch": 7,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "successorPolicy": {
+            "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+            "epoch": 8,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "toRoster": "99a4d147359c96ea540329242f5dfa4319ddf25bbb74b6385e66567e437ec260802a2ccbcb2374a27d730732a4bf0b09",
+          "transitionId": "bab8c094f269f59c0bf900f091e4c6d29935c14690c56e17a7fd23232c0cba29eec568aea780a79b9318996deac75151"
+        },
+        "signatureValid": true
+      },
+      "file": "reject-duplicate-key.bin",
+      "id": "reject-duplicate-key",
+      "policy": {
+        "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+        "epoch": 7,
+        "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+      },
+      "policySignerKeyIds": [
+        "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+      ],
+      "profiles": [
+        "strict",
+        "default"
+      ],
+      "stateOverride": {}
+    },
+    {
+      "base": "accept-epoch-1",
+      "expect": {
+        "field": "lastOldSize",
+        "kind": "MonotonicityViolation",
+        "offset": 21652,
+        "status": "reject"
+      },
+      "facts": {
+        "authority": {
+          "cut": {
+            "lastOldReceipt": "515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b"
+            },
+            "lastOldSize": 12
+          },
+          "fromEpoch": 1,
+          "fromRoster": "99a4d147359c96ea540329242f5dfa4319ddf25bbb74b6385e66567e437ec260802a2ccbcb2374a27d730732a4bf0b09",
+          "policy": {
+            "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+            "epoch": 8,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "previousTransition": "bab8c094f269f59c0bf900f091e4c6d29935c14690c56e17a7fd23232c0cba29eec568aea780a79b9318996deac75151",
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "signerKeyIds": [
+            "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+          ]
+        },
+        "policyCommit": {
+          "cut": {
+            "lastOldReceipt": "515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b"
+            },
+            "lastOldSize": 12
+          },
+          "priorPolicy": {
+            "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+            "epoch": 8,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "successorPolicy": {
+            "digest": "2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a",
+            "epoch": 9,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "toRoster": "c8e00a76a96de9e0f02c114ed16bb4ac23360bba6dffa2e888bae7be5c28e0379f78a2487423d9beca30ff3e2566bf45",
+          "transitionId": "c0a4e423a790667d1a85567d3b5e20e58bde55de0babf2ebf9f96c47622ec838f2ae8622c8d9c1dc9d2708ea9a80148b"
+        },
+        "signatureValid": true
+      },
+      "file": "reject-cut-regression.bin",
+      "id": "reject-cut-regression",
+      "policy": {
+        "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+        "epoch": 8,
+        "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+      },
+      "policySignerKeyIds": [
+        "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+      ],
+      "profiles": [
+        "strict",
+        "default"
+      ],
+      "stateOverride": {}
+    },
+    {
+      "base": "genesis",
+      "expect": {
+        "field": "CTX.targetLog",
+        "kind": "ScopeMismatch",
+        "offset": 190,
+        "status": "reject"
+      },
+      "facts": {
+        "authority": {
+          "cut": {
+            "lastOldReceipt": "505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "lastOldSize": 11
+          },
+          "fromEpoch": 0,
+          "fromRoster": "1b9490e0490f18ec9e1bdaab9f2855cae65a2142da789e1f13d21d0ec2d829819a1c13baa421c6ef379384e6124e99df",
+          "policy": {
+            "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+            "epoch": 7,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "previousTransition": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "signerKeyIds": [
+            "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+          ]
+        },
+        "policyCommit": {
+          "cut": {
+            "lastOldReceipt": "505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "lastOldSize": 11
+          },
+          "priorPolicy": {
+            "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+            "epoch": 7,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "successorPolicy": {
+            "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+            "epoch": 8,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "toRoster": "99a4d147359c96ea540329242f5dfa4319ddf25bbb74b6385e66567e437ec260802a2ccbcb2374a27d730732a4bf0b09",
+          "transitionId": "bab8c094f269f59c0bf900f091e4c6d29935c14690c56e17a7fd23232c0cba29eec568aea780a79b9318996deac75151"
+        },
+        "signatureValid": true
+      },
+      "file": "reject-target-log-scope.bin",
+      "id": "reject-target-log-scope",
+      "policy": {
+        "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+        "epoch": 7,
+        "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+      },
+      "policySignerKeyIds": [
+        "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+      ],
+      "profiles": [
+        "strict",
+        "default"
+      ],
+      "stateOverride": {}
+    },
+    {
+      "base": "genesis",
+      "expect": {
+        "field": "SH.keyIds",
+        "kind": "ScopeMismatch",
+        "offset": 78,
+        "status": "reject"
+      },
+      "facts": {
+        "authority": {
+          "cut": {
+            "lastOldReceipt": "505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "lastOldSize": 11
+          },
+          "fromEpoch": 0,
+          "fromRoster": "1b9490e0490f18ec9e1bdaab9f2855cae65a2142da789e1f13d21d0ec2d829819a1c13baa421c6ef379384e6124e99df",
+          "policy": {
+            "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+            "epoch": 7,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "previousTransition": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "signerKeyIds": [
+            "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+          ]
+        },
+        "policyCommit": {
+          "cut": {
+            "lastOldReceipt": "505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "lastOldSize": 11
+          },
+          "priorPolicy": {
+            "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+            "epoch": 7,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "successorPolicy": {
+            "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+            "epoch": 8,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "toRoster": "99a4d147359c96ea540329242f5dfa4319ddf25bbb74b6385e66567e437ec260802a2ccbcb2374a27d730732a4bf0b09",
+          "transitionId": "bab8c094f269f59c0bf900f091e4c6d29935c14690c56e17a7fd23232c0cba29eec568aea780a79b9318996deac75151"
+        },
+        "signatureValid": true
+      },
+      "file": "reject-signer-key.bin",
+      "id": "reject-signer-key",
+      "policy": {
+        "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+        "epoch": 7,
+        "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+      },
+      "policySignerKeyIds": [
+        "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+      ],
+      "profiles": [
+        "strict",
+        "default"
+      ],
+      "stateOverride": {}
+    },
+    {
+      "base": "genesis",
+      "expect": {
+        "field": "nextRosterBytes.roster.publisher",
+        "kind": "ScopeMismatch",
+        "offset": 618,
+        "status": "reject"
+      },
+      "facts": {
+        "authority": {
+          "cut": {
+            "lastOldReceipt": "505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "lastOldSize": 11
+          },
+          "fromEpoch": 0,
+          "fromRoster": "1b9490e0490f18ec9e1bdaab9f2855cae65a2142da789e1f13d21d0ec2d829819a1c13baa421c6ef379384e6124e99df",
+          "policy": {
+            "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+            "epoch": 7,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "previousTransition": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "signerKeyIds": [
+            "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+          ]
+        },
+        "policyCommit": {
+          "cut": {
+            "lastOldReceipt": "505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "lastOldSize": 11
+          },
+          "priorPolicy": {
+            "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+            "epoch": 7,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "successorPolicy": {
+            "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+            "epoch": 8,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "toRoster": "99a4d147359c96ea540329242f5dfa4319ddf25bbb74b6385e66567e437ec260802a2ccbcb2374a27d730732a4bf0b09",
+          "transitionId": "bab8c094f269f59c0bf900f091e4c6d29935c14690c56e17a7fd23232c0cba29eec568aea780a79b9318996deac75151"
+        },
+        "signatureValid": true
+      },
+      "file": "reject-publisher-as-operator.bin",
+      "id": "reject-publisher-as-operator",
+      "policy": {
+        "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+        "epoch": 7,
+        "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+      },
+      "policySignerKeyIds": [
+        "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+      ],
+      "profiles": [
+        "strict",
+        "default"
+      ],
+      "stateOverride": {}
+    },
+    {
+      "base": "accept-epoch-1",
+      "expect": {
+        "field": "nextRosterBytes.roster.keyBinding",
+        "kind": "ScopeMismatch",
+        "offset": 11162,
+        "status": "reject"
+      },
+      "facts": {
+        "authority": {
+          "cut": {
+            "lastOldReceipt": "515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b"
+            },
+            "lastOldSize": 12
+          },
+          "fromEpoch": 1,
+          "fromRoster": "99a4d147359c96ea540329242f5dfa4319ddf25bbb74b6385e66567e437ec260802a2ccbcb2374a27d730732a4bf0b09",
+          "policy": {
+            "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+            "epoch": 8,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "previousTransition": "bab8c094f269f59c0bf900f091e4c6d29935c14690c56e17a7fd23232c0cba29eec568aea780a79b9318996deac75151",
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "signerKeyIds": [
+            "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+          ]
+        },
+        "policyCommit": {
+          "cut": {
+            "lastOldReceipt": "515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b"
+            },
+            "lastOldSize": 12
+          },
+          "priorPolicy": {
+            "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+            "epoch": 8,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "successorPolicy": {
+            "digest": "2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a",
+            "epoch": 9,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "toRoster": "c8e00a76a96de9e0f02c114ed16bb4ac23360bba6dffa2e888bae7be5c28e0379f78a2487423d9beca30ff3e2566bf45",
+          "transitionId": "c0a4e423a790667d1a85567d3b5e20e58bde55de0babf2ebf9f96c47622ec838f2ae8622c8d9c1dc9d2708ea9a80148b"
+        },
+        "signatureValid": true
+      },
+      "file": "reject-key-reassignment.bin",
+      "id": "reject-key-reassignment",
+      "policy": {
+        "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+        "epoch": 8,
+        "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+      },
+      "policySignerKeyIds": [
+        "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+      ],
+      "profiles": [
+        "strict",
+        "default"
+      ],
+      "stateOverride": {}
+    },
+    {
+      "base": "genesis",
+      "expect": {
+        "field": "lastOldRoot",
+        "kind": "ScopeMismatch",
+        "offset": 21667,
+        "status": "reject"
+      },
+      "facts": {
+        "authority": {
+          "cut": {
+            "lastOldReceipt": "505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707"
+            },
+            "lastOldSize": 11
+          },
+          "fromEpoch": 0,
+          "fromRoster": "1b9490e0490f18ec9e1bdaab9f2855cae65a2142da789e1f13d21d0ec2d829819a1c13baa421c6ef379384e6124e99df",
+          "policy": {
+            "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+            "epoch": 7,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "previousTransition": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "signerKeyIds": [
+            "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+          ]
+        },
+        "policyCommit": {
+          "cut": {
+            "lastOldReceipt": "505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "lastOldSize": 11
+          },
+          "priorPolicy": {
+            "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+            "epoch": 7,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "successorPolicy": {
+            "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+            "epoch": 8,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "toRoster": "99a4d147359c96ea540329242f5dfa4319ddf25bbb74b6385e66567e437ec260802a2ccbcb2374a27d730732a4bf0b09",
+          "transitionId": "bab8c094f269f59c0bf900f091e4c6d29935c14690c56e17a7fd23232c0cba29eec568aea780a79b9318996deac75151"
+        },
+        "signatureValid": true
+      },
+      "file": "reject-cut-root-mismatch.bin",
+      "id": "reject-cut-root-mismatch",
+      "policy": {
+        "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+        "epoch": 7,
+        "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+      },
+      "policySignerKeyIds": [
+        "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+      ],
+      "profiles": [
+        "strict",
+        "default"
+      ],
+      "stateOverride": {}
+    },
+    {
+      "base": "genesis",
+      "expect": {
+        "field": "S.signature",
+        "kind": "NotEnabled",
+        "offset": 21784,
+        "status": "reject"
+      },
+      "facts": {
+        "authority": {
+          "cut": {
+            "lastOldReceipt": "505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "lastOldSize": 11
+          },
+          "fromEpoch": 0,
+          "fromRoster": "1b9490e0490f18ec9e1bdaab9f2855cae65a2142da789e1f13d21d0ec2d829819a1c13baa421c6ef379384e6124e99df",
+          "policy": {
+            "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+            "epoch": 7,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "previousTransition": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "signerKeyIds": [
+            "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+          ]
+        },
+        "policyCommit": {
+          "cut": {
+            "lastOldReceipt": "505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "lastOldSize": 11
+          },
+          "priorPolicy": {
+            "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+            "epoch": 7,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "successorPolicy": {
+            "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+            "epoch": 8,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "toRoster": "99a4d147359c96ea540329242f5dfa4319ddf25bbb74b6385e66567e437ec260802a2ccbcb2374a27d730732a4bf0b09",
+          "transitionId": "bab8c094f269f59c0bf900f091e4c6d29935c14690c56e17a7fd23232c0cba29eec568aea780a79b9318996deac75151"
+        },
+        "signatureValid": false
+      },
+      "file": "reject-signature.bin",
+      "id": "reject-signature",
+      "policy": {
+        "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+        "epoch": 7,
+        "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+      },
+      "policySignerKeyIds": [
+        "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+      ],
+      "profiles": [
+        "strict",
+        "default"
+      ],
+      "stateOverride": {}
+    },
+    {
+      "base": "genesis",
+      "expect": {
+        "field": "authorityEvidence",
+        "kind": "NotEnabled",
+        "offset": 21803,
+        "status": "reject"
+      },
+      "facts": {
+        "authority": null,
+        "policyCommit": {
+          "cut": {
+            "lastOldReceipt": "505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "lastOldSize": 11
+          },
+          "priorPolicy": {
+            "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+            "epoch": 7,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "successorPolicy": {
+            "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+            "epoch": 8,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "toRoster": "99a4d147359c96ea540329242f5dfa4319ddf25bbb74b6385e66567e437ec260802a2ccbcb2374a27d730732a4bf0b09",
+          "transitionId": "bab8c094f269f59c0bf900f091e4c6d29935c14690c56e17a7fd23232c0cba29eec568aea780a79b9318996deac75151"
+        },
+        "signatureValid": true
+      },
+      "file": "reject-missing-authority.bin",
+      "id": "reject-missing-authority",
+      "policy": {
+        "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+        "epoch": 7,
+        "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+      },
+      "policySignerKeyIds": [
+        "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+      ],
+      "profiles": [
+        "strict",
+        "default"
+      ],
+      "stateOverride": {}
+    },
+    {
+      "base": "genesis",
+      "expect": {
+        "field": "toRoster",
+        "kind": "ScopeMismatch",
+        "offset": 468,
+        "status": "reject"
+      },
+      "facts": {
+        "authority": {
+          "cut": {
+            "lastOldReceipt": "505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "lastOldSize": 11
+          },
+          "fromEpoch": 0,
+          "fromRoster": "1b9490e0490f18ec9e1bdaab9f2855cae65a2142da789e1f13d21d0ec2d829819a1c13baa421c6ef379384e6124e99df",
+          "policy": {
+            "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+            "epoch": 7,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "previousTransition": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "signerKeyIds": [
+            "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+          ]
+        },
+        "policyCommit": {
+          "cut": {
+            "lastOldReceipt": "505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "lastOldSize": 11
+          },
+          "priorPolicy": {
+            "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+            "epoch": 7,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "successorPolicy": {
+            "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+            "epoch": 8,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "toRoster": "080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808",
+          "transitionId": "bab8c094f269f59c0bf900f091e4c6d29935c14690c56e17a7fd23232c0cba29eec568aea780a79b9318996deac75151"
+        },
+        "signatureValid": true
+      },
+      "file": "reject-policy-roster-mismatch.bin",
+      "id": "reject-policy-roster-mismatch",
+      "policy": {
+        "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+        "epoch": 7,
+        "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+      },
+      "policySignerKeyIds": [
+        "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+      ],
+      "profiles": [
+        "strict",
+        "default"
+      ],
+      "stateOverride": {}
+    },
+    {
+      "base": "accept-epoch-1",
+      "expect": {
+        "field": "priorPolicyDigest",
+        "kind": "MonotonicityViolation",
+        "offset": 296,
+        "status": "reject"
+      },
+      "facts": {
+        "authority": {
+          "cut": {
+            "lastOldReceipt": "515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b"
+            },
+            "lastOldSize": 12
+          },
+          "fromEpoch": 1,
+          "fromRoster": "99a4d147359c96ea540329242f5dfa4319ddf25bbb74b6385e66567e437ec260802a2ccbcb2374a27d730732a4bf0b09",
+          "policy": {
+            "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+            "epoch": 8,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "previousTransition": "bab8c094f269f59c0bf900f091e4c6d29935c14690c56e17a7fd23232c0cba29eec568aea780a79b9318996deac75151",
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "signerKeyIds": [
+            "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+          ]
+        },
+        "policyCommit": {
+          "cut": {
+            "lastOldReceipt": "515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b"
+            },
+            "lastOldSize": 12
+          },
+          "priorPolicy": {
+            "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+            "epoch": 8,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "successorPolicy": {
+            "digest": "2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a",
+            "epoch": 9,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "toRoster": "c8e00a76a96de9e0f02c114ed16bb4ac23360bba6dffa2e888bae7be5c28e0379f78a2487423d9beca30ff3e2566bf45",
+          "transitionId": "c0a4e423a790667d1a85567d3b5e20e58bde55de0babf2ebf9f96c47622ec838f2ae8622c8d9c1dc9d2708ea9a80148b"
+        },
+        "signatureValid": true
+      },
+      "file": "reject-policy-rollback.bin",
+      "id": "reject-policy-rollback",
+      "policy": {
+        "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+        "epoch": 7,
+        "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+      },
+      "policySignerKeyIds": [
+        "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+      ],
+      "profiles": [
+        "strict",
+        "default"
+      ],
+      "stateOverride": {}
+    },
+    {
+      "base": "accept-epoch-1",
+      "expect": {
+        "field": "profile",
+        "kind": "ScopeMismatch",
+        "offset": 34,
+        "status": "reject"
+      },
+      "facts": {
+        "authority": {
+          "cut": {
+            "lastOldReceipt": "515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b"
+            },
+            "lastOldSize": 12
+          },
+          "fromEpoch": 1,
+          "fromRoster": "99a4d147359c96ea540329242f5dfa4319ddf25bbb74b6385e66567e437ec260802a2ccbcb2374a27d730732a4bf0b09",
+          "policy": {
+            "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+            "epoch": 8,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "previousTransition": "bab8c094f269f59c0bf900f091e4c6d29935c14690c56e17a7fd23232c0cba29eec568aea780a79b9318996deac75151",
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "signerKeyIds": [
+            "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+          ]
+        },
+        "policyCommit": {
+          "cut": {
+            "lastOldReceipt": "515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b"
+            },
+            "lastOldSize": 12
+          },
+          "priorPolicy": {
+            "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+            "epoch": 8,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "successorPolicy": {
+            "digest": "2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a",
+            "epoch": 9,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "toRoster": "c8e00a76a96de9e0f02c114ed16bb4ac23360bba6dffa2e888bae7be5c28e0379f78a2487423d9beca30ff3e2566bf45",
+          "transitionId": "c0a4e423a790667d1a85567d3b5e20e58bde55de0babf2ebf9f96c47622ec838f2ae8622c8d9c1dc9d2708ea9a80148b"
+        },
+        "signatureValid": true
+      },
+      "file": "reject-profile-change.bin",
+      "id": "reject-profile-change",
+      "policy": {
+        "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+        "epoch": 8,
+        "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+      },
+      "policySignerKeyIds": [
+        "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+      ],
+      "profiles": [
+        "strict"
+      ],
+      "stateOverride": {}
+    },
+    {
+      "base": "accept-epoch-1",
+      "expect": {
+        "field": "chain",
+        "kind": "Malformed",
+        "offset": 0,
+        "status": "reject"
+      },
+      "facts": {
+        "authority": {
+          "cut": {
+            "lastOldReceipt": "515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b"
+            },
+            "lastOldSize": 12
+          },
+          "fromEpoch": 1,
+          "fromRoster": "99a4d147359c96ea540329242f5dfa4319ddf25bbb74b6385e66567e437ec260802a2ccbcb2374a27d730732a4bf0b09",
+          "policy": {
+            "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+            "epoch": 8,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "previousTransition": "bab8c094f269f59c0bf900f091e4c6d29935c14690c56e17a7fd23232c0cba29eec568aea780a79b9318996deac75151",
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "signerKeyIds": [
+            "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+          ]
+        },
+        "policyCommit": {
+          "cut": {
+            "lastOldReceipt": "515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b"
+            },
+            "lastOldSize": 12
+          },
+          "priorPolicy": {
+            "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+            "epoch": 8,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "successorPolicy": {
+            "digest": "2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a",
+            "epoch": 9,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "toRoster": "c8e00a76a96de9e0f02c114ed16bb4ac23360bba6dffa2e888bae7be5c28e0379f78a2487423d9beca30ff3e2566bf45",
+          "transitionId": "c0a4e423a790667d1a85567d3b5e20e58bde55de0babf2ebf9f96c47622ec838f2ae8622c8d9c1dc9d2708ea9a80148b"
+        },
+        "signatureValid": true
+      },
+      "file": "reject-chain-bound.bin",
+      "id": "reject-chain-bound",
+      "policy": {
+        "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+        "epoch": 8,
+        "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+      },
+      "policySignerKeyIds": [
+        "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+      ],
+      "profiles": [
+        "strict",
+        "default"
+      ],
+      "stateOverride": {
+        "transitionsSinceAnchor": 64
+      }
+    },
+    {
+      "base": "genesis",
+      "expect": {
+        "field": "tag",
+        "kind": "UnknownRecord",
+        "offset": 4,
+        "status": "reject"
+      },
+      "facts": {
+        "authority": {
+          "cut": {
+            "lastOldReceipt": "505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "lastOldSize": 11
+          },
+          "fromEpoch": 0,
+          "fromRoster": "1b9490e0490f18ec9e1bdaab9f2855cae65a2142da789e1f13d21d0ec2d829819a1c13baa421c6ef379384e6124e99df",
+          "policy": {
+            "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+            "epoch": 7,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "previousTransition": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "signerKeyIds": [
+            "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+          ]
+        },
+        "policyCommit": {
+          "cut": {
+            "lastOldReceipt": "505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "lastOldSize": 11
+          },
+          "priorPolicy": {
+            "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+            "epoch": 7,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "successorPolicy": {
+            "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+            "epoch": 8,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "toRoster": "99a4d147359c96ea540329242f5dfa4319ddf25bbb74b6385e66567e437ec260802a2ccbcb2374a27d730732a4bf0b09",
+          "transitionId": "bab8c094f269f59c0bf900f091e4c6d29935c14690c56e17a7fd23232c0cba29eec568aea780a79b9318996deac75151"
+        },
+        "signatureValid": true
+      },
+      "file": "reject-unknown-transition-tag.bin",
+      "id": "reject-unknown-transition-tag",
+      "policy": {
+        "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+        "epoch": 7,
+        "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+      },
+      "policySignerKeyIds": [
+        "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+      ],
+      "profiles": [
+        "strict",
+        "default"
+      ],
+      "stateOverride": {}
+    },
+    {
+      "base": "genesis",
+      "expect": {
+        "field": "policyCommitEvidence",
+        "kind": "Malformed",
+        "offset": 21812,
+        "status": "reject"
+      },
+      "facts": {
+        "authority": {
+          "cut": {
+            "lastOldReceipt": "505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "lastOldSize": 11
+          },
+          "fromEpoch": 0,
+          "fromRoster": "1b9490e0490f18ec9e1bdaab9f2855cae65a2142da789e1f13d21d0ec2d829819a1c13baa421c6ef379384e6124e99df",
+          "policy": {
+            "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+            "epoch": 7,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "previousTransition": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "signerKeyIds": [
+            "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+          ]
+        },
+        "policyCommit": {
+          "cut": {
+            "lastOldReceipt": "505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "lastOldSize": 11
+          },
+          "priorPolicy": {
+            "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+            "epoch": 7,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "successorPolicy": {
+            "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+            "epoch": 8,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "toRoster": "99a4d147359c96ea540329242f5dfa4319ddf25bbb74b6385e66567e437ec260802a2ccbcb2374a27d730732a4bf0b09",
+          "transitionId": "bab8c094f269f59c0bf900f091e4c6d29935c14690c56e17a7fd23232c0cba29eec568aea780a79b9318996deac75151"
+        },
+        "signatureValid": true
+      },
+      "file": "reject-truncated-package.bin",
+      "id": "reject-truncated-package",
+      "policy": {
+        "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+        "epoch": 7,
+        "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+      },
+      "policySignerKeyIds": [
+        "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+      ],
+      "profiles": [
+        "strict",
+        "default"
+      ],
+      "stateOverride": {}
+    },
+    {
+      "base": "genesis",
+      "expect": {
+        "field": "transitionPackage",
+        "kind": "TrailingBytes",
+        "offset": 21822,
+        "status": "reject"
+      },
+      "facts": {
+        "authority": {
+          "cut": {
+            "lastOldReceipt": "505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "lastOldSize": 11
+          },
+          "fromEpoch": 0,
+          "fromRoster": "1b9490e0490f18ec9e1bdaab9f2855cae65a2142da789e1f13d21d0ec2d829819a1c13baa421c6ef379384e6124e99df",
+          "policy": {
+            "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+            "epoch": 7,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "previousTransition": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "signerKeyIds": [
+            "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+          ]
+        },
+        "policyCommit": {
+          "cut": {
+            "lastOldReceipt": "505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050",
+            "lastOldRoot": {
+              "alg": "sha384",
+              "digest": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "lastOldSize": 11
+          },
+          "priorPolicy": {
+            "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+            "epoch": 7,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "scope": {
+            "authorityDomain": "01010101010101010101010101010101",
+            "journal": "02020202020202020202020202020202",
+            "origin": "6c6f672e6578616d706c652f726f73746572",
+            "publicationLog": "07070707070707070707070707070707",
+            "repository": "03030303030303030303030303030303",
+            "target": "7461726765742d616c706861",
+            "team": "09090909090909090909090909090909"
+          },
+          "successorPolicy": {
+            "digest": "292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929",
+            "epoch": 8,
+            "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "toRoster": "99a4d147359c96ea540329242f5dfa4319ddf25bbb74b6385e66567e437ec260802a2ccbcb2374a27d730732a4bf0b09",
+          "transitionId": "bab8c094f269f59c0bf900f091e4c6d29935c14690c56e17a7fd23232c0cba29eec568aea780a79b9318996deac75151"
+        },
+        "signatureValid": true
+      },
+      "file": "reject-trailing-package.bin",
+      "id": "reject-trailing-package",
+      "policy": {
+        "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+        "epoch": 7,
+        "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+      },
+      "policySignerKeyIds": [
+        "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+      ],
+      "profiles": [
+        "strict",
+        "default"
+      ],
+      "stateOverride": {}
+    }
+  ],
+  "format": {
+    "digest": "SHA-384",
+    "maximumTransitionsPerPath": 64,
+    "package": "S(T) || B(authorityEvidence) || B(policyCommitEvidence)",
+    "transitionTag": "pqvcs/rostertransition/v1"
+  },
+  "genesis": {
+    "rosterFile": "genesis-roster.bin",
+    "rosterSha384": "1b9490e0490f18ec9e1bdaab9f2855cae65a2142da789e1f13d21d0ec2d829819a1c13baa421c6ef379384e6124e99df",
+    "transitionId": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "pins": {
+    "authorityDomain": "01010101010101010101010101010101",
+    "journal": "02020202020202020202020202020202",
+    "origin": "6c6f672e6578616d706c652f726f73746572",
+    "policy": {
+      "digest": "282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828",
+      "epoch": 7,
+      "policyId": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+    },
+    "policySignerKeyIds": [
+      "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+    ],
+    "profiles": [
+      "strict",
+      "default"
+    ],
+    "publicationLog": "07070707070707070707070707070707",
+    "repository": "03030303030303030303030303030303",
+    "target": "7461726765742d616c706861",
+    "team": "09090909090909090909090909090909",
+    "witnessPublisherNoteKey": "7075622b7a7a7a7a"
+  },
+  "schema": "pqvcs-m7-roster-transition-vectors/v1"
+}

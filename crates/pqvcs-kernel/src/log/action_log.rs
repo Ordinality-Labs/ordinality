@@ -937,7 +937,7 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
 
 #[cfg(test)]
 mod backend_tests {
-    use std::sync::Arc;
+    use std::sync::{mpsc, Arc};
 
     use super::*;
     use crate::clock::FixedClock;
@@ -1684,6 +1684,20 @@ mod backend_tests {
         ));
     }
 
+    struct BatchBlock {
+        batch: usize,
+        started: mpsc::Sender<()>,
+        release: mpsc::Receiver<()>,
+    }
+
+    struct ReleaseOnDrop(mpsc::Sender<()>);
+
+    impl Drop for ReleaseOnDrop {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+
     /// A counting storage spy that slows `append_batch` briefly so concurrent
     /// writers coalesce into shared batches, and counts batch/single calls.
     struct CountingStorage {
@@ -1693,6 +1707,7 @@ mod backend_tests {
         max_batch_seen: Arc<std::sync::atomic::AtomicUsize>,
         delay: std::time::Duration,
         fail_on_batch: Option<usize>,
+        block_batch: Option<BatchBlock>,
     }
 
     impl CountingStorage {
@@ -1704,6 +1719,7 @@ mod backend_tests {
                 max_batch_seen: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
                 delay,
                 fail_on_batch: None,
+                block_batch: None,
             }
         }
     }
@@ -1722,6 +1738,12 @@ mod backend_tests {
                 + 1;
             self.max_batch_seen
                 .fetch_max(entries.len(), std::sync::atomic::Ordering::SeqCst);
+            if let Some(block) = &self.block_batch {
+                if block.batch == call_num {
+                    let _ = block.started.send(());
+                    let _ = block.release.recv();
+                }
+            }
             if !self.delay.is_zero() {
                 std::thread::sleep(self.delay);
             }
@@ -1936,8 +1958,15 @@ mod backend_tests {
     #[test]
     fn failed_batch_returns_error_to_all_waiters_and_preserves_state() {
         let w = world();
-        let mut spy = CountingStorage::new(std::time::Duration::from_millis(25));
+        let mut spy = CountingStorage::new(std::time::Duration::from_millis(0));
         spy.fail_on_batch = Some(2);
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        spy.block_batch = Some(BatchBlock {
+            batch: 1,
+            started: started_tx,
+            release: release_rx,
+        });
         let inner = ActionLog::open(spy, config(LogKind::Repo), clock().1).unwrap();
         let log = ConcurrentActionLog::new(inner);
 
@@ -1959,10 +1988,13 @@ mod backend_tests {
             let log = &log;
             let w = &w;
             let first = &first_signed;
+            let release_guard = ReleaseOnDrop(release_tx.clone());
             let lead = scope.spawn(move || {
                 log.append(&first.payload, &first.signature, w.keys(), w.position())
             });
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            started_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("first batch did not reach storage");
             let handles: Vec<_> = batch_records
                 .iter()
                 .map(|s| {
@@ -1970,6 +2002,19 @@ mod backend_tests {
                         .spawn(move || log.append(&s.payload, &s.signature, w.keys(), w.position()))
                 })
                 .collect();
+            let start = std::time::Instant::now();
+            loop {
+                let pending = log.queue.lock().unwrap().pending.len();
+                if pending == batch_records.len() {
+                    break;
+                }
+                assert!(
+                    start.elapsed() < std::time::Duration::from_secs(5),
+                    "timed out waiting for coalesced writers: pending={pending}"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            drop(release_guard);
             lead.join().unwrap().unwrap();
             handles.into_iter().map(|h| h.join().unwrap()).collect()
         });
@@ -1977,16 +2022,13 @@ mod backend_tests {
         // Batch 2 failed with AppendRollbackUncertain; every entry in that
         // batch must get AppendRollbackUncertain and none of them may mutate
         // LogState.
-        let uncertain_count = results
-            .iter()
-            .filter(|r| matches!(r, Err(KernelError::AppendRollbackUncertain { .. })))
-            .count();
         assert!(
-            uncertain_count >= 2,
-            "expected coalesced waiters to receive AppendRollbackUncertain, got {results:?}"
+            results
+                .iter()
+                .all(|r| matches!(r, Err(KernelError::AppendRollbackUncertain { .. }))),
+            "expected every coalesced waiter to receive AppendRollbackUncertain, got {results:?}"
         );
-        let ok_count = results.iter().filter(|r| r.is_ok()).count();
-        assert_eq!(log.len().unwrap(), 1 + ok_count as u64);
+        assert_eq!(log.len().unwrap(), 1);
     }
 
     #[test]
