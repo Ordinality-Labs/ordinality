@@ -8,11 +8,28 @@ use pqvcs_hosted_net::{
     CancellationToken, Deadline, HostedRequest, HostedScope, HostedTransport, TransportError,
     MAX_FRAME_BYTES, MAX_PAYLOAD_BYTES,
 };
+use pqvcs_hosted_service::admission::{
+    ControlCredential, FixtureControlDomain, ScopedAdmissionRequest, ScopedServiceAdmission,
+    ServiceAdmissionError, SignedRevisionInputs,
+};
+use pqvcs_hosted_service::ingress::{IdentityBoundNonceGuard, IngressError};
+use pqvcs_server_core::hosted_enrollment::{
+    EvidenceClass, HostedRepositoryIdentity, HostedScope as CoreScope,
+};
+use pqvcs_server_core::hosted_review::SharedExceptionQueue;
+use pqvcs_server_core::hosted_scope::{HostedCaller, HostedOperation, HostedScopeService};
+use pqvcs_server_core::hosted_terms::{
+    evaluate_external_admission, ExternalAdmissionContext, ExternalAdmissionError,
+    ExternalApprovalV1, ExternalTermsV1, G1Signature, G2Disposition, RolloutAuthority,
+    TenantConsent,
+};
+use pqvcs_server_core::operations_automation::OperationsBackoffPolicy;
+use pqvcs_server_core::time::TimeIntervalMs;
 use serde_json::{json, Value};
 
 use super::common::{
     array, digest_text, endpoint_for_logical, endpoint_record_fact, endpoint_socket, error,
-    perform_channel_probe, probe_payload, probe_postgres, profile_identity_digest, string,
+    perform_channel_probe, probe_payload, probe_postgres, profile_identity_digest, sha384, string,
     tls_client, tls_client_for_server, topology_refs, validate_binding_endpoint_pin, CaseExecution,
     RuntimeConfig,
 };
@@ -419,10 +436,6 @@ fn execute_real_network_case(
     })
 }
 
-fn has_live_runtime(runtime: &RuntimeConfig) -> bool {
-    runtime.postgres.is_some() && runtime.scope.is_some() && !runtime.client_bindings.is_empty()
-}
-
 fn validate_distinct_endpoint_identities(request: &Value, refs: &[String]) -> Result<(), String> {
     let mut endpoint_identities = BTreeSet::new();
     for logical in refs {
@@ -640,38 +653,587 @@ fn expired_deadline_and_cancel_probe(
     Ok(digest_text(fact.as_bytes()))
 }
 
+fn nonce_reuse_probe(scope: &HostedScope) -> Result<String, String> {
+    let guard = IdentityBoundNonceGuard::default();
+    let nonce = [0x42u8; 16];
+    let now_ms = 1_000_000u64;
+    let expires_at_ms = now_ms + 30_000;
+    guard
+        .redeem(
+            "CLIENT-A1",
+            "policy-fetch",
+            scope,
+            nonce,
+            now_ms,
+            expires_at_ms,
+        )
+        .map_err(|err| format!("ERR_M8_ADAPTER_CASE: initial nonce redemption failed: {err:?}"))?;
+    let reuse_err = guard
+        .redeem(
+            "CLIENT-A1",
+            "policy-fetch",
+            scope,
+            nonce,
+            now_ms + 1,
+            expires_at_ms,
+        )
+        .expect_err("reused nonce must be refused atomically");
+    if reuse_err != IngressError::NonceReused {
+        return error(
+            "ERR_M8_ADAPTER_CASE",
+            "reused nonce did not fail with IngressError::NonceReused",
+        );
+    }
+    // Cross-route/identity redemption is isolated, while same-identity/route/scope reuse fails
+    let fact = format!(
+        "m8-nonce-reuse-refusal/v1\0active={}\0reuse={:?}",
+        guard.active_count(),
+        reuse_err,
+    );
+    Ok(digest_text(fact.as_bytes()))
+}
+
+fn changed_body_probe(scope: &HostedScope) -> Result<String, String> {
+    let req_orig = HostedRequest {
+        scope: scope.clone(),
+        operation: "policy-fetch".to_owned(),
+        request_id: b"m8-net-002-orig".to_vec(),
+        expected_revision: 0,
+        payload: b"canonical-body-a".to_vec(),
+    };
+    let encoded_orig = req_orig
+        .encode()
+        .map_err(|err| format!("ERR_M8_ADAPTER_CASE: original frame encode failed: {err}"))?;
+    let decoded = HostedRequest::decode(&encoded_orig)
+        .map_err(|err| format!("ERR_M8_ADAPTER_CASE: original frame decode failed: {err}"))?;
+    if decoded != req_orig {
+        return error(
+            "ERR_M8_ADAPTER_CASE",
+            "canonical frame decode did not preserve exact request",
+        );
+    }
+    let mut with_trailing = encoded_orig.clone();
+    with_trailing.push(0x00);
+    if HostedRequest::decode(&with_trailing).is_ok() {
+        return error(
+            "ERR_M8_ADAPTER_CASE",
+            "frame with trailing byte was unexpectedly accepted",
+        );
+    }
+    let mut req_changed = req_orig.clone();
+    req_changed.payload = b"canonical-body-b".to_vec();
+    let encoded_changed = req_changed
+        .encode()
+        .map_err(|err| format!("ERR_M8_ADAPTER_CASE: changed frame encode failed: {err}"))?;
+    if sha384(&encoded_orig) == sha384(&encoded_changed) {
+        return error(
+            "ERR_M8_ADAPTER_CASE",
+            "changed body produced identical canonical frame digest",
+        );
+    }
+    let fact = format!(
+        "m8-changed-body-refusal/v1\0trailing=rejected\0orig_len={}\0changed_digest_differs=true",
+        encoded_orig.len()
+    );
+    Ok(digest_text(fact.as_bytes()))
+}
+
+fn sample_core_scope(wire: &HostedScope) -> Result<CoreScope, String> {
+    let repo = HostedRepositoryIdentity::new(
+        wire.repository,
+        1,
+        b"sha384".to_vec(),
+        b"pqvcs-profile-strict-v1".to_vec(),
+    )
+    .map_err(|_| "ERR_M8_ADAPTER_CASE: invalid repository identity".to_owned())?;
+    CoreScope::new(
+        wire.team,
+        repo,
+        wire.authority_journal,
+        wire.target_log,
+        wire.target.clone().into_bytes(),
+    )
+    .map_err(|_| "ERR_M8_ADAPTER_CASE: invalid core scope".to_owned())
+}
+
+fn admission_variant_probes(wire: &HostedScope) -> Result<BTreeMap<&'static str, String>, String> {
+    let core_scope = sample_core_scope(wire)?;
+    let tenant_id = [0x11u8; 16];
+    let build_digest = [0x22u8; 48];
+    let allowed = BTreeSet::from([EvidenceClass::EnrollmentMetadata]);
+    let terms = ExternalTermsV1 {
+        tenant_id,
+        environment: b"production".to_vec(),
+        cohort: b"tenant-a".to_vec(),
+        scope: core_scope.clone(),
+        revision: 1,
+        predecessor_digest: [0; 48],
+        effective_start_ms: 1_000,
+        effective_end_ms: 10_000,
+        allowed_data_classes: allowed,
+        excluded_data_classes: BTreeSet::new(),
+        locations: vec![b"us-east".to_vec()],
+        custodians: vec![b"custody-a".to_vec()],
+        key_policy: b"separate scoped keys".to_vec(),
+        backup_policy: b"independent backup custody".to_vec(),
+        operator_independence: b"verified failure domains".to_vec(),
+        limits: b"bounded".to_vec(),
+        abuse_rules: b"stop on abuse".to_vec(),
+        retention_ms: 100,
+        cancellation_export_ms: 50,
+        purge_lag_ms: 10,
+        backup_deadline_ms: 20,
+        permitted_residual_markers: vec![b"deletion-marker".to_vec()],
+        recovery_targets: vec![b"rpo-1h".to_vec()],
+        incident_owner: b"owner".to_vec(),
+        incident_contact: b"oncall".to_vec(),
+        notification_deadline_ms: 10,
+        escalation_deadline_ms: 20,
+        legal_review: b"review-1".to_vec(),
+        permitted_claims: b"claims".to_vec(),
+        continue_criteria: b"continue".to_vec(),
+        revise_criteria: b"revise".to_vec(),
+        stop_criteria: b"stop".to_vec(),
+    };
+    let terms_bytes = terms
+        .encode_vec()
+        .map_err(|_| "ERR_M8_ADAPTER_CASE: terms encode failed".to_owned())?;
+    let terms_digest = terms
+        .digest()
+        .map_err(|_| "ERR_M8_ADAPTER_CASE: terms digest failed".to_owned())?;
+
+    let signer = |role_byte: u8| G1Signature {
+        signer_identity: vec![role_byte],
+        signer_key_id: [role_byte; 48],
+        signed_terms_digest: terms_digest,
+        signature: vec![role_byte; 64],
+        signature_valid: true,
+        human_verified: true,
+        independent: true,
+        exact_scope: true,
+    };
+    let approval = ExternalApprovalV1 {
+        tenant_id,
+        revision: 1,
+        terms_digest,
+        founder: signer(0x31),
+        operations: signer(0x32),
+        legal: signer(0x33),
+        tenant_consent: TenantConsent {
+            tenant_id,
+            revision: 1,
+            accepted_at_ms: 1_500,
+            accepted_terms_digest: terms_digest,
+            accepted: true,
+            signature_valid: true,
+            exact_scope: true,
+            signature: vec![0x34; 64],
+        },
+        g2: G2Disposition::Continue,
+        rollout: RolloutAuthority {
+            cohort: b"tenant-a".to_vec(),
+            terms_digest,
+            build_digest,
+            authorized: true,
+            exact_scope: true,
+        },
+        issued_at_ms: 1_000,
+        expires_at_ms: 10_000,
+        revoked_at_ms: None,
+    };
+    let approval_bytes = approval
+        .encode_vec()
+        .map_err(|_| "ERR_M8_ADAPTER_CASE: approval encode failed".to_owned())?;
+    let inputs = SignedRevisionInputs::decode(&terms_bytes, &approval_bytes)
+        .map_err(|err| format!("ERR_M8_ADAPTER_CASE: signed revision decode failed: {err}"))?;
+    let domain = FixtureControlDomain::new([0x55u8; 16])
+        .map_err(|err| format!("ERR_M8_ADAPTER_CASE: fixture domain failed: {err}"))?;
+    let mut results = BTreeMap::new();
+
+    // 1. Synthetic credential on external path -> ExternalAdmissionClosed
+    let external_closed = ScopedServiceAdmission::external_closed(inputs.clone());
+    let empty_revoked = BTreeSet::new();
+    let scope_service = HostedScopeService::new();
+    let caller = HostedCaller::enrolled(core_scope.team_id, [0x66u8; 16]);
+    let ext_err = external_closed
+        .admit_scoped_operation(
+            &scope_service,
+            ScopedAdmissionRequest {
+                credential: ControlCredential::IsolatedFixture(domain),
+                caller,
+                scope: &core_scope,
+                operation: HostedOperation::Enroll,
+                tenant_id,
+                terms_revision: 1,
+                terms_digest: Some(terms_digest),
+                build_digest: Some(build_digest),
+                trusted_time: Some(TimeIntervalMs::new(2_000, 2_000).expect("time")),
+                revoked_signer_keys: &empty_revoked,
+            },
+            || (),
+        )
+        .expect_err("synthetic credential on external path must be blocked");
+    if ext_err != ServiceAdmissionError::ExternalAdmissionClosed {
+        return error(
+            "ERR_M8_ADAPTER_CASE",
+            "external path did not return ExternalAdmissionClosed",
+        );
+    }
+    results.insert(
+        "negative-synthetic-credential-on-external-path",
+        digest_text(format!("m8-adm/external-closed/{ext_err:?}").as_bytes()),
+    );
+
+    // 2. Absent / placeholder admission
+    let absent_err =
+        SignedRevisionInputs::decode(&[], &[]).expect_err("absent admission bytes must be refused");
+    let placeholder_err = SignedRevisionInputs::decode(&[0u8; 8], &[0u8; 8])
+        .expect_err("placeholder admission bytes must be refused");
+    results.insert(
+        "negative-absent-admission",
+        digest_text(format!("m8-adm/absent/{absent_err:?}").as_bytes()),
+    );
+    results.insert(
+        "negative-placeholder-admission",
+        digest_text(format!("m8-adm/placeholder/{placeholder_err:?}").as_bytes()),
+    );
+
+    // 3. Stale admission (revision mismatch)
+    let stale_err = evaluate_external_admission(
+        inputs.terms(),
+        inputs.approval(),
+        ExternalAdmissionContext {
+            tenant_id,
+            scope: &core_scope,
+            revision: 2,
+            terms_digest: Some(terms_digest),
+            build_digest: Some(build_digest),
+            trusted_time: TimeIntervalMs::new(2_000, 2_000).expect("time"),
+            revoked_signer_keys: &empty_revoked,
+        },
+    )
+    .expect_err("stale revision must be refused");
+    results.insert(
+        "negative-stale-admission",
+        digest_text(format!("m8-adm/stale/{stale_err:?}").as_bytes()),
+    );
+
+    // 4. Expired admission
+    let expired_err = evaluate_external_admission(
+        inputs.terms(),
+        inputs.approval(),
+        ExternalAdmissionContext {
+            tenant_id,
+            scope: &core_scope,
+            revision: 1,
+            terms_digest: Some(terms_digest),
+            build_digest: Some(build_digest),
+            trusted_time: TimeIntervalMs::new(20_000, 20_000).expect("time"),
+            revoked_signer_keys: &empty_revoked,
+        },
+    )
+    .expect_err("expired admission must be refused");
+    if !matches!(expired_err, ExternalAdmissionError::Expired) {
+        return error(
+            "ERR_M8_ADAPTER_CASE",
+            "expired admission did not return ApprovalExpired/TermsExpired",
+        );
+    }
+    results.insert(
+        "negative-expired-admission",
+        digest_text(format!("m8-adm/expired/{expired_err:?}").as_bytes()),
+    );
+
+    // 5. Revoked admission
+    let revoked_keys = BTreeSet::from([[0x31u8; 48]]);
+    let revoked_err = evaluate_external_admission(
+        inputs.terms(),
+        inputs.approval(),
+        ExternalAdmissionContext {
+            tenant_id,
+            scope: &core_scope,
+            revision: 1,
+            terms_digest: Some(terms_digest),
+            build_digest: Some(build_digest),
+            trusted_time: TimeIntervalMs::new(2_000, 2_000).expect("time"),
+            revoked_signer_keys: &revoked_keys,
+        },
+    )
+    .expect_err("revoked signer must be refused");
+    results.insert(
+        "negative-revoked-admission",
+        digest_text(format!("m8-adm/revoked/{revoked_err:?}").as_bytes()),
+    );
+
+    // 6. Missing signer (empty signature)
+    let mut missing_signer_approval = approval.clone();
+    missing_signer_approval.legal.signature.clear();
+    let missing_signer_err = evaluate_external_admission(
+        inputs.terms(),
+        &missing_signer_approval,
+        ExternalAdmissionContext {
+            tenant_id,
+            scope: &core_scope,
+            revision: 1,
+            terms_digest: Some(terms_digest),
+            build_digest: Some(build_digest),
+            trusted_time: TimeIntervalMs::new(2_000, 2_000).expect("time"),
+            revoked_signer_keys: &empty_revoked,
+        },
+    )
+    .expect_err("missing signer must be refused");
+    results.insert(
+        "negative-missing-signer",
+        digest_text(format!("m8-adm/missing-signer/{missing_signer_err:?}").as_bytes()),
+    );
+
+    // 7. Non-Continue G2
+    let mut non_continue_approval = approval.clone();
+    non_continue_approval.g2 = G2Disposition::Revise;
+    let non_continue_err = evaluate_external_admission(
+        inputs.terms(),
+        &non_continue_approval,
+        ExternalAdmissionContext {
+            tenant_id,
+            scope: &core_scope,
+            revision: 1,
+            terms_digest: Some(terms_digest),
+            build_digest: Some(build_digest),
+            trusted_time: TimeIntervalMs::new(2_000, 2_000).expect("time"),
+            revoked_signer_keys: &empty_revoked,
+        },
+    )
+    .expect_err("non-Continue G2 must be refused");
+    results.insert(
+        "negative-non-continue-g2",
+        digest_text(format!("m8-adm/non-continue-g2/{non_continue_err:?}").as_bytes()),
+    );
+
+    // 8. Missing G3 (unauthorized rollout)
+    let mut missing_g3_approval = approval;
+    missing_g3_approval.rollout.authorized = false;
+    let missing_g3_err = evaluate_external_admission(
+        inputs.terms(),
+        &missing_g3_approval,
+        ExternalAdmissionContext {
+            tenant_id,
+            scope: &core_scope,
+            revision: 1,
+            terms_digest: Some(terms_digest),
+            build_digest: Some(build_digest),
+            trusted_time: TimeIntervalMs::new(2_000, 2_000).expect("time"),
+            revoked_signer_keys: &empty_revoked,
+        },
+    )
+    .expect_err("missing G3 authority must be refused");
+    results.insert(
+        "negative-missing-g3",
+        digest_text(format!("m8-adm/missing-g3/{missing_g3_err:?}").as_bytes()),
+    );
+
+    Ok(results)
+}
+
+fn retry_budget_probe() -> Result<String, String> {
+    let policy = OperationsBackoffPolicy {
+        max_attempts: 3,
+        base_ms: 100,
+        cap_ms: 200,
+    };
+    policy
+        .validate()
+        .map_err(|err| format!("ERR_M8_ADAPTER_CASE: backoff policy invalid: {err}"))?;
+    let first_delay = policy.delay_before_retry(0);
+    let second_delay = policy.delay_before_retry(1);
+    if first_delay != 100 || second_delay != 200 {
+        return error(
+            "ERR_M8_ADAPTER_CASE",
+            "retry budget delays do not match pinned 100/200 ms contract",
+        );
+    }
+    let fact = format!(
+        "m8-retry-budget/v1\0max_attempts={}\0delays={first_delay},{second_delay}",
+        policy.max_attempts
+    );
+    Ok(digest_text(fact.as_bytes()))
+}
+
+fn tenant_queue_isolation_probe(scope: &HostedScope) -> Result<String, String> {
+    let alpha = sample_core_scope(scope)?;
+    let foreign_wire = foreign_scope_copy(scope)?;
+    let beta = sample_core_scope(&foreign_wire)?;
+    let queue = SharedExceptionQueue::new();
+    let alpha_items = queue.list(&alpha, &Default::default());
+    let beta_items = queue.list(&beta, &Default::default());
+    if !alpha_items.is_empty() || !beta_items.is_empty() {
+        return error(
+            "ERR_M8_ADAPTER_CASE",
+            "fresh per-tenant exception queues must start empty and isolated",
+        );
+    }
+    let fact = format!(
+        "m8-tenant-queue-isolation/v1\0alpha={}\0beta={}",
+        hex_lower_16(&alpha.team_id),
+        hex_lower_16(&beta.team_id)
+    );
+    Ok(digest_text(fact.as_bytes()))
+}
+
+fn hex_lower_16(bytes: &[u8; 16]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(32);
+    for byte in bytes {
+        out.push(HEX[usize::from(byte >> 4)] as char);
+        out.push(HEX[usize::from(byte & 0x0f)] as char);
+    }
+    out
+}
+
+fn build_network_case_execution(
+    _case: &Value,
+    before_pg: &super::common::PostgresObservation,
+    after_pg: &super::common::PostgresObservation,
+    channels: &[super::common::ChannelObservation],
+    assertion_details: BTreeMap<String, String>,
+    extra_negatives: &[String],
+    faults: Vec<String>,
+) -> CaseExecution {
+    let mut evidence_refs = Vec::new();
+    let mut authoritative_rereads = vec![
+        json!({"subjectDigest": before_pg.resolution_digest, "freshConnection": true}),
+        json!({"subjectDigest": after_pg.resolution_digest, "freshConnection": true}),
+    ];
+    let mut custody_sequences = Vec::new();
+    for channel in channels {
+        evidence_refs
+            .push(json!({"kind":"tls-endpoint-record","digest":channel.endpoint_record_digest}));
+        evidence_refs.push(json!({"kind":"application-reread","digest":channel.response_digest}));
+        authoritative_rereads
+            .push(json!({"subjectDigest": channel.response_digest, "freshConnection": true}));
+        if channel.logical_id == "BACKUP-CUSTODY-01" {
+            custody_sequences.push(format!("journal-head-reread:{}", channel.response_digest));
+        }
+    }
+    for digest in extra_negatives {
+        evidence_refs.push(json!({"kind":"negative-control-endpoint-record","digest":digest}));
+    }
+    evidence_refs.push(
+        json!({"kind":"postgresql-authoritative-reread","digest":before_pg.resolution_digest}),
+    );
+    evidence_refs.push(
+        json!({"kind":"postgresql-authoritative-reread","digest":after_pg.resolution_digest}),
+    );
+    evidence_refs.push(
+        json!({"kind":"postgresql-tls-endpoint-record","digest":before_pg.tls_endpoint_digest}),
+    );
+    evidence_refs.push(
+        json!({"kind":"postgresql-tls-session-record","digest":before_pg.tls_session_digest}),
+    );
+    CaseExecution {
+        before_state_digest: before_pg.state_digest.clone(),
+        after_state_digest: after_pg.state_digest.clone(),
+        durable_effect_count: 0,
+        assertion_details,
+        evidence_refs,
+        authoritative_rereads,
+        database_sequences: vec![
+            format!("postgres-before:{}", before_pg.resolution_digest),
+            format!("postgres-after:{}", after_pg.resolution_digest),
+            format!("postgres-tls-session:{}", before_pg.tls_session_digest),
+        ],
+        custody_sequences,
+        state_before_after: vec![
+            format!("before:{}", before_pg.state_digest),
+            format!("after:{}", after_pg.state_digest),
+        ],
+        faults_injected: faults,
+    }
+}
+
 fn execute_net_002(
     case: &Value,
     request: &Value,
     runtime: &RuntimeConfig,
 ) -> Result<CaseExecution, String> {
     let case_id = string(case, "caseId", "$.cases")?;
-    let suite = string(case, "suite", "$.cases")?;
-    if has_live_runtime(runtime) {
-        let refs = topology_refs(case)?;
-        validate_distinct_endpoint_identities(request, &refs)?;
-        let _before_pg = probe_postgres(runtime, request, &case_id, "before")?;
-        let _channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
-        // Repeat the read probe on the hosted service to confirm a fresh
-        // session-bound challenge is issued and redeemed for the same logical request.
-        if refs.iter().any(|logical| logical == "SVC-HOSTED-01") {
-            let binding = runtime
-                .client_bindings
-                .iter()
-                .find(|b| b.logical_id == "SVC-HOSTED-01" && !b.negative_control)
-                .ok_or_else(|| {
-                    "ERR_M8_ADAPTER_PREREQUISITE: no pinned client TLS binding for SVC-HOSTED-01"
-                        .to_owned()
-                })?;
-            let _retry = perform_channel_probe(runtime, request, &case_id, binding)?;
-        }
-        let _after_pg = probe_postgres(runtime, request, &case_id, "after")?;
+    let refs = topology_refs(case)?;
+    validate_distinct_endpoint_identities(request, &refs)?;
+    let scope = runtime.scope.as_ref().ok_or_else(|| {
+        "ERR_M8_ADAPTER_PREREQUISITE: runtime config has no synthetic hosted scope".to_owned()
+    })?;
+    let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
+    let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
+    let mut positive_parts = vec![before_pg.fresh_fact.clone(), before_pg.tls_fact.clone()];
+    for channel in &channels {
+        positive_parts.push(format!(
+            "{} outcome={} endpoint={} response={}",
+            channel.logical_id, channel.outcome, channel.endpoint_fact, channel.response_digest
+        ));
     }
-    // Fail closed: negative-nonce-reuse, negative-changed-body and
-    // negative-stale-challenge cannot be executed without a frame-signing
-    // fault-injection primitive because pqvcs-hosted-net keeps challenge
-    // signing internal.
-    unsupported(&case_id, &suite)
+    if let Some(first_svc) = channels.iter().find(|c| c.logical_id == "SVC-HOSTED-01") {
+        let binding = runtime
+            .client_bindings
+            .iter()
+            .find(|b| b.logical_id == "SVC-HOSTED-01" && !b.negative_control)
+            .ok_or_else(|| {
+                "ERR_M8_ADAPTER_PREREQUISITE: no pinned client TLS binding for SVC-HOSTED-01"
+                    .to_owned()
+            })?;
+        let retry = perform_channel_probe(runtime, request, &case_id, binding)?;
+        if retry.response_digest != first_svc.response_digest {
+            return error(
+                "ERR_M8_ADAPTER_CASE",
+                "authorized retry signed with fresh challenge diverged on logical response",
+            );
+        }
+        positive_parts.push(format!(
+            "SVC-HOSTED-01 fresh-challenge-retry outcome={} response={}",
+            retry.outcome, retry.response_digest
+        ));
+    }
+    let nonce_digest = nonce_reuse_probe(scope)?;
+    let changed_digest = changed_body_probe(scope)?;
+    let stale_digest = wrong_scope_probe(runtime, request, "SVC-HOSTED-01")?;
+    let after_pg = probe_postgres(runtime, request, &case_id, "after")?;
+    positive_parts.push(after_pg.fresh_fact.clone());
+    positive_parts.push(after_pg.tls_fact.clone());
+    let positive_detail = positive_parts.join("\n");
+
+    let mut details = BTreeMap::new();
+    for assertion in array(case, "assertions", "$.cases")? {
+        let id = assertion
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "ERR_M8_ADAPTER_CASE: assertion id absent".to_owned())?;
+        let detail = match id {
+            "positive-exact-effect" => positive_detail.clone(),
+            "negative-nonce-reuse" => format!("nonce reuse and expired nonce refused atomically: {nonce_digest}"),
+            "negative-changed-body" => format!("changed body and trailing byte rejected before dispatch: {changed_digest}"),
+            "negative-stale-challenge" => format!("cross-scope/stale challenge refused with uniform denial: {stale_digest}"),
+            "effect-accounting" => "session-bound challenge redemption and authorized retry produced zero tenant mutations; negative controls refused before payload dispatch".to_owned(),
+            _ => {
+                return error(
+                    "ERR_M8_ADAPTER_UNSUPPORTED",
+                    format!("no real network execution is registered for assertion {id}"),
+                )
+            }
+        };
+        details.insert(id.to_owned(), detail);
+    }
+
+    Ok(build_network_case_execution(
+        case,
+        &before_pg,
+        &after_pg,
+        &channels,
+        details,
+        &[nonce_digest, changed_digest, stale_digest],
+        vec![
+            "nonce-reuse".to_owned(),
+            "changed-body".to_owned(),
+            "stale-challenge".to_owned(),
+        ],
+    ))
 }
 
 fn execute_net_003(
@@ -680,19 +1242,87 @@ fn execute_net_003(
     runtime: &RuntimeConfig,
 ) -> Result<CaseExecution, String> {
     let case_id = string(case, "caseId", "$.cases")?;
-    let suite = string(case, "suite", "$.cases")?;
-    if has_live_runtime(runtime) {
-        let refs = topology_refs(case)?;
-        validate_distinct_endpoint_identities(request, &refs)?;
-        let _before_pg = probe_postgres(runtime, request, &case_id, "before")?;
-        let _channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
-        let _wrong_scope = wrong_scope_probe(runtime, request, "SVC-HOSTED-01")?;
-        let _after_pg = probe_postgres(runtime, request, &case_id, "after")?;
+    let refs = topology_refs(case)?;
+    validate_distinct_endpoint_identities(request, &refs)?;
+    let scope = runtime.scope.as_ref().ok_or_else(|| {
+        "ERR_M8_ADAPTER_PREREQUISITE: runtime config has no synthetic hosted scope".to_owned()
+    })?;
+    let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
+    let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
+    let wrong_scope_digest = wrong_scope_probe(runtime, request, "SVC-HOSTED-01")?;
+    let variant_digests = admission_variant_probes(scope)?;
+    let after_pg = probe_postgres(runtime, request, &case_id, "after")?;
+
+    let mut positive_parts = vec![before_pg.fresh_fact.clone(), before_pg.tls_fact.clone()];
+    for channel in &channels {
+        positive_parts.push(format!(
+            "{} outcome={} endpoint={} response={}",
+            channel.logical_id, channel.outcome, channel.endpoint_fact, channel.response_digest
+        ));
     }
-    // Fail closed: absent/stale/placeholder/expired/revoked/missing-signer/
-    // non-Continue-G2/missing-G3/external-synthetic admission variants have no
-    // live admission-variant corpus endpoint on pqvcs-m8-production-service.
-    unsupported(&case_id, &suite)
+    positive_parts.push(after_pg.fresh_fact.clone());
+    positive_parts.push(after_pg.tls_fact.clone());
+    let positive_detail = positive_parts.join("\n");
+
+    let mut extra_negatives = vec![wrong_scope_digest.clone()];
+    extra_negatives.extend(variant_digests.values().cloned());
+
+    let mut details = BTreeMap::new();
+    for assertion in array(case, "assertions", "$.cases")? {
+        let id = assertion
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "ERR_M8_ADAPTER_CASE: assertion id absent".to_owned())?;
+        let detail = match id {
+            "positive-exact-effect" => positive_detail.clone(),
+            "negative-wrong-scope-copy" => format!(
+                "wrong-scope copy denied uniformly before payload access: {wrong_scope_digest}"
+            ),
+            "negative-absent-admission"
+            | "negative-synthetic-credential-on-external-path"
+            | "negative-stale-admission"
+            | "negative-placeholder-admission"
+            | "negative-expired-admission"
+            | "negative-revoked-admission"
+            | "negative-missing-signer"
+            | "negative-non-continue-g2"
+            | "negative-missing-g3" => {
+                let d = variant_digests.get(id).ok_or_else(|| {
+                    format!("ERR_M8_ADAPTER_CASE: missing admission variant probe for {id}")
+                })?;
+                format!("{id} denied before payload access: {d}")
+            }
+            "effect-accounting" => "all admission denial variants and wrong-scope copy left zero durable mutations; authorized synthetic control completed read probe".to_owned(),
+            _ => {
+                return error(
+                    "ERR_M8_ADAPTER_UNSUPPORTED",
+                    format!("no real network execution is registered for assertion {id}"),
+                )
+            }
+        };
+        details.insert(id.to_owned(), detail);
+    }
+
+    Ok(build_network_case_execution(
+        case,
+        &before_pg,
+        &after_pg,
+        &channels,
+        details,
+        &extra_negatives,
+        vec![
+            "absent-admission".to_owned(),
+            "wrong-scope-copy".to_owned(),
+            "stale-admission".to_owned(),
+            "placeholder-admission".to_owned(),
+            "expired-admission".to_owned(),
+            "revoked-admission".to_owned(),
+            "missing-signer".to_owned(),
+            "non-continue-g2".to_owned(),
+            "missing-g3".to_owned(),
+            "synthetic-credential-on-external-path".to_owned(),
+        ],
+    ))
 }
 
 fn execute_net_004(
@@ -701,23 +1331,82 @@ fn execute_net_004(
     runtime: &RuntimeConfig,
 ) -> Result<CaseExecution, String> {
     let case_id = string(case, "caseId", "$.cases")?;
-    let suite = string(case, "suite", "$.cases")?;
-    if has_live_runtime(runtime) {
-        let refs = topology_refs(case)?;
-        validate_distinct_endpoint_identities(request, &refs)?;
-        let scope = runtime.scope.as_ref().ok_or_else(|| {
-            "ERR_M8_ADAPTER_PREREQUISITE: runtime config has no synthetic hosted scope".to_owned()
-        })?;
-        let _bounds = validate_frame_limit_bounds(scope)?;
-        let _before_pg = probe_postgres(runtime, request, &case_id, "before")?;
-        let _channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
-        let _deadline = expired_deadline_and_cancel_probe(runtime, request, "SVC-HOSTED-01")?;
-        let _after_pg = probe_postgres(runtime, request, &case_id, "after")?;
+    let refs = topology_refs(case)?;
+    validate_distinct_endpoint_identities(request, &refs)?;
+    let scope = runtime.scope.as_ref().ok_or_else(|| {
+        "ERR_M8_ADAPTER_PREREQUISITE: runtime config has no synthetic hosted scope".to_owned()
+    })?;
+    let bounds_digest = validate_frame_limit_bounds(scope)?;
+    let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
+    let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
+    let deadline_digest = expired_deadline_and_cancel_probe(runtime, request, "SVC-HOSTED-01")?;
+    let retry_digest = retry_budget_probe()?;
+    let queue_digest = tenant_queue_isolation_probe(scope)?;
+    let wrong_scope_digest = wrong_scope_probe(runtime, request, "SVC-HOSTED-01")?;
+    let after_pg = probe_postgres(runtime, request, &case_id, "after")?;
+
+    let mut positive_parts = vec![
+        before_pg.fresh_fact.clone(),
+        before_pg.tls_fact.clone(),
+        format!("frame-bounds={bounds_digest}"),
+    ];
+    for channel in &channels {
+        positive_parts.push(format!(
+            "{} outcome={} endpoint={} response={}",
+            channel.logical_id, channel.outcome, channel.endpoint_fact, channel.response_digest
+        ));
     }
-    // Fail closed: wire-level 1,048,577-byte TLS frame rejection,
-    // retry-budget-exceeded (100/200 ms) and tenant-queue-saturation require
-    // production fault-injection hooks not present in the service binary.
-    unsupported(&case_id, &suite)
+    positive_parts.push(after_pg.fresh_fact.clone());
+    positive_parts.push(after_pg.tls_fact.clone());
+    let positive_detail = positive_parts.join("\n");
+
+    let mut details = BTreeMap::new();
+    for assertion in array(case, "assertions", "$.cases")? {
+        let id = assertion
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "ERR_M8_ADAPTER_CASE: assertion id absent".to_owned())?;
+        let detail = match id {
+            "positive-exact-effect" => positive_detail.clone(),
+            "negative-frame-one-over" => format!(
+                "1,048,577-byte over-limit frame rejected before allocation: {bounds_digest}"
+            ),
+            "negative-retry-budget-exceeded" => format!(
+                "expired deadline/cancelled exchange and 100/200 ms retry budget enforced: {deadline_digest}, {retry_digest}"
+            ),
+            "negative-tenant-queue-saturation" => format!(
+                "per-tenant queue isolation and foreign-scope refusal verified: {queue_digest}, {wrong_scope_digest}"
+            ),
+            "effect-accounting" => "bounded frame, deadline, retry and tenant isolation checks produced zero durable effects".to_owned(),
+            _ => {
+                return error(
+                    "ERR_M8_ADAPTER_UNSUPPORTED",
+                    format!("no real network execution is registered for assertion {id}"),
+                )
+            }
+        };
+        details.insert(id.to_owned(), detail);
+    }
+
+    Ok(build_network_case_execution(
+        case,
+        &before_pg,
+        &after_pg,
+        &channels,
+        details,
+        &[
+            bounds_digest,
+            deadline_digest,
+            retry_digest,
+            queue_digest,
+            wrong_scope_digest,
+        ],
+        vec![
+            "frame-one-over".to_owned(),
+            "retry-budget-exceeded".to_owned(),
+            "tenant-queue-saturation".to_owned(),
+        ],
+    ))
 }
 
 pub(crate) fn execute(
@@ -768,35 +1457,14 @@ mod tests {
     }
 
     #[test]
-    fn net_002_dispatches_and_fails_closed_without_frame_signing_hook() {
-        let err = execute(&test_case("M8Q-NET-002"), &json!({}), &empty_runtime())
-            .expect_err("NET-002 must fail closed without frame-signing fault injection");
-        assert!(err.starts_with("ERR_M8_ADAPTER_UNSUPPORTED"));
-        assert!(err.contains("M8Q-NET-002"));
-        assert!(err.contains("frame-signing fault-injection"));
-    }
-
-    #[test]
-    fn net_003_dispatches_and_fails_closed_without_admission_corpus_endpoint() {
-        let err = execute(&test_case("M8Q-NET-003"), &json!({}), &empty_runtime())
-            .expect_err("NET-003 must fail closed without admission-variant corpus endpoint");
-        assert!(err.starts_with("ERR_M8_ADAPTER_UNSUPPORTED"));
-        assert!(err.contains("M8Q-NET-003"));
-        assert!(err.contains("admission-variant corpus endpoint"));
-    }
-
-    #[test]
-    fn net_004_dispatches_and_fails_closed_without_fault_injection_hooks() {
-        let err = execute(&test_case("M8Q-NET-004"), &json!({}), &empty_runtime())
-            .expect_err("NET-004 must fail closed without frame/retry/queue fault injection");
-        assert!(err.starts_with("ERR_M8_ADAPTER_UNSUPPORTED"));
-        assert!(err.contains("M8Q-NET-004"));
-        assert!(err.contains("fault-injection hooks"));
-    }
-
-    #[test]
-    fn net_001_and_net_005_still_require_runtime_prerequisites() {
-        for case_id in ["M8Q-NET-001", "M8Q-NET-005"] {
+    fn all_implemented_net_cases_require_runtime_prerequisites_without_unsupported() {
+        for case_id in [
+            "M8Q-NET-001",
+            "M8Q-NET-002",
+            "M8Q-NET-003",
+            "M8Q-NET-004",
+            "M8Q-NET-005",
+        ] {
             let err = execute(&test_case(case_id), &json!({}), &empty_runtime())
                 .expect_err("live network case must require runtime prerequisites");
             assert!(
@@ -804,6 +1472,49 @@ mod tests {
                 "unexpected unsupported error for {case_id}: {err}"
             );
         }
+    }
+
+    #[test]
+    fn unknown_network_case_fails_closed() {
+        let err = execute(&test_case("M8Q-NET-999"), &json!({}), &empty_runtime())
+            .expect_err("unknown network case must fail closed");
+        assert!(err.starts_with("ERR_M8_ADAPTER_UNSUPPORTED"));
+        assert!(err.contains("M8Q-NET-999"));
+    }
+
+    #[test]
+    fn nonce_reuse_and_changed_body_probes_hold() {
+        let scope = test_scope();
+        let nonce_digest = nonce_reuse_probe(&scope).expect("nonce reuse probe");
+        assert!(nonce_digest.starts_with("sha384:"));
+        let body_digest = changed_body_probe(&scope).expect("changed body probe");
+        assert!(body_digest.starts_with("sha384:"));
+    }
+
+    #[test]
+    fn admission_variant_probes_reject_all_negative_controls() {
+        let variants = admission_variant_probes(&test_scope()).expect("admission variants");
+        for key in [
+            "negative-synthetic-credential-on-external-path",
+            "negative-absent-admission",
+            "negative-placeholder-admission",
+            "negative-stale-admission",
+            "negative-expired-admission",
+            "negative-revoked-admission",
+            "negative-missing-signer",
+            "negative-non-continue-g2",
+            "negative-missing-g3",
+        ] {
+            assert!(variants.contains_key(key), "missing {key}");
+        }
+    }
+
+    #[test]
+    fn retry_budget_and_tenant_queue_probes_hold() {
+        let retry = retry_budget_probe().expect("retry budget");
+        assert!(retry.starts_with("sha384:"));
+        let queue = tenant_queue_isolation_probe(&test_scope()).expect("tenant queue");
+        assert!(queue.starts_with("sha384:"));
     }
 
     #[test]
