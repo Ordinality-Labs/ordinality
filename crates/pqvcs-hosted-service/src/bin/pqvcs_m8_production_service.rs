@@ -71,6 +71,13 @@ use serde_json::Value;
 
 const CONFIG_SCHEMA: &str = "pqvcs/m8-production-service-config/v1";
 const AUDIT_SUBJECT: &[u8] = b"hosted-service-operations-audit";
+const AUDIT_HEAD_TAG: &[u8] = b"pqvcs/hosted-service-operations-audit/v2\0";
+
+fn audit_journal_head(entry_count: u64) -> Vec<u8> {
+    let mut out = AUDIT_HEAD_TAG.to_vec();
+    put_u64(&mut out, entry_count);
+    out
+}
 
 fn sha384(bytes: &[u8]) -> [u8; 48] {
     let digest = digest(&SHA384, bytes);
@@ -707,28 +714,27 @@ impl IngressContextProvider for ControlPlaneAdmissionProvider {
 }
 
 /// Durable atomic mutation/audit committer backed by the same PostgreSQL
-/// transaction contract as the hosted control plane. The mutation fact and
-/// exact audit event bytes are committed in one `HostedStateStore::commit`.
-struct DurableAuditCommitter {
-    store: PgHostedStore,
+/// transaction contract as the hosted control plane. Each mutation fact and
+/// exact audit event payload is appended as one journal entry in one
+/// `HostedStateStore::append_journal` transaction.
+struct DurableAuditCommitter<S = PgHostedStore> {
+    store: S,
     revision: u64,
     fence: u64,
-    state: Vec<u8>,
 }
 
-impl DurableAuditCommitter {
-    fn open(mut store: PgHostedStore) -> Result<Self, String> {
+impl<S: HostedStateStore> DurableAuditCommitter<S> {
+    fn open(mut store: S) -> Result<Self, String> {
         let loaded = store
             .load(AUDIT_SUBJECT)
             .map_err(|_| "ERR_M8_SERVICE_PREREQUISITE: operations audit store load".to_owned())?;
-        let (revision, fence, state) = loaded
-            .map(|snapshot| (snapshot.revision, snapshot.fence.get(), snapshot.bytes))
-            .unwrap_or((0, 0, Vec::new()));
+        let (revision, fence) = loaded
+            .map(|snapshot| (snapshot.revision, snapshot.fence.get()))
+            .unwrap_or((0, 0));
         Ok(Self {
             store,
             revision,
             fence,
-            state,
         })
     }
 }
@@ -740,36 +746,41 @@ fn map_audit_store_error(error: StorageFailure) -> HostedOperationsError {
     }
 }
 
-impl AuditAtomicCommitter for DurableAuditCommitter {
+impl<S: HostedStateStore> AuditAtomicCommitter for DurableAuditCommitter<S> {
     fn commit_mutation_with_audit(
         &mut self,
         mutation: &ScopedMutationFact,
         audit_event: &AuditEvent,
     ) -> Result<AuditCommitReceipt, HostedOperationsError> {
-        let mut appended = self.state.clone();
-        put_u64(&mut appended, mutation.revision);
-        let _ = put_b(&mut appended, &mutation.subject_digest);
-        let _ = put_b(&mut appended, &mutation.effect_digest);
-        let _ = put_b(&mut appended, audit_event.payload());
+        let mut entry = Vec::new();
+        put_u64(&mut entry, mutation.revision);
+        let _ = put_b(&mut entry, &mutation.subject_digest);
+        let _ = put_b(&mut entry, &mutation.effect_digest);
+        let _ = put_b(&mut entry, audit_event.payload());
+        let next_revision = self
+            .revision
+            .checked_add(1)
+            .ok_or(HostedOperationsError::CapacityExceeded("audit revision"))?;
+        let head = audit_journal_head(next_revision);
         let next_fence = self
             .fence
             .checked_add(1)
             .ok_or(HostedOperationsError::CapacityExceeded("audit fence"))?;
         let commit = self
             .store
-            .commit(
+            .append_journal(
                 AUDIT_SUBJECT,
                 self.revision,
                 FenceToken::new(self.fence),
                 FenceToken::new(next_fence),
-                &appended,
+                &head,
+                &entry,
                 audit_event.payload(),
                 &[],
             )
             .map_err(map_audit_store_error)?;
         self.revision = commit.revision;
         self.fence = commit.fence.get();
-        self.state = appended;
         Ok(AuditCommitReceipt {
             commit_sequence: commit.revision,
         })
@@ -1815,6 +1826,182 @@ mod tests {
                 .expect_err("failed custody coverage must block ack");
             assert!(err.to_string().contains("ERR_M8_CUSTODY_INDETERMINATE"));
             let _ = fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn durable_audit_committer_appends_constant_bytes_past_16mib() {
+            use pqvcs_hosted_store::{
+                JournalEntry, JournalSnapshot, PendingResolution, StateCommit, StateSnapshot,
+                MAX_RECORD_BYTES,
+            };
+
+            #[derive(Default)]
+            struct BoundedAuditStore {
+                head: Option<StateSnapshot>,
+                journal: Vec<JournalEntry>,
+                commit_calls: usize,
+                append_sizes: Vec<(usize, usize)>,
+            }
+
+            impl HostedStateStore for BoundedAuditStore {
+                fn load(
+                    &mut self,
+                    _subject: &[u8],
+                ) -> Result<Option<StateSnapshot>, StorageFailure> {
+                    Ok(self.head.clone())
+                }
+
+                fn commit(
+                    &mut self,
+                    _subject: &[u8],
+                    _expected_revision: u64,
+                    _expected_fence: FenceToken,
+                    _next_fence: FenceToken,
+                    _state: &[u8],
+                    _audit: &[u8],
+                    _outbox: &[Vec<u8>],
+                ) -> Result<StateCommit, StorageFailure> {
+                    self.commit_calls += 1;
+                    Err(StorageFailure::Corrupted)
+                }
+
+                fn load_journal(
+                    &mut self,
+                    _subject: &[u8],
+                ) -> Result<Option<JournalSnapshot>, StorageFailure> {
+                    Ok(self.head.clone().map(|head| JournalSnapshot {
+                        head,
+                        entries: self.journal.clone(),
+                    }))
+                }
+
+                fn append_journal(
+                    &mut self,
+                    _subject: &[u8],
+                    expected_revision: u64,
+                    expected_fence: FenceToken,
+                    next_fence: FenceToken,
+                    head: &[u8],
+                    event: &[u8],
+                    audit: &[u8],
+                    _outbox: &[Vec<u8>],
+                ) -> Result<StateCommit, StorageFailure> {
+                    if head.is_empty()
+                        || head.len() > MAX_RECORD_BYTES
+                        || event.is_empty()
+                        || event.len() > MAX_RECORD_BYTES
+                        || audit.is_empty()
+                        || audit.len() > MAX_RECORD_BYTES
+                    {
+                        return Err(StorageFailure::BoundsExceeded);
+                    }
+                    let actual_rev = self.head.as_ref().map_or(0, |s| s.revision);
+                    let actual_fence = self.head.as_ref().map_or(0, |s| s.fence.get());
+                    if actual_rev != expected_revision {
+                        return Err(StorageFailure::GenerationMismatch {
+                            expected: expected_revision,
+                            actual: actual_rev,
+                        });
+                    }
+                    if actual_fence != expected_fence.get() {
+                        return Err(StorageFailure::FenceMismatch {
+                            expected: expected_fence.get(),
+                            actual: actual_fence,
+                        });
+                    }
+                    let revision = expected_revision + 1;
+                    self.head = Some(StateSnapshot {
+                        bytes: head.to_vec(),
+                        revision,
+                        fence: next_fence,
+                    });
+                    self.journal.push(JournalEntry {
+                        sequence: revision,
+                        payload: event.to_vec(),
+                    });
+                    self.append_sizes.push((head.len(), event.len()));
+                    Ok(StateCommit {
+                        revision,
+                        fence: next_fence,
+                    })
+                }
+
+                fn reserve_pending(
+                    &mut self,
+                    _operation: &[u8],
+                    _request_id: &[u8],
+                    _subject: &[u8],
+                    _request_digest: [u8; 48],
+                ) -> Result<(), StorageFailure> {
+                    Ok(())
+                }
+
+                fn complete_pending(
+                    &mut self,
+                    _operation: &[u8],
+                    _request_id: &[u8],
+                    _request_digest: [u8; 48],
+                    _result: &[u8],
+                    _audit: &[u8],
+                    _outbox: &[Vec<u8>],
+                ) -> Result<(), StorageFailure> {
+                    Ok(())
+                }
+
+                fn resolve(
+                    &mut self,
+                    _operation: &[u8],
+                    _request_id: &[u8],
+                ) -> Result<PendingResolution, StorageFailure> {
+                    Ok(PendingResolution::Absent)
+                }
+            }
+
+            let mut committer = DurableAuditCommitter::open(BoundedAuditStore::default())
+                .expect("open audit committer");
+            // Build one canonical AuditEvent via AuditEvent::decode and commit
+            // enough entries (~390 bytes each) to exceed 16 MiB (MAX_RECORD_BYTES)
+            // of cumulative audit data.
+            let mut raw_event = pqvcs_server_core::hosted_operations::AUDIT_EVENT_TAG.to_vec();
+            let _ = put_b(&mut raw_event, &[1u8; 48]);
+            let _ = put_b(&mut raw_event, &[2u8; 16]);
+            let _ = put_b(&mut raw_event, &[3u8; 48]);
+            put_u64(&mut raw_event, AuditAction::EvidenceWrite.code());
+            let _ = put_b(&mut raw_event, &[4u8; 48]);
+            put_u64(&mut raw_event, 1);
+            put_u64(&mut raw_event, AuditOutcome::Accepted.code());
+            put_u64(&mut raw_event, 1_000);
+            let _ = put_b(&mut raw_event, &[0u8; 48]);
+            let event = AuditEvent::decode(&raw_event).expect("canonical audit event");
+
+            let commits = 45_000u64;
+            for rev in 1..=commits {
+                let mutation = ScopedMutationFact {
+                    subject_digest: [4; 48],
+                    revision: rev,
+                    effect_digest: [5; 48],
+                };
+                let receipt = committer
+                    .commit_mutation_with_audit(&mutation, &event)
+                    .expect("append audit commit");
+                assert_eq!(receipt.commit_sequence, rev);
+            }
+            assert_eq!(committer.store.commit_calls, 0);
+            assert_eq!(committer.store.append_sizes.len(), commits as usize);
+            let first = committer.store.append_sizes[0];
+            let last = *committer.store.append_sizes.last().unwrap();
+            assert_eq!(first.0, AUDIT_HEAD_TAG.len() + 8);
+            assert_eq!(first.0, last.0, "audit head size must remain constant");
+            assert_eq!(
+                first.1, last.1,
+                "audit entry size must remain constant O(B) per commit"
+            );
+            let total_entry_bytes: usize =
+                committer.store.append_sizes.iter().map(|(_, e)| *e).sum();
+            assert!(
+                total_entry_bytes > MAX_RECORD_BYTES,
+                "cumulative audit data ({total_entry_bytes} bytes) must exceed MAX_RECORD_BYTES ({MAX_RECORD_BYTES})"
+            );
         }
     }
 }
