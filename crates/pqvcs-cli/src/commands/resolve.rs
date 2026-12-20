@@ -1,7 +1,6 @@
 //! `ord resolve` — inspect and resolve working-copy conflicts.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::env;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
@@ -30,7 +29,9 @@ use crate::wc::scan;
 use crate::wc::state::{mtime_ns, Entry, PathState, WcState};
 use crate::wc::tree::{build_tree, flatten, join, EmptyDirs};
 
+use super::mergetool;
 use super::save::{paths_for_repo, print_snapshot_warnings, write_stdout};
+use super::RunContext;
 
 /// Which side of a conflict to inspect or apply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -58,11 +59,11 @@ impl ConflictSideArg {
 #[command(group(
     ArgGroup::new("mode")
         .required(true)
-        .args(["list", "extract", "take", "mark_resolved"])
+        .args(["list", "extract", "take", "mark_resolved", "tool"])
 ))]
 pub struct ResolveArgs {
     /// List all conflicted paths with their conflict kind and sides.
-    #[arg(long, conflicts_with_all = ["extract", "side", "take", "mark_resolved", "paths"])]
+    #[arg(long, conflicts_with_all = ["extract", "side", "take", "mark_resolved", "tool", "all", "paths"])]
     pub list: bool,
 
     /// Write one side of a conflicted path to this destination without changing repository state.
@@ -70,7 +71,7 @@ pub struct ResolveArgs {
         long,
         value_name = "DEST",
         requires = "side",
-        conflicts_with_all = ["take", "mark_resolved"]
+        conflicts_with_all = ["take", "mark_resolved", "tool", "all"]
     )]
     pub extract: Option<PathBuf>,
 
@@ -79,16 +80,28 @@ pub struct ResolveArgs {
     pub side: Option<ConflictSideArg>,
 
     /// Resolve the given conflicted paths by taking this side.
-    #[arg(long, value_enum, conflicts_with_all = ["extract", "side", "mark_resolved"])]
+    #[arg(long, value_enum, conflicts_with_all = ["extract", "side", "mark_resolved", "tool"])]
     pub take: Option<ConflictSideArg>,
 
     /// Resolve the given conflicted paths using their current on-disk state.
-    #[arg(long, conflicts_with_all = ["extract", "side", "take"])]
+    #[arg(long, conflicts_with_all = ["extract", "side", "take", "tool"])]
     pub mark_resolved: bool,
 
     /// Allow --mark-resolved when a text file still contains Ordinality conflict markers.
     #[arg(long, requires = "mark_resolved")]
     pub allow_markers: bool,
+
+    /// Launch an external 3-way merge tool (presets: vimdiff, meld, kdiff3, code, smerge, opendiff; or set $ORD_MERGETOOL).
+    #[arg(
+        long,
+        value_name = "TOOL",
+        conflicts_with_all = ["extract", "side", "take", "mark_resolved"]
+    )]
+    pub tool: Option<String>,
+
+    /// Target all conflicted paths in the working copy.
+    #[arg(long, conflicts_with_all = ["list", "extract", "side", "paths"])]
+    pub all: bool,
 
     /// Allow resolve during a Git operation (reserved for the Git bridge).
     #[arg(long)]
@@ -99,39 +112,52 @@ pub struct ResolveArgs {
 }
 
 /// Inspects or resolves working-copy conflicts.
-pub fn resolve(args: &ResolveArgs) -> Result<(), CliError> {
-    let cwd = env::current_dir().map_err(|source| CliError::Io {
-        path: PathBuf::from("<current directory>"),
-        source,
-    })?;
+pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.list {
-        return list_conflicts(&cwd);
+        return list_conflicts(ctx);
     }
     if let (Some(dest), Some(side)) = (&args.extract, args.side) {
-        return extract_side(&cwd, dest, side, &args.paths);
+        return extract_side(ctx, dest, side, &args.paths);
     }
     if let Some(side) = args.take {
-        return apply_resolution(&cwd, args.force, &args.paths, ResolutionMode::Take(side));
+        return apply_resolution(
+            ctx,
+            args.force,
+            args.all,
+            &args.paths,
+            ResolutionMode::Take(side),
+        );
     }
     if args.mark_resolved {
         return apply_resolution(
-            &cwd,
+            ctx,
             args.force,
+            args.all,
             &args.paths,
             ResolutionMode::MarkResolved {
                 allow_markers: args.allow_markers,
             },
         );
     }
+    if let Some(tool) = args.tool.as_deref() {
+        return apply_resolution(
+            ctx,
+            args.force,
+            args.all,
+            &args.paths,
+            ResolutionMode::Tool(tool),
+        );
+    }
     Err(CliError::Resolve(
-        "choose one of --list, --extract, --take, or --mark-resolved".to_owned(),
+        "choose one of --list, --extract, --take, --mark-resolved, or --tool".to_owned(),
     ))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ResolutionMode {
+enum ResolutionMode<'a> {
     Take(ConflictSideArg),
     MarkResolved { allow_markers: bool },
+    Tool(&'a str),
 }
 
 struct WorkingCopy {
@@ -148,8 +174,8 @@ struct PreparedResolution {
     target_tree: ObjectId,
 }
 
-fn list_conflicts(cwd: &Path) -> Result<(), CliError> {
-    let repo = Repo::open(cwd, LockMode::Read)?;
+fn list_conflicts(ctx: &RunContext) -> Result<(), CliError> {
+    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let (idx, _) = OpIndex::open(&repo)?;
     let wc = load_working_copy(&repo, &idx)?;
     let conflicts = conflict_entries(&wc.flat);
@@ -236,7 +262,7 @@ fn is_conflict_modified_on_disk(
 }
 
 fn extract_side(
-    cwd: &Path,
+    ctx: &RunContext,
     dest: &Path,
     side_arg: ConflictSideArg,
     raw_paths: &[PathBuf],
@@ -246,9 +272,9 @@ fn extract_side(
             "--extract requires exactly one conflicted path".to_owned(),
         ));
     }
-    let repo = Repo::open(cwd, LockMode::Read)?;
+    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let (idx, _) = OpIndex::open(&repo)?;
-    let paths = paths_for_repo(&repo, cwd, raw_paths)?;
+    let paths = paths_for_repo(&repo, ctx.work_dir(), raw_paths)?;
     let Some(req_path) = paths.first() else {
         return Err(CliError::Resolve(
             "--extract requires exactly one conflicted path".to_owned(),
@@ -263,8 +289,8 @@ fn extract_side(
     let conflict = load_conflict(&repo, &entry.target)?;
     let side = select_side(&conflict, side_arg);
 
-    let dest_abs = normalize_extract_path(cwd, dest);
-    let trusted_anchor = extract_trusted_anchor(cwd, dest, &dest_abs);
+    let dest_abs = normalize_extract_path(ctx.external_dir(), dest);
+    let trusted_anchor = extract_trusted_anchor(ctx.external_dir(), dest, &dest_abs);
     match (side.kind, &side.target) {
         (None, None) => {
             return Err(CliError::Resolve(format!(
@@ -314,26 +340,37 @@ fn extract_side(
 }
 
 fn apply_resolution(
-    cwd: &Path,
+    ctx: &RunContext,
     force: bool,
+    all: bool,
     raw_paths: &[PathBuf],
-    mode: ResolutionMode,
+    mode: ResolutionMode<'_>,
 ) -> Result<(), CliError> {
-    if raw_paths.is_empty() {
+    if all && !raw_paths.is_empty() {
+        return Err(CliError::Resolve(
+            "--all cannot be combined with explicit path arguments".to_owned(),
+        ));
+    }
+    if !all && raw_paths.is_empty() {
         let flag = match mode {
             ResolutionMode::Take(_) => "--take",
             ResolutionMode::MarkResolved { .. } => "--mark-resolved",
+            ResolutionMode::Tool(_) => "--tool",
         };
         return Err(CliError::Resolve(format!(
-            "{flag} requires at least one conflicted path"
+            "{flag} requires at least one conflicted path (or pass --all)"
         )));
     }
-    let repo = Repo::open(cwd, LockMode::Write)?;
+    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     super::undo::refuse_git_in_progress(&repo, force)?;
     let (mut idx, _) = OpIndex::open(&repo)?;
     let key_store = KeyStore::device_default()?;
     let signer = current_signer(&repo, &key_store, SystemClock.now())?;
-    let paths = paths_for_repo(&repo, cwd, raw_paths)?;
+    let paths = if all {
+        Vec::new()
+    } else {
+        paths_for_repo(&repo, ctx.work_dir(), raw_paths)?
+    };
 
     // Run recovery, dead-run cleanup, and Git import before inspecting
     // conflicts, without snapshotting targeted conflict paths yet.
@@ -342,14 +379,24 @@ fn apply_resolution(
     let pre_wc = load_working_copy(&repo, &idx)?;
     let pre_conflicts = conflict_entries(&pre_wc.flat);
     let case_insensitive = repo.config().case_insensitive;
-    let mut resolved_paths = Vec::with_capacity(paths.len());
-    let mut seen = BTreeSet::new();
-    for req in &paths {
-        let resolved = resolve_conflict_path(&pre_conflicts, req, case_insensitive)?;
-        if seen.insert(resolved.clone()) {
-            resolved_paths.push(resolved);
+    let resolved_paths = if all {
+        if pre_conflicts.is_empty() {
+            return Err(CliError::Resolve(
+                "there are no conflicted paths to resolve".to_owned(),
+            ));
         }
-    }
+        pre_conflicts.keys().cloned().collect::<Vec<_>>()
+    } else {
+        let mut out = Vec::with_capacity(paths.len());
+        let mut seen = BTreeSet::new();
+        for req in &paths {
+            let resolved = resolve_conflict_path(&pre_conflicts, req, case_insensitive)?;
+            if seen.insert(resolved.clone()) {
+                out.push(resolved);
+            }
+        }
+        out
+    };
 
     // Validate conflict markers before snapshotting unrelated edits so a
     // refused `--mark-resolved` records no operation at all.
@@ -359,6 +406,18 @@ fn apply_resolution(
     {
         for path in &resolved_paths {
             check_disk_markers(&repo, path)?;
+        }
+    }
+
+    // For `--tool`, validate all selected conflicts are text files up front
+    // before snapshotting or launching any external merge tool.
+    if let ResolutionMode::Tool(_) = mode {
+        for path in &resolved_paths {
+            let entry = pre_conflicts
+                .get(path)
+                .ok_or_else(|| not_conflicted_error(path, &pre_conflicts))?;
+            let conflict = load_conflict(&repo, &entry.target)?;
+            validate_tool_conflict(repo.store(), path, &conflict)?;
         }
     }
 
@@ -385,6 +444,10 @@ fn apply_resolution(
                 }
                 ResolutionMode::MarkResolved { allow_markers } => {
                     apply_disk_state(&repo, &mut target_flat, path, allow_markers)?;
+                }
+                ResolutionMode::Tool(tool) => {
+                    let conflict = load_conflict(&repo, &entry.target)?;
+                    apply_tool_resolution(&repo, &mut target_flat, path, &conflict, tool)?;
                 }
             }
         }
@@ -438,7 +501,7 @@ fn apply_resolution(
             source: Box::new(source),
         })?;
 
-    let text = render_resolved(&resolved_paths, mode, &checkout_report);
+    let text = render_resolved(&resolved_paths, mode, Some(&checkout_report));
     write_stdout(&text)
         .and_then(|()| super::finish(&repo, &mut idx, &signer))
         .map_err(|source| CliError::RecordedThenFailed {
@@ -517,6 +580,90 @@ fn not_conflicted_error(path: &[u8], conflicts: &BTreeMap<Vec<u8>, Entry>) -> Cl
         path: escape(path),
         conflicted: conflicts.keys().map(|p| escape(p)).collect(),
     }
+}
+
+fn validate_tool_conflict(
+    store: &dyn ObjectStore,
+    path: &[u8],
+    conflict: &Conflict,
+) -> Result<(), CliError> {
+    let kind = conflict::classify(store, conflict)?;
+    if !kind.is_text() {
+        return Err(CliError::Resolve(format!(
+            "cannot launch merge tool for {} conflict at {}; use 'ord resolve --take <side>' or 'ord resolve --extract <dest> --side <side>' instead",
+            kind.as_str(),
+            escape(path)
+        )));
+    }
+    let has_non_file_side = [
+        conflict.current.kind,
+        conflict.base.kind,
+        conflict.other.kind,
+    ]
+    .into_iter()
+    .flatten()
+    .any(|k| !matches!(k, EntryKind::File | EntryKind::Executable));
+    if has_non_file_side {
+        return Err(CliError::Resolve(format!(
+            "cannot launch merge tool for non-file conflict at {}; use 'ord resolve --take <side>' or 'ord resolve --extract <dest> --side <side>' instead",
+            escape(path)
+        )));
+    }
+    Ok(())
+}
+
+fn load_tool_side_bytes(
+    store: &dyn ObjectStore,
+    side: &pqvcs_kernel::history::ConflictSide,
+) -> Result<Vec<u8>, CliError> {
+    match (side.kind, &side.target) {
+        (Some(EntryKind::File | EntryKind::Executable), Some(target)) => {
+            read_file(store, target).map_err(CliError::from)
+        }
+        (None, None) => Ok(Vec::new()),
+        _ => Err(KernelError::InvalidParams("invalid conflict side").into()),
+    }
+}
+
+fn apply_tool_resolution(
+    repo: &Repo,
+    target_flat: &mut BTreeMap<Vec<u8>, Entry>,
+    path: &[u8],
+    conflict: &Conflict,
+    tool: &str,
+) -> Result<(), CliError> {
+    let base_bytes = load_tool_side_bytes(repo.store(), &conflict.base)?;
+    let current_bytes = load_tool_side_bytes(repo.store(), &conflict.current)?;
+    let other_bytes = load_tool_side_bytes(repo.store(), &conflict.other)?;
+    let initial_output = conflict::render(repo.store(), conflict)?.unwrap_or_default();
+
+    let merged_bytes = mergetool::run_merge_tool(
+        tool,
+        path,
+        &base_bytes,
+        &current_bytes,
+        &other_bytes,
+        &initial_output,
+    )?;
+
+    let kind = match (
+        conflict.current.kind,
+        conflict.other.kind,
+        conflict.base.kind,
+    ) {
+        (Some(EntryKind::Executable), _, _)
+        | (None, Some(EntryKind::Executable), _)
+        | (None, None, Some(EntryKind::Executable)) => EntryKind::Executable,
+        _ => EntryKind::File,
+    };
+    let target = store_file(
+        repo.store(),
+        repo.config().hash,
+        &merged_bytes,
+        &ChunkerParams::default(),
+    )?;
+    target_flat.insert(path.to_vec(), Entry { kind, target });
+    Ok(())
 }
 
 fn apply_conflict_side(
@@ -1162,31 +1309,38 @@ fn bytes_to_os(bytes: &[u8]) -> Option<&OsStr> {
     std::str::from_utf8(bytes).ok().map(OsStr::new)
 }
 
-fn render_resolved(paths: &[Vec<u8>], mode: ResolutionMode, report: &CheckoutReport) -> String {
+fn render_resolved(
+    paths: &[Vec<u8>],
+    mode: ResolutionMode<'_>,
+    report: Option<&CheckoutReport>,
+) -> String {
     let mut out = String::new();
     let how = match mode {
         ResolutionMode::Take(side) => format!("took {}", side.as_str()),
         ResolutionMode::MarkResolved { .. } => "marked resolved".to_owned(),
+        ResolutionMode::Tool(tool) => format!("merged with {}", escape(tool.as_bytes())),
     };
     for path in paths {
         out.push_str(&format!("resolved {} ({how})\n", escape(path)));
     }
-    for rescue in &report.rescues {
-        let change: String = rescue.change.render().chars().take(8).collect();
-        out.push_str(&format!(
-            "rescued {} files into {change}\n",
-            rescue.paths.len()
-        ));
-    }
-    for path in &report.unmaterialized {
-        out.push_str("unmaterialized ");
-        out.push_str(&escape(path));
-        out.push('\n');
-    }
-    for path in &report.pending {
-        out.push_str("pending ");
-        out.push_str(&escape(path));
-        out.push('\n');
+    if let Some(report) = report {
+        for rescue in &report.rescues {
+            let change: String = rescue.change.render().chars().take(8).collect();
+            out.push_str(&format!(
+                "rescued {} files into {change}\n",
+                rescue.paths.len()
+            ));
+        }
+        for path in &report.unmaterialized {
+            out.push_str("unmaterialized ");
+            out.push_str(&escape(path));
+            out.push('\n');
+        }
+        for path in &report.pending {
+            out.push_str("pending ");
+            out.push_str(&escape(path));
+            out.push('\n');
+        }
     }
     out
 }

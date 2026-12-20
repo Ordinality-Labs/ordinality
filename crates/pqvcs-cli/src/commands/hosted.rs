@@ -18,16 +18,17 @@ use pqvcs_kernel::crypto::keys::{KeyId, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::history::ChangeId;
 use pqvcs_kernel::record::{HostedPolicyRelease, PublicKeyFile, StoredRecord};
-use pqvcs_server_core::hosted_enrollment::{
+use pqvcs_wire::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
     LocalEnrollmentPin, RetentionTerms, TransferChoices, TransferKind,
 };
-use pqvcs_server_core::hosted_policy::{
+use pqvcs_wire::hosted_policy::{
     evaluate_canonical_policy_activation, policy_rule_delta_preview, AuthenticatedPolicyRelease,
     HostedPolicyReleaseFacts, PolicyActivationDecision, PolicyActivationPins,
 };
-use pqvcs_server_core::wire::{PROFILE_DEFAULT_ID, PROFILE_STRICT_ID};
+use pqvcs_wire::wire::{PROFILE_DEFAULT_ID, PROFILE_STRICT_ID};
 
+use super::RunContext;
 use crate::error::CliError;
 use crate::json::{self, Json};
 use crate::repo::{flush_dir, LockMode, Repo};
@@ -321,7 +322,7 @@ impl OptionalEnrollmentArgs {
 }
 
 /// Dispatches `ord hosted`.
-pub fn hosted(command: &HostedCommand) -> Result<(), CliError> {
+pub fn hosted(command: &HostedCommand, ctx: &RunContext) -> Result<(), CliError> {
     let mode = match command {
         HostedCommand::Preview(_) | HostedCommand::Status(_) => LockMode::Read,
         HostedCommand::PolicyImport(args) if args.dry_run => LockMode::Read,
@@ -332,30 +333,30 @@ pub fn hosted(command: &HostedCommand) -> Result<(), CliError> {
         | HostedCommand::DisableSync
         | HostedCommand::EnableSync => LockMode::Write,
     };
-    let cwd = std::env::current_dir().map_err(|source| io_error(Path::new("."), source))?;
-    let repo = Repo::open(&cwd, mode)?;
+    let repo = Repo::open(ctx.repo_dir(), mode)?;
     match command {
-        HostedCommand::Preview(args) => preview(&repo, args),
-        HostedCommand::Enroll(args) => enroll(&repo, args),
+        HostedCommand::Preview(args) => preview(&repo, args, ctx),
+        HostedCommand::Enroll(args) => enroll(&repo, args, ctx),
         HostedCommand::Unenroll(args) => unenroll(&repo, args),
         HostedCommand::Status(args) => status(&repo, args),
-        HostedCommand::TrustPublisher(args) => trust_publisher(&repo, args),
-        HostedCommand::PolicyImport(args) => policy_import(&repo, args),
+        HostedCommand::TrustPublisher(args) => trust_publisher(&repo, args, ctx),
+        HostedCommand::PolicyImport(args) => policy_import(&repo, args, ctx),
         HostedCommand::DisableSync => set_sync(&repo, false),
         HostedCommand::EnableSync => set_sync(&repo, true),
     }
 }
 
-fn preview(repo: &Repo, args: &PreviewArgs) -> Result<(), CliError> {
+fn preview(repo: &Repo, args: &PreviewArgs, ctx: &RunContext) -> Result<(), CliError> {
     let preview = build_preview(repo, &args.enrollment)?;
     let digest = preview
         .digest()
         .map_err(|error| hosted_error(&format!("cannot canonicalize preview: {error}")))?;
     if let Some(out_path) = &args.out {
+        let out_path = ctx.resolve_external(out_path);
         let bytes = preview
             .encode_vec()
             .map_err(|error| hosted_error(&format!("cannot encode preview: {error}")))?;
-        write_atomic(out_path, &bytes)?;
+        write_atomic(&out_path, &bytes)?;
     }
     if args.json {
         print!(
@@ -368,9 +369,10 @@ fn preview(repo: &Repo, args: &PreviewArgs) -> Result<(), CliError> {
     Ok(())
 }
 
-fn enroll(repo: &Repo, args: &EnrollArgs) -> Result<(), CliError> {
+fn enroll(repo: &Repo, args: &EnrollArgs, ctx: &RunContext) -> Result<(), CliError> {
     let preview = if let Some(preview_path) = &args.from_preview {
-        let bytes = read_bounded(preview_path, MAX_PREVIEW_BYTES)?;
+        let preview_path = ctx.resolve_external(preview_path);
+        let bytes = read_bounded(&preview_path, MAX_PREVIEW_BYTES)?;
         let decoded = EnrollmentPreview::decode(&bytes)
             .map_err(|error| hosted_error(&format!("invalid enrollment preview file: {error}")))?;
         let expected_identity = expected_repository_identity(repo)?;
@@ -473,8 +475,13 @@ fn status(repo: &Repo, args: &StatusArgs) -> Result<(), CliError> {
     Ok(())
 }
 
-fn trust_publisher(repo: &Repo, args: &TrustPublisherArgs) -> Result<(), CliError> {
-    let bytes = read_bounded(&args.key_file, MAX_SIGNER_BYTES)?;
+fn trust_publisher(
+    repo: &Repo,
+    args: &TrustPublisherArgs,
+    ctx: &RunContext,
+) -> Result<(), CliError> {
+    let key_path = ctx.resolve_external(&args.key_file);
+    let bytes = read_bounded(&key_path, MAX_SIGNER_BYTES)?;
     let key_file = PublicKeyFile::decode(&bytes)
         .map_err(|error| hosted_error(&format!("invalid publisher public key file: {error}")))?;
     let signers_dir = repo.dir().join("signers");
@@ -506,7 +513,7 @@ fn set_sync(repo: &Repo, enabled: bool) -> Result<(), CliError> {
     Ok(())
 }
 
-fn policy_import(repo: &Repo, args: &PolicyImportArgs) -> Result<(), CliError> {
+fn policy_import(repo: &Repo, args: &PolicyImportArgs, ctx: &RunContext) -> Result<(), CliError> {
     let mut pin = read_pin(repo)?;
     if !pin
         .preview
@@ -517,7 +524,8 @@ fn policy_import(repo: &Repo, args: &PolicyImportArgs) -> Result<(), CliError> {
             "policy distribution was not selected by the pinned enrollment",
         ));
     }
-    let release_bytes = read_bounded(&args.release, MAX_RELEASE_BYTES)?;
+    let release_path = ctx.resolve_external(&args.release);
+    let release_bytes = read_bounded(&release_path, MAX_RELEASE_BYTES)?;
     let key_id = KeyId(pin.preview.trusted_policy_publisher);
     let key_id_hex = hex::encode(key_id.as_bytes());
     let signer_path = repo.dir().join("signers").join(&key_id_hex);
@@ -715,7 +723,7 @@ fn staged_policy_bytes(repo: &Repo, digest: [u8; 48]) -> Result<Option<Vec<u8>>,
     let record = signed
         .decode_record()
         .map_err(|error| hosted_error(&format!("invalid staged policy release: {error}")))?;
-    if pqvcs_server_core::change_proof::canonical_policy_digest(&record.policy_bytes) != digest {
+    if pqvcs_wire::change_proof::canonical_policy_digest(&record.policy_bytes) != digest {
         return Err(hosted_error(
             "staged policy release does not match the active policy digest",
         ));
@@ -748,7 +756,7 @@ fn stage_policy_release(repo: &Repo, digest: [u8; 48], bytes: &[u8]) -> Result<P
 }
 
 fn policy_import_json(
-    policy: pqvcs_server_core::hosted_enrollment::HostedPolicyPin,
+    policy: pqvcs_wire::hosted_enrollment::HostedPolicyPin,
     activated: bool,
     dry_run: bool,
     rule_preview: &str,
@@ -1130,7 +1138,7 @@ mod tests {
     use pqvcs_kernel::crypto::keys::KeyPair;
     use pqvcs_kernel::hash::HashAlgorithm;
     use pqvcs_kernel::record::SignedRecord;
-    use pqvcs_server_core::change_proof::canonical_policy_digest;
+    use pqvcs_wire::change_proof::canonical_policy_digest;
 
     struct TempDir(PathBuf);
 
@@ -1231,6 +1239,7 @@ mod tests {
                 dry_run: false,
                 json: false,
             },
+            &RunContext::current().unwrap(),
         );
         assert!(
             result.is_err(),

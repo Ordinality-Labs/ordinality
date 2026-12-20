@@ -1,7 +1,6 @@
 //! `ord save [-m M] [--include P...] [--allow-empty]` (Requirements 11.1 to
 //! 11.3).
 
-use std::env;
 use std::ffi::OsStr;
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
@@ -20,6 +19,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
+use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::keys::current_signer;
@@ -44,18 +44,15 @@ pub struct SaveArgs {
 }
 
 /// Describes the working-copy change and starts a new one.
-pub fn save(args: &SaveArgs) -> Result<(), CliError> {
-    let cwd = env::current_dir().map_err(|source| CliError::Io {
-        path: PathBuf::from("<current directory>"),
-        source,
-    })?;
-    let repo = Repo::open(&cwd, LockMode::Write)?;
+pub fn save(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let (mut idx, _) = OpIndex::open(&repo)?;
     let key_store = KeyStore::device_default()?;
     let signer = current_signer(&repo, &key_store, SystemClock.now())?;
-    let include = paths_for_repo(&repo, &cwd, &args.include)?;
-    let proof_path = match &signer {
+    let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
+    let (proof_path, report) = match &signer {
         crate::keys::Signer::Agent { .. } => {
+            super::prepare_before_snapshot(&repo, &mut idx, &signer, &key_store)?;
             let intent = args.message.as_deref().unwrap_or("").as_bytes();
             let captured = proof::capture_working_copy(
                 &repo,
@@ -75,16 +72,15 @@ pub fn save(args: &SaveArgs) -> Result<(), CliError> {
                 proof::ProofSnapshotError::Cli(error) => error,
                 error => CliError::Proof(error.to_string()),
             })?;
-            Some(create_agent_proof(
-                &repo,
-                &signer,
-                &key_store,
-                &captured.snapshot,
-            )?)
+            let proof_path = create_agent_proof(&repo, &signer, &key_store, &captured.snapshot)?;
+            let report = crate::wc::scan::record_scan(&repo, &mut idx, &signer, captured.scan)?;
+            (Some(proof_path), report)
         }
-        crate::keys::Signer::Device(_) => None,
+        crate::keys::Signer::Device(_) => {
+            let report = super::prepare(&repo, &mut idx, &signer, &key_store, &include)?;
+            (None, report)
+        }
     };
-    let report = super::prepare(&repo, &mut idx, &signer, &key_store, &include)?;
     print_snapshot_warnings(&report);
 
     let view_id = idx
@@ -198,7 +194,7 @@ fn create_agent_proof(
     let warrant_id = HashAlgorithm::Sha384.digest(&nonce);
     let id = |digest: &[u8]| ObjectId::from_digest(HashAlgorithm::Sha384, digest);
     let policy_bytes = b"pqvcs/local-agent-policy/v1\nallow=Land\n";
-    let policy_digest = pqvcs_server_core::change_proof::canonical_policy_digest(policy_bytes);
+    let policy_digest = pqvcs_wire::change_proof::canonical_policy_digest(policy_bytes);
     let target = if snapshot.repository.git.branch.is_empty() {
         b"local".to_vec()
     } else {

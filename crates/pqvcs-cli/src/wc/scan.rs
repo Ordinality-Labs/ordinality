@@ -154,7 +154,8 @@ pub fn snapshot_with(
     signer: &Signer,
     include: &[Vec<u8>],
 ) -> Result<SnapshotReport, CliError> {
-    snapshot_with_options(repo, idx, signer, include, &[])
+    let scan = scan_revision(repo, idx, include)?;
+    record_scan(repo, idx, signer, scan)
 }
 
 /// [`snapshot_with`] that preserves the existing `EntryKind::Conflict` entries
@@ -167,21 +168,23 @@ pub fn snapshot_preserving_conflicts(
     signer: &Signer,
     preserve_conflicts: &[Vec<u8>],
 ) -> Result<SnapshotReport, CliError> {
-    snapshot_with_options(repo, idx, signer, &[], preserve_conflicts)
+    let scan = scan_revision_with_preserved(repo, idx, &[], preserve_conflicts)?;
+    record_scan(repo, idx, signer, scan)
 }
 
-fn snapshot_with_options(
+/// Commits a [`RevisionScan`]: records `op_type::SNAPSHOT` when the working
+/// copy changed, saves `WC_State`, and returns the resulting [`SnapshotReport`].
+pub fn record_scan(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &Signer,
-    include: &[Vec<u8>],
-    preserve_conflicts: &[Vec<u8>],
+    scan: RevisionScan,
 ) -> Result<SnapshotReport, CliError> {
     let RevisionScan {
         changed,
         state,
         mut report,
-    } = scan_revision_with_preserved(repo, idx, include, preserve_conflicts)?;
+    } = scan;
     if let Some((view, rev)) = changed {
         report.op = Some(record(
             repo,
@@ -302,9 +305,18 @@ fn scan_revision_with_preserved(
     Ok(scan)
 }
 
-/// [`scan_revision`] over a caller-supplied object store with an optional
-/// explicit revision timestamp. Objects written while scanning remain the
-/// caller's responsibility; no batch is finished here.
+/// [`scan_revision`] over a caller-supplied object store. Objects written while
+/// scanning remain the caller's responsibility; no batch is finished here.
+pub(crate) fn scan_revision_with_store(
+    repo: &Repo,
+    idx: &OpIndex,
+    include: &[Vec<u8>],
+    scan_store: &dyn ObjectStore,
+) -> Result<RevisionScan, CliError> {
+    scan_revision_with_store_at(repo, idx, include, scan_store, None)
+}
+
+/// [`scan_revision_with_store`] with an optional explicit revision timestamp.
 pub(crate) fn scan_revision_with_store_at(
     repo: &Repo,
     idx: &OpIndex,

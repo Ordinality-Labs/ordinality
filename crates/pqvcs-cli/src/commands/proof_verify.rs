@@ -6,14 +6,13 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
-use pqvcs_server_core::change_proof::{
+use pqvcs_wire::change_proof::{
     evaluate_at_with_objects, missing_dependencies, sha384, IncompleteProof, MissingDependency,
     ProofVerdict, ProofVersion, RefusalCode,
 };
-use pqvcs_server_core::offline_bundle::{
-    read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes,
-};
+use pqvcs_wire::offline_bundle::{read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes};
 
+use super::RunContext;
 use crate::error::CliError;
 use crate::json::Json;
 
@@ -151,7 +150,7 @@ fn incomplete_output(
 }
 
 fn refusal_output(
-    refusal: &pqvcs_server_core::change_proof::PccRefusal,
+    refusal: &pqvcs_wire::change_proof::PccRefusal,
     evaluation_time: Option<u64>,
     version: ProofVersion,
 ) -> String {
@@ -216,7 +215,7 @@ fn refusal_output(
 }
 
 fn accepted_output(
-    digests: &pqvcs_server_core::change_proof::ProofDigests,
+    digests: &pqvcs_wire::change_proof::ProofDigests,
     evaluation_time: Option<u64>,
     version: ProofVersion,
 ) -> String {
@@ -606,15 +605,22 @@ fn object_ids(objects: &BTreeMap<Vec<u8>, Vec<u8>>) -> BTreeSet<Vec<u8>> {
 }
 
 /// Verify a proof bundle without repository, store, network, clock, or writes.
-pub fn verify(args: &ProofVerifyArgs) -> Result<(), CliError> {
+pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     if let Some(repo) = &args.repo {
-        validate_read_only(repo)?;
+        let resolved = ctx.resolve_external(repo);
+        validate_read_only(&resolved)?;
     }
-    for root in &args.object_roots {
+    let object_roots: Vec<PathBuf> = args
+        .object_roots
+        .iter()
+        .map(|root| ctx.resolve_external(root))
+        .collect();
+    for root in &object_roots {
         validate_read_only(root)?;
     }
-    let bytes = fs::read(&args.path).map_err(|source| CliError::Io {
-        path: args.path.clone(),
+    let bundle_path = ctx.resolve_external(&args.path);
+    let bytes = fs::read(&bundle_path).map_err(|source| CliError::Io {
+        path: bundle_path,
         source,
     })?;
     let mut source = SliceBundleBytes::new(&bytes);
@@ -622,7 +628,7 @@ pub fn verify(args: &ProofVerifyArgs) -> Result<(), CliError> {
         read_change_proof_bundle(&mut source, &OfflineBundleBudget::default()).map_err(|_| {
             CliError::ProofVerify {
                 output: refusal_output(
-                    &pqvcs_server_core::change_proof::PccRefusal::new(
+                    &pqvcs_wire::change_proof::PccRefusal::new(
                         RefusalCode::PccCapsuleMismatch,
                         "envelope.bytes",
                     ),
@@ -651,7 +657,7 @@ pub fn verify(args: &ProofVerifyArgs) -> Result<(), CliError> {
         }
     };
     let mut verdict = evaluate_at_with_objects(&bytes, args.evaluation_time, &objects);
-    if matches!(verdict, ProofVerdict::Accepted(_)) && !args.object_roots.is_empty() {
+    if matches!(verdict, ProofVerdict::Accepted(_)) && !object_roots.is_empty() {
         let available = object_ids(&objects);
         let missing = missing_dependencies(&bundle.envelope, &available);
         if !missing.is_empty() {
@@ -730,7 +736,7 @@ mod tests {
 
     #[test]
     fn proof_verify_output_shape_is_stable() {
-        let refusal = pqvcs_server_core::change_proof::PccRefusal::new(
+        let refusal = pqvcs_wire::change_proof::PccRefusal::new(
             RefusalCode::PccSchemaUnsupported,
             "header.schema",
         );
