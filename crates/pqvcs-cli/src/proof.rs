@@ -13,10 +13,10 @@
 //! full object closures.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 
-use pqvcs_kernel::crypto::Profile;
+use pqvcs_kernel::crypto::{KeyId, Profile, PublicKey};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{
     git_object_id, parse_commit_body, GitCommitRecord, GitId, GitObjectType, GitSyncRecord,
@@ -24,7 +24,9 @@ use pqvcs_kernel::git::{
 };
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, EntryKind, Tree, View};
-use pqvcs_kernel::record::{ActionRecord, AgentChangeWarrant, SignedRecord, StoredRecord};
+use pqvcs_kernel::record::{
+    verify_warrant_device_signature, ActionRecord, AgentChangeWarrant, SignedRecord, StoredRecord,
+};
 use pqvcs_kernel::store::{MemoryStore, ObjectStore};
 use pqvcs_kernel::KernelError;
 use pqvcs_server_core::change_proof::{
@@ -487,6 +489,69 @@ pub fn capture_human_warrant() -> Result<WarrantSnapshot, ProofSnapshotError> {
     Ok(snapshot)
 }
 
+/// Verifies that `signed_warrant` matches the delegation's delegator and agent
+/// keys and carries a valid cryptographic signature under `delegator_key` for
+/// `profile`.
+pub fn verify_warrant_authority(
+    signed_warrant: &SignedRecord<AgentChangeWarrant>,
+    warrant: &WarrantSnapshot,
+    delegator_key: &PublicKey,
+    agent_key_id: &KeyId,
+    profile: Profile,
+) -> Result<(), PccRefusal> {
+    if warrant.fields.delegator_key_id != delegator_key.key_id().as_bytes() {
+        return Err(PccRefusal::new(
+            RefusalCode::AcwKeyMismatch,
+            "warrant.delegatorKeyId",
+        ));
+    }
+    if warrant.fields.agent_key_id != agent_key_id.as_bytes() {
+        return Err(PccRefusal::new(
+            RefusalCode::AcwKeyMismatch,
+            "warrant.agentKeyId",
+        ));
+    }
+    verify_warrant_device_signature(signed_warrant, profile, delegator_key)
+        .map_err(|_| PccRefusal::new(RefusalCode::AcwSignatureInvalid, "warrant.signature"))?;
+    Ok(())
+}
+
+fn is_strictly_ascending(items: &[Vec<u8>]) -> bool {
+    items
+        .iter()
+        .zip(items.iter().skip(1))
+        .all(|(left, right)| left < right)
+}
+
+fn first_uncovered_sorted<'a>(required: &'a [Vec<u8>], allowed: &[Vec<u8>]) -> Option<&'a [u8]> {
+    let mut allowed_iter = allowed.iter().peekable();
+    for item in required {
+        while allowed_iter
+            .next_if(|candidate| *candidate < item)
+            .is_some()
+        {}
+        if allowed_iter
+            .next_if(|candidate| *candidate == item)
+            .is_none()
+        {
+            return Some(item.as_slice());
+        }
+    }
+    None
+}
+
+fn first_uncovered_path<'a>(required: &'a [Vec<u8>], allowed: &[Vec<u8>]) -> Option<&'a [u8]> {
+    if is_strictly_ascending(required) && is_strictly_ascending(allowed) {
+        first_uncovered_sorted(required, allowed)
+    } else {
+        let allowed_set: HashSet<&[u8]> = allowed.iter().map(Vec::as_slice).collect();
+        required
+            .iter()
+            .map(Vec::as_slice)
+            .find(|path| !allowed_set.contains(path))
+    }
+}
+
 /// Checks exact pre-mutation warrant bindings and returns the first stable refusal.
 pub fn validate_warrant_binding(
     warrant: &WarrantSnapshot,
@@ -523,7 +588,7 @@ pub fn validate_warrant_binding(
             "warrant.action",
         ));
     }
-    if let Some(path) = proposal.paths.iter().find(|path| !f.paths.contains(*path)) {
+    if let Some(path) = first_uncovered_path(&proposal.paths, &f.paths) {
         return Err(PccRefusal::at_path(
             RefusalCode::AcwScope,
             "warrant.paths",
@@ -1318,6 +1383,35 @@ pub fn capture_scan_with_store(
     input: CaptureInput<'_>,
     store: &dyn ObjectStore,
 ) -> Result<ProofSnapshot, ProofSnapshotError> {
+    let (agent_run_id, delegation_id) = match input.signer {
+        Signer::Device(_) => (None, None),
+        Signer::Agent {
+            run, delegation_id, ..
+        } => (Some(*run), Some(array48(delegation_id)?)),
+    };
+    capture_scan_with_store_actor(
+        repo,
+        idx,
+        scan,
+        input.authority,
+        input.intent,
+        agent_run_id,
+        delegation_id,
+        store,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn capture_scan_with_store_actor(
+    repo: &Repo,
+    idx: &OpIndex,
+    scan: &RevisionScan,
+    authority: AuthorityScope,
+    intent_bytes: &[u8],
+    agent_run_id: Option<[u8; 16]>,
+    delegation_id: Option<[u8; DIGEST_LEN]>,
+    store: &dyn ObjectStore,
+) -> Result<ProofSnapshot, ProofSnapshotError> {
     if repo.config().hash != HashAlgorithm::Sha384 {
         return Err(ProofSnapshotError::UnsupportedHash);
     }
@@ -1375,13 +1469,7 @@ pub fn capture_scan_with_store(
         ],
     )?;
 
-    let intent = array48(&HashAlgorithm::Sha384.digest(input.intent))?;
-    let (agent_run_id, delegation_id) = match input.signer {
-        Signer::Device(_) => (None, None),
-        Signer::Agent {
-            run, delegation_id, ..
-        } => (Some(*run), Some(array48(delegation_id)?)),
-    };
+    let intent = array48(&HashAlgorithm::Sha384.digest(intent_bytes))?;
 
     let mut proposal = ProposalSnapshot {
         change_id: object48(new_revision_id)?,
@@ -1411,7 +1499,7 @@ pub fn capture_scan_with_store(
         git: observe_git(repo, idx)?,
     };
     let snapshot = ProofSnapshot {
-        authority: input.authority,
+        authority,
         repository,
         proposal,
     };
@@ -1507,10 +1595,52 @@ pub fn capture_working_copy_ephemeral<'a>(
     input: CaptureInput<'_>,
     backing: &'a dyn ObjectStore,
 ) -> Result<(CapturedSnapshot, ScanOverlayStore<'a>), ProofSnapshotError> {
+    capture_working_copy_ephemeral_at(repo, idx, include, input, backing, None)
+}
+
+/// [`capture_working_copy_ephemeral`] with an optional deterministic revision timestamp.
+pub fn capture_working_copy_ephemeral_at<'a>(
+    repo: &Repo,
+    idx: &OpIndex,
+    include: &[Vec<u8>],
+    input: CaptureInput<'_>,
+    backing: &'a dyn ObjectStore,
+    change_time: Option<u64>,
+) -> Result<(CapturedSnapshot, ScanOverlayStore<'a>), ProofSnapshotError> {
     let overlay = ScanOverlayStore::new(backing, repo.config().hash);
-    let scan = crate::wc::scan::scan_revision_with_store(repo, idx, include, &overlay)?;
+    let scan =
+        crate::wc::scan::scan_revision_with_store_at(repo, idx, include, &overlay, change_time)?;
     let snapshot = capture_scan_with_store(repo, idx, &scan, input, &overlay)?;
     Ok((CapturedSnapshot { scan, snapshot }, overlay))
+}
+
+/// Captures an ephemeral proof snapshot for an existing agent run without
+/// requiring the agent's secret key (used by human-side warrant issuance).
+#[allow(clippy::too_many_arguments)]
+pub fn capture_working_copy_ephemeral_for_run(
+    repo: &Repo,
+    idx: &OpIndex,
+    include: &[Vec<u8>],
+    authority: AuthorityScope,
+    intent: &[u8],
+    run: [u8; 16],
+    delegation_id: &[u8],
+    backing: &dyn ObjectStore,
+    change_time: Option<u64>,
+) -> Result<ProofSnapshot, ProofSnapshotError> {
+    let overlay = ScanOverlayStore::new(backing, repo.config().hash);
+    let scan =
+        crate::wc::scan::scan_revision_with_store_at(repo, idx, include, &overlay, change_time)?;
+    capture_scan_with_store_actor(
+        repo,
+        idx,
+        &scan,
+        authority,
+        intent,
+        Some(run),
+        Some(array48(delegation_id)?),
+        &overlay,
+    )
 }
 
 #[cfg(test)]
@@ -2511,5 +2641,201 @@ mod tests {
                 .unwrap_err();
         assert_eq!(err.code, RefusalCode::AcwPolicyMismatch);
         assert_eq!(err.field, "warrant.policy");
+    }
+
+    #[test]
+    fn verify_warrant_authority_rejects_mismatched_delegator_agent_or_signature() {
+        let mut f = fixture();
+        let agent = agent(&f, [9; 16]);
+        let snap = snapshot(&mut f, &agent);
+        let policy = policy();
+        let record = warrant_for(&snap, &policy, &f, &agent);
+        let signed = sign_warrant(&record, f.device.key(), Profile::Default).unwrap();
+        let warrant = capture_warrant(&signed).unwrap();
+
+        verify_warrant_authority(
+            &signed,
+            &warrant,
+            f.device.key().public(),
+            &agent.key().key_id(),
+            Profile::Default,
+        )
+        .unwrap();
+
+        let substitute = pqvcs_kernel::crypto::KeyPair::generate(Profile::Default).unwrap();
+        let mut forged_record = record.clone();
+        forged_record.delegator_key = substitute.key_id();
+        let forged_signed = sign_warrant(&forged_record, &substitute, Profile::Default).unwrap();
+        let forged_warrant = capture_warrant(&forged_signed).unwrap();
+        let err = verify_warrant_authority(
+            &forged_signed,
+            &forged_warrant,
+            f.device.key().public(),
+            &agent.key().key_id(),
+            Profile::Default,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, RefusalCode::AcwKeyMismatch);
+        assert_eq!(err.field, "warrant.delegatorKeyId");
+
+        let other_agent = pqvcs_kernel::crypto::KeyPair::generate(Profile::Default).unwrap();
+        let err = verify_warrant_authority(
+            &signed,
+            &warrant,
+            f.device.key().public(),
+            &other_agent.key_id(),
+            Profile::Default,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, RefusalCode::AcwKeyMismatch);
+        assert_eq!(err.field, "warrant.agentKeyId");
+
+        let mut tampered_signed = signed.clone();
+        let mut sig_bytes = tampered_signed.signature.bytes().to_vec();
+        sig_bytes[0] ^= 0xff;
+        tampered_signed.signature =
+            pqvcs_kernel::crypto::Signature::new(tampered_signed.signature.alg(), sig_bytes);
+        let tampered_warrant = capture_warrant(&tampered_signed).unwrap();
+        let err = verify_warrant_authority(
+            &tampered_signed,
+            &tampered_warrant,
+            f.device.key().public(),
+            &agent.key().key_id(),
+            Profile::Default,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, RefusalCode::AcwSignatureInvalid);
+        assert_eq!(err.field, "warrant.signature");
+    }
+
+    #[test]
+    fn validate_warrant_binding_refusal_precedence_and_unsorted_public_structs() {
+        let mut f = fixture();
+        let agent = agent(&f, [9; 16]);
+        let snap = snapshot(&mut f, &agent);
+        let policy = policy();
+        let record = warrant_for(&snap, &policy, &f, &agent);
+        let signed = sign_warrant(&record, f.device.key(), Profile::Default).unwrap();
+        let base_warrant = capture_warrant(&signed).unwrap();
+
+        // Extra warrant path when all proposal paths are covered -> AcwPathSetMismatch.
+        let mut extra_warrant = base_warrant.clone();
+        extra_warrant.fields.paths = vec![b"a.txt".to_vec(), b"proof.txt".to_vec()];
+        let err =
+            validate_warrant_binding(&extra_warrant, &snap.repository, &snap.proposal, &policy)
+                .unwrap_err();
+        assert_eq!(err.code, RefusalCode::AcwPathSetMismatch);
+        assert_eq!(err.field, "warrant.paths");
+        assert_eq!(err.path, None);
+
+        // Missing path + extra warrant path -> AcwScope takes precedence over AcwPathSetMismatch.
+        let mut missing_proposal = snap.proposal.clone();
+        missing_proposal.paths = vec![b"proof.txt".to_vec(), b"z.txt".to_vec()];
+        let err =
+            validate_warrant_binding(&extra_warrant, &snap.repository, &missing_proposal, &policy)
+                .unwrap_err();
+        assert_eq!(err.code, RefusalCode::AcwScope);
+        assert_eq!(err.field, "warrant.paths");
+        assert_eq!(err.path, Some(b"z.txt".to_vec()));
+
+        // Unsorted public ProposalSnapshot.paths with missing paths preserves first-in-order AcwScope.
+        let mut unsorted_proposal = snap.proposal.clone();
+        unsorted_proposal.paths = vec![b"z.txt".to_vec(), b"proof.txt".to_vec(), b"a.txt".to_vec()];
+        let mut unsorted_warrant = base_warrant.clone();
+        unsorted_warrant.fields.paths = vec![b"extra.txt".to_vec(), b"proof.txt".to_vec()];
+        let err = validate_warrant_binding(
+            &unsorted_warrant,
+            &snap.repository,
+            &unsorted_proposal,
+            &policy,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, RefusalCode::AcwScope);
+        assert_eq!(err.field, "warrant.paths");
+        assert_eq!(err.path, Some(b"z.txt".to_vec()));
+
+        // Unsorted public slices covering the same elements in different order -> AcwPathSetMismatch.
+        let mut reordered_proposal = snap.proposal.clone();
+        reordered_proposal.paths = vec![b"b.txt".to_vec(), b"a.txt".to_vec()];
+        let mut sorted_warrant = base_warrant;
+        sorted_warrant.fields.paths = vec![b"a.txt".to_vec(), b"b.txt".to_vec()];
+        let err = validate_warrant_binding(
+            &sorted_warrant,
+            &snap.repository,
+            &reordered_proposal,
+            &policy,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, RefusalCode::AcwPathSetMismatch);
+        assert_eq!(err.field, "warrant.paths");
+    }
+
+    #[test]
+    fn validate_warrant_binding_linear_scaling_regression() {
+        let mut f = fixture();
+        let agent = agent(&f, [9; 16]);
+        let snap = snapshot(&mut f, &agent);
+        let policy = policy();
+        let record = warrant_for(&snap, &policy, &f, &agent);
+        let signed = sign_warrant(&record, f.device.key(), Profile::Default).unwrap();
+        let base_warrant = capture_warrant(&signed).unwrap();
+
+        fn make_paths(n: usize) -> Vec<Vec<u8>> {
+            (0..n)
+                .map(|i| format!("src/mod_{:04}/file_{:06}.rs", i / 100, i).into_bytes())
+                .collect()
+        }
+
+        fn min_validate_ns(
+            warrant: &WarrantSnapshot,
+            repository: &RepositorySnapshot,
+            proposal: &ProposalSnapshot,
+            policy: &PolicySnapshot,
+            runs: usize,
+        ) -> u128 {
+            validate_warrant_binding(warrant, repository, proposal, policy).unwrap();
+            (0..runs)
+                .map(|_| {
+                    let start = std::time::Instant::now();
+                    validate_warrant_binding(warrant, repository, proposal, policy).unwrap();
+                    start.elapsed().as_nanos()
+                })
+                .min()
+                .unwrap()
+        }
+
+        let small_paths = make_paths(500);
+        let mut small_warrant = base_warrant.clone();
+        small_warrant.fields.paths = small_paths.clone();
+        let mut small_proposal = snap.proposal.clone();
+        small_proposal.paths = small_paths;
+
+        let large_paths = make_paths(10_000);
+        let mut large_warrant = base_warrant;
+        large_warrant.fields.paths = large_paths.clone();
+        let mut large_proposal = snap.proposal.clone();
+        large_proposal.paths = large_paths;
+
+        let small_ns = min_validate_ns(
+            &small_warrant,
+            &snap.repository,
+            &small_proposal,
+            &policy,
+            5,
+        )
+        .max(10_000);
+        let large_ns = min_validate_ns(
+            &large_warrant,
+            &snap.repository,
+            &large_proposal,
+            &policy,
+            5,
+        );
+        // 20x input growth (500 -> 10,000): linear scales <= ~20x; quadratic scales ~400x.
+        assert!(
+            large_ns < small_ns.saturating_mul(100),
+            "validate_warrant_binding scaling regression: 500 paths={small_ns}ns, 10000 paths={large_ns}ns (ratio={:.2}x)",
+            large_ns as f64 / small_ns as f64
+        );
     }
 }

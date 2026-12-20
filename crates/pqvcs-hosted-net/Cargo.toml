@@ -11,6 +11,10 @@ default = []
 
 [dependencies]
 aws-lc-rs.workspace = true
+rustls.workspace = true
 zeroize.workspace = true
+
+[dev-dependencies]
+rcgen.workspace = true
 
 

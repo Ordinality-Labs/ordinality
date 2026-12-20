@@ -1,0 +1,640 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ordinality.invalid/schemas/pqvcs/m8-qualification-evidence/v1",
+  "title": "Ordinality M8 real qualification evidence overlay",
+  "description": "Redacted diagnostic evidence envelope for registered M8 real lanes. It is not canonical proof input, external admission, or a 1.0 freeze decision.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "runId",
+    "suite",
+    "nativeSet",
+    "mode",
+    "task",
+    "generatedAtMs",
+    "candidate",
+    "topology",
+    "profile",
+    "fixture",
+    "execution",
+    "summary",
+    "cases",
+    "redaction"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pqvcs/m8-qualification-evidence/v1"
+    },
+    "runId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "suite": {
+      "type": "string",
+      "minLength": 1,
+      "enum": [
+        "network",
+        "store",
+        "policy",
+        "review",
+        "witness",
+        "protected",
+        "lifecycle",
+        "exit",
+        "backup",
+        "restore",
+        "incident",
+        "rollout",
+        "native"
+      ]
+    },
+    "nativeSet": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "linux",
+        "windows",
+        null
+      ],
+      "description": "Null for every non-native lane; exactly linux or windows for native evidence so the exact host-specific case set is unambiguous."
+    },
+    "mode": {
+      "enum": [
+        "real"
+      ]
+    },
+    "task": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^M8-(?:0\\.[1-5]|1\\.[1-8]|2\\.[1-7]|3\\.[1-6]|4\\.[1-4]|5\\.[1-2])$"
+    },
+    "generatedAtMs": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "candidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sourceRevision",
+        "sourceDirty",
+        "inputDigest",
+        "configurationDigest",
+        "lockfileDigest",
+        "toolchainDigest",
+        "caseRegistryDigest",
+        "binaryDigests"
+      ],
+      "properties": {
+        "sourceRevision": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "sourceDirty": {
+          "const": false
+        },
+        "inputDigest": {
+          "$ref": "#/$defs/sha384"
+        },
+        "configurationDigest": {
+          "$ref": "#/$defs/sha384"
+        },
+        "lockfileDigest": {
+          "$ref": "#/$defs/sha384"
+        },
+        "toolchainDigest": {
+          "$ref": "#/$defs/sha384"
+        },
+        "caseRegistryDigest": {
+          "$ref": "#/$defs/sha384"
+        },
+        "binaryDigests": {
+          "type": "object",
+          "propertyNames": {
+            "minLength": 1
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/sha384"
+          }
+        }
+      }
+    },
+    "topology": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "overlay",
+        "environment",
+        "authorizationRef",
+        "externalTenantData",
+        "g1",
+        "g3",
+        "endpointPins"
+      ],
+      "properties": {
+        "overlay": {
+          "const": "m8-disposable-local-lab"
+        },
+        "environment": {
+          "const": "m7-disposable-qualification"
+        },
+        "authorizationRef": {
+          "type": "string",
+          "minLength": 1
+        },
+        "externalTenantData": {
+          "const": false
+        },
+        "g1": {
+          "const": "closed"
+        },
+        "g3": {
+          "const": "ineligible"
+        },
+        "endpointPins": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "service",
+              "logicalId",
+              "identityDigest",
+              "hostClass"
+            ],
+            "properties": {
+              "service": {
+                "type": "string",
+                "minLength": 1
+              },
+              "logicalId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "identityDigest": {
+                "$ref": "#/$defs/sha384"
+              },
+              "hostClass": {
+                "type": "string",
+                "minLength": 1,
+                "enum": [
+                  "loopback",
+                  "private-ip",
+                  "synthetic-dns"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "profile": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "profileDigest",
+        "environment",
+        "endpointPins"
+      ],
+      "properties": {
+        "profileDigest": {
+          "$ref": "#/$defs/sha384"
+        },
+        "environment": {
+          "const": "m7-disposable-qualification"
+        },
+        "endpointPins": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "service",
+              "logicalId",
+              "identityDigest",
+              "hostClass"
+            ],
+            "properties": {
+              "service": {
+                "type": "string",
+                "minLength": 1
+              },
+              "logicalId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "identityDigest": {
+                "$ref": "#/$defs/sha384"
+              },
+              "hostClass": {
+                "type": "string",
+                "minLength": 1,
+                "enum": [
+                  "loopback",
+                  "private-ip",
+                  "synthetic-dns"
+                ]
+              }
+            }
+          },
+          "minItems": 1
+        }
+      },
+      "description": "Null only for the native isolation lane. Every non-native real lane requires the operator-profile digest object."
+    },
+    "fixture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "registryDigest",
+        "fragmentDigests",
+        "tenants",
+        "clients"
+      ],
+      "properties": {
+        "registryDigest": {
+          "$ref": "#/$defs/sha384"
+        },
+        "fragmentDigests": {
+          "type": "object",
+          "propertyNames": {
+            "minLength": 1
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/sha384"
+          }
+        },
+        "tenants": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "enum": [
+              "TEAM-ALPHA",
+              "TEAM-BETA"
+            ]
+          },
+          "uniqueItems": true
+        },
+        "clients": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "enum": [
+              "CLIENT-A1",
+              "CLIENT-A2",
+              "CLIENT-B1",
+              "CLIENT-B2"
+            ]
+          },
+          "uniqueItems": true
+        }
+      }
+    },
+    "execution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapterKind",
+        "independentProcesses",
+        "actualNetwork",
+        "serviceInstances",
+        "networkEvents",
+        "authoritativeRereads",
+        "databaseSequences",
+        "custodySequences",
+        "stateBeforeAfter",
+        "faultsInjected"
+      ],
+      "properties": {
+        "adapterKind": {
+          "enum": [
+            "production-adapter",
+            "native-isolation-adapter",
+            "contract-oracle",
+            "evidence-review",
+            "simulator",
+            "mock",
+            "in-process"
+          ]
+        },
+        "independentProcesses": {
+          "const": true
+        },
+        "actualNetwork": {
+          "const": true
+        },
+        "serviceInstances": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "service",
+              "processCount",
+              "independent",
+              "simulated"
+            ],
+            "properties": {
+              "service": {
+                "type": "string",
+                "minLength": 1
+              },
+              "processCount": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "independent": {
+                "const": true
+              },
+              "simulated": {
+                "const": false
+              }
+            }
+          },
+          "minItems": 1
+        },
+        "networkEvents": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "digest"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "minLength": 1
+              },
+              "digest": {
+                "$ref": "#/$defs/sha384"
+              }
+            }
+          },
+          "minItems": 1
+        },
+        "authoritativeRereads": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "subjectDigest",
+              "freshConnection"
+            ],
+            "properties": {
+              "subjectDigest": {
+                "$ref": "#/$defs/sha384"
+              },
+              "freshConnection": {
+                "const": true
+              }
+            }
+          }
+        },
+        "databaseSequences": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "custodySequences": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "stateBeforeAfter": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "faultsInjected": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "caseCount",
+        "PASS",
+        "FAIL",
+        "BLOCKED-EXTERNAL",
+        "PENDING-FOUNDER",
+        "unexpectedCount"
+      ],
+      "properties": {
+        "caseCount": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "PASS": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "FAIL": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "BLOCKED-EXTERNAL": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "PENDING-FOUNDER": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unexpectedCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 0
+        }
+      }
+    },
+    "cases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "caseId",
+          "expectedOutcome",
+          "actualOutcome",
+          "status",
+          "assertions",
+          "beforeStateDigest",
+          "afterStateDigest",
+          "durableEffectCount",
+          "faults",
+          "evidenceRefs",
+          "observations"
+        ],
+        "properties": {
+          "caseId": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^M8Q-[A-Z0-9]+(?:-[A-Z0-9]+)*-[0-9]{3}$"
+          },
+          "expectedOutcome": {
+            "type": "string",
+            "minLength": 1
+          },
+          "actualOutcome": {
+            "type": "string",
+            "minLength": 1
+          },
+          "status": {
+            "enum": [
+              "PASS",
+              "FAIL",
+              "BLOCKED-EXTERNAL",
+              "PENDING-FOUNDER"
+            ]
+          },
+          "assertions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "result",
+                "detailDigest"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "result": {
+                  "enum": [
+                    "passed",
+                    "failed",
+                    "not-evaluated"
+                  ]
+                },
+                "detailDigest": {
+                  "$ref": "#/$defs/sha384"
+                }
+              }
+            },
+            "minItems": 1
+          },
+          "beforeStateDigest": {
+            "$ref": "#/$defs/sha384"
+          },
+          "afterStateDigest": {
+            "$ref": "#/$defs/sha384"
+          },
+          "durableEffectCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "faults": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true
+          },
+          "evidenceRefs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "digest"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "digest": {
+                  "$ref": "#/$defs/sha384"
+                }
+              }
+            },
+            "minItems": 1
+          },
+          "observations": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "enum": [
+                "independent-process",
+                "network-event",
+                "database-transaction",
+                "custody-journal",
+                "authoritative-reread",
+                "state-before-after",
+                "durable-effect-count",
+                "offline-replay",
+                "telemetry-audit",
+                "native-isolation-probe"
+              ]
+            },
+            "minItems": 1,
+            "uniqueItems": true
+          }
+        }
+      },
+      "minItems": 1
+    },
+    "redaction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scanner",
+        "secretsFound",
+        "omittedFields"
+      ],
+      "properties": {
+        "scanner": {
+          "const": "m8-secret-scan/v1"
+        },
+        "secretsFound": {
+          "const": false
+        },
+        "omittedFields": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        }
+      }
+    }
+  },
+  "$defs": {
+    "sha384": {
+      "type": "string",
+      "pattern": "^sha384:[0-9a-f]{96}$"
+    }
+  }
+}

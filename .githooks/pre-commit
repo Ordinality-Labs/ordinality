@@ -30,6 +30,10 @@ resolve_python() {
     fi
 }
 
+without_hook_git_environment() {
+    "$1" -c 'import os,sys; [os.environ.pop(key, None) for key in list(os.environ) if key.startswith("GIT_")]; os.execvp(sys.argv[1], sys.argv[1:])' "$@"
+}
+
 # Fail open by default so initial commits, detached HEAD, or classification
 # errors never silently skip a required guardrail.
 rust=true
@@ -75,10 +79,10 @@ if [ "$action_pins" = "true" ] || [ "$automation" = "true" ]; then
         exit 1
     fi
     if [ "$action_pins" = "true" ]; then
-        step "GitHub Actions SHA pinning" "$python_bin" scripts/check-action-pins.py
+        step "GitHub Actions SHA pinning" without_hook_git_environment "$python_bin" scripts/check-action-pins.py
     fi
     if [ "$automation" = "true" ]; then
-        step "automation unit tests" "$python_bin" -m unittest discover -s scripts/automation
+        step "automation unit tests" without_hook_git_environment "$python_bin" -m unittest discover -s scripts/automation
     fi
 fi
 

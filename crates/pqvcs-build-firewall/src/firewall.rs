@@ -9,6 +9,7 @@ use std::process::Command;
 use crate::metadata::{
     parse_metadata, Metadata, NodeDep, Package, PackageDep, KIND_BUILD, KIND_NORMAL,
 };
+use crate::regular_file;
 use crate::toml_input::{
     inline_value, strip_comment as strip_toml_comment, unquote_key, unquote_string,
 };
@@ -260,10 +261,13 @@ fn check_workspace_with_options(
         source,
     })?;
     let manifest_path = root.join("Cargo.toml");
-    let workspace_toml = read_string(&manifest_path)?;
-    let cargo_lock = read_string(&root.join("Cargo.lock"))?;
-    let approved_policy = read_string(&root.join("supply-chain").join("approved-graph.toml"))?;
-    let cargo_deny = read_string(&root.join("deny.toml"))?;
+    let workspace_toml = read_string(&manifest_path, regular_file::MAX_MANIFEST_BYTES)?;
+    let cargo_lock = read_string(&root.join("Cargo.lock"), regular_file::MAX_MANIFEST_BYTES)?;
+    let approved_policy = read_string(
+        &root.join("supply-chain").join("approved-graph.toml"),
+        regular_file::MAX_MANIFEST_BYTES,
+    )?;
+    let cargo_deny = read_string(&root.join("deny.toml"), regular_file::MAX_MANIFEST_BYTES)?;
     // `--all-features` is the conservative feature universe: Cargo feature
     // activation is additive, so a graph qualified there qualifies every
     // smaller feature selection checked by the scripts. It also matches the
@@ -278,8 +282,8 @@ fn check_workspace_with_options(
     Ok(report)
 }
 
-fn read_string(path: &Path) -> Result<String, FirewallError> {
-    fs::read_to_string(path).map_err(|source| FirewallError::Io {
+fn read_string(path: &Path, max_bytes: u64) -> Result<String, FirewallError> {
+    regular_file::read_to_string_bounded(path, max_bytes).map_err(|source| FirewallError::Io {
         path: path.display().to_string(),
         source,
     })
@@ -292,7 +296,7 @@ fn load_sources(root: &Path) -> Result<Vec<SourceFile>, FirewallError> {
     let mut sources = Vec::new();
     for path in files {
         sources.push(SourceFile {
-            text: read_string(&path)?,
+            text: read_string(&path, regular_file::MAX_SOURCE_BYTES)?,
             path,
         });
     }
@@ -575,6 +579,40 @@ fn scoped_postgres_crypto_parents(name: &str) -> Option<&'static [&'static str]>
     }
 }
 
+/// ring is admitted only as the inert, feature-disabled optional edge of
+/// rustls-webpki: cargo metadata's resolve graph cannot prune disabled
+/// optional dependency edges, while `cargo tree -e normal` confirms ring is
+/// never compiled because neither the `ring` feature of rustls-webpki nor any
+/// rustls ring provider is enabled anywhere in the workspace. Any additional
+/// production inbound parent, or ring appearing for any other dependent,
+/// remains a secondary-cryptography violation.
+fn is_inert_webpki_ring(
+    metadata: &Metadata,
+    production_reachable: &BTreeSet<String>,
+    package_id: &str,
+    name: &str,
+) -> bool {
+    if name != "ring" {
+        return false;
+    }
+    let mut inbound = 0_usize;
+    for (parent_id, node) in &metadata.nodes {
+        if !production_reachable.contains(parent_id)
+            || !node.deps.iter().any(|edge| edge.pkg == package_id)
+        {
+            continue;
+        }
+        inbound = inbound.saturating_add(1);
+        let Some(parent) = metadata.packages.get(parent_id) else {
+            return false;
+        };
+        if parent.name != "rustls-webpki" {
+            return false;
+        }
+    }
+    inbound != 0
+}
+
 fn is_scoped_postgres_crypto(
     metadata: &Metadata,
     production_reachable: &BTreeSet<String>,
@@ -679,6 +717,7 @@ fn check_crypto_provider(metadata: &Metadata) -> Vec<Violation> {
             let controlled_crypto = is_secondary_crypto(&name) || name == "chacha20";
             let allowed_crypto =
                 is_scoped_postgres_crypto(metadata, &production_reachable, &id, &name)
+                    || is_inert_webpki_ring(metadata, &production_reachable, &id, &name)
                     || (name == "chacha20" && root.name == "pqvcs-bench");
             if controlled_crypto && !allowed_crypto {
                 out.push(Violation::SecondaryCrypto {

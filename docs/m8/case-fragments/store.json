@@ -1,0 +1,638 @@
+{
+  "schema": "pqvcs/m8-case-fragment/v1",
+  "task": "M8-0.2",
+  "status": "registered-real-lane-fragment",
+  "suite": "store",
+  "nativeSet": null,
+  "mode": "real",
+  "ownerTask": "M8-3.2",
+  "verificationLabel": "STORE",
+  "cases": [
+    {
+      "caseId": "M8Q-STORE-001",
+      "suite": "store",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.2",
+      "status": "registered-real-case",
+      "title": "two-writer race commits exactly one fenced effect",
+      "acceptanceCriteria": [
+        "AC-04"
+      ],
+      "verificationLabel": "STORE",
+      "command": "python scripts/m7-qualify.py store --mode real",
+      "expectedOutcome": "host-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "evidence-writer"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly one of two concurrent authorized writers wins the scoped compare-and-swap and the fresh third reader rereads exactly one durable effect, one revision advance and one audit/outbox row for the same subject.",
+        "negativeControls": [
+          {
+            "id": "cas-loser-retry",
+            "effect": "The losing writer receives host-conflict or reconciles the winner without adding a second subject, revision, audit or outbox effect.",
+            "expectedOutcome": "host-conflict",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "duplicate-subject-new-request-id",
+            "effect": "A new request ID cannot duplicate an already reserved subject even when transport nonces differ.",
+            "expectedOutcome": "host-conflict",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "database-transaction",
+          "authoritative-reread",
+          "state-before-after",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-one-durable-effect-per-authorized-subject",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly one of two concurrent authorized writers wins the scoped compare-and-swap and the fresh third reader rereads exactly one durable effect, one revision advance and one audit/outbox row for the same subject."
+        },
+        {
+          "id": "negative-cas-loser-retry",
+          "expect": "The losing writer receives host-conflict or reconciles the winner without adding a second subject, revision, audit or outbox effect."
+        },
+        {
+          "id": "negative-duplicate-subject-new-request-id",
+          "expect": "A new request ID cannot duplicate an already reserved subject even when transport nonces differ."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "two-writer transaction trace, winner/loser CAS rows and fresh third-reader reread",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-STORE-002",
+      "suite": "store",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.2",
+      "status": "registered-real-case",
+      "title": "after-commit lost response reconciles inert exact retry",
+      "acceptanceCriteria": [
+        "AC-04"
+      ],
+      "verificationLabel": "STORE",
+      "command": "python scripts/m7-qualify.py store --mode real",
+      "expectedOutcome": "host-inert-retry",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "evidence-writer"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly one committed effect survives a lost acknowledgement; the first uncertain response is host-indeterminate and the byte-identical authorized retry returns host-inert-retry with the original result and zero new effects.",
+        "negativeControls": [
+          {
+            "id": "repeat-signature-or-warrant",
+            "effect": "Recovery never repeats a publication, signature, warrant use, review or cancellation while reconciling the same committed intent.",
+            "expectedOutcome": "host-inert-retry",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "conflicting-intent",
+            "effect": "Changed canonical bytes for the same request or subject are host-conflict rather than a silent replacement.",
+            "expectedOutcome": "host-conflict",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "database-transaction",
+          "authoritative-reread",
+          "state-before-after",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-one-original-effect-plus-zero-retry-delta",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly one committed effect survives a lost acknowledgement; the first uncertain response is host-indeterminate and the byte-identical authorized retry returns host-inert-retry with the original result and zero new effects."
+        },
+        {
+          "id": "negative-repeat-signature-or-warrant",
+          "expect": "Recovery never repeats a publication, signature, warrant use, review or cancellation while reconciling the same committed intent."
+        },
+        {
+          "id": "negative-conflicting-intent",
+          "expect": "Changed canonical bytes for the same request or subject are host-conflict rather than a silent replacement."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "lost-response fault window, indeterminate response and exact retry receipt comparison",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-STORE-003",
+      "suite": "store",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.2",
+      "status": "registered-real-case",
+      "title": "before-commit worker kill leaves zero durable mutation",
+      "acceptanceCriteria": [
+        "AC-04"
+      ],
+      "verificationLabel": "STORE",
+      "command": "python scripts/m7-qualify.py store --mode real",
+      "expectedOutcome": "host-unavailable",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "evidence-writer"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly the pre-dispatch or pre-commit worker loss returns host-unavailable and leaves zero staged downloadable bytes, zero reserved durable effect, zero audit commit and zero outbox row after authoritative inspection.",
+        "negativeControls": [
+          {
+            "id": "orphaned-staging-download",
+            "effect": "Orphaned staging is never downloadable and cannot be promoted by a later worker outside the original fenced intent.",
+            "expectedOutcome": "host-deny-scope",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "partial-commit-retry",
+            "effect": "If the commit outcome is uncertain, absence is never reported as success or failure until authoritative reconciliation completes.",
+            "expectedOutcome": "host-indeterminate",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "database-transaction",
+          "authoritative-reread",
+          "state-before-after",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "zero-durable-effects-for-pre-commit-loss",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly the pre-dispatch or pre-commit worker loss returns host-unavailable and leaves zero staged downloadable bytes, zero reserved durable effect, zero audit commit and zero outbox row after authoritative inspection."
+        },
+        {
+          "id": "negative-orphaned-staging-download",
+          "expect": "Orphaned staging is never downloadable and cannot be promoted by a later worker outside the original fenced intent."
+        },
+        {
+          "id": "negative-partial-commit-retry",
+          "expect": "If the commit outcome is uncertain, absence is never reported as success or failure until authoritative reconciliation completes."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "killed-worker process evidence and exact zero-delta transaction comparison",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-STORE-004",
+      "suite": "store",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.2",
+      "status": "registered-real-case",
+      "title": "stale writer fence survives restart crash and restore",
+      "acceptanceCriteria": [
+        "AC-04",
+        "AC-13"
+      ],
+      "verificationLabel": "STORE",
+      "command": "python scripts/m7-qualify.py store --mode real",
+      "expectedOutcome": "host-conflict",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "evidence-writer",
+          "restore-owner"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly the current fenced generation accepts new writes; a stale worker or restored older writer is refused at storage even after service restart, crash and restore, and cannot complete or delete the winner state.",
+        "negativeControls": [
+          {
+            "id": "stale-delete",
+            "effect": "A stale worker cannot delete, overwrite or tombstone a newer generation or its recovery coverage.",
+            "expectedOutcome": "host-conflict",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "rollback-write-floor",
+            "effect": "Restoring an earlier write floor is prohibited; the recovered generation remains fenced until forward recovery verifies current floors.",
+            "expectedOutcome": "no-activation",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "database-transaction",
+          "custody-journal",
+          "authoritative-reread",
+          "state-before-after",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-one-current-generation-effect-and-zero-stale-writer-effects",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly the current fenced generation accepts new writes; a stale worker or restored older writer is refused at storage even after service restart, crash and restore, and cannot complete or delete the winner state."
+        },
+        {
+          "id": "negative-stale-delete",
+          "expect": "A stale worker cannot delete, overwrite or tombstone a newer generation or its recovery coverage."
+        },
+        {
+          "id": "negative-rollback-write-floor",
+          "expect": "Restoring an earlier write floor is prohibited; the recovered generation remains fenced until forward recovery verifies current floors."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "restart and restore fault evidence plus durable writer-floor comparisons",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-STORE-005",
+      "suite": "store",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.2",
+      "status": "registered-real-case",
+      "title": "capacity exact one-over and tenant quota isolation",
+      "acceptanceCriteria": [
+        "AC-03",
+        "AC-04"
+      ],
+      "verificationLabel": "STORE",
+      "command": "python scripts/m7-qualify.py store --mode real",
+      "expectedOutcome": "host-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "evidence-writer"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly each pinned storage, archive, export, inventory, page, request-ID and proof limit succeeds at the limit when otherwise authorized and fails at limit plus one before allocation or partial mutation, with per-team counters isolated.",
+        "negativeControls": [
+          {
+            "id": "one-over-limit",
+            "effect": "Every one-over input is refused before length-guided allocation, staging, inventory freeze or partial success.",
+            "expectedOutcome": "refused-before-effect",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "cross-team-quota-leak",
+            "effect": "A colliding label or foreign scope cannot read, consume or infer another team quota, cursor or inventory counter.",
+            "expectedOutcome": "host-deny-scope",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "database-transaction",
+          "authoritative-reread",
+          "state-before-after",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-at-limit-effects-and-zero-over-limit-effects",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly each pinned storage, archive, export, inventory, page, request-ID and proof limit succeeds at the limit when otherwise authorized and fails at limit plus one before allocation or partial mutation, with per-team counters isolated."
+        },
+        {
+          "id": "negative-one-over-limit",
+          "expect": "Every one-over input is refused before length-guided allocation, staging, inventory freeze or partial success."
+        },
+        {
+          "id": "negative-cross-team-quota-leak",
+          "expect": "A colliding label or foreign scope cannot read, consume or infer another team quota, cursor or inventory counter."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "exact and one-over boundary matrix plus both-team quota counters",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-STORE-006",
+      "suite": "store",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.2",
+      "status": "registered-real-case",
+      "title": "missing audit or custody coverage withholds acknowledgement",
+      "acceptanceCriteria": [
+        "AC-04",
+        "AC-12"
+      ],
+      "verificationLabel": "STORE",
+      "command": "python scripts/m7-qualify.py store --mode real",
+      "expectedOutcome": "host-indeterminate",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "evidence-writer",
+          "backup-custodian",
+          "auditor"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly a committed effect missing mandatory audit or independent custody coverage remains unacknowledged as host-indeterminate, and only a fresh authoritative coverage reread can later return the original result without a repeated mutation.",
+        "negativeControls": [
+          {
+            "id": "mandatory-audit-loss",
+            "effect": "Mandatory audit durability loss rolls back or withholds the mutation acknowledgement and blocks new mutation until containment.",
+            "expectedOutcome": "host-indeterminate",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "missing-coverage-success",
+            "effect": "Missing ordered journal or byte coverage never produces host-accepted or a successful retry response.",
+            "expectedOutcome": "host-indeterminate",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "database-transaction",
+          "custody-journal",
+          "telemetry-audit",
+          "authoritative-reread",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "zero-acknowledged-effects-until-independent-coverage-is-exact",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly a committed effect missing mandatory audit or independent custody coverage remains unacknowledged as host-indeterminate, and only a fresh authoritative coverage reread can later return the original result without a repeated mutation."
+        },
+        {
+          "id": "negative-mandatory-audit-loss",
+          "expect": "Mandatory audit durability loss rolls back or withholds the mutation acknowledgement and blocks new mutation until containment."
+        },
+        {
+          "id": "negative-missing-coverage-success",
+          "expect": "Missing ordered journal or byte coverage never produces host-accepted or a successful retry response."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "audit-loss and custody-gap fault evidence with acknowledgement counters",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    }
+  ]
+}

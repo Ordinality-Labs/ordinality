@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::digest;
 use pqvcs_hosted_net::{
@@ -29,7 +29,8 @@ use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{HostedPolicyRelease, PublicKeyFile, SignedRecord, StoredRecord};
 use pqvcs_server_core::change_proof::{
-    self, canonical_policy_digest, object_closure_roots, RecordKind,
+    self, canonical_policy_digest, object_closure_roots, ProofTrustAnchors, RecordKind,
+    TrustedProofKey,
 };
 use pqvcs_server_core::error::{BackendError, BackendErrorKind, StorageFailure};
 use pqvcs_server_core::hosted_archive::{
@@ -47,7 +48,10 @@ use pqvcs_server_core::protected_proof::{EvidenceKind, WitnessEvidenceDescriptor
 use pqvcs_server_core::rec_codec::{put_b, Reader};
 use pqvcs_server_core::storage::FenceToken;
 
-use crate::common::{binary, git as git_test, Sor};
+#[path = "support/ord_harness.rs"]
+mod ord_harness;
+
+use ord_harness::{binary, git as git_test, Sor};
 
 fn sha384(bytes: &[u8]) -> [u8; 48] {
     let digest = digest::digest(&digest::SHA384, bytes);
@@ -617,8 +621,31 @@ fn run_ord(work: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
-fn create_proof(work: &Path) -> (String, String) {
-    let out = run_ord(work, &["proof", "create", "--json"]);
+const AGENT_RUN_VAR: &str = "ORD_AGENT_RUN";
+const AGENT_KEY_VAR: &str = "ORD_AGENT_KEY";
+
+fn create_proof(work: &Path, artifacts: &Path, label: &str) -> (String, String) {
+    let run_hex = std::env::var(AGENT_RUN_VAR).unwrap();
+    let issued_warrant = artifacts.join(format!("{label}.acw"));
+    let issue = Command::new(binary())
+        .args(["proof", "warrant", "--run", &run_hex, "--output"])
+        .arg(&issued_warrant)
+        .current_dir(work)
+        .env_remove(AGENT_RUN_VAR)
+        .env_remove(AGENT_KEY_VAR)
+        .output()
+        .unwrap();
+    assert!(
+        issue.status.success(),
+        "human warrant issuance stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&issue.stdout),
+        String::from_utf8_lossy(&issue.stderr)
+    );
+    let warrant_arg = issued_warrant.to_string_lossy().into_owned();
+    let out = run_ord(
+        work,
+        &["proof", "create", "--json", "--warrant", &warrant_arg],
+    );
     assert!(
         out.status.success(),
         "proof create stdout: {}\nstderr: {}",
@@ -697,7 +724,7 @@ fn child_helper() {
     match phase.as_str() {
         "epoch0" => {
             fs::write(work.join("demo/allowed.txt"), b"epoch zero first\n").unwrap();
-            let (first, first_warrant) = create_proof(&work);
+            let (first, first_warrant) = create_proof(&work, &artifacts, "epoch0-first");
             proofs.push(first);
             proof_scope_negative(&work, &first_warrant, &artifacts);
             fs::write(
@@ -705,7 +732,7 @@ fn child_helper() {
                 b"epoch zero first\nepoch zero subsequent\n",
             )
             .unwrap();
-            let (second, _) = create_proof(&work);
+            let (second, _) = create_proof(&work, &artifacts, "epoch0-second");
             proofs.push(second);
         }
         "epoch1" => {
@@ -714,7 +741,7 @@ fn child_helper() {
                 b"epoch zero first\nepoch zero subsequent\nepoch one\n",
             )
             .unwrap();
-            let (proof, _) = create_proof(&work);
+            let (proof, _) = create_proof(&work, &artifacts, "epoch1");
             proofs.push(proof);
         }
         "epoch2" => {
@@ -723,7 +750,7 @@ fn child_helper() {
                 b"epoch zero first\nepoch zero subsequent\nepoch one\nepoch two\n",
             )
             .unwrap();
-            let (proof, _) = create_proof(&work);
+            let (proof, _) = create_proof(&work, &artifacts, "epoch2");
             proofs.push(proof);
         }
         other => panic!("unknown M7 phase {other}"),
@@ -749,12 +776,7 @@ fn agent_command(sor: &Sor, phase: &str, artifacts: &Path) -> Command {
     .map(OsString::from)
     .collect();
     args.push(helper.into_os_string());
-    for arg in [
-        "m7_protected_journey::child_helper",
-        "--exact",
-        "--ignored",
-        "--nocapture",
-    ] {
+    for arg in ["child_helper", "--exact", "--ignored", "--nocapture"] {
         args.push(OsString::from(arg));
     }
     let mut command = sor.command(args);
@@ -848,6 +870,11 @@ fn run_evidence_helper(
     cut_sizes: &[u64],
     prior_receipts: &[PathBuf],
 ) {
+    let evaluation_time = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+        + 1_000;
     let mut command = Command::new("python3");
     command
         .arg(root.join("docs/m7/protected_journey_evidence.py"))
@@ -862,7 +889,9 @@ fn run_evidence_helper(
         .arg("--epoch")
         .arg(epoch.to_string())
         .arg("--tree-size")
-        .arg(tree_size.to_string());
+        .arg(tree_size.to_string())
+        .arg("--evaluation-time")
+        .arg(evaluation_time.to_string());
     for cut in cut_sizes {
         command.arg("--cut-size").arg(cut.to_string());
     }
@@ -876,6 +905,17 @@ fn run_evidence_helper(
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+fn evaluation_time(artifact: &Path) -> String {
+    let metadata = fs::read_to_string(artifact.join("metadata.json")).unwrap();
+    let key = "\"evaluationTimeMs\": ";
+    let start = metadata.find(key).unwrap() + key.len();
+    let end = metadata[start..]
+        .find(|c: char| !c.is_ascii_digit())
+        .map(|offset| start + offset)
+        .unwrap();
+    metadata[start..end].to_owned()
 }
 
 static VERIFY_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -899,6 +939,8 @@ fn verify_protected(artifact: &Path) -> Vec<u8> {
             .arg(&copied_proof)
             .arg("--object-root")
             .arg(&copied_objects)
+            .arg("--evaluation-time")
+            .arg(evaluation_time(artifact))
             .arg("--json")
             .current_dir(&verifier)
             .output()
@@ -939,6 +981,8 @@ fn assert_missing_receipt_incomplete(artifact: &Path) {
         .arg(incomplete_dir.join("proof.ocp"))
         .arg("--object-root")
         .arg(incomplete_dir.join("objects"))
+        .arg("--evaluation-time")
+        .arg(evaluation_time(artifact))
         .arg("--json")
         .current_dir(&incomplete_dir)
         .output()
@@ -1020,21 +1064,38 @@ fn control_enroll(addr: SocketAddr, scope: &HostedScope, key: &KeyPair) {
     assert_eq!(response.outcome, "host-accepted");
 }
 
+fn proof_policy_material(proof_bytes: &[u8]) -> ([u8; 48], u64, Vec<u8>, [u8; 48]) {
+    let envelope = change_proof::decode(proof_bytes).unwrap();
+    let policy = envelope.record(RecordKind::Policy).unwrap();
+    let bytes = policy.bytes(4).unwrap().to_vec();
+    let digest: [u8; 48] = policy.bytes(7).unwrap().try_into().unwrap();
+    assert_eq!(digest, canonical_policy_digest(&bytes));
+    assert_eq!(policy.uint(2), Some(0));
+    (
+        policy.bytes(1).unwrap().try_into().unwrap(),
+        policy.uint(3).unwrap(),
+        bytes,
+        digest,
+    )
+}
+
 fn policy_release(
     key: &KeyPair,
     scope: &HostedScope,
+    policy_id: [u8; 48],
     epoch: u64,
+    version: u64,
+    policy_bytes: Vec<u8>,
     predecessor: Option<[u8; 48]>,
 ) -> (Vec<u8>, Vec<u8>, [u8; 48]) {
-    let policy_bytes = format!("m7-journey-policy-{epoch}").into_bytes();
     let digest = canonical_policy_digest(&policy_bytes);
     let record = HostedPolicyRelease {
         team_id: scope.team_id.to_vec(),
         repository: scope.repository.repository_id.to_vec(),
         branch_or_target: scope.target.clone(),
-        policy_id: vec![8; 48],
+        policy_id: policy_id.to_vec(),
         epoch,
-        version: epoch,
+        version,
         policy_digest: digest.to_vec(),
         predecessor_policy_digest: predecessor.map_or_else(Vec::new, |x| x.to_vec()),
         policy_bytes,
@@ -1077,14 +1138,74 @@ fn publish_policy(
     assert_eq!(sync.result, release_bytes);
 }
 
+type RawTrustKey = (Vec<u8>, Vec<u8>);
+
+fn load_repo_trust_anchors(work: &Path) -> (ProofTrustAnchors, Vec<RawTrustKey>) {
+    let signers_dir = work.join(".sor/signers");
+    let mut keys = Vec::new();
+    let mut raw_keys = Vec::new();
+    for entry in fs::read_dir(&signers_dir).expect("read .sor/signers") {
+        let entry = entry.expect("signer entry");
+        if !entry.file_type().expect("file type").is_file() {
+            continue;
+        }
+        let bytes = fs::read(entry.path()).expect("read signer public key file");
+        let pk_file = PublicKeyFile::decode(&bytes).expect("decode PublicKeyFile");
+        let alg = pk_file.key.alg().id().to_vec();
+        let pk = pk_file.key.encode();
+        keys.push(TrustedProofKey::new(alg.clone(), pk.clone()).expect("trusted proof key"));
+        raw_keys.push((alg, pk));
+    }
+    assert!(
+        !keys.is_empty(),
+        "expected at least one enrolled signer key"
+    );
+    let anchors = ProofTrustAnchors::new(keys)
+        .expect("trust anchors")
+        .with_verifier(pqvcs_hosted_service::kernel_proof_verifier());
+    (anchors, raw_keys)
+}
+
+fn control_trust_anchors(addr: SocketAddr, scope: &HostedScope, trust_keys: &[(Vec<u8>, Vec<u8>)]) {
+    let alice = client(addr, "alice", b'a');
+    let refs: Vec<(&[u8], &[u8])> = trust_keys
+        .iter()
+        .map(|(alg, pk)| (alg.as_slice(), pk.as_slice()))
+        .collect();
+    let response = exchange(
+        &alice,
+        control_wire(scope),
+        "review",
+        "trust-anchors-1",
+        payload::trust_anchors(&control_wire(scope), &refs),
+    );
+    assert_eq!(response.outcome, "host-accepted");
+}
+
+fn proof_eval_time(proof_bytes: &[u8], fallback_ms: u64) -> u64 {
+    change_proof::decode(proof_bytes)
+        .ok()
+        .and_then(|env| {
+            env.record(RecordKind::Warrant)
+                .and_then(|record| record.uint(19))
+        })
+        .map_or(fallback_ms, |not_before| not_before.max(fallback_ms))
+}
+
 fn ingest_review(addr: SocketAddr, scope: &HostedScope, proof_bytes: &[u8]) -> ([u8; 16], u64) {
     let alice = client(addr, "alice", b'a');
+    let eval_time = proof_eval_time(proof_bytes, 100);
     let response = exchange(
         &alice,
         control_wire(scope),
         "review",
         "journey-proof-ingest",
-        payload::proof(&control_wire(scope), b"journey-proof", proof_bytes, 100),
+        payload::proof(
+            &control_wire(scope),
+            b"journey-proof",
+            proof_bytes,
+            eval_time,
+        ),
     );
     assert_eq!(response.outcome, "host-accepted");
     let (_, subject, duplicates, _) = payload::ingest_result(&response.result).unwrap();
@@ -1095,7 +1216,7 @@ fn ingest_review(addr: SocketAddr, scope: &HostedScope, proof_bytes: &[u8]) -> (
         wire.clone(),
         "review",
         "journey-claim",
-        payload::claim(&wire, subject, 0, 130),
+        payload::claim(&wire, subject, 0, eval_time + 30),
     );
     assert_eq!(claim.outcome, "host-accepted");
     let handoff = exchange(
@@ -1103,7 +1224,14 @@ fn ingest_review(addr: SocketAddr, scope: &HostedScope, proof_bytes: &[u8]) -> (
         wire.clone(),
         "review",
         "journey-handoff",
-        payload::handoff(&wire, subject, 1, 140, b"bob", b"cross-restart review"),
+        payload::handoff(
+            &wire,
+            subject,
+            1,
+            eval_time + 40,
+            b"bob",
+            b"cross-restart review",
+        ),
     );
     assert_eq!(handoff.outcome, "host-accepted");
     (subject, 2)
@@ -1268,7 +1396,10 @@ fn archive_enrollment(scope: &HostedScope) -> EnrollmentPreview {
     .unwrap()
 }
 
-fn archive_scope_service(scope: &HostedScope) -> HostedScopeService {
+fn archive_scope_service(
+    scope: &HostedScope,
+    trust_anchors: &ProofTrustAnchors,
+) -> HostedScopeService {
     let mut scopes = HostedScopeService::new();
     let admin_grants = BTreeSet::from([
         HostedGrant::EnrolledReader,
@@ -1293,6 +1424,9 @@ fn archive_scope_service(scope: &HostedScope) -> HostedScopeService {
         .unwrap();
     assert!(matches!(outcome, HostOutcome::Accepted(_)));
     scopes
+        .set_proof_trust_anchors(scope, trust_anchors.clone())
+        .unwrap();
+    scopes
 }
 
 struct ArchiveJourney {
@@ -1301,16 +1435,18 @@ struct ArchiveJourney {
     scope: HostedScope,
     caller: HostedCaller,
     proof_ids: Vec<[u8; 48]>,
+    last_now_ms: u64,
 }
 
 impl ArchiveJourney {
-    fn new(scope: &HostedScope, dir: &Path) -> Self {
+    fn new(scope: &HostedScope, dir: &Path, trust_anchors: &ProofTrustAnchors) -> Self {
         Self {
             worker: LifecycleWorker::new(FileStore::new(dir.to_path_buf())),
-            scopes: archive_scope_service(scope),
+            scopes: archive_scope_service(scope, trust_anchors),
             scope: scope.clone(),
             caller: HostedCaller::enrolled(scope.team_id, ARCHIVE_CLIENT),
             proof_ids: Vec::new(),
+            last_now_ms: 1_000,
         }
     }
 
@@ -1358,13 +1494,14 @@ impl ArchiveJourney {
             });
         }
         objects.sort_by(|left, right| left.name.cmp(&right.name));
+        let eval_time_ms: u64 = evaluation_time(artifact).parse().unwrap();
         let input = ProofSetInput {
             scope: self.scope.clone(),
             target: self.scope.target.clone(),
             proof_name: format!("objects/protected-proof-{index}.ocp"),
             proof_bytes: protected_bytes,
             objects,
-            evaluation_time_ms: None,
+            evaluation_time_ms: Some(eval_time_ms),
             object_roots: vec!["objects".to_owned()],
         };
         let preview = preview_proof_set(&input).unwrap();
@@ -1373,13 +1510,15 @@ impl ArchiveJourney {
             aggregate_bytes: preview.aggregate_bytes,
         };
         let request = HostedRequestId::new(format!("archive-{index}").into_bytes()).unwrap();
+        let now_ms = eval_time_ms;
+        self.last_now_ms = self.last_now_ms.max(now_ms);
         let outcome = self
             .worker
             .retain_proof_set(
                 self.caller,
                 &request,
                 &input,
-                1_000 + index as u64,
+                now_ms,
                 &self.scopes,
                 &expected,
             )
@@ -1399,7 +1538,7 @@ impl ArchiveJourney {
                 &request,
                 &self.scope,
                 &self.proof_ids,
-                5_000,
+                self.last_now_ms + 1_000,
                 &self.scopes,
             )
             .unwrap();
@@ -1506,6 +1645,8 @@ fn build_substituted(
         .arg(base_v1_proof)
         .arg("--base-descriptor")
         .arg(base.artifact.join("descriptor.bin"))
+        .arg("--base-reconciliation")
+        .arg(base.artifact.join("reconciliation.bin"))
         .arg("--donor-request")
         .arg(donor.artifact.join("request.bin"))
         .arg("--donor-receipt")
@@ -1520,7 +1661,9 @@ fn build_substituted(
         .arg("--epoch")
         .arg("0")
         .arg("--tree-size")
-        .arg("1");
+        .arg("1")
+        .arg("--evaluation-time")
+        .arg(evaluation_time(&base.artifact));
     let out = command.output().unwrap();
     assert!(
         out.status.success(),
@@ -1533,6 +1676,8 @@ fn build_substituted(
         .arg(output.join("proof.ocp"))
         .arg("--object-root")
         .arg(output.join("objects"))
+        .arg("--evaluation-time")
+        .arg(evaluation_time(output))
         .arg("--json")
         .current_dir(output)
         .output()
@@ -1581,16 +1726,49 @@ fn protected_agent_journey_across_two_roster_rotation_cuts() {
     assert_eq!(epoch0_proofs.len(), 2);
     let first_v1 = fs::read(sor.work().join(&epoch0_proofs[0])).unwrap();
     let hosted_scope = hosted_scope_from_proof(&first_v1);
+    let (trust_anchors, trust_keys) = load_repo_trust_anchors(&sor.work());
     let policy_key = KeyPair::generate(Profile::Strict).unwrap();
     control_enroll(control.addr, &hosted_scope, &policy_key);
-    let (key_file, policy0, digest0) = policy_release(&policy_key, &hosted_scope, 0, None);
+    control_trust_anchors(control.addr, &hosted_scope, &trust_keys);
+    let (policy_id, policy_version, initial_policy_bytes, initial_policy_digest) =
+        proof_policy_material(&first_v1);
+    let (key_file, policy0, digest0) = policy_release(
+        &policy_key,
+        &hosted_scope,
+        policy_id,
+        0,
+        policy_version,
+        initial_policy_bytes,
+        None,
+    );
+    assert_eq!(digest0, initial_policy_digest);
     publish_policy(control.addr, &hosted_scope, &key_file, &policy0, 0);
-    let (_, policy1, digest1) = policy_release(&policy_key, &hosted_scope, 1, Some(digest0));
-    let (_, policy2, _) = policy_release(&policy_key, &hosted_scope, 2, Some(digest1));
+    let (_, policy1, digest1) = policy_release(
+        &policy_key,
+        &hosted_scope,
+        policy_id,
+        1,
+        1,
+        b"m7-journey-policy-1".to_vec(),
+        Some(digest0),
+    );
+    let (_, policy2, _) = policy_release(
+        &policy_key,
+        &hosted_scope,
+        policy_id,
+        2,
+        2,
+        b"m7-journey-policy-2".to_vec(),
+        Some(digest1),
+    );
     let (review_subject, review_revision) = ingest_review(control.addr, &hosted_scope, &first_v1);
     let refusal_report = fs::read(artifacts.join("epoch0-acw-refusal.json")).unwrap();
     ingest_acw_refusal_report(control.addr, &hosted_scope, &refusal_report);
-    let mut archive = ArchiveJourney::new(&hosted_scope, &sor.dir().join("archive-state"));
+    let mut archive = ArchiveJourney::new(
+        &hosted_scope,
+        &sor.dir().join("archive-state"),
+        &trust_anchors,
+    );
     let mut processed = Vec::new();
     let mut expected_before = Vec::new();
     for (index, proof) in epoch0_proofs.iter().enumerate() {

@@ -1,0 +1,427 @@
+{
+  "schema": "pqvcs/m8-case-fragment/v1",
+  "task": "M8-0.2",
+  "status": "registered-real-lane-fragment",
+  "suite": "policy",
+  "nativeSet": null,
+  "mode": "real",
+  "ownerTask": "M8-3.2",
+  "verificationLabel": "POLICY",
+  "cases": [
+    {
+      "caseId": "M8Q-POL-001",
+      "suite": "policy",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.2",
+      "status": "registered-real-case",
+      "title": "two clients activate identical reread policy pins",
+      "acceptanceCriteria": [
+        "AC-05"
+      ],
+      "verificationLabel": "POLICY",
+      "command": "python scripts/m7-qualify.py policy --mode real",
+      "expectedOutcome": "host-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "policy-publisher",
+          "enrolled-reader"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly both clients independently verify the signed policy chain, preview the same delta and activate the same reread pin, and the pin remains byte-identical after service restart.",
+        "negativeControls": [
+          {
+            "id": "restart-pin-drift",
+            "effect": "A pin that differs after restart or reread is treated as conflict evidence and cannot activate silently.",
+            "expectedOutcome": "host-conflict",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "unverified-distribution",
+            "effect": "Policy distribution alone never activates a pin, signs a user action or authorizes a change.",
+            "expectedOutcome": "no-activation",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "network-event",
+          "database-transaction",
+          "authoritative-reread",
+          "state-before-after",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-one-activated-policy-pin-per-scope",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly both clients independently verify the signed policy chain, preview the same delta and activate the same reread pin, and the pin remains byte-identical after service restart."
+        },
+        {
+          "id": "negative-restart-pin-drift",
+          "expect": "A pin that differs after restart or reread is treated as conflict evidence and cannot activate silently."
+        },
+        {
+          "id": "negative-unverified-distribution",
+          "expect": "Policy distribution alone never activates a pin, signs a user action or authorizes a change."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "two-client independent verification transcripts and post-restart authoritative reread",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-POL-002",
+      "suite": "policy",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.2",
+      "status": "registered-real-case",
+      "title": "fork wrong signer stale previous and stale warrant refusal",
+      "acceptanceCriteria": [
+        "AC-05"
+      ],
+      "verificationLabel": "POLICY",
+      "command": "python scripts/m7-qualify.py policy --mode real",
+      "expectedOutcome": "host-conflict",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "policy-publisher"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly the valid signed successor activates under current authority; forked lineage, wrong signer, stale previous state and stale warrant inputs are refused before CAS with the first failing binding recorded.",
+        "negativeControls": [
+          {
+            "id": "forked-policy-chain",
+            "effect": "A forked or ambiguous policy chain is refused and creates no activation or reviewer-visible approval.",
+            "expectedOutcome": "host-conflict",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "stale-warrant",
+            "effect": "A stale or already-used warrant is refused and cannot be reinterpreted as fresh user authority.",
+            "expectedOutcome": "refused-before-effect",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "database-transaction",
+          "authoritative-reread",
+          "state-before-after",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-one-valid-successor-and-zero-invalid-activations",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly the valid signed successor activates under current authority; forked lineage, wrong signer, stale previous state and stale warrant inputs are refused before CAS with the first failing binding recorded."
+        },
+        {
+          "id": "negative-forked-policy-chain",
+          "expect": "A forked or ambiguous policy chain is refused and creates no activation or reviewer-visible approval."
+        },
+        {
+          "id": "negative-stale-warrant",
+          "expect": "A stale or already-used warrant is refused and cannot be reinterpreted as fresh user authority."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "negative policy mutations and first-failure binding evidence",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-POL-003",
+      "suite": "policy",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.2",
+      "status": "registered-real-case",
+      "title": "CAS loser reevaluates under winner",
+      "acceptanceCriteria": [
+        "AC-05"
+      ],
+      "verificationLabel": "POLICY",
+      "command": "python scripts/m7-qualify.py policy --mode real",
+      "expectedOutcome": "host-conflict",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "policy-publisher"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly one concurrent policy CAS wins; the loser reevaluates under the winner pin and cannot replay stale previous state, inherited approval or an outdated warrant into activation.",
+        "negativeControls": [
+          {
+            "id": "stale-previous-cas",
+            "effect": "A CAS using a stale previous digest loses and leaves exactly the winner revision as the only durable transition.",
+            "expectedOutcome": "host-conflict",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "inherited-approval",
+            "effect": "Approval from a superseded pin never transfers to a replacement or concurrent proposal.",
+            "expectedOutcome": "refused-before-effect",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "database-transaction",
+          "authoritative-reread",
+          "state-before-after",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-one-winning-policy-revision-and-zero-loser-effects",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly one concurrent policy CAS wins; the loser reevaluates under the winner pin and cannot replay stale previous state, inherited approval or an outdated warrant into activation."
+        },
+        {
+          "id": "negative-stale-previous-cas",
+          "expect": "A CAS using a stale previous digest loses and leaves exactly the winner revision as the only durable transition."
+        },
+        {
+          "id": "negative-inherited-approval",
+          "expect": "Approval from a superseded pin never transfers to a replacement or concurrent proposal."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "concurrent CAS transcript and loser reevaluation evidence",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    },
+    {
+      "caseId": "M8Q-POL-004",
+      "suite": "policy",
+      "mode": "real",
+      "nativeSet": null,
+      "ownerTask": "M8-3.2",
+      "status": "registered-real-case",
+      "title": "changed pin requires fresh evaluation and matching new warrant",
+      "acceptanceCriteria": [
+        "AC-05"
+      ],
+      "verificationLabel": "POLICY",
+      "command": "python scripts/m7-qualify.py policy --mode real",
+      "expectedOutcome": "host-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-OPERATOR-PROFILE",
+        "PREREQ-LOCAL-APPROVAL",
+        "PREREQ-RESOLUTION-ISOLATION",
+        "PREREQ-DISTINCT-CUSTODY",
+        "PREREQ-LIVE-SERVICES",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-ADAPTER-RUNNER",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-REAL-OBSERVABILITY",
+        "PREREQ-SECRET-REDACTION"
+      ],
+      "topologyRefs": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "scope": {
+        "tenants": [
+          "TEAM-ALPHA",
+          "TEAM-BETA"
+        ],
+        "clients": [
+          "CLIENT-A1",
+          "CLIENT-A2",
+          "CLIENT-B1",
+          "CLIENT-B2"
+        ],
+        "roles": [
+          "policy-publisher",
+          "reviewer"
+        ]
+      },
+      "inheritedM7Cases": [],
+      "expectedEffect": {
+        "positive": "Exactly a changed policy pin receives fresh local evaluation and a matching new warrant before activation, and replacement history preserves first refusal, losing revision and handoff without moving any Git ref.",
+        "negativeControls": [
+          {
+            "id": "warrant-pin-mismatch",
+            "effect": "A warrant naming another pin, scope, action or operation ID is refused before activation.",
+            "expectedOutcome": "refused-before-effect",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "distribution-moves-git",
+            "effect": "Policy or review distribution cannot mutate a Git ref, sign a user action or authorize a change.",
+            "expectedOutcome": "refused-before-effect",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "database-transaction",
+          "authoritative-reread",
+          "state-before-after",
+          "durable-effect-count"
+        ],
+        "effectAccounting": {
+          "positive": "exactly-one-freshly-authorized-policy-change",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly a changed policy pin receives fresh local evaluation and a matching new warrant before activation, and replacement history preserves first refusal, losing revision and handoff without moving any Git ref."
+        },
+        {
+          "id": "negative-warrant-pin-mismatch",
+          "expect": "A warrant naming another pin, scope, action or operation ID is refused before activation."
+        },
+        {
+          "id": "negative-distribution-moves-git",
+          "expect": "Policy or review distribution cannot mutate a Git ref, sign a user action or authorize a change."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "fresh warrant binding, replacement history and zero-Git-delta evidence",
+        "independently observed process, connection and authoritative-state evidence bound to the exact candidate and fragment digests",
+        "redacted immutable run record with exact before/after state digests, durable effect counts and assertion detail digests"
+      ]
+    }
+  ]
+}
