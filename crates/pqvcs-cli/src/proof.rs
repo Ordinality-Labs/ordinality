@@ -13,17 +13,20 @@
 //! full object closures.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 
-use pqvcs_kernel::crypto::Profile;
+use pqvcs_kernel::crypto::{KeyId, Profile, PublicKey};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{
-    parse_commit_body, GitId, GitObjectType, GitSyncRecord, HeadState, ObjectFormat,
+    git_object_id, parse_commit_body, GitCommitRecord, GitId, GitObjectType, GitSyncRecord,
+    HeadState, ObjectFormat, Origin,
 };
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, EntryKind, Tree, View};
-use pqvcs_kernel::record::{ActionRecord, AgentChangeWarrant, SignedRecord, StoredRecord};
+use pqvcs_kernel::record::{
+    verify_warrant_device_signature, ActionRecord, AgentChangeWarrant, SignedRecord, StoredRecord,
+};
 use pqvcs_kernel::store::{MemoryStore, ObjectStore};
 use pqvcs_kernel::KernelError;
 use pqvcs_server_core::change_proof::{
@@ -42,6 +45,7 @@ use crate::git::{binary::Git, colocate, config, mapping, refs};
 use crate::keys::Signer;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
+use crate::wc::portable::NameFolding;
 use crate::wc::scan::{scan_revision, RevisionScan};
 use crate::wc::state::Entry;
 use crate::wc::tree::{flatten, EmptyDirs};
@@ -78,6 +82,12 @@ pub enum ProofSnapshotError {
     /// The changed-path list exceeds the PCC path bound.
     #[error("proof snapshot path list exceeds the PCC path bound")]
     TooManyPaths,
+    /// A changed path is not canonical repository-relative byte form.
+    #[error("proof snapshot changed path is not canonical repository-relative bytes: {0}")]
+    NonCanonicalChangedPath(&'static str),
+    /// Two distinct changed paths name the same entry under repository name folding.
+    #[error("proof snapshot changed paths collide under repository name normalization")]
+    NormalizationCollision,
     /// The scan output does not decode to the expected tree.
     #[error("working-copy scan output is internally inconsistent")]
     InconsistentScan,
@@ -479,6 +489,69 @@ pub fn capture_human_warrant() -> Result<WarrantSnapshot, ProofSnapshotError> {
     Ok(snapshot)
 }
 
+/// Verifies that `signed_warrant` matches the delegation's delegator and agent
+/// keys and carries a valid cryptographic signature under `delegator_key` for
+/// `profile`.
+pub fn verify_warrant_authority(
+    signed_warrant: &SignedRecord<AgentChangeWarrant>,
+    warrant: &WarrantSnapshot,
+    delegator_key: &PublicKey,
+    agent_key_id: &KeyId,
+    profile: Profile,
+) -> Result<(), PccRefusal> {
+    if warrant.fields.delegator_key_id != delegator_key.key_id().as_bytes() {
+        return Err(PccRefusal::new(
+            RefusalCode::AcwKeyMismatch,
+            "warrant.delegatorKeyId",
+        ));
+    }
+    if warrant.fields.agent_key_id != agent_key_id.as_bytes() {
+        return Err(PccRefusal::new(
+            RefusalCode::AcwKeyMismatch,
+            "warrant.agentKeyId",
+        ));
+    }
+    verify_warrant_device_signature(signed_warrant, profile, delegator_key)
+        .map_err(|_| PccRefusal::new(RefusalCode::AcwSignatureInvalid, "warrant.signature"))?;
+    Ok(())
+}
+
+fn is_strictly_ascending(items: &[Vec<u8>]) -> bool {
+    items
+        .iter()
+        .zip(items.iter().skip(1))
+        .all(|(left, right)| left < right)
+}
+
+fn first_uncovered_sorted<'a>(required: &'a [Vec<u8>], allowed: &[Vec<u8>]) -> Option<&'a [u8]> {
+    let mut allowed_iter = allowed.iter().peekable();
+    for item in required {
+        while allowed_iter
+            .next_if(|candidate| *candidate < item)
+            .is_some()
+        {}
+        if allowed_iter
+            .next_if(|candidate| *candidate == item)
+            .is_none()
+        {
+            return Some(item.as_slice());
+        }
+    }
+    None
+}
+
+fn first_uncovered_path<'a>(required: &'a [Vec<u8>], allowed: &[Vec<u8>]) -> Option<&'a [u8]> {
+    if is_strictly_ascending(required) && is_strictly_ascending(allowed) {
+        first_uncovered_sorted(required, allowed)
+    } else {
+        let allowed_set: HashSet<&[u8]> = allowed.iter().map(Vec::as_slice).collect();
+        required
+            .iter()
+            .map(Vec::as_slice)
+            .find(|path| !allowed_set.contains(path))
+    }
+}
+
 /// Checks exact pre-mutation warrant bindings and returns the first stable refusal.
 pub fn validate_warrant_binding(
     warrant: &WarrantSnapshot,
@@ -515,7 +588,7 @@ pub fn validate_warrant_binding(
             "warrant.action",
         ));
     }
-    if let Some(path) = proposal.paths.iter().find(|path| !f.paths.contains(*path)) {
+    if let Some(path) = first_uncovered_path(&proposal.paths, &f.paths) {
         return Err(PccRefusal::at_path(
             RefusalCode::AcwScope,
             "warrant.paths",
@@ -832,7 +905,11 @@ pub fn capture_git_publication(
         return Err(ProofSnapshotError::GitFormatMismatch);
     }
 
-    let Some(sync_id) = idx.git_syncs().last().cloned() else {
+    let (reread_idx, _) = OpIndex::open_read_only(repo)?;
+    if reread_idx.git_syncs() != idx.git_syncs() {
+        return Err(ProofSnapshotError::InconsistentScan);
+    }
+    let Some(sync_id) = reread_idx.git_syncs().last().cloned() else {
         return Err(ProofSnapshotError::GitPublicationUnavailable(
             "no durable Git sync operation",
         ));
@@ -861,6 +938,12 @@ pub fn capture_git_publication(
     let head_commit = publication_head_commit(&sync.head, &sync_refs);
     let mut after_git_commit = Vec::new();
     let mut git_tree = Vec::new();
+    if target_ref != input.before.branch {
+        return Err(publication_refusal(
+            RefusalCode::PccPublicationMismatch,
+            "publication.targetRef",
+        ));
+    }
     if let Some(commit) = &head_commit {
         if commit.format() != git_config.object_format {
             return Err(ProofSnapshotError::GitFormatMismatch);
@@ -874,6 +957,12 @@ pub fn capture_git_publication(
                 "publication.afterGitCommit",
             ));
         };
+        if git_object_id(git_config.object_format, GitObjectType::Commit, &body) != *commit {
+            return Err(publication_refusal(
+                RefusalCode::PccPublicationMismatch,
+                "publication.afterGitCommit",
+            ));
+        }
         let parsed =
             parse_commit_body(git_config.object_format, &body).map_err(KernelError::from)?;
         git_tree = parsed.tree.bytes().to_vec();
@@ -885,24 +974,73 @@ pub fn capture_git_publication(
                 ));
             }
         }
-    }
 
-    if state_matches {
-        if let Some(commit) = &head_commit {
-            let mapping = mapping::load(repo, idx)?;
-            let mapped = mapping.revision_for_git(commit).ok_or_else(|| {
-                publication_refusal(
-                    RefusalCode::PccPublicationMismatch,
-                    "publication.ordinalHead",
-                )
-            })?;
-            if object48(mapped)? != input.ordinal_head {
-                return Err(publication_refusal(
-                    RefusalCode::PccPublicationMismatch,
-                    "publication.ordinalHead",
-                ));
+        let ordinal_id = ObjectId::from_digest(HashAlgorithm::Sha384, &input.ordinal_head)?;
+        let ordinal_change = decode_change(repo.store(), &ordinal_id)?;
+        if parsed.sor_change != Some(ordinal_change.id) {
+            return Err(publication_refusal(
+                RefusalCode::PccPublicationMismatch,
+                "publication.ordinalHead",
+            ));
+        }
+        let before_commit = if input.before.head.is_empty() {
+            None
+        } else {
+            Some(GitId::new(git_config.object_format, &input.before.head)?)
+        };
+        if parsed.parents.first() != before_commit.as_ref() {
+            return Err(publication_refusal(
+                RefusalCode::PccPublicationMismatch,
+                "publication.beforeGitHead",
+            ));
+        }
+
+        let mut matching_records = 0usize;
+        for record_id in &sync.commits {
+            let record_bytes = repo.store().get(record_id)?;
+            if ObjectId::of_encoded(repo.config().hash, &record_bytes) != *record_id {
+                return Err(ProofSnapshotError::InconsistentScan);
+            }
+            let record = GitCommitRecord::decode(&record_bytes).map_err(KernelError::from)?;
+            if record.id == *commit {
+                matching_records = matching_records.saturating_add(1);
+                if record.body != body
+                    || record.revision != ordinal_id
+                    || record.origin != Origin::Exported
+                {
+                    return Err(publication_refusal(
+                        RefusalCode::PccPublicationMismatch,
+                        "publication.mappingRecord",
+                    ));
+                }
             }
         }
+        if matching_records != 1 {
+            return Err(publication_refusal(
+                RefusalCode::PccPublicationMismatch,
+                "publication.mappingRecord",
+            ));
+        }
+        let mapping = mapping::load(repo, &reread_idx)?;
+        let mapped = mapping.revision_for_git(commit).ok_or_else(|| {
+            publication_refusal(
+                RefusalCode::PccPublicationMismatch,
+                "publication.ordinalHead",
+            )
+        })?;
+        if object48(mapped)? != input.ordinal_head
+            || mapping.git_for_revision(&ordinal_id) != Some(commit)
+        {
+            return Err(publication_refusal(
+                RefusalCode::PccPublicationMismatch,
+                "publication.ordinalHead",
+            ));
+        }
+    } else if !input.before.head.is_empty() {
+        return Err(publication_refusal(
+            RefusalCode::PccPublicationIndeterminate,
+            "publication.afterGitCommit",
+        ));
     }
     if outcome == PccPublicationOutcome::Race && head_commit.is_none() {
         outcome = PccPublicationOutcome::Indeterminate;
@@ -1076,6 +1214,75 @@ fn changed_paths(old: &BTreeMap<Vec<u8>, Entry>, new: &BTreeMap<Vec<u8>, Entry>)
         .collect()
 }
 
+fn changed_path_shape_error(path: &[u8]) -> Option<&'static str> {
+    if path.is_empty() {
+        return Some("empty path");
+    }
+    if path.first() == Some(&b'/') {
+        return Some("rooted path");
+    }
+    if path.first().is_some_and(|byte| byte.is_ascii_alphabetic()) && path.get(1) == Some(&b':') {
+        return Some("rooted path");
+    }
+    if path.contains(&0) {
+        return Some("NUL byte");
+    }
+    if path
+        .split(|byte| *byte == b'/')
+        .any(|segment| segment.is_empty() || segment == b"." || segment == b"..")
+    {
+        return Some("empty or traversing segment");
+    }
+    None
+}
+
+fn folded_path_key(path: &[u8], folding: NameFolding) -> Vec<u8> {
+    let mut out = Vec::with_capacity(path.len());
+    for (index, segment) in path.split(|byte| *byte == b'/').enumerate() {
+        if index != 0 {
+            out.push(b'/');
+        }
+        out.extend_from_slice(&folding.key(segment));
+    }
+    out
+}
+
+/// Returns the exact byte-wise sorted changed paths after validating the
+/// producer-side repository-relative shape. This deliberately does not rewrite
+/// separators or other bytes: signed and POSIX byte names remain literal.
+fn canonical_changed_paths(
+    old: &BTreeMap<Vec<u8>, Entry>,
+    new: &BTreeMap<Vec<u8>, Entry>,
+    folding: NameFolding,
+) -> Result<Vec<Vec<u8>>, ProofSnapshotError> {
+    let paths = changed_paths(old, new);
+    let mut folded = BTreeMap::new();
+    for path in &paths {
+        if let Some(reason) = changed_path_shape_error(path) {
+            return Err(ProofSnapshotError::NonCanonicalChangedPath(reason));
+        }
+        if folding.any() {
+            let key = folded_path_key(path, folding);
+            folded.entry(key).or_insert_with(Vec::new).push(path);
+        }
+    }
+    for group in folded.values() {
+        if group.len() > 1 {
+            let rename_pair = group.len() == 2
+                && group
+                    .iter()
+                    .any(|path| old.contains_key(*path) && !new.contains_key(*path))
+                && group
+                    .iter()
+                    .any(|path| !old.contains_key(*path) && new.contains_key(*path));
+            if !rename_pair {
+                return Err(ProofSnapshotError::NormalizationCollision);
+            }
+        }
+    }
+    Ok(paths)
+}
+
 fn canonical_object_list(ids: &[ObjectId]) -> Result<Vec<[u8; DIGEST_LEN]>, ProofSnapshotError> {
     let mut set = BTreeSet::new();
     for id in ids {
@@ -1176,6 +1383,35 @@ pub fn capture_scan_with_store(
     input: CaptureInput<'_>,
     store: &dyn ObjectStore,
 ) -> Result<ProofSnapshot, ProofSnapshotError> {
+    let (agent_run_id, delegation_id) = match input.signer {
+        Signer::Device(_) => (None, None),
+        Signer::Agent {
+            run, delegation_id, ..
+        } => (Some(*run), Some(array48(delegation_id)?)),
+    };
+    capture_scan_with_store_actor(
+        repo,
+        idx,
+        scan,
+        input.authority,
+        input.intent,
+        agent_run_id,
+        delegation_id,
+        store,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn capture_scan_with_store_actor(
+    repo: &Repo,
+    idx: &OpIndex,
+    scan: &RevisionScan,
+    authority: AuthorityScope,
+    intent_bytes: &[u8],
+    agent_run_id: Option<[u8; 16]>,
+    delegation_id: Option<[u8; DIGEST_LEN]>,
+    store: &dyn ObjectStore,
+) -> Result<ProofSnapshot, ProofSnapshotError> {
     if repo.config().hash != HashAlgorithm::Sha384 {
         return Err(ProofSnapshotError::UnsupportedHash);
     }
@@ -1185,8 +1421,12 @@ pub fn capture_scan_with_store(
         .ok_or(ProofSnapshotError::NoCurrentView)?;
     let view = View::decode(&store.get(&view_id)?).map_err(KernelError::from)?;
     let previous_change = decode_change(store, &view.working_copy)?;
-    let previous_revision = view.working_copy.clone();
-    let previous_tree = previous_change.tree.clone();
+    let previous_revision = previous_change
+        .parents
+        .first()
+        .cloned()
+        .unwrap_or_else(|| view.working_copy.clone());
+    let previous_tree = decode_change(store, &previous_revision)?.tree;
     let last = idx.ops().last().ok_or(ProofSnapshotError::NoCurrentView)?;
     let previous_log_position =
         u64::try_from(last.position).map_err(|_| ProofSnapshotError::InconsistentScan)?;
@@ -1202,7 +1442,7 @@ pub fn capture_scan_with_store(
     }
     let (_old_tree, old_flat) = flatten_root(store, &previous_tree)?;
     let (_new_tree, new_flat) = flatten_root(store, &new_change.tree)?;
-    let paths = changed_paths(&old_flat, &new_flat);
+    let paths = canonical_changed_paths(&old_flat, &new_flat, repo.config().name_folding())?;
     if paths.len() > PCC_MAX_PATHS {
         return Err(ProofSnapshotError::TooManyPaths);
     }
@@ -1229,13 +1469,7 @@ pub fn capture_scan_with_store(
         ],
     )?;
 
-    let intent = array48(&HashAlgorithm::Sha384.digest(input.intent))?;
-    let (agent_run_id, delegation_id) = match input.signer {
-        Signer::Device(_) => (None, None),
-        Signer::Agent {
-            run, delegation_id, ..
-        } => (Some(*run), Some(array48(delegation_id)?)),
-    };
+    let intent = array48(&HashAlgorithm::Sha384.digest(intent_bytes))?;
 
     let mut proposal = ProposalSnapshot {
         change_id: object48(new_revision_id)?,
@@ -1265,7 +1499,7 @@ pub fn capture_scan_with_store(
         git: observe_git(repo, idx)?,
     };
     let snapshot = ProofSnapshot {
-        authority: input.authority,
+        authority,
         repository,
         proposal,
     };
@@ -1361,10 +1595,52 @@ pub fn capture_working_copy_ephemeral<'a>(
     input: CaptureInput<'_>,
     backing: &'a dyn ObjectStore,
 ) -> Result<(CapturedSnapshot, ScanOverlayStore<'a>), ProofSnapshotError> {
+    capture_working_copy_ephemeral_at(repo, idx, include, input, backing, None)
+}
+
+/// [`capture_working_copy_ephemeral`] with an optional deterministic revision timestamp.
+pub fn capture_working_copy_ephemeral_at<'a>(
+    repo: &Repo,
+    idx: &OpIndex,
+    include: &[Vec<u8>],
+    input: CaptureInput<'_>,
+    backing: &'a dyn ObjectStore,
+    change_time: Option<u64>,
+) -> Result<(CapturedSnapshot, ScanOverlayStore<'a>), ProofSnapshotError> {
     let overlay = ScanOverlayStore::new(backing, repo.config().hash);
-    let scan = crate::wc::scan::scan_revision_with_store(repo, idx, include, &overlay)?;
+    let scan =
+        crate::wc::scan::scan_revision_with_store_at(repo, idx, include, &overlay, change_time)?;
     let snapshot = capture_scan_with_store(repo, idx, &scan, input, &overlay)?;
     Ok((CapturedSnapshot { scan, snapshot }, overlay))
+}
+
+/// Captures an ephemeral proof snapshot for an existing agent run without
+/// requiring the agent's secret key (used by human-side warrant issuance).
+#[allow(clippy::too_many_arguments)]
+pub fn capture_working_copy_ephemeral_for_run(
+    repo: &Repo,
+    idx: &OpIndex,
+    include: &[Vec<u8>],
+    authority: AuthorityScope,
+    intent: &[u8],
+    run: [u8; 16],
+    delegation_id: &[u8],
+    backing: &dyn ObjectStore,
+    change_time: Option<u64>,
+) -> Result<ProofSnapshot, ProofSnapshotError> {
+    let overlay = ScanOverlayStore::new(backing, repo.config().hash);
+    let scan =
+        crate::wc::scan::scan_revision_with_store_at(repo, idx, include, &overlay, change_time)?;
+    capture_scan_with_store_actor(
+        repo,
+        idx,
+        &scan,
+        authority,
+        intent,
+        Some(run),
+        Some(array48(delegation_id)?),
+        &overlay,
+    )
 }
 
 #[cfg(test)]
@@ -1380,7 +1656,7 @@ mod tests {
     use super::*;
     use crate::git::binary::test_support::{isolate_git_env, real_git, EnvGuard};
     use crate::ops::record;
-    use crate::ops::test_support::{fixture, init, Fixture};
+    use crate::ops::test_support::{fixture, init, Fixture, TestDir};
     use pqvcs_kernel::record::op_type;
 
     fn scope() -> AuthorityScope {
@@ -1422,6 +1698,131 @@ mod tests {
             delegation_id,
             run,
         }
+    }
+
+    fn path_entries(paths: &[&[u8]]) -> BTreeMap<Vec<u8>, Entry> {
+        paths
+            .iter()
+            .enumerate()
+            .map(|(index, path)| {
+                (
+                    path.to_vec(),
+                    Entry {
+                        kind: EntryKind::File,
+                        target: ObjectId::of_encoded(HashAlgorithm::Sha384, &[index as u8]),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn m7_proposal_paths_nested_and_spaced_bytes_remain_canonical() {
+        let old = BTreeMap::new();
+        let new = path_entries(&[b"nested/child.txt", b"nested/spaced name.txt"]);
+        let paths = canonical_changed_paths(&old, &new, NameFolding::default()).unwrap();
+        assert_eq!(
+            paths,
+            vec![
+                b"nested/child.txt".to_vec(),
+                b"nested/spaced name.txt".to_vec()
+            ]
+        );
+    }
+
+    #[test]
+    fn m7_proposal_paths_nested_file_in_spaced_worktree_root() {
+        let dir = TestDir::new();
+        let root = dir.0.join("spaced worktree root");
+        fs::create_dir(&root).unwrap();
+        let repo = Repo::init(&root, HashAlgorithm::Sha384, Profile::Default).unwrap();
+        let (idx, _) = OpIndex::open(&repo).unwrap();
+        let device = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
+        let mut f = Fixture {
+            _dir: dir,
+            repo,
+            idx,
+            device,
+        };
+        init(&mut f);
+        fs::create_dir(f.repo.root().join("nested")).unwrap();
+        fs::write(f.repo.root().join("nested/child.txt"), b"nested\n").unwrap();
+
+        let captured = capture_working_copy(&f.repo, &f.idx, &[], input(&f.device)).unwrap();
+        assert_eq!(
+            captured.snapshot.proposal.paths,
+            vec![b"nested/child.txt".to_vec()]
+        );
+        assert!(!captured
+            .snapshot
+            .proposal
+            .paths
+            .iter()
+            .any(|path| path.contains(&b'\\')));
+    }
+
+    #[test]
+    fn m7_proposal_paths_reject_rooted_traversal_and_ambiguous_shapes() {
+        for (path, reason) in [
+            (b"".as_slice(), "empty path"),
+            (b"/rooted".as_slice(), "rooted path"),
+            (b"C:/rooted".as_slice(), "rooted path"),
+            (b"C:drive-relative".as_slice(), "rooted path"),
+            (b"nested//empty".as_slice(), "empty or traversing segment"),
+            (b"nested/./dot".as_slice(), "empty or traversing segment"),
+            (
+                b"nested/../escape".as_slice(),
+                "empty or traversing segment",
+            ),
+            (
+                b"nested/trailing/".as_slice(),
+                "empty or traversing segment",
+            ),
+            (b"nested/\0nul".as_slice(), "NUL byte"),
+        ] {
+            assert_eq!(changed_path_shape_error(path), Some(reason), "{path:?}");
+        }
+    }
+
+    #[test]
+    fn m7_proposal_paths_preserve_literal_posix_backslash_bytes() {
+        let literal = b"literal\\posix-name.txt".as_slice();
+        assert_eq!(changed_path_shape_error(literal), None);
+        let old = BTreeMap::new();
+        let new = path_entries(&[literal]);
+        let paths = canonical_changed_paths(&old, &new, NameFolding::default()).unwrap();
+        assert_eq!(paths, vec![literal.to_vec()]);
+    }
+
+    #[test]
+    fn m7_proposal_paths_reject_name_normalization_collisions() {
+        let folding = NameFolding {
+            case: true,
+            normalization: crate::wc::portable::Normalization::Canonical,
+        };
+        for pair in [
+            (b"Src/File.txt".as_slice(), b"src/file.txt".as_slice()),
+            ("caf\u{e9}.txt".as_bytes(), "cafe\u{301}.txt".as_bytes()),
+        ] {
+            let old = BTreeMap::new();
+            let new = path_entries(&[pair.0, pair.1]);
+            assert!(matches!(
+                canonical_changed_paths(&old, &new, folding),
+                Err(ProofSnapshotError::NormalizationCollision)
+            ));
+        }
+    }
+
+    #[test]
+    fn m7_proposal_paths_permit_case_only_rename_pairs() {
+        let folding = NameFolding {
+            case: true,
+            normalization: crate::wc::portable::Normalization::None,
+        };
+        let old = path_entries(&[b"README.txt"]);
+        let new = path_entries(&[b"readme.txt"]);
+        let paths = canonical_changed_paths(&old, &new, folding).unwrap();
+        assert_eq!(paths, vec![b"README.txt".to_vec(), b"readme.txt".to_vec()]);
     }
 
     #[test]
@@ -1585,8 +1986,15 @@ mod tests {
         snapshot.repository_record().unwrap();
     }
 
-    #[test]
-    fn proof_git_publication_capture_binds_sync_record_after_durable_acceptance() {
+    struct FirstPublication {
+        _env: EnvGuard,
+        fixture: Fixture,
+        before: GitObservationSnapshot,
+        described: ObjectId,
+        publication: PublicationSnapshot,
+    }
+
+    fn first_publication() -> FirstPublication {
         let mut env = EnvGuard::new();
         let mut f = fixture();
         let home = f.repo.dir().join("proof-git-home");
@@ -1659,8 +2067,6 @@ mod tests {
         .unwrap();
         crate::commands::finish(&f.repo, &mut f.idx, &f.device).unwrap();
 
-        let sync_id = f.idx.git_syncs().last().cloned().unwrap();
-        let operation_count = f.idx.ops().len();
         let publication = capture_git_publication(
             &f.repo,
             &f.idx,
@@ -1670,16 +2076,32 @@ mod tests {
             },
         )
         .unwrap();
+        FirstPublication {
+            _env: env,
+            fixture: f,
+            before,
+            described,
+            publication,
+        }
+    }
+
+    #[test]
+    fn m7_git_publication_capture_binds_first_unborn_sync_record_after_durable_acceptance() {
+        let first = first_publication();
+        let f = &first.fixture;
+        let publication = &first.publication;
+        let sync_id = f.idx.git_syncs().last().cloned().unwrap();
+        let operation_count = f.idx.ops().len();
 
         assert_eq!(publication.facts.outcome, PccPublicationOutcome::Published);
         assert_eq!(publication.fields.kind, b"git-colocation");
         assert_eq!(publication.fields.target_ref, b"refs/heads/main");
-        assert_eq!(publication.fields.before_git_head, before.head);
+        assert_eq!(publication.fields.before_git_head, first.before.head);
         assert_eq!(publication.fields.after_git_commit.len(), 20);
         assert_eq!(publication.fields.git_tree.len(), 20);
         assert_eq!(
             publication.fields.ordinal_head,
-            object48(&described).unwrap()
+            object48(&first.described).unwrap()
         );
         assert_eq!(
             publication.fields.mapping_record,
@@ -1709,6 +2131,148 @@ mod tests {
         // bridge recovery state is advanced or rewritten.
         assert_eq!(f.idx.ops().len(), operation_count);
         assert!(!f.repo.dir().join("git/export-pending").exists());
+    }
+
+    #[test]
+    fn m7_git_publication_rejects_a_stale_previous_head() {
+        let first = first_publication();
+        let mut stale = first.before.clone();
+        stale.head = vec![0; 20];
+        let error = capture_git_publication(
+            &first.fixture.repo,
+            &first.fixture.idx,
+            GitPublicationInput {
+                before: &stale,
+                ordinal_head: object48(&first.described).unwrap(),
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            ProofSnapshotError::Pcc(PccRefusal {
+                code: RefusalCode::PccPublicationMismatch,
+                field: "publication.beforeGitHead",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn m7_git_publication_rejects_an_unbound_ordinal_result() {
+        let first = first_publication();
+        let current =
+            Change::decode(&first.fixture.repo.store().get(&first.described).unwrap()).unwrap();
+        let wrong_change = Change {
+            id: pqvcs_kernel::history::ChangeId::random().unwrap(),
+            parents: Vec::new(),
+            predecessors: Vec::new(),
+            tree: current.tree,
+            description: b"wrong ordinal result".to_vec(),
+            time: current.time,
+        };
+        let wrong = first
+            .fixture
+            .repo
+            .store()
+            .put(&wrong_change.encode().unwrap())
+            .unwrap();
+        let error = capture_git_publication(
+            &first.fixture.repo,
+            &first.fixture.idx,
+            GitPublicationInput {
+                before: &first.before,
+                ordinal_head: object48(&wrong).unwrap(),
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            ProofSnapshotError::Pcc(PccRefusal {
+                code: RefusalCode::PccPublicationMismatch,
+                field: "publication.ordinalHead",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn m7_git_publication_rejects_a_partial_mapping_receipt() {
+        let mut first = first_publication();
+        let sync = first.publication.sync_record.clone();
+        let partial = GitSyncRecord::new(
+            sync.format,
+            sync.head.clone(),
+            sync.refs().to_vec(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+        let partial_id = first
+            .fixture
+            .repo
+            .store()
+            .put(&partial.encode().unwrap())
+            .unwrap();
+        let view_id = first.fixture.idx.current_view().cloned().unwrap();
+        let view = View::decode(&first.fixture.repo.store().get(&view_id).unwrap()).unwrap();
+        record(
+            &first.fixture.repo,
+            &mut first.fixture.idx,
+            &first.fixture.device,
+            op_type::GIT_EXPORT,
+            &view,
+            std::slice::from_ref(&partial_id),
+            None,
+        )
+        .unwrap();
+        let error = capture_git_publication(
+            &first.fixture.repo,
+            &first.fixture.idx,
+            GitPublicationInput {
+                before: &first.before,
+                ordinal_head: object48(&first.described).unwrap(),
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            ProofSnapshotError::Pcc(PccRefusal {
+                code: RefusalCode::PccPublicationMismatch,
+                field: "publication.mappingRecord",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn m7_git_publication_reports_a_raced_ref_without_accepting_it() {
+        let first = first_publication();
+        let out = real_git(
+            first.fixture.repo.root(),
+            &[
+                "-c",
+                "user.name=Proof",
+                "-c",
+                "user.email=proof@example.com",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "race",
+            ],
+        );
+        assert!(out.status.success(), "git race commit: {out:?}");
+        let raced = capture_git_publication(
+            &first.fixture.repo,
+            &first.fixture.idx,
+            GitPublicationInput {
+                before: &first.before,
+                ordinal_head: object48(&first.described).unwrap(),
+            },
+        )
+        .unwrap();
+        assert_eq!(raced.facts.outcome, PccPublicationOutcome::Race);
+        assert_eq!(raced.fields.publication_status, b"race");
     }
 
     #[test]
@@ -2077,5 +2641,201 @@ mod tests {
                 .unwrap_err();
         assert_eq!(err.code, RefusalCode::AcwPolicyMismatch);
         assert_eq!(err.field, "warrant.policy");
+    }
+
+    #[test]
+    fn verify_warrant_authority_rejects_mismatched_delegator_agent_or_signature() {
+        let mut f = fixture();
+        let agent = agent(&f, [9; 16]);
+        let snap = snapshot(&mut f, &agent);
+        let policy = policy();
+        let record = warrant_for(&snap, &policy, &f, &agent);
+        let signed = sign_warrant(&record, f.device.key(), Profile::Default).unwrap();
+        let warrant = capture_warrant(&signed).unwrap();
+
+        verify_warrant_authority(
+            &signed,
+            &warrant,
+            f.device.key().public(),
+            &agent.key().key_id(),
+            Profile::Default,
+        )
+        .unwrap();
+
+        let substitute = pqvcs_kernel::crypto::KeyPair::generate(Profile::Default).unwrap();
+        let mut forged_record = record.clone();
+        forged_record.delegator_key = substitute.key_id();
+        let forged_signed = sign_warrant(&forged_record, &substitute, Profile::Default).unwrap();
+        let forged_warrant = capture_warrant(&forged_signed).unwrap();
+        let err = verify_warrant_authority(
+            &forged_signed,
+            &forged_warrant,
+            f.device.key().public(),
+            &agent.key().key_id(),
+            Profile::Default,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, RefusalCode::AcwKeyMismatch);
+        assert_eq!(err.field, "warrant.delegatorKeyId");
+
+        let other_agent = pqvcs_kernel::crypto::KeyPair::generate(Profile::Default).unwrap();
+        let err = verify_warrant_authority(
+            &signed,
+            &warrant,
+            f.device.key().public(),
+            &other_agent.key_id(),
+            Profile::Default,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, RefusalCode::AcwKeyMismatch);
+        assert_eq!(err.field, "warrant.agentKeyId");
+
+        let mut tampered_signed = signed.clone();
+        let mut sig_bytes = tampered_signed.signature.bytes().to_vec();
+        sig_bytes[0] ^= 0xff;
+        tampered_signed.signature =
+            pqvcs_kernel::crypto::Signature::new(tampered_signed.signature.alg(), sig_bytes);
+        let tampered_warrant = capture_warrant(&tampered_signed).unwrap();
+        let err = verify_warrant_authority(
+            &tampered_signed,
+            &tampered_warrant,
+            f.device.key().public(),
+            &agent.key().key_id(),
+            Profile::Default,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, RefusalCode::AcwSignatureInvalid);
+        assert_eq!(err.field, "warrant.signature");
+    }
+
+    #[test]
+    fn validate_warrant_binding_refusal_precedence_and_unsorted_public_structs() {
+        let mut f = fixture();
+        let agent = agent(&f, [9; 16]);
+        let snap = snapshot(&mut f, &agent);
+        let policy = policy();
+        let record = warrant_for(&snap, &policy, &f, &agent);
+        let signed = sign_warrant(&record, f.device.key(), Profile::Default).unwrap();
+        let base_warrant = capture_warrant(&signed).unwrap();
+
+        // Extra warrant path when all proposal paths are covered -> AcwPathSetMismatch.
+        let mut extra_warrant = base_warrant.clone();
+        extra_warrant.fields.paths = vec![b"a.txt".to_vec(), b"proof.txt".to_vec()];
+        let err =
+            validate_warrant_binding(&extra_warrant, &snap.repository, &snap.proposal, &policy)
+                .unwrap_err();
+        assert_eq!(err.code, RefusalCode::AcwPathSetMismatch);
+        assert_eq!(err.field, "warrant.paths");
+        assert_eq!(err.path, None);
+
+        // Missing path + extra warrant path -> AcwScope takes precedence over AcwPathSetMismatch.
+        let mut missing_proposal = snap.proposal.clone();
+        missing_proposal.paths = vec![b"proof.txt".to_vec(), b"z.txt".to_vec()];
+        let err =
+            validate_warrant_binding(&extra_warrant, &snap.repository, &missing_proposal, &policy)
+                .unwrap_err();
+        assert_eq!(err.code, RefusalCode::AcwScope);
+        assert_eq!(err.field, "warrant.paths");
+        assert_eq!(err.path, Some(b"z.txt".to_vec()));
+
+        // Unsorted public ProposalSnapshot.paths with missing paths preserves first-in-order AcwScope.
+        let mut unsorted_proposal = snap.proposal.clone();
+        unsorted_proposal.paths = vec![b"z.txt".to_vec(), b"proof.txt".to_vec(), b"a.txt".to_vec()];
+        let mut unsorted_warrant = base_warrant.clone();
+        unsorted_warrant.fields.paths = vec![b"extra.txt".to_vec(), b"proof.txt".to_vec()];
+        let err = validate_warrant_binding(
+            &unsorted_warrant,
+            &snap.repository,
+            &unsorted_proposal,
+            &policy,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, RefusalCode::AcwScope);
+        assert_eq!(err.field, "warrant.paths");
+        assert_eq!(err.path, Some(b"z.txt".to_vec()));
+
+        // Unsorted public slices covering the same elements in different order -> AcwPathSetMismatch.
+        let mut reordered_proposal = snap.proposal.clone();
+        reordered_proposal.paths = vec![b"b.txt".to_vec(), b"a.txt".to_vec()];
+        let mut sorted_warrant = base_warrant;
+        sorted_warrant.fields.paths = vec![b"a.txt".to_vec(), b"b.txt".to_vec()];
+        let err = validate_warrant_binding(
+            &sorted_warrant,
+            &snap.repository,
+            &reordered_proposal,
+            &policy,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, RefusalCode::AcwPathSetMismatch);
+        assert_eq!(err.field, "warrant.paths");
+    }
+
+    #[test]
+    fn validate_warrant_binding_linear_scaling_regression() {
+        let mut f = fixture();
+        let agent = agent(&f, [9; 16]);
+        let snap = snapshot(&mut f, &agent);
+        let policy = policy();
+        let record = warrant_for(&snap, &policy, &f, &agent);
+        let signed = sign_warrant(&record, f.device.key(), Profile::Default).unwrap();
+        let base_warrant = capture_warrant(&signed).unwrap();
+
+        fn make_paths(n: usize) -> Vec<Vec<u8>> {
+            (0..n)
+                .map(|i| format!("src/mod_{:04}/file_{:06}.rs", i / 100, i).into_bytes())
+                .collect()
+        }
+
+        fn min_validate_ns(
+            warrant: &WarrantSnapshot,
+            repository: &RepositorySnapshot,
+            proposal: &ProposalSnapshot,
+            policy: &PolicySnapshot,
+            runs: usize,
+        ) -> u128 {
+            validate_warrant_binding(warrant, repository, proposal, policy).unwrap();
+            (0..runs)
+                .map(|_| {
+                    let start = std::time::Instant::now();
+                    validate_warrant_binding(warrant, repository, proposal, policy).unwrap();
+                    start.elapsed().as_nanos()
+                })
+                .min()
+                .unwrap()
+        }
+
+        let small_paths = make_paths(500);
+        let mut small_warrant = base_warrant.clone();
+        small_warrant.fields.paths = small_paths.clone();
+        let mut small_proposal = snap.proposal.clone();
+        small_proposal.paths = small_paths;
+
+        let large_paths = make_paths(10_000);
+        let mut large_warrant = base_warrant;
+        large_warrant.fields.paths = large_paths.clone();
+        let mut large_proposal = snap.proposal.clone();
+        large_proposal.paths = large_paths;
+
+        let small_ns = min_validate_ns(
+            &small_warrant,
+            &snap.repository,
+            &small_proposal,
+            &policy,
+            5,
+        )
+        .max(10_000);
+        let large_ns = min_validate_ns(
+            &large_warrant,
+            &snap.repository,
+            &large_proposal,
+            &policy,
+            5,
+        );
+        // 20x input growth (500 -> 10,000): linear scales <= ~20x; quadratic scales ~400x.
+        assert!(
+            large_ns < small_ns.saturating_mul(100),
+            "validate_warrant_binding scaling regression: 500 paths={small_ns}ns, 10000 paths={large_ns}ns (ratio={:.2}x)",
+            large_ns as f64 / small_ns as f64
+        );
     }
 }

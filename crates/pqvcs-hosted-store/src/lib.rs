@@ -1,0 +1,1107 @@
+//! PostgreSQL-backed storage adapters for M7 hosted operations.
+//!
+//! Keys include a digest of the canonical HostedScope encoding. This prevents
+//! path and object identity collisions across tenant/repository scopes. Each
+//! method opens a new authenticated TLS connection. Writes run in transactions
+//! with synchronous remote apply, and namespace barriers are reread through a
+//! fresh connection.
+
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
+
+use std::io::{Read as _, Write as _};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::{fmt, str::FromStr, time::Duration};
+
+use aws_lc_rs::digest;
+use native_tls::{Certificate, TlsConnector};
+use postgres::{config::SslMode, Client, Config as PgConfig};
+use postgres_native_tls::MakeTlsConnector;
+use pqvcs_server_core::{
+    error::{BackendError, BackendErrorKind, StorageFailure},
+    floor_custody::FloorStorageFs,
+    hosted_archive::HostedArchiveStore,
+    hosted_enrollment::HostedScope,
+    seams::{AdapterKind, SeamAdapter},
+    storage::{
+        FenceToken, PublishMode, PublishReceipt, StorageFs, StorageObjectMetadata, StoragePath,
+        DEFAULT_MAX_OBJECT_BYTES,
+    },
+};
+
+/// Independent custody coverage receipts and acknowledgement binding.
+pub mod custody;
+/// Sealed backup, continuous journal, scoped rotation, and quarantined restore support.
+pub mod recovery;
+/// Fenced operation transactions, atomic rereads, and acknowledgement coverage.
+pub mod transaction;
+
+/// Maximum canonical scope encoding accepted by the adapter.
+pub const MAX_SCOPE_BYTES: usize = 16_384;
+/// Maximum operation or request identifier size.
+pub const MAX_ID_BYTES: usize = 128;
+/// Maximum state, audit, outbox or result record size.
+pub const MAX_RECORD_BYTES: usize = 16_777_216;
+/// Maximum outbox items attached to one commit.
+pub const MAX_OUTBOX_ITEMS: usize = 256;
+
+const SCHEMA_SQL: &str = "
+CREATE SCHEMA IF NOT EXISTS pqvcs_hosted_store;
+CREATE SEQUENCE IF NOT EXISTS pqvcs_hosted_store.fence_seq AS BIGINT NO CYCLE;
+CREATE TABLE IF NOT EXISTS pqvcs_hosted_store.chunks (
+ scope_key BYTEA NOT NULL CHECK(octet_length(scope_key)=48), digest BYTEA NOT NULL CHECK(octet_length(digest)=48), body BYTEA NOT NULL,
+ PRIMARY KEY(scope_key,digest));
+CREATE TABLE IF NOT EXISTS pqvcs_hosted_store.objects (
+ scope_key BYTEA NOT NULL CHECK(octet_length(scope_key)=48), path BYTEA NOT NULL, digest BYTEA NOT NULL CHECK(octet_length(digest)=48),
+ generation BYTEA NOT NULL CHECK(octet_length(generation)=8), fence BYTEA NOT NULL CHECK(octet_length(fence)=8),
+ PRIMARY KEY(scope_key,path), FOREIGN KEY(scope_key,digest) REFERENCES pqvcs_hosted_store.chunks(scope_key,digest));
+CREATE INDEX IF NOT EXISTS objects_scope_path ON pqvcs_hosted_store.objects(scope_key,path);
+CREATE TABLE IF NOT EXISTS pqvcs_hosted_store.barriers (barrier_id BIGSERIAL PRIMARY KEY, scope_key BYTEA NOT NULL CHECK(octet_length(scope_key)=48), prefix BYTEA NOT NULL);
+CREATE TABLE IF NOT EXISTS pqvcs_hosted_store.state (
+ scope_key BYTEA NOT NULL CHECK(octet_length(scope_key)=48), subject BYTEA NOT NULL, revision BYTEA NOT NULL CHECK(octet_length(revision)=8),
+ fence BYTEA NOT NULL CHECK(octet_length(fence)=8), state BYTEA NOT NULL, PRIMARY KEY(scope_key,subject));
+CREATE TABLE IF NOT EXISTS pqvcs_hosted_store.audit (audit_id BIGSERIAL PRIMARY KEY, scope_key BYTEA NOT NULL CHECK(octet_length(scope_key)=48), subject BYTEA NOT NULL, payload BYTEA NOT NULL);
+CREATE TABLE IF NOT EXISTS pqvcs_hosted_store.outbox (outbox_id BIGSERIAL PRIMARY KEY, scope_key BYTEA NOT NULL CHECK(octet_length(scope_key)=48), subject BYTEA NOT NULL, payload BYTEA NOT NULL, delivered BOOLEAN NOT NULL DEFAULT FALSE);
+CREATE INDEX IF NOT EXISTS outbox_pending ON pqvcs_hosted_store.outbox(scope_key,outbox_id) WHERE delivered=FALSE;
+CREATE TABLE IF NOT EXISTS pqvcs_hosted_store.pending (
+ scope_key BYTEA NOT NULL CHECK(octet_length(scope_key)=48), operation BYTEA NOT NULL, request_id BYTEA NOT NULL, subject BYTEA NOT NULL,
+ request_digest BYTEA NOT NULL CHECK(octet_length(request_digest)=48), status SMALLINT NOT NULL CHECK(status IN (0,1)), result BYTEA,
+ PRIMARY KEY(scope_key,operation,request_id), CHECK((status=0 AND result IS NULL) OR (status=1 AND result IS NOT NULL)));
+CREATE UNIQUE INDEX IF NOT EXISTS pending_scope_operation_subject
+ ON pqvcs_hosted_store.pending(scope_key,operation,subject) WHERE status=0;
+";
+
+const UNAVAILABLE: StorageFailure =
+    StorageFailure::Backend(BackendError::new(BackendErrorKind::Unavailable));
+const CORRUPT: StorageFailure =
+    StorageFailure::Backend(BackendError::new(BackendErrorKind::CorruptedState));
+
+/// PostgreSQL connection and resource limits. The connection field is redacted
+/// from Debug output because it may contain credentials.
+#[derive(Clone)]
+pub struct StoreConfig {
+    connection: String,
+    root_certificate_pem: Option<Vec<u8>>,
+    connect_timeout: Duration,
+    statement_timeout: Duration,
+    max_object_bytes: usize,
+    max_read_bytes: usize,
+}
+
+impl fmt::Debug for StoreConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StoreConfig")
+            .field("connection", &"<redacted>")
+            .field(
+                "root_certificate_pem",
+                &self.root_certificate_pem.as_ref().map(|_| "<configured>"),
+            )
+            .field("connect_timeout", &self.connect_timeout)
+            .field("statement_timeout", &self.statement_timeout)
+            .field("max_object_bytes", &self.max_object_bytes)
+            .field("max_read_bytes", &self.max_read_bytes)
+            .finish()
+    }
+}
+
+impl StoreConfig {
+    /// Creates a TLS-verified configuration with finite default budgets.
+    pub fn new(connection: impl Into<String>) -> Result<Self, StoreConfigError> {
+        Self::with_limits(
+            connection,
+            Duration::from_secs(5),
+            Duration::from_secs(15),
+            DEFAULT_MAX_OBJECT_BYTES,
+            DEFAULT_MAX_OBJECT_BYTES,
+        )
+    }
+
+    /// Creates a configuration with explicit finite limits and timeouts.
+    pub fn with_limits(
+        connection: impl Into<String>,
+        connect_timeout: Duration,
+        statement_timeout: Duration,
+        max_object_bytes: usize,
+        max_read_bytes: usize,
+    ) -> Result<Self, StoreConfigError> {
+        let connection = connection.into();
+        if connection.is_empty()
+            || connect_timeout.is_zero()
+            || statement_timeout.is_zero()
+            || max_object_bytes == 0
+            || max_read_bytes == 0
+        {
+            return Err(StoreConfigError::Invalid);
+        }
+        Ok(Self {
+            connection,
+            root_certificate_pem: None,
+            connect_timeout,
+            statement_timeout,
+            max_object_bytes,
+            max_read_bytes,
+        })
+    }
+
+    /// Adds a PEM root certificate while retaining platform trust roots.
+    pub fn with_root_certificate_pem(mut self, pem: Vec<u8>) -> Self {
+        self.root_certificate_pem = Some(pem);
+        self
+    }
+}
+
+/// Invalid store configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoreConfigError {
+    /// A connection string, timeout or bound is invalid.
+    Invalid,
+}
+
+impl fmt::Display for StoreConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("invalid hosted-store configuration")
+    }
+}
+impl std::error::Error for StoreConfigError {}
+
+/// Redacted PostgreSQL TLS endpoint facts observed before authentication.
+///
+/// The digest is SHA-384 of the exact leaf certificate presented after the
+/// PostgreSQL SSLRequest upgrade. No credential, query or payload bytes are
+/// carried in this observation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PgTlsEndpointObservation {
+    /// SHA-384 of the authenticated leaf certificate.
+    pub leaf_digest: [u8; 48],
+}
+
+/// Redacted PostgreSQL TLS session facts reread from the live backend.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PgTlsSessionObservation {
+    /// Whether PostgreSQL reports SSL/TLS active for the backend.
+    pub ssl: bool,
+    /// PostgreSQL-reported TLS protocol version label.
+    pub protocol_version: String,
+    /// PostgreSQL-reported cipher name, without key material or payload data.
+    pub cipher: String,
+}
+
+/// PostgreSQL adapter pinned to one validated hosted scope.
+pub struct PgHostedStore {
+    config: StoreConfig,
+    scope: HostedScope,
+    scope_key: [u8; 48],
+}
+
+impl fmt::Debug for PgHostedStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PgHostedStore")
+            .field("config", &self.config)
+            .field("scope_key", &"<sha384>")
+            .finish()
+    }
+}
+
+impl PgHostedStore {
+    /// Creates a scope-bound adapter. The scope digest is domain-separated and
+    /// is included in every data query.
+    pub fn new(config: StoreConfig, scope: HostedScope) -> Result<Self, StorageFailure> {
+        let encoded = scope
+            .encode_vec()
+            .map_err(|_| StorageFailure::InvalidPath)?;
+        if encoded.is_empty() || encoded.len() > MAX_SCOPE_BYTES {
+            return Err(StorageFailure::BoundsExceeded);
+        }
+        let mut preimage = b"pqvcs/hosted-store/scope/v1\0".to_vec();
+        preimage.extend_from_slice(&encoded);
+        Ok(Self {
+            config,
+            scope,
+            scope_key: sha384(&preimage),
+        })
+    }
+
+    /// Performs the real PostgreSQL SSLRequest upgrade on a fresh TCP
+    /// connection and returns the authenticated leaf-certificate digest.
+    ///
+    /// This probe sends only the protocol's fixed eight-byte SSL negotiation
+    /// request. It sends no startup packet, credential, query or application
+    /// payload, then closes the upgraded connection after certificate capture.
+    pub fn probe_tls_endpoint(&self) -> Result<PgTlsEndpointObservation, StorageFailure> {
+        let parsed = PgConfig::from_str(&self.config.connection).map_err(|_| UNAVAILABLE)?;
+        let hosts = parsed.get_hosts();
+        let ports = parsed.get_ports();
+        if hosts.len() != 1 || ports.len() > 1 {
+            return Err(UNAVAILABLE);
+        }
+        #[cfg_attr(not(unix), allow(irrefutable_let_patterns))]
+        let postgres::config::Host::Tcp(host) = &hosts[0] else {
+            return Err(UNAVAILABLE);
+        };
+        let port = ports.first().copied().unwrap_or(5432);
+        let mut addresses = (host.as_str(), port)
+            .to_socket_addrs()
+            .map_err(|_| UNAVAILABLE)?;
+        let Some(address) = addresses.next() else {
+            return Err(UNAVAILABLE);
+        };
+        if addresses.next().is_some() || !address.ip().is_loopback() {
+            return Err(UNAVAILABLE);
+        }
+        let mut stream = TcpStream::connect_timeout(&address, self.config.connect_timeout)
+            .map_err(|_| UNAVAILABLE)?;
+        stream
+            .set_read_timeout(Some(self.config.statement_timeout))
+            .and_then(|()| stream.set_write_timeout(Some(self.config.statement_timeout)))
+            .map_err(|_| UNAVAILABLE)?;
+        stream
+            .write_all(&8u32.to_be_bytes())
+            .and_then(|()| stream.write_all(&80877103u32.to_be_bytes()))
+            .and_then(|()| stream.flush())
+            .map_err(|_| UNAVAILABLE)?;
+        let mut response = [0u8; 1];
+        stream.read_exact(&mut response).map_err(|_| UNAVAILABLE)?;
+        if response != *b"S" {
+            return Err(UNAVAILABLE);
+        }
+        let tls = self
+            .tls_connector()?
+            .connect(host, stream)
+            .map_err(|_| UNAVAILABLE)?;
+        let certificate = tls
+            .peer_certificate()
+            .map_err(|_| UNAVAILABLE)?
+            .ok_or(UNAVAILABLE)?;
+        let der = certificate.to_der().map_err(|_| UNAVAILABLE)?;
+        Ok(PgTlsEndpointObservation {
+            leaf_digest: sha384(&der),
+        })
+    }
+
+    /// Rereads PostgreSQL's own TLS protocol and cipher facts through a fresh
+    /// authenticated connection. The result is redacted and contains no
+    /// credential, query payload or tenant data.
+    pub fn reread_tls_session(&self) -> Result<PgTlsSessionObservation, StorageFailure> {
+        let mut client = self.connect()?;
+        let row = client
+            .query_one(
+                "SELECT ssl,version,cipher FROM pg_stat_ssl WHERE pid=pg_backend_pid()",
+                &[],
+            )
+            .map_err(map_pg_error)?;
+        let ssl: bool = row.get(0);
+        let protocol_version: Option<String> = row.get(1);
+        let cipher: Option<String> = row.get(2);
+        if !ssl {
+            return Err(UNAVAILABLE);
+        }
+        let protocol_version = protocol_version.ok_or(CORRUPT)?;
+        let cipher = cipher.ok_or(CORRUPT)?;
+        if protocol_version.is_empty() || cipher.is_empty() {
+            return Err(CORRUPT);
+        }
+        Ok(PgTlsSessionObservation {
+            ssl,
+            protocol_version,
+            cipher,
+        })
+    }
+
+    /// Installs the version-one database schema. Normal construction never
+    /// mutates the database or runs migrations.
+    pub fn install_schema(&self) -> Result<(), StorageFailure> {
+        let mut client = self.connect()?;
+        let mut tx = client.transaction().map_err(map_pg_error)?;
+        tx.batch_execute(SCHEMA_SQL).map_err(map_pg_error)?;
+        tx.batch_execute(recovery::RECOVERY_SCHEMA_SQL)
+            .map_err(map_pg_error)?;
+        tx.batch_execute(transaction::TRANSACTION_SCHEMA_SQL)
+            .map_err(map_pg_error)?;
+        tx.commit().map_err(map_pg_error)
+    }
+
+    /// Returns this adapter's immutable scope.
+    pub fn scope(&self) -> &HostedScope {
+        &self.scope
+    }
+
+    fn tls_connector(&self) -> Result<TlsConnector, StorageFailure> {
+        let mut tls_builder = TlsConnector::builder();
+        if let Some(pem) = &self.config.root_certificate_pem {
+            tls_builder.add_root_certificate(Certificate::from_pem(pem).map_err(|_| UNAVAILABLE)?);
+        }
+        tls_builder.build().map_err(|_| UNAVAILABLE)
+    }
+
+    fn connect(&self) -> Result<Client, StorageFailure> {
+        let mut config = PgConfig::from_str(&self.config.connection).map_err(|_| UNAVAILABLE)?;
+        config
+            .ssl_mode(SslMode::Require)
+            .connect_timeout(self.config.connect_timeout)
+            .application_name("pqvcs-hosted-store");
+        let mut client = config
+            .connect(MakeTlsConnector::new(self.tls_connector()?))
+            .map_err(map_pg_error)?;
+        let names: String = client
+            .query_one("SHOW synchronous_standby_names", &[])
+            .map_err(map_pg_error)?
+            .get(0);
+        if names.trim().is_empty() {
+            return Err(UNAVAILABLE);
+        }
+        let ready: bool = client.query_one("SELECT EXISTS(SELECT 1 FROM pg_stat_replication WHERE state='streaming' AND sync_state IN ('sync','quorum'))", &[]).map_err(map_pg_error)?.get(0);
+        if !ready {
+            return Err(UNAVAILABLE);
+        }
+        let primary: bool = client
+            .query_one("SELECT NOT pg_is_in_recovery()", &[])
+            .map_err(map_pg_error)?
+            .get(0);
+        if !primary {
+            return Err(UNAVAILABLE);
+        }
+        Ok(client)
+    }
+
+    fn durable(
+        tx: &mut postgres::Transaction<'_>,
+        timeout: Duration,
+    ) -> Result<(), StorageFailure> {
+        let millis = timeout.as_millis().min(u128::from(u32::MAX));
+        tx.batch_execute("SET LOCAL synchronous_commit='remote_apply'")
+            .map_err(map_pg_error)?;
+        tx.batch_execute(&format!("SET LOCAL statement_timeout = {}", millis))
+            .map_err(map_pg_error)
+    }
+
+    fn read_object(
+        &self,
+        client: &mut Client,
+        path: &StoragePath,
+    ) -> Result<(Vec<u8>, StorageObjectMetadata), StorageFailure> {
+        check_file(path)?;
+        let path_bytes = path.as_bytes();
+        let row = client.query_opt("SELECT c.body,o.generation,o.fence,o.digest FROM pqvcs_hosted_store.objects o JOIN pqvcs_hosted_store.chunks c ON c.scope_key=o.scope_key AND c.digest=o.digest WHERE o.scope_key=$1 AND o.path=$2", &[&&self.scope_key[..], &path_bytes]).map_err(map_pg_error)?.ok_or(StorageFailure::NotFound)?;
+        let bytes: Vec<u8> = row.get(0);
+        let generation: Vec<u8> = row.get(1);
+        let fence: Vec<u8> = row.get(2);
+        let stored_digest: Vec<u8> = row.get(3);
+        if stored_digest.as_slice() != sha384(&bytes) {
+            return Err(CORRUPT);
+        }
+        Ok((
+            bytes,
+            StorageObjectMetadata {
+                generation: decode_u64(&generation)?,
+                fence: FenceToken::new(decode_u64(&fence)?),
+            },
+        ))
+    }
+
+    fn insert_chunk(
+        tx: &mut postgres::Transaction<'_>,
+        scope: &[u8; 48],
+        bytes: &[u8],
+    ) -> Result<[u8; 48], StorageFailure> {
+        let digest = sha384(bytes);
+        tx.execute("INSERT INTO pqvcs_hosted_store.chunks(scope_key,digest,body) VALUES($1,$2,$3) ON CONFLICT(scope_key,digest) DO NOTHING", &[&&scope[..], &&digest[..], &bytes]).map_err(map_pg_error)?;
+        let existing: Vec<u8> = tx
+            .query_one(
+                "SELECT body FROM pqvcs_hosted_store.chunks WHERE scope_key=$1 AND digest=$2",
+                &[&&scope[..], &&digest[..]],
+            )
+            .map_err(map_pg_error)?
+            .get(0);
+        if existing != bytes || sha384(&existing) != digest {
+            return Err(CORRUPT);
+        }
+        Ok(digest)
+    }
+
+    fn publish_bytes(
+        &self,
+        path: &StoragePath,
+        bytes: &[u8],
+        mode: PublishMode,
+    ) -> Result<PublishReceipt, StorageFailure> {
+        check_file(path)?;
+        if bytes.len() > self.config.max_object_bytes {
+            return Err(StorageFailure::BoundsExceeded);
+        }
+        let path_bytes = path.as_bytes();
+        let mut client = self.connect()?;
+        let mut tx = client.transaction().map_err(map_pg_error)?;
+        Self::durable(&mut tx, self.config.statement_timeout)?;
+        let digest = Self::insert_chunk(&mut tx, &self.scope_key, bytes)?;
+        let receipt = match mode {
+            PublishMode::NoReplace => {
+                let fence = fresh_fence(&mut tx)?;
+                let inserted = tx.execute("INSERT INTO pqvcs_hosted_store.objects(scope_key,path,digest,generation,fence) VALUES($1,$2,$3,$4,$5) ON CONFLICT(scope_key,path) DO NOTHING", &[&&self.scope_key[..], &path_bytes, &&digest[..], &&0u64.to_be_bytes()[..], &&fence.to_be_bytes()[..]]).map_err(map_pg_error)?;
+                if inserted != 1 {
+                    return Err(StorageFailure::AlreadyExists);
+                }
+                PublishReceipt {
+                    generation: 0,
+                    fence: FenceToken::new(fence),
+                }
+            }
+            PublishMode::ReplaceExpected { generation, fence } => {
+                let row = tx.query_opt("SELECT generation,fence FROM pqvcs_hosted_store.objects WHERE scope_key=$1 AND path=$2 FOR UPDATE", &[&&self.scope_key[..], &path_bytes]).map_err(map_pg_error)?.ok_or(StorageFailure::NotFound)?;
+                let actual_generation = decode_u64(&row.get::<_, Vec<u8>>(0))?;
+                let actual_fence = decode_u64(&row.get::<_, Vec<u8>>(1))?;
+                if actual_generation != generation {
+                    return Err(StorageFailure::GenerationMismatch {
+                        expected: generation,
+                        actual: actual_generation,
+                    });
+                }
+                if actual_fence != fence.get() {
+                    return Err(StorageFailure::FenceMismatch {
+                        expected: fence.get(),
+                        actual: actual_fence,
+                    });
+                }
+                let next_generation = generation
+                    .checked_add(1)
+                    .ok_or(StorageFailure::BoundsExceeded)?;
+                let next_fence = fresh_fence(&mut tx)?;
+                let updated = tx.execute("UPDATE pqvcs_hosted_store.objects SET digest=$3,generation=$4,fence=$5 WHERE scope_key=$1 AND path=$2 AND generation=$6 AND fence=$7", &[&&self.scope_key[..], &path_bytes, &&digest[..], &&next_generation.to_be_bytes()[..], &&next_fence.to_be_bytes()[..], &&generation.to_be_bytes()[..], &&fence.get().to_be_bytes()[..]]).map_err(map_pg_error)?;
+                if updated != 1 {
+                    return Err(CORRUPT);
+                }
+                PublishReceipt {
+                    generation: next_generation,
+                    fence: FenceToken::new(next_fence),
+                }
+            }
+        };
+        tx.commit().map_err(map_pg_error)?;
+        let mut fresh = self.connect()?;
+        let (stored, metadata) = self.read_object(&mut fresh, path)?;
+        if stored != bytes
+            || metadata.generation != receipt.generation
+            || metadata.fence != receipt.fence
+        {
+            return Err(StorageFailure::Corrupted);
+        }
+        Ok(receipt)
+    }
+
+    fn barrier(&self, directory: &StoragePath) -> Result<(), StorageFailure> {
+        let prefix = directory.as_bytes();
+        let mut client = self.connect()?;
+        let mut tx = client.transaction().map_err(map_pg_error)?;
+        Self::durable(&mut tx, self.config.statement_timeout)?;
+        let id: i64 = tx.query_one("INSERT INTO pqvcs_hosted_store.barriers(scope_key,prefix) VALUES($1,$2) RETURNING barrier_id", &[&&self.scope_key[..], &prefix]).map_err(map_pg_error)?.get(0);
+        tx.commit().map_err(map_pg_error)?;
+        let mut fresh = self.connect()?;
+        let found: bool = fresh.query_one("SELECT EXISTS(SELECT 1 FROM pqvcs_hosted_store.barriers WHERE scope_key=$1 AND barrier_id=$2)", &[&&self.scope_key[..], &id]).map_err(map_pg_error)?.get(0);
+        if found {
+            Ok(())
+        } else {
+            Err(UNAVAILABLE)
+        }
+    }
+
+    fn package_path(&self, phase: &str, id: &[u8; 48]) -> Result<StoragePath, StorageFailure> {
+        let mut p = format!("archive/{phase}/").into_bytes();
+        for byte in id {
+            p.extend_from_slice(format!("{byte:02x}").as_bytes());
+        }
+        StoragePath::parse(&p).map_err(|_| StorageFailure::InvalidPath)
+    }
+
+    fn ensure_scope(&self, scope: &HostedScope) -> Result<(), StorageFailure> {
+        if scope == &self.scope {
+            Ok(())
+        } else {
+            Err(StorageFailure::PermissionDenied)
+        }
+    }
+
+    fn read_package(&mut self, phase: &str, id: &[u8; 48]) -> Result<Vec<u8>, StorageFailure> {
+        let mut fresh = self.connect()?;
+        self.read_object(&mut fresh, &self.package_path(phase, id)?)
+            .map(|(bytes, _)| bytes)
+    }
+}
+
+impl SeamAdapter for PgHostedStore {
+    const ADAPTER_KIND: AdapterKind = AdapterKind::Production;
+}
+
+impl StorageFs for PgHostedStore {
+    fn max_read_bytes(&self) -> usize {
+        self.config.max_read_bytes
+    }
+    fn max_object_bytes(&self) -> usize {
+        self.config.max_object_bytes
+    }
+    fn read_at(
+        &mut self,
+        path: &StoragePath,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> Result<usize, StorageFailure> {
+        if buf.len() > self.config.max_read_bytes {
+            return Err(StorageFailure::BoundsExceeded);
+        }
+        let mut fresh = self.connect()?;
+        let (bytes, _) = self.read_object(&mut fresh, path)?;
+        let offset = usize::try_from(offset).map_err(|_| StorageFailure::OutOfRange)?;
+        if offset > bytes.len() {
+            return Err(StorageFailure::OutOfRange);
+        }
+        let count = buf.len().min(bytes.len() - offset);
+        buf[..count].copy_from_slice(&bytes[offset..offset + count]);
+        Ok(count)
+    }
+    fn stat(&mut self, path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
+        let mut fresh = self.connect()?;
+        self.read_object(&mut fresh, path)
+            .map(|(_, metadata)| metadata)
+    }
+    fn create_exclusive(&mut self, path: &StoragePath, bytes: &[u8]) -> Result<(), StorageFailure> {
+        self.publish_bytes(path, bytes, PublishMode::NoReplace)
+            .map(|_| ())
+    }
+    fn publish(
+        &mut self,
+        path: &StoragePath,
+        bytes: &[u8],
+        mode: PublishMode,
+    ) -> Result<PublishReceipt, StorageFailure> {
+        self.publish_bytes(path, bytes, mode)
+    }
+    fn sync_dir(&mut self, path: &StoragePath) -> Result<(), StorageFailure> {
+        self.barrier(path)
+    }
+    fn list_prefix(
+        &mut self,
+        prefix: &StoragePath,
+        max_entries: usize,
+    ) -> Result<Option<Vec<StoragePath>>, StorageFailure> {
+        if max_entries == 0 {
+            return Ok(Some(Vec::new()));
+        }
+        let prefix = prefix.as_bytes();
+        let limit = i64::try_from(max_entries.saturating_add(1)).unwrap_or(i64::MAX);
+        let mut fresh = self.connect()?;
+        let rows = if prefix.is_empty() {
+            fresh.query("SELECT path FROM pqvcs_hosted_store.objects WHERE scope_key=$1 ORDER BY path LIMIT $2", &[&&self.scope_key[..], &limit]).map_err(map_pg_error)?
+        } else {
+            fresh.query("SELECT path FROM pqvcs_hosted_store.objects WHERE scope_key=$1 AND (path=$2 OR substring(path from 1 for octet_length($2)+1)=$2 || decode('2f','hex')) ORDER BY path LIMIT $3", &[&&self.scope_key[..], &prefix, &limit]).map_err(map_pg_error)?
+        };
+        if rows.len() > max_entries {
+            return Err(StorageFailure::BoundsExceeded);
+        }
+        let mut paths = Vec::with_capacity(rows.len());
+        for row in rows {
+            paths.push(StoragePath::parse(&row.get::<_, Vec<u8>>(0)).map_err(|_| CORRUPT)?);
+        }
+        Ok(Some(paths))
+    }
+}
+
+impl FloorStorageFs for PgHostedStore {
+    fn object_metadata(&self, path: &StoragePath) -> Result<(u64, FenceToken), StorageFailure> {
+        let mut fresh = self.connect()?;
+        self.read_object(&mut fresh, path)
+            .map(|(_, m)| (m.generation, m.fence))
+    }
+}
+
+impl HostedArchiveStore for PgHostedStore {
+    fn stage_package(
+        &mut self,
+        scope: &HostedScope,
+        id: &[u8; 48],
+        bytes: &[u8],
+    ) -> Result<(), StorageFailure> {
+        self.ensure_scope(scope)?;
+        let path = self.package_path("staged", id)?;
+        match self.create_exclusive(&path, bytes) {
+            Ok(()) | Err(StorageFailure::AlreadyExists) => {
+                let mut fresh = self.connect()?;
+                let (stored, _) = self.read_object(&mut fresh, &path)?;
+                if stored == bytes {
+                    Ok(())
+                } else {
+                    Err(StorageFailure::AlreadyExists)
+                }
+            }
+            Err(error) => Err(error),
+        }
+    }
+    fn sync_staged_package(
+        &mut self,
+        scope: &HostedScope,
+        id: &[u8; 48],
+    ) -> Result<(), StorageFailure> {
+        self.ensure_scope(scope)?;
+        self.barrier(&self.package_path("staged", id)?.parent())
+    }
+    fn read_staged_package(
+        &mut self,
+        scope: &HostedScope,
+        id: &[u8; 48],
+    ) -> Result<Vec<u8>, StorageFailure> {
+        self.ensure_scope(scope)?;
+        self.read_package("staged", id)
+    }
+    fn publish_package_no_replace(
+        &mut self,
+        scope: &HostedScope,
+        id: &[u8; 48],
+        bytes: &[u8],
+    ) -> Result<bool, StorageFailure> {
+        self.ensure_scope(scope)?;
+        let path = self.package_path("published", id)?;
+        match self.create_exclusive(&path, bytes) {
+            Ok(()) => Ok(true),
+            Err(StorageFailure::AlreadyExists) => {
+                let mut fresh = self.connect()?;
+                let (stored, _) = self.read_object(&mut fresh, &path)?;
+                if stored != bytes {
+                    return Err(StorageFailure::AlreadyExists);
+                }
+                Ok(true)
+            }
+            Err(e) => Err(e),
+        }
+    }
+    fn sync_package_parent(
+        &mut self,
+        scope: &HostedScope,
+        id: &[u8; 48],
+    ) -> Result<(), StorageFailure> {
+        self.ensure_scope(scope)?;
+        self.barrier(&self.package_path("published", id)?.parent())
+    }
+    fn read_published_package(
+        &mut self,
+        scope: &HostedScope,
+        id: &[u8; 48],
+    ) -> Result<Vec<u8>, StorageFailure> {
+        self.ensure_scope(scope)?;
+        self.read_package("published", id)
+    }
+    fn delete_package(&mut self, scope: &HostedScope, id: &[u8; 48]) -> Result<(), StorageFailure> {
+        self.ensure_scope(scope)?;
+        let staged = self.package_path("staged", id)?.as_bytes();
+        let published = self.package_path("published", id)?.as_bytes();
+        let mut client = self.connect()?;
+        let mut tx = client.transaction().map_err(map_pg_error)?;
+        Self::durable(&mut tx, self.config.statement_timeout)?;
+        tx.execute(
+            "DELETE FROM pqvcs_hosted_store.objects WHERE scope_key=$1 AND path IN ($2,$3)",
+            &[&&self.scope_key[..], &staged, &published],
+        )
+        .map_err(map_pg_error)?;
+        tx.commit().map_err(map_pg_error)
+    }
+}
+
+/// Durable state snapshot returned by HostedStateStore.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateSnapshot {
+    /// Canonical serialized reducer state.
+    pub bytes: Vec<u8>,
+    /// Current revision.
+    pub revision: u64,
+    /// Current writer fence.
+    pub fence: FenceToken,
+}
+
+/// State CAS result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StateCommit {
+    /// Committed revision.
+    pub revision: u64,
+    /// Fence associated with the revision.
+    pub fence: FenceToken,
+}
+
+/// Durable operation lookup result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PendingResolution {
+    /// The operation has not been reserved.
+    Absent,
+    /// The operation is reserved and awaits recovery.
+    Pending {
+        /// Digest of the logical request.
+        request_digest: [u8; 48],
+    },
+    /// The operation completed with this exact result.
+    Completed {
+        /// Digest of the logical request.
+        request_digest: [u8; 48],
+        /// Committed result bytes.
+        result: Vec<u8>,
+    },
+}
+
+/// Transactional state, audit, outbox and pending-request API implemented by
+/// the hosted database adapter.
+pub trait HostedStateStore {
+    /// Loads state and its CAS coordinates for an exact subject.
+    fn load(&mut self, subject: &[u8]) -> Result<Option<StateSnapshot>, StorageFailure>;
+    /// Commits the state revision, mandatory audit record and all outbox rows
+    /// in one durable transaction.
+    #[allow(clippy::too_many_arguments)]
+    fn commit(
+        &mut self,
+        subject: &[u8],
+        expected_revision: u64,
+        expected_fence: FenceToken,
+        next_fence: FenceToken,
+        state: &[u8],
+        audit: &[u8],
+        outbox: &[Vec<u8>],
+    ) -> Result<StateCommit, StorageFailure>;
+    /// Durably reserves an operation/request pair before external fanout.
+    fn reserve_pending(
+        &mut self,
+        operation: &[u8],
+        request_id: &[u8],
+        subject: &[u8],
+        request_digest: [u8; 48],
+    ) -> Result<(), StorageFailure>;
+    /// Completes a reserved request with result, audit and outbox atomically.
+    fn complete_pending(
+        &mut self,
+        operation: &[u8],
+        request_id: &[u8],
+        request_digest: [u8; 48],
+        result: &[u8],
+        audit: &[u8],
+        outbox: &[Vec<u8>],
+    ) -> Result<(), StorageFailure>;
+    /// Resolves an operation to absent, pending or its exact result.
+    fn resolve(
+        &mut self,
+        operation: &[u8],
+        request_id: &[u8],
+    ) -> Result<PendingResolution, StorageFailure>;
+}
+
+impl HostedStateStore for PgHostedStore {
+    fn load(&mut self, subject: &[u8]) -> Result<Option<StateSnapshot>, StorageFailure> {
+        check_record(subject)?;
+        let mut fresh = self.connect()?;
+        let row = fresh.query_opt("SELECT revision,fence,state FROM pqvcs_hosted_store.state WHERE scope_key=$1 AND subject=$2", &[&&self.scope_key[..], &subject]).map_err(map_pg_error)?;
+        row.map(|r| {
+            Ok(StateSnapshot {
+                revision: decode_u64(&r.get::<_, Vec<u8>>(0))?,
+                fence: FenceToken::new(decode_u64(&r.get::<_, Vec<u8>>(1))?),
+                bytes: r.get(2),
+            })
+        })
+        .transpose()
+    }
+    fn commit(
+        &mut self,
+        subject: &[u8],
+        expected_revision: u64,
+        expected_fence: FenceToken,
+        next_fence: FenceToken,
+        state: &[u8],
+        audit: &[u8],
+        outbox: &[Vec<u8>],
+    ) -> Result<StateCommit, StorageFailure> {
+        check_record(subject)?;
+        check_record(state)?;
+        check_record(audit)?;
+        check_outbox(outbox)?;
+        let next_revision = expected_revision
+            .checked_add(1)
+            .ok_or(StorageFailure::BoundsExceeded)?;
+        let mut client = self.connect()?;
+        let mut tx = client.transaction().map_err(map_pg_error)?;
+        Self::durable(&mut tx, self.config.statement_timeout)?;
+        let current = tx.query_opt("SELECT revision,fence FROM pqvcs_hosted_store.state WHERE scope_key=$1 AND subject=$2 FOR UPDATE", &[&&self.scope_key[..], &subject]).map_err(map_pg_error)?;
+        match current {
+            None if expected_revision != 0 => {
+                return Err(StorageFailure::GenerationMismatch {
+                    expected: expected_revision,
+                    actual: 0,
+                })
+            }
+            None => {
+                tx.execute("INSERT INTO pqvcs_hosted_store.state(scope_key,subject,revision,fence,state) VALUES($1,$2,$3,$4,$5)", &[&&self.scope_key[..], &subject, &&next_revision.to_be_bytes()[..], &&next_fence.get().to_be_bytes()[..], &state]).map_err(map_pg_error)?;
+            }
+            Some(row) => {
+                let actual_revision = decode_u64(&row.get::<_, Vec<u8>>(0))?;
+                let actual_fence = decode_u64(&row.get::<_, Vec<u8>>(1))?;
+                if actual_revision != expected_revision {
+                    return Err(StorageFailure::GenerationMismatch {
+                        expected: expected_revision,
+                        actual: actual_revision,
+                    });
+                }
+                if actual_fence != expected_fence.get() {
+                    return Err(StorageFailure::FenceMismatch {
+                        expected: expected_fence.get(),
+                        actual: actual_fence,
+                    });
+                }
+                let changed = tx.execute("UPDATE pqvcs_hosted_store.state SET revision=$3,fence=$4,state=$5 WHERE scope_key=$1 AND subject=$2 AND revision=$6 AND fence=$7", &[&&self.scope_key[..], &subject, &&next_revision.to_be_bytes()[..], &&next_fence.get().to_be_bytes()[..], &state, &&expected_revision.to_be_bytes()[..], &&expected_fence.get().to_be_bytes()[..]]).map_err(map_pg_error)?;
+                if changed != 1 {
+                    return Err(CORRUPT);
+                }
+            }
+        }
+        append_records(&mut tx, &self.scope_key, subject, audit, outbox)?;
+        tx.commit().map_err(map_pg_error)?;
+        let snapshot = self.load(subject)?.ok_or(CORRUPT)?;
+        if snapshot.revision != next_revision
+            || snapshot.fence != next_fence
+            || snapshot.bytes != state
+        {
+            return Err(CORRUPT);
+        }
+        Ok(StateCommit {
+            revision: next_revision,
+            fence: next_fence,
+        })
+    }
+    fn reserve_pending(
+        &mut self,
+        operation: &[u8],
+        request_id: &[u8],
+        subject: &[u8],
+        request_digest: [u8; 48],
+    ) -> Result<(), StorageFailure> {
+        check_id(operation)?;
+        check_id(request_id)?;
+        check_record(subject)?;
+        let mut client = self.connect()?;
+        let mut tx = client.transaction().map_err(map_pg_error)?;
+        Self::durable(&mut tx, self.config.statement_timeout)?;
+        let inserted = tx.execute("INSERT INTO pqvcs_hosted_store.pending(scope_key,operation,request_id,subject,request_digest,status) VALUES($1,$2,$3,$4,$5,0) ON CONFLICT(scope_key,operation,request_id) DO NOTHING", &[&&self.scope_key[..], &operation, &request_id, &subject, &&request_digest[..]]).map_err(map_pg_error)?;
+        if inserted == 0 {
+            let row = tx.query_one("SELECT request_digest,subject FROM pqvcs_hosted_store.pending WHERE scope_key=$1 AND operation=$2 AND request_id=$3 FOR UPDATE", &[&&self.scope_key[..], &operation, &request_id]).map_err(map_pg_error)?;
+            let digest: Vec<u8> = row.get(0);
+            let prior_subject: Vec<u8> = row.get(1);
+            if digest.as_slice() != request_digest || prior_subject != subject {
+                return Err(StorageFailure::AlreadyExists);
+            }
+        }
+        tx.commit().map_err(map_pg_error)?;
+        match self.resolve(operation, request_id)? {
+            PendingResolution::Pending {
+                request_digest: digest,
+            } if digest == request_digest => Ok(()),
+            _ => Err(CORRUPT),
+        }
+    }
+    fn complete_pending(
+        &mut self,
+        operation: &[u8],
+        request_id: &[u8],
+        request_digest: [u8; 48],
+        result: &[u8],
+        audit: &[u8],
+        outbox: &[Vec<u8>],
+    ) -> Result<(), StorageFailure> {
+        check_id(operation)?;
+        check_id(request_id)?;
+        check_record(result)?;
+        check_record(audit)?;
+        check_outbox(outbox)?;
+        let mut client = self.connect()?;
+        let mut tx = client.transaction().map_err(map_pg_error)?;
+        Self::durable(&mut tx, self.config.statement_timeout)?;
+        let row = tx.query_opt("SELECT subject,request_digest,status,result FROM pqvcs_hosted_store.pending WHERE scope_key=$1 AND operation=$2 AND request_id=$3 FOR UPDATE", &[&&self.scope_key[..], &operation, &request_id]).map_err(map_pg_error)?.ok_or(StorageFailure::NotFound)?;
+        let subject: Vec<u8> = row.get(0);
+        let digest: Vec<u8> = row.get(1);
+        let status: i16 = row.get(2);
+        let previous: Option<Vec<u8>> = row.get(3);
+        if digest.as_slice() != request_digest {
+            return Err(StorageFailure::AlreadyExists);
+        }
+        if status == 1 {
+            return if previous.as_deref() == Some(result) {
+                Ok(())
+            } else {
+                Err(StorageFailure::AlreadyExists)
+            };
+        }
+        if status != 0 {
+            return Err(CORRUPT);
+        }
+        tx.execute("UPDATE pqvcs_hosted_store.pending SET status=1,result=$4 WHERE scope_key=$1 AND operation=$2 AND request_id=$3 AND status=0", &[&&self.scope_key[..], &operation, &request_id, &result]).map_err(map_pg_error)?;
+        append_records(&mut tx, &self.scope_key, &subject, audit, outbox)?;
+        tx.commit().map_err(map_pg_error)?;
+        match self.resolve(operation, request_id)? {
+            PendingResolution::Completed {
+                request_digest: digest,
+                result: stored,
+            } if digest == request_digest && stored == result => Ok(()),
+            _ => Err(CORRUPT),
+        }
+    }
+    fn resolve(
+        &mut self,
+        operation: &[u8],
+        request_id: &[u8],
+    ) -> Result<PendingResolution, StorageFailure> {
+        check_id(operation)?;
+        check_id(request_id)?;
+        let mut fresh = self.connect()?;
+        let row = fresh.query_opt("SELECT request_digest,status,result FROM pqvcs_hosted_store.pending WHERE scope_key=$1 AND operation=$2 AND request_id=$3", &[&&self.scope_key[..], &operation, &request_id]).map_err(map_pg_error)?;
+        let Some(row) = row else {
+            return Ok(PendingResolution::Absent);
+        };
+        let raw: Vec<u8> = row.get(0);
+        let digest: [u8; 48] = raw.as_slice().try_into().map_err(|_| CORRUPT)?;
+        match row.get::<_, i16>(1) {
+            0 => Ok(PendingResolution::Pending {
+                request_digest: digest,
+            }),
+            1 => Ok(PendingResolution::Completed {
+                request_digest: digest,
+                result: row.get::<_, Option<Vec<u8>>>(2).ok_or(CORRUPT)?,
+            }),
+            _ => Err(CORRUPT),
+        }
+    }
+}
+
+fn append_records(
+    tx: &mut postgres::Transaction<'_>,
+    scope: &[u8; 48],
+    subject: &[u8],
+    audit: &[u8],
+    outbox: &[Vec<u8>],
+) -> Result<(), StorageFailure> {
+    tx.execute(
+        "INSERT INTO pqvcs_hosted_store.audit(scope_key,subject,payload) VALUES($1,$2,$3)",
+        &[&&scope[..], &subject, &audit],
+    )
+    .map_err(map_pg_error)?;
+    for item in outbox {
+        tx.execute(
+            "INSERT INTO pqvcs_hosted_store.outbox(scope_key,subject,payload) VALUES($1,$2,$3)",
+            &[&&scope[..], &subject, &item],
+        )
+        .map_err(map_pg_error)?;
+    }
+    Ok(())
+}
+fn check_file(path: &StoragePath) -> Result<(), StorageFailure> {
+    if path.is_root() {
+        Err(StorageFailure::InvalidPath)
+    } else {
+        Ok(())
+    }
+}
+fn check_id(v: &[u8]) -> Result<(), StorageFailure> {
+    if v.is_empty() || v.len() > MAX_ID_BYTES {
+        Err(StorageFailure::BoundsExceeded)
+    } else {
+        Ok(())
+    }
+}
+fn check_record(v: &[u8]) -> Result<(), StorageFailure> {
+    if v.is_empty() || v.len() > MAX_RECORD_BYTES {
+        Err(StorageFailure::BoundsExceeded)
+    } else {
+        Ok(())
+    }
+}
+fn check_outbox(v: &[Vec<u8>]) -> Result<(), StorageFailure> {
+    if v.len() > MAX_OUTBOX_ITEMS {
+        return Err(StorageFailure::BoundsExceeded);
+    }
+    let mut total = 0usize;
+    for item in v {
+        check_record(item)?;
+        total = total
+            .checked_add(item.len())
+            .ok_or(StorageFailure::BoundsExceeded)?;
+        if total > MAX_RECORD_BYTES {
+            return Err(StorageFailure::BoundsExceeded);
+        }
+    }
+    Ok(())
+}
+fn decode_u64(bytes: &[u8]) -> Result<u64, StorageFailure> {
+    Ok(u64::from_be_bytes(bytes.try_into().map_err(|_| CORRUPT)?))
+}
+fn fresh_fence(tx: &mut postgres::Transaction<'_>) -> Result<u64, StorageFailure> {
+    let v: i64 = tx
+        .query_one("SELECT nextval('pqvcs_hosted_store.fence_seq')", &[])
+        .map_err(map_pg_error)?
+        .get(0);
+    u64::try_from(v).map_err(|_| StorageFailure::BoundsExceeded)
+}
+fn sha384(bytes: &[u8]) -> [u8; 48] {
+    let hash = digest::digest(&digest::SHA384, bytes);
+    let mut out = [0; 48];
+    out.copy_from_slice(hash.as_ref());
+    out
+}
+fn map_pg_error(error: postgres::Error) -> StorageFailure {
+    if error.is_closed() {
+        return UNAVAILABLE;
+    }
+    if let Some(db) = error.as_db_error() {
+        return match db.code().code() {
+            "23505" => StorageFailure::AlreadyExists,
+            "55P03" | "40P01" | "40001" => StorageFailure::Busy,
+            "57014" => StorageFailure::Timeout,
+            "42501" => StorageFailure::PermissionDenied,
+            "53100" | "53200" | "53300" => {
+                StorageFailure::Backend(BackendError::new(BackendErrorKind::CapacityExceeded))
+            }
+            _ => UNAVAILABLE,
+        };
+    }
+    UNAVAILABLE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn bounded_inputs_reject_before_database_access() {
+        assert_eq!(check_id(b""), Err(StorageFailure::BoundsExceeded));
+        assert_eq!(
+            check_id(&[0; MAX_ID_BYTES + 1]),
+            Err(StorageFailure::BoundsExceeded)
+        );
+        assert_eq!(check_record(b""), Err(StorageFailure::BoundsExceeded));
+        assert_eq!(
+            check_outbox(&vec![vec![1]; MAX_OUTBOX_ITEMS + 1]),
+            Err(StorageFailure::BoundsExceeded)
+        );
+    }
+    #[test]
+    fn metadata_encoding_is_exact() {
+        assert_eq!(decode_u64(&u64::MAX.to_be_bytes()), Ok(u64::MAX));
+        assert_eq!(decode_u64(&[0; 7]), Err(CORRUPT));
+    }
+    #[test]
+    fn scope_digest_is_domain_separated() {
+        assert_ne!(
+            sha384(b"pqvcs/hosted-store/scope/v1\0scope"),
+            sha384(b"scope")
+        );
+    }
+
+    #[test]
+    fn schema_serializes_pending_subject_reservations() {
+        assert!(SCHEMA_SQL.contains("PRIMARY KEY(scope_key,operation,request_id)"));
+        assert!(SCHEMA_SQL.contains("pending_scope_operation_subject"));
+    }
+
+    #[test]
+    fn outbox_is_bounded_by_aggregate_bytes() {
+        let outbox = vec![
+            vec![0; MAX_RECORD_BYTES / 2],
+            vec![0; MAX_RECORD_BYTES / 2 + 1],
+        ];
+        assert_eq!(check_outbox(&outbox), Err(StorageFailure::BoundsExceeded));
+    }
+}

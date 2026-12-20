@@ -1,0 +1,268 @@
+{
+  "auditId": "M8-4.1-independent-wire-offline-audit",
+  "boundary": "synthetic-local-only audit input inventory; G1 closed; no external tenant data; no 1.0 freeze claim",
+  "candidate": {
+    "base": "origin/m8/wave3-integrated",
+    "sourceDirtyAtReviewStart": false,
+    "sourceRevision": "3872576c7e3d987f222432bfdd20c5d5cb5ebd5e"
+  },
+  "generatedAtMs": 1797698093339,
+  "inputs": [
+    {
+      "bytes": 28825,
+      "path": "docs/m8/tasks.md",
+      "sha384": "sha384:7055640d83289b213b1f38ad8488b8c727749f0f422bfb1c1916b7c1d1f151d52fbb613bf86b2b89475ac5fe78a4d455"
+    },
+    {
+      "bytes": 11926,
+      "path": "docs/m8/requirements.md",
+      "sha384": "sha384:68636be0910f1c37eb0349a36a5f237466c79029a08708920d03653272796a45b944538bb68f374593dcb52ee71e952d"
+    },
+    {
+      "bytes": 19966,
+      "path": "docs/m8/design.md",
+      "sha384": "sha384:3ec2c60a4407bedbd8e50232d9e96354aef928cd71a26d43d073abe79ff9c2a4f2efcbad707afcf89cd0ce0414b81417"
+    },
+    {
+      "bytes": 18677,
+      "path": "docs/m8/wire-compatibility.md",
+      "sha384": "sha384:045939756dd531703fdfe914a4eef2d482320941ce344cf0dc2e4fb7162bd527300b16ef2fddda5fef05f5613c3a3c02"
+    },
+    {
+      "bytes": 6575,
+      "path": "docs/m8/compatibility-matrix.md",
+      "sha384": "sha384:560140ae9ed47c0361d0b9c2e2d5b2d8dcd80846e72c4e46350e5ebf5a7d5d8555187ec109d51b7e8062a48e1a0c46b9"
+    },
+    {
+      "bytes": 954,
+      "path": "docs/m8/compatibility-matrix-pins.json",
+      "sha384": "sha384:b742ce3d8daeaf4442725c189d8618c8f51777125f6c2c41c6d7c2e3744b259d44df54c30cbcc56745e2ed24409a7935"
+    },
+    {
+      "bytes": 22627,
+      "path": "docs/m8/compatibility-matrix-result.json",
+      "sha384": "sha384:0fb904e60c7e01e83abbe361b80cd999d87f9ceade5ce9e62e6c2063a92d1eaecb7c23550018e0e633532f68e40dc20a"
+    },
+    {
+      "bytes": 154923,
+      "path": "docs/m8/compatibility-manifest.json",
+      "sha384": "sha384:35927559c7f0817787d3d1ef45b3878dacce40c8888bf99e09c962d2034591e63194f89721fc5107aecccb6aeffcc86f"
+    },
+    {
+      "bytes": 29206,
+      "path": "docs/m8/compatibility_manifest.py",
+      "sha384": "sha384:27064081d67673dc3674279fdbd9485f48540bc24e0be609b450c87d1c4613c0c1394801126af6982f95440c6722678a"
+    },
+    {
+      "bytes": 150845,
+      "path": "docs/m8/compatibility-vectors/manifest.json",
+      "sha384": "sha384:350b2dfe36c710d411e6fb9651c399a31ecfde8b2911e0f1ffac4b132e5102fdcc046981f7b5a670aa566301ef4dd636"
+    },
+    {
+      "bytes": 21862,
+      "path": "docs/m8/generate_compatibility_vectors.py",
+      "sha384": "sha384:7db61c2a259880a367f058803dc9b5477d2e21aef9c69ecfe8db9e87a98802a9bd1b53f0a966f4becd894fc31ec879d7"
+    },
+    {
+      "bytes": 89229,
+      "path": "docs/m8/independent_reader.py",
+      "sha384": "sha384:b033d9d8c05e29b2b429786373d704ee996e64a65fa09a9455ba61b7b29389de5207868435edf036a9aa4d9ab9d89c25"
+    },
+    {
+      "bytes": 26872,
+      "path": "docs/m8/test_independent_reader.py",
+      "sha384": "sha384:c63c5abccc8eed0c4644111dd62c3f03ff89063c832141aee75ec3a99134e7d63d0d886100f17483c07afa4fb8c2b7c1"
+    },
+    {
+      "bytes": 6550,
+      "path": "docs/m8/test_compatibility_manifest.py",
+      "sha384": "sha384:48f6319903812d2f42078a3210d41ebdd9ea4a3e96235e66a8684b2692df0bb0d7b54ea6b04ae226aebddc68b4272671"
+    },
+    {
+      "bytes": 9585,
+      "path": "docs/m8/linux-no-default-selector-reconciliation.md",
+      "sha384": "sha384:7b95e5b2890704a77b8bbdbf6c7674829a3cdcc52b99793bd04d4c0ffdaab455b19e45f274cc5b38c4606cd6dd8fb9fb"
+    },
+    {
+      "bytes": 107692,
+      "path": "scripts/m8-check.py",
+      "sha384": "sha384:a9ef6b14977d23cee00445faf4403a1a5b764c804648991a24787795dbdeb38368468c4923dc23baa3e64dc5c3f6699c"
+    },
+    {
+      "bytes": 30546,
+      "path": "scripts/m8_matrix.py",
+      "sha384": "sha384:08260d3b813b01cc7494304970517f0ac8b304d1fde0a6ad3cd126553f631cb0152e5a1e31e9c6550171c6f45a50d855"
+    },
+    {
+      "bytes": 8876,
+      "path": "scripts/m8_replay.py",
+      "sha384": "sha384:524a64cd6512c434ff7f57185fe5d9c49187c5f8fdb6ec661c4deaeb354c24f1ea9a161f60e42177218281d36211817e"
+    },
+    {
+      "bytes": 313976,
+      "path": "crates/pqvcs-server-core/src/change_proof.rs",
+      "sha384": "sha384:0ac0c3fed0b384705ed060ffaa542bbdabecae5eb6934d32f2e4e5642d9b1e7bf0b80b81deaf9fd24d2ed02451880334"
+    },
+    {
+      "bytes": 45290,
+      "path": "crates/pqvcs-server-core/src/protected_proof.rs",
+      "sha384": "sha384:350d8a9d8c00913bffce26c471445b0715a57f34bd7d95ff437381231ff004471015fb51381eb694c7dec4cb0b4e5016"
+    },
+    {
+      "bytes": 52946,
+      "path": "crates/pqvcs-server-core/src/roster_transition.rs",
+      "sha384": "sha384:d7d7312c7210467f8b12dcbea2ed49d1be1b62e7792357c0341edd2bf5a75a57d841a994ab34e73c3f92b90240a5eb92"
+    },
+    {
+      "bytes": 19717,
+      "path": "crates/pqvcs-server-core/src/m8_wire.rs",
+      "sha384": "sha384:26383f0abc16a734ded2cf4350c05cb6d8a6d789b326d10664ae87a3157a38f0c5f93bfb3eb1a7a9c87fb5c54a90d410"
+    },
+    {
+      "bytes": 131311,
+      "path": "crates/pqvcs-server-core/src/m8_cutover.rs",
+      "sha384": "sha384:035631868f78b14fb025fb3575095cfbf874e71a5713819b567b2bd88058455d687a15405683aec5994c8ab3dd62d530"
+    },
+    {
+      "bytes": 101956,
+      "path": "crates/pqvcs-server-core/src/witness_intake_reconciliation.rs",
+      "sha384": "sha384:6c8bacf6acf38748637d4bb4d02ca833fbf91325a61b84b46959d4c8f707fc5ff9910165e6b10d208f5d388bb813c876"
+    },
+    {
+      "bytes": 6305,
+      "path": "crates/pqvcs-cli/src/protected_compose.rs",
+      "sha384": "sha384:c31e7692ea3860257d5d571a1f82af7cd9eaa32abe80b1fff0db92ac7cf5bcc977be5a0c417f16369dd1733e4fe1e458"
+    },
+    {
+      "bytes": 3201,
+      "path": "crates/pqvcs-cli/src/commands/proof_protect.rs",
+      "sha384": "sha384:0f54e8f8303bdf01b05c213779a44a705d32ce86f708ceddbac2e66cc7a419d0d57d096bc641c16ca3a05e6fd7d8cb92"
+    },
+    {
+      "bytes": 21363,
+      "path": "crates/pqvcs-cli/src/commands/proof_verify.rs",
+      "sha384": "sha384:5d61e73ceb5429fb342cdc5931f152c6b2c3190ab5ea2c35c9f97e1d500a2924aecb5c4b43eda5b3d05c14ce9b7bf78e"
+    },
+    {
+      "bytes": 13336,
+      "path": "crates/pqvcs-cli/tests/integration/m8_protected.rs",
+      "sha384": "sha384:5d629d472a93b77b08dc7adfe65ff9812152d3b537ae466861c64752721f7c98c9b42059b115e5f7d43c60afe8065213"
+    },
+    {
+      "bytes": 58437,
+      "path": "crates/pqvcs-cli/tests/integration/m7_protected_journey.rs",
+      "sha384": "sha384:45e98d2c0abf31c2e4340c16c8312781e09272698dbf52980cc05bc8babb494a1a357f4bcc7d78a2b029923a4476e242"
+    },
+    {
+      "bytes": 14545,
+      "path": "docs/m7/m8-wire-dossier.md",
+      "sha384": "sha384:7aedea4b244f3fa77937ffdf78cb93c2e0b4765a03d7237fed88f6ae90052bcd483778d3a7f9a932c1faac9d2d183163"
+    },
+    {
+      "bytes": 22725,
+      "path": "docs/m7/m8-wire-dossier.json",
+      "sha384": "sha384:8f5d95ad7bad655f0970d7d135386a30ce660f5a2421ec2c44210f9113bb977c2b84054eae1f9a42088337b3b5cec16e"
+    },
+    {
+      "bytes": 10412,
+      "path": "docs/m7/founder-decision-record.md",
+      "sha384": "sha384:c3fac519ede4061e635f819e8f87a95944004688f2052a13835114dc5198ba286752c6f6c5896eadf76a4e8c920643d3"
+    },
+    {
+      "bytes": 23982,
+      "path": "docs/m7/independent-audit-m7.md",
+      "sha384": "sha384:3940fb89a4cb3e65cd653283b1e58e60b0f335efa35f6b926c538afcc7439d626ade407f8666bf72fbd6cafdb53bda6e"
+    },
+    {
+      "bytes": 17945,
+      "path": "docs/m7/m6-postfix-audit-ledger.md",
+      "sha384": "sha384:2824ace2ef341dda70018f638f0d49b72772d0afd7f4bdc1b85f9eea2716805d144609540449f53ed2459dbdb958d4b4"
+    },
+    {
+      "bytes": 31399,
+      "path": "docs/m7/audit-m6-evidence.json",
+      "sha384": "sha384:8766702d7ded2b3519ea6bf975a824050811003553fbc70be5a6942d7ed36a85782f3f102f78ead5d6b9d61ec5e9965a"
+    },
+    {
+      "bytes": 17666,
+      "path": "docs/m7/audit-m7-evidence.json",
+      "sha384": "sha384:8e85e23f1373cd99f04a6d8acd00ad41407140a3f467aa8fbb88aadd62f9391c66d7c116c29336e1ad8745d0f3b69cea"
+    },
+    {
+      "bytes": 27599,
+      "path": "docs/m7/audit-m7-input-manifest.json",
+      "sha384": "sha384:1eb07c15e4bc6ab115ba7b88075d159e5d3eb0fe6260acb4e72578795d4a782c7db01a6c8155068976b1730caebf4713"
+    },
+    {
+      "bytes": 16961,
+      "path": "docs/m7/candidate-wire-table.json",
+      "sha384": "sha384:90597cd97ae94049d01870586685dc9f113f2f00f5b49084de6469d233744615f9d1bc63ef50cac181569d3f9cbc1fbc"
+    },
+    {
+      "bytes": 12110,
+      "path": "docs/m7/candidate-wire-table.md",
+      "sha384": "sha384:829a824dbe7de4249ca3681b597f6b838239475cd23d8e8594280c81aaa204d7acc8cae60b31a9e04f85ccd5975d5b8b"
+    },
+    {
+      "bytes": 1884,
+      "path": "docs/m7/roster-transition-wire-table.json",
+      "sha384": "sha384:34208622bbf4be81e0dcd58e57129b0e6778bfdc2502869a4d2ef47668ace4bd070317d93452b342cbb0442a1415c718"
+    },
+    {
+      "bytes": 1517092,
+      "path": "docs/m7/wire-vectors/manifest.json",
+      "sha384": "sha384:e9b73fc3c7fdb519cb69c411dd34e9f406c5f602fc7b8efa8de0148f52a8d0a1a9b964fe702f8b42e191821fa42a7001"
+    },
+    {
+      "bytes": 118870,
+      "path": "docs/m7/roster-transition-vectors/manifest.json",
+      "sha384": "sha384:5f7236aed5ec2e41ac75877bb6f024961e625d22781e858176a62ffaae2b7e3bcace21d4e652a09874ffa8f4309cf9f9"
+    },
+    {
+      "bytes": 39394,
+      "path": "docs/m7/wire_vector_generator.py",
+      "sha384": "sha384:b5be8ea6d26d27d1ca1aa3196287a24cc62f2844314184264604a244644a6fc1fbd1e23d484ef58ae3b7d5aab001c022"
+    },
+    {
+      "bytes": 45192,
+      "path": "docs/m7/m7_wire.py",
+      "sha384": "sha384:78cae0d44aa48063675b7af93f4b19ee1b0aaaeadbe614f1d92cd203c04927c486eef2ef0dd701153328beb2d07674a0"
+    },
+    {
+      "bytes": 142262,
+      "path": "docs/m7/qualification-case-manifest.json",
+      "sha384": "sha384:9860648131021fe080cdbf6ef76ae6acfc78ed9abc8c70bbb93283fa4b68fe6f56d1b0e64aa3adae49d709aba78a1945"
+    },
+    {
+      "bytes": 48358,
+      "path": "Cargo.lock",
+      "sha384": "sha384:a110733abaaa8ebfd5353bd6fc712e483b0f5f7b94822ac6ed367b171c40cff2f89d5b7f5f53b73cc02a9f05bac9eb32"
+    },
+    {
+      "bytes": 4543,
+      "path": "Cargo.toml",
+      "sha384": "sha384:d93d372e7c9e320361bd20ce4ad2f0aa3561fd692e462921b24173fccc9b336acaca1573b83e8100efff8ffd90d55730"
+    },
+    {
+      "bytes": 4612,
+      "path": "deny.toml",
+      "sha384": "sha384:6ee6a683575f8a2f6af8148493d31d123f54d82aa9dcc4922d0436d23fa9158fcfb88eb8e79c949154bec810472a2b23"
+    },
+    {
+      "bytes": 46499,
+      "path": "supply-chain/approved-graph.toml",
+      "sha384": "sha384:54b3fcda550ea74ae073c68f896448556d7726e20485072f656abadefcf4babd38d6059bf421e80276522653bf295389"
+    },
+    {
+      "bytes": 63735,
+      "path": "crates/pqvcs-build-firewall/src/firewall.rs",
+      "sha384": "sha384:ddc529b1817b9f1b0f116aae6459b0f40198fd0ff8dfd74f9addd1eee55b91cb9bc3adbc8f70b6b43ac37df4075afb8e"
+    },
+    {
+      "bytes": 40908,
+      "path": "crates/pqvcs-build-firewall/src/qualification.rs",
+      "sha384": "sha384:65f29433792643089a2714e6a5fa54c27bdfb9aac64ab3dbcf3dfbd088c49c71e92b7ce185978df99c8a9dd0f36cdd87"
+    }
+  ],
+  "schema": "pqvcs/m8-audit-wire-input-manifest/v1"
+}

@@ -55,8 +55,9 @@ jobs:
               for m in home_re.finditer(text):
                   if m.group(1).lower() not in safe_users:
                       errors.append(f"local home path in {f}: {m.group(0)}")
-              for m in gmail_re.finditer(text):
-                  errors.append(f"personal gmail in {f}: {m.group(0)}")
+              if "@gmail.com" in text.lower():
+                  for m in gmail_re.finditer(text):
+                      errors.append(f"personal gmail in {f}: {m.group(0)}")
 
           base_ref = os.environ.get("GITHUB_BASE_REF", "")
           rev_range = f"origin/{base_ref}..HEAD" if base_ref else "HEAD~1..HEAD"
