@@ -1382,6 +1382,7 @@ struct PostgresObservation {
     tls_fact: String,
 }
 
+#[cfg_attr(not(unix), allow(unused_variables))]
 fn read_runtime_file(path: &Path, private: bool, field: &str) -> Result<Vec<u8>, String> {
     let metadata = fs::metadata(path).map_err(|_| {
         format!(
