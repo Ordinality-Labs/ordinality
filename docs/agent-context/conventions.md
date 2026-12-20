@@ -36,6 +36,7 @@ python3 -m unittest discover -s docs/m4 -p 'test_standalone_format.py'
 python3 -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py docs/m7/test_m7_offline.py
 bash scripts/onramp-action-test.sh [default|strict]   # Linux, offline
 bash scripts/experiment-2/selftest.sh
+gitleaks detect --redact --verbose
 ```
 
 Doctests: pass doctest-enabled packages explicitly (`cargo test --locked --doc -p <pkg>...`); avoid bare `--workspace` (runs rustdoc on `doctest = false` crates). Full suites: `scripts/check.sh` / `pwsh scripts/check.ps1`. Worker loop: `bash scripts/check.sh --worker -p <pkg> -E '<nextest filter>'`.
