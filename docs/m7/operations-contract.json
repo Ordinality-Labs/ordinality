@@ -1,0 +1,919 @@
+{
+  "schema": "pqvcs/m7-operations-contract/v1",
+  "task": "M7-1.6",
+  "status": "frozen-contract-oracle",
+  "revision": 1,
+  "acceptanceCriteria": [
+    "AC-11",
+    "AC-13"
+  ],
+  "verificationLabels": [
+    "SIGNALS",
+    "FIREWALL"
+  ],
+  "implementation": {
+    "rustModule": "crates/pqvcs-server-core/src/hosted_operations.rs",
+    "rustPackage": "pqvcs-server-core",
+    "testPrefix": "m7sig",
+    "workerFilter": "test(m7sig)",
+    "sansIo": true
+  },
+  "fixedLabels": {
+    "operations": [
+      "enroll",
+      "amend",
+      "policy-publish",
+      "witness-submit",
+      "witness-repair",
+      "evidence-write",
+      "read",
+      "archive",
+      "export",
+      "download",
+      "retire",
+      "purge",
+      "restore",
+      "audit-read",
+      "canary",
+      "lifecycle"
+    ],
+    "phases": [
+      "local",
+      "transport",
+      "storage",
+      "witness",
+      "end-to-end"
+    ],
+    "outcomes": [
+      "host-accepted",
+      "host-inert-retry",
+      "host-conflict",
+      "host-deny-scope",
+      "host-incomplete",
+      "host-indeterminate",
+      "host-unavailable",
+      "host-retention-expired"
+    ],
+    "deployments": [
+      "control",
+      "readers",
+      "canary",
+      "active",
+      "recovery"
+    ],
+    "severities": [
+      "none",
+      "sev1",
+      "sev2",
+      "sev3"
+    ],
+    "alarmKinds": [
+      "integrity-violation",
+      "cross-scope-access",
+      "fork-evidence",
+      "purge-deadline-missed",
+      "purge-safety-floor-violation",
+      "missing-samples",
+      "readiness-failed",
+      "unexpected-failure-rate",
+      "telemetry-unavailable",
+      "capacity-saturation",
+      "fair-progress-starved"
+    ]
+  },
+  "metricCardinality": {
+    "bound": 12800,
+    "factors": {
+      "operations": 16,
+      "phases": 5,
+      "outcomes": 8,
+      "deployments": 5,
+      "severities": 4
+    },
+    "duplicateLabelTuples": "refused",
+    "arbitraryLabels": "prohibited"
+  },
+  "audit": {
+    "eventTag": "pqvcs/m7/audit-event/v1",
+    "checkpointTag": "pqvcs/m7/audit-checkpoint/v1",
+    "hashAlgorithm": "sha384",
+    "genesisPriorDigest": "00:48-zero-bytes",
+    "eventFields": [
+      "scope_digest",
+      "actor_alias",
+      "request_digest",
+      "action",
+      "subject_digest",
+      "revision",
+      "outcome",
+      "time_ms",
+      "prior_event_digest"
+    ],
+    "actorAlias": "scoped-pseudonymous-16-byte-alias",
+    "checkpointFields": [
+      "scope_digest",
+      "head_digest",
+      "event_count",
+      "checkpoint_time_ms"
+    ],
+    "checkpointRequirement": "independent-of-primary-audit-store",
+    "mutationCommitRule": "mutation-and-exact-audit-event-commit-atomically",
+    "auditLossRule": "mandatory-audit-durability-loss-blocks-mutation",
+    "indeterminateRule": "lost-response-is-indeterminate-never-success-or-inert-retry",
+    "witnessRepairAudited": true,
+    "accessAndRetention": "scoped-access-with-bounded-retention-owned-by-hosted-service-row",
+    "access": {
+      "capabilities": [
+        "read-events",
+        "read-checkpoint",
+        "export-audit"
+      ],
+      "maxReadEvents": 256,
+      "permitShape": "scoped-pseudonymous-expiring-fixed-capability",
+      "unscopedAccess": "prohibited"
+    },
+    "retention": {
+      "maxEventsPerScope": 1048576,
+      "finiteRetentionRequired": true,
+      "overflowBehavior": "refuse-before-allocation"
+    },
+    "independentVerification": "verify-checkpoint-against-independently-replayed-chain"
+  },
+  "readiness": {
+    "mandatoryDependencies": [
+      "configuration",
+      "identity",
+      "clock",
+      "schema",
+      "core-store",
+      "mandatory-audit",
+      "recovery-coverage",
+      "required-witnesses"
+    ],
+    "optionalDependencies": [
+      "telemetry",
+      "backup-custody"
+    ],
+    "unknownMandatoryState": "not-ready",
+    "unavailableMandatoryState": "not-ready",
+    "unavailableOptionalState": "degraded",
+    "capacityExhaustedState": "degraded",
+    "healthyState": "ready-only-when-mandatory-and-capacity-are-healthy",
+    "livenessSeparation": "liveness-reports-process-progress-only-and-never-implies-readiness",
+    "isolateAffectedScope": "not-ready-requires-scope-isolation-before-new-work"
+  },
+  "telemetry": {
+    "logicalIdentity": "TELEMETRY-01",
+    "sinkType": "OperationsSink",
+    "optional": true,
+    "separateFromMandatoryAudit": true,
+    "lossBehavior": "raise-telemetry-unavailable-alarm-without-changing-proof-or-authorization-verdicts",
+    "manufacturedSamples": "prohibited",
+    "traceIdentity": "opaque-16-byte-correlation-id-only",
+    "forbiddenLabels": [
+      "tenant",
+      "path",
+      "key",
+      "token",
+      "payload",
+      "exception",
+      "user",
+      "hostname",
+      "secret"
+    ],
+    "allowedValues": [
+      "fixed-enums",
+      "digests",
+      "counts",
+      "durations",
+      "opaque-correlation-ids"
+    ]
+  },
+  "redaction": {
+    "appliesTo": [
+      "normal",
+      "failure",
+      "crash",
+      "backup",
+      "alert"
+    ],
+    "rawContent": "prohibited-in-every-sink",
+    "exceptionText": "prohibited",
+    "secretScanning": "m7-qualify-secret-scan/v1",
+    "proofRefusalManufacturing": "prohibited",
+    "healthySampleManufacturing": "prohibited"
+  },
+  "measurement": {
+    "sampleIntervalMs": 15000,
+    "latencyPercentiles": [
+      "p50",
+      "p95",
+      "p99"
+    ],
+    "phaseAndEndToEndSeparate": true,
+    "emptyWindows": "unknown-never-healthy",
+    "availabilityTargetRatio": 0.99,
+    "expectedNegativeFaultWindows": "reported-separately-and-excluded-from-availability-denominator",
+    "endToEndMustCoverPhaseSum": true
+  },
+  "alerting": {
+    "sampleIntervalMs": 15000,
+    "missingSamples": {
+      "threshold": 2,
+      "severity": "sev2",
+      "fires": "within-next-sample-after-second-missing-sample",
+      "neutralShape": "no-stale-health-readiness-saturation-or-integrity-fields"
+    },
+    "failedReadiness": {
+      "threshold": 2,
+      "severity": "sev2",
+      "fires": "within-next-sample-after-second-failed-probe"
+    },
+    "unexpectedFailureRate": {
+      "thresholdBasisPoints": 100,
+      "consecutiveMs": 120000,
+      "severity": "sev2"
+    },
+    "immediatePage": {
+      "severity": "sev1",
+      "kinds": [
+        "integrity-violation",
+        "cross-scope-access",
+        "fork-evidence",
+        "purge-deadline-missed",
+        "purge-safety-floor-violation"
+      ]
+    },
+    "telemetryUnavailable": {
+      "severity": "sev3",
+      "separateAlarm": true
+    },
+    "capacitySaturation": {
+      "warningMillipercent": 80000,
+      "severity": "sev3"
+    },
+    "clear": {
+      "healthyWindows": 2,
+      "integrityOwnerReview": true,
+      "emptyWindowsCountAsHealthy": false
+    },
+    "fairProgress": {
+      "severity": "sev2",
+      "unknownOrStarvedIsNotHealthy": true,
+      "otherTenantProgress": "required-while-saturated"
+    }
+  },
+  "saturation": {
+    "warningMillipercent": 80000,
+    "boundedGauges": [
+      "request-age",
+      "retry-age",
+      "queue-depth",
+      "oldest-job-age",
+      "witness-lag",
+      "export-time-remaining",
+      "backup-lag"
+    ],
+    "overflowBehavior": "refuse-before-allocation"
+  },
+  "severities": {
+    "sev1": {
+      "meaning": "integrity-cross-scope-fork-or-purge-safety-event",
+      "containment": "stop-scoped-mutation-and-preserve-evidence",
+      "escalation": "page-immediately",
+      "clearance": "two-healthy-windows-plus-owner-review",
+      "ownerReviewedClose": true,
+      "acknowledgementDrillMinutes": 5
+    },
+    "sev2": {
+      "meaning": "service-correctness-or-availability-page",
+      "containment": "degrade-or-stop-affected-workload-without-mutating-proof-outcomes",
+      "escalation": "page-after-pinned-detection-threshold",
+      "clearance": "two-healthy-windows",
+      "ownerReviewedClose": true,
+      "acknowledgementDrillMinutes": 15
+    },
+    "sev3": {
+      "meaning": "capacity-or-optional-telemetry-warning",
+      "containment": "shed-or-queue-nonessential-work-inside-approved-capacity",
+      "escalation": "operator-warning",
+      "clearance": "two-healthy-windows",
+      "ownerReviewedClose": true
+    }
+  },
+  "dashboards": [
+    {
+      "id": "service-availability",
+      "panels": [
+        "eligible-operation-count",
+        "completion-within-deadline",
+        "unexpected-failure-rate",
+        "expected-negative-exclusions"
+      ],
+      "inputs": [
+        "eligible-operation-count",
+        "completed-within-deadline-count",
+        "unexpected-failure-count",
+        "expected-negative-exclusion-count"
+      ],
+      "denominator": "eligible-operations-excluding-deliberate-fault-windows-and-expected-negative-cases"
+    },
+    {
+      "id": "latency-phases",
+      "panels": [
+        "local-p50-p95-p99",
+        "transport-p50-p95-p99",
+        "storage-p50-p95-p99",
+        "witness-p50-p95-p99",
+        "end-to-end-p50-p95-p99"
+      ],
+      "inputs": [
+        "local-duration-ms",
+        "transport-duration-ms",
+        "storage-duration-ms",
+        "witness-duration-ms",
+        "end-to-end-duration-ms"
+      ],
+      "denominator": "eligible-operations-with-separate-phase-and-end-to-end-timers"
+    },
+    {
+      "id": "saturation-and-lag",
+      "panels": [
+        "capacity-ratio",
+        "request-retry-queue-age",
+        "oldest-job-age",
+        "witness-lag",
+        "export-time-remaining",
+        "backup-lag"
+      ],
+      "inputs": [
+        "capacity-millipercent",
+        "request-age-ms",
+        "retry-age-ms",
+        "queue-depth",
+        "oldest-job-age-ms",
+        "witness-lag-ms",
+        "export-time-remaining-ms",
+        "backup-lag-ms"
+      ],
+      "denominator": "approved-capacity-and-finite-saturation-limits"
+    },
+    {
+      "id": "alarms-and-readiness",
+      "panels": [
+        "active-alarm-kind-severity-age",
+        "readiness-state",
+        "missing-sample-count",
+        "telemetry-sink-state",
+        "owner-review-required"
+      ],
+      "inputs": [
+        "alarm-kind",
+        "alarm-severity",
+        "alarm-since-ms",
+        "readiness-state",
+        "missing-sample-count",
+        "telemetry-sink-state",
+        "owner-review-state"
+      ],
+      "denominator": "contiguous-fifteen-second-detection-windows"
+    },
+    {
+      "id": "audit-chain",
+      "panels": [
+        "event-count",
+        "head-digest",
+        "checkpoint-digest",
+        "checkpoint-age",
+        "audit-commit-failures"
+      ],
+      "inputs": [
+        "audit-event-count",
+        "audit-head-digest",
+        "checkpoint-digest",
+        "checkpoint-time-ms",
+        "audit-commit-failure-count"
+      ],
+      "denominator": "committed-scoped-audit-events-within-retention"
+    },
+    {
+      "id": "synthetic-canaries",
+      "panels": [
+        "canary-result-by-kind",
+        "canary-latency-versus-deadline",
+        "canary-unknown-count"
+      ],
+      "inputs": [
+        "canary-kind",
+        "canary-result",
+        "canary-latency-ms",
+        "canary-deadline-ms",
+        "canary-unknown-count"
+      ],
+      "denominator": "synthetic-canary-attempts-excluded-from-production-availability"
+    }
+  ],
+  "syntheticCanaries": [
+    "enrollment",
+    "policy-publish",
+    "witness",
+    "archive",
+    "review",
+    "export",
+    "download",
+    "lifecycle"
+  ],
+  "contractFiles": {
+    "operationsContract": "docs/m7/operations-contract.json",
+    "operationsOracle": "scripts/m7_operations_contract.py",
+    "operationsTests": "docs/m7/test_m7_operations_contract.py",
+    "documentation": "docs/m7/operations-telemetry.md"
+  },
+  "qualificationCases": [
+    {
+      "caseId": "M7Q-SIG-001",
+      "suite": "signals",
+      "mode": "contract",
+      "ownerTask": "M7-1.6",
+      "status": "frozen-contract-oracle",
+      "title": "audit events form a canonical hash chain with independent checkpoints",
+      "acceptanceCriteria": [
+        "AC-11",
+        "AC-13"
+      ],
+      "tenants": [],
+      "clients": [],
+      "roles": [
+        "auditor"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01"
+      ],
+      "expectedOutcome": "oracle-passed",
+      "assertions": [
+        {
+          "id": "canonical-event-fields",
+          "expect": "audit events contain exactly scoped actor alias, request digest, action, subject digest, revision, outcome, time and prior event digest"
+        },
+        {
+          "id": "sha384-prior-digest-chain",
+          "expect": "each event digest is sha384 over canonical bytes including the prior event digest and genesis uses 48 zero bytes"
+        },
+        {
+          "id": "independent-checkpoint",
+          "expect": "checkpoint payloads are independently transportable and cover scope digest, head digest, event count and checkpoint time"
+        },
+        {
+          "id": "replay-tamper-refusal",
+          "expect": "replaying a wrongly linked or recomputed event refuses the chain rather than repairing it silently"
+        }
+      ],
+      "evidenceRequirements": [
+        "canonical payload digests",
+        "checkpoint digest",
+        "tamper replay refusal"
+      ],
+      "mutationBudget": "read-only contract validation; zero service mutations"
+    },
+    {
+      "caseId": "M7Q-SIG-002",
+      "suite": "signals",
+      "mode": "contract",
+      "ownerTask": "M7-1.6",
+      "status": "frozen-contract-oracle",
+      "title": "mandatory audit durability loss blocks scoped mutation atomically",
+      "acceptanceCriteria": [
+        "AC-11",
+        "AC-13"
+      ],
+      "tenants": [],
+      "clients": [],
+      "roles": [
+        "auditor",
+        "scoped-administrator"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [
+        "FP-AUDIT-DURABILITY-LOSS"
+      ],
+      "backendIdentity": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01"
+      ],
+      "expectedOutcome": "oracle-passed",
+      "assertions": [
+        {
+          "id": "atomic-mutation-audit-binding",
+          "expect": "the mutation and exact audit event are supplied to one atomic durable commit boundary"
+        },
+        {
+          "id": "audit-loss-blocks-mutation",
+          "expect": "pre-commit audit durability loss returns audit-unavailable before chain advancement and commits no mutation"
+        },
+        {
+          "id": "indeterminate-is-not-success",
+          "expect": "lost responses remain indeterminate and are never manufactured into accepted or inert-retry outcomes"
+        },
+        {
+          "id": "no-mutation-on-audit-failure",
+          "expect": "the contract contains no fallback path that mutates first and audits later"
+        }
+      ],
+      "evidenceRequirements": [
+        "atomic commit boundary",
+        "audit-unavailable refusal",
+        "unchanged chain head after refusal"
+      ],
+      "mutationBudget": "contract oracle only; mutation behavior is represented by the atomic boundary and fault expectation"
+    },
+    {
+      "caseId": "M7Q-SIG-003",
+      "suite": "signals",
+      "mode": "contract",
+      "ownerTask": "M7-1.6",
+      "status": "frozen-contract-oracle",
+      "title": "readiness probes distinguish mandatory audit from optional telemetry",
+      "acceptanceCriteria": [
+        "AC-11",
+        "AC-13"
+      ],
+      "tenants": [],
+      "clients": [],
+      "roles": [
+        "auditor"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [
+        "FP-AUDIT-DURABILITY-LOSS",
+        "FP-TELEMETRY-LOSS"
+      ],
+      "backendIdentity": [
+        "SVC-HOSTED-01",
+        "STORE-PG-01",
+        "TELEMETRY-01"
+      ],
+      "expectedOutcome": "oracle-passed",
+      "assertions": [
+        {
+          "id": "mandatory-unknown-not-ready",
+          "expect": "unknown or unavailable core-store or mandatory-audit state is never ready"
+        },
+        {
+          "id": "optional-telemetry-degraded",
+          "expect": "telemetry loss degrades readiness without changing mutation, proof or authorization verdicts"
+        },
+        {
+          "id": "capacity-exhaustion-degraded",
+          "expect": "exhausted bounded capacity is surfaced as degraded rather than healthy or absent"
+        },
+        {
+          "id": "probe-failure-counting",
+          "expect": "only not-ready mandatory probe outcomes count as failed readiness probes"
+        }
+      ],
+      "evidenceRequirements": [
+        "readiness reducer contract",
+        "dependency classification",
+        "telemetry separation proof"
+      ],
+      "mutationBudget": "read-only contract validation; zero service mutations"
+    },
+    {
+      "caseId": "M7Q-SIG-004",
+      "suite": "signals",
+      "mode": "contract",
+      "ownerTask": "M7-1.6",
+      "status": "frozen-contract-oracle",
+      "title": "alert and clear timing follows the pinned sample windows",
+      "acceptanceCriteria": [
+        "AC-11",
+        "AC-13"
+      ],
+      "tenants": [],
+      "clients": [],
+      "roles": [
+        "auditor"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [
+        "FP-TELEMETRY-LOSS"
+      ],
+      "backendIdentity": [
+        "SVC-HOSTED-01",
+        "TELEMETRY-01"
+      ],
+      "expectedOutcome": "oracle-passed",
+      "assertions": [
+        {
+          "id": "fifteen-second-samples",
+          "expect": "detection windows are exactly fifteen seconds"
+        },
+        {
+          "id": "two-missing-samples-alert",
+          "expect": "the missing-sample alarm fires within the next sample after two missing samples"
+        },
+        {
+          "id": "two-failed-readiness-alert",
+          "expect": "the readiness alarm fires within the next sample after two failed readiness probes"
+        },
+        {
+          "id": "two-minute-failure-rate-alert",
+          "expect": "unexpected failure above one percent must persist for two consecutive minutes before paging"
+        },
+        {
+          "id": "two-healthy-windows-clear",
+          "expect": "ordinary alarms clear only after two healthy windows"
+        },
+        {
+          "id": "integrity-owner-review-clear",
+          "expect": "integrity-class alarms additionally require owner review before clearing"
+        },
+        {
+          "id": "empty-windows-unknown",
+          "expect": "empty or missing windows are unknown and never count as healthy"
+        }
+      ],
+      "evidenceRequirements": [
+        "window transition trace",
+        "alarm start and clear times",
+        "owner-review transition"
+      ],
+      "mutationBudget": "read-only contract validation; zero service mutations"
+    },
+    {
+      "caseId": "M7Q-SIG-005",
+      "suite": "signals",
+      "mode": "contract",
+      "ownerTask": "M7-1.6",
+      "status": "frozen-contract-oracle",
+      "title": "metrics have bounded cardinality and separate phase and end-to-end measurements",
+      "acceptanceCriteria": [
+        "AC-11",
+        "AC-13"
+      ],
+      "tenants": [],
+      "clients": [],
+      "roles": [
+        "auditor"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [],
+      "backendIdentity": [
+        "SVC-HOSTED-01",
+        "TELEMETRY-01"
+      ],
+      "expectedOutcome": "oracle-passed",
+      "assertions": [
+        {
+          "id": "cardinality-exactly-bounded",
+          "expect": "operation phase result deployment and severity label tuples are bounded at 12800 combinations"
+        },
+        {
+          "id": "fixed-enumerated-labels",
+          "expect": "metric labels are fixed enums with no tenant path key token payload or arbitrary exception label"
+        },
+        {
+          "id": "duplicate-labels-refused",
+          "expect": "duplicate label tuples in one batch are refused deterministically"
+        },
+        {
+          "id": "phase-end-to-end-separated",
+          "expect": "p50 p95 and p99 are reported separately per phase and end-to-end"
+        },
+        {
+          "id": "expected-negatives-excluded",
+          "expect": "deliberate fault-window and expected negative operations are excluded from the availability denominator"
+        },
+        {
+          "id": "ninety-nine-percent-target",
+          "expect": "the availability summary evaluates the 99 percent completion-within-deadline target"
+        }
+      ],
+      "evidenceRequirements": [
+        "cardinality arithmetic",
+        "label inventory digest",
+        "latency percentile shape"
+      ],
+      "mutationBudget": "read-only contract validation; zero service mutations"
+    },
+    {
+      "caseId": "M7Q-SIG-006",
+      "suite": "signals",
+      "mode": "contract",
+      "ownerTask": "M7-1.6",
+      "status": "frozen-contract-oracle",
+      "title": "normal failure crash backup and alert telemetry are redacted",
+      "acceptanceCriteria": [
+        "AC-11",
+        "AC-13"
+      ],
+      "tenants": [],
+      "clients": [],
+      "roles": [
+        "auditor",
+        "backup-custodian"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [
+        "FP-AUDIT-DURABILITY-LOSS",
+        "FP-TELEMETRY-LOSS",
+        "FP-BACKUP-JOURNAL-GAP"
+      ],
+      "backendIdentity": [
+        "SVC-HOSTED-01",
+        "BACKUP-CUSTODY-01",
+        "TELEMETRY-01"
+      ],
+      "expectedOutcome": "oracle-passed",
+      "assertions": [
+        {
+          "id": "all-paths-redacted",
+          "expect": "redaction applies to normal failure crash backup and alert paths"
+        },
+        {
+          "id": "forbidden-fields-absent",
+          "expect": "tenant names paths keys tokens payloads and arbitrary exception strings have no representation in sinks"
+        },
+        {
+          "id": "opaque-correlation-only",
+          "expect": "restricted traces carry only opaque sixteen byte correlation identifiers"
+        },
+        {
+          "id": "secret-scanning-enabled",
+          "expect": "manifest evidence and oracle output remain subject to the harness secret scanner"
+        }
+      ],
+      "evidenceRequirements": [
+        "redaction path inventory",
+        "forbidden label inventory",
+        "secret scanner result"
+      ],
+      "mutationBudget": "read-only contract validation; zero service mutations"
+    },
+    {
+      "caseId": "M7Q-SIG-007",
+      "suite": "signals",
+      "mode": "contract",
+      "ownerTask": "M7-1.6",
+      "status": "frozen-contract-oracle",
+      "title": "canaries saturation gauges and severity containment are pinned",
+      "acceptanceCriteria": [
+        "AC-11",
+        "AC-13"
+      ],
+      "tenants": [],
+      "clients": [],
+      "roles": [
+        "witness-operator",
+        "backup-custodian",
+        "restore-owner"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [
+        "FP-WITNESS-LAG",
+        "FP-BACKUP-JOURNAL-GAP",
+        "FP-CAPACITY-SATURATION"
+      ],
+      "backendIdentity": [
+        "SVC-HOSTED-01",
+        "BACKUP-CUSTODY-01",
+        "WITNESS-OP-01",
+        "WITNESS-OP-02",
+        "WITNESS-OP-03",
+        "WITNESS-OP-04",
+        "TELEMETRY-01"
+      ],
+      "expectedOutcome": "oracle-passed",
+      "assertions": [
+        {
+          "id": "eight-synthetic-canaries",
+          "expect": "enrollment policy witness archive review export download and lifecycle canaries are pinned"
+        },
+        {
+          "id": "saturation-warning-eighty-percent",
+          "expect": "capacity saturation warning fires at eighty percent of approved capacity"
+        },
+        {
+          "id": "bounded-saturation-gauges",
+          "expect": "request retry queue oldest-job witness export and backup lag gauges are bounded"
+        },
+        {
+          "id": "severity-containment-escalation",
+          "expect": "sev1 sev2 and sev3 rows pin containment escalation and clearance behavior"
+        }
+      ],
+      "evidenceRequirements": [
+        "canary inventory",
+        "saturation threshold",
+        "severity table"
+      ],
+      "mutationBudget": "read-only contract validation; zero service mutations"
+    },
+    {
+      "caseId": "M7Q-SIG-008",
+      "suite": "signals",
+      "mode": "contract",
+      "ownerTask": "M7-1.6",
+      "status": "frozen-contract-oracle",
+      "title": "operations artifacts remain coherent and independently mergeable",
+      "acceptanceCriteria": [
+        "AC-11",
+        "AC-13"
+      ],
+      "tenants": [],
+      "clients": [],
+      "roles": [
+        "auditor"
+      ],
+      "clockLane": "MAIN-A",
+      "clocks": [
+        "SVC-T0"
+      ],
+      "revocations": [],
+      "capacityEdges": [],
+      "faultPoints": [
+        "FP-TELEMETRY-LOSS"
+      ],
+      "backendIdentity": [
+        "SVC-HOSTED-01",
+        "TELEMETRY-01"
+      ],
+      "expectedOutcome": "oracle-passed",
+      "assertions": [
+        {
+          "id": "independent-module-present",
+          "expect": "the sans-io Rust implementation is isolated in the hosted operations module"
+        },
+        {
+          "id": "operations-sink-boundary",
+          "expect": "OperationsSink is optional separate from mandatory audit and cannot alter verdicts"
+        },
+        {
+          "id": "test-prefix-registered",
+          "expect": "Rust contract cases use the unique m7sig prefix and worker selection is documented"
+        },
+        {
+          "id": "documentation-artifacts-present",
+          "expect": "machine contract oracle tests and operations documentation are present at pinned paths"
+        }
+      ],
+      "evidenceRequirements": [
+        "artifact path comparison",
+        "source marker comparison",
+        "worker test selection"
+      ],
+      "mutationBudget": "read-only contract validation; zero service mutations"
+    }
+  ],
+  "liveness": {
+    "reportsProcessProgressOnly": true,
+    "unknownClockState": "unknown",
+    "progressingState": "live",
+    "notProgressingState": "not-live",
+    "readinessInference": "prohibited"
+  },
+  "syntheticCanaryEvidence": {
+    "passRequiresProofDigest": true,
+    "passRequiresAuditEventDigest": true,
+    "zeroDigestBeforeEvidenceExists": true,
+    "productionTenantContent": "prohibited"
+  }
+}
