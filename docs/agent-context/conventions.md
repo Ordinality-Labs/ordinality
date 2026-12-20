@@ -27,6 +27,8 @@ cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo clippy --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings
 cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --all-targets --no-default-features -- -D warnings
+cargo clippy --locked -p pqvcs-cli --lib --features hosted-client -- -D warnings
+cargo test --locked -p pqvcs-cli --lib --features hosted-client hosted_transport
 cargo deny --locked --all-features check
 python3 scripts/check-action-pins.py
 python3 -m unittest discover -s scripts/automation
