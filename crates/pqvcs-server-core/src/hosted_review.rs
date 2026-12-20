@@ -1998,8 +1998,14 @@ mod tests {
         .expect("scope")
     }
 
-    fn proof_scope() -> HostedScope {
-        let envelope = change_proof::decode(POSITIVE_PROOF).expect("positive proof decodes");
+    fn signed_fixture() -> (Vec<u8>, ProofTrustAnchors, HostedScope) {
+        let (proof, anchors) = change_proof::tests::signed_agent_proof_fixture();
+        let scope = proof_scope(&proof);
+        (proof, anchors, scope)
+    }
+
+    fn proof_scope(proof: &[u8]) -> HostedScope {
+        let envelope = change_proof::decode(proof).expect("proof decodes");
         let header = envelope.record(RecordKind::Header).expect("header");
         let repository = envelope.record(RecordKind::Repository).expect("repository");
         HostedScope::new(
@@ -2035,8 +2041,8 @@ mod tests {
             .expect("proof input")
     }
 
-    fn proof_with_commit_seed(seed: u8) -> Vec<u8> {
-        let mut envelope = change_proof::decode(POSITIVE_PROOF).expect("positive proof decodes");
+    fn proof_with_commit_seed(base: &[u8], seed: u8) -> Vec<u8> {
+        let mut envelope = change_proof::decode(base).expect("positive proof decodes");
         let publication = envelope
             .records
             .iter_mut()
@@ -2056,8 +2062,8 @@ mod tests {
         encode(&envelope).expect("encode proof")
     }
 
-    fn incomplete_proof_with_commit_seed(seed: u8) -> Vec<u8> {
-        let mut envelope = change_proof::decode(POSITIVE_PROOF).expect("positive proof decodes");
+    fn incomplete_proof_with_commit_seed(base: &[u8], seed: u8) -> Vec<u8> {
+        let mut envelope = change_proof::decode(base).expect("positive proof decodes");
         let publication = envelope
             .records
             .iter_mut()
@@ -2083,8 +2089,8 @@ mod tests {
         encode(&envelope).expect("encode incomplete proof")
     }
 
-    fn proof_with_alternate_result_record() -> Vec<u8> {
-        let mut envelope = change_proof::decode(POSITIVE_PROOF).expect("positive proof decodes");
+    fn proof_with_alternate_result_record(base: &[u8]) -> Vec<u8> {
+        let mut envelope = change_proof::decode(base).expect("positive proof decodes");
         let result = envelope
             .records
             .iter_mut()
@@ -2189,7 +2195,7 @@ mod tests {
     fn hosted_review_list_pagination_ordering_and_empty_scope() {
         let mut queue = SharedExceptionQueue::new();
         let scope_a = scope();
-        let scope_b = proof_scope();
+        let scope_b = proof_scope(POSITIVE_PROOF);
 
         assert!(queue.list(&scope_a, &QueueFilter::default()).is_empty());
 
@@ -2249,12 +2255,15 @@ mod tests {
 
     #[test]
     fn hosted_review_proof_dedup_exact_bytes_and_transport_digest() {
+        let (proof, anchors, scope) = signed_fixture();
         let mut queue = SharedExceptionQueue::new();
-        let scope = proof_scope();
+        queue
+            .set_trust_anchors(scope.clone(), anchors)
+            .expect("trust anchors");
         let other_scope = self::scope();
 
         let IngestOutcome::NewSubject { subject_id, .. } = queue
-            .ingest_proof(&scope, &proof_input(POSITIVE_PROOF, "attempt-1", 100))
+            .ingest_proof(&scope, &proof_input(&proof, "attempt-1", 100))
             .expect("first ingest")
         else {
             panic!("expected new subject");
@@ -2264,7 +2273,7 @@ mod tests {
         // Exact-byte duplicate hits proof_bytes_groups without decoding.
         assert_eq!(
             queue
-                .ingest_proof(&scope, &proof_input(POSITIVE_PROOF, "attempt-2", 101))
+                .ingest_proof(&scope, &proof_input(&proof, "attempt-2", 101))
                 .expect("exact-byte duplicate"),
             IngestOutcome::Duplicate {
                 subject_id,
@@ -2274,13 +2283,13 @@ mod tests {
 
         // Alternate non-authoritative Result record has different raw SHA-384
         // (misses proof_bytes_groups) but shares transport_digest (hits proof_groups).
-        let alt_bytes = proof_with_alternate_result_record();
+        let alt_bytes = proof_with_alternate_result_record(&proof);
         assert_ne!(
-            change_proof::sha384(POSITIVE_PROOF),
+            change_proof::sha384(&proof),
             change_proof::sha384(&alt_bytes)
         );
         assert_eq!(
-            change_proof::decode(POSITIVE_PROOF)
+            change_proof::decode(&proof)
                 .expect("decode original")
                 .transport_digest,
             change_proof::decode(&alt_bytes)
@@ -2313,28 +2322,31 @@ mod tests {
             Err(HostedReviewError::ProofEvidence(_))
         ));
         assert_eq!(
-            queue.ingest_proof(&other_scope, &proof_input(POSITIVE_PROOF, "attempt-6", 105)),
+            queue.ingest_proof(&other_scope, &proof_input(&proof, "attempt-6", 105)),
             Err(HostedReviewError::ScopeMismatch)
         );
     }
 
     #[test]
     fn hosted_review_lane_superseding_include_superseded_and_pruning() {
+        let (proof, anchors, scope) = signed_fixture();
         let mut queue = SharedExceptionQueue::new();
-        let scope = proof_scope();
+        queue
+            .set_trust_anchors(scope.clone(), anchors.clone())
+            .expect("trust anchors");
 
         let IngestOutcome::NewSubject {
             subject_id: accepted_id,
             superseded: first_superseded,
         } = queue
-            .ingest_proof(&scope, &proof_input(POSITIVE_PROOF, "attempt-1", 100))
+            .ingest_proof(&scope, &proof_input(&proof, "attempt-1", 100))
             .expect("accepted proof")
         else {
             panic!("expected new subject");
         };
         assert!(first_superseded.is_empty());
 
-        let incomplete_bytes = incomplete_proof_with_commit_seed(0x42);
+        let incomplete_bytes = incomplete_proof_with_commit_seed(&proof, 0x42);
         let IngestOutcome::NewSubject {
             subject_id: incomplete_id,
             superseded: incomplete_superseded,
@@ -2356,7 +2368,7 @@ mod tests {
             panic!("expected new report");
         };
 
-        let replacement_bytes = proof_with_commit_seed(0x99);
+        let replacement_bytes = proof_with_commit_seed(&proof, 0x99);
         let IngestOutcome::NewSubject {
             subject_id: replacement_id,
             superseded,
@@ -2397,17 +2409,20 @@ mod tests {
         // Verify mark_superseded prunes empty inner sets when the last active
         // entry in a lane/scope is superseded.
         let mut single_queue = SharedExceptionQueue::new();
+        single_queue
+            .set_trust_anchors(scope.clone(), anchors)
+            .expect("trust anchors");
         let IngestOutcome::NewSubject {
             subject_id: lone_id,
             ..
         } = single_queue
-            .ingest_proof(&scope, &proof_input(POSITIVE_PROOF, "lone-1", 10))
+            .ingest_proof(&scope, &proof_input(&proof, "lone-1", 100))
             .expect("lone proof")
         else {
             panic!("expected lone subject");
         };
         single_queue
-            .mark_superseded(lone_id, [0xAA; 16], 20)
+            .mark_superseded(lone_id, [0xAA; 16], 120)
             .expect("mark superseded");
         assert!(single_queue.active_proof_lanes.is_empty());
         assert!(single_queue.active_scope_subjects.is_empty());
@@ -2430,14 +2445,17 @@ mod tests {
 
     #[test]
     fn hosted_review_event_capacity_failure_rolls_back_all_indexes() {
+        let (proof, anchors, scope) = signed_fixture();
         let mut queue = SharedExceptionQueue::new();
-        let scope = proof_scope();
+        queue
+            .set_trust_anchors(scope.clone(), anchors)
+            .expect("trust anchors");
 
         let IngestOutcome::NewSubject {
             subject_id: first_id,
             ..
         } = queue
-            .ingest_proof(&scope, &proof_input(POSITIVE_PROOF, "attempt-1", 100))
+            .ingest_proof(&scope, &proof_input(&proof, "attempt-1", 100))
             .expect("first proof")
         else {
             panic!("expected new subject");
@@ -2456,9 +2474,9 @@ mod tests {
             MAX_REVIEW_EVENTS_PER_SUBJECT
         );
 
-        let replacement_bytes = proof_with_commit_seed(0x77);
+        let replacement_bytes = proof_with_commit_seed(&proof, 0x77);
         assert_eq!(
-            queue.ingest_proof(&scope, &proof_input(&replacement_bytes, "attempt-2", 500)),
+            queue.ingest_proof(&scope, &proof_input(&replacement_bytes, "attempt-2", 150)),
             Err(HostedReviewError::EventCapacity)
         );
 
