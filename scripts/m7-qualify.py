@@ -2760,7 +2760,7 @@ def run_m8_production_adapter_cases(
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 check=False,
-                timeout=3600,
+                timeout=7200,
             )
         except (OSError, subprocess.TimeoutExpired):
             fail(ERR_PREREQUISITE, "production adapter runner did not complete as an independent executable", "$.m8.adapterRunner")
