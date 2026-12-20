@@ -1558,12 +1558,10 @@ pub fn capture_scan_with_store(
         .ok_or(ProofSnapshotError::NoCurrentView)?;
     let view = View::decode(&store.get(&view_id)?).map_err(KernelError::from)?;
     let previous_change = decode_change(store, &view.working_copy)?;
-    let previous_revision = previous_change
-        .parents
-        .first()
-        .cloned()
-        .unwrap_or_else(|| view.working_copy.clone());
-    let previous_tree = decode_change(store, &previous_revision)?.tree;
+    let (previous_revision, previous_tree) = match previous_change.parents.first() {
+        Some(parent) => (parent.clone(), decode_change(store, parent)?.tree),
+        None => (view.working_copy.clone(), previous_change.tree),
+    };
     let last = idx.ops().last().ok_or(ProofSnapshotError::NoCurrentView)?;
     let previous_log_position =
         u64::try_from(last.position).map_err(|_| ProofSnapshotError::InconsistentScan)?;
