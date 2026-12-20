@@ -9,9 +9,16 @@ v2 protected PCC and a content-addressed object root for the offline verifier.
 from __future__ import annotations
 
 import argparse
+import base64
+import hashlib
 import json
+import shutil
 import sys
 from pathlib import Path
+
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA87PrivateKey
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -21,7 +28,6 @@ import m7_wire as wire  # noqa: E402
 ZERO = bytes(48)
 PROFILE = wire.PROFILE_STRICT
 ALG = b"ML-DSA-87"
-SIGNER = bytes([77]) * 48
 DOMAIN = bytes([0xD0]) * 16
 JOURNAL = bytes([0x33]) * 16
 REPOSITORY = bytes([0x44]) * 16
@@ -32,6 +38,46 @@ ORIGIN = b"m7-protected-journey/publication-log"
 POLICY_ID = bytes([31]) * 48
 POLICY_BYTES = b"m7 protected journey policy: witness evidence required\n"
 POLICY_DIGEST = wire.canonical_policy_digest(POLICY_BYTES)
+ANCHOR_BYTES = b"pqvcs/m7-journey-anchor/v1\x00pinned"
+PUBLISHER_NOTE_KEY_NAME = b"m7-journey-publisher"
+WITNESS_TRUST_ANCHORS_TAG = b"pqvcs/witness-trust-anchors/v1\x00"
+STRICT_WITNESS_TAG = b"pqvcs/strict-witness/v1\x00"
+NOTE_ALG_ED25519 = 1
+
+
+def seed32(label: str) -> bytes:
+    return hashlib.sha256(b"pqvcs/m7-journey-key-seed/v1\x00" + label.encode("ascii")).digest()
+
+
+def mldsa_keypair(label: str) -> tuple[MLDSA87PrivateKey, bytes]:
+    sk = MLDSA87PrivateKey.from_seed_bytes(seed32(label))
+    pk = sk.public_key().public_bytes(
+        serialization.Encoding.Raw,
+        serialization.PublicFormat.Raw,
+    )
+    return sk, pk
+
+
+def ed25519_keypair(label: str) -> tuple[Ed25519PrivateKey, bytes]:
+    sk = Ed25519PrivateKey.from_private_bytes(seed32(label))
+    pk = sk.public_key().public_bytes(
+        serialization.Encoding.Raw,
+        serialization.PublicFormat.Raw,
+    )
+    return sk, pk
+
+
+def component_key_id(alg: bytes, pk: bytes) -> bytes:
+    return wire.sha384(wire.b_bytes(alg) + wire.b_bytes(pk))
+
+
+def typed_pk(alg: bytes, pk: bytes) -> bytes:
+    return wire.b_bytes(alg) + wire.b_bytes(pk)
+
+
+POLICY_PUBLISHER_SK, POLICY_PUBLISHER_PK = mldsa_keypair("policy-publisher")
+SIGNER = component_key_id(ALG, POLICY_PUBLISHER_PK)
+PUBLISHER_NOTE_SK, PUBLISHER_NOTE_PK = ed25519_keypair("publisher-note")
 
 
 def put_obj(root: Path, data: bytes) -> str:
@@ -44,33 +90,38 @@ def put_obj(root: Path, data: bytes) -> str:
     return name
 
 
-def corpus_operator_keys() -> list[tuple[bytes, bytes]]:
-    """Reuse valid typed public keys from the pinned strict corpus roster."""
-    manifest = HERE / "wire-vectors" / "manifest.json"
-    data = json.loads(manifest.read_text(encoding="utf-8"))
-    roster = bytes.fromhex(data["objects"]["strict/roster/epoch0"]["bytesHex"])
-    decoded = wire.decode_roster(roster)
-    return [(bytes(x["strictTypedPK"]), bytes(x["monitorTypedPK"])) for x in decoded["operators"]]
+def operator_version(index: int, epoch: int) -> int:
+    # Rotate operator 4 at epoch 1 and operator 2 at epoch 2.
+    if index == 4 and epoch >= 1:
+        return 1
+    if index == 2 and epoch >= 2:
+        return 1
+    return 0
+
+
+def operator_note_key_name(index: int, version: int) -> bytes:
+    return f"note-op{index}-v{version}".encode("ascii")
+
+
+def operator_keys(index: int, version: int) -> tuple[MLDSA87PrivateKey, bytes, bytes, Ed25519PrivateKey, bytes]:
+    strict_sk, strict_pk = mldsa_keypair(f"op{index}-strict-v{version}")
+    _, monitor_pk = mldsa_keypair(f"op{index}-monitor-v{version}")
+    note_sk, note_pk = ed25519_keypair(f"op{index}-note-v{version}")
+    return strict_sk, strict_pk, monitor_pk, note_sk, note_pk
 
 
 def operators(epoch: int) -> list[dict[str, object]]:
     out = []
-    keys = corpus_operator_keys()
     for index in range(1, 5):
-        # Rotate operator 4's note key at epoch 1 and operator 2's at epoch 2.
-        version = 0
-        if index == 4 and epoch >= 1:
-            version = 1
-        if index == 2 and epoch >= 2:
-            version = 1
+        version = operator_version(index, epoch)
         operator_id = bytes([0xA0 + index]) + bytes(15)
-        strict_pk, monitor_pk = keys[index - 1]
+        _, strict_pk, monitor_pk, _, _ = operator_keys(index, version)
         out.append(
             {
                 "operatorID": operator_id,
-                "strictTypedPK": strict_pk,
-                "monitorTypedPK": monitor_pk,
-                "c2spNoteKeys": [f"note-op{index}-v{version}".encode("ascii")],
+                "strictTypedPK": typed_pk(ALG, strict_pk),
+                "monitorTypedPK": typed_pk(ALG, monitor_pk),
+                "c2spNoteKeys": [operator_note_key_name(index, version)],
                 "quorum": 3,
                 "faultF": 1,
             }
@@ -80,6 +131,78 @@ def operators(epoch: int) -> list[dict[str, object]]:
 
 def operator_ids() -> list[bytes]:
     return [bytes([0xA0 + index]) + bytes(15) for index in range(1, 5)]
+
+
+def sign_c2sp_note(
+    origin: bytes,
+    tree_size: int,
+    tree_root: bytes,
+    signers: list[tuple[bytes, Ed25519PrivateKey, bytes]],
+) -> tuple[bytes, bytes]:
+    root_b64 = base64.b64encode(tree_root).decode("ascii")
+    note_text = f"{origin.decode('ascii')}\n{tree_size}\n{root_b64}\n".encode("utf-8")
+    out = bytearray(note_text)
+    out += b"\n"
+    for key_name, sk, pk in signers:
+        key_hash = hashlib.sha256(key_name + b"\n\x01" + pk).digest()[:4]
+        sig = sk.sign(note_text)
+        sig_b64 = base64.b64encode(key_hash + sig).decode("ascii")
+        out += f"\u2014 {key_name.decode('ascii')} {sig_b64}\n".encode("utf-8")
+    return note_text, bytes(out)
+
+
+def encode_strict_item(
+    *,
+    operator_id: bytes,
+    strict_sk: MLDSA87PrivateKey,
+    strict_pk: bytes,
+    roster_epoch: int,
+    tree_size: int,
+    strict_head: bytes,
+    note_text: bytes,
+) -> bytes:
+    key_id = component_key_id(ALG, strict_pk)
+    payload = bytearray(STRICT_WITNESS_TAG)
+    payload += wire.signed_header(PROFILE, ALG, [key_id])
+    payload += wire.d16(operator_id)
+    payload += wire.u64(roster_epoch)
+    payload += wire.d16(DOMAIN)
+    payload += wire.d16(PUBLICATION_LOG)
+    payload += wire.u64(1)
+    payload += wire.u64(tree_size)
+    payload += wire.id384(wire.SHA384_ALG, strict_head)
+    payload += wire.u64(0)
+    payload += wire.id384(wire.SHA384_ALG, ZERO)
+    payload += wire.id384(wire.SHA384_ALG, strict_head)
+    payload += wire.b_bytes(ORIGIN)
+    payload += wire.u64(tree_size)
+    payload += wire.b_bytes(wire.sha384(note_text))
+    payload_bytes = bytes(payload)
+    signature = strict_sk.sign(payload_bytes)
+    return wire.signature_carrier(payload_bytes, ALG, signature)
+
+
+def encode_witness_trust_anchors(genesis_roster_digest: bytes) -> bytes:
+    note_keys: dict[bytes, bytes] = {PUBLISHER_NOTE_KEY_NAME: PUBLISHER_NOTE_PK}
+    for index in range(1, 5):
+        for version in (0, 1):
+            _, _, _, _, note_pk = operator_keys(index, version)
+            note_keys[operator_note_key_name(index, version)] = note_pk
+
+    out = bytearray(WITNESS_TRUST_ANCHORS_TAG)
+    out += wire.k48(genesis_roster_digest)
+    out += wire.k48(wire.sha384(ANCHOR_BYTES))
+    out += wire.u64(2)  # Profile::Strict
+    out += wire.n32(1)
+    out += wire.b_bytes(ALG) + wire.b_bytes(POLICY_PUBLISHER_PK)
+    out += wire.b_bytes(PUBLISHER_NOTE_KEY_NAME)
+    sorted_names = sorted(note_keys.keys())
+    out += wire.n32(len(sorted_names))
+    for name in sorted_names:
+        out += wire.b_bytes(name)
+        out += wire.u64(NOTE_ALG_ED25519)
+        out += wire.b_bytes(note_keys[name])
+    return bytes(out)
 
 
 def build(args: argparse.Namespace) -> dict[str, object]:
@@ -112,7 +235,7 @@ def build(args: argparse.Namespace) -> dict[str, object]:
     rosters = [wire.encode_roster(x, operators(x), publication_log=PUBLICATION_LOG, origin=ORIGIN) for x in range(epoch + 1)]
     roster_digests = [wire.sha384(x) for x in rosters]
 
-    transitions: list[bytes] = []
+    transition_payloads: list[bytes] = []
     transition_ids = [ZERO]
     previous_transition = ZERO
     for to_epoch in range(1, epoch + 1):
@@ -140,18 +263,11 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             repository=REPOSITORY,
             target_log=PUBLICATION_LOG,
         )
-        package = wire.encode_transition_package(
-            payload,
-            ALG,
-            b"journey-transition-signature",
-            b"journey-authority-evidence",
-            b"journey-policy-commit-evidence",
-        )
-        transitions.append(package)
+        transition_payloads.append(payload)
         previous_transition = wire.sha384(payload)
         transition_ids.append(previous_transition)
 
-    policy_releases = []
+    policy_releases: list[bytes] = []
     predecessor = ZERO
     for policy_epoch in range(epoch + 1):
         payload = wire.encode_policy_release_payload(
@@ -174,17 +290,32 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             repository=REPOSITORY,
             target_log=PUBLICATION_LOG,
         )
-        policy_releases.append(wire.encode_policy_release_package(payload, ALG, b"journey-policy-signature"))
+        policy_sig = POLICY_PUBLISHER_SK.sign(payload)
+        policy_releases.append(wire.encode_policy_release_package(payload, ALG, policy_sig))
         predecessor = POLICY_DIGEST
+
+    transitions: list[bytes] = []
+    for to_epoch in range(1, epoch + 1):
+        payload = transition_payloads[to_epoch - 1]
+        transition_sig = POLICY_PUBLISHER_SK.sign(payload)
+        package = wire.encode_transition_package(
+            payload,
+            ALG,
+            transition_sig,
+            prior_receipts[to_epoch - 1],
+            policy_releases[to_epoch],
+        )
+        transitions.append(package)
 
     ids = operator_ids()
     policy_pin = {"policyID": POLICY_ID, "policyDigest": POLICY_DIGEST, "epoch": epoch, "version": epoch + 1}
     roster_pin = {"rosterDigest": roster_digests[epoch], "epoch": epoch, "quorum": 3, "faultF": 1, "operators": ids}
     strict_head = wire.sha384(b"strict-head-" + git_evidence)
+    tree_root = wire.sha256(git_evidence)
     publication_pin = {
         "origin": ORIGIN,
         "treeSize": args.tree_size,
-        "treeRoot": wire.sha256(git_evidence),
+        "treeRoot": tree_root,
         "strictHeads": [strict_head],
     }
     request = wire.encode_witness_request(
@@ -193,6 +324,29 @@ def build(args: argparse.Namespace) -> dict[str, object]:
         roster_pin=roster_pin,
         publication_pin=publication_pin,
     )
+    note_signers: list[tuple[bytes, Ed25519PrivateKey, bytes]] = [
+        (PUBLISHER_NOTE_KEY_NAME, PUBLISHER_NOTE_SK, PUBLISHER_NOTE_PK)
+    ]
+    strict_items: list[bytes] = []
+    for index in range(1, 4):
+        version = operator_version(index, epoch)
+        _, _, _, note_sk, note_pk = operator_keys(index, version)
+        note_signers.append((operator_note_key_name(index, version), note_sk, note_pk))
+    note_text, signed_note = sign_c2sp_note(ORIGIN, args.tree_size, tree_root, note_signers)
+    for index in range(1, 4):
+        version = operator_version(index, epoch)
+        strict_sk, strict_pk, _, _, _ = operator_keys(index, version)
+        strict_items.append(
+            encode_strict_item(
+                operator_id=ids[index - 1],
+                strict_sk=strict_sk,
+                strict_pk=strict_pk,
+                roster_epoch=epoch,
+                tree_size=args.tree_size,
+                strict_head=strict_head,
+                note_text=note_text,
+            )
+        )
     chain_links = prior_receipts[-1:] if epoch else []
     receipt = wire.encode_witness_receipt(
         request_bytes=request,
@@ -200,8 +354,8 @@ def build(args: argparse.Namespace) -> dict[str, object]:
         roster_pin=roster_pin,
         publication_pin=publication_pin,
         counted_operators=ids[:3],
-        signed_note=b"journey note " + git_evidence,
-        strict_items=[b"journey strict item " + git_evidence],
+        signed_note=signed_note,
+        strict_items=strict_items,
         chain_link_evidence=chain_links,
     )
 
@@ -215,14 +369,15 @@ def build(args: argparse.Namespace) -> dict[str, object]:
         return {"kind": wire.EVIDENCE_KIND[kind], "index": index, "contentID": wire.sha384(data), "inline": data}
 
     entries = [
-        inline("anchor", 0, b"journey trust anchor epoch " + str(epoch).encode("ascii")),
-        inline("checkpoint", 0, b"journey checkpoint " + git_evidence),
-        inline("strict-item", 0, b"journey strict item " + git_evidence),
+        inline("anchor", 0, ANCHOR_BYTES),
+        inline("checkpoint", 0, signed_note),
         inline("git-mapping", 0, git_evidence),
         inline("live-check", 0, b"journey live check " + git_evidence),
         external("request", 0, request),
         external("receipt", 0, receipt),
     ]
+    for index, item in enumerate(strict_items):
+        entries.append(inline("strict-item", index, item))
     for index, data in enumerate(policy_releases):
         entries.append(external("policy-chain", index, data))
     for index, data in enumerate(rosters):
@@ -260,11 +415,13 @@ def build(args: argparse.Namespace) -> dict[str, object]:
         strict=True,
         reconciliation=reconciliation,
     )
+    trust_anchors = encode_witness_trust_anchors(roster_digests[0])
     (outdir / "proof.ocp").write_bytes(proof)
     (outdir / "descriptor.bin").write_bytes(descriptor)
     (outdir / "reconciliation.bin").write_bytes(reconciliation)
     (outdir / "request.bin").write_bytes(request)
     (outdir / "receipt.bin").write_bytes(receipt)
+    (outdir / "trust-anchors.bin").write_bytes(trust_anchors)
     metadata = {
         "epoch": epoch,
         "treeSize": args.tree_size,
@@ -273,6 +430,7 @@ def build(args: argparse.Namespace) -> dict[str, object]:
         "publicationDigest": digests["publicationDigest"].hex(),
         "envelopeDigest": digests["envelopeDigest"].hex(),
         "gitEvidenceDigest": wire.sha384(git_evidence).hex(),
+        "trustAnchorsDigest": wire.sha384(trust_anchors).hex(),
         "evaluationTimeMs": args.evaluation_time,
         "objectCount": len(list(objects.iterdir())),
     }
@@ -328,6 +486,9 @@ def build_substituted(args: argparse.Namespace) -> dict[str, object]:
     put_obj(objects, donor_receipt)
     (outdir / "proof.ocp").write_bytes(proof)
     (outdir / "descriptor.bin").write_bytes(descriptor)
+    base_trust_anchors = Path(args.base_descriptor).parent / "trust-anchors.bin"
+    if base_trust_anchors.is_file():
+        shutil.copy2(base_trust_anchors, outdir / "trust-anchors.bin")
     metadata = {
         "substituted": True,
         "evaluationTimeMs": args.evaluation_time,

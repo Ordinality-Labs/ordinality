@@ -72,6 +72,9 @@ def snapshot_tree(root: Path) -> list[tuple[str, bytes]]:
 def copy_export(source: Path, target: Path) -> None:
     target.mkdir(parents=True)
     shutil.copy2(source / "change.ocp", target / "change.ocp")
+    trust_anchors = source / "trust-anchors.bin"
+    if trust_anchors.is_file():
+        shutil.copy2(trust_anchors, target / "trust-anchors.bin")
     objects = source / "objects"
     if objects.is_dir():
         shutil.copytree(objects, target / "objects")
@@ -82,6 +85,8 @@ def verify(binary: Path, cwd: Path, object_root: bool, evaluation_time: int | No
     command = [str(binary), "proof", "verify", "change.ocp"]
     if object_root:
         command += ["--object-root", "objects"]
+    if (cwd / "trust-anchors.bin").is_file():
+        command += ["--witness-trust-anchors", "trust-anchors.bin"]
     if evaluation_time is not None:
         command += ["--evaluation-time", str(evaluation_time)]
     command.append("--json")
