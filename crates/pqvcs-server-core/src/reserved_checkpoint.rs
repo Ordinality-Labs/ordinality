@@ -34,10 +34,7 @@ impl ReservedCheckpointFamily {
     /// Recognise an exact reserved spelling. Case, whitespace, version and
     /// prefix variants are all rejected with [`RefusalReason::MalformedInput`].
     pub fn parse(text: &str) -> Result<Self, RefusalReason> {
-        Self::ALL
-            .into_iter()
-            .find(|family| family.tag() == text)
-            .ok_or(RefusalReason::MalformedInput)
+        crate::reserved::parse_reserved_tag(&Self::ALL, Self::tag, text)
     }
 
     /// Emission is never available from the core.
