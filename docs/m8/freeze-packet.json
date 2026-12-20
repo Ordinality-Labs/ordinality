@@ -1,10 +1,10 @@
 {
   "schema": "pqvcs/m8-freeze-packet/v1",
-  "packetId": "M8-5.1-freeze-packet-9f0886ce",
+  "packetId": "M8-5.1-freeze-packet-1f07c101",
   "status": "candidate-complete",
-  "generatedAtMs": 1797756107016,
+  "generatedAtMs": 1797784214515,
   "candidate": {
-    "sourceRevision": "9f0886ce53eb259909a0f9100a83adf1fcd40a73",
+    "sourceRevision": "1f07c10151d4097383d7bc6113a4067c477b1610",
     "sourceDirty": false,
     "inputDigest": "sha384:ad90236fcb00d8984c4539884718c01a831afa98c1ee9a6d3f264c4105f97ab47b8b965f4d15cbed623106e1fef9f870",
     "configurationDigest": "sha384:dfcd967e35f9a301da1b2c559c2162c92fec4dbda6ebe7eadac69ebefa4049474c8ea1250c1182c36ca7ae5fc72671d6",
@@ -12,9 +12,16 @@
     "toolchainDigest": "sha384:ab4c8ec76baa1e108bec3dbf47556c0ef2223e28f05f1a0afb8cce45b8d119e20293990f2f88215b23e7d1ea946dbe0f",
     "caseRegistryDigest": "sha384:724f4e6990112a622959b9116a4d07911efe95b88ed950aa50a5fabcae7b3a7fb246e58163015b41de49b74e3a291f94",
     "binaryDigests": {
-      "ord-linux-replay": "sha384:2f61f6a7a87ab3246d54727f23847bfb145179ed9e08feff5185b7e0ba3e648589ede931f84a38a9d186b35c78356ee6",
-      "ord-windows-replay": "sha384:21bce1ddf4b25984edd9f892d9c9526f9d2eb124cacd1dae717097cbbd4fb0940e5a19be31dfdf0f72b9a0b62f66e7e8",
-      "ord-linux-matrix-candidate": "sha384:8760b75cc253649c47408e6bb3c84c0a52abc2aa6d2d0c15e9404211e00de04e4c751342c8280f64ddea0ebf56a9b65a"
+      "ord-linux-replay": "sha384:9d624cf0445ebd9496d69e3d6887160a873331322ef6d09aca1fd792542f79fc85049ae1b1c49ae402a6bc9fc45101f0",
+      "ord-windows-replay": "sha384:92f6f34a0b40fb9b5ef2cfdef56101a19049e7987a8b414f156ca55c12927712171622e14e07362c40e866a7c6e42b5b",
+      "pqvcs-m8-production-adapter-linux": "sha384:dcc3de0224bf8db05ad1d67a6747bf2b013384a9c2f3509273a1f9f87bc59313779e0ea278eaea28e43f4ae6b456b426",
+      "backup-custody-linux": "sha384:de4e2caf34eeec85fd85b66c6dddb794da114ed76bd0e6d0c6e448b7f819482eec41f2dbbb8eb9eae1b8fe3f0459970f",
+      "ord-hosted-client-linux": "sha384:9d624cf0445ebd9496d69e3d6887160a873331322ef6d09aca1fd792542f79fc85049ae1b1c49ae402a6bc9fc45101f0",
+      "ord-local-linux": "sha384:9d624cf0445ebd9496d69e3d6887160a873331322ef6d09aca1fd792542f79fc85049ae1b1c49ae402a6bc9fc45101f0",
+      "postgres-linux": "sha384:a2db135a8717b6208749deb31387c8d528e8999de5ec77c1a76a7731c0669ede501c55256a4bec6150315da0b15c9bcb",
+      "pqvcs-hosted-service-linux": "sha384:63094cd1366cf1ea5666e4071dfd82f41428746a3b68eabb889764e29f112ae147b533937e6f7c05fd788a4ef01e8e1f",
+      "telemetry-server-linux": "sha384:c2635ff003521638eb2cd610d4667925193cea148d36672a42871cf82731898b690f47d608cd8b5657c3dc218940fd94",
+      "witness-operator-linux": "sha384:a244705d1862b34fab498248bed5a4a77bc76f70fc62d59f11b6781b4c7dce0092972f390995aa44f0e6e76174e611be"
     }
   },
   "sections": {
@@ -42,24 +49,76 @@
     ],
     "matrixResults": [
       {
-        "kind": "m8-matrix-result-9f0886ce",
-        "digest": "sha384:0904d8e3a1a455bab409d006885e844569bc8c8892a2fee44e2f744f415ab32c52c5431abaee985841eb3b35013f5513"
+        "kind": "m8-matrix-result-1f07c101",
+        "digest": "sha384:257e8924087b41ca4411d095d87e098daefe39913970e7d5ed7b558d37e2c956f63ec840692791320329eb08bd30a3d3"
       }
     ],
     "realLaneEvidence": [
       {
-        "kind": "m8-adapter-fail-closed-network-and-w3-inventory",
-        "digest": "sha384:724f4e6990112a622959b9116a4d07911efe95b88ed950aa50a5fabcae7b3a7fb246e58163015b41de49b74e3a291f94"
+        "kind": "m8-real-network-1f07c101",
+        "digest": "sha384:477e22f3038edf03b39948a7cae0f87caccd10b6b883bbfa3e602e4e35d05bc36b8992f53001d3c2cd72dc28fd183b5e"
+      },
+      {
+        "kind": "m8-real-store-1f07c101",
+        "digest": "sha384:ba0780f88af8a20e510f8a0a052a3662f8abac2e5bd19c686a469aad5563183fe39a595d88bced91b7bc14bd4eb13880"
+      },
+      {
+        "kind": "m8-real-policy-1f07c101",
+        "digest": "sha384:0ca570e73eb863b0e426c9d98060d137e1d8b8e00c4a6eb6576ae17a99ae7749a34ec3b21ea8e53433320278ee5a6a65"
+      },
+      {
+        "kind": "m8-real-review-1f07c101",
+        "digest": "sha384:a24ba27836f74bcca2c8f0de9a31e23a6a34362e48d96c05fbf50bd584df74f10e74717fa42e865212d325a73046e45c"
+      },
+      {
+        "kind": "m8-real-witness-1f07c101",
+        "digest": "sha384:085bfe702c3dd55f49a13abee8b54e92f3911ca6b086ac30f9829b62e9ad419508ae71190465c63d3aef72e40e269ba8"
+      },
+      {
+        "kind": "m8-real-protected-1f07c101",
+        "digest": "sha384:33eacaac0698e67d71fb07083b966451da784116a8be0a9ee17941208fe850b3a6106a776bfc80638cee82ee448dbea7"
+      },
+      {
+        "kind": "m8-real-lifecycle-1f07c101",
+        "digest": "sha384:510f1914320edf34d1e49564b16033f9f39cf268bf549f31e717398fe14227cd51ee3bc0bd261dcee9d6628fe1fbb87f"
+      },
+      {
+        "kind": "m8-real-exit-1f07c101",
+        "digest": "sha384:f42d1b94cb8e5ef2ffd4fbe6e11b83f72ac63c066c1f69d90f6bcba2c4c081d2aabfb88c8b84e3bb9770e7253ed9922f"
+      },
+      {
+        "kind": "m8-real-backup-1f07c101",
+        "digest": "sha384:f89ac2b87591145465283544cefe67146131cb1ee2c9a9da730cd48427edede2350dc295f40fea73c518ed578dcadae9"
+      },
+      {
+        "kind": "m8-real-restore-1f07c101",
+        "digest": "sha384:fbc862d2fe73fc3392407243eae76c7826473ee3c11d360f109ee0beabffcdc62c299857fb4c63227c724818299654ba"
+      },
+      {
+        "kind": "m8-real-incident-1f07c101",
+        "digest": "sha384:268ee9d02ccf6089d8563444519d72f3d944016a4dfd4aa183ade79504f26fcfce79cd76fb0007e16a2590cf48efe6b2"
+      },
+      {
+        "kind": "m8-real-rollout-1f07c101",
+        "digest": "sha384:b04b41ab0afc27cb4130dc2c47dcd442c6e4be0aa5eb452c655f6334a6d50395d40f9c00cb15b91e5e813b6b4c68523a"
+      },
+      {
+        "kind": "m8-replay-linux-1f07c101",
+        "digest": "sha384:47d48a3e62a4728470114255c005cf7f0cb36ed0f808f516786d78d2940edc00520f6019ac45e4f2ef6127e9d54379df"
+      },
+      {
+        "kind": "m8-replay-windows-1f07c101",
+        "digest": "sha384:67ab874371f1a86bc214bb8f7b4876aa7d00d3133ef0ef5afe6a6cccb501b9484919554051b0bc327f8f1a50d3c94597"
       }
     ],
     "nativeEvidence": [
       {
-        "kind": "m8-4.3-native-linux-real",
-        "digest": "sha384:29e518b6dd127f14dcb88e42d8be667e0ff6a0472f11a14d447b16b671cdb7562d0b22fabd40c909d54af51ac375780a"
+        "kind": "m8-4.3-native-linux-real-1f07c101",
+        "digest": "sha384:d4bf609ce86d1d09f12ab5b653d6a8ee4d5657a9ae7fb730a358f0919bcf24a8faa00fadb8474693e1aa9d8f41e0a1e6"
       },
       {
-        "kind": "m8-4.4-native-windows-real",
-        "digest": "sha384:288c5cf7feddc5c64abd04821db2c2c556ee783b3dc80c209eed35744b6e77afcd38de2d2e91b4478df7c901c18b490a"
+        "kind": "m8-4.4-native-windows-real-1f07c101",
+        "digest": "sha384:6cc02847257fcccd8dee519b4ef618ce5b83f568072a5acaae92d0d030144df0e01bb4d2f474d9abb43d7e76a6116edb"
       }
     ],
     "drills": [
