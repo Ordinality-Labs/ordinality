@@ -1,4 +1,6 @@
-//! Safe regular-file open and bounded-read helpers that refuse non-regular files and cap memory use.
+//! Safe regular-file open and bounded-read helpers that avoid blocking on
+//! Unix FIFOs, optionally refuse symlinks/reparse points/non-regular files,
+//! and cap memory use.
 
 use std::fs::File;
 use std::io::{self, Read};
@@ -16,6 +18,30 @@ pub enum BoundedFile {
     NotRegular,
     /// The regular file exceeds the configured byte limit.
     TooLarge,
+}
+
+/// Opens `path` read-only without blocking on Unix FIFOs, following symlinks.
+///
+/// Callers must check `file.metadata()?.is_file()` on the returned descriptor
+/// before reading if non-regular files must be rejected.
+#[cfg(unix)]
+pub fn open_read_only_nonblock(path: &Path) -> io::Result<File> {
+    use rustix::fs::{open, Mode, OFlags};
+
+    Ok(File::from(open(
+        path,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?))
+}
+
+/// Opens `path` read-only without blocking on Unix FIFOs, following symlinks.
+///
+/// Callers must check `file.metadata()?.is_file()` on the returned handle
+/// before reading if non-regular files must be rejected.
+#[cfg(not(unix))]
+pub fn open_read_only_nonblock(path: &Path) -> io::Result<File> {
+    std::fs::OpenOptions::new().read(true).open(path)
 }
 
 /// Opens an existing regular file for reading without following symlinks or
