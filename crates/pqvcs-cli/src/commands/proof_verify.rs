@@ -542,13 +542,6 @@ fn resolve_objects_from_roots_with_budget(
     Ok(objects)
 }
 
-fn resolve_objects_from_roots(
-    roots: &[PathBuf],
-    required: &BTreeSet<[u8; 48]>,
-) -> Result<BTreeMap<Vec<u8>, Vec<u8>>, CliError> {
-    resolve_objects_from_roots_with_budget(roots, required, ObjectRootBudget::default())
-}
-
 fn objects_from_roots_with_budget(
     roots: &[PathBuf],
     budget: ObjectRootBudget,
@@ -567,7 +560,7 @@ fn objects_from_roots_with_budget(
                 source,
             })?;
             let child = entry.path();
-            let metadata = entry.metadata().map_err(|source| CliError::Io {
+            let metadata = fs::symlink_metadata(&child).map_err(|source| CliError::Io {
                 path: child.clone(),
                 source,
             })?;
@@ -601,6 +594,13 @@ pub(crate) fn objects_from_roots(
     objects_from_roots_with_budget(roots, ObjectRootBudget::default())
 }
 
+fn resolve_objects_from_roots(
+    roots: &[PathBuf],
+    required: &BTreeSet<[u8; 48]>,
+) -> Result<BTreeMap<Vec<u8>, Vec<u8>>, CliError> {
+    resolve_objects_from_roots_with_budget(roots, required, ObjectRootBudget::default())
+}
+
 fn object_ids(objects: &BTreeMap<Vec<u8>, Vec<u8>>) -> BTreeSet<Vec<u8>> {
     objects.keys().cloned().collect()
 }
@@ -632,6 +632,7 @@ pub fn verify(args: &ProofVerifyArgs) -> Result<(), CliError> {
                 exit_code: 1,
             }
         })?;
+    let version = bundle.envelope.version;
     let objects = if args.object_roots.is_empty() {
         BTreeMap::new()
     } else {
@@ -649,7 +650,6 @@ pub fn verify(args: &ProofVerifyArgs) -> Result<(), CliError> {
             resolve_objects_from_roots(&args.object_roots, &required)?
         }
     };
-    let version = bundle.envelope.version;
     let mut verdict = evaluate_at_with_objects(&bytes, args.evaluation_time, &objects);
     if matches!(verdict, ProofVerdict::Accepted(_)) && !args.object_roots.is_empty() {
         let available = object_ids(&objects);
