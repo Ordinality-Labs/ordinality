@@ -135,7 +135,12 @@ class GitHooksTest(unittest.TestCase):
         self.copy_hook_support()
         write_executable(
             self.repo / "scripts" / "check.sh",
-            "#!/usr/bin/env bash\nprintf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\n",
+            "#!/usr/bin/env bash\n"
+            "if [ -n \"${GIT_DIR:-}\" ] || [ -n \"${GIT_WORK_TREE:-}\" ] || [ -n \"${GIT_INDEX_FILE:-}\" ]; then\n"
+            "  printf 'git environment leaked\\n' >&2\n"
+            "  exit 99\n"
+            "fi\n"
+            "printf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\n",
         )
         return old_sha, new_sha
 
@@ -186,11 +191,16 @@ class GitHooksTest(unittest.TestCase):
         )
         write_text(
             self.repo / "scripts" / "automation" / "test_sample.py",
-            "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
+            "import subprocess\nimport tempfile\nimport unittest\nfrom pathlib import Path\n\n\nclass SampleTest(unittest.TestCase):\n    def test_ok(self):\n        with tempfile.TemporaryDirectory() as temp:\n            subprocess.run([\"git\", \"-C\", temp, \"init\"], check=True, capture_output=True)\n            subprocess.run([\"git\", \"-C\", temp, \"config\", \"user.name\", \"Sample\"], check=True, capture_output=True)\n            subprocess.run([\"git\", \"-C\", temp, \"config\", \"user.email\", \"sample@example.invalid\"], check=True, capture_output=True)\n            Path(temp, \"ok.txt\").write_text(\"ok\\n\")\n            subprocess.run([\"git\", \"-C\", temp, \"add\", \"ok.txt\"], check=True, capture_output=True)\n            subprocess.run([\"git\", \"-C\", temp, \"commit\", \"-m\", \"sample\"], check=True, capture_output=True)\n",
         )
         write_executable(
             self.repo / "scripts" / "check.sh",
-            "#!/usr/bin/env bash\nprintf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\n",
+            "#!/usr/bin/env bash\n"
+            "if [ -n \"${GIT_DIR:-}\" ] || [ -n \"${GIT_WORK_TREE:-}\" ] || [ -n \"${GIT_INDEX_FILE:-}\" ]; then\n"
+            "  printf 'git environment leaked\\n' >&2\n"
+            "  exit 99\n"
+            "fi\n"
+            "printf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\n",
         )
         git(self.repo, "add", ".")
         git(self.repo, "commit", "-m", "initial")
@@ -355,6 +365,27 @@ class GitHooksTest(unittest.TestCase):
         fallback = self.run_hook(".githooks/pre-commit", env_py)
         self.assertEqual(fallback.returncode, 0, fallback.stdout + fallback.stderr)
         self.assertIn("GitHub Actions SHA pinning", fallback.stdout)
+
+    def test_python_checks_are_isolated_from_hook_git_environment(self):
+        self.init_hook_repo()
+        bin_dir = self.make_cargo_stubs()
+        env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=self.tmp_root / "cargo.log")
+        env["GIT_DIR"] = str(self.repo / ".git")
+        env["GIT_WORK_TREE"] = str(self.repo)
+        env["GIT_INDEX_FILE"] = str(self.repo / ".git" / "index")
+
+        pre_commit = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(pre_commit.returncode, 0, pre_commit.stdout + pre_commit.stderr)
+        self.assertIn("automation unit tests", pre_commit.stdout)
+
+        write_executable(
+            bin_dir / "pwsh",
+            "#!/bin/sh\nprintf 'ran\n' >> \"$HOOK_TEST_CHECK_LOG\"\nexit 0\n",
+        )
+        env["HOOK_TEST_CHECK_LOG"] = str(self.tmp_root / "check.log")
+        pre_push = self.run_hook(".githooks/pre-push", env, "", "origin")
+        self.assertEqual(pre_push.returncode, 0, pre_push.stdout + pre_push.stderr)
+        self.assertIn("automation unit tests", pre_push.stdout)
 
     def test_pre_push_standalone_workflow_and_automation_diffs(self):
         base_sha = self.init_hook_repo()
