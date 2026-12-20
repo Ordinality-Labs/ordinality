@@ -18,6 +18,8 @@ use crate::CliError;
 pub enum ProofCommand {
     /// Create a proof-carrying change from the working copy.
     Create(super::proof_create::ProofCreateArgs),
+    /// Issue a device-signed agent change warrant for an active agent run.
+    Warrant(super::proof_create::ProofWarrantArgs),
     /// Verify one portable proof bundle without repository or network access.
     Verify(super::proof_verify::ProofVerifyArgs),
     /// Compose a protected proof from explicit local evidence.
@@ -40,6 +42,7 @@ pub struct ShowArgs {
 pub fn proof(command: &ProofCommand, ctx: &RunContext) -> Result<(), CliError> {
     match command {
         ProofCommand::Create(args) => super::proof_create::create(args, ctx),
+        ProofCommand::Warrant(args) => super::proof_create::warrant(args),
         ProofCommand::Verify(args) => super::proof_verify::verify(args, ctx),
         ProofCommand::Protect(args) => super::proof_protect::protect(args),
         ProofCommand::Show(args) => show(args, ctx),

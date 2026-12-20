@@ -85,7 +85,9 @@ pub mod client_freshness;
 pub mod closure_backup;
 pub mod git_closure_privacy;
 pub mod helpers;
+pub mod m6_signed_proof;
 pub mod monitor_f3;
+
 pub mod prepare;
 pub mod stop_observation;
 pub mod tombstones;

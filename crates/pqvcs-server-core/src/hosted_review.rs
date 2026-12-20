@@ -26,7 +26,7 @@ use std::fmt;
 
 use crate::change_proof::{
     self, Digest384, IncompleteProof, MissingDependency, PccRefusal, ProofEnvelope, ProofRecord,
-    ProofVerdict, RecordKind,
+    ProofTrustAnchors, ProofVerdict, RecordKind, RefusalCode,
 };
 use crate::hosted_enrollment::HostedScope;
 use crate::rec_codec::{put_b, RecordError};
@@ -1094,12 +1094,34 @@ pub struct SharedExceptionQueue {
     active_proof_lanes: BTreeMap<(HostedScope, Vec<u8>), BTreeSet<[u8; 16]>>,
     scope_subjects: BTreeMap<HostedScope, BTreeSet<(u64, [u8; 16])>>,
     active_scope_subjects: BTreeMap<HostedScope, BTreeSet<(u64, [u8; 16])>>,
+    trust_anchors: BTreeMap<HostedScope, ProofTrustAnchors>,
 }
 
 impl SharedExceptionQueue {
     /// Creates an empty queue.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Registers cryptographic proof trust anchors for `scope`.
+    ///
+    /// Proof ingestion fails closed unless trust anchors are registered for the
+    /// target scope.
+    pub fn set_trust_anchors(
+        &mut self,
+        scope: HostedScope,
+        anchors: ProofTrustAnchors,
+    ) -> Result<(), HostedReviewError> {
+        if anchors.is_empty() {
+            return Err(malformed("trust anchors"));
+        }
+        self.trust_anchors.insert(scope, anchors);
+        Ok(())
+    }
+
+    /// Returns the registered proof trust anchors for `scope`, if any.
+    pub fn trust_anchors(&self, scope: &HostedScope) -> Option<&ProofTrustAnchors> {
+        self.trust_anchors.get(scope)
     }
 
     /// Returns the number of distinct grouped subjects.
@@ -1149,24 +1171,33 @@ impl SharedExceptionQueue {
         let envelope =
             change_proof::decode(&input.proof_bytes).map_err(HostedReviewError::ProofEvidence)?;
         validate_proof_scope(&envelope, scope)?;
-        let (kind, outcome, basis, missing) =
-            match change_proof::evaluate_decoded(&envelope, None, None) {
-                ProofVerdict::Accepted(_) => (
-                    QueueItemKind::AcceptedProof,
-                    QueueOutcome::Accepted,
-                    VerificationBasis::VerifiedProof,
-                    Vec::new(),
-                ),
-                ProofVerdict::Incomplete(IncompleteProof { missing }) => (
-                    QueueItemKind::IncompleteEvidence,
-                    QueueOutcome::Incomplete,
-                    VerificationBasis::IncompleteProof,
-                    missing.into_iter().collect(),
-                ),
-                ProofVerdict::Refused(refusal) => {
-                    return Err(HostedReviewError::ProofRefused(refusal));
-                }
-            };
+        let Some(trust_anchors) = self.trust_anchors.get(scope) else {
+            return Err(HostedReviewError::ProofRefused(PccRefusal::new(
+                RefusalCode::AcwSignatureInvalid,
+                "trustAnchors",
+            )));
+        };
+        let (kind, outcome, basis, missing) = match change_proof::evaluate_verified(
+            &input.proof_bytes,
+            input.logical_time_ms,
+            trust_anchors,
+        ) {
+            ProofVerdict::Accepted(_) => (
+                QueueItemKind::AcceptedProof,
+                QueueOutcome::Accepted,
+                VerificationBasis::VerifiedProof,
+                Vec::new(),
+            ),
+            ProofVerdict::Incomplete(IncompleteProof { missing }) => (
+                QueueItemKind::IncompleteEvidence,
+                QueueOutcome::Incomplete,
+                VerificationBasis::IncompleteProof,
+                missing.into_iter().collect(),
+            ),
+            ProofVerdict::Refused(refusal) => {
+                return Err(HostedReviewError::ProofRefused(refusal));
+            }
+        };
         let trace = proof_trace(&envelope, proof_bytes_digest)?;
         let key = ProofGroupKey {
             scope: scope.clone(),
