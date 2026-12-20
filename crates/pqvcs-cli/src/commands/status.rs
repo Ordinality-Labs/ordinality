@@ -1,8 +1,6 @@
 //! `ord status` (Requirements 8.11, 10.8, 11.4).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::env;
-use std::fs;
 use std::io::{self, Write};
 use std::path::PathBuf;
 
@@ -13,10 +11,12 @@ use pqvcs_kernel::git::{GitId, HeadState};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, Conflict, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
+use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
+use super::RunContext;
 use crate::display::{escape, shell_quote};
 use crate::error::CliError;
 use crate::git::attributes::Attributes;
@@ -24,7 +24,7 @@ use crate::git::binary::Git;
 use crate::git::config::{self, GitConfig};
 use crate::git::convert::{self, Cleaned};
 use crate::git::refs::{self, GitState};
-use crate::git::{colocate, index};
+use crate::git::{colocate, index, MAX_EXPORT_MARKER_BYTES};
 use crate::keys::{current_signer, ensure_key_store_outside_repo};
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
@@ -38,12 +38,8 @@ const REVISION_PREFIX_CHARS: usize = 12;
 const CHANGE_PREFIX_CHARS: usize = 8;
 
 /// Snapshots the working copy and shows what changed.
-pub fn status() -> Result<(), CliError> {
-    let cwd = env::current_dir().map_err(|source| CliError::Io {
-        path: PathBuf::from("<current directory>"),
-        source,
-    })?;
-    let repo = Repo::open(&cwd, LockMode::Write)?;
+pub fn status(ctx: &RunContext) -> Result<(), CliError> {
+    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let (mut idx, open_report) = OpIndex::open(&repo)?;
     if open_report.discarded_tail_bytes != 0 {
         write_warning("discarded an unacknowledged operation log tail into a sidecar file");
@@ -342,11 +338,17 @@ fn observe_git(repo: &Repo) -> Result<Option<GitObservation>, CliError> {
 /// Whether `.sor/git/export-pending` records a pending Git index update.
 fn pending_index_update(repo: &Repo) -> Result<bool, CliError> {
     let path = repo.dir().join("git").join("export-pending");
-    match fs::read(&path) {
-        Ok(bytes) => Ok(bytes
+    match read_bounded(&path, MAX_EXPORT_MARKER_BYTES) {
+        Ok(BoundedFile::Bytes(bytes)) => Ok(bytes
             .split(|byte| *byte == b'\n')
             .any(|line| line == b"index = pending")),
-        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(false),
+        Ok(BoundedFile::NotFound) => Ok(false),
+        Ok(BoundedFile::NotRegular) => Err(CliError::GitData(
+            ".sor/git/export-pending is not a regular file",
+        )),
+        Ok(BoundedFile::TooLarge) => Err(CliError::GitData(
+            ".sor/git/export-pending exceeds size limit",
+        )),
         Err(source) => Err(CliError::Io { path, source }),
     }
 }
@@ -841,5 +843,44 @@ mod tests {
         assert!(out
             .bytes()
             .all(|b| b == b'\n' || (0x20..=0x7e).contains(&b)));
+    }
+
+    #[test]
+    fn pending_index_update_rejects_oversized_and_non_regular_files() {
+        let f = fixture();
+        let path = f.repo.dir().join("git").join("export-pending");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+        assert!(!pending_index_update(&f.repo).unwrap());
+
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(MAX_EXPORT_MARKER_BYTES + 1)
+            .unwrap();
+        assert!(matches!(
+            pending_index_update(&f.repo),
+            Err(CliError::GitData(_))
+        ));
+        std::fs::remove_file(&path).unwrap();
+
+        #[cfg(unix)]
+        {
+            use rustix::fs::{mkfifoat, Mode, CWD};
+            use std::os::unix::fs::symlink;
+
+            mkfifoat(CWD, &path, Mode::RUSR | Mode::WUSR).unwrap();
+            assert!(matches!(
+                pending_index_update(&f.repo),
+                Err(CliError::GitData(_))
+            ));
+            std::fs::remove_file(&path).unwrap();
+
+            symlink("/dev/null", &path).unwrap();
+            assert!(matches!(
+                pending_index_update(&f.repo),
+                Err(CliError::GitData(_))
+            ));
+            std::fs::remove_file(&path).unwrap();
+        }
     }
 }
