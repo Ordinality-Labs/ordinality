@@ -305,6 +305,18 @@ fn scan_revision_with_preserved(
     Ok(scan)
 }
 
+/// [`scan_revision`] over a caller-supplied object store. Objects written
+/// while scanning remain the caller's responsibility; no batch is finished
+/// here.
+pub(crate) fn scan_revision_with_store(
+    repo: &Repo,
+    idx: &OpIndex,
+    include: &[Vec<u8>],
+    scan_store: &dyn ObjectStore,
+) -> Result<RevisionScan, CliError> {
+    scan_revision_with_store_at(repo, idx, include, scan_store, None)
+}
+
 /// [`scan_revision`] over a caller-supplied object store with an optional
 /// explicit revision timestamp. Objects written while scanning remain the
 /// caller's responsibility; no batch is finished here.
