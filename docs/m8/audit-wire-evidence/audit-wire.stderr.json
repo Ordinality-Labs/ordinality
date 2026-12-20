@@ -1,0 +1,1 @@
+{"error":{"code":"ERR_M8_EVIDENCE","message":"audit contains an open finding","path":"$.findings[].status"},"schema":"pqvcs/m8-check-error/v1"}

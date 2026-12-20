@@ -94,6 +94,11 @@ $hadM5OfflineRunner = Test-Path Env:ORD_M5_OFFLINE_RUNNER
 $originalM5OfflineRunner = $env:ORD_M5_OFFLINE_RUNNER
 $hadM6OfflineRunner = Test-Path Env:ORD_M6_OFFLINE_RUNNER
 $originalM6OfflineRunner = $env:ORD_M6_OFFLINE_RUNNER
+$hadM7OfflineProbeReceipt = Test-Path Env:ORD_M7_OFFLINE_PROBE_RECEIPT
+$originalM7OfflineProbeReceipt = $env:ORD_M7_OFFLINE_PROBE_RECEIPT
+$hadM7OfflineProbeNonce = Test-Path Env:ORD_M7_OFFLINE_PROBE_NONCE
+$originalM7OfflineProbeNonce = $env:ORD_M7_OFFLINE_PROBE_NONCE
+$offlineProbeReceiptPath = $null
 $startedSccache = $false
 
 function Read-CargoConfigRustcWrapper([string]$ConfigPath) {
@@ -431,6 +436,9 @@ try {
         throw "Python 3 is required for $purpose."
     }
 
+    $offlinePython = $null
+    $offlineRunnerPath = $null
+    $offlineRunnerPrefix = $null
     if ($env:CI) {
         $offlinePython = Resolve-PythonCommand "the M7 offline isolation runner"
         $offlineRunnerPath = Join-Path (Get-Location).Path "scripts\m7-offline.py"
@@ -445,6 +453,20 @@ try {
         if ($LASTEXITCODE -ne 0) {
             Write-Host "FAILED: $name" -ForegroundColor Red
             exit $LASTEXITCODE
+        }
+    }
+
+    if ($env:CI -and -not $CiBuild -and -not $CiStatic -and $CiLane -eq "" -and -not $hadM7OfflineProbeReceipt) {
+        if ($env:ORD_M6_OFFLINE_RUNNER -eq $offlineRunnerPrefix -or $env:ORD_M5_OFFLINE_RUNNER -eq $offlineRunnerPrefix) {
+            $probeReceiptBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
+            $offlineProbeReceiptPath = Join-Path $probeReceiptBase ("ord-m7-probe-receipt-{0}.json" -f [Guid]::NewGuid().ToString("N"))
+            $env:ORD_M7_OFFLINE_PROBE_NONCE = [Guid]::NewGuid().ToString("N")
+            Step "M7 offline isolation preflight probe" { & $offlinePython $offlineRunnerPath probe --receipt-out $offlineProbeReceiptPath }
+            if (-not (Test-Path -LiteralPath $offlineProbeReceiptPath -PathType Leaf)) {
+                Write-Host "FAILED: M7 offline isolation preflight probe (missing probe receipt)" -ForegroundColor Red
+                exit 2
+            }
+            $env:ORD_M7_OFFLINE_PROBE_RECEIPT = $offlineProbeReceiptPath
         }
     }
 
@@ -606,11 +628,18 @@ try {
     if (Test-StepEnabled "ClippyDefault") {
         Step "cargo clippy" { cargo clippy @cargoWrapperArgs --locked --workspace --all-targets @featureArgs -- -D warnings }
     }
+    # The default pass above already lints every workspace target. Secondary
+    # feature passes only lint targets affected by each feature configuration:
+    # - fault-injection: pqvcs-cli's lib hooks and fault_integration test.
+    # - --no-default-features: the four interim-backend libs, the pqvcs-sign
+    #   and ord binaries, and the integration/backend_integration tests.
+    # Extend these target lists if new fault-injection or interim-backend
+    # binaries, crates, or integration tests are added.
     if (Test-StepEnabled "ClippyFault") {
-        Step "cargo clippy (fault injection)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings }
+        Step "cargo clippy (fault injection)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-cli --lib --test fault_integration --features fault-injection -- -D warnings }
     }
     if (Test-StepEnabled "ClippyNoDefault") {
-        Step "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interim --all-targets -- -D warnings }
+        Step "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interim --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration -- -D warnings }
     }
     if (Test-StepEnabled "StandaloneFormat") {
         $pythonCommand = Resolve-PythonCommand "the standalone format publication conformance tests"
@@ -854,6 +883,7 @@ try {
         }
     }
     if ($denyMetadata) { Remove-Item -LiteralPath $denyMetadata -ErrorAction SilentlyContinue }
+    if ($offlineProbeReceiptPath) { Remove-Item -LiteralPath $offlineProbeReceiptPath -Force -ErrorAction SilentlyContinue }
     $env:PATH = $originalPath
     $env:PROPTEST_CASES = $originalCases
     $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = $originalLinker
@@ -862,4 +892,6 @@ try {
     $env:CARGO_INCREMENTAL = $originalIncremental
     if ($hadM5OfflineRunner) { $env:ORD_M5_OFFLINE_RUNNER = $originalM5OfflineRunner } else { Remove-Item Env:ORD_M5_OFFLINE_RUNNER -ErrorAction SilentlyContinue }
     if ($hadM6OfflineRunner) { $env:ORD_M6_OFFLINE_RUNNER = $originalM6OfflineRunner } else { Remove-Item Env:ORD_M6_OFFLINE_RUNNER -ErrorAction SilentlyContinue }
+    if ($hadM7OfflineProbeReceipt) { $env:ORD_M7_OFFLINE_PROBE_RECEIPT = $originalM7OfflineProbeReceipt } else { Remove-Item Env:ORD_M7_OFFLINE_PROBE_RECEIPT -ErrorAction SilentlyContinue }
+    if ($hadM7OfflineProbeNonce) { $env:ORD_M7_OFFLINE_PROBE_NONCE = $originalM7OfflineProbeNonce } else { Remove-Item Env:ORD_M7_OFFLINE_PROBE_NONCE -ErrorAction SilentlyContinue }
 }

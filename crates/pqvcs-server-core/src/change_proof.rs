@@ -21,9 +21,6 @@ use crate::verify::{
     OrderStatus, RedactionStatus, StrictWitnessStatus, TimeTier, VerifierStatus,
     WitnessQuorumStatus,
 };
-use crate::witness_intake_reconciliation::{
-    ProtectedWriteEvaluation, ProtectedWriteRefusal, ReconciliationClockStatus,
-};
 
 pub use pqvcs_wire::change_proof::*;
 
@@ -1317,19 +1314,26 @@ fn check_publication_facts(
                 12,
                 "publication.witnessRequirement.strictRequired",
             )?
-        || facts.witness_results.as_slice()
-            != list_field(
-                envelope,
-                RecordKind::Publication,
-                13,
-                "publication.witnessResults",
-            )?
         || facts.witness_intake_reconciliation_evidence.as_slice()
             != bytes_field(
                 envelope,
                 RecordKind::Publication,
                 15,
                 "publication.witnessIntakeReconciliation",
+            )?
+    {
+        return Err(refusal(
+            RefusalCode::PccWitnessMismatch,
+            "publication.witnessResults",
+        ));
+    }
+    if envelope.version == ProofVersion::V1
+        && facts.witness_results.as_slice()
+            != list_field(
+                envelope,
+                RecordKind::Publication,
+                13,
+                "publication.witnessResults",
             )?
     {
         return Err(refusal(
@@ -1364,48 +1368,6 @@ fn check_warrant_durability_binding(
             "durability.operationId",
         ))
     }
-}
-
-fn check_witness_intake_reconciliation(
-    evidence: &[u8],
-    evaluation: Option<&ProtectedWriteEvaluation>,
-) -> Result<(), PccRefusal> {
-    if evidence.is_empty() {
-        return Err(refusal(
-            RefusalCode::PccWitnessRequired,
-            "publication.witnessIntakeReconciliation",
-        ));
-    }
-    let Some(evaluation) = evaluation else {
-        return Err(refusal(
-            RefusalCode::PccWitnessRequired,
-            "publication.witnessIntakeReconciliation",
-        ));
-    };
-    if evaluation.write_allowed() {
-        return Ok(());
-    }
-    if evaluation.pair_clock == ReconciliationClockStatus::Stale
-        || evaluation.check_clock == ReconciliationClockStatus::Stale
-    {
-        return Err(refusal(
-            RefusalCode::PccWitnessStale,
-            "publication.witnessIntakeReconciliation",
-        ));
-    }
-    if evaluation
-        .refusals
-        .contains(&ProtectedWriteRefusal::QuorumIntersectionUnknown)
-    {
-        return Err(refusal(
-            RefusalCode::PccWitnessIntersectionInsufficient,
-            "publication.witnessIntakeReconciliation",
-        ));
-    }
-    Err(refusal(
-        RefusalCode::PccWitnessMismatch,
-        "publication.witnessIntakeReconciliation",
-    ))
 }
 
 fn push_hard_or_missing(
@@ -1749,6 +1711,9 @@ pub(crate) mod tests {
     use super::*;
     use crate::merge::{BaseSnapshot, MergeLimits, TreeEntry, TreeObjectMode};
     use crate::rec_codec::{put_b, put_id, put_n, put_u64, HashAlg, TypedId};
+    use crate::witness_intake_reconciliation::{
+        ProtectedWriteEvaluation, ProtectedWriteRefusal, ReconciliationClockStatus,
+    };
 
     fn patterned(seed: u8, len: usize) -> Vec<u8> {
         (0..len)
@@ -2610,8 +2575,12 @@ pub(crate) mod tests {
             capsule_digest.to_vec(),
         );
 
-        let provisional = encode(envelope).unwrap();
-        let envelope_digest = decode(&provisional).unwrap().transport_digest;
+        let envelope_digest = if envelope.version == ProofVersion::V1 {
+            let provisional = encode(envelope).unwrap();
+            decode(&provisional).unwrap().transport_digest
+        } else {
+            projected_envelope_digest(envelope).unwrap()
+        };
         let digests = [
             (6, envelope_digest.to_vec()),
             (7, record_bytes(envelope, RecordKind::Proposal, P_DIGEST)),

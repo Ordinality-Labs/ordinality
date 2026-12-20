@@ -35,5 +35,6 @@ pub mod protected_proof;
 pub mod rec_codec;
 pub mod roster_transition;
 pub mod signer_roster;
+pub mod time;
 pub mod wire;
 pub mod witness_intake_reconciliation;

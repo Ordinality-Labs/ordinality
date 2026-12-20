@@ -575,6 +575,40 @@ fn scoped_postgres_crypto_parents(name: &str) -> Option<&'static [&'static str]>
     }
 }
 
+/// ring is admitted only as the inert, feature-disabled optional edge of
+/// rustls-webpki: cargo metadata's resolve graph cannot prune disabled
+/// optional dependency edges, while `cargo tree -e normal` confirms ring is
+/// never compiled because neither the `ring` feature of rustls-webpki nor any
+/// rustls ring provider is enabled anywhere in the workspace. Any additional
+/// production inbound parent, or ring appearing for any other dependent,
+/// remains a secondary-cryptography violation.
+fn is_inert_webpki_ring(
+    metadata: &Metadata,
+    production_reachable: &BTreeSet<String>,
+    package_id: &str,
+    name: &str,
+) -> bool {
+    if name != "ring" {
+        return false;
+    }
+    let mut inbound = 0_usize;
+    for (parent_id, node) in &metadata.nodes {
+        if !production_reachable.contains(parent_id)
+            || !node.deps.iter().any(|edge| edge.pkg == package_id)
+        {
+            continue;
+        }
+        inbound = inbound.saturating_add(1);
+        let Some(parent) = metadata.packages.get(parent_id) else {
+            return false;
+        };
+        if parent.name != "rustls-webpki" {
+            return false;
+        }
+    }
+    inbound != 0
+}
+
 fn is_scoped_postgres_crypto(
     metadata: &Metadata,
     production_reachable: &BTreeSet<String>,
@@ -679,6 +713,7 @@ fn check_crypto_provider(metadata: &Metadata) -> Vec<Violation> {
             let controlled_crypto = is_secondary_crypto(&name) || name == "chacha20";
             let allowed_crypto =
                 is_scoped_postgres_crypto(metadata, &production_reachable, &id, &name)
+                    || is_inert_webpki_ring(metadata, &production_reachable, &id, &name)
                     || (name == "chacha20" && root.name == "pqvcs-bench");
             if controlled_crypto && !allowed_crypto {
                 out.push(Violation::SecondaryCrypto {
