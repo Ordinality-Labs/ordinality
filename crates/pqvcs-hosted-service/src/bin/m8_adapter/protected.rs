@@ -765,7 +765,12 @@ fn execute_prot_002(
     if conflict_out.status.code() != Some(1) {
         return error(
             "ERR_M8_ADAPTER_CASE",
-            "conflicting closure copy did not exit 1",
+            format!(
+                "conflicting closure copy did not exit 1 (code={:?} stdout={} stderr={})",
+                conflict_out.status.code(),
+                String::from_utf8_lossy(&conflict_out.stdout),
+                String::from_utf8_lossy(&conflict_out.stderr),
+            ),
         );
     }
 

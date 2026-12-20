@@ -602,7 +602,7 @@ impl QuorumFixture {
             .map_err(|err| format!("ERR_M8_ADAPTER_CASE: bindings invalid: {err}"))?;
         let policy_signer_id = *publisher_key.key_id().as_bytes();
         Ok(Self {
-            publisher_label: b"pub+m8".to_vec(),
+            publisher_label: b"pub-m8".to_vec(),
             publisher_key,
             policy_signer_id,
             op_ids,
@@ -621,7 +621,7 @@ impl QuorumFixture {
             (1, 2) => 1,
             _ => 0,
         };
-        format!("wit-a-0{}+v{ver}", idx + 1).into_bytes()
+        format!("wit-a-0{}-v{ver}", idx + 1).into_bytes()
     }
 
     fn note_key(&self, idx: usize, epoch: u64) -> &KeyPair {
