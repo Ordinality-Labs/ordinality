@@ -1786,6 +1786,20 @@ def _build_replay_ord() -> tuple[Path, str]:
     return binary, sha384_file(binary)
 
 
+def _resolve_replay_ord(ord_bin: str | None = None) -> tuple[Path, str]:
+    selected = ord_bin or os.environ.get("ORD_M8_REPLAY_BIN", "")
+    if not selected:
+        return _build_replay_ord()
+    binary = Path(selected)
+    if not binary.is_file() or (os.name != "nt" and not os.access(binary, os.X_OK)):
+        fail(
+            ERR_PREREQUISITE,
+            f"replay ord binary override is missing, not a file, or not executable: {selected}",
+            "$.commands.replay.ord",
+        )
+    return binary, sha384_file(binary)
+
+
 def _prepare_replay_export(parent: Path, name: str, self_contained: bool, binary: Path) -> Path:
     case = parent / f"{name}-work"
     export = parent / name
@@ -1905,13 +1919,13 @@ def _validate_replay_runner_result(result: Any, ord_sha384: str) -> dict[str, An
     return result
 
 
-def _execute_registered_replay() -> dict[str, Any]:
+def _execute_registered_replay(ord_bin: str | None = None) -> dict[str, Any]:
     registry = load_registry_bundle()["registry"]
     if registry["runnerPaths"].get("replayRunner") != "scripts/m8_replay.py":
         fail(ERR_REGISTRY, "replay runner path mismatch", "$.runnerPaths.replayRunner")
     if not REPLAY_RUNNER_PATH.is_file() or not REPLAY_HELPER_PATH.is_file():
         fail(ERR_PREREQUISITE, "registered replay runner or evidence helper is missing", "$.commands.replay")
-    binary, ord_sha384 = _build_replay_ord()
+    binary, ord_sha384 = _resolve_replay_ord(ord_bin)
     with tempfile.TemporaryDirectory(prefix="m8-check-replay-") as temporary:
         staging = Path(temporary)
         try:
@@ -2004,7 +2018,7 @@ def execute(args: argparse.Namespace) -> dict[str, Any]:
         except json.JSONDecodeError:
             fail(ERR_PREREQUISITE, "matrix runner did not emit machine-readable result JSON", "$.commands.matrix")
     elif command == "replay":
-        result = _execute_registered_replay()
+        result = _execute_registered_replay(getattr(args, "ord_bin", None))
     elif command in {"audit-wire", "audit-service"}:
         kind = command.removeprefix("audit-")
         env_var = "ORD_M8_AUDIT_WIRE" if kind == "wire" else "ORD_M8_AUDIT_SERVICE"
@@ -2052,6 +2066,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("command", choices=["registry", "matrix", "replay", "audit-wire", "audit-service", "packet", "decision"], help="validator subcommand")
     parser.add_argument("--evidence", help="submitted audit, packet or decision JSON")
     parser.add_argument("--packet", help="submitted packet JSON used to cross-check a decision digest")
+    parser.add_argument("--ord-bin", help="existing candidate ord binary to reuse for replay instead of building target/m8-replay")
     return parser
 
 

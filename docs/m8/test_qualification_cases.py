@@ -514,6 +514,39 @@ class ReviewValidatorTests(M8CaseTest):
             self.assertEqual(stdout, "")
             self.assertEqual(json.loads(stderr)["error"]["code"], m8.ERR_PREREQUISITE)
 
+    def test_replay_ord_bin_override_validates_and_hashes(self) -> None:
+        previous = os.environ.pop("ORD_M8_REPLAY_BIN", None)
+        try:
+            with tempfile.TemporaryDirectory() as temporary:
+                fake_ord = Path(temporary) / ("ord.exe" if os.name == "nt" else "ord")
+                fake_ord.write_bytes(b"fake-ord-binary")
+                if os.name != "nt":
+                    fake_ord.chmod(0o755)
+                expected_digest = m8.sha384_file(fake_ord)
+
+                path, digest_value = m8._resolve_replay_ord(str(fake_ord))
+                self.assertEqual(path, fake_ord)
+                self.assertEqual(digest_value, expected_digest)
+
+                os.environ["ORD_M8_REPLAY_BIN"] = str(fake_ord)
+                path_env, digest_env = m8._resolve_replay_ord()
+                self.assertEqual(path_env, fake_ord)
+                self.assertEqual(digest_env, expected_digest)
+
+                missing = Path(temporary) / "missing-ord"
+                self.assert_failure(m8.ERR_PREREQUISITE, m8._resolve_replay_ord, str(missing))
+                rc, stdout, stderr = self.run_cli("replay", "--ord-bin", str(missing))
+                self.assertEqual(rc, 1)
+                self.assertEqual(stdout, "")
+                self.assertEqual(json.loads(stderr)["error"]["code"], m8.ERR_PREREQUISITE)
+
+                self.assertEqual(m8.build_parser().parse_args(["replay", "--ord-bin", str(fake_ord)]).ord_bin, str(fake_ord))
+        finally:
+            if previous is None:
+                os.environ.pop("ORD_M8_REPLAY_BIN", None)
+            else:
+                os.environ["ORD_M8_REPLAY_BIN"] = previous
+
 
 class ArtifactTests(M8CaseTest):
     def test_artifacts_exist_and_use_lf_endings(self) -> None:
