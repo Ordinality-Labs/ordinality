@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use clap::Args;
-use pqvcs_server_core::change_proof::PCC_V2_MAX_BYTES;
+use pqvcs_wire::change_proof::PCC_V2_MAX_BYTES;
 
 use crate::protected_compose::{compose_protected_v2, ProtectedComposeInput};
 use crate::CliError;

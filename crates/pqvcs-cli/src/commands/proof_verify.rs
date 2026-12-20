@@ -6,13 +6,11 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
-use pqvcs_server_core::change_proof::{
+use pqvcs_wire::change_proof::{
     evaluate_at_with_objects, missing_dependencies, sha384, IncompleteProof, MissingDependency,
     PccRefusal, ProofVerdict, ProofVersion, RecordKind, RefusalCode,
 };
-use pqvcs_server_core::offline_bundle::{
-    read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes,
-};
+use pqvcs_wire::offline_bundle::{read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes};
 
 use super::proof_output;
 use super::RunContext;

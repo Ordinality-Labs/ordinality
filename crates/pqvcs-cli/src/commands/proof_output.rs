@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
-use pqvcs_server_core::change_proof::{
+use pqvcs_wire::change_proof::{
     IncompleteProof, MissingDependency, PccRefusal, ProofDigests, ProofVersion,
 };
 
@@ -360,7 +360,7 @@ pub(crate) fn verify_error(output: String, exit_code: u8) -> CliError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pqvcs_server_core::change_proof::RefusalCode;
+    use pqvcs_wire::change_proof::RefusalCode;
 
     #[test]
     fn create_refusal_formats_human_and_json_modes() {
