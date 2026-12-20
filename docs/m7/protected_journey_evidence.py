@@ -206,6 +206,8 @@ def build(args: argparse.Namespace) -> dict[str, object]:
     )
 
     def external(kind: str, index: int, data: bytes) -> dict[str, object]:
+        if args.self_contained:
+            return {"kind": wire.EVIDENCE_KIND[kind], "index": index, "contentID": wire.sha384(data), "inline": data}
         put_obj(objects, data)
         return {"kind": wire.EVIDENCE_KIND[kind], "index": index, "contentID": wire.sha384(data), "inline": b""}
 
@@ -242,9 +244,25 @@ def build(args: argparse.Namespace) -> dict[str, object]:
         receipt_digest=wire.sha384(receipt),
         entries=entries,
     )
-    proof, digests = wire.make_protected_v2(v1_proof, descriptor, required=True, strict=True)
+    reconciliation = wire.encode_reconciliation_state(
+        roster_digest=roster_digests[epoch],
+        roster_epoch=epoch,
+        operators=ids,
+        origin=ORIGIN,
+        git_evidence=git_evidence,
+        tree_size=args.tree_size,
+        evaluation_time=args.evaluation_time,
+    )
+    proof, digests = wire.make_protected_v2(
+        v1_proof,
+        descriptor,
+        required=True,
+        strict=True,
+        reconciliation=reconciliation,
+    )
     (outdir / "proof.ocp").write_bytes(proof)
     (outdir / "descriptor.bin").write_bytes(descriptor)
+    (outdir / "reconciliation.bin").write_bytes(reconciliation)
     (outdir / "request.bin").write_bytes(request)
     (outdir / "receipt.bin").write_bytes(receipt)
     metadata = {
@@ -255,6 +273,7 @@ def build(args: argparse.Namespace) -> dict[str, object]:
         "publicationDigest": digests["publicationDigest"].hex(),
         "envelopeDigest": digests["envelopeDigest"].hex(),
         "gitEvidenceDigest": wire.sha384(git_evidence).hex(),
+        "evaluationTimeMs": args.evaluation_time,
         "objectCount": len(list(objects.iterdir())),
     }
     (outdir / "metadata.json").write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -287,7 +306,14 @@ def build_substituted(args: argparse.Namespace) -> dict[str, object]:
         receipt_digest=wire.sha384(donor_receipt),
         entries=entries,
     )
-    proof, digests = wire.make_protected_v2(v1_proof, descriptor, required=True, strict=True)
+    reconciliation = Path(args.base_reconciliation).read_bytes()
+    proof, digests = wire.make_protected_v2(
+        v1_proof,
+        descriptor,
+        required=True,
+        strict=True,
+        reconciliation=reconciliation,
+    )
     outdir = Path(args.output_dir)
     objects = outdir / "objects"
     objects.mkdir(parents=True, exist_ok=True)
@@ -304,6 +330,7 @@ def build_substituted(args: argparse.Namespace) -> dict[str, object]:
     (outdir / "descriptor.bin").write_bytes(descriptor)
     metadata = {
         "substituted": True,
+        "evaluationTimeMs": args.evaluation_time,
         "requestDigest": wire.sha384(donor_request).hex(),
         "receiptDigest": wire.sha384(donor_receipt).hex(),
         "publicationDigest": digests["publicationDigest"].hex(),
@@ -320,9 +347,12 @@ def main() -> int:
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--epoch", type=int, required=True)
     parser.add_argument("--tree-size", type=int, required=True)
+    parser.add_argument("--evaluation-time", type=int, default=150)
     parser.add_argument("--object-source")
+    parser.add_argument("--self-contained", action="store_true")
     parser.add_argument("--substitute", action="store_true")
     parser.add_argument("--base-descriptor")
+    parser.add_argument("--base-reconciliation")
     parser.add_argument("--donor-request")
     parser.add_argument("--donor-receipt")
     parser.add_argument("--source-objects")
@@ -333,7 +363,7 @@ def main() -> int:
         args.cut_sizes.append(0)
     try:
         if args.substitute:
-            for required in (args.base_descriptor, args.donor_request, args.donor_receipt, args.source_objects):
+            for required in (args.base_descriptor, args.base_reconciliation, args.donor_request, args.donor_receipt, args.source_objects):
                 if not required:
                     raise ValueError("substitute mode requires base descriptor, donor evidence and source objects")
             metadata = build_substituted(args)
