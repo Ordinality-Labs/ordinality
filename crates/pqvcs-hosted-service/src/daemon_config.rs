@@ -14,9 +14,12 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use aws_lc_rs::digest::{digest, SHA384};
 use pqvcs_hosted_net::tls::PeerPin;
 use pqvcs_hosted_net::tls::{cert_digest, TlsIdentityMaterial, TlsServiceConfig, TlsTrust};
-use pqvcs_hosted_net::{PeerCredential, PeerRole, ServiceConfig, TransportError};
+use pqvcs_hosted_net::{
+    HostedRequest, HostedScope, PeerCredential, PeerRole, ServiceConfig, TransportError,
+};
 
 /// Exact configuration schema accepted by the three daemon binaries.
 pub const DAEMON_CONFIG_SCHEMA: &str = "pqvcs/m8-daemon-config/v1";
@@ -172,6 +175,68 @@ pub fn hex_encode(bytes: &[u8]) -> String {
         out.push(HEX[(byte >> 4) as usize] as char);
         out.push(HEX[(byte & 15) as usize] as char);
     }
+    out
+}
+
+/// Encodes a [`HostedScope`] canonically with 8-byte big-endian length prefixes
+/// for every field so distinct scopes cannot collide.
+pub fn encode_canonical_wire_scope(scope: &HostedScope) -> Vec<u8> {
+    let mut out = Vec::with_capacity(4 * (8 + 16) + 8 + scope.target.len());
+    for field in [
+        &scope.team[..],
+        &scope.repository[..],
+        &scope.authority_journal[..],
+        &scope.target_log[..],
+        scope.target.as_bytes(),
+    ] {
+        out.extend_from_slice(&(field.len() as u64).to_be_bytes());
+        out.extend_from_slice(field);
+    }
+    out
+}
+
+/// Computes a domain-separated SHA-384 digest over length-prefixed
+/// `(identity, request.operation, canonical_wire_scope, request.request_id)`.
+pub fn scoped_retry_key(domain_tag: &[u8], identity: &str, request: &HostedRequest) -> [u8; 48] {
+    let canonical_scope = encode_canonical_wire_scope(&request.scope);
+    let mut preimage = Vec::from(domain_tag);
+    for field in [
+        identity.as_bytes(),
+        request.operation.as_bytes(),
+        canonical_scope.as_slice(),
+        request.request_id.as_slice(),
+    ] {
+        preimage.extend_from_slice(&(field.len() as u64).to_be_bytes());
+        preimage.extend_from_slice(field);
+    }
+    let value = digest(&SHA384, &preimage);
+    let mut out = [0u8; 48];
+    out.copy_from_slice(value.as_ref());
+    out
+}
+
+/// Computes a domain-separated SHA-384 digest over length-prefixed
+/// `(identity, request.operation, canonical_wire_scope, request.request_id, request.payload)`.
+pub fn scoped_retry_payload_digest(
+    domain_tag: &[u8],
+    identity: &str,
+    request: &HostedRequest,
+) -> [u8; 48] {
+    let canonical_scope = encode_canonical_wire_scope(&request.scope);
+    let mut preimage = Vec::from(domain_tag);
+    for field in [
+        identity.as_bytes(),
+        request.operation.as_bytes(),
+        canonical_scope.as_slice(),
+        request.request_id.as_slice(),
+        request.payload.as_slice(),
+    ] {
+        preimage.extend_from_slice(&(field.len() as u64).to_be_bytes());
+        preimage.extend_from_slice(field);
+    }
+    let value = digest(&SHA384, &preimage);
+    let mut out = [0u8; 48];
+    out.copy_from_slice(value.as_ref());
     out
 }
 

@@ -18,8 +18,8 @@ use pqvcs_kernel::crypto::{KeyPair, SecretKey, SigAlgorithm};
 use pqvcs_server_core::rec_codec::{put_b, put_n, put_u64, Reader};
 
 use crate::daemon_config::{
-    hex_array, hex_encode, load_text_config, read_bounded, write_immutable, write_private_atomic,
-    DaemonError, TextConfig,
+    hex_array, hex_encode, load_text_config, read_bounded, scoped_retry_key,
+    scoped_retry_payload_digest, write_immutable, write_private_atomic, DaemonError, TextConfig,
 };
 use crate::operators::{
     OperatorNoteComponent, OperatorNoteSignature, OperatorWitnessChallenge,
@@ -37,6 +37,8 @@ pub const WITNESS_ROTATION_TAG: &[u8] = b"pqvcs/m8/witness-operator-rotation/v1\
 pub const WITNESS_STATUS_TAG: &[u8] = b"pqvcs/m8/witness-operator-status/v1\0";
 const STATE_FILE: &str = "operator-state.bin";
 const MAX_STATE_BYTES: u64 = 16 * 1024;
+const RESPONSE_KEY_TAG: &[u8] = b"pqvcs/m8/witness-response-key/v1\0";
+const RESPONSE_PAYLOAD_TAG: &[u8] = b"pqvcs/m8/witness-response-payload/v1\0";
 
 fn sha384(bytes: &[u8]) -> [u8; 48] {
     let value = digest(&SHA384, bytes);
@@ -540,10 +542,14 @@ impl WitnessOperatorDaemon {
         self.storage_dir.join(STATE_FILE)
     }
 
-    fn response_path(&self, request_id: &[u8]) -> PathBuf {
+    fn response_path(&self, identity: &str, request: &HostedRequest) -> PathBuf {
         self.storage_dir
             .join("responses")
-            .join(hex_encode(&sha384(request_id)))
+            .join(hex_encode(&scoped_retry_key(
+                RESPONSE_KEY_TAG,
+                identity,
+                request,
+            )))
     }
 
     fn persist_state(&self) -> Result<(), TransportError> {
@@ -553,10 +559,10 @@ impl WitnessOperatorDaemon {
 
     fn lookup_exact_response(
         &self,
-        request_id: &[u8],
-        payload: &[u8],
+        identity: &str,
+        request: &HostedRequest,
     ) -> Result<Option<Vec<u8>>, TransportError> {
-        let path = self.response_path(request_id);
+        let path = self.response_path(identity, request);
         let bytes = match read_bounded(&path, 1_048_576) {
             Ok(bytes) => bytes,
             Err(_) => return Ok(None),
@@ -568,7 +574,9 @@ impl WitnessOperatorDaemon {
         let stored_payload_hash = rd48(&mut reader, "payloadHash")?;
         let response = rb(&mut reader, "response")?;
         finish(&reader, bytes.len())?;
-        if stored_payload_hash != sha384(payload) {
+        if stored_payload_hash
+            != scoped_retry_payload_digest(RESPONSE_PAYLOAD_TAG, identity, request)
+        {
             return Err(rejected("ERR_M8_WITNESS_REQUEST_CONFLICT"));
         }
         Ok(Some(response))
@@ -576,17 +584,19 @@ impl WitnessOperatorDaemon {
 
     fn store_response(
         &self,
-        request_id: &[u8],
-        payload: &[u8],
+        identity: &str,
+        request: &HostedRequest,
         response: &[u8],
     ) -> Result<(), TransportError> {
         let mut record = Vec::from(b"pqvcs/m8/witness-response/v1\0".as_slice());
-        pb(&mut record, &sha384(payload))?;
+        pb(
+            &mut record,
+            &scoped_retry_payload_digest(RESPONSE_PAYLOAD_TAG, identity, request),
+        )?;
         pb(&mut record, response)?;
-        let created = write_immutable(&self.response_path(request_id), &record, true)
+        let created = write_immutable(&self.response_path(identity, request), &record, true)
             .map_err(|_| rejected("ERR_M8_WITNESS_RESPONSE_STORE_UNAVAILABLE"))?;
-        if !created && self.lookup_exact_response(request_id, payload)?.as_deref() != Some(response)
-        {
+        if !created && self.lookup_exact_response(identity, request)?.as_deref() != Some(response) {
             return Err(rejected("ERR_M8_WITNESS_REQUEST_CONFLICT"));
         }
         Ok(())
@@ -662,13 +672,17 @@ impl WitnessOperatorDaemon {
             .map_err(|_| rejected("ERR_M8_WITNESS_COMPONENT_ENCODE"))
     }
 
-    fn handle_submit(&self, request: &HostedRequest) -> Result<HostedResponse, TransportError> {
-        if let Some(response) = self.lookup_exact_response(&request.request_id, &request.payload)? {
+    fn handle_submit(
+        &self,
+        identity: &str,
+        request: &HostedRequest,
+    ) -> Result<HostedResponse, TransportError> {
+        if let Some(response) = self.lookup_exact_response(identity, request)? {
             return HostedResponse::new(request.request_id.clone(), "host-inert-retry", response);
         }
         let (challenge, strict_inputs) = decode_request_payload(&request.payload)?;
         let response = self.sign_challenge(&challenge, &strict_inputs)?;
-        self.store_response(&request.request_id, &request.payload, &response)?;
+        self.store_response(identity, request, &response)?;
         HostedResponse::accepted(request.request_id.clone(), response)
     }
 
@@ -702,6 +716,7 @@ impl WitnessOperatorDaemon {
 
     fn handle_status_or_rotation(
         &mut self,
+        identity: &str,
         request: &HostedRequest,
     ) -> Result<HostedResponse, TransportError> {
         if request.payload.is_empty() {
@@ -714,7 +729,7 @@ impl WitnessOperatorDaemon {
             pb(&mut out, &self.state.rotation_floor_digest)?;
             return HostedResponse::accepted(request.request_id.clone(), out);
         }
-        if let Some(response) = self.lookup_exact_response(&request.request_id, &request.payload)? {
+        if let Some(response) = self.lookup_exact_response(identity, request)? {
             return HostedResponse::new(request.request_id.clone(), "host-inert-retry", response);
         }
         let (target_epoch, cut_size, cut_root, predecessor_floor) =
@@ -745,7 +760,7 @@ impl WitnessOperatorDaemon {
         let mut response = Vec::from(WITNESS_ROTATION_TAG);
         put_u64(&mut response, target_epoch);
         pb(&mut response, &self.state.rotation_floor_digest)?;
-        self.store_response(&request.request_id, &request.payload, &response)?;
+        self.store_response(identity, request, &response)?;
         HostedResponse::accepted(request.request_id.clone(), response)
     }
 }
@@ -779,11 +794,11 @@ impl ServiceHandler for WitnessOperatorService {
 
     fn handle_authenticated(
         &self,
-        _role: PeerRole,
-        _identity: &str,
+        role: PeerRole,
+        identity: &str,
         request: HostedRequest,
     ) -> Result<HostedResponse, TransportError> {
-        if _role != PeerRole::Operator {
+        if role != PeerRole::Operator {
             return Err(TransportError::ScopeDenied);
         }
         let mut daemon = self
@@ -791,8 +806,8 @@ impl ServiceHandler for WitnessOperatorService {
             .lock()
             .map_err(|_| rejected("ERR_M8_WITNESS_STATE_UNAVAILABLE"))?;
         match request.operation.as_str() {
-            "witness-submit" => daemon.handle_submit(&request),
-            "witness-status" => daemon.handle_status_or_rotation(&request),
+            "witness-submit" => daemon.handle_submit(identity, &request),
+            "witness-status" => daemon.handle_status_or_rotation(identity, &request),
             _ => Err(TransportError::UnknownFrame),
         }
     }
@@ -871,6 +886,148 @@ mod tests {
         let _ = write_key(&path, Profile::Strict);
         let loaded = load_keypair(&path).unwrap();
         assert_eq!(loaded.alg(), SigAlgorithm::MlDsa87);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn distinct_peers_with_same_request_id_do_not_share_responses_or_conflict() {
+        let root = std::env::temp_dir().join(format!(
+            "pqvcs-witness-peer-isolation-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let mut conf = format!("witness.operator_id={}\n", hex_encode(&[5; 16]));
+        for epoch in 0..=2u64 {
+            let key_path = root.join(format!("epoch-{epoch}.key"));
+            let _ = write_key(&key_path, Profile::Strict);
+            let roster = [u8::try_from(epoch + 1).unwrap(); 48];
+            conf.push_str(&format!(
+                "witness.epoch.{epoch}.roster_digest={}\n",
+                hex_encode(&roster)
+            ));
+            conf.push_str(&format!("witness.epoch.{epoch}.key.1.label=strict\n"));
+            conf.push_str(&format!(
+                "witness.epoch.{epoch}.key.1.secret_file=epoch-{epoch}.key\n"
+            ));
+            conf.push_str(&format!(
+                "witness.epoch.{epoch}.strict_secret_file=epoch-{epoch}.key\n"
+            ));
+        }
+        let conf_path = root.join("witness.conf");
+        fs::write(&conf_path, conf).unwrap();
+        let daemon = WitnessOperatorDaemon::load(
+            &conf_path,
+            "witness-01".into(),
+            "custody-01".into(),
+            "fd-01".into(),
+            root.join("storage"),
+        )
+        .unwrap();
+        let service = WitnessOperatorService::new(daemon);
+
+        let wire_a =
+            pqvcs_hosted_net::HostedScope::new([1; 16], [1; 16], [1; 16], [1; 16], "scope-a")
+                .unwrap();
+        let wire_b =
+            pqvcs_hosted_net::HostedScope::new([2; 16], [2; 16], [2; 16], [2; 16], "scope-b")
+                .unwrap();
+
+        let make_payload = |tag: u8| {
+            let challenge = OperatorWitnessChallenge {
+                request_digest: [tag; 48],
+                roster_epoch: 0,
+                roster_digest: [1; 48],
+                note_text: format!("note-{tag}\n").into_bytes(),
+                strict_head_count: 0,
+                service_time: TimeIntervalMs::new(10, 20).unwrap(),
+            };
+            encode_strict_request(&challenge, &[]).unwrap()
+        };
+        let payload_a = make_payload(1);
+        let payload_b = make_payload(2);
+
+        // peer-a submits with shared request_id -> host-accepted
+        let res_a = service
+            .handle_authenticated(
+                PeerRole::Operator,
+                "peer-a",
+                HostedRequest {
+                    scope: wire_a.clone(),
+                    operation: "witness-submit".into(),
+                    request_id: b"shared-witness-1".to_vec(),
+                    expected_revision: 0,
+                    payload: payload_a.clone(),
+                },
+            )
+            .unwrap();
+        assert_eq!(res_a.outcome, "host-accepted");
+
+        // peer-b submits with same request_id and different payload -> host-accepted (no conflict)
+        let res_b = service
+            .handle_authenticated(
+                PeerRole::Operator,
+                "peer-b",
+                HostedRequest {
+                    scope: wire_b.clone(),
+                    operation: "witness-submit".into(),
+                    request_id: b"shared-witness-1".to_vec(),
+                    expected_revision: 0,
+                    payload: payload_b.clone(),
+                },
+            )
+            .unwrap();
+        assert_eq!(res_b.outcome, "host-accepted");
+        assert_ne!(res_b.result, res_a.result);
+
+        // peer-b replaying peer-a's exact payload and scope with same request_id still does not receive host-inert-retry
+        let res_b_replay = service
+            .handle_authenticated(
+                PeerRole::Operator,
+                "peer-b",
+                HostedRequest {
+                    scope: wire_a.clone(),
+                    operation: "witness-submit".into(),
+                    request_id: b"shared-witness-1".to_vec(),
+                    expected_revision: 0,
+                    payload: payload_a.clone(),
+                },
+            )
+            .unwrap();
+        assert_eq!(res_b_replay.outcome, "host-accepted");
+
+        // Same peer exact retry returns host-inert-retry with identical bytes
+        let retry_a = service
+            .handle_authenticated(
+                PeerRole::Operator,
+                "peer-a",
+                HostedRequest {
+                    scope: wire_a.clone(),
+                    operation: "witness-submit".into(),
+                    request_id: b"shared-witness-1".to_vec(),
+                    expected_revision: 0,
+                    payload: payload_a,
+                },
+            )
+            .unwrap();
+        assert_eq!(retry_a.outcome, "host-inert-retry");
+        assert_eq!(retry_a.result, res_a.result);
+
+        // Same peer + same op + same scope + same request_id + different payload conflicts
+        let conflict = service
+            .handle_authenticated(
+                PeerRole::Operator,
+                "peer-a",
+                HostedRequest {
+                    scope: wire_a,
+                    operation: "witness-submit".into(),
+                    request_id: b"shared-witness-1".to_vec(),
+                    expected_revision: 0,
+                    payload: payload_b,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(conflict.code(), "ERR_NET_REJECTED");
         let _ = fs::remove_dir_all(root);
     }
 }

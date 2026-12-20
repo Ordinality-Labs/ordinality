@@ -73,13 +73,15 @@ use pqvcs_server_core::hosted_review::{
     SharedExceptionQueue,
 };
 use pqvcs_server_core::hosted_scope::{
-    HostOutcome, HostedCaller, HostedRequestId, HostedScopeService, ScopedPolicyRelease,
+    HostOutcome, HostedCaller, HostedOperation, HostedRequestId, HostedScopeService,
+    ScopedPolicyRelease,
 };
 use pqvcs_server_core::rec_codec::{put_b, put_n, put_u64, Reader};
 use pqvcs_server_core::storage::FenceToken;
 
 const SUBJECT: &[u8] = b"hosted-control-plane";
 const TAG: &[u8] = b"pqvcs/hosted-control-plane/v1\0";
+const PENDING_KEY_TAG: &[u8] = b"pqvcs/hosted-control-plane-pending-key/v1\0";
 const MAX_EVENTS: usize = 65_536;
 const EV_ENROLL: u64 = 1;
 const EV_POLICY: u64 = 2;
@@ -202,6 +204,7 @@ fn wire_scope(scope: &CoreScope) -> Result<WireScope, TransportError> {
 fn event(
     kind: u64,
     actor: &str,
+    scope_key: &[u8],
     request_id: &[u8],
     payload: &[u8],
     outcome: &str,
@@ -210,24 +213,26 @@ fn event(
     let mut out = Vec::new();
     put_u64(&mut out, kind);
     let _ = put_b(&mut out, actor.as_bytes());
+    let _ = put_b(&mut out, scope_key);
     let _ = put_b(&mut out, request_id);
     let _ = put_b(&mut out, payload);
     let _ = put_b(&mut out, outcome.as_bytes());
     let _ = put_b(&mut out, result);
     out
 }
-type EventFields = (u64, String, Vec<u8>, Vec<u8>, String, Vec<u8>);
+type EventFields = (u64, String, Vec<u8>, Vec<u8>, Vec<u8>, String, Vec<u8>);
 
 fn parse_event(bytes: &[u8]) -> Result<EventFields, TransportError> {
     let mut r = Reader::new(bytes);
     let kind = ru(&mut r)?;
     let actor = String::from_utf8(rb(&mut r)?).map_err(|_| bad())?;
+    let scope_key = rb(&mut r)?;
     let request = rb(&mut r)?;
     let payload = rb(&mut r)?;
     let outcome = String::from_utf8(rb(&mut r)?).map_err(|_| bad())?;
     let result = rb(&mut r)?;
     done(&r, bytes.len())?;
-    Ok((kind, actor, request, payload, outcome, result))
+    Ok((kind, actor, scope_key, request, payload, outcome, result))
 }
 fn snap(events: &[Vec<u8>]) -> Vec<u8> {
     let mut out = TAG.to_vec();
@@ -316,7 +321,7 @@ impl<S: HostedStateStore> Plane<S> {
             durable_failure: false,
         };
         for event in plane.events.clone() {
-            let (kind, actor, request, payload, _, _) = parse_event(&event)?;
+            let (kind, actor, _scope_key, request, payload, _, _) = parse_event(&event)?;
             plane.apply(kind, &actor, &request, &payload)?;
         }
         Ok(plane)
@@ -628,11 +633,18 @@ impl<S: HostedStateStore> Plane<S> {
     fn cached(
         &self,
         kind: u64,
+        actor: &str,
         request: &HostedRequest,
     ) -> Result<Option<(String, Vec<u8>)>, TransportError> {
+        let req_scope_key = key(&request.scope);
         for event in &self.events {
-            let (event_kind, _, request_id, payload, outcome, result) = parse_event(event)?;
-            if event_kind == kind && request_id == request.request_id {
+            let (event_kind, event_actor, event_scope_key, request_id, payload, outcome, result) =
+                parse_event(event)?;
+            if event_kind == kind
+                && event_actor == actor
+                && event_scope_key == req_scope_key
+                && request_id == request.request_id
+            {
                 if payload == request.payload {
                     return Ok(Some((retry_outcome(outcome), result)));
                 }
@@ -656,6 +668,7 @@ impl<S: HostedStateStore> Plane<S> {
             self.events.push(event(
                 kind,
                 actor,
+                &key(&request.scope),
                 &request.request_id,
                 &request.payload,
                 applied.outcome,
@@ -706,7 +719,7 @@ impl<S: HostedStateStore> Plane<S> {
                 if !matches_wire(&request.scope, &preview.scope) {
                     return HostedResponse::new(request.request_id, "host-deny-scope", Vec::new());
                 }
-                if let Some((outcome, result)) = self.cached(EV_ENROLL, &request)? {
+                if let Some((outcome, result)) = self.cached(EV_ENROLL, actor, &request)? {
                     return HostedResponse::new(request.request_id, outcome, result);
                 }
                 let applied = self.apply_enroll(actor, &request.request_id, &request.payload)?;
@@ -718,7 +731,7 @@ impl<S: HostedStateStore> Plane<S> {
                 if payload_key != key(&request.scope) {
                     return HostedResponse::new(request.request_id, "host-deny-scope", Vec::new());
                 }
-                if let Some((outcome, result)) = self.cached(EV_POLICY, &request)? {
+                if let Some((outcome, result)) = self.cached(EV_POLICY, actor, &request)? {
                     return HostedResponse::new(request.request_id, outcome, result);
                 }
                 let applied = self.apply_policy(actor, &request.request_id, &request.payload)?;
@@ -745,7 +758,7 @@ impl<S: HostedStateStore> Plane<S> {
                     return HostedResponse::new(request.request_id, "host-deny-scope", Vec::new());
                 }
                 if !matches!(op, R_GET | R_LIST) {
-                    if let Some((outcome, result)) = self.cached(EV_REVIEW, &request)? {
+                    if let Some((outcome, result)) = self.cached(EV_REVIEW, actor, &request)? {
                         return HostedResponse::new(request.request_id, outcome, result);
                     }
                 }
@@ -778,14 +791,84 @@ impl<S: HostedStateStore> Plane<S> {
         }
     }
 
+    fn authorize_durable(
+        &self,
+        actor: &str,
+        request: &HostedRequest,
+    ) -> Result<Option<&'static str>, TransportError> {
+        match request.operation.as_str() {
+            "enroll" => {
+                let mut r = Reader::new(&request.payload);
+                let preview_bytes = rb(&mut r)?;
+                let preview = EnrollmentPreview::decode(&preview_bytes).map_err(|_| bad())?;
+                if !matches_wire(&request.scope, &preview.scope) {
+                    return Ok(Some("host-deny-scope"));
+                }
+                Ok(None)
+            }
+            "policy-publish" => {
+                let mut r = Reader::new(&request.payload);
+                let payload_key = rb(&mut r)?;
+                if payload_key != key(&request.scope) {
+                    return Ok(Some("host-deny-scope"));
+                }
+                let Some(scope) = self.scope(&request.scope) else {
+                    return Ok(Some("host-incomplete"));
+                };
+                if !self.scopes.authorized(
+                    Self::caller(actor, &scope),
+                    &scope,
+                    HostedOperation::PublishPolicy,
+                ) {
+                    return Ok(Some("host-deny-scope"));
+                }
+                Ok(None)
+            }
+            "review" => {
+                let mut r = Reader::new(&request.payload);
+                let op = ru(&mut r)?;
+                let payload_key = rb(&mut r)?;
+                if payload_key != key(&request.scope) {
+                    return Ok(Some("host-deny-scope"));
+                }
+                let Some(scope) = self.scope(&request.scope) else {
+                    return Ok(Some("host-incomplete"));
+                };
+                let caller = principal(actor);
+                if !self.scopes.has_grant(&scope, caller, HostedGrant::Reviewer) {
+                    return Ok(Some("host-deny-scope"));
+                }
+                if op == R_TRUST_ANCHORS
+                    && !self
+                        .scopes
+                        .has_grant(&scope, caller, HostedGrant::PolicyPublisher)
+                    && !self
+                        .scopes
+                        .has_grant(&scope, caller, HostedGrant::RetentionAdministrator)
+                {
+                    return Ok(Some("host-deny-scope"));
+                }
+                Ok(None)
+            }
+            _ => Err(TransportError::UnknownFrame),
+        }
+    }
+
     fn journal_entry(
         &self,
         kind: u64,
+        actor: &str,
         request: &HostedRequest,
     ) -> Result<Option<(String, Vec<u8>)>, TransportError> {
+        let req_scope_key = key(&request.scope);
         for event in &self.events {
-            let (event_kind, _, request_id, payload, outcome, result) = parse_event(event)?;
-            if event_kind == kind && request_id == request.request_id {
+            let (event_kind, event_actor, event_scope_key, request_id, payload, outcome, result) =
+                parse_event(event)?;
+            if event_kind == kind
+                && event_actor == actor
+                && event_scope_key == req_scope_key
+                && request_id == request.request_id
+            {
                 return (payload == request.payload)
                     .then_some((outcome, result))
                     .map_or_else(
@@ -797,9 +880,27 @@ impl<S: HostedStateStore> Plane<S> {
         Ok(None)
     }
 
-    fn request_digest(request: &HostedRequest) -> [u8; 48] {
-        let mut preimage = b"pqvcs/hosted-control-plane-request/v1 ".to_vec();
+    fn pending_key(actor: &str, request: &HostedRequest) -> [u8; 48] {
+        let scope_bytes = key(&request.scope);
+        let mut preimage = PENDING_KEY_TAG.to_vec();
         for bytes in [
+            actor.as_bytes(),
+            scope_bytes.as_slice(),
+            request.operation.as_bytes(),
+            request.request_id.as_slice(),
+        ] {
+            put_u64(&mut preimage, bytes.len() as u64);
+            preimage.extend_from_slice(bytes);
+        }
+        sha384(&preimage)
+    }
+
+    fn request_digest(actor: &str, request: &HostedRequest) -> [u8; 48] {
+        let scope_bytes = key(&request.scope);
+        let mut preimage = b"pqvcs/hosted-control-plane-request/v2\0".to_vec();
+        for bytes in [
+            actor.as_bytes(),
+            scope_bytes.as_slice(),
             request.operation.as_bytes(),
             request.request_id.as_slice(),
             request.payload.as_slice(),
@@ -821,10 +922,14 @@ impl<S: HostedStateStore> Plane<S> {
         let Some(kind) = self.durable_kind(&request)? else {
             return self.handle_inner(actor, request);
         };
-        let digest = Self::request_digest(&request);
+        if let Some(denied) = self.authorize_durable(actor, &request)? {
+            return HostedResponse::new(request.request_id, denied, Vec::new());
+        }
+        let scoped_id = Self::pending_key(actor, &request);
+        let digest = Self::request_digest(actor, &request);
         match self
             .store
-            .resolve(request.operation.as_bytes(), &request.request_id)
+            .resolve(request.operation.as_bytes(), &scoped_id)
             .map_err(store_err)?
         {
             PendingResolution::Completed {
@@ -841,7 +946,7 @@ impl<S: HostedStateStore> Plane<S> {
                 if request_digest != digest {
                     return HostedResponse::new(request.request_id, "host-conflict", Vec::new());
                 }
-                let Some((outcome, result)) = self.journal_entry(kind, &request)? else {
+                let Some((outcome, result)) = self.journal_entry(kind, actor, &request)? else {
                     return HostedResponse::new(
                         request.request_id,
                         "host-indeterminate",
@@ -854,7 +959,7 @@ impl<S: HostedStateStore> Plane<S> {
                 self.store
                     .complete_pending(
                         request.operation.as_bytes(),
-                        &request.request_id,
+                        &scoped_id,
                         digest,
                         &stored,
                         &audit,
@@ -866,12 +971,7 @@ impl<S: HostedStateStore> Plane<S> {
             PendingResolution::Absent => {}
         }
         self.store
-            .reserve_pending(
-                request.operation.as_bytes(),
-                &request.request_id,
-                SUBJECT,
-                digest,
-            )
+            .reserve_pending(request.operation.as_bytes(), &scoped_id, SUBJECT, digest)
             .map_err(store_err)?;
         let operation = request.operation.clone().into_bytes();
         let request_id = request.request_id.clone();
@@ -881,7 +981,7 @@ impl<S: HostedStateStore> Plane<S> {
         let _ = put_b(&mut audit, &operation);
         let _ = put_b(&mut audit, &request_id);
         self.store
-            .complete_pending(&operation, &request_id, digest, &stored, &audit, &[])
+            .complete_pending(&operation, &scoped_id, digest, &stored, &audit, &[])
             .map_err(store_err)?;
         Ok(response)
     }
@@ -2713,5 +2813,393 @@ where
             }
             _ => Err(pqvcs_hosted_net::TransportError::UnknownFrame),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use pqvcs_hosted_store::{StateCommit, StateSnapshot};
+    use pqvcs_kernel::crypto::{KeyPair, Profile};
+    use pqvcs_server_core::hosted_enrollment::{
+        EvidenceClass, HostedRepositoryIdentity, RetentionTerms, TransferChoices, TransferKind,
+    };
+
+    type PendingKey = (Vec<u8>, Vec<u8>);
+    type PendingEntry = ([u8; 48], bool, Vec<u8>);
+
+    #[derive(Default)]
+    struct SpyStore {
+        state: Option<StateSnapshot>,
+        pending: BTreeMap<PendingKey, PendingEntry>,
+        resolve_calls: Arc<AtomicUsize>,
+        reserve_calls: Arc<AtomicUsize>,
+        complete_calls: Arc<AtomicUsize>,
+    }
+
+    impl HostedStateStore for SpyStore {
+        fn load(&mut self, _subject: &[u8]) -> Result<Option<StateSnapshot>, StorageFailure> {
+            Ok(self.state.clone())
+        }
+
+        fn commit(
+            &mut self,
+            _subject: &[u8],
+            expected_revision: u64,
+            expected_fence: FenceToken,
+            next_fence: FenceToken,
+            state: &[u8],
+            _audit: &[u8],
+            _outbox: &[Vec<u8>],
+        ) -> Result<StateCommit, StorageFailure> {
+            let actual_rev = self.state.as_ref().map_or(0, |s| s.revision);
+            let actual_fence = self.state.as_ref().map_or(0, |s| s.fence.get());
+            if actual_rev != expected_revision {
+                return Err(StorageFailure::GenerationMismatch {
+                    expected: expected_revision,
+                    actual: actual_rev,
+                });
+            }
+            if actual_fence != expected_fence.get() {
+                return Err(StorageFailure::FenceMismatch {
+                    expected: expected_fence.get(),
+                    actual: actual_fence,
+                });
+            }
+            let revision = expected_revision + 1;
+            self.state = Some(StateSnapshot {
+                revision,
+                fence: next_fence,
+                bytes: state.to_vec(),
+            });
+            Ok(StateCommit {
+                revision,
+                fence: next_fence,
+            })
+        }
+
+        fn reserve_pending(
+            &mut self,
+            operation: &[u8],
+            request_id: &[u8],
+            _subject: &[u8],
+            request_digest: [u8; 48],
+        ) -> Result<(), StorageFailure> {
+            self.reserve_calls.fetch_add(1, Ordering::SeqCst);
+            let key = (operation.to_vec(), request_id.to_vec());
+            if let Some((existing, _, _)) = self.pending.get(&key) {
+                return if *existing == request_digest {
+                    Ok(())
+                } else {
+                    Err(StorageFailure::AlreadyExists)
+                };
+            }
+            self.pending
+                .insert(key, (request_digest, false, Vec::new()));
+            Ok(())
+        }
+
+        fn complete_pending(
+            &mut self,
+            operation: &[u8],
+            request_id: &[u8],
+            request_digest: [u8; 48],
+            result: &[u8],
+            _audit: &[u8],
+            _outbox: &[Vec<u8>],
+        ) -> Result<(), StorageFailure> {
+            self.complete_calls.fetch_add(1, Ordering::SeqCst);
+            let key = (operation.to_vec(), request_id.to_vec());
+            let Some((existing, completed, stored)) = self.pending.get_mut(&key) else {
+                return Err(StorageFailure::NotFound);
+            };
+            if *existing != request_digest {
+                return Err(StorageFailure::Corrupted);
+            }
+            *completed = true;
+            *stored = result.to_vec();
+            Ok(())
+        }
+
+        fn resolve(
+            &mut self,
+            operation: &[u8],
+            request_id: &[u8],
+        ) -> Result<PendingResolution, StorageFailure> {
+            self.resolve_calls.fetch_add(1, Ordering::SeqCst);
+            let key = (operation.to_vec(), request_id.to_vec());
+            let Some((request_digest, completed, result)) = self.pending.get(&key) else {
+                return Ok(PendingResolution::Absent);
+            };
+            if *completed {
+                Ok(PendingResolution::Completed {
+                    request_digest: *request_digest,
+                    result: result.clone(),
+                })
+            } else {
+                Ok(PendingResolution::Pending {
+                    request_digest: *request_digest,
+                })
+            }
+        }
+    }
+
+    fn test_scope(team_byte: u8, repo_byte: u8, target: &str) -> CoreScope {
+        CoreScope::new(
+            [team_byte; 16],
+            HostedRepositoryIdentity::new(
+                [repo_byte; 16],
+                1,
+                b"strict".to_vec(),
+                b"sha384".to_vec(),
+            )
+            .unwrap(),
+            [team_byte; 16],
+            [repo_byte; 16],
+            target.as_bytes().to_vec(),
+        )
+        .unwrap()
+    }
+
+    fn test_preview(key: &KeyPair, scope: &CoreScope) -> Vec<u8> {
+        let transfers = TransferChoices::none()
+            .with(TransferKind::PolicyDistribution)
+            .with(TransferKind::ReviewSharing);
+        EnrollmentPreview::new(
+            scope.clone(),
+            *key.key_id().as_bytes(),
+            BTreeSet::from([
+                HostedGrant::EnrolledReader,
+                HostedGrant::PolicyPublisher,
+                HostedGrant::Reviewer,
+            ]),
+            transfers,
+            BTreeSet::from([
+                EvidenceClass::PolicyReleases,
+                EvidenceClass::AcceptedProofBytes,
+                EvidenceClass::RefusalReports,
+                EvidenceClass::ReviewEvents,
+            ]),
+            RetentionTerms {
+                retention_ms: 30_000,
+                cancellation_export_ms: 5_000,
+            },
+            [5; 48],
+        )
+        .unwrap()
+        .encode_vec()
+        .unwrap()
+    }
+
+    fn report_payload(wire: &WireScope, tag: &[u8]) -> Vec<u8> {
+        payload::report(
+            wire,
+            tag,
+            b"report-body",
+            b"run-1",
+            b"refs/heads/main",
+            ([1; 48], 0, 1, [2; 48]),
+            b"ERR_TEST",
+            b"src/lib.rs",
+            b"retry",
+            100,
+        )
+    }
+
+    #[test]
+    fn unauthorized_peer_cannot_replay_or_prepoison_control_plane_request_id() {
+        let store = SpyStore::default();
+        let resolve_calls = Arc::clone(&store.resolve_calls);
+        let reserve_calls = Arc::clone(&store.reserve_calls);
+        let complete_calls = Arc::clone(&store.complete_calls);
+        let service = ControlPlaneService::open(store).unwrap();
+
+        let scope_a = test_scope(1, 1, "refs/heads/main");
+        let wire_a = wire_scope(&scope_a).unwrap();
+        let key = KeyPair::generate(Profile::Strict).unwrap();
+        let preview_a = test_preview(&key, &scope_a);
+
+        let enrolled = service
+            .enroll_bootstrap("alice", b"enroll-a".to_vec(), &preview_a, &["alice"])
+            .unwrap();
+        assert_eq!(enrolled.outcome, "host-accepted");
+
+        let report_a = report_payload(&wire_a, b"attempt-1");
+        let accepted = service
+            .handle_authenticated(
+                PeerRole::Client,
+                "alice",
+                HostedRequest {
+                    scope: wire_a.clone(),
+                    operation: "review".into(),
+                    request_id: b"req-shared-1".to_vec(),
+                    expected_revision: 0,
+                    payload: report_a.clone(),
+                },
+            )
+            .unwrap();
+        assert_eq!(accepted.outcome, "host-accepted");
+        assert!(!accepted.result.is_empty());
+
+        let resolves_before = resolve_calls.load(Ordering::SeqCst);
+        let reserves_before = reserve_calls.load(Ordering::SeqCst);
+        let completes_before = complete_calls.load(Ordering::SeqCst);
+
+        // Unauthorized peer ("mallory") replays alice's exact (operation, request_id, payload)
+        let replay = service
+            .handle_authenticated(
+                PeerRole::Client,
+                "mallory",
+                HostedRequest {
+                    scope: wire_a.clone(),
+                    operation: "review".into(),
+                    request_id: b"req-shared-1".to_vec(),
+                    expected_revision: 0,
+                    payload: report_a.clone(),
+                },
+            )
+            .unwrap();
+        assert_eq!(replay.outcome, "host-deny-scope");
+        assert!(replay.result.is_empty());
+        assert_eq!(resolve_calls.load(Ordering::SeqCst), resolves_before);
+        assert_eq!(reserve_calls.load(Ordering::SeqCst), reserves_before);
+        assert_eq!(complete_calls.load(Ordering::SeqCst), completes_before);
+
+        // Unauthorized peer ("mallory") attempts to pre-poison a fresh request_id
+        let poison_payload = report_payload(&wire_a, b"attempt-poison");
+        let poisoned = service
+            .handle_authenticated(
+                PeerRole::Client,
+                "mallory",
+                HostedRequest {
+                    scope: wire_a.clone(),
+                    operation: "review".into(),
+                    request_id: b"req-fresh-2".to_vec(),
+                    expected_revision: 0,
+                    payload: poison_payload,
+                },
+            )
+            .unwrap();
+        assert_eq!(poisoned.outcome, "host-deny-scope");
+        assert!(poisoned.result.is_empty());
+        assert_eq!(resolve_calls.load(Ordering::SeqCst), resolves_before);
+        assert_eq!(reserve_calls.load(Ordering::SeqCst), reserves_before);
+        assert_eq!(complete_calls.load(Ordering::SeqCst), completes_before);
+
+        // Authorized peer ("alice") succeeds on that fresh request_id without host-conflict
+        let legit_payload = report_payload(&wire_a, b"attempt-2");
+        let legit = service
+            .handle_authenticated(
+                PeerRole::Client,
+                "alice",
+                HostedRequest {
+                    scope: wire_a.clone(),
+                    operation: "review".into(),
+                    request_id: b"req-fresh-2".to_vec(),
+                    expected_revision: 0,
+                    payload: legit_payload,
+                },
+            )
+            .unwrap();
+        assert_eq!(legit.outcome, "host-accepted");
+        assert!(!legit.result.is_empty());
+
+        // Legitimate retry by alice still returns host-inert-retry with original result
+        let retry = service
+            .handle_authenticated(
+                PeerRole::Client,
+                "alice",
+                HostedRequest {
+                    scope: wire_a.clone(),
+                    operation: "review".into(),
+                    request_id: b"req-shared-1".to_vec(),
+                    expected_revision: 0,
+                    payload: report_a,
+                },
+            )
+            .unwrap();
+        assert_eq!(retry.outcome, "host-inert-retry");
+        assert_eq!(retry.result, accepted.result);
+
+        // Same peer + same scope + same request_id + different payload still returns host-conflict
+        let conflict = service
+            .handle_authenticated(
+                PeerRole::Client,
+                "alice",
+                HostedRequest {
+                    scope: wire_a,
+                    operation: "review".into(),
+                    request_id: b"req-shared-1".to_vec(),
+                    expected_revision: 0,
+                    payload: report_payload(&wire_scope(&scope_a).unwrap(), b"attempt-different"),
+                },
+            )
+            .unwrap();
+        assert_eq!(conflict.outcome, "host-conflict");
+        assert!(conflict.result.is_empty());
+    }
+
+    #[test]
+    fn authorized_peers_on_different_scopes_sharing_request_id_both_succeed() {
+        let service = ControlPlaneService::open(SpyStore::default()).unwrap();
+        let scope_a = test_scope(1, 1, "refs/heads/main");
+        let scope_b = test_scope(2, 2, "refs/heads/main");
+        let wire_a = wire_scope(&scope_a).unwrap();
+        let wire_b = wire_scope(&scope_b).unwrap();
+        let key_a = KeyPair::generate(Profile::Strict).unwrap();
+        let key_b = KeyPair::generate(Profile::Strict).unwrap();
+
+        let enroll_a = service
+            .enroll_bootstrap(
+                "alice",
+                b"shared-enroll-id".to_vec(),
+                &test_preview(&key_a, &scope_a),
+                &["alice"],
+            )
+            .unwrap();
+        assert_eq!(enroll_a.outcome, "host-accepted");
+
+        let enroll_b = service
+            .enroll_bootstrap(
+                "bob",
+                b"shared-enroll-id".to_vec(),
+                &test_preview(&key_b, &scope_b),
+                &["bob"],
+            )
+            .unwrap();
+        assert_eq!(enroll_b.outcome, "host-accepted");
+
+        let res_a = service
+            .handle_authenticated(
+                PeerRole::Client,
+                "alice",
+                HostedRequest {
+                    scope: wire_a.clone(),
+                    operation: "review".into(),
+                    request_id: b"shared-review-id".to_vec(),
+                    expected_revision: 0,
+                    payload: report_payload(&wire_a, b"attempt-a"),
+                },
+            )
+            .unwrap();
+        assert_eq!(res_a.outcome, "host-accepted");
+
+        let res_b = service
+            .handle_authenticated(
+                PeerRole::Client,
+                "bob",
+                HostedRequest {
+                    scope: wire_b.clone(),
+                    operation: "review".into(),
+                    request_id: b"shared-review-id".to_vec(),
+                    expected_revision: 0,
+                    payload: report_payload(&wire_b, b"attempt-b"),
+                },
+            )
+            .unwrap();
+        assert_eq!(res_b.outcome, "host-accepted");
+        assert_ne!(res_a.result, res_b.result);
     }
 }

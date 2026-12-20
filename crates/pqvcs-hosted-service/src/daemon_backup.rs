@@ -28,7 +28,10 @@ use pqvcs_hosted_store::recovery::{
 use pqvcs_server_core::rec_codec::{put_b, put_u64, Reader};
 use std::sync::Arc;
 
-use crate::daemon_config::{hex_encode, read_bounded, write_immutable, write_private_atomic};
+use crate::daemon_config::{
+    hex_encode, read_bounded, scoped_retry_key, scoped_retry_payload_digest, write_immutable,
+    write_private_atomic,
+};
 
 /// Daemon discriminator accepted in `daemon`.
 pub const BACKUP_DAEMON_KIND: &str = "backup-custody";
@@ -46,6 +49,8 @@ pub const MAX_FLOOR_BYTES: usize = 64 * 1024;
 pub const MAX_KEY_BYTES: usize = 128;
 const MAX_READ_BYTES: u64 = 1024 * 1024;
 const RETRY_TAG: &[u8] = b"pqvcs/m8/backup-retry/v1\0";
+const RETRY_KEY_TAG: &[u8] = b"pqvcs/m8/backup-retry-key/v1\0";
+const RETRY_PAYLOAD_TAG: &[u8] = b"pqvcs/m8/backup-retry-payload/v1\0";
 const HEAD_TAG: &[u8] = b"pqvcs/m8/backup-journal-head/v1\0";
 
 pub const ACTION_PUT_KEY: u64 = 1;
@@ -205,10 +210,14 @@ impl BackupCustodyDaemon {
     fn floors_path(&self, scope: &[u8; 48]) -> PathBuf {
         self.storage_dir.join("floors").join(Self::scope_hex(scope))
     }
-    fn retry_path(&self, request_id: &[u8]) -> PathBuf {
+    fn retry_path(&self, identity: &str, request: &HostedRequest) -> PathBuf {
         self.storage_dir
             .join("retries")
-            .join(hex_encode(&sha384(request_id)))
+            .join(hex_encode(&scoped_retry_key(
+                RETRY_KEY_TAG,
+                identity,
+                request,
+            )))
     }
 
     fn receipt_preimage(action: u64, fields: &[u8]) -> Vec<u8> {
@@ -233,10 +242,10 @@ impl BackupCustodyDaemon {
 
     fn read_retry(
         &self,
-        request_id: &[u8],
-        payload: &[u8],
+        identity: &str,
+        request: &HostedRequest,
     ) -> Result<Option<Vec<u8>>, TransportError> {
-        let path = self.retry_path(request_id);
+        let path = self.retry_path(identity, request);
         let bytes = match read_bounded(&path, MAX_READ_BYTES) {
             Ok(bytes) => bytes,
             Err(_) => return Ok(None),
@@ -248,21 +257,24 @@ impl BackupCustodyDaemon {
         let payload_hash = rk(&mut reader, "payloadHash")?;
         let response = rb(&mut reader, "response")?;
         finish(&reader, bytes.len())?;
-        if payload_hash != sha384(payload) {
+        if payload_hash != scoped_retry_payload_digest(RETRY_PAYLOAD_TAG, identity, request) {
             return Err(rejected("ERR_M8_BACKUP_REQUEST_CONFLICT"));
         }
         Ok(Some(response))
     }
     fn write_retry(
         &self,
-        request_id: &[u8],
-        payload: &[u8],
+        identity: &str,
+        request: &HostedRequest,
         response: &[u8],
     ) -> Result<(), TransportError> {
         let mut record = Vec::from(RETRY_TAG);
-        pb(&mut record, &sha384(payload))?;
+        pb(
+            &mut record,
+            &scoped_retry_payload_digest(RETRY_PAYLOAD_TAG, identity, request),
+        )?;
         pb(&mut record, response)?;
-        write_immutable(&self.retry_path(request_id), &record, true)
+        write_immutable(&self.retry_path(identity, request), &record, true)
             .map_err(|_| rejected("ERR_M8_BACKUP_RETRY_STORE_UNAVAILABLE"))?;
         Ok(())
     }
@@ -527,12 +539,16 @@ impl BackupCustodyDaemon {
         Ok(result)
     }
 
-    fn handle_request(&self, request: &HostedRequest) -> Result<HostedResponse, TransportError> {
-        if let Some(response) = self.read_retry(&request.request_id, &request.payload)? {
+    fn handle_request(
+        &self,
+        identity: &str,
+        request: &HostedRequest,
+    ) -> Result<HostedResponse, TransportError> {
+        if let Some(response) = self.read_retry(identity, request)? {
             return HostedResponse::new(request.request_id.clone(), "host-inert-retry", response);
         }
         let response = self.dispatch(&request.payload)?;
-        self.write_retry(&request.request_id, &request.payload, &response)?;
+        self.write_retry(identity, request, &response)?;
         HostedResponse::accepted(request.request_id.clone(), response)
     }
 }
@@ -901,7 +917,7 @@ impl ServiceHandler for BackupCustodyService {
     fn handle_authenticated(
         &self,
         role: PeerRole,
-        _identity: &str,
+        identity: &str,
         request: HostedRequest,
     ) -> Result<HostedResponse, TransportError> {
         if role != PeerRole::Client {
@@ -912,7 +928,7 @@ impl ServiceHandler for BackupCustodyService {
                 .0
                 .lock()
                 .map_err(|_| rejected("ERR_M8_BACKUP_STORE_UNAVAILABLE"))?
-                .handle_request(&request),
+                .handle_request(identity, &request),
             _ => Err(TransportError::UnknownFrame),
         }
     }
@@ -945,9 +961,9 @@ mod tests {
             expected_revision: 0,
             payload: first_payload.clone(),
         };
-        let first = daemon.handle_request(&request).unwrap();
+        let first = daemon.handle_request("peer-a", &request).unwrap();
         assert_eq!(first.outcome, "host-accepted");
-        let retry = daemon.handle_request(&request).unwrap();
+        let retry = daemon.handle_request("peer-a", &request).unwrap();
         assert_eq!(retry.outcome, "host-inert-retry");
         assert_eq!(retry.result, first.result);
 
@@ -985,6 +1001,132 @@ mod tests {
         daemon.dispatch(&snapshot(b"cipher")).unwrap();
         assert!(daemon.dispatch(&snapshot(b"different")).is_err());
         assert!(daemon.dispatch(&snapshot(b"cipher")).is_ok());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn distinct_peers_with_same_request_id_do_not_share_retries_or_conflict() {
+        let dir = root("peer-isolation");
+        let _ = fs::remove_dir_all(&dir);
+        let service =
+            BackupCustodyService::new(BackupCustodyDaemon::new(dir.clone(), &[7; 32]).unwrap());
+        let scope_a = [11; 48];
+        let scope_b = [22; 48];
+        let wire_a = WireScope::new([1; 16], [1; 16], [1; 16], [1; 16], "scope-a").unwrap();
+        let wire_b = WireScope::new([2; 16], [2; 16], [2; 16], [2; 16], "scope-b").unwrap();
+
+        let payload_a = encode_request(ACTION_APPEND_JOURNAL, |out| {
+            encode_key_field(out, &scope_a);
+            encode_u64_field(out, 1);
+            encode_key_field(out, &[0; 48]);
+            encode_bytes_field(out, b"entry-a");
+        });
+        let payload_b_status = encode_request(ACTION_JOURNAL_HEAD, |out| {
+            encode_key_field(out, &scope_b);
+        });
+
+        // 1. peer-a archives with req-replay-001 -> host-accepted
+        let res1 = service
+            .handle_authenticated(
+                PeerRole::Client,
+                "peer-a",
+                HostedRequest {
+                    scope: wire_a.clone(),
+                    operation: "archive".into(),
+                    request_id: b"req-replay-001".to_vec(),
+                    expected_revision: 0,
+                    payload: payload_a.clone(),
+                },
+            )
+            .unwrap();
+        assert_eq!(res1.outcome, "host-accepted");
+
+        // 2. peer-b replays same request_id + same payload on another scope/op -> must NOT get host-inert-retry
+        let res2 = service
+            .handle_authenticated(
+                PeerRole::Client,
+                "peer-b",
+                HostedRequest {
+                    scope: wire_b.clone(),
+                    operation: "status".into(),
+                    request_id: b"req-replay-001".to_vec(),
+                    expected_revision: 0,
+                    payload: payload_a.clone(),
+                },
+            )
+            .unwrap();
+        assert_eq!(res2.outcome, "host-accepted");
+
+        // 3. peer-b pre-uses req-poison-002 with a different payload -> host-accepted
+        let poison = service
+            .handle_authenticated(
+                PeerRole::Client,
+                "peer-b",
+                HostedRequest {
+                    scope: wire_b.clone(),
+                    operation: "status".into(),
+                    request_id: b"req-poison-002".to_vec(),
+                    expected_revision: 0,
+                    payload: payload_b_status.clone(),
+                },
+            )
+            .unwrap();
+        assert_eq!(poison.outcome, "host-accepted");
+
+        // 4. peer-a uses req-poison-002 with a legitimate payload -> host-accepted (no conflict)
+        let payload_a2 = encode_request(ACTION_APPEND_JOURNAL, |out| {
+            encode_key_field(out, &scope_a);
+            encode_u64_field(out, 2);
+            encode_key_field(out, &sha384(b"entry-a"));
+            encode_bytes_field(out, b"entry-a-2");
+        });
+        let legit = service
+            .handle_authenticated(
+                PeerRole::Client,
+                "peer-a",
+                HostedRequest {
+                    scope: wire_a.clone(),
+                    operation: "archive".into(),
+                    request_id: b"req-poison-002".to_vec(),
+                    expected_revision: 0,
+                    payload: payload_a2,
+                },
+            )
+            .unwrap();
+        assert_eq!(legit.outcome, "host-accepted");
+
+        // Same peer exact retry still returns host-inert-retry
+        let same_retry = service
+            .handle_authenticated(
+                PeerRole::Client,
+                "peer-a",
+                HostedRequest {
+                    scope: wire_a.clone(),
+                    operation: "archive".into(),
+                    request_id: b"req-replay-001".to_vec(),
+                    expected_revision: 0,
+                    payload: payload_a,
+                },
+            )
+            .unwrap();
+        assert_eq!(same_retry.outcome, "host-inert-retry");
+        assert_eq!(same_retry.result, res1.result);
+
+        // Same peer + same op + same scope + same request_id + different payload still conflicts
+        let conflict = service
+            .handle_authenticated(
+                PeerRole::Client,
+                "peer-a",
+                HostedRequest {
+                    scope: wire_a,
+                    operation: "archive".into(),
+                    request_id: b"req-replay-001".to_vec(),
+                    expected_revision: 0,
+                    payload: payload_b_status,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(conflict.code(), "ERR_NET_REJECTED");
         let _ = fs::remove_dir_all(dir);
     }
 }

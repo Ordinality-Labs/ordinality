@@ -572,3 +572,179 @@ fn witness_operator_mtls_signs_real_kernel_component_and_preserves_exact_old_ret
     cancel.cancel();
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn backup_daemon_loopback_mtls_isolates_distinct_peers_with_same_request_id() {
+    let world = world();
+    let root = test_root("backup-peer-isolation");
+    let peer_a = "peer-a.m8.local";
+    let peer_b = "peer-b.m8.local";
+    let (peer_a_mat, peer_a_digest, _) =
+        world
+            .fixture
+            .mint(peer_a, 10, ExtendedKeyUsagePurpose::ClientAuth);
+    let (peer_b_mat, peer_b_digest, _) =
+        world
+            .fixture
+            .mint(peer_b, 11, ExtendedKeyUsagePurpose::ClientAuth);
+    let secret_a = vec![0xA1; 32];
+    let secret_b = vec![0xB2; 32];
+    write(&root.join("peer-a.secret"), &secret_a, true);
+    write(&root.join("peer-b.secret"), &secret_b, true);
+    write(&root.join("receipt.secret"), &[9; 32], true);
+
+    let extra = format!(
+        concat!(
+            "backup.receipt_secret_file=receipt.secret\n",
+            "peer.2.identity={peer_a}\n",
+            "peer.2.role=client\n",
+            "peer.2.secret_file=peer-a.secret\n",
+            "peer.2.leaf_digest={digest_a}\n",
+            "peer.3.identity={peer_b}\n",
+            "peer.3.role=client\n",
+            "peer.3.secret_file=peer-b.secret\n",
+            "peer.3.leaf_digest={digest_b}\n",
+        ),
+        peer_a = peer_a,
+        peer_b = peer_b,
+        digest_a = hex_encode(&peer_a_digest),
+        digest_b = hex_encode(&peer_b_digest),
+    );
+    let config_path = write_common_config(&world, &root, "backup-custody", "backup-iso-01", &extra);
+    let config = DaemonConfig::load(&config_path, "backup-custody").unwrap();
+    let daemon = BackupCustodyDaemon::new(config.storage_dir.clone(), &[9; 32]).unwrap();
+    let (addr, cancel) = start(&config, BackupCustodyService::new(daemon));
+
+    let make_client =
+        |identity: &str, secret: Vec<u8>, mat: &TlsIdentityMaterial, digest: [u8; 48]| {
+            let mut trust = world.trust();
+            trust.pins.insert(
+                identity.to_owned(),
+                PeerPin {
+                    role: PeerRole::Client,
+                    leaf_digests: BTreeSet::from([digest]),
+                },
+            );
+            TlsClient::new(
+                addr,
+                PeerCredential::client(identity, secret),
+                mat,
+                trust,
+                SERVICE,
+            )
+            .unwrap()
+        };
+    let client_a = make_client(peer_a, secret_a, &peer_a_mat, peer_a_digest);
+    let client_b = make_client(peer_b, secret_b, &peer_b_mat, peer_b_digest);
+
+    let scope_a_wire = HostedScope::new([1; 16], [1; 16], [1; 16], [1; 16], "scope-a").unwrap();
+    let scope_b_wire = HostedScope::new([2; 16], [2; 16], [2; 16], [2; 16], "scope-b").unwrap();
+    let scope_a = [10; 48];
+    let scope_b = [20; 48];
+
+    let payload_a =
+        pqvcs_hosted_service::daemon_backup::encode_request(ACTION_APPEND_JOURNAL, |out| {
+            pqvcs_hosted_service::daemon_backup::encode_key_field(out, &scope_a);
+            pqvcs_hosted_service::daemon_backup::encode_u64_field(out, 1);
+            pqvcs_hosted_service::daemon_backup::encode_key_field(out, &[0; 48]);
+            pqvcs_hosted_service::daemon_backup::encode_bytes_field(out, b"entry-1");
+        });
+    let payload_poison = pqvcs_hosted_service::daemon_backup::encode_request(
+        pqvcs_hosted_service::daemon_backup::ACTION_JOURNAL_HEAD,
+        |out| {
+            pqvcs_hosted_service::daemon_backup::encode_key_field(out, &scope_b);
+        },
+    );
+    let payload_legit =
+        pqvcs_hosted_service::daemon_backup::encode_request(ACTION_APPEND_JOURNAL, |out| {
+            let entry1_hash = {
+                let d = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA384, b"entry-1");
+                let mut h = [0u8; 48];
+                h.copy_from_slice(d.as_ref());
+                h
+            };
+            pqvcs_hosted_service::daemon_backup::encode_key_field(out, &scope_a);
+            pqvcs_hosted_service::daemon_backup::encode_u64_field(out, 2);
+            pqvcs_hosted_service::daemon_backup::encode_key_field(out, &entry1_hash);
+            pqvcs_hosted_service::daemon_backup::encode_bytes_field(out, b"entry-2");
+        });
+
+    let send = |client: &TlsClient,
+                scope: HostedScope,
+                operation: &str,
+                request_id: &[u8],
+                payload: Vec<u8>| {
+        client.exchange(
+            HostedRequest {
+                scope,
+                operation: operation.into(),
+                request_id: request_id.to_vec(),
+                expected_revision: 0,
+                payload,
+            },
+            Deadline::after(Duration::from_secs(5)),
+            &CancellationToken::new(),
+        )
+    };
+
+    // 1. peer-a sends archive on scope_a with req-replay-001 -> host-accepted (104-byte receipt response)
+    let res1 = send(
+        &client_a,
+        scope_a_wire.clone(),
+        "archive",
+        b"req-replay-001",
+        payload_a.clone(),
+    )
+    .unwrap();
+    assert_eq!(res1.outcome, "host-accepted");
+    assert_eq!(res1.result.len(), 104);
+
+    // 2. peer-b sends status on scope_b with req-replay-001 and payload_a -> must NOT return host-inert-retry
+    let res2 = send(
+        &client_b,
+        scope_b_wire.clone(),
+        "status",
+        b"req-replay-001",
+        payload_a.clone(),
+    )
+    .unwrap();
+    assert_ne!(res2.outcome, "host-inert-retry");
+    assert_ne!(res2.result, res1.result);
+
+    // 3. peer-b sends status on scope_b with req-poison-002 and payload_poison -> host-accepted
+    let res3 = send(
+        &client_b,
+        scope_b_wire,
+        "status",
+        b"req-poison-002",
+        payload_poison,
+    )
+    .unwrap();
+    assert_eq!(res3.outcome, "host-accepted");
+
+    // 4. peer-a sends archive on scope_a with req-poison-002 and payload_legit -> host-accepted (no ERR_NET_REJECTED)
+    let res4 = send(
+        &client_a,
+        scope_a_wire.clone(),
+        "archive",
+        b"req-poison-002",
+        payload_legit,
+    )
+    .unwrap();
+    assert_eq!(res4.outcome, "host-accepted");
+
+    // Confirm peer-a exact retry still returns host-inert-retry with res1
+    let retry1 = send(
+        &client_a,
+        scope_a_wire,
+        "archive",
+        b"req-replay-001",
+        payload_a,
+    )
+    .unwrap();
+    assert_eq!(retry1.outcome, "host-inert-retry");
+    assert_eq!(retry1.result, res1.result);
+
+    cancel.cancel();
+    let _ = fs::remove_dir_all(root);
+}

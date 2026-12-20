@@ -19,7 +19,10 @@ use pqvcs_server_core::hosted_operations::{
 };
 use pqvcs_server_core::rec_codec::{put_b, put_u64, Reader};
 
-use crate::daemon_config::{hex_encode, read_bounded, write_immutable, write_private_atomic};
+use crate::daemon_config::{
+    hex_encode, read_bounded, scoped_retry_key, scoped_retry_payload_digest, write_immutable,
+    write_private_atomic,
+};
 use crate::operations::FileOperationsSink;
 
 /// Daemon discriminator accepted in `daemon`.
@@ -31,6 +34,8 @@ pub const TELEMETRY_RESPONSE_TAG: &[u8] = b"pqvcs/m8/telemetry-response/v1\0";
 /// Canonical redacted observation record tag (same shape as FileOperationsSink).
 pub const OBSERVATION_TAG: &[u8] = b"pqvcs/hosted-service/telemetry-record/v1\0";
 const RETRY_TAG: &[u8] = b"pqvcs/m8/telemetry-retry/v1\0";
+const RETRY_KEY_TAG: &[u8] = b"pqvcs/m8/telemetry-retry-key/v1\0";
+const RETRY_PAYLOAD_TAG: &[u8] = b"pqvcs/m8/telemetry-retry-payload/v1\0";
 const AUDIT_HEAD_TAG: &[u8] = b"pqvcs/m8/telemetry-audit-head/v1\0";
 
 pub const ACTION_EMIT_OBSERVATION: u64 = 1;
@@ -324,20 +329,24 @@ impl TelemetryDaemon {
             telemetry_capacity: 16 * 1024 * 1024,
         })
     }
-    fn retry_path(&self, request_id: &[u8]) -> PathBuf {
+    fn retry_path(&self, identity: &str, request: &HostedRequest) -> PathBuf {
         self.storage_dir
             .join("retries")
-            .join(hex_encode(&sha384(request_id)))
+            .join(hex_encode(&scoped_retry_key(
+                RETRY_KEY_TAG,
+                identity,
+                request,
+            )))
     }
     fn audit_dir(&self, scope: &[u8; 48]) -> PathBuf {
         self.storage_dir.join("audit").join(hex_encode(scope))
     }
     fn read_retry(
         &self,
-        request_id: &[u8],
-        payload: &[u8],
+        identity: &str,
+        request: &HostedRequest,
     ) -> Result<Option<Vec<u8>>, TransportError> {
-        let bytes = match read_bounded(&self.retry_path(request_id), 1_048_576) {
+        let bytes = match read_bounded(&self.retry_path(identity, request), 1_048_576) {
             Ok(bytes) => bytes,
             Err(_) => return Ok(None),
         };
@@ -348,21 +357,24 @@ impl TelemetryDaemon {
         let payload_hash = rk(&mut reader, "payloadHash")?;
         let response = rb(&mut reader, "response")?;
         finish(&reader, bytes.len())?;
-        if payload_hash != sha384(payload) {
+        if payload_hash != scoped_retry_payload_digest(RETRY_PAYLOAD_TAG, identity, request) {
             return Err(rejected("ERR_M8_TELEMETRY_REQUEST_CONFLICT"));
         }
         Ok(Some(response))
     }
     fn write_retry(
         &self,
-        request_id: &[u8],
-        payload: &[u8],
+        identity: &str,
+        request: &HostedRequest,
         response: &[u8],
     ) -> Result<(), TransportError> {
         let mut record = Vec::from(RETRY_TAG);
-        pb(&mut record, &sha384(payload))?;
+        pb(
+            &mut record,
+            &scoped_retry_payload_digest(RETRY_PAYLOAD_TAG, identity, request),
+        )?;
         pb(&mut record, response)?;
-        write_immutable(&self.retry_path(request_id), &record, true)
+        write_immutable(&self.retry_path(identity, request), &record, true)
             .map_err(|_| rejected("ERR_M8_TELEMETRY_RETRY_STORE_UNAVAILABLE"))?;
         Ok(())
     }
@@ -534,12 +546,16 @@ impl TelemetryDaemon {
         Ok(result)
     }
 
-    fn handle_request(&self, request: &HostedRequest) -> Result<HostedResponse, TransportError> {
-        if let Some(response) = self.read_retry(&request.request_id, &request.payload)? {
+    fn handle_request(
+        &self,
+        identity: &str,
+        request: &HostedRequest,
+    ) -> Result<HostedResponse, TransportError> {
+        if let Some(response) = self.read_retry(identity, request)? {
             return HostedResponse::new(request.request_id.clone(), "host-inert-retry", response);
         }
         let response = self.dispatch(&request.payload)?;
-        self.write_retry(&request.request_id, &request.payload, &response)?;
+        self.write_retry(identity, request, &response)?;
         HostedResponse::accepted(request.request_id.clone(), response)
     }
 }
@@ -563,7 +579,7 @@ impl ServiceHandler for TelemetryService {
     fn handle_authenticated(
         &self,
         role: PeerRole,
-        _identity: &str,
+        identity: &str,
         request: HostedRequest,
     ) -> Result<HostedResponse, TransportError> {
         if role != PeerRole::Client {
@@ -574,7 +590,7 @@ impl ServiceHandler for TelemetryService {
                 .0
                 .lock()
                 .map_err(|_| rejected("ERR_M8_TELEMETRY_STORE_UNAVAILABLE"))?
-                .handle_request(&request),
+                .handle_request(identity, &request),
             _ => Err(TransportError::UnknownFrame),
         }
     }
@@ -623,6 +639,119 @@ mod tests {
             encode_u64_field(out, 100);
         });
         assert!(daemon.dispatch(&checkpoint).is_ok());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn distinct_peers_with_same_request_id_do_not_share_retries_or_conflict() {
+        let dir = std::env::temp_dir().join(format!(
+            "pqvcs-telemetry-peer-isolation-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let service = TelemetryService::new(TelemetryDaemon::new(dir.clone()).unwrap());
+        let wire_a =
+            pqvcs_hosted_net::HostedScope::new([1; 16], [1; 16], [1; 16], [1; 16], "scope-a")
+                .unwrap();
+        let wire_b =
+            pqvcs_hosted_net::HostedScope::new([2; 16], [2; 16], [2; 16], [2; 16], "scope-b")
+                .unwrap();
+
+        let status_payload = encode_request(ACTION_READ_STATUS, |_| {});
+        let obs = OperationsObservation::Metric(MetricObservation {
+            operation: ServiceOperation::Archive,
+            phase: MetricPhase::Storage,
+            result: OperationOutcome::HostAccepted,
+            deployment: Deployment::Active,
+            severity: AlertSeverity::None,
+            value: MetricValue::DurationMs(11),
+            time_ms: 200,
+        });
+        let obs_bytes = encode_observation(&obs).unwrap();
+        let emit_payload = encode_request(ACTION_EMIT_OBSERVATION, |out| {
+            encode_bytes_field(out, &obs_bytes);
+        });
+
+        let res_a = service
+            .handle_authenticated(
+                PeerRole::Client,
+                "peer-a",
+                HostedRequest {
+                    scope: wire_a.clone(),
+                    operation: "archive".into(),
+                    request_id: b"shared-req-1".to_vec(),
+                    expected_revision: 0,
+                    payload: emit_payload.clone(),
+                },
+            )
+            .unwrap();
+        assert_eq!(res_a.outcome, "host-accepted");
+
+        // peer-b using same request_id + different payload must succeed without conflict
+        let res_b = service
+            .handle_authenticated(
+                PeerRole::Client,
+                "peer-b",
+                HostedRequest {
+                    scope: wire_b.clone(),
+                    operation: "status".into(),
+                    request_id: b"shared-req-1".to_vec(),
+                    expected_revision: 0,
+                    payload: status_payload.clone(),
+                },
+            )
+            .unwrap();
+        assert_eq!(res_b.outcome, "host-accepted");
+        assert_ne!(res_b.result, res_a.result);
+
+        // peer-b using same request_id + same payload on wire_a must still be isolated by identity
+        let res_b_same_payload = service
+            .handle_authenticated(
+                PeerRole::Client,
+                "peer-b",
+                HostedRequest {
+                    scope: wire_a.clone(),
+                    operation: "archive".into(),
+                    request_id: b"shared-req-1".to_vec(),
+                    expected_revision: 0,
+                    payload: emit_payload.clone(),
+                },
+            )
+            .unwrap();
+        assert_eq!(res_b_same_payload.outcome, "host-accepted");
+
+        // Same peer exact retry returns host-inert-retry
+        let retry_a = service
+            .handle_authenticated(
+                PeerRole::Client,
+                "peer-a",
+                HostedRequest {
+                    scope: wire_a.clone(),
+                    operation: "archive".into(),
+                    request_id: b"shared-req-1".to_vec(),
+                    expected_revision: 0,
+                    payload: emit_payload,
+                },
+            )
+            .unwrap();
+        assert_eq!(retry_a.outcome, "host-inert-retry");
+        assert_eq!(retry_a.result, res_a.result);
+
+        // Same peer mismatch returns conflict
+        let conflict = service
+            .handle_authenticated(
+                PeerRole::Client,
+                "peer-a",
+                HostedRequest {
+                    scope: wire_a,
+                    operation: "archive".into(),
+                    request_id: b"shared-req-1".to_vec(),
+                    expected_revision: 0,
+                    payload: status_payload,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(conflict.code(), "ERR_NET_REJECTED");
         let _ = fs::remove_dir_all(dir);
     }
 }
