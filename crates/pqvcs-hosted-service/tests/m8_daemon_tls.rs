@@ -332,9 +332,24 @@ fn exchange(
 #[test]
 fn daemon_binaries_expose_help_without_secret_material() {
     for (binary, name) in [
-        (env!("CARGO_BIN_EXE_backup_custody"), "backup_custody"),
-        (env!("CARGO_BIN_EXE_telemetry_server"), "telemetry_server"),
-        (env!("CARGO_BIN_EXE_witness_operator"), "witness_operator"),
+        (
+            std::env::var_os("NEXTEST_BIN_EXE_backup_custody")
+                .or_else(|| std::env::var_os("CARGO_BIN_EXE_backup_custody"))
+                .unwrap_or_else(|| env!("CARGO_BIN_EXE_backup_custody").into()),
+            "backup_custody",
+        ),
+        (
+            std::env::var_os("NEXTEST_BIN_EXE_telemetry_server")
+                .or_else(|| std::env::var_os("CARGO_BIN_EXE_telemetry_server"))
+                .unwrap_or_else(|| env!("CARGO_BIN_EXE_telemetry_server").into()),
+            "telemetry_server",
+        ),
+        (
+            std::env::var_os("NEXTEST_BIN_EXE_witness_operator")
+                .or_else(|| std::env::var_os("CARGO_BIN_EXE_witness_operator"))
+                .unwrap_or_else(|| env!("CARGO_BIN_EXE_witness_operator").into()),
+            "witness_operator",
+        ),
     ] {
         let output = std::process::Command::new(binary)
             .arg("--help")
