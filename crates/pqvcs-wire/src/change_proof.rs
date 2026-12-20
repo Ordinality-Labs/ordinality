@@ -30,7 +30,7 @@
 //! evidence fields and stable refusal codes, but are not implemented by this
 //! module.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 
 use aws_lc_rs::digest;
@@ -3402,7 +3402,8 @@ fn check_protected_v2_evidence(
     Ok(())
 }
 
-fn evaluate_decoded(
+/// Evaluates an already-decoded PCC envelope without re-parsing wire bytes.
+pub fn evaluate_decoded(
     envelope: &ProofEnvelope,
     evaluation_time: Option<u64>,
     objects: Option<&BTreeMap<Vec<u8>, Vec<u8>>>,
@@ -3482,6 +3483,54 @@ fn explicit_human_warrant_absence(envelope: &ProofEnvelope) -> bool {
         return false;
     };
     run.is_empty() && delegation == [0; 48] && delegation_bytes.is_empty()
+}
+
+fn is_strictly_ascending(items: &[Vec<u8>]) -> bool {
+    items
+        .iter()
+        .zip(items.iter().skip(1))
+        .all(|(left, right)| left < right)
+}
+
+fn first_uncovered_sorted<'a>(required: &'a [Vec<u8>], allowed: &[Vec<u8>]) -> Option<&'a [u8]> {
+    let mut allowed_iter = allowed.iter().peekable();
+    for item in required {
+        while allowed_iter
+            .next_if(|candidate| *candidate < item)
+            .is_some()
+        {}
+        if allowed_iter
+            .next_if(|candidate| *candidate == item)
+            .is_none()
+        {
+            return Some(item.as_slice());
+        }
+    }
+    None
+}
+
+fn first_uncovered_item<'a>(required: &'a [Vec<u8>], allowed: &[Vec<u8>]) -> Option<&'a [u8]> {
+    if is_strictly_ascending(required) && is_strictly_ascending(allowed) {
+        first_uncovered_sorted(required, allowed)
+    } else {
+        let allowed_set: HashSet<&[u8]> = allowed.iter().map(Vec::as_slice).collect();
+        required
+            .iter()
+            .map(Vec::as_slice)
+            .filter(|item| !allowed_set.contains(item))
+            .min()
+    }
+}
+
+fn all_items_covered(required: &[Vec<u8>], allowed: &[Vec<u8>]) -> bool {
+    if is_strictly_ascending(required) && is_strictly_ascending(allowed) {
+        first_uncovered_sorted(required, allowed).is_none()
+    } else {
+        let allowed_set: HashSet<&[u8]> = allowed.iter().map(Vec::as_slice).collect();
+        required
+            .iter()
+            .all(|item| allowed_set.contains(item.as_slice()))
+    }
 }
 
 #[doc(hidden)]
@@ -3648,12 +3697,7 @@ pub fn evaluate_inner_impl(
             .into());
         }
         let warrant_paths = list_field(envelope, RecordKind::Warrant, W_PATHS, "warrant.paths")?;
-        let mut uncovered = proposal_paths
-            .iter()
-            .filter(|path| !warrant_paths.iter().any(|covered| covered == *path))
-            .collect::<Vec<_>>();
-        uncovered.sort();
-        if let Some(path) = uncovered.first() {
+        if let Some(path) = first_uncovered_item(proposal_paths, warrant_paths) {
             return Err(PccRefusal::at_path(RefusalCode::AcwScope, "warrant.paths", path).into());
         }
         if warrant_paths.len() != proposal_paths.len() {
@@ -4011,15 +4055,13 @@ pub fn evaluate_inner_impl(
     )?;
 
     let durable_objects = list_field(envelope, RecordKind::Durability, 3, "durability.objectIds")?;
-    if list_field(
+    let output_objects = list_field(
         envelope,
         RecordKind::Proposal,
         P_OUTPUT_OBJECTS,
         "proposal.outputObjectIds",
-    )?
-    .iter()
-    .any(|object| !durable_objects.iter().any(|durable| durable == object))
-    {
+    )?;
+    if !all_items_covered(output_objects, durable_objects) {
         return Err(refusal(RefusalCode::PccDurabilityMismatch, "durability.objectIds").into());
     }
     if bytes_field(
@@ -4212,7 +4254,8 @@ pub fn evaluate_inner_impl(
     {
         return Err(refusal(RefusalCode::PccCapsuleMismatch, "capsule.manifest.subject").into());
     }
-    if sha384(capsule_bytes)
+    let capsule_digest = sha384(capsule_bytes);
+    if capsule_digest
         != stored_digest(
             envelope,
             RecordKind::Capsule,
@@ -4229,7 +4272,6 @@ pub fn evaluate_inner_impl(
     if !missing.is_empty() {
         return Err(EvalFailure::Incomplete(missing));
     }
-    let capsule_digest = sha384(capsule_bytes);
     let envelope_digest = projected_envelope_digest(envelope)?;
 
     Ok(AcceptedProof {

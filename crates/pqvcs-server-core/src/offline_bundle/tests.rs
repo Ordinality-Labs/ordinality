@@ -82,6 +82,8 @@ struct MemorySpool {
     fail_write_call: Option<usize>,
     write_calls: usize,
     corrupt_after_sync: bool,
+    corrupt_published: bool,
+    trailing_published_byte: Option<u8>,
     discarded: bool,
     max_read_chunk: Option<usize>,
     target_path: Option<crate::storage::StoragePath>,
@@ -155,7 +157,16 @@ impl OfflineBundleExportSpool for MemorySpool {
             return Err(StorageFailure::AlreadyExists);
         }
         self.events.push("publish");
-        self.published = Some(self.staged.clone());
+        let mut published = self.staged.clone();
+        if self.corrupt_published {
+            if let Some(byte) = published.last_mut() {
+                *byte = byte.wrapping_add(1);
+            }
+        }
+        if let Some(trailing) = self.trailing_published_byte {
+            published.push(trailing);
+        }
+        self.published = Some(published);
         Ok(PublishReceipt {
             generation: 7,
             fence: FenceToken::new(19),
@@ -372,6 +383,123 @@ fn change_proof_wrapper_refuses_bad_inputs_before_writing() {
         .expect_err("receipt facts from another operation cannot be paired");
     assert!(matches!(error, OfflineBundleError::InvalidInput(_)));
     assert!(spool.events.is_empty());
+}
+
+#[test]
+fn change_proof_export_rejects_corrupted_staged_reread_and_discards() {
+    let envelope = crate::change_proof::tests::positive_bytes();
+    let durable = crate::change_proof::tests::positive_durable_acceptance();
+    let mut corrupted = envelope.clone();
+    if let Some(byte) = corrupted.last_mut() {
+        *byte = byte.wrapping_add(1);
+    }
+    let mut spool = MemorySpool {
+        corrupt_after_sync: true,
+        ..MemorySpool::default()
+    };
+    let error = export_change_proof_bundle(&mut spool, &envelope, Profile::Strict, &durable)
+        .expect_err("corrupted staged reread must refuse");
+    assert_eq!(
+        error,
+        OfflineBundleError::SpoolDigestMismatch {
+            expected: sha384(&envelope),
+            actual: sha384(&corrupted),
+        }
+    );
+    assert!(spool.discarded);
+    assert!(spool.staged.is_empty());
+    assert!(spool.published.is_none());
+    assert!(!spool.events.contains(&"publish"));
+}
+
+#[test]
+fn change_proof_export_rejects_corrupted_and_trailing_published_rereads() {
+    let envelope = crate::change_proof::tests::positive_bytes();
+    let durable = crate::change_proof::tests::positive_durable_acceptance();
+
+    let mut corrupted_spool = MemorySpool {
+        corrupt_published: true,
+        ..MemorySpool::default()
+    };
+    let error =
+        export_change_proof_bundle(&mut corrupted_spool, &envelope, Profile::Strict, &durable)
+            .expect_err("corrupted published reread must report indeterminate publication");
+    assert_eq!(
+        error,
+        OfflineBundleError::PublicationIndeterminate {
+            stage: "published reread",
+            failure: StorageFailure::Corrupted,
+        }
+    );
+
+    let mut trailing_spool = MemorySpool {
+        trailing_published_byte: Some(0),
+        ..MemorySpool::default()
+    };
+    let error =
+        export_change_proof_bundle(&mut trailing_spool, &envelope, Profile::Strict, &durable)
+            .expect_err("trailing published byte must report indeterminate publication");
+    assert_eq!(
+        error,
+        OfflineBundleError::PublicationIndeterminate {
+            stage: "published reread",
+            failure: StorageFailure::Corrupted,
+        }
+    );
+}
+
+#[test]
+fn change_proof_export_and_emit_preserve_durable_acceptance_error_ordering() {
+    let envelope = crate::change_proof::tests::positive_bytes();
+    let durable = crate::change_proof::tests::positive_durable_acceptance();
+    let mut wrong_durable = durable.clone();
+    wrong_durable.facts.operation_position += 1;
+
+    // In export_change_proof_bundle, durable_acceptance is checked before Profile::Strict.
+    let mut spool = MemorySpool::default();
+    let error = export_change_proof_bundle(&mut spool, &envelope, Profile::Default, &wrong_durable)
+        .expect_err("durable mismatch must surface before strict profile check");
+    assert_eq!(
+        error,
+        OfflineBundleError::InvalidInput("durable receipt facts mismatch")
+    );
+    assert!(spool.events.is_empty());
+
+    // In emit_local_proof_artifact, spool path mismatch surfaces before durable_acceptance.
+    let wrong_target =
+        crate::storage::StoragePath::parse(b".sor/proofs/wrong.ocp").expect("valid wrong target");
+    let wrong_temporary = crate::storage::StoragePath::parse(b".sor/proofs/.wrong.tmp")
+        .expect("valid wrong temporary");
+    let mut wrong_path_spool = MemorySpool {
+        target_path: Some(wrong_target),
+        temporary_path: Some(wrong_temporary),
+        ..MemorySpool::default()
+    };
+    let error = emit_local_proof_artifact(&mut wrong_path_spool, &envelope, 5, &wrong_durable)
+        .expect_err("spool path mismatch must surface before durable acceptance check");
+    assert_eq!(
+        error,
+        OfflineBundleError::InvalidInput("proof artifact spool path mismatch")
+    );
+    assert!(wrong_path_spool.discarded);
+    assert!(wrong_path_spool.events.is_empty());
+
+    // Once prepare validation and spool paths pass, durable_acceptance is checked and discards.
+    let expected = prepare_local_proof_artifact(&envelope, 5).expect("artifact paths");
+    let mut matched_path_spool = MemorySpool {
+        target_path: Some(expected.target_path().clone()),
+        temporary_path: Some(expected.temporary_path().clone()),
+        ..MemorySpool::default()
+    };
+    let error = emit_local_proof_artifact(&mut matched_path_spool, &envelope, 5, &wrong_durable)
+        .expect_err("durable mismatch must refuse before staging writes");
+    assert_eq!(
+        error,
+        OfflineBundleError::InvalidInput("durable receipt facts mismatch")
+    );
+    assert!(matched_path_spool.discarded);
+    assert!(matched_path_spool.events.is_empty());
+    assert!(matched_path_spool.published.is_none());
 }
 
 #[test]
@@ -1040,4 +1168,59 @@ fn export_write_is_chunked_and_item_payload_is_not_concatenated_by_encoder() {
     stream_encode_capsule(&mut sink, &input, &budget).expect("encode");
     assert!(sink.chunks.contains(&DEFAULT_OFFLINE_BUNDLE_CHUNK_BYTES));
     assert!(sink.chunks.contains(&17));
+}
+
+#[test]
+fn multi_thousand_item_capsule_reuses_skip_scratch_and_preserves_index_and_digest() {
+    let manifest = manifest(2);
+    let item_count = 4_096usize;
+    let empty_item: &[u8] = &[];
+    let item_16 = [0x42u8; 16];
+    let item_64 = [0x99u8; 64];
+    let mut section_items: Vec<&[u8]> = Vec::with_capacity(item_count);
+    for i in 0..item_count {
+        match i % 3 {
+            0 => section_items.push(&item_16),
+            1 => section_items.push(&item_64),
+            _ => section_items.push(empty_item),
+        }
+    }
+
+    let mut sections = Vec::with_capacity(12);
+    for kind in 1..=12u64 {
+        let items = if kind == 6 {
+            section_items.clone()
+        } else {
+            Vec::new()
+        };
+        sections.push(section_input(kind, items));
+    }
+    let input = OfflineBundleInput {
+        manifest_bytes: &manifest,
+        sections,
+        profile: Profile::Default,
+    };
+    let bytes = encoded(&input);
+    let mut readable = SliceBundleBytes::new(&bytes);
+    let index = read_offline_capsule(
+        &mut readable,
+        Profile::Default,
+        &OfflineBundleBudget::default(),
+    )
+    .expect("scan 4096-item capsule");
+
+    assert_eq!(index.bundle_digest, sha384(&bytes));
+    assert_eq!(
+        index.byte_len,
+        u64::try_from(bytes.len()).expect("byte_len")
+    );
+    let sec6 = index.section(6).expect("section 6");
+    assert_eq!(sec6.items.len(), item_count);
+    for (idx, loc) in sec6.items.iter().enumerate() {
+        let expected = section_items[idx];
+        let start = usize::try_from(loc.offset).expect("offset");
+        let len = usize::try_from(loc.len).expect("len");
+        assert_eq!(len, expected.len());
+        assert_eq!(&bytes[start..start + len], expected);
+    }
 }
